@@ -40,7 +40,8 @@ variables, credentials, data from repositories outside explicitly created projec
 - **Truthful state:** delivery, verification and provenance are never upgraded without evidence.
 - **Trusted servers:** a credential is sent only to loopback or to an https server whose exact URL
   the human recorded on that machine (`ycs login --server`, `ycs trust add`;
-  `~/.config/ycs/trusted-servers.json`, 0600). Environment variables and project files cannot add
+  `~/.config/ycs/trusted-servers.json`, 0600, located through the OS account database rather than
+  `$HOME` or `YCS_CREDENTIALS_FILE`, so no environment variable can move it). Environment variables and project files cannot add
   trust, so a poisoned `YCS_API_URL` cannot exfiltrate a token. The client refuses HTTP redirects.
 - **Agent credentials only for provider processes:** hooks (collector) and the MCP server load only
   `ycs_a_` agent credentials from a 0600 session file whose server matches, never the developer

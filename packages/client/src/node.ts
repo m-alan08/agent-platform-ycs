@@ -7,7 +7,7 @@
  * environment set by a repository) cannot redirect credentials. It holds URLs only, no secrets.
  */
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { LocalSession } from './session';
 
@@ -29,14 +29,27 @@ export function normalizeServer(url: string): string {
 
 export const isLoopback = (url: string) => LOOPBACK.has(new URL(url).hostname);
 
-export function trustFile(env: NodeJS.ProcessEnv = process.env): string {
-  if (env.YCS_CREDENTIALS_FILE)
-    return join(dirname(env.YCS_CREDENTIALS_FILE), 'trusted-servers.json');
-  return join(homedir(), '.config', 'ycs', 'trusted-servers.json');
+let trustFileOverride: string | null = null;
+
+/**
+ * In-process tests only. Deliberately not reachable through environment variables or files: any
+ * variable a repository or provider launch config can set must not be able to move the trust list
+ * (finding from Codex's audit, msg_01M9Q051JT3B077CJEBV32T6JR).
+ */
+export function setTrustFileForTests(path: string | null): void {
+  trustFileOverride = path;
 }
 
-export function listTrustedServers(env: NodeJS.ProcessEnv = process.env): string[] {
-  const f = trustFile(env);
+/**
+ * The OS account's home directory from the user database (os.userInfo), not $HOME or
+ * YCS_CREDENTIALS_FILE: both are environment variables a launch configuration could set.
+ */
+export function trustFile(): string {
+  return trustFileOverride ?? join(userInfo().homedir, '.config', 'ycs', 'trusted-servers.json');
+}
+
+export function listTrustedServers(): string[] {
+  const f = trustFile();
   if (!existsSync(f)) return [];
   const parsed = JSON.parse(readFileSync(f, 'utf8')) as { servers?: unknown };
   return Array.isArray(parsed.servers)
@@ -44,8 +57,8 @@ export function listTrustedServers(env: NodeJS.ProcessEnv = process.env): string
     : [];
 }
 
-function writeTrust(servers: string[], env: NodeJS.ProcessEnv) {
-  const f = trustFile(env);
+function writeTrust(servers: string[]) {
+  const f = trustFile();
   mkdirSync(dirname(f), { recursive: true, mode: 0o700 });
   writeFileSync(f, JSON.stringify({ servers: [...new Set(servers)].sort() }, null, 2) + '\n', {
     mode: 0o600,
@@ -54,31 +67,28 @@ function writeTrust(servers: string[], env: NodeJS.ProcessEnv) {
 }
 
 /** Human action only (CLI login / trust add). Only https servers can be trusted. */
-export function trustServer(url: string, env: NodeJS.ProcessEnv = process.env): string {
+export function trustServer(url: string): string {
   const s = normalizeServer(url);
   if (isLoopback(s)) return s; // always trusted; nothing to record
   if (!s.startsWith('https://')) throw new TrustError('only https servers can be trusted');
-  writeTrust([...listTrustedServers(env), s], env);
+  writeTrust([...listTrustedServers(), s]);
   return s;
 }
 
-export function untrustServer(url: string, env: NodeJS.ProcessEnv = process.env): void {
+export function untrustServer(url: string): void {
   const s = normalizeServer(url);
-  writeTrust(
-    listTrustedServers(env).filter((x) => x !== s),
-    env,
-  );
+  writeTrust(listTrustedServers().filter((x) => x !== s));
 }
 
-export function isTrustedServer(url: string, env: NodeJS.ProcessEnv = process.env): boolean {
+export function isTrustedServer(url: string): boolean {
   const s = normalizeServer(url);
   if (isLoopback(s)) return true;
-  return s.startsWith('https://') && listTrustedServers(env).includes(s);
+  return s.startsWith('https://') && listTrustedServers().includes(s);
 }
 
-export function assertTrustedServer(url: string, env: NodeJS.ProcessEnv = process.env): string {
+export function assertTrustedServer(url: string): string {
   const s = normalizeServer(url);
-  if (!isTrustedServer(s, env))
+  if (!isTrustedServer(s))
     throw new TrustError(
       `${s} is not a trusted YCS server on this machine. A human must run ` +
         '`pnpm ycs login --server <url> …` or `pnpm ycs trust add <url>` first.',
@@ -98,7 +108,7 @@ export function agentCredential(opts: {
   env?: NodeJS.ProcessEnv;
 }): { token?: string; session?: LocalSession } {
   const env = opts.env ?? process.env;
-  const server = assertTrustedServer(opts.apiUrl, env);
+  const server = assertTrustedServer(opts.apiUrl);
   let session: LocalSession | undefined;
   if (opts.sessionFile && existsSync(opts.sessionFile)) {
     const parsed = JSON.parse(readFileSync(opts.sessionFile, 'utf8')) as LocalSession;

@@ -70,7 +70,7 @@ export async function diagnose(i: DiagnoseInput): Promise<Check[]> {
     });
   else out.push({ step: 'transport', status: 'ok', detail: loop ? 'loopback' : 'https' });
 
-  const trusted = isTrustedServer(i.apiUrl, env);
+  const trusted = isTrustedServer(i.apiUrl);
   out.push(
     trusted
       ? {

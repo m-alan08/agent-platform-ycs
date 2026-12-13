@@ -4,7 +4,7 @@
  * backend with auth required. Not a geographically distributed test (see docs/pilot.md).
  */
 import { execFile } from 'node:child_process';
-import { mkdtempSync, rmSync, statSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -175,13 +175,28 @@ describe('multi-founder pilot (isolated clients, one shared server)', () => {
     const refused = await cli('whoami');
     expect(refused.stdout + refused.stderr).toMatch(/not a trusted server on this machine/);
     expect((refused as { code?: number }).code).toBe(1);
-    // A human explicitly trusts it; plain http cannot be trusted.
-    const added = await cli('trust', 'add', 'https://ycs-host.example-tailnet.ts.net/v1/');
-    expect(added.stdout).toMatch(/Trusted https:\/\/ycs-host\.example-tailnet\.ts\.net\/v1/);
+    // Plain http cannot be trusted (refused before anything is written).
     const http = await cli('trust', 'add', 'http://ycs-host.example-tailnet.ts.net/v1');
     expect(http.stdout + http.stderr).toMatch(/only https/);
-    const list = await cli('trust', 'list', '--json');
-    expect(JSON.parse(list.stdout)).toEqual(['https://ycs-host.example-tailnet.ts.net/v1']);
+
+    // Regression (Codex audit msg_01M9Q051…): environment variables cannot move the trust list.
+    // A forged list where $HOME or YCS_CREDENTIALS_FILE point still does not authorize the host.
+    const forged = JSON.stringify({ servers: ['https://ycs-host.example-tailnet.ts.net/v1'] });
+    mkdirSync(join(home, '.config', 'ycs'), { recursive: true });
+    writeFileSync(join(home, '.config', 'ycs', 'trusted-servers.json'), forged);
+    mkdirSync(join(dir, 'creds'), { recursive: true });
+    writeFileSync(join(dir, 'creds', 'trusted-servers.json'), forged);
+    const still = await run('node', [CLI, 'whoami'], {
+      env: {
+        ...process.env,
+        HOME: home,
+        YCS_CREDENTIALS_FILE: join(dir, 'creds', 'credentials.json'),
+        YCS_SESSION_FILE: join(dir, 'session.json'),
+        YCS_API_URL: 'https://ycs-host.example-tailnet.ts.net/v1',
+        YCS_TOKEN: 'ycs_h_synthetic_dev_token_abcdefghijklmnopqrstuvwxyz',
+      },
+    }).catch((e: { stdout: string; stderr: string; code: number }) => e);
+    expect(still.stdout + still.stderr).toMatch(/not a trusted server on this machine/);
   });
 
   it('never sends credentials over plain http to a remote host', () => {

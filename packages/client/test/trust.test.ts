@@ -7,16 +7,21 @@ import {
   isTrustedServer,
   listTrustedServers,
   normalizeServer,
+  setTrustFileForTests,
   trustFile,
   trustServer,
   untrustServer,
 } from '../src/node';
 
 let dir = '';
-afterEach(() => dir && rmSync(dir, { recursive: true, force: true }));
+afterEach(() => {
+  setTrustFileForTests(null);
+  if (dir) rmSync(dir, { recursive: true, force: true });
+});
 const setup = () => {
   dir = mkdtempSync(join(tmpdir(), 'ycs-trust-'));
-  return { YCS_CREDENTIALS_FILE: join(dir, 'credentials.json') } as NodeJS.ProcessEnv;
+  setTrustFileForTests(join(dir, 'trust', 'trusted-servers.json'));
+  return {} as NodeJS.ProcessEnv;
 };
 const SERVER = 'https://ycs-host.example-tailnet.ts.net/v1';
 const AGENT = 'ycs_a_synthetic_agent_token_abcdefghijklmnopqrstuvwxyz';
@@ -24,21 +29,19 @@ const AGENT = 'ycs_a_synthetic_agent_token_abcdefghijklmnopqrstuvwxyz';
 describe('trusted servers', () => {
   it('trusts loopback implicitly and https servers only when a human recorded them', () => {
     const env = setup();
-    expect(isTrustedServer('http://127.0.0.1:4317/v1', env)).toBe(true);
-    expect(isTrustedServer(SERVER, env)).toBe(false);
-    trustServer(`${SERVER}/`, env);
-    expect(listTrustedServers(env)).toEqual([SERVER]);
-    expect(statSync(trustFile(env)).mode & 0o777).toBe(0o600);
-    expect(isTrustedServer(SERVER, env)).toBe(true);
+    expect(isTrustedServer('http://127.0.0.1:4317/v1')).toBe(true);
+    expect(isTrustedServer(SERVER)).toBe(false);
+    trustServer(`${SERVER}/`);
+    expect(listTrustedServers()).toEqual([SERVER]);
+    expect(statSync(trustFile()).mode & 0o777).toBe(0o600);
+    expect(isTrustedServer(SERVER)).toBe(true);
     // Exact match only: another host or path on the same domain is not trusted.
-    expect(isTrustedServer('https://evil.example-tailnet.ts.net/v1', env)).toBe(false);
-    expect(isTrustedServer('https://ycs-host.example-tailnet.ts.net/other', env)).toBe(false);
-    expect(() => trustServer('http://ycs-host.example-tailnet.ts.net/v1', env)).toThrow(
-      /only https/,
-    );
+    expect(isTrustedServer('https://evil.example-tailnet.ts.net/v1')).toBe(false);
+    expect(isTrustedServer('https://ycs-host.example-tailnet.ts.net/other')).toBe(false);
+    expect(() => trustServer('http://ycs-host.example-tailnet.ts.net/v1')).toThrow(/only https/);
     expect(() => normalizeServer('https://user:pw@host/v1')).toThrow(/credentials/);
-    untrustServer(SERVER, env);
-    expect(isTrustedServer(SERVER, env)).toBe(false);
+    untrustServer(SERVER);
+    expect(isTrustedServer(SERVER)).toBe(false);
   });
 
   it('gives provider processes only agent credentials, only for trusted servers', () => {
@@ -50,7 +53,7 @@ describe('trusted servers', () => {
     expect(() => agentCredential({ apiUrl: SERVER, sessionFile: session, env })).toThrow(
       /not a trusted YCS server/,
     );
-    trustServer(SERVER, env);
+    trustServer(SERVER);
     expect(agentCredential({ apiUrl: SERVER, sessionFile: session, env }).token).toBe(AGENT);
     // A session written for another server contributes nothing.
     expect(

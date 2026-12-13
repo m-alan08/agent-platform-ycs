@@ -6,7 +6,7 @@ import { addMember, createWorkspace, issueCredential, revokeCredential } from '.
 import { newId } from '@ycs/protocol';
 import { startServer } from '../../backend/test/helpers';
 import { diagnose } from '../src/diagnose';
-import { trustServer } from '../src/node';
+import { setTrustFileForTests, trustServer } from '../src/node';
 
 let s: Awaited<ReturnType<typeof startServer>> | undefined;
 let dir = '';
@@ -15,6 +15,7 @@ afterEach(async () => {
   s?.cleanup();
   s = undefined;
   if (dir) rmSync(dir, { recursive: true, force: true });
+  setTrustFileForTests(null);
 });
 const byStep = (cs: Array<{ step: string; status: string; hint?: string; detail: string }>) =>
   Object.fromEntries(cs.map((c) => [c.step, c]));
@@ -126,6 +127,7 @@ describe('ycs diagnose', () => {
   it('gives tailnet-specific hints without contacting the network', async () => {
     dir = mkdtempSync(join(tmpdir(), 'ycs-diag-'));
     const env = { YCS_CREDENTIALS_FILE: join(dir, 'credentials.json') } as NodeJS.ProcessEnv;
+    setTrustFileForTests(join(dir, 'trusted-servers.json'));
     const url = 'https://ycs-host.example-tailnet.ts.net/v1';
     // Untrusted: credentials are never sent; DNS failure points at Tailscale/MagicDNS.
     const nx = Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' });
@@ -143,7 +145,7 @@ describe('ycs diagnose', () => {
     expect(a['trusted server']!.status).toBe('fail');
     expect(a.dns!.hint).toMatch(/MagicDNS/);
     // Trusted, resolves, but TLS fails.
-    trustServer(url, env);
+    trustServer(url);
     const tls = Object.assign(new TypeError('fetch failed'), {
       cause: { code: 'ERR_TLS_CERT_ALTNAME_INVALID' },
     });
