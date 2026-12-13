@@ -117,6 +117,27 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.8.0 (additive: autonomy policies)
+
+The implement → review → fix loop runs without a human relaying steps, inside a standing policy
+the owner sets once. See [autonomy.md](autonomy.md).
+
+- `PUT /agents/:agentId/autonomy` (`SetAutonomyPolicyRequest`) and `GET` (`{ policy }`). Only a
+  person who owns both the implementing and the reviewing agent may set it; the reviewer must be
+  a different agent. `DEFAULT_PROTECTED_PATHS` (CI, Dockerfile, package manifests and lockfiles,
+  `.npmrc`) are always protected.
+- Implement runs of the implementer in the policy's repository, inside its scope, with its test,
+  requested by the implementer or its reviewer, start without per-run approval. So do review
+  runs of the reviewer requested by the implementer. Anyone else's request still waits.
+- The server continues the loop: a succeeded implement run with a passing, in-scope commit gets a
+  pinned review request; failing tests or `request_changes` get a fix run that continues from
+  the previous run branch (`baseRef`), up to `maxReviewRounds`; `approve` moves the task to
+  `completed` and tells the owner it is ready for approval. Protected paths, no commit, scope
+  violations and exhausted rounds block the task and tell the owner (`status_update` from
+  `system`).
+- Unchanged: `verified` still needs a current human approval; nothing is merged; with managed
+  runs off nothing runs.
+
 ### 1.7.2 (security fixes, no wire change)
 
 From Codex's review of 1.7.1 (rvr_01M9RWMAPWM2DPZ7BC2Z2FZF21).

@@ -40,6 +40,7 @@ import {
   notFound,
   resolveProject,
 } from '@ycs/storage';
+import { autonomyApproves, getAutonomyPolicy, policyWorkspace } from './autonomy';
 import { activeClaimForTask, activeClaims } from './claims';
 import { getTaskRecord } from './tasks';
 
@@ -305,11 +306,15 @@ export function createRun(ctx: Ctx, input: unknown): Run {
     assertNoSecrets({ instructions });
     const now = iso(ctx);
     // Untrusted requests wait for the owner. The owner, or a requester the owner pre-approved, starts at once.
-    // Repository access is always a human decision: standing policies do not cover implement or
-    // review runs; only the owner requesting it in person (or approving it) does.
+    // Repository access is a human decision: the owner requesting it in person, approving it, or
+    // (1.8.0) the owner's standing autonomy policy, which covers only its own agents, repository,
+    // scope and test. Run policies never cover implement or review runs.
     const byOwner = req.as.kind === 'human' && req.as.id === agent.developerId;
+    const byAutonomy =
+      !byOwner && mode !== 'task' && autonomyApproves(ctx, agent.id, mode, req.workspace, req.as);
     const approved =
       byOwner ||
+      byAutonomy ||
       (mode === 'task' && !!policy(ctx, agent.id)?.autoApprove.some((a) => sameActor(a, req.as)));
     const run: Run = {
       schemaVersion: 1,
@@ -342,7 +347,9 @@ export function createRun(ctx: Ctx, input: unknown): Run {
           note: approved
             ? req.as.kind === 'human' && req.as.id === agent.developerId
               ? 'requested by the owner'
-              : "pre-approved by the owner's run policy"
+              : byAutonomy
+                ? "covered by the owner's autonomy policy"
+                : "pre-approved by the owner's run policy"
             : "waiting for the owner's approval",
           by: actorKey(req.as),
         },
@@ -376,11 +383,17 @@ export function requestRunForDelegation(ctx: Ctx, m: Message): Run | null {
     agent.id,
   );
   if (open) return null;
+  // (1.8.0) Under an autonomy policy a delegation becomes an implement run in the policy's
+  // workspace. Who may start it without the owner is still decided in createRun.
+  const autonomy = getAutonomyPolicy(ctx, agent.id);
   return createRun(ctx, {
     as: m.from,
     taskId: task.id,
     agent: { kind: 'agent', id: agent.id },
     messageId: m.id,
+    ...(autonomy?.enabled && autonomy.projectId === task.projectId
+      ? { mode: 'implement' as const, workspace: policyWorkspace(autonomy) }
+      : {}),
     idempotencyKey: `delegation:${m.id}`,
     via: 'delegation',
   });

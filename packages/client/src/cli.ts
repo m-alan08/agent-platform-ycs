@@ -108,6 +108,10 @@ Managed runs (a worker executes a task with a provider on its owner's machine; d
   ycs runs [--status s] [--agent <who>]  |  ycs run show <runId>
   ycs run approve|cancel|resume <runId> [--note <text>]   (approve: the agent's owner, --as-human)
   ycs run policy --agent <who> --allow <who,who>   Owner pre-approves runs from named requesters
+  ycs run autonomy --agent <who> --reviewer <who> --repository <name> --scope a/,b.ts --test <name>
+           [--protect p/,f] [--rounds 1-5] [--off]   Owner's standing permission for the implement →
+                                        review → fix loop (never verifies, never merges)
+  ycs run autonomy --agent <who> --show
   ycs runtime consent --executor claude|codex [--revoke]   You (a person, at a terminal) allow managed
                                         runs with your own provider login on this machine
   ycs runtime status
@@ -1607,6 +1611,38 @@ async function main() {
                 ' --as-human <owner>',
             );
         });
+      }
+      if (sub === 'autonomy') {
+        const agent = await resolveWho(need('agent'));
+        if (o.show) {
+          const { policy } = await client.getAutonomyPolicy(agent.id);
+          return out(policy, () =>
+            console.log(policy ? JSON.stringify(policy, null, 2) : 'No autonomy policy.'),
+          );
+        }
+        const list = (k: string) =>
+          (str(k) ?? '')
+            .split(',')
+            .map((x) => x.trim())
+            .filter(Boolean);
+        const p = await client.setAutonomyPolicy(agent.id, {
+          as: await me(),
+          reviewer: { kind: 'agent', id: (await resolveWho(need('reviewer'))).id },
+          project: project(),
+          repository: need('repository'),
+          scope: list('scope'),
+          test: need('test'),
+          protectedPaths: list('protect'),
+          ...(str('rounds') ? { maxReviewRounds: Number(str('rounds')) } : {}),
+          enabled: !o.off,
+        });
+        return out(p, () =>
+          console.log(
+            p.enabled
+              ? `Autonomy on for ${agent.id}: implement in ${p.repository} (${p.scope.join(', ')}), test "${p.test}", reviewed by ${p.reviewer.id}, up to ${p.maxReviewRounds} fix round(s). Protected: ${p.protectedPaths.join(', ')}. Never verifies or merges.`
+              : `Autonomy off for ${agent.id}.`,
+          ),
+        );
       }
       if (sub === 'policy') {
         const agent = await resolveWho(need('agent'));

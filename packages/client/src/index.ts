@@ -12,6 +12,8 @@ import type {
   RunHeartbeatRequest,
   RunHeartbeatResponse,
   RunPolicy,
+  AutonomyPolicy,
+  SetAutonomyPolicyRequest,
   SetRunPolicyRequest,
   AckMessageRequest,
   ActivityEvent,
@@ -362,6 +364,14 @@ export class YcsClient {
     this.request<Run>('POST', `/runs/${enc(runId)}/complete`, body);
   setRunPolicy = (agentId: string, body: SetRunPolicyRequest) =>
     this.request<RunPolicy>('POST', `/agents/${enc(agentId)}/run-policy`, body);
+  /** (1.8.0) The owner's standing permission for the implement → review → fix loop. */
+  setAutonomyPolicy = (implementerId: string, body: SetAutonomyPolicyRequest) =>
+    this.request<AutonomyPolicy>('PUT', `/agents/${enc(implementerId)}/autonomy`, body);
+  getAutonomyPolicy = (implementerId: string) =>
+    this.request<{ policy: AutonomyPolicy | null }>(
+      'GET',
+      `/agents/${enc(implementerId)}/autonomy`,
+    );
   summary = (q: { project: string; for?: string; task?: string }) =>
     this.request<CoordinationSummary>('GET', `/summary${qs(q)}`);
   getReview = (reviewId: string) => this.request<ReviewDetail>('GET', `/reviews/${enc(reviewId)}`);

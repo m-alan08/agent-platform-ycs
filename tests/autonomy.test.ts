@@ -1,0 +1,302 @@
+/**
+ * Autonomous implement → review → fix loop (protocol 1.8.0) against a real backend and a real,
+ * disposable git repository, with simulated providers. After the owner sets a policy and starts
+ * one run, the agents finish the loop with no human step in between; the owner is notified only
+ * when the work is ready for approval or the loop stops.
+ */
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { YcsClient } from '../packages/client/src';
+import {
+  SimulatedExecutor,
+  allowRepository,
+  runWorker,
+  setRepoAllowlistFileForTests,
+} from '../packages/client/src/runtime';
+import { bootstrap, ref, startServer } from '../packages/backend/test/helpers';
+
+const P = 'agent-platform-ycs';
+const REPO = 'agent-platform-ycs';
+let s: Awaited<ReturnType<typeof startServer>>;
+let dir: string;
+afterEach(async () => {
+  setRepoAllowlistFileForTests(null);
+  await s?.close();
+  s?.cleanup();
+  if (dir) rmSync(dir, { recursive: true, force: true });
+});
+
+const g = (cwd: string, ...args: string[]) =>
+  execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+const BUGGY = 'exports.add = (a, b) => a - b;\n';
+const FIXED = 'exports.add = (a, b) => a + b;\n';
+const FIXED2 = '/** Sum of a and b. */\nexports.add = (a, b) => a + b;\n';
+const TEST = [
+  "const { test } = require('node:test');",
+  "const assert = require('node:assert');",
+  "const { add } = require('../src/math');",
+  "test('adds', () => assert.strictEqual(add(2, 3), 5));",
+  '',
+].join('\n');
+
+async function setup(policy: { rounds?: number; protect?: string[] } = {}) {
+  s = await startServer();
+  dir = mkdtempSync(join(tmpdir(), 'ycs-autonomy-test-'));
+  const repo = join(dir, 'demo');
+  mkdirSync(join(repo, 'src'), { recursive: true });
+  mkdirSync(join(repo, 'test'), { recursive: true });
+  g(repo, 'init', '-q', '-b', 'main');
+  g(repo, 'config', 'user.name', 'Test Owner');
+  g(repo, 'config', 'user.email', 'owner@example.test');
+  writeFileSync(join(repo, 'src', 'math.js'), BUGGY);
+  writeFileSync(join(repo, 'test', 'math.test.js'), TEST);
+  g(repo, 'add', '-A');
+  g(repo, 'commit', '-q', '-m', 'initial');
+  setRepoAllowlistFileForTests(join(dir, 'repositories.json'));
+  await allowRepository(REPO, repo, {
+    baseBranch: 'main',
+    tests: { unit: [process.execPath, '--test'] },
+  });
+  const ids = await bootstrap(s);
+  const client = new YcsClient({ baseUrl: s.url });
+  const human = ref(ids.human);
+  const claude = ref(ids.claude);
+  const codex = ref(ids.codex);
+  const reviewer = (
+    await s.call<{ agent: { id: string } }>('POST', '/agents/register', {
+      agent: {
+        agentKey: 'test:codex-reviewer',
+        provider: 'codex',
+        displayName: 'Managed reviewer',
+        origin: 'test_client',
+        capabilities: ['managed_runs'],
+      },
+      developer: { handle: 'alan', displayName: 'Alan' },
+      session: { project: P, repository: REPO, providerSessionRef: 'reviewer-1' },
+    })
+  ).data.agent;
+  const rev = { kind: 'agent' as const, id: reviewer.id };
+  const task = await client.createTask({
+    project: P,
+    as: human,
+    title: 'Fix add() in src/math.js',
+    description: 'add(2, 3) returns -1; it must return 5.',
+    acceptanceCriteria: ['test/math.test.js passes'],
+    assignee: claude,
+  });
+  await client.setAutonomyPolicy(claude.id, {
+    as: human,
+    reviewer: rev,
+    project: P,
+    repository: REPO,
+    scope: ['src/'],
+    test: 'unit',
+    protectedPaths: policy.protect ?? [],
+    maxReviewRounds: policy.rounds ?? 3,
+  });
+  const worktrees = join(dir, 'worktrees');
+  /** One worker pass: claims at most one run, as the named agent. */
+  const work = (
+    agentId: string,
+    step: ConstructorParameters<typeof SimulatedExecutor>[0][number],
+  ) =>
+    runWorker({
+      client,
+      agentId,
+      workerId: `w-${agentId}`,
+      executor: new SimulatedExecutor([step]),
+      worktreeRoot: worktrees,
+      leaseSeconds: 30,
+      exitWhenIdle: true,
+      maxRuns: 1,
+      ...(process.platform !== 'darwin' ? { sandboxTests: false } : {}),
+    });
+  const start = () =>
+    client.createRun({
+      as: human,
+      taskId: task.id,
+      agent: claude,
+      mode: 'implement',
+      workspace: { repository: REPO, scope: ['src/'], test: 'unit' },
+    });
+  const runs = () => client.listRuns({ project: P });
+  const ownerMessages = async () =>
+    (
+      await client.listMessages({ projectId: s.projectId ?? undefined, limit: 200 } as never)
+    ).filter(
+      (m: { to?: { id: string } | null; from: { kind: string } }) =>
+        m.to?.id === human.id && m.from.kind === 'system',
+    ) as Array<{ subject?: string; body: string }>;
+  return { client, human, claude, codex, rev, task, repo, work, start, runs, ownerMessages };
+}
+
+describe('autonomy policy (1.8.0)', () => {
+  it('one start, then implement → review → changes requested → fix → review → ready for approval, with no human step', async () => {
+    const x = await setup();
+    await x.start();
+    expect(
+      await x.work(x.claude.id, { ok: { writeFile: { path: 'src/math.js', content: FIXED } } }),
+    ).toMatchObject({ succeeded: 1 });
+    // The server asked the policy reviewer, and its review run needed nobody's approval.
+    let all = await x.runs();
+    const review1 = all.find((r) => r.mode === 'review')!;
+    expect(review1.status).toBe('queued');
+    expect(review1.history[0]!.note).toBe("covered by the owner's autonomy policy");
+    expect(
+      await x.work(x.rev.id, {
+        ok: {
+          review: {
+            verdict: 'request_changes',
+            summary: 'Works, but document the function.',
+            findings: [
+              { severity: 'major', summary: 'add() lacks a doc comment', file: 'src/math.js' },
+            ],
+          },
+        },
+      }),
+    ).toMatchObject({ succeeded: 1 });
+    // A fix round, continuing from the reviewed branch, again without approval.
+    all = await x.runs();
+    const fix = all.find((r) => r.mode === 'implement' && r.status === 'queued')!;
+    expect(fix.instructions).toContain('add() lacks a doc comment');
+    expect(fix.workspace!.baseRef).toMatch(/^ycs\/run_/);
+    expect(
+      await x.work(x.claude.id, { ok: { writeFile: { path: 'src/math.js', content: FIXED2 } } }),
+    ).toMatchObject({ succeeded: 1 });
+    expect(
+      await x.work(x.rev.id, {
+        ok: { review: { verdict: 'approve', summary: 'Correct and documented.', findings: [] } },
+      }),
+    ).toMatchObject({ succeeded: 1 });
+
+    all = await x.runs();
+    expect(all.filter((r) => r.mode === 'implement')).toHaveLength(2);
+    expect(all.filter((r) => r.mode === 'review')).toHaveLength(2);
+    expect(all.every((r) => r.status === 'succeeded')).toBe(true);
+    // The fix commit builds on the first one.
+    const [second, first] = all.filter((r) => r.mode === 'implement');
+    const c2 = second!.result!.workspace!.commit!;
+    expect(g(x.repo, 'merge-base', '--is-ancestor', first!.result!.workspace!.commit!, c2)).toBe(
+      '',
+    );
+    // Ready for approval, never verified, nothing merged.
+    const t = await x.client.getTask(x.task.id);
+    expect(t.task.state).toBe('completed');
+    expect(
+      (t.task as unknown as { verification: { humanApproved: boolean } }).verification
+        .humanApproved,
+    ).toBe(false);
+    expect(
+      (t.task as unknown as { verification: { latestCommit: string } }).verification.latestCommit,
+    ).toBe(c2);
+    expect(g(x.repo, 'rev-parse', 'main')).toBe(g(x.repo, 'rev-list', '--max-parents=0', 'main'));
+    const msgs = await x.ownerMessages();
+    expect(msgs.map((m) => m.subject)).toEqual([
+      'Ready for your approval: Fix add() in src/math.js',
+    ]);
+    expect(msgs[0]!.body).toContain(c2);
+  }, 60_000);
+
+  it('stops for the owner after the round limit', async () => {
+    const x = await setup({ rounds: 1 });
+    await x.start();
+    const no = {
+      ok: {
+        review: {
+          verdict: 'request_changes' as const,
+          summary: 'No.',
+          findings: [{ severity: 'major' as const, summary: 'disagree' }],
+        },
+      },
+    };
+    await x.work(x.claude.id, { ok: { writeFile: { path: 'src/math.js', content: FIXED } } });
+    await x.work(x.rev.id, no);
+    await x.work(x.claude.id, { ok: { writeFile: { path: 'src/math.js', content: FIXED2 } } });
+    await x.work(x.rev.id, no);
+    const all = await x.runs();
+    expect(all.filter((r) => r.mode === 'implement')).toHaveLength(2); // no third round
+    expect(all.some((r) => ['queued', 'awaiting_approval'].includes(r.status))).toBe(false);
+    expect((await x.client.getTask(x.task.id)).task.state).toBe('blocked');
+    const msgs = await x.ownerMessages();
+    expect(msgs).toHaveLength(1);
+    expect(msgs[0]!.subject).toMatch(/^Needs you/);
+    expect(msgs[0]!.body).toMatch(/1 round\(s\) of fixes did not settle it/);
+  }, 60_000);
+
+  it('a change touching a protected path is not sent on: the owner decides', async () => {
+    const x = await setup({ protect: ['src/secret.js'] });
+    await x.start();
+    await x.work(x.claude.id, {
+      ok: {
+        writeFiles: [
+          { path: 'src/math.js', content: FIXED },
+          { path: 'src/secret.js', content: 'x\n' },
+        ],
+      },
+    });
+    expect((await x.runs()).filter((r) => r.mode === 'review')).toHaveLength(0);
+    expect((await x.client.getTask(x.task.id)).task.state).toBe('blocked');
+    expect((await x.ownerMessages())[0]!.body).toContain('protected paths: src/secret.js');
+  }, 60_000);
+
+  it('failing tests get a fix round, not a review', async () => {
+    const x = await setup();
+    await x.start();
+    await x.work(x.claude.id, {
+      ok: { writeFile: { path: 'src/math.js', content: 'exports.add = () => 0;\n' } },
+    });
+    const all = await x.runs();
+    expect(all.filter((r) => r.mode === 'review')).toHaveLength(0);
+    const fix = all.find((r) => r.status === 'queued')!;
+    expect(fix.mode).toBe('implement');
+    expect(fix.instructions).toContain('failed');
+  }, 60_000);
+
+  it('only the owner of both agents, in person, sets a policy; other requesters still wait for approval', async () => {
+    const x = await setup();
+    // An agent cannot grant itself autonomy.
+    await expect(
+      x.client.setAutonomyPolicy(x.claude.id, {
+        as: x.claude,
+        reviewer: x.rev,
+        project: P,
+        repository: REPO,
+        scope: ['src/'],
+        test: 'unit',
+      }),
+    ).rejects.toMatchObject({ status: 403 });
+    // The reviewer must be another agent.
+    await expect(
+      x.client.setAutonomyPolicy(x.claude.id, {
+        as: x.human,
+        reviewer: x.claude,
+        project: P,
+        repository: REPO,
+        scope: ['src/'],
+        test: 'unit',
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+    // A third agent's request for the implementer is not covered: it waits for the owner.
+    const other = await x.client.createRun({
+      as: x.codex,
+      taskId: x.task.id,
+      agent: x.claude,
+      mode: 'implement',
+      workspace: { repository: REPO, scope: ['src/'], test: 'unit' },
+    });
+    expect(other.status).toBe('awaiting_approval');
+    // Outside the policy scope or with another test: not covered either.
+    const wide = await x.client.createRun({
+      as: x.rev,
+      taskId: x.task.id,
+      agent: x.claude,
+      mode: 'implement',
+      workspace: { repository: REPO, scope: ['test/'], test: 'unit' },
+      idempotencyKey: 'wide',
+    });
+    expect(wide.status).toBe('awaiting_approval');
+  }, 60_000);
+});

@@ -257,4 +257,13 @@ export const MIGRATIONS: string[] = [
     doc TEXT NOT NULL
   );
   `,
+  // (1.8.0) Standing autonomy policies, one per implementing agent.
+  `
+  CREATE TABLE autonomy_policies (
+    implementer_id TEXT PRIMARY KEY REFERENCES agents(id),
+    reviewer_id TEXT NOT NULL REFERENCES agents(id),
+    doc TEXT NOT NULL
+  );
+  CREATE INDEX autonomy_reviewer ON autonomy_policies (reviewer_id);
+  `,
 ];

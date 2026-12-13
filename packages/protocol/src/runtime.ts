@@ -313,6 +313,54 @@ export const SetRunPolicyRequest = z.object({
 });
 export type SetRunPolicyRequest = z.input<typeof SetRunPolicyRequest>;
 
+/**
+ * (1.8.0) Standing autonomy policy, set by the owner of both agents, in person. Inside it, the
+ * implement → review → fix loop runs without per-run approval: implement runs of `implementer`
+ * in `repository` within `scope` with the allowlisted `test`, and review runs of `reviewer` that
+ * the implementer requests. It never verifies anything (verification still needs a current human
+ * approval) and never merges. A change touching a protected path, failing work that has used its
+ * rounds, or a disagreement past `maxReviewRounds` stops the loop and notifies the owner.
+ */
+export const DEFAULT_PROTECTED_PATHS = [
+  '.github/',
+  '.gitlab-ci.yml',
+  'Dockerfile',
+  'package.json',
+  'package-lock.json',
+  'pnpm-lock.yaml',
+  'pnpm-workspace.yaml',
+  'yarn.lock',
+  '.npmrc',
+] as const;
+export const AutonomyPolicy = z.object({
+  implementer: z.object({ kind: z.literal('agent'), id: AgentId }),
+  reviewer: z.object({ kind: z.literal('agent'), id: AgentId }),
+  projectId: z.string().max(40),
+  repository: z.string().min(1).max(120),
+  scope: ListOf(ClaimPath, 50).min(1),
+  test: LocalName,
+  /** Paths that stop the loop: entries ending in "/" are directories, entries without "/" match
+   * that file name at any depth, others are exact paths. Always includes the defaults. */
+  protectedPaths: ListOf(ClaimPath, 100),
+  maxReviewRounds: z.number().int().min(1).max(5),
+  enabled: z.boolean(),
+  setBy: z.object({ kind: z.literal('human'), id: DeveloperId }),
+  at: Timestamp,
+});
+export type AutonomyPolicy = z.infer<typeof AutonomyPolicy>;
+export const SetAutonomyPolicyRequest = z.object({
+  as: ActorRef,
+  reviewer: z.object({ kind: z.literal('agent'), id: AgentId }),
+  project: z.string().min(2).max(64),
+  repository: z.string().min(1).max(120),
+  scope: ListOf(ClaimPath, 50).min(1),
+  test: LocalName,
+  protectedPaths: ListOf(ClaimPath, 90).default([]),
+  maxReviewRounds: z.number().int().min(1).max(5).default(3),
+  enabled: z.boolean().default(true),
+});
+export type SetAutonomyPolicyRequest = z.input<typeof SetAutonomyPolicyRequest>;
+
 export const ClaimRunResponse = z.object({ run: Run.nullable() });
 export type ClaimRunResponse = z.infer<typeof ClaimRunResponse>;
 export const RunHeartbeatResponse = z.object({
@@ -329,6 +377,7 @@ export const RUN_ROUTES = {
   cancel: 'POST /runs/:runId/cancel',
   resume: 'POST /runs/:runId/resume',
   claim: 'POST /runs/claim',
+  autonomy: 'PUT|GET /agents/:agentId/autonomy',
   heartbeat: 'POST /runs/:runId/heartbeat',
   complete: 'POST /runs/:runId/complete',
   policy: 'POST /agents/:agentId/run-policy',

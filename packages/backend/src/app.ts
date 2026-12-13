@@ -1,11 +1,18 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { buildSummary } from './services/summary';
 import {
+  afterImplementRun,
+  afterReviewResult,
+  getAutonomyPolicy,
+  setAutonomyPolicy,
+} from './services/autonomy';
+import {
   approveRun,
   cancelRun,
   claimRun,
   completeRun,
   createRun,
+  getRunRecord,
   getRun,
   heartbeatRun,
   listRuns,
@@ -446,7 +453,17 @@ export function createApp(opts: AppOptions) {
   route(
     'POST',
     '/reviews/:reviewId/results',
-    ({ params, body }) => submitReviewResult(ctx, params.reviewId!, body),
+    ({ params, body }) => {
+      const result = submitReviewResult(ctx, params.reviewId!, body);
+      if (runsOn)
+        try {
+          afterReviewResult(ctx, getReview(ctx, params.reviewId!), result);
+        } catch (e) {
+          if (!(e instanceof AppError)) throw e;
+          console.warn(`[ycs] autonomy: ${e.message}`);
+        }
+      return result;
+    },
     201,
   );
   route('POST', '/reviews/:reviewId/cancel', ({ params, body }) =>
@@ -481,10 +498,23 @@ export function createApp(opts: AppOptions) {
     '/runs/:runId/heartbeat',
     ({ params, body }) => (runsAllowed(), heartbeatRun(ctx, params.runId!, body)),
   );
-  route(
-    'POST',
-    '/runs/:runId/complete',
-    ({ params, body }) => (runsAllowed(), completeRun(ctx, params.runId!, body)),
+  route('POST', '/runs/:runId/complete', ({ params, body }) => {
+    runsAllowed();
+    const run = completeRun(ctx, params.runId!, body);
+    // (1.8.0) The loop's next step; a step that cannot be requested leaves the run as it is.
+    try {
+      afterImplementRun(ctx, getRunRecord(ctx, run.id));
+    } catch (e) {
+      if (!(e instanceof AppError)) throw e;
+      console.warn(`[ycs] autonomy: ${e.message}`);
+    }
+    return run;
+  });
+  route('GET', '/agents/:agentId/autonomy', ({ params }) => ({
+    policy: getAutonomyPolicy(ctx, params.agentId!),
+  }));
+  route('PUT', '/agents/:agentId/autonomy', ({ params, body }) =>
+    setAutonomyPolicy(ctx, params.agentId!, body),
   );
   route('POST', '/agents/:agentId/run-policy', ({ params, body }) =>
     setRunPolicy(ctx, params.agentId!, body),
