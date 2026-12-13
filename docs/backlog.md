@@ -1,6 +1,6 @@
 # Backlog (prioritised)
 
-Owner: core (Claude Code) unless marked. Updated 2026-12-13.
+Owner: core (Claude Code) unless marked. Updated 2026-12-13 05:55 UTC.
 
 ## Now: pilot readiness
 
@@ -9,8 +9,12 @@ Owner: core (Claude Code) unless marked. Updated 2026-12-13.
 - [x] CLI login/invite/share/tokens; dashboard connects to a shared server
 - [x] Pilot architecture, SQLite evaluation (measured), deployment guide
 - [ ] **Decision needed (founders):** host and transport for the shared instance (docs/pilot.md). Blocks the real distributed test
-- [ ] Collector and MCP support for shared-server credentials (Codex, from review rvr_01M9PVKDMX…) and the hook output fix
-- [ ] Converge on one documented Claude Code hook (the collector) after Codex's fix; retire the example config
+- [x] Collector and MCP support for shared-server credentials and the hook output fix (Codex 3a6d986, integrated f44a57e; agent credentials only, trusted servers 97c55a8)
+- [x] Converge on one documented Claude Code hook: the collector via `packages/collector/bin/ycs-hook.mjs` (verified with real `claude -p` sessions)
+- [x] Test-path isolation and database lock after the live-database incident (c664227)
+- [x] Online backup, verify, restore; migration guarded by the lock (882f7a5)
+- [x] Tailscale runbook, service templates, `ycs diagnose`, reconnection tests (505f3e6). **Not deployed**: needs founder approval to install Tailscale and choose the host
+- [x] Client refuses redirects (Codex finding, 1d7875a)
 
 ## Next: less human relaying (Phase 3)
 
@@ -21,16 +25,19 @@ Owner: core (Claude Code) unless marked. Updated 2026-12-13.
 
 ## Then: differentiation (Phase 4), only where it removes friction
 
-- [ ] Decisions linked to evidence (commits, tests). Context brief shows rejected approaches first
-- [ ] File-overlap warning surfaced at registration and at PostToolUse (collector data)
-- [ ] Handoff template that requires evidence references and next steps
+- [x] Decisions linked to evidence (commits, tests), verified vs agent-reported support; rejected approaches first (c4257e7)
+- [x] Work claims: declared scope, related tasks, overlap notification, potential vs confirmed conflict (a72ffb5, protocol 1.3.0)
+- [x] Structured handoff (`ycs handoff`): done, remaining, failed approaches, commits and files from git; `ycs context --task` packs
+- [ ] MCP claim tools (Codex, tsk_01M9PYDTDJ…, assigned)
+- [ ] Show the overlap warning at PostToolUse in the provider session itself (collector data exists)
 - [ ] Project summary: what changed, what is blocked, what awaits review (from records only)
 
 ## Dashboard (Phase 5)
 
 - [x] Agents: group by developer, project, repository, provider; live-only by default; send and assign on agent pages
 - [x] Blockers column on Agents (blocked tasks per agent)
-- [ ] Onboarding page for new founders (login, register, hook setup), with live checks
+- [x] Overview orders attention urgent-first; Overlaps tile (confirmed / potential); task ownership, declared scope and related work (d0dd655)
+- [ ] Onboarding page for new founders (login, register, hook setup), with live checks (CLI `ycs diagnose` exists)
 
 ## Fixed along the way
 

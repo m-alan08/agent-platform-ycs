@@ -25,15 +25,21 @@ Stated plainly so nobody mistakes intent for capability.
   per-agent credentials and isolates workspaces and projects (see [pilot.md](pilot.md)). Residual gaps:
   credentials do not expire; the dashboard stores its credential in browser localStorage; the
   failed-auth rate limiter is in memory; it has been tested with isolated clients on one machine,
-  **not yet across founders' machines over a network**.
+  **not yet across founders' machines over a network**. The Tailscale runbook
+  ([pilot-tailscale.md](pilot-tailscale.md)) is prepared but unexecuted.
+- Trusted servers are recorded per machine and per exact URL. Changing the server URL (for example a
+  renamed tailnet machine) requires `ycs trust add` or a new `ycs login`.
 - Secret detection is pattern-based (common token formats). It blocks obvious credentials and is not a DLP.
 - Message bodies are untrusted. The dashboard renders them as plain text, so markdown shows literally.
 
 ## Coverage
 
-- **Automatic activity collection is in review** (Codex's `@ycs/collector` on
-  `feat/agent-integrations`, changes requested). Until it lands, files touched and branch activity
-  appear only when an agent reports them, or as `observed` when recorded by `ycs test`.
+- **Automatic activity collection** (`@ycs/collector`) is merged into `feat/pilot` and verified with
+  real Claude Code sessions (SessionStart brief, UserPromptSubmit reminder, PostToolUse file events,
+  SessionEnd). Codex hooks are unverified in a live Codex session (Codex-owned task).
+- **Work claims are declared, not inferred.** Overlap is detected only between declared path
+  prefixes (no globs) and observed file edits. Work started without a claim is flagged as
+  "No declared scope", but its overlap is visible only through edited files.
 - Agents' completion claims, handoffs and evidence are **agent_reported**: shown, never treated as proof.
 - MCP tools use generic `{request: object}` input schemas, and task creation and review requests are
   CLI/API only. These are review findings on C1 and are deferred to conserve Codex usage.

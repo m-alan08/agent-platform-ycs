@@ -38,10 +38,26 @@ variables, credentials, data from repositories outside explicitly created projec
 - **Untrusted messages:** agents must treat message content as data. A task assignment is a
   request, not authorization. Privileged/destructive/external actions need human approval.
 - **Truthful state:** delivery, verification and provenance are never upgraded without evidence.
+- **Trusted servers:** a credential is sent only to loopback or to an https server whose exact URL
+  the human recorded on that machine (`ycs login --server`, `ycs trust add`;
+  `~/.config/ycs/trusted-servers.json`, 0600). Environment variables and project files cannot add
+  trust, so a poisoned `YCS_API_URL` cannot exfiltrate a token. The client refuses HTTP redirects.
+- **Agent credentials only for provider processes:** hooks (collector) and the MCP server load only
+  `ycs_a_` agent credentials from a 0600 session file whose server matches, never the developer
+  credential, so an agent cannot act as its human.
+- **Database safeguards:** unknown `YCS_*` variables are rejected with a did-you-mean hint (the
+  root cause of the earlier test-server incident was a silently ignored `YCS_DB_PATH`). Test and
+  scratch processes (`YCS_ISOLATED=1`, vitest, `NODE_ENV=test`) must name a `YCS_DB` outside
+  `<repo>/data/`. Each database has an exclusive lock file, so a second backend on the same file
+  refuses to start, and restore and migration refuse while the live backend holds it.
+- **Behind a proxy:** forwarding headers are ignored unless `YCS_TRUST_PROXY=1`, and then only from
+  a loopback peer (the local TLS proxy).
 
 ## Known gaps (v0.1)
 
 - Local mode: no authentication; `as` is trusted. (Shared-server mode binds `as` to the credential.)
+- Work claims are advisory: they make overlap visible and notify the other owner; they never lock
+  files or block a write.
 - "observed" provenance is asserted by the submitting adapter, not cryptographically proven.
 - Secret patterns are heuristic; the allowlist schema is the primary control.
 - SQLite file is unencrypted at rest (`data/`, gitignored).
