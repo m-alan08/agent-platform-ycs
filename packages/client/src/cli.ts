@@ -1290,8 +1290,9 @@ async function main() {
           verdict: need('verdict') as 'approve',
           summary: need('summary'),
           // --findings "major:src/a.ts:12:Missing auth check;nit:Rename x"
+          // Split only where the next finding starts with a severity, so text may contain ";".
           findings: (str('findings') ?? '')
-            .split(';')
+            .split(/;(?=\s*(?:blocker|major|minor|nit):)/)
             .map((x) => x.trim())
             .filter(Boolean)
             .map((x) => {
