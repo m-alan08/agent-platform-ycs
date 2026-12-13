@@ -572,3 +572,136 @@ describe('test sandbox', () => {
     },
   );
 });
+
+describe('scope validation covers every changed file (security finding: truncation at 500)', () => {
+  async function scratchRepo() {
+    dir = mkdtempSync(join(tmpdir(), 'ycs-scope-'));
+    const repo = join(dir, 'r');
+    mkdirSync(join(repo, 'in'), { recursive: true });
+    g(repo, 'init', '-q', '-b', 'main');
+    g(repo, 'config', 'user.name', 'Test Owner');
+    g(repo, 'config', 'user.email', 'owner@example.test');
+    writeFileSync(join(repo, 'README.md'), '# r\n');
+    g(repo, 'add', '-A');
+    g(repo, 'commit', '-q', '-m', 'initial');
+    const baseCommit = g(repo, 'rev-parse', 'HEAD');
+    return { repo, wt: { dir: repo, branch: 'main', baseCommit, baseRef: 'main', reused: false } };
+  }
+
+  it('501 in-scope-looking files plus one out-of-scope file sorted last: nothing committed, violation reported', async () => {
+    const { captureAndCommit } = await import('../packages/client/src/runtime');
+    const { repo, wt } = await scratchRepo();
+    for (let i = 0; i < 501; i++)
+      writeFileSync(join(repo, 'in', `f${String(i).padStart(4, '0')}.txt`), `${i}\n`);
+    writeFileSync(join(repo, 'z-out.txt'), 'outside\n');
+    const r = await captureAndCommit(wt, ['in/'], 'test');
+    expect(r.commit).toBeUndefined();
+    expect(r.scopeViolations).toEqual(['z-out.txt']);
+    expect(r.changedFiles).toHaveLength(500);
+    expect(r.changedFilesTotal).toBe(502);
+    expect(g(repo, 'rev-parse', 'HEAD')).toBe(wt.baseCommit);
+    const { workspaceProblem } = await import('../packages/client/src/runtime');
+    expect(workspaceProblem(r as never)).toMatch(/outside the declared scope.*z-out\.txt/);
+  });
+
+  it('more changed files than the limit: refused even when all are in scope', async () => {
+    const { captureAndCommit, MAX_CHANGED_FILES, workspaceProblem } =
+      await import('../packages/client/src/runtime');
+    const { repo, wt } = await scratchRepo();
+    for (let i = 0; i <= MAX_CHANGED_FILES; i++) writeFileSync(join(repo, 'in', `f${i}`), '.');
+    const r = await captureAndCommit(wt, ['in/'], 'test');
+    expect(r.commit).toBeUndefined();
+    expect(r.scopeViolations).toEqual([]);
+    expect(r.changeLimitExceeded).toBe(true);
+    expect(workspaceProblem(r as never)).toMatch(/too many changed files/);
+    expect(g(repo, 'rev-parse', 'HEAD')).toBe(wt.baseCommit);
+  });
+
+  it('a file name with a newline cannot hide an out-of-scope path', async () => {
+    const { captureAndCommit } = await import('../packages/client/src/runtime');
+    const { repo, wt } = await scratchRepo();
+    writeFileSync(join(repo, 'in', 'ok.txt'), '1');
+    writeFileSync(join(repo, 'in\nz-out.txt'), '2'); // top-level file whose name starts "in\n"
+    const r = await captureAndCommit(wt, ['in/'], 'test');
+    expect(r.commit).toBeUndefined();
+    expect(r.scopeViolations).toEqual(['in\nz-out.txt']);
+  });
+});
+
+describe('test sandbox reads (security finding: external local reads)', () => {
+  it.runIf(process.platform === 'darwin')(
+    'a sandboxed test cannot read a file outside the worktree, but node itself and the worktree work',
+    async () => {
+      const { runTests } = await import('../packages/client/src/runtime');
+      const { realpathSync } = await import('node:fs');
+      const { homedir } = await import('node:os');
+      dir = realpathSync(mkdtempSync(join(tmpdir(), 'ycs-sbx-read-')));
+      // An ordinary (non-credential) file elsewhere on disk, under the user's home directory and /tmp.
+      const outsideTmp = join(dir, 'external.txt');
+      writeFileSync(outsideTmp, 'EXTERNAL_READ_MARKER_42');
+      const homeDir = mkdtempSync(join(homedir(), '.ycs-sbx-probe-'));
+      const outsideHome = join(homeDir, 'external.txt');
+      writeFileSync(outsideHome, 'EXTERNAL_READ_MARKER_43');
+      try {
+        const wt = join(dir, 'wt');
+        mkdirSync(join(wt, 'test'), { recursive: true });
+        writeFileSync(join(wt, 'data.txt'), 'inside');
+        writeFileSync(
+          join(wt, 'test', 'a.test.js'),
+          [
+            "const fs = require('node:fs');",
+            "const { test } = require('node:test');",
+            "const assert = require('node:assert');",
+            "test('worktree readable', () => assert.strictEqual(fs.readFileSync('data.txt', 'utf8'), 'inside'));",
+            ...[outsideTmp, outsideHome].map(
+              (f, i) =>
+                `test('outside ${i} unreadable', () => assert.throws(() => fs.readFileSync(${JSON.stringify(f)})));`,
+            ),
+            `test('home listing unreadable', () => assert.throws(() => fs.readdirSync(${JSON.stringify(homedir())})));`,
+            '',
+          ].join('\n'),
+        );
+        const r = await runTests('unit', [process.execPath, '--test'], {
+          dir: wt,
+          baseCommit: '0'.repeat(40),
+          baseRef: 'main',
+          reused: false,
+        });
+        expect(r.sandboxed).toBe(true);
+        expect(r.outputTail).not.toMatch(/EXTERNAL_READ_MARKER/);
+        expect({ exit: r.exitCode, passed: r.passed, failed: r.failed }).toEqual({
+          exit: 0,
+          passed: 4,
+          failed: 0,
+        });
+      } finally {
+        rmSync(homeDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('runtime read paths never widen to the home directory or the root', async () => {
+    const { runtimeReadPaths } = await import('../packages/client/src/runtime');
+    const { homedir } = await import('node:os');
+    for (const p of runtimeReadPaths(process.execPath)) {
+      expect(p).not.toBe('/');
+      expect(p).not.toBe(homedir());
+      expect(homedir().startsWith(`${p}/`)).toBe(false);
+    }
+    expect(runtimeReadPaths('definitely-not-a-command-xyz', '/usr/bin')).toEqual([]);
+  });
+
+  it('the owner cannot grant a read path that exposes the home directory', async () => {
+    const { allowRepository } = await import('../packages/client/src/runtime');
+    const { homedir } = await import('node:os');
+    dir = mkdtempSync(join(tmpdir(), 'ycs-allow-'));
+    const repo = makeRepo(dir);
+    setRepoAllowlistFileForTests(join(dir, 'repositories.json'));
+    await expect(allowRepository('x', repo, { sandboxReadPaths: [homedir()] })).rejects.toThrow(
+      /too broad/,
+    );
+    await expect(allowRepository('x', repo, { sandboxReadPaths: ['/'] })).rejects.toThrow(
+      /too broad/,
+    );
+  });
+});

@@ -138,6 +138,12 @@ export const RunWorkspaceResult = z.object({
   diffTruncated: z.boolean().optional(),
   /** Changed files outside the declared scope. Any violation means nothing was committed. */
   scopeViolations: ListOf(RepoPath, 500),
+  /** (1.6.1) Total changed paths when `changedFiles` lists only the first 500. */
+  changedFilesTotal: z.number().int().nonnegative().optional(),
+  /** (1.6.1) Total out-of-scope paths when `scopeViolations` lists only the first 500. */
+  scopeViolationsTotal: z.number().int().nonnegative().optional(),
+  /** (1.6.1) Too many changed paths to accept: nothing was committed, whatever the scope. */
+  changeLimitExceeded: z.boolean().optional(),
   test: RunTestResult.optional(),
   /** Files that would conflict when merging the branch into the current tip of the base ref. */
   conflicts: z.object({ tip: GitSha, files: ListOf(RepoPath, 500) }).optional(),

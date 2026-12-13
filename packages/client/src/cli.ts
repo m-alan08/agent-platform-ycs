@@ -205,6 +205,7 @@ const { values: o, positionals: pos } = parseArgs({
     repository: { type: 'string' },
     scope: { type: 'string' },
     test: { type: 'string', multiple: true },
+    read: { type: 'string', multiple: true },
     'worktree-root': { type: 'string' },
     'no-sandbox-tests': { type: 'boolean' },
     force: { type: 'boolean' },
@@ -1654,7 +1655,7 @@ async function main() {
         const path = pos[3];
         if (!arg || !path)
           fail(
-            'usage: ycs repo allow <repository-name> <absolute-path> [--base main] [--test name="cmd args"]...',
+            'usage: ycs repo allow <repository-name> <absolute-path> [--base main] [--test name="cmd args"]... [--read <abs-path>]...',
           );
         // Repository access and the commands the worker may run are a person's decision.
         if (!process.stdin.isTTY || !process.stdout.isTTY)
@@ -1679,6 +1680,11 @@ async function main() {
                 .map(([k, v]) => `${k} = ${v.join(' ')}`)
                 .join('; ') || 'none'
             };`,
+            `- tests may read only the worktree, system locations, their runtime's install directory${
+              ((o.read as string[] | undefined) ?? []).length
+                ? ` and: ${((o.read as string[] | undefined) ?? []).join(', ')}`
+                : ''
+            };`,
             '- every run still needs your approval as the agent owner.',
           ].join('\n'),
         );
@@ -1690,6 +1696,9 @@ async function main() {
         const e = await R.allowRepository(arg, path, {
           ...(str('base') ? { baseBranch: str('base')! } : {}),
           tests,
+          ...((o.read as string[] | undefined)?.length
+            ? { sandboxReadPaths: o.read as string[] }
+            : {}),
         });
         return console.log(`Allowlisted ${arg} → ${e.path} (${R.repoAllowlistFile()})`);
       }

@@ -116,6 +116,18 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.6.1 (additive, security fix)
+
+- `RunWorkspaceResult` gains optional `changedFilesTotal`, `scopeViolationsTotal` and
+  `changeLimitExceeded`. The worker now validates scope over every staged path (previously only
+  the first 500 were checked, so an out-of-scope file sorting after them could be committed:
+  Codex's finding). `changedFiles` and `scopeViolations` stay capped at 500 for display; the
+  totals say when they were capped. More than 2000 changed paths are refused outright.
+- Sandboxed tests on macOS now read deny-by-default: the worktree, a private temp directory,
+  system locations, the test runtime's install directory and owner-granted paths
+  (`ycs repo allow --read <abs-path>`). Previously any non-credential local file was readable
+  (Codex's second finding). No wire change.
+
 ### 1.6.0 (additive)
 
 Repository-aware runs. `Run.mode` (`task` when absent, `implement`, `review`) and `Run.workspace`

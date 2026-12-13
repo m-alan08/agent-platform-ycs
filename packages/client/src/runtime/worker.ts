@@ -286,6 +286,7 @@ async function processRun(
                 signal: ac.signal,
                 ...(o.testTimeoutMs ? { timeoutMs: o.testTimeoutMs } : {}),
                 ...(o.sandboxTests === false ? { sandbox: false } : {}),
+                ...(entry.sandboxReadPaths ? { readPaths: entry.sandboxReadPaths } : {}),
               })
             : undefined;
         const conflicts = captured.commit
@@ -606,7 +607,9 @@ async function applySideEffects(
 /** Why the worker will not let an implement run count as completed. */
 export function workspaceProblem(w: RunWorkspaceResult): string | undefined {
   if (w.scopeViolations.length)
-    return `changes outside the declared scope (nothing committed): ${w.scopeViolations.slice(0, 5).join(', ')}`;
+    return `changes outside the declared scope (nothing committed): ${w.scopeViolations.slice(0, 5).join(', ')}${(w.scopeViolationsTotal ?? w.scopeViolations.length) > 5 ? ` and ${(w.scopeViolationsTotal ?? w.scopeViolations.length) - 5} more` : ''}`;
+  if (w.changeLimitExceeded)
+    return `too many changed files to accept (${w.changedFilesTotal ?? w.changedFiles.length}; nothing committed)`;
   if (!w.commit || w.commit === w.baseCommit) return 'no changes were made';
   if (w.test && w.test.exitCode !== 0)
     return `tests "${w.test.name}" failed (exit ${w.test.exitCode}${w.test.timedOut ? ', timed out' : ''})`;
@@ -620,7 +623,8 @@ function workspaceReport(w: RunWorkspaceResult): string {
   return [
     'Observed by the worker:',
     `- branch ${w.branch ?? '(none)'}; base ${w.baseCommit.slice(0, 10)}; commit ${w.commit ? w.commit.slice(0, 10) : 'none'} (local, not pushed)`,
-    `- changed files: ${w.changedFiles.join(', ') || 'none'}`,
+    `- changed files: ${w.changedFiles.join(', ') || 'none'}${w.changedFilesTotal ? ` (first ${w.changedFiles.length} of ${w.changedFilesTotal})` : ''}`,
+    w.changeLimitExceeded ? '- REFUSED: too many changed files; nothing committed' : '',
     w.scopeViolations.length
       ? `- OUT OF SCOPE: ${w.scopeViolations.join(', ')}`
       : '- all changes within the declared scope',

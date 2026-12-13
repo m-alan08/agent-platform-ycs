@@ -22,6 +22,8 @@ export interface AllowedRepository {
   baseBranch: string;
   /** name -> argv (no shell). */
   tests: Record<string, string[]>;
+  /** Extra absolute paths sandboxed tests may read (e.g. a package store), granted by the owner. */
+  sandboxReadPaths?: string[];
   addedAt: string;
   addedBy: string;
 }
@@ -64,7 +66,7 @@ const NAME = /^[a-z0-9][a-z0-9._-]{0,39}$/;
 export async function allowRepository(
   name: string,
   path: string,
-  o: { baseBranch?: string; tests?: Record<string, string[]> } = {},
+  o: { baseBranch?: string; tests?: Record<string, string[]>; sandboxReadPaths?: string[] } = {},
 ): Promise<AllowedRepository> {
   if (!name || name.length > 120) throw new Error('repository name required');
   if (!isAbsolute(path)) throw new Error('give an absolute path');
@@ -75,6 +77,12 @@ export async function allowRepository(
     if (!NAME.test(t)) throw new Error(`test name "${t}": use a short lowercase name`);
     if (!argv.length) throw new Error(`test "${t}" has no command`);
   }
+  const home = userInfo().homedir;
+  for (const r of o.sandboxReadPaths ?? []) {
+    if (!isAbsolute(r)) throw new Error(`--read ${r}: give an absolute path`);
+    if (r === '/' || r === home || home.startsWith(`${r.replace(/\/$/, '')}/`))
+      throw new Error(`--read ${r}: too broad (it would expose your home directory)`);
+  }
   const baseBranch = o.baseBranch ?? 'main';
   await git(['rev-parse', '--verify', `${baseBranch}^{commit}`], real);
   const d = loadAllowlist();
@@ -82,6 +90,7 @@ export async function allowRepository(
     path: real,
     baseBranch,
     tests: o.tests ?? {},
+    ...(o.sandboxReadPaths?.length ? { sandboxReadPaths: o.sandboxReadPaths } : {}),
     addedAt: new Date().toISOString(),
     addedBy: userInfo().username,
   };
@@ -231,6 +240,10 @@ export async function checkoutStatus(repoPath: string): Promise<string> {
 }
 
 const DIFF_MAX = 100_000;
+/** Paths listed in a result (the protocol's bound). Validation always covers every path. */
+const REPORT_MAX_FILES = 500;
+/** Above this many changed paths a run's change is refused outright, in scope or not. */
+export const MAX_CHANGED_FILES = 2000;
 
 /**
  * Stage everything in the worktree, check the scope, and commit if (and only if) every changed file
@@ -242,16 +255,22 @@ export async function captureAndCommit(
   message: string,
 ): Promise<Omit<RunWorkspaceResult, 'test' | 'conflicts' | 'mainCheckoutChanged' | 'evidenceIds'>> {
   await git(['add', '-A'], wt.dir);
-  const changedFiles = (
-    await git(['diff', '--cached', '--name-only', '--no-renames', wt.baseCommit], wt.dir)
+  // Validate the complete list of staged paths: `git commit` commits all of them, so the scope check
+  // must see all of them. -z keeps unusual file names (quotes, newlines) intact. Only the report is
+  // capped, after validation.
+  const allChanged = (
+    await git(['diff', '--cached', '--name-only', '--no-renames', '-z', wt.baseCommit], wt.dir)
   )
-    .split('\n')
-    .filter(Boolean)
-    .slice(0, 500);
-  const scopeViolations = changedFiles.filter((f) => !inScope(f, scope));
+    .split('\0')
+    .filter(Boolean);
+  const allViolations = allChanged.filter((f) => !inScope(f, scope));
+  // Fail closed on an unreviewable change set, even when every path is in scope.
+  const changeLimitExceeded = allChanged.length > MAX_CHANGED_FILES;
+  const changedFiles = allChanged.slice(0, REPORT_MAX_FILES);
+  const scopeViolations = allViolations.slice(0, REPORT_MAX_FILES);
   let commit: string | undefined;
   const head = (await git(['rev-parse', 'HEAD'], wt.dir)).trim();
-  if (changedFiles.length && !scopeViolations.length) {
+  if (allChanged.length && !allViolations.length && !changeLimitExceeded) {
     const staged =
       (await git(['diff', '--cached', '--name-only', 'HEAD'], wt.dir)).trim().length > 0;
     if (staged) await git(['commit', '-q', '--no-verify', '-m', message], wt.dir);
@@ -272,6 +291,11 @@ export async function captureAndCommit(
     ...(full ? { diff: full.slice(0, DIFF_MAX) } : {}),
     ...(full.length > DIFF_MAX ? { diffTruncated: true } : {}),
     scopeViolations,
+    ...(allChanged.length > changedFiles.length ? { changedFilesTotal: allChanged.length } : {}),
+    ...(allViolations.length > scopeViolations.length
+      ? { scopeViolationsTotal: allViolations.length }
+      : {}),
+    ...(changeLimitExceeded ? { changeLimitExceeded: true } : {}),
   };
 }
 
@@ -326,8 +350,66 @@ function ancestors(p: string): string[] {
   return out;
 }
 
-/** macOS seatbelt profile: no network, writes only to the worktree and a private temp dir. */
-export function sandboxProfile(worktree: string, tmp: string): string {
+/** System locations every test runtime needs to read (binaries, libraries, configuration). */
+const SYSTEM_READ_PATHS = [
+  '/usr',
+  '/bin',
+  '/sbin',
+  '/System',
+  '/Library',
+  '/private/etc',
+  '/etc',
+  '/dev',
+  '/opt/homebrew',
+  '/private/var/db/timezone',
+  '/var/db/timezone',
+  '/private/var/select',
+  '/var/select',
+  '/private/var/db/xcode_select_link',
+];
+
+/**
+ * The install prefix of the test command's executable (e.g. ~/.local/node for
+ * ~/.local/node/bin/node), so a runtime outside the system directories can load its own files.
+ * Refused when it would expose the home directory or the root: then only the binary's own
+ * directory is readable.
+ */
+export function runtimeReadPaths(executable: string, pathEnv = process.env.PATH ?? ''): string[] {
+  let bin = executable;
+  if (!isAbsolute(bin)) {
+    const found = pathEnv
+      .split(':')
+      .filter(Boolean)
+      .map((d) => join(d, executable))
+      .find((c) => existsSync(c));
+    if (!found) return [];
+    bin = found;
+  }
+  let real: string;
+  try {
+    real = realpathSync(bin);
+  } catch {
+    return [];
+  }
+  const binDir = dirname(real);
+  const prefix = dirname(binDir);
+  const home = userInfo().homedir;
+  const tooBroad = (p: string) => p === '/' || p === home || home.startsWith(`${p}/`);
+  if (SYSTEM_READ_PATHS.some((s) => real.startsWith(`${s}/`))) return [];
+  return tooBroad(prefix) ? (tooBroad(binDir) ? [] : [binDir]) : [prefix];
+}
+
+/**
+ * macOS seatbelt profile: no network; writes only to the worktree and a private temp dir; reads
+ * denied by default, allowed only for the worktree, the temp dir, system locations and the given
+ * runtime paths. Credential locations stay denied even when an allowed path contains them.
+ */
+export function sandboxProfile(
+  worktree: string,
+  tmp: string,
+  readPaths: readonly string[] = [],
+): string {
+  const subpaths = (ps: readonly string[]) => ps.map((p) => `(subpath ${q(p)})`).join(' ');
   return [
     '(version 1)',
     '(allow default)',
@@ -335,9 +417,12 @@ export function sandboxProfile(worktree: string, tmp: string): string {
     '(allow network* (local unix))',
     '(deny file-write*)',
     `(allow file-write* (subpath ${q(worktree)}) (subpath ${q(tmp)}) (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/"))`,
-    `(deny file-read* ${secretPaths()
-      .map((p) => `(subpath ${q(p)})`)
-      .join(' ')} ${secretFiles()
+    // Deny by default: a test (or a script it runs) can read nothing outside the allowances below.
+    '(deny file-read*)',
+    '(allow file-read* (literal "/"))',
+    `(allow file-read* ${subpaths([...SYSTEM_READ_PATHS, ...readPaths])})`,
+    // Defense in depth: credential locations stay unreadable even inside an allowed path.
+    `(deny file-read* ${subpaths(secretPaths())} ${secretFiles()
       .map((f) => `(literal ${q(f)})`)
       .join(' ')})`,
     // Last matching rule wins: the worktree and temp dir stay readable even when they lie under a
@@ -371,19 +456,29 @@ export async function runTests(
   name: string,
   argv: string[],
   wt: Worktree,
-  o: { signal?: AbortSignal; timeoutMs?: number; sandbox?: boolean } = {},
+  o: { signal?: AbortSignal; timeoutMs?: number; sandbox?: boolean; readPaths?: string[] } = {},
 ): Promise<RunTestResult> {
   const tmp = realpathSync(tmpdir());
   const privateTmp = join(tmp, `ycs-test-${Date.now()}-${process.pid}`);
   mkdirSync(privateTmp, { recursive: true });
   const dir = realpathSync(wt.dir);
+  const env = { ...providerEnv(), CI: '1', TMPDIR: privateTmp, NO_COLOR: '1', FORCE_COLOR: '0' };
   const useSandbox =
     (o.sandbox ?? true) && process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec');
   const [cmd, args] = useSandbox
-    ? ['/usr/bin/sandbox-exec', ['-p', sandboxProfile(dir, privateTmp), ...argv]]
+    ? [
+        '/usr/bin/sandbox-exec',
+        [
+          '-p',
+          sandboxProfile(dir, privateTmp, [
+            ...runtimeReadPaths(argv[0]!, (env as NodeJS.ProcessEnv).PATH),
+            ...(o.readPaths ?? []),
+          ]),
+          ...argv,
+        ],
+      ]
     : [argv[0]!, argv.slice(1)];
   const started = Date.now();
-  const env = { ...providerEnv(), CI: '1', TMPDIR: privateTmp, NO_COLOR: '1', FORCE_COLOR: '0' };
   const res = await new Promise<{ code: number; out: string; timedOut: boolean }>((resolve) => {
     const child = spawn(cmd, args, { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
