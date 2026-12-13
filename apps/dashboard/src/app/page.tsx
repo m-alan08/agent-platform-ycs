@@ -17,14 +17,16 @@ function Stat({
   value,
   tone,
   href,
+  title,
 }: {
   label: string;
   value: number | string;
   tone?: 'bad' | 'warn';
   href: string;
+  title?: string;
 }) {
   return (
-    <Link href={href} className="group flex-1 px-5 py-3.5 hover:bg-raised/50">
+    <Link href={href} title={title} className="group flex-1 px-5 py-3.5 hover:bg-raised/50">
       <div className="text-2xs font-medium tracking-wide text-faint uppercase">{label}</div>
       <div
         className={cx(
@@ -38,6 +40,19 @@ function Stat({
     </Link>
   );
 }
+
+const SEVERITY = { action: 0, warning: 1, info: 2 } as const;
+const KIND_ORDER = [
+  'scope_conflict',
+  'blocked_by_dependency',
+  'unanswered_message',
+  'awaiting_review',
+  'scope_overlap',
+  'file_overlap',
+  'stale_assignment',
+  'context_gap',
+  'unclaimed_work',
+];
 
 export default function OverviewPage() {
   const { projectId } = useIdentity();
@@ -55,8 +70,18 @@ export default function OverviewPage() {
     }),
   );
   const d = ov.data;
-  const needs = d?.signals.filter((s) => s.severity !== 'info') ?? [];
-  const info = d?.signals.filter((s) => s.severity === 'info') ?? [];
+  // Most urgent first: severity, then how directly the item blocks someone.
+  const sorted = [...(d?.signals ?? [])].sort(
+    (a, b) =>
+      SEVERITY[a.severity] - SEVERITY[b.severity] ||
+      KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind),
+  );
+  const needs = sorted.filter((s) => s.severity !== 'info');
+  const info = sorted.filter((s) => s.severity === 'info');
+  const confirmed = sorted.filter((s) => s.kind === 'scope_conflict').length;
+  const potential = sorted.filter(
+    (s) => s.kind === 'scope_overlap' || s.kind === 'file_overlap',
+  ).length;
 
   return (
     <>
@@ -76,12 +101,25 @@ export default function OverviewPage() {
               href="/agents"
             />
             <Stat label="Active tasks" value={d.counts.tasksActive} href="/tasks" />
-            <Stat label="Blocked" value={d.counts.tasksBlocked} tone="bad" href="/tasks" />
+            <Stat
+              label="Blocked"
+              value={sorted.filter((s) => s.kind === 'blocked_by_dependency').length}
+              title="Tasks marked blocked or waiting on unfinished dependencies"
+              tone="bad"
+              href="/tasks"
+            />
             <Stat
               label="Pending messages"
               value={d.counts.messagesPending}
               tone="warn"
               href="/messages"
+            />
+            <Stat
+              label="Overlaps"
+              value={confirmed || potential ? `${confirmed} / ${potential}` : 0}
+              title="Confirmed conflicts (observed edits inside another owner's claim) / potential overlaps (declared scopes or edited files intersect)"
+              tone={confirmed ? 'bad' : 'warn'}
+              href="/"
             />
             <Stat
               label="Pending reviews"
@@ -103,8 +141,8 @@ export default function OverviewPage() {
                     </ul>
                   ) : (
                     <Empty title="Nothing needs action right now">
-                      Unanswered requests, blockers, stalled assignments and potential file overlaps
-                      appear here.
+                      Confirmed conflicts, blockers, unanswered requests, pending reviews and
+                      potential overlaps appear here, most urgent first.
                     </Empty>
                   )}
                 </Panel>

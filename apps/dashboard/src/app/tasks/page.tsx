@@ -41,6 +41,20 @@ function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
   const { me } = useIdentity();
   const dir = useDirectory();
   const detail = useResource(`task:${id}`, () => api.getTask(id));
+  const claimPaths = detail.data?.claim?.paths.join(',') ?? '';
+  // Open tasks that overlap this one's declared scope or look similar by title.
+  const related = useResource(
+    detail.data ? `task-related:${id}:${claimPaths}` : 'task-related:none',
+    async () =>
+      detail.data
+        ? api.relatedTasks({
+            project: detail.data.task.projectId,
+            title: detail.data.task.title,
+            ...(claimPaths ? { paths: claimPaths.split(',') } : {}),
+            excludeTaskId: id,
+          })
+        : [],
+  );
   const [error, setError] = useState<string | null>(null);
   const d = detail.data;
   if (!d) return <ErrorNote error={detail.error} />;
@@ -147,6 +161,83 @@ function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
           {error}
         </p>
       )}
+
+      <Section title="Ownership and scope">
+        <Panel className="space-y-1.5 px-3 py-2.5 text-[13px]">
+          <div className="flex items-center gap-2">
+            <span className="w-24 text-2xs text-faint">Owner</span>
+            {t.assignee ? (
+              <Actor actor={t.assignee} />
+            ) : (
+              <span className="text-muted">Unassigned</span>
+            )}
+          </div>
+          {d.claim ? (
+            <>
+              <div className="flex items-start gap-2">
+                <span className="w-24 shrink-0 text-2xs text-faint">Declared intent</span>
+                <span>{d.claim.intent}</span>
+              </div>
+              <div className="flex items-start gap-2">
+                <span className="w-24 shrink-0 text-2xs text-faint">Claimed paths</span>
+                <span className="flex flex-wrap gap-1">
+                  {d.claim.paths.map((p) => (
+                    <Mono key={p}>{p}</Mono>
+                  ))}
+                </span>
+              </div>
+              <p className="text-2xs text-faint">
+                Claimed {relTime(d.claim.createdAt)}. A claim makes overlap visible early; it does
+                not lock files or block anyone.
+              </p>
+            </>
+          ) : (
+            <p className="text-xs text-muted">
+              No declared scope.{' '}
+              {t.state === 'in_progress'
+                ? 'Work has started without one: '
+                : 'The owner can declare it with '}
+              <Mono>ycs task claim {t.id.slice(-6)}… --intent … --paths …</Mono>
+            </p>
+          )}
+        </Panel>
+        {(related.data ?? []).length > 0 && (
+          <Panel className="mt-2">
+            <div className="border-b border-line px-3 py-1.5 text-2xs font-medium text-faint uppercase">
+              Related open work
+            </div>
+            <ul className="divide-y divide-line">
+              {related.data!.map((r) => (
+                <li key={r.task.id} className="px-3 py-2 text-[13px]">
+                  <div className="flex items-center gap-2">
+                    {r.reasons.includes('scope_overlap') ? (
+                      <Badge
+                        tone="warn"
+                        title="Declared scopes intersect. Nothing has collided yet."
+                      >
+                        Potential overlap
+                      </Badge>
+                    ) : (
+                      <Badge title="Shares distinctive title terms">Similar</Badge>
+                    )}
+                    <TaskStateBadge state={r.task.state} />
+                    <span className="flex-1 truncate">{r.task.title}</span>
+                    {r.owner && <Actor actor={r.owner} />}
+                  </div>
+                  {r.overlapPaths.length > 0 && (
+                    <div className="mt-1 text-xs text-muted">
+                      Overlapping paths: {r.overlapPaths.slice(0, 6).join(', ')}
+                    </div>
+                  )}
+                  {r.claim && (
+                    <div className="mt-0.5 text-xs text-muted">Their intent: {r.claim.intent}</div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </Panel>
+        )}
+      </Section>
 
       <Section title="Verification">
         <Panel className="px-3">
