@@ -102,12 +102,7 @@ export async function handleHook(
 
   async function emit(
     discriminator: string,
-    data:
-      | { type: 'session_started' | 'session_ended' }
-      | {
-          type: 'files_changed';
-          files: string[];
-        },
+    data: { type: 'files_changed'; files: string[] },
   ): Promise<void> {
     const req = IngestEventsRequest.parse({
       events: [
@@ -125,9 +120,7 @@ export async function handleHook(
     out.eventStatus = response.results[0]?.status;
   }
 
-  if (event === 'SessionStart') {
-    await emit('start', { type: 'session_started' });
-  } else if (event === 'PostToolUse') {
+  if (event === 'PostToolUse') {
     if (
       ['Write', 'Edit', 'MultiEdit'].includes(String(input.tool_name)) &&
       typeof input.tool_use_id === 'string' &&
@@ -144,7 +137,6 @@ export async function handleHook(
       if (path) await emit(`file:${input.tool_use_id}`, { type: 'files_changed', files: [path] });
     }
   } else if (event === 'SessionEnd') {
-    await emit('end', { type: 'session_ended' });
     await client.endSession(sessionId);
   }
 

@@ -2,6 +2,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { YcsClient } from '@ycs/client';
+import { startServer } from '../../backend/test/helpers';
 import { handleHook, type HookConfig } from '../src/hook';
 
 const id = (prefix: string) => `${prefix}_${'0'.repeat(26)}`;
@@ -46,7 +48,7 @@ describe('provider hook collector', () => {
       agent: { origin: 'test_client' },
       session: { providerSessionRef: 'real-provider-session' },
     });
-    expect(h.ingestEvents).toHaveBeenCalledOnce();
+    expect(h.ingestEvents).not.toHaveBeenCalled();
     expect(h.peekInbox).toHaveBeenCalledOnce();
     expect(result.additionalContext).toContain('Call ycs_inbox');
     expect(result.additionalContext).not.toContain(id('msg'));
@@ -116,4 +118,51 @@ describe('provider hook collector', () => {
     expect(JSON.stringify(h.register.mock.calls)).not.toContain('syntheticsecret123');
     expect(h.ingestEvents).not.toHaveBeenCalled();
   });
+});
+
+it('registers and records lifecycle and file events against the real backend contract', async () => {
+  const h = harness();
+  const server = await startServer();
+  try {
+    const client = new YcsClient({ baseUrl: server.url });
+    await client.createProject({
+      slug: 'agent-platform-ycs',
+      name: 'Agent Platform YCS',
+      repositories: [{ name: 'agent-platform-ycs' }],
+    });
+    const input = {
+      hook_event_name: 'SessionStart',
+      session_id: 'synthetic-contract-session',
+      cwd: h.root,
+    };
+    const started = await handleHook(input, h.config, h.root, client);
+    expect(started.registered).toBe(true);
+    const repeated = await handleHook(input, h.config, h.root, client);
+    expect(repeated.registered).toBe(true);
+    const sessions = await client.listSessions({ active: true });
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]?.providerSessionRef).toBe('synthetic-contract-session');
+    writeFileSync(join(h.root, 'changed.ts'), 'private data');
+    const changed = await handleHook(
+      {
+        hook_event_name: 'PostToolUse',
+        session_id: 'synthetic-contract-session',
+        cwd: h.root,
+        tool_name: 'Write',
+        tool_use_id: 'tool-write-1',
+        tool_input: { file_path: join(h.root, 'changed.ts'), content: 'private data' },
+        tool_response: { type: 'create' },
+      },
+      h.config,
+      h.root,
+      client,
+    );
+    expect(changed.eventStatus).toBe('created');
+    const events = await client.listEvents({ sessionId: sessions[0]!.id });
+    expect(events.map((event) => event.data.type)).toEqual(['files_changed', 'session_started']);
+    expect(JSON.stringify(events)).not.toContain('private data');
+  } finally {
+    await server.close();
+    server.cleanup();
+  }
 });

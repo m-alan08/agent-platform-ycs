@@ -1,18 +1,20 @@
 # Provider lifecycle collector
 
-Opt-in hooks register a real Claude Code or Codex session with YCS, record
-allowlisted lifecycle and file-change events, and surface a pending-inbox
-reminder at a prompt checkpoint. The reminder **peeks**; it does not mark a
+Opt-in hooks register a Claude Code or Codex session with YCS, capture
+allowlisted file changes, and surface a pending-inbox reminder at a prompt
+checkpoint. The reminder **peeks**; it does not mark a
 message delivered. The coding agent must call `ycs_inbox` or `ycs inbox`,
 read the untrusted body, then acknowledge it explicitly.
 
 The hook runner reads provider JSON from stdin. It never reads or sends
-`prompt`, `transcript_path`, file contents, tool output text, or environment
-values. A successful Write/Edit/MultiEdit hook sends only a repo-relative path
-inside the configured worktree. It records `session_started` and
-`session_ended` on the matching lifecycle hooks. Each event has a stable
-idempotency key. API failures are reported to stderr without blocking a
-coding session; a later matching hook can retry registration.
+`prompt`, `transcript_path`, file contents, tool output text, or
+unrelated environment values. It sends only the configured identity and
+project fields. A successful Write/Edit/MultiEdit hook sends only a repo-relative path
+inside the configured worktree. The backend records `session_started` on
+registration and `session_ended` when the hook ends the session, avoiding
+duplicate lifecycle events. Each file event has a stable idempotency key. API
+failures are reported to stderr without blocking a coding session; a later
+matching hook can retry registration.
 
 Before launching a provider, set these environment variables in that
 provider process:
