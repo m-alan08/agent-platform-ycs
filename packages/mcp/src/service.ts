@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import {
   AckMessageRequest,
   AssignTaskRequest,
+  ClaimRequest,
   CreateHandoffRequest,
   CreateReviewRequest,
   CreateTaskRequest,
@@ -12,6 +13,7 @@ import {
   HeartbeatRequest,
   InboxQuery,
   RecordEvidenceRequest,
+  ReleaseClaimRequest,
   RegisterAgentRequest,
   RegisterAgentResponse,
   ROUTES,
@@ -21,6 +23,7 @@ import {
   MessageId,
   ProjectId,
   ReviewRequestId,
+  RelatedTasksQuery,
   TaskId,
 } from '@ycs/protocol';
 import { z } from 'zod';
@@ -83,6 +86,10 @@ const toolNames = [
   'ycs_create_task',
   'ycs_assign_task',
   'ycs_request_review',
+  'ycs_claim',
+  'ycs_release_claim',
+  'ycs_related_tasks',
+  'ycs_claims',
 ] as const;
 export type ToolName = (typeof toolNames)[number];
 
@@ -124,7 +131,16 @@ export const toolDefinitions = toolNames.map((name) => {
       : undefined;
   const properties: Record<string, unknown> = {};
   const required: string[] = [];
-  if (['ycs_ack', 'ycs_update_task', 'ycs_submit_review', 'ycs_assign_task'].includes(name)) {
+  if (
+    [
+      'ycs_ack',
+      'ycs_update_task',
+      'ycs_submit_review',
+      'ycs_assign_task',
+      'ycs_claim',
+      'ycs_release_claim',
+    ].includes(name)
+  ) {
     properties.id = { type: 'string' };
     required.push('id');
   }
@@ -135,6 +151,31 @@ export const toolDefinitions = toolNames.map((name) => {
   if (name === 'ycs_inbox') {
     properties.include = { type: 'string', enum: ['pending', 'all'] };
     properties.limit = { type: 'integer', minimum: 1, maximum: 200 };
+  }
+  if (name === 'ycs_claim') {
+    const claim = visibleSchema(ClaimRequest, ['as', 'via']);
+    Object.assign(properties, claim.properties);
+    required.push('taskId', ...((claim.required as string[]) ?? []));
+    properties.taskId = { type: 'string' };
+    delete properties.id;
+    delete properties.request;
+  }
+  if (name === 'ycs_related_tasks') {
+    const related = visibleSchema(RelatedTasksQuery, ['project', 'excludeTaskId']);
+    Object.assign(properties, related.properties);
+  }
+  if (name === 'ycs_claims') properties.active = { type: 'boolean' };
+  if (name === 'ycs_release_claim') {
+    const release = visibleSchema(ReleaseClaimRequest, ['as', 'via']);
+    Object.assign(properties, release.properties);
+    properties.taskId = { type: 'string' };
+    delete properties.request;
+    required.push('taskId');
+  }
+  if (name === 'ycs_related_tasks') {
+    delete properties.request;
+    const index = required.indexOf('request');
+    if (index >= 0) required.splice(index, 1);
   }
   return {
     name,
@@ -333,6 +374,55 @@ export class YcsTools {
         });
         this.checkText(parsed);
         return this.transport.request('POST', ROUTES.createReview.path, parsed);
+      }
+      case 'ycs_claim': {
+        const id = TaskId.parse(input.taskId);
+        const parsed = ClaimRequest.parse({
+          intent: input.intent,
+          paths: input.paths,
+          as: this.actor(),
+          via: this.via(),
+        });
+        this.checkText(parsed);
+        const response = await this.transport.request('POST', `/tasks/${id}/claim`, parsed);
+        return { untrustedContent: true, potentialOverlaps: true, data: response };
+      }
+      case 'ycs_release_claim': {
+        const id = TaskId.parse(input.taskId);
+        const parsed = ReleaseClaimRequest.parse({
+          reason: input.reason,
+          as: this.actor(),
+          via: this.via(),
+        });
+        this.checkText(parsed);
+        return this.transport.request('POST', `/tasks/${id}/claim/release`, parsed);
+      }
+      case 'ycs_related_tasks': {
+        const self = this.self();
+        const parsed = RelatedTasksQuery.parse({
+          project: self.projectId,
+          title: input.title,
+          paths: input.paths,
+        });
+        const params = new URLSearchParams({ project: parsed.project });
+        if (parsed.title) params.set('title', parsed.title);
+        if (parsed.paths?.length) params.set('paths', parsed.paths.join(','));
+        return {
+          untrustedContent: true,
+          potentialOverlaps: true,
+          data: await this.transport.request('GET', `/tasks/related?${params}`),
+        };
+      }
+      case 'ycs_claims': {
+        const self = this.self();
+        const active = input.active === undefined ? true : z.boolean().parse(input.active);
+        return {
+          untrustedContent: true,
+          data: await this.transport.request(
+            'GET',
+            `/claims?project=${encodeURIComponent(self.projectId)}&active=${active}`,
+          ),
+        };
       }
       case 'ycs_handoff': {
         const parsed = CreateHandoffRequest.parse({

@@ -172,6 +172,40 @@ describe('YCS MCP tools', () => {
     });
     expect(request).toHaveBeenLastCalledWith('POST', '/reviews', expect.anything());
   });
+  it('advertises typed work claims and binds claim operations to the registered agent', async () => {
+    const claim = toolDefinitions.find((tool) => tool.name === 'ycs_claim')!;
+    expect(claim.inputSchema.required).toEqual(
+      expect.arrayContaining(['taskId', 'intent', 'paths']),
+    );
+    expect(claim.inputSchema.properties).not.toHaveProperty('as');
+    const { tools, request } = harness();
+    await tools.call('ycs_register', { request: registration });
+    await expect(
+      tools.call('ycs_claim', { taskId: id('tsk'), intent: '', paths: [] }),
+    ).rejects.toThrow();
+    await tools.call('ycs_claim', {
+      taskId: id('tsk'),
+      intent: 'Implement MCP claim tools',
+      paths: ['packages/mcp/'],
+      as: { kind: 'human', id: id('dev') },
+    });
+    expect(request).toHaveBeenLastCalledWith('POST', `/tasks/${id('tsk')}/claim`, {
+      as: { kind: 'agent', id: id('agt') },
+      via: 'mcp:codex',
+      intent: 'Implement MCP claim tools',
+      paths: ['packages/mcp/'],
+    });
+    await tools.call('ycs_related_tasks', { title: 'MCP claim', paths: ['packages/mcp/'] });
+    expect(request.mock.lastCall?.[1]).toContain(`project=${id('prj')}`);
+    await tools.call('ycs_claims', {});
+    expect(request.mock.lastCall?.[1]).toContain('active=true');
+    await tools.call('ycs_release_claim', { taskId: id('tsk'), reason: 'Done' });
+    expect(request).toHaveBeenLastCalledWith('POST', `/tasks/${id('tsk')}/claim/release`, {
+      as: { kind: 'agent', id: id('agt') },
+      via: 'mcp:codex',
+      reason: 'Done',
+    });
+  });
   it('keeps API error codes and marks agent listings untrusted', async () => {
     const { tools } = harness();
     await tools.call('ycs_register', { request: registration });
@@ -289,6 +323,28 @@ it('refuses a developer token; works with the agent credential a human registrat
     const created = await tools.call('ycs_register', { request: registration });
     expect(JSON.stringify(created)).not.toContain('ycs_a_');
     expect(await tools.call('ycs_inbox', {})).toMatchObject({ untrustedContent: true });
+    const task = (await tools.call('ycs_create_task', {
+      request: {
+        project: 'agent-platform-ycs',
+        title: 'Claim MCP integration',
+        assignee: { kind: 'agent', id: issued.agent.id },
+      },
+    })) as { id: string };
+    const claim = await tools.call('ycs_claim', {
+      taskId: task.id,
+      intent: 'Implement claim tools',
+      paths: ['packages/mcp/'],
+    });
+    expect(claim).toMatchObject({ potentialOverlaps: true, data: { claim: { taskId: task.id } } });
+    expect(await tools.call('ycs_claims', {})).toMatchObject({
+      data: [expect.objectContaining({ taskId: task.id })],
+    });
+    expect(await tools.call('ycs_related_tasks', { paths: ['packages/mcp/'] })).toMatchObject({
+      untrustedContent: true,
+    });
+    expect(
+      await tools.call('ycs_release_claim', { taskId: task.id, reason: 'Test complete' }),
+    ).toMatchObject({ releasedAt: expect.any(String) });
   } finally {
     vi.unstubAllEnvs();
     await server.close();
