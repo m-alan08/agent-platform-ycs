@@ -9,6 +9,7 @@ afterEach(async () => {
 });
 const P = 'agent-platform-ycs';
 type Item = {
+  id: string;
   kind: string;
   responsible: { id: string } | null;
   action: string;
@@ -113,6 +114,20 @@ describe('coordination summary', () => {
     expect(mine.items.length).toBeGreaterThan(0);
     expect(mine.items.every((x) => x.responsible?.id === ids.codex.id)).toBe(true);
     expect(mine.items.some((x) => x.kind === 'review_pending' && x.taskId === pending)).toBe(false);
+
+    // A newer request for the same task and reviewer supersedes the older pending one.
+    const rev3 = await s.call<{ id: string }>('POST', '/reviews', {
+      project: P,
+      as: cdx,
+      taskId: pending,
+      reviewer: core,
+      requirements: 'Check the docs again (supersedes the first request)',
+    });
+    const after = (await s.call<Summary>('GET', `/summary?project=${P}`)).data.items.filter(
+      (x) => x.kind === 'review_pending' && x.taskId === pending,
+    );
+    expect(after.map((x) => x.id)).toEqual([`review:${rev3.data.id}`]);
+    expect(rev2.data.id).not.toBe(rev3.data.id);
 
     // Briefing: the decision and the failed approach, with support labels.
     expect(all.task!.decisions.map((d) => d.title)).toContain(

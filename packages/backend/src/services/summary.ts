@@ -135,12 +135,23 @@ export function buildSummary(
   }
 
   // Reviews: pending, and requested fixes without a response.
-  for (const r of docs<ReviewRequest>(
-    ctx.db.all("SELECT doc FROM reviews WHERE project_id = ? AND status != 'cancelled'", pid),
-  )) {
+  const reviews = docs<ReviewRequest>(
+    ctx.db.all(
+      "SELECT doc FROM reviews WHERE project_id = ? AND status != 'cancelled' ORDER BY rowid",
+      pid,
+    ),
+  );
+  // A later request (insertion order) for the same task and reviewer supersedes an older pending one.
+  const supersededBy = (r: ReviewRequest) =>
+    reviews
+      .slice(reviews.indexOf(r) + 1)
+      .find(
+        (n) => !!n.taskId && n.taskId === r.taskId && actorKey(n.reviewer) === actorKey(r.reviewer),
+      );
+  for (const r of reviews) {
     const task = r.taskId ? byId.get(r.taskId) : undefined;
     if (task && DONE.has(task.state) && task.state !== 'completed') continue;
-    if (r.status === 'requested' || r.status === 'in_review') {
+    if ((r.status === 'requested' || r.status === 'in_review') && !supersededBy(r)) {
       items.push({
         id: `review:${r.id}`,
         kind: 'review_pending',
