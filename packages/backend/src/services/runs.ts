@@ -9,6 +9,9 @@ import {
   type RunErrorKind,
   type RunPolicy,
   type RunStatus,
+  type RunWorkspace,
+  type ReviewRequest,
+  type WorkClaim,
   ClaimRunRequest,
   CompleteRunRequest,
   CreateRunRequest,
@@ -17,6 +20,8 @@ import {
   SetRunPolicyRequest,
   actorKey,
   newId,
+  normalizeClaimPath,
+  overlappingPaths,
   sameActor,
   ulid,
 } from '@ycs/protocol';
@@ -33,7 +38,77 @@ import {
   notFound,
   resolveProject,
 } from '@ycs/storage';
+import { activeClaimForTask, activeClaims } from './claims';
 import { getTaskRecord } from './tasks';
+
+const OPEN: RunStatus[] = ['awaiting_approval', 'queued', 'running', 'paused'];
+
+function repositoryNamed(ctx: Ctx, projectId: string, name: string): { id: string } | undefined {
+  return doc<{ id: string }>(
+    ctx.db.get('SELECT doc FROM repositories WHERE project_id = ? AND name = ?', projectId, name),
+  );
+}
+
+/**
+ * Validate an implement or review workspace and find open work whose declared scope intersects it.
+ * Overlaps are potential conflicts shown to the approver, never locks.
+ */
+function checkWorkspace(
+  ctx: Ctx,
+  mode: 'implement' | 'review',
+  ws: Omit<RunWorkspace, 'overlaps'> | undefined,
+  task: { id: string; projectId: string },
+  agentId: string,
+  claim: WorkClaim | null,
+): RunWorkspace {
+  if (!ws) throw invalid(`${mode} runs need a workspace (repository and scope)`);
+  if (!repositoryNamed(ctx, task.projectId, ws.repository))
+    throw invalid(
+      `repository "${ws.repository}" is not registered in this project (ycs repo register)`,
+    );
+  if (mode === 'review') {
+    if (!ws.commit || !ws.reviewRequestId)
+      throw invalid('review runs name the commit and the review request they answer');
+    const review = doc<ReviewRequest>(
+      ctx.db.get('SELECT doc FROM reviews WHERE id = ?', ws.reviewRequestId),
+    );
+    if (!review) throw notFound('review', ws.reviewRequestId);
+    if (review.reviewer.kind !== 'agent' || review.reviewer.id !== agentId)
+      throw invalid('a review run executes as the review request’s reviewer');
+    if (review.taskId !== task.id) throw invalid('the review request is about another task');
+    const { scope: _s, test: _t, ...rest } = ws;
+    return rest;
+  }
+  // The declared scope is the request's, or the task's active claim.
+  const scope = [
+    ...new Set((ws.scope?.length ? ws.scope : (claim?.paths ?? [])).map(normalizeClaimPath)),
+  ].sort();
+  if (!scope.length)
+    throw invalid(
+      'declare the implementation scope: --scope <paths> (files, or directories ending in "/"), or claim the task first',
+    );
+  const overlaps: NonNullable<RunWorkspace['overlaps']> = [];
+  for (const c of activeClaims(ctx, task.projectId)) {
+    if (c.taskId === task.id) continue;
+    const paths = overlappingPaths(scope, c.paths);
+    if (paths.length) overlaps.push({ taskId: c.taskId, paths: paths.slice(0, 50) });
+  }
+  for (const other of docs<Run>(
+    ctx.db.all(
+      `SELECT doc FROM runs WHERE project_id = ? AND task_id != ? AND status IN (${OPEN.map(() => '?').join(', ')})`,
+      task.projectId,
+      task.id,
+      ...OPEN,
+    ),
+  )) {
+    if (other.mode !== 'implement' || other.workspace?.repository !== ws.repository) continue;
+    const paths = overlappingPaths(scope, other.workspace.scope ?? []);
+    if (paths.length && !overlaps.some((o) => o.taskId === other.taskId && !o.runId))
+      overlaps.push({ taskId: other.taskId, runId: other.id, paths: paths.slice(0, 50) });
+  }
+  const { commit: _c, reviewRequestId: _r, ...rest } = ws;
+  return { ...rest, scope, ...(overlaps.length ? { overlaps: overlaps.slice(0, 20) } : {}) };
+}
 
 const TERMINAL: RunStatus[] = ['succeeded', 'failed', 'cancelled'];
 const BACKOFF_BASE_S = 15;
@@ -144,12 +219,31 @@ export function createRun(ctx: Ctx, input: unknown): Run {
         return publicRun(existing); // duplicate submission: nothing new is created
       }
     }
-    if (['completed', 'verified', 'cancelled'].includes(task.state))
-      throw invalid(`task is ${task.state}`);
-    if (!task.assignee || !sameActor(task.assignee, req.agent))
-      throw invalid(
-        'assign the task to the managed agent first (ycs task assign <id> --to <agent>); a run executes its own task',
-      );
+    const mode = req.mode ?? 'task';
+    if (mode === 'review') {
+      // A review reads committed code; the task may already be completed (it is not yet verified).
+      if (['verified', 'cancelled'].includes(task.state)) throw invalid(`task is ${task.state}`);
+    } else {
+      if (['completed', 'verified', 'cancelled'].includes(task.state))
+        throw invalid(`task is ${task.state}`);
+      if (!task.assignee || !sameActor(task.assignee, req.agent))
+        throw invalid(
+          'assign the task to the managed agent first (ycs task assign <id> --to <agent>); a run executes its own task',
+        );
+    }
+    if (mode === 'task' && req.workspace)
+      throw invalid('a workspace needs mode implement or review');
+    const workspace =
+      mode === 'task'
+        ? undefined
+        : checkWorkspace(
+            ctx,
+            mode,
+            req.workspace,
+            task,
+            agent.id,
+            mode === 'implement' ? activeClaimForTask(ctx, task.id) : null,
+          );
     const instructions =
       req.instructions ??
       [
@@ -162,9 +256,12 @@ export function createRun(ctx: Ctx, input: unknown): Run {
     assertNoSecrets({ instructions });
     const now = iso(ctx);
     // Untrusted requests wait for the owner. The owner, or a requester the owner pre-approved, starts at once.
+    // Repository access is always a human decision: standing policies do not cover implement or
+    // review runs; only the owner requesting it in person (or approving it) does.
+    const byOwner = req.as.kind === 'human' && req.as.id === agent.developerId;
     const approved =
-      (req.as.kind === 'human' && req.as.id === agent.developerId) ||
-      !!policy(ctx, agent.id)?.autoApprove.some((a) => sameActor(a, req.as));
+      byOwner ||
+      (mode === 'task' && !!policy(ctx, agent.id)?.autoApprove.some((a) => sameActor(a, req.as)));
     const run: Run = {
       schemaVersion: 1,
       id: newId('run'),
@@ -175,6 +272,8 @@ export function createRun(ctx: Ctx, input: unknown): Run {
       requestedBy: req.as,
       instructions,
       ...(req.messageId ? { messageId: req.messageId } : {}),
+      ...(mode !== 'task' ? { mode } : {}),
+      ...(workspace ? { workspace } : {}),
       status: approved ? 'queued' : 'awaiting_approval',
       attempts: 0,
       maxAttempts: req.maxAttempts,
@@ -235,6 +334,40 @@ export function requestRunForDelegation(ctx: Ctx, m: Message): Run | null {
     messageId: m.id,
     idempotencyKey: `delegation:${m.id}`,
     via: 'delegation',
+  });
+}
+
+/**
+ * A review request naming a commit, addressed to a managed reviewer, requests a review run (the
+ * reviewer's owner approves it like any repository access).
+ */
+export function requestRunForReview(ctx: Ctx, review: ReviewRequest): Run | null {
+  if (review.reviewer.kind !== 'agent' || !review.taskId || !review.commit || !review.repositoryId)
+    return null;
+  if (review.requestedBy.kind === 'system') return null;
+  const agent = doc<Agent>(ctx.db.get('SELECT doc FROM agents WHERE id = ?', review.reviewer.id));
+  if (!agent?.capabilities.includes(MANAGED_RUNS)) return null;
+  const repo = doc<{ name: string }>(
+    ctx.db.get('SELECT doc FROM repositories WHERE id = ?', review.repositoryId),
+  );
+  if (!repo) return null;
+  return createRun(ctx, {
+    as: review.requestedBy,
+    taskId: review.taskId,
+    agent: { kind: 'agent', id: agent.id },
+    mode: 'review',
+    workspace: { repository: repo.name, commit: review.commit, reviewRequestId: review.id },
+    instructions: [
+      `Review request ${review.id}${review.branch ? ` (branch ${review.branch})` : ''} at commit ${review.commit}.`,
+      '',
+      review.requirements,
+      review.acceptanceCriteria?.length
+        ? `\nAcceptance criteria:\n${review.acceptanceCriteria.map((c, i) => `${i + 1}. ${c}`).join('\n')}`
+        : '',
+      review.changedFiles.length ? `\nChanged files: ${review.changedFiles.join(', ')}` : '',
+    ].join('\n'),
+    idempotencyKey: `review:${review.id}`,
+    via: 'review_request',
   });
 }
 
@@ -462,7 +595,11 @@ export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
           'paused',
           `${errorKind}: ${message}`,
         );
-      } else if (base.attempts < base.maxAttempts && errorKind !== 'bad_output') {
+      } else if (
+        base.attempts < base.maxAttempts &&
+        errorKind !== 'bad_output' &&
+        errorKind !== 'forbidden'
+      ) {
         const delay = Math.min(BACKOFF_BASE_S * 2 ** (base.attempts - 1), BACKOFF_MAX_S);
         const runAt = new Date(Date.parse(now) + delay * 1000).toISOString();
         next = move(

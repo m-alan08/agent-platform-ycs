@@ -9,7 +9,7 @@ import {
   type ExecuteResult,
   type Executor,
   ExecutorError,
-  OUTPUT_JSON_SCHEMA,
+  outputSchema,
   classifyProviderError,
   parseOutput,
   runProcess,
@@ -25,7 +25,7 @@ export class ClaudeHeadlessExecutor implements Executor {
   readonly name = 'claude-headless';
   constructor(private opts: ClaudeExecutorOptions = {}) {}
 
-  args(input: Pick<ExecuteInput, 'prompt' | 'sessionId'>): string[] {
+  args(input: Pick<ExecuteInput, 'prompt' | 'sessionId' | 'readOnly' | 'review'>): string[] {
     return [
       '-p',
       input.prompt,
@@ -35,13 +35,14 @@ export class ClaudeHeadlessExecutor implements Executor {
       'stream-json',
       '--verbose',
       '--json-schema',
-      JSON.stringify(OUTPUT_JSON_SCHEMA),
+      JSON.stringify(outputSchema(input.review, false)),
       '--restricted',
       '--strict-mcp-config',
       '--tools',
-      'Read,Write,Edit,Glob,Grep',
+      // No command execution in any mode; reviews get no write tools at all.
+      input.readOnly ? 'Read,Glob,Grep' : 'Read,Write,Edit,Glob,Grep',
       '--permission-mode',
-      'acceptEdits',
+      input.readOnly ? 'default' : 'acceptEdits',
       ...(this.opts.model ? ['--model', this.opts.model] : []),
       ...(input.sessionId ? ['--resume', input.sessionId] : []),
     ];

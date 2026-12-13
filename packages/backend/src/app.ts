@@ -10,6 +10,7 @@ import {
   heartbeatRun,
   listRuns,
   requestRunForDelegation,
+  requestRunForReview,
   resumeRun,
   setRunPolicy,
 } from './services/runs';
@@ -398,7 +399,22 @@ export function createApp(opts: AppOptions) {
       ...(query.taskId ? { taskId: query.taskId } : {}),
     }),
   );
-  route('POST', '/reviews', ({ body }) => createReview(ctx, body), 201);
+  route(
+    'POST',
+    '/reviews',
+    ({ body }) => {
+      const review = createReview(ctx, body);
+      // A managed reviewer with a named commit gets a review run (its owner still approves it).
+      // The review stands either way: a run that cannot be requested is not a failed review.
+      try {
+        requestRunForReview(ctx, review);
+      } catch (e) {
+        if (!(e instanceof AppError)) throw e;
+      }
+      return review;
+    },
+    201,
+  );
   route('GET', '/reviews', ({ query }) =>
     listReviews(ctx, {
       ...(pid(query) ? { projectId: pid(query)! } : {}),

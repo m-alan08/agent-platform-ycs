@@ -12,7 +12,7 @@ import {
   type ExecuteResult,
   type Executor,
   ExecutorError,
-  STRICT_OUTPUT_JSON_SCHEMA,
+  outputSchema,
   classifyProviderError,
   parseOutput,
   runProcess,
@@ -37,7 +37,7 @@ export class CodexExecExecutor implements Executor {
   constructor(private opts: CodexExecutorOptions = {}) {}
 
   args(
-    input: Pick<ExecuteInput, 'prompt' | 'sessionId' | 'workdir'>,
+    input: Pick<ExecuteInput, 'prompt' | 'sessionId' | 'workdir' | 'readOnly'>,
     schemaFile: string,
     lastFile: string,
   ): string[] {
@@ -52,7 +52,12 @@ export class CodexExecExecutor implements Executor {
       ...(this.opts.model ? ['-m', this.opts.model] : []),
     ];
     // Working directory and sandbox go before "resume" (per the non-interactive mode docs).
-    const scope = ['-C', input.workdir, '--sandbox', 'workspace-write'];
+    const scope = [
+      '-C',
+      input.workdir,
+      '--sandbox',
+      input.readOnly ? 'read-only' : 'workspace-write',
+    ];
     return input.sessionId
       ? ['exec', ...scope, 'resume', input.sessionId, ...common, input.prompt]
       : ['exec', ...scope, ...common, input.prompt];
@@ -62,7 +67,7 @@ export class CodexExecExecutor implements Executor {
     const tmp = mkdtempSync(join(tmpdir(), 'ycs-codex-'));
     const schemaFile = join(tmp, 'schema.json');
     const lastFile = join(tmp, 'last.json');
-    writeFileSync(schemaFile, JSON.stringify(STRICT_OUTPUT_JSON_SCHEMA));
+    writeFileSync(schemaFile, JSON.stringify(outputSchema(input.review, true)));
     let sessionId = input.sessionId;
     const errors: string[] = [];
     let lastAgentMessage: string | undefined;

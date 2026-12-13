@@ -2,13 +2,18 @@
  * Deterministic simulated provider for tests and demos. It is labelled "simulated" in every run
  * result and evidence record, and is never presented as a real agent.
  */
-import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import type { RunErrorKind, RunOutput } from '@ycs/protocol';
 import { type ExecuteInput, type ExecuteResult, type Executor, ExecutorError } from './executor';
 
 export type SimStep =
-  | { ok: Partial<RunOutput> & { writeFile?: { path: string; content: string } } }
+  | {
+      ok: Partial<RunOutput> & {
+        writeFile?: { path: string; content: string };
+        writeFiles?: Array<{ path: string; content: string }>;
+      };
+    }
   | { error: RunErrorKind; message?: string; retryAfterSeconds?: number }
   | { hangMs: number };
 
@@ -43,8 +48,18 @@ export class SimulatedExecutor implements Executor {
         step.message ?? `simulated ${step.error}`,
         step.retryAfterSeconds,
       );
-    const { writeFile, ...out } = step.ok;
-    if (writeFile) writeFileSync(join(input.workdir, writeFile.path), writeFile.content);
+    const { writeFile: one, writeFiles, ...out } = step.ok;
+    for (const f of writeFiles ?? []) {
+      if (input.readOnly) throw new ExecutorError('error', 'simulated write in a read-only run');
+      mkdirSync(dirname(join(input.workdir, f.path)), { recursive: true });
+      writeFileSync(join(input.workdir, f.path), f.content);
+    }
+    const writeFile = one;
+    if (writeFile) {
+      if (input.readOnly) throw new ExecutorError('error', 'simulated write in a read-only run');
+      mkdirSync(dirname(join(input.workdir, writeFile.path)), { recursive: true });
+      writeFileSync(join(input.workdir, writeFile.path), writeFile.content);
+    }
     return {
       provider: this.name,
       sessionId,
@@ -52,7 +67,15 @@ export class SimulatedExecutor implements Executor {
         acknowledged: true,
         outcome: 'completed',
         summary: 'Simulated provider completed the task (no model was called).',
-        ...(writeFile ? { filesChanged: [writeFile.path] } : {}),
+        ...(writeFile || writeFiles?.length
+          ? {
+              filesChanged: [
+                ...(writeFile ? [writeFile.path] : []),
+                ...(writeFiles ?? []).map((f) => f.path),
+              ],
+            }
+          : {}),
+        ...(input.review ? { review: { verdict: 'comment', findings: [] } } : {}),
         ...out,
       },
     };

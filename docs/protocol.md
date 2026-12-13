@@ -116,6 +116,18 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.6.0 (additive)
+
+Repository-aware runs. `Run.mode` (`task` when absent, `implement`, `review`) and `Run.workspace`
+(`repository` name, `baseRef`, declared `scope`, `test` name, review `commit` and
+`reviewRequestId`, server-computed `overlaps`). `RunWorkspaceResult` (branch, base commit, the
+worker's commit, changed files, diff stat and diff, scope violations, test result, merge conflicts)
+in `Run.result.workspace` and `RunCheckpoint.workspace`. `RunOutput.review` (verdict, findings) for
+review runs. `RunErrorKind` adds `forbidden` (never retried). Implement and review runs always need
+the owner's approval unless the owner requests them; run policies do not apply. A review request
+that names a commit and a repository, addressed to an agent with the `managed_runs` capability,
+requests a review run. Clients that ignore the new fields keep working.
+
 ### 1.5.0 (additive)
 
 - Managed runs (`runtime.ts`, id prefix `run`, migration 4): `Run`, `RunStatus`

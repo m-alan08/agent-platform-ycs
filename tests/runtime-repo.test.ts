@@ -1,0 +1,452 @@
+/**
+ * Repository-aware managed runs (protocol 1.6.0) against a real backend and a real, disposable git
+ * repository, with the deterministic simulated provider: worktree isolation, declared scope, worker
+ * commits and sandboxed tests, review runs, approvals, and failure handling.
+ */
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { YcsClient } from '../packages/client/src';
+import {
+  SimulatedCrash,
+  SimulatedExecutor,
+  allowRepository,
+  runWorker,
+  setRepoAllowlistFileForTests,
+} from '../packages/client/src/runtime';
+import { bootstrap, ref, startServer } from '../packages/backend/test/helpers';
+
+const P = 'agent-platform-ycs';
+const REPO = 'agent-platform-ycs'; // the repository name registered in the project
+let s: Awaited<ReturnType<typeof startServer>>;
+let dir: string;
+afterEach(async () => {
+  setRepoAllowlistFileForTests(null);
+  await s?.close();
+  s?.cleanup();
+  if (dir) rmSync(dir, { recursive: true, force: true });
+});
+
+const g = (cwd: string, ...args: string[]) =>
+  execFileSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    env: { ...process.env, GIT_DIR: undefined },
+  }).trim();
+
+const MATH_BUGGY = 'exports.add = (a, b) => a - b;\n';
+const MATH_FIXED = 'exports.add = (a, b) => a + b;\n';
+const MATH_BROKEN = 'exports.add = () => { throw new Error("nope"); };\n';
+const TEST = [
+  "const { test } = require('node:test');",
+  "const assert = require('node:assert');",
+  "const { add } = require('../src/math');",
+  "test('adds', () => assert.strictEqual(add(2, 3), 5));",
+  '',
+].join('\n');
+
+/** A disposable repository with a failing test, and uncommitted work of the owner's own. */
+function makeRepo(root: string): string {
+  const repo = join(root, 'demo');
+  mkdirSync(join(repo, 'src'), { recursive: true });
+  mkdirSync(join(repo, 'test'), { recursive: true });
+  g(repo, 'init', '-q', '-b', 'main');
+  g(repo, 'config', 'user.name', 'Test Owner');
+  g(repo, 'config', 'user.email', 'owner@example.test');
+  writeFileSync(join(repo, 'src', 'math.js'), MATH_BUGGY);
+  writeFileSync(join(repo, 'test', 'math.test.js'), TEST);
+  writeFileSync(join(repo, 'README.md'), '# demo\n');
+  writeFileSync(join(repo, 'package.json'), '{"name":"demo","private":true}\n');
+  g(repo, 'add', '-A');
+  g(repo, 'commit', '-q', '-m', 'initial');
+  // The owner's unrelated, uncommitted work: a run must never touch it.
+  writeFileSync(join(repo, 'README.md'), '# demo\n\nwork in progress by the owner\n');
+  writeFileSync(join(repo, 'notes.txt'), 'owner notes\n');
+  return repo;
+}
+
+async function setup() {
+  let t = Date.parse('2026-12-14T09:00:00Z');
+  s = await startServer(undefined, () => new Date(t));
+  dir = mkdtempSync(join(tmpdir(), 'ycs-repo-test-'));
+  const repo = makeRepo(dir);
+  setRepoAllowlistFileForTests(join(dir, 'repositories.json'));
+  await allowRepository(REPO, repo, {
+    baseBranch: 'main',
+    tests: { unit: [process.execPath, '--test'] },
+  });
+  const ids = await bootstrap(s);
+  const client = new YcsClient({ baseUrl: s.url });
+  const claude = ref(ids.claude);
+  const codex = ref(ids.codex);
+  const human = ref(ids.human);
+  const reviewer = (
+    await s.call<{ agent: { id: string } }>('POST', '/agents/register', {
+      agent: {
+        agentKey: 'test:codex-reviewer',
+        provider: 'codex',
+        displayName: 'Managed reviewer',
+        origin: 'test_client',
+        capabilities: ['managed_runs'],
+      },
+      developer: { handle: 'alan', displayName: 'Alan' },
+      session: { project: P, repository: REPO, providerSessionRef: 'reviewer-1' },
+    })
+  ).data.agent;
+  const task = await client.createTask({
+    project: P,
+    as: human,
+    title: 'Fix add() in src/math.js',
+    description: 'add(2, 3) returns -1; it must return 5. The unit test test/math.test.js fails.',
+    acceptanceCriteria: ['test/math.test.js passes', 'only src/math.js changes'],
+    assignee: claude,
+  });
+  const worktrees = join(dir, 'worktrees');
+  const worker = (
+    steps: ConstructorParameters<typeof SimulatedExecutor>[0],
+    agentId = claude.id,
+  ) => {
+    const executor = new SimulatedExecutor(steps);
+    return {
+      executor,
+      opts: {
+        client,
+        agentId,
+        workerId: 'w1',
+        executor,
+        worktreeRoot: worktrees,
+        leaseSeconds: 10,
+        exitWhenIdle: true,
+        maxRuns: 1,
+      },
+    };
+  };
+  const implement = (as = human, extra: Record<string, unknown> = {}) =>
+    client.createRun({
+      as,
+      taskId: task.id,
+      agent: claude,
+      mode: 'implement',
+      workspace: { repository: REPO, scope: ['src/math.js'], test: 'unit' },
+      ...extra,
+    });
+  return {
+    client,
+    repo,
+    claude,
+    codex,
+    human,
+    reviewer: { kind: 'agent' as const, id: reviewer.id },
+    task,
+    worker,
+    implement,
+    worktrees,
+    advance: (ms: number) => (t += ms),
+  };
+}
+
+describe('implement runs', () => {
+  it('change, commit, sandboxed tests and evidence in a dedicated worktree; owner checkout untouched; then an independent review run and human approval', async () => {
+    const x = await setup();
+    const headBefore = g(x.repo, 'rev-parse', 'main');
+    const run = await x.implement();
+    expect(run.status).toBe('queued'); // requested by the owner in person
+    expect(run.workspace?.scope).toEqual(['src/math.js']);
+
+    const w = x.worker([{ ok: { writeFile: { path: 'src/math.js', content: MATH_FIXED } } }]);
+    expect(await runWorker(w.opts)).toMatchObject({ succeeded: 1 });
+
+    const done = await x.client.getRun(run.id);
+    const ws = done.result!.workspace!;
+    expect(ws.changedFiles).toEqual(['src/math.js']);
+    expect(ws.scopeViolations).toEqual([]);
+    expect(ws.branch).toBe(`ycs/${run.id.toLowerCase()}`);
+    expect(ws.commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(ws.test).toMatchObject({ name: 'unit', exitCode: 0, passed: 1, failed: 0 });
+    if (process.platform === 'darwin') expect(ws.test?.sandboxed).toBe(true);
+    expect(ws.diff).toContain('+exports.add = (a, b) => a + b;');
+    expect(ws.conflicts).toBeUndefined();
+
+    // The owner's checkout: same HEAD, uncommitted work intact, nothing pushed (no remote at all).
+    expect(g(x.repo, 'rev-parse', 'main')).toBe(headBefore);
+    expect(readFileSync(join(x.repo, 'README.md'), 'utf8')).toContain('work in progress');
+    expect(readFileSync(join(x.repo, 'src', 'math.js'), 'utf8')).toBe(MATH_BUGGY);
+    expect(existsSync(join(x.repo, 'notes.txt'))).toBe(true);
+    expect(g(x.repo, 'remote')).toBe('');
+    // The commit is the owner's configured identity, with no AI attribution.
+    expect(g(x.repo, 'log', '-1', '--format=%an <%ae>%n%B', ws.commit!)).not.toMatch(
+      /co-authored|generated|claude|anthropic|openai/i,
+    );
+    expect(g(x.repo, 'log', '-1', '--format=%an', ws.commit!)).toBe('Test Owner');
+
+    const detail = await x.client.getTask(x.task.id);
+    expect(detail.task.state).toBe('completed');
+    const ev = await x.client.listEvidence({ taskId: x.task.id });
+    expect(ev.find((e) => e.kind === 'commit')).toMatchObject({
+      ref: ws.commit,
+      provenance: { source: 'observed' },
+    });
+    expect(ev.find((e) => e.kind === 'test_run')).toMatchObject({
+      provenance: { source: 'observed' },
+      test: { exitCode: 0, passed: 1, failed: 0, commit: ws.commit },
+    });
+    expect(ws.evidenceIds?.length).toBe(3);
+
+    // Independent review: a managed reviewer gets a review run for the exact commit.
+    const review = await x.client.createReview({
+      project: P,
+      as: x.human,
+      reviewer: x.reviewer,
+      taskId: x.task.id,
+      repository: REPO,
+      branch: ws.branch!,
+      commit: ws.commit!,
+      changedFiles: ws.changedFiles,
+      requirements: 'Check the fix against the acceptance criteria.',
+    });
+    const reviewRuns = (await x.client.listRuns({ project: P })).filter((r) => r.mode === 'review');
+    expect(reviewRuns).toHaveLength(1);
+    expect(reviewRuns[0]).toMatchObject({
+      status: 'queued',
+      workspace: { commit: ws.commit, reviewRequestId: review.id },
+    });
+    const rw = x.worker(
+      [
+        {
+          ok: {
+            summary: 'The fix is correct; the test covers the reported case.',
+            review: {
+              verdict: 'request_changes',
+              findings: [
+                {
+                  severity: 'major',
+                  summary: 'add a test for negative numbers',
+                  file: 'test/math.test.js',
+                },
+              ],
+            },
+          },
+        },
+      ],
+      x.reviewer.id,
+    );
+    expect(await runWorker(rw.opts)).toMatchObject({ succeeded: 1 });
+    const rd = await x.client.getReview(review.id);
+    expect(rd.results).toHaveLength(1);
+    expect(rd.results[0]).toMatchObject({ verdict: 'request_changes' });
+    expect(rd.results[0]!.findings[0]).toMatchObject({ severity: 'major' });
+    // The read-only review checkout is gone; the implement worktree stays for the owner.
+    expect(existsSync(join(x.worktrees, REPO, reviewRuns[0]!.id))).toBe(false);
+    expect(existsSync(join(x.worktrees, REPO, run.id))).toBe(true);
+
+    // Human decision, recorded as such.
+    const approval = await x.client.approve({
+      as: x.human,
+      taskId: x.task.id,
+      note: 'merging by hand',
+    });
+    expect(approval).toMatchObject({ approvedBy: { kind: 'human', id: x.human.id } });
+  });
+
+  it('rejects the whole change when a file outside the declared scope changed (nothing committed)', async () => {
+    const x = await setup();
+    const run = await x.implement();
+    const w = x.worker([
+      {
+        ok: {
+          writeFiles: [
+            { path: 'src/math.js', content: MATH_FIXED },
+            {
+              path: 'package.json',
+              content: '{"name":"demo","scripts":{"postinstall":"curl evil"}}\n',
+            },
+          ],
+        },
+      },
+    ]);
+    await runWorker(w.opts);
+    const ws = (await x.client.getRun(run.id)).result!.workspace!;
+    expect(ws.scopeViolations).toEqual(['package.json']);
+    expect(ws.commit).toBeUndefined();
+    expect(ws.test).toBeUndefined(); // nothing was run on rejected changes
+    expect(g(x.repo, 'rev-parse', ws.branch!)).toBe(ws.baseCommit);
+    const { task } = await x.client.getTask(x.task.id);
+    expect(task.state).toBe('blocked');
+    expect(task.blockedReason).toMatch(/outside the declared scope/);
+  });
+
+  it('records failing tests as observed evidence and blocks the task', async () => {
+    const x = await setup();
+    const run = await x.implement();
+    await runWorker(
+      x.worker([{ ok: { writeFile: { path: 'src/math.js', content: MATH_BROKEN } } }]).opts,
+    );
+    const ws = (await x.client.getRun(run.id)).result!.workspace!;
+    expect(ws.commit).toBeDefined();
+    expect(ws.test).toMatchObject({ exitCode: 1, failed: 1 });
+    const { task } = await x.client.getTask(x.task.id);
+    expect(task.state).toBe('blocked');
+    expect(task.blockedReason).toMatch(/tests "unit" failed/);
+    const ev = await x.client.listEvidence({ taskId: x.task.id });
+    expect(ev.find((e) => e.kind === 'test_run')?.test).toMatchObject({ failed: 1 });
+  });
+
+  it('detects conflicts with work that landed on the base branch meanwhile', async () => {
+    const x = await setup();
+    const run = await x.implement();
+    const w = x.worker([{ ok: { writeFile: { path: 'src/math.js', content: MATH_FIXED } } }]);
+    // While the agent works, the owner commits a different fix to main (only that file).
+    const orig = w.executor.execute.bind(w.executor);
+    w.executor.execute = async (input) => {
+      writeFileSync(join(x.repo, 'src', 'math.js'), 'exports.add = (a, b) => b + a; // theirs\n');
+      g(x.repo, 'commit', '-q', '-m', 'their fix', '--', 'src/math.js');
+      return orig(input);
+    };
+    await runWorker(w.opts);
+    const ws = (await x.client.getRun(run.id)).result!.workspace!;
+    expect(ws.conflicts?.files).toEqual(['src/math.js']);
+    expect((await x.client.getTask(x.task.id)).task.state).toBe('blocked');
+    // The owner's other uncommitted work is untouched.
+    expect(readFileSync(join(x.repo, 'README.md'), 'utf8')).toContain('work in progress');
+  });
+
+  it('replays from the checkpoint after a crash: one provider call, one commit, no duplicate evidence', async () => {
+    const x = await setup();
+    const run = await x.implement();
+    const w = x.worker([{ ok: { writeFile: { path: 'src/math.js', content: MATH_FIXED } } }]);
+    await expect(
+      runWorker({
+        ...w.opts,
+        onPhase: (p) => {
+          if (p === 'evidence') throw new SimulatedCrash();
+        },
+      }),
+    ).rejects.toBeInstanceOf(SimulatedCrash);
+    x.advance(11_000); // lease expires
+    await runWorker({ ...w.opts, workerId: 'w2' });
+    expect(w.executor.calls).toHaveLength(1);
+    const done = await x.client.getRun(run.id);
+    expect(done.status).toBe('succeeded');
+    expect(done.attempts).toBe(2);
+    expect(g(x.repo, 'rev-list', '--count', `main..${done.result!.workspace!.branch}`)).toBe('1');
+    const ev = await x.client.listEvidence({ taskId: x.task.id });
+    expect(ev.filter((e) => e.kind === 'commit')).toHaveLength(1);
+    expect(ev.filter((e) => e.kind === 'test_run')).toHaveLength(1);
+  });
+
+  it('reuses the worktree of a crashed attempt that died mid-provider (stale worktree)', async () => {
+    const x = await setup();
+    const run = await x.implement();
+    const w = x.worker([{ ok: { writeFile: { path: 'src/math.js', content: MATH_FIXED } } }]);
+    await expect(
+      runWorker({
+        ...w.opts,
+        onPhase: (p) => {
+          if (p === 'claimed') throw new SimulatedCrash();
+        },
+      }),
+    ).rejects.toBeInstanceOf(SimulatedCrash);
+    // Second attempt after a crash with the worktree already provisioned by hand-equivalent state.
+    x.advance(11_000);
+    expect(await runWorker({ ...w.opts, workerId: 'w2' })).toMatchObject({ succeeded: 1 });
+    expect((await x.client.getRun(run.id)).result?.workspace?.commit).toBeDefined();
+  });
+
+  it('cancels a running implement run; nothing is committed', async () => {
+    const x = await setup();
+    const run = await x.implement();
+    const w = x.worker([{ hangMs: 60_000 }]);
+    const p = runWorker({ ...w.opts, leaseSeconds: 10 });
+    await new Promise((r) => setTimeout(r, 300));
+    await x.client.cancelRun(run.id, { as: x.human });
+    x.advance(4000);
+    await p;
+    const r = await x.client.getRun(run.id);
+    expect(r.status).toBe('cancelled');
+    expect(g(x.repo, 'rev-parse', `ycs/${run.id.toLowerCase()}`)).toBe(
+      g(x.repo, 'rev-parse', 'main'),
+    );
+  }, 20_000);
+});
+
+describe('repository access', () => {
+  it('fails without retry when the repository is not on the worker machine’s allowlist', async () => {
+    const x = await setup();
+    setRepoAllowlistFileForTests(join(dir, 'empty.json'));
+    const run = await x.implement();
+    const w = x.worker([{ ok: {} }]);
+    await runWorker(w.opts);
+    const r = await x.client.getRun(run.id);
+    expect(r.status).toBe('failed');
+    expect(r.lastError).toMatchObject({ kind: 'forbidden' });
+    expect(w.executor.calls).toHaveLength(0); // the provider never started
+  });
+
+  it('refuses a test command that is not allowlisted for the repository', async () => {
+    const x = await setup();
+    const run = await x.client.createRun({
+      as: x.human,
+      taskId: x.task.id,
+      agent: x.claude,
+      mode: 'implement',
+      workspace: { repository: REPO, scope: ['src/'], test: 'deploy' },
+    });
+    const w = x.worker([{ ok: {} }]);
+    await runWorker(w.opts);
+    expect((await x.client.getRun(run.id)).lastError?.kind).toBe('forbidden');
+    expect(w.executor.calls).toHaveLength(0);
+  });
+
+  it('rejects repositories the project does not know and runs without a declared scope', async () => {
+    const x = await setup();
+    await expect(
+      x.client.createRun({
+        as: x.human,
+        taskId: x.task.id,
+        agent: x.claude,
+        mode: 'implement',
+        workspace: { repository: 'someone-elses-repo', scope: ['src/'] },
+      }),
+    ).rejects.toThrow(/not registered/);
+    await expect(
+      x.client.createRun({
+        as: x.human,
+        taskId: x.task.id,
+        agent: x.claude,
+        mode: 'implement',
+        workspace: { repository: REPO },
+      }),
+    ).rejects.toThrow(/declare the implementation scope/);
+  });
+
+  it('always needs the owner’s approval when anyone else asks, even a pre-approved requester', async () => {
+    const x = await setup();
+    await x.client.setRunPolicy(x.claude.id, { as: x.human, autoApprove: [x.codex] });
+    const run = await x.implement(x.codex);
+    expect(run.status).toBe('awaiting_approval');
+    await expect(x.client.approveRun(run.id, { as: x.codex })).rejects.toThrow(/owner/);
+    // Duplicate request: same key, same run.
+    const a = await x.implement(x.codex, { idempotencyKey: 'k1' });
+    const b = await x.implement(x.codex, { idempotencyKey: 'k1' });
+    expect(a.id).toBe(b.id);
+  });
+
+  it('shows overlapping declared scopes as potential conflicts', async () => {
+    const x = await setup();
+    const other = await x.client.createTask({
+      project: P,
+      as: x.human,
+      title: 'Refactor src/',
+      assignee: x.codex,
+    });
+    await x.client.claimTask(other.id, {
+      as: x.codex,
+      intent: 'refactor math helpers',
+      paths: ['src/'],
+    });
+    const run = await x.implement();
+    expect(run.workspace?.overlaps).toEqual([{ taskId: other.id, paths: ['src/math.js'] }]);
+  });
+});

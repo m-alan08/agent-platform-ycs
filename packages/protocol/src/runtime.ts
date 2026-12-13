@@ -4,10 +4,16 @@
  * agent's owner wait for the owner's approval: messages from other agents are untrusted input.
  */
 import { z } from 'zod';
+import { ClaimPath } from './claims';
 import {
   ActorRef,
   AgentId,
+  BranchName,
   DeveloperId,
+  EvidenceId,
+  GitSha,
+  RepoPath,
+  ReviewRequestId,
   idOf,
   ListOf,
   LongText,
@@ -18,6 +24,7 @@ import {
   TaskId,
   Timestamp,
 } from './common';
+import { ReviewFinding, ReviewVerdict } from './entities';
 
 export const RunId = idOf('run');
 
@@ -41,6 +48,8 @@ export const RunErrorKind = z.enum([
   'bad_output',
   'worker_lost',
   'error',
+  /** The worker refused: e.g. the repository is not on its owner's local allowlist (1.6.0). Not retried. */
+  'forbidden',
 ]);
 export type RunErrorKind = z.infer<typeof RunErrorKind>;
 
@@ -51,8 +60,92 @@ export const RunOutput = z.object({
   summary: z.string().min(1).max(4000),
   reply: z.string().max(4000).optional(),
   filesChanged: ListOf(z.string().max(400), 100).optional(),
+  /** Review runs (1.6.0): the reviewer's verdict and findings, submitted by the worker. */
+  review: z.object({ verdict: ReviewVerdict, findings: ListOf(ReviewFinding, 100) }).optional(),
 });
 export type RunOutput = z.infer<typeof RunOutput>;
+
+/**
+ * What a run does (1.6.0). "task" (default when absent): work in a scratch directory.
+ * "implement": change code in a dedicated worktree of an allowlisted repository, within a declared
+ * scope. "review": read a commit in a detached worktree and return findings.
+ */
+export const RunMode = z.enum(['task', 'implement', 'review']);
+export type RunMode = z.infer<typeof RunMode>;
+
+/** Short lowercase name, e.g. "unit". */
+const LocalName = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9._-]{0,39}$/, 'expected a short lowercase name');
+
+/**
+ * Where an implement or review run works (1.6.0). The repository is named, never located: its path
+ * and the commands that may run in it exist only on the owner's machine (`ycs repo allow`).
+ */
+export const RunWorkspace = z.object({
+  /** A repository registered in the project; the owner's local allowlist maps it to a path. */
+  repository: z.string().min(1).max(120),
+  /** Branch or ref to start from (default: the allowlist entry's base branch). */
+  baseRef: BranchName.optional(),
+  /** Declared implementation scope: repo files, or directories ending in "/". Implement runs only. */
+  scope: ListOf(ClaimPath, 50).optional(),
+  /** A test command name from the owner's allowlist. The worker runs it, not the agent. */
+  test: LocalName.optional(),
+  /** Review runs: the commit to review and the review request it answers. */
+  commit: GitSha.optional(),
+  reviewRequestId: ReviewRequestId.optional(),
+  /**
+   * Open work whose declared scope intersects this run's, found when the run was requested
+   * (potential conflicts, shown to the approver; never a lock).
+   */
+  overlaps: ListOf(
+    z.object({
+      taskId: TaskId,
+      runId: z.string().max(40).optional(),
+      paths: ListOf(RepoPath, 50),
+    }),
+    20,
+  ).optional(),
+});
+export type RunWorkspace = z.infer<typeof RunWorkspace>;
+
+/** A test command the worker ran in the worktree (observed, not reported by the agent). */
+export const RunTestResult = z.object({
+  name: LocalName,
+  /** Display form of the allowlisted argv. */
+  command: z.string().max(300),
+  exitCode: z.number().int(),
+  timedOut: z.boolean().optional(),
+  /** Ran under an OS sandbox (no network, writes only in the worktree). */
+  sandboxed: z.boolean().optional(),
+  durationMs: z.number().int().min(0),
+  passed: z.number().int().min(0).optional(),
+  failed: z.number().int().min(0).optional(),
+  /** Last part of stdout+stderr. */
+  outputTail: z.string().max(8000),
+});
+export type RunTestResult = z.infer<typeof RunTestResult>;
+
+/** What the worker observed in the worktree after the provider finished (1.6.0). */
+export const RunWorkspaceResult = z.object({
+  branch: BranchName.optional(),
+  baseCommit: GitSha,
+  /** The worker's commit on the run branch (never pushed). Absent when nothing was committed. */
+  commit: GitSha.optional(),
+  changedFiles: ListOf(RepoPath, 500),
+  diffStat: z.string().max(8000),
+  diff: z.string().max(100_000).optional(),
+  diffTruncated: z.boolean().optional(),
+  /** Changed files outside the declared scope. Any violation means nothing was committed. */
+  scopeViolations: ListOf(RepoPath, 500),
+  test: RunTestResult.optional(),
+  /** Files that would conflict when merging the branch into the current tip of the base ref. */
+  conflicts: z.object({ tip: GitSha, files: ListOf(RepoPath, 500) }).optional(),
+  /** The owner's own checkout changed while the run worked (likely the owner; nothing was touched). */
+  mainCheckoutChanged: z.boolean().optional(),
+  evidenceIds: ListOf(EvidenceId, 20).optional(),
+});
+export type RunWorkspaceResult = z.infer<typeof RunWorkspaceResult>;
 
 export const RunCheckpoint = z.object({
   /** Provider session to resume (claude --resume, codex exec resume). */
@@ -64,6 +157,8 @@ export const RunCheckpoint = z.object({
    * side effects from it instead of running the provider again.
    */
   output: RunOutput.optional(),
+  /** Implement runs: the observed workspace result, saved with the output before side effects. */
+  workspace: RunWorkspaceResult.optional(),
   at: Timestamp,
 });
 export type RunCheckpoint = z.infer<typeof RunCheckpoint>;
@@ -91,6 +186,9 @@ export const Run = z.object({
   instructions: LongText.min(1),
   /** The delegation message the run answers, if any (acknowledged and replied to by the worker). */
   messageId: MessageId.optional(),
+  /** Absent means "task" (1.5.0 behaviour). */
+  mode: RunMode.optional(),
+  workspace: RunWorkspace.optional(),
   status: RunStatus,
   attempts: z.number().int().min(0),
   maxAttempts: z.number().int().min(1).max(10),
@@ -115,6 +213,7 @@ export const Run = z.object({
       provider: z.string().max(40).optional(),
       durationMs: z.number().int().min(0).optional(),
       replyMessageId: MessageId.optional(),
+      workspace: RunWorkspaceResult.optional(),
     })
     .optional(),
   approvedBy: ActorRef.optional(),
@@ -131,6 +230,9 @@ export const CreateRunRequest = z.object({
   agent: z.object({ kind: z.literal('agent'), id: AgentId }),
   instructions: LongText.min(1).optional(),
   messageId: MessageId.optional(),
+  mode: RunMode.optional(),
+  /** Required for implement and review runs. `overlaps` is computed by the server. */
+  workspace: RunWorkspace.omit({ overlaps: true }).optional(),
   maxAttempts: z.number().int().min(1).max(10).default(3),
   /** Same key → same run (duplicate submissions create nothing). */
   idempotencyKey: z.string().min(1).max(200).optional(),
@@ -172,6 +274,7 @@ export const CompleteRunRequest = z.object({
       provider: z.string().max(40).optional(),
       durationMs: z.number().int().min(0).optional(),
       replyMessageId: MessageId.optional(),
+      workspace: RunWorkspaceResult.optional(),
     })
     .optional(),
 });

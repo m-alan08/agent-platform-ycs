@@ -110,6 +110,10 @@ Managed runs (a worker executes a task with a provider on its owner's machine; d
   ycs runtime consent --executor claude|codex [--revoke]   You (a person, at a terminal) allow managed
                                         runs with your own provider login on this machine
   ycs runtime status
+  ycs repo allow <name> <path> [--base main] [--test unit="npm test"]   You (at a terminal) allow
+                                        implement/review runs on a local repository
+  ycs repo list | revoke <name> | worktrees | remove <run-id> [--force]
+  ycs run create --task <id> --agent <a> --implement --repository <name> --scope a/,b.ts [--test unit]
   ycs worker --executor claude|codex|simulated [--once] [--workdir <dir>] [--lease <s>] [--model m]
                                         Execute this worktree agent's runs (provider's own login;
                                         scratch dir; no YCS credentials reach the provider)
@@ -197,6 +201,14 @@ const { values: o, positionals: pos } = parseArgs({
     model: { type: 'string' },
     'worker-id': { type: 'string' },
     managed: { type: 'boolean' },
+    implement: { type: 'boolean' },
+    repository: { type: 'string' },
+    scope: { type: 'string' },
+    test: { type: 'string', multiple: true },
+    'worktree-root': { type: 'string' },
+    'no-sandbox-tests': { type: 'boolean' },
+    force: { type: 'boolean' },
+    diff: { type: 'boolean' },
   },
 });
 const str = (k: string) => (typeof o[k] === 'string' ? (o[k] as string) : undefined);
@@ -1311,6 +1323,7 @@ async function main() {
           reviewer: await resolveWho(need('to')),
           requirements: need('requirements'),
           ...(str('task') ? { taskId: str('task')! } : {}),
+          ...(str('repository') ? { repository: str('repository')! } : {}),
           // Defaults from git so reviewers get exact coordinates without extra typing.
           ...((str('branch') ?? gitBranch()) ? { branch: (str('branch') ?? gitBranch())! } : {}),
           ...((str('commit') ?? git('rev-parse', '--short', 'HEAD'))
@@ -1502,6 +1515,26 @@ async function main() {
           taskId: need('task'),
           agent: agent as { kind: 'agent'; id: string },
           ...(str('message') ? { messageId: str('message')! } : {}),
+          ...(o.implement
+            ? {
+                mode: 'implement' as const,
+                workspace: {
+                  repository: need('repository'),
+                  ...(str('scope')
+                    ? {
+                        scope: str('scope')!
+                          .split(',')
+                          .map((x) => x.trim())
+                          .filter(Boolean),
+                      }
+                    : {}),
+                  ...((o.test as string[] | undefined)?.[0]
+                    ? { test: (o.test as string[])[0]! }
+                    : {}),
+                  ...(str('base') ? { baseRef: str('base')! } : {}),
+                },
+              }
+            : {}),
           ...(str('key') ? { idempotencyKey: str('key')! } : {}),
           ...(str('max-attempts') ? { maxAttempts: Number(str('max-attempts')) } : {}),
           via: 'cli',
@@ -1545,8 +1578,37 @@ async function main() {
             console.log(
               `  checkpoint: ${JSON.stringify({ ...r.checkpoint, output: r.checkpoint.output ? '(saved)' : undefined })}`,
             );
+          if (r.workspace) {
+            const w = r.workspace;
+            console.log(
+              `  ${r.mode} in repository ${w.repository}${w.baseRef ? ` from ${w.baseRef}` : ''}${w.commit ? ` at ${w.commit}` : ''}`,
+            );
+            if (w.scope) console.log(`  declared scope: ${w.scope.join(', ')}`);
+            if (w.test) console.log(`  tests: ${w.test} (run by the worker)`);
+            for (const x of w.overlaps ?? [])
+              console.log(
+                `  POTENTIAL CONFLICT: task ${x.taskId}${x.runId ? ` (run ${x.runId})` : ''} declared ${x.paths.join(', ')}`,
+              );
+          }
           if (r.result?.output)
             console.log(`  result: ${r.result.output.outcome} — ${r.result.output.summary}`);
+          const ws = r.result?.workspace;
+          if (ws) {
+            console.log(
+              `  observed: branch ${ws.branch} commit ${ws.commit?.slice(0, 10) ?? 'none'} (base ${ws.baseCommit.slice(0, 10)}), ${ws.changedFiles.length} file(s): ${ws.changedFiles.join(', ')}`,
+            );
+            if (ws.scopeViolations.length)
+              console.log(`  OUT OF SCOPE (not committed): ${ws.scopeViolations.join(', ')}`);
+            if (ws.test)
+              console.log(
+                `  tests ${ws.test.name}: exit ${ws.test.exitCode}${ws.test.passed !== undefined ? ` (${ws.test.passed} passed, ${ws.test.failed ?? 0} failed)` : ''}${ws.test.sandboxed ? ', sandboxed' : ', not sandboxed'}`,
+              );
+            if (ws.conflicts)
+              console.log(
+                `  would conflict with ${ws.conflicts.tip.slice(0, 10)}: ${ws.conflicts.files.join(', ')}`,
+              );
+            if (o.diff && ws.diff) console.log(`\n${ws.diff}`);
+          }
           for (const h of r.history)
             console.log(
               `  ${h.at} ${h.from ?? '·'} → ${h.to} (attempt ${h.attempt})${h.note ? ` ${h.note}` : ''}`,
@@ -1565,6 +1627,113 @@ async function main() {
       if (!fn) fail(`unknown run command "${sub}"`);
       const r = await fn(arg, body);
       return out(r, async () => printRun(r, await nameMap()));
+    }
+
+    case 'repo': {
+      const R = await import('./runtime');
+      if (sub === 'list' || !sub) {
+        const d = R.loadAllowlist();
+        const names = Object.keys(d.repositories);
+        if (!names.length)
+          return console.log(
+            `No repositories allowlisted on this machine (${R.repoAllowlistFile()}).`,
+          );
+        for (const n of names) {
+          const e = d.repositories[n]!;
+          console.log(
+            `${n}: ${e.path} (base ${e.baseBranch}; tests: ${
+              Object.entries(e.tests)
+                .map(([k, v]) => `${k}="${v.join(' ')}"`)
+                .join(', ') || 'none'
+            })`,
+          );
+        }
+        return;
+      }
+      if (sub === 'allow') {
+        const path = pos[3];
+        if (!arg || !path)
+          fail(
+            'usage: ycs repo allow <repository-name> <absolute-path> [--base main] [--test name="cmd args"]...',
+          );
+        // Repository access and the commands the worker may run are a person's decision.
+        if (!process.stdin.isTTY || !process.stdout.isTTY)
+          fail('repository access must be granted by a person at an interactive terminal');
+        const tests: Record<string, string[]> = {};
+        for (const t of (o.test as string[] | undefined) ?? []) {
+          const i = t.indexOf('=');
+          if (i < 1) fail(`--test ${t}: use name="command args"`);
+          tests[t.slice(0, i)] = t
+            .slice(i + 1)
+            .trim()
+            .split(/\s+/)
+            .filter(Boolean);
+        }
+        console.log(
+          [
+            `Allow managed runs on this machine to use repository "${arg}" at ${path}:`,
+            '- implement runs get their own worktree and branch (ycs/run-...); your checkout is not touched;',
+            '- the worker commits there locally and never pushes or merges;',
+            `- the worker may run these commands in the worktree (sandboxed on macOS): ${
+              Object.entries(tests)
+                .map(([k, v]) => `${k} = ${v.join(' ')}`)
+                .join('; ') || 'none'
+            };`,
+            '- every run still needs your approval as the agent owner.',
+          ].join('\n'),
+        );
+        const { createInterface } = await import('node:readline/promises');
+        const rl = createInterface({ input: process.stdin, output: process.stdout });
+        const answer = await rl.question('Type "allow" to confirm: ');
+        rl.close();
+        if (answer.trim().toLowerCase() !== 'allow') fail('not changed');
+        const e = await R.allowRepository(arg, path, {
+          ...(str('base') ? { baseBranch: str('base')! } : {}),
+          tests,
+        });
+        return console.log(`Allowlisted ${arg} → ${e.path} (${R.repoAllowlistFile()})`);
+      }
+      if (sub === 'revoke') {
+        if (!arg) fail('usage: ycs repo revoke <repository-name>');
+        return console.log(
+          R.revokeRepository(arg) ? `Revoked ${arg}.` : `${arg} was not allowlisted.`,
+        );
+      }
+      if (sub === 'worktrees' || sub === 'remove') {
+        const root = str('worktree-root') ?? R.defaultWorktreeRoot();
+        const { readdirSync, existsSync } = await import('node:fs');
+        const { join } = await import('node:path');
+        const rows: Array<{ repo: string; run: string; dir: string }> = [];
+        if (existsSync(root))
+          for (const repo of readdirSync(root))
+            for (const run of readdirSync(join(root, repo)))
+              rows.push({ repo, run, dir: join(root, repo, run) });
+        if (sub === 'worktrees') {
+          if (!rows.length) return console.log(`No run worktrees under ${root}.`);
+          for (const w of rows) {
+            const r = await client.getRun(w.run).catch(() => null);
+            const st = r ? r.status : 'unknown run';
+            const stale = !r || ['succeeded', 'failed', 'cancelled'].includes(r.status);
+            console.log(
+              `${w.run} [${st}]${stale ? ' (no active run: can be removed)' : ''}  ${w.repo}  ${w.dir}`,
+            );
+          }
+          return;
+        }
+        const w = rows.find((x) => x.run === arg);
+        if (!w) fail(`no worktree for ${arg}`);
+        const r = await client.getRun(w.run).catch(() => null);
+        if (r && !['succeeded', 'failed', 'cancelled'].includes(r.status))
+          fail(`run ${w.run} is ${r.status}; cancel it first`);
+        const entry = R.allowedRepository(w.repo);
+        // The branch (and any commit on it) is kept; only the checkout goes. Uncommitted changes
+        // in it need --force, so nothing is discarded by accident.
+        await R.removeWorktree(entry, w.dir, !!o.force);
+        return console.log(`Removed worktree ${w.dir} (branch kept).`);
+      }
+      return fail(
+        'usage: ycs repo list | allow <name> <path> | revoke <name> | worktrees | remove <run-id> [--force]',
+      );
     }
 
     case 'runtime': {
@@ -1638,6 +1807,8 @@ async function main() {
         workerId: str('worker-id') ?? `${hostname()}:${process.pid}`,
         executor,
         ...(str('workdir') ? { workRoot: str('workdir')! } : {}),
+        ...(str('worktree-root') ? { worktreeRoot: str('worktree-root')! } : {}),
+        ...(o['no-sandbox-tests'] ? { sandboxTests: false } : {}),
         ...(str('lease') ? { leaseSeconds: Number(str('lease')) } : {}),
         ...(o.once ? { maxRuns: 1, exitWhenIdle: true } : {}),
         // Scripted batches and tests: stop once nothing is claimable.
