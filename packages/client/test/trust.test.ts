@@ -68,3 +68,35 @@ describe('trusted servers', () => {
     expect(() => agentCredential({ apiUrl: SERVER, sessionFile: session, env })).toThrow(/0600/);
   });
 });
+
+describe('redirects', () => {
+  it('never follows a redirect, so a token cannot leak to another origin', async () => {
+    const { createServer } = await import('node:http');
+    const { YcsClient } = await import('../src/index');
+    const seen: Array<string | undefined> = [];
+    const target = createServer((req, res) => {
+      seen.push(req.headers.authorization);
+      res.end('{"data":{}}');
+    });
+    await new Promise<void>((r) => target.listen(0, '127.0.0.1', r));
+    const tport = (target.address() as { port: number }).port;
+    const redirector = createServer((_req, res) => {
+      res.writeHead(307, { Location: `http://localhost:${tport}/v1/me` });
+      res.end();
+    });
+    await new Promise<void>((r) => redirector.listen(0, '127.0.0.1', r));
+    const rport = (redirector.address() as { port: number }).port;
+    try {
+      const c = new YcsClient({
+        baseUrl: `http://127.0.0.1:${rport}/v1`,
+        token: 'ycs_a_synthetic_agent_token_abcdefghijklmnopqrstuvwxyz',
+        retries: 0,
+      });
+      await expect(c.me()).rejects.toThrow();
+      expect(seen).toEqual([]);
+    } finally {
+      redirector.close();
+      target.close();
+    }
+  });
+});

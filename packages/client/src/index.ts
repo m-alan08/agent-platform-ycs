@@ -138,6 +138,9 @@ export class YcsClient {
       try {
         res = await this.f(this.baseUrl + path, {
           method,
+          // The YCS API never redirects. Refusing redirects keeps a bearer token from following
+          // one to another origin, whatever the server or a man-in-the-middle answers.
+          redirect: 'error',
           headers: {
             ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
             ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
