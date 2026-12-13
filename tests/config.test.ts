@@ -18,6 +18,9 @@ describe('demo versus live data separation', () => {
   });
 
   it('only allows the local dashboard origin by default', () => {
-    expect(loadConfig({}).allowedOrigins).toEqual(['http://localhost:3317', 'http://127.0.0.1:3317']);
+    expect(loadConfig({}).allowedOrigins).toEqual([
+      'http://localhost:3317',
+      'http://127.0.0.1:3317',
+    ]);
   });
 });

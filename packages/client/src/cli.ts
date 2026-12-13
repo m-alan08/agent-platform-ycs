@@ -428,7 +428,11 @@ async function main() {
           ...(str('note') ? { note: str('note')! } : {}),
           via: 'cli',
         });
-        return out(t, () => console.log(`${t.id} → ${t.state}${t.assignee ? ` (${t.assignee.kind}:${t.assignee.id})` : ''}`));
+        return out(t, () =>
+          console.log(
+            `${t.id} → ${t.state}${t.assignee ? ` (${t.assignee.kind}:${t.assignee.id})` : ''}`,
+          ),
+        );
       }
       if (sub === 'show' && arg) return out(await client.getTask(arg));
       return fail('usage: ycs task create|update <id>|assign <id>|show <id>');
