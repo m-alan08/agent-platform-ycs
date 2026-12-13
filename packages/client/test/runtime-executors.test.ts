@@ -9,6 +9,7 @@ import {
   buildPrompt,
   classifyProviderError,
   parseOutput,
+  baseEnv,
   providerEnv,
 } from '../src/runtime';
 
@@ -93,6 +94,33 @@ describe('executor safety', () => {
     });
     // No YCS credentials, and never a paid API key: runs use the subscription login only.
     expect(env).toEqual({ PATH: '/bin', HOME: '/h' });
+  });
+
+  it('passes an allowlist, not everything else: exported tokens never reach providers or tests', () => {
+    const owner = {
+      PATH: '/bin',
+      HOME: '/h',
+      LC_ALL: 'C',
+      CODEX_HOME: '/h/.codex',
+      HTTPS_PROXY: 'http://proxy:8080',
+      GITHUB_TOKEN: 'ghp_synthetic',
+      GH_TOKEN: 'x',
+      AWS_ACCESS_KEY_ID: 'AKIASYNTHETIC',
+      AWS_SECRET_ACCESS_KEY: 'x',
+      NPM_TOKEN: 'x',
+      SSH_AUTH_SOCK: '/tmp/agent.sock',
+      GIT_ASKPASS: '/x',
+      NODE_OPTIONS: '--require /tmp/evil.js',
+    };
+    expect(providerEnv(owner)).toEqual({
+      PATH: '/bin',
+      HOME: '/h',
+      LC_ALL: 'C',
+      CODEX_HOME: '/h/.codex',
+      HTTPS_PROXY: 'http://proxy:8080',
+    });
+    // Git and the worker's test commands get even less: no provider config, no proxy.
+    expect(baseEnv(owner)).toEqual({ PATH: '/bin', HOME: '/h', LC_ALL: 'C' });
   });
 
   it('frames task text as untrusted data after the rules', () => {

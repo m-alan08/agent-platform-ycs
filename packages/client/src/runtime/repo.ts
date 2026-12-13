@@ -15,7 +15,7 @@ import { tmpdir, userInfo } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import type { Run, RunTestResult, RunWorkspaceResult } from '@ycs/protocol';
 import { normalizeClaimPath } from '@ycs/protocol';
-import { ExecutorError, providerEnv } from './executor';
+import { ExecutorError, baseEnv } from './executor';
 
 export interface AllowedRepository {
   path: string;
@@ -122,7 +122,7 @@ export function allowedRepository(name: string): AllowedRepository {
 // --- git -----------------------------------------------------------------------------------------
 
 function gitEnv(): NodeJS.ProcessEnv {
-  const env = providerEnv();
+  const env = baseEnv();
   // Never let an inherited GIT_DIR or index redirect commands to another repository.
   for (const k of Object.keys(env)) if (/^GIT_/.test(k)) delete env[k];
   return { ...env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' };
@@ -442,8 +442,9 @@ const SECRETISH =
   /(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abpr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/g;
 export const redact = (s: string) => s.replace(SECRETISH, '[redacted]');
 
-function parseCounts(out: string): { passed?: number; failed?: number } {
-  const node = { p: /^# pass (\d+)/m.exec(out), f: /^# fail (\d+)/m.exec(out) };
+export function parseCounts(out: string): { passed?: number; failed?: number } {
+  // node --test: TAP ("# pass 3") or, from Node 24 on, the spec reporter ("ℹ pass 3").
+  const node = { p: /^(?:#|ℹ) pass (\d+)/m.exec(out), f: /^(?:#|ℹ) fail (\d+)/m.exec(out) };
   if (node.p || node.f)
     return { passed: Number(node.p?.[1] ?? 0), failed: Number(node.f?.[1] ?? 0) };
   const vt = /Tests\s+(?:(\d+) failed\s*\|\s*)?(\d+) passed/.exec(out);
@@ -463,7 +464,7 @@ export async function runTests(
   const privateTmp = join(tmp, `ycs-test-${Date.now()}-${process.pid}`);
   mkdirSync(privateTmp, { recursive: true });
   const dir = realpathSync(wt.dir);
-  const env = { ...providerEnv(), CI: '1', TMPDIR: privateTmp, NO_COLOR: '1', FORCE_COLOR: '0' };
+  const env = { ...baseEnv(), CI: '1', TMPDIR: privateTmp, NO_COLOR: '1', FORCE_COLOR: '0' };
   const useSandbox =
     (o.sandbox ?? true) && process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec');
   const [cmd, args] = useSandbox

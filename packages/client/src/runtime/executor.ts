@@ -259,12 +259,65 @@ const PAID_API_KEYS = new Set([
   'CODEX_API_KEY',
 ]);
 
-/** Environment for provider subprocesses: no YCS credentials or configuration, no paid API keys. */
-export function providerEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+/**
+ * Environment variables every subprocess may see: locale, terminal, paths and identity of the OS
+ * account. An allowlist, not a denylist: tokens the owner happens to have exported (GITHUB_TOKEN,
+ * AWS_*, NPM_TOKEN, …) are never handed to an agent or to the code it wrote.
+ */
+const BASE_ENV = new Set([
+  'PATH',
+  'HOME',
+  'USER',
+  'LOGNAME',
+  'SHELL',
+  'LANG',
+  'LANGUAGE',
+  'TERM',
+  'TZ',
+  'TMPDIR',
+  '__CF_USER_TEXT_ENCODING',
+  'XDG_CONFIG_HOME',
+  'XDG_DATA_HOME',
+  'XDG_STATE_HOME',
+  'XDG_CACHE_HOME',
+]);
+/** Provider CLIs also need their own configuration location and, on some networks, a proxy. */
+const PROVIDER_ENV = new Set([
+  'CLAUDE_CONFIG_DIR',
+  'CODEX_HOME',
+  'NODE_EXTRA_CA_CERTS',
+  'SSL_CERT_FILE',
+  'HTTPS_PROXY',
+  'HTTP_PROXY',
+  'NO_PROXY',
+  'https_proxy',
+  'http_proxy',
+  'no_proxy',
+]);
+const pick = (base: NodeJS.ProcessEnv, keep: (k: string) => boolean) => {
   const env: NodeJS.ProcessEnv = {};
-  for (const [k, v] of Object.entries(base))
-    if (!/^YCS_/.test(k) && !PAID_API_KEYS.has(k)) env[k] = v;
+  for (const [k, v] of Object.entries(base)) if (v !== undefined && keep(k)) env[k] = v;
   return env;
+};
+
+/** Environment for git and test subprocesses: the base allowlist only. */
+export function baseEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return pick(base, (k) => BASE_ENV.has(k) || k.startsWith('LC_'));
+}
+
+/**
+ * Environment for provider subprocesses: the base allowlist plus the provider's own configuration
+ * and proxy settings. Never YCS credentials or paid API keys (a provider CLI that finds one may
+ * bill the API instead of the developer's subscription login).
+ */
+export function providerEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return pick(
+    base,
+    (k) =>
+      (BASE_ENV.has(k) || k.startsWith('LC_') || PROVIDER_ENV.has(k)) &&
+      !/^YCS_/.test(k) &&
+      !PAID_API_KEYS.has(k),
+  );
 }
 
 export interface ProcResult {
