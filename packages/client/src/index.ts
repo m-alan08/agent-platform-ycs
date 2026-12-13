@@ -308,3 +308,4 @@ export class YcsClient {
 }
 
 export * from './session';
+export * from './brief';

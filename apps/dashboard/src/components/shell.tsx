@@ -95,7 +95,7 @@ function Identity() {
         {(me?.displayName ?? '?').slice(0, 1).toUpperCase()}
       </span>
       <span className="truncate">{me ? me.displayName : 'Choose identity'}</span>
-      <span className="ml-auto text-2xs text-faint">{useIdentity().session?.role ?? 'human'}</span>
+      <span className="ml-auto text-2xs text-faint">{session?.role ?? 'human'}</span>
     </Link>
   );
 }

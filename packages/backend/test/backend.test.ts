@@ -392,6 +392,26 @@ describe('tasks, dependencies and verification', () => {
     expect(agents.data.find((a) => a.agent.id === ids.codex.id)!.pendingInbox).toBe(1);
   });
 
+  it('stops flagging unacknowledged delegation once the task is closed', async () => {
+    let t = Date.parse('2026-12-13T00:00:00Z');
+    s = await startServer(undefined, () => new Date(t));
+    const ids = await bootstrap(s);
+    const task = await s.call<{ id: string }>('POST', '/tasks', {
+      project: 'agent-platform-ycs',
+      as: ref(ids.claude),
+      title: 'Delegated',
+      assignee: ref(ids.codex),
+    });
+    t += 3 * 3_600_000; // well past the unanswered threshold
+    const kinds = async () =>
+      (
+        await s.call<Array<{ kind: string }>>('GET', '/coordination?project=agent-platform-ycs')
+      ).data.map((x) => x.kind);
+    expect(await kinds()).toContain('unanswered_message');
+    await s.call('PATCH', `/tasks/${task.data.id}`, { as: ref(ids.claude), state: 'cancelled' });
+    expect(await kinds()).not.toContain('unanswered_message');
+  });
+
   it('lets only the requester cancel a review and notifies the reviewer', async () => {
     s = await startServer();
     const ids = await bootstrap(s);

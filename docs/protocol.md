@@ -122,7 +122,7 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   `rate_limited`, `Health.auth`, optional `Health.dbPath` (omitted on shared servers),
   `RegisterAgentResponse.credential` (returned once), ID prefixes `wsp`/`crd`/`inv`, and the
   `ycs_token` secret pattern. Semantics: inbox `include=pending` and pending counts now mean
-  *queued, or delivered and awaiting a requested ack*. Retrieved messages that asked for no ack
+  _queued, or delivered and awaiting a requested ack_. Retrieved messages that asked for no ack
   no longer count as pending. Local mode is otherwise unchanged. See docs/pilot.md.
 - **1.1.0** (2026-12-13) — Additive. `POST /reviews/:id/cancel` (`CancelReviewRequest`): the requester can
   withdraw an open review request; the reviewer is notified with a `status_update` message.

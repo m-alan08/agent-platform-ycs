@@ -15,7 +15,7 @@ import type {
   TestOutcome,
 } from '@ycs/protocol';
 import { findSecrets, ulid } from '@ycs/protocol';
-import { DEFAULT_API_URL, YcsApiError, YcsClient } from './index';
+import { DEFAULT_API_URL, YcsApiError, YcsClient, formatContextBrief } from './index';
 import type { LocalSession, UserCredentials } from './session';
 import { parseTestOutput } from './cli-parse';
 
@@ -52,6 +52,11 @@ Tasks & evidence
   ycs task create --title <t> [--desc <d>] [--assign <who>] [--depends <id,id>]
   ycs task update <id> [--state <state>] [--note <text>] [--blocked-reason <text>]
   ycs task assign <id> --to <who> [--note <text>]   (omit --to to unassign)
+  ycs task ack <id> [--note <text>]     Accept a delegated task: ack its messages, start it
+  ycs task done <id> --summary <text> [--evidence commit:<sha>,file:<path>,url:<u>]
+                [--review-by <who> [--requirements <text>] [--base origin/main]]
+                                        Structured completion report (+ independent review request)
+  ycs context --brief                   Bounded context for SessionStart hooks (titles/counts only)
   ycs task show <id>  |  ycs tasks [--mine]
   ycs test [--task <id>] -- <command...>   Run a test command; record its observed outcome
   ycs evidence --kind commit|file|url|note --ref <ref> --summary <s> [--task <id>]
@@ -106,6 +111,9 @@ const { values: o, positionals: pos } = parseArgs({
     commit: { type: 'string' },
     files: { type: 'string' },
     verdict: { type: 'string' },
+    base: { type: 'string' },
+    'review-by': { type: 'string' },
+    evidence: { type: 'string' },
     label: { type: 'string' },
     revoke: { type: 'boolean' },
     role: { type: 'string' },
@@ -135,6 +143,25 @@ function gitTop(): string | null {
   } catch {
     return null;
   }
+}
+function git(...args: string[]): string | undefined {
+  try {
+    return execFileSync('git', args, {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch {
+    return undefined;
+  }
+}
+/** Files changed on this branch relative to its merge base with the base branch. */
+function changedFiles(base = 'origin/main'): string[] {
+  const mb = git('merge-base', base, 'HEAD');
+  if (!mb) return [];
+  return (git('diff', '--name-only', `${mb}..HEAD`) ?? '')
+    .split('\n')
+    .filter(Boolean)
+    .slice(0, 200);
 }
 function gitBranch(): string | undefined {
   try {
@@ -502,6 +529,19 @@ async function main() {
     }
 
     case 'context': {
+      if (o.brief) {
+        // For SessionStart hooks: bounded titles and counts only; silent on any failure.
+        const s = loadSession();
+        if (!s) return;
+        try {
+          const r = await client.projectContext(s.project, { kind: 'agent', id: s.agentId });
+          const text = formatContextBrief(r, s.displayName);
+          if (text) console.log(text);
+        } catch {
+          /* stay silent: never break the agent's turn */
+        }
+        return;
+      }
       const s = requireSession();
       const r = await client.projectContext(s.project, { kind: 'agent', id: s.agentId });
       return out(r, () => {
@@ -659,6 +699,110 @@ async function main() {
           ),
         );
       }
+      if (sub === 'ack' && arg) {
+        // Accept a delegated task in one step: acknowledge its delegation message(s) addressed to
+        // me and move the task to in_progress.
+        const self = await me();
+        const detail = await client.getTask(arg);
+        const mine = detail.messages.filter(
+          (m) =>
+            m.to?.kind === self.kind &&
+            m.to.id === self.id &&
+            m.delivery.state !== 'acknowledged' &&
+            m.delivery.state !== 'failed',
+        );
+        for (const m of mine)
+          await client.ack(m.id, { as: self, note: str('note') ?? 'accepted task', via: 'cli' });
+        const t =
+          detail.task.state === 'assigned'
+            ? await client.updateTask(arg, {
+                as: self,
+                state: 'in_progress',
+                ...(str('note') ? { note: str('note')! } : {}),
+                via: 'cli',
+              })
+            : detail.task;
+        return out(t, () =>
+          console.log(`${t.id} → ${t.state}; acknowledged ${mine.length} message(s)`),
+        );
+      }
+      if (sub === 'done' && arg) {
+        // Structured completion: evidence + (independent review request | completion) + report.
+        const self = await me();
+        const summary = need('summary');
+        const detail = await client.getTask(arg);
+        const evidenceIds: string[] = [];
+        for (const item of (str('evidence') ?? '').split(',').filter(Boolean)) {
+          const [kind, ...rest] = item.split(':');
+          if (!['commit', 'file', 'url', 'note', 'pr'].includes(kind ?? '') || !rest.length)
+            fail(`--evidence items look like commit:<sha>,file:<path>,url:<url> (got "${item}")`);
+          const ev = await client.recordEvidence({
+            project: project(),
+            as: self,
+            taskId: arg,
+            kind: kind as 'commit',
+            ref: rest.join(':'),
+            summary: summary.slice(0, 280),
+            via: 'cli',
+          });
+          evidenceIds.push(ev.id);
+        }
+        let reviewId: string | undefined;
+        let state = detail.task.state;
+        if (state === 'assigned')
+          state = (await client.updateTask(arg, { as: self, state: 'in_progress', via: 'cli' }))
+            .state;
+        if (str('review-by')) {
+          const files = str('files') ? str('files')!.split(',') : changedFiles(str('base'));
+          const head = git('rev-parse', '--short', 'HEAD');
+          const r = await client.createReview({
+            project: project(),
+            as: self,
+            reviewer: await resolveWho(str('review-by')!),
+            requirements: str('requirements') ?? `Independent review of: ${summary}`.slice(0, 2000),
+            taskId: arg,
+            ...(gitBranch() ? { branch: gitBranch()! } : {}),
+            ...(head ? { commit: head } : {}),
+            ...(files.length ? { changedFiles: files } : {}),
+            via: 'cli',
+          });
+          reviewId = r.id;
+          state = 'review_requested';
+        } else {
+          state = (
+            await client.updateTask(arg, {
+              as: self,
+              state: 'completed',
+              note: summary.slice(0, 280),
+              via: 'cli',
+            })
+          ).state;
+        }
+        const creator = detail.task.createdBy;
+        if (creator && !(creator.kind === self.kind && creator.id === self.id)) {
+          await client.sendMessage({
+            project: project(),
+            as: self,
+            to: creator,
+            kind: 'status_update',
+            subject: `Completed: ${detail.task.title}`.slice(0, 120),
+            body:
+              `${summary}\n\nTask \`${arg}\` → ${state}.` +
+              (evidenceIds.length ? `\nEvidence (agent-reported): ${evidenceIds.join(', ')}` : '') +
+              (reviewId ? `\nIndependent review requested: ${reviewId}` : '') +
+              '\nObserved test runs, if any, are on the task timeline.',
+            taskId: arg,
+            requiresAck: false,
+            clientMessageId: `cli-${ulid()}`,
+            via: 'cli',
+          });
+        }
+        return out({ taskId: arg, state, evidenceIds, reviewId }, () =>
+          console.log(
+            `${arg} → ${state}; evidence ${evidenceIds.length}; ${reviewId ? `review ${reviewId}` : 'no review requested'}${creator ? '; creator notified' : ''}`,
+          ),
+        );
+      }
       if (sub === 'show' && arg) return out(await client.getTask(arg));
       return fail('usage: ycs task create|update <id>|assign <id>|show <id>');
     }
@@ -723,12 +867,22 @@ async function main() {
           reviewer: await resolveWho(need('to')),
           requirements: need('requirements'),
           ...(str('task') ? { taskId: str('task')! } : {}),
-          ...(str('branch') ? { branch: str('branch')! } : {}),
-          ...(str('commit') ? { commit: str('commit')! } : {}),
-          ...(str('files') ? { changedFiles: str('files')!.split(',') } : {}),
+          // Defaults from git so reviewers get exact coordinates without extra typing.
+          ...((str('branch') ?? gitBranch()) ? { branch: (str('branch') ?? gitBranch())! } : {}),
+          ...((str('commit') ?? git('rev-parse', '--short', 'HEAD'))
+            ? { commit: (str('commit') ?? git('rev-parse', '--short', 'HEAD'))! }
+            : {}),
+          ...(() => {
+            const files = str('files') ? str('files')!.split(',') : changedFiles(str('base'));
+            return files.length ? { changedFiles: files } : {};
+          })(),
           via: 'cli',
         });
-        return out(r, () => console.log(`Review requested: ${r.id}`));
+        return out(r, () =>
+          console.log(
+            `Review requested: ${r.id} (${r.branch ?? 'no branch'} @ ${r.commit ?? '?'}, ${r.changedFiles?.length ?? 0} file(s))`,
+          ),
+        );
       }
       if (sub === 'submit' && arg) {
         const r = await client.submitReviewResult(arg, {
