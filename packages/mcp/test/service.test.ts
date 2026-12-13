@@ -1,5 +1,6 @@
+import { YcsApiError } from '@ycs/client';
 import { describe, expect, it, vi } from 'vitest';
-import { YcsTools, type Transport } from '../src/service';
+import { toolDefinitions, toolErrorMessage, YcsTools, type Transport } from '../src/service';
 
 const id = (prefix: string) => `${prefix}_${'0'.repeat(26)}`;
 const registration = {
@@ -98,6 +99,64 @@ describe('YCS MCP tools', () => {
     await tools.call('ycs_register', { request: registration });
     request.mockRejectedValueOnce(new Error('conflict: duplicate'));
     await expect(tools.call('ycs_list_agents', {})).rejects.toThrow('conflict');
+  });
+
+  it('advertises protocol fields and omits server-filled actor and transport fields', () => {
+    const send = toolDefinitions.find((tool) => tool.name === 'ycs_send_message')!;
+    const request = send.inputSchema.properties.request as {
+      properties: Record<string, unknown>;
+      required: string[];
+    };
+    expect(request.properties).toHaveProperty('body');
+    expect(request.properties).toHaveProperty('to');
+    expect(request.properties).not.toHaveProperty('as');
+    expect(request.properties).not.toHaveProperty('via');
+    expect(request.required).toContain('body');
+    const inbox = toolDefinitions.find((tool) => tool.name === 'ycs_inbox')!;
+    expect(inbox.inputSchema.properties).toHaveProperty('include');
+    expect(inbox.inputSchema.properties).toHaveProperty('limit');
+  });
+  it('maps task and review tools with the registered actor', async () => {
+    const { tools, request } = harness();
+    await tools.call('ycs_register', { request: registration });
+    await tools.call('ycs_create_task', {
+      request: { project: 'agent-platform-ycs', title: 'Check delivery' },
+    });
+    expect(request).toHaveBeenLastCalledWith(
+      'POST',
+      '/tasks',
+      expect.objectContaining({
+        as: { kind: 'agent', id: id('agt') },
+        via: 'mcp:codex',
+      }),
+    );
+    await tools.call('ycs_assign_task', {
+      id: id('tsk'),
+      request: {
+        assignee: { kind: 'agent', id: id('agt') },
+      },
+    });
+    expect(request).toHaveBeenLastCalledWith(
+      'POST',
+      `/tasks/${id('tsk')}/assign`,
+      expect.anything(),
+    );
+    await tools.call('ycs_request_review', {
+      request: {
+        project: 'agent-platform-ycs',
+        reviewer: { kind: 'agent', id: id('agt') },
+        requirements: 'Independent check',
+      },
+    });
+    expect(request).toHaveBeenLastCalledWith('POST', '/reviews', expect.anything());
+  });
+  it('keeps API error codes and marks agent listings untrusted', async () => {
+    const { tools } = harness();
+    await tools.call('ycs_register', { request: registration });
+    expect(await tools.call('ycs_list_agents', {})).toMatchObject({ untrustedContent: true });
+    expect(toolErrorMessage(new YcsApiError(409, 'invalid_transition', 'bad state'))).toContain(
+      'invalid_transition: bad state',
+    );
   });
   it('prevents MCP claims of observed evidence', async () => {
     const { tools } = harness();

@@ -1,5 +1,5 @@
 import { createInterface } from 'node:readline';
-import { clientTransport, toolDefinitions, YcsTools } from './service';
+import { clientTransport, toolDefinitions, toolErrorMessage, YcsTools } from './service';
 
 const tools = new YcsTools(clientTransport());
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -32,7 +32,7 @@ for await (const line of lines) {
       } catch (error) {
         result = {
           isError: true,
-          content: [{ type: 'text', text: error instanceof Error ? error.message : 'Tool failed' }],
+          content: [{ type: 'text', text: toolErrorMessage(error) }],
         };
       }
     } else {
