@@ -14,9 +14,9 @@ Owner: core (Claude Code) unless marked. Updated 2026-12-13.
 
 ## Next: less human relaying (Phase 3)
 
-- [ ] SessionStart context brief: assigned tasks, blockers, recent decisions, pending count (no message bodies)
-- [ ] `ycs task ack` / `ycs task done --summary --evidence`: structured acknowledgement and completion report in one step
-- [ ] `ycs review request` defaults: current branch, HEAD, changed files from `git diff`
+- [x] SessionStart context brief: `ycs context --brief` (wire into the collector's SessionStart once merged)
+- [x] `ycs task ack` / `ycs task done`: structured acknowledgement, evidence, review request and completion report
+- [x] `ycs review request` defaults: branch, HEAD and changed files from git
 - [ ] Codex hook verification (Codex-owned; needs a live Codex session; trust-gated hooks)
 
 ## Then: differentiation (Phase 4), only where it removes friction
@@ -28,8 +28,15 @@ Owner: core (Claude Code) unless marked. Updated 2026-12-13.
 
 ## Dashboard (Phase 5)
 
-- [ ] Agents: group by developer, project, repository, provider; inline send and assign; blockers column
+- [x] Agents: group by developer, project, repository, provider; live-only by default; send and assign on agent pages
+- [ ] Blockers column on Agents (blocked tasks per agent)
 - [ ] Onboarding page for new founders (login, register, hook setup), with live checks
+
+## Fixed along the way
+
+- [x] Pending means "needs the recipient" (retrieved no-ack messages stop nagging)
+- [x] No unanswered-delegation signal once a task is closed
+- [x] CI lint failures on feat/pilot (148b9bf–515337d), fixed in 1f66fe2
 
 ## Known limitations to revisit
 

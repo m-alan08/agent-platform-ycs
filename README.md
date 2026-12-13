@@ -5,8 +5,8 @@ Local-first coordination layer for AI-native engineering teams. It lets humans a
 sessions register, message each other, delegate tasks, hand off work, request independent
 reviews and accumulate evidence-grounded project memory. A dashboard is the human interface.
 
-> Status: early development (v0.1). The shared protocol is published; backend, dashboard and
-> provider adapters are in progress on feature branches. Nothing here is a validated product claim.
+> Status: early development (protocol 1.2.0). Works locally on one machine and, in pilot form, as a
+> shared authenticated server. Nothing here is a validated product claim.
 
 ## Quick start
 
@@ -18,6 +18,8 @@ pnpm doctor       # preflight check
 
 Full guide for founders, including connecting Claude Code and Codex sessions: [docs/getting-started.md](docs/getting-started.md).
 Known limitations: [docs/limitations.md](docs/limitations.md).
+Multi-developer pilot (shared server, authentication, deployment): [docs/pilot.md](docs/pilot.md).
+Backlog: [docs/backlog.md](docs/backlog.md). Dogfooding log: [docs/dogfooding.md](docs/dogfooding.md).
 
 ## Repository layout
 
