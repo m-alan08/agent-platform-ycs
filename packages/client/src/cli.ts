@@ -42,6 +42,7 @@ Tasks & evidence
   ycs test [--task <id>] -- <command...>   Run a test command; record its observed outcome
   ycs evidence --kind commit|file|url|note --ref <ref> --summary <s> [--task <id>]
   ycs review request --to <who> --requirements <text> [--task <id>] [--branch b] [--commit sha] [--files a,b]
+  ycs review cancel <reviewId> [--note <reason>]
   ycs review submit <reviewId> --verdict approve|request_changes|comment --summary <text>
   ycs decide --kind architecture|implementation|rejected_approach|known_issue|convention --title <t> --body <b>
 
@@ -514,7 +515,15 @@ async function main() {
         });
         return out(r, () => console.log(`Submitted ${r.id}: ${r.verdict}`));
       }
-      return fail('usage: ycs review request|submit <id>');
+      if (sub === 'cancel' && arg) {
+        const r = await client.cancelReview(arg, {
+          as: await me(),
+          ...(str('note') ? { reason: str('note')! } : {}),
+          via: 'cli',
+        });
+        return out(r, () => console.log(`Cancelled review ${r.id}`));
+      }
+      return fail('usage: ycs review request|submit <id>|cancel <id>');
     }
 
     case 'decide': {

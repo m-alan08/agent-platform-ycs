@@ -362,6 +362,35 @@ describe('tasks, dependencies and verification', () => {
     expect(ok.data.state).toBe('verified');
   });
 
+  it('lets only the requester cancel a review and notifies the reviewer', async () => {
+    s = await startServer();
+    const ids = await bootstrap(s);
+    const r = await s.call<{ id: string }>('POST', '/reviews', {
+      project: 'agent-platform-ycs',
+      as: ref(ids.claude),
+      reviewer: ref(ids.codex),
+      requirements: 'audit',
+    });
+    expect(
+      (await s.call('POST', `/reviews/${r.data.id}/cancel`, { as: ref(ids.codex) })).status,
+    ).toBe(403);
+    const ok = await s.call<{ status: string }>('POST', `/reviews/${r.data.id}/cancel`, {
+      as: ref(ids.claude),
+      reason: 'conserve usage',
+    });
+    expect(ok.data.status).toBe('cancelled');
+    const inbox = await s.call<{ messages: Array<{ kind: string; subject: string }> }>(
+      'GET',
+      `/inbox?recipient=agent:${ids.codex.id}&peek=true`,
+    );
+    expect(inbox.data.messages.map((m) => m.subject)).toContain('Review request withdrawn');
+    const signals = await s.call<Array<{ kind: string }>>(
+      'GET',
+      '/coordination?project=agent-platform-ycs',
+    );
+    expect(signals.data.map((x) => x.kind)).not.toContain('awaiting_review');
+  });
+
   it('rejects dependency cycles and reports blockers', async () => {
     s = await startServer();
     const ids = await bootstrap(s);

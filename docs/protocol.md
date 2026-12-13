@@ -65,6 +65,7 @@ Every fact carries `provenance: { source, reportedBy, via }`:
 | POST/GET  | `/evidence`                                 | Evidence references                                           |
 | POST/GET  | `/reviews`, GET `/reviews/:id`              | Independent review requests                                   |
 | POST      | `/reviews/:id/results`                      | Reviewer submits verdict + findings                           |
+| POST      | `/reviews/:id/cancel`                       | Requester withdraws an open review request                    |
 | POST      | `/approvals`                                | Human approval (humans only)                                  |
 | POST/GET  | `/decisions`                                | Project decisions, rejected approaches, known issues          |
 | GET       | `/coordination?projectId`                   | Derived coordination signals                                  |
@@ -115,6 +116,8 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+- **1.1.0** (2026-12-13) — Additive. `POST /reviews/:id/cancel` (`CancelReviewRequest`): the requester can
+  withdraw an open review request; the reviewer is notified with a `status_update` message.
 - **1.0.1** (2026-12-13) — Non-breaking. zod upgraded 3 → 4.6.7 (GHSA-mrhx-c7xc-m3w5). Query booleans
   (`peek`, `active`, `includeInactive`) now parse `"false"`/`"0"` as false via `QueryBool`
   (previously `z.coerce.boolean` treated the string `"false"` as true). Activity `source`

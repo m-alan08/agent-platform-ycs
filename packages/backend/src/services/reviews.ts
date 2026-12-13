@@ -7,6 +7,7 @@ import {
   type ReviewRequest,
   type ReviewResult,
   CreateHandoffRequest,
+  CancelReviewRequest,
   CreateReviewRequest,
   HumanApprovalRequest,
   RecordEvidenceRequest,
@@ -364,6 +365,44 @@ export function submitReviewResult(ctx: Ctx, reviewId: string, input: unknown): 
     ctx.emit('review.updated', review.projectId, review.id);
     if (review.taskId) ctx.emit('task.updated', review.projectId, review.taskId);
     return result;
+  });
+}
+
+export function cancelReview(ctx: Ctx, reviewId: string, input: unknown): ReviewRequest {
+  const req = CancelReviewRequest.parse(input);
+  return ctx.db.tx(() => {
+    const review = getReviewRecord(ctx, reviewId);
+    if (!sameActor(review.requestedBy, req.as))
+      throw forbidden('only the requester may cancel a review request');
+    if (review.status === 'completed' || review.status === 'cancelled') {
+      throw invalid(`review is already ${review.status}`);
+    }
+    const updated: ReviewRequest = { ...review, status: 'cancelled', updatedAt: iso(ctx) };
+    ctx.db.run(
+      'UPDATE reviews SET status = ?, doc = ? WHERE id = ?',
+      'cancelled',
+      JSON.stringify(updated),
+      review.id,
+    );
+    if (review.taskId) {
+      const task = getTaskRecord(ctx, review.taskId);
+      if (task.state === 'review_requested')
+        transition(ctx, task, 'in_progress', req.as, `review ${review.id} cancelled`);
+    }
+    sendMessage(ctx, {
+      project: review.projectId,
+      as: req.as,
+      to: review.reviewer,
+      kind: 'status_update',
+      subject: 'Review request withdrawn',
+      body: `Review request \`${review.id}\` was withdrawn. No action needed.${req.reason ? `\n\nReason: ${req.reason}` : ''}`,
+      reviewRequestId: review.id,
+      correlationId: review.correlationId,
+      requiresAck: false,
+      via: req.via,
+    });
+    ctx.emit('review.updated', review.projectId, review.id);
+    return updated;
   });
 }
 

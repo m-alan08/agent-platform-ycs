@@ -435,6 +435,14 @@ export const SubmitReviewResultRequest = z.object({
 });
 export type SubmitReviewResultRequest = z.input<typeof SubmitReviewResultRequest>;
 
+/** Only the requester may cancel an open review request. Added in 1.1.0. */
+export const CancelReviewRequest = z.object({
+  as: AsActor,
+  reason: ShortText.optional(),
+  via: Via.default('api'),
+});
+export type CancelReviewRequest = z.input<typeof CancelReviewRequest>;
+
 export const HumanApprovalRequest = z.object({
   as: z.object({ kind: z.literal('human'), id: ActorRef.options[1].shape.id }),
   taskId: TaskId.optional(),
@@ -561,6 +569,7 @@ export const ROUTES = {
   listReviews: { method: 'GET', path: '/reviews' },
   getReview: { method: 'GET', path: '/reviews/:reviewId' },
   submitReviewResult: { method: 'POST', path: '/reviews/:reviewId/results' },
+  cancelReview: { method: 'POST', path: '/reviews/:reviewId/cancel' },
   approve: { method: 'POST', path: '/approvals' },
   recordDecision: { method: 'POST', path: '/decisions' },
   listDecisions: { method: 'GET', path: '/decisions' },

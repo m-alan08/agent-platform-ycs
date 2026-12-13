@@ -9,6 +9,7 @@ import type {
   AgentSession,
   AgentSummary,
   AssignTaskRequest,
+  CancelReviewRequest,
   ConversationSummary,
   CreateHandoffRequest,
   CreateProjectRequest,
@@ -225,6 +226,8 @@ export class YcsClient {
   getReview = (reviewId: string) => this.request<ReviewDetail>('GET', `/reviews/${enc(reviewId)}`);
   submitReviewResult = (reviewId: string, body: SubmitReviewResultRequest) =>
     this.request<ReviewResult>('POST', `/reviews/${enc(reviewId)}/results`, body);
+  cancelReview = (reviewId: string, body: CancelReviewRequest) =>
+    this.request<ReviewRequest>('POST', `/reviews/${enc(reviewId)}/cancel`, body);
   approve = (body: HumanApprovalRequest) => this.request<HumanApproval>('POST', '/approvals', body);
   recordDecision = (body: RecordDecisionRequest) =>
     this.request<ProjectDecision>('POST', '/decisions', body);

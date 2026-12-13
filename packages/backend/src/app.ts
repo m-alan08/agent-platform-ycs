@@ -25,6 +25,7 @@ import {
 import { ingestEvents, listEvents } from './services/events';
 import {
   approve,
+  cancelReview,
   createHandoff,
   createReview,
   getReview,
@@ -181,6 +182,9 @@ export function createApp(opts: AppOptions) {
     '/reviews/:reviewId/results',
     ({ params, body }) => submitReviewResult(ctx, params.reviewId!, body),
     201,
+  );
+  route('POST', '/reviews/:reviewId/cancel', ({ params, body }) =>
+    cancelReview(ctx, params.reviewId!, body),
   );
   route('POST', '/approvals', ({ body }) => approve(ctx, body), 201);
   route('POST', '/decisions', ({ body }) => recordDecision(ctx, body), 201);
