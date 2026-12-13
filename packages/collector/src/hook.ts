@@ -32,7 +32,10 @@ export interface HookInput {
   tool_response?: unknown;
 }
 
-type HookClient = Pick<YcsClient, 'register' | 'ingestEvents' | 'peekInbox' | 'endSession'>;
+type HookClient = Pick<
+  YcsClient,
+  'register' | 'ingestEvents' | 'peekInbox' | 'endSession' | 'listAgents'
+>;
 
 function exactWorktree(input: HookInput, config: HookConfig, repositoryRoot: string): boolean {
   if (typeof input.cwd !== 'string') return false;
@@ -74,6 +77,18 @@ export async function handleHook(
   const event = input.hook_event_name;
   if (!['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'SessionEnd'].includes(String(event)))
     return {};
+
+  if (event === 'SessionEnd') {
+    // Do not register at shutdown: a repeated SessionEnd would otherwise create
+    // a fresh session after the first one was closed.
+    const agents = await client.listAgents({ project: config.project, provider: config.provider });
+    const agent = agents.find((summary) => summary.agent.agentKey === config.agentKey);
+    const session = agent?.sessions.find(
+      (candidate) => candidate.providerSessionRef === input.session_id && !candidate.endedAt,
+    );
+    if (session) await client.endSession(session.id);
+    return {};
+  }
 
   const registration = RegisterAgentRequest.parse({
     agent: {
@@ -136,8 +151,6 @@ export async function handleHook(
       const path = safeFilePath(raw, repositoryRoot);
       if (path) await emit(`file:${input.tool_use_id}`, { type: 'files_changed', files: [path] });
     }
-  } else if (event === 'SessionEnd') {
-    await client.endSession(sessionId);
   }
 
   if (event === 'SessionStart' || event === 'UserPromptSubmit') {

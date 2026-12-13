@@ -28,10 +28,15 @@ function harness() {
   const ingestEvents = vi.fn(async () => ({ results: [{ status: 'created' }] }));
   const peekInbox = vi.fn(async () => ({ messages: [{ id: id('msg') }] }));
   const endSession = vi.fn(async () => ({}));
-  const client = { register, ingestEvents, peekInbox, endSession } as unknown as Parameters<
-    typeof handleHook
-  >[3];
-  return { root, config, register, ingestEvents, peekInbox, endSession, client };
+  const listAgents = vi.fn(async () => []);
+  const client = {
+    register,
+    ingestEvents,
+    peekInbox,
+    endSession,
+    listAgents,
+  } as unknown as Parameters<typeof handleHook>[3];
+  return { root, config, register, ingestEvents, peekInbox, endSession, listAgents, client };
 }
 afterEach(() => roots.splice(0).forEach((root) => rmSync(root, { recursive: true, force: true })));
 describe('provider hook collector', () => {
@@ -161,6 +166,21 @@ it('registers and records lifecycle and file events against the real backend con
     const events = await client.listEvents({ sessionId: sessions[0]!.id });
     expect(events.map((event) => event.data.type)).toEqual(['files_changed', 'session_started']);
     expect(JSON.stringify(events)).not.toContain('private data');
+    await handleHook(
+      { hook_event_name: 'SessionEnd', session_id: 'synthetic-contract-session', cwd: h.root },
+      h.config,
+      h.root,
+      client,
+    );
+    await handleHook(
+      { hook_event_name: 'SessionEnd', session_id: 'synthetic-contract-session', cwd: h.root },
+      h.config,
+      h.root,
+      client,
+    );
+    const allSessions = await client.listSessions();
+    expect(allSessions).toHaveLength(1);
+    expect(allSessions[0]?.endedAt).toBeTruthy();
   } finally {
     await server.close();
     server.cleanup();
