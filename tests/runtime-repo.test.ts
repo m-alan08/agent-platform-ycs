@@ -450,3 +450,79 @@ describe('repository access', () => {
     expect(run.workspace?.overlaps).toEqual([{ taskId: other.id, paths: ['src/math.js'] }]);
   });
 });
+
+describe('reliability', () => {
+  it('marks a review outdated when a later run commits new code; the work is sent back by a person', async () => {
+    const x = await setup();
+    const r1 = await x.implement();
+    await runWorker(
+      x.worker([{ ok: { writeFile: { path: 'src/math.js', content: MATH_FIXED } } }]).opts,
+    );
+    const ws1 = (await x.client.getRun(r1.id)).result!.workspace!;
+    const review = await x.client.createReview({
+      project: P,
+      as: x.human,
+      reviewer: x.reviewer,
+      taskId: x.task.id,
+      repository: REPO,
+      commit: ws1.commit!,
+      requirements: 'Review the fix.',
+    });
+    await runWorker(
+      x.worker([{ ok: { review: { verdict: 'approve', findings: [] } } }], x.reviewer.id).opts,
+    );
+    expect((await x.client.getReview(review.id)).freshness?.status).toBe('current');
+    // Time passes (the test clock is frozen otherwise; freshness compares record times).
+    x.advance(60_000);
+    // A person rejects the completed work; a second run commits a different change.
+    await x.client.updateTask(x.task.id, {
+      as: x.human,
+      state: 'in_progress',
+      note: 'needs a comment',
+    });
+    const r2 = await x.implement(x.human, { idempotencyKey: 'second' });
+    await runWorker(
+      x.worker([
+        {
+          ok: { writeFile: { path: 'src/math.js', content: `// adds two numbers\n${MATH_FIXED}` } },
+        },
+      ]).opts,
+    );
+    const ws2 = (await x.client.getRun(r2.id)).result!.workspace!;
+    expect(ws2.commit).not.toBe(ws1.commit);
+    const fresh = (await x.client.getReview(review.id)).freshness;
+    expect(fresh?.status).toBe('outdated');
+  });
+
+  it('survives a backend restart between execution and side effects (state is durable)', async () => {
+    const x = await setup();
+    const run = await x.implement();
+    const w = x.worker([{ ok: { writeFile: { path: 'src/math.js', content: MATH_FIXED } } }]);
+    await expect(
+      runWorker({
+        ...w.opts,
+        onPhase: (p) => {
+          if (p === 'executed') throw new SimulatedCrash();
+        },
+      }),
+    ).rejects.toBeInstanceOf(SimulatedCrash);
+    // The backend process stops and starts again on the same database.
+    const dbPath = s.dbPath;
+    await s.close();
+    let t = Date.parse('2026-12-14T09:00:30Z');
+    const s2 = await startServer(dbPath, () => new Date(t));
+    try {
+      const client = new YcsClient({ baseUrl: s2.url });
+      t += 1000;
+      expect(await runWorker({ ...w.opts, client, workerId: 'w2' })).toMatchObject({
+        succeeded: 1,
+      });
+      expect(w.executor.calls).toHaveLength(1); // replayed from the checkpoint, not re-executed
+      const done = await client.getRun(run.id);
+      expect(done.status).toBe('succeeded');
+      expect(done.result?.workspace?.test?.exitCode).toBe(0);
+    } finally {
+      await s2.close();
+    }
+  });
+});
