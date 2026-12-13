@@ -262,6 +262,33 @@ describe('managed-run worker', () => {
     expect((await x.client.getRun(x.run.id)).status).toBe('succeeded');
   });
 
+  it('survives a failed early session checkpoint (no unhandled rejection)', async () => {
+    const x = await setup();
+    let failHeartbeats = 1;
+    const flaky: typeof fetch = async (input, init) => {
+      if (String(input).endsWith('/heartbeat') && failHeartbeats-- > 0)
+        throw new TypeError('fetch failed');
+      return fetch(input, init);
+    };
+    const client = new YcsClient({ baseUrl: s.url, fetch: flaky, retries: 0 });
+    const unhandled: unknown[] = [];
+    const onUnhandled = (e: unknown) => unhandled.push(e);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const stats = await runWorker({
+        ...x.base,
+        client,
+        workerId: 'w1',
+        executor: new SimulatedExecutor([{ ok: {} }]),
+      });
+      await new Promise((r) => setTimeout(r, 50));
+      expect(stats).toMatchObject({ succeeded: 1 });
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
   it('abandons a run when the backend stays down, and a later worker finishes it once', async () => {
     const x = await setup();
     let down = false;

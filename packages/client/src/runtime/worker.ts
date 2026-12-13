@@ -188,7 +188,10 @@ async function processRun(
         workdir,
         signal: ac.signal,
         onSession: (sid) => {
-          if (sid !== checkpoint.providerSessionId) void beat({ providerSessionId: sid, step: 0 });
+          // Best effort: if this early checkpoint is lost, the session id is saved again with the
+          // output. Never let it become an unhandled rejection (that would kill the worker).
+          if (sid !== checkpoint.providerSessionId)
+            beat({ providerSessionId: sid, step: 0 }).catch(() => {});
         },
       });
       output = res.output;
