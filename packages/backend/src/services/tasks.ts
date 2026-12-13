@@ -142,8 +142,17 @@ export function addHistory(
   from: TaskState | null,
   to: TaskState,
   note?: string,
+  workerRunId?: string,
 ) {
-  const entry: TaskHistoryEntry = { taskId, at: iso(ctx), by, from, to, ...(note ? { note } : {}) };
+  const entry: TaskHistoryEntry = {
+    taskId,
+    at: iso(ctx),
+    by,
+    from,
+    to,
+    ...(note ? { note } : {}),
+    ...(workerRunId ? { workerRunId } : {}),
+  };
   ctx.db.run(
     'INSERT INTO task_history (task_id, doc) VALUES (?, ?)',
     taskId,
@@ -250,7 +259,34 @@ export function createTask(ctx: Ctx, input: unknown): Task {
 }
 
 /** Apply a state transition with validation. Shared by update, assign, handoff and review flows. */
-export function transition(ctx: Ctx, task: Task, to: TaskState, by: ActorRef, note?: string): Task {
+/**
+ * The managed run whose worker is making this change: only when the caller says it is the worker
+ * AND that agent has a running run (a live lease) on this task. A self-declared "via" alone proves
+ * nothing, so without the run the change stays the agent's own assertion.
+ */
+export function verifiedWorkerRun(
+  ctx: Ctx,
+  taskId: string,
+  by: ActorRef,
+  via: string | undefined,
+): string | undefined {
+  if (via !== 'worker' || by.kind !== 'agent') return undefined;
+  const row = ctx.db.get<{ id: string }>(
+    "SELECT id FROM runs WHERE task_id = ? AND agent_id = ? AND status = 'running' ORDER BY created_at DESC LIMIT 1",
+    taskId,
+    by.id,
+  );
+  return row?.id;
+}
+
+export function transition(
+  ctx: Ctx,
+  task: Task,
+  to: TaskState,
+  by: ActorRef,
+  note?: string,
+  workerRunId?: string,
+): Task {
   if (task.state === to) return task;
   if (!canTransition(task.state, to)) {
     throw new AppError('invalid_transition', `cannot move task from ${task.state} to ${to}`, 409, {
@@ -275,7 +311,7 @@ export function transition(ctx: Ctx, task: Task, to: TaskState, by: ActorRef, no
   const next: Task = { ...task, state: to, updatedAt: iso(ctx) };
   if (to !== 'blocked') delete next.blockedReason;
   saveTask(ctx, next);
-  addHistory(ctx, task.id, by, task.state, to, note);
+  addHistory(ctx, task.id, by, task.state, to, note, workerRunId);
   if (to === 'completed' || to === 'verified' || to === 'cancelled')
     releaseClaimsForTask(ctx, task.id, `task ${to}`);
   ctx.emit('task.updated', task.projectId, task.id);
@@ -331,7 +367,14 @@ export function updateTask(ctx: Ctx, id: string, input: unknown): Task {
     }
     if (req.state) {
       const keepReason = req.state === 'blocked' ? task.blockedReason : undefined;
-      task = transition(ctx, task, req.state, req.as, req.note);
+      task = transition(
+        ctx,
+        task,
+        req.state,
+        req.as,
+        req.note,
+        verifiedWorkerRun(ctx, task.id, req.as, req.via),
+      );
       if (keepReason) {
         task.blockedReason = keepReason;
         saveTask(ctx, task);

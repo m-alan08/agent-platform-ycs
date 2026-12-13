@@ -429,6 +429,15 @@ export const TaskHistoryEntry = z.object({
   from: TaskState.nullable(),
   to: TaskState,
   note: ShortText.optional(),
+  /**
+   * (1.6.1) Set by the backend, never by the caller: the change came from the worker of this
+   * managed run, which was running for this agent and task at the time. Absent means the actor
+   * made the change itself (an agent's or person's own assertion).
+   */
+  workerRunId: z
+    .string()
+    .regex(/^run_[0-9A-HJKMNP-TV-Z]{26}$/)
+    .optional(),
 });
 export type TaskHistoryEntry = z.infer<typeof TaskHistoryEntry>;
 
