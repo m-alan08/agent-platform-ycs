@@ -62,7 +62,8 @@ function checkWorkspace(
   claim: WorkClaim | null,
 ): RunWorkspace {
   if (!ws) throw invalid(`${mode} runs need a workspace (repository and scope)`);
-  if (!repositoryNamed(ctx, task.projectId, ws.repository))
+  const repo = repositoryNamed(ctx, task.projectId, ws.repository);
+  if (!repo)
     throw invalid(
       `repository "${ws.repository}" is not registered in this project (ycs repo register)`,
     );
@@ -76,6 +77,13 @@ function checkWorkspace(
     if (review.reviewer.kind !== 'agent' || review.reviewer.id !== agentId)
       throw invalid('a review run executes as the review request’s reviewer');
     if (review.taskId !== task.id) throw invalid('the review request is about another task');
+    // A review run answers for exactly the code the request names: same repository, same commit.
+    if (!review.commit || review.commit.toLowerCase() !== ws.commit.toLowerCase())
+      throw invalid(
+        `the review request is for commit ${review.commit ?? '(none)'}, not ${ws.commit}: a review run reviews exactly the requested commit`,
+      );
+    if (review.repositoryId && review.repositoryId !== repo.id)
+      throw invalid('the review request is for another repository');
     const { scope: _s, test: _t, ...rest } = ws;
     return rest;
   }

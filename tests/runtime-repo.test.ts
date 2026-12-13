@@ -208,6 +208,21 @@ describe('implement runs', () => {
     });
     const reviewRuns = (await x.client.listRuns({ project: P })).filter((r) => r.mode === 'review');
     expect(reviewRuns).toHaveLength(1);
+    // A review run cannot be bound to the request but point at other code (Codex's finding: a
+    // run at the base commit answering the implementation's review request).
+    await expect(
+      x.client.createRun({
+        as: x.human,
+        taskId: x.task.id,
+        agent: x.reviewer,
+        mode: 'review',
+        workspace: {
+          repository: REPO,
+          commit: g(x.repo, 'rev-parse', 'main'),
+          reviewRequestId: review.id,
+        },
+      }),
+    ).rejects.toThrow(/reviews exactly the requested commit/);
     expect(reviewRuns[0]).toMatchObject({
       status: 'queued',
       workspace: { commit: ws.commit, reviewRequestId: review.id },
@@ -791,5 +806,16 @@ describe('test sandbox reads (security finding: external local reads)', () => {
     await expect(allowRepository('x', repo, { sandboxReadPaths: ['/'] })).rejects.toThrow(
       /too broad/,
     );
+  });
+});
+
+describe('test output counts', () => {
+  it('reads node --test counts from TAP (Node 22) and the spec reporter (Node 24)', async () => {
+    const { parseCounts } = await import('../packages/client/src/runtime');
+    expect(parseCounts('# tests 3\n# pass 3\n# fail 0\n')).toEqual({ passed: 3, failed: 0 });
+    expect(parseCounts('✔ adds (0.5ms)\nℹ tests 4\nℹ pass 3\nℹ fail 1\n')).toEqual({
+      passed: 3,
+      failed: 1,
+    });
   });
 });
