@@ -1,9 +1,9 @@
 'use client';
 
-import type { ReviewDetail } from '@ycs/protocol';
+import type { ActivityEvent, Message, ReviewDetail, ReviewResult } from '@ycs/protocol';
 import Link from 'next/link';
 import { use, useState } from 'react';
-import { EventRow } from '@/components/activity';
+import { EventRow, MessageRow } from '@/components/activity';
 import { Actor, OriginBadge, ProviderMark, providerLabel } from '@/components/directory';
 import { MessageThread } from '@/components/messages';
 import { ConnectionBadge, ProvenanceBadge, TaskStateBadge } from '@/components/status';
@@ -48,6 +48,19 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
   const myHandoffs = (handoffs.data ?? []).filter((h) => h.from.id === id || h.to?.id === id);
   const myEvidence = (evidence.data ?? []).filter((e) => e.provenance.reportedBy.id === id);
   const testEvents = (events.data ?? []).filter((e) => e.data.type === 'test_run');
+  type Item =
+    | { t: 'event'; at: string; key: string; e: ActivityEvent }
+    | { t: 'message'; at: string; key: string; m: Message }
+    | { t: 'review'; at: string; key: string; r: ReviewDetail }
+    | { t: 'result'; at: string; key: string; r: ReviewDetail; res: ReviewResult };
+  const timeline: Item[] = [
+    ...(events.data ?? []).map((e): Item => ({ t: 'event', at: e.occurredAt, key: e.id, e })),
+    ...(messages.data ?? []).map((m): Item => ({ t: 'message', at: m.createdAt, key: m.id, m })),
+    ...myReviews.map((r): Item => ({ t: 'review', at: r.createdAt, key: r.id, r })),
+    ...myReviews.flatMap((r) =>
+      r.results.map((res): Item => ({ t: 'result', at: res.createdAt, key: res.id, r, res })),
+    ),
+  ].sort((x, y) => (x.at < y.at ? 1 : x.at > y.at ? -1 : 0));
 
   return (
     <>
@@ -174,7 +187,7 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
               value={tab}
               onChange={setTab}
               tabs={[
-                { id: 'timeline', label: 'Timeline', count: events.data?.length },
+                { id: 'timeline', label: 'Timeline', count: timeline.length },
                 { id: 'messages', label: 'Messages', count: messages.data?.length },
                 { id: 'tasks', label: 'Tasks', count: tasks.data?.length },
                 { id: 'evidence', label: 'Evidence', count: myEvidence.length },
@@ -183,11 +196,46 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
               ]}
             />
             {tab === 'timeline' &&
-              ((events.data ?? []).length ? (
+              (timeline.length ? (
                 <ul className="divide-y divide-line">
-                  {events.data!.map((e) => (
-                    <EventRow key={e.id} e={e} showAgent={false} />
-                  ))}
+                  {timeline.map((it) =>
+                    it.t === 'event' ? (
+                      <EventRow key={it.key} e={it.e} showAgent={false} />
+                    ) : it.t === 'message' ? (
+                      <MessageRow key={it.key} m={it.m} />
+                    ) : (
+                      <li key={it.key} className="flex items-start gap-3 px-3 py-2">
+                        <span
+                          className="mt-1.5 size-1.5 shrink-0 rounded-full bg-accent"
+                          aria-hidden
+                        />
+                        <Link href="/reviews" className="min-w-0 flex-1 text-[13px]">
+                          {it.t === 'review' ? (
+                            <>
+                              <span className="text-muted">Review requested · </span>
+                              <Actor actor={it.r.requestedBy} link={false} />
+                              <span className="text-faint"> → </span>
+                              <Actor actor={it.r.reviewer} link={false} />
+                              <span className="ml-2 text-2xs text-faint">
+                                {humanize(it.r.status)}
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <span className="text-muted">Review verdict · </span>
+                              <span className="font-medium">{humanize(it.res.verdict)}</span>
+                              <span className="text-faint"> by </span>
+                              <Actor actor={it.res.reviewer} link={false} />
+                              <span className="ml-2 text-2xs text-faint">
+                                {it.res.findings.length} finding(s)
+                              </span>
+                            </>
+                          )}
+                        </Link>
+                        <span className="text-2xs text-faint">{relTime(it.at)}</span>
+                      </li>
+                    ),
+                  )}
                 </ul>
               ) : (
                 <Empty title="No activity" />

@@ -21,8 +21,10 @@ function MessagesInner() {
   const conversations = useResource(projectId ? `convs:${projectId}` : null, () =>
     api.listConversations({ project: projectId! }),
   );
-  const selected = sp.get('c');
   const toParam = sp.get('to');
+  // Open the most recent conversation by default so real history is visible immediately.
+  const selected =
+    sp.get('c') ?? (sp.get('new') || toParam ? null : (conversations.data?.[0]?.id ?? null));
   const [replyTo, setReplyTo] = useState<Message | null>(null);
   const thread = useResource(selected ? `thread:${selected}` : null, () =>
     api.listMessages({ conversationId: selected!, limit: 500 }),
