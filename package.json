@@ -25,7 +25,8 @@
     "check:deps": "node scripts/check-release-age.mjs && pnpm audit --prod=false",
     "test:e2e": "node tests/e2e/dashboard.e2e.mjs",
     "seed:demo": "pnpm --filter @ycs/backend seed:demo",
-    "backend:demo": "YCS_DATA_MODE=demo pnpm --filter @ycs/backend start"
+    "backend:demo": "YCS_DATA_MODE=demo pnpm --filter @ycs/backend start",
+    "doctor": "node scripts/doctor.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.0",

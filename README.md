@@ -10,17 +10,14 @@ reviews and accumulate evidence-grounded project memory. A dashboard is the huma
 
 ## Quick start
 
-Requirements: Node.js **>= 22.13** (uses the built-in `node:sqlite`) and corepack (bundled with Node).
-
 ```sh
-corepack enable            # once per machine (or prefix commands with `corepack pnpm`)
-pnpm install
-pnpm hooks:install         # enable the repository commit-message policy hook
-pnpm test
+corepack enable && pnpm install && pnpm hooks:install
+pnpm dev          # backend :4317 + dashboard http://127.0.0.1:3317
+pnpm doctor       # preflight check
 ```
 
-Backend and dashboard launch commands are documented in [docs/development.md](docs/development.md)
-once the core branch lands.
+Full guide for founders, including connecting Claude Code and Codex sessions: [docs/getting-started.md](docs/getting-started.md).
+Known limitations: [docs/limitations.md](docs/limitations.md).
 
 ## Repository layout
 

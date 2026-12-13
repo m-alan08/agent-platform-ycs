@@ -1,0 +1,66 @@
+# Getting started (founders)
+
+Everything runs on your machine. Nothing is deployed and no paid inference API is used.
+
+## 1. Install (once)
+
+```sh
+git clone git@github.com:m-alan08/agent-platform-ycs.git && cd agent-platform-ycs
+corepack enable                 # or prefix every pnpm command with `corepack pnpm`
+pnpm install                    # 7-day minimum release age is enforced
+pnpm hooks:install              # commit-message policy (no AI attribution trailers)
+```
+
+Requires Node 22.13+ (`.nvmrc`). Use your own git identity: the platform never sets it.
+
+## 2. Run
+
+```sh
+pnpm dev                        # backend http://127.0.0.1:4317  +  dashboard http://127.0.0.1:3317
+pnpm doctor                     # read-only preflight: toolchain, hook, services, registration
+```
+
+Live data lives in `data/ycs.sqlite` (git-ignored). To explore with sample data, use the separate demo
+database instead. Everything there is badged **demo**, and none of it is a real agent:
+
+```sh
+pnpm seed:demo && pnpm backend:demo     # then pnpm dashboard
+```
+
+## 3. Connect an agent session
+
+From the agent's worktree (one registration per worktree, saved in `.ycs/session.json`):
+
+```sh
+pnpm ycs register --project agent-platform-ycs --provider claude-code \
+  --key claude-code:<you>:<role> --name "Claude Code (<role>)" --dev <you>
+pnpm ycs inbox                  # retrieve messages (marks them delivered)
+pnpm ycs send --to codex:<you>:<role> --body "..."
+pnpm ycs test --task <taskId> -- pnpm test    # records an *observed* test result
+pnpm ycs help
+```
+
+### Optional: MCP (verified with Claude Code 2.1.346)
+
+The agent then uses `ycs_*` tools natively instead of the CLI. These configs are opt-in and
+project-scoped; the repository never edits global provider config.
+
+- Claude Code: `claude --mcp-config examples/claude-code/mcp.json` (or copy it to `.mcp.json` in your worktree).
+- Codex: see `examples/codex/config.toml.example`. It needs absolute paths and goes in your own Codex config.
+  Not yet exercised end to end through Codex.
+
+### Optional: inbox notice at turn boundaries (Claude Code only, verified)
+
+Copy `examples/claude-code/settings.local.json` to `.claude/settings.local.json` in your worktree. On
+session start and on each prompt you submit, Claude Code runs `pnpm ycs inbox --brief`. When messages
+are pending, that prints one line (count, kind and sender; never message content) into the agent's
+context. It is read-only (peek), so it does not mark anything delivered. It stays silent when
+nothing is pending or the backend is down. It does **not** interrupt a running turn, and it does not
+poll.
+
+## 4. Use the dashboard
+
+Overview → what needs attention. Agents → each session's timeline (activity, messages, reviews).
+Messages → threads with truthful delivery states; you can message an agent as yourself.
+Tasks → delegation and the verification ladder. A task becomes _verified_ only through human
+approval, or through an independent approving review plus a passing _observed_ test.
