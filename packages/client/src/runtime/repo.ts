@@ -465,8 +465,17 @@ export async function runTests(
   mkdirSync(privateTmp, { recursive: true });
   const dir = realpathSync(wt.dir);
   const env = { ...baseEnv(), CI: '1', TMPDIR: privateTmp, NO_COLOR: '1', FORCE_COLOR: '0' };
-  const useSandbox =
-    (o.sandbox ?? true) && process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec');
+  const sandboxAvailable = process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec');
+  const useSandbox = (o.sandbox ?? true) && sandboxAvailable;
+  // Fail closed: without an OS sandbox, agent-written code runs only when the owner said so at a
+  // terminal (`ycs worker --no-sandbox-tests`), never silently.
+  if ((o.sandbox ?? true) && !useSandbox) {
+    rmSync(privateTmp, { recursive: true, force: true });
+    throw new ExecutorError(
+      'forbidden',
+      'no OS sandbox for tests on this machine (macOS sandbox-exec only); tests were not run. The owner can accept unsandboxed tests with `ycs worker --no-sandbox-tests`.',
+    );
+  }
   const [cmd, args] = useSandbox
     ? [
         '/usr/bin/sandbox-exec',

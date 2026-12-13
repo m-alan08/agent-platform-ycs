@@ -120,6 +120,8 @@ async function setup() {
         leaseSeconds: 10,
         exitWhenIdle: true,
         maxRuns: 1,
+        // Off macOS there is no OS sandbox: opt out explicitly, as an owner would at a terminal.
+        ...(process.platform !== 'darwin' ? { sandboxTests: false } : {}),
       },
     };
   };
@@ -817,5 +819,31 @@ describe('test output counts', () => {
       passed: 3,
       failed: 1,
     });
+  });
+});
+
+describe('tests without an OS sandbox', () => {
+  it('refuse to run unless the owner turned the sandbox off explicitly', async () => {
+    const { runTests } = await import('../packages/client/src/runtime');
+    const { realpathSync } = await import('node:fs');
+    dir = realpathSync(mkdtempSync(join(tmpdir(), 'ycs-nosbx-')));
+    const marker = join(dir, 'ran');
+    const wt = { dir, baseCommit: '0'.repeat(40), baseRef: 'main', reused: false };
+    const argv = [
+      process.execPath,
+      '-e',
+      `require('fs').writeFileSync(${JSON.stringify(marker)}, '1')`,
+    ];
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    try {
+      await expect(runTests('unit', argv, wt)).rejects.toThrow(/no OS sandbox/);
+      expect(existsSync(marker)).toBe(false);
+      const r = await runTests('unit', argv, wt, { sandbox: false });
+      expect(r).toMatchObject({ exitCode: 0, sandboxed: false });
+      expect(existsSync(marker)).toBe(true);
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+    }
   });
 });
