@@ -17,7 +17,7 @@ import type {
   Run,
   TestOutcome,
 } from '@ycs/protocol';
-import { findSecrets, ulid } from '@ycs/protocol';
+import { findSecrets, parseCriteriaText, ulid } from '@ycs/protocol';
 import {
   DEFAULT_API_URL,
   YcsApiError,
@@ -63,6 +63,7 @@ Messaging (inbox does NOT interrupt you; check it at checkpoints)
 
 Tasks & evidence
   ycs task create --title <t> [--desc <d>] [--assign <who>] [--depends <id,id>]
+                  [--criteria "a;b"] [--criterion <c>]...   (acceptance criteria)
   ycs task update <id> [--state <state>] [--note <text>] [--blocked-reason <text>]
   ycs task assign <id> --to <who> [--note <text>]   (omit --to to unassign)
   ycs diagnose                          Check server, trust, network, TLS, credentials, clock
@@ -159,6 +160,7 @@ const { values: o, positionals: pos } = parseArgs({
     state: { type: 'string' },
     'blocked-reason': { type: 'string' },
     criteria: { type: 'string' },
+    criterion: { type: 'string', multiple: true },
     result: { type: 'string' },
     finding: { type: 'string' },
     findings: { type: 'string' },
@@ -479,12 +481,16 @@ async function claimAndReport(taskId: string, self: ActorRef) {
   return r;
 }
 
-/** --criteria "a;b;c" → acceptanceCriteria. */
+/** --criteria "a;b;c" (or one per line) and/or repeated --criterion "a" → acceptanceCriteria. */
 const criteria = () => {
-  const c = (str('criteria') ?? '')
-    .split(';')
-    .map((x) => x.trim())
-    .filter(Boolean);
+  const c = [
+    ...parseCriteriaText(str('criteria') ?? ''),
+    ...((o.criterion as string[] | undefined) ?? []).map((x) => x.trim()).filter(Boolean),
+  ];
+  if (c.length === 1 && /\s\|\s/.test(c[0]!))
+    console.error(
+      'Note: stored as ONE criterion. Separate criteria with ";" or repeat --criterion if you meant several.',
+    );
   return c.length ? { acceptanceCriteria: c } : {};
 };
 

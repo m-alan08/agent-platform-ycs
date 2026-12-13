@@ -24,14 +24,21 @@ export const runTone = {
   cancelled: 'neutral',
 } as const;
 
-export type RecordKind = 'automated' | 'agent' | 'observed' | 'human';
+export type RecordKind = 'automated' | 'worker' | 'agent' | 'observed' | 'human';
 const KIND_LABEL: Record<RecordKind, string> = {
   automated: 'Automated',
+  worker: 'Worker observation',
   agent: 'Agent assertion',
   observed: 'Observed evidence',
   human: 'Human decision',
 };
-const KIND_TONE = { automated: 'neutral', agent: 'warn', observed: 'ok', human: 'accent' } as const;
+const KIND_TONE = {
+  automated: 'neutral',
+  worker: 'ok',
+  agent: 'warn',
+  observed: 'ok',
+  human: 'accent',
+} as const;
 
 export function KindBadge({ kind }: { kind: RecordKind }) {
   return <Badge tone={KIND_TONE[kind]}>{KIND_LABEL[kind]}</Badge>;
@@ -490,9 +497,17 @@ export function Workflow({ detail, runs }: { detail: TaskDetail; runs: Run[] }) 
   for (const h of detail.history)
     steps.push({
       at: h.at,
-      kind: h.by.kind === 'human' ? 'human' : h.by.kind === 'agent' ? 'agent' : 'automated',
+      // workerRunId is set by the backend only when a managed run was running for this agent and
+      // task: the worker changed state from what it observed, not the agent asserting it.
+      kind: h.workerRunId
+        ? 'worker'
+        : h.by.kind === 'human'
+          ? 'human'
+          : h.by.kind === 'agent'
+            ? 'agent'
+            : 'automated',
       who: h.by,
-      text: `${h.from ? `${humanize(h.from)} → ` : 'created as '}${humanize(h.to)}${h.note ? ` — ${h.note}` : ''}`,
+      text: `${h.from ? `${humanize(h.from)} → ` : 'created as '}${humanize(h.to)}${h.note ? ` — ${h.note}` : ''}${h.workerRunId ? ` (worker of run ${h.workerRunId.slice(-6)})` : ''}`,
     });
   for (const r of runs)
     for (const h of r.history) {

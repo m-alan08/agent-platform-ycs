@@ -5,6 +5,7 @@ import { TASK_TRANSITIONS, isVerifiable } from '@ycs/protocol';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useState } from 'react';
 import { EventRow } from '@/components/activity';
+import { AcceptanceCriteria } from '@/components/criteria';
 import { Actor, useDirectory } from '@/components/directory';
 import { MessageThread } from '@/components/messages';
 import { NewTask } from '@/components/new-task';
@@ -105,6 +106,10 @@ function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
           {t.description}
         </p>
       )}
+      <div>
+        <Label>Acceptance criteria</Label>
+        <AcceptanceCriteria task={t} />
+      </div>
       {t.blockedReason && (
         <p className="rounded border border-bad/30 bg-bad/5 px-3 py-2 text-xs text-bad">
           Blocked: {t.blockedReason}

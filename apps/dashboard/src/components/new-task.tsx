@@ -1,7 +1,9 @@
 'use client';
 
 import type { ActorRef, Task } from '@ycs/protocol';
+import { parseCriteriaText } from '@ycs/protocol';
 import { useState } from 'react';
+import { CriteriaInput, criteriaProblems } from '@/components/criteria';
 import { useDirectory } from '@/components/directory';
 import { Button, Input, Select, Textarea } from '@/components/ui';
 import { api } from '@/lib/api';
@@ -23,6 +25,8 @@ export function NewTask({
   const dir = useDirectory();
   const [title, setTitle] = useState('');
   const [desc, setDesc] = useState('');
+  const [criteria, setCriteria] = useState('');
+  const parsed = parseCriteriaText(criteria);
   const [assignee, setAssignee] = useState(defaultAssignee);
   const [error, setError] = useState<string | null>(null);
   return (
@@ -38,11 +42,13 @@ export function NewTask({
             as: { kind: 'human', id: me.id },
             title,
             ...(desc ? { description: desc } : {}),
+            ...(parsed.length ? { acceptanceCriteria: parsed } : {}),
             ...(assignee ? { assignee: { kind: k, id } as ActorRef } : {}),
             via: 'dashboard',
           });
           setTitle('');
           setDesc('');
+          setCriteria('');
           onDone(t);
         } catch (err) {
           setError((err as Error).message);
@@ -78,10 +84,11 @@ export function NewTask({
       </div>
       <Textarea
         aria-label="Description"
-        placeholder="Description, acceptance criteria…"
+        placeholder="Description"
         value={desc}
         onChange={(e) => setDesc(e.target.value)}
       />
+      <CriteriaInput value={criteria} onChange={setCriteria} id="new-task-criteria" />
       {error && (
         <p role="alert" className="text-xs text-bad">
           {error}
@@ -92,7 +99,7 @@ export function NewTask({
           Assigning sends a delegation message. It is a request, not permission for privileged
           actions.
         </p>
-        <Button type="submit" variant="primary" disabled={!title}>
+        <Button type="submit" variant="primary" disabled={!title || !!criteriaProblems(parsed)}>
           Create task
         </Button>
       </div>
