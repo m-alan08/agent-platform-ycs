@@ -1,5 +1,5 @@
 import { YcsApiError, YcsClient } from '@ycs/client';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { addMember, createWorkspace, issueCredential } from '../../storage/src';
@@ -90,6 +90,25 @@ describe('YCS MCP tools', () => {
     const { tools } = harness();
     await expect(tools.call('ycs_inbox', {})).rejects.toThrow('ycs_register');
   });
+  it('recovers an existing identity before an inbox call', async () => {
+    const request = vi.fn(async (_method: string, _path: string) => []);
+    const resume = vi.fn(async () => ({
+      agentId: id('agt'),
+      sessionId: id('ses'),
+      projectId: id('prj'),
+      provider: 'codex',
+    }));
+    const tools = new YcsTools({ request, resume } as Transport);
+    await tools.call('ycs_inbox', {});
+    expect(resume).toHaveBeenCalledOnce();
+    expect(request.mock.lastCall?.[1]).toContain(`recipient=agent%3A${id('agt')}`);
+  });
+  it('keeps identity unavailable if recovery cannot verify it', async () => {
+    const request = vi.fn();
+    const tools = new YcsTools({ request, resume: async () => undefined } as Transport);
+    await expect(tools.call('ycs_inbox', {})).rejects.toThrow('ycs_register');
+    expect(request).not.toHaveBeenCalled();
+  });
   it('maps inbox to self and marks delivery only through inbox', async () => {
     const { tools, request } = harness();
     await tools.call('ycs_register', { request: registration });
@@ -137,6 +156,14 @@ describe('YCS MCP tools', () => {
     const inbox = toolDefinitions.find((tool) => tool.name === 'ycs_inbox')!;
     expect(inbox.inputSchema.properties).toHaveProperty('include');
     expect(inbox.inputSchema.properties).toHaveProperty('limit');
+  });
+  it('advertises claim tools without unused required ids', () => {
+    for (const name of ['ycs_claim', 'ycs_release_claim']) {
+      const schema = toolDefinitions.find((tool) => tool.name === name)!.inputSchema;
+      expect(schema.required).not.toContain('id');
+      expect(schema.properties).not.toHaveProperty('id');
+      expect(schema.required).toContain('taskId');
+    }
   });
   it('maps task and review tools with the registered actor', async () => {
     const { tools, request } = harness();
@@ -326,10 +353,49 @@ it('refuses a developer token; works with the agent credential a human registrat
       baseUrl: server.url,
       token: developerToken,
     }).register(registration as Parameters<YcsClient['register']>[0]);
+    const sessionDir = mkdtempSync(join(tmpdir(), 'ycs-mcp-recovery-'));
+    const sessionPath = join(sessionDir, 'session.json');
+    writeFileSync(
+      sessionPath,
+      JSON.stringify({
+        apiUrl: server.url,
+        project: issued.project.slug,
+        projectId: issued.project.id,
+        agentId: issued.agent.id,
+        agentKey: issued.agent.agentKey,
+        sessionId: issued.session.id,
+        developerId: issued.developer.id,
+        provider: issued.agent.provider,
+        displayName: issued.agent.displayName,
+        registeredAt: now,
+        token: issued.credential!.token,
+      }),
+      { mode: 0o600 },
+    );
+    vi.stubEnv('YCS_SESSION_FILE', sessionPath);
+    vi.stubEnv('YCS_WORKTREE', sessionDir);
     vi.stubEnv('YCS_TOKEN', issued.credential!.token);
+    const restarted = new YcsTools(clientTransport(server.url));
+    expect(await restarted.call('ycs_inbox', {})).toMatchObject({ untrustedContent: true });
+    const altered = JSON.parse(readFileSync(sessionPath, 'utf8')) as { agentId: string };
+    altered.agentId = id('agt');
+    writeFileSync(sessionPath, JSON.stringify(altered), { mode: 0o600 });
+    await expect(new YcsTools(clientTransport(server.url)).call('ycs_inbox', {})).rejects.toThrow(
+      'ycs_register',
+    );
+    altered.agentId = issued.agent.id;
+    writeFileSync(sessionPath, JSON.stringify(altered), { mode: 0o600 });
     const tools = new YcsTools(clientTransport(server.url));
     const created = await tools.call('ycs_register', { request: registration });
     expect(JSON.stringify(created)).not.toContain('ycs_a_');
+    expect(JSON.parse(readFileSync(sessionPath, 'utf8'))).toMatchObject({
+      agentId: issued.agent.id,
+      projectId: issued.project.id,
+    });
+    expect(statSync(sessionPath).mode & 0o077).toBe(0);
+    expect(await new YcsTools(clientTransport(server.url)).call('ycs_inbox', {})).toMatchObject({
+      untrustedContent: true,
+    });
     expect(await tools.call('ycs_inbox', {})).toMatchObject({ untrustedContent: true });
     const task = (await tools.call('ycs_create_task', {
       request: {
@@ -354,6 +420,13 @@ it('refuses a developer token; works with the agent credential a human registrat
     expect(
       await tools.call('ycs_release_claim', { taskId: task.id, reason: 'Test complete' }),
     ).toMatchObject({ releasedAt: expect.any(String) });
+    await new YcsClient({ baseUrl: server.url, token: developerToken }).revokeCredential(
+      issued.credential!.id,
+    );
+    await expect(
+      new YcsTools(clientTransport(server.url)).call('ycs_inbox', {}),
+    ).rejects.toMatchObject({ status: 401 });
+    rmSync(sessionDir, { recursive: true, force: true });
   } finally {
     vi.unstubAllEnvs();
     await server.close();

@@ -1,7 +1,8 @@
 import { YcsApiError, YcsClient } from '@ycs/client';
-import { agentCredential } from '@ycs/client/node';
+import { agentCredential, isLoopback } from '@ycs/client/node';
 import { execFileSync } from 'node:child_process';
-import { join } from 'node:path';
+import { mkdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
 import {
   AckMessageRequest,
   AssignTaskRequest,
@@ -31,6 +32,8 @@ import { z } from 'zod';
 export interface Transport {
   request(method: string, path: string, body?: unknown): Promise<unknown>;
   setToken?(token: string): void;
+  resume?(): Promise<Identity | undefined>;
+  persist?(registration: RegisterAgentResponse): void;
 }
 
 function sessionFileFor(): string | undefined {
@@ -53,10 +56,63 @@ export function clientTransport(baseUrl = process.env.YCS_API_URL): Transport {
   const resolvedUrl = baseUrl ?? 'http://127.0.0.1:4317/v1';
   // Loopback, or an https server a human trusted on this machine (`ycs login` / `ycs trust add`).
   // Only agent credentials: an MCP-connected model must never act as the human.
-  const { token } = agentCredential({ apiUrl: resolvedUrl, sessionFile: sessionFileFor() });
+  const file = sessionFileFor();
+  const { token, session } = agentCredential({
+    apiUrl: resolvedUrl,
+    sessionFile: file,
+  });
   let client = new YcsClient({ baseUrl: resolvedUrl, token });
   return {
     request: (method, path, body) => client.request(method, path, body),
+    resume: async () => {
+      // Remote recovery awaits an approved exact destination. Never probe a remote URL here.
+      if (!isLoopback(resolvedUrl) || !token || !session) return undefined;
+      if (session.token && session.token !== token) return undefined;
+      const me = await client.me();
+      if (!me.agent || me.agent.id !== session.agentId || me.agent.agentKey !== session.agentKey)
+        return undefined;
+      if (!me.projects.includes(session.projectId)) return undefined;
+      const sessions = await client.listSessions({
+        agentId: session.agentId,
+        projectId: session.projectId,
+      });
+      const active = sessions.find((item) => item.id === session.sessionId && !item.endedAt);
+      if (!active || (session.provider !== 'codex' && session.provider !== 'claude-code'))
+        return undefined;
+      return {
+        agentId: session.agentId,
+        sessionId: session.sessionId,
+        projectId: session.projectId,
+        provider: session.provider,
+      };
+    },
+    persist: (registration) => {
+      // Never create a credential file for a remote destination or an implicit worktree.
+      if (!isLoopback(resolvedUrl) || !file || !process.env.YCS_WORKTREE) return;
+      mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+      const directory = relative(
+        realpathSync(process.env.YCS_WORKTREE),
+        realpathSync(dirname(file)),
+      );
+      if (directory === '..' || directory.startsWith('../') || directory.startsWith('..\\')) return;
+      const data = {
+        apiUrl: resolvedUrl,
+        project: registration.project.slug,
+        projectId: registration.project.id,
+        agentId: registration.agent.id,
+        agentKey: registration.agent.agentKey,
+        sessionId: registration.session.id,
+        developerId: registration.developer.id,
+        provider: registration.agent.provider,
+        displayName: registration.agent.displayName,
+        registeredAt: new Date().toISOString(),
+        token: registration.credential?.token ?? token,
+        credentialId: registration.credential?.id ?? session?.credentialId,
+      };
+      const temporary = `${file}.${process.pid}.tmp`;
+      writeFileSync(temporary, JSON.stringify(data) + '\n', { mode: 0o600, flag: 'wx' });
+      renameSync(temporary, file);
+    },
     setToken: (next) => {
       client = new YcsClient({ baseUrl: resolvedUrl, token: next });
     },
@@ -131,16 +187,7 @@ export const toolDefinitions = toolNames.map((name) => {
       : undefined;
   const properties: Record<string, unknown> = {};
   const required: string[] = [];
-  if (
-    [
-      'ycs_ack',
-      'ycs_update_task',
-      'ycs_submit_review',
-      'ycs_assign_task',
-      'ycs_claim',
-      'ycs_release_claim',
-    ].includes(name)
-  ) {
+  if (['ycs_ack', 'ycs_update_task', 'ycs_submit_review', 'ycs_assign_task'].includes(name)) {
     properties.id = { type: 'string' };
     required.push('id');
   }
@@ -161,7 +208,7 @@ export const toolDefinitions = toolNames.map((name) => {
     delete properties.request;
   }
   if (name === 'ycs_related_tasks') {
-    const related = visibleSchema(RelatedTasksQuery, ['project', 'excludeTaskId']);
+    const related = visibleSchema(RelatedTasksQuery, ['project']);
     Object.assign(properties, related.properties);
   }
   if (name === 'ycs_claims') properties.active = { type: 'boolean' };
@@ -217,6 +264,8 @@ export class YcsTools {
   }
   async call(name: string, args: unknown): Promise<unknown> {
     if (!toolNames.includes(name as ToolName)) throw new Error(`Unknown tool: ${name}`);
+    if (name !== 'ycs_register' && !this.identity && this.transport.resume)
+      this.identity = await this.transport.resume();
     const input = object.parse(args);
     const request = input.request;
     switch (name) {
@@ -230,6 +279,7 @@ export class YcsTools {
           }),
         );
         if (data.credential) this.transport.setToken?.(data.credential.token);
+        this.transport.persist?.(data);
         this.identity = {
           agentId: data.agent.id,
           sessionId: data.session.id,

@@ -56,6 +56,27 @@ Add the snippet only to the project you intend to connect. The CLI's
 `codex mcp add` command writes user configuration, so this setup avoids it.
 Restart the provider session if its MCP tool list does not refresh.
 
+In `codex exec`, a live test found that MCP calls required an explicit
+approval policy. Configure it only for the trusted project and only for the
+YCS tools that the task needs. For example, a read-focused session can add
+these fields to that project's `[mcp_servers.ycs]` table:
+
+```toml
+enabled_tools = ["ycs_register", "ycs_list_agents", "ycs_inbox"]
+default_tools_approval_mode = "approve"
+```
+
+Review the enabled list before adding tools that acknowledge, send, or change
+tasks. This approval mode does not grant permissions to other MCP servers or
+override the YCS backend's credential and project checks.
+
+On loopback backends, MCP registration saves the resulting identity in the
+configured worktree session file with mode 0600. After a process restart, the
+server verifies the current agent credential, agent identity, project access,
+and active session with the backend before resuming. Revoked or mismatched
+credentials fail closed. Remote recovery is disabled pending approval of an
+exact trusted server destination.
+
 Use `ycs_register` with the real provider session reference and
 `origin: "live"` only for a real running coding agent. Test clients must use
 `origin: "test_client"`. Tool inputs with a body use a `request` object;
