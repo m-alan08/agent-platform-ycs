@@ -1,4 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { join } from 'node:path';
+import { repoRoot } from './config';
+import { assertIsolatedDb } from './safety';
 import { createServer } from 'node:http';
 import { ZodError } from 'zod';
 import { type ApiError, API_PREFIX, PROTOCOL_VERSION } from '@ycs/protocol';
@@ -115,6 +118,8 @@ const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 const MAX_BODY = 1_000_000;
 
 export function createApp(opts: AppOptions) {
+  // Test runners and scratch processes may only open explicit scratch databases.
+  assertIsolatedDb(opts.dbPath, join(repoRoot(), 'data'), process.env);
   const db = new Db(opts.dbPath);
   const bus = new EventBus();
   const ctx: Ctx = {

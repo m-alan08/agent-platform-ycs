@@ -1,7 +1,8 @@
 import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { assertIsolatedDb, assertKnownEnv, isIsolated } from './safety';
 
-function repoRoot(start = process.cwd()): string {
+export function repoRoot(start = process.cwd()): string {
   let dir = resolve(start);
   while (dir !== dirname(dir)) {
     if (existsSync(join(dir, 'pnpm-workspace.yaml'))) return dir;
@@ -11,6 +12,7 @@ function repoRoot(start = process.cwd()): string {
 }
 
 export function loadConfig(env = process.env) {
+  assertKnownEnv(env);
   const dataMode = env.YCS_DATA_MODE === 'demo' ? 'demo' : 'live';
   const root = repoRoot();
   const auth = env.YCS_AUTH === 'required' ? 'required' : 'off';
@@ -26,12 +28,16 @@ export function loadConfig(env = process.env) {
     );
   }
   const dashPort = env.YCS_DASHBOARD_PORT ?? '3317';
+  const dataDir = join(root, 'data');
+  // Test and scratch processes never fall back to the default (live or demo) database.
+  assertIsolatedDb(env.YCS_DB, dataDir, env);
   return {
     host,
     port: Number(env.YCS_PORT ?? 4317),
     dataMode: dataMode as 'live' | 'demo',
     // Demo data always lives in a separate file so it can never mix with real records.
-    dbPath: env.YCS_DB ?? join(root, 'data', dataMode === 'demo' ? 'demo.sqlite' : 'ycs.sqlite'),
+    isolated: isIsolated(env),
+    dbPath: env.YCS_DB ?? join(dataDir, dataMode === 'demo' ? 'demo.sqlite' : 'ycs.sqlite'),
     allowedOrigins: (
       env.YCS_ALLOWED_ORIGINS ?? `http://localhost:${dashPort},http://127.0.0.1:${dashPort}`
     )
