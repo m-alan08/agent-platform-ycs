@@ -9,6 +9,7 @@ import {
   actorKey,
 } from '@ycs/protocol';
 import { computeSignals } from '@ycs/coordination';
+import { NEEDS_ATTENTION } from '@ycs/messaging';
 import { listDecisions, listHandoffs } from '@ycs/memory';
 import { type Ctx, docs, iso, parseActorKey, resolveProject } from '@ycs/storage';
 import { listAgents, listSessions } from './agents';
@@ -40,10 +41,7 @@ export function coordinationSignals(ctx: Ctx, projectId: string): CoordinationSi
     ),
     tasks: listTasks(ctx, { projectId, limit: 500 }),
     pendingMessages: docs<Message>(
-      ctx.db.all(
-        "SELECT doc FROM messages WHERE project_id = ? AND state IN ('queued','delivered')",
-        projectId,
-      ),
+      ctx.db.all(`SELECT doc FROM messages WHERE project_id = ? AND ${NEEDS_ATTENTION}`, projectId),
     ),
     reviews: docs<ReviewRequest>(
       ctx.db.all('SELECT doc FROM reviews WHERE project_id = ?', projectId),
@@ -80,7 +78,7 @@ export function projectContext(ctx: Ctx, project: string, forActor?: string): Pr
     const who = parseActorKey(forActor);
     out.yourPendingMessages = docs<Message>(
       ctx.db.all(
-        "SELECT doc FROM messages WHERE project_id = ? AND recipient = ? AND state IN ('queued','delivered') ORDER BY created_at",
+        `SELECT doc FROM messages WHERE project_id = ? AND recipient = ? AND ${NEEDS_ATTENTION} ORDER BY created_at`,
         p.id,
         actorKey(who),
       ),
@@ -125,9 +123,7 @@ export function overview(
     ctx.db.all('SELECT doc FROM messages ORDER BY created_at DESC LIMIT 30'),
   ).filter((m) => projectIds.has(m.projectId));
   const pending = ctx.db
-    .all<{ project_id: string }>(
-      "SELECT project_id FROM messages WHERE state IN ('queued','delivered')",
-    )
+    .all<{ project_id: string }>(`SELECT project_id FROM messages WHERE ${NEEDS_ATTENTION}`)
     .filter((r) => projectIds.has(r.project_id)).length;
   const reviewsPending = ctx.db
     .all<{ project_id: string }>(

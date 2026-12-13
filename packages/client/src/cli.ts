@@ -3,14 +3,20 @@
  * Run `pnpm ycs help`. Message bodies printed by `inbox` are untrusted content.
  */
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { hostname } from 'node:os';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir, hostname } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
-import type { ActorRef, AgentProvider, Message, TestOutcome } from '@ycs/protocol';
+import type {
+  ActorRef,
+  AgentProvider,
+  Message,
+  RegisterAgentRequest,
+  TestOutcome,
+} from '@ycs/protocol';
 import { findSecrets, ulid } from '@ycs/protocol';
-import { DEFAULT_API_URL, YcsApiError, YcsClient } from './index';
-import type { LocalSession } from './session';
+import { DEFAULT_API_URL, YcsApiError, YcsClient, formatContextBrief } from './index';
+import type { LocalSession, UserCredentials } from './session';
 import { parseTestOutput } from './cli-parse';
 
 const HELP = `ycs — YCS platform CLI
@@ -20,6 +26,13 @@ Setup
   ycs register --provider <claude-code|codex|other> --key <agentKey> --name <display>
                --dev <handle> --project <slug> [--repo <name>] [--origin live|test_client]
   ycs whoami | ycs end
+
+Shared servers (team workspace):
+  ycs login --server https://<host>/v1 --token <credential>          (owner, from server admin init)
+  ycs login --server https://<host>/v1 --invite <code> --handle <h> --name "<Name>"
+  ycs logout | ycs invite [--role member|owner]
+  ycs share --project <p> --with <handle> [--revoke]  |  ycs access [--project <p>]
+  ycs tokens [create --label <l> | revoke <credentialId>]
 
 Presence
   ycs heartbeat [--status working|waiting|blocked|reviewing|idle] [--note <text>] [--task <id>]
@@ -39,6 +52,11 @@ Tasks & evidence
   ycs task create --title <t> [--desc <d>] [--assign <who>] [--depends <id,id>]
   ycs task update <id> [--state <state>] [--note <text>] [--blocked-reason <text>]
   ycs task assign <id> --to <who> [--note <text>]   (omit --to to unassign)
+  ycs task ack <id> [--note <text>]     Accept a delegated task: ack its messages, start it
+  ycs task done <id> --summary <text> [--evidence commit:<sha>,file:<path>,url:<u>]
+                [--review-by <who> [--requirements <text>] [--base origin/main]]
+                                        Structured completion report (+ independent review request)
+  ycs context --brief                   Bounded context for SessionStart hooks (titles/counts only)
   ycs task show <id>  |  ycs tasks [--mine]
   ycs test [--task <id>] -- <command...>   Run a test command; record its observed outcome
   ycs evidence --kind commit|file|url|note --ref <ref> --summary <s> [--task <id>]
@@ -93,6 +111,16 @@ const { values: o, positionals: pos } = parseArgs({
     commit: { type: 'string' },
     files: { type: 'string' },
     verdict: { type: 'string' },
+    base: { type: 'string' },
+    'review-by': { type: 'string' },
+    evidence: { type: 'string' },
+    label: { type: 'string' },
+    revoke: { type: 'boolean' },
+    role: { type: 'string' },
+    handle: { type: 'string' },
+    invite: { type: 'string' },
+    token: { type: 'string' },
+    server: { type: 'string' },
   },
 });
 const str = (k: string) => (typeof o[k] === 'string' ? (o[k] as string) : undefined);
@@ -116,6 +144,25 @@ function gitTop(): string | null {
     return null;
   }
 }
+function git(...args: string[]): string | undefined {
+  try {
+    return execFileSync('git', args, {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch {
+    return undefined;
+  }
+}
+/** Files changed on this branch relative to its merge base with the base branch. */
+function changedFiles(base = 'origin/main'): string[] {
+  const mb = git('merge-base', base, 'HEAD');
+  if (!mb) return [];
+  return (git('diff', '--name-only', `${mb}..HEAD`) ?? '')
+    .split('\n')
+    .filter(Boolean)
+    .slice(0, 200);
+}
 function gitBranch(): string | undefined {
   try {
     return execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
@@ -136,8 +183,50 @@ const requireSession = () =>
   loadSession() ??
   fail(`not registered in this worktree (${sessionFile()}). Run "ycs register" first.`);
 
-const apiUrl = str('api') ?? process.env.YCS_API_URL ?? loadSession()?.apiUrl ?? DEFAULT_API_URL;
-const client = new YcsClient({ baseUrl: apiUrl });
+/** 0600 files: they may hold credentials. */
+function writePrivate(file: string, data: unknown) {
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  writeFileSync(file, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
+  chmodSync(file, 0o600);
+}
+const credFile = () =>
+  process.env.YCS_CREDENTIALS_FILE ?? join(homedir(), '.config', 'ycs', 'credentials.json');
+const loadCreds = (): UserCredentials =>
+  existsSync(credFile())
+    ? (JSON.parse(readFileSync(credFile(), 'utf8')) as UserCredentials)
+    : { servers: {} };
+
+const normalizeUrl = (u: string) => u.replace(/\/$/, '');
+const session0 = loadSession();
+const creds = loadCreds();
+const env = (k: string) => process.env[k] || undefined; // empty = unset
+const apiUrl = normalizeUrl(
+  str('server') ??
+    str('api') ??
+    env('YCS_API_URL') ??
+    session0?.apiUrl ??
+    creds.default ??
+    DEFAULT_API_URL,
+);
+/** Developer credential for this server (from `ycs login`), if any. */
+const humanToken = env('YCS_TOKEN') ?? creds.servers[apiUrl]?.token;
+/** This worktree's agent credential, if registered against this server. */
+const agentToken = session0 && session0.apiUrl === apiUrl ? session0.token : undefined;
+// Commands that act as the developer use the developer credential; everything else acts as the
+// registered agent when one exists, so an agent can only ever speak as itself.
+const HUMAN_COMMANDS = new Set([
+  'login',
+  'logout',
+  'invite',
+  'share',
+  'access',
+  'tokens',
+  'project',
+]);
+const actsAsHuman = HUMAN_COMMANDS.has(pos[0] ?? '') || !!str('as-human');
+const mkClient = (token: string | undefined) =>
+  new YcsClient({ baseUrl: apiUrl, ...(token ? { token } : {}) });
+const client = mkClient(actsAsHuman ? humanToken : (agentToken ?? humanToken));
 const out = (v: unknown, pretty?: () => void) =>
   o.json || !pretty ? console.log(JSON.stringify(v, null, 2)) : pretty();
 
@@ -230,16 +319,25 @@ async function main() {
 
     case 'register': {
       const top = gitTop();
-      const r = await client.register({
+      const key = need('key');
+      // Re-registering the same agent reuses its own credential; a new agent needs the developer's.
+      const regClient =
+        agentToken && session0?.agentKey === key ? client : mkClient(humanToken ?? agentToken);
+      const regRequest: RegisterAgentRequest = {
         agent: {
-          agentKey: need('key'),
+          agentKey: key,
           provider: need('provider') as AgentProvider,
           displayName: need('name'),
           origin: (str('origin') as 'live' | 'test_client' | undefined) ?? 'live',
           machine: hostname().slice(0, 64),
           capabilities: ['inbox', 'tasks', 'reviews', 'cli'],
         },
-        developer: { handle: need('dev') },
+        developer: {
+          handle:
+            str('dev') ??
+            creds.servers[apiUrl]?.handle ??
+            fail('missing --dev <handle> (or run "ycs login" first)'),
+        },
         session: {
           project: need('project'),
           ...(o.repo ? { repository: (o.repo as string[])[0]! } : {}),
@@ -248,6 +346,13 @@ async function main() {
           status: 'working',
         },
         via: 'cli',
+      };
+      // A revoked or expired agent credential falls back to the developer credential, which
+      // issues a fresh agent credential.
+      const r = await regClient.register(regRequest).catch((e: unknown) => {
+        if (e instanceof YcsApiError && e.status === 401 && humanToken && regClient === client)
+          return mkClient(humanToken).register(regRequest);
+        throw e;
       });
       const s: LocalSession = {
         apiUrl,
@@ -260,9 +365,17 @@ async function main() {
         provider: r.agent.provider,
         displayName: r.agent.displayName,
         registeredAt: new Date().toISOString(),
+        ...(r.credential
+          ? { token: r.credential.token, credentialId: r.credential.id }
+          : session0?.agentKey === key && session0.token && regClient === client
+            ? {
+                token: session0.token,
+                ...(session0.credentialId ? { credentialId: session0.credentialId } : {}),
+              }
+            : {}),
       };
-      mkdirSync(dirname(sessionFile()), { recursive: true });
-      writeFileSync(sessionFile(), JSON.stringify(s, null, 2) + '\n');
+      writePrivate(sessionFile(), s);
+      if (r.credential) delete (r as { credential?: unknown }).credential; // never echo secrets
       return out(r, () =>
         console.log(
           `Registered ${r.agent.displayName} (${r.agent.id}) — session ${r.session.id} in ${r.project.slug}\nSaved ${sessionFile()}`,
@@ -270,8 +383,117 @@ async function main() {
       );
     }
 
-    case 'whoami':
-      return out(requireSession());
+    case 'whoami': {
+      const local = loadSession();
+      const remote = await client.me().catch(() => null);
+      const safe = local ? { ...local, token: local.token ? '(stored)' : undefined } : null;
+      return out({ session: safe, server: apiUrl, me: remote }, () => {
+        console.log(`server   ${apiUrl}  (auth ${remote?.auth ?? 'unknown'})`);
+        if (remote?.workspace)
+          console.log(
+            `as       @${remote.developer?.handle} in ${remote.workspace.slug} (${remote.role})${remote.agent ? ` via agent ${remote.agent.agentKey}` : ''}`,
+          );
+        console.log(
+          local
+            ? `agent    ${local.displayName} (${local.agentKey}) session ${local.sessionId}`
+            : 'agent    (not registered in this worktree)',
+        );
+      });
+    }
+
+    case 'login': {
+      const server = str('server') ?? str('api') ?? fail('missing --server https://<host>/v1');
+      let token = str('token');
+      let credentialId = '';
+      if (!token && str('invite')) {
+        const acc = await new YcsClient({ baseUrl: apiUrl }).acceptInvite({
+          code: str('invite')!,
+          handle: need('handle'),
+          displayName: str('name') ?? str('handle')!,
+        });
+        token = acc.token;
+        credentialId = acc.credentialId;
+      }
+      if (!token) fail('provide --token <developer credential> or --invite <code> --handle <h>');
+      const meNow = await mkClient(token).me();
+      if (meNow.auth !== 'required' || !meNow.developer || meNow.agent) {
+        fail('that server/credential is not a developer credential on a shared server');
+      }
+      const c = loadCreds();
+      c.servers[apiUrl] = {
+        token: token!,
+        credentialId: credentialId || meNow.credentialId || '',
+        handle: meNow.developer!.handle,
+        workspace: meNow.workspace!.slug,
+        savedAt: new Date().toISOString(),
+      };
+      c.default = apiUrl;
+      writePrivate(credFile(), c);
+      return console.log(
+        `Logged in to ${server} as @${meNow.developer!.handle} (${meNow.role}) in workspace ${meNow.workspace!.slug}.\nCredential saved to ${credFile()} (mode 0600).`,
+      );
+    }
+
+    case 'logout': {
+      const c = loadCreds();
+      delete c.servers[apiUrl];
+      if (c.default === apiUrl) delete c.default;
+      writePrivate(credFile(), c);
+      return console.log(
+        `Removed local credential for ${apiUrl} (it is still valid until revoked: ycs tokens revoke <id>).`,
+      );
+    }
+
+    case 'invite': {
+      const inv = await client.createInvite({
+        role: str('role') === 'owner' ? 'owner' : 'member',
+      });
+      return out(inv, () =>
+        console.log(
+          `Invite (${inv.role}) valid until ${inv.expiresAt}. Share privately; one use only:\n\n  ${inv.code}\n\nThey run: pnpm ycs login --server ${apiUrl} --invite <code> --handle <handle> --name "<Name>"`,
+        ),
+      );
+    }
+
+    case 'share': {
+      const r = await client.setProjectAccess(project(), {
+        developer: need('with'),
+        revoke: !!o.revoke,
+      });
+      return out(r, () =>
+        console.log(`${project()} is shared with: ${r.map((x) => '@' + x.handle).join(', ')}`),
+      );
+    }
+
+    case 'access': {
+      const r = await client.projectAccess(project());
+      return out(r, () =>
+        r.forEach((x) => console.log(`@${x.handle.padEnd(16)} since ${x.grantedAt}`)),
+      );
+    }
+
+    case 'tokens': {
+      if (sub === 'revoke' && arg) {
+        const r = await client.revokeCredential(arg);
+        return out(r, () => console.log(`Revoked ${r.id} (${r.label})`));
+      }
+      if (sub === 'create') {
+        const r = await client.createCredential(need('label'));
+        return out({ id: r.credential.id }, () =>
+          console.log(
+            `New developer credential ${r.credential.id} (shown once):\n\n  ${r.token}\n`,
+          ),
+        );
+      }
+      const r = await client.listCredentials();
+      return out(r, () =>
+        r.forEach((c) =>
+          console.log(
+            `${c.id}  ${c.kind.padEnd(5)} ${(c.revokedAt ? 'revoked' : 'active').padEnd(7)} used ${c.lastUsedAt ?? 'never'}  ${c.label}`,
+          ),
+        ),
+      );
+    }
 
     case 'end': {
       const s = requireSession();
@@ -307,6 +529,19 @@ async function main() {
     }
 
     case 'context': {
+      if (o.brief) {
+        // For SessionStart hooks: bounded titles and counts only; silent on any failure.
+        const s = loadSession();
+        if (!s) return;
+        try {
+          const r = await client.projectContext(s.project, { kind: 'agent', id: s.agentId });
+          const text = formatContextBrief(r, s.displayName);
+          if (text) console.log(text);
+        } catch {
+          /* stay silent: never break the agent's turn */
+        }
+        return;
+      }
       const s = requireSession();
       const r = await client.projectContext(s.project, { kind: 'agent', id: s.agentId });
       return out(r, () => {
@@ -464,6 +699,110 @@ async function main() {
           ),
         );
       }
+      if (sub === 'ack' && arg) {
+        // Accept a delegated task in one step: acknowledge its delegation message(s) addressed to
+        // me and move the task to in_progress.
+        const self = await me();
+        const detail = await client.getTask(arg);
+        const mine = detail.messages.filter(
+          (m) =>
+            m.to?.kind === self.kind &&
+            m.to.id === self.id &&
+            m.delivery.state !== 'acknowledged' &&
+            m.delivery.state !== 'failed',
+        );
+        for (const m of mine)
+          await client.ack(m.id, { as: self, note: str('note') ?? 'accepted task', via: 'cli' });
+        const t =
+          detail.task.state === 'assigned'
+            ? await client.updateTask(arg, {
+                as: self,
+                state: 'in_progress',
+                ...(str('note') ? { note: str('note')! } : {}),
+                via: 'cli',
+              })
+            : detail.task;
+        return out(t, () =>
+          console.log(`${t.id} → ${t.state}; acknowledged ${mine.length} message(s)`),
+        );
+      }
+      if (sub === 'done' && arg) {
+        // Structured completion: evidence + (independent review request | completion) + report.
+        const self = await me();
+        const summary = need('summary');
+        const detail = await client.getTask(arg);
+        const evidenceIds: string[] = [];
+        for (const item of (str('evidence') ?? '').split(',').filter(Boolean)) {
+          const [kind, ...rest] = item.split(':');
+          if (!['commit', 'file', 'url', 'note', 'pr'].includes(kind ?? '') || !rest.length)
+            fail(`--evidence items look like commit:<sha>,file:<path>,url:<url> (got "${item}")`);
+          const ev = await client.recordEvidence({
+            project: project(),
+            as: self,
+            taskId: arg,
+            kind: kind as 'commit',
+            ref: rest.join(':'),
+            summary: summary.slice(0, 280),
+            via: 'cli',
+          });
+          evidenceIds.push(ev.id);
+        }
+        let reviewId: string | undefined;
+        let state = detail.task.state;
+        if (state === 'assigned')
+          state = (await client.updateTask(arg, { as: self, state: 'in_progress', via: 'cli' }))
+            .state;
+        if (str('review-by')) {
+          const files = str('files') ? str('files')!.split(',') : changedFiles(str('base'));
+          const head = git('rev-parse', '--short', 'HEAD');
+          const r = await client.createReview({
+            project: project(),
+            as: self,
+            reviewer: await resolveWho(str('review-by')!),
+            requirements: str('requirements') ?? `Independent review of: ${summary}`.slice(0, 2000),
+            taskId: arg,
+            ...(gitBranch() ? { branch: gitBranch()! } : {}),
+            ...(head ? { commit: head } : {}),
+            ...(files.length ? { changedFiles: files } : {}),
+            via: 'cli',
+          });
+          reviewId = r.id;
+          state = 'review_requested';
+        } else {
+          state = (
+            await client.updateTask(arg, {
+              as: self,
+              state: 'completed',
+              note: summary.slice(0, 280),
+              via: 'cli',
+            })
+          ).state;
+        }
+        const creator = detail.task.createdBy;
+        if (creator && !(creator.kind === self.kind && creator.id === self.id)) {
+          await client.sendMessage({
+            project: project(),
+            as: self,
+            to: creator,
+            kind: 'status_update',
+            subject: `Completed: ${detail.task.title}`.slice(0, 120),
+            body:
+              `${summary}\n\nTask \`${arg}\` → ${state}.` +
+              (evidenceIds.length ? `\nEvidence (agent-reported): ${evidenceIds.join(', ')}` : '') +
+              (reviewId ? `\nIndependent review requested: ${reviewId}` : '') +
+              '\nObserved test runs, if any, are on the task timeline.',
+            taskId: arg,
+            requiresAck: false,
+            clientMessageId: `cli-${ulid()}`,
+            via: 'cli',
+          });
+        }
+        return out({ taskId: arg, state, evidenceIds, reviewId }, () =>
+          console.log(
+            `${arg} → ${state}; evidence ${evidenceIds.length}; ${reviewId ? `review ${reviewId}` : 'no review requested'}${creator ? '; creator notified' : ''}`,
+          ),
+        );
+      }
       if (sub === 'show' && arg) return out(await client.getTask(arg));
       return fail('usage: ycs task create|update <id>|assign <id>|show <id>');
     }
@@ -528,12 +867,22 @@ async function main() {
           reviewer: await resolveWho(need('to')),
           requirements: need('requirements'),
           ...(str('task') ? { taskId: str('task')! } : {}),
-          ...(str('branch') ? { branch: str('branch')! } : {}),
-          ...(str('commit') ? { commit: str('commit')! } : {}),
-          ...(str('files') ? { changedFiles: str('files')!.split(',') } : {}),
+          // Defaults from git so reviewers get exact coordinates without extra typing.
+          ...((str('branch') ?? gitBranch()) ? { branch: (str('branch') ?? gitBranch())! } : {}),
+          ...((str('commit') ?? git('rev-parse', '--short', 'HEAD'))
+            ? { commit: (str('commit') ?? git('rev-parse', '--short', 'HEAD'))! }
+            : {}),
+          ...(() => {
+            const files = str('files') ? str('files')!.split(',') : changedFiles(str('base'));
+            return files.length ? { changedFiles: files } : {};
+          })(),
           via: 'cli',
         });
-        return out(r, () => console.log(`Review requested: ${r.id}`));
+        return out(r, () =>
+          console.log(
+            `Review requested: ${r.id} (${r.branch ?? 'no branch'} @ ${r.commit ?? '?'}, ${r.changedFiles?.length ?? 0} file(s))`,
+          ),
+        );
       }
       if (sub === 'submit' && arg) {
         const r = await client.submitReviewResult(arg, {

@@ -24,6 +24,9 @@ export const ID_PREFIX = {
   approval: 'apr',
   decision: 'dcn',
   correlation: 'cor',
+  workspace: 'wsp',
+  credential: 'crd',
+  invite: 'inv',
 } as const;
 export type IdKind = keyof typeof ID_PREFIX;
 

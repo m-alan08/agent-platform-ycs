@@ -15,6 +15,11 @@ app.server.listen(cfg.port, cfg.host, () => {
   );
   console.log(`[ycs] database: ${cfg.dbPath}`);
   console.log(`[ycs] allowed dashboard origins: ${cfg.allowedOrigins.join(', ')}`);
+  console.log(
+    cfg.auth === 'required'
+      ? `[ycs] auth REQUIRED (shared server). Public hosts: ${cfg.publicHosts.join(', ') || '(none)'}`
+      : '[ycs] auth off: single-machine mode, loopback only',
+  );
 });
 const shutdown = () => {
   console.log('[ycs] shutting down');

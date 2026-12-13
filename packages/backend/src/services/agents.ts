@@ -17,6 +17,9 @@ import {
   type Ctx,
   AppError,
   conflict,
+  currentPrincipal,
+  forbidden,
+  issueCredential,
   doc,
   docs,
   iso,
@@ -113,6 +116,12 @@ export function registerAgent(ctx: Ctx, input: unknown): RegisterAgentResponse {
     let agent = doc<Agent>(
       ctx.db.get('SELECT doc FROM agents WHERE agent_key = ?', req.agent.agentKey),
     );
+    const principal = currentPrincipal();
+    if (principal?.kind === 'agent' && (!agent || agent.id !== principal.agentId)) {
+      throw forbidden(
+        'an agent credential can only start sessions for its own agent; register new agents with a developer credential',
+      );
+    }
     if (agent) {
       if (agent.developerId !== developer.id) {
         throw conflict(`agentKey "${req.agent.agentKey}" belongs to another developer`);
@@ -213,7 +222,36 @@ export function registerAgent(ctx: Ctx, input: unknown): RegisterAgentResponse {
       lifecycleEvent(ctx, session, 'session_started');
     }
     ctx.emit('agent.registered', project.id, agent.id);
-    return { agent, developer, session: withConnection(ctx, session), project, resumed };
+    // Shared servers: a developer credential registering an agent mints a credential for that
+    // agent, scoped to this project, returned once. The agent then acts only as itself.
+    const credential =
+      principal?.kind === 'human'
+        ? issueCredential(ctx.db, {
+            kind: 'agent',
+            workspaceId: principal.workspaceId,
+            developerId: principal.developerId,
+            agentId: agent.id,
+            label: `${agent.agentKey} @ ${project.slug}`,
+            projectScope: [project.id],
+            nowIso: now,
+          })
+        : undefined;
+    return {
+      agent,
+      developer,
+      session: withConnection(ctx, session),
+      project,
+      resumed,
+      ...(credential
+        ? {
+            credential: {
+              id: credential.credential.id,
+              token: credential.token,
+              projectScope: [project.id],
+            },
+          }
+        : {}),
+    };
   });
 }
 
@@ -336,7 +374,16 @@ export function listAgents(
   ctx: Ctx,
   filter: { projectId?: string; provider?: string } = {},
 ): AgentSummary[] {
-  let agents = docs<Agent>(ctx.db.all('SELECT doc FROM agents ORDER BY rowid'));
+  const principal = currentPrincipal();
+  let agents = principal
+    ? docs<Agent>(
+        ctx.db.all(
+          `SELECT a.doc FROM agents a JOIN workspace_members m ON m.developer_id = a.developer_id
+            WHERE m.workspace_id = ? ORDER BY a.rowid`,
+          principal.workspaceId,
+        ),
+      )
+    : docs<Agent>(ctx.db.all('SELECT doc FROM agents ORDER BY rowid'));
   if (filter.provider) agents = agents.filter((a) => a.provider === filter.provider);
   if (filter.projectId) {
     const inProject = new Set(

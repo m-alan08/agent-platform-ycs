@@ -173,4 +173,53 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (agent_id, project_id)
   );
   `,
+  // 2: shared-server identity and access control (protocol 1.2.0). Unused in local mode.
+  `
+  CREATE TABLE workspaces (
+    id TEXT PRIMARY KEY,
+    slug TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE workspace_members (
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+    developer_id TEXT NOT NULL UNIQUE REFERENCES developers(id),
+    role TEXT NOT NULL CHECK (role IN ('owner','member')),
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, developer_id)
+  );
+  ALTER TABLE projects ADD COLUMN workspace_id TEXT REFERENCES workspaces(id);
+  CREATE TABLE project_access (
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    developer_id TEXT NOT NULL REFERENCES developers(id),
+    granted_by TEXT,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (project_id, developer_id)
+  );
+  CREATE TABLE credentials (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('human','agent')),
+    token_hash TEXT NOT NULL UNIQUE,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+    developer_id TEXT NOT NULL REFERENCES developers(id),
+    agent_id TEXT REFERENCES agents(id),
+    label TEXT NOT NULL,
+    project_scope TEXT,
+    created_at TEXT NOT NULL,
+    last_used_at TEXT,
+    revoked_at TEXT
+  );
+  CREATE INDEX credentials_developer ON credentials(developer_id);
+  CREATE TABLE invites (
+    id TEXT PRIMARY KEY,
+    code_hash TEXT NOT NULL UNIQUE,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+    role TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
+    used_by TEXT
+  );
+  `,
 ];

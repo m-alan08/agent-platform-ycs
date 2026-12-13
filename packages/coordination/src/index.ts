@@ -101,8 +101,12 @@ export function computeSignals(input: CoordinationInput): CoordinationSignal[] {
   }
 
   // 2. Unanswered direct messages that expect an acknowledgment.
+  const taskState = new Map(input.tasks.map((t) => [t.id, t.state]));
   for (const m of input.pendingMessages) {
     if (!m.requiresAck || !m.to) continue;
+    // A message about work that is already closed no longer needs anyone's attention.
+    const st = m.taskId ? taskState.get(m.taskId) : undefined;
+    if (st === 'cancelled' || st === 'completed' || st === 'verified') continue;
     const age = ago(now, m.createdAt);
     if (age < THRESHOLDS.unansweredMs) continue;
     const recipientLive = m.to.kind === 'agent' ? liveAgentIds.has(m.to.id) : true;

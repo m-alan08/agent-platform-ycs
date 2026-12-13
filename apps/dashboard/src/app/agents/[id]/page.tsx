@@ -5,7 +5,8 @@ import Link from 'next/link';
 import { use, useState } from 'react';
 import { EventRow, MessageRow } from '@/components/activity';
 import { Actor, OriginBadge, ProviderMark, providerLabel } from '@/components/directory';
-import { MessageThread } from '@/components/messages';
+import { Composer, MessageThread } from '@/components/messages';
+import { NewTask } from '@/components/new-task';
 import { ConnectionBadge, ProvenanceBadge, TaskStateBadge } from '@/components/status';
 import {
   Badge,
@@ -240,10 +241,28 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
               ) : (
                 <Empty title="No activity" />
               ))}
+            {tab === 'messages' && s && (
+              <div className="border-b border-line">
+                <Composer
+                  projectId={s.projectId}
+                  defaultTo={`agent:${id}`}
+                  lockRecipient
+                  onSent={() => messages.reload()}
+                />
+              </div>
+            )}
             {tab === 'messages' && (
               <MessageThread
                 messages={messages.data ?? []}
                 emptyText="No messages sent or received by this agent."
+              />
+            )}
+            {tab === 'tasks' && s && (
+              <NewTask
+                projectId={s.projectId}
+                defaultAssignee={`agent:${id}`}
+                lockAssignee
+                onDone={() => tasks.reload()}
               />
             )}
             {tab === 'tasks' &&

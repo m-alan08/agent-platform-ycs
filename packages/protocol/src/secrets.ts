@@ -12,6 +12,7 @@ const PATTERNS: Array<{ name: string; re: RegExp }> = [
     name: 'github_token',
     re: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}\b|\bgithub_pat_[A-Za-z0-9_]{40,}\b/,
   },
+  { name: 'ycs_token', re: /\bycs_[ha]_[A-Za-z0-9_-]{30,}\b/ },
   { name: 'anthropic_key', re: /\bsk-ant-[A-Za-z0-9_-]{20,}\b/ },
   { name: 'openai_key', re: /\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{32,}\b/ },
   { name: 'slack_token', re: /\bxox[abposr]-[A-Za-z0-9-]{10,}\b/ },

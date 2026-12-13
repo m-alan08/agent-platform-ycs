@@ -7,7 +7,10 @@ shared.
 
 - Backend binds to `127.0.0.1` only. Requests with a non-local `Host` header (DNS rebinding) or
   a foreign `Origin` are rejected. CORS allows only the configured dashboard origin.
-- No authentication in v0.1: any local process can call the API. Do not expose the port.
+- Local mode (default) has no authentication: any local process can call the API. Do not expose
+  the port. Binding beyond loopback is refused unless `YCS_AUTH=required`.
+- Shared-server mode (`YCS_AUTH=required`): every route except `/health` and `/auth/accept`
+  requires a bearer credential. The threat model and controls are in [pilot.md](pilot.md).
 - No paid inference APIs. The server never calls an LLM.
 - No remote command execution endpoints. The server never runs commands from messages.
 
@@ -38,7 +41,7 @@ variables, credentials, data from repositories outside explicitly created projec
 
 ## Known gaps (v0.1)
 
-- No authentication or per-actor authorization; `as` is trusted.
+- Local mode: no authentication; `as` is trusted. (Shared-server mode binds `as` to the credential.)
 - "observed" provenance is asserted by the submitting adapter, not cryptographically proven.
 - Secret patterns are heuristic; the allowlist schema is the primary control.
 - SQLite file is unencrypted at rest (`data/`, gitignored).

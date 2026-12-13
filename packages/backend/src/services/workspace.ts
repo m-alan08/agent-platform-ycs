@@ -6,13 +6,30 @@ import {
   UpsertDeveloperRequest,
   newId,
 } from '@ycs/protocol';
-import { type Ctx, conflict, docs, doc, iso } from '@ycs/storage';
+import { type ProjectAccessEntry, ProjectAccessRequest } from '@ycs/protocol';
+import {
+  type Ctx,
+  accessibleProjectIds,
+  conflict,
+  currentPrincipal,
+  docs,
+  doc,
+  forbidden,
+  grantProject,
+  iso,
+  notFound,
+  resolveProject,
+} from '@ycs/storage';
 
 export function createProject(
   ctx: Ctx,
   input: unknown,
 ): { project: Project; repositories: Repository[] } {
   const req = CreateProjectRequest.parse(input);
+  const principal = currentPrincipal();
+  if (principal?.kind === 'agent') {
+    throw forbidden('projects are an explicit human allowlist: agents cannot create them');
+  }
   return ctx.db.tx(() => {
     if (ctx.db.get('SELECT 1 AS x FROM projects WHERE slug = ?', req.slug))
       throw conflict(`project "${req.slug}" exists`);
@@ -32,6 +49,14 @@ export function createProject(
       now,
       JSON.stringify(project),
     );
+    if (principal) {
+      ctx.db.run(
+        'UPDATE projects SET workspace_id = ? WHERE id = ?',
+        principal.workspaceId,
+        project.id,
+      );
+      grantProject(ctx.db, project.id, principal.developerId, principal.developerId, now);
+    }
     const repositories = req.repositories.map((r) => addRepository(ctx, project.id, r));
     ctx.emit('project.created', project.id, project.id);
     return { project, repositories };
@@ -62,8 +87,69 @@ export function addRepository(
   return repo;
 }
 
-export const listProjects = (ctx: Ctx): Project[] =>
-  docs<Project>(ctx.db.all('SELECT doc FROM projects ORDER BY created_at ASC'));
+export function listProjects(ctx: Ctx): Project[] {
+  const all = docs<Project>(ctx.db.all('SELECT doc FROM projects ORDER BY created_at ASC'));
+  const ids = accessibleProjectIds(ctx.db);
+  return ids ? all.filter((p) => ids.has(p.id)) : all;
+}
+
+/** Who can see a project (shared servers). Any developer with access may view the list. */
+export function listProjectAccess(ctx: Ctx, project: string): ProjectAccessEntry[] {
+  const p = resolveProject(ctx, project);
+  return ctx.db
+    .all<{ developer_id: string; created_at: string; doc: string }>(
+      `SELECT a.developer_id, a.created_at, d.doc FROM project_access a
+         JOIN developers d ON d.id = a.developer_id WHERE a.project_id = ? ORDER BY a.created_at`,
+      p.id,
+    )
+    .map((r) => {
+      const d = JSON.parse(r.doc) as Developer;
+      return {
+        developerId: d.id,
+        handle: d.handle,
+        displayName: d.displayName,
+        grantedAt: r.created_at,
+      };
+    });
+}
+
+/**
+ * Explicit project sharing: a human with access may grant or revoke access for another member
+ * of the same workspace. The last member cannot be removed (the project would be orphaned).
+ */
+export function setProjectAccess(ctx: Ctx, project: string, input: unknown) {
+  const principal = currentPrincipal();
+  if (!principal) throw forbidden('project sharing applies to shared servers (auth required)');
+  if (principal.kind !== 'human') throw forbidden('only humans can change project sharing');
+  const req = ProjectAccessRequest.parse(input);
+  const p = resolveProject(ctx, project);
+  return ctx.db.tx(() => {
+    const dev = ctx.db.get<{ id: string }>(
+      `SELECT d.id FROM developers d JOIN workspace_members m ON m.developer_id = d.id
+        WHERE (d.handle = ? OR d.id = ?) AND m.workspace_id = ?`,
+      req.developer,
+      req.developer,
+      principal.workspaceId,
+    );
+    if (!dev) throw notFound('workspace member', req.developer);
+    if (req.revoke) {
+      const count = ctx.db.get<{ n: number }>(
+        'SELECT COUNT(*) AS n FROM project_access WHERE project_id = ?',
+        p.id,
+      )!.n;
+      if (count <= 1) throw conflict('cannot remove the last developer with access');
+      ctx.db.run(
+        'DELETE FROM project_access WHERE project_id = ? AND developer_id = ?',
+        p.id,
+        dev.id,
+      );
+    } else {
+      grantProject(ctx.db, p.id, dev.id, principal.developerId, iso(ctx));
+    }
+    ctx.emit('project.created', p.id, p.id);
+    return listProjectAccess(ctx, p.id);
+  });
+}
 
 export const listRepositories = (ctx: Ctx, projectId: string): Repository[] =>
   docs<Repository>(
@@ -72,6 +158,16 @@ export const listRepositories = (ctx: Ctx, projectId: string): Repository[] =>
 
 export function upsertDeveloper(ctx: Ctx, input: unknown): Developer {
   const req = UpsertDeveloperRequest.parse(input);
+  const principal = currentPrincipal();
+  if (principal) {
+    // Shared servers: identities come from invites. A developer may only update their own name.
+    const self = doc<Developer>(
+      ctx.db.get('SELECT doc FROM developers WHERE id = ?', principal.developerId),
+    )!;
+    if (req.handle !== self.handle) {
+      throw forbidden(`authenticated as "${self.handle}"; cannot act as developer "${req.handle}"`);
+    }
+  }
   return ctx.db.tx(() => {
     const existing = doc<Developer>(
       ctx.db.get('SELECT doc FROM developers WHERE handle = ?', req.handle),
@@ -105,5 +201,14 @@ export function upsertDeveloper(ctx: Ctx, input: unknown): Developer {
   });
 }
 
-export const listDevelopers = (ctx: Ctx): Developer[] =>
-  docs<Developer>(ctx.db.all('SELECT doc FROM developers ORDER BY handle'));
+export function listDevelopers(ctx: Ctx): Developer[] {
+  const principal = currentPrincipal();
+  if (!principal) return docs<Developer>(ctx.db.all('SELECT doc FROM developers ORDER BY handle'));
+  return docs<Developer>(
+    ctx.db.all(
+      `SELECT d.doc FROM developers d JOIN workspace_members m ON m.developer_id = d.id
+        WHERE m.workspace_id = ? ORDER BY d.handle`,
+      principal.workspaceId,
+    ),
+  );
+}

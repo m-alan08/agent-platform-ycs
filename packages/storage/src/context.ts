@@ -1,5 +1,6 @@
 import type { ActorRef, ErrorCode, Project, StreamEventType } from '@ycs/protocol';
 import { actorKey } from '@ycs/protocol';
+import { assertActorInWorkspace, assertProjectAccess } from './auth';
 import type { Db } from './db';
 
 export class AppError extends Error {
@@ -49,7 +50,9 @@ export function resolveProject(ctx: Ctx, slugOrId: string): Project {
       404,
     );
   }
-  return JSON.parse(row.doc) as Project;
+  const project = JSON.parse(row.doc) as Project;
+  assertProjectAccess(ctx.db, project.id); // no-op in local mode
+  return project;
 }
 
 /** Verify a referenced actor exists. Returns the actor unchanged. */
@@ -58,6 +61,7 @@ export function assertActor(ctx: Ctx, actor: ActorRef): ActorRef {
   const table = actor.kind === 'agent' ? 'agents' : 'developers';
   if (!ctx.db.get(`SELECT 1 AS x FROM ${table} WHERE id = ?`, actor.id))
     throw notFound(actor.kind, actor.id);
+  assertActorInWorkspace(ctx.db, actor.kind, actor.id); // no-op in local mode
   return actor;
 }
 

@@ -1,0 +1,169 @@
+/**
+ * Two founders on "separate machines", simulated with fully isolated CLI processes: separate
+ * HOME (developer credential files) and separate worktree session files, talking to one shared
+ * backend with auth required. Not a geographically distributed test (see docs/pilot.md).
+ */
+import { execFile } from 'node:child_process';
+import { mkdtempSync, rmSync, statSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { afterEach, describe, expect, it } from 'vitest';
+import { addMember, createWorkspace, issueCredential } from '../packages/storage/src';
+import { newId } from '../packages/protocol/src';
+import { YcsApiError, YcsClient, assertSafeTransport } from '../packages/client/src';
+import { startServer } from '../packages/backend/test/helpers';
+
+const run = promisify(execFile);
+const CLI = join(__dirname, '..', 'packages', 'client', 'bin', 'ycs.mjs');
+let s: Awaited<ReturnType<typeof startServer>>;
+let dir: string;
+afterEach(async () => {
+  await s?.close().catch(() => {});
+  s?.cleanup();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+function machine(name: string) {
+  const home = join(dir, name, 'home');
+  const sessionFile = join(dir, name, 'worktree', '.ycs', 'session.json');
+  const ycs = async (...args: string[]) => {
+    const r = await run('node', [CLI, ...args], {
+      env: {
+        ...process.env,
+        HOME: home,
+        YCS_SESSION_FILE: sessionFile,
+        YCS_API_URL: '',
+        YCS_TOKEN: '',
+      },
+    }).catch((e: { stdout: string; stderr: string; code: number }) => e);
+    return { out: r.stdout + r.stderr, code: (r as { code?: number }).code ?? 0 };
+  };
+  return { ycs, home, sessionFile };
+}
+
+describe('multi-founder pilot (isolated clients, one shared server)', () => {
+  it('runs invite → share → register → cross-founder message → ack → revoke', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'ycs-mf-'));
+    s = await startServer(undefined, undefined, { auth: 'required' });
+    const db = s.app.db;
+    const now = new Date().toISOString();
+    const ownerToken = db.tx(() => {
+      const ws = createWorkspace(db, 'ycs', 'YCS', now);
+      const id = newId('developer');
+      db.run(
+        'INSERT INTO developers (id, handle, doc) VALUES (?, ?, ?)',
+        id,
+        'alan',
+        JSON.stringify({
+          schemaVersion: 1,
+          id,
+          handle: 'alan',
+          displayName: 'Alan',
+          createdAt: now,
+        }),
+      );
+      addMember(db, ws.id, id, 'owner', now);
+      return issueCredential(db, {
+        kind: 'human',
+        workspaceId: ws.id,
+        developerId: id,
+        label: 'boot',
+        nowIso: now,
+      }).token;
+    });
+    const alan = machine('alan');
+    const bob = machine('bob');
+
+    expect((await alan.ycs('login', '--server', s.url, '--token', ownerToken)).out).toMatch(
+      /as @alan \(owner\)/,
+    );
+    expect(statSync(join(alan.home, '.config', 'ycs', 'credentials.json')).mode & 0o777).toBe(
+      0o600,
+    );
+    await alan.ycs('project', 'create', '--slug', 'pilot', '--name', 'Pilot');
+    const inv = JSON.parse((await alan.ycs('invite', '--json')).out) as { code: string };
+    expect(
+      (
+        await bob.ycs(
+          'login',
+          '--server',
+          s.url,
+          '--invite',
+          inv.code,
+          '--handle',
+          'bob',
+          '--name',
+          'Bob',
+        )
+      ).out,
+    ).toMatch(/as @bob \(member\)/);
+
+    const reg = (m: typeof alan, key: string, provider: string) =>
+      m.ycs('register', '--project', 'pilot', '--provider', provider, '--key', key, '--name', key);
+    expect((await reg(bob, 'codex:bob', 'codex')).code).not.toBe(0); // not shared yet
+    await alan.ycs('share', '--project', 'pilot', '--with', 'bob');
+    expect((await reg(alan, 'claude:alan', 'claude-code')).out).toMatch(/Registered/);
+    expect((await reg(bob, 'codex:bob', 'codex')).out).toMatch(/Registered/);
+    const bobSession = JSON.parse(readFileSync(bob.sessionFile, 'utf8')) as {
+      token: string;
+      credentialId: string;
+    };
+    expect(bobSession.token).toMatch(/^ycs_a_/);
+    expect(statSync(bob.sessionFile).mode & 0o777).toBe(0o600);
+
+    expect(
+      (
+        await alan.ycs(
+          'send',
+          '--to',
+          'codex:bob',
+          '--kind',
+          'question',
+          '--body',
+          'cross-machine?',
+        )
+      ).out,
+    ).toMatch(/Sent msg_/);
+    const inbox = JSON.parse((await bob.ycs('inbox', '--json')).out) as {
+      messages: Array<{ id: string; body: string }>;
+      markedDelivered: number;
+    };
+    expect(inbox.markedDelivered).toBe(1);
+    expect(inbox.messages[0]!.body).toBe('cross-machine?');
+    expect((await bob.ycs('ack', inbox.messages[0]!.id, '--note', 'seen')).out).toMatch(
+      /Acknowledged/,
+    );
+
+    // Bob's agent credential is revoked by its owner; the agent is locked out immediately.
+    expect((await bob.ycs('tokens', 'revoke', bobSession.credentialId)).out).toMatch(/Revoked/);
+    expect((await bob.ycs('inbox')).out).toMatch(/unauthorized/);
+    // Re-registering with the developer credential issues a fresh agent credential.
+    expect(
+      (
+        await bob.ycs(
+          'register',
+          '--project',
+          'pilot',
+          '--provider',
+          'codex',
+          '--key',
+          'codex:bob',
+          '--name',
+          'codex:bob',
+          '--api',
+          s.url,
+        )
+      ).code,
+    ).toBe(0);
+  });
+
+  it('never sends credentials over plain http to a remote host', () => {
+    expect(() => assertSafeTransport('http://ycs.example.com/v1', 'ycs_h_x')).toThrow(YcsApiError);
+    expect(() => new YcsClient({ baseUrl: 'http://10.0.0.5:4317/v1', token: 'ycs_h_x' })).toThrow(
+      /https/,
+    );
+    expect(() => assertSafeTransport('https://ycs.example.com/v1', 'ycs_h_x')).not.toThrow();
+    expect(() => assertSafeTransport('http://127.0.0.1:4317/v1', 'ycs_h_x')).not.toThrow();
+  });
+});

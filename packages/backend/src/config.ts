@@ -13,10 +13,16 @@ function repoRoot(start = process.cwd()): string {
 export function loadConfig(env = process.env) {
   const dataMode = env.YCS_DATA_MODE === 'demo' ? 'demo' : 'live';
   const root = repoRoot();
+  const auth = env.YCS_AUTH === 'required' ? 'required' : 'off';
+  if (env.YCS_AUTH && !['required', 'off'].includes(env.YCS_AUTH)) {
+    throw new Error(`YCS_AUTH must be "required" or "off" (got "${env.YCS_AUTH}")`);
+  }
   const host = env.YCS_HOST ?? '127.0.0.1';
-  if (!['127.0.0.1', 'localhost', '::1'].includes(host)) {
+  const loopback = ['127.0.0.1', 'localhost', '::1'].includes(host);
+  if (!loopback && auth !== 'required') {
     throw new Error(
-      `YCS_HOST=${host} refused: v0.1 has no authentication and must bind to loopback only.`,
+      `YCS_HOST=${host} refused: binding beyond loopback requires YCS_AUTH=required. ` +
+        'Prefer keeping loopback and putting a TLS proxy (e.g. tailscale serve, caddy) in front.',
     );
   }
   const dashPort = env.YCS_DASHBOARD_PORT ?? '3317';
@@ -31,6 +37,12 @@ export function loadConfig(env = process.env) {
     )
       .split(',')
       .map((s) => s.trim())
+      .filter(Boolean),
+    auth: auth as 'off' | 'required',
+    /** Host names the TLS proxy forwards (e.g. ycs.example.ts.net). Only used with auth required. */
+    publicHosts: (env.YCS_PUBLIC_HOSTS ?? '')
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
       .filter(Boolean),
   };
 }
