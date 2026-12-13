@@ -95,8 +95,11 @@ export class CodexExecExecutor implements Executor {
         },
       });
       if (r.code !== 0 || errors.length) {
+        // turn.failed and error usually repeat the same message; stderr only when there is none.
+        const unique = [...new Set(errors)];
         const text =
-          [...errors, r.stderr].join(' ').slice(0, 2000) || `codex exited with code ${r.code}`;
+          (unique.length ? unique.join(' ') : r.stderr).slice(0, 2000) ||
+          `codex exited with code ${r.code}`;
         const c = classifyProviderError(text);
         throw new ExecutorError(c.kind, text.slice(0, 300), c.retryAfterSeconds);
       }

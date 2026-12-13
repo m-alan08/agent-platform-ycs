@@ -18,6 +18,7 @@ const NAV = [
   { href: '/projects', label: 'Projects' },
   { href: '/memory', label: 'Memory' },
   { href: '/reviews', label: 'Reviews' },
+  { href: '/runs', label: 'Runs' },
   { href: '/settings', label: 'Settings' },
 ];
 
@@ -30,6 +31,7 @@ function NavIcon({ label }: { label: string }) {
     Projects: 'M3 7l9-4 9 4-9 4zM3 12l9 4 9-4M3 17l9 4 9-4',
     Memory: 'M5 4h11l3 3v13H5zM8 9h8M8 13h8M8 17h5',
     Reviews: 'M9 12l2 2 4-4M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z',
+    Runs: 'M8 5v14l11-7z',
     Settings:
       'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19 12h2M3 12h2M12 3v2M12 19v2M17 7l1.5-1.5M5.5 18.5 7 17M17 17l1.5 1.5M5.5 5.5 7 7',
   };

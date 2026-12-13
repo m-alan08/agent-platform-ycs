@@ -95,6 +95,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
         'evidence.recorded',
         'decision.recorded',
         'project.created',
+        'run.updated',
       ])
         es.addEventListener(t, onEvent as EventListener);
     };
