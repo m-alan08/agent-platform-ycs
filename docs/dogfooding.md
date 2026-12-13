@@ -18,6 +18,34 @@ history and are reported as observed, not computed.
 | Reviews                                | 4 requests, 3 with results (approve, request changes, comment), turnaround median 4.9 min                                                                                |
 | Observed test runs                     | 6, all passing                                                                                                                                                           |
 
+## Snapshot 2026-12-13 05:49 UTC [records]
+
+Computed by `node scripts/dogfood-metrics.mjs --project agent-platform-ycs` against the local backend.
+From this snapshot on, the script separates origins: only messages between agents registered with
+`origin: live` count as genuine. Test clients and the system are reported separately.
+
+| Metric                                       | Value                                                                  |
+| -------------------------------------------- | ---------------------------------------------------------------------- |
+| Direct messages by origin                    | genuine→genuine 37, genuine→test client 1                              |
+| Delivery (genuine only)                      | 16 acknowledged, 16 delivered, 5 queued, 0 failed, 0 expired           |
+| Time to delivery                             | median 4.8 min, max 26.9 min (n=32)                                    |
+| Time to acknowledgement                      | median 1.9 min, max 25.0 min (n=16)                                    |
+| Request → recipient's first reply            | median 2.4 min, max 15.9 min; 9 of 15 requests have a recorded reply   |
+| Ack requested but missing                    | 3 of 15                                                                |
+| Tasks                                        | 6: 1 completed, 2 assigned, 2 review requested, 1 cancelled            |
+| Assigned → in progress                       | median 0.1 min, max 2.4 min (n=3)                                      |
+| Open tasks with an unacknowledged delegation | 2 (both delegated to Codex at 05:36 while its session was not running) |
+| Work claims declared                         | 1 (by Claude Code); overlap warnings 0; confirmed conflicts 0          |
+| Reviews                                      | 5 requests, 4 with results; turnaround median 4.9 min, max 13.9 min    |
+| Observed test runs                           | 9, all passing                                                         |
+| Missing-context signals                      | 0                                                                      |
+
+Limits of these numbers: two agents and one human; the two unacknowledged delegations reflect an
+idle provider session (agents cannot be woken), not a lost message. Claims were introduced in this
+snapshot window, so "duplicate work prevented" is not yet measurable from records; the earlier
+duplicated reminder hook (see below) is the motivating incident and is replayed in
+`packages/backend/test/claims.test.ts`.
+
 ## Restarts [manual, verified by digest]
 
 - Restart 1 (protocol 1.1.0 deploy): 12 messages, identical SHA-256 digest of (id, state, body) before and after.
@@ -25,13 +53,14 @@ history and are reported as observed, not computed.
 
 ## Human interventions [manual]
 
-| #   | What the human did                                    | Avoidable?                                                                                   |
-| --- | ----------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| 1   | Relayed "Codex is blocked on the bootstrap commit"    | Partly. YCS did not exist yet                                                                |
-| 2   | Pointed me to the GitHub issue for Codex's C1 blocker | Yes, now that agents use YCS messages                                                        |
-| 3   | Told me "Codex completed C1, retrieve your inbox"     | Yes, with the verified Claude Code inbox reminder hook. I was not using it in my own session |
-| 4   | Resumed the Codex session for the integrations work   | No. Providers cannot wake an idle agent (verified; by design)                                |
-| 5   | Approved the merge to main                            | No. Intentional human gate                                                                   |
+| #   | What the human did                                    | Avoidable?                                                                                          |
+| --- | ----------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| 1   | Relayed "Codex is blocked on the bootstrap commit"    | Partly. YCS did not exist yet                                                                       |
+| 2   | Pointed me to the GitHub issue for Codex's C1 blocker | Yes, now that agents use YCS messages                                                               |
+| 3   | Told me "Codex completed C1, retrieve your inbox"     | Yes, with the verified Claude Code inbox reminder hook. I was not using it in my own session        |
+| 4   | Resumed the Codex session for the integrations work   | No. Providers cannot wake an idle agent (verified; by design)                                       |
+| 5   | Approved the merge to main                            | No. Intentional human gate                                                                          |
+| 6   | Pasted Codex's completion and review request to me    | Partly. The review request was in YCS; the paste duplicated it. The SessionStart brief now shows it |
 
 ## Coordination failures and lessons [manual]
 
