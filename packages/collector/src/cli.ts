@@ -1,29 +1,9 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { DEFAULT_API_URL, YcsClient } from '@ycs/client';
+import { agentCredential } from '@ycs/client/node';
 import { handleHook, type HookConfig, type HookInput } from './hook';
 import { hookOutput } from './output';
-
-interface AgentSessionFile {
-  apiUrl?: string;
-  agentKey?: string;
-  project?: string;
-  provider?: string;
-  token?: string;
-}
-
-function readAgentSession(worktree: string, apiUrl: string): AgentSessionFile {
-  const file = process.env.YCS_SESSION_FILE ?? join(worktree, '.ycs', 'session.json');
-  if (!existsSync(file)) return {};
-  const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
-  if (!parsed || typeof parsed !== 'object') return {};
-  const session = parsed as AgentSessionFile;
-  if (session.apiUrl?.replace(/\/$/, '') !== apiUrl.replace(/\/$/, '')) return {};
-  if (session.token && statSync(file).mode & 0o077)
-    throw new Error('agent session file permissions must be 0600');
-  return session;
-}
 
 async function main(): Promise<void> {
   const text = await new Promise<string>((resolve, reject) => {
@@ -39,14 +19,14 @@ async function main(): Promise<void> {
   const input: HookInput = JSON.parse(text);
   const env = process.env;
   const apiUrl = env.YCS_API_URL ?? DEFAULT_API_URL;
-  const url = new URL(apiUrl);
-  if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))
-    throw new Error('remote collector credentials require an approved trusted server');
   if (!env.YCS_WORKTREE) throw new Error('YCS_WORKTREE is required');
-  const session = readAgentSession(env.YCS_WORKTREE, apiUrl);
-  const token = env.YCS_TOKEN ?? session.token;
-  if (token && !token.startsWith('ycs_a_'))
-    throw new Error('collector requires an agent credential; run ycs register first');
+  // Loopback, or an https server a human trusted on this machine; agent credentials only.
+  const cred = agentCredential({
+    apiUrl,
+    sessionFile: env.YCS_SESSION_FILE ?? join(env.YCS_WORKTREE, '.ycs', 'session.json'),
+  });
+  const session: { agentKey?: string; token?: string } = cred.session ?? {};
+  const token = cred.token;
   const required = [
     'YCS_PROJECT',
     'YCS_REPOSITORY',

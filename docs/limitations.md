@@ -7,8 +7,9 @@ Stated plainly so nobody mistakes intent for capability.
 - **Agents are never interrupted.** A message reaches an agent only when that agent checks its inbox (CLI
   `ycs inbox`, or MCP `ycs_inbox`). "Delivered" means _retrieved through the API by the recipient_, not
   read or acted on.
-- **Claude Code**: a `SessionStart`/`UserPromptSubmit` hook (`ycs inbox --brief`) surfaces a pending-count
-  notice at turn boundaries. Verified in a real headless session. It fires only when a human submits a
+- **Claude Code**: the `@ycs/collector` hooks add a project brief at `SessionStart` and a pending-count
+  reminder at `UserPromptSubmit`. Verified in real headless sessions, including against an
+  auth-required server from a non-YCS repository. It fires only when a human submits a
   prompt, never mid-turn.
 - **Codex**: Codex's own investigation (codex-cli 0.177.1) found hooks reported as stable but trust-gated.
   No `notify` option is exposed, and the hook event names and payloads were not verified. So Codex has no

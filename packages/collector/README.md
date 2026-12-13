@@ -32,20 +32,32 @@ provider process:
 | `YCS_ORIGIN`           | `test_client`                | Only for synthetic tests; default is `live` |
 
 Use a project-local provider configuration to call
-`corepack pnpm --dir /absolute/path/to/worktree --filter @ycs/collector hook`
+`node /ABSOLUTE/PATH/TO/agent-platform-ycs/packages/collector/bin/ycs-hook.mjs`
 for `SessionStart`, `UserPromptSubmit`, `PostToolUse`, and `SessionEnd`.
+Run it with `node` directly, not through `pnpm`: corepack picks the pnpm version from the hook's
+working directory, so a `pnpm --filter` hook fails in any repository other than this one. The
+direct entry point is also faster (about 0.2–0.3 s per call, measured).
 See the adapter READMEs for examples. These hooks run only after the provider
 loads and trusts the configuration. They do not interrupt or awaken idle agents.
 
-The collector can use an agent token from `YCS_TOKEN` or a mode-0600
-`<worktree>/.ycs/session.json` that matches the configured server, project,
-and provider. It does not read developer credentials or issue credentials.
-Remote shared-server credentials are pending a trusted-server configuration;
-this collector currently connects only to loopback HTTP.
+The collector uses an agent credential (`ycs_a_…`) from `YCS_TOKEN` or from the mode-0600
+`<worktree>/.ycs/session.json` written by `ycs register` for the same server. Developer
+credentials are refused; it never reads `~/.config/ycs/credentials.json` or issues credentials.
+It talks only to loopback or to an https server a human trusted on this machine
+(`ycs login --server …` or `ycs trust add <url>`; see `@ycs/client/node`). Trust cannot be granted
+through environment variables or project files.
+
+At `SessionStart` it adds a bounded context brief (your open tasks, pending-message count,
+conventions, rejected approaches, known issues and attention signals; titles only, never message
+bodies). At `UserPromptSubmit` it adds a one-line pending-message reminder.
 
 The installed Claude Code 2.1.346 supports the four events above in its
 [hook reference](https://code.claude.com/docs/en/hooks). Its
 `UserPromptSubmit` hook can add context before the model processes a prompt.
+Verified live on 2026-12-13 with Claude Code (`claude -p`, auth-required scratch server, synthetic
+credentials, a non-YCS repository): the model received the SessionStart brief and the
+UserPromptSubmit reminder; the message stayed queued; SessionEnd closed the session.
+
 Codex CLI 0.177.1 reports `hooks stable true`; the project hook example is
 provided as an opt-in configuration, but its live behavior has not yet been
 demonstrated on this machine. Do not describe these hooks as push

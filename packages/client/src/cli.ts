@@ -16,6 +16,7 @@ import type {
 } from '@ycs/protocol';
 import { findSecrets, ulid } from '@ycs/protocol';
 import { DEFAULT_API_URL, YcsApiError, YcsClient, formatContextBrief } from './index';
+import { isTrustedServer, listTrustedServers, trustServer, untrustServer } from './node';
 import type { LocalSession, UserCredentials } from './session';
 import { parseTestOutput } from './cli-parse';
 
@@ -52,6 +53,7 @@ Tasks & evidence
   ycs task create --title <t> [--desc <d>] [--assign <who>] [--depends <id,id>]
   ycs task update <id> [--state <state>] [--note <text>] [--blocked-reason <text>]
   ycs task assign <id> --to <who> [--note <text>]   (omit --to to unassign)
+  ycs trust [list | add <url> | remove <url>]   Servers this machine may send credentials to
   ycs task ack <id> [--note <text>]     Accept a delegated task: ack its messages, start it
   ycs task done <id> --summary <text> [--evidence commit:<sha>,file:<path>,url:<u>]
                 [--review-by <who> [--requirements <text>] [--base origin/main]]
@@ -224,8 +226,16 @@ const HUMAN_COMMANDS = new Set([
   'project',
 ]);
 const actsAsHuman = HUMAN_COMMANDS.has(pos[0] ?? '') || !!str('as-human');
-const mkClient = (token: string | undefined) =>
-  new YcsClient({ baseUrl: apiUrl, ...(token ? { token } : {}) });
+// Credentials go only to loopback or to servers a human trusted on this machine. `login` records
+// the trust (the human typed --server); `trust` manages the list. No other command may bypass it.
+const mkClient = (token: string | undefined) => {
+  if (token && !['login', 'trust'].includes(pos[0] ?? '') && !isTrustedServer(apiUrl))
+    fail(
+      `${apiUrl} is not a trusted server on this machine; refusing to send a credential. ` +
+        'A human can run `pnpm ycs trust add <url>` (or `pnpm ycs login --server <url> …`).',
+    );
+  return new YcsClient({ baseUrl: apiUrl, ...(token ? { token } : {}) });
+};
 const client = mkClient(actsAsHuman ? humanToken : (agentToken ?? humanToken));
 const out = (v: unknown, pretty?: () => void) =>
   o.json || !pretty ? console.log(JSON.stringify(v, null, 2)) : pretty();
@@ -401,8 +411,26 @@ async function main() {
       });
     }
 
+    case 'trust': {
+      if (sub === 'add' && arg) return console.log(`Trusted ${trustServer(arg)}`);
+      if (sub === 'remove' && arg) {
+        untrustServer(arg);
+        return console.log(`No longer trusted: ${arg}`);
+      }
+      const list = listTrustedServers();
+      return out(list, () =>
+        console.log(
+          list.length
+            ? `Trusted servers (plus loopback):\n${list.map((u) => `  ${u}`).join('\n')}`
+            : 'Only loopback servers are trusted on this machine.',
+        ),
+      );
+    }
+
     case 'login': {
       const server = str('server') ?? str('api') ?? fail('missing --server https://<host>/v1');
+      // Typing the server here is the human's explicit decision to trust it (https only).
+      trustServer(server);
       let token = str('token');
       let credentialId = '';
       if (!token && str('invite')) {

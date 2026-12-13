@@ -1,8 +1,9 @@
 # Claude Code lifecycle integration
 
-Set the variables in [the collector guide](../../collector/README.md) in the
-Claude Code process and create a project-local `.claude/settings.local.json`
-in your own worktree. Substitute its absolute path below:
+Copy [`examples/claude-code/settings.local.json`](../../../examples/claude-code/settings.local.json)
+to `.claude/settings.local.json` in your own worktree and fill in the placeholders (the `env` block
+sets the variables in [the collector guide](../../collector/README.md); hooks inherit it). The
+command path is the YCS checkout, not your worktree:
 
 ```json
 {
@@ -12,7 +13,7 @@ in your own worktree. Substitute its absolute path below:
         "hooks": [
           {
             "type": "command",
-            "command": "corepack pnpm --dir /ABSOLUTE/WORKTREE --filter @ycs/collector hook",
+            "command": "node /ABSOLUTE/PATH/TO/agent-platform-ycs/packages/collector/bin/ycs-hook.mjs",
             "timeout": 10
           }
         ]
@@ -23,7 +24,7 @@ in your own worktree. Substitute its absolute path below:
         "hooks": [
           {
             "type": "command",
-            "command": "corepack pnpm --dir /ABSOLUTE/WORKTREE --filter @ycs/collector hook",
+            "command": "node /ABSOLUTE/PATH/TO/agent-platform-ycs/packages/collector/bin/ycs-hook.mjs",
             "timeout": 10
           }
         ]
@@ -35,7 +36,7 @@ in your own worktree. Substitute its absolute path below:
         "hooks": [
           {
             "type": "command",
-            "command": "corepack pnpm --dir /ABSOLUTE/WORKTREE --filter @ycs/collector hook",
+            "command": "node /ABSOLUTE/PATH/TO/agent-platform-ycs/packages/collector/bin/ycs-hook.mjs",
             "timeout": 10
           }
         ]
@@ -46,7 +47,7 @@ in your own worktree. Substitute its absolute path below:
         "hooks": [
           {
             "type": "command",
-            "command": "corepack pnpm --dir /ABSOLUTE/WORKTREE --filter @ycs/collector hook",
+            "command": "node /ABSOLUTE/PATH/TO/agent-platform-ycs/packages/collector/bin/ycs-hook.mjs",
             "timeout": 10
           }
         ]

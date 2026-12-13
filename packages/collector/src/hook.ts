@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { formatContextBrief } from '@ycs/client';
 import { realpathSync } from 'node:fs';
 import { relative, resolve, sep } from 'node:path';
 import {
@@ -35,7 +36,8 @@ export interface HookInput {
 type HookClient = Pick<
   YcsClient,
   'register' | 'ingestEvents' | 'peekInbox' | 'endSession' | 'listAgents'
->;
+> &
+  Partial<Pick<YcsClient, 'projectContext'>>;
 
 function exactWorktree(input: HookInput, config: HookConfig, repositoryRoot: string): boolean {
   if (typeof input.cwd !== 'string') return false;
@@ -153,6 +155,19 @@ export async function handleHook(
     }
   }
 
+  if (event === 'SessionStart' && client.projectContext) {
+    // Starting or resuming: bounded, actionable project context (titles and counts only).
+    try {
+      const brief = formatContextBrief(
+        await client.projectContext(config.project, identity),
+        config.agentName,
+      );
+      if (brief) return { ...out, additionalContext: brief };
+      return out;
+    } catch {
+      /* fall back to the pending-message reminder below */
+    }
+  }
   if (event === 'SessionStart' || event === 'UserPromptSubmit') {
     const peek = await client.peekInbox(identity, { include: 'pending', limit: 20 });
     if (peek.messages.length) {

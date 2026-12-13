@@ -215,7 +215,9 @@ describe('YCS MCP tools', () => {
       expect(fetcher.mock.calls[0]?.[1]?.headers).toMatchObject({
         Authorization: 'Bearer ycs_a_synthetic_test_token_abcdefghijklmnopqrstuvwxyz',
       });
-      expect(() => clientTransport('https://unconfigured.example/v1')).toThrow('local HTTP URL');
+      expect(() => clientTransport('https://unconfigured.example/v1')).toThrow(
+        'not a trusted YCS server',
+      );
     } finally {
       vi.unstubAllEnvs();
       vi.unstubAllGlobals();
@@ -239,7 +241,7 @@ describe('YCS MCP tools', () => {
   });
 });
 
-it('uses a synthetic developer token only on loopback, then switches to the issued agent token', async () => {
+it('refuses a developer token; works with the agent credential a human registration issued', async () => {
   const server = await startServer(undefined, undefined, { auth: 'required' });
   const db = server.app.db;
   const now = new Date().toISOString();
@@ -273,12 +275,19 @@ it('uses a synthetic developer token only on loopback, then switches to the issu
       name: 'Agent Platform YCS',
       repositories: [],
     });
+    // An MCP-connected model must never act as the human.
+    vi.stubEnv('YCS_SESSION_FILE', join(tmpdir(), 'ycs-mcp-none.json'));
     vi.stubEnv('YCS_TOKEN', developerToken);
+    expect(() => clientTransport(server.url)).toThrow('agent credential');
+    // The human registers the agent once (as `ycs register` does), which issues its credential.
+    const issued = await new YcsClient({
+      baseUrl: server.url,
+      token: developerToken,
+    }).register(registration as Parameters<YcsClient['register']>[0]);
+    vi.stubEnv('YCS_TOKEN', issued.credential!.token);
     const tools = new YcsTools(clientTransport(server.url));
     const created = await tools.call('ycs_register', { request: registration });
     expect(JSON.stringify(created)).not.toContain('ycs_a_');
-    // The register response issued an agent credential. Subsequent actor-bound
-    // calls must use it; the developer token would be rejected by this route.
     expect(await tools.call('ycs_inbox', {})).toMatchObject({ untrustedContent: true });
   } finally {
     vi.unstubAllEnvs();

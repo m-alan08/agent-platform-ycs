@@ -71,12 +71,14 @@ project-scoped; the repository never edits global provider config.
 - Codex: see `examples/codex/config.toml.example`. It needs absolute paths and goes in your own Codex config.
   Not yet exercised end to end through Codex.
 
-### Optional: inbox notice at turn boundaries (Claude Code only, verified)
+### Optional: project brief and inbox notice at turn boundaries (Claude Code, verified)
 
-Copy `examples/claude-code/settings.local.json` to `.claude/settings.local.json` in your worktree. On
-session start and on each prompt you submit, Claude Code runs `pnpm ycs inbox --brief`. When messages
-are pending, that prints one line (count, kind and sender; never message content) into the agent's
-context. It is read-only (peek), so it does not mark anything delivered. It stays silent when
+Copy `examples/claude-code/settings.local.json` to `.claude/settings.local.json` in your worktree
+(keep it out of Git) and fill in the placeholders. Register first (`ycs register`) so the
+collector has this agent's credential. On session start the agent receives a short project brief
+(its tasks, pending-message count, conventions and rejected approaches); on each prompt you submit, a
+one-line reminder if messages are pending. Neither includes message content, and both are read-only
+(peek), so nothing is marked delivered. File edits are recorded as repo-relative paths. It stays silent when
 nothing is pending or the backend is down. It does **not** interrupt a running turn, and it does not
 poll.
 

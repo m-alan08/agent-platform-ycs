@@ -158,6 +158,32 @@ describe('multi-founder pilot (isolated clients, one shared server)', () => {
     ).toBe(0);
   });
 
+  it('CLI sends no credential to an https server nobody trusted on this machine', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'ycs-trust-cli-'));
+    const home = join(dir, 'home');
+    const cli = (...args: string[]) =>
+      run('node', [CLI, ...args], {
+        env: {
+          ...process.env,
+          HOME: home,
+          YCS_SESSION_FILE: join(dir, 'session.json'),
+          YCS_API_URL: 'https://ycs-host.example-tailnet.ts.net/v1',
+          // Synthetic credential; the host is reserved-style and never contacted.
+          YCS_TOKEN: 'ycs_h_synthetic_dev_token_abcdefghijklmnopqrstuvwxyz',
+        },
+      }).catch((e: { stdout: string; stderr: string; code: number }) => e);
+    const refused = await cli('whoami');
+    expect(refused.stdout + refused.stderr).toMatch(/not a trusted server on this machine/);
+    expect((refused as { code?: number }).code).toBe(1);
+    // A human explicitly trusts it; plain http cannot be trusted.
+    const added = await cli('trust', 'add', 'https://ycs-host.example-tailnet.ts.net/v1/');
+    expect(added.stdout).toMatch(/Trusted https:\/\/ycs-host\.example-tailnet\.ts\.net\/v1/);
+    const http = await cli('trust', 'add', 'http://ycs-host.example-tailnet.ts.net/v1');
+    expect(http.stdout + http.stderr).toMatch(/only https/);
+    const list = await cli('trust', 'list', '--json');
+    expect(JSON.parse(list.stdout)).toEqual(['https://ycs-host.example-tailnet.ts.net/v1']);
+  });
+
   it('never sends credentials over plain http to a remote host', () => {
     expect(() => assertSafeTransport('http://ycs.example.com/v1', 'ycs_h_x')).toThrow(YcsApiError);
     expect(() => new YcsClient({ baseUrl: 'http://10.0.0.5:4317/v1', token: 'ycs_h_x' })).toThrow(
