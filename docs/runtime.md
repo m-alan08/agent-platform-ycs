@@ -97,6 +97,29 @@ is required (for example each participant's explicit consent under Anthropic's t
 authorized API arrangement). Until then, external pilot documentation must not enable the
 `claude` executor.
 
+**Chosen route for pilots (founder, 2026-12-13): participant-owned execution.** No API keys. Each
+participant who wants managed runs runs the worker on their own machine, with their own provider
+login, after agreeing explicitly:
+
+```sh
+pnpm ycs runtime consent --executor claude   # a person, at an interactive terminal, types "I agree"
+pnpm ycs runtime consent --executor claude --revoke
+pnpm ycs runtime status
+```
+
+`ycs worker --executor claude|codex` refuses to start until the person whose login it uses has
+consented on that machine (per OS account, per provider, versioned so a changed statement needs new
+consent). Other participants can only _request_ runs; the owner approves each one or pre-approves
+named requesters.
+
+What consent is and is not: it records a person's informed decision and stops accidental use. It is
+not a security barrier against a malicious program already running as that person (which could
+write the file itself), just as nothing local is.
+
+Still open before external pilots: confirming with Anthropic that participant-owned headless
+Claude Code use, as described here, is within its terms. That is a human step; YCS does not decide
+it. Until confirmed, managed Claude runs remain internal-test only.
+
 Background:
 
 - Anthropic's Agent SDK documentation: "Unless previously approved, Anthropic does not allow third

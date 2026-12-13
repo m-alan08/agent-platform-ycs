@@ -41,7 +41,8 @@ Owner: core (Claude Code) unless marked. Updated 2026-12-13 05:55 UTC.
 - [ ] Live with Codex: blocked on the account usage limit (run_01M9QB7KPG… paused, thread checkpointed)
 - [ ] Codex → Claude delegation from a real Codex instance
 - [x] Decision (2026-12-13): personal Claude Code subscription logins for managed runs approved for internal tests only
-- [ ] **Decision needed before external pilots:** basis for managed Claude runs by external participants (not approved yet)
+- [x] Route for pilots chosen: participant-owned execution with explicit per-person consent (`ycs runtime consent`), no API keys
+- [ ] **Before external pilots (human step):** confirm with Anthropic that participant-owned headless Claude Code use is within its terms
 - [ ] Repository-changing runs: worktree per run, uncertain-side-effect reconciliation for commits and pushes (Atlas outbox pattern)
 - [ ] Codex review of the codex-exec executor (requested, msg_01M9QBAR7V…)
 

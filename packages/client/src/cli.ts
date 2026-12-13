@@ -107,6 +107,9 @@ Managed runs (a worker executes a task with a provider on its owner's machine; d
   ycs runs [--status s] [--agent <who>]  |  ycs run show <runId>
   ycs run approve|cancel|resume <runId> [--note <text>]   (approve: the agent's owner, --as-human)
   ycs run policy --agent <who> --allow <who,who>   Owner pre-approves runs from named requesters
+  ycs runtime consent --executor claude|codex [--revoke]   You (a person, at a terminal) allow managed
+                                        runs with your own provider login on this machine
+  ycs runtime status
   ycs worker --executor claude|codex|simulated [--once] [--workdir <dir>] [--lease <s>] [--model m]
                                         Execute this worktree agent's runs (provider's own login;
                                         scratch dir; no YCS credentials reach the provider)
@@ -1564,9 +1567,50 @@ async function main() {
       return out(r, async () => printRun(r, await nameMap()));
     }
 
+    case 'runtime': {
+      const { CONSENT_STATEMENT, hasConsent, recordConsent, revokeConsent, consentFile } =
+        await import('./runtime');
+      if (sub === 'status' || !sub) {
+        for (const e of ['claude', 'codex'] as const)
+          console.log(
+            `${e}: ${hasConsent(e) ? 'consent recorded' : 'no consent'} (${consentFile()})`,
+          );
+        return;
+      }
+      if (sub !== 'consent')
+        fail('usage: ycs runtime consent --executor claude|codex [--revoke] | ycs runtime status');
+      const e = str('executor');
+      if (e !== 'claude' && e !== 'codex') fail('--executor claude|codex is required');
+      if (o.revoke) {
+        revokeConsent(e);
+        return console.log(`Consent for ${e} managed runs revoked on this machine.`);
+      }
+      // A person at a terminal, not an agent or a script: refuse without an interactive TTY.
+      if (!process.stdin.isTTY || !process.stdout.isTTY)
+        fail('consent must be given by a person at an interactive terminal');
+      console.log(CONSENT_STATEMENT[e] + '\n');
+      const { createInterface } = await import('node:readline/promises');
+      const rl = createInterface({ input: process.stdin, output: process.stdout });
+      const answer = await rl.question('Type "I agree" to allow managed runs with your login: ');
+      rl.close();
+      if (answer.trim().toLowerCase() !== 'i agree') fail('not recorded');
+      recordConsent(e);
+      return console.log(
+        `Consent recorded for ${e} (${consentFile()}). Revoke: ycs runtime consent --executor ${e} --revoke`,
+      );
+    }
+
     case 'worker': {
       const session = requireSession();
       const kind = str('executor') ?? fail('--executor claude|codex|simulated is required');
+      if (kind === 'claude' || kind === 'codex') {
+        const { hasConsent } = await import('./runtime');
+        if (!hasConsent(kind))
+          fail(
+            `managed runs with ${kind} use YOUR ${kind === 'claude' ? 'Claude Code' : 'Codex'} login on this machine. ` +
+              `The person whose login it is must agree first: ycs runtime consent --executor ${kind}`,
+          );
+      }
       const { ClaudeHeadlessExecutor, CodexExecExecutor, SimulatedExecutor, runWorker } =
         await import('./runtime');
       const model = str('model');
