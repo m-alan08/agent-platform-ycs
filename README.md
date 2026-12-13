@@ -35,6 +35,7 @@ Known limitations: [docs/limitations.md](docs/limitations.md).
 | `packages/collector`            | Session/activity collection runtime                    | Codex (integrations)        |
 | `packages/adapters/claude-code` | Claude Code adapter (hooks, MCP config)                | Codex (integrations)        |
 | `packages/adapters/codex`       | Codex adapter                                          | Codex (integrations)        |
+| `coordination/`                 | Founder ↔ agent work and test requests (async, in git) | shared                      |
 | `docs/`                         | Architecture, protocol, security, development, roadmap | shared, core edits protocol |
 
 See [AGENTS.md](AGENTS.md) for coordination rules and [docs/architecture.md](docs/architecture.md).
