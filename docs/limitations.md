@@ -46,3 +46,12 @@ Stated plainly so nobody mistakes intent for capability.
 - One backend instance with one SQLite file. Founders share it over HTTPS in shared-server mode; there
   is no multi-instance replication or offline sync (see the SQLite evaluation in [pilot.md](pilot.md)).
 - Memory search is a substring match, not semantic retrieval.
+
+## Managed runs (1.5.0)
+
+- Managed runs execute in a scratch directory and cannot change a repository yet.
+- Executing with the founder's own Claude Code subscription login (`claude -p`) is a founder decision
+  under Anthropic's terms (see docs/runtime.md, "Provider policy"). The Agent SDK is not used with
+  subscription logins.
+- Codex runs use the Codex CLI's saved ChatGPT login; OpenAI recommends that only on trusted machines.
+- Workers have not run on a second machine or against a remote server.

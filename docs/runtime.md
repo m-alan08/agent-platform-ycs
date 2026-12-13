@@ -118,3 +118,53 @@ Protocol `runtime.ts` (1.5.0): `Run`, `RunStatus`, `CreateRunRequest`, `ClaimRun
 `checkpoint`, `result`), `ApproveRunRequest`, `CancelRunRequest`, `ResumeRunRequest`, `RUN_ROUTES`.
 Executor interface (`@ycs/runtime`): `execute({ prompt, schema, sessionId?, workdir, signal })` →
 `{ sessionId, output, usage? }` or a classified `ExecutorError`.
+
+## Using it
+
+```sh
+# One-time: register the managed agent with its own session file (not your interactive session).
+YCS_SESSION_FILE=~/.local/state/ycs/claude-managed.json \
+  pnpm ycs register --provider claude-code --key claude-code:<you>:managed \
+  --name "Claude (managed worker)" --dev <you> --project <project>
+
+# Anyone in the project: delegate a task and request a run (waits for the owner unless pre-approved).
+pnpm ycs task create --title "…" --desc "…" --assign claude-code:<you>:managed
+pnpm ycs run create --task tsk_… --agent claude-code:<you>:managed --key <unique-key>
+
+# The owner (dashboard Runs page, or CLI):
+pnpm ycs run approve run_… --as-human <you>
+pnpm ycs run policy --agent claude-code:<you>:managed --allow codex:<you>:integrations --as-human <you>
+
+# The owner's machine: execute runs (Ctrl-C stops; the lease expires and another worker can resume).
+YCS_SESSION_FILE=~/.local/state/ycs/claude-managed.json pnpm ycs worker --executor claude
+YCS_SESSION_FILE=~/.local/state/ycs/codex-managed.json  pnpm ycs worker --executor codex
+```
+
+Run results are in `ycs run show <id>`, the task's evidence (`run:<id>`, observed), and a reply
+message to the requester (agent-reported summary). Provider files stay in the run's scratch
+directory (`$TMPDIR/ycs-runs/<runId>` by default); nothing is copied into a repository.
+
+An idle worker asks the backend for work every 5 s, backing off to once a minute. These are local
+HTTP requests; no provider call is made unless there is an approved run.
+
+## Evidence
+
+| Property                                                                                        | Test                                             |
+| ----------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| Approval gate, policy, fencing, retries, limits, cancel, worker-lost                            | `packages/backend/test/runs.test.ts`             |
+| Keyed side effects, crash at each phase, stale worker, usage-limit resume with session, outages | `tests/runtime-worker.test.ts`                   |
+| Real worker process killed with SIGKILL and recovered                                           | `tests/runtime-crash.test.ts`                    |
+| Identity, ownership, project isolation, revocation on a shared server                           | `tests/runtime-auth.test.ts`                     |
+| Executor flags, credential stripping, prompt framing, error classification                      | `packages/client/test/runtime-executors.test.ts` |
+
+What was observed with real providers is recorded in [implementation-status.md](implementation-status.md).
+
+## Known limits
+
+- Provider files stay in the scratch directory: runs cannot yet change a repository. Doing so needs a
+  worktree per run and the "uncertain side effect, reconcile before retry" handling for commits and
+  pushes (Atlas's outbox pattern).
+- Codex reports usage-limit resets as a local clock time; the worker assumes the provider and the
+  worker share a timezone (they run on the same machine).
+- A run's instructions are task text only; message bodies are not passed to the provider.
+- Workers are per agent and sequential (one run at a time).
