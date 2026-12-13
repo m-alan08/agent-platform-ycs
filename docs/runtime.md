@@ -216,6 +216,14 @@ owner's machine.
 | Credentials in stored test output (major)                                    | Test output is redacted on the whole text before it is cut, and a word cut in half at the start of the tail is masked. The stored test command is redacted. Workers redact checkpoints, results and errors before sending; the backend redacts every stored run again (YCS credentials and invite codes included)                                                                                                                                                                                                                                                                                                                                                                                                                                              | two `[major 4]` tests and a `redactedTail` unit test |
 | `--no-sandbox-tests` without a person's acceptance (minor)                   | Refused with a shared (non-loopback) server; on loopback the owner types "run unsandboxed" at an interactive terminal each time                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | —                                                    |
 
+**1.7.1 (Codex's verification review):** tagged credentials (`LABEL_ycs_a_…`) are redacted in
+test output, structured output, diffs and errors, at any cut position; stored tails never exceed
+8000 characters; a server with managed runs off revokes live leases and refuses heartbeats and
+results; `YCS_MANAGED_RUNS=on|off` is accepted by the loader. Tests: "verification review 1.7.1"
+in `tests/runtime-repo.test.ts`, "redaction boundaries" in `packages/protocol/test`, "turning
+managed runs off" in `packages/backend/test/runs.test.ts`, and the loader test in `safety.test.ts`.
+Each fails when its fix is removed.
+
 Each regression test was checked by removing its fix: tail redaction, instruction isolation,
 fresh review checkouts, the human-approval rule and approval binding each make their test fail.
 

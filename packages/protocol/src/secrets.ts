@@ -5,22 +5,33 @@
  *
  * Shared so adapters can pre-scan before sending; the server always re-checks.
  */
+// Boundaries (1.7.1). `\b` treats "_" as part of a word, so `\b` before a prefix let
+// "LABEL_ycs_a_…" through, and `\b` after a class without "_" let "ghp_…_suffix" through (Codex's
+// finding). Now: distinctive prefixes (ycs_, ghp_, github_pat_, sk-ant-, xox?-, AIza) match
+// anywhere. Short or common prefixes (AKIA, sk-, sk_live_, eyJ) only need no letter or digit to run
+// into them, where an escape sequence such as a literal "\n" counts as a boundary (S); and no
+// letter or digit may run on past a fixed-length token's end (E).
+const S = String.raw`(?:(?<![A-Za-z0-9])|(?<=\\[nrt]))`;
+const E = '(?![A-Za-z0-9])';
 const PATTERNS: Array<{ name: string; re: RegExp }> = [
   { name: 'private_key', re: /-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----/ },
-  { name: 'aws_access_key', re: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/ },
+  { name: 'aws_access_key', re: new RegExp(`${S}(?:AKIA|ASIA)[0-9A-Z]{16}${E}`) },
   {
     name: 'github_token',
-    re: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}\b|\bgithub_pat_[A-Za-z0-9_]{40,}\b/,
+    re: /(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}/,
   },
-  // YCS credentials (human, agent) and invite codes. No trailing \b: base64url may end in "-".
-  { name: 'ycs_token', re: /\bycs_[ha]_[A-Za-z0-9_-]{20,}/ },
-  { name: 'ycs_invite', re: /\bycs_inv_[A-Za-z0-9_-]{16,}/ },
-  { name: 'anthropic_key', re: /\bsk-ant-[A-Za-z0-9_-]{20,}\b/ },
-  { name: 'openai_key', re: /\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{32,}\b/ },
-  { name: 'slack_token', re: /\bxox[abposr]-[A-Za-z0-9-]{10,}\b/ },
-  { name: 'stripe_key', re: /\b[sr]k_(?:live|test)_[A-Za-z0-9]{20,}\b/ },
-  { name: 'google_api_key', re: /\bAIza[0-9A-Za-z_-]{35}\b/ },
-  { name: 'jwt', re: /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/ },
+  // YCS credentials (human, agent) and invite codes: distinctive prefixes, matched anywhere.
+  { name: 'ycs_token', re: /ycs_[ha]_[A-Za-z0-9_-]{20,}/ },
+  { name: 'ycs_invite', re: /ycs_inv_[A-Za-z0-9_-]{16,}/ },
+  { name: 'anthropic_key', re: /sk-ant-[A-Za-z0-9_-]{20,}/ },
+  { name: 'openai_key', re: new RegExp(`${S}sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{32,}`) },
+  { name: 'slack_token', re: /xox[abposr]-[A-Za-z0-9-]{10,}/ },
+  { name: 'stripe_key', re: new RegExp(`${S}[sr]k_(?:live|test)_[A-Za-z0-9]{20,}`) },
+  { name: 'google_api_key', re: /AIza[0-9A-Za-z_-]{35}/ },
+  {
+    name: 'jwt',
+    re: new RegExp(`${S}eyJ[A-Za-z0-9_-]{10,}\\.eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}`),
+  },
   {
     name: 'credential_assignment',
     re: /\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret)\s*[:=]\s*["']?[^\s"']{8,}/i,
@@ -70,12 +81,27 @@ export function redactDeep<T>(value: T): T {
   return value;
 }
 
+const CUT = '[truncated]';
+
 /**
- * The last `max` characters of `text`, safe to store: redacted on the whole text first, then cut,
- * and a word cut in half at the start is masked, so no fragment of a credential survives the cut.
+ * At most `max` characters from the end of `text`, safe to store (1.7.1). Redaction runs on the
+ * whole text first. The window is then cut, and the possibly partial word at the cut is dropped
+ * entirely and replaced by a label, so no fragment of a credential survives; the label's length
+ * is reserved, so the result never exceeds `max`.
  */
 export function redactedTail(text: string, max: number): string {
   const red = redactSecrets(text).text;
   if (red.length <= max) return red;
-  return red.slice(-max).replace(/^[^\s]+/, '[truncated]');
+  const window = red.slice(-(max - CUT.length));
+  const ws = window.search(/\s/);
+  return ws < 0 ? CUT : CUT + window.slice(ws);
+}
+
+/** At most `max` characters from the start of `text`, with the same guarantees (diffs). */
+export function redactedHead(text: string, max: number): string {
+  const red = redactSecrets(text).text;
+  if (red.length <= max) return red;
+  const window = red.slice(0, max - CUT.length);
+  const m = /\s(?=\S*$)/.exec(window);
+  return m ? window.slice(0, m.index + 1) + CUT : CUT;
 }

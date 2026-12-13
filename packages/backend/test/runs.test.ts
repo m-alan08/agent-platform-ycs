@@ -245,3 +245,62 @@ describe('managed runs', () => {
     expect(await unanswered()).toEqual({ summary: 0, signals: 0 });
   });
 });
+
+describe('turning managed runs off (1.7.1, Codex finding 1)', () => {
+  it('revokes live leases on a reused database: an existing worker can neither renew nor submit', async () => {
+    const first = await startServer();
+    const ids = await bootstrap(first);
+    const claude = ref(ids.claude);
+    const human = ref(ids.human);
+    const task = (
+      await first.call<{ id: string }>('POST', '/tasks', {
+        project: P,
+        as: human,
+        title: 'Leased before the switch',
+        assignee: claude,
+      })
+    ).data.id;
+    await first.call('POST', '/runs', { as: human, taskId: task, agent: claude });
+    const leased = (
+      await first.call<{ run: Run }>('POST', '/runs/claim', {
+        as: claude,
+        workerId: 'old-worker',
+        leaseSeconds: 3600,
+      })
+    ).data.run;
+    expect(leased.status).toBe('running');
+    const token = leased.lease!.token!;
+    await first.close();
+
+    // Codex's reproduction: reopen the same database with the default (off) for a shared server.
+    s = await startServer(first.dbPath, undefined, { auth: 'off', managedRuns: 'off' });
+    const hb = await s.call('POST', `/runs/${leased.id}/heartbeat`, {
+      as: claude,
+      leaseToken: token,
+      leaseSeconds: 60,
+    });
+    expect(hb.status).toBe(403);
+    const done = await s.call('POST', `/runs/${leased.id}/complete`, {
+      as: claude,
+      leaseToken: token,
+      outcome: 'succeeded',
+      result: { output: { outcome: 'completed', summary: 'unauthorized' } },
+    });
+    expect(done.status).toBe(403);
+    const r = (await s.call<Run>('GET', `/runs/${leased.id}`)).data;
+    expect(r.status).toBe('paused');
+    expect(r.pause?.kind).toBe('unavailable');
+    await s.close();
+
+    // Turning runs back on does not revive the old lease: the token is gone for good.
+    s = await startServer(first.dbPath, undefined, { managedRuns: 'on' });
+    const again = await s.call('POST', `/runs/${leased.id}/heartbeat`, {
+      as: claude,
+      leaseToken: token,
+      leaseSeconds: 60,
+    });
+    expect(again.status).toBeGreaterThanOrEqual(400);
+    expect((await s.call<Run>('GET', `/runs/${leased.id}`)).data.status).toBe('paused');
+    first.cleanup();
+  });
+});

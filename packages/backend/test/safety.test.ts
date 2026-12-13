@@ -106,3 +106,20 @@ describe('database safeguards', () => {
     expect(existsSync(LIVE) ? statSync(LIVE).mtimeMs : null).toBe(liveBefore);
   }, 60000);
 });
+
+describe('YCS_MANAGED_RUNS through the real loader (1.7.1, Codex finding 3)', () => {
+  const base = { YCS_ISOLATED: '1', YCS_DB: ':memory:' };
+  it('accepts explicit on and off, rejects anything else, and defaults securely', () => {
+    expect(loadConfig({ ...base, YCS_AUTH: 'required' }).managedRuns).toBe('off');
+    expect(loadConfig({ ...base }).managedRuns).toBe('on');
+    expect(loadConfig({ ...base, YCS_AUTH: 'required', YCS_MANAGED_RUNS: 'off' }).managedRuns).toBe(
+      'off',
+    );
+    expect(loadConfig({ ...base, YCS_AUTH: 'required', YCS_MANAGED_RUNS: 'on' }).managedRuns).toBe(
+      'on',
+    );
+    expect(loadConfig({ ...base, YCS_MANAGED_RUNS: 'off' }).managedRuns).toBe('off');
+    expect(() => loadConfig({ ...base, YCS_MANAGED_RUNS: 'yes' })).toThrow(/must be "on" or "off"/);
+    expect(() => loadConfig({ ...base, YCS_MANAGED_RUN: 'off' })).toThrow();
+  });
+});

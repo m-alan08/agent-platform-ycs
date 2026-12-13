@@ -1170,3 +1170,72 @@ describe('security review 1.7.0 regressions', () => {
     expect(cut.startsWith('[truncated]')).toBe(true);
   });
 });
+
+describe('verification review 1.7.1 regressions (rvr_01M9R5TSKKM3J9WC8MH4SEA7JD)', () => {
+  const dbBytes = () =>
+    [s.dbPath, `${s.dbPath}-wal`]
+      .filter((f) => existsSync(f))
+      .map((f) => readFileSync(f).toString('latin1'))
+      .join('');
+  const leaks = (text: string) => /QQQQQQ|ZZZZZZ|HHHHHH|GGGGGG/.test(text);
+
+  it('[finding 0, 2] tagged credentials in test output, structured output, diffs and cut tails are never stored; tails stay within 8000', async () => {
+    const x = await setup();
+    const { allowRepository } = await import('../packages/client/src/runtime');
+    // Built at run time, so the allowlisted command holds no credential itself.
+    const script = [
+      "const a = 'ycs_a_' + 'Q'.repeat(43), i = 'ycs_inv_' + 'Z'.repeat(32);",
+      "const h = 'ycs_h_' + 'H'.repeat(43), g = 'ghp_' + 'G'.repeat(36);",
+      "console.log('AGENT_TOKEN_' + a + ' INVITE=' + i + '_end');",
+      'console.log(JSON.stringify({ token: a, nested: { gh: g } }));',
+      "console.log('w'.repeat(33) + ' ' + 'x'.repeat(4000));",
+      // A tagged token straddling the 8000-character cut, then long words to the end.
+      "process.stdout.write('LABEL_' + h + 'y'.repeat(7980) + '\\n');",
+    ].join('\n');
+    await allowRepository(REPO, x.repo, {
+      baseBranch: 'main',
+      tests: { leak: [process.execPath, '-e', script] },
+    });
+    await x.implement(x.human, {
+      workspace: { repository: REPO, scope: ['src/'], test: 'leak' },
+    });
+    const tagged = 'exports.add = (a, b) => a + b;\n// CONFIG_ycs_a_' + 'Q'.repeat(43) + '_x\n';
+    expect(
+      await runWorker(
+        x.worker([{ ok: { writeFile: { path: 'src/math.js', content: tagged } } }]).opts,
+      ),
+    ).toMatchObject({ succeeded: 1 });
+    const run = (await x.client.listRuns({ project: P }))[0]!;
+    const ws = run.result!.workspace!;
+    expect(ws.test!.outputTail!.length).toBeLessThanOrEqual(8000);
+    expect(leaks(ws.test!.outputTail!)).toBe(false);
+    expect(leaks(ws.diff ?? '')).toBe(false);
+    expect(leaks(JSON.stringify(await x.client.getRun(run.id)))).toBe(false);
+    expect(leaks(dbBytes())).toBe(false);
+  });
+
+  it('[finding 2] a long sandboxed run with long words still checkpoints (bound holds after masking)', async () => {
+    const x = await setup();
+    const { allowRepository } = await import('../packages/client/src/runtime');
+    await allowRepository(REPO, x.repo, {
+      baseBranch: 'main',
+      tests: {
+        long: [
+          process.execPath,
+          '-e',
+          "console.log('w'.repeat(33) + ' ' + 'l'.repeat(7998)); console.log('z'.repeat(70000));",
+        ],
+      },
+    });
+    await x.implement(x.human, {
+      workspace: { repository: REPO, scope: ['src/math.js'], test: 'long' },
+    });
+    expect(
+      await runWorker(
+        x.worker([{ ok: { writeFile: { path: 'src/math.js', content: MATH_FIXED } } }]).opts,
+      ),
+    ).toMatchObject({ succeeded: 1 });
+    const tail = (await x.client.listRuns({ project: P }))[0]!.result!.workspace!.test!.outputTail!;
+    expect(tail.length).toBeLessThanOrEqual(8000);
+  });
+});

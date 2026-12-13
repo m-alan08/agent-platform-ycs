@@ -11,6 +11,7 @@ import {
   listRuns,
   requestRunForDelegation,
   requestRunForReview,
+  suspendLeasedRuns,
   resumeRun,
   setRunPolicy,
 } from './services/runs';
@@ -163,6 +164,10 @@ export function createApp(opts: AppOptions) {
   const routes: Route[] = [];
   const authRequired = opts.auth === 'required';
   const runsOn = (opts.managedRuns ?? (authRequired ? 'off' : 'on')) === 'on';
+  // Disabling managed runs revokes every live lease, so no worker continues (1.7.1).
+  const suspended = runsOn ? 0 : suspendLeasedRuns(ctx);
+  if (suspended)
+    console.warn(`[ycs] managed runs off: ${suspended} running run(s) paused, leases revoked`);
   const runsAllowed = () => {
     if (!runsOn)
       throw new AppError(
@@ -471,11 +476,15 @@ export function createApp(opts: AppOptions) {
     '/runs/:runId/resume',
     ({ params, body }) => (runsAllowed(), resumeRun(ctx, params.runId!, body)),
   );
-  route('POST', '/runs/:runId/heartbeat', ({ params, body }) =>
-    heartbeatRun(ctx, params.runId!, body),
+  route(
+    'POST',
+    '/runs/:runId/heartbeat',
+    ({ params, body }) => (runsAllowed(), heartbeatRun(ctx, params.runId!, body)),
   );
-  route('POST', '/runs/:runId/complete', ({ params, body }) =>
-    completeRun(ctx, params.runId!, body),
+  route(
+    'POST',
+    '/runs/:runId/complete',
+    ({ params, body }) => (runsAllowed(), completeRun(ctx, params.runId!, body)),
   );
   route('POST', '/agents/:agentId/run-policy', ({ params, body }) =>
     setRunPolicy(ctx, params.agentId!, body),

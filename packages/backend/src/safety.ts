@@ -36,6 +36,7 @@ export const KNOWN_ENV = new Set([
   'YCS_E2E_TOKEN',
   'YCS_HOST',
   'YCS_ISOLATED',
+  'YCS_MANAGED_RUNS',
   'YCS_ORIGIN',
   'YCS_PORT',
   'YCS_PROJECT',

@@ -117,6 +117,23 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.7.1 (security fixes, no wire change)
+
+From Codex's verification review (rvr_01M9R5TSKKM3J9WC8MH4SEA7JD).
+
+- **Redaction boundaries.** Credential patterns no longer depend on `\b`, which treats `_` as a
+  word character: `LABEL_ycs_a_…` and `ghp_…_suffix` were not recognized. Distinctive prefixes
+  (YCS, GitHub, Anthropic, Slack, Google) now match anywhere; short ones (AWS, OpenAI, Stripe,
+  JWT) need only that no letter or digit runs into them, with escape sequences such as a literal
+  `\n` counting as a boundary. This also makes message scanning stricter for such values.
+- **Bounded output.** `redactedTail` (and the new `redactedHead`, used for diffs and diff stats)
+  reserve room for the `[truncated]` label and drop the whole word at the cut, so stored output
+  never exceeds its limit (8000 for test tails) and keeps no credential fragment.
+- **Turning managed runs off revokes leases.** A server started with managed runs off pauses
+  every running run and removes its lease; run heartbeats and results are refused (403), and the
+  old lease never becomes valid again.
+- `YCS_MANAGED_RUNS` is a known variable: explicit `on` and `off` now start the server.
+
 ### 1.7.0 (behavior change: verification; additive fields)
 
 From Codex's final security review (rvr_01M9R4C30MRHBDAM9904FBW9BF).

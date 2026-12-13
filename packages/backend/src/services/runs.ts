@@ -25,6 +25,7 @@ import {
   sameActor,
   ulid,
   redactDeep,
+  redactSecrets,
 } from '@ycs/protocol';
 import { assertNoSecrets } from '@ycs/messaging';
 import {
@@ -191,6 +192,34 @@ function move(ctx: Ctx, r: Run, to: RunStatus, note?: string, by?: string): Run 
     ].slice(-200),
   };
   return next;
+}
+
+/**
+ * Managed runs are off on this server (1.7.1): no worker may continue. Every running run loses its
+ * lease (a capability) and is paused, so heartbeats and results from a worker that claimed it
+ * before are refused, and the work resumes only if a person turns runs on and resumes it.
+ */
+export function suspendLeasedRuns(ctx: Ctx): number {
+  return ctx.db.tx(() => {
+    const running = docs<Run>(ctx.db.all("SELECT doc FROM runs WHERE status = 'running'"));
+    for (const r of running) {
+      const { lease: _lease, ...rest } = r;
+      save(
+        ctx,
+        move(
+          ctx,
+          {
+            ...rest,
+            pause: { kind: 'unavailable', reason: 'managed runs are disabled on this server' },
+          },
+          'paused',
+          'managed runs disabled: lease revoked',
+          'system',
+        ),
+      );
+    }
+    return running.length;
+  });
 }
 
 /** Leases are capabilities: only the claim response carries the token. */
@@ -586,7 +615,8 @@ export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
     };
     delete base.lease;
     const errorKind: RunErrorKind = req.errorKind ?? 'error';
-    const message = (req.message ?? errorKind).slice(0, 200);
+    // Redact before cutting, so the cut cannot leave an unrecognizable credential fragment.
+    const message = redactSecrets(req.message ?? errorKind).text.slice(0, 200);
     let next: Run;
     if (req.outcome === 'succeeded') next = move(ctx, base, 'succeeded', req.message);
     else if (req.outcome === 'cancelled' || r.cancelRequested)

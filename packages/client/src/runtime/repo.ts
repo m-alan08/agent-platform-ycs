@@ -22,7 +22,7 @@ import {
 import { tmpdir, userInfo } from 'node:os';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import type { Run, RunTestResult, RunWorkspaceResult } from '@ycs/protocol';
-import { normalizeClaimPath, redactSecrets, redactedTail } from '@ycs/protocol';
+import { normalizeClaimPath, redactSecrets, redactedHead, redactedTail } from '@ycs/protocol';
 import { ExecutorError, baseEnv } from './executor';
 
 export interface AllowedRepository {
@@ -408,9 +408,10 @@ export async function captureAndCommit(
   } else if (head !== wt.baseCommit) commit = head;
   const target = commit ?? null;
   const diffArgs = target ? [wt.baseCommit, target] : ['--cached', wt.baseCommit];
-  const diffStat = (
-    await git(['diff', '--no-ext-diff', '--no-textconv', '--stat', ...diffArgs], wt.dir)
-  ).slice(0, 8000);
+  const diffStat = redactedHead(
+    await git(['diff', '--no-ext-diff', '--no-textconv', '--stat', ...diffArgs], wt.dir),
+    8000,
+  );
   const full = await git(['diff', '--no-ext-diff', '--no-textconv', ...diffArgs], wt.dir);
   return {
     ...(wt.branch ? { branch: wt.branch } : {}),
@@ -418,7 +419,8 @@ export async function captureAndCommit(
     ...(commit ? { commit } : {}),
     changedFiles,
     diffStat,
-    ...(full ? { diff: full.slice(0, DIFF_MAX) } : {}),
+    // Redacted before the cut, cut on a word boundary (1.7.1): no credential fragment at the end.
+    ...(full ? { diff: redactedHead(full, DIFF_MAX) } : {}),
     ...(full.length > DIFF_MAX ? { diffTruncated: true } : {}),
     scopeViolations,
     ...(allChanged.length > changedFiles.length ? { changedFilesTotal: allChanged.length } : {}),
