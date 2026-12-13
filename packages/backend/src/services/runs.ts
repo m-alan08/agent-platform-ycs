@@ -145,6 +145,10 @@ export function createRun(ctx: Ctx, input: unknown): Run {
     }
     if (['completed', 'verified', 'cancelled'].includes(task.state))
       throw invalid(`task is ${task.state}`);
+    if (!task.assignee || !sameActor(task.assignee, req.agent))
+      throw invalid(
+        'assign the task to the managed agent first (ycs task assign <id> --to <agent>); a run executes its own task',
+      );
     const instructions =
       req.instructions ??
       [

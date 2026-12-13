@@ -44,15 +44,6 @@ export const RunErrorKind = z.enum([
 ]);
 export type RunErrorKind = z.infer<typeof RunErrorKind>;
 
-export const RunCheckpoint = z.object({
-  /** Provider session to resume (claude --resume, codex exec resume). */
-  providerSessionId: z.string().max(200).optional(),
-  step: z.number().int().min(0).optional(),
-  note: ShortText.optional(),
-  at: Timestamp,
-});
-export type RunCheckpoint = z.infer<typeof RunCheckpoint>;
-
 /** Structured output a managed agent returns. The worker, not the agent, writes it to YCS. */
 export const RunOutput = z.object({
   acknowledged: z.boolean(),
@@ -62,6 +53,20 @@ export const RunOutput = z.object({
   filesChanged: ListOf(z.string().max(400), 100).optional(),
 });
 export type RunOutput = z.infer<typeof RunOutput>;
+
+export const RunCheckpoint = z.object({
+  /** Provider session to resume (claude --resume, codex exec resume). */
+  providerSessionId: z.string().max(200).optional(),
+  step: z.number().int().min(0).optional(),
+  note: ShortText.optional(),
+  /**
+   * The provider's output, saved before any side effect. A reclaimed attempt replays the (keyed)
+   * side effects from it instead of running the provider again.
+   */
+  output: RunOutput.optional(),
+  at: Timestamp,
+});
+export type RunCheckpoint = z.infer<typeof RunCheckpoint>;
 
 export const RunHistoryEntry = z.object({
   at: Timestamp,

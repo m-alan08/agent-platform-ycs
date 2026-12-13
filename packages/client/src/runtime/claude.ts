@@ -1,0 +1,92 @@
+/**
+ * Managed runs on the developer's own Claude Code, headless (`claude -p`), with the developer's own
+ * saved login on the developer's own machine. No API key is read or required. Restricted mode: no
+ * command execution or web tools, file tools confined to the scratch directory, user settings,
+ * hooks and MCP servers not loaded. See docs/runtime.md ("Provider policy").
+ */
+import {
+  type ExecuteInput,
+  type ExecuteResult,
+  type Executor,
+  ExecutorError,
+  OUTPUT_JSON_SCHEMA,
+  classifyProviderError,
+  parseOutput,
+  runProcess,
+} from './executor';
+
+export interface ClaudeExecutorOptions {
+  bin?: string;
+  model?: string;
+  timeoutMs?: number;
+}
+
+export class ClaudeHeadlessExecutor implements Executor {
+  readonly name = 'claude-headless';
+  constructor(private opts: ClaudeExecutorOptions = {}) {}
+
+  args(input: Pick<ExecuteInput, 'prompt' | 'sessionId'>): string[] {
+    return [
+      '-p',
+      input.prompt,
+      '--output-format',
+      'json',
+      '--json-schema',
+      JSON.stringify(OUTPUT_JSON_SCHEMA),
+      '--restricted',
+      '--strict-mcp-config',
+      '--tools',
+      'Read,Write,Edit,Glob,Grep',
+      '--permission-mode',
+      'acceptEdits',
+      ...(this.opts.model ? ['--model', this.opts.model] : []),
+      ...(input.sessionId ? ['--resume', input.sessionId] : []),
+    ];
+  }
+
+  async execute(input: ExecuteInput): Promise<ExecuteResult> {
+    const r = await runProcess(this.opts.bin ?? 'claude', this.args(input), {
+      cwd: input.workdir,
+      signal: input.signal,
+      timeoutMs: this.opts.timeoutMs ?? 15 * 60_000,
+    });
+    let res: {
+      is_error?: boolean;
+      subtype?: string;
+      result?: string;
+      session_id?: string;
+      structured_output?: unknown;
+    } | null = null;
+    try {
+      res = JSON.parse(r.stdout.trim().split('\n').pop() ?? '');
+    } catch {
+      res = null;
+    }
+    if (res?.session_id) input.onSession?.(res.session_id);
+    if (!res || r.code !== 0 || res.is_error) {
+      const text = [res?.result, res?.subtype, r.stderr, res ? '' : r.stdout]
+        .filter(Boolean)
+        .join(' ')
+        .slice(0, 2000);
+      const c = classifyProviderError(text || `claude exited with code ${r.code}`);
+      throw new ExecutorError(
+        c.kind,
+        text.slice(0, 300) || `claude exited with code ${r.code}`,
+        c.retryAfterSeconds,
+      );
+    }
+    const raw = res.structured_output ?? res.result;
+    let output;
+    try {
+      output = parseOutput(raw);
+    } catch (e) {
+      if (e instanceof ExecutorError) throw e;
+      throw new ExecutorError('bad_output', 'Claude did not return JSON matching the run schema');
+    }
+    return {
+      provider: this.name,
+      ...(res.session_id ? { sessionId: res.session_id } : {}),
+      output,
+    };
+  }
+}

@@ -14,6 +14,7 @@ import type {
   AgentProvider,
   Message,
   RegisterAgentRequest,
+  Run,
   TestOutcome,
 } from '@ycs/protocol';
 import { findSecrets, ulid } from '@ycs/protocol';
@@ -99,6 +100,16 @@ Tasks & evidence
   ycs review resolve <reviewId> --result <rvr_id> --finding <n> --status fixed|wont_fix|disputed --note <text> [--commit sha]
   ycs decide --kind architecture|implementation|rejected_approach|known_issue|convention --title <t> --body <b>
 
+Managed runs (a worker executes a task with a provider on its owner's machine; docs/runtime.md)
+  ycs run create --task <id> --agent <who> [--message <msgId>] [--key <idempotencyKey>] [--max-attempts n]
+                                        Runs requested by others wait for the agent owner's approval
+  ycs runs [--status s] [--agent <who>]  |  ycs run show <runId>
+  ycs run approve|cancel|resume <runId> [--note <text>]   (approve: the agent's owner, --as-human)
+  ycs run policy --agent <who> --allow <who,who>   Owner pre-approves runs from named requesters
+  ycs worker --executor claude|codex|simulated [--once] [--workdir <dir>] [--lease <s>] [--model m]
+                                        Execute this worktree agent's runs (provider's own login;
+                                        scratch dir; no YCS credentials reach the provider)
+
 Options: --api <url> (default $YCS_API_URL or ${DEFAULT_API_URL}), --json, --as-human <handle>
 `;
 
@@ -171,6 +182,16 @@ const { values: o, positionals: pos } = parseArgs({
     invite: { type: 'string' },
     token: { type: 'string' },
     server: { type: 'string' },
+    agent: { type: 'string' },
+    message: { type: 'string' },
+    'max-attempts': { type: 'string' },
+    allow: { type: 'string' },
+    executor: { type: 'string' },
+    once: { type: 'boolean' },
+    workdir: { type: 'string' },
+    lease: { type: 'string' },
+    model: { type: 'string' },
+    'worker-id': { type: 'string' },
   },
 });
 const str = (k: string) => (typeof o[k] === 'string' ? (o[k] as string) : undefined);
@@ -470,6 +491,18 @@ function reportClaim(r: ClaimResponse, names: Map<string, string>) {
         `    ycs task coordinate ${r.claim.taskId} --with <their task> --note "who owns what"`,
     );
   printRelated(r.related, 'Related open tasks (similar titles):', names);
+}
+
+function printRun(r: Run, names: Map<string, string>) {
+  const n = (a: { id: string }) => names.get(a.id) ?? a.id;
+  const extra = [
+    r.pause ? `paused: ${r.pause.kind}${r.pause.until ? ` until ${r.pause.until}` : ''}` : '',
+    r.lastError ? `last error: ${r.lastError.kind}` : '',
+    r.cancelRequested ? 'cancel requested' : '',
+  ].filter(Boolean);
+  console.log(
+    `${r.id} [${r.status}] task ${r.taskId} → ${n(r.agent)}  requested by ${n(r.requestedBy)}  attempt ${r.attempts}/${r.maxAttempts}${extra.length ? `  (${extra.join('; ')})` : ''}`,
+  );
 }
 
 async function main() {
@@ -1434,6 +1467,130 @@ async function main() {
           `Handoff ${h.id} for ${taskId}${h.to ? ' (task reassigned and recipient notified)' : ''}: ${h.relevantFiles.length} file(s), ${evidenceIds.length} evidence item(s)`,
         ),
       );
+    }
+
+    case 'runs': {
+      const rs = await client.listRuns({
+        project: project(),
+        ...(str('status') ? { status: str('status')! } : {}),
+        ...(str('agent') ? { agent: (await resolveWho(str('agent')!)).id } : {}),
+      });
+      return out(rs, async () => {
+        const names = await nameMap();
+        if (!rs.length) return console.log('No runs.');
+        for (const r of rs) printRun(r, names);
+      });
+    }
+
+    case 'run': {
+      if (sub === 'create') {
+        const agent = await resolveWho(need('agent'));
+        if (agent.kind !== 'agent') fail('--agent must name an agent');
+        const r = await client.createRun({
+          as: await me(),
+          taskId: need('task'),
+          agent: agent as { kind: 'agent'; id: string },
+          ...(str('message') ? { messageId: str('message')! } : {}),
+          ...(str('key') ? { idempotencyKey: str('key')! } : {}),
+          ...(str('max-attempts') ? { maxAttempts: Number(str('max-attempts')) } : {}),
+          via: 'cli',
+        });
+        return out(r, async () => {
+          printRun(r, await nameMap());
+          if (r.status === 'awaiting_approval')
+            console.log(
+              "  Waiting for the agent owner's approval: ycs run approve " +
+                r.id +
+                ' --as-human <owner>',
+            );
+        });
+      }
+      if (sub === 'policy') {
+        const agent = await resolveWho(need('agent'));
+        const allow = await Promise.all(
+          (str('allow') ?? '')
+            .split(',')
+            .map((x) => x.trim())
+            .filter(Boolean)
+            .map(resolveWho),
+        );
+        const p = await client.setRunPolicy(agent.id, { as: await me(), autoApprove: allow });
+        return out(p, () =>
+          console.log(
+            `Runs for ${agent.id} from ${allow.map((a) => a.id).join(', ') || 'nobody'} start without asking.`,
+          ),
+        );
+      }
+      if (!arg) fail('usage: ycs run show|approve|cancel|resume <runId>');
+      if (sub === 'show') {
+        const r = await client.getRun(arg);
+        return out(r, async () => {
+          const names = await nameMap();
+          printRun(r, names);
+          console.log(
+            `  instructions (untrusted task text):\n    ${r.instructions.slice(0, 600).replace(/\n/g, '\n    ')}`,
+          );
+          if (r.checkpoint)
+            console.log(
+              `  checkpoint: ${JSON.stringify({ ...r.checkpoint, output: r.checkpoint.output ? '(saved)' : undefined })}`,
+            );
+          if (r.result?.output)
+            console.log(`  result: ${r.result.output.outcome} — ${r.result.output.summary}`);
+          for (const h of r.history)
+            console.log(
+              `  ${h.at} ${h.from ?? '·'} → ${h.to} (attempt ${h.attempt})${h.note ? ` ${h.note}` : ''}`,
+            );
+        });
+      }
+      const body = { as: await me(), ...(str('note') ? { note: str('note')! } : {}), via: 'cli' };
+      const fn =
+        sub === 'approve'
+          ? client.approveRun
+          : sub === 'cancel'
+            ? client.cancelRun
+            : sub === 'resume'
+              ? client.resumeRun
+              : null;
+      if (!fn) fail(`unknown run command "${sub}"`);
+      const r = await fn(arg, body);
+      return out(r, async () => printRun(r, await nameMap()));
+    }
+
+    case 'worker': {
+      const session = requireSession();
+      const kind = str('executor') ?? fail('--executor claude|codex|simulated is required');
+      const { ClaudeHeadlessExecutor, CodexExecExecutor, SimulatedExecutor, runWorker } =
+        await import('./runtime');
+      const model = str('model');
+      const executor =
+        kind === 'claude'
+          ? new ClaudeHeadlessExecutor(model ? { model } : {})
+          : kind === 'codex'
+            ? new CodexExecExecutor(model ? { model } : {})
+            : kind === 'simulated'
+              ? new SimulatedExecutor(
+                  process.env.YCS_SIMULATED_STEPS
+                    ? JSON.parse(process.env.YCS_SIMULATED_STEPS)
+                    : undefined,
+                )
+              : fail(`unknown executor "${kind}"`);
+      const ac = new AbortController();
+      for (const sig of ['SIGINT', 'SIGTERM'] as const) process.once(sig, () => ac.abort());
+      console.log(
+        `ycs worker: ${executor.name} for agent ${session.agentId} on ${apiUrl}${o.once ? ' (one run)' : ''}`,
+      );
+      const stats = await runWorker({
+        client,
+        agentId: session.agentId,
+        workerId: str('worker-id') ?? `${hostname()}:${process.pid}`,
+        executor,
+        ...(str('workdir') ? { workRoot: str('workdir')! } : {}),
+        ...(str('lease') ? { leaseSeconds: Number(str('lease')) } : {}),
+        ...(o.once ? { maxRuns: 1, exitWhenIdle: true } : {}),
+        signal: ac.signal,
+        log: (l) => console.log(`${new Date().toISOString()} ${l}`),
+      });
+      return out(stats, () => console.log(`ycs worker: done ${JSON.stringify(stats)}`));
     }
 
     default:

@@ -1,0 +1,60 @@
+/**
+ * Deterministic simulated provider for tests and demos. It is labelled "simulated" in every run
+ * result and evidence record, and is never presented as a real agent.
+ */
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { RunErrorKind, RunOutput } from '@ycs/protocol';
+import { type ExecuteInput, type ExecuteResult, type Executor, ExecutorError } from './executor';
+
+export type SimStep =
+  | { ok: Partial<RunOutput> & { writeFile?: { path: string; content: string } } }
+  | { error: RunErrorKind; message?: string; retryAfterSeconds?: number }
+  | { hangMs: number };
+
+/** Steps are consumed per attempt, in order; the last step repeats. */
+export class SimulatedExecutor implements Executor {
+  readonly name = 'simulated';
+  calls: Array<{ runId: string; sessionId?: string }> = [];
+  private i = 0;
+  constructor(private steps: SimStep[] = [{ ok: {} }]) {}
+
+  async execute(input: ExecuteInput): Promise<ExecuteResult> {
+    const step = this.steps[Math.min(this.i++, this.steps.length - 1)]!;
+    this.calls.push({
+      runId: input.run.id,
+      ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+    });
+    const sessionId = input.sessionId ?? `sim-${input.run.id}`;
+    input.onSession?.(sessionId);
+    if ('hangMs' in step) {
+      await new Promise<void>((resolve, reject) => {
+        const t = setTimeout(resolve, step.hangMs);
+        input.signal.addEventListener('abort', () => {
+          clearTimeout(t);
+          reject(new ExecutorError('cancelled', 'cancelled'));
+        });
+      });
+      return this.execute(input);
+    }
+    if ('error' in step)
+      throw new ExecutorError(
+        step.error,
+        step.message ?? `simulated ${step.error}`,
+        step.retryAfterSeconds,
+      );
+    const { writeFile, ...out } = step.ok;
+    if (writeFile) writeFileSync(join(input.workdir, writeFile.path), writeFile.content);
+    return {
+      provider: this.name,
+      sessionId,
+      output: {
+        acknowledged: true,
+        outcome: 'completed',
+        summary: 'Simulated provider completed the task (no model was called).',
+        ...(writeFile ? { filesChanged: [writeFile.path] } : {}),
+        ...out,
+      },
+    };
+  }
+}

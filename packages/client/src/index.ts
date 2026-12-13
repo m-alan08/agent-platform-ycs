@@ -3,6 +3,16 @@
  * the protocol record types. Works in Node >= 18 and browsers (uses global fetch).
  */
 import type {
+  ClaimRunRequest,
+  ClaimRunResponse,
+  CompleteRunRequest,
+  CreateRunRequest,
+  Run,
+  RunActionRequest,
+  RunHeartbeatRequest,
+  RunHeartbeatResponse,
+  RunPolicy,
+  SetRunPolicyRequest,
   AckMessageRequest,
   ActivityEvent,
   ActorRef,
@@ -334,6 +344,24 @@ export class YcsClient {
     this.request<ReviewRequest>('POST', '/reviews', body);
   listReviews = (q: { project?: string; status?: string } = {}) =>
     this.request<ReviewDetail[]>('GET', `/reviews${qs(q)}`);
+  // managed runs (1.5.0)
+  createRun = (body: CreateRunRequest) => this.request<Run>('POST', '/runs', body);
+  listRuns = (q: { project: string; status?: string; agent?: string }) =>
+    this.request<Run[]>('GET', `/runs${qs(q)}`);
+  getRun = (runId: string) => this.request<Run>('GET', `/runs/${enc(runId)}`);
+  approveRun = (runId: string, body: RunActionRequest) =>
+    this.request<Run>('POST', `/runs/${enc(runId)}/approve`, body);
+  cancelRun = (runId: string, body: RunActionRequest) =>
+    this.request<Run>('POST', `/runs/${enc(runId)}/cancel`, body);
+  resumeRun = (runId: string, body: RunActionRequest) =>
+    this.request<Run>('POST', `/runs/${enc(runId)}/resume`, body);
+  claimRun = (body: ClaimRunRequest) => this.request<ClaimRunResponse>('POST', '/runs/claim', body);
+  runHeartbeat = (runId: string, body: RunHeartbeatRequest) =>
+    this.request<RunHeartbeatResponse>('POST', `/runs/${enc(runId)}/heartbeat`, body);
+  completeRun = (runId: string, body: CompleteRunRequest) =>
+    this.request<Run>('POST', `/runs/${enc(runId)}/complete`, body);
+  setRunPolicy = (agentId: string, body: SetRunPolicyRequest) =>
+    this.request<RunPolicy>('POST', `/agents/${enc(agentId)}/run-policy`, body);
   summary = (q: { project: string; for?: string; task?: string }) =>
     this.request<CoordinationSummary>('GET', `/summary${qs(q)}`);
   getReview = (reviewId: string) => this.request<ReviewDetail>('GET', `/reviews/${enc(reviewId)}`);

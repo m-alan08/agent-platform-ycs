@@ -1,0 +1,244 @@
+/**
+ * Managed-run worker against a real backend, with the deterministic simulated provider:
+ * delegation → approval → claim → execution → keyed side effects, and recovery from worker
+ * crashes, stale workers, duplicate submissions and provider usage limits.
+ */
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { YcsClient } from '../packages/client/src';
+import { SimulatedCrash, SimulatedExecutor, runWorker } from '../packages/client/src/runtime';
+import { bootstrap, ref, startServer } from '../packages/backend/test/helpers';
+
+const P = 'agent-platform-ycs';
+let s: Awaited<ReturnType<typeof startServer>>;
+let work: string;
+afterEach(async () => {
+  await s?.close();
+  s?.cleanup();
+  if (work) rmSync(work, { recursive: true, force: true });
+});
+
+async function setup() {
+  let t = Date.parse('2026-12-14T09:00:00Z');
+  s = await startServer(undefined, () => new Date(t));
+  work = mkdtempSync(join(tmpdir(), 'ycs-runs-test-'));
+  const ids = await bootstrap(s);
+  const client = new YcsClient({ baseUrl: s.url });
+  const claude = ref(ids.claude);
+  const codex = ref(ids.codex);
+  const human = ref(ids.human);
+  // Codex delegates a harmless task to Claude through YCS; the owner (human) approves the run.
+  const task = await client.createTask({
+    project: P,
+    as: codex,
+    title: 'Write hello.txt in the sandbox',
+    description: 'Create hello.txt containing "hello from the managed run".',
+    assignee: claude,
+  });
+  const msg = await client.sendMessage({
+    project: P,
+    as: codex,
+    to: claude,
+    kind: 'delegation',
+    body: 'Please run task: write hello.txt in your sandbox.',
+    taskId: task.id,
+    requiresAck: true,
+  });
+  const create = () =>
+    client.createRun({
+      as: codex,
+      taskId: task.id,
+      agent: claude,
+      messageId: msg.id,
+      idempotencyKey: `delegation:${msg.id}`,
+    });
+  const run = await create();
+  expect(run.status).toBe('awaiting_approval');
+  expect((await create()).id).toBe(run.id); // duplicate delivery of the same delegation
+  await client.approveRun(run.id, { as: human });
+  const base = {
+    client,
+    agentId: claude.id,
+    workRoot: work,
+    leaseSeconds: 10,
+    exitWhenIdle: true,
+    maxRuns: 1,
+  };
+  return {
+    client,
+    ids,
+    claude,
+    codex,
+    human,
+    task,
+    msg,
+    run,
+    base,
+    advance: (ms: number) => (t += ms),
+  };
+}
+
+async function sideEffects(client: YcsClient, taskId: string, runId: string) {
+  const msgs = await client.listMessages({ taskId, limit: 100 });
+  const replies = msgs.filter((m) => m.subject?.startsWith('Run '));
+  const evidence = (await client.listEvidence({ taskId })).filter((e) => e.ref === `run:${runId}`);
+  const { task } = await client.getTask(taskId);
+  return { replies, evidence, task };
+}
+
+describe('managed-run worker', () => {
+  it('executes a delegated task once and reports through YCS', async () => {
+    const x = await setup();
+    const sim = new SimulatedExecutor([
+      {
+        ok: {
+          writeFile: { path: 'hello.txt', content: 'hello from the managed run\n' },
+          reply: 'Done.',
+        },
+      },
+    ]);
+    const stats = await runWorker({ ...x.base, workerId: 'w1', executor: sim });
+    expect(stats).toMatchObject({ claimed: 1, succeeded: 1 });
+    const run = await x.client.getRun(x.run.id);
+    expect(run).toMatchObject({
+      status: 'succeeded',
+      attempts: 1,
+      result: { provider: 'simulated' },
+    });
+    const fx = await sideEffects(x.client, x.task.id, x.run.id);
+    expect(fx.task.state).toBe('completed');
+    expect(fx.replies).toHaveLength(1);
+    expect(fx.replies[0]).toMatchObject({ to: x.codex, inReplyTo: x.msg.id });
+    expect(fx.replies[0]!.body).toMatch(/simulated/);
+    expect(fx.evidence).toHaveLength(1);
+    expect(fx.evidence[0]!.summary).toMatch(/SIMULATED/);
+    const delegation = (await x.client.listMessages({ taskId: x.task.id })).find(
+      (m) => m.id === x.msg.id,
+    )!;
+    expect(delegation.delivery.state).toBe('acknowledged');
+  });
+
+  it('recovers from a crash after execution without re-running the provider or duplicating writes', async () => {
+    const x = await setup();
+    const sim = new SimulatedExecutor([{ ok: { reply: 'Done.' } }]);
+    // Worker 1 dies after recording evidence but before replying or completing.
+    await expect(
+      runWorker({
+        ...x.base,
+        workerId: 'w1',
+        executor: sim,
+        onPhase: (p) => {
+          if (p === 'evidence') throw new SimulatedCrash('killed');
+        },
+      }),
+    ).rejects.toBeInstanceOf(SimulatedCrash);
+    expect((await x.client.getRun(x.run.id)).status).toBe('running');
+    // Nothing is claimable until the dead worker's lease expires.
+    expect((await runWorker({ ...x.base, workerId: 'w2', executor: sim })).claimed).toBe(0);
+    x.advance(11_000);
+    const stats = await runWorker({ ...x.base, workerId: 'w2', executor: sim });
+    expect(stats).toMatchObject({ claimed: 1, succeeded: 1 });
+    expect(sim.calls).toHaveLength(1); // provider ran once; attempt 2 replayed from the checkpoint
+    const run = await x.client.getRun(x.run.id);
+    expect(run).toMatchObject({ status: 'succeeded', attempts: 2 });
+    const fx = await sideEffects(x.client, x.task.id, x.run.id);
+    expect(fx.replies).toHaveLength(1);
+    expect(fx.evidence).toHaveLength(1);
+    expect(fx.task.state).toBe('completed');
+  });
+
+  it('replays a crash after replying without sending the reply twice', async () => {
+    const x = await setup();
+    const sim = new SimulatedExecutor([{ ok: {} }]);
+    await expect(
+      runWorker({
+        ...x.base,
+        workerId: 'w1',
+        executor: sim,
+        onPhase: (p) => {
+          if (p === 'replied') throw new SimulatedCrash('killed after reply');
+        },
+      }),
+    ).rejects.toBeInstanceOf(SimulatedCrash);
+    x.advance(11_000);
+    await runWorker({ ...x.base, workerId: 'w2', executor: sim });
+    const fx = await sideEffects(x.client, x.task.id, x.run.id);
+    expect(fx.replies).toHaveLength(1); // clientMessageId run-<id>-reply deduplicated
+    expect((await x.client.getRun(x.run.id)).result?.replyMessageId).toBe(fx.replies[0]!.id);
+  });
+
+  it('fences a stale worker that was too slow: it performs no side effects', async () => {
+    const x = await setup();
+    const slow = new SimulatedExecutor([
+      { hangMs: 300 },
+      { ok: { summary: 'slow worker result' } },
+    ]);
+    const fast = new SimulatedExecutor([{ ok: { summary: 'fast worker result' } }]);
+    const a = runWorker({ ...x.base, workerId: 'slow', executor: slow });
+    while ((await x.client.getRun(x.run.id)).status !== 'running')
+      await new Promise((r) => setTimeout(r, 10));
+    x.advance(11_000); // the slow worker's lease expires
+    expect(await runWorker({ ...x.base, workerId: 'fast', executor: fast })).toMatchObject({
+      succeeded: 1,
+    });
+    expect(await a).toMatchObject({ leaseLost: 1, succeeded: 0 });
+    const fx = await sideEffects(x.client, x.task.id, x.run.id);
+    expect(fx.replies).toHaveLength(1);
+    expect(fx.replies[0]!.body).toMatch(/fast worker result/);
+    expect((await x.client.getRun(x.run.id)).result?.output?.summary).toBe('fast worker result');
+  });
+
+  it('pauses on a usage limit, keeps the provider session and resumes it after the reset', async () => {
+    const x = await setup();
+    const sim = new SimulatedExecutor([
+      {
+        error: 'usage_limit',
+        message: 'You have hit your usage limit. Try again in 2 hours.',
+        retryAfterSeconds: 7200,
+      },
+      { ok: {} },
+    ]);
+    expect(await runWorker({ ...x.base, workerId: 'w1', executor: sim })).toMatchObject({
+      failed: 1,
+    });
+    let run = await x.client.getRun(x.run.id);
+    expect(run).toMatchObject({ status: 'paused', attempts: 0, pause: { kind: 'usage_limit' } });
+    expect(run.checkpoint?.providerSessionId).toBe(`sim-${x.run.id}`);
+    // Not retried before the reset: no provider calls are spent while limited.
+    x.advance(3600_000);
+    expect((await runWorker({ ...x.base, workerId: 'w1', executor: sim })).claimed).toBe(0);
+    x.advance(3601_000);
+    expect(await runWorker({ ...x.base, workerId: 'w1', executor: sim })).toMatchObject({
+      succeeded: 1,
+    });
+    expect(sim.calls.map((c) => c.sessionId)).toEqual([undefined, `sim-${x.run.id}`]);
+    run = await x.client.getRun(x.run.id);
+    expect(run).toMatchObject({ status: 'succeeded', attempts: 1 });
+  });
+
+  it('cancels a running attempt cooperatively', async () => {
+    const x = await setup();
+    const sim = new SimulatedExecutor([{ hangMs: 60_000 }]);
+    const w = runWorker({ ...x.base, leaseSeconds: 12, workerId: 'w1', executor: sim });
+    while ((await x.client.getRun(x.run.id)).status !== 'running')
+      await new Promise((r) => setTimeout(r, 10));
+    await x.client.cancelRun(x.run.id, { as: x.human });
+    // The worker learns at its next heartbeat (every leaseSeconds/3 = 4s).
+    expect(await w).toMatchObject({ cancelled: 1 });
+    expect((await x.client.getRun(x.run.id)).status).toBe('cancelled');
+    const fx = await sideEffects(x.client, x.task.id, x.run.id);
+    expect(fx.replies).toHaveLength(0);
+  }, 20_000);
+
+  it('rejects runs for unassigned tasks and approvals by non-owners', async () => {
+    const x = await setup();
+    const other = await x.client.createTask({ project: P, as: x.codex, title: 'Unassigned' });
+    await expect(
+      x.client.createRun({ as: x.codex, taskId: other.id, agent: x.claude }),
+    ).rejects.toThrow(/assign the task/);
+    const r = await x.client.createRun({ as: x.codex, taskId: x.task.id, agent: x.claude });
+    await expect(x.client.approveRun(r.id, { as: x.codex })).rejects.toThrow(/owner/);
+  });
+});
