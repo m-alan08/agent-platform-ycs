@@ -1,11 +1,14 @@
 'use client';
 
-import type { Developer } from '@ycs/protocol';
+import type { Developer, Me } from '@ycs/protocol';
 import { createContext, useContext, useEffect, useState } from 'react';
 import { api } from './api';
 import { useResource } from './live';
 
 interface IdentityState {
+  /** Shared server: identity is the authenticated developer and cannot be switched here. */
+  auth: 'off' | 'required' | 'unknown';
+  session: Me | null;
   developers: Developer[];
   me: Developer | null;
   setMe: (id: string) => void;
@@ -14,6 +17,8 @@ interface IdentityState {
 }
 
 const Ctx = createContext<IdentityState>({
+  auth: 'unknown',
+  session: null,
   developers: [],
   me: null,
   setMe: () => {},
@@ -22,8 +27,8 @@ const Ctx = createContext<IdentityState>({
 });
 
 /**
- * The dashboard acts as a human developer. v0.1 has no authentication: the chosen identity is a
- * local preference (localStorage), recorded truthfully as a human actor on everything you send.
+ * The dashboard acts as a human developer. Locally (no authentication) the identity is a browser
+ * preference. On a shared server it is the developer the credential belongs to, verified by /me.
  */
 export function IdentityProvider({ children }: { children: React.ReactNode }) {
   const devs = useResource('developers', () => api.listDevelopers());
@@ -33,11 +38,17 @@ export function IdentityProvider({ children }: { children: React.ReactNode }) {
     setMeId(localStorage.getItem('ycs.me'));
     setProjectIdState(localStorage.getItem('ycs.project'));
   }, []);
+  const who = useResource('me', () => api.me());
   const developers = devs.data ?? [];
-  const me = developers.find((d) => d.id === meId) ?? developers[0] ?? null;
+  const authed = who.data?.auth === 'required' && who.data.developer;
+  const me = authed
+    ? (developers.find((d) => d.id === who.data!.developer!.id) ?? null)
+    : (developers.find((d) => d.id === meId) ?? developers[0] ?? null);
   return (
     <Ctx.Provider
       value={{
+        auth: who.data?.auth ?? 'unknown',
+        session: who.data ?? null,
         developers,
         me,
         setMe: (id) => {

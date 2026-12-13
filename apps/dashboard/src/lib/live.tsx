@@ -35,13 +35,27 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
     let es: EventSource | null = null;
     let retry: ReturnType<typeof setTimeout> | null = null;
     let closed = false;
-    const connect = () => {
-      es = new EventSource(api.streamUrl());
+    const connect = async () => {
+      // Shared servers: EventSource cannot send headers, so each (re)connect redeems a fresh,
+      // single-use ticket instead of putting the credential in the URL.
+      let url = api.streamUrl();
+      if (api.token) {
+        try {
+          const { ticket } = await api.streamTicket();
+          url += `?ticket=${encodeURIComponent(ticket)}`;
+        } catch {
+          setState((s) => ({ ...s, connection: 'disconnected' }));
+          if (!closed) retry = setTimeout(() => void connect(), 5000);
+          return;
+        }
+      }
+      if (closed) return;
+      es = new EventSource(url);
       es.onopen = () => setState((s) => ({ ...s, connection: 'live', version: s.version + 1 }));
       es.onerror = () => {
         setState((s) => ({ ...s, connection: 'disconnected' }));
         es?.close();
-        if (!closed) retry = setTimeout(connect, 2500);
+        if (!closed) retry = setTimeout(() => void connect(), 2500);
       };
       es.onmessage = () => {};
       const onEvent = (raw: MessageEvent<string>) => {
@@ -84,7 +98,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       ])
         es.addEventListener(t, onEvent as EventListener);
     };
-    connect();
+    void connect();
     // Connection state (online/stale/offline) is time-derived: refresh periodically.
     const tick = setInterval(() => setState((s) => ({ ...s, version: s.version + 1 })), 30_000);
     return () => {

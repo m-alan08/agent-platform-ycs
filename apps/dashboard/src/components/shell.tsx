@@ -85,7 +85,7 @@ function BackendStatus() {
 }
 
 function Identity() {
-  const { me } = useIdentity();
+  const { me, session } = useIdentity();
   return (
     <Link
       href="/settings"
@@ -95,7 +95,7 @@ function Identity() {
         {(me?.displayName ?? '?').slice(0, 1).toUpperCase()}
       </span>
       <span className="truncate">{me ? me.displayName : 'Choose identity'}</span>
-      <span className="ml-auto text-2xs text-faint">human</span>
+      <span className="ml-auto text-2xs text-faint">{useIdentity().session?.role ?? 'human'}</span>
     </Link>
   );
 }
@@ -126,6 +126,8 @@ function ThemeToggle() {
 
 function Sidebar() {
   const path = usePathname();
+  const { session } = useIdentity();
+  const where = session?.workspace ? session.workspace.slug : 'local';
   return (
     <aside className="sticky top-0 flex h-dvh w-[216px] shrink-0 flex-col border-r border-line bg-panel max-md:hidden">
       <div className="flex h-14 items-center gap-2 px-4">
@@ -136,7 +138,14 @@ function Sidebar() {
           y
         </span>
         <span className="text-[13px] font-semibold tracking-tight">YCS</span>
-        <span className="text-2xs text-faint">local</span>
+        <span
+          className="truncate text-2xs text-faint"
+          title={
+            session?.workspace ? `Shared workspace: ${session.workspace.name}` : 'Local backend'
+          }
+        >
+          {where}
+        </span>
         <span className="ml-auto">
           <ThemeToggle />
         </span>
