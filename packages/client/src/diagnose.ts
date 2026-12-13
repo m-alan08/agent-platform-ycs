@@ -16,7 +16,6 @@ export interface DiagnoseInput {
   humanToken?: string;
   agentToken?: string;
   sessionFile?: string;
-  env?: NodeJS.ProcessEnv;
   fetchImpl?: typeof fetch;
   /** Injectable for tests (no real DNS queries). */
   lookupImpl?: (host: string) => Promise<{ address: string }>;
@@ -51,7 +50,6 @@ function networkHint(code: string | undefined, host: string): string {
 export async function diagnose(i: DiagnoseInput): Promise<Check[]> {
   const out: Check[] = [];
   const f = i.fetchImpl ?? fetch;
-  const env = i.env ?? process.env;
   let url: URL;
   try {
     url = new URL(i.apiUrl);

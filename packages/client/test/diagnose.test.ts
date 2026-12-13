@@ -126,7 +126,6 @@ describe('ycs diagnose', () => {
 
   it('gives tailnet-specific hints without contacting the network', async () => {
     dir = mkdtempSync(join(tmpdir(), 'ycs-diag-'));
-    const env = { YCS_CREDENTIALS_FILE: join(dir, 'credentials.json') } as NodeJS.ProcessEnv;
     setTrustFileForTests(join(dir, 'trusted-servers.json'));
     const url = 'https://ycs-host.example-tailnet.ts.net/v1';
     // Untrusted: credentials are never sent; DNS failure points at Tailscale/MagicDNS.
@@ -136,7 +135,6 @@ describe('ycs diagnose', () => {
         apiUrl: url,
         apiUrlSource: 'test',
         humanToken: 'ycs_h_synthetic',
-        env,
         lookupImpl: async () => {
           throw nx;
         },
@@ -153,7 +151,6 @@ describe('ycs diagnose', () => {
       await diagnose({
         apiUrl: url,
         apiUrlSource: 'test',
-        env,
         lookupImpl: async () => ({ address: '100.64.0.10' }),
         fetchImpl: (async () => {
           throw tls;

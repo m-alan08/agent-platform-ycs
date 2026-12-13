@@ -28,7 +28,7 @@ const AGENT = 'ycs_a_synthetic_agent_token_abcdefghijklmnopqrstuvwxyz';
 
 describe('trusted servers', () => {
   it('trusts loopback implicitly and https servers only when a human recorded them', () => {
-    const env = setup();
+    setup();
     expect(isTrustedServer('http://127.0.0.1:4317/v1')).toBe(true);
     expect(isTrustedServer(SERVER)).toBe(false);
     trustServer(`${SERVER}/`);
