@@ -57,3 +57,47 @@ run_01M9QB7KPGZYTFH26JB68T0JW6, task tsk_01M9QB7JV4F4EQPZ5BGQCXWGEW (write a hai
    `01a26eb3…` and returned the account's usage-limit error ("try again at 5:04 AM").
 3. The run **paused**: no attempt consumed (attempts 0/3), thread checkpointed, nothing lost,
    visible as "Run paused" in `ycs summary` and the dashboard.
+4. 10:05:35, after the reset at 5:04 AM local, the owner resumed the run. The Codex worker claimed it
+   and **resumed the same thread** `01a26eb3…`. Codex wrote a three-line `haiku.txt` and the run
+   succeeded at 10:05:46: attempt 1 of 3 overall, so the limit cost no attempt. Both delegations
+   about the task were acknowledged by the run. There is one reply (msg_01M9QDV6RV470BRH9EHF7Z11MT),
+   observed evidence evd_01M9QDV6RQGGWXDR38DB4BFNVT, and the task is completed. The requester
+   (Claude Code core) retrieved and acknowledged the reply.
+
+**Claude → Codex delegation: verified end to end**, including recovery from a genuine provider
+usage limit.
+
+## 4. Codex → Claude delegation
+
+A real Codex instance, started headless (`codex exec`), with:
+
+- a read-only sandbox and a scratch directory;
+- user config ignored, so none of the developer's hooks or MCP servers;
+- only YCS's MCP server.
+
+Its tool scope was `default_tools_approval_mode="approve"` for that one server, with
+`enabled_tools` limited to the tools named below. Everything else still required approval, which
+exec mode refuses. Codex made every YCS call itself:
+
+1. 10:06 `ycs_register` as `codex:alan:headless` (agt_01M9QDXEMGZ4P8EGJ7CX7AHTKA).
+2. `ycs_create_task` tsk_01M9QDXEN5K34ZZA8JQBC9SQ1N, assigned to the managed Claude agent.
+3. `ycs_send_message` delegation msg_01M9QDXJ9Q4FNVA5G24YR8J09K (ack required). Because the
+   recipient is registered `--managed`, the delegation itself requested run_01M9QDXJ9TW3F9NPARM9WTP4TS.
+   It was `awaiting_approval`, requested by Codex, and listed first in the owner's `ycs summary --mine`.
+4. The owner read the untrusted task text and approved it (10:07:21).
+5. The Claude worker executed it with `claude -p` and wrote `codex-request.md` in its sandbox. The
+   run succeeded at 10:07:32, acknowledged the delegation, recorded observed evidence
+   evd_01M9QDYE651ZPJYB507P5D7MC7, completed the task, and replied (msg_01M9QDYE67S7TWK8E5ZYPMDNEX).
+6. 10:08:19 Codex resumed its thread, retrieved the reply through MCP (`inbox_api:mcp:codex`) and
+   acknowledged it ("Codex read the result").
+
+**Codex → Claude delegation: verified end to end.**
+
+Findings from this run, reported to the MCP owner:
+
+- In `codex exec`, MCP tool calls are refused ("interactive approval is unavailable in exec
+  mode") unless approval is configured per server. The first attempt failed that way and changed
+  nothing.
+- The MCP server keeps its identity in memory. A new MCP process needs `ycs_register` again, even
+  with `YCS_SESSION_FILE` set. The first acknowledgement attempt failed that way and changed
+  nothing.
