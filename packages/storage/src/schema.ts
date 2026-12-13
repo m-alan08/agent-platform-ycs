@@ -236,4 +236,25 @@ export const MIGRATIONS: string[] = [
   CREATE INDEX work_claims_project_active ON work_claims (project_id, active);
   CREATE UNIQUE INDEX work_claims_one_active_per_task ON work_claims (task_id) WHERE active = 1;
   `,
+  // 4: managed runs (protocol 1.5.0).
+  `
+  CREATE TABLE runs (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    task_id TEXT NOT NULL REFERENCES tasks(id),
+    agent_id TEXT NOT NULL REFERENCES agents(id),
+    status TEXT NOT NULL,
+    run_at TEXT NOT NULL,
+    lease_expires_at TEXT,
+    idempotency_key TEXT UNIQUE,
+    created_at TEXT NOT NULL,
+    doc TEXT NOT NULL
+  );
+  CREATE INDEX runs_claimable ON runs (agent_id, status, run_at);
+  CREATE INDEX runs_project ON runs (project_id, created_at);
+  CREATE TABLE run_policies (
+    agent_id TEXT PRIMARY KEY REFERENCES agents(id),
+    doc TEXT NOT NULL
+  );
+  `,
 ];

@@ -28,6 +28,7 @@ export const ID_PREFIX = {
   credential: 'crd',
   invite: 'inv',
   claim: 'clm',
+  run: 'run',
 } as const;
 export type IdKind = keyof typeof ID_PREFIX;
 

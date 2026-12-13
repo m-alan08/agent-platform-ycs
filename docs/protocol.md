@@ -116,6 +116,17 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.5.0 (additive)
+
+- Managed runs (`runtime.ts`, id prefix `run`, migration 4): `Run`, `RunStatus`
+  (`awaiting_approval → queued → running → succeeded | failed | cancelled`, plus `paused`),
+  `RunErrorKind`, `RunCheckpoint`, `RunOutput`, `RunPolicy` and request types, `RUN_ROUTES`.
+  Runs requested by anyone but the managed agent's owner wait for the owner's approval (or an
+  owner-set auto-approve policy). Claims issue a lease token; heartbeat and completion must present
+  it (`409 lease_lost` otherwise). Rate and usage limits, auth and unavailability do not consume an
+  attempt; other errors retry with backoff up to `maxAttempts`; an expired lease is reclaimed.
+  Stream event `run.updated`. Design: docs/runtime.md.
+
 ### 1.4.0 (additive)
 
 - **Verification freshness.** `VerificationSummary` gains `reviewedCommit`, `latestCommit`,

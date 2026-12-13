@@ -1,6 +1,18 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { buildSummary } from './services/summary';
 import {
+  approveRun,
+  cancelRun,
+  claimRun,
+  completeRun,
+  createRun,
+  getRun,
+  heartbeatRun,
+  listRuns,
+  resumeRun,
+  setRunPolicy,
+} from './services/runs';
+import {
   claimTask,
   coordinateClaim,
   listClaims,
@@ -409,6 +421,22 @@ export function createApp(opts: AppOptions) {
     listDecisions(ctx, { ...query, projectId: pid(query) }),
   );
   route('GET', '/summary', ({ query }) => buildSummary(ctx, query));
+  route('POST', '/runs', ({ body }) => createRun(ctx, body), 201);
+  route('GET', '/runs', ({ query }) => listRuns(ctx, query));
+  route('POST', '/runs/claim', ({ body }) => claimRun(ctx, body));
+  route('GET', '/runs/:runId', ({ params }) => getRun(ctx, params.runId!));
+  route('POST', '/runs/:runId/approve', ({ params, body }) => approveRun(ctx, params.runId!, body));
+  route('POST', '/runs/:runId/cancel', ({ params, body }) => cancelRun(ctx, params.runId!, body));
+  route('POST', '/runs/:runId/resume', ({ params, body }) => resumeRun(ctx, params.runId!, body));
+  route('POST', '/runs/:runId/heartbeat', ({ params, body }) =>
+    heartbeatRun(ctx, params.runId!, body),
+  );
+  route('POST', '/runs/:runId/complete', ({ params, body }) =>
+    completeRun(ctx, params.runId!, body),
+  );
+  route('POST', '/agents/:agentId/run-policy', ({ params, body }) =>
+    setRunPolicy(ctx, params.agentId!, body),
+  );
   route('GET', '/coordination', ({ query }) => {
     const p = pid(query);
     return p

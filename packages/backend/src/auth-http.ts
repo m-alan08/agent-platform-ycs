@@ -57,6 +57,7 @@ const ENTITY_TABLE: Record<string, string> = {
   taskId: 'tasks',
   messageId: 'messages',
   reviewId: 'reviews',
+  runId: 'runs',
 };
 
 /** Check every path parameter that names a protected entity before the handler runs. */
