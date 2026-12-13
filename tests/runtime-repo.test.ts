@@ -526,3 +526,49 @@ describe('reliability', () => {
     }
   });
 });
+
+describe('test sandbox', () => {
+  it.runIf(process.platform === 'darwin')(
+    'tests run in a worktree under a denied directory; sibling worktrees stay unreadable',
+    async () => {
+      const { sandboxProfile } = await import('../packages/client/src/runtime');
+      const { realpathSync } = await import('node:fs');
+      const { spawnSync } = await import('node:child_process');
+      const root = realpathSync(mkdtempSync(join(tmpdir(), 'ycs-sbx-')));
+      try {
+        // Same shape as ~/.local/share/ycs/worktrees/<repo>/<run>, a directory the profile denies.
+        const wt = join(root, 'worktrees', 'repo', 'run_a');
+        const sibling = join(root, 'worktrees', 'repo', 'run_b');
+        const tmp = join(root, 'tmp');
+        mkdirSync(join(wt, 'test'), { recursive: true });
+        mkdirSync(sibling, { recursive: true });
+        mkdirSync(tmp);
+        writeFileSync(join(sibling, 'secret.txt'), 'other run');
+        writeFileSync(
+          join(wt, 'test', 'a.test.js'),
+          `const fs = require('node:fs');\nrequire('node:test').test('ok', () => {\n  let read = true;\n  try { fs.readFileSync(${JSON.stringify(join(sibling, 'secret.txt'))}); } catch { read = false; }\n  if (read) throw new Error('sibling readable');\n});\n`,
+        );
+        const lines = sandboxProfile(wt, tmp).split('\n');
+        // Deny the parent the way the real profile denies ~/.local/share/ycs, before the final allow.
+        lines.splice(
+          lines.findIndex((l) => l.startsWith('(deny file-read*')) + 1,
+          0,
+          `(deny file-read* (subpath ${JSON.stringify(join(root, 'worktrees'))}))`,
+        );
+        const r = spawnSync(
+          '/usr/bin/sandbox-exec',
+          ['-p', lines.join('\n'), process.execPath, '--test'],
+          {
+            cwd: wt,
+            encoding: 'utf8',
+            env: { ...process.env, TMPDIR: tmp },
+          },
+        );
+        expect(r.stdout + r.stderr).toMatch(/# pass 1/);
+        expect(r.status).toBe(0);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+});

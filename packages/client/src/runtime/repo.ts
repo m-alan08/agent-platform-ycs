@@ -320,6 +320,12 @@ const secretFiles = () =>
 
 const q = (p: string) => JSON.stringify(p);
 
+function ancestors(p: string): string[] {
+  const out: string[] = [];
+  for (let d = dirname(p); d !== dirname(d); d = dirname(d)) out.push(d);
+  return out;
+}
+
 /** macOS seatbelt profile: no network, writes only to the worktree and a private temp dir. */
 export function sandboxProfile(worktree: string, tmp: string): string {
   return [
@@ -333,6 +339,15 @@ export function sandboxProfile(worktree: string, tmp: string): string {
       .map((p) => `(subpath ${q(p)})`)
       .join(' ')} ${secretFiles()
       .map((f) => `(literal ${q(f)})`)
+      .join(' ')})`,
+    // Last matching rule wins: the worktree and temp dir stay readable even when they lie under a
+    // denied directory (run worktrees live in ~/.local/share/ycs by default; other runs' worktrees
+    // there stay unreadable).
+    `(allow file-read* (subpath ${q(worktree)}) (subpath ${q(tmp)}))`,
+    // Path resolution stats every ancestor directory; allow only their metadata, not their contents.
+    `(allow file-read-metadata ${ancestors(worktree)
+      .concat(ancestors(tmp))
+      .map((a) => `(literal ${q(a)})`)
       .join(' ')})`,
   ].join('\n');
 }
