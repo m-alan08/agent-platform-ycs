@@ -23,6 +23,7 @@ import {
 import { wouldCycle } from '@ycs/coordination';
 import { assertNoSecrets, listMessages, sendMessage } from '@ycs/messaging';
 import { listHandoffs } from '@ycs/memory';
+import { activeClaimForTask, releaseClaimsForTask } from './claims';
 import {
   type Ctx,
   AppError,
@@ -253,6 +254,8 @@ export function transition(ctx: Ctx, task: Task, to: TaskState, by: ActorRef, no
   if (to !== 'blocked') delete next.blockedReason;
   saveTask(ctx, next);
   addHistory(ctx, task.id, by, task.state, to, note);
+  if (to === 'completed' || to === 'verified' || to === 'cancelled')
+    releaseClaimsForTask(ctx, task.id, `task ${to}`);
   ctx.emit('task.updated', task.projectId, task.id);
   return next;
 }
@@ -320,6 +323,7 @@ export function assignTask(ctx: Ctx, id: string, input: unknown): Task {
       const next: Task = { ...task, updatedAt: iso(ctx) };
       delete next.assignee;
       saveTask(ctx, next);
+      releaseClaimsForTask(ctx, id, 'task unassigned');
       task = transition(ctx, next, 'unassigned', req.as, req.note);
       return getTaskRecord(ctx, id);
     }
@@ -329,6 +333,8 @@ export function assignTask(ctx: Ctx, id: string, input: unknown): Task {
     const prev = task.assignee;
     const next: Task = { ...task, assignee: req.assignee, updatedAt: iso(ctx) };
     saveTask(ctx, next);
+    // Scope belongs to an owner: a new owner declares its own.
+    if (!sameActor(prev, req.assignee)) releaseClaimsForTask(ctx, id, 'task reassigned');
     if (next.state === 'assigned' && !sameActor(prev, req.assignee)) {
       addHistory(
         ctx,
@@ -406,5 +412,6 @@ export function getTaskDetail(ctx: Ctx, id: string): TaskDetail {
         id,
       ),
     ),
+    claim: activeClaimForTask(ctx, id),
   };
 }

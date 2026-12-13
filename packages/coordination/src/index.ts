@@ -11,8 +11,9 @@ import type {
   Message,
   ReviewRequest,
   Task,
+  WorkClaim,
 } from '@ycs/protocol';
-import { actorKey } from '@ycs/protocol';
+import { actorKey, claimCovers, overlappingPaths } from '@ycs/protocol';
 
 export interface CoordinationInput {
   projectId: string;
@@ -27,6 +28,8 @@ export interface CoordinationInput {
   reviews: ReviewRequest[];
   /** agentId -> last time it fetched project context. */
   contextReads: Map<string, string>;
+  /** Active work claims (declared scope). Optional for callers predating protocol 1.3.0. */
+  claims?: WorkClaim[];
 }
 
 export const THRESHOLDS = {
@@ -98,6 +101,91 @@ export function computeSignals(input: CoordinationInput): CoordinationSignal[] {
         detectedAt: at,
       });
     }
+  }
+
+  // 1b. Declared scope. Potential overlap (claims intersect) is kept distinct from a confirmed
+  // conflict (observed edits inside another owner's claim). Neither says the changes are
+  // incompatible, and neither authorizes discarding anyone's work.
+  const claims = input.claims ?? [];
+  const taskTitle = new Map(input.tasks.map((t) => [t.id, t.title]));
+  const ownerName = (c: WorkClaim) =>
+    c.owner.kind === 'agent' ? (agentName.get(c.owner.id) ?? c.owner.id) : c.owner.kind;
+  for (let i = 0; i < claims.length; i++) {
+    for (let j = i + 1; j < claims.length; j++) {
+      const a = claims[i]!;
+      const b = claims[j]!;
+      if (actorKey(a.owner) === actorKey(b.owner)) continue;
+      const paths = overlappingPaths(a.paths, b.paths);
+      if (!paths.length) continue;
+      out.push({
+        id: sigId('scope_overlap', [a.id, b.id]),
+        projectId,
+        kind: 'scope_overlap',
+        severity: 'warning',
+        title: `Potential overlap: ${ownerName(a)} and ${ownerName(b)} claimed the same area`,
+        detail:
+          `Declared scope intersects (nothing has collided yet): "${taskTitle.get(a.taskId) ?? a.taskId}" ` +
+          `and "${taskTitle.get(b.taskId) ?? b.taskId}" both cover ${paths.slice(0, 8).join(', ')}` +
+          `${paths.length > 8 ? ` and ${paths.length - 8} more` : ''}. Agree on ownership or split the work.`,
+        subjects: [
+          { type: 'task', id: a.taskId },
+          { type: 'task', id: b.taskId },
+          ...paths.slice(0, 40).map((f) => ({ type: 'file' as const, id: f })),
+        ],
+        detectedAt: at,
+      });
+    }
+  }
+  for (const c of claims) {
+    if (c.owner.kind !== 'agent') continue;
+    const intruders = new Map<string, Set<string>>(); // agentId -> files
+    for (const e of input.fileEvents) {
+      if (e.agentId === c.owner.id || e.provenance.source !== 'observed') continue;
+      if (Date.parse(e.occurredAt) < Date.parse(c.createdAt)) continue;
+      if (ago(now, e.occurredAt) > THRESHOLDS.overlapWindowMs) continue;
+      for (const f of filesOf(e))
+        if (claimCovers(c.paths, f))
+          intruders.set(e.agentId, (intruders.get(e.agentId) ?? new Set()).add(f));
+    }
+    for (const [agentId, files] of intruders) {
+      const list = [...files].sort();
+      out.push({
+        id: sigId('scope_conflict', [c.id, agentId]),
+        projectId,
+        kind: 'scope_conflict',
+        severity: 'action',
+        title: `Confirmed: ${agentName.get(agentId) ?? agentId} edited ${list.length} file${list.length > 1 ? 's' : ''} inside ${ownerName(c)}'s claimed scope`,
+        detail:
+          `Observed edits (not agent-reported) after "${taskTitle.get(c.taskId) ?? c.taskId}" was claimed: ` +
+          `${list.slice(0, 8).join(', ')}${list.length > 8 ? ` and ${list.length - 8} more` : ''}. ` +
+          'This confirms concurrent changes in a declared area, not that they are incompatible. ' +
+          'Coordinate before merging; do not discard either side.',
+        subjects: [
+          { type: 'task', id: c.taskId },
+          { type: 'agent', id: c.owner.id },
+          { type: 'agent', id: agentId },
+          ...list.slice(0, 40).map((f) => ({ type: 'file' as const, id: f })),
+        ],
+        detectedAt: at,
+      });
+    }
+  }
+  const claimedTasks = new Set(claims.map((c) => c.taskId));
+  for (const t of input.tasks) {
+    if (t.state !== 'in_progress' || claimedTasks.has(t.id) || t.assignee?.kind !== 'agent')
+      continue;
+    out.push({
+      id: sigId('unclaimed_work', [t.id]),
+      projectId,
+      kind: 'unclaimed_work',
+      severity: 'info',
+      title: `"${t.title}" is in progress without declared scope`,
+      detail:
+        'Declaring the files or packages it will change lets others see overlap before it happens: ' +
+        '`ycs task claim <id> --intent "…" --paths a/,b.ts`.',
+      subjects: [{ type: 'task', id: t.id }],
+      detectedAt: at,
+    });
   }
 
   // 2. Unanswered direct messages that expect an acknowledgment.

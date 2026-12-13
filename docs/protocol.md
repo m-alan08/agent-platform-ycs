@@ -116,6 +116,16 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+- **1.3.0** (2026-12-13). Additive: work claims. New `claims.ts`: `WorkClaim`, `ClaimRequest`,
+  `ReleaseClaimRequest`, `ClaimResponse`, `RelatedTask`, `RelatedTasksQuery`, `CLAIM_ROUTES`
+  (`POST /tasks/:id/claim`, `POST /tasks/:id/claim/release`, `GET /claims`, `GET /tasks/related`), ID
+  prefix `clm`, and pure helpers `pathsOverlap`, `overlappingPaths`, `claimCovers`, `titleTerms`.
+  `TaskDetail.claim` and `ProjectContext.claims` are optional. New coordination kinds
+  `scope_overlap` (declared scopes intersect: potential), `scope_conflict` (observed edits inside
+  another owner's active claim: confirmed concurrent change) and `unclaimed_work` (info). Semantics:
+  only the assignee claims; claims are released when a task closes or changes owner; overlap
+  triggers a system `dependency` message (ack requested) to the other owner. Nothing is locked or
+  blocked.
 - **1.2.0** (2026-12-13). Additive: shared-server mode (`YCS_AUTH=required`). Adds `auth.ts`
   schemas (Workspace, CredentialInfo, Me, invites, credentials, project access), `AUTH_ROUTES`
   (`/me`, `/auth/*`, `/stream/ticket`, `/projects/:p/access`), error codes `unauthorized` and

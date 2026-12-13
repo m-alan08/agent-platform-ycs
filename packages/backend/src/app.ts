@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { claimTask, listClaims, relatedTasks, releaseClaim } from './services/claims';
 import { join } from 'node:path';
 import { repoRoot } from './config';
 import { assertIsolatedDb } from './safety';
@@ -329,6 +330,22 @@ export function createApp(opts: AppOptions) {
   // --- tasks
   route('POST', '/tasks', ({ body }) => createTask(ctx, body), 201);
   route('GET', '/tasks', ({ query }) => listTasks(ctx, query));
+  route('GET', '/tasks/related', ({ query }) =>
+    relatedTasks(ctx, {
+      ...query,
+      ...(query.paths ? { paths: String(query.paths).split(',').filter(Boolean) } : {}),
+    }),
+  );
+  route('GET', '/claims', ({ query }) => listClaims(ctx, query));
+  route(
+    'POST',
+    '/tasks/:taskId/claim',
+    ({ params, body }) => claimTask(ctx, params.taskId!, body),
+    201,
+  );
+  route('POST', '/tasks/:taskId/claim/release', ({ params, body }) =>
+    releaseClaim(ctx, params.taskId!, body),
+  );
   route('GET', '/tasks/:taskId', ({ params }) => getTaskDetail(ctx, params.taskId!));
   route('PATCH', '/tasks/:taskId', ({ params, body }) => updateTask(ctx, params.taskId!, body));
   route('POST', '/tasks/:taskId/assign', ({ params, body }) =>

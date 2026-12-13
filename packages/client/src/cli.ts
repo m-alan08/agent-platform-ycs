@@ -9,6 +9,8 @@ import { basename, dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
 import type {
   ActorRef,
+  ClaimResponse,
+  RelatedTask,
   AgentProvider,
   Message,
   RegisterAgentRequest,
@@ -54,7 +56,16 @@ Tasks & evidence
   ycs task update <id> [--state <state>] [--note <text>] [--blocked-reason <text>]
   ycs task assign <id> --to <who> [--note <text>]   (omit --to to unassign)
   ycs trust [list | add <url> | remove <url>]   Servers this machine may send credentials to
-  ycs task ack <id> [--note <text>]     Accept a delegated task: ack its messages, start it
+  ycs task ack <id> [--note <text>] [--intent <text> --paths a/,b.ts]
+                                        Accept a delegated task: ack its messages, start it,
+                                        optionally declare its scope
+  ycs task start --title <t> --intent <text> --paths a/,b.ts [--depends tsk_..]
+                                        Self-initiated work: check related, own it, claim scope
+  ycs task claim <id> --intent <text> --paths a/,b.ts   Declare scope (warns on overlap)
+  ycs task release <id> [--note <text>] Release your claim
+  ycs task related [--title <t>] [--paths a/,b.ts]       Open tasks that look related
+  ycs task depend <id> --on tsk_a,tsk_b Declare dependencies
+  ycs claims [--all]                    Active claims in the project
   ycs task done <id> --summary <text> [--evidence commit:<sha>,file:<path>,url:<u>]
                 [--review-by <who> [--requirements <text>] [--base origin/main]]
                                         Structured completion report (+ independent review request)
@@ -116,6 +127,8 @@ const { values: o, positionals: pos } = parseArgs({
     base: { type: 'string' },
     'review-by': { type: 'string' },
     evidence: { type: 'string' },
+    intent: { type: 'string' },
+    paths: { type: 'string' },
     label: { type: 'string' },
     revoke: { type: 'boolean' },
     role: { type: 'string' },
@@ -237,8 +250,8 @@ const mkClient = (token: string | undefined) => {
   return new YcsClient({ baseUrl: apiUrl, ...(token ? { token } : {}) });
 };
 const client = mkClient(actsAsHuman ? humanToken : (agentToken ?? humanToken));
-const out = (v: unknown, pretty?: () => void) =>
-  o.json || !pretty ? console.log(JSON.stringify(v, null, 2)) : pretty();
+const out = async (v: unknown, pretty?: () => void | Promise<void>) =>
+  o.json || !pretty ? console.log(JSON.stringify(v, null, 2)) : await pretty();
 
 async function me(): Promise<ActorRef> {
   const h = str('as-human');
@@ -303,6 +316,57 @@ async function nameMap() {
     ),
     ...devs.map((d) => [d.id, `@${d.handle}`] as [string, string]),
   ]);
+}
+
+const pathList = () =>
+  (str('paths') ?? '')
+    .split(',')
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+/** Print related/overlapping open tasks. Overlap is potential; nothing is blocked. */
+function printRelated(rs: RelatedTask[], header: string, names?: Map<string, string>) {
+  if (!rs.length) return;
+  console.log(header);
+  for (const r of rs) {
+    const who = r.owner ? (names?.get(r.owner.id) ?? `${r.owner.kind}:${r.owner.id}`) : 'unowned';
+    const why = [
+      r.overlapPaths.length
+        ? `claimed paths overlap: ${r.overlapPaths.slice(0, 5).join(', ')}`
+        : '',
+      r.sharedTerms.length >= 2 ? `similar: ${r.sharedTerms.slice(0, 5).join(', ')}` : '',
+    ]
+      .filter(Boolean)
+      .join('; ');
+    console.log(`  ${r.task.id} [${r.task.state}] ${r.task.title}  (${who}) — ${why}`);
+    if (r.claim) console.log(`      intent: ${r.claim.intent}`);
+  }
+}
+
+async function claimAndReport(taskId: string, self: ActorRef) {
+  const r = await client.claimTask(taskId, {
+    as: self,
+    intent: need('intent'),
+    paths: pathList().length
+      ? pathList()
+      : fail('--paths is required (files or directories ending in "/")'),
+    via: 'cli',
+  });
+  return r;
+}
+
+function reportClaim(r: ClaimResponse, names: Map<string, string>) {
+  console.log(`Claimed ${r.claim.paths.join(', ')} for ${r.claim.taskId}: ${r.claim.intent}`);
+  printRelated(
+    r.overlaps,
+    '⚠ POTENTIAL OVERLAP (declared scope intersects; not a confirmed conflict). Coordinate before continuing:',
+    names,
+  );
+  if (r.notified.length)
+    console.log(
+      `  Notified ${r.notified.map((n) => names.get(n.id) ?? n.id).join(', ')} (ack requested).`,
+    );
+  printRelated(r.related, 'Related open tasks (similar titles):', names);
 }
 
 async function main() {
@@ -679,6 +743,19 @@ async function main() {
       });
     }
 
+    case 'claims': {
+      const cs = await client.listClaims(project(), !o.all);
+      const names = await nameMap();
+      return out(cs, () => {
+        if (!cs.length) return console.log('No active claims.');
+        for (const c of cs)
+          console.log(
+            `${c.taskId}  ${names.get(c.owner.id) ?? c.owner.id}${c.releasedAt ? ' (released)' : ''}\n` +
+              `    ${c.intent}\n    ${c.paths.join(', ')}`,
+          );
+      });
+    }
+
     case 'tasks': {
       const s = loadSession();
       const r = await client.listTasks({
@@ -692,7 +769,76 @@ async function main() {
     }
 
     case 'task': {
+      if (sub === 'related') {
+        const rs = await client.relatedTasks({
+          project: project(),
+          ...(str('title') ? { title: str('title')! } : {}),
+          ...(pathList().length ? { paths: pathList() } : {}),
+        });
+        return out(rs, () =>
+          rs.length
+            ? printRelated(rs, 'Related open tasks:')
+            : console.log('No related open tasks.'),
+        );
+      }
+      if (sub === 'claim' && arg) {
+        const r = await claimAndReport(arg, await me());
+        return out(r, async () => reportClaim(r, await nameMap()));
+      }
+      if (sub === 'release' && arg) {
+        const c = await client.releaseClaim(arg, {
+          as: await me(),
+          ...(str('note') ? { reason: str('note')! } : {}),
+          via: 'cli',
+        });
+        return out(c, () => console.log(`Released claim ${c.id} on ${c.taskId}`));
+      }
+      if (sub === 'start') {
+        // Self-initiated work: check for related work, then own it and declare scope up front.
+        const self = await me();
+        const title = need('title');
+        need('intent');
+        if (!pathList().length) fail('--paths is required (files or directories ending in "/")');
+        const before = await client.relatedTasks({ project: project(), title, paths: pathList() });
+        const names = await nameMap();
+        printRelated(before, 'Before you start, related open tasks exist:', names);
+        const t = await client.createTask({
+          project: project(),
+          as: self,
+          title,
+          ...(str('desc') ? { description: str('desc')! } : {}),
+          assignee: self,
+          ...(str('depends') ? { dependsOn: str('depends')!.split(',') } : {}),
+          via: 'cli',
+        });
+        await client.updateTask(t.id, { as: self, state: 'in_progress', via: 'cli' });
+        const r = await claimAndReport(t.id, self);
+        return out({ task: t, claim: r }, () => {
+          console.log(`Started ${t.id} ${t.title}`);
+          reportClaim(r, names);
+        });
+      }
+      if (sub === 'depend' && arg) {
+        const detail = await client.getTask(arg);
+        const add = (str('on') ?? need('depends')).split(',').filter(Boolean);
+        const t = await client.updateTask(arg, {
+          as: await me(),
+          dependsOn: [...new Set([...detail.task.dependsOn, ...add])],
+          via: 'cli',
+        });
+        return out(t, () =>
+          console.log(`${t.id} depends on ${t.dependsOn.join(', ') || 'nothing'}`),
+        );
+      }
       if (sub === 'create') {
+        if (!o.json) {
+          const rs = await client.relatedTasks({ project: project(), title: need('title') });
+          printRelated(
+            rs,
+            'Note: related open tasks already exist (creating anyway):',
+            await nameMap(),
+          );
+        }
         const t = await client.createTask({
           project: project(),
           as: await me(),
@@ -750,9 +896,16 @@ async function main() {
                 via: 'cli',
               })
             : detail.task;
-        return out(t, () =>
-          console.log(`${t.id} → ${t.state}; acknowledged ${mine.length} message(s)`),
-        );
+        const claim = str('intent') || str('paths') ? await claimAndReport(arg, self) : undefined;
+        return out({ task: t, claim }, async () => {
+          console.log(`${t.id} → ${t.state}; acknowledged ${mine.length} message(s)`);
+          if (claim) reportClaim(claim, await nameMap());
+          else
+            console.log(
+              '  Tip: declare scope before editing: ycs task claim ' +
+                `${t.id} --intent "…" --paths dir/,file.ts`,
+            );
+        });
       }
       if (sub === 'done' && arg) {
         // Structured completion: evidence + (independent review request | completion) + report.

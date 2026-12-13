@@ -565,6 +565,12 @@ export const CoordinationKind = z.enum([
   'blocked_by_dependency',
   'stale_assignment',
   'context_gap',
+  /** Declared claims intersect (potential; nothing has collided yet). Protocol 1.3.0. */
+  'scope_overlap',
+  /** Observed edits landed inside another owner's active claim (confirmed concurrent change). */
+  'scope_conflict',
+  /** Work started without declared scope. */
+  'unclaimed_work',
 ]);
 export type CoordinationKind = z.infer<typeof CoordinationKind>;
 

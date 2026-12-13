@@ -130,7 +130,10 @@ export function MessageRow({ m }: { m: Message }) {
 
 const sigTone = { action: 'bad', warning: 'warn', info: 'info' } as const;
 const sigLabel: Record<CoordinationSignal['kind'], string> = {
-  file_overlap: 'Potential overlap',
+  file_overlap: 'Same files edited',
+  scope_overlap: 'Potential overlap',
+  scope_conflict: 'Confirmed conflict',
+  unclaimed_work: 'No declared scope',
   unanswered_message: 'Unanswered',
   awaiting_review: 'Awaiting review',
   blocked_by_dependency: 'Blocked',

@@ -222,4 +222,18 @@ export const MIGRATIONS: string[] = [
     used_by TEXT
   );
   `,
+  // 3: work claims (protocol 1.3.0).
+  `
+  CREATE TABLE work_claims (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    task_id TEXT NOT NULL REFERENCES tasks(id),
+    owner TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    doc TEXT NOT NULL
+  );
+  CREATE INDEX work_claims_project_active ON work_claims (project_id, active);
+  CREATE UNIQUE INDEX work_claims_one_active_per_task ON work_claims (task_id) WHERE active = 1;
+  `,
 ];

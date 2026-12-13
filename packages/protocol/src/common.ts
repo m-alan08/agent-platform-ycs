@@ -27,6 +27,7 @@ export const ID_PREFIX = {
   workspace: 'wsp',
   credential: 'crd',
   invite: 'inv',
+  claim: 'clm',
 } as const;
 export type IdKind = keyof typeof ID_PREFIX;
 

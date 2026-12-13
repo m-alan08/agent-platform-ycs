@@ -13,6 +13,7 @@ import { NEEDS_ATTENTION } from '@ycs/messaging';
 import { listDecisions, listHandoffs } from '@ycs/memory';
 import { type Ctx, docs, iso, parseActorKey, resolveProject } from '@ycs/storage';
 import { listAgents, listSessions } from './agents';
+import { activeClaims } from './claims';
 import { listEvents } from './events';
 import { listTasks } from './tasks';
 import { listProjects, listRepositories } from './workspace';
@@ -31,6 +32,7 @@ export function coordinationSignals(ctx: Ctx, projectId: string): CoordinationSi
   return computeSignals({
     projectId,
     now: ctx.now(),
+    claims: activeClaims(ctx, projectId),
     agents: docs<Agent>(ctx.db.all('SELECT doc FROM agents')),
     sessions: listSessions(ctx, { projectId, active: true }),
     fileEvents: docs<ActivityEvent>(
@@ -57,6 +59,7 @@ export function projectContext(ctx: Ctx, project: string, forActor?: string): Pr
   const out: ProjectContext = {
     project: p,
     repositories: listRepositories(ctx, p.id),
+    claims: activeClaims(ctx, p.id),
     activeAgents: listAgents(ctx, { projectId: p.id }).filter((a) => a.currentSession),
     openTasks: tasks.filter((t) => OPEN.has(t.state)),
     decisions: decisions.filter(

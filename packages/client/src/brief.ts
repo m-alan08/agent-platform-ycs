@@ -17,9 +17,15 @@ export function formatContextBrief(ctx: ProjectContext, agentName: string): stri
   const mine = (ctx.yourTasks ?? []).filter(
     (t) => !['completed', 'verified', 'cancelled'].includes(t.state),
   );
+  const claims = ctx.claims ?? [];
+  const claimed = new Set(claims.map((c) => c.taskId));
+  const myTaskIds = new Set((ctx.yourTasks ?? []).map((t) => t.id));
+  const names = new Map((ctx.activeAgents ?? []).map((a) => [a.agent.id, a.agent.displayName]));
   for (const t of mine.slice(0, 5)) {
     const extra =
-      t.state === 'blocked' && t.blockedReason ? ` (blocked: ${clean(t.blockedReason, 60)})` : '';
+      (t.state === 'blocked' && t.blockedReason
+        ? ` (blocked: ${clean(t.blockedReason, 60)})`
+        : '') + (claimed.has(t.id) ? '' : ' (no declared scope: `ycs task claim`)');
     lines.push(`- your task ${t.id} [${t.state}] ${clean(t.title)}${extra}`);
   }
   if (mine.length > 5) lines.push(`- …and ${mine.length - 5} more of your tasks`);
@@ -29,6 +35,16 @@ export function formatContextBrief(ctx: ProjectContext, agentName: string): stri
       `- ${pending.length} message(s) need you: run \`pnpm ycs inbox\` (or the ycs_inbox tool) to retrieve them`,
     );
   }
+  const others = claims.filter((c) => !myTaskIds.has(c.taskId));
+  for (const c of others.slice(0, 5)) {
+    const who =
+      c.owner.kind === 'agent' ? (names.get(c.owner.id) ?? 'another agent') : 'a teammate';
+    const where =
+      c.paths.slice(0, 3).join(', ') + (c.paths.length > 3 ? ` +${c.paths.length - 3}` : '');
+    lines.push(`- in progress (${clean(who, 40)}): ${clean(c.intent, 80)} [${clean(where, 120)}]`);
+  }
+  if (others.length > 5)
+    lines.push(`- …and ${others.length - 5} more active claims (\`ycs claims\`)`);
   for (const d of ctx.rejectedApproaches.slice(0, 3))
     lines.push(`- rejected approach: ${clean(d.title)}`);
   for (const d of ctx.decisions.filter((x) => x.kind === 'convention').slice(0, 3))

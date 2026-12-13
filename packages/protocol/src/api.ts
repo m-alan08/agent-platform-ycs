@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { WorkClaim } from './claims';
 import {
   ActorRef,
   AgentId,
@@ -377,6 +378,8 @@ export const TaskDetail = z.object({
   reviews: z.array(ReviewRequest.extend({ results: z.array(ReviewResult) })),
   approvals: z.array(HumanApproval),
   events: z.array(ActivityEvent),
+  /** Active work claim, if the owner declared scope (protocol 1.3.0). */
+  claim: WorkClaim.nullable().optional(),
 });
 export type TaskDetail = z.infer<typeof TaskDetail>;
 
@@ -496,6 +499,8 @@ export const MemoryQuery = z.object({
 export const ProjectContext = z.object({
   project: Project,
   repositories: z.array(Repository),
+  /** Active work claims in the project (protocol 1.3.0). */
+  claims: z.array(WorkClaim).optional(),
   activeAgents: z.array(AgentSummary),
   openTasks: z.array(Task),
   decisions: z.array(ProjectDecision),

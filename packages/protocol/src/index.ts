@@ -5,3 +5,4 @@ export * from './api';
 export * from './stream';
 export * from './secrets';
 export * from './auth';
+export * from './claims';

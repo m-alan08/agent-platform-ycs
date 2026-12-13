@@ -124,4 +124,77 @@ describe('CLI delegation workflow', () => {
     const leadBrief = await lead('inbox', '--brief');
     expect(leadBrief).toMatch(/1 pending message/);
   });
+
+  it('task start shows related work, claims scope and warns the other owner', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'ycs-wf-'));
+    s = await startServer();
+    const core = agent('core');
+    const codex = agent('codex');
+    await core('project', 'create', '--slug', 'wf', '--name', 'WF');
+    await core(
+      'register',
+      '--project',
+      'wf',
+      '--provider',
+      'claude-code',
+      '--key',
+      't:core',
+      '--name',
+      'Core',
+      '--dev',
+      'alan',
+      '--origin',
+      'test_client',
+    );
+    await codex(
+      'register',
+      '--project',
+      'wf',
+      '--provider',
+      'codex',
+      '--key',
+      't:codex',
+      '--name',
+      'Codex',
+      '--dev',
+      'alan',
+      '--origin',
+      'test_client',
+    );
+    const first = await core(
+      'task',
+      'start',
+      '--title',
+      'Inbox reminder hook',
+      '--intent',
+      'reminder via inbox --brief',
+      '--paths',
+      'packages/client/src/cli.ts,examples/claude-code/',
+    );
+    expect(first).toMatch(/Started tsk_\w+ Inbox reminder hook/);
+    expect(first).not.toMatch(/POTENTIAL OVERLAP/);
+
+    const second = await codex(
+      'task',
+      'start',
+      '--title',
+      'Collector inbox reminder hooks',
+      '--intent',
+      'collector reminders',
+      '--paths',
+      'packages/collector/,examples/claude-code/',
+    );
+    expect(second).toMatch(/Before you start, related open tasks exist:/);
+    expect(second).toMatch(
+      /POTENTIAL OVERLAP \(declared scope intersects; not a confirmed conflict\)/,
+    );
+    expect(second).toMatch(/claimed paths overlap: examples\/claude-code\//);
+    expect(second).toMatch(/Notified Core \(test_client\) \(ack requested\)/);
+    expect(await core('inbox', '--brief')).toMatch(/1 pending/);
+    const brief = await codex('context', '--brief');
+    expect(brief).toMatch(
+      /in progress \(Core\): reminder via inbox --brief \[examples\/claude-code\/, packages\/client\/src\/cli.ts\]/,
+    );
+    expect(await codex('claims')).toMatch(/collector reminders/);
+  });
 });

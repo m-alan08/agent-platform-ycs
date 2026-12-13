@@ -56,6 +56,11 @@ import type {
   Me,
   ProjectAccessEntry,
   ProjectAccessRequest,
+  ClaimRequest,
+  ClaimResponse,
+  RelatedTask,
+  ReleaseClaimRequest,
+  WorkClaim,
 } from '@ycs/protocol';
 import { actorKey } from '@ycs/protocol';
 
@@ -273,6 +278,27 @@ export class YcsClient {
   listTasks = (q: { projectId?: string; state?: string; assignee?: string; limit?: number } = {}) =>
     this.request<Task[]>('GET', `/tasks${qs(q)}`);
   getTask = (taskId: string) => this.request<TaskDetail>('GET', `/tasks/${enc(taskId)}`);
+  claimTask = (taskId: string, body: ClaimRequest) =>
+    this.request<ClaimResponse>('POST', `/tasks/${enc(taskId)}/claim`, body);
+  releaseClaim = (taskId: string, body: ReleaseClaimRequest) =>
+    this.request<WorkClaim>('POST', `/tasks/${enc(taskId)}/claim/release`, body);
+  listClaims = (project: string, active = true) =>
+    this.request<WorkClaim[]>('GET', `/claims${qs({ project, active: String(active) })}`);
+  relatedTasks = (q: {
+    project: string;
+    title?: string;
+    paths?: string[];
+    excludeTaskId?: string;
+  }) =>
+    this.request<RelatedTask[]>(
+      'GET',
+      `/tasks/related${qs({
+        project: q.project,
+        title: q.title,
+        excludeTaskId: q.excludeTaskId,
+        paths: q.paths?.join(','),
+      })}`,
+    );
   updateTask = (taskId: string, body: UpdateTaskRequest) =>
     this.request<Task>('PATCH', `/tasks/${enc(taskId)}`, body);
   assignTask = (taskId: string, body: AssignTaskRequest) =>
