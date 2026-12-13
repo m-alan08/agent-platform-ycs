@@ -41,6 +41,8 @@ export interface WorkerStats {
   failed: number;
   cancelled: number;
   leaseLost: number;
+  /** The backend was unreachable while finishing; the lease will expire and the run replays. */
+  abandoned: number;
 }
 
 /** Thrown by onPhase in tests to emulate a process crash: the worker stops without reporting. */
@@ -55,11 +57,33 @@ const sleep = (ms: number, signal?: AbortSignal) =>
     });
   });
 
+/** Backend restarting or unreachable: worth waiting for, never a reason to give up on a run. */
+export const isTransient = (e: unknown) =>
+  e instanceof YcsApiError && (e.code === 'network_error' || [502, 503, 504].includes(e.status));
+
+async function retrying<T>(fn: () => Promise<T>, signal?: AbortSignal, tries = 5): Promise<T> {
+  for (let i = 0; ; i++) {
+    try {
+      return await fn();
+    } catch (e) {
+      if (!isTransient(e) || i >= tries || signal?.aborted) throw e;
+      await sleep(500 * 2 ** i, signal);
+    }
+  }
+}
+
 const isLeaseLost = (e: unknown) =>
   e instanceof YcsApiError && e.status === 409 && /lease_lost/.test(e.message);
 
 export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
-  const stats: WorkerStats = { claimed: 0, succeeded: 0, failed: 0, cancelled: 0, leaseLost: 0 };
+  const stats: WorkerStats = {
+    claimed: 0,
+    succeeded: 0,
+    failed: 0,
+    cancelled: 0,
+    leaseLost: 0,
+    abandoned: 0,
+  };
   const as = { kind: 'agent' as const, id: o.agentId };
   const leaseSeconds = o.leaseSeconds ?? 120;
   const log = o.log ?? (() => {});
@@ -68,7 +92,18 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
   let idle = idleMin;
   while (!o.signal?.aborted) {
     if (o.maxRuns !== undefined && stats.claimed >= o.maxRuns) break;
-    const { run } = await o.client.claimRun({ as, workerId: o.workerId, leaseSeconds });
+    let run: Run | null;
+    try {
+      ({ run } = await o.client.claimRun({ as, workerId: o.workerId, leaseSeconds }));
+    } catch (e) {
+      if (!isTransient(e)) throw e;
+      // A lost claim response is harmless: that lease expires and the run is reclaimed.
+      log(`backend unreachable (${(e as Error).message}); waiting`);
+      if (o.exitWhenIdle && o.maxRuns === undefined) break;
+      await sleep(idle, o.signal);
+      idle = Math.min(idle * 2, idleMax);
+      continue;
+    }
     if (!run) {
       if (o.exitWhenIdle) break;
       await sleep(idle, o.signal);
@@ -89,7 +124,7 @@ async function processRun(
   run: Run,
   leaseSeconds: number,
   log: (l: string) => void,
-): Promise<'succeeded' | 'failed' | 'cancelled' | 'leaseLost'> {
+): Promise<'succeeded' | 'failed' | 'cancelled' | 'leaseLost' | 'abandoned'> {
   const as = { kind: 'agent' as const, id: o.agentId };
   const token = run.lease!.token!;
   const ac = new AbortController();
@@ -161,12 +196,16 @@ async function processRun(
     }
     await phase('executed');
     const replyId = await applySideEffects(o, run, output, provider, phase);
-    await o.client.completeRun(run.id, {
-      as,
-      leaseToken: token,
-      outcome: 'succeeded',
-      result: { output, provider, ...(replyId ? { replyMessageId: replyId } : {}) },
-    });
+    await retrying(
+      () =>
+        o.client.completeRun(run.id, {
+          as,
+          leaseToken: token,
+          outcome: 'succeeded',
+          result: { output, provider, ...(replyId ? { replyMessageId: replyId } : {}) },
+        }),
+      o.signal,
+    );
     log(`${run.id}: succeeded (${output.outcome})`);
     return 'succeeded';
   } catch (e) {
@@ -174,6 +213,10 @@ async function processRun(
     if (lost || isLeaseLost(e)) {
       log(`${run.id}: lease lost; another worker owns it now`);
       return 'leaseLost';
+    }
+    if (isTransient(e)) {
+      log(`${run.id}: backend unreachable; leaving the run to lease expiry and replay`);
+      return 'abandoned';
     }
     const err =
       e instanceof ExecutorError
@@ -190,19 +233,21 @@ async function processRun(
         log(`${run.id}: cancelled`);
         return 'cancelled';
       }
-      await o.client.completeRun(run.id, {
+      const failure = {
         as,
         leaseToken: token,
-        outcome: 'failed',
+        outcome: 'failed' as const,
         errorKind: err.kind,
         message: err.message.slice(0, 200),
         ...(err.retryAfterSeconds ? { retryAfterSeconds: err.retryAfterSeconds } : {}),
         ...(checkpoint.providerSessionId ? { checkpoint } : {}),
-      });
+      };
+      await retrying(() => o.client.completeRun(run.id, failure), o.signal);
       log(`${run.id}: ${err.kind}: ${err.message.slice(0, 160)}`);
       return 'failed';
     } catch (e2) {
       if (isLeaseLost(e2)) return 'leaseLost';
+      if (isTransient(e2)) return 'abandoned';
       throw e2;
     }
   } finally {

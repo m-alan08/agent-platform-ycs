@@ -232,6 +232,60 @@ describe('managed-run worker', () => {
     expect(fx.replies).toHaveLength(0);
   }, 20_000);
 
+  it('survives backend outages: lost claim responses and failed completions', async () => {
+    const x = await setup();
+    let failClaims = 2;
+    let failCompletes = 1;
+    const flaky: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/runs/claim') && failClaims-- > 0) throw new TypeError('fetch failed');
+      if (url.endsWith('/complete') && failCompletes-- > 0) throw new TypeError('fetch failed');
+      return fetch(input, init);
+    };
+    const client = new YcsClient({ baseUrl: s.url, fetch: flaky });
+    const sim = new SimulatedExecutor([{ ok: {} }]);
+    const stats = await runWorker({
+      ...x.base,
+      client,
+      exitWhenIdle: false,
+      idleMs: 5,
+      workerId: 'w1',
+      executor: sim,
+    });
+    expect(stats).toMatchObject({ claimed: 1, succeeded: 1 });
+    expect((await x.client.getRun(x.run.id)).status).toBe('succeeded');
+  });
+
+  it('abandons a run when the backend stays down, and a later worker finishes it once', async () => {
+    const x = await setup();
+    let down = false;
+    const flaky: typeof fetch = async (input, init) => {
+      if (down) throw new TypeError('fetch failed');
+      return fetch(input, init);
+    };
+    const client = new YcsClient({ baseUrl: s.url, fetch: flaky, retries: 0 });
+    const sim = new SimulatedExecutor([{ ok: {} }]);
+    const stats = await runWorker({
+      ...x.base,
+      client,
+      workerId: 'w1',
+      executor: sim,
+      onPhase: (p) => {
+        if (p === 'evidence') down = true;
+      },
+    });
+    expect(stats).toMatchObject({ claimed: 1, abandoned: 1 });
+    down = false;
+    x.advance(11_000);
+    expect(await runWorker({ ...x.base, workerId: 'w2', executor: sim })).toMatchObject({
+      succeeded: 1,
+    });
+    expect(sim.calls).toHaveLength(1);
+    const fx = await sideEffects(x.client, x.task.id, x.run.id);
+    expect(fx.replies).toHaveLength(1);
+    expect(fx.evidence).toHaveLength(1);
+  }, 60_000);
+
   it('rejects runs for unassigned tasks and approvals by non-owners', async () => {
     const x = await setup();
     const other = await x.client.createTask({ project: P, as: x.codex, title: 'Unassigned' });
