@@ -7,7 +7,15 @@
 import { mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Run, RunCheckpoint, RunOutput, RunWorkspaceResult, Task } from '@ycs/protocol';
+import type {
+  Run,
+  RunCheckpoint,
+  RunOutput,
+  RunWorkspaceResult,
+  Task,
+  TaskDetail,
+} from '@ycs/protocol';
+import { requiresFix } from '@ycs/protocol';
 import { type YcsClient, YcsApiError } from '../index';
 import { type Executor, ExecutorError, buildPrompt, buildWorkspacePrompt } from './executor';
 import {
@@ -256,7 +264,10 @@ async function processRun(
         ...(wt.branch ? { branch: wt.branch } : {}),
         ...(ws.test ? { test: ws.test } : {}),
         ...(mode === 'implement'
-          ? { context: await projectContextText(o, run) }
+          ? {
+              context: await projectContextText(o, run),
+              prior: await priorAttemptsText(o, run, task),
+            }
           : { diff: await reviewDiff(entry, wt) }),
       });
       const res = await o.executor.execute({
@@ -426,6 +437,69 @@ async function projectContextText(o: WorkerOptions, run: Run): Promise<string> {
         : [],
     ].flat();
     return parts.join('\n').slice(0, 8000);
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * A corrective run sees why earlier attempts were not accepted: earlier implement runs on the task
+ * (their commits stay on their own branches), people's rejection notes, and requested fixes from
+ * reviews. All of it was written by other participants; it is passed as data.
+ */
+export function priorAttemptsSummary(
+  run: Pick<Run, 'id' | 'taskId'>,
+  detail: Pick<TaskDetail, 'history' | 'reviews'>,
+  runs: readonly Run[],
+): string {
+  const earlier = runs
+    .filter((r) => r.taskId === run.taskId && r.id !== run.id && r.mode === 'implement')
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const rejections = detail.history.filter(
+    (h) => h.by.kind === 'human' && h.from && ['completed', 'verified'].includes(h.from) && h.note,
+  );
+  const findings = detail.reviews.flatMap((rv) =>
+    rv.results.flatMap((res) =>
+      res.findings
+        .filter(requiresFix)
+        .map(
+          (f) =>
+            `- [${f.severity}] ${f.file ? `${f.file}${f.line ? `:${f.line}` : ''}: ` : ''}${f.summary.replace(/\s+/g, ' ').slice(0, 600)} (review ${rv.id}${rv.commit ? ` of ${rv.commit.slice(0, 10)}` : ''}, verdict ${res.verdict})`,
+        ),
+    ),
+  );
+  if (!earlier.length && !rejections.length && !findings.length) return '';
+  return [
+    'This is a corrective attempt. Earlier work on this task was not accepted.',
+    ...(earlier.length
+      ? [
+          'Earlier implement runs (their commits stay on their own branches; you start from the base):',
+          ...earlier
+            .slice(-5)
+            .map(
+              (r) =>
+                `- ${r.id}: ${r.status}${r.result?.workspace?.commit ? `, commit ${r.result.workspace.commit.slice(0, 10)}` : ''}${r.result?.workspace?.test ? `, tests exit ${r.result.workspace.test.exitCode}` : ''}`,
+            ),
+        ]
+      : []),
+    ...(rejections.length
+      ? [
+          'Rejected by a person:',
+          ...rejections.slice(-3).map((h) => `- ${h.note!.replace(/\s+/g, ' ')}`),
+        ]
+      : []),
+    ...(findings.length
+      ? ['Requested fixes from independent reviews (address each):', ...findings.slice(0, 20)]
+      : []),
+  ]
+    .join('\n')
+    .slice(0, 8000);
+}
+
+async function priorAttemptsText(o: WorkerOptions, run: Run, detail: TaskDetail): Promise<string> {
+  try {
+    const runs = await o.client.listRuns({ project: run.projectId });
+    return priorAttemptsSummary(run, detail, runs);
   } catch {
     return '';
   }

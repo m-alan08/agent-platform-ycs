@@ -250,6 +250,89 @@ describe('implement runs', () => {
     expect(approval).toMatchObject({ approvedBy: { kind: 'human', id: x.human.id } });
   });
 
+  it('corrective cycle: a human rejects reviewed work, a new run sees the reason and findings; every attempt stays on record', async () => {
+    const x = await setup();
+    const first = await x.implement();
+    // A first attempt that passes its test but has a defect the reviewer finds.
+    const w1 = x.worker([{ ok: { writeFile: { path: 'src/math.js', content: MATH_FIXED } } }]);
+    expect(await runWorker(w1.opts)).toMatchObject({ succeeded: 1 });
+    const ws1 = (await x.client.getRun(first.id)).result!.workspace!;
+    const review = await x.client.createReview({
+      project: P,
+      as: x.human,
+      reviewer: x.reviewer,
+      taskId: x.task.id,
+      repository: REPO,
+      commit: ws1.commit!,
+      changedFiles: ws1.changedFiles,
+      requirements: 'Check the fix.',
+    });
+    const rw = x.worker(
+      [
+        {
+          ok: {
+            summary: 'Changes needed.',
+            review: {
+              verdict: 'request_changes',
+              findings: [
+                {
+                  severity: 'major',
+                  summary: 'float rounding loses a cent',
+                  file: 'src/math.js',
+                  line: 1,
+                },
+                { severity: 'nit', summary: 'rename variable' },
+              ],
+            },
+          },
+        },
+      ],
+      x.reviewer.id,
+    );
+    expect(await runWorker(rw.opts)).toMatchObject({ succeeded: 1 });
+
+    // The human rejects the completed task (what the dashboard's "Reject and send back" does).
+    expect((await x.client.getTask(x.task.id)).task.state).toBe('completed');
+    await x.client.updateTask(x.task.id, {
+      as: x.human,
+      state: 'in_progress',
+      note: 'Rejected by Alan: decimal-safe money required',
+    });
+
+    // Corrective run: same task, same agent, starts from the base on a new branch.
+    const second = await x.implement();
+    const w2 = x.worker([
+      { ok: { writeFile: { path: 'src/math.js', content: MATH_FIXED.replace('a + b', 'b + a') } } },
+    ]);
+    expect(await runWorker(w2.opts)).toMatchObject({ succeeded: 1 });
+    const prompt = w2.executor.calls[0]!.prompt;
+    expect(prompt).toContain('<prior-attempts>');
+    expect(prompt).toContain(first.id);
+    expect(prompt).toContain(ws1.commit!.slice(0, 10));
+    expect(prompt).toContain('Rejected by Alan: decimal-safe money required');
+    expect(prompt).toContain('[major] src/math.js:1: float rounding loses a cent');
+    expect(prompt).not.toContain('rename variable'); // suggestions are not requested fixes
+
+    // History is preserved: both implement runs, both branches and commits, the review and its result.
+    const ws2 = (await x.client.getRun(second.id)).result!.workspace!;
+    expect(ws2.commit).not.toBe(ws1.commit);
+    expect(ws2.branch).not.toBe(ws1.branch);
+    expect(g(x.repo, 'rev-parse', ws1.branch!)).toBe(ws1.commit);
+    const runs = (await x.client.listRuns({ project: P })).filter((r) => r.taskId === x.task.id);
+    expect(runs.map((r) => [r.mode, r.status]).sort()).toEqual([
+      ['implement', 'succeeded'],
+      ['implement', 'succeeded'],
+      ['review', 'succeeded'],
+    ]);
+    const detail = await x.client.getTask(x.task.id);
+    expect(detail.task.state).toBe('completed');
+    expect(detail.history.map((h) => h.to)).toEqual(
+      expect.arrayContaining(['in_progress', 'completed']),
+    );
+    expect(detail.history.filter((h) => h.to === 'completed')).toHaveLength(2);
+    expect((await x.client.getReview(review.id)).results).toHaveLength(1);
+  });
+
   it('rejects the whole change when a file outside the declared scope changed (nothing committed)', async () => {
     const x = await setup();
     const run = await x.implement();
@@ -607,9 +690,14 @@ describe('scope validation covers every changed file (security finding: truncati
   it('more changed files than the limit: refused even when all are in scope', async () => {
     const { captureAndCommit, MAX_CHANGED_FILES, workspaceProblem } =
       await import('../packages/client/src/runtime');
+    expect(MAX_CHANGED_FILES).toBe(2000);
     const { repo, wt } = await scratchRepo();
-    for (let i = 0; i <= MAX_CHANGED_FILES; i++) writeFileSync(join(repo, 'in', `f${i}`), '.');
-    const r = await captureAndCommit(wt, ['in/'], 'test');
+    for (let i = 0; i <= 20; i++) writeFileSync(join(repo, 'in', `f${i}`), '.');
+    expect(
+      (await captureAndCommit(wt, ['in/'], 'test', { maxChangedFiles: 21 })).commit,
+    ).toBeTruthy();
+    g(repo, 'reset', '-q', '--soft', wt.baseCommit);
+    const r = await captureAndCommit(wt, ['in/'], 'test', { maxChangedFiles: 20 });
     expect(r.commit).toBeUndefined();
     expect(r.scopeViolations).toEqual([]);
     expect(r.changeLimitExceeded).toBe(true);

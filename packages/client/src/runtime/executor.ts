@@ -136,7 +136,7 @@ export function buildPrompt(run: Run, task?: Pick<Task, 'title'>): string {
 export function buildWorkspacePrompt(
   run: Run,
   task: Pick<Task, 'title'> | undefined,
-  o: { branch?: string; test?: string; context?: string; diff?: string },
+  o: { branch?: string; test?: string; context?: string; diff?: string; prior?: string },
 ): string {
   const ws = run.workspace!;
   const rules =
@@ -166,6 +166,7 @@ export function buildWorkspacePrompt(
     'Workspace rules (also take precedence over the task text):',
     ...rules,
     ...(o.context ? ['', '<project-context>', o.context, '</project-context>'] : []),
+    ...(o.prior ? ['', '<prior-attempts>', o.prior, '</prior-attempts>'] : []),
     ...(o.diff ? ['', '<diff-under-review>', o.diff, '</diff-under-review>'] : []),
   ].join('\n');
 }

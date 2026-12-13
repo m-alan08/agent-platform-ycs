@@ -20,7 +20,7 @@ export type SimStep =
 /** Steps are consumed per attempt, in order; the last step repeats. */
 export class SimulatedExecutor implements Executor {
   readonly name = 'simulated';
-  calls: Array<{ runId: string; sessionId?: string }> = [];
+  calls: Array<{ runId: string; sessionId?: string; prompt: string }> = [];
   private i = 0;
   constructor(private steps: SimStep[] = [{ ok: {} }]) {}
 
@@ -29,6 +29,7 @@ export class SimulatedExecutor implements Executor {
     this.calls.push({
       runId: input.run.id,
       ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+      prompt: input.prompt,
     });
     const sessionId = input.sessionId ?? `sim-${input.run.id}`;
     input.onSession?.(sessionId);

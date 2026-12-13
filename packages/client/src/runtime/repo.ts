@@ -253,6 +253,7 @@ export async function captureAndCommit(
   wt: Worktree,
   scope: readonly string[],
   message: string,
+  o: { maxChangedFiles?: number } = {},
 ): Promise<Omit<RunWorkspaceResult, 'test' | 'conflicts' | 'mainCheckoutChanged' | 'evidenceIds'>> {
   await git(['add', '-A'], wt.dir);
   // Validate the complete list of staged paths: `git commit` commits all of them, so the scope check
@@ -265,7 +266,7 @@ export async function captureAndCommit(
     .filter(Boolean);
   const allViolations = allChanged.filter((f) => !inScope(f, scope));
   // Fail closed on an unreviewable change set, even when every path is in scope.
-  const changeLimitExceeded = allChanged.length > MAX_CHANGED_FILES;
+  const changeLimitExceeded = allChanged.length > (o.maxChangedFiles ?? MAX_CHANGED_FILES);
   const changedFiles = allChanged.slice(0, REPORT_MAX_FILES);
   const scopeViolations = allViolations.slice(0, REPORT_MAX_FILES);
   let commit: string | undefined;
