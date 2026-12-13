@@ -29,7 +29,7 @@ Owner: core (Claude Code) unless marked. Updated 2026-12-13.
 ## Dashboard (Phase 5)
 
 - [x] Agents: group by developer, project, repository, provider; live-only by default; send and assign on agent pages
-- [ ] Blockers column on Agents (blocked tasks per agent)
+- [x] Blockers column on Agents (blocked tasks per agent)
 - [ ] Onboarding page for new founders (login, register, hook setup), with live checks
 
 ## Fixed along the way

@@ -30,6 +30,16 @@ export default function AgentsPage() {
     api.listAgents(provider ? { provider } : {}),
   );
   const projects = useResource('projects', () => api.listProjects());
+  const blocked = useResource('tasks:blocked', () =>
+    api.listTasks({ state: 'blocked', limit: 200 }),
+  );
+  const blockedBy = new Map<string, Array<{ id: string; title: string; reason?: string }>>();
+  for (const t of blocked.data ?? [])
+    if (t.assignee?.kind === 'agent')
+      blockedBy.set(t.assignee.id, [
+        ...(blockedBy.get(t.assignee.id) ?? []),
+        { id: t.id, title: t.title, ...(t.blockedReason ? { reason: t.blockedReason } : {}) },
+      ]);
   const projectIds = useMemo(
     () =>
       [
@@ -137,6 +147,7 @@ export default function AgentsPage() {
                     'Status',
                     'Branch / worktree',
                     'Current task',
+                    'Blocked',
                     'Inbox',
                     'Latest test',
                     'Last heartbeat',
@@ -151,7 +162,7 @@ export default function AgentsPage() {
                 <tbody key={group || 'all'} className="divide-y divide-line border-b border-line">
                   {groupBy !== 'none' && (
                     <tr className="bg-raised/40">
-                      <th colSpan={8} className="px-3 py-1.5 text-xs font-medium">
+                      <th colSpan={9} className="px-3 py-1.5 text-xs font-medium">
                         {group}{' '}
                         <span className="font-normal text-faint">
                           · {members.length} agent{members.length === 1 ? '' : 's'} ·{' '}
@@ -201,6 +212,23 @@ export default function AgentsPage() {
                           {s?.currentTaskId ? (
                             <Link href={`/tasks?id=${s.currentTaskId}`}>
                               <Mono>{s.currentTaskId.slice(-8)}</Mono>
+                            </Link>
+                          ) : (
+                            <span className="text-faint">—</span>
+                          )}
+                        </td>
+                        <td className="px-3">
+                          {blockedBy.get(a.agent.id)?.length ? (
+                            <Link href={`/tasks?id=${blockedBy.get(a.agent.id)![0]!.id}`}>
+                              <Badge
+                                tone="bad"
+                                title={blockedBy
+                                  .get(a.agent.id)!
+                                  .map((b) => `${b.title}${b.reason ? `: ${b.reason}` : ''}`)
+                                  .join('\n')}
+                              >
+                                {blockedBy.get(a.agent.id)!.length} blocked
+                              </Badge>
                             </Link>
                           ) : (
                             <span className="text-faint">—</span>
