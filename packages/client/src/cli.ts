@@ -37,6 +37,7 @@ Messaging (inbox does NOT interrupt you; check it at checkpoints)
 Tasks & evidence
   ycs task create --title <t> [--desc <d>] [--assign <who>] [--depends <id,id>]
   ycs task update <id> [--state <state>] [--note <text>] [--blocked-reason <text>]
+  ycs task assign <id> --to <who> [--note <text>]   (omit --to to unassign)
   ycs task show <id>  |  ycs tasks [--mine]
   ycs test [--task <id>] -- <command...>   Run a test command; record its observed outcome
   ycs evidence --kind commit|file|url|note --ref <ref> --summary <s> [--task <id>]
@@ -420,8 +421,17 @@ async function main() {
         });
         return out(t, () => console.log(`${t.id} → ${t.state}`));
       }
+      if (sub === 'assign' && arg) {
+        const t = await client.assignTask(arg, {
+          as: await me(),
+          assignee: str('to') ? await resolveWho(str('to')!) : null,
+          ...(str('note') ? { note: str('note')! } : {}),
+          via: 'cli',
+        });
+        return out(t, () => console.log(`${t.id} → ${t.state}${t.assignee ? ` (${t.assignee.kind}:${t.assignee.id})` : ''}`));
+      }
       if (sub === 'show' && arg) return out(await client.getTask(arg));
-      return fail('usage: ycs task create|update <id>|show <id>');
+      return fail('usage: ycs task create|update <id>|assign <id>|show <id>');
     }
 
     case 'test': {

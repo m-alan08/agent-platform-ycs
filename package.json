@@ -22,12 +22,16 @@
     "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test",
     "check:commits": "node scripts/check-commit-range.mjs",
     "hooks:install": "git config core.hooksPath .githooks && echo 'Commit-message hook enabled (core.hooksPath=.githooks).'",
-    "check:deps": "node scripts/check-release-age.mjs && pnpm audit --prod=false"
+    "check:deps": "node scripts/check-release-age.mjs && pnpm audit --prod=false",
+    "test:e2e": "node tests/e2e/dashboard.e2e.mjs",
+    "seed:demo": "pnpm --filter @ycs/backend seed:demo",
+    "backend:demo": "YCS_DATA_MODE=demo pnpm --filter @ycs/backend start"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.0",
     "@types/node": "^22.19.0",
     "eslint": "^9.39.0",
+    "playwright-core": "~1.65.2",
     "prettier": "^3.10.2",
     "tsx": "^4.23.15",
     "typescript": "~5.9.3",
