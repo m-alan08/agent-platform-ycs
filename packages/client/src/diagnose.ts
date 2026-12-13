@@ -2,7 +2,9 @@
  * Connection diagnostics for a founder's machine (`ycs diagnose`). Each step reports ok / warn /
  * fail with a concrete hint. Credentials are only sent after the server is confirmed trusted.
  */
+import { execFileSync } from 'node:child_process';
 import { lookup } from 'node:dns/promises';
+import { dirname } from 'node:path';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { PROTOCOL_VERSION } from '@ycs/protocol';
 import { YcsClient } from './index';
@@ -248,6 +250,42 @@ export async function diagnose(i: DiagnoseInput): Promise<Check[]> {
         status: 'ok',
         detail: `${i.sessionFile} (0${mode.toString(8)})`,
       });
+    out.push(...sessionHygiene(i.sessionFile, i.apiUrl, holdsCredential));
+  }
+  return out;
+}
+
+/** Is the session file kept out of git, and does it belong to the server being checked? */
+export function sessionHygiene(file: string, apiUrl: string, holdsCredential: boolean): Check[] {
+  const out: Check[] = [];
+  let ignored: boolean | undefined;
+  try {
+    execFileSync('git', ['check-ignore', '-q', file], { cwd: dirname(file), stdio: 'ignore' });
+    ignored = true;
+  } catch (e) {
+    const status = (e as { status?: number }).status;
+    if (status === 1) ignored = false; // 128: not inside a git repository; nothing to check
+  }
+  if (ignored === false)
+    out.push({
+      step: 'session file in git',
+      status: holdsCredential ? 'fail' : 'warn',
+      detail: `${file} is not ignored by git${holdsCredential ? ' and holds a credential' : ''}`,
+      hint: 'Add ".ycs/" to .gitignore before your next commit; never commit or copy it between machines.',
+    });
+  else if (ignored) out.push({ step: 'session file in git', status: 'ok', detail: 'ignored' });
+  try {
+    const saved = (JSON.parse(readFileSync(file, 'utf8')) as { apiUrl?: string }).apiUrl;
+    const norm = (u: string) => u.replace(/\/+$/, '');
+    if (saved && norm(saved) !== norm(apiUrl))
+      out.push({
+        step: 'session server',
+        status: 'warn',
+        detail: `this worktree's agent was registered on ${saved}, but the CLI is talking to ${apiUrl}`,
+        hint: 'Register the agent on this server (ycs register --api <url> …) or point YCS_API_URL at the server the session belongs to.',
+      });
+  } catch {
+    /* unreadable or not JSON: the mode check above already reported the file */
   }
   return out;
 }

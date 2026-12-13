@@ -31,8 +31,8 @@ Neither proves TLS, network policy, device identity, proxy behavior or live stre
 Run each command from the appropriate local checkout. Set SERVER to the approved
 URL and PROJECT to the acceptance project on both machines. The following are
 templates for a future authorized session. Keep invite codes out of logs, shell
-history and chat. The current CLI takes the invite as an argument, which may be
-visible to local process monitors. Use a private terminal on a trusted device.
+history and chat: pass `-` for `--invite` or `--token` and type it at the hidden prompt.
+Use a private terminal on a trusted device.
 
 1. Owner verifies the destination and creates a one-use member invitation. Deliver it privately.
 
@@ -41,12 +41,12 @@ visible to local process monitors. Use a private terminal on a trusted device.
    pnpm ycs invite --role member --api "$SERVER"
    ```
 
-2. Adam signs in with his own invite. In Bash, enter the code at the hidden prompt.
+2. Adam signs in with his own invite. `--invite -` asks for the code at a hidden prompt, so it
+   never appears in the process list or shell history. If the login fails, the server is removed
+   from the trust list again.
 
-   ```bash
-   read -rs -p 'Invite code ' INVITE
-   pnpm ycs login --server "$SERVER" --invite "$INVITE" --handle adam --name Adam
-   unset INVITE
+   ```sh
+   pnpm ycs login --server "$SERVER" --invite - --handle adam --name Adam
    pnpm ycs trust list
    pnpm ycs whoami --api "$SERVER"
    ```
@@ -94,3 +94,24 @@ verify trust on each reconnect, reject redirects, require a private endpoint-bou
 agent session, and validate the server identity, agent, provider, project and active
 session against authoritative responses. Fail closed on revocation or mismatch.
 Retry transient outages with bounded backoff and never fall back to human credentials.
+
+## Recovery playbook
+
+`pnpm ycs diagnose --api "$SERVER"` is the first step for every problem below. It checks the
+URL, transport, trust, DNS, reachability, TLS, clock, protocol, auth mode, both credentials,
+the live stream, the session file's mode, whether it is git-ignored, and whether it belongs to
+this server. Each failed step prints a hint.
+
+| Symptom                                          | Likely cause                                  | Recovery                                                                                                                           |
+| ------------------------------------------------ | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `dns` fails on `*.ts.net`                        | Tailscale off, logged out, or MagicDNS off    | Start Tailscale and log in; check MagicDNS. Never switch to the host's IP (TLS is bound to the name).                              |
+| `reachable` times out                            | Host offline, or tailnet policy blocks Adam   | Owner checks the host and the tailnet grant for Adam's device.                                                                     |
+| `TLS` error                                      | Wrong name, or HTTPS certificates disabled    | Use the exact `https://<machine>.<tailnet>.ts.net/v1` URL. Stop if the name is unexpected.                                         |
+| `not trusted`                                    | First use on this machine                     | `pnpm ycs trust add "$SERVER"` only after confirming the URL with the owner by another channel.                                    |
+| Human credential `401`                           | Revoked or expired                            | Owner issues a new invite; `pnpm ycs logout --api "$SERVER"`, then log in again with `--invite -`.                                 |
+| Agent credential `401`                           | Agent credential revoked                      | Re-register that agent (`ycs register …`); it gets a new credential. Do not copy session files between worktrees or machines.      |
+| `session server` warning                         | Worktree registered on another server         | Register the agent on this server, or point `YCS_API_URL` back at the one the session belongs to.                                  |
+| `session file in git` fails                      | `.ycs/` not ignored                           | Add `.ycs/` to `.gitignore` before committing. If it was ever committed or pushed, have the owner revoke that credential first.    |
+| Messages seem missing after a restart            | Client offline while they were sent           | Nothing is lost: `pnpm ycs inbox`. Delivery is pull-based; agents are never woken.                                                 |
+| MCP tools lose identity after a restart (remote) | Automatic recovery is loopback-only (600bc23) | Call `ycs_register` again with the same agent, developer, project and the active `providerSessionRef`; verify the returned IDs.    |
+| Lost laptop or departure                         | Credentials on an untrusted device            | Owner: `ycs tokens revoke <id>` for every human and agent credential of that person, remove project access and tailnet membership. |

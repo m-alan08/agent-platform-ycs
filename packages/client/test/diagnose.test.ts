@@ -161,3 +161,29 @@ describe('ycs diagnose', () => {
     expect(b.reachable!.hint).toMatch(/HTTPS certificates enabled/);
   });
 });
+
+describe('session hygiene', () => {
+  it('fails when a credential-holding session file is not git-ignored; warns on a server mismatch', async () => {
+    const { sessionHygiene } = await import('../src/diagnose');
+    const { execFileSync } = await import('node:child_process');
+    const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const root = mkdtempSync(join(tmpdir(), 'ycs-hyg-'));
+    try {
+      execFileSync('git', ['init', '-q'], { cwd: root });
+      mkdirSync(join(root, '.ycs'));
+      const file = join(root, '.ycs', 'session.json');
+      writeFileSync(file, JSON.stringify({ apiUrl: 'http://127.0.0.1:4317/v1', token: 'x' }));
+      const before = sessionHygiene(file, 'https://ycs.example.ts.net/v1', true);
+      expect(before.find((c) => c.step === 'session file in git')?.status).toBe('fail');
+      expect(before.find((c) => c.step === 'session server')?.status).toBe('warn');
+      writeFileSync(join(root, '.gitignore'), '.ycs/\n');
+      const after = sessionHygiene(file, 'http://127.0.0.1:4317/v1/', true);
+      expect(after.find((c) => c.step === 'session file in git')?.status).toBe('ok');
+      expect(after.find((c) => c.step === 'session server')).toBeUndefined();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

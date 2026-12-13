@@ -481,6 +481,35 @@ async function claimAndReport(taskId: string, self: ActorRef) {
   return r;
 }
 
+/** A secret typed at a hidden prompt, or the first line of stdin when it is not a terminal. */
+async function readSecret(prompt: string): Promise<string> {
+  if (!process.stdin.isTTY) {
+    let data = '';
+    for await (const chunk of process.stdin) data += String(chunk);
+    return data.split(/\r?\n/)[0]!.trim();
+  }
+  process.stderr.write(prompt);
+  process.stdin.setRawMode(true);
+  process.stdin.resume();
+  return new Promise((resolve) => {
+    let v = '';
+    const onData = (b: Buffer) => {
+      for (const ch of b.toString('utf8')) {
+        if (ch === '\r' || ch === '\n') {
+          process.stdin.setRawMode(false);
+          process.stdin.pause();
+          process.stdin.off('data', onData);
+          process.stderr.write('\n');
+          return resolve(v.trim());
+        }
+        if (ch === '\u0003') process.exit(130);
+        v = ch === '\u007f' ? v.slice(0, -1) : v + ch;
+      }
+    };
+    process.stdin.on('data', onData);
+  });
+}
+
 /** --criteria "a;b;c" (or one per line) and/or repeated --criterion "a" → acceptanceCriteria. */
 const criteria = () => {
   const c = [
@@ -678,23 +707,46 @@ async function main() {
 
     case 'login': {
       const server = str('server') ?? str('api') ?? fail('missing --server https://<host>/v1');
-      // Typing the server here is the human's explicit decision to trust it (https only).
+      // Typing the server here is the human's explicit decision to trust it (https only). If the
+      // login then fails, a trust entry this command added is removed again.
+      const wasTrusted = isTrustedServer(server);
       trustServer(server);
-      let token = str('token');
+      const rollback = (msg: string): never => {
+        if (!wasTrusted) untrustServer(server);
+        return fail(`${msg}${wasTrusted ? '' : ` (${server} removed from the trust list again)`}`);
+      };
+      // "-" reads the secret from a hidden prompt (or the first line of stdin), so it never
+      // appears in the process list or shell history.
+      const secret = async (name: 'token' | 'invite') => {
+        const v = str(name);
+        return v === '-' ? readSecret(name === 'token' ? 'Credential: ' : 'Invite code: ') : v;
+      };
+      let token = await secret('token');
       let credentialId = '';
-      if (!token && str('invite')) {
-        const acc = await new YcsClient({ baseUrl: apiUrl }).acceptInvite({
-          code: str('invite')!,
-          handle: need('handle'),
-          displayName: str('name') ?? str('handle')!,
-        });
-        token = acc.token;
-        credentialId = acc.credentialId;
+      const invite = token ? undefined : await secret('invite');
+      if (!token && invite) {
+        try {
+          const acc = await new YcsClient({ baseUrl: apiUrl }).acceptInvite({
+            code: invite,
+            handle: need('handle'),
+            displayName: str('name') ?? str('handle')!,
+          });
+          token = acc.token;
+          credentialId = acc.credentialId;
+        } catch (e) {
+          rollback(`invite not accepted: ${(e as Error).message}`);
+        }
       }
-      if (!token) fail('provide --token <developer credential> or --invite <code> --handle <h>');
-      const meNow = await mkClient(token).me();
+      if (!token)
+        rollback('provide --token <credential|-> or --invite <code|-> --handle <h> ("-" prompts)');
+      let meNow: Awaited<ReturnType<YcsClient['me']>>;
+      try {
+        meNow = await mkClient(token).me();
+      } catch (e) {
+        return rollback(`login failed: ${(e as Error).message}`);
+      }
       if (meNow.auth !== 'required' || !meNow.developer || meNow.agent) {
-        fail('that server/credential is not a developer credential on a shared server');
+        rollback('that server/credential is not a developer credential on a shared server');
       }
       const c = loadCreds();
       c.servers[apiUrl] = {

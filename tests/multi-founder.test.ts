@@ -27,19 +27,28 @@ afterEach(async () => {
 function machine(name: string) {
   const home = join(dir, name, 'home');
   const sessionFile = join(dir, name, 'worktree', '.ycs', 'session.json');
+  const env = {
+    ...process.env,
+    HOME: home,
+    YCS_SESSION_FILE: sessionFile,
+    YCS_API_URL: '',
+    YCS_TOKEN: '',
+  };
   const ycs = async (...args: string[]) => {
-    const r = await run('node', [CLI, ...args], {
-      env: {
-        ...process.env,
-        HOME: home,
-        YCS_SESSION_FILE: sessionFile,
-        YCS_API_URL: '',
-        YCS_TOKEN: '',
-      },
-    }).catch((e: { stdout: string; stderr: string; code: number }) => e);
+    const r = await run('node', [CLI, ...args], { env }).catch(
+      (e: { stdout: string; stderr: string; code: number }) => e,
+    );
     return { out: r.stdout + r.stderr, code: (r as { code?: number }).code ?? 0 };
   };
-  return { ycs, home, sessionFile };
+  /** Same, with `input` on stdin (secrets passed as "-" never appear in argv). */
+  const ycsIn = (input: string, ...args: string[]) =>
+    new Promise<{ out: string; code: number }>((resolve) => {
+      const child = execFile('node', [CLI, ...args], { env }, (err, stdout, stderr) =>
+        resolve({ out: stdout + stderr, code: (err as { code?: number } | null)?.code ?? 0 }),
+      );
+      child.stdin!.end(input);
+    });
+  return { ycs, ycsIn, home, sessionFile };
 }
 
 describe('multi-founder pilot (isolated clients, one shared server)', () => {
@@ -85,12 +94,13 @@ describe('multi-founder pilot (isolated clients, one shared server)', () => {
     const inv = JSON.parse((await alan.ycs('invite', '--json')).out) as { code: string };
     expect(
       (
-        await bob.ycs(
+        await bob.ycsIn(
+          `${inv.code}\n`,
           'login',
           '--server',
           s.url,
           '--invite',
-          inv.code,
+          '-',
           '--handle',
           'bob',
           '--name',
@@ -197,6 +207,25 @@ describe('multi-founder pilot (isolated clients, one shared server)', () => {
       },
     }).catch((e: { stdout: string; stderr: string; code: number }) => e);
     expect(still.stdout + still.stderr).toMatch(/not a trusted server on this machine/);
+  });
+
+  it('a failed login does not leave the server trusted', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'ycs-mf-'));
+    const adam = machine('adam');
+    const r = await adam.ycsIn(
+      'not-a-real-invite\n',
+      'login',
+      '--server',
+      'https://ycs-host.invalid/v1',
+      '--invite',
+      '-',
+      '--handle',
+      'adam',
+    );
+    expect(r.code).not.toBe(0);
+    expect(r.out).toMatch(/removed from the trust list again/);
+    expect(r.out).not.toContain('not-a-real-invite');
+    expect((await adam.ycs('trust', 'list')).out).not.toContain('ycs-host.invalid');
   });
 
   it('never sends credentials over plain http to a remote host', () => {

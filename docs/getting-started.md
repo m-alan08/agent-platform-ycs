@@ -33,12 +33,15 @@ If your team runs a shared YCS server ([pilot.md](pilot.md)), you need no local 
 sends you a one-time invite code privately; then:
 
 ```sh
-pnpm ycs login --server https://<host>/v1 --invite <code> --handle <you> --name "<Your Name>"
+pnpm ycs login --server https://<host>/v1 --invite - --handle <you> --name "<Your Name>"
+                                # "-" asks for the code at a hidden prompt (not in argv or history)
 pnpm ycs whoami                 # confirms the server, your workspace and role
+pnpm ycs diagnose               # network, TLS, trust, credentials, session file; hints on failure
 ```
 
 Your developer credential is stored in `~/.config/ycs/credentials.json` (mode 0600). Never paste it into
-a chat or a message (YCS refuses messages that contain one). Projects are visible only after the owner
+a chat or a message (YCS refuses messages that contain one). Second-machine checklist and recovery
+playbook: [founder-onboarding.md](founder-onboarding.md). Projects are visible only after the owner
 or a member runs `pnpm ycs share --project <p> --with <you>`. For the dashboard, create a separate
 credential with `pnpm ycs tokens create --label dashboard` and paste it in Settings → Server.
 
