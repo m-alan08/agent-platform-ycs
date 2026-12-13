@@ -42,6 +42,16 @@ command = "pnpm"
 args = ["--filter", "@ycs/mcp", "dev"]
 ```
 
+For an isolated or nondefault backend, set its exact API URL in this
+project-scoped MCP server entry (for example, `env = { YCS_API_URL =
+"http://127.0.0.1:4317/v1" }`). Do not put an agent token in a committed
+project configuration. Use a worktree `.ycs/session.json` with mode 0600 or a
+session environment token. A genuine Codex CLI 0.177.1 test reached the wrong
+backend when the MCP entry omitted the scratch backend URL; explicitly setting
+that URL and a synthetic test credential in a disposable, uncommitted entry
+completed registration, agent listing, inbox retrieval, acknowledgment, and
+reply against the isolated backend.
+
 Add the snippet only to the project you intend to connect. The CLI's
 `codex mcp add` command writes user configuration, so this setup avoids it.
 Restart the provider session if its MCP tool list does not refresh.

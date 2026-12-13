@@ -5,6 +5,17 @@ import { agentCredential } from '@ycs/client/node';
 import { handleHook, type HookConfig, type HookInput } from './hook';
 import { hookOutput } from './output';
 
+type Stage = 'input' | 'credential' | 'config' | 'git' | 'backend';
+let stage: Stage = 'input';
+
+/** Fixed labels only: hook stderr must not echo credentials, URLs, or provider input. */
+function failureLabel(error: unknown): string {
+  const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+  const safeCode = typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,30}$/.test(code)
+    ? ` code=${code}` : '';
+  return `stage=${stage} type=${error instanceof Error ? error.name : 'unknown'}${safeCode}`;
+}
+
 async function main(): Promise<void> {
   const text = await new Promise<string>((resolve, reject) => {
     let value = '';
@@ -17,6 +28,7 @@ async function main(): Promise<void> {
     process.stdin.on('error', reject);
   });
   const input: HookInput = JSON.parse(text);
+  stage = 'credential';
   const env = process.env;
   const apiUrl = env.YCS_API_URL ?? DEFAULT_API_URL;
   if (!env.YCS_WORKTREE) throw new Error('YCS_WORKTREE is required');
@@ -27,6 +39,7 @@ async function main(): Promise<void> {
   });
   const session: { agentKey?: string; token?: string } = cred.session ?? {};
   const token = cred.token;
+  stage = 'config';
   const required = [
     'YCS_PROJECT',
     'YCS_REPOSITORY',
@@ -56,10 +69,12 @@ async function main(): Promise<void> {
     developerHandle: env.YCS_DEVELOPER_HANDLE!,
     origin: env.YCS_ORIGIN === 'test_client' ? 'test_client' : 'live',
   };
+  stage = 'git';
   const root = execFileSync('git', ['-C', config.worktree, 'rev-parse', '--show-toplevel'], {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'ignore'],
   }).trim();
+  stage = 'backend';
   const result = await handleHook(input, config, root, new YcsClient({ baseUrl: apiUrl, token }));
   if (result.additionalContext)
     console.log(JSON.stringify(hookOutput(input.hook_event_name, result.additionalContext)));
@@ -67,5 +82,5 @@ async function main(): Promise<void> {
 
 main().catch((error: unknown) => {
   // Hook failures never block the coding agent. Do not echo input or API details.
-  console.error(`YCS hook unavailable: ${error instanceof Error ? error.name : 'error'}`);
+  console.error(`YCS hook unavailable: ${failureLabel(error)}`);
 });
