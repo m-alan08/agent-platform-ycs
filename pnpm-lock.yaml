@@ -116,6 +116,18 @@ importers:
         specifier: workspace:*
         version: link:../protocol
 
+  packages/mcp:
+    dependencies:
+      '@ycs/client':
+        specifier: workspace:*
+        version: link:../client
+      '@ycs/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+
   packages/memory:
     dependencies:
       '@ycs/messaging':
