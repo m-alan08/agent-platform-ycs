@@ -110,6 +110,15 @@ importers:
         specifier: ^4.23.15
         version: 4.23.15
 
+  packages/collector:
+    dependencies:
+      '@ycs/client':
+        specifier: workspace:*
+        version: link:../client
+      '@ycs/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+
   packages/coordination:
     dependencies:
       '@ycs/protocol':
