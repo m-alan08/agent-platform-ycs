@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { YcsClient } from '@ycs/client';
 import { startServer } from '../../backend/test/helpers';
 import { handleHook, type HookConfig } from '../src/hook';
+import { hookOutput } from '../src/output';
 
 const id = (prefix: string) => `${prefix}_${'0'.repeat(26)}`;
 const roots: string[] = [];
@@ -185,4 +186,10 @@ it('registers and records lifecycle and file events against the real backend con
     await server.close();
     server.cleanup();
   }
+});
+
+it('uses the Claude-verified hook context envelope', () => {
+  expect(hookOutput('UserPromptSubmit', 'YCS pending')).toEqual({
+    hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: 'YCS pending' },
+  });
 });

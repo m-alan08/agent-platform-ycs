@@ -1,4 +1,7 @@
 import { YcsApiError, YcsClient } from '@ycs/client';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   AckMessageRequest,
   AssignTaskRequest,
@@ -24,18 +27,46 @@ import { z } from 'zod';
 
 export interface Transport {
   request(method: string, path: string, body?: unknown): Promise<unknown>;
+  setToken?(token: string): void;
+}
+
+function localAgentToken(baseUrl: string): string | undefined {
+  let root: string;
+  try {
+    root =
+      process.env.YCS_WORKTREE ??
+      execFileSync('git', ['rev-parse', '--show-toplevel'], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim();
+  } catch {
+    return undefined;
+  }
+  const file = process.env.YCS_SESSION_FILE ?? join(root, '.ycs', 'session.json');
+  if (!existsSync(file)) return undefined;
+  const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
+  if (!parsed || typeof parsed !== 'object') return undefined;
+  const session = parsed as { apiUrl?: unknown; token?: unknown };
+  if (session.apiUrl !== baseUrl || typeof session.token !== 'string') return undefined;
+  if (statSync(file).mode & 0o077) throw new Error('agent session file permissions must be 0600');
+  return session.token;
 }
 
 /** Adapter over the shared typed client; mockable at the request boundary. */
 export function clientTransport(baseUrl = process.env.YCS_API_URL): Transport {
-  if (baseUrl !== undefined) {
-    const url = new URL(baseUrl);
-    if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) {
-      throw new Error('YCS_API_URL must be a local HTTP URL');
-    }
+  const resolvedUrl = baseUrl ?? 'http://127.0.0.1:4317/v1';
+  const url = new URL(resolvedUrl);
+  if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) {
+    throw new Error('YCS_API_URL must be a local HTTP URL');
   }
-  const client = new YcsClient({ baseUrl });
-  return { request: (method, path, body) => client.request(method, path, body) };
+  const token = process.env.YCS_TOKEN ?? localAgentToken(resolvedUrl.replace(/\/$/, ''));
+  let client = new YcsClient({ baseUrl: resolvedUrl, token });
+  return {
+    request: (method, path, body) => client.request(method, path, body),
+    setToken: (next) => {
+      client = new YcsClient({ baseUrl: resolvedUrl, token: next });
+    },
+  };
 }
 
 type Identity = {
@@ -166,13 +197,15 @@ export class YcsTools {
             via: `mcp:${parsed.agent.provider}`,
           }),
         );
+        if (data.credential) this.transport.setToken?.(data.credential.token);
         this.identity = {
           agentId: data.agent.id,
           sessionId: data.session.id,
           projectId: data.project.id,
           provider: data.agent.provider,
         };
-        return data;
+        const { credential: _credential, ...safeData } = data;
+        return safeData;
       }
       case 'ycs_heartbeat': {
         const self = this.self();

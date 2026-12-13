@@ -1,6 +1,15 @@
 import { YcsApiError } from '@ycs/client';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { toolDefinitions, toolErrorMessage, YcsTools, type Transport } from '../src/service';
+import {
+  clientTransport,
+  toolDefinitions,
+  toolErrorMessage,
+  YcsTools,
+  type Transport,
+} from '../src/service';
 
 const id = (prefix: string) => `${prefix}_${'0'.repeat(26)}`;
 const registration = {
@@ -13,7 +22,7 @@ const registration = {
   developer: { handle: 'alan' },
   session: { project: 'agent-platform-ycs' },
 };
-function harness() {
+function harness(withCredential = false) {
   const request = vi.fn(async (method: string, path: string, _body?: unknown) => {
     if (path === '/agents/register')
       return {
@@ -53,10 +62,20 @@ function harness() {
           createdAt: '2026-12-12T00:00:00Z',
         },
         resumed: false,
+        ...(withCredential
+          ? {
+              credential: {
+                id: id('crd'),
+                token: 'ycs_a_synthetic_test_token_abcdefghijklmnopqrstuvwxyz',
+                projectScope: [id('prj')],
+              },
+            }
+          : {}),
       };
     return { ok: true };
   });
-  return { tools: new YcsTools({ request } as Transport), request };
+  const setToken = vi.fn();
+  return { tools: new YcsTools({ request, setToken } as Transport), request, setToken };
 }
 describe('YCS MCP tools', () => {
   it('rejects malformed registration before transport', async () => {
@@ -157,6 +176,48 @@ describe('YCS MCP tools', () => {
     expect(toolErrorMessage(new YcsApiError(409, 'invalid_transition', 'bad state'))).toContain(
       'invalid_transition: bad state',
     );
+  });
+
+  it('keeps issued credentials in process state and out of MCP results', async () => {
+    const { tools, setToken } = harness(true);
+    const result = await tools.call('ycs_register', { request: registration });
+    expect(setToken).toHaveBeenCalledWith('ycs_a_synthetic_test_token_abcdefghijklmnopqrstuvwxyz');
+    expect(JSON.stringify(result)).not.toContain('ycs_a_synthetic_test_token');
+  });
+  it('loads only a matching local agent session token and rejects remote destinations', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ycs-mcp-'));
+    const file = join(dir, 'session.json');
+    const local = 'http://127.0.0.1:4317/v1';
+    writeFileSync(
+      file,
+      JSON.stringify({
+        apiUrl: local,
+        token: 'ycs_a_synthetic_test_token_abcdefghijklmnopqrstuvwxyz',
+      }),
+      { mode: 0o600 },
+    );
+    const fetcher = vi.fn(
+      async (_url: string | URL, _init?: RequestInit) =>
+        new Response(JSON.stringify({ data: { ok: true } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    );
+    vi.stubEnv('YCS_SESSION_FILE', file);
+    vi.stubEnv('YCS_WORKTREE', dir);
+    vi.stubEnv('YCS_TOKEN', undefined);
+    vi.stubGlobal('fetch', fetcher);
+    try {
+      await clientTransport(local).request('GET', '/health');
+      expect(fetcher.mock.calls[0]?.[1]?.headers).toMatchObject({
+        Authorization: 'Bearer ycs_a_synthetic_test_token_abcdefghijklmnopqrstuvwxyz',
+      });
+      expect(() => clientTransport('https://unconfigured.example/v1')).toThrow('local HTTP URL');
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
   it('prevents MCP claims of observed evidence', async () => {
     const { tools } = harness();

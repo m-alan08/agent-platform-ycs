@@ -37,6 +37,12 @@ for `SessionStart`, `UserPromptSubmit`, `PostToolUse`, and `SessionEnd`.
 See the adapter READMEs for examples. These hooks run only after the provider
 loads and trusts the configuration. They do not interrupt or awaken idle agents.
 
+The collector can use an agent token from `YCS_TOKEN` or a mode-0600
+`<worktree>/.ycs/session.json` that matches the configured server, project,
+and provider. It does not read developer credentials or issue credentials.
+Remote shared-server credentials are pending a trusted-server configuration;
+this collector currently connects only to loopback HTTP.
+
 The installed Claude Code 2.1.346 supports the four events above in its
 [hook reference](https://code.claude.com/docs/en/hooks). Its
 `UserPromptSubmit` hook can add context before the model processes a prompt.
