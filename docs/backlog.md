@@ -28,15 +28,28 @@ Owner: core (Claude Code) unless marked. Updated 2026-12-13 05:55 UTC.
 - [x] Decisions linked to evidence (commits, tests), verified vs agent-reported support; rejected approaches first (c4257e7)
 - [x] Work claims: declared scope, related tasks, overlap notification, potential vs confirmed conflict (a72ffb5, protocol 1.3.0)
 - [x] Structured handoff (`ycs handoff`): done, remaining, failed approaches, commits and files from git; `ycs context --task` packs
-- [ ] MCP claim tools (Codex, tsk_01M9PYDTDJ…, assigned)
+- [ ] MCP claim tools (Codex): delivered, review requested changes (schema `id` defect, rvr_01M9QABRN0…); 1.4/1.5 tools (coordinate, transfer, summary) to add
 - [ ] Show the overlap warning at PostToolUse in the provider session itself (collector data exists)
-- [ ] Project summary: what changed, what is blocked, what awaits review (from records only)
+- [x] Coordination summary: who acts next and how, from records only (`ycs summary`, dashboard 'Who acts next'; d167050, c1627ad)
+
+## Managed execution runtime (protocol 1.5.0, docs/runtime.md)
+
+- [x] Durable runs: owner approval gate, leases with fencing tokens, heartbeats, checkpoints, bounded retries, limit pauses, cancellation, crash recovery
+- [x] Worker with keyed side effects; simulated, Claude headless and Codex exec executors; no YCS credentials or paid API keys reach providers
+- [x] Delegations to `--managed` agents request runs; runs in the summary; dashboard Runs page
+- [x] Live with Claude: execution, SIGKILL recovery with session resume, duplicate delegation
+- [ ] Live with Codex: blocked on the account usage limit (run_01M9QB7KPG… paused, thread checkpointed)
+- [ ] Codex → Claude delegation from a real Codex instance
+- [ ] **Decision needed (founders):** use of personal Claude Code subscription logins for managed runs (docs/runtime.md, "Provider policy")
+- [ ] Repository-changing runs: worktree per run, uncertain-side-effect reconciliation for commits and pushes (Atlas outbox pattern)
+- [ ] Codex review of the codex-exec executor (requested, msg_01M9QBAR7V…)
 
 ## Dashboard (Phase 5)
 
 - [x] Agents: group by developer, project, repository, provider; live-only by default; send and assign on agent pages
 - [x] Blockers column on Agents (blocked tasks per agent)
 - [x] Overview orders attention urgent-first; Overlaps tile (confirmed / potential); task ownership, declared scope and related work (d0dd655)
+- [x] Runs page (approve, resume, cancel for owners) and 'Who acts next' panel
 - [ ] Onboarding page for new founders (login, register, hook setup), with live checks (CLI `ycs diagnose` exists)
 
 ## Fixed along the way
