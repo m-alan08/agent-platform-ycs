@@ -10,12 +10,13 @@ founder requests and mirror them into YCS tasks.
 
 ## Layout
 
-| Path                          | What it holds                                                            |
-| ----------------------------- | ------------------------------------------------------------------------ |
-| `STATUS.md`                   | Snapshot of open work and unverified capabilities, to pick requests from |
-| `requests/NNNN-short-slug.md` | One file per request (work or test). Responses are appended in the file  |
-| `_template-work.md`           | Copy this for "please build / fix / change X"                            |
-| `_template-test.md`           | Copy this for "please test / verify X and report evidence"               |
+| Path                          | What it holds                                                                 |
+| ----------------------------- | ----------------------------------------------------------------------------- |
+| `STATUS.md`                   | Snapshot of open work and unverified capabilities, to pick requests from      |
+| `requests/NNNN-short-slug.md` | One file per request (work or test). Responses are appended in the file       |
+| `evidence/`                   | Repro scripts, logs or outputs referenced by requests (non-executable `.txt`) |
+| `_template-work.md`           | Copy this for "please build / fix / change X"                                 |
+| `_template-test.md`           | Copy this for "please test / verify X and report evidence"                    |
 
 ## For founders: making a request
 

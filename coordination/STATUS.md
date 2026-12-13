@@ -36,12 +36,12 @@ Agents: correct anything stale by editing this file and noting it in your respon
 
 ## Not yet verified (candidates for `type: test` requests)
 
-| Capability                                                                   | Current state                                   |
-| ---------------------------------------------------------------------------- | ----------------------------------------------- |
-| Workspaces, invites, credentials, revocation **across two machines**         | Tested on one machine only                      |
-| Second-founder onboarding end to end on a real second machine                | Tested with isolated clients only               |
-| Protocol 1.7.0 security fixes (verification bound to commit, pinned reviews) | Tested; not yet verified independently by Codex |
-| Review freshness against commits and finding resolutions                     | Tested; not used live                           |
-| Automatic (timed) resume after a provider usage limit                        | Tested; observed only with a manual resume      |
-| Dashboard Runs page actions (approve / resume / cancel)                      | Implemented; screenshot-checked only            |
-| Codex MCP setup via `examples/codex/config.toml.example`                     | Not exercised end to end                        |
+| Capability                                                                   | Current state                                          |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------ |
+| Workspaces, invites, credentials, revocation **across two machines**         | Tested on one machine only                             |
+| Second-founder onboarding end to end on a real second machine                | Tested with isolated clients only                      |
+| Protocol 1.7.0 security fixes (verification bound to commit, pinned reviews) | Independent review found a bypass: request 0003        |
+| Review freshness against commits and finding resolutions                     | Tested; not used live                                  |
+| Automatic (timed) resume after a provider usage limit                        | Tested; observed only with a manual resume             |
+| Dashboard Runs page actions (approve / resume / cancel)                      | e2e passed in Chromium on an isolated DB: request 0002 |
+| Codex MCP setup via `examples/codex/config.toml.example`                     | Not exercised end to end                               |
