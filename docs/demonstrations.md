@@ -101,3 +101,67 @@ Findings from this run, reported to the MCP owner:
 - The MCP server keeps its identity in memory. A new MCP process needs `ycs_register` again, even
   with `YCS_SESSION_FILE` set. The first acknowledgement attempt failed that way and changed
   nothing.
+
+## 5. Repository-aware engineering workflow (Claude implements, Codex reviews)
+
+**Date:** 2026-12-13, 10:41 to 10:46 UTC. Live backend (protocol 1.6.0), real providers on the
+founder's own logins (internal test, founder-approved). Disposable local repository
+`order-pricing`: a pricing module with a failing test for bug #12 (fractional cents).
+
+**Setup:**
+
+- The owner added the repository at a terminal (`ycs repo allow order-pricing … --test
+unit="node --test"`).
+- YCS project `order-pricing` (prj_01M9QF9R2EMRQ7ZYK6Y05FF7GA), with the convention decision
+  dcn_01M9QFQY82K57XVG18AVK3NW5N: "Money is integer cents; round half up".
+- Task tsk_01M9QFR2YEQC750KW4PS8FJDDT, assigned to the managed Claude agent. Its acceptance
+  criteria were entered with "|" instead of the CLI's ";" separator, so they are stored as a
+  single criterion. That was an operator error.
+
+| #   | Step                            | Evidence                                                                                                                                                                                                                                                                                      |
+| --- | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Task created through YCS        | tsk_01M9QFR2YEQC750KW4PS8FJDDT                                                                                                                                                                                                                                                                |
+| 2   | Project context retrieved       | The worker put the convention decision into the prompt (`<project-context>`). Claude's summary cites "the project rule to round once at the end of each step".                                                                                                                                |
+| 3   | Scope declared                  | `src/pricing.js, test/pricing.test.js` on the run. No overlaps.                                                                                                                                                                                                                               |
+| 4   | Worktree provisioned            | `~/.local/share/ycs/worktrees/order-pricing/<run>`, branch `ycs/run_…` from `main` @ 06995e0                                                                                                                                                                                                  |
+| 5   | Assigned to a real coding agent | Managed Claude (`claude -p`, file tools only, `--restricted`)                                                                                                                                                                                                                                 |
+| 6   | Code modified                   | Commit 2444e93 by the worker: `Math.round` on the tax, plus a new half-cent test. Only the two in-scope files changed. `main` and the owner's checkout were untouched (`git status` clean), and nothing was pushed.                                                                           |
+| 7   | Tests executed                  | By the worker, sandboxed: `node --test`, exit 0, 3 passed, 0 failed                                                                                                                                                                                                                           |
+| 8   | Completion evidence             | Observed: evd_01M9QG3Q2XR799A3M2DHFZD75Q (run), evd_01M9QG3Q2ZBG4C2RYV2A3KRYW5 (commit 2444e93), evd_01M9QG3Q30HMRYCMCFVP5EHXCY (test run). The task moved to `completed`.                                                                                                                    |
+| 9   | Independent review requested    | rvw_01M9QG42R5SZS6QH414D11HGCC (owner → managed Codex) automatically requested review run run_01M9QG42R77HM7J113RQ9QMZFX, in a detached read-only worktree, which was removed afterwards                                                                                                      |
+| 10  | Review findings returned        | **request_changes**, 1 major: "Floating-point multiplication can round an exact half-cent down … 200-cent subtotal and taxRate 0.0725: tax evaluates to 14.499999999999998, so orderTotal returns 214 instead of 215". **Independently reproduced** with `node -e`: `14.499999999999998 214`. |
+| 11  | Human approval requested        | `ycs summary --mine` lists "[Not verified] … completed but not verified … who: @alan (you)". It is left to the founder: the review requests changes, so approving now would be the founder's informed override.                                                                               |
+
+**Defect found by the first attempt and fixed:**
+
+- **What happened:** the first implement run (run_01M9QFX56JN5S8Y42NMWAVVZVD) produced a correct
+  change (commit 91043c6), but the sandboxed test run failed with `EPERM uv_cwd`.
+- **Cause:** the default worktree root sits inside `~/.local/share/ycs`, which the sandbox
+  profile denied reading.
+- **What the system did:** the worker reported the failure as observed and blocked the task. It
+  did not trust the agent's "completed".
+- **Fix:** 360713b, with a regression test that reproduces the layout. Re-testing commit 91043c6
+  under the fixed sandbox gave 3 passed.
+- **Second run:** run_01M9QG346C8DBY4SXZTFX7CNK7 then ran the whole pipeline cleanly. Both
+  attempts stay on record.
+
+**Dashboard:**
+
+- The task detail shows both implement runs and the review run, with their scope, observed
+  branch, commit, files, sandboxed test result, diff and test output, plus the reviewer's finding.
+- A Workflow timeline labels each record as Automated, Agent assertion, Observed evidence or
+  Human decision. It was screenshot-checked, with no page errors.
+- **Known imprecision:** task state changes the worker makes from its own observations (for
+  example "blocked: tests failed") are labelled "Agent assertion", because the worker acts with
+  the agent's credential.
+
+**Usage:** two Claude runs and one Codex run, on the founder's plans. No API keys and no paid
+services.
+
+**Reproduce:**
+
+1. `ycs repo allow <name> <path> --test unit="node --test"` (at a terminal).
+2. `ycs run create --implement --repository <name> --scope … --test unit --task … --agent …`.
+3. `ycs worker --executor claude --once`.
+4. `ycs review request --repository <name> --commit <sha> --to <managed reviewer>`.
+5. `ycs worker --executor codex --once` (with the reviewer's session file).
