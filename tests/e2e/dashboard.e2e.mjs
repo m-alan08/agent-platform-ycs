@@ -16,6 +16,7 @@ const pages = [
   '/projects',
   '/memory',
   '/reviews',
+  '/runs',
   '/settings',
 ];
 const failures = [];
