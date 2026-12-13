@@ -25,6 +25,7 @@ import {
   formatTaskPack,
 } from './index';
 import { diagnose } from './diagnose';
+import { formatSummary } from './summary';
 import { isTrustedServer, listTrustedServers, trustServer, untrustServer } from './node';
 import type { LocalSession, UserCredentials } from './session';
 import { parseTestOutput } from './cli-parse';
@@ -70,6 +71,7 @@ Tasks & evidence
   ycs task start --title <t> --intent <text> --paths a/,b.ts [--depends tsk_..]
                                         Self-initiated work: check related, own it, claim scope
   ycs task claim <id> --intent <text> --paths a/,b.ts   Declare scope (warns on overlap)
+  ycs summary [--mine] [--task <id>]   What needs action, who should act and how (records only)
   ycs task release <id> [--note <text>] Release your claim
   ycs task coordinate <id> --with <taskId> --note <text>   Record an agreed split (silences repeat overlap warnings)
   ycs task request <id> --reason <text> Ask the owner to hand the task over (changes nothing by itself)
@@ -877,6 +879,20 @@ async function main() {
         const names = await nameMap();
         for (const m of filtered) printMessage(m, names);
       });
+    }
+
+    case 'summary': {
+      // What needs action, who should act and how: deterministic, from records.
+      const self = str('as-human') || loadSession() ? await me() : undefined;
+      if (o.mine && !self) fail('--mine needs a registered session or --as-human');
+      const r = await client.summary({
+        project: project(),
+        ...(o.mine && self ? { for: `${self.kind}:${self.id}` } : {}),
+        ...(str('task') ? { task: str('task')! } : {}),
+      });
+      return out(r, async () =>
+        console.log(formatSummary(r, await nameMap(), { ...(self ? { me: self } : {}) })),
+      );
     }
 
     case 'claims': {

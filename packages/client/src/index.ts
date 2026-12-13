@@ -39,6 +39,7 @@ import type {
   RegisterAgentResponse,
   Repository,
   ReviewDetail,
+  CoordinationSummary,
   ReviewRequest,
   ReviewResult,
   SendMessageRequest,
@@ -333,6 +334,8 @@ export class YcsClient {
     this.request<ReviewRequest>('POST', '/reviews', body);
   listReviews = (q: { project?: string; status?: string } = {}) =>
     this.request<ReviewDetail[]>('GET', `/reviews${qs(q)}`);
+  summary = (q: { project: string; for?: string; task?: string }) =>
+    this.request<CoordinationSummary>('GET', `/summary${qs(q)}`);
   getReview = (reviewId: string) => this.request<ReviewDetail>('GET', `/reviews/${enc(reviewId)}`);
   submitReviewResult = (reviewId: string, body: SubmitReviewResultRequest) =>
     this.request<ReviewResult>('POST', `/reviews/${enc(reviewId)}/results`, body);
@@ -353,3 +356,5 @@ export class YcsClient {
 export * from './session';
 export * from './brief';
 export * from './memory';
+
+export * from './summary';

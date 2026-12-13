@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { buildSummary } from './services/summary';
 import {
   claimTask,
   coordinateClaim,
@@ -407,6 +408,7 @@ export function createApp(opts: AppOptions) {
   route('GET', '/decisions', ({ query }) =>
     listDecisions(ctx, { ...query, projectId: pid(query) }),
   );
+  route('GET', '/summary', ({ query }) => buildSummary(ctx, query));
   route('GET', '/coordination', ({ query }) => {
     const p = pid(query);
     return p
