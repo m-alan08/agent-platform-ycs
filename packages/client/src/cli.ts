@@ -17,7 +17,13 @@ import type {
   TestOutcome,
 } from '@ycs/protocol';
 import { findSecrets, ulid } from '@ycs/protocol';
-import { DEFAULT_API_URL, YcsApiError, YcsClient, formatContextBrief } from './index';
+import {
+  DEFAULT_API_URL,
+  YcsApiError,
+  YcsClient,
+  formatContextBrief,
+  formatTaskPack,
+} from './index';
 import { isTrustedServer, listTrustedServers, trustServer, untrustServer } from './node';
 import type { LocalSession, UserCredentials } from './session';
 import { parseTestOutput } from './cli-parse';
@@ -66,6 +72,11 @@ Tasks & evidence
   ycs task related [--title <t>] [--paths a/,b.ts]       Open tasks that look related
   ycs task depend <id> --on tsk_a,tsk_b Declare dependencies
   ycs claims [--all]                    Active claims in the project
+  ycs context --task <id>               Everything needed to pick up a task (provenance-labelled)
+  ycs evidence commit [sha] [--task <id>]   Record a commit read from git (observed)
+  ycs decide --kind <k> --title <t> --body <b> [--task <id>] [--evidence evd_..] [--commit HEAD|<sha>]
+  ycs handoff <taskId> --progress <p> --next <n> [--done "a;b"] [--remaining "a;b"]
+              [--issues "a;b"] [--failed "a;b"] [--to <who>] [--evidence ..] [--commit HEAD|<sha>]
   ycs task done <id> --summary <text> [--evidence commit:<sha>,file:<path>,url:<u>]
                 [--review-by <who> [--requirements <text>] [--base origin/main]]
                                         Structured completion report (+ independent review request)
@@ -128,6 +139,14 @@ const { values: o, positionals: pos } = parseArgs({
     'review-by': { type: 'string' },
     evidence: { type: 'string' },
     intent: { type: 'string' },
+    supersedes: { type: 'string' },
+    tags: { type: 'string' },
+    next: { type: 'string' },
+    failed: { type: 'string' },
+    issues: { type: 'string' },
+    remaining: { type: 'string' },
+    done: { type: 'string' },
+    progress: { type: 'string' },
     paths: { type: 'string' },
     label: { type: 'string' },
     revoke: { type: 'boolean' },
@@ -317,6 +336,36 @@ async function nameMap() {
     ...devs.map((d) => [d.id, `@${d.handle}`] as [string, string]),
   ]);
 }
+
+/**
+ * Record a commit as *observed* evidence: the CLI reads it from the local git repository itself
+ * (like `ycs test` runs the command itself). Proves the commit exists with these files, not that
+ * it is correct.
+ */
+async function commitEvidence(ref: string | undefined, taskId: string | undefined, self: ActorRef) {
+  const sha = git('rev-parse', '--verify', `${ref ?? 'HEAD'}^{commit}`);
+  if (!sha) fail(`not a commit in this repository: ${ref ?? 'HEAD'}`);
+  const subject = git('show', '-s', '--format=%s', sha) ?? '';
+  const files = (git('show', '--name-only', '--format=', sha) ?? '').split('\n').filter(Boolean);
+  const summary =
+    `${subject} (${files.length} file${files.length === 1 ? '' : 's'}: ${files.slice(0, 4).join(', ')}` +
+    `${files.length > 4 ? ` +${files.length - 4}` : ''})`;
+  return client.recordEvidence({
+    project: project(),
+    as: self,
+    kind: 'commit',
+    ref: sha,
+    summary: summary.slice(0, 280),
+    source: 'observed',
+    ...(taskId ? { taskId } : {}),
+    via: 'cli:git',
+  });
+}
+const listArg = (k: string) =>
+  (str(k) ?? '')
+    .split(';')
+    .map((x) => x.trim())
+    .filter(Boolean);
 
 const pathList = () =>
   (str('paths') ?? '')
@@ -621,6 +670,22 @@ async function main() {
     }
 
     case 'context': {
+      if (str('task')) {
+        // Everything needed to pick up one task, bounded and provenance-labelled.
+        const detail = await client.getTask(str('task')!);
+        const [decisions, evidence, names] = await Promise.all([
+          client.listDecisions({ project: detail.task.projectId }),
+          client.listEvidence({ project: detail.task.projectId }),
+          nameMap(),
+        ]);
+        const text = formatTaskPack(
+          detail,
+          decisions,
+          evidence,
+          (r) => names.get(r.id) ?? `${r.kind}:${r.id}`,
+        );
+        return out({ detail, decisions }, () => console.log(text));
+      }
       if (o.brief) {
         // For SessionStart hooks: bounded titles and counts only; silent on any failure.
         const s = loadSession();
@@ -1028,6 +1093,14 @@ async function main() {
     }
 
     case 'evidence': {
+      if (sub === 'commit') {
+        const e = await commitEvidence(arg, str('task'), await me());
+        return out(e, () =>
+          console.log(
+            `Recorded ${e.id} (commit ${e.ref.slice(0, 10)}, observed from git): ${e.summary}`,
+          ),
+        );
+      }
       const e = await client.recordEvidence({
         project: project(),
         as: await me(),
@@ -1086,15 +1159,64 @@ async function main() {
     }
 
     case 'decide': {
+      const self = await me();
+      const evidenceIds = (str('evidence') ?? '').split(',').filter(Boolean);
+      if (str('commit') !== undefined)
+        evidenceIds.push((await commitEvidence(str('commit') || undefined, str('task'), self)).id);
       const d = await client.recordDecision({
         project: project(),
-        as: await me(),
+        as: self,
         kind: need('kind') as 'architecture',
         title: need('title'),
         body: need('body'),
+        ...(str('task') ? { taskId: str('task')! } : {}),
+        ...(str('tags') ? { tags: str('tags')!.split(',').filter(Boolean) } : {}),
+        ...(str('supersedes') ? { supersedes: str('supersedes')! } : {}),
+        evidenceIds,
         via: 'cli',
       });
-      return out(d, () => console.log(`Recorded ${d.kind}: ${d.title} (${d.id})`));
+      return out(d, () =>
+        console.log(
+          `Recorded ${d.kind}: ${d.title} (${d.id})${evidenceIds.length ? `; evidence ${evidenceIds.join(', ')}` : '; no evidence linked'}`,
+        ),
+      );
+    }
+
+    case 'handoff': {
+      // Structured handoff; branch, HEAD and changed files default from git.
+      if (!arg && !sub)
+        fail(
+          'usage: ycs handoff <taskId> --progress … --next … [--done "a;b"] [--remaining "a;b"] [--issues "a;b"] [--failed "a;b"] [--to who] [--evidence evd_a,evd_b] [--commit]',
+        );
+      const taskId = sub!;
+      const self = await me();
+      const evidenceIds = (str('evidence') ?? '').split(',').filter(Boolean);
+      if (str('commit') !== undefined)
+        evidenceIds.push((await commitEvidence(str('commit') || undefined, taskId, self)).id);
+      const branch = gitBranch();
+      const head = git('rev-parse', 'HEAD');
+      const files = str('files') ? str('files')!.split(',') : changedFiles(str('base'));
+      const h = await client.createHandoff({
+        as: self,
+        taskId,
+        ...(str('to') ? { to: await resolveWho(str('to')!) } : {}),
+        progress: need('progress'),
+        nextAction: need('next'),
+        completedSteps: listArg('done'),
+        remainingWork: listArg('remaining'),
+        knownIssues: listArg('issues'),
+        failedApproaches: listArg('failed'),
+        relevantFiles: files.slice(0, 200),
+        ...(branch ? { branch } : {}),
+        ...(head ? { commit: head } : {}),
+        evidenceIds,
+        via: 'cli',
+      });
+      return out(h, () =>
+        console.log(
+          `Handoff ${h.id} for ${taskId}${h.to ? ' (task reassigned and recipient notified)' : ''}: ${h.relevantFiles.length} file(s), ${evidenceIds.length} evidence item(s)`,
+        ),
+      );
     }
 
     default:
