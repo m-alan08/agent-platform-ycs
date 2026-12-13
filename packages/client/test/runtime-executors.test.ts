@@ -87,7 +87,11 @@ describe('executor safety', () => {
       YCS_TOKEN: 'secret',
       YCS_API_URL: 'x',
       YCS_SESSION_FILE: 'f',
+      ANTHROPIC_API_KEY: 'paid',
+      OPENAI_API_KEY: 'paid',
+      CODEX_API_KEY: 'paid',
     });
+    // No YCS credentials, and never a paid API key: runs use the subscription login only.
     expect(env).toEqual({ PATH: '/bin', HOME: '/h' });
   });
 

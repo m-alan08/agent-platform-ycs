@@ -78,6 +78,17 @@ describe('managed runs', () => {
       leaseSeconds: 60,
       checkpoint: { providerSessionId: 'sess-1', step: 1 },
     });
+    // A lapsed lease that nobody reclaimed can still be renewed by its holder (token unchanged).
+    advance(61_000);
+    expect(
+      (
+        await s.call('POST', `/runs/${a.id}/heartbeat`, {
+          as: claude,
+          leaseToken: a.lease!.token,
+          leaseSeconds: 60,
+        })
+      ).status,
+    ).toBe(200);
     advance(61_000);
     const b = (await claim('worker-B'))!;
     expect(b).toMatchObject({ id: a.id, attempts: 2, checkpoint: { providerSessionId: 'sess-1' } });

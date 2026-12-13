@@ -154,6 +154,14 @@ async function processRun(
       // A missed plain heartbeat is retried at the next interval; the lease has slack for it.
     }
   };
+  // Stopping the worker (Ctrl-C, SIGTERM) stops the provider too. The run is left to lease expiry,
+  // like a crash, and the next worker resumes the checkpointed provider session.
+  let stopping = false;
+  const onStop = () => {
+    stopping = true;
+    ac.abort();
+  };
+  o.signal?.addEventListener('abort', onStop, { once: true });
   const timer = setInterval(() => void beat(), (leaseSeconds * 1000) / 3);
   timer.unref?.();
   const phase = async (p: WorkerPhase) => {
@@ -210,6 +218,10 @@ async function processRun(
     return 'succeeded';
   } catch (e) {
     if (e instanceof SimulatedCrash) throw e;
+    if (stopping) {
+      log(`${run.id}: worker stopping; the run resumes elsewhere after its lease expires`);
+      return 'abandoned';
+    }
     if (lost || isLeaseLost(e)) {
       log(`${run.id}: lease lost; another worker owns it now`);
       return 'leaseLost';
@@ -252,6 +264,7 @@ async function processRun(
     }
   } finally {
     clearInterval(timer);
+    o.signal?.removeEventListener('abort', onStop);
   }
 }
 

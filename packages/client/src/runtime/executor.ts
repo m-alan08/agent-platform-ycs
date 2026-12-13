@@ -159,10 +159,22 @@ export function parseOutput(raw: unknown): RunOutput {
   return r.data;
 }
 
-/** Environment for provider subprocesses: never pass YCS credentials or configuration through. */
+/**
+ * Paid API credentials: a provider CLI that finds one may bill the API instead of the developer's
+ * subscription login. Managed runs never use paid inference, so these are not passed through.
+ */
+const PAID_API_KEYS = new Set([
+  'ANTHROPIC_API_KEY',
+  'ANTHROPIC_AUTH_TOKEN',
+  'OPENAI_API_KEY',
+  'CODEX_API_KEY',
+]);
+
+/** Environment for provider subprocesses: no YCS credentials or configuration, no paid API keys. */
 export function providerEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
-  for (const [k, v] of Object.entries(base)) if (!/^YCS_/.test(k)) env[k] = v;
+  for (const [k, v] of Object.entries(base))
+    if (!/^YCS_/.test(k) && !PAID_API_KEYS.has(k)) env[k] = v;
   return env;
 }
 

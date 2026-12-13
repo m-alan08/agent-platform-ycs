@@ -396,8 +396,9 @@ export function claimRun(ctx: Ctx, input: unknown): { run: Run | null } {
 function held(ctx: Ctx, id: string, as: { id: string }, token: string): Run {
   const r = getRunRecord(ctx, id);
   if (r.agent.id !== as.id) throw forbidden('this run belongs to another agent');
-  if (r.status !== 'running' || r.lease?.token !== token || r.lease.expiresAt < iso(ctx))
-    throw leaseLost();
+  // The token alone fences: a reclaim always issues a new one. A holder whose lease lapsed but was
+  // not reclaimed (e.g. the machine slept) may continue instead of redoing the work elsewhere.
+  if (r.status !== 'running' || r.lease?.token !== token) throw leaseLost();
   return r;
 }
 

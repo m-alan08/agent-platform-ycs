@@ -80,9 +80,13 @@ describe('worker process crash', () => {
     child = spawn(process.execPath, args, { env: env([{ hangMs: 60_000 }]), stdio: 'ignore' });
     for (let i = 0; i < 300 && (await client.getRun(r.id)).status !== 'running'; i++)
       await new Promise((res) => setTimeout(res, 20));
-    expect((await client.getRun(r.id)).lease?.workerId).toMatch(/:\d+$/);
-    child.kill('SIGKILL');
-    await new Promise((res) => child!.once('exit', res));
+    // Kill the worker itself (the pid it registered in the lease), not just the bin launcher.
+    const workerPid = Number((await client.getRun(r.id)).lease!.workerId.split(':').pop());
+    expect(workerPid).toBeGreaterThan(0);
+    expect(workerPid).not.toBe(child.pid);
+    process.kill(workerPid, 'SIGKILL');
+    await new Promise((res) => child!.once('exit', res)); // the launcher follows its child
+    expect(() => process.kill(workerPid, 0)).toThrow(); // really gone
 
     // Worker 2 can only take over after the lease expires (server clock).
     t += 11_000;
@@ -182,5 +186,72 @@ describe('worker process crash', () => {
       ),
     );
     expect(by.size).toBeGreaterThan(1);
+  }, 60_000);
+
+  it('stopping the launcher (SIGTERM) stops the worker and its provider; the run resumes elsewhere', async () => {
+    let t = Date.parse('2026-12-14T11:00:00Z');
+    s = await startServer(undefined, () => new Date(t));
+    const ids = await bootstrap(s);
+    const client = new YcsClient({ baseUrl: s.url });
+    dir = mkdtempSync(join(tmpdir(), 'ycs-term-'));
+    const sessionFile = join(dir, 'session.json');
+    writeFileSync(
+      sessionFile,
+      JSON.stringify({
+        apiUrl: s.url,
+        project: 'agent-platform-ycs',
+        projectId: 'prj_x',
+        agentId: ids.claude.id,
+        agentKey: 'claude:alan:core',
+        sessionId: ids.claude.sessionId,
+        developerId: ids.human.id,
+        provider: 'claude-code',
+        displayName: 'Claude (test)',
+        registeredAt: new Date(t).toISOString(),
+      }),
+    );
+    const task = await client.createTask({
+      project: 'agent-platform-ycs',
+      as: ref(ids.human),
+      title: 'Term',
+      assignee: ref(ids.claude),
+    });
+    const r = await client.createRun({
+      as: ref(ids.human),
+      taskId: task.id,
+      agent: ref(ids.claude),
+    });
+    const env = (steps: unknown) => ({
+      ...process.env,
+      YCS_API_URL: s.url,
+      YCS_SESSION_FILE: sessionFile,
+      YCS_SIMULATED_STEPS: JSON.stringify(steps),
+    });
+    const args = [
+      CLI,
+      'worker',
+      '--executor',
+      'simulated',
+      '--once',
+      '--lease',
+      '10',
+      '--workdir',
+      join(dir, 'runs'),
+    ];
+    child = spawn(process.execPath, args, { env: env([{ hangMs: 60_000 }]), stdio: 'ignore' });
+    for (let i = 0; i < 300 && (await client.getRun(r.id)).status !== 'running'; i++)
+      await new Promise((res) => setTimeout(res, 20));
+    const workerPid = Number((await client.getRun(r.id)).lease!.workerId.split(':').pop());
+    const started = Date.now();
+    child.kill('SIGTERM'); // the launcher, as a service manager or `kill` would
+    await new Promise((res) => child!.once('exit', res));
+    expect(Date.now() - started).toBeLessThan(10_000); // did not wait out the 60 s provider turn
+    await new Promise((res) => setTimeout(res, 200));
+    expect(() => process.kill(workerPid, 0)).toThrow(); // the worker itself is gone, not orphaned
+    expect((await client.getRun(r.id)).status).toBe('running'); // left to lease expiry, not failed
+    t += 11_000;
+    const { stdout } = await run(process.execPath, args, { env: env([{ ok: {} }]) });
+    expect(stdout).toMatch(/succeeded/);
+    expect(await client.getRun(r.id)).toMatchObject({ status: 'succeeded', attempts: 2 });
   }, 60_000);
 });
