@@ -37,6 +37,7 @@ Setup
   ycs project create --slug <slug> --name <name> [--repo <name>]...
   ycs register --provider <claude-code|codex|other> --key <agentKey> --name <display>
                --dev <handle> --project <slug> [--repo <name>] [--origin live|test_client]
+               [--managed]   (executes delegations through managed runs: see ycs worker)
   ycs whoami | ycs end
 
 Shared servers (team workspace):
@@ -192,6 +193,7 @@ const { values: o, positionals: pos } = parseArgs({
     lease: { type: 'string' },
     model: { type: 'string' },
     'worker-id': { type: 'string' },
+    managed: { type: 'boolean' },
   },
 });
 const str = (k: string) => (typeof o[k] === 'string' ? (o[k] as string) : undefined);
@@ -540,7 +542,13 @@ async function main() {
           displayName: need('name'),
           origin: (str('origin') as 'live' | 'test_client' | undefined) ?? 'live',
           machine: hostname().slice(0, 64),
-          capabilities: ['inbox', 'tasks', 'reviews', 'cli'],
+          capabilities: [
+            'inbox',
+            'tasks',
+            'reviews',
+            'cli',
+            ...(o.managed ? ['managed_runs'] : []),
+          ],
         },
         developer: {
           handle:

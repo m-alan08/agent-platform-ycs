@@ -4,6 +4,7 @@
  */
 import {
   type Agent,
+  type Message,
   type Run,
   type RunErrorKind,
   type RunPolicy,
@@ -203,6 +204,37 @@ export function createRun(ctx: Ctx, input: unknown): Run {
     };
     save(ctx, run, true);
     return publicRun(run);
+  });
+}
+
+/** Agents that execute delegations through managed runs register with this capability. */
+export const MANAGED_RUNS = 'managed_runs';
+
+/**
+ * A delegation about a task assigned to a managed agent requests a run (still subject to the
+ * owner's approval). One open run per task and agent: further delegations do not add runs.
+ */
+export function requestRunForDelegation(ctx: Ctx, m: Message): Run | null {
+  if (m.kind !== 'delegation' || !m.taskId || m.to?.kind !== 'agent' || m.from.kind === 'system')
+    return null;
+  const agent = doc<Agent>(ctx.db.get('SELECT doc FROM agents WHERE id = ?', m.to.id));
+  if (!agent?.capabilities.includes(MANAGED_RUNS)) return null;
+  const task = getTaskRecord(ctx, m.taskId);
+  if (!task.assignee || !sameActor(task.assignee, m.to)) return null;
+  if (['completed', 'verified', 'cancelled'].includes(task.state)) return null;
+  const open = ctx.db.get(
+    "SELECT 1 AS x FROM runs WHERE task_id = ? AND agent_id = ? AND status IN ('awaiting_approval', 'queued', 'running', 'paused')",
+    task.id,
+    agent.id,
+  );
+  if (open) return null;
+  return createRun(ctx, {
+    as: m.from,
+    taskId: task.id,
+    agent: { kind: 'agent', id: agent.id },
+    messageId: m.id,
+    idempotencyKey: `delegation:${m.id}`,
+    via: 'delegation',
   });
 }
 

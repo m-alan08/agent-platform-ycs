@@ -125,11 +125,13 @@ Executor interface (`@ycs/runtime`): `execute({ prompt, schema, sessionId?, work
 # One-time: register the managed agent with its own session file (not your interactive session).
 YCS_SESSION_FILE=~/.local/state/ycs/claude-managed.json \
   pnpm ycs register --provider claude-code --key claude-code:<you>:managed \
-  --name "Claude (managed worker)" --dev <you> --project <project>
+  --name "Claude (managed worker)" --dev <you> --project <project> --managed
 
-# Anyone in the project: delegate a task and request a run (waits for the owner unless pre-approved).
+# Anyone in the project (CLI, MCP ycs_send_message, …): assign a task and send a delegation.
+# A delegation to an agent registered with --managed requests a run (one open run per task);
+# it waits for the owner unless pre-approved. `ycs run create` requests one explicitly.
 pnpm ycs task create --title "…" --desc "…" --assign claude-code:<you>:managed
-pnpm ycs run create --task tsk_… --agent claude-code:<you>:managed --key <unique-key>
+pnpm ycs send --to claude-code:<you>:managed --kind delegation --task tsk_… --body "…"
 
 # The owner (dashboard Runs page, or CLI):
 pnpm ycs run approve run_… --as-human <you>

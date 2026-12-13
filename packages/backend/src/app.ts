@@ -9,6 +9,7 @@ import {
   getRun,
   heartbeatRun,
   listRuns,
+  requestRunForDelegation,
   resumeRun,
   setRunPolicy,
 } from './services/runs';
@@ -338,6 +339,8 @@ export function createApp(opts: AppOptions) {
   // --- messaging
   route('POST', '/messages', ({ body, res }) => {
     const { message, duplicate } = sendMessage(ctx, body);
+    // Delegating to a managed agent requests a run (owner approval still applies).
+    if (!duplicate) requestRunForDelegation(ctx, message);
     res.statusCode = duplicate ? 200 : 201;
     return message;
   });

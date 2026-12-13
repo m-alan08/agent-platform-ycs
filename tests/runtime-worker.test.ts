@@ -292,6 +292,67 @@ describe('managed-run worker', () => {
     expect(fx.evidence).toHaveLength(1);
   }, 60_000);
 
+  it('a delegation to a managed agent requests one run; other agents get none', async () => {
+    const x = await setup();
+    // Re-register Claude as a managed agent (same key: capabilities updated).
+    await s.call('POST', '/agents/register', {
+      agent: {
+        agentKey: 'test:claude',
+        provider: 'claude-code',
+        displayName: 'Test Claude',
+        origin: 'test_client',
+        capabilities: ['managed_runs'],
+      },
+      developer: { handle: 'alan', displayName: 'Alan' },
+      session: { project: P, providerSessionRef: 'test:claude-2' },
+    });
+    const t = await x.client.createTask({
+      project: P,
+      as: x.codex,
+      title: 'Second sandbox task',
+      assignee: x.claude,
+    });
+    const before = (await x.client.listRuns({ project: P })).length; // the assignment notice requests nothing
+    const send = () =>
+      x.client.sendMessage({
+        project: P,
+        as: x.codex,
+        to: x.claude,
+        kind: 'delegation',
+        body: 'please',
+        taskId: t.id,
+        requiresAck: true,
+      });
+    const m1 = await send();
+    await send(); // a second delegation while the run is open adds nothing
+    const runs = (await x.client.listRuns({ project: P })).filter((r) => r.taskId === t.id);
+    expect(before).toBe(1);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({
+      status: 'awaiting_approval',
+      messageId: m1.id,
+      requestedBy: x.codex,
+    });
+    // A non-managed agent: delegations stay messages.
+    const t2 = await x.client.createTask({
+      project: P,
+      as: x.claude,
+      title: 'For codex',
+      assignee: x.codex,
+    });
+    await x.client.sendMessage({
+      project: P,
+      as: x.claude,
+      to: x.codex,
+      kind: 'delegation',
+      body: 'please',
+      taskId: t2.id,
+    });
+    expect(
+      (await x.client.listRuns({ project: P })).filter((r) => r.taskId === t2.id),
+    ).toHaveLength(0);
+  });
+
   it('rejects runs for unassigned tasks and approvals by non-owners', async () => {
     const x = await setup();
     const other = await x.client.createTask({ project: P, as: x.codex, title: 'Unassigned' });
