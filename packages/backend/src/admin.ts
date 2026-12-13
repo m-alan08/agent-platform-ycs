@@ -23,6 +23,8 @@ import {
   listCredentials,
   revokeCredential,
 } from '@ycs/storage';
+import { existsSync, readFileSync } from 'node:fs';
+import { inspect } from './backup';
 import { loadConfig } from './config';
 
 const { positionals, values } = parseArgs({
@@ -37,6 +39,23 @@ const { positionals, values } = parseArgs({
   },
 });
 const cfg = loadConfig();
+// Opening Db migrates the schema. Never do that underneath a running (possibly older) backend.
+if (existsSync(cfg.dbPath)) {
+  const { schema, latestSchema } = inspect(cfg.dbPath);
+  let holder: number | null = null;
+  try {
+    holder = (JSON.parse(readFileSync(`${cfg.dbPath}.lock`, 'utf8')) as { pid: number }).pid;
+    process.kill(holder, 0);
+  } catch {
+    holder = null;
+  }
+  if (schema < latestSchema && holder) {
+    console.error(
+      `ycs admin: ${cfg.dbPath} needs a schema migration (${schema} → ${latestSchema}) but backend PID ${holder} is using it. Restart the backend first (it migrates on start), then re-run.`,
+    );
+    process.exit(1);
+  }
+}
 const db = new Db(cfg.dbPath);
 const now = () => new Date().toISOString();
 const die = (m: string): never => {

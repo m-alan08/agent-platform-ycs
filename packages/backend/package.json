@@ -13,7 +13,8 @@
     "start": "tsx src/main.ts",
     "seed:demo": "tsx src/seed-demo.ts",
     "typecheck": "tsc -p tsconfig.json",
-    "admin": "tsx src/admin.ts"
+    "admin": "tsx src/admin.ts",
+    "backup": "tsx src/backup.ts"
   },
   "dependencies": {
     "@ycs/coordination": "workspace:*",
