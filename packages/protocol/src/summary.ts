@@ -29,6 +29,12 @@ export const SummaryItemKind = z.enum([
   'inactive_owner',
   /** Open work nobody owns. */
   'unowned',
+  /** A managed run waits for its agent owner's approval (1.5.0). */
+  'run_approval',
+  /** A managed run is paused and needs a person (login, install, or a limit with no reset time). */
+  'run_paused',
+  /** A managed run failed; the requester decides what next. */
+  'run_failed',
 ]);
 export type SummaryItemKind = z.infer<typeof SummaryItemKind>;
 

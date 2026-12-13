@@ -53,6 +53,14 @@ describe('managed runs', () => {
     expect(dup.id).toBe(r1.id);
     expect(r1.status).toBe('awaiting_approval');
     expect(await claim('w1')).toBeNull();
+    // The owner sees it in their summary; the requester does not have to act.
+    const forOwner = (
+      await s.call<{ items: Array<{ kind: string; responsible: { id: string } }> }>(
+        'GET',
+        `/summary?project=${P}&for=human:${ids.human.id}`,
+      )
+    ).data.items;
+    expect(forOwner.map((i) => i.kind)).toContain('run_approval');
     expect((await s.call('POST', `/runs/${r1.id}/approve`, { as: codex })).status).toBe(403);
     expect((await s.call<Run>('POST', `/runs/${r1.id}/approve`, { as: human })).data.status).toBe(
       'queued',
@@ -184,5 +192,45 @@ describe('managed runs', () => {
     expect(await claim('worker-F')).toBeNull();
     const final = (await s.call<Run>('GET', `/runs/${f.id}`)).data;
     expect(final).toMatchObject({ status: 'failed', lastError: { kind: 'worker_lost' } });
+
+    // A delegation answered by an open run is not reported as unanswered (summary and signals).
+    const t2 = (
+      await s.call<{ id: string }>('POST', '/tasks', {
+        project: P,
+        as: codex,
+        title: 'Second',
+        assignee: claude,
+      })
+    ).data.id;
+    const m2 = (
+      await s.call<{ id: string }>('POST', '/messages', {
+        project: P,
+        as: codex,
+        to: claude,
+        kind: 'delegation',
+        body: 'please run it',
+        taskId: t2,
+        requiresAck: true,
+      })
+    ).data.id;
+    advance(11 * 60_000);
+    const unanswered = async () => ({
+      summary: (
+        await s.call<{ items: Array<{ kind: string; messageId?: string }> }>(
+          'GET',
+          `/summary?project=${P}`,
+        )
+      ).data.items.filter((i) => i.kind === 'unanswered' && i.messageId === m2).length,
+      signals: (
+        await s.call<Array<{ kind: string; subjects: Array<{ id: string }> }>>(
+          'GET',
+          `/coordination?project=${P}`,
+        )
+      ).data.filter((x) => x.kind === 'unanswered_message' && x.subjects.some((y) => y.id === m2))
+        .length,
+    });
+    expect(await unanswered()).toEqual({ summary: 1, signals: 1 });
+    await s.call('POST', '/runs', { as: codex, taskId: t2, agent: claude, messageId: m2 });
+    expect(await unanswered()).toEqual({ summary: 0, signals: 0 });
   });
 });

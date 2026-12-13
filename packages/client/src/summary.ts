@@ -12,6 +12,9 @@ const LABEL: Record<string, string> = {
   outdated_review: 'Outdated review',
   inactive_owner: 'Owner inactive',
   unowned: 'No owner',
+  run_approval: 'Run needs approval',
+  run_paused: 'Run paused',
+  run_failed: 'Run failed',
 };
 
 export function formatSummary(

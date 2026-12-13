@@ -55,7 +55,7 @@ const KIND_ORDER = [
 ];
 
 export default function OverviewPage() {
-  const { projectId } = useIdentity();
+  const { projectId, me } = useIdentity();
   const [f, setF] = useState<FilterState>({
     projectId: projectId ?? '',
     provider: '',
@@ -70,6 +70,17 @@ export default function OverviewPage() {
     }),
   );
   const d = ov.data;
+  const [mine, setMine] = useState(false);
+  const projects = useResource('projects', () => api.listProjects());
+  const summaryProject = f.projectId || projectId || projects.data?.[0]?.id || null;
+  const sum = useResource(
+    summaryProject ? `summary:${summaryProject}:${mine && me ? me.id : ''}` : null,
+    () =>
+      api.summary({
+        project: summaryProject!,
+        ...(mine && me ? { for: `human:${me.id}` } : {}),
+      }),
+  );
   // Most urgent first: severity, then how directly the item blocks someone.
   const sorted = [...(d?.signals ?? [])].sort(
     (a, b) =>
@@ -131,6 +142,57 @@ export default function OverviewPage() {
 
           <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_380px]">
             <div className="min-w-0 space-y-6">
+              <Section title="Who acts next" count={sum.data?.items.length ?? 0}>
+                {me && (
+                  <label className="mb-2 flex items-center gap-2 text-2xs text-faint">
+                    <input
+                      type="checkbox"
+                      checked={mine}
+                      onChange={(e) => setMine(e.target.checked)}
+                    />
+                    Only what I am expected to do
+                  </label>
+                )}
+                <Panel>
+                  {sum.data?.items.length ? (
+                    <ul className="divide-y divide-line">
+                      {sum.data.items.slice(0, 15).map((it) => (
+                        <li key={it.id} className="px-4 py-3 text-[13px]">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={cx(
+                                'text-2xs font-semibold uppercase',
+                                it.severity === 'action'
+                                  ? 'text-bad'
+                                  : it.severity === 'warning'
+                                    ? 'text-warn'
+                                    : 'text-faint',
+                              )}
+                            >
+                              {it.kind.replace(/_/g, ' ')}
+                            </span>
+                            <span className="min-w-0 flex-1 truncate">{it.title}</span>
+                            {it.responsible ? (
+                              <Actor actor={it.responsible} />
+                            ) : (
+                              <span className="text-2xs text-faint">any human</span>
+                            )}
+                          </div>
+                          <p className="mt-1 text-xs text-muted">{it.why}</p>
+                          <p className="mt-1">
+                            <Mono>{it.action}</Mono>
+                          </p>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <Empty title="Nobody is waiting on anybody">
+                      Items appear here with the participant expected to act and the step that
+                      resolves them, derived from records only.
+                    </Empty>
+                  )}
+                </Panel>
+              </Section>
               <Section title="Needs attention" count={needs.length}>
                 <Panel>
                   {needs.length ? (

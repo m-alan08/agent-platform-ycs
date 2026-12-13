@@ -64,7 +64,15 @@ export function coordinationSignals(ctx: Ctx, projectId: string): CoordinationSi
       )
       .map((r) => [r.agent_id, r.at]),
   );
-  return computeSignals({
+  // Managed runs answer their delegations and work in a scratch directory: their tasks are
+  // reported through the run (summary, Runs page), not as unanswered or undeclared work.
+  const runRows = ctx.db.all<{ task_id: string; agent_id: string }>(
+    "SELECT task_id, agent_id FROM runs WHERE project_id = ? AND status IN ('awaiting_approval', 'queued', 'running', 'paused')",
+    projectId,
+  );
+  const runTasks = new Set(runRows.map((r) => r.task_id));
+  const runPairs = new Set(runRows.map((r) => `${r.task_id}:${r.agent_id}`));
+  const signals = computeSignals({
     projectId,
     now: ctx.now(),
     claims: activeClaims(ctx, projectId),
@@ -81,12 +89,21 @@ export function coordinationSignals(ctx: Ctx, projectId: string): CoordinationSi
     tasks: listTasks(ctx, { projectId, limit: 500 }),
     pendingMessages: docs<Message>(
       ctx.db.all(`SELECT doc FROM messages WHERE project_id = ? AND ${NEEDS_ATTENTION}`, projectId),
+    ).filter(
+      (m) => !(m.taskId && m.to?.kind === 'agent' && runPairs.has(`${m.taskId}:${m.to.id}`)),
     ),
     reviews: docs<ReviewRequest>(
       ctx.db.all('SELECT doc FROM reviews WHERE project_id = ?', projectId),
     ),
     contextReads: reads,
   });
+  return signals.filter(
+    (x) =>
+      !(
+        x.kind === 'unclaimed_work' &&
+        x.subjects.some((sub) => sub.type === 'task' && runTasks.has(sub.id))
+      ),
+  );
 }
 
 export function projectContext(ctx: Ctx, project: string, forActor?: string): ProjectContext {

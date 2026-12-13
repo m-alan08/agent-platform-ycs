@@ -278,17 +278,28 @@ async function applySideEffects(
   phase: (p: WorkerPhase) => Promise<void>,
 ): Promise<string | undefined> {
   const as = { kind: 'agent' as const, id: o.agentId };
-  if (run.messageId && output.acknowledged) {
-    try {
-      await o.client.ack(run.messageId, {
-        as,
-        note: `accepted by managed run ${run.id}`,
-        via: 'worker',
-      });
-    } catch (e) {
-      // Already acknowledged (an earlier attempt, or the agent by hand) is fine.
-      if (!(e instanceof YcsApiError && ['invalid_transition', 'conflict'].includes(e.code)))
-        throw e;
+  if (output.acknowledged) {
+    // The run's own delegation, plus any other delegation about this task addressed to this agent
+    // (e.g. the automatic "Task assigned" notice): the run is the agent's answer to all of them.
+    const pending = (await o.client.listMessages({ taskId: run.taskId, limit: 200 }))
+      .filter(
+        (m) =>
+          m.to?.kind === 'agent' &&
+          m.to.id === o.agentId &&
+          m.kind === 'delegation' &&
+          m.delivery.state !== 'acknowledged' &&
+          m.delivery.state !== 'failed',
+      )
+      .map((m) => m.id);
+    const ids = [...new Set([...(run.messageId ? [run.messageId] : []), ...pending])];
+    for (const id of ids) {
+      try {
+        await o.client.ack(id, { as, note: `accepted by managed run ${run.id}`, via: 'worker' });
+      } catch (e) {
+        // Already acknowledged (an earlier attempt, or the agent by hand) is fine.
+        if (!(e instanceof YcsApiError && ['invalid_transition', 'conflict'].includes(e.code)))
+          throw e;
+      }
     }
   }
   await phase('acknowledged');

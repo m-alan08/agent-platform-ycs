@@ -118,6 +118,12 @@ describe('managed-run worker', () => {
       (m) => m.id === x.msg.id,
     )!;
     expect(delegation.delivery.state).toBe('acknowledged');
+    // The automatic assignment notice is answered by the run as well.
+    const toClaude = (await x.client.listMessages({ taskId: x.task.id })).filter(
+      (m) => m.to?.id === x.claude.id && m.kind === 'delegation',
+    );
+    expect(toClaude.length).toBeGreaterThan(1);
+    expect(toClaude.every((m) => m.delivery.state === 'acknowledged')).toBe(true);
   });
 
   it('recovers from a crash after execution without re-running the provider or duplicating writes', async () => {

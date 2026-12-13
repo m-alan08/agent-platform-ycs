@@ -11,6 +11,7 @@ import {
   type ProjectDecision,
   type ReviewRequest,
   type ReviewResult,
+  type Run,
   type SummaryItem,
   type Task,
   actorKey,
@@ -28,6 +29,8 @@ import { coordinationSignals } from './views';
 const DONE = new Set(['completed', 'verified', 'cancelled']);
 const ORDER: SummaryItem['kind'][] = [
   'conflict',
+  'run_approval',
+  'run_paused',
   'blocked',
   'changes_requested',
   'unanswered',
@@ -37,6 +40,7 @@ const ORDER: SummaryItem['kind'][] = [
   'outdated_review',
   'inactive_owner',
   'unowned',
+  'run_failed',
 ];
 const SEV = { action: 0, warning: 1, info: 2 } as const;
 
@@ -254,11 +258,21 @@ export function buildSummary(
     }
   }
 
+  const openRuns = new Set(
+    ctx.db
+      .all<{ task_id: string; agent_id: string }>(
+        "SELECT task_id, agent_id FROM runs WHERE project_id = ? AND status IN ('awaiting_approval', 'queued', 'running', 'paused')",
+        pid,
+      )
+      .map((r) => `${r.task_id}:${r.agent_id}`),
+  );
   // Requests waiting for an acknowledgement (10+ minutes, about open work).
   for (const m of docs<Message>(
     ctx.db.all(`SELECT doc FROM messages WHERE project_id = ? AND ${NEEDS_ATTENTION}`, pid),
   )) {
     if (!m.requiresAck || !m.to) continue;
+    // A managed agent answers through its run; an open run is reported on its own.
+    if (m.taskId && m.to.kind === 'agent' && openRuns.has(`${m.taskId}:${m.to.id}`)) continue;
     const t = m.taskId ? byId.get(m.taskId) : undefined;
     if (t && DONE.has(t.state)) continue;
     if (Date.parse(now) - Date.parse(m.createdAt) < 10 * 60_000) continue;
@@ -274,6 +288,63 @@ export function buildSummary(
       messageId: m.id,
       since: m.createdAt,
     });
+  }
+
+  // Managed runs that need a person. Run text is untrusted: titles come from the task record.
+  const day = 24 * 3600_000;
+  for (const r of docs<Run>(
+    ctx.db.all(
+      "SELECT doc FROM runs WHERE project_id = ? AND status IN ('awaiting_approval', 'paused', 'failed')",
+      pid,
+    ),
+  )) {
+    const t = byId.get(r.taskId);
+    const title = t?.title ?? r.taskId;
+    const owner: ActorRef = { kind: 'human', id: r.ownerId };
+    if (r.status === 'awaiting_approval')
+      items.push({
+        id: `run_approval:${r.id}`,
+        kind: 'run_approval',
+        severity: 'action',
+        title: `Run waiting for approval: ${title}`,
+        why: `${actorKey(r.requestedBy)} asked agent:${r.agent.id} to execute this task on its owner's machine; nothing runs until the owner approves.`,
+        responsible: owner,
+        action: `Read the task text, then ycs run approve ${r.id} --as-human <you> (or ycs run cancel ${r.id})`,
+        taskId: r.taskId,
+        since: r.createdAt,
+      });
+    else if (
+      r.status === 'paused' &&
+      !(r.pause?.until && ['usage_limit', 'rate_limit'].includes(r.pause.kind))
+    )
+      items.push({
+        id: `run_paused:${r.id}`,
+        kind: 'run_paused',
+        severity: 'warning',
+        title: `Run paused (${r.pause?.kind ?? 'paused'}): ${title}`,
+        why: `${(r.pause?.reason ?? '').slice(0, 300)} The provider session is kept; no attempt was consumed.`,
+        responsible: owner,
+        action:
+          r.pause?.kind === 'auth'
+            ? `Log the provider CLI in on the worker machine, then ycs run resume ${r.id}`
+            : r.pause?.kind === 'unavailable'
+              ? `Install or fix the provider CLI on the worker machine, then ycs run resume ${r.id}`
+              : `After the provider limit resets, ycs run resume ${r.id}`,
+        taskId: r.taskId,
+        since: r.updatedAt,
+      });
+    else if (r.status === 'failed' && Date.parse(now) - Date.parse(r.updatedAt) < 7 * day)
+      items.push({
+        id: `run_failed:${r.id}`,
+        kind: 'run_failed',
+        severity: 'warning',
+        title: `Run failed: ${title}`,
+        why: `${r.lastError ? `${r.lastError.kind}: ${r.lastError.message}` : 'failed'} after ${r.attempts} of ${r.maxAttempts} attempts.`,
+        responsible: r.requestedBy,
+        action: `ycs run show ${r.id}; request a new run if still needed`,
+        taskId: r.taskId,
+        since: r.updatedAt,
+      });
   }
 
   // Optional filter: what this participant is expected to do.
