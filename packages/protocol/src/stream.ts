@@ -1,0 +1,35 @@
+import { z } from 'zod';
+import { ProjectId, Timestamp } from './common';
+
+/** Server-sent event types on GET /v1/stream. */
+export const StreamEventType = z.enum([
+  'hello',
+  'agent.registered',
+  'session.updated',
+  'activity.recorded',
+  'message.created',
+  'message.updated',
+  'task.created',
+  'task.updated',
+  'handoff.created',
+  'review.created',
+  'review.updated',
+  'evidence.recorded',
+  'decision.recorded',
+  'project.created',
+]);
+export type StreamEventType = z.infer<typeof StreamEventType>;
+
+/**
+ * SSE payload (the `data:` line, JSON). `seq` is a monotonically increasing per-process cursor,
+ * also sent as the SSE `id`. Payloads carry ids, not full records: clients re-fetch what they
+ * display, so the stream never becomes a second source of truth.
+ */
+export const StreamEvent = z.object({
+  seq: z.number().int(),
+  type: StreamEventType,
+  projectId: ProjectId.nullable(),
+  entityId: z.string().nullable(),
+  at: Timestamp,
+});
+export type StreamEvent = z.infer<typeof StreamEvent>;

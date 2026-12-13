@@ -1,0 +1,36 @@
+{
+  "name": "agent-platform-ycs",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Coordination and intelligence layer for AI-native engineering teams (local-first).",
+  "type": "module",
+  "packageManager": "pnpm@10.34.10",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "dev": "pnpm --parallel --filter @ycs/backend --filter @ycs/dashboard dev",
+    "backend": "pnpm --filter @ycs/backend dev",
+    "dashboard": "pnpm --filter @ycs/dashboard dev",
+    "ycs": "pnpm --silent --filter @ycs/client exec tsx src/cli.ts",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test",
+    "check:commits": "node scripts/check-commit-range.mjs",
+    "hooks:install": "git config core.hooksPath .githooks && echo 'Commit-message hook enabled (core.hooksPath=.githooks).'"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.0",
+    "@types/node": "^22.19.0",
+    "eslint": "^9.39.0",
+    "prettier": "^3.10.2",
+    "tsx": "^4.23.16",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.50.0",
+    "vitest": "^5.1.2"
+  }
+}

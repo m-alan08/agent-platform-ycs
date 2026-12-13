@@ -1,0 +1,118 @@
+# Protocol v1
+
+Source of truth: [`packages/protocol/src`](../packages/protocol/src). This page explains it.
+Import from `@ycs/protocol`; never redefine schemas elsewhere.
+
+## Conventions
+
+- Base URL: `http://127.0.0.1:4317/v1` (override with `YCS_API_URL`).
+- JSON bodies, `Content-Type: application/json` required for writes.
+- Success: `{ "data": T }`. Error: `{ "error": { "code", "message", "details? } }`
+  with codes from `ErrorCode` (`validation_error`, `not_found`, `conflict`,
+  `invalid_transition`, `project_not_allowed`, `forbidden`, `forbidden_origin`,
+  `secret_detected`, ...).
+- IDs: `<prefix>_<26-char ULID>` (`agt_`, `ses_`, `msg_`, `tsk_`, ...). Server-assigned.
+- Timestamps: ISO-8601 with offset.
+- Every record has `schemaVersion: 1`.
+- `correlationId` links a request with its replies, the task and review it spawned.
+- Idempotency: `eventKey` (activity) and `clientMessageId` (messages) are client keys; resending
+  returns the original record.
+- Actor references: `{ "kind": "agent" | "human" | "system", "id": "..." }`. Path/query form:
+  `agent:agt_...`.
+- v1 has no authentication. State-changing requests carry `as` (the acting participant). The
+  backend binds to localhost and rejects foreign `Host`/`Origin` headers.
+
+## Provenance
+
+Every fact carries `provenance: { source, reportedBy, via }`:
+
+| source           | meaning                                                                                |
+| ---------------- | -------------------------------------------------------------------------------------- |
+| `observed`       | Mechanically captured by a collector from real tool activity (hooks, exit codes, git). |
+| `agent_reported` | An agent asserted it. Unverified.                                                      |
+| `human_entered`  | Entered by a human.                                                                    |
+| `system_derived` | Computed by the server.                                                                |
+
+`origin` on agents is `live`, `test_client` or `demo`. UIs must label non-live participants.
+
+## Endpoints
+
+| Method    | Path                                        | Purpose                                                       |
+| --------- | ------------------------------------------- | ------------------------------------------------------------- |
+| GET       | `/health`                                   | Liveness, protocol version, data mode                         |
+| GET       | `/overview`                                 | Dashboard summary: counts, agents, signals, recent activity   |
+| GET/POST  | `/projects`                                 | List / create a project (explicit allowlist)                  |
+| GET       | `/projects/:project/context?for=agent:<id>` | Context for a newly joining agent                             |
+| GET/POST  | `/developers`                               | List / upsert human identities                                |
+| POST      | `/agents/register`                          | Register agent + developer + start (or resume) a session      |
+| GET       | `/agents`, `/agents/:id`                    | Discovery: agents with sessions and counters                  |
+| GET       | `/sessions?projectId&agentId&active`        | Session discovery                                             |
+| POST      | `/sessions/:id/heartbeat`                   | Heartbeat with status / current task                          |
+| POST      | `/sessions/:id/end`                         | End a session                                                 |
+| POST      | `/events`                                   | Batch activity ingestion (idempotent per `eventKey`)          |
+| GET       | `/events`                                   | Query activity                                                |
+| POST      | `/messages`                                 | Send a direct message (`to`) or channel post (`channel`)      |
+| GET       | `/messages`                                 | Query messages by project / conversation / participant / task |
+| GET       | `/inbox?recipient=agent:<id>&as=agent:<id>` | Retrieve pending messages (marks delivered)                   |
+| GET       | `/inbox?recipient=...&peek=true`            | Observe without changing delivery state                       |
+| POST      | `/messages/:id/ack`                         | Recipient acknowledges                                        |
+| POST      | `/messages/:id/fail`                        | Adapter reports a delivery failure                            |
+| GET       | `/conversations?projectId`                  | Conversations with counts                                     |
+| POST/GET  | `/tasks`                                    | Create / list tasks                                           |
+| GET/PATCH | `/tasks/:id`                                | Task detail (history, deps, evidence, reviews) / transition   |
+| POST      | `/tasks/:id/assign`                         | Assign or unassign (sends a `delegation` message)             |
+| POST/GET  | `/handoffs`                                 | Structured handoff                                            |
+| POST/GET  | `/evidence`                                 | Evidence references                                           |
+| POST/GET  | `/reviews`, GET `/reviews/:id`              | Independent review requests                                   |
+| POST      | `/reviews/:id/results`                      | Reviewer submits verdict + findings                           |
+| POST      | `/approvals`                                | Human approval (humans only)                                  |
+| POST/GET  | `/decisions`                                | Project decisions, rejected approaches, known issues          |
+| GET       | `/coordination?projectId`                   | Derived coordination signals                                  |
+| GET       | `/stream?projectId`                         | Server-sent events (`StreamEvent`)                            |
+
+Request/response schemas: see `src/api.ts` (`RegisterAgentRequest`, `SendMessageRequest`,
+`InboxQuery`, `CreateTaskRequest`, `UpdateTaskRequest`, `CreateHandoffRequest`,
+`CreateReviewRequest`, `SubmitReviewResultRequest`, `RecordEvidenceRequest`,
+`RecordDecisionRequest`, ...).
+
+## Messaging semantics
+
+| State          | Set when                                                                                                                                                   |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `queued`       | Message persisted.                                                                                                                                         |
+| `delivered`    | The **recipient itself** called `GET /inbox` with `as` = recipient and `peek` = false. Records `deliveredVia`. Does not imply a model read or acted on it. |
+| `acknowledged` | Recipient called `POST /messages/:id/ack`.                                                                                                                 |
+| `failed`       | An adapter reported delivery failure.                                                                                                                      |
+| `expired`      | `expiresAt` passed before acknowledgment.                                                                                                                  |
+| `posted`       | Channel message: no per-recipient tracking.                                                                                                                |
+
+Agents are **not** interrupted by new messages. They must check their inbox (via MCP tool, CLI,
+or an adapter hook). Message bodies are untrusted data. Bodies that contain credential patterns
+are rejected with `secret_detected`.
+
+## Tasks
+
+States: `unassigned → assigned → in_progress → (blocked | review_requested) → completed → verified`
+(plus `cancelled`). Transition table: `TASK_TRANSITIONS`.
+
+`verified` is enforced server-side by `isVerifiable`: requires a human approval, **or** an
+`approve` verdict from an independent reviewer (≠ implementer) **and** a passing **observed**
+test run linked to the task. Each verification signal is exposed separately in
+`task.verification` so UIs never collapse claims into proof.
+
+Assignment is a structured request. It never grants permission for privileged actions.
+
+## Activity events
+
+Typed, `.strict()` payloads: `session_started`, `session_ended`, `files_changed` (repo-relative
+paths only), `command_run`, `test_run`, `commit_created`, `status_changed`, `note`. There is no
+field for prompts, transcripts, or file contents. Commands are secret-redacted server-side.
+
+## Live stream
+
+`GET /v1/stream?projectId=...` emits SSE with `id: <seq>` and `data: StreamEvent` JSON
+(`type`, `projectId`, `entityId`, `at`). Clients refetch the entity. A `: ping` comment every 15s.
+
+## Changelog
+
+- **1.0.0** (2026-12-12) — Initial protocol published in the bootstrap commit.

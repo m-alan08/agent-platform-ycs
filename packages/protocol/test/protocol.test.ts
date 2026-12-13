@@ -1,0 +1,108 @@
+import { describe, expect, it } from 'vitest';
+import {
+  ActivityData,
+  RepoPath,
+  SendMessageRequest,
+  canTransition,
+  connectionStateFor,
+  findSecrets,
+  isVerifiable,
+  newId,
+  redactSecrets,
+  idOf,
+  RegisterAgentRequest,
+} from '../src';
+
+describe('identifiers', () => {
+  it('generates valid, prefixed, time-sortable ids', () => {
+    const a = newId('message');
+    expect(idOf('message').safeParse(a).success).toBe(true);
+    expect(idOf('task').safeParse(a).success).toBe(false);
+  });
+});
+
+describe('privacy constraints', () => {
+  it('rejects absolute, home and traversal paths', () => {
+    for (const p of ['/Users/x/secret', '~/x', '../other-repo/a.ts', 'C:\\x', 'a/../../b']) {
+      expect(RepoPath.safeParse(p).success).toBe(false);
+    }
+    expect(RepoPath.safeParse('packages/protocol/src/index.ts').success).toBe(true);
+  });
+
+  it('rejects unknown fields in activity payloads (no transcript smuggling)', () => {
+    const r = ActivityData.safeParse({
+      type: 'files_changed',
+      files: ['a.ts'],
+      prompt: 'raw prompt',
+    });
+    expect(r.success).toBe(false);
+  });
+
+  it('detects and redacts planted synthetic credentials', () => {
+    const planted = [
+      'ghp_' + 'A'.repeat(36),
+      'sk-ant-' + 'b'.repeat(30),
+      'AKIA' + 'C'.repeat(16),
+      'api_key="' + 'z'.repeat(20) + '"',
+      '-----BEGIN OPENSSH PRIVATE KEY-----',
+    ];
+    for (const s of planted) {
+      expect(findSecrets(`text ${s} text`).length).toBeGreaterThan(0);
+      expect(redactSecrets(`x ${s} y`).text).not.toContain(s);
+    }
+    expect(findSecrets('Please review packages/messaging/src/inbox.ts').length).toBe(0);
+  });
+});
+
+describe('contracts', () => {
+  const agent = { kind: 'agent', id: newId('agent') } as const;
+  it('requires exactly one of to/channel', () => {
+    expect(SendMessageRequest.safeParse({ project: 'ycs', as: agent, body: 'hi' }).success).toBe(
+      false,
+    );
+    expect(
+      SendMessageRequest.safeParse({ project: 'ycs', as: agent, body: 'hi', channel: 'general' })
+        .success,
+    ).toBe(true);
+  });
+
+  it('applies registration defaults', () => {
+    const r = RegisterAgentRequest.parse({
+      agent: { agentKey: 'codex:alan:integrations', provider: 'codex', displayName: 'Codex' },
+      developer: { handle: 'alan' },
+      session: { project: 'agent-platform-ycs' },
+    });
+    expect(r.agent.origin).toBe('live');
+    expect(r.session.status).toBe('idle');
+  });
+
+  it('enforces task transitions and evidence-based verification', () => {
+    expect(canTransition('unassigned', 'verified')).toBe(false);
+    expect(canTransition('completed', 'verified')).toBe(true);
+    const base = {
+      agentClaimedComplete: true,
+      activityObserved: true,
+      latestObservedTest: null,
+      independentReview: null,
+      humanApproved: false,
+    } as const;
+    expect(isVerifiable(base)).toBe(false);
+    expect(isVerifiable({ ...base, independentReview: 'approve' })).toBe(false);
+    expect(
+      isVerifiable({ ...base, independentReview: 'approve', latestObservedTest: 'passed' }),
+    ).toBe(true);
+    expect(isVerifiable({ ...base, humanApproved: true })).toBe(true);
+  });
+
+  it('derives connection state from heartbeat age', () => {
+    const now = Date.now();
+    expect(connectionStateFor(new Date(now - 1000).toISOString(), null, now)).toBe('online');
+    expect(connectionStateFor(new Date(now - 5 * 60_000).toISOString(), null, now)).toBe('stale');
+    expect(connectionStateFor(new Date(now - 60 * 60_000).toISOString(), null, now)).toBe(
+      'offline',
+    );
+    expect(connectionStateFor(new Date(now).toISOString(), new Date(now).toISOString(), now)).toBe(
+      'ended',
+    );
+  });
+});

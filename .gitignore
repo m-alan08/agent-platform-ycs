@@ -1,0 +1,24 @@
+node_modules/
+.pnpm-store/
+dist/
+.next/
+out/
+coverage/
+*.tsbuildinfo
+.turbo/
+.env
+.env.*
+!.env.example
+# Local databases and runtime state: never commit.
+data/
+*.sqlite
+*.sqlite-*
+*.db
+# Raw provider transcripts must never be committed.
+transcripts/
+*.jsonl
+playwright-report/
+test-results/
+.DS_Store
+.vscode/
+.idea/

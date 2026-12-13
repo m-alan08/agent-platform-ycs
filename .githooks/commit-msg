@@ -1,0 +1,3 @@
+#!/bin/sh
+# Repository commit-message policy. Enable with: pnpm hooks:install
+exec node "$(git rev-parse --show-toplevel)/scripts/check-commit-msg.mjs" "$1"

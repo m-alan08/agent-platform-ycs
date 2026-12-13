@@ -1,0 +1,588 @@
+import { z } from 'zod';
+import {
+  ActorRef,
+  AgentId,
+  BranchName,
+  ConversationId,
+  CorrelationId,
+  DataOrigin,
+  DecisionId,
+  DeveloperId,
+  EventId,
+  EvidenceId,
+  GitSha,
+  HandoffId,
+  IdempotencyKey,
+  idOf,
+  ListOf,
+  LongText,
+  MessageId,
+  ProjectId,
+  Provenance,
+  RepoPath,
+  RepositoryId,
+  ReviewRequestId,
+  ReviewResultId,
+  SchemaVersion,
+  SessionId,
+  ShortText,
+  Slug,
+  TaskId,
+  Timestamp,
+  Title,
+} from './common';
+
+// ---------------------------------------------------------------------------
+// Workspace
+// ---------------------------------------------------------------------------
+
+/** A project is an explicit allowlist entry. Agents can only register into existing projects. */
+export const Project = z.object({
+  schemaVersion: SchemaVersion,
+  id: ProjectId,
+  slug: Slug,
+  name: Title,
+  description: ShortText.optional(),
+  createdAt: Timestamp,
+});
+export type Project = z.infer<typeof Project>;
+
+export const Repository = z.object({
+  schemaVersion: SchemaVersion,
+  id: RepositoryId,
+  projectId: ProjectId,
+  name: z.string().min(1).max(120),
+  remoteUrl: z.string().url().max(400).optional(),
+  defaultBranch: BranchName.optional(),
+  createdAt: Timestamp,
+});
+export type Repository = z.infer<typeof Repository>;
+
+/** A human team member. No authentication in v1: identity is a local, trusted label. */
+export const Developer = z.object({
+  schemaVersion: SchemaVersion,
+  id: DeveloperId,
+  handle: Slug,
+  displayName: Title,
+  createdAt: Timestamp,
+});
+export type Developer = z.infer<typeof Developer>;
+
+// ---------------------------------------------------------------------------
+// Agents and sessions
+// ---------------------------------------------------------------------------
+
+export const AgentProvider = z.enum(['claude-code', 'codex', 'other']);
+export type AgentProvider = z.infer<typeof AgentProvider>;
+
+export const Agent = z.object({
+  schemaVersion: SchemaVersion,
+  id: AgentId,
+  /** Stable client-chosen key, e.g. "codex:alan:integrations". Re-registering with it is idempotent. */
+  agentKey: z
+    .string()
+    .min(3)
+    .max(120)
+    .regex(/^[A-Za-z0-9_.:-]+$/),
+  provider: AgentProvider,
+  developerId: DeveloperId,
+  displayName: Title,
+  origin: DataOrigin,
+  machine: z.string().max(64).optional(),
+  /** What this agent's integration can do, e.g. "inbox", "tasks", "reviews". Informational only. */
+  capabilities: ListOf(z.string().max(32), 32),
+  createdAt: Timestamp,
+});
+export type Agent = z.infer<typeof Agent>;
+
+/** Self-reported working status, sent with heartbeats. */
+export const AgentStatus = z.enum(['working', 'waiting', 'blocked', 'reviewing', 'idle']);
+export type AgentStatus = z.infer<typeof AgentStatus>;
+
+/**
+ * Server-derived connection state from heartbeat recency. Never set by clients.
+ * online: heartbeat within ONLINE_WINDOW; stale: within STALE_WINDOW; offline: older; ended: closed.
+ */
+export const ConnectionState = z.enum(['online', 'stale', 'offline', 'ended']);
+export type ConnectionState = z.infer<typeof ConnectionState>;
+export const ONLINE_WINDOW_MS = 90_000;
+export const STALE_WINDOW_MS = 10 * 60_000;
+
+export function connectionStateFor(
+  lastHeartbeatAt: string,
+  endedAt: string | null | undefined,
+  now: number = Date.now(),
+): ConnectionState {
+  if (endedAt) return 'ended';
+  const age = now - Date.parse(lastHeartbeatAt);
+  if (age <= ONLINE_WINDOW_MS) return 'online';
+  if (age <= STALE_WINDOW_MS) return 'stale';
+  return 'offline';
+}
+
+export const AgentSession = z.object({
+  schemaVersion: SchemaVersion,
+  id: SessionId,
+  agentId: AgentId,
+  projectId: ProjectId,
+  repositoryId: RepositoryId.optional(),
+  branch: BranchName.optional(),
+  /** A label for the worktree (e.g. its directory name). Collectors should avoid full home paths. */
+  worktree: z.string().max(200).optional(),
+  /** Opaque provider session reference, if the provider exposes one. Used for idempotent registration. */
+  providerSessionRef: z.string().max(200).optional(),
+  startedAt: Timestamp,
+  lastHeartbeatAt: Timestamp,
+  endedAt: Timestamp.optional(),
+  reportedStatus: AgentStatus,
+  statusNote: ShortText.optional(),
+  currentTaskId: TaskId.optional(),
+  connection: ConnectionState,
+});
+export type AgentSession = z.infer<typeof AgentSession>;
+
+export const Heartbeat = z.object({
+  sessionId: SessionId,
+  at: Timestamp,
+  status: AgentStatus,
+  note: ShortText.optional(),
+  currentTaskId: TaskId.optional(),
+});
+export type Heartbeat = z.infer<typeof Heartbeat>;
+
+// ---------------------------------------------------------------------------
+// Activity events (privacy: strictly typed, allowlisted metadata only)
+// ---------------------------------------------------------------------------
+
+export const TestOutcome = z
+  .object({
+    command: z.string().min(1).max(300),
+    passed: z.number().int().min(0),
+    failed: z.number().int().min(0),
+    skipped: z.number().int().min(0).default(0),
+    exitCode: z.number().int(),
+    durationMs: z.number().int().min(0).optional(),
+  })
+  .strict();
+export type TestOutcome = z.infer<typeof TestOutcome>;
+
+/**
+ * Activity payloads are discriminated by `type` and `.strict()`: unknown fields are rejected.
+ * There is intentionally no field for raw prompts, model output, transcripts or file contents.
+ */
+export const ActivityData = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('session_started') }).strict(),
+  z.object({ type: z.literal('session_ended') }).strict(),
+  z.object({ type: z.literal('files_changed'), files: ListOf(RepoPath, 200).min(1) }).strict(),
+  z
+    .object({
+      type: z.literal('command_run'),
+      /** Short command label. Secrets are redacted server-side; collectors should pre-filter. */
+      command: z.string().min(1).max(300),
+      exitCode: z.number().int().optional(),
+    })
+    .strict(),
+  z.object({ type: z.literal('test_run'), test: TestOutcome }).strict(),
+  z
+    .object({
+      type: z.literal('commit_created'),
+      sha: GitSha,
+      branch: BranchName.optional(),
+      subject: z.string().max(200).optional(),
+      files: ListOf(RepoPath, 200).optional(),
+    })
+    .strict(),
+  z.object({ type: z.literal('status_changed'), status: AgentStatus }).strict(),
+  /** Short agent-authored progress note. Always agent_reported. */
+  z.object({ type: z.literal('note'), text: ShortText.min(1) }).strict(),
+]);
+export type ActivityData = z.infer<typeof ActivityData>;
+export type ActivityType = ActivityData['type'];
+
+export const ActivityEvent = z.object({
+  schemaVersion: SchemaVersion,
+  id: EventId,
+  /** Client idempotency key: re-submitting the same key for the same session is a no-op. */
+  eventKey: IdempotencyKey,
+  projectId: ProjectId,
+  sessionId: SessionId,
+  agentId: AgentId,
+  occurredAt: Timestamp,
+  receivedAt: Timestamp,
+  data: ActivityData,
+  provenance: Provenance,
+  /** True if the server redacted suspected secrets from this record. */
+  redacted: z.boolean(),
+  correlationId: CorrelationId.optional(),
+});
+export type ActivityEvent = z.infer<typeof ActivityEvent>;
+
+// ---------------------------------------------------------------------------
+// Messaging
+// ---------------------------------------------------------------------------
+
+export const ConversationKind = z.enum(['direct', 'channel']);
+export const Conversation = z.object({
+  schemaVersion: SchemaVersion,
+  id: ConversationId,
+  projectId: ProjectId,
+  kind: ConversationKind,
+  /** Channel name ("general") or a generated title for direct conversations. */
+  title: Title,
+  /** Direct: exactly the two participants. Channel: empty (open to project members). */
+  participants: ListOf(ActorRef, 2),
+  createdAt: Timestamp,
+  lastMessageAt: Timestamp.optional(),
+});
+export type Conversation = z.infer<typeof Conversation>;
+
+export const MessageKind = z.enum([
+  'chat',
+  'question',
+  'assistance_request',
+  'delegation',
+  'handoff',
+  'dependency',
+  'review_request',
+  'review_response',
+  'status_update',
+]);
+export type MessageKind = z.infer<typeof MessageKind>;
+
+/**
+ * Truthful delivery states.
+ * - queued:       persisted; the recipient has not retrieved it.
+ * - delivered:    the recipient itself retrieved it through a supported interface (inbox API).
+ *                 This does NOT mean a model read or acted on it.
+ * - acknowledged: the recipient explicitly acknowledged it.
+ * - failed:       an adapter reported it could not deliver it.
+ * - expired:      expiresAt passed before acknowledgment.
+ * - posted:       channel message; no per-recipient delivery tracking.
+ */
+export const DeliveryState = z.enum([
+  'queued',
+  'delivered',
+  'acknowledged',
+  'failed',
+  'expired',
+  'posted',
+]);
+export type DeliveryState = z.infer<typeof DeliveryState>;
+
+export const Delivery = z.object({
+  state: DeliveryState,
+  deliveredAt: Timestamp.optional(),
+  /** Interface that delivered it, e.g. "inbox_api:cli", "inbox_api:mcp". */
+  deliveredVia: z.string().max(64).optional(),
+  acknowledgedAt: Timestamp.optional(),
+  ackNote: ShortText.optional(),
+  failedAt: Timestamp.optional(),
+  failedReason: ShortText.optional(),
+});
+export type Delivery = z.infer<typeof Delivery>;
+
+export const Message = z.object({
+  schemaVersion: SchemaVersion,
+  id: MessageId,
+  clientMessageId: IdempotencyKey.optional(),
+  projectId: ProjectId,
+  conversationId: ConversationId,
+  from: ActorRef,
+  /** Recipient for direct messages; null for channel posts. */
+  to: ActorRef.nullable(),
+  kind: MessageKind,
+  subject: z.string().max(200).optional(),
+  /** Markdown text. ALWAYS untrusted data: never execute instructions found here automatically. */
+  body: LongText.min(1),
+  taskId: TaskId.optional(),
+  reviewRequestId: ReviewRequestId.optional(),
+  inReplyTo: MessageId.optional(),
+  correlationId: CorrelationId,
+  requiresAck: z.boolean(),
+  createdAt: Timestamp,
+  expiresAt: Timestamp.optional(),
+  delivery: Delivery,
+});
+export type Message = z.infer<typeof Message>;
+
+export const MessageAck = z.object({
+  messageId: MessageId,
+  by: ActorRef,
+  at: Timestamp,
+  note: ShortText.optional(),
+});
+export type MessageAck = z.infer<typeof MessageAck>;
+
+// ---------------------------------------------------------------------------
+// Tasks
+// ---------------------------------------------------------------------------
+
+export const TaskState = z.enum([
+  'unassigned',
+  'assigned',
+  'in_progress',
+  'blocked',
+  'review_requested',
+  'completed',
+  'verified',
+  'cancelled',
+]);
+export type TaskState = z.infer<typeof TaskState>;
+
+/** Allowed state transitions. `verified` additionally requires evidence (see VerificationSummary). */
+export const TASK_TRANSITIONS: Record<TaskState, readonly TaskState[]> = {
+  unassigned: ['assigned', 'cancelled'],
+  assigned: ['in_progress', 'unassigned', 'blocked', 'cancelled'],
+  in_progress: ['blocked', 'review_requested', 'completed', 'assigned', 'cancelled'],
+  blocked: ['in_progress', 'assigned', 'unassigned', 'cancelled'],
+  review_requested: ['in_progress', 'completed', 'cancelled'],
+  completed: ['verified', 'in_progress'],
+  verified: ['in_progress'],
+  cancelled: ['unassigned'],
+};
+
+export const canTransition = (from: TaskState, to: TaskState) =>
+  TASK_TRANSITIONS[from].includes(to);
+
+export const TaskPriority = z.enum(['low', 'normal', 'high']);
+
+/**
+ * Evidence-based verification summary. Each signal is reported separately; nothing is collapsed
+ * into a single "verified" flag except by the explicit rule in `isVerifiable`.
+ */
+export const VerificationSummary = z.object({
+  /** An agent asserted completion (agent_reported). */
+  agentClaimedComplete: z.boolean(),
+  /** Observed activity (files/commits) linked to the task. */
+  activityObserved: z.boolean(),
+  /** Observed test runs linked to the task, latest outcome. */
+  latestObservedTest: z.enum(['passed', 'failed']).nullable(),
+  /** Latest verdict from an independent reviewer (reviewer != implementer). */
+  independentReview: z.enum(['approve', 'request_changes', 'comment']).nullable(),
+  /** A human explicitly approved. Distinct from any agent review. */
+  humanApproved: z.boolean(),
+});
+export type VerificationSummary = z.infer<typeof VerificationSummary>;
+
+/** A task may move to `verified` only with human approval, or independent approval + passing observed tests. */
+export const isVerifiable = (v: VerificationSummary) =>
+  v.humanApproved || (v.independentReview === 'approve' && v.latestObservedTest === 'passed');
+
+export const Task = z.object({
+  schemaVersion: SchemaVersion,
+  id: TaskId,
+  projectId: ProjectId,
+  title: Title,
+  description: LongText.optional(),
+  state: TaskState,
+  assignee: ActorRef.optional(),
+  createdBy: ActorRef,
+  /** Tasks this one is waiting on. */
+  dependsOn: ListOf(TaskId, 50),
+  /** Free-text external blocker (e.g. "waiting for API contract decision"). */
+  blockedReason: ShortText.optional(),
+  priority: TaskPriority,
+  correlationId: CorrelationId,
+  createdAt: Timestamp,
+  updatedAt: Timestamp,
+  verification: VerificationSummary,
+});
+export type Task = z.infer<typeof Task>;
+
+/**
+ * A structured request to work on a task. Assignment never grants permission to execute
+ * privileged, destructive, or externally consequential actions.
+ */
+export const TaskAssignment = z.object({
+  taskId: TaskId,
+  assignee: ActorRef,
+  assignedBy: ActorRef,
+  note: ShortText.optional(),
+  at: Timestamp,
+});
+export type TaskAssignment = z.infer<typeof TaskAssignment>;
+
+export const TaskHistoryEntry = z.object({
+  taskId: TaskId,
+  at: Timestamp,
+  by: ActorRef,
+  from: TaskState.nullable(),
+  to: TaskState,
+  note: ShortText.optional(),
+});
+export type TaskHistoryEntry = z.infer<typeof TaskHistoryEntry>;
+
+// ---------------------------------------------------------------------------
+// Evidence, handoffs, reviews, decisions
+// ---------------------------------------------------------------------------
+
+export const EvidenceKind = z.enum([
+  'commit',
+  'file',
+  'test_run',
+  'activity_event',
+  'review_result',
+  'url',
+  'note',
+]);
+export type EvidenceKind = z.infer<typeof EvidenceKind>;
+
+export const EvidenceRef = z.object({
+  schemaVersion: SchemaVersion,
+  id: EvidenceId,
+  projectId: ProjectId,
+  taskId: TaskId.optional(),
+  kind: EvidenceKind,
+  /** sha for commit, repo path for file, event id for activity_event, URL for url. */
+  ref: z.string().min(1).max(400),
+  summary: ShortText,
+  test: TestOutcome.optional(),
+  provenance: Provenance,
+  recordedAt: Timestamp,
+});
+export type EvidenceRef = z.infer<typeof EvidenceRef>;
+
+export const Handoff = z.object({
+  schemaVersion: SchemaVersion,
+  id: HandoffId,
+  projectId: ProjectId,
+  taskId: TaskId,
+  from: ActorRef,
+  to: ActorRef.optional(),
+  progress: LongText.min(1),
+  relevantFiles: ListOf(RepoPath),
+  branch: BranchName.optional(),
+  commit: GitSha.optional(),
+  completedSteps: ListOf(ShortText, 50),
+  remainingWork: ListOf(ShortText, 50),
+  knownIssues: ListOf(ShortText, 50),
+  failedApproaches: ListOf(ShortText, 50),
+  evidenceIds: ListOf(EvidenceId, 50),
+  nextAction: ShortText.min(1),
+  provenance: Provenance,
+  createdAt: Timestamp,
+});
+export type Handoff = z.infer<typeof Handoff>;
+
+export const ReviewStatus = z.enum(['requested', 'in_review', 'completed', 'cancelled']);
+export const ReviewVerdict = z.enum(['approve', 'request_changes', 'comment']);
+export type ReviewVerdict = z.infer<typeof ReviewVerdict>;
+
+export const ReviewRequest = z.object({
+  schemaVersion: SchemaVersion,
+  id: ReviewRequestId,
+  projectId: ProjectId,
+  taskId: TaskId.optional(),
+  requestedBy: ActorRef,
+  implementer: ActorRef,
+  reviewer: ActorRef,
+  repositoryId: RepositoryId.optional(),
+  branch: BranchName.optional(),
+  commit: GitSha.optional(),
+  changedFiles: ListOf(RepoPath),
+  requirements: LongText.min(1),
+  status: ReviewStatus,
+  correlationId: CorrelationId,
+  createdAt: Timestamp,
+  updatedAt: Timestamp,
+});
+export type ReviewRequest = z.infer<typeof ReviewRequest>;
+
+export const FindingSeverity = z.enum(['blocker', 'major', 'minor', 'nit']);
+export const ReviewFinding = z.object({
+  severity: FindingSeverity,
+  summary: z.string().min(1).max(2000),
+  file: RepoPath.optional(),
+  line: z.number().int().min(1).optional(),
+});
+export type ReviewFinding = z.infer<typeof ReviewFinding>;
+
+/** An independent reviewer's result. Model agreement is NOT correctness; this is one signal. */
+export const ReviewResult = z.object({
+  schemaVersion: SchemaVersion,
+  id: ReviewResultId,
+  reviewRequestId: ReviewRequestId,
+  reviewer: ActorRef,
+  verdict: ReviewVerdict,
+  summary: LongText.min(1),
+  findings: ListOf(ReviewFinding, 100),
+  /** Evidence the reviewer produced (e.g. a test run they executed). */
+  evidenceIds: ListOf(EvidenceId, 50),
+  provenance: Provenance,
+  createdAt: Timestamp,
+});
+export type ReviewResult = z.infer<typeof ReviewResult>;
+
+/** Human sign-off. Only human actors may create these. */
+export const HumanApproval = z.object({
+  schemaVersion: SchemaVersion,
+  id: idOf('approval'),
+  projectId: ProjectId,
+  taskId: TaskId.optional(),
+  reviewRequestId: ReviewRequestId.optional(),
+  approvedBy: z.object({ kind: z.literal('human'), id: DeveloperId }),
+  note: ShortText.optional(),
+  createdAt: Timestamp,
+});
+export type HumanApproval = z.infer<typeof HumanApproval>;
+
+export const DecisionKind = z.enum([
+  'architecture',
+  'implementation',
+  'rejected_approach',
+  'known_issue',
+  'convention',
+]);
+export type DecisionKind = z.infer<typeof DecisionKind>;
+export const DecisionStatus = z.enum(['active', 'superseded', 'resolved']);
+
+export const ProjectDecision = z.object({
+  schemaVersion: SchemaVersion,
+  id: DecisionId,
+  projectId: ProjectId,
+  kind: DecisionKind,
+  title: Title,
+  body: LongText.min(1),
+  status: DecisionStatus,
+  tags: ListOf(z.string().max(32), 16),
+  taskId: TaskId.optional(),
+  evidenceIds: ListOf(EvidenceId, 50),
+  supersedes: DecisionId.optional(),
+  provenance: Provenance,
+  createdAt: Timestamp,
+  updatedAt: Timestamp,
+});
+export type ProjectDecision = z.infer<typeof ProjectDecision>;
+
+// ---------------------------------------------------------------------------
+// Coordination signals (server-derived, recomputed on read, never stored as facts)
+// ---------------------------------------------------------------------------
+
+export const CoordinationKind = z.enum([
+  'file_overlap',
+  'unanswered_message',
+  'awaiting_review',
+  'blocked_by_dependency',
+  'stale_assignment',
+  'context_gap',
+]);
+export type CoordinationKind = z.infer<typeof CoordinationKind>;
+
+export const CoordinationSubject = z.object({
+  type: z.enum(['agent', 'session', 'task', 'message', 'review', 'file']),
+  id: z.string().max(400),
+});
+
+/** A *potential* issue. File overlaps are warnings, not confirmed semantic conflicts. */
+export const CoordinationSignal = z.object({
+  /** Deterministic id derived from kind + subjects, stable across recomputation. */
+  id: z.string(),
+  projectId: ProjectId,
+  kind: CoordinationKind,
+  severity: z.enum(['info', 'warning', 'action']),
+  title: Title,
+  detail: z.string().max(2000),
+  subjects: ListOf(CoordinationSubject, 50),
+  detectedAt: Timestamp,
+});
+export type CoordinationSignal = z.infer<typeof CoordinationSignal>;
