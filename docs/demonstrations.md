@@ -165,3 +165,26 @@ services.
 3. `ycs worker --executor claude --once`.
 4. `ycs review request --repository <name> --commit <sha> --to <managed reviewer>`.
 5. `ycs worker --executor codex --once` (with the reviewer's session file).
+
+## 6. Corrective loop: rejected implementation, decimal-safe fix, independent review
+
+**Date:** 2026-12-13, 16:02 to 16:06 UTC. Same live backend and repository as §5. Real
+providers on the founder's own logins (internal test). Worker code from `feat/pilot` at
+`d630a44` (prior-attempts context, deny-by-default test sandbox). The backend process was
+not restarted, so it still reports protocol 1.6.0.
+
+| #   | Step                              | Evidence                                                                                                                                                                                                                                                   |
+| --- | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Defective implementation rejected | Clicked **Reject and send back** in the dashboard (Chrome, real input events) with Codex's finding as the reason. Task tsk_01M9QFR2YEQC… `completed → in_progress`, recorded as a human decision by Alan at 16:02:58.                                      |
+| 2   | Acceptance criteria repaired      | **Edit criteria** in the dashboard: the single `a\|b\|c\|d` criterion from §5 replaced by 5 criteria, including "orderTotal(200, 0.0725) returns 215". The preview read "Will be stored as 5 criteria".                                                    |
+| 3   | Corrective run requested          | **Request implementation run** in the dashboard: run_01M9R2AH16W8RCRMNVRJ6YB6EB, queued as the owner's own request. (Found and fixed: the agent select showed "Choose…" for an already-assigned task; 5a659b0.)                                            |
+| 4   | Implemented by managed Claude     | Commit 4d42527 on `ycs/run_01m9r2ah…`, from `main` @ 06995e0. Tax computed with exact BigInt fractions, half up; new test for the 200-cent / 7.25% case. Only the two in-scope files changed.                                                              |
+| 5   | Tests (worker, sandboxed)         | `node --test`: exit 0, 3 passed, under the new deny-by-default read profile (first live use of 060bd4b).                                                                                                                                                   |
+| 6   | Independently re-checked (core)   | In the run worktree: `node --test` 3/3; edge cases (0, 1 cent at 50%, 1e-7, 1,000,000 cents) and 100,000 subtotal × rate combinations against an integer reference: 0 mismatches.                                                                          |
+| 7   | Independent review requested      | **Request review of 4d42527e62** in the dashboard, reviewer managed Codex: rvw_01M9R2EKG3JEV5W42522WJW280, review run run_01M9R2EKG4YJTHEJG6MJN7PSJH (read-only detached worktree).                                                                        |
+| 8   | Review result                     | **approve**, no findings: "All five acceptance criteria are satisfied" (reviewer's assertion).                                                                                                                                                             |
+| 9   | Stopped at human approval         | Verification: observed tests passed, independent review approve on the latest commit 4d42527, `humanApproved: false`. Approval and merging are left to the founder.                                                                                        |
+| 10  | History preserved                 | Both earlier implement runs (91043c6 blocked by the sandbox bug, 2444e93 with the float defect), the first review (request_changes) and its finding, the rejection, the corrective run and the second review all remain, each on its own branch or record. |
+
+**Usage:** one Claude run and one Codex run, on the founder's plans. No API keys, no paid
+services, nothing pushed.
