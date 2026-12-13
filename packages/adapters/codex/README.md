@@ -4,9 +4,11 @@ Codex CLI 0.177.1 reports `hooks stable true` via `codex features list`.
 [Codex hook documentation](https://developers.openai.com/de-DE/docs/hooks)
 describes project hooks, `SessionStart`, `UserPromptSubmit`,
 `PostToolUse`, `SessionEnd`, and a trust review for non-managed hooks.
-The collector accepts the same common event fields, but live Codex hook
-execution and model-visible prompt context have not yet been demonstrated.
-Do not rely on it for automatic delivery until tested in a real session.
+The collector accepts the same common event fields. A trusted, minimal
+`UserPromptSubmit` hook ran in a genuine Codex TUI session, and its
+`hookSpecificOutput.additionalContext` reached the model. The full YCS
+collector has not yet completed that path in a genuine session, so do not
+rely on it for YCS reminder delivery.
 
 For an opt-in local trial, set the variables from
 [the collector guide](../../collector/README.md) in the Codex process.
@@ -38,6 +40,24 @@ acknowledgment, provider-native MCP, and reconnection were not demonstrated.
 Codex requires both project trust and separate trust of each hook definition;
 `codex exec --trust` alone did not activate the hooks.
 The disposable repositories and their saved trust entries were removed after testing.
+
+A subsequent diagnostic separated the two paths. In a genuine Codex TUI,
+the minimal hook received `cwd`, `session_id`, `turn_id`, `prompt`, and
+`hook_event_name`; Node and all required `YCS_*` variables were present.
+The model repeated a harmless context marker emitted by that hook. A direct
+collector invocation against an isolated auth-required backend registered a
+session and emitted the pending-message reminder. In the genuine Codex hook,
+the collector exited with status 0 but emitted no reminder and logged
+`YCS hook unavailable: Error`; the backend registered no new session. The
+remaining failure is inside the collector's Codex execution context and has
+not been narrowed further.
+
+For a supported cooperative fallback, add project-scoped `AGENTS.md`
+instructions asking the agent to use the YCS MCP inbox at the start of work,
+before taking overlapping scope, and before handoff. Ask it to acknowledge
+messages after reading them. This requires the model to follow instructions;
+it does not wake, interrupt, or notify an idle session. See the
+[example instructions](../../../examples/codex/AGENTS.md).
 
 No global Codex configuration is changed by this package. The CLI's
 `codex queue` command can queue text to an existing session, but it is
