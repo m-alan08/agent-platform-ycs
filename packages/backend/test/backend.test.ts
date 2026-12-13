@@ -362,6 +362,36 @@ describe('tasks, dependencies and verification', () => {
     expect(ok.data.state).toBe('verified');
   });
 
+  it('counts as pending only unretrieved messages or those awaiting a requested ack', async () => {
+    s = await startServer();
+    const ids = await bootstrap(s);
+    const send = (requiresAck: boolean) =>
+      s.call('POST', '/messages', {
+        project: 'agent-platform-ycs',
+        as: ref(ids.claude),
+        to: ref(ids.codex),
+        kind: requiresAck ? 'question' : 'status_update',
+        body: 'x',
+        requiresAck,
+      });
+    await send(true);
+    await send(false);
+    const inbox = (q: string) =>
+      s.call<{ messages: unknown[] }>(
+        'GET',
+        `/inbox?recipient=agent:${ids.codex.id}&as=agent:${ids.codex.id}&${q}`,
+      );
+    expect((await inbox('peek=true')).data.messages).toHaveLength(2);
+    await inbox('peek=false'); // retrieve both: now delivered
+    // The status update needs nothing more; the question still awaits its ack.
+    expect((await inbox('peek=true')).data.messages).toHaveLength(1);
+    const agents = await s.call<Array<{ agent: { id: string }; pendingInbox: number }>>(
+      'GET',
+      '/agents',
+    );
+    expect(agents.data.find((a) => a.agent.id === ids.codex.id)!.pendingInbox).toBe(1);
+  });
+
   it('lets only the requester cancel a review and notifies the reviewer', async () => {
     s = await startServer();
     const ids = await bootstrap(s);

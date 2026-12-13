@@ -116,6 +116,14 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+- **1.2.0** (2026-12-13). Additive: shared-server mode (`YCS_AUTH=required`). Adds `auth.ts`
+  schemas (Workspace, CredentialInfo, Me, invites, credentials, project access), `AUTH_ROUTES`
+  (`/me`, `/auth/*`, `/stream/ticket`, `/projects/:p/access`), error codes `unauthorized` and
+  `rate_limited`, `Health.auth`, optional `Health.dbPath` (omitted on shared servers),
+  `RegisterAgentResponse.credential` (returned once), ID prefixes `wsp`/`crd`/`inv`, and the
+  `ycs_token` secret pattern. Semantics: inbox `include=pending` and pending counts now mean
+  *queued, or delivered and awaiting a requested ack*. Retrieved messages that asked for no ack
+  no longer count as pending. Local mode is otherwise unchanged. See docs/pilot.md.
 - **1.1.0** (2026-12-13) — Additive. `POST /reviews/:id/cancel` (`CancelReviewRequest`): the requester can
   withdraw an open review request; the reviewer is notified with a `status_update` message.
 - **1.0.1** (2026-12-13) — Non-breaking. zod upgraded 3 → 4.6.7 (GHSA-mrhx-c7xc-m3w5). Query booleans
