@@ -89,12 +89,15 @@ export function buildPrompt(run: Run, task?: Pick<Task, 'title'>): string {
 }
 
 /** Map provider error text to the runtime's taxonomy. Patterned on Atlas's classify(). */
-export function classifyProviderError(text: string): {
+export function classifyProviderError(
+  text: string,
+  now = new Date(),
+): {
   kind: RunErrorKind;
   retryAfterSeconds?: number;
 } {
   const t = text.toLowerCase();
-  const retryAfterSeconds = parseRetryAfter(t);
+  const retryAfterSeconds = parseRetryAfter(t, now);
   const withRetry = <K extends RunErrorKind>(kind: K) =>
     retryAfterSeconds ? { kind, retryAfterSeconds } : { kind };
   if (
@@ -116,7 +119,19 @@ export function classifyProviderError(text: string): {
   return { kind: 'error' };
 }
 
-function parseRetryAfter(t: string): number | undefined {
+function parseRetryAfter(t: string, now = new Date()): number | undefined {
+  // "try again at 5:04 AM" (Codex): a local wall-clock time, the next occurrence of it.
+  const at = /(?:try again|resets?|available again)\s+at\s+(\d{1,2}):(\d{2})\s*(am|pm)?/.exec(t);
+  if (at) {
+    let h = Number(at[1]) % 12;
+    if (at[3] === 'pm') h += 12;
+    else if (!at[3]) h = Number(at[1]);
+    const when = new Date(now);
+    when.setHours(h, Number(at[2]), 0, 0);
+    if (when <= now) when.setDate(when.getDate() + 1);
+    // One minute of slack so the first try is after the reset, not on it.
+    return Math.ceil((when.getTime() - now.getTime()) / 1000) + 60;
+  }
   const m =
     /(?:try again|resets?|retry)\s+in\s+(?:about\s+)?(\d+)\s*(second|sec|s|minute|min|m|hour|hr|h)\w*/.exec(
       t,

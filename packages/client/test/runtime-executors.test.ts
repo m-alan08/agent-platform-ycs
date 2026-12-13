@@ -25,6 +25,23 @@ describe('provider error classification', () => {
   });
 });
 
+describe('wall-clock reset times', () => {
+  it('reads "try again at 5:04 AM" (the real Codex message) as the next local occurrence', () => {
+    const now = new Date(2026, 11, 13, 4, 20, 30); // 04:20:30 local
+    const real =
+      'You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 5:04 AM.';
+    expect(classifyProviderError(real, now)).toEqual({
+      kind: 'usage_limit',
+      retryAfterSeconds: 43 * 60 + 30 + 60,
+    });
+    const late = new Date(2026, 11, 13, 6, 0, 0);
+    expect(classifyProviderError(real, late).retryAfterSeconds).toBe((23 * 60 + 4) * 60 + 60);
+    expect(classifyProviderError('usage limit; try again at 3:15 PM', now).retryAfterSeconds).toBe(
+      10 * 3600 + 54 * 60 + 30 + 60,
+    );
+  });
+});
+
 describe('executor safety', () => {
   it('runs Claude restricted, with its own login (never --bare), and resumes sessions', () => {
     const a = new ClaudeHeadlessExecutor().args({ prompt: 'p', sessionId: 'abc' });
