@@ -26,6 +26,19 @@ and no new hook session was registered. This run demonstrates the trust gate;
 it does not establish that reminder context reaches the model after trust.
 No project trust setting was changed for this test.
 
+With the user's approval, a later genuine Codex TUI session trusted a new
+disposable scratch project and individually reviewed its three YCS hooks in
+`/hooks`. Codex displayed **Running hook** during `UserPromptSubmit`, but the
+model still reported no YCS reminder. The isolated backend showed no new hook
+session and the message remained queued. A diagnostic wrapper in an earlier
+run proved the hook command executed, but that run had a test setup mismatch
+(`test_client` agent versus `live` hook). The mismatch was corrected for the
+direct-command run; the remaining failure cause is unconfirmed. Inbox retrieval,
+acknowledgment, provider-native MCP, and reconnection were not demonstrated.
+Codex requires both project trust and separate trust of each hook definition;
+`codex exec --trust` alone did not activate the hooks.
+The disposable repositories and their saved trust entries were removed after testing.
+
 No global Codex configuration is changed by this package. The CLI's
 `codex queue` command can queue text to an existing session, but it is
 a separate mechanism and is not used as an automatic YCS notification.
