@@ -2,5 +2,11 @@ packages:
   - apps/*
   - packages/*
   - packages/adapters/*
+
+# Supply-chain policy: never install a package version published less than 7 days ago
+# (value in minutes). Gives the ecosystem time to detect and yank compromised releases.
+# Do not lower or bypass this without team agreement.
+minimumReleaseAge: 10080
+
 onlyBuiltDependencies:
   - esbuild

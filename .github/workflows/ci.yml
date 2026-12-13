@@ -39,6 +39,8 @@ jobs:
           node-version: 22
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
+      - name: Supply-chain policy (minimum release age + audit)
+        run: pnpm check:deps
       - run: pnpm format:check
       - run: pnpm lint
       - run: pnpm typecheck

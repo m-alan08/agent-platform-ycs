@@ -172,4 +172,15 @@ export const ShortText = z.string().max(280);
 export const Title = z.string().trim().min(1).max(200);
 export const LongText = z.string().max(20_000);
 
+/** Query-string boolean: accepts true/false/1/0 (z.coerce.boolean would treat "false" as true). */
+export const QueryBool = z.preprocess(
+  (v) =>
+    v === 'true' || v === '1' || v === true
+      ? true
+      : v === 'false' || v === '0' || v === false
+        ? false
+        : v,
+  z.boolean(),
+);
+
 export const ListOf = <T extends z.ZodTypeAny>(t: T, max = 200) => z.array(t).max(max);

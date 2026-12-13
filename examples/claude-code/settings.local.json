@@ -1,0 +1,26 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node packages/client/bin/ycs.mjs inbox --brief",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node packages/client/bin/ycs.mjs inbox --brief",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

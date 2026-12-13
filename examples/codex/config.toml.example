@@ -1,0 +1,6 @@
+# Opt-in, per-user Codex MCP entry. Copy into your own Codex config only if you choose to;
+# this repository never edits global provider configuration. Use absolute paths to your worktree.
+[mcp_servers.ycs]
+command = "/ABSOLUTE/PATH/TO/worktree/node_modules/.bin/tsx"
+args = ["/ABSOLUTE/PATH/TO/worktree/packages/mcp/src/stdio.ts"]
+env = { YCS_API_URL = "http://127.0.0.1:4317/v1" }

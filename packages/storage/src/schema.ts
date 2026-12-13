@@ -1,0 +1,176 @@
+/**
+ * Schema: each table stores the full protocol record as JSON in `doc`, plus indexed columns used
+ * for querying and constraints. The `doc` is always validated against @ycs/protocol before write.
+ * Migrations are append-only.
+ */
+export const MIGRATIONS: string[] = [
+  `
+  CREATE TABLE projects (
+    id TEXT PRIMARY KEY,
+    slug TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL,
+    doc TEXT NOT NULL
+  );
+  CREATE TABLE repositories (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    name TEXT NOT NULL,
+    doc TEXT NOT NULL,
+    UNIQUE (project_id, name)
+  );
+  CREATE TABLE developers (
+    id TEXT PRIMARY KEY,
+    handle TEXT NOT NULL UNIQUE,
+    doc TEXT NOT NULL
+  );
+  CREATE TABLE agents (
+    id TEXT PRIMARY KEY,
+    agent_key TEXT NOT NULL UNIQUE,
+    developer_id TEXT NOT NULL REFERENCES developers(id),
+    provider TEXT NOT NULL,
+    doc TEXT NOT NULL
+  );
+  CREATE TABLE sessions (
+    id TEXT PRIMARY KEY,
+    agent_id TEXT NOT NULL REFERENCES agents(id),
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    provider_session_ref TEXT,
+    started_at TEXT NOT NULL,
+    last_heartbeat_at TEXT NOT NULL,
+    ended_at TEXT,
+    doc TEXT NOT NULL
+  );
+  CREATE INDEX sessions_agent ON sessions(agent_id, started_at);
+  CREATE INDEX sessions_project ON sessions(project_id);
+
+  CREATE TABLE events (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    event_key TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    task_id TEXT,
+    type TEXT NOT NULL,
+    occurred_at TEXT NOT NULL,
+    doc TEXT NOT NULL,
+    UNIQUE (session_id, event_key)
+  );
+  CREATE INDEX events_project ON events(project_id, occurred_at);
+  CREATE INDEX events_agent ON events(agent_id, occurred_at);
+  CREATE INDEX events_task ON events(task_id);
+
+  CREATE TABLE conversations (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    kind TEXT NOT NULL CHECK (kind IN ('direct','channel')),
+    key TEXT NOT NULL,
+    last_message_at TEXT,
+    doc TEXT NOT NULL,
+    UNIQUE (project_id, kind, key)
+  );
+
+  CREATE TABLE messages (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    conversation_id TEXT NOT NULL REFERENCES conversations(id),
+    sender TEXT NOT NULL,
+    recipient TEXT,
+    client_message_id TEXT,
+    task_id TEXT,
+    correlation_id TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('queued','delivered','acknowledged','failed','expired','posted')),
+    created_at TEXT NOT NULL,
+    expires_at TEXT,
+    doc TEXT NOT NULL,
+    UNIQUE (sender, client_message_id)
+  );
+  CREATE INDEX messages_recipient ON messages(recipient, state, created_at);
+  CREATE INDEX messages_conversation ON messages(conversation_id, created_at);
+  CREATE INDEX messages_project ON messages(project_id, created_at);
+  CREATE INDEX messages_task ON messages(task_id);
+
+  CREATE TABLE message_acks (
+    message_id TEXT NOT NULL REFERENCES messages(id),
+    by_actor TEXT NOT NULL,
+    at TEXT NOT NULL,
+    note TEXT
+  );
+
+  CREATE TABLE tasks (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    state TEXT NOT NULL,
+    assignee TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    doc TEXT NOT NULL
+  );
+  CREATE INDEX tasks_project ON tasks(project_id, state);
+  CREATE INDEX tasks_assignee ON tasks(assignee);
+
+  CREATE TABLE task_history (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id TEXT NOT NULL REFERENCES tasks(id),
+    doc TEXT NOT NULL
+  );
+  CREATE INDEX task_history_task ON task_history(task_id);
+
+  CREATE TABLE evidence (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    task_id TEXT,
+    kind TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    doc TEXT NOT NULL
+  );
+  CREATE INDEX evidence_task ON evidence(task_id);
+
+  CREATE TABLE handoffs (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    task_id TEXT NOT NULL REFERENCES tasks(id),
+    created_at TEXT NOT NULL,
+    doc TEXT NOT NULL
+  );
+
+  CREATE TABLE reviews (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    task_id TEXT,
+    reviewer TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    doc TEXT NOT NULL
+  );
+  CREATE TABLE review_results (
+    id TEXT PRIMARY KEY,
+    review_id TEXT NOT NULL REFERENCES reviews(id),
+    created_at TEXT NOT NULL,
+    doc TEXT NOT NULL
+  );
+  CREATE TABLE approvals (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    task_id TEXT,
+    review_id TEXT,
+    created_at TEXT NOT NULL,
+    doc TEXT NOT NULL
+  );
+  CREATE TABLE decisions (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    doc TEXT NOT NULL
+  );
+  CREATE INDEX decisions_project ON decisions(project_id, kind, status);
+
+  CREATE TABLE context_reads (
+    agent_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    at TEXT NOT NULL,
+    PRIMARY KEY (agent_id, project_id)
+  );
+  `,
+];

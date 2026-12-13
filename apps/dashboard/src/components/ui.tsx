@@ -1,0 +1,290 @@
+'use client';
+
+import Link from 'next/link';
+import { forwardRef } from 'react';
+import { cx } from '@/lib/format';
+
+type Tone = 'neutral' | 'ok' | 'warn' | 'bad' | 'info' | 'accent' | 'claude' | 'codex';
+const toneCls: Record<Tone, string> = {
+  neutral: 'text-muted bg-raised border-line',
+  ok: 'text-ok bg-ok/10 border-ok/25',
+  warn: 'text-warn bg-warn/10 border-warn/25',
+  bad: 'text-bad bg-bad/10 border-bad/25',
+  info: 'text-info bg-info/10 border-info/25',
+  accent: 'text-accent bg-accent/10 border-accent/25',
+  claude: 'text-claude bg-claude/10 border-claude/25',
+  codex: 'text-codex bg-codex/10 border-codex/25',
+};
+
+export function Badge({
+  tone = 'neutral',
+  children,
+  title,
+  className,
+}: {
+  tone?: Tone;
+  children: React.ReactNode;
+  title?: string;
+  className?: string;
+}) {
+  return (
+    <span
+      title={title}
+      className={cx(
+        'inline-flex h-5 shrink-0 items-center gap-1 rounded border px-1.5 text-2xs font-medium whitespace-nowrap',
+        toneCls[tone],
+        className,
+      )}
+    >
+      {children}
+    </span>
+  );
+}
+
+export function Dot({
+  tone,
+  pulse,
+  label,
+}: {
+  tone: 'ok' | 'warn' | 'bad' | 'faint' | 'info';
+  pulse?: boolean;
+  label?: string;
+}) {
+  const c = { ok: 'bg-ok', warn: 'bg-warn', bad: 'bg-bad', faint: 'bg-faint', info: 'bg-info' }[
+    tone
+  ];
+  return (
+    <span
+      role={label ? 'img' : undefined}
+      aria-label={label}
+      className={cx('inline-block size-2 shrink-0 rounded-full', c, pulse && 'live-pulse')}
+    />
+  );
+}
+
+type BtnProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
+  variant?: 'primary' | 'ghost' | 'outline' | 'danger';
+  size?: 'sm' | 'md';
+};
+export const Button = forwardRef<HTMLButtonElement, BtnProps>(function Button(
+  { variant = 'outline', size = 'md', className, ...p },
+  ref,
+) {
+  return (
+    <button
+      ref={ref}
+      {...p}
+      className={cx(
+        'inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50',
+        size === 'sm' ? 'h-7 px-2.5 text-xs' : 'h-8 px-3 text-[13px]',
+        variant === 'primary' && 'bg-fg text-bg hover:opacity-90',
+        variant === 'outline' && 'border border-line-strong bg-panel text-fg hover:bg-raised',
+        variant === 'ghost' && 'text-muted hover:bg-raised hover:text-fg',
+        variant === 'danger' && 'border border-bad/30 text-bad hover:bg-bad/10',
+        className,
+      )}
+    />
+  );
+});
+
+const field =
+  'rounded-md border border-line-strong bg-panel px-2.5 text-[13px] text-fg placeholder:text-faint focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20';
+export const Input = forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>(
+  function Input({ className, ...p }, ref) {
+    return (
+      <input
+        ref={ref}
+        {...p}
+        className={cx(field, 'h-8', !className?.includes('w-') && 'w-full', className)}
+      />
+    );
+  },
+);
+export const Textarea = forwardRef<
+  HTMLTextAreaElement,
+  React.TextareaHTMLAttributes<HTMLTextAreaElement>
+>(function Textarea({ className, ...p }, ref) {
+  return (
+    <textarea
+      ref={ref}
+      {...p}
+      className={cx(field, 'w-full min-h-20 py-2 leading-relaxed', className)}
+    />
+  );
+});
+export function Select({
+  className,
+  children,
+  ...p
+}: React.SelectHTMLAttributes<HTMLSelectElement>) {
+  return (
+    <select
+      {...p}
+      className={cx(field, 'h-8 pr-7', !className?.includes('w-') && 'w-full', className)}
+    >
+      {children}
+    </select>
+  );
+}
+export function Label({ children, htmlFor }: { children: React.ReactNode; htmlFor?: string }) {
+  return (
+    <label
+      htmlFor={htmlFor}
+      className="mb-1 block text-2xs font-medium tracking-wide text-muted uppercase"
+    >
+      {children}
+    </label>
+  );
+}
+
+export function PageHeader({
+  title,
+  description,
+  actions,
+  children,
+}: {
+  title: string;
+  description?: React.ReactNode;
+  actions?: React.ReactNode;
+  children?: React.ReactNode;
+}) {
+  return (
+    <header className="sticky top-0 z-10 border-b border-line bg-bg/85 backdrop-blur">
+      <div className="flex min-h-14 items-center gap-4 px-6">
+        <div className="min-w-0 flex-1">
+          <h1 className="text-[15px] font-semibold tracking-tight">{title}</h1>
+          {description && <p className="truncate text-xs text-muted">{description}</p>}
+        </div>
+        {actions && <div className="flex items-center gap-2">{actions}</div>}
+      </div>
+      {children}
+    </header>
+  );
+}
+
+export function Section({
+  title,
+  count,
+  action,
+  children,
+  className,
+}: {
+  title: string;
+  count?: number;
+  action?: React.ReactNode;
+  children: React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <section className={cx('min-w-0', className)}>
+      <div className="mb-2 flex h-6 items-center gap-2">
+        <h2 className="text-xs font-semibold tracking-wide text-muted uppercase">{title}</h2>
+        {count !== undefined && <span className="font-mono text-2xs text-faint">{count}</span>}
+        <div className="flex-1" />
+        {action}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+export function Panel({ children, className }: { children: React.ReactNode; className?: string }) {
+  return <div className={cx('rounded-lg border border-line bg-panel', className)}>{children}</div>;
+}
+
+export function Empty({ title, children }: { title: string; children?: React.ReactNode }) {
+  return (
+    <div className="flex flex-col items-center justify-center gap-1 px-6 py-10 text-center">
+      <p className="text-[13px] font-medium text-fg">{title}</p>
+      {children && <div className="max-w-md text-xs leading-relaxed text-muted">{children}</div>}
+    </div>
+  );
+}
+
+export function Mono({
+  children,
+  className,
+  title,
+}: {
+  children: React.ReactNode;
+  className?: string;
+  title?: string;
+}) {
+  return (
+    <span title={title} className={cx('font-mono text-[12px] text-muted', className)}>
+      {children}
+    </span>
+  );
+}
+
+export function KV({ k, children }: { k: string; children: React.ReactNode }) {
+  return (
+    <div className="grid grid-cols-[110px_1fr] items-baseline gap-3 py-1.5 text-[13px]">
+      <dt className="text-xs text-faint">{k}</dt>
+      <dd className="min-w-0 truncate">{children}</dd>
+    </div>
+  );
+}
+
+export function Tabs<T extends string>({
+  value,
+  onChange,
+  tabs,
+}: {
+  value: T;
+  onChange: (v: T) => void;
+  tabs: Array<{ id: T; label: string; count?: number }>;
+}) {
+  return (
+    <div role="tablist" className="flex gap-1 border-b border-line px-6">
+      {tabs.map((t) => (
+        <button
+          key={t.id}
+          role="tab"
+          aria-selected={value === t.id}
+          onClick={() => onChange(t.id)}
+          className={cx(
+            '-mb-px flex h-9 items-center gap-1.5 border-b-2 px-2 text-[13px] transition-colors',
+            value === t.id ? 'border-fg text-fg' : 'border-transparent text-muted hover:text-fg',
+          )}
+        >
+          {t.label}
+          {t.count !== undefined && t.count > 0 && (
+            <span className="font-mono text-2xs text-faint">{t.count}</span>
+          )}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function ErrorNote({ error }: { error: Error | null }) {
+  if (!error) return null;
+  return (
+    <div
+      role="alert"
+      className="m-6 rounded-md border border-bad/30 bg-bad/5 px-3 py-2 text-[13px] text-bad"
+    >
+      {error.message}
+    </div>
+  );
+}
+
+export function NavLink({
+  href,
+  children,
+  className,
+}: {
+  href: string;
+  children: React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <Link
+      href={href}
+      className={cx('hover:underline decoration-line-strong underline-offset-2', className)}
+    >
+      {children}
+    </Link>
+  );
+}

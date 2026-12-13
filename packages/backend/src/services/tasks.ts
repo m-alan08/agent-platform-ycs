@@ -1,0 +1,410 @@
+import {
+  type ActivityEvent,
+  type ActorRef,
+  type EvidenceRef,
+  type HumanApproval,
+  type ReviewRequest,
+  type ReviewResult,
+  type Task,
+  type TaskDetail,
+  type TaskHistoryEntry,
+  type TaskState,
+  type VerificationSummary,
+  AssignTaskRequest,
+  CreateTaskRequest,
+  TaskQuery,
+  UpdateTaskRequest,
+  actorKey,
+  canTransition,
+  isVerifiable,
+  newId,
+  sameActor,
+} from '@ycs/protocol';
+import { wouldCycle } from '@ycs/coordination';
+import { assertNoSecrets, listMessages, sendMessage } from '@ycs/messaging';
+import { listHandoffs } from '@ycs/memory';
+import {
+  type Ctx,
+  AppError,
+  assertActor,
+  doc,
+  docs,
+  invalid,
+  iso,
+  notFound,
+  resolveProject,
+} from '@ycs/storage';
+
+const passed = (t: { failed: number; exitCode: number }) => t.failed === 0 && t.exitCode === 0;
+
+/** Compute every verification signal separately from stored records. */
+export function verificationFor(
+  ctx: Ctx,
+  task: Pick<Task, 'id' | 'assignee'>,
+): VerificationSummary {
+  const history = docs<TaskHistoryEntry>(
+    ctx.db.all('SELECT doc FROM task_history WHERE task_id = ? ORDER BY seq', task.id),
+  );
+  const events = docs<ActivityEvent>(
+    ctx.db.all('SELECT doc FROM events WHERE task_id = ? ORDER BY occurred_at', task.id),
+  );
+  const evidence = docs<EvidenceRef>(
+    ctx.db.all('SELECT doc FROM evidence WHERE task_id = ? ORDER BY recorded_at', task.id),
+  );
+  const reviews = docs<ReviewRequest>(
+    ctx.db.all('SELECT doc FROM reviews WHERE task_id = ? ORDER BY created_at', task.id),
+  );
+
+  const observedTests: Array<{ at: string; ok: boolean }> = [];
+  for (const e of events) {
+    if (e.data.type === 'test_run' && e.provenance.source === 'observed') {
+      observedTests.push({ at: e.occurredAt, ok: passed(e.data.test) });
+    }
+  }
+  for (const ev of evidence) {
+    if (ev.kind === 'test_run' && ev.test && ev.provenance.source === 'observed') {
+      observedTests.push({ at: ev.recordedAt, ok: passed(ev.test) });
+    }
+  }
+  observedTests.sort((a, b) => a.at.localeCompare(b.at));
+  const latest = observedTests.at(-1);
+
+  let independentReview: VerificationSummary['independentReview'] = null;
+  let latestAt = '';
+  for (const r of reviews) {
+    if (sameActor(r.reviewer, r.implementer)) continue;
+    for (const res of docs<ReviewResult>(
+      ctx.db.all('SELECT doc FROM review_results WHERE review_id = ?', r.id),
+    )) {
+      if (res.createdAt >= latestAt && sameActor(res.reviewer, r.reviewer)) {
+        latestAt = res.createdAt;
+        independentReview = res.verdict;
+      }
+    }
+  }
+
+  return {
+    agentClaimedComplete: history.some((h) => h.to === 'completed' && h.by.kind === 'agent'),
+    activityObserved:
+      events.some(
+        (e) =>
+          e.provenance.source === 'observed' &&
+          (e.data.type === 'files_changed' || e.data.type === 'commit_created'),
+      ) ||
+      evidence.some(
+        (e) => e.provenance.source === 'observed' && (e.kind === 'commit' || e.kind === 'file'),
+      ),
+    latestObservedTest: latest ? (latest.ok ? 'passed' : 'failed') : null,
+    independentReview,
+    humanApproved: !!ctx.db.get('SELECT 1 AS x FROM approvals WHERE task_id = ?', task.id),
+  };
+}
+
+export function getTaskRecord(ctx: Ctx, id: string): Task {
+  const t = doc<Task>(ctx.db.get('SELECT doc FROM tasks WHERE id = ?', id));
+  if (!t) throw notFound('task', id);
+  return { ...t, verification: verificationFor(ctx, t) };
+}
+
+function saveTask(ctx: Ctx, t: Task) {
+  ctx.db.run(
+    'UPDATE tasks SET state = ?, assignee = ?, updated_at = ?, doc = ? WHERE id = ?',
+    t.state,
+    t.assignee ? actorKey(t.assignee) : null,
+    t.updatedAt,
+    JSON.stringify(t),
+    t.id,
+  );
+}
+
+function addHistory(
+  ctx: Ctx,
+  taskId: string,
+  by: ActorRef,
+  from: TaskState | null,
+  to: TaskState,
+  note?: string,
+) {
+  const entry: TaskHistoryEntry = { taskId, at: iso(ctx), by, from, to, ...(note ? { note } : {}) };
+  ctx.db.run(
+    'INSERT INTO task_history (task_id, doc) VALUES (?, ?)',
+    taskId,
+    JSON.stringify(entry),
+  );
+}
+
+function edges(ctx: Ctx, projectId: string): Map<string, string[]> {
+  const m = new Map<string, string[]>();
+  for (const t of docs<Task>(ctx.db.all('SELECT doc FROM tasks WHERE project_id = ?', projectId)))
+    m.set(t.id, t.dependsOn);
+  return m;
+}
+
+function validateDeps(ctx: Ctx, projectId: string, taskId: string, deps: string[]) {
+  for (const d of deps) {
+    if (d === taskId) throw invalid('a task cannot depend on itself');
+    if (!ctx.db.get('SELECT 1 AS x FROM tasks WHERE id = ? AND project_id = ?', d, projectId)) {
+      throw notFound('dependency task in this project', d);
+    }
+  }
+  if (wouldCycle(taskId, deps, edges(ctx, projectId))) throw invalid('dependency cycle detected');
+}
+
+function delegationBody(t: Task, note?: string) {
+  return [
+    `**Task:** ${t.title} (\`${t.id}\`)`,
+    t.description ? `\n${t.description}` : '',
+    note ? `\n**Note:** ${note}` : '',
+    t.dependsOn.length ? `\n**Depends on:** ${t.dependsOn.join(', ')}` : '',
+    '\n_This is a structured request, not authorization for privileged or destructive actions._',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+function notify(ctx: Ctx, from: ActorRef, t: Task, note: string | undefined, via: string) {
+  if (!t.assignee || sameActor(t.assignee, from)) return;
+  sendMessage(ctx, {
+    project: t.projectId,
+    as: from,
+    to: t.assignee,
+    kind: 'delegation',
+    subject: `Task assigned: ${t.title}`,
+    body: delegationBody(t, note),
+    taskId: t.id,
+    correlationId: t.correlationId,
+    via,
+  });
+}
+
+export function createTask(ctx: Ctx, input: unknown): Task {
+  const req = CreateTaskRequest.parse(input);
+  return ctx.db.tx(() => {
+    const project = resolveProject(ctx, req.project);
+    assertActor(ctx, req.as);
+    if (req.assignee) assertActor(ctx, req.assignee);
+    assertNoSecrets({ title: req.title, description: req.description });
+    const id = newId('task');
+    validateDeps(ctx, project.id, id, req.dependsOn);
+    const now = iso(ctx);
+    const task: Task = {
+      schemaVersion: 1,
+      id,
+      projectId: project.id,
+      title: req.title,
+      ...(req.description ? { description: req.description } : {}),
+      state: req.assignee ? 'assigned' : 'unassigned',
+      ...(req.assignee ? { assignee: req.assignee } : {}),
+      createdBy: req.as,
+      dependsOn: req.dependsOn,
+      priority: req.priority,
+      correlationId: req.correlationId ?? newId('correlation'),
+      createdAt: now,
+      updatedAt: now,
+      verification: {
+        agentClaimedComplete: false,
+        activityObserved: false,
+        latestObservedTest: null,
+        independentReview: null,
+        humanApproved: false,
+      },
+    };
+    ctx.db.run(
+      'INSERT INTO tasks (id, project_id, state, assignee, created_at, updated_at, doc) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      task.id,
+      project.id,
+      task.state,
+      task.assignee ? actorKey(task.assignee) : null,
+      now,
+      now,
+      JSON.stringify(task),
+    );
+    addHistory(ctx, task.id, req.as, null, task.state);
+    ctx.emit('task.created', project.id, task.id);
+    if (req.notifyAssignee) notify(ctx, req.as, task, undefined, req.via);
+    return task;
+  });
+}
+
+/** Apply a state transition with validation. Shared by update, assign, handoff and review flows. */
+export function transition(ctx: Ctx, task: Task, to: TaskState, by: ActorRef, note?: string): Task {
+  if (task.state === to) return task;
+  if (!canTransition(task.state, to)) {
+    throw new AppError('invalid_transition', `cannot move task from ${task.state} to ${to}`, 409, {
+      from: task.state,
+      to,
+    });
+  }
+  if (to === 'verified') {
+    const v = verificationFor(ctx, task);
+    if (!isVerifiable(v)) {
+      throw new AppError(
+        'invalid_transition',
+        'verified requires human approval, or an independent approving review plus a passing observed test run',
+        409,
+        { verification: v },
+      );
+    }
+  }
+  if ((to === 'assigned' || to === 'in_progress') && !task.assignee) {
+    throw new AppError('invalid_transition', `cannot move to ${to} without an assignee`, 409);
+  }
+  const next: Task = { ...task, state: to, updatedAt: iso(ctx) };
+  if (to !== 'blocked') delete next.blockedReason;
+  saveTask(ctx, next);
+  addHistory(ctx, task.id, by, task.state, to, note);
+  ctx.emit('task.updated', task.projectId, task.id);
+  return next;
+}
+
+export function updateTask(ctx: Ctx, id: string, input: unknown): Task {
+  const req = UpdateTaskRequest.parse(input);
+  return ctx.db.tx(() => {
+    assertActor(ctx, req.as);
+    let task = getTaskRecord(ctx, id);
+    assertNoSecrets({
+      title: req.title,
+      description: req.description,
+      note: req.note,
+      blockedReason: req.blockedReason,
+    });
+    let changed = false;
+    if (req.title !== undefined) {
+      task.title = req.title;
+      changed = true;
+    }
+    if (req.description !== undefined) {
+      task.description = req.description;
+      changed = true;
+    }
+    if (req.priority !== undefined) {
+      task.priority = req.priority;
+      changed = true;
+    }
+    if (req.dependsOn !== undefined) {
+      validateDeps(ctx, task.projectId, task.id, req.dependsOn);
+      task.dependsOn = req.dependsOn;
+      changed = true;
+    }
+    if (req.blockedReason === null) {
+      delete task.blockedReason;
+      changed = true;
+    } else if (req.blockedReason !== undefined) {
+      task.blockedReason = req.blockedReason;
+      changed = true;
+    }
+    if (changed) {
+      task.updatedAt = iso(ctx);
+      saveTask(ctx, task);
+      ctx.emit('task.updated', task.projectId, task.id);
+    }
+    if (req.state) {
+      const keepReason = req.state === 'blocked' ? task.blockedReason : undefined;
+      task = transition(ctx, task, req.state, req.as, req.note);
+      if (keepReason) {
+        task.blockedReason = keepReason;
+        saveTask(ctx, task);
+      }
+    }
+    return getTaskRecord(ctx, id);
+  });
+}
+
+export function assignTask(ctx: Ctx, id: string, input: unknown): Task {
+  const req = AssignTaskRequest.parse(input);
+  return ctx.db.tx(() => {
+    assertActor(ctx, req.as);
+    if (req.assignee) assertActor(ctx, req.assignee);
+    let task = getTaskRecord(ctx, id);
+    if (req.assignee === null) {
+      const next: Task = { ...task, updatedAt: iso(ctx) };
+      delete next.assignee;
+      saveTask(ctx, next);
+      task = transition(ctx, next, 'unassigned', req.as, req.note);
+      return getTaskRecord(ctx, id);
+    }
+    if (['completed', 'verified', 'cancelled'].includes(task.state)) {
+      throw new AppError('invalid_transition', `cannot assign a ${task.state} task`, 409);
+    }
+    const prev = task.assignee;
+    const next: Task = { ...task, assignee: req.assignee, updatedAt: iso(ctx) };
+    saveTask(ctx, next);
+    if (next.state === 'assigned' && !sameActor(prev, req.assignee)) {
+      addHistory(
+        ctx,
+        id,
+        req.as,
+        'assigned',
+        'assigned',
+        req.note ?? `reassigned to ${actorKey(req.assignee)}`,
+      );
+      ctx.emit('task.updated', next.projectId, id);
+    } else {
+      transition(ctx, next, 'assigned', req.as, req.note);
+    }
+    if (req.notifyAssignee && !sameActor(prev, req.assignee))
+      notify(ctx, req.as, next, req.note, req.via);
+    return getTaskRecord(ctx, id);
+  });
+}
+
+export function listTasks(ctx: Ctx, query: unknown): Task[] {
+  const q = TaskQuery.parse(query);
+  const where: string[] = [];
+  const params: (string | number)[] = [];
+  if (q.projectId) {
+    where.push('project_id = ?');
+    params.push(q.projectId);
+  }
+  if (q.state) {
+    where.push('state = ?');
+    params.push(q.state);
+  }
+  if (q.assignee) {
+    where.push('assignee = ?');
+    params.push(q.assignee);
+  }
+  return docs<Task>(
+    ctx.db.all(
+      `SELECT doc FROM tasks ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY updated_at DESC LIMIT ?`,
+      ...params,
+      q.limit,
+    ),
+  ).map((t) => ({ ...t, verification: verificationFor(ctx, t) }));
+}
+
+export function getTaskDetail(ctx: Ctx, id: string): TaskDetail {
+  const task = getTaskRecord(ctx, id);
+  const all = listTasks(ctx, { projectId: task.projectId, limit: 500 });
+  const reviews = docs<ReviewRequest>(
+    ctx.db.all('SELECT doc FROM reviews WHERE task_id = ? ORDER BY created_at', id),
+  ).map((r) => ({
+    ...r,
+    results: docs<ReviewResult>(
+      ctx.db.all('SELECT doc FROM review_results WHERE review_id = ? ORDER BY created_at', r.id),
+    ),
+  }));
+  return {
+    task,
+    history: docs<TaskHistoryEntry>(
+      ctx.db.all('SELECT doc FROM task_history WHERE task_id = ? ORDER BY seq', id),
+    ),
+    dependencies: all.filter((t) => task.dependsOn.includes(t.id)),
+    dependents: all.filter((t) => t.dependsOn.includes(id)),
+    messages: listMessages(ctx, { taskId: id }),
+    evidence: docs<EvidenceRef>(
+      ctx.db.all('SELECT doc FROM evidence WHERE task_id = ? ORDER BY recorded_at', id),
+    ),
+    handoffs: listHandoffs(ctx, { taskId: id }),
+    reviews,
+    approvals: docs<HumanApproval>(
+      ctx.db.all('SELECT doc FROM approvals WHERE task_id = ? ORDER BY created_at', id),
+    ),
+    events: docs<ActivityEvent>(
+      ctx.db.all(
+        'SELECT doc FROM events WHERE task_id = ? ORDER BY occurred_at DESC LIMIT 100',
+        id,
+      ),
+    ),
+  };
+}

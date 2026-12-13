@@ -12,7 +12,7 @@
     "dev": "pnpm --parallel --filter @ycs/backend --filter @ycs/dashboard dev",
     "backend": "pnpm --filter @ycs/backend dev",
     "dashboard": "pnpm --filter @ycs/dashboard dev",
-    "ycs": "pnpm --silent --filter @ycs/client exec tsx src/cli.ts",
+    "ycs": "node packages/client/bin/ycs.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "pnpm -r --if-present typecheck",
@@ -21,16 +21,23 @@
     "format:check": "prettier --check .",
     "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test",
     "check:commits": "node scripts/check-commit-range.mjs",
-    "hooks:install": "git config core.hooksPath .githooks && echo 'Commit-message hook enabled (core.hooksPath=.githooks).'"
+    "hooks:install": "git config core.hooksPath .githooks && echo 'Commit-message hook enabled (core.hooksPath=.githooks).'",
+    "check:deps": "node scripts/check-release-age.mjs && pnpm audit --prod=false",
+    "test:e2e": "node tests/e2e/dashboard.e2e.mjs",
+    "seed:demo": "pnpm --filter @ycs/backend seed:demo",
+    "backend:demo": "YCS_DATA_MODE=demo pnpm --filter @ycs/backend start",
+    "doctor": "node scripts/doctor.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.0",
     "@types/node": "^22.19.0",
     "eslint": "^9.39.0",
+    "playwright-core": "~1.65.2",
     "prettier": "^3.10.2",
-    "tsx": "^4.23.16",
+    "tsx": "^4.23.15",
     "typescript": "~5.9.3",
     "typescript-eslint": "^8.50.0",
+    "vite": "^8.4.1",
     "vitest": "^5.1.2"
   }
 }

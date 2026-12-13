@@ -1,0 +1,150 @@
+'use client';
+
+import type { ActorRef, AgentProvider, AgentSummary, DataOrigin, Developer } from '@ycs/protocol';
+import Link from 'next/link';
+import { createContext, useContext, useMemo } from 'react';
+import { api } from '@/lib/api';
+import { cx } from '@/lib/format';
+import { useResource } from '@/lib/live';
+import { Badge } from './ui';
+
+interface Entry {
+  name: string;
+  kind: 'agent' | 'human' | 'system';
+  provider?: AgentProvider;
+  origin?: DataOrigin;
+}
+interface Directory {
+  agents: AgentSummary[];
+  developers: Developer[];
+  get: (a: ActorRef | null | undefined) => Entry;
+}
+const Ctx = createContext<Directory>({
+  agents: [],
+  developers: [],
+  get: () => ({ name: '—', kind: 'system' }),
+});
+
+export function DirectoryProvider({ children }: { children: React.ReactNode }) {
+  const agents = useResource('dir.agents', () => api.listAgents());
+  const devs = useResource('dir.devs', () => api.listDevelopers());
+  const value = useMemo<Directory>(() => {
+    const a = new Map((agents.data ?? []).map((x) => [x.agent.id, x]));
+    const d = new Map((devs.data ?? []).map((x) => [x.id, x]));
+    return {
+      agents: agents.data ?? [],
+      developers: devs.data ?? [],
+      get: (ref) => {
+        if (!ref) return { name: 'Channel', kind: 'system' };
+        if (ref.kind === 'system') return { name: 'System', kind: 'system' };
+        if (ref.kind === 'agent') {
+          const s = a.get(ref.id);
+          return s
+            ? {
+                name: s.agent.displayName,
+                kind: 'agent',
+                provider: s.agent.provider,
+                origin: s.agent.origin,
+              }
+            : { name: ref.id, kind: 'agent' };
+        }
+        const dev = d.get(ref.id);
+        return { name: dev ? dev.displayName : ref.id, kind: 'human' };
+      },
+    };
+  }, [agents.data, devs.data]);
+  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+}
+export const useDirectory = () => useContext(Ctx);
+
+export const providerLabel: Record<AgentProvider, string> = {
+  'claude-code': 'Claude Code',
+  codex: 'Codex',
+  other: 'Other',
+};
+
+export function ProviderMark({
+  provider,
+  size = 'sm',
+}: {
+  provider?: AgentProvider;
+  size?: 'sm' | 'md';
+}) {
+  const tone =
+    provider === 'claude-code'
+      ? 'bg-claude/15 text-claude'
+      : provider === 'codex'
+        ? 'bg-codex/15 text-codex'
+        : 'bg-raised text-muted';
+  const letter = provider === 'claude-code' ? 'C' : provider === 'codex' ? 'X' : '?';
+  return (
+    <span
+      aria-hidden
+      className={cx(
+        'inline-flex shrink-0 items-center justify-center rounded font-mono font-semibold',
+        tone,
+        size === 'sm' ? 'size-4 text-[9px]' : 'size-7 text-xs',
+      )}
+    >
+      {letter}
+    </span>
+  );
+}
+
+export function OriginBadge({ origin }: { origin?: DataOrigin }) {
+  if (!origin || origin === 'live') return null;
+  return (
+    <Badge
+      tone={origin === 'demo' ? 'warn' : 'info'}
+      title={
+        origin === 'demo'
+          ? 'Seeded demo data, not a real agent'
+          : 'Transport test client, not a working agent'
+      }
+    >
+      {origin === 'demo' ? 'demo' : 'test client'}
+    </Badge>
+  );
+}
+
+/** Renders any participant with a truthful kind marker (agent provider / human). */
+export function Actor({
+  actor,
+  link = true,
+  className,
+}: {
+  actor: ActorRef | null | undefined;
+  link?: boolean;
+  className?: string;
+}) {
+  const dir = useDirectory();
+  const e = dir.get(actor);
+  const inner = (
+    <span className={cx('inline-flex min-w-0 items-center gap-1.5', className)}>
+      {e.kind === 'agent' ? (
+        <ProviderMark provider={e.provider} />
+      ) : e.kind === 'human' ? (
+        <span
+          aria-hidden
+          className="inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-accent/15 text-[9px] font-semibold text-accent"
+        >
+          {e.name.slice(0, 1).toUpperCase()}
+        </span>
+      ) : null}
+      <span className="truncate font-medium">{e.name}</span>
+      {e.kind === 'human' && <span className="text-2xs text-faint">human</span>}
+      <OriginBadge origin={e.origin} />
+    </span>
+  );
+  if (link && actor?.kind === 'agent') {
+    return (
+      <Link
+        href={`/agents/${actor.id}`}
+        className="min-w-0 hover:underline decoration-line-strong underline-offset-2"
+      >
+        {inner}
+      </Link>
+    );
+  }
+  return inner;
+}
