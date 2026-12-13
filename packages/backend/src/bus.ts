@@ -1,0 +1,37 @@
+import type { StreamEvent, StreamEventType } from '@ycs/protocol';
+
+type Listener = (e: StreamEvent) => void;
+
+/** In-process fan-out for SSE with a small replay buffer for Last-Event-ID reconnects. */
+export class EventBus {
+  private seq = 0;
+  private buffer: StreamEvent[] = [];
+  private listeners = new Set<Listener>();
+  constructor(private readonly max = 1000) {}
+
+  emit(type: StreamEventType, projectId: string | null, entityId: string | null) {
+    const e: StreamEvent = {
+      seq: ++this.seq,
+      type,
+      projectId,
+      entityId,
+      at: new Date().toISOString(),
+    };
+    this.buffer.push(e);
+    if (this.buffer.length > this.max) this.buffer.shift();
+    for (const l of this.listeners) l(e);
+  }
+
+  since(seq: number): StreamEvent[] {
+    return this.buffer.filter((e) => e.seq > seq);
+  }
+
+  subscribe(l: Listener): () => void {
+    this.listeners.add(l);
+    return () => this.listeners.delete(l);
+  }
+
+  get size() {
+    return this.listeners.size;
+  }
+}

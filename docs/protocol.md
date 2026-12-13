@@ -115,4 +115,8 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+- **1.0.1** (2026-12-13) — Non-breaking. zod upgraded 3 → 4.6.7 (GHSA-mrhx-c7xc-m3w5). Query booleans
+  (`peek`, `active`, `includeInactive`) now parse `"false"`/`"0"` as false via `QueryBool`
+  (previously `z.coerce.boolean` treated the string `"false"` as true). Activity `source`
+  defaults to `agent_reported`; collectors must send `source: "observed"` explicitly.
 - **1.0.0** (2026-12-12) — Initial protocol published in the bootstrap commit.

@@ -15,6 +15,7 @@ import {
   MessageId,
   ProjectId,
   ProvenanceSource,
+  QueryBool,
   RepoPath,
   ReviewRequestId,
   SessionId,
@@ -172,7 +173,7 @@ export const SessionQuery = z.object({
   projectId: ProjectId.optional(),
   agentId: AgentId.optional(),
   /** Exclude ended sessions. */
-  active: z.coerce.boolean().optional(),
+  active: QueryBool.optional(),
 });
 
 /** Agent with its sessions and derived counters, for discovery and the Agents workspace. */
@@ -199,7 +200,7 @@ export const IngestEvent = z.object({
   sessionId: SessionId,
   occurredAt: Timestamp,
   data: ActivityData,
-  /** Defaults: notes are agent_reported; everything else from a collector is observed. */
+  /** Default agent_reported. Only collectors that mechanically captured the event send "observed". Notes are always agent_reported. */
   source: z.enum(['observed', 'agent_reported']).optional(),
   taskId: TaskId.optional(),
   correlationId: CorrelationId.optional(),
@@ -264,7 +265,7 @@ export const InboxQuery = z.object({
     .string()
     .regex(/^(agent|human):[a-z]{3}_[0-9A-Z]{26}$/, 'expected "agent:<id>" or "human:<id>"'),
   as: z.string().optional(),
-  peek: z.coerce.boolean().default(false),
+  peek: QueryBool.default(false),
   include: z.enum(['pending', 'all']).default('pending'),
   via: Via.default('api'),
   limit: z.coerce.number().int().min(1).max(200).default(50),
@@ -468,7 +469,7 @@ export const MemoryQuery = z.object({
   projectId: ProjectId,
   kind: DecisionKind.optional(),
   q: z.string().max(200).optional(),
-  includeInactive: z.coerce.boolean().default(false),
+  includeInactive: QueryBool.default(false),
 });
 
 // ---------------------------------------------------------------------------

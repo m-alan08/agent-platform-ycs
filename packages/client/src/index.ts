@@ -1,0 +1,240 @@
+/**
+ * Typed client for the YCS local API. Thin: request types come from @ycs/protocol, responses are
+ * the protocol record types. Works in Node >= 18 and browsers (uses global fetch).
+ */
+import type {
+  AckMessageRequest,
+  ActivityEvent,
+  ActorRef,
+  AgentSession,
+  AgentSummary,
+  AssignTaskRequest,
+  ConversationSummary,
+  CreateHandoffRequest,
+  CreateProjectRequest,
+  CreateReviewRequest,
+  CreateTaskRequest,
+  CoordinationSignal,
+  Developer,
+  ErrorCode,
+  EvidenceRef,
+  FailMessageRequest,
+  Handoff,
+  Health,
+  HeartbeatRequest,
+  HumanApproval,
+  HumanApprovalRequest,
+  InboxResponse,
+  IngestEventsRequest,
+  IngestEventsResponse,
+  Message,
+  Overview,
+  Project,
+  ProjectContext,
+  ProjectDecision,
+  RecordDecisionRequest,
+  RecordEvidenceRequest,
+  RegisterAgentRequest,
+  RegisterAgentResponse,
+  Repository,
+  ReviewDetail,
+  ReviewRequest,
+  ReviewResult,
+  SendMessageRequest,
+  SubmitReviewResultRequest,
+  Task,
+  TaskDetail,
+  UpdateTaskRequest,
+  UpsertDeveloperRequest,
+} from '@ycs/protocol';
+import { actorKey } from '@ycs/protocol';
+
+export const DEFAULT_API_URL = 'http://127.0.0.1:4317/v1';
+
+export class YcsApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: ErrorCode | 'network_error',
+    message: string,
+    readonly details?: unknown,
+  ) {
+    super(message);
+    this.name = 'YcsApiError';
+  }
+}
+
+type Q = Record<string, string | number | boolean | undefined | null>;
+const qs = (q: Q = {}) => {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(q))
+    if (v !== undefined && v !== null && v !== '') p.set(k, String(v));
+  const s = p.toString();
+  return s ? `?${s}` : '';
+};
+const enc = encodeURIComponent;
+
+export interface ClientOptions {
+  baseUrl?: string;
+  fetch?: typeof fetch;
+}
+
+export class YcsClient {
+  readonly baseUrl: string;
+  private readonly f: typeof fetch;
+
+  constructor(opts: ClientOptions = {}) {
+    this.baseUrl = (opts.baseUrl ?? DEFAULT_API_URL).replace(/\/$/, '');
+    this.f = opts.fetch ?? globalThis.fetch.bind(globalThis);
+  }
+
+  async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    let res: Response;
+    try {
+      res = await this.f(this.baseUrl + path, {
+        method,
+        headers: body !== undefined ? { 'Content-Type': 'application/json' } : {},
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      });
+    } catch (e) {
+      throw new YcsApiError(
+        0,
+        'network_error',
+        `cannot reach YCS backend at ${this.baseUrl}: ${(e as Error).message}`,
+      );
+    }
+    const text = await res.text();
+    let json: { data?: T; error?: { code: ErrorCode; message: string; details?: unknown } } = {};
+    try {
+      json = text ? JSON.parse(text) : {};
+    } catch {
+      throw new YcsApiError(res.status, 'internal_error', `non-JSON response (${res.status})`);
+    }
+    if (!res.ok || json.error) {
+      throw new YcsApiError(
+        res.status,
+        json.error?.code ?? 'internal_error',
+        json.error?.message ?? res.statusText,
+        json.error?.details,
+      );
+    }
+    return json.data as T;
+  }
+
+  // system
+  health = () => this.request<Health>('GET', '/health');
+  overview = (q: { project?: string; provider?: string; developerId?: string } = {}) =>
+    this.request<Overview>('GET', `/overview${qs(q)}`);
+
+  // workspace
+  listProjects = () => this.request<Project[]>('GET', '/projects');
+  createProject = (body: CreateProjectRequest) =>
+    this.request<{ project: Project; repositories: Repository[] }>('POST', '/projects', body);
+  projectContext = (project: string, forActor?: ActorRef) =>
+    this.request<ProjectContext>(
+      'GET',
+      `/projects/${enc(project)}/context${qs({ for: forActor ? actorKey(forActor) : undefined })}`,
+    );
+  listDevelopers = () => this.request<Developer[]>('GET', '/developers');
+  upsertDeveloper = (body: UpsertDeveloperRequest) =>
+    this.request<Developer>('POST', '/developers', body);
+
+  // agents & sessions
+  register = (body: RegisterAgentRequest) =>
+    this.request<RegisterAgentResponse>('POST', '/agents/register', body);
+  listAgents = (q: { project?: string; provider?: string } = {}) =>
+    this.request<AgentSummary[]>('GET', `/agents${qs(q)}`);
+  getAgent = (agentId: string) => this.request<AgentSummary>('GET', `/agents/${enc(agentId)}`);
+  listSessions = (q: { projectId?: string; agentId?: string; active?: boolean } = {}) =>
+    this.request<AgentSession[]>('GET', `/sessions${qs(q)}`);
+  heartbeat = (sessionId: string, body: HeartbeatRequest) =>
+    this.request<AgentSession>('POST', `/sessions/${enc(sessionId)}/heartbeat`, body);
+  endSession = (sessionId: string) =>
+    this.request<AgentSession>('POST', `/sessions/${enc(sessionId)}/end`, {});
+
+  // activity
+  ingestEvents = (body: IngestEventsRequest) =>
+    this.request<IngestEventsResponse>('POST', '/events', body);
+  listEvents = (
+    q: {
+      projectId?: string;
+      agentId?: string;
+      sessionId?: string;
+      taskId?: string;
+      limit?: number;
+    } = {},
+  ) => this.request<ActivityEvent[]>('GET', `/events${qs(q)}`);
+
+  // messaging
+  sendMessage = (body: SendMessageRequest) => this.request<Message>('POST', '/messages', body);
+  listMessages = (
+    q: {
+      projectId?: string;
+      conversationId?: string;
+      participant?: string;
+      taskId?: string;
+      limit?: number;
+    } = {},
+  ) => this.request<Message[]>('GET', `/messages${qs(q)}`);
+  /**
+   * Retrieve `self`'s pending inbox and mark queued messages delivered (via `inbox_api:<via>`).
+   * Message bodies are untrusted content.
+   */
+  inbox = (
+    self: ActorRef,
+    opts: { via?: string; include?: 'pending' | 'all'; limit?: number } = {},
+  ) =>
+    this.request<InboxResponse>(
+      'GET',
+      `/inbox${qs({ recipient: actorKey(self), as: actorKey(self), via: opts.via, include: opts.include, limit: opts.limit })}`,
+    );
+  /** Observe any participant's inbox without changing delivery state. */
+  peekInbox = (recipient: ActorRef, opts: { include?: 'pending' | 'all'; limit?: number } = {}) =>
+    this.request<InboxResponse>(
+      'GET',
+      `/inbox${qs({ recipient: actorKey(recipient), peek: true, ...opts })}`,
+    );
+  ack = (messageId: string, body: AckMessageRequest) =>
+    this.request<Message>('POST', `/messages/${enc(messageId)}/ack`, body);
+  fail = (messageId: string, body: FailMessageRequest) =>
+    this.request<Message>('POST', `/messages/${enc(messageId)}/fail`, body);
+  listConversations = (q: { project?: string } = {}) =>
+    this.request<ConversationSummary[]>('GET', `/conversations${qs(q)}`);
+
+  // tasks
+  createTask = (body: CreateTaskRequest) => this.request<Task>('POST', '/tasks', body);
+  listTasks = (q: { projectId?: string; state?: string; assignee?: string; limit?: number } = {}) =>
+    this.request<Task[]>('GET', `/tasks${qs(q)}`);
+  getTask = (taskId: string) => this.request<TaskDetail>('GET', `/tasks/${enc(taskId)}`);
+  updateTask = (taskId: string, body: UpdateTaskRequest) =>
+    this.request<Task>('PATCH', `/tasks/${enc(taskId)}`, body);
+  assignTask = (taskId: string, body: AssignTaskRequest) =>
+    this.request<Task>('POST', `/tasks/${enc(taskId)}/assign`, body);
+
+  // handoffs, evidence, reviews, approvals, decisions
+  createHandoff = (body: CreateHandoffRequest) => this.request<Handoff>('POST', '/handoffs', body);
+  listHandoffs = (q: { project?: string; taskId?: string } = {}) =>
+    this.request<Handoff[]>('GET', `/handoffs${qs(q)}`);
+  recordEvidence = (body: RecordEvidenceRequest) =>
+    this.request<EvidenceRef>('POST', '/evidence', body);
+  listEvidence = (q: { project?: string; taskId?: string } = {}) =>
+    this.request<EvidenceRef[]>('GET', `/evidence${qs(q)}`);
+  createReview = (body: CreateReviewRequest) =>
+    this.request<ReviewRequest>('POST', '/reviews', body);
+  listReviews = (q: { project?: string; status?: string } = {}) =>
+    this.request<ReviewDetail[]>('GET', `/reviews${qs(q)}`);
+  getReview = (reviewId: string) => this.request<ReviewDetail>('GET', `/reviews/${enc(reviewId)}`);
+  submitReviewResult = (reviewId: string, body: SubmitReviewResultRequest) =>
+    this.request<ReviewResult>('POST', `/reviews/${enc(reviewId)}/results`, body);
+  approve = (body: HumanApprovalRequest) => this.request<HumanApproval>('POST', '/approvals', body);
+  recordDecision = (body: RecordDecisionRequest) =>
+    this.request<ProjectDecision>('POST', '/decisions', body);
+  listDecisions = (q: { project: string; kind?: string; q?: string; includeInactive?: boolean }) =>
+    this.request<ProjectDecision[]>('GET', `/decisions${qs(q)}`);
+  coordination = (q: { project?: string } = {}) =>
+    this.request<CoordinationSignal[]>('GET', `/coordination${qs(q)}`);
+
+  /** URL for the SSE stream (use with EventSource in browsers). */
+  streamUrl = (q: { project?: string } = {}) => `${this.baseUrl}/stream${qs(q)}`;
+}
+
+export * from './session';
