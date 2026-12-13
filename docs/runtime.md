@@ -116,7 +116,9 @@ What consent is and is not: it records a person's informed decision and stops ac
 not a security barrier against a malicious program already running as that person (which could
 write the file itself), just as nothing local is.
 
-Still open before external pilots: confirming with Anthropic that participant-owned headless
+Detailed sources, open questions and support questions: docs/provider-compliance.md.
+
+Still open before external pilots: confirming with Anthropic (and OpenAI for Codex) that participant-owned headless
 Claude Code use, as described here, is within its terms. That is a human step; YCS does not decide
 it. Until confirmed, managed Claude runs remain internal-test only.
 
