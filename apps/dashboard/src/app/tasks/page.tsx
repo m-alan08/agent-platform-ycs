@@ -1,26 +1,25 @@
 'use client';
 
-import type { ActorRef, Task, TaskState } from '@ycs/protocol';
+import type { ActorRef, TaskState } from '@ycs/protocol';
 import { TASK_TRANSITIONS, isVerifiable } from '@ycs/protocol';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useState } from 'react';
 import { EventRow } from '@/components/activity';
 import { Actor, useDirectory } from '@/components/directory';
 import { MessageThread } from '@/components/messages';
+import { NewTask } from '@/components/new-task';
 import { ProvenanceBadge, TaskStateBadge, VerificationLadder } from '@/components/status';
 import {
   Badge,
   Button,
   Empty,
   ErrorNote,
-  Input,
   Label,
   Mono,
   PageHeader,
   Panel,
   Section,
   Select,
-  Textarea,
 } from '@/components/ui';
 import { api } from '@/lib/api';
 import { cx, humanize, relTime } from '@/lib/format';
@@ -37,87 +36,6 @@ const ORDER: TaskState[] = [
   'verified',
   'cancelled',
 ];
-
-function NewTask({ projectId, onDone }: { projectId: string; onDone: (t: Task) => void }) {
-  const { me } = useIdentity();
-  const dir = useDirectory();
-  const [title, setTitle] = useState('');
-  const [desc, setDesc] = useState('');
-  const [assignee, setAssignee] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  return (
-    <form
-      className="space-y-2.5 border-b border-line bg-panel p-4"
-      onSubmit={async (e) => {
-        e.preventDefault();
-        if (!me) return setError('Choose your identity in Settings first.');
-        try {
-          const [k, id] = assignee.split(':');
-          const t = await api.createTask({
-            project: projectId,
-            as: { kind: 'human', id: me.id },
-            title,
-            ...(desc ? { description: desc } : {}),
-            ...(assignee ? { assignee: { kind: k, id } as ActorRef } : {}),
-            via: 'dashboard',
-          });
-          setTitle('');
-          setDesc('');
-          onDone(t);
-        } catch (err) {
-          setError((err as Error).message);
-        }
-      }}
-    >
-      <div className="grid gap-2.5 sm:grid-cols-[1fr_240px]">
-        <Input
-          aria-label="Task title"
-          placeholder="Task title"
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          required
-        />
-        <Select
-          aria-label="Assignee"
-          value={assignee}
-          onChange={(e) => setAssignee(e.target.value)}
-        >
-          <option value="">Unassigned</option>
-          {dir.agents.map((a) => (
-            <option key={a.agent.id} value={`agent:${a.agent.id}`}>
-              {a.agent.displayName}
-            </option>
-          ))}
-          {dir.developers.map((d) => (
-            <option key={d.id} value={`human:${d.id}`}>
-              {d.displayName} (human)
-            </option>
-          ))}
-        </Select>
-      </div>
-      <Textarea
-        aria-label="Description"
-        placeholder="Description, acceptance criteria…"
-        value={desc}
-        onChange={(e) => setDesc(e.target.value)}
-      />
-      {error && (
-        <p role="alert" className="text-xs text-bad">
-          {error}
-        </p>
-      )}
-      <div className="flex items-center gap-3">
-        <p className="flex-1 text-2xs text-faint">
-          Assigning sends a delegation message. It is a request, not permission for privileged
-          actions.
-        </p>
-        <Button type="submit" variant="primary" disabled={!title}>
-          Create task
-        </Button>
-      </div>
-    </form>
-  );
-}
 
 function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
   const { me } = useIdentity();
