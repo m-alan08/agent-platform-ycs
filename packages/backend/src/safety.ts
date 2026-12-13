@@ -44,6 +44,7 @@ export const KNOWN_ENV = new Set([
   'YCS_REPOSITORY',
   'YCS_SESSION_FILE',
   'YCS_TOKEN',
+  'YCS_TRUST_PROXY',
   'YCS_WORKTREE',
 ]);
 

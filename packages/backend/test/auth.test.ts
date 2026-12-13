@@ -111,6 +111,27 @@ describe('shared server authentication', () => {
     expect((await s.call('GET', '/health')).status).toBe(429);
   });
 
+  it('behind a trusted loopback proxy, limits failed auth per forwarded client', async () => {
+    s = await startServer(undefined, undefined, { auth: 'required', trustProxy: true });
+    const bad = bearer('ycs_h_' + 'y'.repeat(43));
+    const from = (ip: string) => ({ ...bad, 'X-Forwarded-For': `203.0.113.9, ${ip}` });
+    for (let i = 0; i < 20; i++) await s.call('GET', '/me', undefined, from('100.64.0.1'));
+    expect((await s.call('GET', '/health', undefined, from('100.64.0.1'))).status).toBe(429);
+    // Another founder's device behind the same proxy is unaffected.
+    expect((await s.call('GET', '/health', undefined, from('100.64.0.2'))).status).toBe(200);
+  });
+
+  it('ignores X-Forwarded-For unless the proxy is explicitly trusted', async () => {
+    s = await startServer(undefined, undefined, { auth: 'required' });
+    const bad = bearer('ycs_h_' + 'y'.repeat(43));
+    for (let i = 0; i < 20; i++)
+      await s.call('GET', '/me', undefined, { ...bad, 'X-Forwarded-For': `100.64.0.${i}` });
+    // Spoofed forwarding headers do not spread failures across fake clients.
+    expect(
+      (await s.call('GET', '/health', undefined, { 'X-Forwarded-For': '100.64.0.99' })).status,
+    ).toBe(429);
+  });
+
   it('invite → accept → explicit project sharing', async () => {
     const w = await world();
     await w.alan.call('POST', '/projects', { slug: 'core', name: 'Core' });

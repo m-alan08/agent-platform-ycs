@@ -88,6 +88,8 @@ import {
 import { resolveProject } from '@ycs/storage';
 
 export interface AppOptions {
+  /** Trust X-Forwarded-For from a loopback proxy for per-client rate limiting. */
+  trustProxy?: boolean;
   dbPath: string;
   dataMode: 'live' | 'demo';
   allowedOrigins: string[];
@@ -502,7 +504,20 @@ export function createApp(opts: AppOptions) {
     });
   };
 
-  const clientIp = (req: IncomingMessage) => req.socket.remoteAddress ?? 'unknown';
+  // Behind a local TLS proxy (tailscale serve, caddy) every socket is loopback. With trustProxy,
+  // use the rightmost X-Forwarded-For entry, the one our own proxy appended, so failed-auth
+  // limiting is per client device rather than shared. Never trusted from non-loopback sockets.
+  const clientIp = (req: IncomingMessage) => {
+    const sock = req.socket.remoteAddress ?? 'unknown';
+    const xff = req.headers['x-forwarded-for'];
+    if (!opts.trustProxy || !xff || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(sock))
+      return sock;
+    const last = String(Array.isArray(xff) ? xff.at(-1) : xff)
+      .split(',')
+      .at(-1)
+      ?.trim();
+    return last || sock;
+  };
   function authenticateRequest(req: IncomingMessage): Principal {
     const m = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '');
     try {

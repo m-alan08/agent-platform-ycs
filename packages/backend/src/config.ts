@@ -45,6 +45,7 @@ export function loadConfig(env = process.env) {
       .map((s) => s.trim())
       .filter(Boolean),
     auth: auth as 'off' | 'required',
+    trustProxy: env.YCS_TRUST_PROXY === '1',
     /** Host names the TLS proxy forwards (e.g. ycs.example.ts.net). Only used with auth required. */
     publicHosts: (env.YCS_PUBLIC_HOSTS ?? '')
       .split(',')

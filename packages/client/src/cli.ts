@@ -24,6 +24,7 @@ import {
   formatContextBrief,
   formatTaskPack,
 } from './index';
+import { diagnose } from './diagnose';
 import { isTrustedServer, listTrustedServers, trustServer, untrustServer } from './node';
 import type { LocalSession, UserCredentials } from './session';
 import { parseTestOutput } from './cli-parse';
@@ -61,6 +62,7 @@ Tasks & evidence
   ycs task create --title <t> [--desc <d>] [--assign <who>] [--depends <id,id>]
   ycs task update <id> [--state <state>] [--note <text>] [--blocked-reason <text>]
   ycs task assign <id> --to <who> [--note <text>]   (omit --to to unassign)
+  ycs diagnose                          Check server, trust, network, TLS, credentials, clock
   ycs trust [list | add <url> | remove <url>]   Servers this machine may send credentials to
   ycs task ack <id> [--note <text>] [--intent <text> --paths a/,b.ts]
                                         Accept a delegated task: ack its messages, start it,
@@ -234,6 +236,17 @@ const normalizeUrl = (u: string) => u.replace(/\/$/, '');
 const session0 = loadSession();
 const creds = loadCreds();
 const env = (k: string) => process.env[k] || undefined; // empty = unset
+const apiUrlSource = str('server')
+  ? '--server'
+  : str('api')
+    ? '--api'
+    : env('YCS_API_URL')
+      ? 'YCS_API_URL'
+      : session0?.apiUrl
+        ? 'session file'
+        : creds.default
+          ? 'ycs login default'
+          : 'built-in default';
 const apiUrl = normalizeUrl(
   str('server') ??
     str('api') ??
@@ -261,7 +274,7 @@ const actsAsHuman = HUMAN_COMMANDS.has(pos[0] ?? '') || !!str('as-human');
 // Credentials go only to loopback or to servers a human trusted on this machine. `login` records
 // the trust (the human typed --server); `trust` manages the list. No other command may bypass it.
 const mkClient = (token: string | undefined) => {
-  if (token && !['login', 'trust'].includes(pos[0] ?? '') && !isTrustedServer(apiUrl))
+  if (token && !['login', 'trust', 'diagnose'].includes(pos[0] ?? '') && !isTrustedServer(apiUrl))
     fail(
       `${apiUrl} is not a trusted server on this machine; refusing to send a credential. ` +
         'A human can run `pnpm ycs trust add <url>` (or `pnpm ycs login --server <url> …`).',
@@ -522,6 +535,25 @@ async function main() {
             : 'agent    (not registered in this worktree)',
         );
       });
+    }
+
+    case 'diagnose': {
+      const checks = await diagnose({
+        apiUrl,
+        apiUrlSource,
+        ...(humanToken ? { humanToken } : {}),
+        ...(agentToken ? { agentToken } : {}),
+        sessionFile: sessionFile(),
+      });
+      const mark = { ok: '✓', warn: '!', fail: '✗' } as const;
+      await out(checks, () => {
+        for (const c of checks) {
+          console.log(`${mark[c.status]} ${c.step.padEnd(22)} ${c.detail}`);
+          if (c.hint && c.status !== 'ok') console.log(`  → ${c.hint}`);
+        }
+      });
+      if (checks.some((c) => c.status === 'fail')) process.exitCode = 1;
+      return;
     }
 
     case 'trust': {
@@ -1025,7 +1057,8 @@ async function main() {
           ).state;
         }
         const creator = detail.task.createdBy;
-        if (creator && !(creator.kind === self.kind && creator.id === self.id)) {
+        const notify = !!creator && !(creator.kind === self.kind && creator.id === self.id);
+        if (notify) {
           await client.sendMessage({
             project: project(),
             as: self,
@@ -1045,7 +1078,7 @@ async function main() {
         }
         return out({ taskId: arg, state, evidenceIds, reviewId }, () =>
           console.log(
-            `${arg} → ${state}; evidence ${evidenceIds.length}; ${reviewId ? `review ${reviewId}` : 'no review requested'}${creator ? '; creator notified' : ''}`,
+            `${arg} → ${state}; evidence ${evidenceIds.length}; ${reviewId ? `review ${reviewId}` : 'no review requested'}${notify ? '; creator notified' : ''}`,
           ),
         );
       }

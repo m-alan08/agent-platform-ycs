@@ -20,7 +20,7 @@ export interface TestServer {
 export async function startServer(
   dbPath?: string,
   now?: () => Date,
-  extra: { auth?: 'off' | 'required'; publicHosts?: string[] } = {},
+  extra: { auth?: 'off' | 'required'; publicHosts?: string[]; trustProxy?: boolean } = {},
 ): Promise<TestServer & { app: ReturnType<typeof createApp> }> {
   const dir = dbPath ? null : mkdtempSync(join(tmpdir(), 'ycs-test-'));
   const path = dbPath ?? join(dir!, 'test.sqlite');
