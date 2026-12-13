@@ -11,9 +11,11 @@ import {
   CreateReviewRequest,
   HumanApprovalRequest,
   RecordEvidenceRequest,
+  ResolveFindingRequest,
   SubmitReviewResultRequest,
   actorKey,
   newId,
+  requiresFix,
   sameActor,
 } from '@ycs/protocol';
 import { assertNoSecrets, sendMessage } from '@ycs/messaging';
@@ -29,6 +31,49 @@ import {
   resolveProject,
 } from '@ycs/storage';
 import { assignTask, getTaskRecord, transition } from './tasks';
+import { reviewFreshness, taskChanges } from './freshness';
+
+/** Requested fixes (blocker/major) across a review's results that have no resolution yet. */
+function openFixes(r: ReviewRequest, results: ReviewResult[]) {
+  const out: Array<{ result: ReviewResult; index: number }> = [];
+  for (const res of results)
+    res.findings.forEach((f, index) => {
+      if (!requiresFix(f)) return;
+      const resolved = (r.findingResolutions ?? []).some(
+        (x) => x.resultId === res.id && x.index === index,
+      );
+      if (!resolved) out.push({ result: res, index });
+    });
+  return out;
+}
+
+/** Earlier reviews of the same task: their requested fixes and how the implementer answered. */
+function priorReviewSummary(ctx: Ctx, taskId: string): string {
+  const lines: string[] = [];
+  for (const r of docs<ReviewRequest>(
+    ctx.db.all(
+      "SELECT doc FROM reviews WHERE task_id = ? AND status = 'completed' ORDER BY created_at",
+      taskId,
+    ),
+  )) {
+    const results = docs<ReviewResult>(
+      ctx.db.all('SELECT doc FROM review_results WHERE review_id = ? ORDER BY created_at', r.id),
+    );
+    for (const res of results)
+      res.findings.forEach((f, i) => {
+        if (!requiresFix(f)) return;
+        const fix = (r.findingResolutions ?? []).find(
+          (x) => x.resultId === res.id && x.index === i,
+        );
+        lines.push(
+          `- [${f.severity}] ${f.summary.slice(0, 160)} → ${fix ? `${fix.status}${fix.commit ? ` in ${fix.commit.slice(0, 7)}` : ''}: ${fix.note}` : '**no response yet**'}`,
+        );
+      });
+  }
+  return lines.length
+    ? `\n\n**Requested fixes from earlier reviews** (implementer's responses are agent-reported; please confirm):\n${lines.join('\n')}`
+    : '';
+}
 
 export function recordEvidence(ctx: Ctx, input: unknown): EvidenceRef {
   const req = RecordEvidenceRequest.parse(input);
@@ -233,6 +278,7 @@ export function createReview(ctx: Ctx, input: unknown): ReviewRequest {
       ...(req.commit ? { commit: req.commit } : {}),
       changedFiles: req.changedFiles,
       requirements: req.requirements,
+      ...(task?.acceptanceCriteria?.length ? { acceptanceCriteria: task.acceptanceCriteria } : {}),
       status: 'requested',
       correlationId: req.correlationId ?? task?.correlationId ?? newId('correlation'),
       createdAt: now,
@@ -258,8 +304,13 @@ export function createReview(ctx: Ctx, input: unknown): ReviewRequest {
       subject: `Review requested${task ? `: ${task.title}` : ''}`,
       body:
         `**Review request** \`${r.id}\`${task ? ` for task \`${task.id}\`` : ''}\n\n${r.requirements}` +
+        (r.acceptanceCriteria?.length
+          ? `\n\n**Acceptance criteria**\n${r.acceptanceCriteria.map((c, i) => `${i + 1}. ${c}`).join('\n')}`
+          : '') +
         (r.branch ? `\n\n**Branch:** ${r.branch}${r.commit ? ` @ ${r.commit}` : ''}` : '') +
+        (r.commit ? '' : '\n\n_No commit named: this review cannot be pinned to exact code._') +
         bullets('Changed files', r.changedFiles) +
+        (task ? priorReviewSummary(ctx, task.id) : '') +
         `\n\nSubmit findings with POST /v1/reviews/${r.id}/results.`,
       ...(task ? { taskId: task.id } : {}),
       reviewRequestId: r.id,
@@ -328,6 +379,9 @@ export function submitReviewResult(ctx: Ctx, reviewId: string, input: unknown): 
       if (task.state === 'review_requested')
         transition(ctx, task, 'in_progress', req.as, `changes requested in ${result.id}`);
     }
+    const fresh = review.taskId
+      ? reviewFreshness(review, taskChanges(ctx, review.taskId))
+      : { status: 'current' as const, latestCommit: null };
     const counts = req.findings.reduce<Record<string, number>>(
       (a, f) => ((a[f.severity] = (a[f.severity] ?? 0) + 1), a),
       {},
@@ -350,10 +404,16 @@ export function submitReviewResult(ctx: Ctx, reviewId: string, input: unknown): 
           ? '\n\n' +
             req.findings
               .map(
-                (f) =>
-                  `- **${f.severity}**${f.file ? ` \`${f.file}${f.line ? `:${f.line}` : ''}\`` : ''}: ${f.summary}`,
+                (f, i) =>
+                  `${i}. **${f.severity}**${requiresFix(f) ? ' (fix requested)' : ''}${f.file ? ` \`${f.file}${f.line ? `:${f.line}` : ''}\`` : ''}: ${f.summary}`,
               )
-              .join('\n')
+              .join('\n') +
+            (req.findings.some(requiresFix)
+              ? `\n\nRespond to each requested fix: \`ycs review resolve ${review.id} --result ${result.id} --finding <n> --status fixed|wont_fix|disputed --note "…" [--commit <sha>]\`, then request a re-review of the fixing commit.`
+              : '')
+          : '') +
+        (fresh.status === 'outdated'
+          ? `\n\n⚠ This review is **outdated** (${fresh.reason}). It does not verify the newer changes.`
           : '') +
         '\n\n_An agent review is one signal, not proof of correctness. Human approval is recorded separately._',
       ...(review.taskId ? { taskId: review.taskId } : {}),
@@ -408,11 +468,16 @@ export function cancelReview(ctx: Ctx, reviewId: string, input: unknown): Review
 
 export function getReview(ctx: Ctx, id: string): ReviewDetail {
   const r = getReviewRecord(ctx, id);
+  const results = docs<ReviewResult>(
+    ctx.db.all('SELECT doc FROM review_results WHERE review_id = ? ORDER BY created_at', id),
+  );
   return {
     ...r,
-    results: docs<ReviewResult>(
-      ctx.db.all('SELECT doc FROM review_results WHERE review_id = ? ORDER BY created_at', id),
-    ),
+    freshness: r.taskId
+      ? reviewFreshness(r, taskChanges(ctx, r.taskId))
+      : { status: r.commit ? 'current' : 'unpinned', latestCommit: r.commit ?? null },
+    openFixes: openFixes(r, results).length,
+    results,
     approvals: docs<HumanApproval>(
       ctx.db.all('SELECT doc FROM approvals WHERE review_id = ? ORDER BY created_at', id),
     ),
@@ -474,5 +539,48 @@ export function approve(ctx: Ctx, input: unknown): HumanApproval {
     if (task) ctx.emit('task.updated', projectId, task.id);
     if (review) ctx.emit('review.updated', projectId, review.id);
     return a;
+  });
+}
+
+/** The implementer (or requester) answers one finding. Agent-reported; a re-review confirms it. */
+export function resolveFinding(ctx: Ctx, reviewId: string, input: unknown): ReviewDetail {
+  const req = ResolveFindingRequest.parse(input);
+  return ctx.db.tx(() => {
+    const review = getReviewRecord(ctx, reviewId);
+    if (!sameActor(review.implementer, req.as) && !sameActor(review.requestedBy, req.as))
+      throw forbidden('only the implementer or requester responds to findings');
+    const result = doc<ReviewResult>(
+      ctx.db.get(
+        'SELECT doc FROM review_results WHERE id = ? AND review_id = ?',
+        req.resultId,
+        review.id,
+      ),
+    );
+    if (!result) throw notFound('review result', req.resultId);
+    if (!result.findings[req.index]) throw invalid(`result has no finding #${req.index}`);
+    assertNoSecrets({ note: req.note });
+    const resolution = {
+      resultId: result.id,
+      index: req.index,
+      status: req.status,
+      ...(req.commit ? { commit: req.commit } : {}),
+      note: req.note,
+      by: req.as,
+      at: iso(ctx),
+    };
+    const updated: ReviewRequest = {
+      ...review,
+      findingResolutions: [
+        ...(review.findingResolutions ?? []).filter(
+          (x) => !(x.resultId === result.id && x.index === req.index),
+        ),
+        resolution,
+      ],
+      updatedAt: resolution.at,
+    };
+    ctx.db.run('UPDATE reviews SET doc = ? WHERE id = ?', JSON.stringify(updated), review.id);
+    // No message per finding (noise): the re-review request lists every response for the reviewer.
+    ctx.emit('review.updated', review.projectId, review.id);
+    return getReview(ctx, review.id);
   });
 }

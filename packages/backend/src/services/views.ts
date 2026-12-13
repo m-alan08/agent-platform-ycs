@@ -13,12 +13,47 @@ import { NEEDS_ATTENTION } from '@ycs/messaging';
 import { listDecisions, listHandoffs } from '@ycs/memory';
 import { type Ctx, docs, iso, parseActorKey, resolveProject } from '@ycs/storage';
 import { listAgents, listSessions } from './agents';
-import { activeClaims } from './claims';
+import { activeClaims, ownerActivity } from './claims';
+import { reviewFreshness, taskChanges } from './freshness';
 import { listEvents } from './events';
 import { listTasks } from './tasks';
 import { listProjects, listRepositories } from './workspace';
 
 const OPEN = new Set(['unassigned', 'assigned', 'in_progress', 'blocked', 'review_requested']);
+
+/** Open tasks whose latest approving independent review is outdated. */
+function outdatedApprovals(ctx: Ctx, projectId: string) {
+  const out = new Map<string, { reviewId: string; reason: string }>();
+  const rows = ctx.db.all<{ doc: string }>(
+    `SELECT r.doc FROM reviews r JOIN tasks t ON t.id = r.task_id
+     WHERE r.project_id = ? AND r.status = 'completed' AND t.state NOT IN ('verified','cancelled')
+     ORDER BY r.created_at`,
+    projectId,
+  );
+  const latest = new Map<string, ReviewRequest>();
+  for (const r of docs<ReviewRequest>(rows)) {
+    const verdict = ctx.db.get<{ doc: string }>(
+      'SELECT doc FROM review_results WHERE review_id = ? ORDER BY created_at DESC LIMIT 1',
+      r.id,
+    );
+    if (verdict && JSON.parse(verdict.doc).verdict === 'approve') latest.set(r.taskId!, r);
+    else latest.delete(r.taskId!);
+  }
+  for (const [taskId, r] of latest) {
+    // A re-review is already pending: nothing more to ask for.
+    if (
+      ctx.db.get(
+        "SELECT 1 AS x FROM reviews WHERE task_id = ? AND status IN ('requested','in_review')",
+        taskId,
+      )
+    )
+      continue;
+    const f = reviewFreshness(r, taskChanges(ctx, taskId));
+    if (f.status === 'outdated')
+      out.set(taskId, { reviewId: r.id, reason: f.reason ?? 'newer changes' });
+  }
+  return out;
+}
 
 export function coordinationSignals(ctx: Ctx, projectId: string): CoordinationSignal[] {
   const reads = new Map(
@@ -33,6 +68,8 @@ export function coordinationSignals(ctx: Ctx, projectId: string): CoordinationSi
     projectId,
     now: ctx.now(),
     claims: activeClaims(ctx, projectId),
+    ownerActivity: ownerActivity(ctx, projectId),
+    outdatedReviews: outdatedApprovals(ctx, projectId),
     agents: docs<Agent>(ctx.db.all('SELECT doc FROM agents')),
     sessions: listSessions(ctx, { projectId, active: true }),
     fileEvents: docs<ActivityEvent>(

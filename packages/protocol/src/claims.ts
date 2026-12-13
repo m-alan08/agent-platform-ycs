@@ -39,8 +39,41 @@ export const WorkClaim = z.object({
   createdAt: Timestamp,
   releasedAt: Timestamp.optional(),
   releaseReason: ShortText.optional(),
+  /**
+   * Overlaps the owners talked through and recorded (1.4.0). A recorded agreement silences the
+   * overlap warning for that pair of tasks; observed edits are still reported.
+   */
+  coordinated: ListOf(
+    z.object({ taskId: TaskId, by: ActorRef, note: ShortText.min(1), at: Timestamp }),
+    50,
+  ).optional(),
 });
 export type WorkClaim = z.infer<typeof WorkClaim>;
+
+/** Record that an overlap with another task was discussed and agreed (1.4.0). Either owner may. */
+export const CoordinateClaimRequest = z.object({
+  as: ActorRef,
+  withTask: TaskId,
+  /** What was agreed, e.g. "I own collector/, they own cli.ts; examples/ split by file". */
+  note: ShortText.pipe(z.string().min(1)),
+  via: z.string().max(64).optional(),
+});
+export type CoordinateClaimRequest = z.infer<typeof CoordinateClaimRequest>;
+
+/**
+ * Explicit ownership transfer (1.4.0). Allowed for the current assignee, the task's creator, or a
+ * human. Anyone else asks the owner first (a `question` message). The new owner is notified with
+ * an acknowledgement request; the previous owner is told if someone else made the transfer.
+ */
+export const TransferTaskRequest = z.object({
+  as: ActorRef,
+  to: ActorRef,
+  note: ShortText.pipe(z.string().min(1)),
+  /** Carry the declared scope over to the new owner (default). Otherwise they declare their own. */
+  keepScope: z.boolean().default(true),
+  via: z.string().max(64).optional(),
+});
+export type TransferTaskRequest = z.input<typeof TransferTaskRequest>;
 
 export const ClaimRequest = z.object({
   as: ActorRef,
@@ -68,6 +101,10 @@ export const RelatedTask = z.object({
   overlapPaths: ListOf(z.string().max(400), 50),
   sharedTerms: ListOf(z.string().max(60), 20),
   claim: WorkClaim.nullable(),
+  /** The owner's latest recorded activity in the project (1.4.0); old means possibly abandoned. */
+  ownerLastActiveAt: Timestamp.nullable().optional(),
+  /** The two owners already recorded an agreement about this overlap (1.4.0). */
+  coordinated: z.boolean().optional(),
 });
 export type RelatedTask = z.infer<typeof RelatedTask>;
 
@@ -79,6 +116,11 @@ export const ClaimResponse = z.object({
   related: z.array(RelatedTask),
   /** Owners notified about the overlap (one system message each, ack requested). */
   notified: z.array(ActorRef),
+  /**
+   * Owners not notified again because they already know (1.4.0): their overlap was notified for
+   * the claim this one replaces, or was recorded as coordinated.
+   */
+  suppressed: z.array(ActorRef).optional(),
 });
 export type ClaimResponse = z.infer<typeof ClaimResponse>;
 
@@ -95,7 +137,12 @@ export const CLAIM_ROUTES = {
   release: 'POST /tasks/:taskId/claim/release',
   list: 'GET /claims?project=&active=',
   related: 'GET /tasks/related?project=&title=&paths=a,b',
+  coordinate: 'POST /tasks/:taskId/claim/coordinate',
+  transfer: 'POST /tasks/:taskId/transfer',
 } as const;
+
+/** No recorded activity for this long makes a claim or in-progress task look abandoned. */
+export const INACTIVE_OWNER_MS = 2 * 60 * 60_000;
 
 // ---------------------------------------------------------------------------
 // Pure helpers shared by the backend and coordination signals

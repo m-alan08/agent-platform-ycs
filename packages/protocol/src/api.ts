@@ -19,6 +19,7 @@ import {
   QueryBool,
   RepoPath,
   ReviewRequestId,
+  ReviewResultId,
   SessionId,
   ShortText,
   Slug,
@@ -40,6 +41,7 @@ import {
   Developer,
   EvidenceKind,
   EvidenceRef,
+  FindingResolutionStatus,
   Handoff,
   HumanApproval,
   Message,
@@ -331,6 +333,7 @@ export const CreateTaskRequest = z.object({
   assignee: ActorRef.optional(),
   dependsOn: ListOf(TaskId, 50).default([]),
   priority: TaskPriority.default('normal'),
+  acceptanceCriteria: ListOf(ShortText, 20).optional(),
   correlationId: CorrelationId.optional(),
   /** Also send a `delegation` message to the assignee containing the task. Default true. */
   notifyAssignee: z.boolean().default(true),
@@ -346,6 +349,7 @@ export const UpdateTaskRequest = z.object({
   dependsOn: ListOf(TaskId, 50).optional(),
   blockedReason: ShortText.nullable().optional(),
   priority: TaskPriority.optional(),
+  acceptanceCriteria: ListOf(ShortText, 20).optional(),
   note: ShortText.optional(),
   via: Via.default('api'),
 });
@@ -467,7 +471,33 @@ export type HumanApprovalRequest = z.input<typeof HumanApprovalRequest>;
 export const ReviewDetail = ReviewRequest.extend({
   results: z.array(ReviewResult),
   approvals: z.array(HumanApproval),
+  /**
+   * Computed on read (1.4.0). "outdated": the task recorded a different commit, or observed
+   * changes by others than the reviewer, after this review was requested; a result here does not
+   * verify the newer changes. "unpinned": no commit was named, so freshness is by time only.
+   */
+  freshness: z
+    .object({
+      status: z.enum(['current', 'outdated', 'unpinned']),
+      latestCommit: GitSha.nullable(),
+      reason: z.string().max(300).optional(),
+    })
+    .optional(),
+  /** Requested fixes (blocker/major findings) still without a resolution (1.4.0). */
+  openFixes: z.number().int().optional(),
 });
+
+/** The implementer responds to one finding (1.4.0). */
+export const ResolveFindingRequest = z.object({
+  as: AsActor,
+  resultId: ReviewResultId,
+  index: z.number().int().min(0).max(99),
+  status: FindingResolutionStatus,
+  commit: GitSha.optional(),
+  note: ShortText.pipe(z.string().min(1)),
+  via: Via.default('api'),
+});
+export type ResolveFindingRequest = z.input<typeof ResolveFindingRequest>;
 export type ReviewDetail = z.infer<typeof ReviewDetail>;
 
 export const RecordDecisionRequest = z.object({

@@ -116,6 +116,26 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.4.0 (additive)
+
+- **Verification freshness.** `VerificationSummary` gains `reviewedCommit`, `latestCommit`,
+  `reviewOutdated`, `testOutdated` and `approvalOutdated`. `isVerifiable` now also requires the
+  approving review and the passing observed test to be current: a different commit or an observed
+  edit recorded for the task after them makes them outdated (recorded time, not git ancestry;
+  conservative). Human approval stays authoritative and is only flagged.
+- `TestOutcome.commit` / `dirty`: what a test run ran against (`ycs test` fills them from git).
+- `Task.acceptanceCriteria` (create and update); copied into `ReviewRequest.acceptanceCriteria`.
+- Findings: blocker and major are requested fixes (`requiresFix`). `POST /reviews/:id/findings/resolve`
+  records the implementer's response (`fixed` / `wont_fix` / `disputed`, agent-reported).
+  `ReviewDetail.freshness` and `openFixes` are computed on read.
+- Claims: `POST /tasks/:id/claim/coordinate` records an agreed split (`WorkClaim.coordinated`), which
+  silences the overlap warning for that pair. `POST /tasks/:id/transfer` hands a task (and by default
+  its scope) to another participant; allowed for the owner, the creator or a human.
+  `ClaimResponse.suppressed`: owners not re-notified because a scope update added no new intersection
+  or the overlap was agreed. `RelatedTask.ownerLastActiveAt` / `coordinated`.
+- Signal kinds `inactive_owner` (no recorded activity for 2 h and no live session) and
+  `outdated_review`.
+
 - **1.3.0** (2026-12-13). Additive: work claims. New `claims.ts`: `WorkClaim`, `ClaimRequest`,
   `ReleaseClaimRequest`, `ClaimResponse`, `RelatedTask`, `RelatedTasksQuery`, `CLAIM_ROUTES`
   (`POST /tasks/:id/claim`, `POST /tasks/:id/claim/release`, `GET /claims`, `GET /tasks/related`), ID

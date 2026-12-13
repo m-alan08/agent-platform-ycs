@@ -71,6 +71,9 @@ Tasks & evidence
                                         Self-initiated work: check related, own it, claim scope
   ycs task claim <id> --intent <text> --paths a/,b.ts   Declare scope (warns on overlap)
   ycs task release <id> [--note <text>] Release your claim
+  ycs task coordinate <id> --with <taskId> --note <text>   Record an agreed split (silences repeat overlap warnings)
+  ycs task request <id> --reason <text> Ask the owner to hand the task over (changes nothing by itself)
+  ycs task transfer <id> --to <who> --note <text> [--no-scope]   Owner, creator or human hands a task over
   ycs task related [--title <t>] [--paths a/,b.ts]       Open tasks that look related
   ycs task depend <id> --on tsk_a,tsk_b Declare dependencies
   ycs claims [--all]                    Active claims in the project
@@ -89,6 +92,9 @@ Tasks & evidence
   ycs review request --to <who> --requirements <text> [--task <id>] [--branch b] [--commit sha] [--files a,b]
   ycs review cancel <reviewId> [--note <reason>]
   ycs review submit <reviewId> --verdict approve|request_changes|comment --summary <text>
+                    [--findings "major:path:12:text;nit:text"] [--evidence evd_a]
+  ycs review show <reviewId>            Criteria, freshness, findings and responses
+  ycs review resolve <reviewId> --result <rvr_id> --finding <n> --status fixed|wont_fix|disputed --note <text> [--commit sha]
   ycs decide --kind architecture|implementation|rejected_approach|known_issue|convention --title <t> --body <b>
 
 Options: --api <url> (default $YCS_API_URL or ${DEFAULT_API_URL}), --json, --as-human <handle>
@@ -131,6 +137,12 @@ const { values: o, positionals: pos } = parseArgs({
     depends: { type: 'string' },
     state: { type: 'string' },
     'blocked-reason': { type: 'string' },
+    criteria: { type: 'string' },
+    result: { type: 'string' },
+    finding: { type: 'string' },
+    findings: { type: 'string' },
+    reason: { type: 'string' },
+    'no-scope': { type: 'boolean' },
     ref: { type: 'string' },
     summary: { type: 'string' },
     requirements: { type: 'string' },
@@ -400,7 +412,16 @@ function printRelated(rs: RelatedTask[], header: string, names?: Map<string, str
     ]
       .filter(Boolean)
       .join('; ');
-    console.log(`  ${r.task.id} [${r.task.state}] ${r.task.title}  (${who}) — ${why}`);
+    const idleH = r.ownerLastActiveAt
+      ? (Date.now() - Date.parse(r.ownerLastActiveAt)) / 3_600_000
+      : null;
+    const tags = [
+      r.coordinated ? 'agreed' : '',
+      idleH !== null && idleH >= 2 ? `owner inactive ${Math.floor(idleH)}h` : '',
+    ].filter(Boolean);
+    console.log(
+      `  ${r.task.id} [${r.task.state}] ${r.task.title}  (${who}) — ${why}${tags.length ? ` [${tags.join(', ')}]` : ''}`,
+    );
     if (r.claim) console.log(`      intent: ${r.claim.intent}`);
   }
 }
@@ -417,6 +438,15 @@ async function claimAndReport(taskId: string, self: ActorRef) {
   return r;
 }
 
+/** --criteria "a;b;c" → acceptanceCriteria. */
+const criteria = () => {
+  const c = (str('criteria') ?? '')
+    .split(';')
+    .map((x) => x.trim())
+    .filter(Boolean);
+  return c.length ? { acceptanceCriteria: c } : {};
+};
+
 function reportClaim(r: ClaimResponse, names: Map<string, string>) {
   console.log(`Claimed ${r.claim.paths.join(', ')} for ${r.claim.taskId}: ${r.claim.intent}`);
   printRelated(
@@ -427,6 +457,15 @@ function reportClaim(r: ClaimResponse, names: Map<string, string>) {
   if (r.notified.length)
     console.log(
       `  Notified ${r.notified.map((n) => names.get(n.id) ?? n.id).join(', ')} (ack requested).`,
+    );
+  if (r.suppressed?.length)
+    console.log(
+      `  Not notified again (already aware or agreed): ${r.suppressed.map((n) => names.get(n.id) ?? n.id).join(', ')}.`,
+    );
+  if (r.overlaps.some((x) => !x.coordinated))
+    console.log(
+      '  Next: agree on a split with the other owner (ycs send / ycs task request), then record it:\n' +
+        `    ycs task coordinate ${r.claim.taskId} --with <their task> --note "who owns what"`,
     );
   printRelated(r.related, 'Related open tasks (similar titles):', names);
 }
@@ -904,6 +943,7 @@ async function main() {
           as: self,
           title,
           ...(str('desc') ? { description: str('desc')! } : {}),
+          ...criteria(),
           assignee: self,
           ...(str('depends') ? { dependsOn: str('depends')!.split(',') } : {}),
           via: 'cli',
@@ -914,6 +954,56 @@ async function main() {
           console.log(`Started ${t.id} ${t.title}`);
           reportClaim(r, names);
         });
+      }
+      if (sub === 'coordinate' && arg) {
+        const c = await client.coordinateClaim(arg, {
+          as: await me(),
+          withTask: need('with'),
+          note: need('note'),
+          via: 'cli',
+        });
+        return out(c, () =>
+          console.log(`Recorded agreement between ${arg} and ${str('with')}: ${str('note')}`),
+        );
+      }
+      if (sub === 'transfer' && arg) {
+        const t = await client.transferTask(arg, {
+          as: await me(),
+          to: await resolveWho(need('to')),
+          note: need('note'),
+          keepScope: !o['no-scope'],
+          via: 'cli',
+        });
+        return out(t, () =>
+          console.log(
+            `Transferred ${t.id} to ${str('to')}${o['no-scope'] ? '' : ' (declared scope moved with it)'}; they were asked to acknowledge.`,
+          ),
+        );
+      }
+      if (sub === 'request' && arg) {
+        // Ask the current owner for ownership; nothing changes until they (or a human) transfer it.
+        const d = await client.getTask(arg);
+        const owner = d.claim?.owner ?? d.task.assignee;
+        if (!owner) fail('the task has no owner: assign it to yourself instead (ycs task assign)');
+        const self = await me();
+        const m = await client.sendMessage({
+          project: d.task.projectId,
+          as: self,
+          to: owner!,
+          kind: 'question',
+          subject: `Ownership request: ${d.task.title}`.slice(0, 200),
+          body:
+            `May I take over \`${d.task.id}\` (${d.task.title})?\n\n**Reason:** ${need('reason')}\n\n` +
+            `If yes: \`ycs task transfer ${d.task.id} --to <me> --note "…"\` (and record a handoff for unpushed work). ` +
+            `If no, reply and I will coordinate around your scope.`,
+          taskId: d.task.id,
+          requiresAck: true,
+          clientMessageId: `ownership-${d.task.id}-${self.id}-${new Date().toISOString().slice(0, 13)}`,
+          via: 'cli',
+        } as Parameters<typeof client.sendMessage>[0]);
+        return out(m, () =>
+          console.log(`Asked the owner (${m.id}); ownership is unchanged until they transfer it.`),
+        );
       }
       if (sub === 'depend' && arg) {
         const detail = await client.getTask(arg);
@@ -941,6 +1031,7 @@ async function main() {
           as: await me(),
           title: need('title'),
           ...(str('desc') ? { description: str('desc')! } : {}),
+          ...criteria(),
           ...(str('assign') ? { assignee: await resolveWho(str('assign')!) } : {}),
           ...(str('depends') ? { dependsOn: str('depends')!.split(',') } : {}),
           via: 'cli',
@@ -1092,6 +1183,11 @@ async function main() {
       const argv = sep >= 0 ? process.argv.slice(sep + 1) : [];
       if (!argv.length) fail('usage: ycs test [--task <id>] -- <command...>');
       const started = Date.now();
+      // What the tests ran against, so verification can tell when they are outdated.
+      const head = git('rev-parse', 'HEAD');
+      const dirty = head
+        ? (git('status', '--porcelain', '--untracked-files=no') ?? '') !== ''
+        : undefined;
       const child = spawn(argv[0]!, argv.slice(1), { stdio: ['inherit', 'pipe', 'pipe'] });
       let text = '';
       child.stdout.on('data', (d: Buffer) => (process.stdout.write(d), (text += d.toString())));
@@ -1104,6 +1200,7 @@ async function main() {
         ...counts,
         exitCode,
         durationMs: Date.now() - started,
+        ...(head && /^[0-9a-f]{40}$/.test(head) ? { commit: head, dirty: !!dirty } : {}),
       };
       const r = await client.ingestEvents({
         via: 'cli:test-runner',
@@ -1176,9 +1273,79 @@ async function main() {
           as: await me(),
           verdict: need('verdict') as 'approve',
           summary: need('summary'),
+          // --findings "major:src/a.ts:12:Missing auth check;nit:Rename x"
+          findings: (str('findings') ?? '')
+            .split(';')
+            .map((x) => x.trim())
+            .filter(Boolean)
+            .map((x) => {
+              const [severity, ...rest] = x.split(':');
+              if (!['blocker', 'major', 'minor', 'nit'].includes(severity!))
+                fail(`finding "${x}": start with blocker:, major:, minor: or nit:`);
+              const loc = rest.length >= 3 && /^\d+$/.test(rest[1]!) ? rest.splice(0, 2) : null;
+              return {
+                severity: severity as 'major',
+                summary: rest.join(':').trim(),
+                ...(loc ? { file: loc[0]!, line: Number(loc[1]) } : {}),
+              };
+            }),
+          ...(str('evidence') ? { evidenceIds: str('evidence')!.split(',') } : {}),
           via: 'cli',
         });
-        return out(r, () => console.log(`Submitted ${r.id}: ${r.verdict}`));
+        return out(r, () =>
+          console.log(`Submitted ${r.id}: ${r.verdict} with ${r.findings.length} finding(s)`),
+        );
+      }
+      if (sub === 'resolve' && arg) {
+        const r = await client.resolveFinding(arg, {
+          as: await me(),
+          resultId: need('result'),
+          index: Number(need('finding')),
+          status: need('status') as 'fixed',
+          note: need('note'),
+          ...(str('commit') ? { commit: str('commit')! } : {}),
+          via: 'cli',
+        });
+        return out(r, () =>
+          console.log(`Recorded. ${r.openFixes ?? 0} requested fix(es) still without a response.`),
+        );
+      }
+      if (sub === 'show' && arg) {
+        const r = await client.getReview(arg);
+        return out(r, async () => {
+          const names = await nameMap();
+          const nm = (a: ActorRef) => names.get(a.id) ?? `${a.kind}:${a.id}`;
+          console.log(
+            `${r.id} [${r.status}] implementer ${nm(r.implementer)}, reviewer ${nm(r.reviewer)}`,
+          );
+          console.log(
+            `  code: ${r.branch ?? '?'} @ ${r.commit ?? '(no commit named)'}; freshness: ${r.freshness?.status ?? '?'}${r.freshness?.reason ? ` (${r.freshness.reason})` : ''}`,
+          );
+          if (r.acceptanceCriteria?.length)
+            console.log(
+              '  acceptance criteria:\n' +
+                r.acceptanceCriteria.map((c, i) => `    ${i + 1}. ${c}`).join('\n'),
+            );
+          for (const res of r.results) {
+            console.log(
+              `  result ${res.id}: ${res.verdict} by ${nm(res.reviewer)} (${res.provenance.source}): ${res.summary.split('\n')[0]}`,
+            );
+            res.findings.forEach((f, i) => {
+              const fix = r.findingResolutions?.find((x) => x.resultId === res.id && x.index === i);
+              console.log(
+                `    ${i}. [${f.severity}] ${f.file ? `${f.file}${f.line ? `:${f.line}` : ''} ` : ''}${f.summary}` +
+                  (fix
+                    ? `\n       → ${fix.status}${fix.commit ? ` in ${fix.commit.slice(0, 7)}` : ''}: ${fix.note} (agent-reported)`
+                    : ['blocker', 'major'].includes(f.severity)
+                      ? '\n       → fix requested, no response'
+                      : ''),
+              );
+            });
+          }
+          console.log(
+            `  human approvals: ${r.approvals.length}; open requested fixes: ${r.openFixes ?? 0}`,
+          );
+        });
       }
       if (sub === 'cancel' && arg) {
         const r = await client.cancelReview(arg, {
@@ -1188,7 +1355,7 @@ async function main() {
         });
         return out(r, () => console.log(`Cancelled review ${r.id}`));
       }
-      return fail('usage: ycs review request|submit <id>|cancel <id>');
+      return fail('usage: ycs review request|submit <id>|show <id>|resolve <id>|cancel <id>');
     }
 
     case 'decide': {

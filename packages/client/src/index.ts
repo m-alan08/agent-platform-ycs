@@ -60,6 +60,9 @@ import type {
   ClaimResponse,
   RelatedTask,
   ReleaseClaimRequest,
+  CoordinateClaimRequest,
+  TransferTaskRequest,
+  ResolveFindingRequest,
   WorkClaim,
 } from '@ycs/protocol';
 import { actorKey } from '@ycs/protocol';
@@ -290,6 +293,12 @@ export class YcsClient {
     this.request<ClaimResponse>('POST', `/tasks/${enc(taskId)}/claim`, body);
   releaseClaim = (taskId: string, body: ReleaseClaimRequest) =>
     this.request<WorkClaim>('POST', `/tasks/${enc(taskId)}/claim/release`, body);
+  coordinateClaim = (taskId: string, body: CoordinateClaimRequest) =>
+    this.request<WorkClaim>('POST', `/tasks/${enc(taskId)}/claim/coordinate`, body);
+  transferTask = (taskId: string, body: TransferTaskRequest) =>
+    this.request<Task>('POST', `/tasks/${enc(taskId)}/transfer`, body);
+  resolveFinding = (reviewId: string, body: ResolveFindingRequest) =>
+    this.request<ReviewDetail>('POST', `/reviews/${enc(reviewId)}/findings/resolve`, body);
   listClaims = (project: string, active = true) =>
     this.request<WorkClaim[]>('GET', `/claims${qs({ project, active: String(active) })}`);
   relatedTasks = (q: {

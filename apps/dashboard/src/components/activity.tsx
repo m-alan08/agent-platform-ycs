@@ -134,6 +134,8 @@ const sigLabel: Record<CoordinationSignal['kind'], string> = {
   scope_overlap: 'Potential overlap',
   scope_conflict: 'Confirmed conflict',
   unclaimed_work: 'No declared scope',
+  inactive_owner: 'Owner inactive',
+  outdated_review: 'Outdated review',
   unanswered_message: 'Unanswered',
   awaiting_review: 'Awaiting review',
   blocked_by_dependency: 'Blocked',

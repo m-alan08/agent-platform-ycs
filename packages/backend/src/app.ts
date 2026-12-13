@@ -1,5 +1,12 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { claimTask, listClaims, relatedTasks, releaseClaim } from './services/claims';
+import {
+  claimTask,
+  coordinateClaim,
+  listClaims,
+  relatedTasks,
+  releaseClaim,
+  transferTask,
+} from './services/claims';
 import { join } from 'node:path';
 import { repoRoot } from './config';
 import { assertIsolatedDb } from './safety';
@@ -67,6 +74,7 @@ import { ingestEvents, listEvents } from './services/events';
 import {
   approve,
   cancelReview,
+  resolveFinding,
   createHandoff,
   createReview,
   getReview,
@@ -345,6 +353,12 @@ export function createApp(opts: AppOptions) {
     ({ params, body }) => claimTask(ctx, params.taskId!, body),
     201,
   );
+  route('POST', '/tasks/:taskId/claim/coordinate', ({ params, body }) =>
+    coordinateClaim(ctx, params.taskId!, body),
+  );
+  route('POST', '/tasks/:taskId/transfer', ({ params, body }) =>
+    transferTask(ctx, params.taskId!, body),
+  );
   route('POST', '/tasks/:taskId/claim/release', ({ params, body }) =>
     releaseClaim(ctx, params.taskId!, body),
   );
@@ -384,6 +398,9 @@ export function createApp(opts: AppOptions) {
   );
   route('POST', '/reviews/:reviewId/cancel', ({ params, body }) =>
     cancelReview(ctx, params.reviewId!, body),
+  );
+  route('POST', '/reviews/:reviewId/findings/resolve', ({ params, body }) =>
+    resolveFinding(ctx, params.reviewId!, body),
   );
   route('POST', '/approvals', ({ body }) => approve(ctx, body), 201);
   route('POST', '/decisions', ({ body }) => recordDecision(ctx, body), 201);

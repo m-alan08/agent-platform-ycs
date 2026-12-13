@@ -13,7 +13,7 @@ import type {
   Task,
   WorkClaim,
 } from '@ycs/protocol';
-import { actorKey, claimCovers, overlappingPaths } from '@ycs/protocol';
+import { INACTIVE_OWNER_MS, actorKey, claimCovers, overlappingPaths } from '@ycs/protocol';
 
 export interface CoordinationInput {
   projectId: string;
@@ -30,6 +30,10 @@ export interface CoordinationInput {
   contextReads: Map<string, string>;
   /** Active work claims (declared scope). Optional for callers predating protocol 1.3.0. */
   claims?: WorkClaim[];
+  /** Latest recorded activity per actorKey (1.4.0). Enables inactive-owner signals. */
+  ownerActivity?: Map<string, string>;
+  /** Tasks whose latest approving review is outdated (1.4.0): taskId → reason. */
+  outdatedReviews?: Map<string, { reviewId: string; reason: string }>;
 }
 
 export const THRESHOLDS = {
@@ -55,6 +59,8 @@ function filesOf(e: ActivityEvent): string[] {
   if (e.data.type === 'commit_created') return e.data.files ?? [];
   return [];
 }
+
+const taskState0 = (tasks: Task[], id: string) => tasks.find((t) => t.id === id)?.state;
 
 export function computeSignals(input: CoordinationInput): CoordinationSignal[] {
   const { now, projectId } = input;
@@ -117,6 +123,12 @@ export function computeSignals(input: CoordinationInput): CoordinationSignal[] {
       if (actorKey(a.owner) === actorKey(b.owner)) continue;
       const paths = overlappingPaths(a.paths, b.paths);
       if (!paths.length) continue;
+      // Owners recorded how they split this: no repeated warning (observed edits still report).
+      if (
+        a.coordinated?.some((c) => c.taskId === b.taskId) ||
+        b.coordinated?.some((c) => c.taskId === a.taskId)
+      )
+        continue;
       out.push({
         id: sigId('scope_overlap', [a.id, b.id]),
         projectId,
@@ -184,6 +196,55 @@ export function computeSignals(input: CoordinationInput): CoordinationSignal[] {
         'Declaring the files or packages it will change lets others see overlap before it happens: ' +
         '`ycs task claim <id> --intent "…" --paths a/,b.ts`.',
       subjects: [{ type: 'task', id: t.id }],
+      detectedAt: at,
+    });
+  }
+
+  // 1c. Owners that hold a claim or in-progress task but show no recorded activity for long.
+  if (input.ownerActivity) {
+    const claimByTask = new Map(claims.map((c) => [c.taskId, c]));
+    for (const t of input.tasks) {
+      const c = claimByTask.get(t.id);
+      if (!c && t.state !== 'in_progress') continue;
+      const owner = c?.owner ?? t.assignee;
+      if (!owner || owner.kind !== 'agent') continue;
+      const seen = input.ownerActivity.get(actorKey(owner)) ?? '';
+      const since = [seen, c?.createdAt ?? '', t.updatedAt].sort().at(-1)!;
+      const idle = ago(now, since);
+      if (idle < INACTIVE_OWNER_MS || liveAgentIds.has(owner.id)) continue;
+      const name = agentName.get(owner.id) ?? owner.id;
+      out.push({
+        id: sigId('inactive_owner', [t.id]),
+        projectId,
+        kind: 'inactive_owner',
+        severity: 'warning',
+        title: `${name} has been inactive for ${fmtAge(idle)} on "${t.title}"`,
+        detail:
+          `${c ? `It still holds the declared scope (${c.paths.slice(0, 4).join(', ')}${c.paths.length > 4 ? ', …' : ''}). ` : ''}` +
+          'This may be a paused session, not abandoned work. Ask the owner first (`ycs task request <id>`); ' +
+          'the owner, the task creator or a human can transfer it (`ycs task transfer <id> --to … --note …`).',
+        subjects: [
+          { type: 'task', id: t.id },
+          { type: 'agent', id: owner.id },
+        ],
+        detectedAt: at,
+      });
+    }
+  }
+  for (const [taskId, o] of input.outdatedReviews ?? []) {
+    const st = taskState0(input.tasks, taskId);
+    if (!st || st === 'cancelled') continue;
+    out.push({
+      id: sigId('outdated_review', [taskId]),
+      projectId,
+      kind: 'outdated_review',
+      severity: 'warning',
+      title: `Approval for "${taskTitle.get(taskId) ?? taskId}" covers older code`,
+      detail: `${o.reason}. The approval does not verify the newer changes: request a re-review of the latest commit.`,
+      subjects: [
+        { type: 'task', id: taskId },
+        { type: 'review', id: o.reviewId },
+      ],
       detectedAt: at,
     });
   }

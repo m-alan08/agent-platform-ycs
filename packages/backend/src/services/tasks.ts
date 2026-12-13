@@ -9,6 +9,7 @@ import {
   type TaskDetail,
   type TaskHistoryEntry,
   type TaskState,
+  type TestOutcome,
   type VerificationSummary,
   AssignTaskRequest,
   CreateTaskRequest,
@@ -24,6 +25,7 @@ import { wouldCycle } from '@ycs/coordination';
 import { assertNoSecrets, listMessages, sendMessage } from '@ycs/messaging';
 import { listHandoffs } from '@ycs/memory';
 import { activeClaimForTask, releaseClaimsForTask } from './claims';
+import { latestCommit, reviewFreshness, taskChanges, testOutdated } from './freshness';
 import {
   type Ctx,
   AppError,
@@ -56,21 +58,22 @@ export function verificationFor(
     ctx.db.all('SELECT doc FROM reviews WHERE task_id = ? ORDER BY created_at', task.id),
   );
 
-  const observedTests: Array<{ at: string; ok: boolean }> = [];
+  const observedTests: Array<{ at: string; ok: boolean; outcome: TestOutcome }> = [];
   for (const e of events) {
     if (e.data.type === 'test_run' && e.provenance.source === 'observed') {
-      observedTests.push({ at: e.occurredAt, ok: passed(e.data.test) });
+      observedTests.push({ at: e.occurredAt, ok: passed(e.data.test), outcome: e.data.test });
     }
   }
   for (const ev of evidence) {
     if (ev.kind === 'test_run' && ev.test && ev.provenance.source === 'observed') {
-      observedTests.push({ at: ev.recordedAt, ok: passed(ev.test) });
+      observedTests.push({ at: ev.recordedAt, ok: passed(ev.test), outcome: ev.test });
     }
   }
   observedTests.sort((a, b) => a.at.localeCompare(b.at));
   const latest = observedTests.at(-1);
 
   let independentReview: VerificationSummary['independentReview'] = null;
+  let reviewedFrom: ReviewRequest | null = null;
   let latestAt = '';
   for (const r of reviews) {
     if (sameActor(r.reviewer, r.implementer)) continue;
@@ -80,9 +83,16 @@ export function verificationFor(
       if (res.createdAt >= latestAt && sameActor(res.reviewer, r.reviewer)) {
         latestAt = res.createdAt;
         independentReview = res.verdict;
+        reviewedFrom = r;
       }
     }
   }
+  const changes = taskChanges(ctx, task.id);
+  const lastChangeAt = changes.at(-1)?.at ?? '';
+  const latestApproval = ctx.db.get<{ at: string }>(
+    'SELECT max(created_at) AS at FROM approvals WHERE task_id = ?',
+    task.id,
+  )?.at;
 
   return {
     agentClaimedComplete: history.some((h) => h.to === 'completed' && h.by.kind === 'agent'),
@@ -97,7 +107,14 @@ export function verificationFor(
       ),
     latestObservedTest: latest ? (latest.ok ? 'passed' : 'failed') : null,
     independentReview,
-    humanApproved: !!ctx.db.get('SELECT 1 AS x FROM approvals WHERE task_id = ?', task.id),
+    humanApproved: !!latestApproval,
+    reviewedCommit: reviewedFrom?.commit ?? null,
+    latestCommit: latestCommit(changes),
+    reviewOutdated: reviewedFrom
+      ? reviewFreshness(reviewedFrom, changes).status === 'outdated'
+      : false,
+    testOutdated: latest ? testOutdated(latest, changes) : false,
+    approvalOutdated: !!latestApproval && lastChangeAt > latestApproval,
   };
 }
 
@@ -107,7 +124,7 @@ export function getTaskRecord(ctx: Ctx, id: string): Task {
   return { ...t, verification: verificationFor(ctx, t) };
 }
 
-function saveTask(ctx: Ctx, t: Task) {
+export function saveTask(ctx: Ctx, t: Task) {
   ctx.db.run(
     'UPDATE tasks SET state = ?, assignee = ?, updated_at = ?, doc = ? WHERE id = ?',
     t.state,
@@ -118,7 +135,7 @@ function saveTask(ctx: Ctx, t: Task) {
   );
 }
 
-function addHistory(
+export function addHistory(
   ctx: Ctx,
   taskId: string,
   by: ActorRef,
@@ -184,7 +201,11 @@ export function createTask(ctx: Ctx, input: unknown): Task {
     const project = resolveProject(ctx, req.project);
     assertActor(ctx, req.as);
     if (req.assignee) assertActor(ctx, req.assignee);
-    assertNoSecrets({ title: req.title, description: req.description });
+    assertNoSecrets({
+      title: req.title,
+      description: req.description,
+      criteria: req.acceptanceCriteria?.join('\n'),
+    });
     const id = newId('task');
     validateDeps(ctx, project.id, id, req.dependsOn);
     const now = iso(ctx);
@@ -194,6 +215,7 @@ export function createTask(ctx: Ctx, input: unknown): Task {
       projectId: project.id,
       title: req.title,
       ...(req.description ? { description: req.description } : {}),
+      ...(req.acceptanceCriteria?.length ? { acceptanceCriteria: req.acceptanceCriteria } : {}),
       state: req.assignee ? 'assigned' : 'unassigned',
       ...(req.assignee ? { assignee: req.assignee } : {}),
       createdBy: req.as,
@@ -270,8 +292,14 @@ export function updateTask(ctx: Ctx, id: string, input: unknown): Task {
       description: req.description,
       note: req.note,
       blockedReason: req.blockedReason,
+      criteria: req.acceptanceCriteria?.join('\n'),
     });
     let changed = false;
+    if (req.acceptanceCriteria !== undefined) {
+      if (req.acceptanceCriteria.length) task.acceptanceCriteria = req.acceptanceCriteria;
+      else delete task.acceptanceCriteria;
+      changed = true;
+    }
     if (req.title !== undefined) {
       task.title = req.title;
       changed = true;
