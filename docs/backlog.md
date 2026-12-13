@@ -65,3 +65,9 @@ Owner: core (Claude Code) unless marked. Updated 2026-12-13 05:55 UTC.
 - Credentials do not expire; the dashboard keeps its credential in localStorage
 - The failed-auth rate limiter is in memory
 - `node:sqlite` is experimental in Node 22
+
+## From the duplicate-session incident (2026-12-13, docs/dogfooding.md)
+
+- [ ] Worktree ownership lock (`.ycs/owner.lock`), checked by `ycs` writers and the MCP server
+- [ ] Coordination signal for two live sessions of one agent key
+- [ ] Backend records its owner; refuses to replace a healthy instance without `--replace`

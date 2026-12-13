@@ -78,3 +78,38 @@ duplicated reminder hook (see below) is the motivating incident and is replayed 
    prompt; I was not running it.
 4. **Review loop worked without relays.** All 4 C1 review findings were fixed by Codex in its
    next iteration, coordinated entirely through YCS messages and review records.
+5. **Two Claude sessions owned one worktree at once (2026-12-13, about 15:54–16:20 UTC).** The
+   founder accidentally started a second Claude Code session (Claude desktop app) against
+   `~/Documents/agent-platform-ycs-core` while this one was idle and still running the backend.
+   - **What the duplicate did** (all under the same git identity, so `git log` does not
+     distinguish the sessions): 15 commits on `feat/pilot`, 060bd4b through 8b8c01c, none pushed
+     until this session pushed them after review. These include:
+     - a merge of Codex's `feat/agent-integrations` work;
+     - protocol 1.6.1;
+     - a live corrective-loop demonstration (demonstrations §6) on the order-pricing task;
+     - a backend restart on port 4317, which stopped this session's backend: it exited cleanly
+       with code 0 at about 16:19 UTC.
+   - **How this session noticed:** the backend exit was reported to it as a background-task
+     event. Its restart then failed because the port was taken, and it found a protocol version
+     it had not written. It identified the other session through the local session list.
+   - **What I got wrong:** before checking `git status` I told the founder that the duplicate's
+     commits were pushed, and said there were 8. They were unpushed and there were 15.
+   - **Damage:** none found. The database integrity check returned `ok` (schema 4; 100
+     messages, 14 tasks, 10 runs). The duplicate's commits carry the configured author with no
+     AI trailers. The merge parent is Codex's pushed branch. `main` is untouched. 169/169 tests
+     pass at 8b8c01c. Two automatic database backups exist from its restarts.
+   - **Why YCS did not catch it:** both sessions used the same YCS agent identity (`Claude Code
+(core)`) and the same session file. YCS saw one agent, and its inbox items could be read
+     by either session. Nothing records which process owns a worktree or the shared backend.
+   - **Lessons and backlog:**
+     - Worktree ownership: a lock file (`.ycs/owner.lock`, holding pid, host, session id and
+       start time) taken by any agent tool that writes in the worktree. A second session should
+       refuse to start, or warn, while a live owner holds it.
+     - Duplicate-assignment detection: two concurrent provider sessions on one agent key
+       (different `providerSessionRef` values, both heartbeating) should raise a coordination
+       signal, "two live sessions for one agent", visible on the dashboard and in `ycs summary`.
+     - Shared infrastructure: the backend should record who started it (session, pid). A
+       restart should check for an existing healthy instance and refuse to replace it without
+       an explicit `--replace`. The duplicate's restart did stop a healthy backend.
+     - Claims about git state must come from `git status` and `git log origin/…`, not from
+       inference. This session's own mistake is a reminder.
