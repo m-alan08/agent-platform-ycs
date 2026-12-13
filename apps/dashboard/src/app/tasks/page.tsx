@@ -8,6 +8,15 @@ import { EventRow } from '@/components/activity';
 import { Actor, useDirectory } from '@/components/directory';
 import { MessageThread } from '@/components/messages';
 import { NewTask } from '@/components/new-task';
+import {
+  RequestImplementation,
+  RequestReview,
+  RunControls,
+  RunWorkspaceView,
+  SendBack,
+  Workflow,
+  runTone,
+} from '@/components/runs';
 import { ProvenanceBadge, TaskStateBadge, VerificationLadder } from '@/components/status';
 import {
   Badge,
@@ -55,9 +64,15 @@ function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
           })
         : [],
   );
+  const runsRes = useResource(
+    detail.data ? `runs:${detail.data.task.projectId}` : 'runs:none',
+    async () => (detail.data ? api.listRuns({ project: detail.data.task.projectId }) : []),
+  );
   const [error, setError] = useState<string | null>(null);
+  const [runError, setRunError] = useState<Error | null>(null);
   const d = detail.data;
   if (!d) return <ErrorNote error={detail.error} />;
+  const taskRuns = (runsRes.data ?? []).filter((r) => r.taskId === id);
   const t = d.task;
   const as = me ? ({ kind: 'human', id: me.id } as const) : null;
   const act = async (fn: () => Promise<unknown>) => {
@@ -239,6 +254,42 @@ function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
         )}
       </Section>
 
+      <Section title="Managed runs" count={taskRuns.length}>
+        <div className="space-y-2">
+          {taskRuns.map((r) => (
+            <Panel key={r.id} className="p-3">
+              <div className="flex flex-wrap items-center gap-2 text-[13px]">
+                <Badge tone={runTone[r.status]}>{humanize(r.status)}</Badge>
+                {r.result?.provider && (
+                  <Badge tone={r.result.provider === 'simulated' ? 'warn' : 'neutral'}>
+                    {r.result.provider === 'simulated' ? 'simulated provider' : r.result.provider}
+                  </Badge>
+                )}
+                <Actor actor={r.agent} />
+                <span className="flex-1" />
+                <Mono>{r.id}</Mono>
+              </div>
+              {r.result?.output && (
+                <p className="mt-2 text-xs text-muted">
+                  <Badge tone="warn">Agent assertion</Badge> {humanize(r.result.output.outcome)} —{' '}
+                  {r.result.output.summary}
+                </p>
+              )}
+              {r.lastError && r.status !== 'succeeded' && (
+                <p className="mt-2 text-xs text-bad">
+                  {humanize(r.lastError.kind)}: {r.lastError.message}
+                </p>
+              )}
+              <RunWorkspaceView run={r} />
+              {r.status === 'succeeded' && <RequestReview run={r} task={t} />}
+              <RunControls run={r} onError={setRunError} />
+            </Panel>
+          ))}
+          <ErrorNote error={runError} />
+          <RequestImplementation task={t} claimPaths={d.claim?.paths ?? []} />
+        </div>
+      </Section>
+
       <Section title="Verification">
         <Panel className="px-3">
           <VerificationLadder v={t.verification} />
@@ -257,6 +308,7 @@ function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
             </Button>
           )}
         </div>
+        <SendBack task={t} />
       </Section>
 
       {(d.dependencies.length > 0 || d.dependents.length > 0) && (
@@ -365,6 +417,14 @@ function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
         <Panel>
           <MessageThread messages={d.messages} emptyText="No messages linked to this task." />
         </Panel>
+      </Section>
+
+      <Section title="Workflow">
+        <p className="mb-2 text-2xs text-faint">
+          Everything recorded about this task, labelled: automated actions, what agents asserted,
+          what was observed, and what people decided.
+        </p>
+        <Workflow detail={d} runs={taskRuns} />
       </Section>
 
       <Section title="History" count={d.history.length}>

@@ -1,23 +1,15 @@
 'use client';
 
 import { useState } from 'react';
-import type { Run } from '@ycs/protocol';
 import { Actor } from '@/components/directory';
-import { Badge, Button, Empty, ErrorNote, Mono, PageHeader, Panel } from '@/components/ui';
+import { RunControls, RunWorkspaceView, runTone } from '@/components/runs';
+import { Badge, Empty, ErrorNote, Mono, PageHeader, Panel } from '@/components/ui';
 import { api } from '@/lib/api';
 import { humanize, relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
 
-const tone = {
-  awaiting_approval: 'warn',
-  queued: 'neutral',
-  running: 'accent',
-  paused: 'warn',
-  succeeded: 'ok',
-  failed: 'bad',
-  cancelled: 'neutral',
-} as const;
+const tone = runTone;
 
 /** Managed runs: tasks a worker executes with a provider on its owner's machine (docs/runtime.md). */
 export default function RunsPage() {
@@ -27,23 +19,7 @@ export default function RunsPage() {
   const runs = useResource(projectId ? `runs:${projectId}` : null, () =>
     api.listRuns({ project: projectId! }),
   );
-  const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<Error | null>(null);
-  const act = async (r: Run, what: 'approve' | 'cancel' | 'resume') => {
-    if (!me) return;
-    setBusy(r.id + what);
-    setError(null);
-    try {
-      const body = { as: { kind: 'human' as const, id: me.id }, via: 'dashboard' };
-      if (what === 'approve') await api.approveRun(r.id, body);
-      else if (what === 'cancel') await api.cancelRun(r.id, body);
-      else await api.resumeRun(r.id, body);
-    } catch (e) {
-      setError(e as Error);
-    } finally {
-      setBusy(null);
-    }
-  };
   const list = runs.data ?? [];
   const waiting = list.filter((r) => r.status === 'awaiting_approval' && me?.id === r.ownerId);
   return (
@@ -66,7 +42,6 @@ export default function RunsPage() {
           </Empty>
         )}
         {list.map((r) => {
-          const isOwner = me?.id === r.ownerId;
           const out = r.result?.output;
           return (
             <Panel key={r.id} className="p-5">
@@ -127,9 +102,10 @@ export default function RunsPage() {
                   Last error ({humanize(r.lastError.kind)}): {r.lastError.message}
                 </p>
               )}
+              <RunWorkspaceView run={r} />
               {out && (
                 <div className="mt-3 rounded-md border border-line bg-raised/40 p-3 text-[13px]">
-                  <span className="text-2xs text-faint">Agent-reported result: </span>
+                  <span className="text-2xs text-faint">Agent assertion: </span>
                   {humanize(out.outcome)} — {out.summary}
                 </div>
               )}
@@ -147,31 +123,7 @@ export default function RunsPage() {
                   ))}
                 </ul>
               </details>
-              {isOwner && (
-                <div className="mt-4 flex items-center justify-end gap-2">
-                  {r.status === 'awaiting_approval' && (
-                    <Button size="sm" disabled={!!busy} onClick={() => void act(r, 'approve')}>
-                      Approve run
-                    </Button>
-                  )}
-                  {r.status === 'paused' && (
-                    <Button size="sm" disabled={!!busy} onClick={() => void act(r, 'resume')}>
-                      Resume
-                    </Button>
-                  )}
-                  {!['succeeded', 'failed', 'cancelled'].includes(r.status) &&
-                    !r.cancelRequested && (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        disabled={!!busy}
-                        onClick={() => void act(r, 'cancel')}
-                      >
-                        Cancel
-                      </Button>
-                    )}
-                </div>
-              )}
+              <RunControls run={r} onError={setError} />
             </Panel>
           );
         })}
