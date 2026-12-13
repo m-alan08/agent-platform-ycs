@@ -1,5 +1,18 @@
+import { YcsApiError, YcsClient } from '@ycs/client';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { addMember, createWorkspace, issueCredential } from '../../storage/src';
+import { newId } from '@ycs/protocol';
+import { startServer } from '../../backend/test/helpers';
 import { describe, expect, it, vi } from 'vitest';
-import { YcsTools, type Transport } from '../src/service';
+import {
+  clientTransport,
+  toolDefinitions,
+  toolErrorMessage,
+  YcsTools,
+  type Transport,
+} from '../src/service';
 
 const id = (prefix: string) => `${prefix}_${'0'.repeat(26)}`;
 const registration = {
@@ -12,7 +25,7 @@ const registration = {
   developer: { handle: 'alan' },
   session: { project: 'agent-platform-ycs' },
 };
-function harness() {
+function harness(withCredential = false) {
   const request = vi.fn(async (method: string, path: string, _body?: unknown) => {
     if (path === '/agents/register')
       return {
@@ -52,10 +65,20 @@ function harness() {
           createdAt: '2026-12-12T00:00:00Z',
         },
         resumed: false,
+        ...(withCredential
+          ? {
+              credential: {
+                id: id('crd'),
+                token: 'ycs_a_synthetic_test_token_abcdefghijklmnopqrstuvwxyz',
+                projectScope: [id('prj')],
+              },
+            }
+          : {}),
       };
     return { ok: true };
   });
-  return { tools: new YcsTools({ request } as Transport), request };
+  const setToken = vi.fn();
+  return { tools: new YcsTools({ request, setToken } as Transport), request, setToken };
 }
 describe('YCS MCP tools', () => {
   it('rejects malformed registration before transport', async () => {
@@ -99,6 +122,106 @@ describe('YCS MCP tools', () => {
     request.mockRejectedValueOnce(new Error('conflict: duplicate'));
     await expect(tools.call('ycs_list_agents', {})).rejects.toThrow('conflict');
   });
+
+  it('advertises protocol fields and omits server-filled actor and transport fields', () => {
+    const send = toolDefinitions.find((tool) => tool.name === 'ycs_send_message')!;
+    const request = send.inputSchema.properties.request as {
+      properties: Record<string, unknown>;
+      required: string[];
+    };
+    expect(request.properties).toHaveProperty('body');
+    expect(request.properties).toHaveProperty('to');
+    expect(request.properties).not.toHaveProperty('as');
+    expect(request.properties).not.toHaveProperty('via');
+    expect(request.required).toContain('body');
+    const inbox = toolDefinitions.find((tool) => tool.name === 'ycs_inbox')!;
+    expect(inbox.inputSchema.properties).toHaveProperty('include');
+    expect(inbox.inputSchema.properties).toHaveProperty('limit');
+  });
+  it('maps task and review tools with the registered actor', async () => {
+    const { tools, request } = harness();
+    await tools.call('ycs_register', { request: registration });
+    await tools.call('ycs_create_task', {
+      request: { project: 'agent-platform-ycs', title: 'Check delivery' },
+    });
+    expect(request).toHaveBeenLastCalledWith(
+      'POST',
+      '/tasks',
+      expect.objectContaining({
+        as: { kind: 'agent', id: id('agt') },
+        via: 'mcp:codex',
+      }),
+    );
+    await tools.call('ycs_assign_task', {
+      id: id('tsk'),
+      request: {
+        assignee: { kind: 'agent', id: id('agt') },
+      },
+    });
+    expect(request).toHaveBeenLastCalledWith(
+      'POST',
+      `/tasks/${id('tsk')}/assign`,
+      expect.anything(),
+    );
+    await tools.call('ycs_request_review', {
+      request: {
+        project: 'agent-platform-ycs',
+        reviewer: { kind: 'agent', id: id('agt') },
+        requirements: 'Independent check',
+      },
+    });
+    expect(request).toHaveBeenLastCalledWith('POST', '/reviews', expect.anything());
+  });
+  it('keeps API error codes and marks agent listings untrusted', async () => {
+    const { tools } = harness();
+    await tools.call('ycs_register', { request: registration });
+    expect(await tools.call('ycs_list_agents', {})).toMatchObject({ untrustedContent: true });
+    expect(toolErrorMessage(new YcsApiError(409, 'invalid_transition', 'bad state'))).toContain(
+      'invalid_transition: bad state',
+    );
+  });
+
+  it('keeps issued credentials in process state and out of MCP results', async () => {
+    const { tools, setToken } = harness(true);
+    const result = await tools.call('ycs_register', { request: registration });
+    expect(setToken).toHaveBeenCalledWith('ycs_a_synthetic_test_token_abcdefghijklmnopqrstuvwxyz');
+    expect(JSON.stringify(result)).not.toContain('ycs_a_synthetic_test_token');
+  });
+  it('loads only a matching local agent session token and rejects remote destinations', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ycs-mcp-'));
+    const file = join(dir, 'session.json');
+    const local = 'http://127.0.0.1:4317/v1';
+    writeFileSync(
+      file,
+      JSON.stringify({
+        apiUrl: local,
+        token: 'ycs_a_synthetic_test_token_abcdefghijklmnopqrstuvwxyz',
+      }),
+      { mode: 0o600 },
+    );
+    const fetcher = vi.fn(
+      async (_url: string | URL, _init?: RequestInit) =>
+        new Response(JSON.stringify({ data: { ok: true } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    );
+    vi.stubEnv('YCS_SESSION_FILE', file);
+    vi.stubEnv('YCS_WORKTREE', dir);
+    vi.stubEnv('YCS_TOKEN', undefined);
+    vi.stubGlobal('fetch', fetcher);
+    try {
+      await clientTransport(local).request('GET', '/health');
+      expect(fetcher.mock.calls[0]?.[1]?.headers).toMatchObject({
+        Authorization: 'Bearer ycs_a_synthetic_test_token_abcdefghijklmnopqrstuvwxyz',
+      });
+      expect(() => clientTransport('https://unconfigured.example/v1')).toThrow('local HTTP URL');
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
   it('prevents MCP claims of observed evidence', async () => {
     const { tools } = harness();
     await tools.call('ycs_register', { request: registration });
@@ -114,4 +237,52 @@ describe('YCS MCP tools', () => {
       }),
     ).rejects.toThrow('observed provenance');
   });
+});
+
+it('uses a synthetic developer token only on loopback, then switches to the issued agent token', async () => {
+  const server = await startServer(undefined, undefined, { auth: 'required' });
+  const db = server.app.db;
+  const now = new Date().toISOString();
+  try {
+    const developerToken = db.tx(() => {
+      const ws = createWorkspace(db, 'test-workspace', 'Test Workspace', now);
+      const developerId = newId('developer');
+      db.run(
+        'INSERT INTO developers (id, handle, doc) VALUES (?, ?, ?)',
+        developerId,
+        'alan',
+        JSON.stringify({
+          schemaVersion: 1,
+          id: developerId,
+          handle: 'alan',
+          displayName: 'Alan',
+          createdAt: now,
+        }),
+      );
+      addMember(db, ws.id, developerId, 'owner', now);
+      return issueCredential(db, {
+        kind: 'human',
+        workspaceId: ws.id,
+        developerId,
+        label: 'synthetic test',
+        nowIso: now,
+      }).token;
+    });
+    await new YcsClient({ baseUrl: server.url, token: developerToken }).createProject({
+      slug: 'agent-platform-ycs',
+      name: 'Agent Platform YCS',
+      repositories: [],
+    });
+    vi.stubEnv('YCS_TOKEN', developerToken);
+    const tools = new YcsTools(clientTransport(server.url));
+    const created = await tools.call('ycs_register', { request: registration });
+    expect(JSON.stringify(created)).not.toContain('ycs_a_');
+    // The register response issued an agent credential. Subsequent actor-bound
+    // calls must use it; the developer token would be rejected by this route.
+    expect(await tools.call('ycs_inbox', {})).toMatchObject({ untrustedContent: true });
+  } finally {
+    vi.unstubAllEnvs();
+    await server.close();
+    server.cleanup();
+  }
 });
