@@ -134,7 +134,9 @@ if (cmd === 'init') {
     `\nOwner credential (shown once; store it in a password manager):\n\n  ${out.cred.token}\n`,
   );
   console.log('Next: start the server with YCS_AUTH=required, then on your machine run');
-  console.log('  pnpm ycs login --server https://<host>/v1 --token <credential>');
+  console.log(
+    '  pnpm ycs login --server https://<host>/v1 --token -   (paste it at the hidden prompt)',
+  );
 } else if (cmd === 'invite') {
   const role = values.role === 'owner' ? 'owner' : 'member';
   const inv = createInvite(db, ownerPrincipal(), role, Number(values.hours), new Date());
@@ -142,7 +144,7 @@ if (cmd === 'init') {
     `Invite ${inv.id} (${inv.role}), expires ${inv.expiresAt}. One-time code:\n\n  ${inv.code}\n`,
   );
   console.log(
-    'The invitee runs: pnpm ycs login --server https://<host>/v1 --invite <code> --handle <handle> --name "<Name>"',
+    'The invitee runs (and pastes the code at the hidden prompt): pnpm ycs login --server https://<host>/v1 --invite - --handle <handle> --name "<Name>"',
   );
 } else if (cmd === 'members') {
   for (const r of db.all<{ handle: string; role: string; created_at: string }>(

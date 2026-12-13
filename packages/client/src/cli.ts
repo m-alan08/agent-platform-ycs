@@ -41,8 +41,9 @@ Setup
   ycs whoami | ycs end
 
 Shared servers (team workspace):
-  ycs login --server https://<host>/v1 --token <credential>          (owner, from server admin init)
-  ycs login --server https://<host>/v1 --invite <code> --handle <h> --name "<Name>"
+  ycs login --server https://<host>/v1 --token -                    (owner, from server admin init)
+  ycs login --server https://<host>/v1 --invite - --handle <h> --name "<Name>"
+                                    ("-" asks at a hidden prompt: keeps secrets out of shell history)
   ycs logout | ycs invite [--role member|owner]
   ycs share --project <p> --with <handle> [--revoke]  |  ycs access [--project <p>]
   ycs tokens [create --label <l> | revoke <credentialId>]
@@ -719,7 +720,9 @@ async function main() {
       // appears in the process list or shell history.
       const secret = async (name: 'token' | 'invite') => {
         const v = str(name);
-        return v === '-' ? readSecret(name === 'token' ? 'Credential: ' : 'Invite code: ') : v;
+        if (v !== '-') return v;
+        const entered = await readSecret(name === 'token' ? 'Credential: ' : 'Invite code: ');
+        return entered || rollback(`no ${name === 'token' ? 'credential' : 'invite code'} entered`);
       };
       let token = await secret('token');
       let credentialId = '';
@@ -779,7 +782,7 @@ async function main() {
       });
       return out(inv, () =>
         console.log(
-          `Invite (${inv.role}) valid until ${inv.expiresAt}. Share privately; one use only:\n\n  ${inv.code}\n\nThey run: pnpm ycs login --server ${apiUrl} --invite <code> --handle <handle> --name "<Name>"`,
+          `Invite (${inv.role}) valid until ${inv.expiresAt}. Share privately; one use only:\n\n  ${inv.code}\n\nThey run (and paste the code at the hidden prompt):\n  pnpm ycs login --server ${apiUrl} --invite - --handle <handle> --name "<Name>"`,
         ),
       );
     }

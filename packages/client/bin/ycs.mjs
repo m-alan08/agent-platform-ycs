@@ -9,7 +9,17 @@ import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
-const tsx = join(dirname(require.resolve('tsx/package.json')), 'dist', 'cli.mjs');
+let tsx;
+try {
+  tsx = join(dirname(require.resolve('tsx/package.json')), 'dist', 'cli.mjs');
+} catch {
+  // Typical first-run case: a new git worktree has no node_modules of its own.
+  console.error(
+    `ycs: dependencies are not installed in this checkout (${join(here, '..', '..', '..')}).\n` +
+      'Run `pnpm install` here first (each git worktree needs its own install).',
+  );
+  process.exit(1);
+}
 const child = spawn(
   process.execPath,
   [tsx, join(here, '..', 'src', 'cli.ts'), ...process.argv.slice(2)],
