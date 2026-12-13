@@ -168,3 +168,7 @@ What was observed with real providers is recorded in [implementation-status.md](
   worker share a timezone (they run on the same machine).
 - A run's instructions are task text only; message bodies are not passed to the provider.
 - Workers are per agent and sequential (one run at a time).
+- If a worker process is killed outright (SIGKILL, power loss), its provider subprocess is not
+  killed with it and may finish its turn in the scratch directory. It cannot write to YCS (it has
+  no credentials), so no side effect is duplicated, but that turn's provider usage is spent. A
+  normal stop (Ctrl-C, SIGTERM) cancels the provider first.

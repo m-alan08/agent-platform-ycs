@@ -1,3 +1,6 @@
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   ClaudeHeadlessExecutor,
@@ -108,5 +111,65 @@ describe('executor safety', () => {
       summary: 'ok',
     });
     expect(() => parseOutput({ outcome: 'done' })).toThrow(ExecutorError);
+  });
+});
+
+describe('Claude executor stream parsing (fake claude binary; no provider call)', () => {
+  const fake = (lines: unknown[], code = 0) => {
+    const dir = mkdtempSync(join(tmpdir(), 'ycs-fake-claude-'));
+    const bin = join(dir, 'claude');
+    writeFileSync(
+      bin,
+      `#!/usr/bin/env node\nconst out = ${JSON.stringify(lines.map((l) => JSON.stringify(l)))};\nfor (const l of out) process.stdout.write(l + '\\n');\nprocess.exit(${code});\n`,
+    );
+    chmodSync(bin, 0o755);
+    return { bin, dir };
+  };
+  const input = (dir: string, onSession?: (s: string) => void) => ({
+    run: { id: 'run_x', instructions: 't' } as never,
+    prompt: 'p',
+    workdir: dir,
+    signal: new AbortController().signal,
+    ...(onSession ? { onSession } : {}),
+  });
+
+  it('checkpoints the session from the init event and reads structured output', async () => {
+    const { bin, dir } = fake([
+      { type: 'system', subtype: 'init', session_id: 'S1' },
+      { type: 'assistant', session_id: 'S1' },
+      {
+        type: 'result',
+        subtype: 'success',
+        is_error: false,
+        session_id: 'S1',
+        structured_output: { acknowledged: true, outcome: 'completed', summary: 'ok' },
+      },
+    ]);
+    const seen: string[] = [];
+    const r = await new ClaudeHeadlessExecutor({ bin }).execute(input(dir, (x) => seen.push(x)));
+    expect(seen).toEqual(['S1']);
+    expect(r).toMatchObject({ sessionId: 'S1', output: { outcome: 'completed' } });
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('classifies an error result', async () => {
+    const { bin, dir } = fake(
+      [
+        { type: 'system', subtype: 'init', session_id: 'S2' },
+        {
+          type: 'result',
+          subtype: 'success',
+          is_error: true,
+          result: 'Claude AI usage limit reached. Try again in 2 hours',
+          session_id: 'S2',
+        },
+      ],
+      1,
+    );
+    await expect(new ClaudeHeadlessExecutor({ bin }).execute(input(dir))).rejects.toMatchObject({
+      kind: 'usage_limit',
+      retryAfterSeconds: 7200,
+    });
+    rmSync(dir, { recursive: true, force: true });
   });
 });

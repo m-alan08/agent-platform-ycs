@@ -29,8 +29,11 @@ export class ClaudeHeadlessExecutor implements Executor {
     return [
       '-p',
       input.prompt,
+      // stream-json reports the session id in its first (init) event, so a worker that dies
+      // mid-run has already checkpointed a session to resume.
       '--output-format',
-      'json',
+      'stream-json',
+      '--verbose',
       '--json-schema',
       JSON.stringify(OUTPUT_JSON_SCHEMA),
       '--restricted',
@@ -45,24 +48,35 @@ export class ClaudeHeadlessExecutor implements Executor {
   }
 
   async execute(input: ExecuteInput): Promise<ExecuteResult> {
+    type ResultEvent = {
+      type?: string;
+      subtype?: string;
+      is_error?: boolean;
+      result?: string;
+      session_id?: string;
+      structured_output?: unknown;
+    };
+    let res: ResultEvent | null = null;
+    let announced = false;
     const r = await runProcess(this.opts.bin ?? 'claude', this.args(input), {
       cwd: input.workdir,
       signal: input.signal,
       timeoutMs: this.opts.timeoutMs ?? 15 * 60_000,
+      onStdoutLine: (line) => {
+        let ev: ResultEvent;
+        try {
+          ev = JSON.parse(line);
+        } catch {
+          return;
+        }
+        if (ev.session_id && !announced) {
+          announced = true;
+          input.onSession?.(ev.session_id);
+        }
+        if (ev.type === 'result') res = ev;
+      },
     });
-    let res: {
-      is_error?: boolean;
-      subtype?: string;
-      result?: string;
-      session_id?: string;
-      structured_output?: unknown;
-    } | null = null;
-    try {
-      res = JSON.parse(r.stdout.trim().split('\n').pop() ?? '');
-    } catch {
-      res = null;
-    }
-    if (res?.session_id) input.onSession?.(res.session_id);
+    res = res as ResultEvent | null;
     if (!res || r.code !== 0 || res.is_error) {
       const text = [res?.result, res?.subtype, r.stderr, res ? '' : r.stdout]
         .filter(Boolean)
