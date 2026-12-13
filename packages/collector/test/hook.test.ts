@@ -284,8 +284,36 @@ it('uses a synthetic agent credential against a local auth-required backend', as
     );
     expect(result.registered).toBe(true);
     expect(await agent.listSessions({ agentId: registered.agent.id })).toHaveLength(2);
+    await developer.revokeCredential(registered.credential!.id);
+    await expect(
+      handleHook(
+        { hook_event_name: 'UserPromptSubmit', session_id: 'synthetic-auth-hook', cwd: h.root },
+        h.config,
+        h.root,
+        agent,
+      ),
+    ).rejects.toMatchObject({ status: 401, code: 'unauthorized' });
   } finally {
     await server.close();
+    server.cleanup();
+  }
+});
+
+it('reports a disconnected local backend without registering a session', async () => {
+  const h = harness();
+  const server = await startServer();
+  const client = new YcsClient({ baseUrl: server.url, retries: 0 });
+  await server.close();
+  try {
+    await expect(
+      handleHook(
+        { hook_event_name: 'SessionStart', session_id: 'offline-hook', cwd: h.root },
+        h.config,
+        h.root,
+        client,
+      ),
+    ).rejects.toMatchObject({ status: 0, code: 'network_error' });
+  } finally {
     server.cleanup();
   }
 });
