@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { YcsClient } from '../packages/client/src';
+import { YcsApiError, YcsClient } from '../packages/client/src';
 import {
   SimulatedCrash,
   SimulatedExecutor,
@@ -1238,4 +1238,144 @@ describe('verification review 1.7.1 regressions (rvr_01M9R5TSKKM3J9WC8MH4SEA7JD)
     const tail = (await x.client.listRuns({ project: P }))[0]!.result!.workspace!.test!.outputTail!;
     expect(tail.length).toBeLessThanOrEqual(8000);
   });
+});
+
+describe('verification review 1.7.2 regressions (rvr_01M9RWMAPWM2DPZ7BC2Z2FZF21)', () => {
+  const dbBytes = () =>
+    [s.dbPath, `${s.dbPath}-wal`]
+      .filter((f) => existsSync(f))
+      .map((f) => readFileSync(f).toString('latin1'))
+      .join('');
+  // 49 characters, like Codex's agent-shaped canary; its body is a run of one letter per half, so
+  // any surviving fragment of either half is easy to find.
+  const CANARY = 'ycs_a_' + 'P'.repeat(22) + 'S'.repeat(21);
+  const fragment = (text: string) => /PPPPP|SSSSS/.test(text);
+
+  it('[finding 0] a credential split across chunks never leaves a fragment, at any split point and around the 64k trim', async () => {
+    const { OutputCollector, boundedTail } = await import('../packages/client/src/runtime');
+    const line = `LABEL=${CANARY} trailing words\n`;
+    for (const pad of [0, 100, 31_990, 63_950, 63_990, 64_010, 70_000]) {
+      const padding = pad
+        ? 'p'.repeat(pad % 200) + '\n' + 'q'.repeat(Math.max(0, pad - 201)) + '\n'
+        : '';
+      for (let cut = 1; cut < line.length; cut++) {
+        const c = new OutputCollector();
+        c.add('out', padding + line.slice(0, cut));
+        c.add('err', 'interleaved stderr line\n'); // another stream between the halves
+        c.add('out', line.slice(cut));
+        const tail = boundedTail(c.text(), c.truncated, 8000);
+        expect(fragment(tail), `pad ${pad} cut ${cut}`).toBe(false);
+        expect(tail.length).toBeLessThanOrEqual(8000);
+      }
+    }
+    // A line longer than the window is dropped whole, with its continuation.
+    const c = new OutputCollector();
+    c.add('out', 'x'.repeat(40_000) + CANARY.slice(0, 28));
+    c.add('out', CANARY.slice(28) + ' tail\nnext line\n');
+    expect(fragment(c.text())).toBe(false);
+    expect(c.text()).toContain('next line');
+  });
+
+  it('[finding 0] end to end: 64000 characters, a label and half a token, then the rest 180 ms later', async () => {
+    const x = await setup();
+    const script = [
+      `const t = 'ycs_a_' + 'P'.repeat(22) + 'S'.repeat(21);`,
+      `process.stdout.write('p'.repeat(64000) + ' AGENT_TOKEN=' + t.slice(0, 28));`,
+      `setTimeout(() => process.stdout.write(t.slice(28) + ' done\\n'), 180);`,
+    ].join('\n');
+    await allowRepository(REPO, x.repo, {
+      baseBranch: 'main',
+      tests: { split: [process.execPath, '-e', script] },
+    });
+    await x.implement(x.human, {
+      workspace: { repository: REPO, scope: ['src/math.js'], test: 'split' },
+    });
+    expect(
+      await runWorker(
+        x.worker([{ ok: { writeFile: { path: 'src/math.js', content: MATH_FIXED } } }]).opts,
+      ),
+    ).toMatchObject({ succeeded: 1 });
+    const run = (await x.client.listRuns({ project: P }))[0]!;
+    const tail = run.result!.workspace!.test!.outputTail!;
+    expect(tail.length).toBeLessThanOrEqual(8000);
+    expect(fragment(tail)).toBe(false);
+    expect(fragment(JSON.stringify(await x.client.getRun(run.id)))).toBe(false);
+    expect(fragment(dbBytes())).toBe(false);
+  }, 20_000);
+
+  /** The real client, except that the server now refuses this worker: runs were switched off. */
+  const revokedClient = (client: YcsClient, refuse: 'all' | 'plain-network') =>
+    new Proxy(client, {
+      get(target, prop, recv) {
+        if (prop === 'runHeartbeat' || prop === 'completeRun')
+          return async (id: string, input: { checkpoint?: unknown }) => {
+            if (refuse === 'all')
+              throw new YcsApiError(403, 'forbidden', 'managed runs are disabled on this server');
+            if (prop === 'runHeartbeat' && !input.checkpoint)
+              throw new YcsApiError(0, 'network_error', 'fetch failed');
+            return (target[prop] as (a: string, b: unknown) => unknown).call(target, id, input);
+          };
+        const v = Reflect.get(target, prop, recv);
+        return typeof v === 'function' ? v.bind(target) : v;
+      },
+    });
+
+  it('[finding 1] a 403 from heartbeat is terminal: the executor is stopped, nothing is committed, tested or submitted, and the worker exits', async () => {
+    const x = await setup();
+    const run = await x.implement();
+    let aborted = false;
+    // An executor slower than the heartbeat that ignores its abort signal, then writes the change.
+    const inner = new SimulatedExecutor([
+      { ok: { writeFile: { path: 'src/math.js', content: MATH_FIXED } } },
+    ]);
+    const executor = {
+      name: 'simulated',
+      async execute(input: Parameters<SimulatedExecutor['execute']>[0]) {
+        input.signal?.addEventListener('abort', () => (aborted = true));
+        await new Promise((r) => setTimeout(r, 3900));
+        return inner.execute(input);
+      },
+    };
+    const w = x.worker([]);
+    const stats = await runWorker({
+      ...w.opts,
+      executor,
+      leaseSeconds: 10, // a heartbeat every 3.3 s, inside the executor's 3.9 s (Codex's case)
+      maxRuns: 5,
+      exitWhenIdle: false,
+      client: revokedClient(x.client, 'all'),
+    });
+    expect(stats).toMatchObject({ claimed: 1, revoked: 1, succeeded: 0 });
+    expect(aborted).toBe(true);
+    // No worker commit on the run's branch, and the server never received a result.
+    expect(g(x.repo, 'rev-parse', `ycs/${run.id.toLowerCase()}`)).toBe(
+      g(x.repo, 'rev-parse', 'main'),
+    );
+    const r = await x.client.getRun(run.id);
+    expect(r.status).toBe('running');
+    expect(r.result).toBeUndefined();
+  }, 20_000);
+
+  it('[finding 1] the authority check before committing catches a revocation the heartbeat timer has not seen yet', async () => {
+    const x = await setup();
+    const run = await x.implement();
+    const w = x.worker([{ ok: { writeFile: { path: 'src/math.js', content: MATH_FIXED } } }]);
+    const stats = await runWorker({
+      ...w.opts,
+      leaseSeconds: 600, // no timer heartbeat during this run
+      client: revokedClient(x.client, 'all'),
+    });
+    expect(stats).toMatchObject({ revoked: 1, succeeded: 0 });
+    expect(g(x.repo, 'rev-parse', `ycs/${run.id.toLowerCase()}`)).toBe(
+      g(x.repo, 'rev-parse', 'main'),
+    );
+  }, 20_000);
+
+  it('[finding 1] a network outage on plain heartbeats is not a revocation: the run still completes', async () => {
+    const x = await setup();
+    await x.implement();
+    const w = x.worker([{ ok: { writeFile: { path: 'src/math.js', content: MATH_FIXED } } }]);
+    const stats = await runWorker({ ...w.opts, client: revokedClient(x.client, 'plain-network') });
+    expect(stats).toMatchObject({ succeeded: 1, revoked: 0 });
+  }, 20_000);
 });

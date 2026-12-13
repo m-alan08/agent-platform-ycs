@@ -70,6 +70,8 @@ export interface WorkerStats {
   failed: number;
   cancelled: number;
   leaseLost: number;
+  /** The server refused the worker's authority (runs switched off, credential revoked). */
+  revoked: number;
   /** The backend was unreachable while finishing; the lease will expire and the run replays. */
   abandoned: number;
 }
@@ -104,6 +106,14 @@ async function retrying<T>(fn: () => Promise<T>, signal?: AbortSignal, tries = 5
 const isLeaseLost = (e: unknown) =>
   e instanceof YcsApiError && e.status === 409 && /lease_lost/.test(e.message);
 
+/**
+ * The server refused this worker's authority outright (1.7.2): managed runs were switched off
+ * (403) or the agent's credential was revoked (401). Terminal, unlike a network outage: the
+ * executor is stopped and nothing more is committed, tested or submitted.
+ */
+export const isAuthorityRevoked = (e: unknown) =>
+  e instanceof YcsApiError && (e.status === 401 || e.status === 403);
+
 export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
   const stats: WorkerStats = {
     claimed: 0,
@@ -111,6 +121,7 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
     failed: 0,
     cancelled: 0,
     leaseLost: 0,
+    revoked: 0,
     abandoned: 0,
   };
   const as = { kind: 'agent' as const, id: o.agentId };
@@ -144,6 +155,10 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
     log(`claimed ${run.id} (attempt ${run.attempts}/${run.maxAttempts})`);
     const outcome = await processRun(o, run, leaseSeconds, log);
     stats[outcome]++;
+    if (outcome === 'revoked') {
+      log('authorization revoked by the server; worker stopping');
+      break;
+    }
   }
   return stats;
 }
@@ -153,11 +168,12 @@ async function processRun(
   run: Run,
   leaseSeconds: number,
   log: (l: string) => void,
-): Promise<'succeeded' | 'failed' | 'cancelled' | 'leaseLost' | 'abandoned'> {
+): Promise<'succeeded' | 'failed' | 'cancelled' | 'leaseLost' | 'revoked' | 'abandoned'> {
   const as = { kind: 'agent' as const, id: o.agentId };
   const token = run.lease!.token!;
   const ac = new AbortController();
   let lost = false;
+  let revoked = false;
   let cancelRequested = !!run.cancelRequested;
   let checkpoint: Omit<RunCheckpoint, 'at'> = { ...run.checkpoint };
   delete (checkpoint as { at?: string }).at;
@@ -177,8 +193,9 @@ async function processRun(
         ac.abort();
       }
     } catch (e) {
-      if (isLeaseLost(e)) {
+      if (isLeaseLost(e) || isAuthorityRevoked(e)) {
         lost = true;
+        revoked ||= isAuthorityRevoked(e);
         ac.abort();
       } else if (extra) throw e; // a checkpoint must be durable before side effects
       // A missed plain heartbeat is retried at the next interval; the lease has slack for it.
@@ -197,6 +214,13 @@ async function processRun(
   const phase = async (p: WorkerPhase) => {
     await o.onPhase?.(p, run);
     if (lost) throw new ExecutorError('worker_lost', 'lease lost');
+  };
+  // Asked of the server, not assumed from the last heartbeat: before anything is committed or
+  // agent-written tests are started, the lease must still be held (1.7.2).
+  const authorized = async () => {
+    if (!lost) await beat();
+    if (lost)
+      throw new ExecutorError('worker_lost', revoked ? 'authorization revoked' : 'lease lost');
   };
 
   const onSession = (sid: string) => {
@@ -301,20 +325,22 @@ async function processRun(
       if (mode === 'review') await assertPristine(wt, wt.baseCommit);
       if (mode === 'implement') {
         // Observed by the worker, not reported by the agent.
+        await authorized();
         const captured = await captureAndCommit(
           wt,
           ws.scope ?? [],
           `${task.task.title}\n\nYCS task ${run.taskId}, run ${run.id}.`.slice(0, 2000),
         );
-        const test =
-          testArgv && captured.commit && !captured.scopeViolations.length
-            ? await runTests(ws.test!, testArgv, wt, {
-                signal: ac.signal,
-                ...(o.testTimeoutMs ? { timeoutMs: o.testTimeoutMs } : {}),
-                ...(o.sandboxTests === false ? { sandbox: false } : {}),
-                ...(entry.sandboxReadPaths ? { readPaths: entry.sandboxReadPaths } : {}),
-              })
-            : undefined;
+        const testable = testArgv && captured.commit && !captured.scopeViolations.length;
+        if (testable) await authorized();
+        const test = testable
+          ? await runTests(ws.test!, testArgv, wt, {
+              signal: ac.signal,
+              ...(o.testTimeoutMs ? { timeoutMs: o.testTimeoutMs } : {}),
+              ...(o.sandboxTests === false ? { sandbox: false } : {}),
+              ...(entry.sandboxReadPaths ? { readPaths: entry.sandboxReadPaths } : {}),
+            })
+          : undefined;
         const conflicts = captured.commit
           ? await detectConflicts(entry, wt, captured.commit)
           : undefined;
@@ -329,6 +355,9 @@ async function processRun(
       await saveOutput(res.sessionId, res.provider, output, workspace);
     }
     await phase('executed');
+    // Messages, reviews and evidence are posted with the agent's own credential, which the
+    // server may still accept after runs were switched off: the lease decides, not the credential.
+    await authorized();
     const fx = await applySideEffects(o, run, output, provider, phase, workspace);
     await retrying(
       () =>
@@ -354,6 +383,10 @@ async function processRun(
     if (stopping) {
       log(`${run.id}: worker stopping; the run resumes elsewhere after its lease expires`);
       return 'abandoned';
+    }
+    if (revoked || isAuthorityRevoked(e)) {
+      log(`${run.id}: authorization revoked; stopped without submitting`);
+      return 'revoked';
     }
     if (lost || isLeaseLost(e)) {
       log(`${run.id}: lease lost; another worker owns it now`);
@@ -391,6 +424,7 @@ async function processRun(
       log(`${run.id}: ${err.kind}: ${redact(err.message).slice(0, 160)}`);
       return 'failed';
     } catch (e2) {
+      if (isAuthorityRevoked(e2)) return 'revoked';
       if (isLeaseLost(e2)) return 'leaseLost';
       if (isTransient(e2)) return 'abandoned';
       throw e2;

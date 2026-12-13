@@ -117,6 +117,20 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.7.2 (security fixes, no wire change)
+
+From Codex's review of 1.7.1 (rvr_01M9RWMAPWM2DPZ7BC2Z2FZF21).
+
+- **Test output is redacted once, when complete.** The worker no longer redacts a partial window
+  (that masked the first half of a credential and let the second half through when it arrived).
+  Each stream's partial line waits for its newline, only whole lines are kept, the window is cut
+  at a line start, and one redaction pass runs on the finished output. A line longer than the
+  window is dropped with its continuation.
+- **Revoked authority is terminal for a worker.** A 401 or 403 on a heartbeat or result (managed
+  runs switched off, credential revoked) stops the executor; the worker asks the server again
+  before committing, before starting tests and before posting anything, and then exits. Network
+  outages still only wait.
+
 ### 1.7.1 (security fixes, no wire change)
 
 From Codex's verification review (rvr_01M9R5TSKKM3J9WC8MH4SEA7JD).

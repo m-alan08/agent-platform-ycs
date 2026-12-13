@@ -585,6 +585,73 @@ export function parseCounts(out: string): { passed?: number; failed?: number } {
   return {};
 }
 
+/**
+ * Test output, held raw and bounded in memory, redacted only once it is complete (1.7.2).
+ *
+ * Redacting a window whose end may hold the first half of a credential masks that half and lets
+ * the second half through when it arrives (Codex's finding on 1.7.1). So nothing here redacts:
+ * each stream's partial line waits until its newline, only whole lines enter the shared window,
+ * and the window is trimmed at a line start. A credential is therefore never split across what is
+ * kept, and the single redaction pass at the end sees it whole. A line longer than the window is
+ * dropped together with everything up to its newline, never kept in part.
+ */
+export class OutputCollector {
+  private out = '';
+  private readonly partial = new Map<string, { text: string; skip: boolean }>();
+  truncated = false;
+
+  constructor(
+    private readonly hi = 64_000,
+    private readonly lo = 32_000,
+  ) {}
+
+  add(stream: string, chunk: string) {
+    let p = this.partial.get(stream);
+    if (!p) this.partial.set(stream, (p = { text: '', skip: false }));
+    let c = chunk;
+    if (p.skip) {
+      const nl = c.indexOf('\n');
+      if (nl < 0) return;
+      c = c.slice(nl + 1);
+      p.skip = false;
+    }
+    p.text += c;
+    const nl = p.text.lastIndexOf('\n');
+    if (nl >= 0) {
+      this.push(p.text.slice(0, nl + 1));
+      p.text = p.text.slice(nl + 1);
+    }
+    if (p.text.length > this.lo) {
+      p.text = '';
+      p.skip = true;
+      this.push('[line truncated]\n');
+    }
+  }
+
+  private push(lines: string) {
+    this.out += lines;
+    if (this.out.length <= this.hi) return;
+    this.truncated = true;
+    const w = this.out.slice(-this.lo);
+    const nl = w.indexOf('\n');
+    this.out = nl >= 0 ? w.slice(nl + 1) : '';
+  }
+
+  /** Everything kept, with each stream's unfinished last line (the process has exited). */
+  text(): string {
+    let rest = '';
+    for (const p of this.partial.values()) if (!p.skip && p.text) rest += `${p.text}\n`;
+    return this.out + rest;
+  }
+}
+
+/** The stored tail: redacted whole, cut safely, labelled when lines were dropped, at most `max`. */
+export function boundedTail(text: string, truncated: boolean, max: number): string {
+  const label = '[truncated]\n';
+  const tail = redactedTail(text, truncated ? max - label.length : max);
+  return truncated && !tail.startsWith('[truncated]') ? label + tail : tail;
+}
+
 export async function runTests(
   name: string,
   argv: string[],
@@ -621,17 +688,18 @@ export async function runTests(
       ]
     : [argv[0]!, argv.slice(1)];
   const started = Date.now();
-  const res = await new Promise<{ code: number; out: string; timedOut: boolean }>((resolve) => {
+  const res = await new Promise<{
+    code: number;
+    out: string;
+    truncated?: boolean;
+    timedOut: boolean;
+  }>((resolve) => {
     const child = spawn(cmd, args, { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
-    let out = '';
-    const add = (d: Buffer) => {
-      out += d.toString();
-      // Keep a bounded window. Redact before cutting, and mask the word cut in half, so a
-      // credential split by the cut leaves no fragment behind (1.7.0).
-      if (out.length > 64_000) out = redactedTail(out, 32_000);
-    };
-    child.stdout.on('data', add);
-    child.stderr.on('data', add);
+    const collected = new OutputCollector();
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (d: string) => collected.add('out', d));
+    child.stderr.on('data', (d: string) => collected.add('err', d));
     let timedOut = false;
     const kill = () => {
       child.kill('SIGTERM');
@@ -647,11 +715,11 @@ export async function runTests(
     o.signal?.addEventListener('abort', kill, { once: true });
     child.on('error', (e) => {
       clearTimeout(t);
-      resolve({ code: 127, out: `${out}\n${e.message}`, timedOut });
+      resolve({ code: 127, out: `${collected.text()}\n${e.message}`, timedOut });
     });
     child.on('close', (code) => {
       clearTimeout(t);
-      resolve({ code: code ?? 1, out, timedOut });
+      resolve({ code: code ?? 1, out: collected.text(), truncated: collected.truncated, timedOut });
     });
   });
   rmSync(privateTmp, { recursive: true, force: true });
@@ -664,6 +732,6 @@ export async function runTests(
     sandboxed: useSandbox,
     durationMs: Date.now() - started,
     ...parseCounts(res.out),
-    outputTail: redactedTail(res.out, 8000),
+    outputTail: boundedTail(res.out, !!res.truncated, 8000),
   };
 }

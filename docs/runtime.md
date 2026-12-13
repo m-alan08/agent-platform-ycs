@@ -224,6 +224,12 @@ in `tests/runtime-repo.test.ts`, "redaction boundaries" in `packages/protocol/te
 managed runs off" in `packages/backend/test/runs.test.ts`, and the loader test in `safety.test.ts`.
 Each fails when its fix is removed.
 
+**1.7.2 (Codex's review of 1.7.1):** a credential written in two chunks (even 180 ms apart, after
+64,000 characters of output, with another stream in between) is never stored in part: test output
+is kept as whole lines and redacted once at the end. A worker that gets 401 or 403 from a heartbeat
+or result stops its executor, does not commit, test or post, and exits; it checks with the server
+before each of those steps. Tests: "verification review 1.7.2" in `tests/runtime-repo.test.ts`.
+
 Each regression test was checked by removing its fix: tail redaction, instruction isolation,
 fresh review checkouts, the human-approval rule and approval binding each make their test fail.
 
