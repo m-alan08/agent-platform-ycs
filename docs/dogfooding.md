@@ -108,8 +108,11 @@ duplicated reminder hook (see below) is the motivating incident and is replayed 
      - Duplicate-assignment detection: two concurrent provider sessions on one agent key
        (different `providerSessionRef` values, both heartbeating) should raise a coordination
        signal, "two live sessions for one agent", visible on the dashboard and in `ycs summary`.
-     - Shared infrastructure: the backend should record who started it (session, pid). A
-       restart should check for an existing healthy instance and refuse to replace it without
-       an explicit `--replace`. The duplicate's restart did stop a healthy backend.
+     - Shared infrastructure: the existing per-database lock (`data/ycs.sqlite.lock`, from
+       4cb161c) worked. It refused this session's restart while the other backend held the
+       database ("already in use by backend PID 56137"), so two backends never shared it. What
+       is missing is attribution: the lock records only a pid, not which session or agent
+       started the backend. Nothing can stop a session from signalling another's backend, but
+       a recorded owner would make that visible.
      - Claims about git state must come from `git status` and `git log origin/…`, not from
        inference. This session's own mistake is a reminder.

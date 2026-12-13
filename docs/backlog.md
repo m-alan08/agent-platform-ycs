@@ -38,7 +38,7 @@ Owner: core (Claude Code) unless marked. Updated 2026-12-13 05:55 UTC.
 - [x] Worker with keyed side effects; simulated, Claude headless and Codex exec executors; no YCS credentials or paid API keys reach providers
 - [x] Delegations to `--managed` agents request runs; runs in the summary; dashboard Runs page
 - [x] Live with Claude: execution, SIGKILL recovery with session resume, duplicate delegation
-- [ ] Live with Codex: blocked on the account usage limit (run_01M9QB7KPG… paused, thread checkpointed)
+- [x] Live with Codex: completed after the usage-limit reset (docs/demonstrations.md §3)
 - [ ] Codex → Claude delegation from a real Codex instance
 - [x] Decision (2026-12-13): personal Claude Code subscription logins for managed runs approved for internal tests only
 - [x] Route for pilots chosen: participant-owned execution with explicit per-person consent (`ycs runtime consent`), no API keys
@@ -70,4 +70,4 @@ Owner: core (Claude Code) unless marked. Updated 2026-12-13 05:55 UTC.
 
 - [ ] Worktree ownership lock (`.ycs/owner.lock`), checked by `ycs` writers and the MCP server
 - [ ] Coordination signal for two live sessions of one agent key
-- [ ] Backend records its owner; refuses to replace a healthy instance without `--replace`
+- [ ] Backend lock records its starting session/agent, shown by `/health` and `ycs diagnose` (the lock itself already prevents two backends on one database)
