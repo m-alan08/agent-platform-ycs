@@ -1576,9 +1576,10 @@ async function main() {
               : fail(`unknown executor "${kind}"`);
       const ac = new AbortController();
       for (const sig of ['SIGINT', 'SIGTERM'] as const) process.once(sig, () => ac.abort());
-      console.log(
-        `ycs worker: ${executor.name} for agent ${session.agentId} on ${apiUrl}${o.once ? ' (one run)' : ''}`,
-      );
+      if (!o.json)
+        console.log(
+          `ycs worker: ${executor.name} for agent ${session.agentId} on ${apiUrl}${o.once ? ' (one run)' : ''}`,
+        );
       const stats = await runWorker({
         client,
         agentId: session.agentId,
@@ -1587,8 +1588,10 @@ async function main() {
         ...(str('workdir') ? { workRoot: str('workdir')! } : {}),
         ...(str('lease') ? { leaseSeconds: Number(str('lease')) } : {}),
         ...(o.once ? { maxRuns: 1, exitWhenIdle: true } : {}),
+        // Scripted batches and tests: stop once nothing is claimable.
+        ...(process.env.YCS_WORKER_EXIT_WHEN_IDLE === '1' ? { exitWhenIdle: true } : {}),
         signal: ac.signal,
-        log: (l) => console.log(`${new Date().toISOString()} ${l}`),
+        log: (l) => (o.json ? console.error : console.log)(`${new Date().toISOString()} ${l}`),
       });
       return out(stats, () => console.log(`ycs worker: done ${JSON.stringify(stats)}`));
     }
