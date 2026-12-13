@@ -264,11 +264,14 @@ export function RequestImplementation({ task, claimPaths }: { task: Task; claimP
   const ctx = useResource(`ctx:${task.projectId}`, () => api.projectContext(task.projectId));
   const eligible = dir.agents.filter((a) => a.agent.capabilities.includes(MANAGED));
   const repos = ctx.data?.repositories ?? [];
-  const [agentId, setAgentId] = useState(
-    task.assignee?.kind === 'agent' && eligible.some((a) => a.agent.id === task.assignee!.id)
+  // Default to the assigned managed agent. Derived on every render: the directory loads after the
+  // first render, so a useState initializer would miss it and show "Choose…".
+  const [chosenAgent, setAgentId] = useState('');
+  const agentId =
+    chosenAgent ||
+    (task.assignee?.kind === 'agent' && eligible.some((a) => a.agent.id === task.assignee!.id)
       ? task.assignee.id
-      : '',
-  );
+      : '');
   const [repo, setRepo] = useState('');
   const [scope, setScope] = useState(claimPaths.join(', '));
   const [test, setTest] = useState('unit');
