@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // Local preflight for founders: checks toolchain, git policy hook, backend, dashboard, and this
 // worktree's agent registration. Read-only: it changes nothing.
+// Run it as `pnpm run doctor`: plain `pnpm doctor` is pnpm's own built-in command and never
+// reaches this script.
 import { execSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 
@@ -58,7 +60,17 @@ console.log('Services');
 try {
   const h = await (await fetch(`${api}/health`)).json();
   ok(`backend up (${h.data.dataMode} data, protocol ${h.data.protocolVersion})`);
+  if (h.data.dbPath) info(`database: ${h.data.dbPath}`);
   if (h.data.dataMode === 'demo') info('demo mode: sample data only, nothing here is a real agent');
+  if (h.data.auth !== 'required') {
+    const projects = (await (await fetch(`${api}/projects`)).json()).data ?? [];
+    hint(
+      projects.length > 0,
+      `${projects.length} project(s): ${projects.map((p) => p.slug).join(', ')}`,
+      'no projects yet; agents can only register in an existing project:\n' +
+        '      → corepack pnpm ycs project create --slug <slug> --name "<Name>" --repo <repository>',
+    );
+  }
 } catch {
   no(`backend not reachable at ${api}`, 'corepack pnpm dev   (or: corepack pnpm backend)');
 }
@@ -76,18 +88,34 @@ console.log('This worktree');
 const sf = process.env.YCS_SESSION_FILE ?? '.ycs/session.json';
 if (existsSync(sf)) {
   const s = JSON.parse(readFileSync(sf, 'utf8'));
-  ok(`registered as ${s.displayName ?? s.agentKey} (${s.agentKey})`);
+  ok(`registered as ${s.displayName ?? s.agentKey} (${s.agentKey}) in ${s.project}`);
+  if (s.apiUrl && s.apiUrl.replace(/\/+$/, '') !== api.replace(/\/+$/, ''))
+    info(
+      `this registration belongs to ${s.apiUrl}, not ${api}: register again with --api, or set YCS_API_URL`,
+    );
 } else {
   info(
     'no agent registered here (only needed for agent sessions): corepack pnpm ycs register --help',
   );
 }
-hint(
-  existsSync('.claude/settings.local.json') &&
-    readFileSync('.claude/settings.local.json', 'utf8').includes('inbox --brief'),
-  'Claude Code inbox notice hook enabled (settings.local.json)',
-  'optional: Claude Code inbox notice hook — see docs/getting-started.md',
-);
+const claude = existsSync('.claude/settings.local.json')
+  ? readFileSync('.claude/settings.local.json', 'utf8')
+  : '';
+if (claude.includes('/ABSOLUTE/PATH') || claude.includes('<project-slug>'))
+  no(
+    '.claude/settings.local.json still contains placeholders from the example',
+    'replace /ABSOLUTE/PATH/…, <project-slug>, <you> etc. with real values',
+  );
+else
+  hint(
+    claude.includes('ycs-hook.mjs') || claude.includes('inbox --brief'),
+    'Claude Code YCS hook configured (.claude/settings.local.json)',
+    'optional: Claude Code project brief and inbox notice hook — see docs/getting-started.md',
+  );
 
-console.log(bad ? `\n${bad} problem(s) found.` : '\nAll checks passed.');
+console.log(
+  bad
+    ? `\n${bad} problem(s) found.`
+    : '\nAll checks passed. End-to-end check on throwaway data: corepack pnpm smoke',
+);
 process.exit(bad ? 1 : 0);
