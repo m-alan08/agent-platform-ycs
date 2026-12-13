@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { YcsClient } from '@ycs/client';
+import { addMember, createWorkspace, issueCredential } from '../../storage/src';
+import { newId } from '@ycs/protocol';
 import { startServer } from '../../backend/test/helpers';
 import { handleHook, type HookConfig } from '../src/hook';
 import { hookOutput } from '../src/output';
@@ -192,4 +194,66 @@ it('uses the Claude-verified hook context envelope', () => {
   expect(hookOutput('UserPromptSubmit', 'YCS pending')).toEqual({
     hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: 'YCS pending' },
   });
+});
+
+it('uses a synthetic agent credential against a local auth-required backend', async () => {
+  const h = harness();
+  const server = await startServer(undefined, undefined, { auth: 'required' });
+  const db = server.app.db;
+  const now = new Date().toISOString();
+  try {
+    const developerToken = db.tx(() => {
+      const ws = createWorkspace(db, 'hook-test', 'Hook Test', now);
+      const developerId = newId('developer');
+      db.run(
+        'INSERT INTO developers (id, handle, doc) VALUES (?, ?, ?)',
+        developerId,
+        'tester',
+        JSON.stringify({
+          schemaVersion: 1,
+          id: developerId,
+          handle: 'tester',
+          displayName: 'Tester',
+          createdAt: now,
+        }),
+      );
+      addMember(db, ws.id, developerId, 'owner', now);
+      return issueCredential(db, {
+        kind: 'human',
+        workspaceId: ws.id,
+        developerId,
+        label: 'synthetic test',
+        nowIso: now,
+      }).token;
+    });
+    const developer = new YcsClient({ baseUrl: server.url, token: developerToken });
+    await developer.createProject({
+      slug: h.config.project,
+      name: 'Hook Project',
+      repositories: [{ name: h.config.repository }],
+    });
+    const registered = await developer.register({
+      agent: {
+        agentKey: h.config.agentKey,
+        provider: 'claude-code',
+        displayName: h.config.agentName,
+        origin: 'test_client',
+      },
+      developer: { handle: h.config.developerHandle },
+      session: { project: h.config.project },
+    });
+    expect(registered.credential?.token).toMatch(/^ycs_a_/);
+    const agent = new YcsClient({ baseUrl: server.url, token: registered.credential!.token });
+    const result = await handleHook(
+      { hook_event_name: 'SessionStart', session_id: 'synthetic-auth-hook', cwd: h.root },
+      h.config,
+      h.root,
+      agent,
+    );
+    expect(result.registered).toBe(true);
+    expect(await agent.listSessions({ agentId: registered.agent.id })).toHaveLength(2);
+  } finally {
+    await server.close();
+    server.cleanup();
+  }
 });

@@ -1,7 +1,10 @@
-import { YcsApiError } from '@ycs/client';
+import { YcsApiError, YcsClient } from '@ycs/client';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { addMember, createWorkspace, issueCredential } from '../../storage/src';
+import { newId } from '@ycs/protocol';
+import { startServer } from '../../backend/test/helpers';
 import { describe, expect, it, vi } from 'vitest';
 import {
   clientTransport,
@@ -234,4 +237,52 @@ describe('YCS MCP tools', () => {
       }),
     ).rejects.toThrow('observed provenance');
   });
+});
+
+it('uses a synthetic developer token only on loopback, then switches to the issued agent token', async () => {
+  const server = await startServer(undefined, undefined, { auth: 'required' });
+  const db = server.app.db;
+  const now = new Date().toISOString();
+  try {
+    const developerToken = db.tx(() => {
+      const ws = createWorkspace(db, 'test-workspace', 'Test Workspace', now);
+      const developerId = newId('developer');
+      db.run(
+        'INSERT INTO developers (id, handle, doc) VALUES (?, ?, ?)',
+        developerId,
+        'alan',
+        JSON.stringify({
+          schemaVersion: 1,
+          id: developerId,
+          handle: 'alan',
+          displayName: 'Alan',
+          createdAt: now,
+        }),
+      );
+      addMember(db, ws.id, developerId, 'owner', now);
+      return issueCredential(db, {
+        kind: 'human',
+        workspaceId: ws.id,
+        developerId,
+        label: 'synthetic test',
+        nowIso: now,
+      }).token;
+    });
+    await new YcsClient({ baseUrl: server.url, token: developerToken }).createProject({
+      slug: 'agent-platform-ycs',
+      name: 'Agent Platform YCS',
+      repositories: [],
+    });
+    vi.stubEnv('YCS_TOKEN', developerToken);
+    const tools = new YcsTools(clientTransport(server.url));
+    const created = await tools.call('ycs_register', { request: registration });
+    expect(JSON.stringify(created)).not.toContain('ycs_a_');
+    // The register response issued an agent credential. Subsequent actor-bound
+    // calls must use it; the developer token would be rejected by this route.
+    expect(await tools.call('ycs_inbox', {})).toMatchObject({ untrustedContent: true });
+  } finally {
+    vi.unstubAllEnvs();
+    await server.close();
+    server.cleanup();
+  }
 });
