@@ -115,6 +115,17 @@ export async function diagnose(i: DiagnoseInput): Promise<Check[]> {
       step: 'reachable',
       status: r.ok ? 'ok' : 'fail',
       detail: `GET /health → ${r.status} in ${ms} ms`,
+      ...(r.status === 403
+        ? {
+            hint: `The server rejected the Host "${url.host}": add it to YCS_PUBLIC_HOSTS on the server.`,
+          }
+        : r.status === 502 || r.status === 504
+          ? { hint: 'The TLS proxy answered but the YCS backend behind it is not running.' }
+          : r.status === 429
+            ? {
+                hint: 'Too many failed logins from this address; wait 10 minutes and check your credential.',
+              }
+            : {}),
     });
     const date = r.headers.get('date');
     if (date) {

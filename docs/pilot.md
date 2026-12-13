@@ -75,6 +75,9 @@ with isolated CLI processes.
 
 ## Deploying the shared instance (requires a human decision)
 
+The team chose Tailscale for the five-founder pilot: the full runbook is
+[pilot-tailscale.md](pilot-tailscale.md). The options below are the original overview.
+
 Nothing below has been run. Choosing a host, and any account or cost, is a founder decision.
 
 1. **Host:** any always-on machine one founder controls (a spare Mac mini, a home server, or a

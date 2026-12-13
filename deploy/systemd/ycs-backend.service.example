@@ -1,0 +1,30 @@
+# YCS shared backend (Linux host). Copy to /etc/systemd/system/ycs-backend.service, replace the
+# placeholders, then: systemctl daemon-reload && systemctl enable --now ycs-backend
+# The backend listens on loopback only; `tailscale serve` provides HTTPS on the tailnet.
+[Unit]
+Description=YCS coordination backend
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ycs
+WorkingDirectory=/opt/agent-platform-ycs
+Environment=YCS_AUTH=required
+Environment=YCS_HOST=127.0.0.1
+Environment=YCS_PORT=4317
+Environment=YCS_DB=/var/lib/ycs/ycs.sqlite
+Environment=YCS_PUBLIC_HOSTS=<machine>.<tailnet>.ts.net
+Environment=YCS_TRUST_PROXY=1
+ExecStart=/usr/bin/env corepack pnpm --filter @ycs/backend start
+Restart=on-failure
+RestartSec=3
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/ycs
+PrivateTmp=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,11 @@
+# Nightly online backup. Pair with ycs-backup.timer.example. Copy backups off the host too.
+[Unit]
+Description=YCS database backup
+
+[Service]
+Type=oneshot
+User=ycs
+WorkingDirectory=/opt/agent-platform-ycs
+Environment=YCS_DB=/var/lib/ycs/ycs.sqlite
+ExecStart=/usr/bin/env corepack pnpm --filter @ycs/backend backup create
+UMask=0077

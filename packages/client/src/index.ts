@@ -144,6 +144,11 @@ export class YcsClient {
           },
           ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
         });
+        // A TLS proxy (tailscale serve, caddy) answers 502-504 while the backend restarts.
+        if (idempotent && [502, 503, 504].includes(res.status) && attempt < this.retries) {
+          await sleep(300 * 3 ** attempt);
+          continue;
+        }
         break;
       } catch (e) {
         if (idempotent && attempt < this.retries) {
