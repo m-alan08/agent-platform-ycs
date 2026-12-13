@@ -1,0 +1,114 @@
+@import 'tailwindcss';
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: 'Inter Variable', ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+
+  --color-bg: var(--bg);
+  --color-panel: var(--panel);
+  --color-raised: var(--raised);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-faint: var(--faint);
+  --color-accent: var(--accent);
+  --color-accent-fg: var(--accent-fg);
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  --color-bad: var(--bad);
+  --color-info: var(--info);
+  --color-claude: var(--claude);
+  --color-codex: var(--codex);
+}
+
+:root {
+  --bg: #fbfbfa;
+  --panel: #ffffff;
+  --raised: #f3f3f1;
+  --line: #e6e6e3;
+  --line-strong: #d4d4d0;
+  --fg: #18181b;
+  --muted: #5f5f66;
+  --faint: #93939a;
+  --accent: #4f46e5;
+  --accent-fg: #ffffff;
+  --ok: #15803d;
+  --warn: #b45309;
+  --bad: #b91c1c;
+  --info: #2563eb;
+  --claude: #c2410c;
+  --codex: #0f766e;
+  color-scheme: light;
+}
+
+.dark {
+  --bg: #0b0b0d;
+  --panel: #111114;
+  --raised: #18181c;
+  --line: #232328;
+  --line-strong: #303037;
+  --fg: #ececef;
+  --muted: #a0a0a8;
+  --faint: #6b6b74;
+  --accent: #8b87ff;
+  --accent-fg: #0b0b0d;
+  --ok: #4ade80;
+  --warn: #fbbf24;
+  --bad: #f87171;
+  --info: #60a5fa;
+  --claude: #fb923c;
+  --codex: #2dd4bf;
+  color-scheme: dark;
+}
+
+html,
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-feature-settings: 'cv11', 'ss01', 'ss03';
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: color-mix(in oklab, var(--accent) 30%, transparent);
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+@keyframes pulse-dot {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+.live-pulse {
+  animation: pulse-dot 2.4s ease-in-out infinite;
+}
+@keyframes flash-in {
+  from {
+    background: color-mix(in oklab, var(--accent) 12%, transparent);
+  }
+  to {
+    background: transparent;
+  }
+}
+.flash-in {
+  animation: flash-in 1.6s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .live-pulse,
+  .flash-in {
+    animation: none;
+  }
+}

@@ -1,0 +1,494 @@
+'use client';
+
+import type { ActorRef, Task, TaskState } from '@ycs/protocol';
+import { TASK_TRANSITIONS, isVerifiable } from '@ycs/protocol';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { Suspense, useState } from 'react';
+import { EventRow } from '@/components/activity';
+import { Actor, useDirectory } from '@/components/directory';
+import { MessageThread } from '@/components/messages';
+import { ProvenanceBadge, TaskStateBadge, VerificationLadder } from '@/components/status';
+import {
+  Badge,
+  Button,
+  Empty,
+  ErrorNote,
+  Input,
+  Label,
+  Mono,
+  PageHeader,
+  Panel,
+  Section,
+  Select,
+  Textarea,
+} from '@/components/ui';
+import { api } from '@/lib/api';
+import { cx, humanize, relTime } from '@/lib/format';
+import { useIdentity } from '@/lib/identity';
+import { useLive, useResource } from '@/lib/live';
+
+const ORDER: TaskState[] = [
+  'blocked',
+  'review_requested',
+  'in_progress',
+  'assigned',
+  'unassigned',
+  'completed',
+  'verified',
+  'cancelled',
+];
+
+function NewTask({ projectId, onDone }: { projectId: string; onDone: (t: Task) => void }) {
+  const { me } = useIdentity();
+  const dir = useDirectory();
+  const [title, setTitle] = useState('');
+  const [desc, setDesc] = useState('');
+  const [assignee, setAssignee] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <form
+      className="space-y-2.5 border-b border-line bg-panel p-4"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        if (!me) return setError('Choose your identity in Settings first.');
+        try {
+          const [k, id] = assignee.split(':');
+          const t = await api.createTask({
+            project: projectId,
+            as: { kind: 'human', id: me.id },
+            title,
+            ...(desc ? { description: desc } : {}),
+            ...(assignee ? { assignee: { kind: k, id } as ActorRef } : {}),
+            via: 'dashboard',
+          });
+          setTitle('');
+          setDesc('');
+          onDone(t);
+        } catch (err) {
+          setError((err as Error).message);
+        }
+      }}
+    >
+      <div className="grid gap-2.5 sm:grid-cols-[1fr_240px]">
+        <Input
+          aria-label="Task title"
+          placeholder="Task title"
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          required
+        />
+        <Select
+          aria-label="Assignee"
+          value={assignee}
+          onChange={(e) => setAssignee(e.target.value)}
+        >
+          <option value="">Unassigned</option>
+          {dir.agents.map((a) => (
+            <option key={a.agent.id} value={`agent:${a.agent.id}`}>
+              {a.agent.displayName}
+            </option>
+          ))}
+          {dir.developers.map((d) => (
+            <option key={d.id} value={`human:${d.id}`}>
+              {d.displayName} (human)
+            </option>
+          ))}
+        </Select>
+      </div>
+      <Textarea
+        aria-label="Description"
+        placeholder="Description, acceptance criteria…"
+        value={desc}
+        onChange={(e) => setDesc(e.target.value)}
+      />
+      {error && (
+        <p role="alert" className="text-xs text-bad">
+          {error}
+        </p>
+      )}
+      <div className="flex items-center gap-3">
+        <p className="flex-1 text-2xs text-faint">
+          Assigning sends a delegation message. It is a request, not permission for privileged
+          actions.
+        </p>
+        <Button type="submit" variant="primary" disabled={!title}>
+          Create task
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
+  const { me } = useIdentity();
+  const dir = useDirectory();
+  const detail = useResource(`task:${id}`, () => api.getTask(id));
+  const [error, setError] = useState<string | null>(null);
+  const d = detail.data;
+  if (!d) return <ErrorNote error={detail.error} />;
+  const t = d.task;
+  const as = me ? ({ kind: 'human', id: me.id } as const) : null;
+  const act = async (fn: () => Promise<unknown>) => {
+    setError(null);
+    try {
+      await fn();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+  return (
+    <div className="space-y-5 p-5">
+      <div className="flex items-start gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <TaskStateBadge state={t.state} />
+            <Mono>{t.id}</Mono>
+          </div>
+          <h2 className="mt-1.5 text-[15px] font-semibold">{t.title}</h2>
+          <p className="mt-1 text-xs text-muted">
+            Created by <Actor actor={t.createdBy} /> · updated {relTime(t.updatedAt)}
+          </p>
+        </div>
+        <Button size="sm" variant="ghost" onClick={onClose} aria-label="Close details">
+          ✕
+        </Button>
+      </div>
+      {t.description && (
+        <p className="text-[13px] leading-relaxed whitespace-pre-wrap text-fg/90">
+          {t.description}
+        </p>
+      )}
+      {t.blockedReason && (
+        <p className="rounded border border-bad/30 bg-bad/5 px-3 py-2 text-xs text-bad">
+          Blocked: {t.blockedReason}
+        </p>
+      )}
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div>
+          <Label>Assignee</Label>
+          <Select
+            value={t.assignee ? `${t.assignee.kind}:${t.assignee.id}` : ''}
+            disabled={!as}
+            onChange={(e) => {
+              const [k, aid] = e.target.value.split(':');
+              void act(() =>
+                api.assignTask(t.id, {
+                  as: as!,
+                  assignee: e.target.value ? ({ kind: k, id: aid } as ActorRef) : null,
+                  via: 'dashboard',
+                }),
+              );
+            }}
+          >
+            <option value="">Unassigned</option>
+            {dir.agents.map((a) => (
+              <option key={a.agent.id} value={`agent:${a.agent.id}`}>
+                {a.agent.displayName}
+              </option>
+            ))}
+            {dir.developers.map((x) => (
+              <option key={x.id} value={`human:${x.id}`}>
+                {x.displayName} (human)
+              </option>
+            ))}
+          </Select>
+        </div>
+        <div>
+          <Label>Move to</Label>
+          <Select
+            value=""
+            disabled={!as}
+            onChange={(e) =>
+              e.target.value &&
+              void act(() =>
+                api.updateTask(t.id, {
+                  as: as!,
+                  state: e.target.value as TaskState,
+                  via: 'dashboard',
+                }),
+              )
+            }
+          >
+            <option value="">Change state…</option>
+            {TASK_TRANSITIONS[t.state].map((s) => (
+              <option
+                key={s}
+                value={s}
+                disabled={s === 'verified' && !isVerifiable(t.verification)}
+              >
+                {humanize(s)}
+                {s === 'verified' && !isVerifiable(t.verification) ? ' (needs evidence)' : ''}
+              </option>
+            ))}
+          </Select>
+        </div>
+      </div>
+      {error && (
+        <p role="alert" className="text-xs text-bad">
+          {error}
+        </p>
+      )}
+
+      <Section title="Verification">
+        <Panel className="px-3">
+          <VerificationLadder v={t.verification} />
+        </Panel>
+        <div className="mt-2 flex items-center gap-2">
+          <p className="flex-1 text-2xs text-faint">
+            Verified requires human approval, or an independent approving review plus a passing
+            observed test.
+          </p>
+          {as && !t.verification.humanApproved && (
+            <Button
+              size="sm"
+              onClick={() => act(() => api.approve({ as, taskId: t.id, via: 'dashboard' }))}
+            >
+              Approve as {me!.displayName}
+            </Button>
+          )}
+        </div>
+      </Section>
+
+      {(d.dependencies.length > 0 || d.dependents.length > 0) && (
+        <Section title="Dependencies">
+          <Panel>
+            <ul className="divide-y divide-line">
+              {d.dependencies.map((x) => (
+                <li key={x.id} className="flex items-center gap-2 px-3 py-2 text-[13px]">
+                  <span className="text-2xs text-faint w-16">waits on</span>
+                  <TaskStateBadge state={x.state} />
+                  <span className="truncate">{x.title}</span>
+                </li>
+              ))}
+              {d.dependents.map((x) => (
+                <li key={x.id} className="flex items-center gap-2 px-3 py-2 text-[13px]">
+                  <span className="text-2xs text-faint w-16">blocks</span>
+                  <TaskStateBadge state={x.state} />
+                  <span className="truncate">{x.title}</span>
+                </li>
+              ))}
+            </ul>
+          </Panel>
+        </Section>
+      )}
+
+      <Section title="Evidence" count={d.evidence.length + d.events.length}>
+        <Panel>
+          {d.evidence.length + d.events.length === 0 ? (
+            <p className="px-3 py-3 text-xs text-muted">
+              No evidence linked. Agents can link test runs with{' '}
+              <Mono>ycs test --task {t.id.slice(-6)}…</Mono>
+            </p>
+          ) : (
+            <ul className="divide-y divide-line">
+              {d.evidence.map((e) => (
+                <li key={e.id} className="flex items-center gap-2 px-3 py-2 text-[13px]">
+                  <Badge>{humanize(e.kind)}</Badge>
+                  <Mono className="truncate">{e.ref}</Mono>
+                  <span className="flex-1 truncate text-muted">{e.summary}</span>
+                  <ProvenanceBadge source={e.provenance.source} />
+                </li>
+              ))}
+              {d.events.map((e) => (
+                <EventRow key={e.id} e={e} />
+              ))}
+            </ul>
+          )}
+        </Panel>
+      </Section>
+
+      {d.reviews.length > 0 && (
+        <Section title="Reviews" count={d.reviews.length}>
+          <Panel>
+            <ul className="divide-y divide-line">
+              {d.reviews.map((r) => (
+                <li key={r.id} className="px-3 py-2 text-[13px]">
+                  <div className="flex items-center gap-2">
+                    <Actor actor={r.reviewer} />
+                    <span className="text-xs text-muted">reviewing</span>
+                    <Actor actor={r.implementer} />
+                    <span className="flex-1" />
+                    <Badge tone={r.status === 'completed' ? 'ok' : 'warn'}>
+                      {humanize(r.status)}
+                    </Badge>
+                  </div>
+                  {r.results.map((x) => (
+                    <p key={x.id} className="mt-1 text-xs text-muted">
+                      <Badge tone={x.verdict === 'approve' ? 'ok' : 'warn'}>
+                        {humanize(x.verdict)}
+                      </Badge>{' '}
+                      {x.summary}
+                    </p>
+                  ))}
+                </li>
+              ))}
+            </ul>
+          </Panel>
+        </Section>
+      )}
+
+      {d.handoffs.length > 0 && (
+        <Section title="Handoffs" count={d.handoffs.length}>
+          <Panel>
+            <ul className="divide-y divide-line">
+              {d.handoffs.map((h) => (
+                <li key={h.id} className="px-3 py-2 text-[13px]">
+                  <div className="flex items-center gap-2">
+                    <Actor actor={h.from} />
+                    <span className="text-faint">→</span>
+                    {h.to ? <Actor actor={h.to} /> : '—'}
+                    <span className="flex-1" />
+                    <span className="text-2xs text-faint">{relTime(h.createdAt)}</span>
+                  </div>
+                  <p className="mt-1 text-xs text-muted">{h.progress}</p>
+                  <p className="mt-1 text-xs">
+                    <span className="text-faint">Next:</span> {h.nextAction}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          </Panel>
+        </Section>
+      )}
+
+      <Section title="Related messages" count={d.messages.length}>
+        <Panel>
+          <MessageThread messages={d.messages} emptyText="No messages linked to this task." />
+        </Panel>
+      </Section>
+
+      <Section title="History" count={d.history.length}>
+        <ol className="space-y-1.5 border-l border-line pl-4">
+          {d.history.map((h, i) => (
+            <li key={i} className="text-xs text-muted">
+              <span className="text-faint">{relTime(h.at)}</span> ·{' '}
+              <Actor actor={h.by} link={false} />{' '}
+              {h.from ? `${humanize(h.from)} → ` : 'created as '}
+              <span className="text-fg">{humanize(h.to)}</span>
+              {h.note ? ` — ${h.note}` : ''}
+            </li>
+          ))}
+        </ol>
+      </Section>
+    </div>
+  );
+}
+
+function TasksInner() {
+  const router = useRouter();
+  const sp = useSearchParams();
+  const selected = sp.get('id');
+  const { projectId: stored } = useIdentity();
+  const { recent } = useLive();
+  const projects = useResource('projects', () => api.listProjects());
+  const projectId = stored ?? projects.data?.[0]?.id ?? null;
+  const tasks = useResource(projectId ? `tasks:${projectId}` : null, () =>
+    api.listTasks({ projectId: projectId! }),
+  );
+  const [creating, setCreating] = useState(false);
+  const groups = ORDER.map((s) => ({
+    s,
+    items: (tasks.data ?? []).filter((t) => t.state === s),
+  })).filter((g) => g.items.length);
+
+  return (
+    <div className="flex h-dvh flex-col">
+      <PageHeader
+        title="Tasks"
+        description="Structured delegation between humans and agents, with evidence-based verification."
+        actions={
+          <Button size="sm" variant="primary" onClick={() => setCreating((c) => !c)}>
+            {creating ? 'Cancel' : 'New task'}
+          </Button>
+        }
+      />
+      <ErrorNote error={tasks.error} />
+      <div
+        className={cx(
+          'grid min-h-0 flex-1',
+          selected ? 'grid-cols-[minmax(0,1fr)_minmax(0,520px)] max-xl:grid-cols-1' : 'grid-cols-1',
+        )}
+      >
+        <div className="min-h-0 overflow-y-auto">
+          {creating && projectId && (
+            <NewTask
+              projectId={projectId}
+              onDone={(t) => (setCreating(false), router.push(`/tasks?id=${t.id}`))}
+            />
+          )}
+          {groups.length === 0 && !tasks.loading && (
+            <Empty title="No tasks yet">
+              Create one here or with <Mono>pnpm ycs task create</Mono>.
+            </Empty>
+          )}
+          {groups.map((g) => (
+            <section key={g.s} aria-label={humanize(g.s)}>
+              <h2 className="sticky top-0 flex items-center gap-2 border-b border-line bg-bg/90 px-6 py-1.5 text-2xs font-semibold tracking-wide text-muted uppercase backdrop-blur">
+                {humanize(g.s)} <span className="font-mono text-faint">{g.items.length}</span>
+              </h2>
+              <ul className="divide-y divide-line">
+                {g.items.map((t) => (
+                  <li key={t.id}>
+                    <button
+                      onClick={() => router.push(`/tasks?id=${t.id}`)}
+                      className={cx(
+                        'flex w-full items-center gap-3 px-6 py-2.5 text-left hover:bg-raised/50',
+                        selected === t.id && 'bg-raised',
+                        recent.has(t.id) && 'flash-in',
+                      )}
+                    >
+                      <TaskStateBadge state={t.state} />
+                      <span className="min-w-0 flex-1 truncate text-[13px]">{t.title}</span>
+                      {t.dependsOn.length > 0 && (
+                        <Badge title="Has dependencies">⛓ {t.dependsOn.length}</Badge>
+                      )}
+                      {t.verification.latestObservedTest && (
+                        <Badge tone={t.verification.latestObservedTest === 'passed' ? 'ok' : 'bad'}>
+                          tests {t.verification.latestObservedTest}
+                        </Badge>
+                      )}
+                      {t.verification.independentReview && (
+                        <Badge
+                          tone={t.verification.independentReview === 'approve' ? 'ok' : 'warn'}
+                        >
+                          review
+                        </Badge>
+                      )}
+                      <span className="w-44 truncate text-right text-xs">
+                        {t.assignee ? (
+                          <Actor actor={t.assignee} link={false} />
+                        ) : (
+                          <span className="text-faint">unassigned</span>
+                        )}
+                      </span>
+                      <span className="w-14 text-right text-2xs text-faint">
+                        {relTime(t.updatedAt)}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ))}
+        </div>
+        {selected && (
+          <aside
+            className="min-h-0 overflow-y-auto border-l border-line bg-panel"
+            aria-label="Task details"
+          >
+            <TaskDetailPanel id={selected} onClose={() => router.push('/tasks')} />
+          </aside>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export default function TasksPage() {
+  return (
+    <Suspense>
+      <TasksInner />
+    </Suspense>
+  );
+}

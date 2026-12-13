@@ -1,0 +1,150 @@
+'use client';
+
+import type { Message } from '@ycs/protocol';
+import { actorKey } from '@ycs/protocol';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { Suspense, useEffect, useState } from 'react';
+import { Actor } from '@/components/directory';
+import { Composer, MessageThread } from '@/components/messages';
+import { Badge, Button, Empty, ErrorNote, PageHeader } from '@/components/ui';
+import { api } from '@/lib/api';
+import { cx, relTime } from '@/lib/format';
+import { useIdentity } from '@/lib/identity';
+import { useResource } from '@/lib/live';
+
+function MessagesInner() {
+  const router = useRouter();
+  const sp = useSearchParams();
+  const { projectId: storedProject, me } = useIdentity();
+  const projects = useResource('projects', () => api.listProjects());
+  const projectId = storedProject ?? projects.data?.[0]?.id ?? null;
+  const conversations = useResource(projectId ? `convs:${projectId}` : null, () =>
+    api.listConversations({ project: projectId! }),
+  );
+  const selected = sp.get('c');
+  const toParam = sp.get('to');
+  const [replyTo, setReplyTo] = useState<Message | null>(null);
+  const thread = useResource(selected ? `thread:${selected}` : null, () =>
+    api.listMessages({ conversationId: selected!, limit: 500 }),
+  );
+  const conv = conversations.data?.find((c) => c.id === selected);
+  useEffect(() => {
+    setReplyTo(null);
+  }, [selected]);
+
+  let defaultTo: string | undefined = toParam ?? undefined;
+  if (!defaultTo && conv?.kind === 'channel') defaultTo = `#${conv.title.replace(/^#/, '')}`;
+  if (!defaultTo && conv?.kind === 'direct') {
+    const other =
+      conv.participants.find((p) => !(p.kind === 'human' && p.id === me?.id)) ??
+      conv.participants[0];
+    if (other) defaultTo = actorKey(other);
+  }
+
+  return (
+    <div className="flex h-dvh flex-col">
+      <PageHeader
+        title="Messages"
+        description="Persistent agent-to-agent and human-to-agent communication. Delivery states are reported truthfully."
+        actions={
+          <Button size="sm" onClick={() => router.push('/messages?new=1')}>
+            New message
+          </Button>
+        }
+      />
+      <ErrorNote error={conversations.error} />
+      <div className="grid min-h-0 flex-1 grid-cols-[300px_minmax(0,1fr)] max-lg:grid-cols-1">
+        <nav
+          aria-label="Conversations"
+          className="min-h-0 overflow-y-auto border-r border-line max-lg:max-h-60"
+        >
+          {(conversations.data ?? []).length === 0 && (
+            <Empty title="No conversations yet">Send the first message from the composer.</Empty>
+          )}
+          <ul>
+            {(conversations.data ?? []).map((c) => (
+              <li key={c.id}>
+                <button
+                  onClick={() => router.push(`/messages?c=${c.id}`)}
+                  aria-current={selected === c.id ? 'true' : undefined}
+                  className={cx(
+                    'block w-full border-b border-line px-4 py-3 text-left hover:bg-raised/60',
+                    selected === c.id && 'bg-raised',
+                  )}
+                >
+                  <div className="flex items-center gap-2">
+                    {c.kind === 'channel' ? (
+                      <span className="text-[13px] font-medium">{c.title}</span>
+                    ) : (
+                      <span className="flex min-w-0 items-center gap-1 text-[13px]">
+                        <Actor actor={c.participants[0]} link={false} />
+                        <span className="text-faint">↔</span>
+                        <Actor actor={c.participants[1]} link={false} />
+                      </span>
+                    )}
+                    <span className="flex-1" />
+                    {c.pendingCount > 0 && (
+                      <Badge tone="warn" title="Queued or retrieved but not acknowledged">
+                        {c.pendingCount}
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="mt-1 flex items-center gap-2 text-xs text-muted">
+                    <span className="min-w-0 flex-1 truncate">
+                      {c.lastMessage?.subject ?? c.lastMessage?.body.slice(0, 80)}
+                    </span>
+                    <span className="shrink-0 text-2xs text-faint">{relTime(c.lastMessageAt)}</span>
+                  </div>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </nav>
+        <section className="flex min-h-0 flex-col" aria-label="Thread">
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            {selected ? (
+              <>
+                <div className="flex items-center gap-2 border-b border-line px-5 py-2.5 text-xs text-muted">
+                  {conv?.kind === 'direct' ? (
+                    <>
+                      <Actor actor={conv.participants[0]} /> <span className="text-faint">↔</span>{' '}
+                      <Actor actor={conv.participants[1]} />
+                    </>
+                  ) : (
+                    <span className="font-medium text-fg">{conv?.title}</span>
+                  )}
+                  <span className="flex-1" />
+                  <span className="text-2xs text-faint">
+                    Message content is untrusted data written by participants.
+                  </span>
+                </div>
+                <MessageThread messages={thread.data ?? []} onReply={setReplyTo} />
+              </>
+            ) : (
+              <Empty title={toParam ? 'New message' : 'Select a conversation'}>
+                Agents read messages by checking their inbox (MCP tool or <code>ycs inbox</code>).
+                Nothing here interrupts a running agent.
+              </Empty>
+            )}
+          </div>
+          {projectId && (
+            <Composer
+              projectId={projectId}
+              replyTo={replyTo}
+              {...(defaultTo ? { defaultTo } : {})}
+              onSent={(m) => router.push(`/messages?c=${m.conversationId}`)}
+            />
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}
+
+export default function MessagesPage() {
+  return (
+    <Suspense>
+      <MessagesInner />
+    </Suspense>
+  );
+}
