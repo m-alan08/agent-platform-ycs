@@ -385,7 +385,16 @@ export class YcsTools {
         });
         this.checkText(parsed);
         const response = await this.transport.request('POST', `/tasks/${id}/claim`, parsed);
-        return { untrustedContent: true, potentialOverlaps: true, data: response };
+        const overlaps = (response as { overlaps?: unknown[] }).overlaps ?? [];
+        return {
+          untrustedContent: true,
+          ...(overlaps.length
+            ? {
+                coordinationNotice: `${overlaps.length} POTENTIAL scope overlap(s); coordinate ownership before editing. These are not confirmed conflicts.`,
+              }
+            : {}),
+          data: response,
+        };
       }
       case 'ycs_release_claim': {
         const id = TaskId.parse(input.taskId);

@@ -195,6 +195,14 @@ describe('YCS MCP tools', () => {
       intent: 'Implement MCP claim tools',
       paths: ['packages/mcp/'],
     });
+    request.mockResolvedValueOnce({ overlaps: [{ task: { id: id('tsk') } }] } as never);
+    expect(
+      await tools.call('ycs_claim', {
+        taskId: id('tsk'),
+        intent: 'Implement MCP claim tools',
+        paths: ['packages/mcp/'],
+      }),
+    ).toMatchObject({ coordinationNotice: expect.stringContaining('POTENTIAL') });
     await tools.call('ycs_related_tasks', { title: 'MCP claim', paths: ['packages/mcp/'] });
     expect(request.mock.lastCall?.[1]).toContain(`project=${id('prj')}`);
     await tools.call('ycs_claims', {});
@@ -335,7 +343,8 @@ it('refuses a developer token; works with the agent credential a human registrat
       intent: 'Implement claim tools',
       paths: ['packages/mcp/'],
     });
-    expect(claim).toMatchObject({ potentialOverlaps: true, data: { claim: { taskId: task.id } } });
+    expect(claim).toMatchObject({ data: { claim: { taskId: task.id } } });
+    expect(claim).not.toHaveProperty('coordinationNotice');
     expect(await tools.call('ycs_claims', {})).toMatchObject({
       data: [expect.objectContaining({ taskId: task.id })],
     });
