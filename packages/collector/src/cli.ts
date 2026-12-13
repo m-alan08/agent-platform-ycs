@@ -11,8 +11,8 @@ let stage: Stage = 'input';
 /** Fixed labels only: hook stderr must not echo credentials, URLs, or provider input. */
 function failureLabel(error: unknown): string {
   const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
-  const safeCode = typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,30}$/.test(code)
-    ? ` code=${code}` : '';
+  const safeCode =
+    typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,30}$/.test(code) ? ` code=${code}` : '';
   return `stage=${stage} type=${error instanceof Error ? error.name : 'unknown'}${safeCode}`;
 }
 
