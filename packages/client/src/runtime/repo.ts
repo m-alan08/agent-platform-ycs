@@ -10,11 +10,19 @@
  *   sandbox, and detects merge conflicts with the current base.
  */
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
-import { dirname, isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import type { Run, RunTestResult, RunWorkspaceResult } from '@ycs/protocol';
-import { normalizeClaimPath } from '@ycs/protocol';
+import { normalizeClaimPath, redactSecrets, redactedTail } from '@ycs/protocol';
 import { ExecutorError, baseEnv } from './executor';
 
 export interface AllowedRepository {
@@ -190,13 +198,18 @@ export async function provisionWorktree(
     const commit = (
       await git(['rev-parse', '--verify', `${ws.commit}^{commit}`], entry.path)
     ).trim();
+    // Never reuse a review checkout (1.7.0): whatever a crashed attempt left in it, modified,
+    // staged, untracked or ignored, is discarded with it. Each attempt reviews a fresh tree.
     if (existsSync(dir)) {
-      const head = (await git(['rev-parse', 'HEAD'], dir)).trim();
-      if (head !== commit) throw new ExecutorError('error', `worktree ${dir} is at another commit`);
-      return { dir, baseCommit: commit, baseRef, reused: true };
+      await git(['worktree', 'remove', '--force', dir], entry.path, { allowExit: [128] });
+      rmSync(dir, { recursive: true, force: true });
+      await git(['worktree', 'prune'], entry.path);
     }
     await git(['worktree', 'add', '--detach', dir, commit], entry.path);
-    return { dir, baseCommit: commit, baseRef, reused: false };
+    const wt = { dir, baseCommit: commit, baseRef, reused: false };
+    await isolateAgentConfig(wt);
+    await assertPristine(wt, commit);
+    return wt;
   }
   const branch = runBranch(run);
   if (existsSync(dir)) {
@@ -204,7 +217,9 @@ export async function provisionWorktree(
     if (head !== branch)
       throw new ExecutorError('error', `worktree ${dir} is on ${head}, not ${branch}`);
     const baseCommit = (await git(['merge-base', branch, baseRef], entry.path)).trim();
-    return { dir, branch, baseCommit, baseRef, reused: true };
+    const wt = { dir, branch, baseCommit, baseRef, reused: true };
+    await isolateAgentConfig(wt);
+    return wt;
   }
   const exists = await git(
     ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`],
@@ -219,7 +234,110 @@ export async function provisionWorktree(
     await git(['worktree', 'add', '-b', branch, dir, baseRef], entry.path);
   }
   const baseCommit = (await git(['merge-base', branch, baseRef], entry.path)).trim();
-  return { dir, branch, baseCommit, baseRef, reused: !!exists.trim() };
+  const wt = { dir, branch, baseCommit, baseRef, reused: !!exists.trim() };
+  await isolateAgentConfig(wt);
+  return wt;
+}
+
+// --- repository instructions and agent configuration ----------------------------------------------
+
+/**
+ * Version of the isolation below. A provider session started under another version (or none) is
+ * never resumed for a repository run.
+ */
+export const INSTRUCTION_ISOLATION = 1;
+/** Files that coding agents read as instructions or configuration, at any depth (case-insensitive). */
+const AGENT_FILES = new Set(
+  ['AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md', 'CLAUDE.local.md', 'GEMINI.md', '.mcp.json'].map(
+    (f) => f.toLowerCase(),
+  ),
+);
+/** Directories of agent settings, hooks, skills, commands and MCP configuration, at any depth. */
+const AGENT_DIRS = new Set(['.claude', '.codex', '.agents', '.gemini', '.cursor']);
+
+/** Is this repository path an agent instruction or configuration file? */
+export function isAgentConfigPath(path: string): boolean {
+  const parts = normalizeClaimPath(path)
+    .split('/')
+    .filter(Boolean)
+    .map((p) => p.toLowerCase());
+  return (
+    parts.some((p, i) => i < parts.length - 1 && AGENT_DIRS.has(p)) ||
+    AGENT_FILES.has(parts.at(-1) ?? '') ||
+    AGENT_DIRS.has(parts.at(-1) ?? '')
+  );
+}
+
+/** Every agent instruction or configuration path present in a worktree (not following links). */
+export function findAgentConfig(dir: string): string[] {
+  const found: string[] = [];
+  const walk = (d: string) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      if (d === dir && e.name === '.git') continue;
+      const full = join(d, e.name);
+      const rel = relative(dir, full).split(sep).join('/');
+      if (isAgentConfigPath(rel)) found.push(rel);
+      else if (e.isDirectory()) walk(full);
+    }
+  };
+  walk(dir);
+  return found.sort();
+}
+
+/**
+ * Repository instructions and agent configuration are untrusted (1.7.0): a repository must not
+ * steer the agent working in it (Codex loads AGENTS.md from its working directory into the
+ * model's context). The worker hides every such file from the run's worktree before the provider
+ * starts: tracked ones are marked skip-worktree in this worktree's own index (so the run never
+ * commits their removal) and deleted from disk. It then fails closed if any remain, or if an
+ * ancestor directory the providers search holds instructions.
+ *
+ * The originals stay in git: a review sees changes to them in the diff, as data.
+ */
+export async function isolateAgentConfig(wt: Worktree): Promise<string[]> {
+  const tracked = (await git(['ls-files', '-z'], wt.dir))
+    .split('\0')
+    .filter((f) => f && isAgentConfigPath(f));
+  for (let i = 0; i < tracked.length; i += 200)
+    await git(['update-index', '--skip-worktree', '--', ...tracked.slice(i, i + 200)], wt.dir);
+  for (const rel of [...tracked, ...findAgentConfig(wt.dir)])
+    rmSync(join(wt.dir, rel), { recursive: true, force: true });
+  const left = findAgentConfig(wt.dir);
+  if (left.length)
+    throw new ExecutorError(
+      'forbidden',
+      `could not hide repository agent instructions from the run (${left.slice(0, 5).join(', ')}); the run was not started`,
+    );
+  // Providers also search ancestor directories of the working directory for instructions. Above
+  // the worktree, up to the home directory, there must be none.
+  const home = userInfo().homedir;
+  for (let d = dirname(realpathSync(wt.dir)); d.startsWith(home + sep); d = dirname(d))
+    for (const f of readdirSync(d))
+      if (AGENT_FILES.has(f.toLowerCase()) && f !== '.mcp.json')
+        throw new ExecutorError(
+          'forbidden',
+          `${join(d, f)} would be read as instructions by the agent in a run worktree below it; move it or choose another --worktree-root`,
+        );
+  return tracked;
+}
+
+/** A review checkout is exactly the commit: HEAD matches and nothing is modified, staged, untracked or ignored. */
+export async function assertPristine(wt: Worktree, commit: string): Promise<void> {
+  const head = (await git(['rev-parse', 'HEAD'], wt.dir)).trim();
+  if (head !== commit)
+    throw new ExecutorError(
+      'error',
+      `review checkout is at ${head.slice(0, 10)}, not ${commit.slice(0, 10)}`,
+    );
+  const status = await git(
+    ['status', '--porcelain=v1', '--ignored=matching', '--untracked-files=all'],
+    wt.dir,
+  );
+  if (status.trim())
+    throw new ExecutorError(
+      'error',
+      `review checkout of ${commit.slice(0, 10)} is not clean: ${status.trim().split('\n').slice(0, 3).join('; ')}`,
+    );
 }
 
 export async function removeWorktree(entry: AllowedRepository, dir: string, force = false) {
@@ -255,6 +373,17 @@ export async function captureAndCommit(
   message: string,
   o: { maxChangedFiles?: number } = {},
 ): Promise<Omit<RunWorkspaceResult, 'test' | 'conflicts' | 'mainCheckoutChanged' | 'evidenceIds'>> {
+  // An agent may not plant instructions or configuration for later runs or reviewers (1.7.0):
+  // such paths are never in scope. Checked before staging; nothing is committed.
+  const planted = findAgentConfig(wt.dir);
+  if (planted.length)
+    return {
+      ...(wt.branch ? { branch: wt.branch } : {}),
+      baseCommit: wt.baseCommit,
+      changedFiles: planted.slice(0, REPORT_MAX_FILES),
+      diffStat: '',
+      scopeViolations: planted.slice(0, REPORT_MAX_FILES),
+    };
   await git(['add', '-A'], wt.dir);
   // Validate the complete list of staged paths: `git commit` commits all of them, so the scope check
   // must see all of them. -z keeps unusual file names (quotes, newlines) intact. Only the report is
@@ -264,7 +393,7 @@ export async function captureAndCommit(
   )
     .split('\0')
     .filter(Boolean);
-  const allViolations = allChanged.filter((f) => !inScope(f, scope));
+  const allViolations = allChanged.filter((f) => !inScope(f, scope) || isAgentConfigPath(f));
   // Fail closed on an unreviewable change set, even when every path is in scope.
   const changeLimitExceeded = allChanged.length > (o.maxChangedFiles ?? MAX_CHANGED_FILES);
   const changedFiles = allChanged.slice(0, REPORT_MAX_FILES);
@@ -440,7 +569,7 @@ export function sandboxProfile(
 
 const SECRETISH =
   /(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abpr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/g;
-export const redact = (s: string) => s.replace(SECRETISH, '[redacted]');
+export const redact = (s: string) => redactSecrets(s.replace(SECRETISH, '[redacted]')).text;
 
 export function parseCounts(out: string): { passed?: number; failed?: number } {
   // node --test: TAP ("# pass 3") or, from Node 24 on, the spec reporter ("ℹ pass 3").
@@ -495,7 +624,9 @@ export async function runTests(
     let out = '';
     const add = (d: Buffer) => {
       out += d.toString();
-      if (out.length > 64_000) out = out.slice(-32_000);
+      // Keep a bounded window. Redact before cutting, and mask the word cut in half, so a
+      // credential split by the cut leaves no fragment behind (1.7.0).
+      if (out.length > 64_000) out = redactedTail(out, 32_000);
     };
     child.stdout.on('data', add);
     child.stderr.on('data', add);
@@ -525,12 +656,12 @@ export async function runTests(
   if (o.signal?.aborted) throw new ExecutorError('cancelled', 'cancelled during tests');
   return {
     name,
-    command: argv.join(' ').slice(0, 300),
+    command: redact(argv.join(' ')).slice(0, 300),
     exitCode: res.code,
     ...(res.timedOut ? { timedOut: true } : {}),
     sandboxed: useSandbox,
     durationMs: Date.now() - started,
     ...parseCounts(res.out),
-    outputTail: redact(res.out).slice(-8000),
+    outputTail: redactedTail(res.out, 8000),
   };
 }

@@ -170,7 +170,9 @@ function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
                 disabled={s === 'verified' && !isVerifiable(t.verification)}
               >
                 {humanize(s)}
-                {s === 'verified' && !isVerifiable(t.verification) ? ' (needs evidence)' : ''}
+                {s === 'verified' && !isVerifiable(t.verification)
+                  ? ' (needs your current approval)'
+                  : ''}
               </option>
             ))}
           </Select>
@@ -301,15 +303,28 @@ function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
         </Panel>
         <div className="mt-2 flex items-center gap-2">
           <p className="flex-1 text-2xs text-faint">
-            Verified requires human approval, or an independent approving review plus a passing
-            observed test.
+            Verified requires your approval of the current implementation. Reviews and observed
+            tests inform it; they never replace it.
           </p>
-          {as && !t.verification.humanApproved && (
+          {as && (!t.verification.humanApproved || t.verification.approvalOutdated) && (
             <Button
               size="sm"
-              onClick={() => act(() => api.approve({ as, taskId: t.id, via: 'dashboard' }))}
+              onClick={() =>
+                act(() =>
+                  api.approve({
+                    as,
+                    taskId: t.id,
+                    // Bound to what is on screen: refused if the implementation moved meanwhile.
+                    ...(t.verification.latestCommit ? { commit: t.verification.latestCommit } : {}),
+                    via: 'dashboard',
+                  }),
+                )
+              }
             >
-              Approve as {me!.displayName}
+              Approve
+              {t.verification.latestCommit
+                ? ` ${t.verification.latestCommit.slice(0, 10)}`
+                : ''} as {me!.displayName}
             </Button>
           )}
         </div>

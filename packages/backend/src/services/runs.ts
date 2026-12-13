@@ -24,6 +24,7 @@ import {
   overlappingPaths,
   sameActor,
   ulid,
+  redactDeep,
 } from '@ycs/protocol';
 import { assertNoSecrets } from '@ycs/messaging';
 import {
@@ -82,7 +83,14 @@ function checkWorkspace(
       throw invalid(
         `the review request is for commit ${review.commit ?? '(none)'}, not ${ws.commit}: a review run reviews exactly the requested commit`,
       );
-    if (review.repositoryId && review.repositoryId !== repo.id)
+    // (1.7.0) Pinned or not at all: a full sha and the request's own repository binding.
+    if (!/^[0-9a-f]{40}$/i.test(ws.commit))
+      throw invalid('a review run names the full 40-character commit sha');
+    if (!review.repositoryId)
+      throw invalid(
+        'the review request names no repository; request the review with --repository so the run is bound to it',
+      );
+    if (review.repositoryId !== repo.id)
       throw invalid('the review request is for another repository');
     const { scope: _s, test: _t, ...rest } = ws;
     return rest;
@@ -130,7 +138,11 @@ const leaseLost = () =>
     409,
   );
 
-function save(ctx: Ctx, r: Run, insert = false) {
+function save(ctx: Ctx, r0: Run, insert = false) {
+  // Defense in depth (1.7.0): nothing that looks like a credential is ever stored with a run, in
+  // its checkpoint, result (diff, test output, review), errors or notes, whatever the worker sent.
+  const { lease, ...rest } = r0;
+  const r: Run = { ...redactDeep(rest), ...(lease ? { lease } : {}) };
   const cols: [string, string, string | null, string] = [
     r.status,
     r.runAt,

@@ -464,6 +464,11 @@ export const HumanApprovalRequest = z.object({
   taskId: TaskId.optional(),
   reviewRequestId: ReviewRequestId.optional(),
   note: ShortText.optional(),
+  /**
+   * (1.7.0) The implementation commit the person looked at. When given, it must equal the task's
+   * current implementation commit, so an approval cannot land on code the person did not see.
+   */
+  commit: GitSha.optional(),
   via: Via.default('dashboard'),
 });
 export type HumanApprovalRequest = z.input<typeof HumanApprovalRequest>;
@@ -574,6 +579,8 @@ export const Health = z.object({
   dbPath: z.string().optional(),
   /** 'required' on a shared server: every call except health/accept needs a bearer token. */
   auth: z.enum(['off', 'required']).default('off'),
+  /** (1.7.0) Whether this server accepts managed runs. Off by default on shared servers. */
+  managedRuns: z.enum(['on', 'off']).optional(),
 });
 export type Health = z.infer<typeof Health>;
 

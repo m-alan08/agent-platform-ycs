@@ -16,7 +16,8 @@ afterEach(async () => {
 
 describe('managed runs on a shared server', () => {
   it('enforces identity, ownership, project scope and revocation', async () => {
-    s = await startServer(undefined, undefined, { auth: 'required' });
+    // A shared server has managed runs off unless its operator turns them on (1.7.0).
+    s = await startServer(undefined, undefined, { auth: 'required', managedRuns: 'on' });
     const db = s.app.db;
     const now = new Date().toISOString();
     const ownerToken = db.tx(() => {

@@ -88,10 +88,12 @@ describe('contracts', () => {
     } as const;
     expect(isVerifiable(base)).toBe(false);
     expect(isVerifiable({ ...base, independentReview: 'approve' })).toBe(false);
+    // (1.7.0) Review and tests inform a person's decision; they never replace it.
     expect(
       isVerifiable({ ...base, independentReview: 'approve', latestObservedTest: 'passed' }),
-    ).toBe(true);
+    ).toBe(false);
     expect(isVerifiable({ ...base, humanApproved: true })).toBe(true);
+    expect(isVerifiable({ ...base, humanApproved: true, approvalOutdated: true })).toBe(false);
   });
 
   it('derives connection state from heartbeat age', () => {

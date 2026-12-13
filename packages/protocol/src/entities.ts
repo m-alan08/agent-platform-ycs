@@ -373,18 +373,30 @@ export const VerificationSummary = z.object({
   latestCommit: GitSha.nullable().optional(),
   reviewOutdated: z.boolean().optional(),
   testOutdated: z.boolean().optional(),
-  /** Human approval predates the latest recorded change. Shown; the human remains authoritative. */
+  /**
+   * The latest human approval does not cover the current implementation (1.7.0): it names
+   * another commit, names none while the task has one, or predates a later recorded change.
+   * An outdated approval does not verify the task.
+   */
   approvalOutdated: z.boolean().optional(),
+  /** (1.7.0) The commit the latest human approval was bound to, when the task had one. */
+  approvedCommit: GitSha.nullable().optional(),
+  /**
+   * (1.7.0) The latest independent review or observed test is not pinned to the task's
+   * implementation commit (no commit, a short or other commit, or another repository). Unpinned
+   * signals are shown but carry no weight.
+   */
+  reviewUnpinned: z.boolean().optional(),
+  testUnpinned: z.boolean().optional(),
 });
 export type VerificationSummary = z.infer<typeof VerificationSummary>;
 
-/** A task may move to `verified` only with human approval, or independent approval + passing observed tests. */
-export const isVerifiable = (v: VerificationSummary) =>
-  v.humanApproved ||
-  (v.independentReview === 'approve' &&
-    !v.reviewOutdated &&
-    v.latestObservedTest === 'passed' &&
-    !v.testOutdated);
+/**
+ * A task may move to `verified` only with a current human approval (1.7.0): one bound to the
+ * implementation as it is now. Reviews and observed tests inform that decision; they never replace
+ * it. (Before 1.7.0, an independent approving review plus a passing test also sufficed.)
+ */
+export const isVerifiable = (v: VerificationSummary) => v.humanApproved && !v.approvalOutdated;
 
 export const Task = z.object({
   schemaVersion: SchemaVersion,
@@ -578,6 +590,11 @@ export const HumanApproval = z.object({
   reviewRequestId: ReviewRequestId.optional(),
   approvedBy: z.object({ kind: z.literal('human'), id: DeveloperId }),
   note: ShortText.optional(),
+  /**
+   * (1.7.0) Set by the backend: the task's implementation commit (full sha) when the approval was
+   * given. A later change to the implementation makes this approval outdated.
+   */
+  commit: GitSha.optional(),
   createdAt: Timestamp,
 });
 export type HumanApproval = z.infer<typeof HumanApproval>;

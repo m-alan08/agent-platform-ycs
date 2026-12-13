@@ -22,6 +22,7 @@ import { assertNoSecrets, sendMessage } from '@ycs/messaging';
 import {
   type Ctx,
   assertActor,
+  conflict,
   doc,
   docs,
   forbidden,
@@ -31,7 +32,7 @@ import {
   resolveProject,
 } from '@ycs/storage';
 import { assignTask, getTaskRecord, transition } from './tasks';
-import { reviewFreshness, taskChanges } from './freshness';
+import { implementationHead, reviewFreshness, sameSha, taskChanges } from './freshness';
 
 /** Requested fixes (blocker/major) across a review's results that have no resolution yet. */
 function openFixes(r: ReviewRequest, results: ReviewResult[]) {
@@ -517,6 +518,16 @@ export function approve(ctx: Ctx, input: unknown): HumanApproval {
     const taskId = req.taskId ?? review?.taskId;
     const task = taskId ? getTaskRecord(ctx, taskId) : undefined;
     const projectId = task?.projectId ?? review!.projectId;
+    // Bind the approval to the implementation as it is now (1.7.0). When the person names the
+    // commit they looked at, it must still be the current one.
+    const head = task ? implementationHead(taskChanges(ctx, task.id)) : null;
+    if (req.commit && (!head || !sameSha(head.sha!, req.commit)))
+      throw conflict(
+        head
+          ? `the implementation is now at ${head.sha!.slice(0, 10)}, not ${req.commit.slice(0, 10)}: review the current change before approving`
+          : `the task records no implementation commit; ${req.commit.slice(0, 10)} cannot be approved for it`,
+        { latestCommit: head?.sha ?? null },
+      );
     const a: HumanApproval = {
       schemaVersion: 1,
       id: newId('approval'),
@@ -525,6 +536,7 @@ export function approve(ctx: Ctx, input: unknown): HumanApproval {
       ...(review ? { reviewRequestId: review.id } : {}),
       approvedBy: req.as,
       ...(req.note ? { note: req.note } : {}),
+      ...(head ? { commit: head.sha! } : {}),
       createdAt: iso(ctx),
     };
     ctx.db.run(

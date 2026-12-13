@@ -147,6 +147,10 @@ function ReviewsInner() {
                         as: { kind: 'human', id: me.id },
                         reviewRequestId: r.id,
                         ...(r.taskId ? { taskId: r.taskId } : {}),
+                        // The approval is for the reviewed commit; refused if the task moved on.
+                        ...(r.taskId && r.commit && /^[0-9a-f]{40}$/.test(r.commit)
+                          ? { commit: r.commit }
+                          : {}),
                         via: 'dashboard',
                       })
                     }

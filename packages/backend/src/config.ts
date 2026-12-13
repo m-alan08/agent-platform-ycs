@@ -19,6 +19,12 @@ export function loadConfig(env = process.env) {
   if (env.YCS_AUTH && !['required', 'off'].includes(env.YCS_AUTH)) {
     throw new Error(`YCS_AUTH must be "required" or "off" (got "${env.YCS_AUTH}")`);
   }
+  if (env.YCS_MANAGED_RUNS && !['on', 'off'].includes(env.YCS_MANAGED_RUNS))
+    throw new Error(`YCS_MANAGED_RUNS must be "on" or "off" (got "${env.YCS_MANAGED_RUNS}")`);
+  // Managed runs execute agents on participants' machines. A shared server (pilot) has them off
+  // unless its operator turns them on explicitly (1.7.0).
+  const managedRuns: 'on' | 'off' =
+    (env.YCS_MANAGED_RUNS as 'on' | 'off' | undefined) ?? (auth === 'required' ? 'off' : 'on');
   const host = env.YCS_HOST ?? '127.0.0.1';
   const loopback = ['127.0.0.1', 'localhost', '::1'].includes(host);
   if (!loopback && auth !== 'required') {
@@ -46,6 +52,7 @@ export function loadConfig(env = process.env) {
       .filter(Boolean),
     auth: auth as 'off' | 'required',
     trustProxy: env.YCS_TRUST_PROXY === '1',
+    managedRuns,
     /** Host names the TLS proxy forwards (e.g. ycs.example.ts.net). Only used with auth required. */
     publicHosts: (env.YCS_PUBLIC_HOSTS ?? '')
       .split(',')

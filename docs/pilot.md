@@ -4,6 +4,9 @@ Status: implemented on `feat/pilot` (protocol 1.2.0). Verified with isolated cli
 machine. **A real distributed test across the founders' computers has not happened yet.** It
 needs a deployment decision (below).
 
+**The first founder pilot is messaging only, with managed workers off:**
+[pilot-messaging-only.md](pilot-messaging-only.md).
+
 ## Decision: one backend, SQLite, authentication added
 
 The smallest design that meets the pilot requirements is the existing backend, running as **one

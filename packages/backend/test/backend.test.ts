@@ -355,6 +355,15 @@ describe('tasks, dependencies and verification', () => {
         },
       ],
     });
+    // (1.7.0) An independent approving review plus a passing observed test informs the human's
+    // decision; it never replaces it.
+    const auto = await s.call('PATCH', `/tasks/${t.data.id}`, {
+      as: ref(ids.claude),
+      state: 'verified',
+    });
+    expect(auto.status).toBe(409);
+    expect(auto.error?.message).toMatch(/human approval/);
+    await s.call('POST', '/approvals', { as: ids.human, taskId: t.data.id });
     const ok = await s.call<{ state: string }>('PATCH', `/tasks/${t.data.id}`, {
       as: ref(ids.claude),
       state: 'verified',
@@ -567,5 +576,41 @@ describe('local-only HTTP surface', () => {
     await until((b) => b.includes('event: message.created'));
     expect(buf).toContain('event: message.created');
     ctrl.abort();
+  });
+});
+
+describe('messaging-only server (managed runs off, 1.7.0)', () => {
+  it('refuses to request, approve, resume or claim runs; messaging, tasks and approvals still work', async () => {
+    s = await startServer(undefined, undefined, { managedRuns: 'off' });
+    const ids = await bootstrap(s);
+    const health = await s.call<{ managedRuns: string }>('GET', '/health');
+    expect(health.data.managedRuns).toBe('off');
+    const t = await s.call<{ id: string }>('POST', '/tasks', {
+      project: 'agent-platform-ycs',
+      as: ref(ids.human),
+      title: 'Messaging pilot task',
+      assignee: ref(ids.claude),
+    });
+    expect(t.status).toBe(201);
+    const run = await s.call('POST', '/runs', {
+      as: ref(ids.human),
+      taskId: t.data.id,
+      agent: ref(ids.claude),
+    });
+    expect(run.status).toBe(403);
+    expect(run.error?.message).toMatch(/managed runs are disabled/);
+    const claim = await s.call('POST', '/runs/claim', { as: ref(ids.claude), workerId: 'w' });
+    expect(claim.status).toBe(403);
+    const msg = await s.call('POST', '/messages', {
+      project: 'agent-platform-ycs',
+      as: ref(ids.human),
+      to: ref(ids.claude),
+      kind: 'chat',
+      subject: 'hello',
+      body: 'messaging works',
+    });
+    expect(msg.status).toBe(201);
+    const approval = await s.call('POST', '/approvals', { as: ids.human, taskId: t.data.id });
+    expect(approval.status).toBe(201);
   });
 });

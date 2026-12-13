@@ -120,6 +120,12 @@ export interface AppOptions {
   auth?: 'off' | 'required';
   /** Extra Host header values accepted when auth is required (e.g. the TLS proxy's name). */
   publicHosts?: string[];
+  /**
+   * Managed runs (agents executed by workers). Default: off on a shared server (auth required),
+   * on for a single machine. When off, runs cannot be requested, approved, resumed or claimed;
+   * messaging, tasks, reviews and approvals work as usual.
+   */
+  managedRuns?: 'on' | 'off';
   now?: () => Date;
 }
 
@@ -156,6 +162,15 @@ export function createApp(opts: AppOptions) {
   const startedAt = new Date().toISOString();
   const routes: Route[] = [];
   const authRequired = opts.auth === 'required';
+  const runsOn = (opts.managedRuns ?? (authRequired ? 'off' : 'on')) === 'on';
+  const runsAllowed = () => {
+    if (!runsOn)
+      throw new AppError(
+        'forbidden',
+        'managed runs are disabled on this server (YCS_MANAGED_RUNS=off); messaging, tasks, reviews and approvals still work',
+        403,
+      );
+  };
   const allowedHosts = new Set([...LOCAL_HOSTS, ...(authRequired ? (opts.publicHosts ?? []) : [])]);
   const PUBLIC = new Set(['GET /health', 'POST /auth/accept']);
   const limiter = new FailureLimiter();
@@ -185,6 +200,7 @@ export function createApp(opts: AppOptions) {
     dataMode: opts.dataMode,
     startedAt,
     auth: authRequired ? 'required' : 'off',
+    managedRuns: runsOn ? 'on' : 'off',
     ...(authRequired ? {} : { dbPath: opts.dbPath }),
   }));
   // --- identity and access (shared servers)
@@ -341,7 +357,7 @@ export function createApp(opts: AppOptions) {
   route('POST', '/messages', ({ body, res }) => {
     const { message, duplicate } = sendMessage(ctx, body);
     // Delegating to a managed agent requests a run (owner approval still applies).
-    if (!duplicate) requestRunForDelegation(ctx, message);
+    if (!duplicate && runsOn) requestRunForDelegation(ctx, message);
     res.statusCode = duplicate ? 200 : 201;
     return message;
   });
@@ -407,7 +423,7 @@ export function createApp(opts: AppOptions) {
       // A managed reviewer with a named commit gets a review run (its owner still approves it).
       // The review stands either way: a run that cannot be requested is not a failed review.
       try {
-        requestRunForReview(ctx, review);
+        if (runsOn) requestRunForReview(ctx, review);
       } catch (e) {
         if (!(e instanceof AppError)) throw e;
       }
@@ -440,13 +456,21 @@ export function createApp(opts: AppOptions) {
     listDecisions(ctx, { ...query, projectId: pid(query) }),
   );
   route('GET', '/summary', ({ query }) => buildSummary(ctx, query));
-  route('POST', '/runs', ({ body }) => createRun(ctx, body), 201);
+  route('POST', '/runs', ({ body }) => (runsAllowed(), createRun(ctx, body)), 201);
   route('GET', '/runs', ({ query }) => listRuns(ctx, query));
-  route('POST', '/runs/claim', ({ body }) => claimRun(ctx, body));
+  route('POST', '/runs/claim', ({ body }) => (runsAllowed(), claimRun(ctx, body)));
   route('GET', '/runs/:runId', ({ params }) => getRun(ctx, params.runId!));
-  route('POST', '/runs/:runId/approve', ({ params, body }) => approveRun(ctx, params.runId!, body));
+  route(
+    'POST',
+    '/runs/:runId/approve',
+    ({ params, body }) => (runsAllowed(), approveRun(ctx, params.runId!, body)),
+  );
   route('POST', '/runs/:runId/cancel', ({ params, body }) => cancelRun(ctx, params.runId!, body));
-  route('POST', '/runs/:runId/resume', ({ params, body }) => resumeRun(ctx, params.runId!, body));
+  route(
+    'POST',
+    '/runs/:runId/resume',
+    ({ params, body }) => (runsAllowed(), resumeRun(ctx, params.runId!, body)),
+  );
   route('POST', '/runs/:runId/heartbeat', ({ params, body }) =>
     heartbeatRun(ctx, params.runId!, body),
   );

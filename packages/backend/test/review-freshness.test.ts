@@ -18,6 +18,7 @@ type V = {
   independentReview: string | null;
   reviewOutdated?: boolean;
   testOutdated?: boolean;
+  approvalOutdated?: boolean;
   reviewedCommit?: string | null;
   latestCommit?: string | null;
 };
@@ -63,6 +64,18 @@ describe('review freshness and finding resolution', () => {
     const verification = async () =>
       (await s.call<{ task: { verification: V } }>('GET', `/tasks/${tid}`)).data.task.verification;
 
+    const commit = (sha: string, summary: string) =>
+      s.call('POST', '/evidence', {
+        project: P,
+        as: ref(ids.codex),
+        taskId: tid,
+        kind: 'commit',
+        ref: sha,
+        summary,
+        source: 'observed',
+      });
+    // (1.7.0) A review is pinned to a recorded implementation commit, never to itself.
+    await commit(A, 'Refuse redirects');
     await test(A);
     const r1 = await s.call<{ id: string; acceptanceCriteria: string[] }>('POST', '/reviews', {
       project: P,
@@ -116,15 +129,7 @@ describe('review freshness and finding resolution', () => {
     expect(fixed.data.openFixes).toBe(0);
 
     // The fix lands as commit B: the first review is now outdated.
-    await s.call('POST', '/evidence', {
-      project: P,
-      as: ref(ids.codex),
-      taskId: tid,
-      kind: 'commit',
-      ref: B,
-      summary: 'Refuse redirects on retries',
-      source: 'observed',
-    });
+    await commit(B, 'Refuse redirects on retries');
     detail = await s.call('GET', `/reviews/${r1.data.id}`);
     expect(detail.data.freshness.status).toBe('outdated');
     let v = await verification();
@@ -163,6 +168,19 @@ describe('review freshness and finding resolution', () => {
     expect(up.status).toBe(409);
     await test(B);
     expect((await verification()).testOutdated).toBe(false);
+    // (1.7.0) Current review and test still do not verify without a person.
+    up = await s.call('PATCH', `/tasks/${tid}`, { as: ref(ids.codex), state: 'verified' });
+    expect(up.status).toBe(409);
+    // An approval names the commit the person saw; a stale one is refused.
+    const stale = await s.call('POST', '/approvals', { as: ids.human, taskId: tid, commit: A });
+    expect(stale.status).toBe(409);
+    const approval = await s.call<{ commit: string }>('POST', '/approvals', {
+      as: ids.human,
+      taskId: tid,
+      commit: B,
+    });
+    expect(approval.data.commit).toBe(B);
+    expect((await verification()).approvalOutdated).toBe(false);
 
     // A later change after the approval makes it outdated again, and the dashboard is told.
     await s.call('POST', '/evidence', {
@@ -177,6 +195,7 @@ describe('review freshness and finding resolution', () => {
     v = await verification();
     expect(v.reviewOutdated).toBe(true);
     expect(v.testOutdated).toBe(true);
+    expect(v.approvalOutdated).toBe(true);
     up = await s.call('PATCH', `/tasks/${tid}`, { as: ref(ids.codex), state: 'verified' });
     expect(up.status).toBe(409);
     const sig = await s.call<Array<{ kind: string; detail: string }>>(

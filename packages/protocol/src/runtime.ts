@@ -156,6 +156,12 @@ export type RunWorkspaceResult = z.infer<typeof RunWorkspaceResult>;
 export const RunCheckpoint = z.object({
   /** Provider session to resume (claude --resume, codex exec resume). */
   providerSessionId: z.string().max(200).optional(),
+  /**
+   * (1.7.0) Version of the repository-instruction isolation the provider session started under.
+   * A worker resumes a repository run's provider session only when it matches its own, so a
+   * session that may have read repository instructions is never continued.
+   */
+  isolation: z.number().int().min(0).max(1000).optional(),
   step: z.number().int().min(0).optional(),
   note: ShortText.optional(),
   /**

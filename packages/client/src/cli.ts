@@ -1862,6 +1862,25 @@ async function main() {
                     : undefined,
                 )
               : fail(`unknown executor "${kind}"`);
+      if (o['no-sandbox-tests']) {
+        // Agent-written code without an OS sandbox: never on a shared server (pilots), and only
+        // when the owner accepts the risk at a terminal, each time (1.7.0).
+        const { isLoopback } = await import('./node');
+        if (!isLoopback(apiUrl))
+          fail(
+            '--no-sandbox-tests is refused with a shared server: tests run only in an OS sandbox',
+          );
+        if (!process.stdin.isTTY || !process.stdout.isTTY)
+          fail('--no-sandbox-tests must be accepted by a person at an interactive terminal');
+        console.log(
+          'Tests that agents wrote will run WITHOUT an OS sandbox, with your account’s file and network access.',
+        );
+        const { createInterface } = await import('node:readline/promises');
+        const rl = createInterface({ input: process.stdin, output: process.stdout });
+        const answer = await rl.question('Type "run unsandboxed" to accept: ');
+        rl.close();
+        if (answer.trim().toLowerCase() !== 'run unsandboxed') fail('not accepted');
+      }
       const ac = new AbortController();
       for (const sig of ['SIGINT', 'SIGTERM'] as const) process.once(sig, () => ac.abort());
       if (!o.json)

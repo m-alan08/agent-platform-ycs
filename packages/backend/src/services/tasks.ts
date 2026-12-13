@@ -25,7 +25,13 @@ import { wouldCycle } from '@ycs/coordination';
 import { assertNoSecrets, listMessages, sendMessage } from '@ycs/messaging';
 import { listHandoffs } from '@ycs/memory';
 import { activeClaimForTask, releaseClaimsForTask } from './claims';
-import { latestCommit, reviewFreshness, taskChanges, testOutdated } from './freshness';
+import {
+  approvalCurrent,
+  implementationHead,
+  reviewFreshness,
+  taskChanges,
+  testPinning,
+} from './freshness';
 import {
   type Ctx,
   AppError,
@@ -88,11 +94,15 @@ export function verificationFor(
     }
   }
   const changes = taskChanges(ctx, task.id);
-  const lastChangeAt = changes.at(-1)?.at ?? '';
-  const latestApproval = ctx.db.get<{ at: string }>(
-    'SELECT max(created_at) AS at FROM approvals WHERE task_id = ?',
-    task.id,
-  )?.at;
+  const head = implementationHead(changes);
+  const latestApproval = doc<HumanApproval>(
+    ctx.db.get(
+      'SELECT doc FROM approvals WHERE task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1',
+      task.id,
+    ),
+  );
+  const review = reviewedFrom ? reviewFreshness(reviewedFrom, changes) : null;
+  const test = latest ? testPinning(latest, changes) : null;
 
   return {
     agentClaimedComplete: history.some((h) => h.to === 'completed' && h.by.kind === 'agent'),
@@ -109,12 +119,13 @@ export function verificationFor(
     independentReview,
     humanApproved: !!latestApproval,
     reviewedCommit: reviewedFrom?.commit ?? null,
-    latestCommit: latestCommit(changes),
-    reviewOutdated: reviewedFrom
-      ? reviewFreshness(reviewedFrom, changes).status === 'outdated'
-      : false,
-    testOutdated: latest ? testOutdated(latest, changes) : false,
-    approvalOutdated: !!latestApproval && lastChangeAt > latestApproval,
+    latestCommit: head?.sha ?? null,
+    reviewOutdated: review?.status === 'outdated',
+    reviewUnpinned: review?.status === 'unpinned',
+    testOutdated: test === 'outdated',
+    testUnpinned: test === 'unpinned',
+    approvalOutdated: !!latestApproval && !approvalCurrent(latestApproval, changes),
+    approvedCommit: latestApproval?.commit ?? null,
   };
 }
 
@@ -299,7 +310,9 @@ export function transition(
     if (!isVerifiable(v)) {
       throw new AppError(
         'invalid_transition',
-        'verified requires human approval, or an independent approving review plus a passing observed test run',
+        v.humanApproved
+          ? `verified requires a current human approval: the latest one covers ${v.approvedCommit?.slice(0, 10) ?? 'no commit'}, but the implementation is at ${v.latestCommit?.slice(0, 10) ?? '(uncommitted changes)'}. Review the current implementation and approve again.`
+          : 'verified requires a human approval of the current implementation; reviews and test runs inform it but never replace it',
         409,
         { verification: v },
       );

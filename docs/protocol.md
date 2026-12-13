@@ -96,10 +96,11 @@ are rejected with `secret_detected`.
 States: `unassigned → assigned → in_progress → (blocked | review_requested) → completed → verified`
 (plus `cancelled`). Transition table: `TASK_TRANSITIONS`.
 
-`verified` is enforced server-side by `isVerifiable`: requires a human approval, **or** an
-`approve` verdict from an independent reviewer (≠ implementer) **and** a passing **observed**
-test run linked to the task. Each verification signal is exposed separately in
-`task.verification` so UIs never collapse claims into proof.
+`verified` is enforced server-side by `isVerifiable` (1.7.0): it requires a **current human
+approval**, one bound to the task's implementation as it is now. Independent reviews and observed
+test runs inform that decision but never replace it. Each verification signal is exposed
+separately in `task.verification` (including whether it is outdated or unpinned) so UIs never
+collapse claims into proof.
 
 Assignment is a structured request. It never grants permission for privileged actions.
 
@@ -115,6 +116,34 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 (`type`, `projectId`, `entityId`, `at`). Clients refetch the entity. A `: ping` comment every 15s.
 
 ## Changelog
+
+### 1.7.0 (behavior change: verification; additive fields)
+
+From Codex's final security review (rvr_01M9R4C30MRHBDAM9904FBW9BF).
+
+- **Verification requires a current human approval.** `isVerifiable` no longer accepts an
+  independent approving review plus a passing observed test on its own. That path let a review
+  naming no commit, or an outdated approval, verify newer code.
+- **Approvals are bound to a commit.** `HumanApproval.commit` is set by the backend to the task's
+  implementation commit. `HumanApprovalRequest.commit` (optional) names the commit the person
+  looked at; it is refused (409) unless it is still the current one. An approval that names
+  another commit, or none while the task has one, or predates a later recorded edit, is outdated
+  (`verification.approvalOutdated`, `approvedCommit`) and does not verify.
+- **The implementation head comes from actual changes only:** succeeded implement runs (with their
+  repository), commit evidence, commit events and observed edits. Review requests and handoffs no
+  longer move it, so a review request naming an old base cannot make itself current.
+- **Reviews and tests are pinned or carry no weight.** A review counts as current only for the
+  full sha of the head and, when the head's repository is known, the same repository
+  (`verification.reviewUnpinned`). A test counts only for the head commit and a clean tree
+  (`verification.testUnpinned`).
+- **Review runs** require the review request's own repository binding and a full 40-character sha.
+- `RunCheckpoint.isolation`: the repository-instruction isolation version a provider session
+  started under. Workers resume a repository run's session only when it matches.
+- `Health.managedRuns` (`on` | `off`). Shared servers default to `off`
+  (`YCS_MANAGED_RUNS=on` to enable); with it off, run creation, approval, resume and claiming
+  return 403. Messaging, tasks, reviews and approvals are unaffected.
+- Secret patterns: YCS invite codes (`ycs_inv_…`) are detected; YCS credentials match from 20
+  characters. Stored runs are redacted by the backend whatever a worker sends.
 
 ### 1.6.1 (additive, security fix)
 

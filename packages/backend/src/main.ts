@@ -30,6 +30,9 @@ app.server.listen(cfg.port, cfg.host, () => {
       ? `[ycs] auth REQUIRED (shared server). Public hosts: ${cfg.publicHosts.join(', ') || '(none)'}`
       : '[ycs] auth off: single-machine mode, loopback only',
   );
+  console.log(
+    `[ycs] managed runs: ${cfg.managedRuns}${cfg.managedRuns === 'off' ? ' (messaging, tasks and reviews only)' : ''}`,
+  );
 });
 const shutdown = () => {
   console.log('[ycs] shutting down');

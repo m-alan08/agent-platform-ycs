@@ -15,19 +15,22 @@ import type {
   Task,
   TaskDetail,
 } from '@ycs/protocol';
-import { requiresFix } from '@ycs/protocol';
+import { redactDeep, requiresFix } from '@ycs/protocol';
 import { type YcsClient, YcsApiError } from '../index';
 import { type Executor, ExecutorError, buildPrompt, buildWorkspacePrompt } from './executor';
 import {
   type AllowedRepository,
   type Worktree,
+  INSTRUCTION_ISOLATION,
   allowedRepository,
+  assertPristine,
   captureAndCommit,
   checkoutStatus,
   defaultWorktreeRoot,
   detectConflicts,
   git,
   provisionWorktree,
+  redact,
   removeWorktree,
   runTests,
 } from './repo';
@@ -166,7 +169,8 @@ async function processRun(
         as,
         leaseToken: token,
         leaseSeconds,
-        ...(extra ? { checkpoint } : {}),
+        // Redacted before it leaves this machine; the backend redacts again on storage (1.7.0).
+        ...(extra ? { checkpoint: redactDeep(checkpoint) } : {}),
       });
       if (r.cancelRequested && !cancelRequested) {
         cancelRequested = true;
@@ -199,7 +203,7 @@ async function processRun(
     // Best effort: if this early checkpoint is lost, the session id is saved again with the
     // output. Never let it become an unhandled rejection (that would kill the worker).
     if (sid !== checkpoint.providerSessionId)
-      beat({ providerSessionId: sid, step: 0 }).catch(() => {});
+      beat({ providerSessionId: sid, step: 0, ...isolation }).catch(() => {});
   };
   // Durable before any side effect: a crash from here on replays, never re-executes.
   const saveOutput = async (
@@ -209,7 +213,7 @@ async function processRun(
     workspace?: RunWorkspaceResult,
   ) => {
     await beat({
-      ...(sessionId ? { providerSessionId: sessionId } : {}),
+      ...(sessionId ? { providerSessionId: sessionId, ...isolation } : {}),
       step: 1,
       note: `executed by ${provider}`,
       output,
@@ -218,6 +222,11 @@ async function processRun(
     if (lost) throw new ExecutorError('worker_lost', 'lease lost');
   };
 
+  // Repository runs record the instruction isolation their provider session started under, and
+  // resume a session only when it matches: a session that may have seen repository instructions
+  // is never continued (1.7.0).
+  const isolation: Pick<RunCheckpoint, 'isolation'> =
+    (run.mode ?? 'task') === 'task' ? {} : { isolation: INSTRUCTION_ISOLATION };
   try {
     await phase('claimed');
     if (cancelRequested) throw new ExecutorError('cancelled', 'cancel requested');
@@ -270,10 +279,14 @@ async function processRun(
             }
           : { diff: await reviewDiff(entry, wt) }),
       });
+      const resumable =
+        checkpoint.providerSessionId && checkpoint.isolation === INSTRUCTION_ISOLATION;
+      if (checkpoint.providerSessionId && !resumable)
+        log(`${run.id}: not resuming a provider session started without instruction isolation`);
       const res = await o.executor.execute({
         run,
         prompt,
-        ...(checkpoint.providerSessionId ? { sessionId: checkpoint.providerSessionId } : {}),
+        ...(resumable ? { sessionId: checkpoint.providerSessionId } : {}),
         workdir: wt.dir,
         readOnly: mode === 'review',
         review: mode === 'review',
@@ -284,6 +297,8 @@ async function processRun(
       provider = res.provider;
       if (mode === 'review' && !output.review)
         throw new ExecutorError('bad_output', 'review run returned no verdict');
+      // The verdict is about exactly the commit: recheck the checkout before it is submitted.
+      if (mode === 'review') await assertPristine(wt, wt.baseCommit);
       if (mode === 'implement') {
         // Observed by the worker, not reported by the agent.
         const captured = await captureAndCommit(
@@ -321,12 +336,12 @@ async function processRun(
           as,
           leaseToken: token,
           outcome: 'succeeded',
-          result: {
+          result: redactDeep({
             output,
             provider,
             ...(fx.replyId ? { replyMessageId: fx.replyId } : {}),
             ...(fx.workspace ? { workspace: fx.workspace } : {}),
-          },
+          }),
         }),
       o.signal,
     );
@@ -368,12 +383,12 @@ async function processRun(
         leaseToken: token,
         outcome: 'failed' as const,
         errorKind: err.kind,
-        message: err.message.slice(0, 200),
+        message: redact(err.message).slice(0, 200),
         ...(err.retryAfterSeconds ? { retryAfterSeconds: err.retryAfterSeconds } : {}),
-        ...(checkpoint.providerSessionId ? { checkpoint } : {}),
+        ...(checkpoint.providerSessionId ? { checkpoint: redactDeep(checkpoint) } : {}),
       };
       await retrying(() => o.client.completeRun(run.id, failure), o.signal);
-      log(`${run.id}: ${err.kind}: ${err.message.slice(0, 160)}`);
+      log(`${run.id}: ${err.kind}: ${redact(err.message).slice(0, 160)}`);
       return 'failed';
     } catch (e2) {
       if (isLeaseLost(e2)) return 'leaseLost';
