@@ -88,15 +88,23 @@ retry" treatment.
 No SDK dependency is required: both CLIs are official, already installed by the developer, and use
 their own saved login. Neither path needs a paid API key.
 
-### Provider policy (**decision needed**)
+### Provider policy
+
+**Decision (founder, 2026-12-13):** managed runs on a founder's own Claude Code subscription login
+(`claude-headless`) are approved **for internal tests and demonstrations only**. They are **not**
+approved for external pilots. Before any external pilot uses managed Claude runs, a separate decision
+is required (for example each participant's explicit consent under Anthropic's terms, or an
+authorized API arrangement). Until then, external pilot documentation must not enable the
+`claude` executor.
+
+Background:
 
 - Anthropic's Agent SDK documentation: "Unless previously approved, Anthropic does not allow third
   party developers to offer claude.ai login or rate limits for their products, including agents built
   on the Claude Agent SDK." YCS does **not** use the Agent SDK with subscription logins.
 - The `claude-headless` executor runs the founder's own Claude Code, on the founder's own machine,
   under the founder's own login, for tasks the founder approved. Whether that is acceptable for the
-  pilot is for the founders to decide (and, if in doubt, to confirm with Anthropic). Until then it is
-  used only for local demonstrations by the account owner.
+  pilot was decided by the founder on 2026-12-13: internal tests only (see above).
 - OpenAI documents `codex exec` as reusing the saved CLI login and calls ChatGPT-managed auth in
   automation an advanced setup for trusted machines, not for public repositories.
 
