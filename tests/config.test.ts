@@ -13,7 +13,9 @@ describe('demo versus live data separation', () => {
   });
 
   it('refuses to bind to non-loopback interfaces (no auth in v0.1)', () => {
-    expect(() => loadConfig({ YCS_HOST: '0.0.0.0' })).toThrow(/loopback/);
+    expect(() => loadConfig({ YCS_HOST: '0.0.0.0' })).toThrow(/YCS_AUTH=required/);
+    expect(loadConfig({ YCS_HOST: '0.0.0.0', YCS_AUTH: 'required' }).host).toBe('0.0.0.0');
+    expect(() => loadConfig({ YCS_AUTH: 'yes' })).toThrow(/YCS_AUTH/);
     expect(loadConfig({ YCS_HOST: 'localhost' }).host).toBe('localhost');
   });
 

@@ -47,6 +47,15 @@ import type {
   TaskDetail,
   UpdateTaskRequest,
   UpsertDeveloperRequest,
+  AcceptInviteRequest,
+  AcceptInviteResponse,
+  CreateCredentialResponse,
+  CreateInviteRequest,
+  CreateInviteResponse,
+  CredentialInfo,
+  Me,
+  ProjectAccessEntry,
+  ProjectAccessRequest,
 } from '@ycs/protocol';
 import { actorKey } from '@ycs/protocol';
 
@@ -77,31 +86,71 @@ const enc = encodeURIComponent;
 export interface ClientOptions {
   baseUrl?: string;
   fetch?: typeof fetch;
+  /** Bearer credential for shared servers (developer `ycs_h_…` or agent `ycs_a_…`). */
+  token?: string;
+  /** Retries for network failures on safe requests (GET, idempotent message sends). Default 2. */
+  retries?: number;
 }
+
+const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
+/** Refuse to send a credential in clear text anywhere but this machine. */
+export function assertSafeTransport(baseUrl: string, token: string | undefined): void {
+  if (!token) return;
+  const u = new URL(baseUrl);
+  if (u.protocol !== 'https:' && !LOOPBACK.has(u.hostname)) {
+    throw new YcsApiError(
+      0,
+      'forbidden',
+      `refusing to send a credential over ${u.protocol}// to ${u.hostname}: shared servers must use https`,
+    );
+  }
+}
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export class YcsClient {
   readonly baseUrl: string;
+  readonly token: string | undefined;
   private readonly f: typeof fetch;
+  private readonly retries: number;
 
   constructor(opts: ClientOptions = {}) {
     this.baseUrl = (opts.baseUrl ?? DEFAULT_API_URL).replace(/\/$/, '');
+    this.token = opts.token;
+    this.retries = opts.retries ?? 2;
     this.f = opts.fetch ?? globalThis.fetch.bind(globalThis);
+    assertSafeTransport(this.baseUrl, this.token);
   }
 
   async request<T>(method: string, path: string, body?: unknown): Promise<T> {
-    let res: Response;
-    try {
-      res = await this.f(this.baseUrl + path, {
-        method,
-        headers: body !== undefined ? { 'Content-Type': 'application/json' } : {},
-        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-      });
-    } catch (e) {
-      throw new YcsApiError(
-        0,
-        'network_error',
-        `cannot reach YCS backend at ${this.baseUrl}: ${(e as Error).message}`,
-      );
+    let res: Response | undefined;
+    // Retrying is safe for reads and for message sends carrying a clientMessageId (deduplicated).
+    const idempotent =
+      method === 'GET' ||
+      (method === 'POST' &&
+        path === '/messages' &&
+        !!(body as { clientMessageId?: string } | undefined)?.clientMessageId);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        res = await this.f(this.baseUrl + path, {
+          method,
+          headers: {
+            ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+            ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
+          },
+          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        });
+        break;
+      } catch (e) {
+        if (idempotent && attempt < this.retries) {
+          await sleep(300 * 3 ** attempt);
+          continue;
+        }
+        throw new YcsApiError(
+          0,
+          'network_error',
+          `cannot reach YCS backend at ${this.baseUrl}: ${(e as Error).message}`,
+        );
+      }
     }
     const text = await res.text();
     let json: { data?: T; error?: { code: ErrorCode; message: string; details?: unknown } } = {};
@@ -123,6 +172,24 @@ export class YcsClient {
 
   // system
   health = () => this.request<Health>('GET', '/health');
+  me = () => this.request<Me>('GET', '/me');
+
+  // identity & access (shared servers)
+  createInvite = (body: CreateInviteRequest = {}) =>
+    this.request<CreateInviteResponse>('POST', '/auth/invites', body);
+  acceptInvite = (body: AcceptInviteRequest) =>
+    this.request<AcceptInviteResponse>('POST', '/auth/accept', body);
+  listCredentials = () => this.request<CredentialInfo[]>('GET', '/auth/credentials');
+  createCredential = (label: string) =>
+    this.request<CreateCredentialResponse>('POST', '/auth/credentials', { label });
+  revokeCredential = (id: string) =>
+    this.request<CredentialInfo>('POST', `/auth/credentials/${enc(id)}/revoke`, {});
+  streamTicket = () =>
+    this.request<{ ticket: string; expiresInSeconds: number }>('POST', '/stream/ticket', {});
+  projectAccess = (project: string) =>
+    this.request<ProjectAccessEntry[]>('GET', `/projects/${enc(project)}/access`);
+  setProjectAccess = (project: string, body: ProjectAccessRequest) =>
+    this.request<ProjectAccessEntry[]>('POST', `/projects/${enc(project)}/access`, body);
   overview = (q: { project?: string; provider?: string; developerId?: string } = {}) =>
     this.request<Overview>('GET', `/overview${qs(q)}`);
 

@@ -11,7 +11,44 @@ import {
   sendMessage,
 } from '@ycs/messaging';
 import { listDecisions, listHandoffs, recordDecision } from '@ycs/memory';
-import { type Ctx, AppError, Db, notFound } from '@ycs/storage';
+import {
+  type Ctx,
+  type Principal,
+  AppError,
+  Db,
+  accessibleProjectIds,
+  addMember,
+  authenticate,
+  consumeInvite,
+  createInvite,
+  doc,
+  forbidden,
+  getWorkspace,
+  issueCredential,
+  listCredentials,
+  markInviteUsed,
+  notFound,
+  requestScope,
+  revokeCredential,
+  unauthorized,
+} from '@ycs/storage';
+import {
+  AcceptInviteRequest,
+  CreateCredentialRequest,
+  CreateInviteRequest,
+  type Developer,
+  type Me,
+  newId,
+} from '@ycs/protocol';
+import {
+  FailureLimiter,
+  StreamTickets,
+  bindActor,
+  guardEventSessions,
+  guardInbox,
+  guardParams,
+  sanitize,
+} from './auth-http';
 import { EventBus } from './bus';
 import {
   endSession,
@@ -36,13 +73,24 @@ import {
 } from './services/reviews';
 import { assignTask, createTask, getTaskDetail, listTasks, updateTask } from './services/tasks';
 import { coordinationSignals, overview, projectContext } from './services/views';
-import { createProject, listDevelopers, listProjects, upsertDeveloper } from './services/workspace';
+import {
+  createProject,
+  listDevelopers,
+  listProjectAccess,
+  listProjects,
+  setProjectAccess,
+  upsertDeveloper,
+} from './services/workspace';
 import { resolveProject } from '@ycs/storage';
 
 export interface AppOptions {
   dbPath: string;
   dataMode: 'live' | 'demo';
   allowedOrigins: string[];
+  /** 'required' for shared servers. Default 'off' (single machine, loopback only). */
+  auth?: 'off' | 'required';
+  /** Extra Host header values accepted when auth is required (e.g. the TLS proxy's name). */
+  publicHosts?: string[];
   now?: () => Date;
 }
 
@@ -76,6 +124,16 @@ export function createApp(opts: AppOptions) {
   };
   const startedAt = new Date().toISOString();
   const routes: Route[] = [];
+  const authRequired = opts.auth === 'required';
+  const allowedHosts = new Set([...LOCAL_HOSTS, ...(authRequired ? (opts.publicHosts ?? []) : [])]);
+  const PUBLIC = new Set(['GET /health', 'POST /auth/accept']);
+  const limiter = new FailureLimiter();
+  const tickets = new StreamTickets();
+  const me = (): Principal => {
+    const p = requestScope.getStore();
+    if (!p) throw forbidden('this endpoint requires a shared server with authentication');
+    return p;
+  };
 
   const route = (method: string, path: string, handler: Handler, status?: number) => {
     const keys: string[] = [];
@@ -95,8 +153,125 @@ export function createApp(opts: AppOptions) {
     protocolVersion: PROTOCOL_VERSION,
     dataMode: opts.dataMode,
     startedAt,
-    dbPath: opts.dbPath,
+    auth: authRequired ? 'required' : 'off',
+    ...(authRequired ? {} : { dbPath: opts.dbPath }),
   }));
+  // --- identity and access (shared servers)
+  route('GET', '/me', (): Me => {
+    const p = requestScope.getStore();
+    const projects = [
+      ...(accessibleProjectIds(db, p) ?? new Set(listProjects(ctx).map((x) => x.id))),
+    ];
+    if (!p) {
+      return {
+        auth: 'off',
+        workspace: null,
+        role: null,
+        developer: null,
+        agent: null,
+        credentialId: null,
+        projects,
+      };
+    }
+    const dev = doc<Developer>(db.get('SELECT doc FROM developers WHERE id = ?', p.developerId))!;
+    const agent = p.agentId ? getAgent(ctx, p.agentId) : null;
+    return {
+      auth: 'required',
+      workspace: getWorkspace(db, p.workspaceId),
+      role: p.role,
+      developer: { id: dev.id, handle: dev.handle, displayName: dev.displayName },
+      agent: agent
+        ? { id: agent.id, agentKey: agent.agentKey, displayName: agent.displayName }
+        : null,
+      credentialId: p.credentialId,
+      projects,
+    };
+  });
+  route(
+    'POST',
+    '/auth/invites',
+    ({ body }) => {
+      const req = CreateInviteRequest.parse(body);
+      return createInvite(db, me(), req.role, req.expiresInHours, ctx.now());
+    },
+    201,
+  );
+  route(
+    'POST',
+    '/auth/accept',
+    ({ body }) => {
+      if (!authRequired) throw forbidden('invites apply to shared servers only');
+      const req = AcceptInviteRequest.parse(body);
+      return db.tx(() => {
+        const now = ctx.now().toISOString();
+        const inv = consumeInvite(db, req.code, now);
+        let dev = doc<Developer>(db.get('SELECT doc FROM developers WHERE handle = ?', req.handle));
+        if (dev && db.get('SELECT 1 AS x FROM workspace_members WHERE developer_id = ?', dev.id)) {
+          throw new AppError('conflict', `handle "${req.handle}" is already taken`, 409);
+        }
+        if (!dev) {
+          dev = {
+            schemaVersion: 1,
+            id: newId('developer'),
+            handle: req.handle,
+            displayName: req.displayName,
+            createdAt: now,
+          };
+          db.run(
+            'INSERT INTO developers (id, handle, doc) VALUES (?, ?, ?)',
+            dev.id,
+            dev.handle,
+            JSON.stringify(dev),
+          );
+        }
+        addMember(db, inv.workspace_id, dev.id, inv.role, now);
+        markInviteUsed(db, inv.id, dev.id, now);
+        const { token, credential } = issueCredential(db, {
+          kind: 'human',
+          workspaceId: inv.workspace_id,
+          developerId: dev.id,
+          label: `${dev.handle} (invite)`,
+          nowIso: now,
+        });
+        return {
+          token,
+          credentialId: credential.id,
+          developer: { id: dev.id, handle: dev.handle, displayName: dev.displayName },
+          workspace: getWorkspace(db, inv.workspace_id),
+          role: inv.role,
+        };
+      });
+    },
+    201,
+  );
+  route('GET', '/auth/credentials', () => listCredentials(db, me()));
+  route(
+    'POST',
+    '/auth/credentials',
+    ({ body }) => {
+      const p = me();
+      if (p.kind !== 'human') throw forbidden('only developers can create developer credentials');
+      const req = CreateCredentialRequest.parse(body);
+      return issueCredential(db, {
+        kind: 'human',
+        workspaceId: p.workspaceId,
+        developerId: p.developerId,
+        label: req.label,
+        nowIso: ctx.now().toISOString(),
+      });
+    },
+    201,
+  );
+  route('POST', '/auth/credentials/:credentialId/revoke', ({ params }) =>
+    revokeCredential(db, me(), params.credentialId!, ctx.now().toISOString()),
+  );
+  route('POST', '/stream/ticket', () => tickets.issue(me()), 201);
+  route('GET', '/projects/:project/access', ({ params }) =>
+    listProjectAccess(ctx, params.project!),
+  );
+  route('POST', '/projects/:project/access', ({ params, body }) =>
+    setProjectAccess(ctx, params.project!, body),
+  );
   route('GET', '/overview', ({ query }) =>
     overview(ctx, opts.dataMode, {
       ...(pid(query) ? { projectId: pid(query)! } : {}),
@@ -255,8 +430,16 @@ export function createApp(opts: AppOptions) {
     });
 
   const stream = (req: IncomingMessage, res: ServerResponse, query: Query) => {
+    let principal: Principal | undefined;
+    if (authRequired) {
+      principal = tickets.redeem(query.ticket);
+      if (!principal)
+        throw unauthorized('stream requires a fresh ticket from POST /v1/stream/ticket');
+    }
     const project = query.project
-      ? resolveProject(ctx, query.project).id
+      ? principal
+        ? requestScope.run(principal, () => resolveProject(ctx, query.project!).id)
+        : resolveProject(ctx, query.project).id
       : (query.projectId ?? null);
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
@@ -266,6 +449,8 @@ export function createApp(opts: AppOptions) {
     });
     const write = (e: { seq: number; type: string; projectId: string | null }) => {
       if (project && e.projectId && e.projectId !== project) return;
+      if (principal && e.projectId && !accessibleProjectIds(db, principal)!.has(e.projectId))
+        return;
       res.write(`id: ${e.seq}\nevent: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
     };
     res.write(`retry: 2000\n`);
@@ -278,19 +463,41 @@ export function createApp(opts: AppOptions) {
     const last = Number(req.headers['last-event-id'] ?? query.since ?? 0);
     if (last > 0) for (const e of bus.since(last)) write(e);
     const unsub = bus.subscribe(write);
-    const ping = setInterval(() => res.write(': ping\n\n'), 15_000);
+    const ping = setInterval(() => {
+      // A revoked credential loses its live stream within one ping interval.
+      if (principal) {
+        const r = db.get<{ revoked_at: string | null }>(
+          'SELECT revoked_at FROM credentials WHERE id = ?',
+          principal.credentialId,
+        );
+        if (!r || r.revoked_at) return res.end();
+      }
+      res.write(': ping\n\n');
+    }, 15_000);
     req.on('close', () => {
       clearInterval(ping);
       unsub();
     });
   };
 
+  const clientIp = (req: IncomingMessage) => req.socket.remoteAddress ?? 'unknown';
+  function authenticateRequest(req: IncomingMessage): Principal {
+    const m = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '');
+    try {
+      if (!m) throw unauthorized('missing bearer credential');
+      return authenticate(db, m[1]!, ctx.now().toISOString());
+    } catch (e) {
+      limiter.fail(clientIp(req));
+      throw e;
+    }
+  }
+
   async function handle(req: IncomingMessage, res: ServerResponse) {
     // DNS-rebinding protection: only loopback Host headers are served.
     const host = (req.headers.host ?? '').replace(/:\d+$/, '');
-    if (!LOCAL_HOSTS.has(host)) {
+    if (!allowedHosts.has(host)) {
       return sendJson(res, 403, {
-        error: { code: 'forbidden_origin', message: 'non-local Host header rejected' },
+        error: { code: 'forbidden_origin', message: 'Host header not allowed' },
       });
     }
     // Cross-origin protection: browsers send Origin; only the configured dashboard is allowed.
@@ -304,7 +511,7 @@ export function createApp(opts: AppOptions) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Last-Event-ID');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Last-Event-ID, Authorization');
     }
     if (req.method === 'OPTIONS') {
       res.statusCode = 204;
@@ -313,6 +520,13 @@ export function createApp(opts: AppOptions) {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     const query: Query = Object.fromEntries(url.searchParams.entries());
     try {
+      if (authRequired && limiter.blocked(clientIp(req))) {
+        throw new AppError(
+          'rate_limited',
+          'too many failed authentication attempts; retry later',
+          429,
+        );
+      }
       if (req.method === 'GET' && url.pathname === `${API_PREFIX}/stream`)
         return stream(req, res, query);
       const r = routes.find((x) => x.method === req.method && x.re.test(url.pathname));
@@ -328,7 +542,20 @@ export function createApp(opts: AppOptions) {
       const m = r.re.exec(url.pathname)!;
       const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1]!)]));
       res.statusCode = r.status ?? 200;
-      const data = r.handler({ params, query, body, raw: req, res });
+      const path = url.pathname.slice(API_PREFIX.length).replace(/\/$/, '');
+      if (!authRequired || PUBLIC.has(`${req.method} ${path}`)) {
+        const data = r.handler({ params, query, body, raw: req, res });
+        return sendJson(res, res.statusCode, { data });
+      }
+      // Shared server: authenticate, bind the actor, guard ids, then prune the response.
+      const principal = authenticateRequest(req);
+      const data = requestScope.run(principal, () => {
+        bindActor(principal, body, query);
+        guardParams(db, principal, params);
+        if (path === '/inbox') guardInbox(db, principal, query);
+        if (req.method === 'POST' && path === '/events') guardEventSessions(db, principal, body);
+        return sanitize(db, principal, r.handler({ params, query, body, raw: req, res }));
+      });
       sendJson(res, res.statusCode, { data });
     } catch (err) {
       sendError(res, err);

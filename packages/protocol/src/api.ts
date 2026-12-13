@@ -72,6 +72,8 @@ export const ErrorCode = z.enum([
   'secret_detected',
   'payload_too_large',
   'internal_error',
+  'unauthorized',
+  'rate_limited',
 ]);
 export type ErrorCode = z.infer<typeof ErrorCode>;
 
@@ -158,6 +160,13 @@ export const RegisterAgentResponse = z.object({
   project: Project,
   /** True if an existing session was resumed (same agentKey + providerSessionRef). */
   resumed: z.boolean(),
+  /**
+   * Shared servers only (auth required), when registered with a developer token: a new agent
+   * credential, returned exactly once. Store it in the worktree session file, never in git.
+   */
+  credential: z
+    .object({ id: z.string(), token: z.string(), projectScope: z.array(z.string()) })
+    .optional(),
 });
 export type RegisterAgentResponse = z.infer<typeof RegisterAgentResponse>;
 
@@ -526,7 +535,10 @@ export const Health = z.object({
   protocolVersion: z.string(),
   dataMode: z.enum(['live', 'demo']),
   startedAt: Timestamp,
-  dbPath: z.string(),
+  /** Present only in local (auth off) mode. Never exposed by a shared server. */
+  dbPath: z.string().optional(),
+  /** 'required' on a shared server: every call except health/accept needs a bearer token. */
+  auth: z.enum(['off', 'required']).default('off'),
 });
 export type Health = z.infer<typeof Health>;
 

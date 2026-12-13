@@ -1,0 +1,147 @@
+/**
+ * Server-side administration for a shared YCS instance. Runs on the server host against the
+ * database file directly: holding the file is the root of trust, so there is no remote
+ * bootstrap endpoint to attack. Secrets are printed once and never stored in plain text.
+ *
+ *   pnpm --filter @ycs/backend admin init --workspace ycs --name "YCS" --owner alan [--owner-name "Alan"]
+ *   pnpm --filter @ycs/backend admin invite [--role member|owner] [--hours 72]
+ *   pnpm --filter @ycs/backend admin members | credentials | revoke <credentialId>
+ */
+process.removeAllListeners('warning');
+import { parseArgs } from 'node:util';
+import type { Developer } from '@ycs/protocol';
+import { newId } from '@ycs/protocol';
+import {
+  type Principal,
+  Db,
+  addMember,
+  createInvite,
+  createWorkspace,
+  doc,
+  grantProject,
+  issueCredential,
+  listCredentials,
+  revokeCredential,
+} from '@ycs/storage';
+import { loadConfig } from './config';
+
+const { positionals, values } = parseArgs({
+  allowPositionals: true,
+  options: {
+    workspace: { type: 'string' },
+    name: { type: 'string' },
+    owner: { type: 'string' },
+    'owner-name': { type: 'string' },
+    role: { type: 'string', default: 'member' },
+    hours: { type: 'string', default: '72' },
+  },
+});
+const cfg = loadConfig();
+const db = new Db(cfg.dbPath);
+const now = () => new Date().toISOString();
+const die = (m: string): never => {
+  console.error(`ycs admin: ${m}`);
+  process.exit(1);
+};
+
+function ownerPrincipal(): Principal {
+  const r = db.get<{ workspace_id: string; developer_id: string }>(
+    "SELECT workspace_id, developer_id FROM workspace_members WHERE role = 'owner' ORDER BY created_at LIMIT 1",
+  );
+  if (!r) return die('no workspace yet: run `admin init` first');
+  return {
+    kind: 'human',
+    credentialId: 'admin-cli',
+    workspaceId: r.workspace_id,
+    developerId: r.developer_id,
+    role: 'owner',
+    agentId: null,
+    projectScope: null,
+  };
+}
+
+const cmd = positionals[0];
+if (cmd === 'init') {
+  const slug = values.workspace ?? die('--workspace <slug> is required');
+  const owner = values.owner ?? die('--owner <handle> is required');
+  if (db.get('SELECT 1 AS x FROM workspaces')) die('a workspace already exists in this database');
+  const out = db.tx(() => {
+    const ws = createWorkspace(db, slug, values.name ?? slug, now());
+    let dev = doc<Developer>(db.get('SELECT doc FROM developers WHERE handle = ?', owner));
+    if (!dev) {
+      dev = {
+        schemaVersion: 1,
+        id: newId('developer'),
+        handle: owner,
+        displayName: values['owner-name'] ?? owner,
+        createdAt: now(),
+      };
+      db.run(
+        'INSERT INTO developers (id, handle, doc) VALUES (?, ?, ?)',
+        dev.id,
+        dev.handle,
+        JSON.stringify(dev),
+      );
+    }
+    addMember(db, ws.id, dev.id, 'owner', now());
+    // Adopt pre-existing (single-machine) projects so history carries over to the shared server.
+    const orphans = db.all<{ id: string }>('SELECT id FROM projects WHERE workspace_id IS NULL');
+    for (const p of orphans) {
+      db.run('UPDATE projects SET workspace_id = ? WHERE id = ?', ws.id, p.id);
+      grantProject(db, p.id, dev.id, dev.id, now());
+    }
+    // Existing developers who own agents join as members so their history stays visible.
+    const others = db.all<{ id: string }>(
+      'SELECT id FROM developers WHERE id NOT IN (SELECT developer_id FROM workspace_members)',
+    );
+    for (const d of others) {
+      addMember(db, ws.id, d.id, 'member', now());
+      for (const p of orphans) grantProject(db, p.id, d.id, dev.id, now());
+    }
+    const cred = issueCredential(db, {
+      kind: 'human',
+      workspaceId: ws.id,
+      developerId: dev.id,
+      label: `${owner} (bootstrap)`,
+      nowIso: now(),
+    });
+    return { ws, dev, cred, adopted: orphans.length, members: others.length };
+  });
+  console.log(`Workspace "${out.ws.slug}" created (${out.ws.id}). Owner: ${out.dev.handle}.`);
+  console.log(
+    `Adopted ${out.adopted} existing project(s); ${out.members} existing developer(s) added as members.`,
+  );
+  console.log(
+    `\nOwner credential (shown once; store it in a password manager):\n\n  ${out.cred.token}\n`,
+  );
+  console.log('Next: start the server with YCS_AUTH=required, then on your machine run');
+  console.log('  pnpm ycs login --server https://<host>/v1 --token <credential>');
+} else if (cmd === 'invite') {
+  const role = values.role === 'owner' ? 'owner' : 'member';
+  const inv = createInvite(db, ownerPrincipal(), role, Number(values.hours), new Date());
+  console.log(
+    `Invite ${inv.id} (${inv.role}), expires ${inv.expiresAt}. One-time code:\n\n  ${inv.code}\n`,
+  );
+  console.log(
+    'The invitee runs: pnpm ycs login --server https://<host>/v1 --invite <code> --handle <handle> --name "<Name>"',
+  );
+} else if (cmd === 'members') {
+  for (const r of db.all<{ handle: string; role: string; created_at: string }>(
+    `SELECT d.handle, m.role, m.created_at FROM workspace_members m JOIN developers d ON d.id = m.developer_id ORDER BY m.created_at`,
+  ))
+    console.log(`${r.role.padEnd(7)} ${r.handle.padEnd(20)} since ${r.created_at}`);
+} else if (cmd === 'credentials') {
+  for (const c of listCredentials(db, ownerPrincipal()))
+    console.log(
+      `${c.id}  ${c.kind.padEnd(5)} ${(c.revokedAt ? 'REVOKED' : 'active').padEnd(7)} last used ${c.lastUsedAt ?? 'never'}  ${c.label}`,
+    );
+} else if (cmd === 'revoke') {
+  const id = positionals[1] ?? die('usage: admin revoke <credentialId>');
+  const c = revokeCredential(db, ownerPrincipal(), id, now());
+  console.log(`Revoked ${c.id} (${c.label}).`);
+} else {
+  console.log(
+    'usage: admin init|invite|members|credentials|revoke <id>  (see header of src/admin.ts)',
+  );
+}
+db.close();
