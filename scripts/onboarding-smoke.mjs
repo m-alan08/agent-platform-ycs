@@ -67,7 +67,8 @@ function run(args, { env = {}, input, cwd = root } = {}) {
     child.stdout.on('data', (d) => (out += d));
     child.stderr.on('data', (d) => (out += d));
     child.stdin.end(input ?? '');
-    child.on('exit', (code) => resolve({ code, out }));
+    // 'close' (not 'exit'): all output has been read by then.
+    child.on('close', (code) => resolve({ code, out }));
   });
 }
 
@@ -88,8 +89,17 @@ async function startBackend(name, extraEnv = {}) {
   for (let i = 0; i < 100; i++) {
     try {
       const r = await fetch(`${api}/health`);
-      if (r.ok) return { api, db, health: (await r.json()).data };
-    } catch {
+      if (r.ok) {
+        const health = (await r.json()).data;
+        // The port was free a moment ago; make sure this is our backend, not another process.
+        // /health names the database when auth is off; with auth required it does not, and a
+        // backend that lost the port race exits (EADDRINUSE), so it must still be running.
+        const ours = health.dbPath !== undefined ? health.dbPath === db : child.exitCode === null;
+        if (!ours) throw new Error(`port ${port} is answered by another server`);
+        return { api, db, health };
+      }
+    } catch (e) {
+      if (String(e.message).includes('another server')) throw e;
       /* not up yet */
     }
     if (child.exitCode !== null) break;
@@ -101,6 +111,7 @@ async function startBackend(name, extraEnv = {}) {
 let failures = 0;
 async function step(label, fn) {
   const t0 = Date.now();
+  if (verbose) console.log(`  … ${label}`);
   try {
     const detail = await fn();
     // Only short, explicit details are shown; raw CLI output is printed with --verbose.
@@ -256,19 +267,20 @@ async function sharedRehearsal() {
     invite = (await owner(['invite', '--role', 'member'])).match(SECRET)?.[0] ?? '';
     must(invite, 'no invite code in output');
   });
-  await step('member logs in with the invite (hidden-prompt path)', async () => {
+  await step('member logs in with the invite (`--invite -`, code on stdin)', async () => {
     await member(['login', '--server', be.api, '--invite', '-', '--handle', 'member'], {
       input: `${invite}\n`,
     });
     const who = await member(['whoami']);
     must(who.includes('@member') && who.includes('(member)'), who.trim());
   });
-  await step('invite cannot be replayed', () =>
-    cliFor('intruder', be.api)(
+  await step('invite cannot be replayed', async () => {
+    const out = await cliFor('intruder', be.api)(
       ['login', '--server', be.api, '--invite', '-', '--handle', 'intruder'],
       { input: `${invite}\n`, expectFail: true },
-    ),
-  );
+    );
+    must(/invalid, used or expired/.test(out), out.trim());
+  });
   const reg = [
     'register',
     '--project',
@@ -282,9 +294,10 @@ async function sharedRehearsal() {
     '--origin',
     'test_client',
   ];
-  await step('register is refused before the project is shared', () =>
-    member(reg, { expectFail: true }),
-  );
+  await step('register is refused before the project is shared', async () => {
+    const out = await member(reg, { expectFail: true });
+    must(/project_not_allowed/.test(out), out.trim());
+  });
   await step('owner shares the project; member registers an agent', async () => {
     await owner(['share', '--project', 'acceptance', '--with', 'member']);
     await member(reg);
@@ -322,6 +335,25 @@ async function sharedRehearsal() {
   });
 }
 
+let cleaned = false;
+async function cleanup() {
+  if (cleaned) return;
+  cleaned = true;
+  for (const c of children) if (c.exitCode === null) c.kill('SIGTERM');
+  await new Promise((r) => setTimeout(r, 300));
+  for (const c of children) if (c.exitCode === null) c.kill('SIGKILL');
+  try {
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  } catch (e) {
+    console.error(`could not remove ${tmp}: ${e.message}`);
+  }
+}
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP'])
+  process.on(sig, () => {
+    console.log(`\n${sig}: stopping test backends and removing ${tmp}`);
+    void cleanup().then(() => process.exit(130));
+  });
+
 console.log(`YCS onboarding smoke test (scratch dir ${tmp})\n`);
 try {
   await localLoop();
@@ -330,9 +362,7 @@ try {
     await sharedRehearsal();
   }
 } finally {
-  for (const c of children) if (c.exitCode === null) c.kill('SIGTERM');
-  await new Promise((r) => setTimeout(r, 300));
-  rmSync(tmp, { recursive: true, force: true });
+  await cleanup();
 }
 console.log(
   failures

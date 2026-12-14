@@ -67,6 +67,41 @@ accessible`) instead of the slug the user typed, and does not suggest `ycs share
     or negative-offset changes after a human approval leave the approval current. That is a core
     security item and is not touched here.
 
+12. Already in the code base, not from this branch (found by the independent review): `pnpm check`
+    rewrites the real `~/.config/ycs/trusted-servers.json` (same content, new mtime), because
+    `tests/multi-founder.test.ts` performs a failed https login whose rollback writes the user's
+    trust file. Tests should use a temporary trust file.
+
+## Needs core sign-off (AGENTS.md ownership)
+
+This branch touches core-owned files: `packages/client/src/cli.ts` (login secret handling; an
+empty secret at the `-` prompt now fails with "no … entered" and rolls back trust, where before it
+printed the usage error; `--token -` with empty input no longer falls through to `--invite`),
+`packages/client/bin/ycs.mjs` (missing-dependencies message), `packages/backend/src/admin.ts` (two
+printed hints), and root tooling (`package.json` `smoke` script, `scripts/doctor.mjs`, new
+`scripts/onboarding-smoke.mjs`). No protocol, schema, storage or security logic changed. Each can be
+dropped independently. The client and admin text changes are in their own commit.
+
+## Independent review
+
+A second agent reviewed the branch in its own worktree: it found no blockers and four should-fix
+items, all fixed in a follow-up commit:
+
+- the doctor no longer reports a running backend as unreachable when `/projects` fails;
+- the smoke test cleans up its backends and temp dir on SIGINT, SIGTERM and SIGHUP (verified:
+  SIGTERM mid-run left no directory and no processes);
+- the smoke test refuses a port answered by a server it did not start;
+- the doctor's other-server hint is correct (the CLI already follows the session's own server),
+  treats `localhost` and `127.0.0.1` as the same server, and reports a malformed session file
+  instead of crashing.
+
+Nits also addressed: process output is read on `close`, verbose labels precede their output, the
+replay and before-share steps assert the specific error, the step label says stdin rather than
+"hidden prompt", and placeholders such as `<you>` and invalid JSON in `.claude/settings.local.json`
+are reported. Left as is: Windows has no variant of the `YCS_ISOLATED=1 YCS_DB=…` one-liner, and
+the TTY hidden prompt is not exercised by the smoke test (the reviewer checked it by hand with
+`script`; input was not echoed).
+
 ## Not covered
 
 TLS, Tailscale, a real second machine, the dashboard against an auth-required server, live
@@ -75,7 +110,8 @@ sessions.
 
 ## Evidence
 
-- `pnpm check` on this branch: exit 0; 30 test files, 184 passed, 2 skipped.
+- `pnpm check` on this branch: exit 0; 30 test files, 184 passed, 2 skipped (independently re-run
+  by the reviewer with the same result).
 - `pnpm smoke --shared`: all 17 steps pass in about 12 s. A mutation check (expected message text
   changed; `register before share` swapped for a command that succeeds) made both steps fail,
   exit 1, with the temporary directory removed.

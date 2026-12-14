@@ -63,13 +63,21 @@ try {
   if (h.data.dbPath) info(`database: ${h.data.dbPath}`);
   if (h.data.dataMode === 'demo') info('demo mode: sample data only, nothing here is a real agent');
   if (h.data.auth !== 'required') {
-    const projects = (await (await fetch(`${api}/projects`)).json()).data ?? [];
-    hint(
-      projects.length > 0,
-      `${projects.length} project(s): ${projects.map((p) => p.slug).join(', ')}`,
-      'no projects yet; agents can only register in an existing project:\n' +
-        '      → corepack pnpm ycs project create --slug <slug> --name "<Name>" --repo <repository>',
-    );
+    // Separate from the health check: a failing /projects must not read as "backend down".
+    try {
+      const res = await fetch(`${api}/projects`);
+      const projects = res.ok ? (await res.json()).data : null;
+      if (!Array.isArray(projects)) info(`could not list projects (HTTP ${res.status})`);
+      else
+        hint(
+          projects.length > 0,
+          `${projects.length} project(s): ${projects.map((p) => p.slug).join(', ')}`,
+          'no projects yet; agents can only register in an existing project:\n' +
+            '      → corepack pnpm ycs project create --slug <slug> --name "<Name>" --repo <repository>',
+        );
+    } catch (e) {
+      info(`could not list projects (${e.message})`);
+    }
   }
 } catch {
   no(`backend not reachable at ${api}`, 'corepack pnpm dev   (or: corepack pnpm backend)');
@@ -86,14 +94,37 @@ try {
 
 console.log('This worktree');
 const sf = process.env.YCS_SESSION_FILE ?? '.ycs/session.json';
+// Loopback spellings are the same server; trailing slashes do not matter.
+const norm = (u) => {
+  try {
+    const x = new URL(u);
+    if (['localhost', '[::1]', '::1'].includes(x.hostname)) x.hostname = '127.0.0.1';
+    return x.href.replace(/\/+$/, '');
+  } catch {
+    return String(u);
+  }
+};
+let session = null;
 if (existsSync(sf)) {
-  const s = JSON.parse(readFileSync(sf, 'utf8'));
-  ok(`registered as ${s.displayName ?? s.agentKey} (${s.agentKey}) in ${s.project}`);
-  if (s.apiUrl && s.apiUrl.replace(/\/+$/, '') !== api.replace(/\/+$/, ''))
+  try {
+    session = JSON.parse(readFileSync(sf, 'utf8'));
+  } catch {
+    no(`${sf} is not valid JSON`, 'move it aside and register this worktree again');
+  }
+}
+if (session) {
+  const s = session;
+  ok(
+    `registered as ${s.displayName ?? s.agentKey} (${s.agentKey})${s.project ? ` in ${s.project}` : ''}`,
+  );
+  // The CLI uses the session's own server when YCS_API_URL is unset, so this only matters for
+  // what the checks above looked at.
+  if (s.apiUrl && norm(s.apiUrl) !== norm(api))
     info(
-      `this registration belongs to ${s.apiUrl}, not ${api}: register again with --api, or set YCS_API_URL`,
+      `this registration belongs to ${s.apiUrl}; the checks above used ${api}. ` +
+        `To check that server: YCS_API_URL=${s.apiUrl} corepack pnpm run doctor`,
     );
-} else {
+} else if (!existsSync(sf)) {
   info(
     'no agent registered here (only needed for agent sessions): corepack pnpm ycs register --help',
   );
@@ -101,7 +132,18 @@ if (existsSync(sf)) {
 const claude = existsSync('.claude/settings.local.json')
   ? readFileSync('.claude/settings.local.json', 'utf8')
   : '';
-if (claude.includes('/ABSOLUTE/PATH') || claude.includes('<project-slug>'))
+let claudeJson = true;
+try {
+  if (claude) JSON.parse(claude);
+} catch {
+  claudeJson = false;
+}
+if (!claudeJson)
+  no(
+    '.claude/settings.local.json is not valid JSON (Claude Code will ignore it)',
+    'fix the syntax; compare with examples/claude-code/settings.local.json',
+  );
+else if (/\/ABSOLUTE\/PATH|<project-slug>|<repository-name>|<role>|<you>/.test(claude))
   no(
     '.claude/settings.local.json still contains placeholders from the example',
     'replace /ABSOLUTE/PATH/…, <project-slug>, <you> etc. with real values',
