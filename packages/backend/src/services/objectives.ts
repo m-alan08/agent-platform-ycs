@@ -492,9 +492,46 @@ export function getObjective(ctx: Ctx, id: string): ObjectiveDetail {
       humanApproved: isVerifiable(v),
     };
   });
+  const runs = docs<Run>(
+    ctx.db.all(
+      `SELECT doc FROM runs WHERE task_id IN (${allTaskIds(o)
+        .map(() => '?')
+        .join(', ')})`,
+      ...allTaskIds(o),
+    ),
+  );
+  const count = (k: (r: Run) => string) =>
+    runs.reduce<Record<string, number>>((a, r) => ((a[k(r)] = (a[k(r)] ?? 0) + 1), a), {});
+  // Running time: from each attempt's start to its end (or now, while it runs).
+  let runMs = 0;
+  for (const r of runs) {
+    let start: number | null = null;
+    for (const h of r.history) {
+      if (h.to === 'running') start ??= Date.parse(h.at);
+      else if (start !== null) {
+        runMs += Date.parse(h.at) - start;
+        start = null;
+      }
+    }
+    if (start !== null) runMs += Date.parse(iso(ctx)) - start;
+  }
+  const usage = {
+    runs: runs.length,
+    byMode: count((r) => r.mode ?? 'task'),
+    byStatus: count((r) => r.status),
+    attempts: runs.reduce((n, r) => n + r.attempts, 0),
+    runSeconds: Math.round(runMs / 1000),
+    providers: [
+      ...new Set(
+        runs.map((r) => (r.result as { provider?: string } | undefined)?.provider).filter(Boolean),
+      ),
+    ] as string[],
+    minutesLeft: Math.max(0, Math.floor((Date.parse(o.deadline) - Date.parse(iso(ctx))) / 60_000)),
+  };
   return {
     objective: o,
     progress: {
+      usage,
       tasks: rows,
       reviewed: rows.filter((r) => r.reviewed).length,
       approved: rows.filter((r) => r.humanApproved).length,

@@ -117,6 +117,11 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.9.1 (additive: usage)
+
+- `ObjectiveProgress.usage`: runs by mode and status, attempts, provider running time, providers
+  used and minutes left, derived from the objective's runs (planning run included).
+
 ### 1.9.0 (additive: objectives)
 
 One objective from a person, planned and carried out by agents within limits. See

@@ -1,0 +1,11 @@
+{
+  "name": "shop-pricing",
+  "private": true,
+  "description": "Order pricing for a small shop (YCS acceptance fixture).",
+  "bin": {
+    "order-total": "src/cli.js"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

@@ -20,6 +20,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test",
+    "acceptance:rehearse": "tsx examples/acceptance/harness.ts rehearse",
     "check:commits": "node scripts/check-commit-range.mjs",
     "hooks:install": "git config core.hooksPath .githooks && echo 'Commit-message hook enabled (core.hooksPath=.githooks).'",
     "check:deps": "node scripts/check-release-age.mjs && pnpm audit --prod=false",

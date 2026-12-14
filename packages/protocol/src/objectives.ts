@@ -129,6 +129,21 @@ export const ObjectiveProgress = z.object({
   approved: z.number().int(),
   total: z.number().int(),
   openRuns: z.number().int(),
+  /**
+   * (1.9.1) What the objective has used so far, derived from its runs (the planning run
+   * included): runs by mode and status, attempts, the provider's running time, and the time left.
+   */
+  usage: z
+    .object({
+      runs: z.number().int(),
+      byMode: z.record(z.string(), z.number().int()),
+      byStatus: z.record(z.string(), z.number().int()),
+      attempts: z.number().int(),
+      runSeconds: z.number().int(),
+      providers: z.array(z.string()),
+      minutesLeft: z.number().int(),
+    })
+    .optional(),
 });
 export type ObjectiveProgress = z.infer<typeof ObjectiveProgress>;
 export const ObjectiveDetail = z.object({ objective: Objective, progress: ObjectiveProgress });
