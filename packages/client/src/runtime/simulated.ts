@@ -73,7 +73,7 @@ export class SimulatedExecutor implements Executor {
               filesChanged: [
                 ...(writeFile ? [writeFile.path] : []),
                 ...(writeFiles ?? []).map((f) => f.path),
-              ],
+              ].slice(0, 100), // as the real providers' output schema allows
             }
           : {}),
         ...(input.review ? { review: { verdict: 'comment', findings: [] } } : {}),

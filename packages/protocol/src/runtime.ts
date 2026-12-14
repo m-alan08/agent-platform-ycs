@@ -4,7 +4,7 @@
  * agent's owner wait for the owner's approval: messages from other agents are untrusted input.
  */
 import { z } from 'zod';
-import { ClaimPath } from './claims';
+import { ClaimPath, normalizeClaimPath } from './claims';
 import {
   ActorRef,
   AgentId,
@@ -91,6 +91,12 @@ export const RunWorkspace = z.object({
   scope: ListOf(ClaimPath, 50).optional(),
   /** A test command name from the owner's allowlist. The worker runs it, not the agent. */
   test: LocalName.optional(),
+  /**
+   * (1.8.1) Paths this run may not change, set by the server from the owner's autonomy policy.
+   * The worker checks the complete change set against them before committing and commits nothing
+   * on a hit; the result's `protectedCheck` proves the check covered every changed path.
+   */
+  protectedPaths: ListOf(ClaimPath, 100).optional(),
   /** Review runs: the commit to review and the review request it answers. */
   commit: GitSha.optional(),
   reviewRequestId: ReviewRequestId.optional(),
@@ -150,6 +156,17 @@ export const RunWorkspaceResult = z.object({
   /** The owner's own checkout changed while the run worked (likely the owner; nothing was touched). */
   mainCheckoutChanged: z.boolean().optional(),
   evidenceIds: ListOf(EvidenceId, 20).optional(),
+  /**
+   * (1.8.1) The worker's protected-path check over the complete change set (not the capped
+   * `changedFiles` list): how many paths it checked, the first hits, and how many there were.
+   */
+  protectedCheck: z
+    .object({
+      checked: z.number().int().nonnegative(),
+      hits: ListOf(RepoPath, 100),
+      hitsTotal: z.number().int().nonnegative(),
+    })
+    .optional(),
 });
 export type RunWorkspaceResult = z.infer<typeof RunWorkspaceResult>;
 
@@ -332,6 +349,26 @@ export const DEFAULT_PROTECTED_PATHS = [
   'yarn.lock',
   '.npmrc',
 ] as const;
+/**
+ * Changed paths that match protected entries: entries ending in "/" are directories (at any
+ * depth), entries without "/" match that file name at any depth, others are exact paths. Case
+ * is ignored, so a case-insensitive file system cannot hide a match.
+ */
+export function protectedMatches(
+  files: readonly string[],
+  protectedPaths: readonly string[],
+): string[] {
+  const entries = protectedPaths.map((e) => normalizeClaimPath(e).toLowerCase());
+  return files.filter((f) => {
+    const p = normalizeClaimPath(f).toLowerCase();
+    const base = p.split('/').pop()!;
+    return entries.some((x) => {
+      if (x.endsWith('/')) return p.startsWith(x) || p.includes(`/${x}`);
+      return x.includes('/') ? p === x : base === x;
+    });
+  });
+}
+
 export const AutonomyPolicy = z.object({
   implementer: z.object({ kind: z.literal('agent'), id: AgentId }),
   reviewer: z.object({ kind: z.literal('agent'), id: AgentId }),

@@ -330,6 +330,7 @@ async function processRun(
           wt,
           ws.scope ?? [],
           `${task.task.title}\n\nYCS task ${run.taskId}, run ${run.id}.`.slice(0, 2000),
+          ws.protectedPaths ? { protectedPaths: ws.protectedPaths } : {},
         );
         const testable = testArgv && captured.commit && !captured.scopeViolations.length;
         if (testable) await authorized();

@@ -300,3 +300,100 @@ describe('autonomy policy (1.8.0)', () => {
     expect(wide.status).toBe('awaiting_approval');
   }, 60_000);
 });
+
+describe('protected paths over the complete change set (1.8.1, rvr_01M9RXZYNB2WTQMYTDCWE7J474)', () => {
+  const files = (n: number, extra: Array<{ path: string; content: string }> = []) => [
+    { path: 'src/math.js', content: FIXED },
+    ...Array.from({ length: n }, (_, i) => ({
+      path: `src/a${String(i).padStart(4, '0')}.js`,
+      content: `// ${i}\n`,
+    })),
+    ...extra,
+  ];
+  const implementRun = async (x: Awaited<ReturnType<typeof setup>>) =>
+    (await x.runs()).find((r) => r.mode === 'implement')!;
+
+  it("Codex's repro: a protected file after 500 earlier paths is caught; nothing is committed or reviewed", async () => {
+    const x = await setup({ protect: ['src/secret.js'] });
+    await x.start();
+    await x.work(x.claude.id, {
+      ok: { writeFiles: files(499, [{ path: 'src/secret.js', content: 'x\n' }]) },
+    });
+    const ws = (await implementRun(x)).result!.workspace!;
+    expect(ws.changedFiles).toHaveLength(500); // the report is capped ...
+    expect(ws.changedFiles).not.toContain('src/secret.js');
+    expect(ws.protectedCheck).toEqual({ checked: 501, hits: ['src/secret.js'], hitsTotal: 1 }); // ... the check is not
+    expect(ws.commit).toBeUndefined();
+    expect((await x.runs()).filter((r) => r.mode === 'review')).toHaveLength(0);
+    expect((await x.client.getTask(x.task.id)).task.state).toBe('blocked');
+    expect((await x.ownerMessages())[0]!.body).toContain('protected paths: src/secret.js');
+  }, 120_000);
+
+  it('at the 2,000-path limit, the last path is still checked', async () => {
+    const x = await setup({ protect: ['src/zz/'] });
+    await x.start();
+    await x.work(x.claude.id, {
+      ok: { writeFiles: files(1998, [{ path: 'src/zz/last.js', content: 'x\n' }]) },
+    });
+    const ws = (await implementRun(x)).result!.workspace!;
+    expect(ws.changedFilesTotal).toBe(2000);
+    expect(ws.changeLimitExceeded).toBeUndefined();
+    expect(ws.protectedCheck).toEqual({ checked: 2000, hits: ['src/zz/last.js'], hitsTotal: 1 });
+    expect(ws.commit).toBeUndefined();
+    expect((await x.runs()).filter((r) => r.mode === 'review')).toHaveLength(0);
+  }, 120_000);
+
+  it('2,000 clean paths are fully checked and the loop continues to review', async () => {
+    const x = await setup({ protect: ['src/zz/'] });
+    await x.start();
+    await x.work(x.claude.id, { ok: { writeFiles: files(1999) } });
+    const ws = (await implementRun(x)).result!.workspace!;
+    expect(ws.protectedCheck).toEqual({ checked: 2000, hits: [], hitsTotal: 0 });
+    expect(ws.commit).toBeDefined();
+    expect((await x.runs()).filter((r) => r.mode === 'review')).toHaveLength(1);
+  }, 120_000);
+
+  it('incomplete evidence stops the loop: a missing check, or one covering fewer paths than changed', async () => {
+    for (const protectedCheck of [undefined, { checked: 500, hits: [], hitsTotal: 0 }]) {
+      const x = await setup();
+      const run = await x.start();
+      const claimed = (
+        await x.client.claimRun({ as: x.claude, workerId: 'forged', leaseSeconds: 30 })
+      ).run!;
+      expect(claimed.id).toBe(run.id);
+      expect(claimed.workspace!.protectedPaths).toContain('package.json');
+      const sha = 'a'.repeat(40);
+      await x.client.completeRun(run.id, {
+        as: x.claude,
+        leaseToken: claimed.lease!.token!,
+        outcome: 'succeeded',
+        result: {
+          output: { acknowledged: true, outcome: 'completed', summary: 'done' },
+          provider: 'simulated',
+          workspace: {
+            baseCommit: sha,
+            commit: 'b'.repeat(40),
+            changedFiles: Array.from({ length: 500 }, (_, i) => `src/f${i}.js`),
+            changedFilesTotal: 900,
+            diffStat: '',
+            scopeViolations: [],
+            test: {
+              name: 'unit',
+              command: 'node --test',
+              exitCode: 0,
+              durationMs: 1,
+              outputTail: '',
+            },
+            ...(protectedCheck ? { protectedCheck } : {}),
+          },
+        },
+      } as never);
+      expect((await x.runs()).filter((r) => r.mode === 'review')).toHaveLength(0);
+      expect((await x.client.getTask(x.task.id)).task.state).toBe('blocked');
+      expect((await x.ownerMessages())[0]!.body).toContain('incomplete evidence');
+      await s.close();
+      s.cleanup();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+});

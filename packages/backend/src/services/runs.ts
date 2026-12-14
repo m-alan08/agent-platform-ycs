@@ -283,7 +283,7 @@ export function createRun(ctx: Ctx, input: unknown): Run {
     }
     if (mode === 'task' && req.workspace)
       throw invalid('a workspace needs mode implement or review');
-    const workspace =
+    const checked =
       mode === 'task'
         ? undefined
         : checkWorkspace(
@@ -294,6 +294,18 @@ export function createRun(ctx: Ctx, input: unknown): Run {
             agent.id,
             mode === 'implement' ? activeClaimForTask(ctx, task.id) : null,
           );
+    // (1.8.1) Every implement run of a policy's implementer in its repository carries the policy's
+    // protected paths, however it was requested, so the worker checks them before committing.
+    const ap = mode === 'implement' ? getAutonomyPolicy(ctx, agent.id) : null;
+    const workspace =
+      checked && ap && ap.repository === checked.repository
+        ? {
+            ...checked,
+            protectedPaths: [
+              ...new Set([...ap.protectedPaths, ...(checked.protectedPaths ?? [])]),
+            ].slice(0, 100),
+          }
+        : checked;
     const instructions =
       req.instructions ??
       [

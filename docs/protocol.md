@@ -117,6 +117,19 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.8.1 (security fix, additive fields)
+
+From Codex's review of 1.8.0 (rvr_01M9RXZYNB2WTQMYTDCWE7J474): protected paths were checked
+only in `changedFiles`, which lists the first 500 of up to 2,000 changed paths.
+
+- `RunWorkspace.protectedPaths`: the server puts the policy's protected paths on every implement
+  run of the policy's implementer in its repository, however the run was requested.
+- The worker checks them against the complete change set before committing and commits nothing
+  on a hit. `RunWorkspaceResult.protectedCheck` (`checked`, `hits`, `hitsTotal`) reports it.
+- The loop continues only when `protectedCheck` exists and `checked` equals the number of
+  changed paths; missing or partial evidence blocks the task and notifies the owner.
+- `protectedMatches` (shared matcher) is exported from the protocol.
+
 ### 1.8.0 (additive: autonomy policies)
 
 The implement → review → fix loop runs without a human relaying steps, inside a standing policy

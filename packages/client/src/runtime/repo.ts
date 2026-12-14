@@ -22,7 +22,13 @@ import {
 import { tmpdir, userInfo } from 'node:os';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import type { Run, RunTestResult, RunWorkspaceResult } from '@ycs/protocol';
-import { normalizeClaimPath, redactSecrets, redactedHead, redactedTail } from '@ycs/protocol';
+import {
+  normalizeClaimPath,
+  protectedMatches,
+  redactSecrets,
+  redactedHead,
+  redactedTail,
+} from '@ycs/protocol';
 import { ExecutorError, baseEnv } from './executor';
 
 export interface AllowedRepository {
@@ -371,7 +377,7 @@ export async function captureAndCommit(
   wt: Worktree,
   scope: readonly string[],
   message: string,
-  o: { maxChangedFiles?: number } = {},
+  o: { maxChangedFiles?: number; protectedPaths?: readonly string[] } = {},
 ): Promise<Omit<RunWorkspaceResult, 'test' | 'conflicts' | 'mainCheckoutChanged' | 'evidenceIds'>> {
   // An agent may not plant instructions or configuration for later runs or reviewers (1.7.0):
   // such paths are never in scope. Checked before staging; nothing is committed.
@@ -394,13 +400,16 @@ export async function captureAndCommit(
     .split('\0')
     .filter(Boolean);
   const allViolations = allChanged.filter((f) => !inScope(f, scope) || isAgentConfigPath(f));
+  // (1.8.1) Protected paths are checked on the same complete list, never on the capped report: a
+  // hit anywhere in it means nothing is committed.
+  const protectedHits = o.protectedPaths ? protectedMatches(allChanged, o.protectedPaths) : [];
   // Fail closed on an unreviewable change set, even when every path is in scope.
   const changeLimitExceeded = allChanged.length > (o.maxChangedFiles ?? MAX_CHANGED_FILES);
   const changedFiles = allChanged.slice(0, REPORT_MAX_FILES);
   const scopeViolations = allViolations.slice(0, REPORT_MAX_FILES);
   let commit: string | undefined;
   const head = (await git(['rev-parse', 'HEAD'], wt.dir)).trim();
-  if (allChanged.length && !allViolations.length && !changeLimitExceeded) {
+  if (allChanged.length && !allViolations.length && !protectedHits.length && !changeLimitExceeded) {
     const staged =
       (await git(['diff', '--cached', '--name-only', 'HEAD'], wt.dir)).trim().length > 0;
     if (staged) await git(['commit', '-q', '--no-verify', '-m', message], wt.dir);
@@ -428,6 +437,15 @@ export async function captureAndCommit(
       ? { scopeViolationsTotal: allViolations.length }
       : {}),
     ...(changeLimitExceeded ? { changeLimitExceeded: true } : {}),
+    ...(o.protectedPaths
+      ? {
+          protectedCheck: {
+            checked: allChanged.length,
+            hits: protectedHits.slice(0, 100),
+            hitsTotal: protectedHits.length,
+          },
+        }
+      : {}),
   };
 }
 

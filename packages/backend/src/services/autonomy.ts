@@ -21,6 +21,7 @@ import {
   SetAutonomyPolicyRequest,
   canTransition,
   normalizeClaimPath,
+  protectedMatches,
   sameActor,
 } from '@ycs/protocol';
 import { sendMessage } from '@ycs/messaging';
@@ -115,18 +116,6 @@ const within = (path: string, scope: readonly string[]) => {
   return scope.some((s) => (s.endsWith('/') ? p.startsWith(s) : p === s));
 };
 
-export function touchesProtected(files: readonly string[], protectedPaths: readonly string[]) {
-  return files.filter((f) => {
-    const p = normalizeClaimPath(f).toLowerCase();
-    const base = p.split('/').pop()!;
-    return protectedPaths.some((e) => {
-      const x = e.toLowerCase();
-      if (x.endsWith('/')) return p.startsWith(x) || p.includes(`/${x}`);
-      return x.includes('/') ? p === x : base === x;
-    });
-  });
-}
-
 /**
  * Does the owner's standing policy approve this run? Implement runs: the implementer, in the
  * policy's repository, inside its scope, with its test, requested by the implementer itself or
@@ -166,6 +155,7 @@ export function policyWorkspace(p: AutonomyPolicy, baseRef?: string) {
     repository: p.repository,
     scope: p.scope,
     test: p.test,
+    protectedPaths: p.protectedPaths,
     ...(baseRef ? { baseRef } : {}),
   };
 }
@@ -267,6 +257,31 @@ export function afterImplementRun(ctx: Ctx, run: Run): void {
     const task = getTaskRecord(ctx, run.taskId);
     if (['verified', 'cancelled'].includes(task.state)) return;
     const ws = run.result?.workspace;
+    // (1.8.1) Authorization uses the worker's check of the complete change set, never the capped
+    // `changedFiles` report. Missing or partial evidence stops the loop (fail closed).
+    const total = ws ? (ws.changedFilesTotal ?? ws.changedFiles.length) : 0;
+    const check = ws?.protectedCheck;
+    if (ws && (!check || check.checked !== total || check.hitsTotal < check.hits.length))
+      return escalate(
+        ctx,
+        p,
+        task,
+        `incomplete evidence: the worker's protected-path check ${check ? `covered ${check.checked} of ${total} changed paths` : 'is missing'}`,
+      );
+    const hit = [
+      ...new Set([
+        ...(check?.hits ?? []),
+        ...protectedMatches(ws?.changedFiles ?? [], p.protectedPaths),
+      ]),
+    ];
+    const hitsTotal = Math.max(hit.length, check?.hitsTotal ?? 0);
+    if (hitsTotal)
+      return escalate(
+        ctx,
+        p,
+        task,
+        `the change touches protected paths: ${hit.slice(0, 10).join(', ')}${hitsTotal > 10 ? ` and ${hitsTotal - 10} more` : ''}. Nothing was committed.`,
+      );
     if (!ws?.commit) {
       const why = ws?.scopeViolations.length
         ? `changes outside the policy scope: ${ws.scopeViolations.slice(0, 10).join(', ')}`
@@ -275,14 +290,6 @@ export function afterImplementRun(ctx: Ctx, run: Run): void {
           : 'the run produced no commit';
       return escalate(ctx, p, task, why);
     }
-    const hit = touchesProtected(ws.changedFiles, p.protectedPaths);
-    if (hit.length)
-      return escalate(
-        ctx,
-        p,
-        task,
-        `the change touches protected paths: ${hit.slice(0, 10).join(', ')}`,
-      );
     if (!ws.test || ws.test.exitCode !== 0) {
       const tail = ws.test?.outputTail?.slice(-1500) ?? '(tests did not run)';
       requestFix(
