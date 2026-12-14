@@ -117,6 +117,29 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.9.0 (additive: objectives)
+
+One objective from a person, planned and carried out by agents within limits. See
+[autonomy.md](autonomy.md).
+
+- `POST /objectives` (`CreateObjectiveRequest`, a person who owns the planner and every
+  implementing agent with a policy in the project; needs managed runs on), `GET /objectives?project=`,
+  `GET /objectives/:id` (`ObjectiveDetail` with derived progress), `POST /objectives/:id/cancel`
+  (its creator). No route changes limits; agents can neither create nor cancel objectives.
+- `ObjectiveLimits`: `maxTasks` (≤20), `maxConcurrentRuns` (≤4), `maxDurationMinutes` (≤1440),
+  `maxReviewRounds` (≤5; the lower of this and the policy's applies).
+- Run mode `plan` (server-created only; `POST /runs` refuses it): a repository-free run whose
+  output carries `plan.tasks` (`PlannedTask`). The server validates the plan: task count, unique
+  keys, at most one dependency on an earlier task, assignees with an enabled policy, scope inside
+  that policy and clear of protected paths, no credentials. A violating plan blocks the objective.
+- The server starts tasks whose dependency is independently reviewed (an approving review of its
+  current commit), at most `maxConcurrentRuns` in flight, each from its dependency's branch, through
+  the autonomy policy gate. Past the deadline, claims cancel the objective's runs and heartbeats
+  ask running ones to stop.
+- The creator gets `status_update` messages: plan accepted, progress, needs you, ready for
+  approval, completed (after the person approves every task's commit). Nothing is merged.
+- Stream event `objective.updated`.
+
 ### 1.8.1 (security fix, additive fields)
 
 From Codex's review of 1.8.0 (rvr_01M9RXZYNB2WTQMYTDCWE7J474): protected paths were checked

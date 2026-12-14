@@ -36,6 +36,7 @@ import {
   notFound,
   resolveProject,
 } from '@ycs/storage';
+import { objectiveTaskOf } from './objectives';
 import { createReview } from './reviews';
 import { createRun, requestRunForReview } from './runs';
 import { getTaskRecord, transition } from './tasks';
@@ -111,7 +112,7 @@ export function setAutonomyPolicy(ctx: Ctx, implementerId: string, input: unknow
   });
 }
 
-const within = (path: string, scope: readonly string[]) => {
+export const within = (path: string, scope: readonly string[]) => {
   const p = normalizeClaimPath(path);
   return scope.some((s) => (s.endsWith('/') ? p.startsWith(s) : p === s));
 };
@@ -150,10 +151,10 @@ export function autonomyApproves(
 }
 
 /** The workspace a policy gives a delegated or follow-up implement run. */
-export function policyWorkspace(p: AutonomyPolicy, baseRef?: string) {
+export function policyWorkspace(p: AutonomyPolicy, baseRef?: string, scope?: string[]) {
   return {
     repository: p.repository,
-    scope: p.scope,
+    scope: scope ?? p.scope,
     test: p.test,
     protectedPaths: p.protectedPaths,
     ...(baseRef ? { baseRef } : {}),
@@ -195,7 +196,7 @@ function escalate(ctx: Ctx, p: AutonomyPolicy, task0: Task, why: string) {
   );
 }
 
-const fixRounds = (ctx: Ctx, taskId: string) =>
+export const fixRounds = (ctx: Ctx, taskId: string) =>
   (
     ctx.db.get(
       "SELECT COUNT(*) AS n FROM runs WHERE task_id = ? AND json_extract(doc, '$.idempotencyKey') LIKE ?",
@@ -206,12 +207,15 @@ const fixRounds = (ctx: Ctx, taskId: string) =>
 
 function requestFix(ctx: Ctx, p: AutonomyPolicy, task: Task, prior: Run, instructions: string) {
   const rounds = fixRounds(ctx, task.id);
-  if (rounds >= p.maxReviewRounds) {
+  // (1.9.0) An objective's own limit applies when lower; its task keeps its planned scope.
+  const owned = objectiveTaskOf(ctx, task.id);
+  const limit = Math.min(p.maxReviewRounds, owned?.objective.limits.maxReviewRounds ?? 5);
+  if (rounds >= limit) {
     escalate(
       ctx,
       p,
       task,
-      `${rounds} round(s) of fixes did not settle it (limit ${p.maxReviewRounds}). Latest: ${instructions.slice(0, 600)}`,
+      `${rounds} round(s) of fixes did not settle it (limit ${limit}). Latest: ${instructions.slice(0, 600)}`,
     );
     return null;
   }
@@ -222,11 +226,11 @@ function requestFix(ctx: Ctx, p: AutonomyPolicy, task: Task, prior: Run, instruc
     taskId: task.id,
     agent: p.implementer,
     mode: 'implement',
-    workspace: policyWorkspace(p, branch),
+    workspace: policyWorkspace(p, branch, owned?.entry?.scope),
     instructions: [
       `Task: ${task.title}`,
       task.description ? `\n${task.description}` : '',
-      `\n\nFollow-up round ${rounds + 1} of ${p.maxReviewRounds}, continuing from ${branch ?? 'the base branch'} (run ${prior.id}).`,
+      `\n\nFollow-up round ${rounds + 1} of ${limit}, continuing from ${branch ?? 'the base branch'} (run ${prior.id}).`,
       `\n\n${instructions}`,
     ]
       .join('')
@@ -236,10 +240,10 @@ function requestFix(ctx: Ctx, p: AutonomyPolicy, task: Task, prior: Run, instruc
   });
 }
 
-const lastImplementRun = (ctx: Ctx, taskId: string, agentId: string) =>
+export const lastImplementRun = (ctx: Ctx, taskId: string, agentId: string) =>
   docs<Run>(
     ctx.db.all(
-      "SELECT doc FROM runs WHERE task_id = ? AND agent_id = ? AND status = 'succeeded' ORDER BY created_at DESC",
+      "SELECT doc FROM runs WHERE task_id = ? AND agent_id = ? AND status = 'succeeded' ORDER BY created_at DESC, rowid DESC",
       taskId,
       agentId,
     ),
@@ -365,6 +369,8 @@ export function afterReviewResult(ctx: Ctx, review: ReviewRequest, result: Revie
       const t = canTransition(task.state, 'completed')
         ? transition(ctx, task, 'completed', SYSTEM, `independently reviewed: ${result.id}`)
         : task;
+      // An objective's task is reported in the objective's progress instead (1.9.0).
+      if (objectiveTaskOf(ctx, task.id)) return;
       notifyOwner(
         ctx,
         p,

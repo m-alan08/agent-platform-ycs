@@ -29,6 +29,7 @@ export const ID_PREFIX = {
   invite: 'inv',
   claim: 'clm',
   run: 'run',
+  objective: 'obj',
 } as const;
 export type IdKind = keyof typeof ID_PREFIX;
 

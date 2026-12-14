@@ -1,0 +1,516 @@
+/**
+ * Objectives (protocol 1.9.0): one objective from a person, decomposed by a planner agent, carried
+ * out under the owner's autonomy policies within limits the person set. See docs/autonomy.md.
+ *
+ * Bounds: the plan is validated against the limits and the policies (task count, one dependency on
+ * an earlier task, assignees with an enabled policy, scope inside that policy, no protected path);
+ * at most `maxConcurrentRuns` tasks are in flight; past `deadline` no run is claimed and running
+ * runs are asked to stop; fix rounds are capped. No route changes the limits after creation, and
+ * agents can neither create nor cancel objectives. Nothing is verified without the person and
+ * nothing is merged.
+ */
+import {
+  type Agent,
+  type Objective,
+  type ObjectiveDetail,
+  type ObjectiveTask,
+  type Run,
+  type Task,
+  CancelObjectiveRequest,
+  CreateObjectiveRequest,
+  ObjectiveLimits,
+  canTransition,
+  isVerifiable,
+  newId,
+  normalizeClaimPath,
+  protectedMatches,
+} from '@ycs/protocol';
+import { assertNoSecrets, sendMessage } from '@ycs/messaging';
+import {
+  type Ctx,
+  assertActor,
+  doc,
+  docs,
+  forbidden,
+  invalid,
+  iso,
+  notFound,
+  resolveProject,
+} from '@ycs/storage';
+import {
+  fixRounds,
+  getAutonomyPolicy,
+  lastImplementRun,
+  policyWorkspace,
+  within,
+} from './autonomy';
+import { MANAGED_RUNS, createRun, openRunCount, stopRunsForTasks } from './runs';
+import { createTask, getTaskRecord, transition, verificationFor } from './tasks';
+
+const SYSTEM = { kind: 'system', id: 'system' } as const;
+/**
+ * Independently reviewed: an approving review of the task's current commit. The worker marking
+ * its own task completed is not enough to start dependents or to report progress.
+ */
+function reviewed(ctx: Ctx, t: Task): boolean {
+  if (!['completed', 'verified'].includes(t.state)) return false;
+  const v = verificationFor(ctx, t);
+  return v.independentReview === 'approve' && !v.reviewOutdated && !!v.latestCommit;
+}
+
+function agentDoc(ctx: Ctx, id: string): Agent {
+  const a = doc<Agent>(ctx.db.get('SELECT doc FROM agents WHERE id = ?', id));
+  if (!a) throw notFound('agent', id);
+  return a;
+}
+
+export function getObjectiveRecord(ctx: Ctx, id: string): Objective {
+  const o = doc<Objective>(ctx.db.get('SELECT doc FROM objectives WHERE id = ?', id));
+  if (!o) throw notFound('objective', id);
+  return o;
+}
+
+function save(ctx: Ctx, o: Objective, insert = false) {
+  const next = { ...o, updatedAt: iso(ctx) };
+  if (insert)
+    ctx.db.run(
+      'INSERT INTO objectives (id, project_id, status, created_at, doc) VALUES (?, ?, ?, ?, ?)',
+      next.id,
+      next.projectId,
+      next.status,
+      next.createdAt,
+      JSON.stringify(next),
+    );
+  else
+    ctx.db.run(
+      'UPDATE objectives SET status = ?, doc = ? WHERE id = ?',
+      next.status,
+      JSON.stringify(next),
+      next.id,
+    );
+  ctx.emit('objective.updated', next.projectId, next.id);
+  return next;
+}
+
+/** The objective owning a task, with the task's plan entry (null for the planning task). */
+export function objectiveTaskOf(
+  ctx: Ctx,
+  taskId: string,
+): { objective: Objective; entry: ObjectiveTask | null } | null {
+  const row = ctx.db.get(
+    'SELECT objective_id AS id FROM objective_tasks WHERE task_id = ?',
+    taskId,
+  ) as { id: string } | undefined;
+  if (!row) return null;
+  const objective = getObjectiveRecord(ctx, row.id);
+  return { objective, entry: objective.tasks.find((t) => t.taskId === taskId) ?? null };
+}
+
+function tell(ctx: Ctx, o: Objective, subject: string, body: string) {
+  sendMessage(ctx, {
+    project: o.projectId,
+    as: SYSTEM,
+    to: o.createdBy,
+    kind: 'status_update',
+    subject: `${subject}: ${o.title}`.slice(0, 200),
+    body: body.slice(0, 20_000),
+  });
+}
+
+const allTaskIds = (o: Objective) => [o.planningTaskId, ...o.tasks.map((t) => t.taskId)];
+
+/** Stop the objective: no new runs, open runs stopped, the person told why. */
+function stop(ctx: Ctx, o: Objective, status: 'blocked' | 'cancelled', reason: string): Objective {
+  const stopped = stopRunsForTasks(
+    ctx,
+    allTaskIds(o),
+    `objective ${status}: ${reason}`.slice(0, 280),
+  );
+  const next = save(ctx, { ...o, status, statusReason: reason.slice(0, 2000) });
+  if (status === 'blocked')
+    tell(
+      ctx,
+      next,
+      'Needs you',
+      `The objective **${o.title}** (\`${o.id}\`) stopped: ${reason}\n\n${stopped ? `${stopped} open run(s) were stopped. ` : ''}Nothing was merged. Cancel it, or create a new objective with what you want changed.`,
+    );
+  return next;
+}
+
+/**
+ * Called on every claim and heartbeat of a run: may it continue? Runs outside objectives always
+ * may. A finished, cancelled or blocked objective, or one past its deadline, stops its runs.
+ */
+export function objectiveAllowsRun(ctx: Ctx, taskId: string): boolean {
+  const owned = objectiveTaskOf(ctx, taskId);
+  if (!owned) return true;
+  const o = owned.objective;
+  if (!['planning', 'running', 'ready_for_approval'].includes(o.status)) return false;
+  if (iso(ctx) > o.deadline) {
+    stop(
+      ctx,
+      o,
+      'blocked',
+      `the duration limit of ${o.limits.maxDurationMinutes} minutes was reached`,
+    );
+    return false;
+  }
+  return true;
+}
+
+function implementers(ctx: Ctx, projectId: string) {
+  return docs<{ implementer: { id: string } }>(ctx.db.all('SELECT doc FROM autonomy_policies'))
+    .map((d) => getAutonomyPolicy(ctx, d.implementer.id)!)
+    .filter((p) => p.enabled && p.projectId === projectId);
+}
+
+function planningInstructions(ctx: Ctx, o: Objective): string {
+  const pols = implementers(ctx, o.projectId);
+  return [
+    `Objective from the project owner: ${o.title}`,
+    '',
+    o.description,
+    '',
+    `Decompose this objective into at most ${o.limits.maxTasks} implementation task(s) and return them as output.plan.tasks. Do not implement anything yourself.`,
+    '',
+    'Implementing agents you may assign (assignee = the id):',
+    ...pols.map(
+      (p) =>
+        `- ${p.implementer.id} (${agentDoc(ctx, p.implementer.id).displayName}): repository ${p.repository}, scope ${p.scope.join(', ')}, test "${p.test}"; never touch ${p.protectedPaths.join(', ')}`,
+    ),
+    '',
+    'For each task give: key (short, lowercase, unique), title, description, 1-10 acceptance criteria a reviewer or the test can check, dependsOn ([] or the key of ONE earlier task; the dependent task starts from that task\'s reviewed branch), assignee, and scope (files, or directories ending in "/", inside that agent\'s scope).',
+    'Prefer few, independent tasks. If the objective cannot be done within these limits and scopes, return outcome "blocked" and explain in the summary.',
+  ].join('\n');
+}
+
+export function createObjective(ctx: Ctx, input: unknown): Objective {
+  const req = CreateObjectiveRequest.parse(input);
+  return ctx.db.tx(() => {
+    assertActor(ctx, req.as);
+    const project = resolveProject(ctx, req.project);
+    const planner = agentDoc(ctx, req.planner.id);
+    if (planner.developerId !== req.as.id)
+      throw forbidden('an objective is created by the owner of its planning agent');
+    if (!planner.capabilities.includes(MANAGED_RUNS))
+      throw invalid('the planner must be a managed agent (capability managed_runs)');
+    const pols = implementers(ctx, project.id);
+    if (!pols.length)
+      throw invalid('no enabled autonomy policy in this project: set one first (ycs run autonomy)');
+    if (pols.some((p) => agentDoc(ctx, p.implementer.id).developerId !== req.as.id))
+      throw forbidden(
+        'every implementing agent in this project must belong to the objective owner',
+      );
+    assertNoSecrets({ title: req.title, description: req.description });
+    const now = iso(ctx);
+    const limits = ObjectiveLimits.parse(req.limits);
+    const planning = createTask(ctx, {
+      project: project.id,
+      as: req.as,
+      title: `Plan: ${req.title}`.slice(0, 200),
+      description: 'Decompose the objective into tasks (planning run; nothing is implemented).',
+      assignee: { kind: 'agent', id: planner.id },
+      notifyAssignee: false,
+      via: 'objective',
+    });
+    let o: Objective = {
+      schemaVersion: 1,
+      id: newId('objective'),
+      projectId: project.id,
+      title: req.title,
+      description: req.description,
+      createdBy: req.as,
+      planner: { kind: 'agent', id: planner.id },
+      limits,
+      status: 'planning',
+      planningTaskId: planning.id,
+      tasks: [],
+      deadline: new Date(Date.parse(now) + limits.maxDurationMinutes * 60_000).toISOString(),
+      createdAt: now,
+      updatedAt: now,
+    };
+    o = save(ctx, o, true);
+    ctx.db.run(
+      'INSERT INTO objective_tasks (task_id, objective_id) VALUES (?, ?)',
+      planning.id,
+      o.id,
+    );
+    createRun(ctx, {
+      as: req.as, // the owner, in person: approves the planner's (repository-free) run
+      taskId: planning.id,
+      agent: { kind: 'agent', id: planner.id },
+      mode: 'plan',
+      instructions: planningInstructions(ctx, o),
+      idempotencyKey: `objective:${o.id}:plan`,
+      via: 'objective',
+    });
+    return o;
+  });
+}
+
+/** Validate the planner's (untrusted) plan against the limits and policies; null if acceptable. */
+function planProblem(ctx: Ctx, o: Objective, run: Run): string | null {
+  const out = run.result?.output ?? run.checkpoint?.output;
+  if (!out || out.outcome !== 'completed' || !out.plan)
+    return `the planner returned no plan (${out?.outcome ?? 'no output'}): ${out?.summary?.slice(0, 500) ?? ''}`;
+  const tasks = out.plan.tasks;
+  if (tasks.length > o.limits.maxTasks)
+    return `the plan has ${tasks.length} tasks; the limit is ${o.limits.maxTasks}`;
+  const seen = new Set<string>();
+  for (const t of tasks) {
+    if (seen.has(t.key)) return `duplicate task key "${t.key}"`;
+    const dep = t.dependsOn[0];
+    if (dep !== undefined && !seen.has(dep))
+      return `task "${t.key}" depends on "${dep}", which is not an earlier task`;
+    seen.add(t.key);
+    const p = getAutonomyPolicy(ctx, t.assignee);
+    if (!p?.enabled || p.projectId !== o.projectId)
+      return `task "${t.key}" is assigned to ${t.assignee}, which has no enabled autonomy policy in this project`;
+    const outside = t.scope.filter((s) => !within(s, p.scope));
+    if (outside.length)
+      return `task "${t.key}" asks for ${outside.join(', ')}, outside its assignee's scope (${p.scope.join(', ')})`;
+    const prot = protectedMatches(t.scope, p.protectedPaths);
+    if (prot.length) return `task "${t.key}" asks for protected paths: ${prot.join(', ')}`;
+    try {
+      assertNoSecrets({
+        title: t.title,
+        description: t.description,
+        criteria: t.acceptanceCriteria.join('\n'),
+      });
+    } catch {
+      return `task "${t.key}" contains what looks like a credential`;
+    }
+  }
+  return null;
+}
+
+function acceptPlan(ctx: Ctx, o0: Objective, run: Run): Objective {
+  const problem = planProblem(ctx, o0, run);
+  if (problem) return stop(ctx, o0, 'blocked', `the plan was not accepted: ${problem}`);
+  const plan = (run.result?.output ?? run.checkpoint?.output)!.plan!;
+  const byKey = new Map<string, string>();
+  const entries: ObjectiveTask[] = [];
+  for (const t of plan.tasks) {
+    const dep = t.dependsOn[0] ? byKey.get(t.dependsOn[0])! : null;
+    const task = createTask(ctx, {
+      project: o0.projectId,
+      as: o0.planner,
+      title: t.title,
+      description: `${t.description}\n\nPart of objective ${o0.id}: ${o0.title}`.slice(0, 20_000),
+      acceptanceCriteria: t.acceptanceCriteria,
+      assignee: { kind: 'agent', id: t.assignee },
+      dependsOn: dep ? [dep] : [],
+      notifyAssignee: false,
+      via: 'objective',
+    });
+    byKey.set(t.key, task.id);
+    ctx.db.run('INSERT INTO objective_tasks (task_id, objective_id) VALUES (?, ?)', task.id, o0.id);
+    entries.push({
+      key: t.key,
+      taskId: task.id,
+      assignee: { kind: 'agent', id: t.assignee },
+      scope: t.scope.map(normalizeClaimPath),
+      dependsOn: dep,
+    });
+  }
+  const o = save(ctx, { ...o0, status: 'running', tasks: entries });
+  tell(
+    ctx,
+    o,
+    'Plan accepted',
+    `The planner split **${o.title}** into ${entries.length} task(s); they start as their dependencies are reviewed, at most ${o.limits.maxConcurrentRuns} at a time, until ${o.deadline}.\n\n${plan.tasks.map((t, i) => `${i + 1}. ${t.title} → ${t.assignee}${t.dependsOn[0] ? ` (after ${t.dependsOn[0]})` : ''}`).join('\n')}`,
+  );
+  return o;
+}
+
+function startTaskRun(ctx: Ctx, o: Objective, e: ObjectiveTask): string | null {
+  const p = getAutonomyPolicy(ctx, e.assignee.id);
+  if (!p?.enabled) return `the autonomy policy of ${e.assignee.id} is no longer enabled`;
+  let baseRef: string | undefined;
+  if (e.dependsOn) {
+    const dep = o.tasks.find((t) => t.taskId === e.dependsOn)!;
+    baseRef = lastImplementRun(ctx, dep.taskId, dep.assignee.id)?.result?.workspace?.branch;
+  }
+  const run = createRun(ctx, {
+    // Requested by the policy's reviewer, so it passes the policy gate (repository, scope, test
+    // and protected paths apply) and the implementer reports back to its reviewer.
+    as: p.reviewer,
+    taskId: e.taskId,
+    agent: p.implementer,
+    mode: 'implement',
+    workspace: policyWorkspace(p, baseRef, e.scope),
+    idempotencyKey: `objective:${o.id}:${e.taskId}`,
+    via: 'objective',
+  });
+  return run.status === 'awaiting_approval'
+    ? `the run for task ${e.key} is not covered by the autonomy policy`
+    : null;
+}
+
+/**
+ * Move the objective forward: start ready tasks within the concurrency limit, report progress,
+ * and settle its status. Event-driven (run completions, review results, approvals); never polls.
+ */
+export function advanceObjective(ctx: Ctx, id: string): Objective {
+  return ctx.db.tx(() => {
+    let o = getObjectiveRecord(ctx, id);
+    if (!['running', 'ready_for_approval'].includes(o.status)) return o;
+    if (iso(ctx) > o.deadline)
+      return stop(
+        ctx,
+        o,
+        'blocked',
+        `the duration limit of ${o.limits.maxDurationMinutes} minutes was reached`,
+      );
+    const tasks = new Map<string, Task>(
+      o.tasks.map((e) => [e.taskId, getTaskRecord(ctx, e.taskId)]),
+    );
+    let inFlight = o.tasks.filter((e) => openRunCount(ctx, e.taskId) > 0).length;
+    let started = 0;
+    for (const e of o.tasks) {
+      if (inFlight >= o.limits.maxConcurrentRuns) break;
+      const t = tasks.get(e.taskId)!;
+      if (!['assigned', 'unassigned'].includes(t.state)) continue;
+      if (ctx.db.get('SELECT 1 AS x FROM runs WHERE task_id = ? LIMIT 1', e.taskId)) continue;
+      if (e.dependsOn && !reviewed(ctx, tasks.get(e.dependsOn)!)) continue;
+      const problem = startTaskRun(ctx, o, e);
+      if (problem) return stop(ctx, o, 'blocked', problem);
+      inFlight++;
+      started++;
+    }
+    // Progress: each task the first time it is independently reviewed.
+    const done = o.tasks.filter((e) => reviewed(ctx, tasks.get(e.taskId)!));
+    const reported = new Set(o.reportedReviewed ?? []);
+    const fresh = done.filter((e) => !reported.has(e.taskId));
+    if (fresh.length) {
+      o = save(ctx, { ...o, reportedReviewed: done.map((e) => e.taskId) });
+      if (done.length < o.tasks.length)
+        tell(
+          ctx,
+          o,
+          'Progress',
+          `${done.length} of ${o.tasks.length} task(s) independently reviewed. Just now: ${fresh.map((e) => tasks.get(e.taskId)!.title).join('; ')}.`,
+        );
+    }
+    const approved = o.tasks.filter((e) =>
+      isVerifiable(verificationFor(ctx, tasks.get(e.taskId)!)),
+    );
+    if (approved.length === o.tasks.length) {
+      o = save(ctx, {
+        ...o,
+        status: 'completed',
+        statusReason: 'every task approved by the owner',
+      });
+      tell(ctx, o, 'Completed', 'Every task has your current approval. Merging stays with you.');
+      return o;
+    }
+    if (done.length === o.tasks.length) {
+      if (o.status !== 'ready_for_approval') {
+        o = save(ctx, { ...o, status: 'ready_for_approval' });
+        tell(
+          ctx,
+          o,
+          'Ready for your approval',
+          `Every task was implemented, tested and independently reviewed without anyone relaying steps. Nothing is verified or merged until you approve each commit:\n\n${o.tasks
+            .map((e) => {
+              const r = lastImplementRun(ctx, e.taskId, e.assignee.id);
+              return `- ${tasks.get(e.taskId)!.title} (\`${e.taskId}\`): \`${r?.result?.workspace?.commit ?? '?'}\`${r?.result?.workspace?.branch ? ` on \`${r.result.workspace.branch}\`` : ''}, ${fixRounds(ctx, e.taskId)} fix round(s)`;
+            })
+            .join('\n')}`,
+        );
+      }
+      return o;
+    }
+    if (!inFlight && !started) {
+      const stuck = o.tasks
+        .filter((e) => tasks.get(e.taskId)!.state === 'blocked')
+        .map((e) => `${tasks.get(e.taskId)!.title} (${tasks.get(e.taskId)!.state})`);
+      return stop(
+        ctx,
+        o,
+        'blocked',
+        `no task can continue${stuck.length ? `; blocked: ${stuck.join('; ')}` : ''}`,
+      );
+    }
+    return o;
+  });
+}
+
+/** After any run of an objective's task finishes (and after its review loop step). */
+export function afterObjectiveRun(ctx: Ctx, run: Run): void {
+  const owned = objectiveTaskOf(ctx, run.taskId);
+  if (!owned) return;
+  const o = owned.objective;
+  if (run.mode === 'plan') {
+    if (o.status !== 'planning') return;
+    ctx.db.tx(() => {
+      if (run.status === 'succeeded') {
+        const next = acceptPlan(ctx, o, run);
+        const t = getTaskRecord(ctx, o.planningTaskId);
+        if (canTransition(t.state, 'completed'))
+          transition(ctx, t, 'completed', SYSTEM, 'plan accepted');
+        if (next.status === 'running') advanceObjective(ctx, next.id);
+      } else if (run.status === 'failed' || run.status === 'cancelled')
+        stop(ctx, o, 'blocked', `the planning run ${run.status}: ${run.lastError?.message ?? ''}`);
+    });
+    return;
+  }
+  advanceObjective(ctx, o.id);
+}
+
+export function advanceForTask(ctx: Ctx, taskId: string): void {
+  const owned = objectiveTaskOf(ctx, taskId);
+  if (owned && owned.entry) advanceObjective(ctx, owned.objective.id);
+}
+
+export function cancelObjective(ctx: Ctx, id: string, input: unknown): Objective {
+  const req = CancelObjectiveRequest.parse(input);
+  return ctx.db.tx(() => {
+    assertActor(ctx, req.as);
+    const o = getObjectiveRecord(ctx, id);
+    if (o.createdBy.id !== req.as.id)
+      throw forbidden('only the person who created it can cancel it');
+    if (['completed', 'cancelled'].includes(o.status)) throw invalid(`objective is ${o.status}`);
+    return stop(ctx, o, 'cancelled', req.reason ?? 'cancelled by the owner');
+  });
+}
+
+export function getObjective(ctx: Ctx, id: string): ObjectiveDetail {
+  const o = getObjectiveRecord(ctx, id);
+  const rows = o.tasks.map((e) => {
+    const t = getTaskRecord(ctx, e.taskId);
+    const v = verificationFor(ctx, t);
+    return {
+      key: e.key,
+      taskId: e.taskId,
+      title: t.title,
+      state: t.state,
+      openRuns: openRunCount(ctx, e.taskId),
+      fixRounds: fixRounds(ctx, e.taskId),
+      latestCommit: v.latestCommit ?? null,
+      reviewed: reviewed(ctx, t),
+      humanApproved: isVerifiable(v),
+    };
+  });
+  return {
+    objective: o,
+    progress: {
+      tasks: rows,
+      reviewed: rows.filter((r) => r.reviewed).length,
+      approved: rows.filter((r) => r.humanApproved).length,
+      total: rows.length,
+      openRuns: rows.reduce((n, r) => n + r.openRuns, 0) + openRunCount(ctx, o.planningTaskId),
+    },
+  };
+}
+
+export function listObjectives(ctx: Ctx, query: { project?: string }): Objective[] {
+  if (!query.project) throw invalid('project is required');
+  const project = resolveProject(ctx, query.project);
+  return docs<Objective>(
+    ctx.db.all(
+      'SELECT doc FROM objectives WHERE project_id = ? ORDER BY created_at DESC LIMIT 100',
+      project.id,
+    ),
+  );
+}

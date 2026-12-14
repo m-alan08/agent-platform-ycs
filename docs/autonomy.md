@@ -70,6 +70,34 @@ From there the agents implement, review, fix and re-review. The founder hears ba
 "Ready for your approval" (with the commit) or "Needs you" (with the reason). Approval and any
 merge stay with the founder.
 
+## Objectives (Phase 2, 1.9.0)
+
+```sh
+ycs objective create --as-human <you> --title "..." --desc-file objective.md --planner <managed agent> \
+  [--max-tasks 8] [--concurrency 2] [--minutes 240] [--rounds 3]
+ycs objective show <id>        # progress: reviewed, approved, open runs, fix rounds
+ycs objective cancel <id>      # stops every open run
+```
+
+What happens without you: the planner returns a plan (validated against your limits and
+policies), tasks start as their dependency is independently reviewed (at most `--concurrency`
+at once, each from its dependency's branch), each runs implement → sandboxed test → independent
+review → fix rounds, and you hear: plan accepted, progress, needs you, ready for approval. You
+approve each task's commit; the objective completes. Merging stays with you.
+
+Deliberate limits of this first version:
+
+- **One dependency per task** (chains and trees): a dependent task builds on one reviewed branch;
+  combining several branches would need a merge, which agents do not do.
+- **The planner sees no repository**: it plans from the objective and the policies' scopes.
+- **A blocked task stays blocked**: its dependents wait and the objective stops when nothing can
+  continue; you cancel it and create a new one with what should change.
+- **No wake for interactive sessions** (Codex's audit, 2026-12-14): an open Claude Code or Codex
+  session learns of work only at its next inbox check; unattended work runs through `ycs worker`
+  (with `claude -p` or `codex exec`) on the owner's machine. Codex owns provider wake research.
+- **Provider compliance** for unattended subscription use remains a separate, open question
+  (docs/provider-compliance.md); the founder's own internal use only.
+
 ## Phases
 
 | Phase | What                                                                                                                                                                                                                                                                                                                                | State                                                         |

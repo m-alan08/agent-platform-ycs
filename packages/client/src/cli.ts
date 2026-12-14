@@ -112,6 +112,10 @@ Managed runs (a worker executes a task with a provider on its owner's machine; d
            [--protect p/,f] [--rounds 1-5] [--off]   Owner's standing permission for the implement →
                                         review → fix loop (never verifies, never merges)
   ycs run autonomy --agent <who> --show
+  ycs objective create --title <t> (--desc <text> | --desc-file <path>) --planner <who>
+           [--max-tasks 8] [--concurrency 2] [--minutes 240] [--rounds 3]
+                                        One objective: planned, implemented, reviewed within limits
+  ycs objective show <id>  |  ycs objective list  |  ycs objective cancel <id> [--note <reason>]
   ycs runtime consent --executor claude|codex [--revoke]   You (a person, at a terminal) allow managed
                                         runs with your own provider login on this machine
   ycs runtime status
@@ -216,6 +220,17 @@ const { values: o, positionals: pos } = parseArgs({
     'no-sandbox-tests': { type: 'boolean' },
     force: { type: 'boolean' },
     diff: { type: 'boolean' },
+    // 1.8.0 autonomy policies, 1.9.0 objectives
+    reviewer: { type: 'string' },
+    protect: { type: 'string' },
+    rounds: { type: 'string' },
+    show: { type: 'boolean' },
+    off: { type: 'boolean' },
+    planner: { type: 'string' },
+    'desc-file': { type: 'string' },
+    'max-tasks': { type: 'string' },
+    concurrency: { type: 'string' },
+    minutes: { type: 'string' },
   },
 });
 const str = (k: string) => (typeof o[k] === 'string' ? (o[k] as string) : undefined);
@@ -1569,6 +1584,74 @@ async function main() {
       });
     }
 
+    case 'objective': {
+      const num = (k: string) => (str(k) ? Number(str(k)) : undefined);
+      if (sub === 'create') {
+        const planner = await resolveWho(need('planner'));
+        if (planner.kind !== 'agent') fail('--planner must name a managed agent');
+        const as = await me();
+        if (as.kind !== 'human') fail('only a person creates an objective (use --as-human)');
+        const description = str('desc-file')
+          ? readFileSync(str('desc-file')!, 'utf8')
+          : need('desc');
+        const limits = Object.fromEntries(
+          Object.entries({
+            maxTasks: num('max-tasks'),
+            maxConcurrentRuns: num('concurrency'),
+            maxDurationMinutes: num('minutes'),
+            maxReviewRounds: num('rounds'),
+          }).filter(([, v]) => v !== undefined),
+        );
+        const obj = await client.createObjective({
+          as: as as { kind: 'human'; id: string },
+          project: project(),
+          title: need('title'),
+          description,
+          planner: planner as { kind: 'agent'; id: string },
+          limits,
+        });
+        return out(obj, () =>
+          console.log(
+            `${obj.id} [${obj.status}] ${obj.title}\n  planner ${obj.planner.id}; up to ${obj.limits.maxTasks} task(s), ${obj.limits.maxConcurrentRuns} at a time, ${obj.limits.maxReviewRounds} fix round(s), until ${obj.deadline}`,
+          ),
+        );
+      }
+      if (sub === 'list') {
+        const os = await client.listObjectives(project());
+        return out(os, () => {
+          if (!os.length) return console.log('No objectives.');
+          for (const x of os) console.log(`${x.id} [${x.status}] ${x.title}`);
+        });
+      }
+      if (!arg) fail('usage: ycs objective create|list|show|cancel');
+      if (sub === 'show') {
+        const d = await client.getObjective(arg);
+        return out(d, () => {
+          const x = d.objective;
+          console.log(
+            `${x.id} [${x.status}] ${x.title}${x.statusReason ? `\n  ${x.statusReason}` : ''}`,
+          );
+          console.log(
+            `  ${d.progress.reviewed}/${d.progress.total} reviewed, ${d.progress.approved} approved by you, ${d.progress.openRuns} open run(s); deadline ${x.deadline}`,
+          );
+          for (const t of d.progress.tasks)
+            console.log(
+              `  - ${t.key} ${t.taskId} [${t.state}] ${t.title}${t.latestCommit ? ` @ ${t.latestCommit.slice(0, 10)}` : ''}${t.fixRounds ? `, ${t.fixRounds} fix round(s)` : ''}`,
+            );
+        });
+      }
+      if (sub === 'cancel') {
+        const as = await me();
+        if (as.kind !== 'human') fail('only a person cancels an objective (use --as-human)');
+        const x = await client.cancelObjective(arg, {
+          as: as as { kind: 'human'; id: string },
+          ...(str('note') ? { reason: str('note')! } : {}),
+        });
+        return out(x, () => console.log(`${x.id} [${x.status}]`));
+      }
+      return fail('usage: ycs objective create|list|show|cancel');
+    }
+
     case 'run': {
       if (sub === 'create') {
         const agent = await resolveWho(need('agent'));
@@ -1631,7 +1714,7 @@ async function main() {
           project: project(),
           repository: need('repository'),
           scope: list('scope'),
-          test: need('test'),
+          test: (o.test as string[] | undefined)?.[0] ?? fail('--test <name> is required'),
           protectedPaths: list('protect'),
           ...(str('rounds') ? { maxReviewRounds: Number(str('rounds')) } : {}),
           enabled: !o.off,

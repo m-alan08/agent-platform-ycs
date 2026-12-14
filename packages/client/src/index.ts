@@ -13,6 +13,10 @@ import type {
   RunHeartbeatResponse,
   RunPolicy,
   AutonomyPolicy,
+  Objective,
+  ObjectiveDetail,
+  CreateObjectiveRequest,
+  CancelObjectiveRequest,
   SetAutonomyPolicyRequest,
   SetRunPolicyRequest,
   AckMessageRequest,
@@ -367,6 +371,14 @@ export class YcsClient {
   /** (1.8.0) The owner's standing permission for the implement → review → fix loop. */
   setAutonomyPolicy = (implementerId: string, body: SetAutonomyPolicyRequest) =>
     this.request<AutonomyPolicy>('PUT', `/agents/${enc(implementerId)}/autonomy`, body);
+  /** (1.9.0) Objectives: a person's one objective, planned and carried out within limits. */
+  createObjective = (body: CreateObjectiveRequest) =>
+    this.request<Objective>('POST', '/objectives', body);
+  getObjective = (id: string) => this.request<ObjectiveDetail>('GET', `/objectives/${enc(id)}`);
+  listObjectives = (project: string) =>
+    this.request<Objective[]>('GET', `/objectives${qs({ project })}`);
+  cancelObjective = (id: string, body: CancelObjectiveRequest) =>
+    this.request<Objective>('POST', `/objectives/${enc(id)}/cancel`, body);
   getAutonomyPolicy = (implementerId: string) =>
     this.request<{ policy: AutonomyPolicy | null }>(
       'GET',

@@ -25,7 +25,9 @@ export class ClaudeHeadlessExecutor implements Executor {
   readonly name = 'claude-headless';
   constructor(private opts: ClaudeExecutorOptions = {}) {}
 
-  args(input: Pick<ExecuteInput, 'prompt' | 'sessionId' | 'readOnly' | 'review'>): string[] {
+  args(
+    input: Pick<ExecuteInput, 'prompt' | 'sessionId' | 'readOnly' | 'review' | 'plan'>,
+  ): string[] {
     return [
       '-p',
       input.prompt,
@@ -35,7 +37,7 @@ export class ClaudeHeadlessExecutor implements Executor {
       'stream-json',
       '--verbose',
       '--json-schema',
-      JSON.stringify(outputSchema(input.review, false)),
+      JSON.stringify(outputSchema(input.review, false, input.plan)),
       '--restricted',
       '--strict-mcp-config',
       '--tools',

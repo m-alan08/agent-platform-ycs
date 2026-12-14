@@ -1,6 +1,14 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { buildSummary } from './services/summary';
 import {
+  advanceForTask,
+  afterObjectiveRun,
+  cancelObjective,
+  createObjective,
+  getObjective,
+  listObjectives,
+} from './services/objectives';
+import {
   afterImplementRun,
   afterReviewResult,
   getAutonomyPolicy,
@@ -457,7 +465,9 @@ export function createApp(opts: AppOptions) {
       const result = submitReviewResult(ctx, params.reviewId!, body);
       if (runsOn)
         try {
-          afterReviewResult(ctx, getReview(ctx, params.reviewId!), result);
+          const review = getReview(ctx, params.reviewId!);
+          afterReviewResult(ctx, review, result);
+          if (review.taskId) advanceForTask(ctx, review.taskId);
         } catch (e) {
           if (!(e instanceof AppError)) throw e;
           console.warn(`[ycs] autonomy: ${e.message}`);
@@ -472,13 +482,46 @@ export function createApp(opts: AppOptions) {
   route('POST', '/reviews/:reviewId/findings/resolve', ({ params, body }) =>
     resolveFinding(ctx, params.reviewId!, body),
   );
-  route('POST', '/approvals', ({ body }) => approve(ctx, body), 201);
+  route(
+    'POST',
+    '/approvals',
+    ({ body }) => {
+      const approval = approve(ctx, body);
+      // (1.9.0) The owner's approval of the last task completes its objective.
+      if (runsOn && approval.taskId)
+        try {
+          advanceForTask(ctx, approval.taskId);
+        } catch (e) {
+          if (!(e instanceof AppError)) throw e;
+          console.warn(`[ycs] objective: ${e.message}`);
+        }
+      return approval;
+    },
+    201,
+  );
+  // --- objectives (1.9.0): created and cancelled by a person only; limits never change
+  route('POST', '/objectives', ({ body }) => (runsAllowed(), createObjective(ctx, body)), 201);
+  route('GET', '/objectives', ({ query }) => listObjectives(ctx, { project: pid(query) }));
+  route('GET', '/objectives/:objectiveId', ({ params }) => getObjective(ctx, params.objectiveId!));
+  route('POST', '/objectives/:objectiveId/cancel', ({ params, body }) =>
+    cancelObjective(ctx, params.objectiveId!, body),
+  );
   route('POST', '/decisions', ({ body }) => recordDecision(ctx, body), 201);
   route('GET', '/decisions', ({ query }) =>
     listDecisions(ctx, { ...query, projectId: pid(query) }),
   );
   route('GET', '/summary', ({ query }) => buildSummary(ctx, query));
-  route('POST', '/runs', ({ body }) => (runsAllowed(), createRun(ctx, body)), 201);
+  route(
+    'POST',
+    '/runs',
+    ({ body }) => {
+      runsAllowed();
+      if ((body as { mode?: unknown } | null)?.mode === 'plan')
+        throw new AppError('forbidden', 'plan runs are created by objectives only', 403);
+      return createRun(ctx, body);
+    },
+    201,
+  );
   route('GET', '/runs', ({ query }) => listRuns(ctx, query));
   route('POST', '/runs/claim', ({ body }) => (runsAllowed(), claimRun(ctx, body)));
   route('GET', '/runs/:runId', ({ params }) => getRun(ctx, params.runId!));
@@ -507,6 +550,13 @@ export function createApp(opts: AppOptions) {
     } catch (e) {
       if (!(e instanceof AppError)) throw e;
       console.warn(`[ycs] autonomy: ${e.message}`);
+    }
+    // (1.9.0) The objective's next step: accept a plan, start ready tasks, report progress.
+    try {
+      afterObjectiveRun(ctx, getRunRecord(ctx, run.id));
+    } catch (e) {
+      if (!(e instanceof AppError)) throw e;
+      console.warn(`[ycs] objective: ${e.message}`);
     }
     return run;
   });

@@ -67,7 +67,7 @@ export class CodexExecExecutor implements Executor {
     const tmp = mkdtempSync(join(tmpdir(), 'ycs-codex-'));
     const schemaFile = join(tmp, 'schema.json');
     const lastFile = join(tmp, 'last.json');
-    writeFileSync(schemaFile, JSON.stringify(outputSchema(input.review, true)));
+    writeFileSync(schemaFile, JSON.stringify(outputSchema(input.review, true, input.plan)));
     let sessionId = input.sessionId;
     const errors: string[] = [];
     let lastAgentMessage: string | undefined;

@@ -17,6 +17,8 @@ export interface ExecuteInput {
   readOnly?: boolean;
   /** Review runs return a verdict and findings (output.review). */
   review?: boolean;
+  /** Plan runs (1.9.0) return an objective plan (output.plan). */
+  plan?: boolean;
   signal: AbortSignal;
   /** Called as soon as the provider reports its session id, so it can be checkpointed early. */
   onSession?: (sessionId: string) => void;
@@ -101,7 +103,46 @@ export const REVIEW_OUTPUT_JSON_SCHEMA = {
   },
 } as const;
 
-export function outputSchema(review: boolean | undefined, strict: boolean): object {
+const PLANNED_TASK = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['key', 'title', 'description', 'acceptanceCriteria', 'dependsOn', 'assignee', 'scope'],
+  properties: {
+    key: { type: 'string', pattern: '^[a-z0-9][a-z0-9-]{0,31}$' },
+    title: { type: 'string', minLength: 1, maxLength: 200 },
+    description: { type: 'string', maxLength: 4000 },
+    acceptanceCriteria: {
+      type: 'array',
+      items: { type: 'string', maxLength: 280 },
+      minItems: 1,
+      maxItems: 10,
+    },
+    dependsOn: { type: 'array', items: { type: 'string', maxLength: 32 }, maxItems: 1 },
+    assignee: { type: 'string', maxLength: 40 },
+    scope: { type: 'array', items: { type: 'string', maxLength: 400 }, minItems: 1, maxItems: 20 },
+  },
+} as const;
+
+/** Plan runs (1.9.0): the decomposition, every key required (Codex strict mode accepts it too). */
+export const PLAN_OUTPUT_JSON_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['acknowledged', 'outcome', 'summary', 'plan'],
+  properties: {
+    acknowledged: { type: 'boolean' },
+    outcome: { type: 'string', enum: ['completed', 'blocked', 'declined'] },
+    summary: { type: 'string', minLength: 1, maxLength: 4000 },
+    plan: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['tasks'],
+      properties: { tasks: { type: 'array', items: PLANNED_TASK, minItems: 1, maxItems: 20 } },
+    },
+  },
+} as const;
+
+export function outputSchema(review: boolean | undefined, strict: boolean, plan?: boolean): object {
+  if (plan) return PLAN_OUTPUT_JSON_SCHEMA;
   if (review) return REVIEW_OUTPUT_JSON_SCHEMA;
   return strict ? STRICT_OUTPUT_JSON_SCHEMA : OUTPUT_JSON_SCHEMA;
 }

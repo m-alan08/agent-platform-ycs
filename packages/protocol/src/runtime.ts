@@ -25,6 +25,7 @@ import {
   Timestamp,
 } from './common';
 import { ReviewFinding, ReviewVerdict } from './entities';
+import { ObjectivePlan } from './objectives';
 
 export const RunId = idOf('run');
 
@@ -62,6 +63,8 @@ export const RunOutput = z.object({
   filesChanged: ListOf(z.string().max(400), 100).optional(),
   /** Review runs (1.6.0): the reviewer's verdict and findings, submitted by the worker. */
   review: z.object({ verdict: ReviewVerdict, findings: ListOf(ReviewFinding, 100) }).optional(),
+  /** Plan runs (1.9.0): the planner's decomposition, validated by the server before use. */
+  plan: ObjectivePlan.optional(),
 });
 export type RunOutput = z.infer<typeof RunOutput>;
 
@@ -70,7 +73,8 @@ export type RunOutput = z.infer<typeof RunOutput>;
  * "implement": change code in a dedicated worktree of an allowlisted repository, within a declared
  * scope. "review": read a commit in a detached worktree and return findings.
  */
-export const RunMode = z.enum(['task', 'implement', 'review']);
+/** (1.9.0) "plan": like "task" (scratch directory), returning an objective plan. Server-created only. */
+export const RunMode = z.enum(['task', 'implement', 'review', 'plan']);
 export type RunMode = z.infer<typeof RunMode>;
 
 /** Short lowercase name, e.g. "unit". */

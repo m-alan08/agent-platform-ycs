@@ -249,8 +249,9 @@ async function processRun(
   // Repository runs record the instruction isolation their provider session started under, and
   // resume a session only when it matches: a session that may have seen repository instructions
   // is never continued (1.7.0).
-  const isolation: Pick<RunCheckpoint, 'isolation'> =
-    (run.mode ?? 'task') === 'task' ? {} : { isolation: INSTRUCTION_ISOLATION };
+  const isolation: Pick<RunCheckpoint, 'isolation'> = ['task', 'plan'].includes(run.mode ?? 'task')
+    ? {}
+    : { isolation: INSTRUCTION_ISOLATION };
   try {
     await phase('claimed');
     if (cancelRequested) throw new ExecutorError('cancelled', 'cancel requested');
@@ -261,7 +262,7 @@ async function processRun(
     const mode = run.mode ?? 'task';
     if (output) {
       log(`${run.id}: provider output already checkpointed; replaying side effects only`);
-    } else if (mode === 'task') {
+    } else if (mode === 'task' || mode === 'plan') {
       const workdir = join(o.workRoot ?? join(tmpdir(), 'ycs-runs'), run.id);
       mkdirSync(workdir, { recursive: true });
       await startTask(o, run, task.task);
@@ -270,6 +271,7 @@ async function processRun(
         prompt: buildPrompt(run, task.task),
         ...(checkpoint.providerSessionId ? { sessionId: checkpoint.providerSessionId } : {}),
         workdir,
+        ...(mode === 'plan' ? { plan: true } : {}),
         signal: ac.signal,
         onSession,
       });

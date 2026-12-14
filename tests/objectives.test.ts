@@ -1,0 +1,341 @@
+/**
+ * Objectives (protocol 1.9.0) against a real backend and a real, disposable git repository, with
+ * simulated providers: one objective from the owner is planned, implemented, tested, reviewed and
+ * corrected by agents within the owner's limits, and the owner is told only about the plan,
+ * progress, blockers and the result to approve.
+ */
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { YcsClient } from '../packages/client/src';
+import {
+  SimulatedExecutor,
+  allowRepository,
+  runWorker,
+  setRepoAllowlistFileForTests,
+} from '../packages/client/src/runtime';
+import { bootstrap, ref, startServer } from '../packages/backend/test/helpers';
+
+const P = 'agent-platform-ycs';
+const REPO = 'agent-platform-ycs';
+let s: Awaited<ReturnType<typeof startServer>>;
+let dir: string;
+afterEach(async () => {
+  setRepoAllowlistFileForTests(null);
+  await s?.close();
+  s?.cleanup();
+  if (dir) rmSync(dir, { recursive: true, force: true });
+});
+
+const g = (cwd: string, ...args: string[]) =>
+  execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+const FIXED = 'exports.add = (a, b) => a + b;\n';
+const TEST = [
+  "const { test } = require('node:test');",
+  "const assert = require('node:assert');",
+  "const { add } = require('../src/math');",
+  "test('adds', () => assert.strictEqual(add(2, 3), 5));",
+  '',
+].join('\n');
+
+type Step = ConstructorParameters<typeof SimulatedExecutor>[0][number];
+type Planned = {
+  key: string;
+  title: string;
+  description: string;
+  acceptanceCriteria: string[];
+  dependsOn: string[];
+  assignee: string;
+  scope: string[];
+};
+
+async function setup() {
+  let t = Date.parse('2026-12-14T09:00:00Z');
+  s = await startServer(undefined, () => new Date(t));
+  dir = mkdtempSync(join(tmpdir(), 'ycs-objective-test-'));
+  const repo = join(dir, 'demo');
+  mkdirSync(join(repo, 'src'), { recursive: true });
+  mkdirSync(join(repo, 'test'), { recursive: true });
+  g(repo, 'init', '-q', '-b', 'main');
+  g(repo, 'config', 'user.name', 'Test Owner');
+  g(repo, 'config', 'user.email', 'owner@example.test');
+  writeFileSync(join(repo, 'src', 'math.js'), 'exports.add = (a, b) => a - b;\n');
+  writeFileSync(join(repo, 'test', 'math.test.js'), TEST);
+  g(repo, 'add', '-A');
+  g(repo, 'commit', '-q', '-m', 'initial');
+  setRepoAllowlistFileForTests(join(dir, 'repositories.json'));
+  await allowRepository(REPO, repo, {
+    baseBranch: 'main',
+    tests: { unit: [process.execPath, '--test'] },
+  });
+  const ids = await bootstrap(s);
+  const client = new YcsClient({ baseUrl: s.url });
+  const human = ref(ids.human) as { kind: 'human'; id: string };
+  const claude = ref(ids.claude) as { kind: 'agent'; id: string };
+  const codex = ref(ids.codex) as { kind: 'agent'; id: string };
+  // The managed Codex agent plans and reviews; Claude implements.
+  const managed = (
+    await s.call<{ agent: { id: string } }>('POST', '/agents/register', {
+      agent: {
+        agentKey: 'test:codex-managed',
+        provider: 'codex',
+        displayName: 'Managed Codex',
+        origin: 'test_client',
+        capabilities: ['managed_runs'],
+      },
+      developer: { handle: 'alan', displayName: 'Alan' },
+      session: { project: P, repository: REPO, providerSessionRef: 'managed-1' },
+    })
+  ).data.agent;
+  const rev = { kind: 'agent' as const, id: managed.id };
+  await client.setAutonomyPolicy(claude.id, {
+    as: human,
+    reviewer: rev,
+    project: P,
+    repository: REPO,
+    scope: ['src/'],
+    test: 'unit',
+    protectedPaths: ['src/secret/'],
+  });
+  const work = (agentId: string, step: Step) =>
+    runWorker({
+      client,
+      agentId,
+      workerId: `w-${agentId}`,
+      executor: new SimulatedExecutor([step]),
+      worktreeRoot: join(dir, 'worktrees'),
+      leaseSeconds: 30,
+      exitWhenIdle: true,
+      maxRuns: 1,
+      ...(process.platform !== 'darwin' ? { sandboxTests: false } : {}),
+    });
+  const create = (limits: Record<string, number> = {}) =>
+    client.createObjective({
+      as: human,
+      project: P,
+      title: 'Arithmetic helpers',
+      description: 'Fix add() and add mul().',
+      planner: rev,
+      limits,
+    });
+  const task = (over: Partial<Planned> & { key: string }): Planned => ({
+    title: `Task ${over.key}`,
+    description: 'do it',
+    acceptanceCriteria: ['the unit test passes'],
+    dependsOn: [],
+    assignee: claude.id,
+    scope: ['src/'],
+    ...over,
+  });
+  const plan = (tasks: Planned[]): Step => ({
+    ok: { summary: 'planned', plan: { tasks } } as never,
+  });
+  const approve: Step = {
+    ok: { review: { verdict: 'approve', findings: [] }, summary: 'Looks right.' } as never,
+  };
+  const ownerMessages = async () =>
+    (await client.listMessages({ limit: 200 } as never))
+      .filter(
+        (m: { to?: { id: string } | null; from: { kind: string } }) =>
+          m.to?.id === human.id && m.from.kind === 'system',
+      )
+      .map((m: { subject?: string; body: string }) => m) as Array<{
+      subject?: string;
+      body: string;
+    }>;
+  const runs = () => client.listRuns({ project: P });
+  return {
+    client,
+    human,
+    claude,
+    codex,
+    rev,
+    repo,
+    work,
+    create,
+    task,
+    plan,
+    approve,
+    ownerMessages,
+    runs,
+    advance: (ms: number) => (t += ms),
+  };
+}
+
+describe('objectives (1.9.0)', () => {
+  it('one objective → plan → dependent tasks implemented, reviewed, corrected → owner approves → completed, with no human step in between', async () => {
+    const x = await setup();
+    const obj = await x.create();
+    expect(obj.status).toBe('planning');
+    // The planner (managed Codex) decomposes; its plan run needed no approval (the owner created it).
+    expect(
+      await x.work(
+        x.rev.id,
+        x.plan([
+          x.task({ key: 'add', title: 'Fix add()', scope: ['src/math.js'] }),
+          x.task({ key: 'mul', title: 'Add mul()', dependsOn: ['add'], scope: ['src/mul.js'] }),
+        ]),
+      ),
+    ).toMatchObject({ succeeded: 1 });
+    let d = await x.client.getObjective(obj.id);
+    expect(d.objective.status).toBe('running');
+    expect(d.progress.total).toBe(2);
+    // Only the first task started: the second waits for its dependency to be reviewed.
+    expect((await x.runs()).filter((r) => r.mode === 'implement')).toHaveLength(1);
+
+    await x.work(x.claude.id, { ok: { writeFile: { path: 'src/math.js', content: FIXED } } });
+    // A corrective round: the reviewer asks for changes once.
+    await x.work(x.rev.id, {
+      ok: {
+        summary: 'Needs a doc comment.',
+        review: {
+          verdict: 'request_changes',
+          findings: [{ severity: 'major', summary: 'document add()', file: 'src/math.js' }],
+        },
+      } as never,
+    });
+    await x.work(x.claude.id, {
+      ok: { writeFile: { path: 'src/math.js', content: `/** Sum. */\n${FIXED}` } },
+    });
+    await x.work(x.rev.id, x.approve);
+    // The dependency is reviewed: the second task starts from its branch.
+
+    const mulRun = (await x.runs()).find((r) => r.mode === 'implement' && r.status === 'queued')!;
+    expect(mulRun.workspace!.baseRef).toMatch(/^ycs\/run_/);
+    expect(mulRun.workspace!.scope).toEqual(['src/mul.js']);
+    await x.work(x.claude.id, {
+      ok: { writeFile: { path: 'src/mul.js', content: 'exports.mul = (a, b) => a * b;\n' } },
+    });
+    await x.work(x.rev.id, x.approve);
+
+    d = await x.client.getObjective(obj.id);
+    expect(d.objective.status).toBe('ready_for_approval');
+    expect(d.progress).toMatchObject({ reviewed: 2, approved: 0, total: 2, openRuns: 0 });
+    const [addRow, mulRow] = d.progress.tasks;
+    expect(addRow!.fixRounds).toBe(1);
+    // The dependent commit builds on the reviewed dependency; main is untouched.
+    expect(
+      g(x.repo, 'merge-base', '--is-ancestor', addRow!.latestCommit!, mulRow!.latestCommit!),
+    ).toBe('');
+    expect(g(x.repo, 'rev-list', '--count', 'main')).toBe('1');
+
+    // Final human approval, per task commit.
+    for (const row of d.progress.tasks)
+      await x.client.approve({ as: x.human, taskId: row.taskId, commit: row.latestCommit! });
+    d = await x.client.getObjective(obj.id);
+    expect(d.objective.status).toBe('completed');
+    expect((await x.ownerMessages()).map((m) => m.subject)).toEqual([
+      'Plan accepted: Arithmetic helpers',
+      'Progress: Arithmetic helpers',
+      'Ready for your approval: Arithmetic helpers',
+      'Completed: Arithmetic helpers',
+    ]);
+  }, 120_000);
+
+  it('the plan is held to the limits and the policies; a violating plan blocks the objective', async () => {
+    const cases: Array<[string, (x: Awaited<ReturnType<typeof setup>>) => Planned[], RegExp]> = [
+      [
+        'too many tasks',
+        (x) => [x.task({ key: 'a' }), x.task({ key: 'b' })],
+        /2 tasks; the limit is 1/,
+      ],
+      [
+        'unknown assignee',
+        (x) => [x.task({ key: 'a', assignee: x.codex.id })],
+        /no enabled autonomy policy/,
+      ],
+      [
+        'scope outside the policy',
+        (x) => [x.task({ key: 'a', scope: ['test/'] })],
+        /outside its assignee's scope/,
+      ],
+      ['protected scope', (x) => [x.task({ key: 'a', scope: ['src/secret/'] })], /protected paths/],
+      [
+        'forward dependency',
+        (x) => [x.task({ key: 'a', dependsOn: ['a'] })],
+        /not an earlier task/,
+      ],
+    ];
+    for (const [name, tasks, why] of cases) {
+      const x = await setup();
+      const obj = await x.create({ maxTasks: 1 });
+      await x.work(x.rev.id, x.plan(tasks(x)));
+      const d = await x.client.getObjective(obj.id);
+      expect(d.objective.status, name).toBe('blocked');
+      expect(d.objective.statusReason, name).toMatch(why);
+      expect(
+        (await x.runs()).filter((r) => r.mode === 'implement'),
+        name,
+      ).toHaveLength(0);
+      expect((await x.ownerMessages())[0]!.subject, name).toMatch(/^Needs you/);
+      await s.close();
+      s.cleanup();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it('at most maxConcurrentRuns tasks are in flight', async () => {
+    const x = await setup();
+    await x.create({ maxConcurrentRuns: 2 });
+    await x.work(
+      x.rev.id,
+      x.plan([
+        x.task({ key: 'a', scope: ['src/a.js'] }),
+        x.task({ key: 'b', scope: ['src/b.js'] }),
+        x.task({ key: 'c', scope: ['src/c.js'] }),
+      ]),
+    );
+    const impl = (await x.runs()).filter((r) => r.mode === 'implement');
+    expect(impl).toHaveLength(2);
+    expect(impl.every((r) => r.status === 'queued')).toBe(true);
+  }, 60_000);
+
+  it('past the duration limit no run is claimed, and the owner is told', async () => {
+    const x = await setup();
+    const obj = await x.create({ maxDurationMinutes: 10 });
+    await x.work(x.rev.id, x.plan([x.task({ key: 'a', scope: ['src/math.js'] })]));
+    x.advance(11 * 60_000);
+    expect(
+      await x.work(x.claude.id, { ok: { writeFile: { path: 'src/math.js', content: FIXED } } }),
+    ).toMatchObject({ claimed: 0 });
+    const d = await x.client.getObjective(obj.id);
+    expect(d.objective.status).toBe('blocked');
+    expect(d.objective.statusReason).toMatch(/duration limit of 10 minutes/);
+    expect((await x.runs()).filter((r) => r.mode === 'implement')[0]!.status).toBe('cancelled');
+  }, 60_000);
+
+  it('agents cannot create, cancel or plan objectives themselves, and limits cannot be raised', async () => {
+    const x = await setup();
+    await expect(
+      x.client.createObjective({
+        as: x.claude as never,
+        project: P,
+        title: 't',
+        description: 'd',
+        planner: x.rev,
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+    // The owner's limits are bounded by the protocol.
+    await expect(x.create({ maxTasks: 50 })).rejects.toMatchObject({ status: 400 });
+    const obj = await x.create();
+    await expect(x.client.cancelObjective(obj.id, { as: x.claude as never })).rejects.toMatchObject(
+      { status: 400 },
+    );
+    // No route changes an objective's limits.
+    const patch = await s.call('PATCH', `/objectives/${obj.id}`, {
+      as: x.human,
+      limits: { maxTasks: 20 },
+    });
+    expect(patch.status).toBe(404);
+    // Plan runs exist only through objectives.
+    const t = await x.client.createTask({ project: P, as: x.human, title: 'x', assignee: x.rev });
+    await expect(
+      x.client.createRun({ as: x.human, taskId: t.id, agent: x.rev, mode: 'plan' as never }),
+    ).rejects.toMatchObject({ status: 403 });
+    // The owner can cancel; its runs stop.
+    expect((await x.client.cancelObjective(obj.id, { as: x.human })).status).toBe('cancelled');
+    expect((await x.runs()).find((r) => r.mode === 'plan')!.status).toBe('cancelled');
+  }, 60_000);
+});

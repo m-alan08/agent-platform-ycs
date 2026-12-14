@@ -266,4 +266,19 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX autonomy_reviewer ON autonomy_policies (reviewer_id);
   `,
+  // (1.9.0) Objectives and the tasks they own (the planning task included).
+  `
+  CREATE TABLE objectives (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    status TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    doc TEXT NOT NULL
+  );
+  CREATE INDEX objectives_project ON objectives (project_id, created_at);
+  CREATE TABLE objective_tasks (
+    task_id TEXT PRIMARY KEY REFERENCES tasks(id),
+    objective_id TEXT NOT NULL REFERENCES objectives(id)
+  );
+  `,
 ];

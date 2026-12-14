@@ -18,6 +18,7 @@ export const StreamEventType = z.enum([
   'decision.recorded',
   'project.created',
   'run.updated',
+  'objective.updated',
 ]);
 export type StreamEventType = z.infer<typeof StreamEventType>;
 

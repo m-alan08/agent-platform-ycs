@@ -42,6 +42,7 @@ import {
 } from '@ycs/storage';
 import { autonomyApproves, getAutonomyPolicy, policyWorkspace } from './autonomy';
 import { activeClaimForTask, activeClaims } from './claims';
+import { objectiveAllowsRun } from './objectives';
 import { getTaskRecord } from './tasks';
 
 const OPEN: RunStatus[] = ['awaiting_approval', 'queued', 'running', 'paused'];
@@ -281,10 +282,10 @@ export function createRun(ctx: Ctx, input: unknown): Run {
           'assign the task to the managed agent first (ycs task assign <id> --to <agent>); a run executes its own task',
         );
     }
-    if (mode === 'task' && req.workspace)
+    if ((mode === 'task' || mode === 'plan') && req.workspace)
       throw invalid('a workspace needs mode implement or review');
     const checked =
-      mode === 'task'
+      mode === 'task' || mode === 'plan'
         ? undefined
         : checkWorkspace(
             ctx,
@@ -323,7 +324,9 @@ export function createRun(ctx: Ctx, input: unknown): Run {
     // scope and test. Run policies never cover implement or review runs.
     const byOwner = req.as.kind === 'human' && req.as.id === agent.developerId;
     const byAutonomy =
-      !byOwner && mode !== 'task' && autonomyApproves(ctx, agent.id, mode, req.workspace, req.as);
+      !byOwner &&
+      (mode === 'implement' || mode === 'review') &&
+      autonomyApproves(ctx, agent.id, mode, req.workspace, req.as);
     const approved =
       byOwner ||
       byAutonomy ||
@@ -543,6 +546,19 @@ export function claimRun(ctx: Ctx, input: unknown): { run: Run | null } {
       ),
     );
     for (let r of candidates) {
+      // (1.9.0) A run of an ended, blocked or overdue objective is never started again.
+      if (!objectiveAllowsRun(ctx, r.taskId)) {
+        const done = move(
+          ctx,
+          r,
+          'cancelled',
+          'its objective is no longer running',
+          'system:system',
+        );
+        delete done.lease;
+        save(ctx, done);
+        continue;
+      }
       if (r.status === 'paused') {
         // Only usage/rate limits with a known reset time resume by themselves.
         if (
@@ -622,8 +638,10 @@ export function heartbeatRun(ctx: Ctx, id: string, input: unknown) {
       ...(req.checkpoint ? { checkpoint: { ...r.checkpoint, ...req.checkpoint, at: now } } : {}),
       updatedAt: now,
     };
-    save(ctx, next);
-    return { cancelRequested: !!r.cancelRequested, expiresAt };
+    // (1.9.0) Past its objective's deadline, or once it ended, a running run is asked to stop.
+    const stopNow = !r.cancelRequested && !objectiveAllowsRun(ctx, r.taskId);
+    save(ctx, stopNow ? { ...next, cancelRequested: true } : next);
+    return { cancelRequested: !!r.cancelRequested || stopNow, expiresAt };
   });
 }
 
@@ -718,3 +736,39 @@ export function listRuns(
 export function getRun(ctx: Ctx, id: string): Run {
   return publicRun(getRunRecord(ctx, id));
 }
+
+/**
+ * (1.9.0) Stop every open run of these tasks: queued, paused or awaiting runs are cancelled now,
+ * running ones are asked to stop at their next heartbeat. Used when an objective ends.
+ */
+export function stopRunsForTasks(ctx: Ctx, taskIds: readonly string[], note: string): number {
+  let n = 0;
+  for (const id of taskIds) {
+    const open = docs<Run>(
+      ctx.db.all(
+        `SELECT doc FROM runs WHERE task_id = ? AND status IN (${OPEN.map(() => '?').join(', ')})`,
+        id,
+        ...OPEN,
+      ),
+    );
+    for (const r of open) {
+      const next =
+        r.status === 'running'
+          ? { ...r, cancelRequested: true, updatedAt: iso(ctx) }
+          : move(ctx, r, 'cancelled', note, 'system:system');
+      save(ctx, next);
+      n++;
+    }
+  }
+  return n;
+}
+
+/** (1.9.0) Open runs of a task. */
+export const openRunCount = (ctx: Ctx, taskId: string) =>
+  (
+    ctx.db.get(
+      `SELECT COUNT(*) AS n FROM runs WHERE task_id = ? AND status IN (${OPEN.map(() => '?').join(', ')})`,
+      taskId,
+      ...OPEN,
+    ) as { n: number }
+  ).n;
