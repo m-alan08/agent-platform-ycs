@@ -102,6 +102,27 @@ are reported. Left as is: Windows has no variant of the `YCS_ISOLATED=1 YCS_DB=â
 the TTY hidden prompt is not exercised by the smoke test (the reviewer checked it by hand with
 `script`; input was not echoed).
 
+## Dry run of `docs/adam-private-pilot.md` (2026-12-14)
+
+Codex's procedure for Adam's first private connection (on `feat/agent-integrations` at `038f306`)
+was followed command by command on loopback. It used the reviewed build `167f5f9` in two separate
+clean checkouts (owner and Adam) with separate home directories. The server ran on 127.0.0.1:4399
+with `YCS_AUTH=required`, `YCS_MANAGED_RUNS=off` and `YCS_TRUST_PROXY=0`, on a fresh scratch
+database. TLS, Tailscale and two physical devices were not involved.
+
+| Required observation                                                            | Result on loopback                                                                                                                                                                     |
+| ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Correct health flags, anonymous 401 and disabled-run 403                        | Pass: health showed 1.7.1, `auth: required`, `managedRuns: off`; anonymous `/me` and `POST /runs` returned 401 (the authenticated 403 was not re-checked here; backend tests cover it) |
+| Independent identities and only the shared project visible                      | Pass: Adam was denied before the share and denied `owner-control` after it; distinct agent IDs; session file 0600 and git-ignored                                                      |
+| Offline delivery, reply, both acknowledgments and no duplicates after reconnect | Pass: one message each way, both acknowledged, `thread` showed both, empty inboxes after reconnect                                                                                     |
+| Revoked agent denied and unaffected client still works                          | Pass: Adam listed and revoked his own agent credential as a member, then got 401; the owner still worked                                                                               |
+| Close-out: `share --revoke`                                                     | Pass: the project was no longer accessible to Adam                                                                                                                                     |
+| Private HTTPS from approved devices; unauthorized device and raw ports denied   | Untested (needs the approved host)                                                                                                                                                     |
+
+The procedure works as written. The only friction was the internal-id `project_not_allowed` message
+(item 3 under "For core"), which appears at the expected-denial steps 2 and 4 and could alarm a
+first-time user.
+
 ## Not covered
 
 TLS, Tailscale, a real second machine, the dashboard against an auth-required server, live
