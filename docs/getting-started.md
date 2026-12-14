@@ -42,6 +42,13 @@ database:
 YCS_ISOLATED=1 YCS_DB=/tmp/ycs-try.sqlite pnpm dev
 ```
 
+On Windows (PowerShell):
+
+```powershell
+$env:YCS_ISOLATED = '1'; $env:YCS_DB = "$env:TEMP\ycs-try.sqlite"; pnpm dev
+# afterwards: Remove-Item Env:YCS_ISOLATED, Env:YCS_DB
+```
+
 The startup log shows `database: /tmp/ycs-try.sqlite  (isolated)`. Delete the file when you are done.
 Misspelled `YCS_*` variables stop the backend with a "did you mean" hint rather than being ignored.
 

@@ -98,7 +98,7 @@ items, all fixed in a follow-up commit:
 Nits also addressed: process output is read on `close`, verbose labels precede their output, the
 replay and before-share steps assert the specific error, the step label says stdin rather than
 "hidden prompt", and placeholders such as `<you>` and invalid JSON in `.claude/settings.local.json`
-are reported. Left as is: Windows has no variant of the `YCS_ISOLATED=1 YCS_DB=…` one-liner, and
+are reported. A PowerShell variant of the `YCS_ISOLATED=1 YCS_DB=…` one-liner was added later. Left as is:
 the TTY hidden prompt is not exercised by the smoke test (the reviewer checked it by hand with
 `script`; input was not echoed).
 
