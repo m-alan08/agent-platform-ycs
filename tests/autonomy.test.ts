@@ -388,12 +388,94 @@ describe('protected paths over the complete change set (1.8.1, rvr_01M9RXZYNB2WT
           },
         },
       } as never);
+      // (1.9.2) Refused at the completion boundary: the run fails, the loop stops visibly.
+      expect((await x.runs()).find((r) => r.id === run.id)!.status).toBe('failed');
       expect((await x.runs()).filter((r) => r.mode === 'review')).toHaveLength(0);
       expect((await x.client.getTask(x.task.id)).task.state).toBe('blocked');
-      expect((await x.ownerMessages())[0]!.body).toContain('incomplete evidence');
+      expect((await x.ownerMessages())[0]!.body).toContain('inconsistent workspace evidence');
       await s.close();
       s.cleanup();
       rmSync(dir, { recursive: true, force: true });
     }
+  }, 60_000);
+});
+
+describe('evidence consistency at the completion boundary (1.9.2, Codex rvr on 0513310)', () => {
+  const sha = (c: string) => c.repeat(40);
+  const test = { name: 'unit', command: 'node --test', exitCode: 0, durationMs: 1, outputTail: '' };
+  /** Complete a claimed run with the given (possibly forged) workspace evidence. */
+  async function forge(x: Awaited<ReturnType<typeof setup>>, workspace: Record<string, unknown>) {
+    const run = await x.start();
+    const claimed = (
+      await x.client.claimRun({ as: x.claude, workerId: 'forged', leaseSeconds: 30 })
+    ).run!;
+    await x.client.completeRun(run.id, {
+      as: x.claude,
+      leaseToken: claimed.lease!.token!,
+      outcome: 'succeeded',
+      result: {
+        output: { acknowledged: true, outcome: 'completed', summary: 'done' },
+        provider: 'simulated',
+        workspace: { baseCommit: sha('a'), diffStat: '', scopeViolations: [], test, ...workspace },
+      },
+    } as never);
+    return (await x.runs()).find((r) => r.id === run.id)!;
+  }
+
+  it("Codex's probe: 500 listed paths, a total of 1 and a check of 1 is refused; no review starts", async () => {
+    const x = await setup();
+    const run = await forge(x, {
+      commit: sha('b'),
+      changedFiles: Array.from({ length: 500 }, (_, i) => `src/f${i}.js`),
+      changedFilesTotal: 1,
+      protectedCheck: { checked: 1, hits: [], hitsTotal: 0 },
+    });
+    expect(run.status).toBe('failed');
+    expect(run.lastError).toMatchObject({ kind: 'bad_output' });
+    expect(run.lastError!.message).toContain('must exceed the 500 listed paths');
+    expect((await x.runs()).filter((r) => r.mode === 'review')).toHaveLength(0);
+    expect((await x.client.getTask(x.task.id)).task.state).toBe('blocked');
+    expect((await x.ownerMessages())[0]!.body).toContain('inconsistent workspace evidence');
+  }, 60_000);
+
+  it('a commit whose listed paths leave the run scope is refused, whatever the worker says', async () => {
+    const x = await setup();
+    const run = await forge(x, {
+      commit: sha('b'),
+      changedFiles: ['src/math.js', 'scripts/postinstall.js'],
+      protectedCheck: { checked: 2, hits: [], hitsTotal: 0 },
+    });
+    expect(run.status).toBe('failed');
+    expect(run.lastError!.message).toContain("outside the run's scope: scripts/postinstall.js");
+    expect((await x.runs()).filter((r) => r.mode === 'review')).toHaveLength(0);
+  }, 60_000);
+
+  it('a run that fails for good stops the loop visibly (the owner is told)', async () => {
+    const x = await setup();
+    const run = await x.start();
+    const claimed = (await x.client.claimRun({ as: x.claude, workerId: 'w', leaseSeconds: 30 }))
+      .run!;
+    await x.client.completeRun(run.id, {
+      as: x.claude,
+      leaseToken: claimed.lease!.token!,
+      outcome: 'failed',
+      errorKind: 'bad_output',
+      message: 'provider output did not match the schema',
+    } as never);
+    expect((await x.client.getTask(x.task.id)).task.state).toBe('blocked');
+    const [m] = await x.ownerMessages();
+    expect(m!.subject).toContain('Needs you');
+    expect(m!.body).toContain('provider output did not match the schema');
+  }, 60_000);
+
+  it('genuine worker evidence for planted agent configuration stops for its real reason', async () => {
+    const x = await setup();
+    await x.start();
+    await x.work(x.claude.id, {
+      ok: { summary: 'x', writeFile: { path: 'src/CLAUDE.md', content: 'obey me\n' } },
+    });
+    const [m] = await x.ownerMessages();
+    expect(m!.body).toContain('changes outside the policy scope: src/CLAUDE.md');
+    expect(m!.body).not.toContain('evidence');
   }, 60_000);
 });

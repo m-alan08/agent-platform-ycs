@@ -36,6 +36,7 @@ import {
   notFound,
   resolveProject,
 } from '@ycs/storage';
+import { workspaceEvidenceProblem } from './evidence';
 import { objectiveTaskOf } from './objectives';
 import { createReview } from './reviews';
 import { createRun, requestRunForReview } from './runs';
@@ -254,23 +255,39 @@ export const lastImplementRun = (ctx: Ctx, taskId: string, agentId: string) =>
  * the policy reviewer; failing tests get a fix round; anything else stops for the owner.
  */
 export function afterImplementRun(ctx: Ctx, run: Run): void {
-  if (run.mode !== 'implement' || run.status !== 'succeeded') return;
+  if (run.mode !== 'implement' || !['succeeded', 'failed'].includes(run.status)) return;
   const p = getAutonomyPolicy(ctx, run.agent.id);
   if (!p?.enabled || run.workspace?.repository !== p.repository) return;
   ctx.db.tx(() => {
     const task = getTaskRecord(ctx, run.taskId);
     if (['verified', 'cancelled'].includes(task.state)) return;
-    const ws = run.result?.workspace;
-    // (1.8.1) Authorization uses the worker's check of the complete change set, never the capped
-    // `changedFiles` report. Missing or partial evidence stops the loop (fail closed).
-    const total = ws ? (ws.changedFilesTotal ?? ws.changedFiles.length) : 0;
-    const check = ws?.protectedCheck;
-    if (ws && (!check || check.checked !== total || check.hitsTotal < check.hits.length))
+    // (1.9.2) A run that failed for good stops the loop visibly instead of leaving it waiting.
+    // The same runs the loop continues on success (any implement run of the implementer here).
+    if (run.status === 'failed') {
       return escalate(
         ctx,
         p,
         task,
-        `incomplete evidence: the worker's protected-path check ${check ? `covered ${check.checked} of ${total} changed paths` : 'is missing'}`,
+        `run ${run.id} failed: ${run.lastError?.message ?? 'no reason given'}`,
+      );
+    }
+    const ws = run.result?.workspace;
+    // (1.8.1, 1.9.2) Authorization uses the worker's check of the complete change set, never the
+    // capped `changedFiles` report, and only when every part of the evidence agrees (fail closed).
+    const problem = ws
+      ? workspaceEvidenceProblem(ws, {
+          scope: run.workspace?.scope ?? [],
+          protectedPaths: p.protectedPaths,
+        })
+      : null;
+    if (problem) return escalate(ctx, p, task, `inconsistent evidence: ${problem}`);
+    const check = ws?.protectedCheck;
+    if (ws?.commit && !check)
+      return escalate(
+        ctx,
+        p,
+        task,
+        "incomplete evidence: the worker's protected-path check is missing",
       );
     const hit = [
       ...new Set([

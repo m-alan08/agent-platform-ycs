@@ -45,10 +45,21 @@ writes once, in person:
 
 - which agent implements and which different agent reviews, in which repository;
 - the paths autonomous runs may change and the allowlisted test that must pass;
-- **protected paths** (default: `packages/protocol/`, auth, secrets, the runtime sandbox and
-  isolation code, CI and dependency manifests): a change touching one stops the loop for the
-  owner;
+- **protected paths**: a change touching one stops the loop for the owner. The defaults
+  (`DEFAULT_PROTECTED_PATHS`) are generic: CI configuration (`.github/`, `.gitlab-ci.yml`),
+  `Dockerfile`, package manifests, lockfiles and `.npmrc`. Anything else, such as YCS's own
+  `packages/protocol/`, authentication, credential handling and runtime sandbox code, is
+  protected **only if the owner adds it** (`ycs run autonomy … --protect <path>`). Narrowing the
+  scope is the stronger control;
 - a round limit (default 3): after that many rounds of changes requested, the owner decides.
+
+**Evidence (1.8.1, 1.9.2).** The worker checks scope and protected paths over the complete
+change set and reports what it checked. The server refuses a successful implement run whose
+evidence contradicts itself or the run: a capped list with an impossible total, a check covering
+a different number of paths, hits that are not protected, a commit outside the run's scope, and
+similar. The run fails (`bad_output`, no retry) and the owner is told. The server never sees the
+repository, so it cannot detect a self-consistent lie from a compromised worker. That residual
+risk is closed by the person approving the exact reviewed commit.
 
 Inside the policy, agents proceed without asking. The founder's gates are: setting or widening
 the policy, protected paths, round-limit disagreements, and the final approval before anything

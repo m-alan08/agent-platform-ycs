@@ -2,6 +2,7 @@
  * Managed runs (protocol 1.5.0): durable, leased, fenced executions of a task by a managed agent.
  * See docs/runtime.md. SQLite serialises writers, so a claim inside one transaction is atomic.
  */
+import { workspaceEvidenceProblem } from './evidence';
 import {
   type Agent,
   type Message,
@@ -661,7 +662,22 @@ export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
     // Redact before cutting, so the cut cannot leave an unrecognizable credential fragment.
     const message = redactSecrets(req.message ?? errorKind).text.slice(0, 200);
     let next: Run;
-    if (req.outcome === 'succeeded') next = move(ctx, base, 'succeeded', req.message);
+    // (1.9.2) A repository implement run's evidence must agree with itself and with the run's own
+    // scope and protected paths; otherwise its success is refused, without retry (fail closed).
+    const evidence =
+      req.outcome === 'succeeded' && r.mode === 'implement' && r.workspace
+        ? base.result?.workspace
+          ? workspaceEvidenceProblem(base.result.workspace, {
+              scope: r.workspace.scope ?? [],
+              ...(r.workspace.protectedPaths ? { protectedPaths: r.workspace.protectedPaths } : {}),
+            })
+          : 'no workspace evidence'
+        : null;
+    if (evidence) {
+      const why = `bad_output: inconsistent workspace evidence: ${evidence}`.slice(0, 200);
+      base = { ...base, lastError: { kind: 'bad_output', message: why, at: now } };
+      next = move(ctx, base, 'failed', why);
+    } else if (req.outcome === 'succeeded') next = move(ctx, base, 'succeeded', req.message);
     else if (req.outcome === 'cancelled' || r.cancelRequested)
       next = move(ctx, base, 'cancelled', req.message ?? 'cancelled by request');
     else {

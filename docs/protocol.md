@@ -117,6 +117,15 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.9.2 (server behaviour; no schema change)
+
+- `POST /runs/:id/complete`: a successful repository implement run must carry workspace
+  evidence whose parts agree with each other and with the run's own scope and protected paths
+  (`services/evidence.ts`). Otherwise the run fails with `bad_output` (no retry) instead of
+  succeeding. Fixes Codex's 1.8.1 re-review probe (500 listed paths, a total of 1, a check of 1).
+- An autonomy-loop implement run that fails for good now blocks its task and tells the owner
+  ("Needs you") instead of leaving the loop waiting silently.
+
 ### 1.9.1 (additive: usage)
 
 - `ObjectiveProgress.usage`: runs by mode and status, attempts, provider running time, providers
