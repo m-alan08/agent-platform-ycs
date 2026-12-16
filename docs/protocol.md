@@ -195,6 +195,20 @@ the owner sets once. See [autonomy.md](autonomy.md).
 - Unchanged: `verified` still needs a current human approval; nothing is merged; with managed
   runs off nothing runs.
 
+### 1.7.3 (security fix, no wire change)
+
+- The database file, its `-wal` and `-shm` files, backups and restored copies are private
+  (0600) whatever the umask. A new database is created 0600; an existing one is tightened when
+  opened. A backup is written into a file created 0600. A restore goes through a 0600 temporary
+  file and an atomic rename. Before this, under the usual umask 022, the pilot database (credential
+  hashes, messages, membership) and its backups were readable by every local user. Found by the
+  local rehearsal of the messaging-only pilot runbook.
+- A blocked address (too many failed authentications) still serves requests that carry a valid
+  credential. Behind the pilot's local TLS proxy without forwarded-address trust, every client
+  shares 127.0.0.1, so before this one failing client (for example a revoked one that kept
+  retrying) locked every founder out for up to 10 minutes. Failing, anonymous and invite-acceptance
+  requests stay limited. The dashboard's event stream (ticket-based) is not exempt.
+
 ### 1.7.2 (security fixes, no wire change)
 
 From Codex's review of 1.7.1 (rvr_01M9RWMAPWM2DPZ7BC2Z2FZF21).

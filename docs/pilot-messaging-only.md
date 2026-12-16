@@ -48,7 +48,39 @@ Codex's verification review gave a conditional go for messaging only, on these t
   pilot.
 - No workers on any machine.
 
+## Readiness (2026-12-16)
+
+`scripts/pilot-rehearsal.sh <build>` ran the whole runbook on loopback with three isolated
+participants: owner initialization, preflight, enrollment, sharing and isolation, offline
+delivery with replies and acknowledgements, revocation, and backup with offline restore.
+
+| Build                                    | Result        | Problems                                                                                                                                                                                                                                                                       |
+| ---------------------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `167f5f9` (1.7.1, pinned in the runbook) | 52 of 58 pass | Five failures: the database, its WAL and SHM files, backups and restored copies are world-readable (0644) under the usual umask. One failure: once a revoked client retries, the owner is refused (429) for up to 10 minutes, because every client shares the proxy's address. |
+| `fix/pilot-file-modes` (1.7.3)           | 58 of 58 pass | None. Both problems are fixed; see the changelog in [protocol.md](protocol.md). **Not yet independently reviewed.**                                                                                                                                                            |
+
+**Option A: run the reviewed build `167f5f9` with mitigations.** Everything else in the
+rehearsal passed on it, and under `umask 077` all file checks pass.
+
+- Run `admin`, `backup` and the service under `umask 077` (in a systemd unit, `UMask=0077`), with
+  the database directory mode 0700.
+- After the revocation check, close the revoked client at once. Never leave a hook or MCP client
+  polling with a revoked credential.
+- If founders get 429 "too many failed authentication attempts", stop the polling client.
+  Then wait 10 minutes or restart the pilot service (the limit is held in memory).
+
+**Option B: run 1.7.3** after Codex reviews `fix/pilot-file-modes` and the runbook's pinned
+build is updated.
+
 ## Preflight (owner, after endpoint approval)
+
+`node scripts/pilot-preflight.mjs --server https://<approved-host>/v1` runs the read-only checks
+below in one command. It fails on an untrusted certificate, a redirect, auth off, managed runs
+on, demo data, a database path in health, or any anonymous request that is not refused. Add
+`--owner-token-stdin` for the authenticated 403 checks. On the host, add `--db <path>` to check
+that the database files and directory are private, that it is not the development database,
+and that it lives outside any checkout. It exists from 1.7.3; with Option A, run it from a 1.7.3
+checkout against the 1.7.1 server, with `--min-protocol 1.7.1`.
 
 1. Follow [founder-onboarding.md](founder-onboarding.md) for endpoint trust, the private network,
    TLS, enrollment and revocation.

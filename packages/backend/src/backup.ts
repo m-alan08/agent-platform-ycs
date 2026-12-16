@@ -8,7 +8,18 @@
  *   pnpm --filter @ycs/backend backup restore <file>           server must be stopped
  */
 process.removeAllListeners('warning');
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs';
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+} from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -42,8 +53,16 @@ export function createBackup(source: string, out: string) {
   if (existsSync(out)) throw new Error(`refusing to overwrite ${out}`);
   mkdirSync(dirname(out), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(source, { readOnly: true });
+  let created = false;
   try {
+    // Created private before any data is written (VACUUM INTO accepts an empty file).
+    closeSync(openSync(out, 'wx', 0o600));
+    created = true;
     db.prepare('VACUUM INTO ?').run(out);
+  } catch (e) {
+    // Only a file this call created is removed, never one that appeared meanwhile.
+    if (created) rmSync(out, { force: true });
+    throw e;
   } finally {
     db.close();
   }
@@ -72,7 +91,14 @@ export function restoreBackup(dbPath: string, backup: string) {
     for (const ext of ['-wal', '-shm'])
       if (existsSync(dbPath + ext)) renameSync(dbPath + ext, kept + ext);
   }
-  copyFileSync(backup, dbPath);
+  // Through a private temporary file and an atomic rename: the database never appears readable
+  // by others, even when restored from an older backup made with a looser mode.
+  mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
+  const tmp = `${dbPath}.restoring`;
+  rmSync(tmp, { force: true });
+  copyFileSync(backup, tmp, constants.COPYFILE_EXCL);
+  chmodSync(tmp, 0o600);
+  renameSync(tmp, dbPath);
   return { kept: existsSync(kept) ? kept : null, ...info };
 }
 
