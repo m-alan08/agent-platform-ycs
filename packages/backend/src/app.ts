@@ -617,6 +617,17 @@ export function createApp(opts: AppOptions) {
       ?.trim();
     return last || sock;
   };
+  /** Does the request carry a currently valid credential? Never counts a failure. */
+  function validBearer(req: IncomingMessage): boolean {
+    const m = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '');
+    if (!m) return false;
+    try {
+      authenticate(db, m[1]!, ctx.now().toISOString());
+      return true;
+    } catch {
+      return false;
+    }
+  }
   function authenticateRequest(req: IncomingMessage): Principal {
     const m = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '');
     try {
@@ -656,7 +667,12 @@ export function createApp(opts: AppOptions) {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     const query: Query = Object.fromEntries(url.searchParams.entries());
     try {
-      if (authRequired && limiter.blocked(clientIp(req))) {
+      // (1.7.3) A blocked address still serves requests with a valid credential: behind a
+      // local proxy without forwarded-address trust every client shares one address, and one
+      // failing (e.g. revoked) client must not lock everyone out. Credentials and invite codes
+      // are too long to guess, so the limit only dampens noise; failing and anonymous requests
+      // (invite acceptance included) stay limited, and nothing here resets the count.
+      if (authRequired && limiter.blocked(clientIp(req)) && !validBearer(req)) {
         throw new AppError(
           'rate_limited',
           'too many failed authentication attempts; retry later',

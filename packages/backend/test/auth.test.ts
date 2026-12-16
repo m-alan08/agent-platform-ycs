@@ -121,6 +121,26 @@ describe('shared server authentication', () => {
     expect((await s.call('GET', '/health', undefined, from('100.64.0.2'))).status).toBe(200);
   });
 
+  it("a valid credential is never locked out by others' failures at the same address (1.7.3)", async () => {
+    // The pilot runs behind a local TLS proxy without forwarded-address trust: every client
+    // shares 127.0.0.1. A revoked client retrying must not lock the founders out.
+    const w = await world();
+    const revoked = bearer('ycs_a_' + 'z'.repeat(43));
+    for (let i = 0; i < 25; i++) await s.call('GET', '/inbox', undefined, revoked);
+    // Failing and anonymous requests stay limited, invite acceptance included.
+    expect((await s.call('GET', '/me', undefined, revoked)).status).toBe(429);
+    expect((await s.call('GET', '/me')).status).toBe(429);
+    expect(
+      (await s.call('POST', '/auth/accept', { code: 'ycs_inv_' + 'q'.repeat(32), handle: 'x' }))
+        .status,
+    ).toBe(429);
+    // Valid credentials keep working, so the owner can still revoke and administer.
+    expect((await w.alan.call('GET', '/me')).status).toBe(200);
+    expect((await w.eve.call('GET', '/me')).status).toBe(200);
+    // And their success does not reset the limit for the failing client.
+    expect((await s.call('GET', '/me', undefined, revoked)).status).toBe(429);
+  });
+
   it('ignores X-Forwarded-For unless the proxy is explicitly trusted', async () => {
     s = await startServer(undefined, undefined, { auth: 'required' });
     const bad = bearer('ycs_h_' + 'y'.repeat(43));

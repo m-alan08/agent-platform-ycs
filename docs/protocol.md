@@ -125,6 +125,11 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   file and an atomic rename. Before this, under the usual umask 022, the pilot database (credential
   hashes, messages, membership) and its backups were readable by every local user. Found by the
   local rehearsal of the messaging-only pilot runbook.
+- A blocked address (too many failed authentications) still serves requests that carry a valid
+  credential. Behind the pilot's local TLS proxy without forwarded-address trust, every client
+  shares 127.0.0.1, so before this one failing client (for example a revoked one that kept
+  retrying) locked every founder out for up to 10 minutes. Failing, anonymous and invite-acceptance
+  requests stay limited. The dashboard's event stream (ticket-based) is not exempt.
 
 ### 1.7.2 (security fixes, no wire change)
 
