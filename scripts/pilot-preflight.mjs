@@ -8,6 +8,7 @@
 //   ... --allow-loopback-http    local rehearsal only: accept http://127.0.0.1
 //
 // Exit status 0 only when every check passes. Stop the pilot on any failure.
+/* global AbortSignal */
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, resolve, sep } from 'node:path';
 import { execFileSync } from 'node:child_process';
