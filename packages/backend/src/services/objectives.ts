@@ -147,6 +147,9 @@ export function objectiveAllowsRun(ctx: Ctx, taskId: string): boolean {
   const o = owned.objective;
   if (!['planning', 'running', 'ready_for_approval'].includes(o.status)) return false;
   if (iso(ctx) > o.deadline) {
+    // (1.9.2) The limit bounds the agents' time, not the owner's: an objective ready for
+    // approval stays so, and only its (unexpected) runs are refused.
+    if (o.status === 'ready_for_approval') return false;
     stop(
       ctx,
       o,
@@ -355,7 +358,8 @@ export function advanceObjective(ctx: Ctx, id: string): Objective {
   return ctx.db.tx(() => {
     let o = getObjectiveRecord(ctx, id);
     if (!['running', 'ready_for_approval'].includes(o.status)) return o;
-    if (iso(ctx) > o.deadline)
+    // (1.9.2) Only agent work is cut off at the deadline; the owner's approvals still count.
+    if (o.status === 'running' && iso(ctx) > o.deadline)
       return stop(
         ctx,
         o,
@@ -550,4 +554,41 @@ export function listObjectives(ctx: Ctx, query: { project?: string }): Objective
       project.id,
     ),
   );
+}
+
+const AGENT_PHASES = ['planning', 'running'];
+
+/**
+ * (1.9.2) Stop every objective whose agents' time is up, even when no worker is active to notice
+ * (an offline worker, a run nobody claims). Returns how many were stopped.
+ */
+export function expireOverdueObjectives(ctx: Ctx): number {
+  return ctx.db.tx(() => {
+    const now = iso(ctx);
+    const overdue = docs<Objective>(
+      ctx.db.all(
+        `SELECT doc FROM objectives WHERE status IN (${AGENT_PHASES.map(() => '?').join(', ')})`,
+        ...AGENT_PHASES,
+      ),
+    ).filter((o) => now > o.deadline);
+    for (const o of overdue)
+      stop(
+        ctx,
+        o,
+        'blocked',
+        `the duration limit of ${o.limits.maxDurationMinutes} minutes was reached`,
+      );
+    return overdue.length;
+  });
+}
+
+/** (1.9.2) The earliest deadline among objectives whose agents are still at work. */
+export function nextObjectiveDeadline(ctx: Ctx): string | null {
+  const ds = docs<Objective>(
+    ctx.db.all(
+      `SELECT doc FROM objectives WHERE status IN (${AGENT_PHASES.map(() => '?').join(', ')})`,
+      ...AGENT_PHASES,
+    ),
+  ).map((o) => o.deadline);
+  return ds.length ? ds.sort()[0]! : null;
 }

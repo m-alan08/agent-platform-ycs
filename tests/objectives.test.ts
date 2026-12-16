@@ -17,6 +17,7 @@ import {
   setRepoAllowlistFileForTests,
 } from '../packages/client/src/runtime';
 import { bootstrap, ref, startServer } from '../packages/backend/test/helpers';
+import { expireOverdueObjectives } from '../packages/backend/src/services/objectives';
 
 const P = 'agent-platform-ycs';
 const REPO = 'agent-platform-ycs';
@@ -337,5 +338,74 @@ describe('objectives (1.9.0)', () => {
     // The owner can cancel; its runs stop.
     expect((await x.client.cancelObjective(obj.id, { as: x.human })).status).toBe('cancelled');
     expect((await x.runs()).find((r) => r.mode === 'plan')!.status).toBe('cancelled');
+  }, 60_000);
+});
+
+describe('objective deadlines (1.9.2)', () => {
+  it('the owner can still approve after the deadline: an objective ready for approval completes', async () => {
+    const x = await setup();
+    const obj = await x.create({ maxDurationMinutes: 10 });
+    await x.work(x.rev.id, x.plan([x.task({ key: 'a', scope: ['src/math.js'] })]));
+    await x.work(x.claude.id, { ok: { writeFile: { path: 'src/math.js', content: FIXED } } });
+    await x.work(x.rev.id, x.approve);
+    let d = await x.client.getObjective(obj.id);
+    expect(d.objective.status).toBe('ready_for_approval');
+    // The owner comes back long after the agents' time is up.
+    x.advance(3 * 60 * 60_000);
+    expect(expireOverdueObjectives(s.app.ctx)).toBe(0);
+    await x.client.approve({
+      as: x.human,
+      taskId: d.progress.tasks[0]!.taskId,
+      commit: d.progress.tasks[0]!.latestCommit!,
+    });
+    d = await x.client.getObjective(obj.id);
+    expect(d.objective.status).toBe('completed');
+    expect((await x.ownerMessages()).map((m) => m.subject)).not.toContain(
+      'Needs you: Arithmetic helpers',
+    );
+  }, 60_000);
+
+  it('an overdue objective stops even when no worker comes back: planning and running', async () => {
+    for (const phase of ['planning', 'running'] as const) {
+      const x = await setup();
+      const obj = await x.create({ maxDurationMinutes: 10 });
+      if (phase === 'running')
+        await x.work(x.rev.id, x.plan([x.task({ key: 'a', scope: ['src/math.js'] })]));
+      expect((await x.client.getObjective(obj.id)).objective.status).toBe(phase);
+      expect(expireOverdueObjectives(s.app.ctx), phase).toBe(0);
+      x.advance(11 * 60_000);
+      expect(expireOverdueObjectives(s.app.ctx), phase).toBe(1);
+      const d = await x.client.getObjective(obj.id);
+      expect(d.objective.status, phase).toBe('blocked');
+      expect(d.objective.statusReason, phase).toMatch(/duration limit of 10 minutes/);
+      // Nothing is left queued for a worker that comes back later.
+      const open = (await x.runs()).filter((r) =>
+        ['queued', 'running', 'awaiting_approval', 'paused'].includes(r.status),
+      );
+      expect(open, phase).toHaveLength(0);
+      expect((await x.ownerMessages()).at(-1)!.subject, phase).toBe(
+        'Needs you: Arithmetic helpers',
+      );
+      await s.close();
+      s.cleanup();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('after a restart, the backend stops an objective that went overdue while it was down', async () => {
+    const x = await setup();
+    const obj = await x.create({ maxDurationMinutes: 10 });
+    const first = s;
+    await first.close();
+    // Same database, 11 minutes later; no worker and no request touches the objective.
+    const later = Date.parse(obj.deadline) + 60_000;
+    s = await startServer(first.dbPath, () => new Date(later));
+    await new Promise((r) => setTimeout(r, 1600));
+    const row = s.app.db.get('SELECT status FROM objectives WHERE id = ?', obj.id) as {
+      status: string;
+    };
+    expect(row.status).toBe('blocked');
+    await s.close();
+    first.cleanup();
   }, 60_000);
 });

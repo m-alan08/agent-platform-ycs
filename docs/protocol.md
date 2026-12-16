@@ -125,6 +125,13 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   succeeding. Fixes Codex's 1.8.1 re-review probe (500 listed paths, a total of 1, a check of 1).
 - An autonomy-loop implement run that fails for good now blocks its task and tells the owner
   ("Needs you") instead of leaving the loop waiting silently.
+- Objective deadlines bound the agents' time, not the owner's. An objective that is
+  `ready_for_approval` is no longer blocked when the owner approves after the deadline; it
+  completes. Previously an approval after the deadline blocked it.
+- Overdue `planning` and `running` objectives stop at their deadline, with their open runs
+  cancelled and the owner told, even when no worker claims or heartbeats. This uses one backend
+  timer set for the earliest deadline, re-armed at startup, so an objective that went overdue
+  while the backend was down stops shortly after restart.
 
 ### 1.9.1 (additive: usage)
 

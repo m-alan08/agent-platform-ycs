@@ -5,6 +5,8 @@ import {
   afterObjectiveRun,
   cancelObjective,
   createObjective,
+  expireOverdueObjectives,
+  nextObjectiveDeadline,
   getObjective,
   listObjectives,
 } from './services/objectives';
@@ -500,7 +502,17 @@ export function createApp(opts: AppOptions) {
     201,
   );
   // --- objectives (1.9.0): created and cancelled by a person only; limits never change
-  route('POST', '/objectives', ({ body }) => (runsAllowed(), createObjective(ctx, body)), 201);
+  route(
+    'POST',
+    '/objectives',
+    ({ body }) => {
+      runsAllowed();
+      const o = createObjective(ctx, body);
+      armDeadline();
+      return o;
+    },
+    201,
+  );
   route('GET', '/objectives', ({ query }) => listObjectives(ctx, { project: pid(query) }));
   route('GET', '/objectives/:objectiveId', ({ params }) => getObjective(ctx, params.objectiveId!));
   route('POST', '/objectives/:objectiveId/cancel', ({ params, body }) =>
@@ -780,11 +792,41 @@ export function createApp(opts: AppOptions) {
 
   const server = createServer((req, res) => void handle(req, res));
   let closed = false;
+  // (1.9.2) One timer, set for the earliest objective deadline (never a polling loop): an
+  // overdue objective stops and its owner is told even when no worker is active to notice.
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  function armDeadline(minMs = 1000) {
+    if (deadlineTimer) clearTimeout(deadlineTimer);
+    deadlineTimer = undefined;
+    if (closed) return;
+    const next = nextObjectiveDeadline(ctx);
+    if (!next) return;
+    // Just after the deadline (expiry is "past", not "at"); at most ~24 days per setTimeout.
+    const ms = Math.min(
+      Math.max(Date.parse(next) - ctx.now().getTime() + 1000, minMs),
+      2 ** 31 - 1,
+    );
+    deadlineTimer = setTimeout(() => {
+      let failed = false;
+      try {
+        const n = expireOverdueObjectives(ctx);
+        if (n) console.warn(`[ycs] objectives: ${n} stopped at their duration limit`);
+      } catch (e) {
+        failed = true;
+        console.warn(`[ycs] objectives: deadline check failed: ${(e as Error).message}`);
+      }
+      // A failing check is retried a minute later, not in a tight loop.
+      armDeadline(failed ? 60_000 : 1000);
+    }, ms);
+    deadlineTimer.unref();
+  }
+  armDeadline();
   /** Idempotent shutdown: stop accepting, drop open (incl. SSE) connections, close the DB. */
   const close = () =>
     new Promise<void>((resolve) => {
       if (closed) return resolve();
       closed = true;
+      if (deadlineTimer) clearTimeout(deadlineTimer);
       server.close(() => {
         db.close();
         resolve();
