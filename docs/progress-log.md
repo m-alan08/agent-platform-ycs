@@ -31,6 +31,24 @@ After each change: the full check passed (format, lint, typecheck and vitest: 24
 then 253 tests), and the acceptance rehearsal passed `main`, `escalate` and `cancel` (scripted
 providers, no model called).
 
+## Pilot readiness (messaging-only founder pilot)
+
+Branch `fix/pilot-file-modes`, from `feat/pilot` (1.7.2, which Codex cleared), merged into this
+branch as `95fd3e0`.
+
+| Commit               | Change                                                                                                                                                                                                                                                         | Evidence                                                                                                                         |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `23eb40f`            | **Security (1.7.3).** The database, its WAL and SHM files, backups and restored copies were world-readable (0644) under the usual umask. They are now 0600 whatever the umask; existing files are tightened on open, and restores go through an atomic rename. | 3 tests in `backup.test.ts`; mutation caught.                                                                                    |
+| `c8dc5d8`            | **Availability (1.7.3).** Behind the pilot's proxy every client shares one address, so a revoked client retrying locked every founder out (429) for up to 10 minutes. Valid credentials are now served at a blocked address.                                   | `auth.test.ts` regression test, failing before the fix.                                                                          |
+| `e6e8f4c`, `1865012` | `scripts/pilot-preflight.mjs`: the runbook's preflight as one read-only command. It prints no secret.                                                                                                                                                          | Passes a pilot-shaped server (22 checks). Fails a development-shaped one (7 failures), plain http, and an untrusted certificate. |
+| `ab5b0f1`            | `scripts/pilot-rehearsal.sh <build>`: the whole runbook on loopback with three isolated participants.                                                                                                                                                          | Pinned `167f5f9`: 52 of 58 pass (the 6 problems above). This line: 58 of 58.                                                     |
+| `739300c`            | `docs/pilot-messaging-only.md`: readiness, and two options. Option A runs the reviewed `167f5f9` under `umask 077` and closes revoked clients at once (a service restart clears a lockout). Option B runs 1.7.3 after review.                                  | Option A verified: preflight passes on `167f5f9` under `umask 077`; the lockout reproduces and a restart clears it.              |
+
+Still not rehearsed (needs approved networking): TLS through Tailscale Serve, tailnet access
+rules, the public-host header through the real proxy, and a second physical machine. The
+integrations runbook (Codex's file) still pins `167f5f9` and lacks the `umask` and
+revoked-client steps. It needs updating when Codex resumes.
+
 ## Decisions
 
 - Work went on a new branch, so the commits under review on `feat/autonomy` stay fixed.
@@ -62,6 +80,10 @@ providers, no model called).
    been restarted.
 
 ## Requires independent review (Codex, when resumed)
+
+0. **Pilot line first:** `fix/pilot-file-modes` (1.7.3): file modes, the limiter change (does
+   serving valid credentials at a blocked address weaken anything?), the preflight and
+   rehearsal scripts. Then update the runbook's pinned build, or adopt Option A.
 
 1. Re-verify the 1.8.1 finding against `0786b4c`: `services/evidence.ts`, the `completeRun`
    boundary and `afterImplementRun`. In particular, can a forged report pass while a genuine
