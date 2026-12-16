@@ -24,7 +24,7 @@ import type { AddressInfo } from 'node:net';
 import { createApp } from '../../packages/backend/src';
 import { addMember, createWorkspace, issueCredential } from '../../packages/storage/src';
 import { newId, type ObjectiveDetail, type Run } from '../../packages/protocol/src';
-import { YcsClient } from '../../packages/client/src';
+import { YcsClient, stalledRuns } from '../../packages/client/src';
 import {
   ClaudeHeadlessExecutor,
   CodexExecExecutor,
@@ -439,6 +439,27 @@ function makeReporter(w: World, objectiveId: () => string | null) {
   };
 }
 
+/** Open runs that are not moving (no worker, a lapsed lease, a pause), printed when they change. */
+let lastStalls = '';
+async function reportStalls(w: World, d: ObjectiveDetail) {
+  const ids = new Set([d.objective.planningTaskId, ...d.progress.tasks.map((t) => t.taskId)]);
+  const runs = (await w.human.listRuns({ project: PROJECT }).catch(() => [])).filter((r) =>
+    ids.has(r.taskId),
+  );
+  const names = new Map([
+    [w.claude.id, 'Claude'],
+    [w.codex.id, 'Codex'],
+  ]);
+  const st = stalledRuns(runs, new Date(), {
+    unclaimedAfterMinutes: mode === 'live' ? 5 : 1,
+    name: (id) => names.get(id) ?? id,
+  });
+  const key = st.map((x) => `${x.runId}:${x.kind}`).join(',');
+  if (key === lastStalls) return;
+  lastStalls = key;
+  for (const x of st) log(`waiting: ${x.mode} ${x.runId}: ${x.why}`);
+}
+
 // --- approval of exact reviewed commits ----------------------------------------------------------
 
 /** The commit each task's approving review pinned, checked against the task's current commit. */
@@ -546,6 +567,7 @@ async function scenario(root: string, script: Script | 'live'): Promise<boolean>
       const d = await w.human.getObjective(obj.id).catch(() => null);
       if (!d) continue;
       status = d.objective.status;
+      await reportStalls(w, d);
       if (script === 'main' && !restarted && status === 'running' && d.progress.reviewed >= 1) {
         restarted = true;
         log('rehearsal: restarting the backend (same database) while work is in flight');

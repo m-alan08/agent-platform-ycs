@@ -27,6 +27,7 @@ import {
 } from './index';
 import { diagnose } from './diagnose';
 import { formatSummary } from './summary';
+import { stalledRuns } from './stalls';
 import { isTrustedServer, listTrustedServers, trustServer, untrustServer } from './node';
 import type { LocalSession, UserCredentials } from './session';
 import { parseTestOutput } from './cli-parse';
@@ -1626,7 +1627,20 @@ async function main() {
       if (!arg) fail('usage: ycs objective create|list|show|cancel');
       if (sub === 'show') {
         const d = await client.getObjective(arg);
-        return out(d, () => {
+        // (1.9.2) What open work is waiting for, derived from the runs (e.g. no worker running).
+        const live = ['planning', 'running', 'ready_for_approval'].includes(d.objective.status);
+        const ids = new Set([d.objective.planningTaskId, ...d.progress.tasks.map((t) => t.taskId)]);
+        const names = live ? await nameMap() : new Map<string, string>();
+        const waiting = live
+          ? stalledRuns(
+              (await client.listRuns({ project: d.objective.projectId })).filter((r) =>
+                ids.has(r.taskId),
+              ),
+              new Date(),
+              { name: (id) => names.get(id) ?? id },
+            )
+          : [];
+        return out({ ...d, waiting }, () => {
           const x = d.objective;
           console.log(
             `${x.id} [${x.status}] ${x.title}${x.statusReason ? `\n  ${x.statusReason}` : ''}`,
@@ -1638,6 +1652,8 @@ async function main() {
             console.log(
               `  - ${t.key} ${t.taskId} [${t.state}] ${t.title}${t.latestCommit ? ` @ ${t.latestCommit.slice(0, 10)}` : ''}${t.fixRounds ? `, ${t.fixRounds} fix round(s)` : ''}`,
             );
+          if (waiting.length) console.log('  Waiting:');
+          for (const w of waiting) console.log(`  ! ${w.mode} ${w.runId}: ${w.why}`);
         });
       }
       if (sub === 'cancel') {

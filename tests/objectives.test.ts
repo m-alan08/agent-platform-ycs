@@ -18,6 +18,7 @@ import {
 } from '../packages/client/src/runtime';
 import { bootstrap, ref, startServer } from '../packages/backend/test/helpers';
 import { expireOverdueObjectives } from '../packages/backend/src/services/objectives';
+import { stalledRuns } from '../packages/client/src/stalls';
 
 const P = 'agent-platform-ycs';
 const REPO = 'agent-platform-ycs';
@@ -407,5 +408,21 @@ describe('objective deadlines (1.9.2)', () => {
     expect(row.status).toBe('blocked');
     await s.close();
     first.cleanup();
+  }, 60_000);
+});
+
+describe('what an objective is waiting for (1.9.2, client-side)', () => {
+  it('real runs: an unclaimed plan run, then a lapsed lease', async () => {
+    const x = await setup();
+    const t0 = Date.parse('2026-12-14T09:00:00Z');
+    await x.create();
+    let st = stalledRuns(await x.runs(), new Date(t0 + 10 * 60_000));
+    expect(st).toMatchObject([{ mode: 'plan', kind: 'unclaimed', minutes: 10 }]);
+    // A worker claims it and then vanishes (no heartbeat, no completion).
+    await x.client.claimRun({ as: x.rev, workerId: 'gone', leaseSeconds: 30 });
+    expect(stalledRuns(await x.runs(), new Date(t0 + 10_000))).toEqual([]);
+    st = stalledRuns(await x.runs(), new Date(t0 + 3 * 60_000));
+    expect(st).toMatchObject([{ mode: 'plan', kind: 'lease_lapsed', minutes: 2 }]);
+    expect(st[0]!.why).toContain('(gone) stopped heartbeating');
   }, 60_000);
 });
