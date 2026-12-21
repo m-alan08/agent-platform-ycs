@@ -10,6 +10,41 @@ afterEach(async () => {
 const project = 'agent-platform-ycs';
 
 describe('task ownership fences managed runs', () => {
+  it.each(['queued', 'awaiting_approval'] as const)(
+    'fences an unclaimed %s run after transfer',
+    async (status) => {
+      s = await startServer();
+      const ids = await bootstrap(s);
+      const old = ref(ids.claude);
+      const next = ref(ids.codex);
+      const human = ref(ids.human);
+      const task = (
+        await s.call<{ id: string }>('POST', '/tasks', {
+          project,
+          as: human,
+          title: `Unclaimed ${status}`,
+          assignee: old,
+        })
+      ).data.id;
+      const run = await s.call<{ id: string; status: string }>('POST', '/runs', {
+        as: status === 'queued' ? human : next,
+        taskId: task,
+        agent: old,
+      });
+      expect(run.data.status).toBe(status);
+      expect(
+        (await s.call('POST', `/tasks/${task}/transfer`, { as: human, to: next, note: 'move' }))
+          .status,
+      ).toBe(200);
+      expect((await s.call<{ status: string }>('GET', `/runs/${run.data.id}`)).data.status).toBe(
+        'cancelled',
+      );
+      expect(
+        (await s.call('PATCH', `/tasks/${task}`, { as: old, state: 'in_progress' })).status,
+      ).toBe(403);
+    },
+  );
+
   it.each(['assign', 'unassign', 'transfer', 'handoff'] as const)(
     '%s revokes queued and running runs, but preserves terminal history',
     async (action) => {
@@ -110,10 +145,26 @@ describe('task ownership fences managed runs', () => {
       expect((await s.call('POST', '/runs/claim', { as: old, workerId: 'late' })).data).toEqual({
         run: null,
       });
-      expect(
-        (await s.call('PATCH', `/tasks/${task}`, { as: old, state: 'in_progress', via: 'worker' }))
-          .status,
-      ).toBe(403);
+      for (const via of [undefined, 'api', 'cli', 'worker']) {
+        expect(
+          (
+            await s.call('PATCH', `/tasks/${task}`, {
+              as: old,
+              state: 'in_progress',
+              ...(via ? { via } : {}),
+            })
+          ).status,
+        ).toBe(403);
+      }
+      if (action !== 'unassign') {
+        // The new owner and the human coordinator still have their ordinary API path.
+        expect(
+          (await s.call('PATCH', `/tasks/${task}`, { as: next, state: 'in_progress' })).status,
+        ).toBe(200);
+        expect(
+          (await s.call('PATCH', `/tasks/${task}`, { as: human, state: 'blocked' })).status,
+        ).toBe(200);
+      }
     },
   );
 
@@ -167,6 +218,11 @@ describe('task ownership fences managed runs', () => {
     expect(
       (await s.call('POST', `/tasks/${task}/assign`, { as: old, assignee: outsider })).status,
     ).toBe(200);
+    // An interactive creator with no managed execution retains the existing API assertion path.
+    expect(
+      (await s.call('PATCH', `/tasks/${task}`, { as: old, state: 'in_progress', via: 'api' }))
+        .status,
+    ).toBe(200);
   });
 
   it('serializes a competing claim and state update with transfer', async () => {
@@ -193,7 +249,7 @@ describe('task ownership fences managed runs', () => {
         workerId: 'racing-worker',
         leaseSeconds: 60,
       }),
-      s.call('PATCH', `/tasks/${task}`, { as: old, state: 'in_progress', via: 'worker' }),
+      s.call('PATCH', `/tasks/${task}`, { as: old, state: 'in_progress' }),
     ]);
     expect(transfer.status).toBe(200);
     expect([200, 403]).toContain(update.status);
@@ -207,6 +263,86 @@ describe('task ownership fences managed runs', () => {
     expect((await s.call<{ status: string }>('GET', `/runs/${run.id}`)).data.status).toBe(
       'cancelled',
     );
+    expect(
+      (await s.call('PATCH', `/tasks/${task}`, { as: old, state: 'in_progress' })).status,
+    ).toBe(403);
+  });
+
+  it('leaves a former assignee review run usable after transfer', async () => {
+    s = await startServer();
+    const ids = await bootstrap(s);
+    const old = ref(ids.claude);
+    const next = ref(ids.codex);
+    const human = ref(ids.human);
+    const task = (
+      await s.call<{ id: string }>('POST', '/tasks', {
+        project,
+        as: human,
+        title: 'Independent review continues',
+        assignee: old,
+      })
+    ).data.id;
+    const review = await s.call<{ id: string }>('POST', '/reviews', {
+      project,
+      as: human,
+      taskId: task,
+      implementer: next,
+      reviewer: old,
+      repository: project,
+      commit: 'a'.repeat(40),
+      requirements: 'Read the pinned implementation',
+    });
+    expect(review.status).toBe(201);
+    const requested = await s.call<{ id: string }>('POST', '/runs', {
+      as: human,
+      taskId: task,
+      agent: old,
+      mode: 'review',
+      workspace: { repository: project, commit: 'a'.repeat(40), reviewRequestId: review.data.id },
+    });
+    expect(requested.status).toBe(201);
+    const runs = (
+      await s.call<Array<{ id: string; mode: string; status: string }>>(
+        'GET',
+        `/runs?project=${project}`,
+      )
+    ).data;
+    const reviewRun = runs.find((r) => r.mode === 'review');
+    expect(reviewRun?.status).toBe('queued');
+    const claimed = (
+      await s.call<{ run: { id: string; lease: { token: string } } }>('POST', '/runs/claim', {
+        as: old,
+        workerId: 'reviewer',
+        leaseSeconds: 60,
+      })
+    ).data.run;
+    expect(claimed.id).toBe(reviewRun?.id);
+    expect(
+      (await s.call('POST', `/tasks/${task}/transfer`, { as: human, to: next, note: 'handover' }))
+        .status,
+    ).toBe(200);
+    expect((await s.call<{ status: string }>('GET', `/runs/${claimed.id}`)).data.status).toBe(
+      'running',
+    );
+    expect(
+      (
+        await s.call('POST', `/runs/${claimed.id}/heartbeat`, {
+          as: old,
+          leaseToken: claimed.lease.token,
+          leaseSeconds: 60,
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await s.call('POST', `/reviews/${review.data.id}/results`, {
+          as: old,
+          verdict: 'approve',
+          summary: 'Reviewed the pinned commit',
+        })
+      ).status,
+    ).toBe(201);
+    // Review-only participation does not turn a normal agent API assertion into worker authority.
     expect(
       (await s.call('PATCH', `/tasks/${task}`, { as: old, state: 'in_progress', via: 'worker' }))
         .status,

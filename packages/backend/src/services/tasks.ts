@@ -338,13 +338,20 @@ export function updateTask(ctx: Ctx, id: string, input: unknown): Task {
   return ctx.db.tx(() => {
     assertActor(ctx, req.as);
     let task = getTaskRecord(ctx, id);
-    if (
-      req.via === 'worker' &&
-      req.as.kind === 'agent' &&
-      req.state &&
-      !sameActor(task.assignee, req.as)
-    )
-      throw forbidden('a worker can change only its assigned task state');
+    if (req.as.kind === 'agent' && req.state && !sameActor(task.assignee, req.as)) {
+      // A worker and an interactive session use the same agent credential; `via` is caller data.
+      // Fence a former managed task agent independently of that label, even if its run was not
+      // claimed yet. Review runs are separate requests about a commit and do not affect task
+      // execution ownership.
+      const executed = ctx.db.get<{ present: number }>(
+        `SELECT 1 AS present FROM runs WHERE task_id = ? AND agent_id = ?
+         AND COALESCE(json_extract(doc, '$.mode'), 'task') != 'review' LIMIT 1`,
+        task.id,
+        req.as.id,
+      );
+      if (req.via === 'worker' || executed)
+        throw forbidden('a former managed task agent cannot change state after ownership changes');
+    }
     assertNoSecrets({
       title: req.title,
       description: req.description,

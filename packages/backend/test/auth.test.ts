@@ -19,10 +19,11 @@ const now = () => new Date().toISOString();
 const bearer = (t: string) => ({ Authorization: `Bearer ${t}` });
 
 /** Workspace "acme" with owner alan; separate workspace "other" with owner eve. */
-async function world() {
+async function world(managedRuns: 'on' | 'off' = 'off') {
   s = await startServer(undefined, undefined, {
     auth: 'required',
     publicHosts: ['ycs.example.ts.net'],
+    managedRuns,
   });
   const db = s.app.db;
   const mk = (slug: string, handle: string) =>
@@ -63,6 +64,73 @@ const register = (key: string, handle: string, project = 'core') => ({
 });
 
 describe('shared server authentication', () => {
+  it('binds stale task-runner updates to the agent credential regardless of via', async () => {
+    const w = await world('on');
+    await w.alan.call('POST', '/projects', { slug: 'core', name: 'Core' });
+    const old = (
+      await w.alan.call<{ agent: { id: string }; credential: { token: string } }>(
+        'POST',
+        '/agents/register',
+        register('alan:former', 'alan'),
+      )
+    ).data;
+    const next = (
+      await w.alan.call<{ agent: { id: string }; credential: { token: string } }>(
+        'POST',
+        '/agents/register',
+        register('alan:next', 'alan'),
+      )
+    ).data;
+    const A = { kind: 'agent', id: old.agent.id };
+    const B = { kind: 'agent', id: next.agent.id };
+    const human = { kind: 'human', id: w.alan.devId };
+    const task = (
+      await w.alan.call<{ id: string }>('POST', '/tasks', {
+        project: 'core',
+        as: human,
+        title: 'Credited task',
+        assignee: A,
+      })
+    ).data.id;
+    expect(
+      (
+        await w.alan.call('POST', '/runs', {
+          as: human,
+          taskId: task,
+          agent: A,
+        })
+      ).status,
+    ).toBe(201);
+    expect(
+      (await w.alan.call('POST', `/tasks/${task}/assign`, { as: human, assignee: B })).status,
+    ).toBe(200);
+    const former = w.as(old.credential.token);
+    for (const via of [undefined, 'api', 'cli', 'worker']) {
+      expect(
+        (
+          await former.call('PATCH', `/tasks/${task}`, {
+            as: A,
+            state: 'in_progress',
+            ...(via ? { via } : {}),
+          })
+        ).status,
+      ).toBe(403);
+    }
+    expect(
+      (await former.call('PATCH', `/tasks/${task}`, { as: B, state: 'in_progress' })).status,
+    ).toBe(403);
+    expect(
+      (await w.alan.call('PATCH', `/tasks/${task}`, { as: human, state: 'in_progress' })).status,
+    ).toBe(200);
+    expect(
+      (
+        await w
+          .as(next.credential.token)
+          .call('PATCH', `/tasks/${task}`, { as: B, state: 'blocked' })
+      ).status,
+    ).toBe(200);
+  });
+
   it('fails closed: no or bad credentials get 401; health stays public without dbPath', async () => {
     await world();
     expect((await s.call('GET', '/agents')).status).toBe(401);
