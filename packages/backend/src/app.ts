@@ -569,7 +569,20 @@ export function createApp(opts: AppOptions) {
     '/runs/:runId/approve',
     ({ params, body }) => (runsAllowed(), approveRun(ctx, params.runId!, body)),
   );
-  route('POST', '/runs/:runId/cancel', ({ params, body }) => cancelRun(ctx, params.runId!, body));
+  route('POST', '/runs/:runId/cancel', ({ params, body }) => {
+    const run = cancelRun(ctx, params.runId!, body);
+    // (1.9.3) A run that was not running is cancelled now: its objective takes its next step
+    // (start the next ready task, or stop when nothing can continue). A running run only gets a
+    // cancel request; its worker's result reaches the objective through /complete.
+    if (runsOn && run.status === 'cancelled')
+      try {
+        afterObjectiveRun(ctx, getRunRecord(ctx, run.id));
+      } catch (e) {
+        if (!(e instanceof AppError)) throw e;
+        console.warn(`[ycs] objective: ${e.message}`);
+      }
+    return run;
+  });
   route(
     'POST',
     '/runs/:runId/resume',

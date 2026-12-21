@@ -407,6 +407,86 @@ describe('ownership changes inside an objective: other work continues (1.9.3)', 
   }, 60_000);
 });
 
+describe('cancelling an objective run directly (1.9.3)', () => {
+  const needsYou = async (x: Awaited<ReturnType<typeof setup>>) =>
+    (await x.ownerMessages()).filter((m) => m.subject === 'Needs you: Arithmetic helpers').length;
+
+  it('a cancelled queued run with nothing else to do stops the objective once, and says so', async () => {
+    const x = await setup();
+    const obj = await x.create();
+    await x.work(x.rev.id, x.plan([x.task({ key: 'a', scope: ['src/math.js'] })]));
+    const [impl] = (await x.runs()).filter((r) => r.mode === 'implement');
+    // Someone who may not cancel it changes nothing, objective included.
+    const refused = await s.call('POST', `/runs/${impl!.id}/cancel`, { as: x.codex });
+    expect(refused.status).toBe(403);
+    expect((await x.client.getObjective(obj.id)).objective.status).toBe('running');
+    expect((await x.client.cancelRun(impl!.id, { as: x.human })).status).toBe('cancelled');
+    const d = await x.client.getObjective(obj.id);
+    expect(d.objective.status).toBe('blocked');
+    expect(d.objective.statusReason).toMatch(/no task can continue/);
+    expect(await needsYou(x)).toBe(1);
+    // Cancelling again is refused before anything else happens: no second notice.
+    const again = await s.call('POST', `/runs/${impl!.id}/cancel`, { as: x.human });
+    expect(again.status).toBe(400);
+    expect(await needsYou(x)).toBe(1);
+  }, 60_000);
+
+  it('a cancelled queued run lets the next runnable task start instead of stopping early', async () => {
+    const x = await setup();
+    const obj = await x.create({ maxConcurrentRuns: 1 });
+    await x.work(
+      x.rev.id,
+      x.plan([
+        x.task({ key: 'a', scope: ['src/a.js'] }),
+        x.task({ key: 'b', scope: ['src/b.js'] }),
+      ]),
+    );
+    const first = (await x.runs()).filter((r) => r.mode === 'implement');
+    expect(first).toHaveLength(1); // b waits for the concurrency limit
+    await x.client.cancelRun(first[0]!.id, { as: x.human });
+    const impl = (await x.runs()).filter((r) => r.mode === 'implement');
+    expect(impl).toHaveLength(2);
+    const next = impl.find((r) => r.id !== first[0]!.id)!;
+    expect(next.status).toBe('queued');
+    expect(next.taskId).not.toBe(first[0]!.taskId);
+    expect((await x.client.getObjective(obj.id)).objective.status).toBe('running');
+    expect(await needsYou(x)).toBe(0);
+  }, 60_000);
+
+  it('a cancel request for a running run does not stop the objective until the worker reports', async () => {
+    const x = await setup();
+    const obj = await x.create();
+    await x.work(x.rev.id, x.plan([x.task({ key: 'a', scope: ['src/math.js'] })]));
+    const claimed = (
+      await s.call<{ run: { id: string; lease: { token: string } } }>('POST', '/runs/claim', {
+        as: x.claude,
+        workerId: 'w',
+        leaseSeconds: 60,
+      })
+    ).data.run;
+    expect((await x.client.cancelRun(claimed.id, { as: x.human })).status).toBe('running');
+    expect((await x.client.getObjective(obj.id)).objective.status).toBe('running');
+    await s.call('POST', `/runs/${claimed.id}/complete`, {
+      as: x.claude,
+      leaseToken: claimed.lease.token,
+      outcome: 'cancelled',
+    });
+    expect((await x.client.getObjective(obj.id)).objective.status).toBe('blocked');
+    expect(await needsYou(x)).toBe(1);
+  }, 60_000);
+
+  it('cancelling the queued planning run stops the objective', async () => {
+    const x = await setup();
+    const obj = await x.create();
+    const [planRun] = (await x.runs()).filter((r) => r.mode === 'plan');
+    expect(planRun!.status).toBe('queued');
+    await x.client.cancelRun(planRun!.id, { as: x.human });
+    const d = await x.client.getObjective(obj.id);
+    expect(d.objective.status).toBe('blocked');
+    expect(d.objective.statusReason).toMatch(/planning run cancelled/);
+  }, 60_000);
+});
+
 describe('objective deadlines (1.9.2)', () => {
   it('the owner can still approve after the deadline: an objective ready for approval completes', async () => {
     const x = await setup();
