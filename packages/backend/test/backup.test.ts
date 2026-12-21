@@ -1,5 +1,15 @@
-import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
-import { Db } from '@ycs/storage';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { Db, MIGRATIONS } from '@ycs/storage';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -104,5 +114,87 @@ describe('database files are private (0600) whatever the umask', () => {
     const out = join(dir, 'b.sqlite');
     expect(() => createBackup(join(dir, 'missing.sqlite'), out)).toThrow();
     expect(existsSync(out)).toBe(false);
+  });
+});
+
+describe('verification and restore refuse what this build cannot use', () => {
+  const made = () => {
+    dir = mkdtempSync(join(tmpdir(), 'ycs-verify-'));
+    const db = join(dir, 'ycs.sqlite');
+    const d = new Db(db);
+    d.run("INSERT INTO developers (id, handle, doc) VALUES ('dev_1', 'alan', '{}')");
+    d.close();
+    return db;
+  };
+  const raw = (file: string, sql: string) => {
+    const d = new DatabaseSync(file);
+    d.exec(sql);
+    d.close();
+  };
+
+  it('a healthy database is ok, with counts for the tables a pilot depends on', () => {
+    const info = inspect(made());
+    expect(info).toMatchObject({ ok: true, problems: [], integrity: 'ok' });
+    expect(info.counts.credentials).toBe(0);
+    expect(info.counts.workspace_members).toBe(0);
+  });
+
+  it('a file that is not a YCS database is refused, and the database is left in place', () => {
+    const db = made();
+    const other = join(dir, 'other.sqlite');
+    raw(other, 'CREATE TABLE notes (x TEXT)');
+    expect(inspect(other)).toMatchObject({ ok: false });
+    expect(inspect(other).problems.join()).toMatch(/not a YCS database/);
+    expect(() => restoreBackup(db, other)).toThrow(/refusing to restore/);
+    expect(inspect(db).ok).toBe(true);
+    expect(readdirSync(dir).filter((f) => /pre-restore|restoring/.test(f))).toEqual([]);
+  });
+
+  it('a backup from a newer build is refused, and so is opening it', () => {
+    const db = made();
+    const newer = join(dir, 'newer.sqlite');
+    createBackup(db, newer);
+    raw(newer, `PRAGMA user_version = ${MIGRATIONS.length + 1}`);
+    expect(inspect(newer).problems.join()).toMatch(/newer than this build/);
+    expect(() => restoreBackup(db, newer)).toThrow(/refusing to restore/);
+    expect(() => new Db(newer)).toThrow(/newer than this build/);
+  });
+
+  it('a backup missing tables its schema should have is refused', () => {
+    const db = made();
+    const cut = join(dir, 'cut.sqlite');
+    createBackup(db, cut);
+    raw(cut, 'DROP TABLE credentials');
+    expect(inspect(cut).problems.join()).toMatch(/missing tables .*credentials/);
+    expect(() => restoreBackup(db, cut)).toThrow(/refusing to restore/);
+  });
+
+  it('an older schema is fine: the server migrates it on start', () => {
+    dir = mkdtempSync(join(tmpdir(), 'ycs-verify-'));
+    const old = join(dir, 'old.sqlite');
+    const d = new DatabaseSync(old);
+    d.exec(MIGRATIONS[0]!);
+    d.exec('PRAGMA user_version = 1');
+    d.close();
+    expect(inspect(old)).toMatchObject({ ok: true, schema: 1 });
+    expect(inspect(old).counts.credentials).toBe(-1);
+  });
+
+  it('restoring the database onto itself is refused instead of losing it', () => {
+    const db = made();
+    expect(() => restoreBackup(db, db)).toThrow(/database itself/);
+    expect(inspect(db).ok).toBe(true);
+  });
+
+  it('a copy that fails leaves the current database where it was', () => {
+    const db = made();
+    const snap = join(dir, 'snap.sqlite');
+    createBackup(db, snap);
+    // A leftover directory where the temporary copy goes makes the copy fail.
+    mkdirSync(`${db}.restoring`);
+    writeFileSync(join(`${db}.restoring`, 'x'), '');
+    expect(() => restoreBackup(db, snap)).toThrow();
+    expect(inspect(db).ok).toBe(true);
+    expect(readdirSync(dir).filter((f) => f.includes('pre-restore'))).toEqual([]);
   });
 });
