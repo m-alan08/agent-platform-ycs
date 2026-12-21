@@ -2,19 +2,11 @@ import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { DEFAULT_API_URL, YcsClient } from '@ycs/client';
 import { agentCredential } from '@ycs/client/node';
+import { failureLabel, type HookStage } from './diagnostic';
 import { handleHook, type HookConfig, type HookInput } from './hook';
 import { hookOutput } from './output';
 
-type Stage = 'input' | 'credential' | 'config' | 'git' | 'backend';
-let stage: Stage = 'input';
-
-/** Fixed labels only: hook stderr must not echo credentials, URLs, or provider input. */
-function failureLabel(error: unknown): string {
-  const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
-  const safeCode =
-    typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,30}$/.test(code) ? ` code=${code}` : '';
-  return `stage=${stage} type=${error instanceof Error ? error.name : 'unknown'}${safeCode}`;
-}
+let stage: HookStage = 'input';
 
 async function main(): Promise<void> {
   const text = await new Promise<string>((resolve, reject) => {
@@ -82,5 +74,5 @@ async function main(): Promise<void> {
 
 main().catch((error: unknown) => {
   // Hook failures never block the coding agent. Do not echo input or API details.
-  console.error(`YCS hook unavailable: ${failureLabel(error)}`);
+  console.error(`YCS hook unavailable: ${failureLabel(error, stage)}`);
 });

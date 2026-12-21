@@ -52,6 +52,17 @@ the collector exited with status 0 but emitted no reminder and logged
 remaining failure is inside the collector's Codex execution context and has
 not been narrowed further.
 
+A later local fixture ran the actual collector entry point from a disposable
+Git repository with a Codex-shaped `UserPromptSubmit` payload, an authenticated
+loopback backend, a synthetic agent credential and one queued message. It
+registered a session and emitted the reminder. This does not reproduce the
+interactive Codex failure or prove model-visible delivery in that environment.
+The same fixture with a revoked credential reproduced a diagnostic gap: the
+collector printed only `stage=backend type=YcsApiError`. It now reports the
+fixed, non-secret category `status=401 code=unauthorized`; error messages,
+tokens, URLs and prompt data remain excluded. A fresh genuine session would
+still be needed to identify the original `type=Error` failure.
+
 For a supported cooperative fallback, add project-scoped `AGENTS.md`
 instructions asking the agent to use the YCS MCP inbox at the start of work,
 before taking overlapping scope, and before handoff. Ask it to acknowledge
