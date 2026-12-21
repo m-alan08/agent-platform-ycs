@@ -348,4 +348,203 @@ describe('task ownership fences managed runs', () => {
         .status,
     ).toBe(403);
   });
+
+  it('a reviewer-only agent keeps its ordinary interactive state path; worker-labelled is fenced', async () => {
+    s = await startServer();
+    const ids = await bootstrap(s);
+    const owner = ref(ids.codex);
+    const reviewer = ref(ids.claude);
+    const human = ref(ids.human);
+    const task = (
+      await s.call<{ id: string }>('POST', '/tasks', {
+        project,
+        as: human,
+        title: 'Reviewed by a non-assignee',
+        assignee: owner,
+      })
+    ).data.id;
+    const review = await s.call<{ id: string }>('POST', '/reviews', {
+      project,
+      as: human,
+      taskId: task,
+      implementer: owner,
+      reviewer,
+      repository: project,
+      commit: 'b'.repeat(40),
+      requirements: 'Read the pinned implementation',
+    });
+    expect(review.status).toBe(201);
+    expect(
+      (
+        await s.call('POST', '/runs', {
+          as: human,
+          taskId: task,
+          agent: reviewer,
+          mode: 'review',
+          workspace: {
+            repository: project,
+            commit: 'b'.repeat(40),
+            reviewRequestId: review.data.id,
+          },
+        })
+      ).status,
+    ).toBe(201);
+    // Only a review run exists for the reviewer: it was never a managed task agent here.
+    expect(
+      (await s.call('PATCH', `/tasks/${task}`, { as: reviewer, state: 'in_progress' })).status,
+    ).toBe(200);
+    // A request labelled as coming from a worker is still refused for a non-assignee.
+    expect(
+      (await s.call('PATCH', `/tasks/${task}`, { as: reviewer, state: 'blocked', via: 'worker' }))
+        .status,
+    ).toBe(403);
+    const detail = (await s.call<{ task: { state: string } }>('GET', `/tasks/${task}`)).data;
+    expect(detail.task.state).toBe('in_progress');
+  });
+
+  it('the creating agent may assign and reassign its task; reassignment revokes the previous agent', async () => {
+    s = await startServer();
+    const ids = await bootstrap(s);
+    const creator = ref(ids.claude);
+    const other = ref(ids.codex);
+    const human = ref(ids.human);
+    const task = (
+      await s.call<{ id: string }>('POST', '/tasks', { project, as: creator, title: 'Agent-made' })
+    ).data.id;
+    // A non-creator, non-owner agent may not assign an unassigned task (compatibility change).
+    expect(
+      (await s.call('POST', `/tasks/${task}/assign`, { as: other, assignee: other })).status,
+    ).toBe(403);
+    expect(
+      (await s.call('POST', `/tasks/${task}/assign`, { as: creator, assignee: other })).status,
+    ).toBe(200);
+    const run = (
+      await s.call<{ id: string; status: string }>('POST', '/runs', {
+        as: human,
+        taskId: task,
+        agent: other,
+      })
+    ).data;
+    expect(run.status).toBe('queued');
+    expect(
+      (await s.call('POST', `/tasks/${task}/assign`, { as: creator, assignee: creator })).status,
+    ).toBe(200);
+    expect((await s.call<{ status: string }>('GET', `/runs/${run.id}`)).data.status).toBe(
+      'cancelled',
+    );
+    const detail = (await s.call<{ task: { assignee: { id: string } } }>('GET', `/tasks/${task}`))
+      .data;
+    expect(detail.task.assignee.id).toBe(creator.id);
+  });
+
+  it('revokes a paused run on transfer; it can be neither resumed nor claimed', async () => {
+    s = await startServer();
+    const ids = await bootstrap(s);
+    const old = ref(ids.claude);
+    const next = ref(ids.codex);
+    const human = ref(ids.human);
+    const task = (
+      await s.call<{ id: string }>('POST', '/tasks', {
+        project,
+        as: human,
+        title: 'Paused for a usage limit',
+        assignee: old,
+      })
+    ).data.id;
+    const run = (
+      await s.call<{ id: string }>('POST', '/runs', { as: human, taskId: task, agent: old })
+    ).data;
+    const claimed = (
+      await s.call<{ run: { id: string; lease: { token: string } } }>('POST', '/runs/claim', {
+        as: old,
+        workerId: 'limited',
+        leaseSeconds: 60,
+      })
+    ).data.run;
+    expect(claimed.id).toBe(run.id);
+    const paused = await s.call<{ status: string }>('POST', `/runs/${run.id}/complete`, {
+      as: old,
+      leaseToken: claimed.lease.token,
+      outcome: 'failed',
+      errorKind: 'usage_limit',
+      message: 'usage limit reached',
+      retryAfterSeconds: 1,
+    });
+    expect(paused.data.status).toBe('paused');
+    expect(
+      (await s.call('POST', `/tasks/${task}/transfer`, { as: human, to: next, note: 'move' }))
+        .status,
+    ).toBe(200);
+    const after = (await s.call<{ status: string; history: unknown[] }>('GET', `/runs/${run.id}`))
+      .data;
+    expect(after.status).toBe('cancelled');
+    expect(after.history.at(-1)).toMatchObject({ to: 'cancelled' });
+    expect((await s.call('POST', `/runs/${run.id}/resume`, { as: human })).status).toBe(400);
+    await new Promise((r) => setTimeout(r, 1100)); // past the usage-limit reset time
+    expect((await s.call('POST', '/runs/claim', { as: old, workerId: 'late' })).data).toEqual({
+      run: null,
+    });
+  });
+
+  it('documents current behaviour: evidence from a former assignee is still accepted', async () => {
+    // Not an endorsement. The ownership fence covers runs and task state only; evidence, messages
+    // and other task edits are unchanged from before. A revoked worker stops at its next lease
+    // check, but a write already in flight, or a direct API call, is accepted and an "observed"
+    // test run counts in the task's verification summary. Tighten this here when it is fenced.
+    s = await startServer();
+    const ids = await bootstrap(s);
+    const old = ref(ids.claude);
+    const next = ref(ids.codex);
+    const human = ref(ids.human);
+    const task = (
+      await s.call<{ id: string }>('POST', '/tasks', {
+        project,
+        as: human,
+        title: 'Evidence after revocation',
+        assignee: old,
+      })
+    ).data.id;
+    const run = (
+      await s.call<{ id: string }>('POST', '/runs', { as: human, taskId: task, agent: old })
+    ).data;
+    await s.call('POST', '/runs/claim', { as: old, workerId: 'old', leaseSeconds: 60 });
+    expect(
+      (await s.call('POST', `/tasks/${task}/transfer`, { as: human, to: next, note: 'move' }))
+        .status,
+    ).toBe(200);
+    expect((await s.call<{ status: string }>('GET', `/runs/${run.id}`)).data.status).toBe(
+      'cancelled',
+    );
+    const ev = await s.call<{ provenance: { source: string; reportedBy: { id: string } } }>(
+      'POST',
+      '/evidence',
+      {
+        project,
+        as: old,
+        taskId: task,
+        kind: 'test_run',
+        ref: `run:${run.id}`,
+        summary: 'tests passed after revocation',
+        test: {
+          command: 'node --test',
+          passed: 1,
+          failed: 0,
+          skipped: 0,
+          exitCode: 0,
+          durationMs: 1,
+        },
+        source: 'observed',
+        via: 'worker',
+      },
+    );
+    expect(ev.status).toBe(201);
+    expect(ev.data.provenance).toMatchObject({ source: 'observed', reportedBy: { id: old.id } });
+    const detail = (
+      await s.call<{ task: { verification: { latestObservedTest: string | null } } }>(
+        'GET',
+        `/tasks/${task}`,
+      )
+    ).data;
+    expect(detail.task.verification.latestObservedTest).toBe('passed');
+  });
 });

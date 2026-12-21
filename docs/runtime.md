@@ -48,9 +48,8 @@ awaiting_approval ───────────► queued ──────
   assignee's open task executions and revokes their leases in the same transaction. Terminal runs
   keep their history; review runs continue under their separate review request. An agent with any
   prior managed task run, including one that was never claimed, cannot change that task's state
-  after ownership moves, regardless of the `via` label
-  on the request. Human updates and ordinary agent assertions without a prior task execution keep
-  their existing behavior.
+  after ownership moves, regardless of the `via` label on the request. Human updates and ordinary
+  agent assertions without a prior task execution keep their existing behavior.
 - **Heartbeat.** The worker extends the lease every third of its length (default lease 120 s) and
   learns whether cancellation was requested.
 - **Checkpoint.** The provider's session id (`claude --resume`, `codex exec resume`) and a step note.

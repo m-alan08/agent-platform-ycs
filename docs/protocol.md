@@ -103,6 +103,8 @@ separately in `task.verification` (including whether it is outdated or unpinned)
 collapse claims into proof.
 
 Assignment is a structured request. It never grants permission for privileged actions.
+Only a human, the current assignee or the task's creator may assign, reassign or unassign a task
+(1.9.3). A change of owner revokes the former agent's open task runs; see the 1.9.3 changelog.
 
 ## Activity events
 
@@ -116,6 +118,33 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 (`type`, `projectId`, `entityId`, `at`). Clients refetch the entity. A `: ping` comment every 15s.
 
 ## Changelog
+
+### 1.9.3 (server behaviour; no schema change; one intentional compatibility change)
+
+Task ownership fences managed runs (`codex/task-lifecycle-fencing`).
+
+- **Compatibility change: who may assign.** `POST /tasks/:id/assign` (also used by the CLI, the
+  MCP `ycs_assign_task` tool and `POST /handoffs` with `reassign: true`) is now refused with
+  `403 forbidden` unless the caller is a human, the task's current assignee or the task's
+  creator. Before, any agent could assign or unassign any task, including assigning an
+  unassigned task to itself. Agents that picked up work that way must now be assigned by a
+  human or by the task's creator or owner. A refused reassigning handoff stores nothing.
+  `POST /tasks/:id/transfer` already had this rule and is unchanged.
+- **Ownership changes revoke the former agent's runs.** Reassigning, unassigning or transferring
+  a task (including a reassigning handoff) cancels the former agent assignee's open `task`,
+  `plan` and `implement` runs (`awaiting_approval`, `queued`, `running` or `paused`) in the same
+  transaction and removes their leases. That worker's next heartbeat or result gets
+  `409 lease_lost`. A revoked run cannot be approved, resumed or claimed. Terminal runs keep
+  their history. `review` runs continue, because they belong to their review request.
+  Reassigning to the same agent changes nothing.
+- **Former managed agents cannot change task state.** `PATCH /tasks/:id` with `state`, from an
+  agent that is not the current assignee, is refused with `403 forbidden` when the agent has any
+  earlier non-review run of that task (claimed or not), whatever `via` says, or when the request
+  says `via: "worker"`. Other agents' interactive requests (no earlier task run, `via` other than
+  `worker`), including a reviewer that only has review runs, behave as before.
+- **Unchanged (known limit):** a former assignee can still record evidence (including
+  `observed` test runs, which count in `task.verification`), send messages and edit other task
+  fields. The tests pin this behaviour so that tightening it later is deliberate.
 
 ### 1.9.2 (server behaviour; no schema change)
 
