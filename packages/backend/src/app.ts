@@ -411,19 +411,46 @@ export function createApp(opts: AppOptions) {
   route('POST', '/tasks/:taskId/claim/coordinate', ({ params, body }) =>
     coordinateClaim(ctx, params.taskId!, body),
   );
-  route('POST', '/tasks/:taskId/transfer', ({ params, body }) =>
-    transferTask(ctx, params.taskId!, body),
-  );
+  /**
+   * (1.9.3) A change of owner revokes the former agent's runs. An objective re-evaluates its
+   * tasks then, so it stops visibly ("Needs you") when nothing can continue instead of waiting
+   * for its deadline.
+   */
+  const afterOwnershipChange = (taskId: string) => {
+    if (!runsOn) return;
+    try {
+      advanceForTask(ctx, taskId);
+    } catch (e) {
+      if (!(e instanceof AppError)) throw e;
+      console.warn(`[ycs] objective: ${e.message}`);
+    }
+  };
+  route('POST', '/tasks/:taskId/transfer', ({ params, body }) => {
+    const task = transferTask(ctx, params.taskId!, body);
+    afterOwnershipChange(task.id);
+    return task;
+  });
   route('POST', '/tasks/:taskId/claim/release', ({ params, body }) =>
     releaseClaim(ctx, params.taskId!, body),
   );
   route('GET', '/tasks/:taskId', ({ params }) => getTaskDetail(ctx, params.taskId!));
   route('PATCH', '/tasks/:taskId', ({ params, body }) => updateTask(ctx, params.taskId!, body));
-  route('POST', '/tasks/:taskId/assign', ({ params, body }) =>
-    assignTask(ctx, params.taskId!, body),
-  );
+  route('POST', '/tasks/:taskId/assign', ({ params, body }) => {
+    const task = assignTask(ctx, params.taskId!, body);
+    afterOwnershipChange(task.id);
+    return task;
+  });
   // --- handoffs, evidence, reviews, approvals, decisions
-  route('POST', '/handoffs', ({ body }) => createHandoff(ctx, body), 201);
+  route(
+    'POST',
+    '/handoffs',
+    ({ body }) => {
+      const h = createHandoff(ctx, body);
+      if ((body as { reassign?: boolean } | null)?.reassign) afterOwnershipChange(h.taskId);
+      return h;
+    },
+    201,
+  );
   route('GET', '/handoffs', ({ query }) =>
     listHandoffs(ctx, {
       ...(pid(query) ? { projectId: pid(query)! } : {}),

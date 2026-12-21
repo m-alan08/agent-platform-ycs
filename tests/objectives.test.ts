@@ -342,6 +342,71 @@ describe('objectives (1.9.0)', () => {
   }, 60_000);
 });
 
+describe('ownership changes inside an objective (1.9.3)', () => {
+  for (const action of ['reassign', 'unassign', 'transfer', 'handoff'] as const)
+    it(`${action}: the task's run is revoked and the objective stops when nothing can continue`, async () => {
+      const x = await setup();
+      const obj = await x.create();
+      await x.work(x.rev.id, x.plan([x.task({ key: 'a', scope: ['src/math.js'] })]));
+      const [impl] = (await x.runs()).filter((r) => r.mode === 'implement');
+      expect(impl!.status).toBe('queued');
+      const taskId = impl!.taskId;
+      const res =
+        action === 'reassign'
+          ? await s.call('POST', `/tasks/${taskId}/assign`, { as: x.human, assignee: x.codex })
+          : action === 'unassign'
+            ? await s.call('POST', `/tasks/${taskId}/assign`, { as: x.human, assignee: null })
+            : action === 'transfer'
+              ? await s.call('POST', `/tasks/${taskId}/transfer`, {
+                  as: x.human,
+                  to: x.codex,
+                  note: 'owner moved it',
+                })
+              : await s.call('POST', '/handoffs', {
+                  as: x.human,
+                  taskId,
+                  to: x.codex,
+                  reassign: true,
+                  progress: 'owner moved it',
+                  nextAction: 'continue',
+                });
+      expect(res.status).toBe(action === 'handoff' ? 201 : 200);
+      expect((await x.client.getRun(impl!.id)).status).toBe('cancelled');
+      // Documented in autonomy.md: the objective stops when nothing can continue, and says so,
+      // instead of waiting silently for its deadline.
+      const d = await x.client.getObjective(obj.id);
+      expect(d.objective.status).toBe('blocked');
+      expect(d.objective.statusReason).toMatch(/no task can continue/);
+      expect((await x.ownerMessages()).map((m) => m.subject)).toContain(
+        `Needs you: Arithmetic helpers`,
+      );
+    }, 60_000);
+});
+
+describe('ownership changes inside an objective: other work continues (1.9.3)', () => {
+  it('reassigning one task while another is in flight keeps the objective running', async () => {
+    const x = await setup();
+    const obj = await x.create({ maxConcurrentRuns: 2 });
+    await x.work(
+      x.rev.id,
+      x.plan([
+        x.task({ key: 'a', scope: ['src/a.js'] }),
+        x.task({ key: 'b', scope: ['src/b.js'] }),
+      ]),
+    );
+    const impl = (await x.runs()).filter((r) => r.mode === 'implement');
+    expect(impl.map((r) => r.status)).toEqual(['queued', 'queued']);
+    const res = await s.call('POST', `/tasks/${impl[0]!.taskId}/assign`, {
+      as: x.human,
+      assignee: x.codex,
+    });
+    expect(res.status).toBe(200);
+    expect((await x.client.getRun(impl[0]!.id)).status).toBe('cancelled');
+    expect((await x.client.getRun(impl[1]!.id)).status).toBe('queued');
+    expect((await x.client.getObjective(obj.id)).objective.status).toBe('running');
+  }, 60_000);
+});
+
 describe('objective deadlines (1.9.2)', () => {
   it('the owner can still approve after the deadline: an objective ready for approval completes', async () => {
     const x = await setup();

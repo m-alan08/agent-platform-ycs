@@ -142,6 +142,11 @@ Task ownership fences managed runs (`codex/task-lifecycle-fencing`).
   earlier non-review run of that task (claimed or not), whatever `via` says, or when the request
   says `via: "worker"`. Other agents' interactive requests (no earlier task run, `via` other than
   `worker`), including a reviewer that only has review runs, behave as before.
+- **Objectives notice.** After an assign, transfer or reassigning handoff of an objective's task,
+  the objective re-evaluates at once. When the revocation leaves nothing that can continue, it
+  stops `blocked` ("no task can continue") and tells its creator ("Needs you"), as
+  [autonomy.md](autonomy.md) describes, instead of staying `running` until its deadline. Other
+  tasks still in flight keep it running.
 - **Unchanged (known limit):** a former assignee can still record evidence (including
   `observed` test runs, which count in `task.verification`), send messages and edit other task
   fields. The tests pin this behaviour so that tightening it later is deliberate.
