@@ -779,6 +779,30 @@ export function stopRunsForTasks(ctx: Ctx, taskIds: readonly string[], note: str
   return n;
 }
 
+/** Revoke the former assignee's task executions when ownership changes. Review runs belong to
+ * their separate review request and continue across a task transfer. A running lease is removed
+ * immediately so a stale worker cannot heartbeat or submit a result after reassignment. */
+export function revokeTaskRuns(ctx: Ctx, taskId: string, agentId: string, note: string): number {
+  const open = docs<Run>(
+    ctx.db.all(
+      `SELECT doc FROM runs WHERE task_id = ? AND agent_id = ? AND status IN (${OPEN.map(() => '?').join(', ')})`,
+      taskId,
+      agentId,
+      ...OPEN,
+    ),
+  );
+  let count = 0;
+  for (const r of open) {
+    if (r.mode === 'review') continue;
+    const next = move(ctx, r, 'cancelled', note, 'system:system');
+    delete next.lease;
+    delete next.cancelRequested;
+    save(ctx, next);
+    count++;
+  }
+  return count;
+}
+
 /** (1.9.0) Open runs of a task. */
 export const openRunCount = (ctx: Ctx, taskId: string) =>
   (

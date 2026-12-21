@@ -32,6 +32,7 @@ import {
   resolveProject,
 } from '@ycs/storage';
 import { addHistory, getTaskRecord, saveTask, transition } from './tasks';
+import { revokeTaskRuns } from './runs';
 
 /**
  * Latest recorded activity per participant (actorKey → ISO time) in a project: session heartbeats,
@@ -340,6 +341,7 @@ export function transferTask(ctx: Ctx, taskId: string, input: unknown): Task {
         'only the current owner, the task creator or a human can transfer it; ask the owner first (ycs task request)',
       );
     if (prev && sameActor(prev, req.to)) throw invalid('already owned by that participant');
+    if (prev?.kind === 'agent') revokeTaskRuns(ctx, task.id, prev.id, 'task transferred');
     assertNoSecrets({ note: req.note });
     const now = iso(ctx);
     const old = activeClaimForTask(ctx, task.id);

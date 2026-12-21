@@ -42,7 +42,9 @@ import {
   iso,
   notFound,
   resolveProject,
+  forbidden,
 } from '@ycs/storage';
+import { revokeTaskRuns } from './runs';
 
 const passed = (t: { failed: number; exitCode: number }) => t.failed === 0 && t.exitCode === 0;
 
@@ -336,6 +338,13 @@ export function updateTask(ctx: Ctx, id: string, input: unknown): Task {
   return ctx.db.tx(() => {
     assertActor(ctx, req.as);
     let task = getTaskRecord(ctx, id);
+    if (
+      req.via === 'worker' &&
+      req.as.kind === 'agent' &&
+      req.state &&
+      !sameActor(task.assignee, req.as)
+    )
+      throw forbidden('a worker can change only its assigned task state');
     assertNoSecrets({
       title: req.title,
       description: req.description,
@@ -403,7 +412,15 @@ export function assignTask(ctx: Ctx, id: string, input: unknown): Task {
     assertActor(ctx, req.as);
     if (req.assignee) assertActor(ctx, req.assignee);
     let task = getTaskRecord(ctx, id);
+    if (
+      req.as.kind !== 'human' &&
+      !sameActor(task.assignee, req.as) &&
+      !sameActor(task.createdBy, req.as)
+    )
+      throw forbidden('only the current owner, the task creator or a human can assign it');
     if (req.assignee === null) {
+      if (task.assignee?.kind === 'agent')
+        revokeTaskRuns(ctx, id, task.assignee.id, 'task unassigned');
       const next: Task = { ...task, updatedAt: iso(ctx) };
       delete next.assignee;
       saveTask(ctx, next);
@@ -415,6 +432,8 @@ export function assignTask(ctx: Ctx, id: string, input: unknown): Task {
       throw new AppError('invalid_transition', `cannot assign a ${task.state} task`, 409);
     }
     const prev = task.assignee;
+    if (!sameActor(prev, req.assignee) && prev?.kind === 'agent')
+      revokeTaskRuns(ctx, id, prev.id, 'task reassigned');
     const next: Task = { ...task, assignee: req.assignee, updatedAt: iso(ctx) };
     saveTask(ctx, next);
     // Scope belongs to an owner: a new owner declares its own.
