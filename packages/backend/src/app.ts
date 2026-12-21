@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { buildSummary } from './services/summary';
 import {
   advanceForTask,
+  afterOwnershipChange as objectiveAfterOwnershipChange,
   afterObjectiveRun,
   cancelObjective,
   createObjective,
@@ -419,7 +420,7 @@ export function createApp(opts: AppOptions) {
   const afterOwnershipChange = (taskId: string) => {
     if (!runsOn) return;
     try {
-      advanceForTask(ctx, taskId);
+      objectiveAfterOwnershipChange(ctx, taskId);
     } catch (e) {
       if (!(e instanceof AppError)) throw e;
       console.warn(`[ycs] objective: ${e.message}`);

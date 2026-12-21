@@ -621,6 +621,62 @@ describe('runs ended by a later claim (1.9.3)', () => {
   }, 60_000);
 });
 
+describe('ownership changes of the planning task (1.9.3)', () => {
+  for (const action of ['reassign', 'unassign', 'transfer', 'handoff'] as const)
+    it(`${action}: the revoked plan run stops the planning objective once, and says so`, async () => {
+      const x = await setup();
+      const obj = await x.create();
+      const [planRun] = (await x.runs()).filter((r) => r.mode === 'plan');
+      expect(planRun!.status).toBe('queued');
+      const taskId = planRun!.taskId;
+      const change = () =>
+        action === 'reassign'
+          ? s.call('POST', `/tasks/${taskId}/assign`, { as: x.human, assignee: x.codex })
+          : action === 'unassign'
+            ? s.call('POST', `/tasks/${taskId}/assign`, { as: x.human, assignee: null })
+            : action === 'transfer'
+              ? s.call('POST', `/tasks/${taskId}/transfer`, {
+                  as: x.human,
+                  to: x.codex,
+                  note: 'owner moved it',
+                })
+              : s.call('POST', '/handoffs', {
+                  as: x.human,
+                  taskId,
+                  to: x.codex,
+                  reassign: true,
+                  progress: 'owner moved it',
+                  nextAction: 'continue',
+                });
+      expect((await change()).status).toBe(action === 'handoff' ? 201 : 200);
+      expect((await x.client.getRun(planRun!.id)).status).toBe('cancelled');
+      const d = await x.client.getObjective(obj.id);
+      expect(d.objective.status).toBe('blocked');
+      expect(d.objective.statusReason).toMatch(/the planning run cancelled/);
+      const needsYou = async () =>
+        (await x.ownerMessages()).filter((m) => m.subject === 'Needs you: Arithmetic helpers')
+          .length;
+      expect(await needsYou()).toBe(1);
+      // A further ownership change of the same task adds nothing.
+      if (action !== 'unassign')
+        await s.call('POST', `/tasks/${taskId}/assign`, { as: x.human, assignee: x.claude });
+      expect(await needsYou()).toBe(1);
+    }, 60_000);
+
+  it('reassigning the planning task to the same planner keeps the plan run and the objective', async () => {
+    const x = await setup();
+    const obj = await x.create();
+    const [planRun] = (await x.runs()).filter((r) => r.mode === 'plan');
+    const res = await s.call('POST', `/tasks/${planRun!.taskId}/assign`, {
+      as: x.human,
+      assignee: x.rev,
+    });
+    expect(res.status).toBe(200);
+    expect((await x.client.getRun(planRun!.id)).status).toBe('queued');
+    expect((await x.client.getObjective(obj.id)).objective.status).toBe('planning');
+  }, 60_000);
+});
+
 describe('objective deadlines (1.9.2)', () => {
   it('the owner can still approve after the deadline: an objective ready for approval completes', async () => {
     const x = await setup();

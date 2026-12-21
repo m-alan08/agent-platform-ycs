@@ -147,6 +147,9 @@ Task ownership fences managed runs (`codex/task-lifecycle-fencing`).
   stops `blocked` ("no task can continue") and tells its creator ("Needs you"), as
   [autonomy.md](autonomy.md) describes, instead of staying `running` until its deadline. Other
   tasks still in flight keep it running.
+  Changing the owner of an objective's planning task revokes its plan run; the objective, still
+  `planning`, then stops `blocked` ("the planning run cancelled") and tells its creator, as a
+  directly cancelled plan run does. Reassigning it to the same planner changes nothing.
 - **Objectives notice a direct cancel.** `POST /runs/:id/cancel` of a run that was not running
   (queued, paused or awaiting approval) now lets its objective take its next step at once: start
   the next ready task, or stop `blocked` and tell its creator when nothing can continue. A
