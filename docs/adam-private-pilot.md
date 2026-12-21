@@ -1,8 +1,8 @@
 # Adam’s first private YCS connection
 
-**Plan only · Protocol 1.7.1 · Reviewed build 167f5f91209ee8965751bfbee9c8f03ce1ef4de0**
+**Plan only · Reviewed server build `167f5f91209ee8965751bfbee9c8f03ce1ef4de0` (protocol 1.7.1)**
 
-The first session tests identity, private access, durable messages and revocation. Adam already has GitHub access. No development task, branch ownership, provider session or worker is assigned. This procedure supersedes earlier first-session instructions for this trial. Use the reviewed pilot build on both machines, including its hidden invite prompt.
+The first session tests identity, private access, durable messages and revocation. Adam already has GitHub access. No development task, branch ownership, provider session or worker is assigned. This procedure supersedes earlier first-session instructions for this trial. Use the reviewed pilot build on both machines, including its hidden invite prompt. The local rehearsal found two operational risks on that build; follow the mitigations below. Protocol 1.7.3 fixes passed the local rehearsal but still needs independent review before replacing this pinned build (see `docs/progress-log.md` and `docs/pilot-messaging-only.md` on `feat/autonomy-hardening`).
 
 ## Network and ownership
 
@@ -36,9 +36,23 @@ YCS_TRUST_PROXY=0
 YCS_DB=/var/lib/ycs-founder-pilot/pilot.sqlite
 ```
 
-Keep forwarded address trust disabled until the proxy’s header handling has been verified. Use the same private database path for owner initialization, service and backups. Keep workers stopped everywhere. Confirm a private backup can be restored offline and reconcile revoked access before reconnecting any restore. Never point the proxy at the development service.
+Keep forwarded address trust disabled until the proxy’s header handling has been verified. With this reviewed build, a revoked client that keeps retrying through the shared proxy address can rate-limit every founder; close that client immediately after the revocation check. If a lockout occurs, stop the retrying client and wait 10 minutes or restart only the pilot service after checking its state. Use the same private database path for owner initialization, service and backups. Keep workers stopped everywhere. Confirm a private backup can be restored offline and reconcile revoked access before reconnecting any restore. Never point the proxy at the development service.
 
-The commands below assume a clean dedicated checkout per participant with locked dependencies already installed. Check the full SHA with `git rev-parse HEAD`. Use a fresh terminal with no inherited YCS credentials, session overrides or development defaults. Confirm `git check-ignore .ycs/session.json` succeeds and there is no existing session file. Set the following nonsecret values independently on both laptops.
+For the pinned 1.7.1 build, create the database directory with mode 0700 and run **owner initialization, the backend service, backups and restores** under `umask 077`. Otherwise the database, WAL/SHM files and backup copies can be created mode 0644. The Linux service template already sets `UMask=0077`; its port, database path and proxy settings must still be changed to match this isolated pilot. On macOS, confirm the service account and launchd template have an effective 077 umask. Check file and directory modes after startup and after backup. The 1.7.3 file-mode fix removes reliance on the umask only after that build is independently reviewed.
+
+After approval, the host operator uses the pilot service account and the same private path for initialization and backup. The database directory must already be writable by that account. Keep the one-time owner credential in a private store; never paste it into the runbook or a log.
+
+```sh
+umask 077
+mkdir -p -m 700 /var/lib/ycs-founder-pilot
+YCS_DB=/var/lib/ycs-founder-pilot/pilot.sqlite pnpm --filter @ycs/backend admin init --workspace founders --name "Founders" --owner alan --owner-name Alan
+# Start the separately configured service only after its own preflight.
+YCS_DB=/var/lib/ycs-founder-pilot/pilot.sqlite pnpm --filter @ycs/backend backup create
+```
+
+Run `pnpm --filter @ycs/backend backup verify <backup-file>` against the generated backup. Practice an offline restore to a separate private scratch path before relying on it. A restore to the pilot path requires stopping only the pilot service; check that revocations remain in the restored copy before reconnecting clients. The service template must set `YCS_PORT=4399`, `YCS_DB=/var/lib/ycs-founder-pilot/pilot.sqlite`, `YCS_MANAGED_RUNS=off`, `YCS_TRUST_PROXY=0`, the approved `YCS_PUBLIC_HOSTS`, and an effective 077 umask. Set the private Serve target to `127.0.0.1:4399` and verify the mapping; do not use the template's 4317 target.
+
+The commands below assume a clean dedicated checkout per participant with locked dependencies already installed. Check the full SHA with `git rev-parse HEAD` on the host and both laptops; require the pinned SHA above. Use a fresh terminal with no inherited YCS credentials, session overrides or development defaults. Confirm `git check-ignore .ycs/session.json` succeeds and there is no existing session file. Set the following nonsecret values independently on both laptops.
 
 ```bash
 SERVER='https://<approved-pilot-host>.ts.net/v1'
@@ -49,7 +63,7 @@ curl -sS --max-time 10 -o /dev/null -w '%{http_code}\n' "$SERVER/me"
 curl -sS --max-time 10 -o /dev/null -w '%{http_code}\n' -X POST "$SERVER/runs" -H 'Content-Type: application/json' -d '{}'
 ```
 
-Require the approved hostname, valid TLS without exceptions or redirects, protocol 1.7.1, auth required and managedRuns off. Both anonymous protected requests must return 401. Stop before login if any check fails or the health response identifies development data. On the owner side, confirm an authenticated run request and claim both return 403 using the reviewed backend acceptance tests or a separately approved live check. Do not submit real work.
+Require the approved hostname, valid TLS without exceptions or redirects, protocol 1.7.1, auth required and managedRuns off. Both anonymous protected requests must return 401. Stop before login if any check fails or the health response identifies development data. Use `node scripts/pilot-preflight.mjs --server "$SERVER" --min-protocol 1.7.1` from a 1.7.3 checkout to check the remote endpoint without changing it. Add `--db <pilot-database-path>` on the host to check local file modes and location. Once the owner credential exists, feed it to `--owner-token-stdin` from a private terminal to verify that authenticated run request and claim both return 403. This script was locally tested; it does not verify the tailnet policy, real proxy headers or the second device. Do not submit real work.
 
 ## Enroll and validate
 
@@ -109,7 +123,7 @@ Require the approved hostname, valid TLS without exceptions or redirects, protoc
 
    Set REPLY_ID from the owner’s inbox. Expect a single message each way and both acknowledgments. Reconnect once and check the pending inbox is empty. No automatic remote MCP recovery is assumed.
 
-6. **Adam** identifies only his disposable agent credential ID, sets CREDENTIAL_ID and revokes it. Do not re-register during the check. Confirm the old client gets 401 and the owner’s client still works.
+6. **Adam** identifies only his disposable agent credential ID, sets CREDENTIAL_ID and revokes it. Do not re-register during the check. Confirm the old client gets 401 and the owner’s client still works. Close any hook or MCP process holding that credential immediately afterward; do not leave it retrying. Check that the owner still works after the failed request. If anyone receives 429, stop the failed client before waiting for the limiter to expire or restarting the pilot service.
 
    ```bash
    pnpm ycs tokens --api "$SERVER"

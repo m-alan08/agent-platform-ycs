@@ -3,6 +3,9 @@
 **Status — local simulation only.** No remote host has been authorized or validated.
 Use [the deployment design](pilot-tailscale.md) for host configuration. This checklist
 covers messaging and MCP identity. Leave managed execution disabled during onboarding.
+For the first isolated messaging trial, follow [Adam's pilot runbook](adam-private-pilot.md):
+it uses a separate port and database, and records the reviewed build's file-mode and
+revoked-client mitigations. The 4317 references below describe the general deployment design.
 
 ## Reproduce locally before rollout
 
@@ -31,8 +34,8 @@ Neither proves TLS, network policy, device identity, proxy behavior or live stre
 Run each command from the appropriate local checkout. Set SERVER to the approved
 URL and PROJECT to the acceptance project on both machines. The following are
 templates for a future authorized session. Keep invite codes out of logs, shell
-history and chat. The current CLI takes the invite as an argument, which may be
-visible to local process monitors. Use a private terminal on a trusted device.
+history and chat. The reviewed 1.7.1 CLI reads `--invite -` at a hidden prompt;
+use a private terminal on a trusted device.
 
 1. Owner verifies the destination and creates a one-use member invitation. Deliver it privately.
 
@@ -41,18 +44,17 @@ visible to local process monitors. Use a private terminal on a trusted device.
    pnpm ycs invite --role member --api "$SERVER"
    ```
 
-2. Adam signs in with his own invite. In Bash, enter the code at the hidden prompt.
+2. Adam signs in with his own invite at the CLI's hidden prompt.
 
    ```bash
-   read -rs -p 'Invite code ' INVITE
-   pnpm ycs login --server "$SERVER" --invite "$INVITE" --handle adam --name Adam
-   unset INVITE
+   pnpm ycs login --server "$SERVER" --invite - --handle adam --name Adam
    pnpm ycs trust list
    pnpm ycs whoami --api "$SERVER"
    ```
 
    Confirm the exact server, member role and Adam’s identity. Stop on an unexpected
-   destination or TLS error. Remove unintended trust entries even after failed login.
+   destination or TLS error. On the reviewed build, failed login rolls back any trust entry
+   it added; inspect the trust list if login fails.
 
 3. Owner grants just the intended project and checks membership.
 

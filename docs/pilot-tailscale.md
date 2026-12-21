@@ -5,6 +5,12 @@ Tailscale, choosing the host, inviting users to the tailnet and any plan/cost de
 founder's approval. Commands marked _(verify)_ depend on the installed Tailscale version: check
 `tailscale serve --help` before running them.
 
+For Adam's first **messaging-only** trial, use [the isolated pilot runbook](adam-private-pilot.md).
+The generic 4317 service and proxy examples below are not the trial configuration: that runbook
+uses a fresh database on port 4399, `YCS_MANAGED_RUNS=off`, `YCS_TRUST_PROXY=0`, and a private
+Serve target. The reviewed 1.7.1 build also requires a 077 umask for initialization, service,
+backup and restore; see its rehearsal findings there.
+
 ## Architecture
 
 ```
@@ -62,13 +68,13 @@ YCS_DB=/var/lib/ycs/ycs.sqlite pnpm --filter @ycs/backend admin init --workspace
 Install the service from `deploy/systemd/ycs-backend.service.example` (Linux) or
 `deploy/launchd/dev.ycs.backend.plist.example` (macOS). Key settings:
 
-| Variable           | Value                             | Why                                                                           |
-| ------------------ | --------------------------------- | ----------------------------------------------------------------------------- |
-| `YCS_AUTH`         | `required`                        | Every route except `/health` and `/auth/accept` needs a credential            |
-| `YCS_HOST`         | `127.0.0.1`                       | Only the local proxy can connect                                              |
-| `YCS_PUBLIC_HOSTS` | `<machine>.<tailnet>.ts.net`      | Host allowlist; anything else gets 403                                        |
-| `YCS_TRUST_PROXY`  | `1`                               | Per-device failed-login limiting via the proxy's `X-Forwarded-For` (see note) |
-| `YCS_DB`           | an absolute path outside the repo | Survives redeploys; backups go to `<dir>/backups/`                            |
+| Variable           | Value                             | Why                                                                     |
+| ------------------ | --------------------------------- | ----------------------------------------------------------------------- |
+| `YCS_AUTH`         | `required`                        | Every route except `/health` and `/auth/accept` needs a credential      |
+| `YCS_HOST`         | `127.0.0.1`                       | Only the local proxy can connect                                        |
+| `YCS_PUBLIC_HOSTS` | `<machine>.<tailnet>.ts.net`      | Host allowlist; anything else gets 403                                  |
+| `YCS_TRUST_PROXY`  | `0` until verified                | Ignore forwarded addresses until the proxy's header behavior is checked |
+| `YCS_DB`           | an absolute path outside the repo | Survives redeploys; backups go to `<dir>/backups/`                      |
 
 Then expose it on the tailnet only _(verify)_:
 
@@ -80,10 +86,11 @@ tailscale funnel status            # must show nothing
 
 The founders' server URL is `https://<machine>.<tailnet>.ts.net/v1`.
 
-Note on `YCS_TRUST_PROXY`: if the proxy does not send `X-Forwarded-For`, failed-login limiting falls back
-to one shared bucket for everyone behind the proxy (20 failures per 10 minutes). Check once after
-deployment: after a deliberately wrong token, `ycs diagnose` from a second device should still show
-`reachable ✓`.
+Note on `YCS_TRUST_PROXY`: leave it at `0` for the first messaging trial. If the proxy does not
+send `X-Forwarded-For`, failed-login limiting has one shared bucket for everyone behind it;
+on the reviewed 1.7.1 build, a revoked client retrying can temporarily block valid clients.
+Close that client after the revocation check. Enable forwarded-address trust only after verifying
+the proxy controls the header and the per-device behavior on the approved network.
 
 ## 4. Founder onboarding (authenticated)
 
@@ -92,9 +99,12 @@ Owner, per founder: `pnpm ycs invite` (one-time code, 72 h by default); send it 
 Founder, once per machine:
 
 ```sh
-pnpm ycs login --server https://<machine>.<tailnet>.ts.net/v1 --invite <code> --handle <you> --name "<Name>"
+pnpm ycs login --server https://<machine>.<tailnet>.ts.net/v1 --invite - --handle <you> --name "<Name>"
 pnpm ycs diagnose          # every line should be ✓
 ```
+
+On the reviewed 1.7.1 build, `--invite -` reads the code at a hidden prompt, keeping it out of
+the process list and shell history. Confirm the exact endpoint before entering it.
 
 `login` records the server as **trusted** on this machine (`~/.config/ycs/trusted-servers.json`, URLs
 only). Agents, hooks and MCP servers send credentials only to loopback or to a trusted server; no
