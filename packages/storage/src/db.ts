@@ -45,6 +45,13 @@ export class Db {
   private migrate() {
     const current = (this.raw.prepare('PRAGMA user_version').get() as { user_version: number })
       .user_version;
+    if (current > MIGRATIONS.length) {
+      this.raw.close();
+      // Running against tables this build does not know would silently ignore, or corrupt, data.
+      throw new Error(
+        `${this.path} has schema ${current}, newer than this build (${MIGRATIONS.length}). Use a build at least as new, or restore a backup made by this build.`,
+      );
+    }
     for (let v = current; v < MIGRATIONS.length; v++) {
       this.tx(() => {
         this.raw.exec(MIGRATIONS[v]!);

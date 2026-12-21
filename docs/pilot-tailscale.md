@@ -123,10 +123,17 @@ from other projects return 404. See the security table in [pilot.md](pilot.md).
 
 ```sh
 pnpm --filter @ycs/backend backup create                 # online snapshot (VACUUM INTO), integrity-checked
-pnpm --filter @ycs/backend backup verify /abs/path.sqlite
+pnpm --filter @ycs/backend backup verify /abs/path.sqlite  # exits 1 if this build cannot use it
 # Restore: stop the service first (restore refuses while the backend holds the database lock).
 pnpm --filter @ycs/backend backup restore /abs/path.sqlite   # keeps the previous file as .pre-restore-<time>
 ```
+
+`verify` reports `ok` and a list of `problems`. A file is refused, by `verify` and by `restore`,
+when it fails SQLite's integrity check, is not a YCS database, lacks tables its schema version
+should have, or comes from a newer build (an older schema is fine: the server migrates it on
+start). The server itself refuses to open a database newer than its build. `restore` copies the
+backup next to the database before moving the current file aside, so a failed copy leaves the
+current database in place.
 
 Schedule nightly backups (`deploy/systemd/ycs-backup.*.example`, or a launchd job running the same
 command) and copy `backups/` off the host. Test a restore into a scratch path before relying on it:
