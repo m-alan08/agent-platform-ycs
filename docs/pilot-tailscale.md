@@ -131,9 +131,28 @@ pnpm --filter @ycs/backend backup restore /abs/path.sqlite   # keeps the previou
 `verify` reports `ok` and a list of `problems`. A file is refused, by `verify` and by `restore`,
 when it fails SQLite's integrity check, is not a YCS database, lacks tables its schema version
 should have, or comes from a newer build (an older schema is fine: the server migrates it on
-start). The server itself refuses to open a database newer than its build. `restore` copies the
-backup next to the database before moving the current file aside, so a failed copy leaves the
-current database in place.
+start). The server itself refuses to open a database newer than its build.
+
+`restore` holds the backend's own lock (the service must be stopped, and cannot start until the
+restore ends). It rebuilds the backup next to the database with `VACUUM INTO`, so rows that exist
+only in the backup's `-wal` are included, and checks the copy against the backup's row counts.
+It then moves the database **and all its side files** (`-wal`, `-shm`, `-journal`, also when the
+main file is missing) aside as `.pre-restore-<time>*`, moves the copy in and checks it again. A
+failure rolls back. A crash leaves `<db>.restore-intent`; until it is resolved the server, the admin
+commands and further restores refuse to open the database:
+
+```sh
+pnpm --filter @ycs/backend backup recover    # puts the previous database back; sets anything else aside as .interrupted-<time>
+```
+
+`recover` checks every file first and refuses (moving nothing) when the files are not where the
+intent says; resolve that by hand. Nothing is ever deleted, except the restore's own rebuilt copy.
+
+Limitations: a restored database is a rebuilt copy, not byte-identical to the backup. Reading a
+backup that has a `-wal` can create or update its `-shm` beside it; in a read-only directory a
+backup with a `-wal` but no `-shm` is refused (copy it with its side files somewhere writable). A
+restore needs free space for one more copy of the database. Builds before this change ignore
+`.restore-intent`. Undo a restore with `backup restore <the .pre-restore-<time> file>`.
 
 Schedule nightly backups (`deploy/systemd/ycs-backup.*.example`, or a launchd job running the same
 command) and copy `backups/` off the host. Test a restore into a scratch path before relying on it:

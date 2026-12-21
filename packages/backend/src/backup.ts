@@ -6,25 +6,27 @@
  *   pnpm --filter @ycs/backend backup create [--out <file>]    snapshot (default: <db dir>/backups/)
  *   pnpm --filter @ycs/backend backup verify <file>            integrity + schema + tables; exit 1 if unusable
  *   pnpm --filter @ycs/backend backup restore <file>           server must be stopped
+ *   pnpm --filter @ycs/backend backup recover                  undo a restore that was interrupted
  */
 process.removeAllListeners('warning');
 import {
-  chmodSync,
   closeSync,
-  constants,
-  copyFileSync,
   existsSync,
   mkdirSync,
   openSync,
+  fsyncSync,
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
+  writeSync,
 } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { MIGRATIONS } from '@ycs/storage';
+import { MIGRATIONS, restoreIntentPath } from '@ycs/storage';
 import { loadConfig } from './config';
+import { alive, lockDatabase } from './safety';
 
 const COUNTED = [
   'projects',
@@ -126,48 +128,282 @@ export function createBackup(source: string, out: string) {
   return inspect(out);
 }
 
-function lockHolder(dbPath: string): number | null {
+/** A database's files as SQLite sees them: they belong together and move together. */
+const MEMBERS = ['', '-wal', '-shm', '-journal'] as const;
+type Member = (typeof MEMBERS)[number];
+
+/** Steps of a restore, for tests that inject failures and crashes. */
+export type RestoreStep = 'snapshot' | 'intent' | 'moved' | 'swapped';
+/** Thrown by a test hook to leave the files exactly as a crash at that step would. */
+export class SimulatedCrash extends Error {}
+export interface RestoreOptions {
+  onStep?: (step: RestoreStep) => void;
+}
+
+interface RestoreIntent {
+  version: 1;
+  dbPath: string;
+  tmp: string;
+  kept: string;
+  members: Member[];
+  counts: Record<string, number>;
+  startedAt: string;
+  pid: number;
+}
+
+const stampNow = () => new Date().toISOString().replace(/[:.]/g, '-');
+
+function fsyncPath(p: string) {
+  const fd = openSync(p, 'r');
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Row counts of every table, read through SQLite (so a -wal is included). */
+function tableCounts(file: string): Record<string, number> {
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    const out: Record<string, number> = {};
+    for (const t of tableNames(db))
+      out[t] = (db.prepare(`SELECT COUNT(*) AS n FROM "${t}"`).get() as { n: number }).n;
+    return out;
+  } finally {
+    db.close();
+  }
+}
+
+const sameCounts = (a: Record<string, number>, b: Record<string, number>) =>
+  JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
+
+/** Same file on disk (symlinks, hard links and case-insensitive names included). */
+function sameFile(a: string, b: string): boolean {
+  try {
+    const x = statSync(a);
+    const y = statSync(b);
+    return x.dev === y.dev && x.ino === y.ino;
+  } catch {
+    return false;
+  }
+}
+
+function lockPid(dbPath: string): number | null {
   try {
     const pid = (JSON.parse(readFileSync(`${dbPath}.lock`, 'utf8')) as { pid: number }).pid;
-    process.kill(pid, 0);
-    return pid;
+    return pid && pid !== process.pid && alive(pid) ? pid : null;
   } catch {
     return null;
   }
 }
 
-/**
- * Replace the database with a verified backup. The previous file is kept, never deleted. The
- * backup is copied next to the database first, so a copy that fails (a full disk, a bad path)
- * leaves the current database where it was rather than no database at all.
- */
-export function restoreBackup(dbPath: string, backup: string) {
-  const pid = lockHolder(dbPath);
-  if (pid) throw new Error(`backend PID ${pid} is using ${dbPath}; stop it before restoring`);
-  if (resolve(backup) === resolve(dbPath))
-    throw new Error('the backup is the database itself; nothing to restore');
-  const info = inspect(backup);
-  if (!info.ok) throw new Error(`refusing to restore ${backup}: ${info.problems.join('; ')}`);
-  // Through a private temporary file and an atomic rename: the database never appears readable
-  // by others, even when restored from an older backup made with a looser mode.
-  mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
-  const tmp = `${dbPath}.restoring`;
-  rmSync(tmp, { force: true });
+/** Takes the backend's own lock, so no backend can open the database until it is released. */
+function lockForRestore(dbPath: string): () => void {
   try {
-    copyFileSync(backup, tmp, constants.COPYFILE_EXCL);
-    chmodSync(tmp, 0o600);
+    return lockDatabase(dbPath);
   } catch (e) {
-    rmSync(tmp, { force: true });
-    throw e;
+    throw new Error(
+      `cannot take the database lock: ${(e as Error).message} stop it before restoring.`,
+    );
   }
-  const kept = `${dbPath}.pre-restore-${new Date().toISOString().replace(/[:.]/g, '-')}`;
-  if (existsSync(dbPath)) {
-    renameSync(dbPath, kept);
-    for (const ext of ['-wal', '-shm'])
-      if (existsSync(dbPath + ext)) renameSync(dbPath + ext, kept + ext);
+}
+
+function assertNoInterruptedRestore(dbPath: string) {
+  if (existsSync(restoreIntentPath(dbPath)))
+    throw new Error(
+      `an interrupted restore of ${dbPath} needs attention first: run \`backup recover\` to put the previous database back`,
+    );
+}
+
+/**
+ * Replace the database with a backup, without ever losing either.
+ *
+ * 1. Holds the backend's lock throughout (a backend cannot start meanwhile).
+ * 2. Rebuilds the backup with VACUUM INTO next to the database, so rows that exist only in the
+ *    backup's -wal are included, and checks it: intact, same row counts as the backup.
+ * 3. Records an intent file, then moves the database and all its side files (-wal, -shm,
+ *    -journal; also when the main file is missing) aside as `.pre-restore-<time>`.
+ * 4. Moves the snapshot in and re-checks it. A failure rolls back; a crash leaves the intent
+ *    file, and nothing opens the database until `recoverInterruptedRestore` puts the original back.
+ *
+ * The previous files are kept, never deleted.
+ */
+export function restoreBackup(dbPath: string, backup: string, opts: RestoreOptions = {}) {
+  mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
+  assertNoInterruptedRestore(dbPath);
+  const release = lockForRestore(dbPath);
+  try {
+    assertNoInterruptedRestore(dbPath);
+    const tmp = `${dbPath}.restoring`;
+    if ([...MEMBERS.map((m) => dbPath + m), tmp].some((f) => sameFile(backup, f)))
+      throw new Error('the backup is the database itself; nothing to restore');
+    if (!existsSync(backup)) throw new Error(`${backup} does not exist`);
+    const livePid = lockPid(backup);
+    if (livePid)
+      throw new Error(
+        `${backup} is the live database of backend PID ${livePid}; make a backup of it with \`backup create\` and restore that`,
+      );
+    const sourceHadWal = existsSync(`${backup}-wal`) && statSync(`${backup}-wal`).size > 0;
+    let info: ReturnType<typeof inspect>;
+    let sourceCounts: Record<string, number>;
+    try {
+      info = inspect(backup);
+      sourceCounts = info.ok ? tableCounts(backup) : {};
+    } catch (e) {
+      throw new Error(
+        `cannot read ${backup} safely (${(e as Error).message}). If it is in a read-only location, copy it together with its -wal and -shm files into a private writable directory and restore that copy.`,
+      );
+    }
+    if (!info.ok) throw new Error(`refusing to restore ${backup}: ${info.problems.join('; ')}`);
+
+    // No intent file, so a leftover snapshot is an abandoned copy of some backup: safe to replace.
+    if (existsSync(tmp)) {
+      if (!statSync(tmp).isFile())
+        throw new Error(`${tmp} exists and is not a file; remove it before restoring`);
+      rmSync(tmp);
+    }
+    let created = false;
+    try {
+      closeSync(openSync(tmp, 'wx', 0o600));
+      created = true;
+      const src = new DatabaseSync(backup, { readOnly: true });
+      try {
+        src.prepare('VACUUM INTO ?').run(tmp);
+      } finally {
+        src.close();
+      }
+      fsyncPath(tmp);
+      opts.onStep?.('snapshot');
+      const snap = inspect(tmp);
+      const counts = tableCounts(tmp);
+      if (!snap.ok || !sameCounts(counts, sourceCounts))
+        throw new Error(
+          `the rebuilt copy of ${backup} does not match it (${snap.problems.join('; ') || 'row counts differ'}); nothing was changed`,
+        );
+    } catch (e) {
+      if (created && !(e instanceof SimulatedCrash)) rmSync(tmp, { force: true });
+      throw e;
+    }
+
+    const stamp = stampNow();
+    const kept = `${dbPath}.pre-restore-${stamp}`;
+    const members = MEMBERS.filter((m) => existsSync(dbPath + m));
+    for (const m of members)
+      if (existsSync(kept + m)) throw new Error(`${kept + m} already exists; retry in a moment`);
+    const intent: RestoreIntent = {
+      version: 1,
+      dbPath,
+      tmp,
+      kept,
+      members,
+      counts: sourceCounts,
+      startedAt: new Date().toISOString(),
+      pid: process.pid,
+    };
+    const intentPath = restoreIntentPath(dbPath);
+    const fd = openSync(intentPath, 'wx', 0o600);
+    try {
+      writeSync(fd, JSON.stringify(intent));
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    fsyncPath(dirname(dbPath));
+
+    try {
+      opts.onStep?.('intent');
+      for (const m of members) renameSync(dbPath + m, kept + m);
+      fsyncPath(dirname(dbPath));
+      opts.onStep?.('moved');
+      renameSync(tmp, dbPath);
+      fsyncPath(dirname(dbPath));
+      opts.onStep?.('swapped');
+      const after = inspect(dbPath);
+      if (!after.ok || !sameCounts(tableCounts(dbPath), sourceCounts))
+        throw new Error(
+          `the restored database does not match the backup (${after.problems.join('; ') || 'row counts differ'})`,
+        );
+      rmSync(intentPath);
+      fsyncPath(dirname(dbPath));
+    } catch (e) {
+      if (e instanceof SimulatedCrash) throw e;
+      try {
+        rollBack(intent);
+      } catch (r) {
+        throw new Error(
+          `${(e as Error).message}; rolling back also failed (${(r as Error).message}). The intent file ${intentPath} is kept: run \`backup recover\`.`,
+        );
+      }
+      throw e;
+    }
+    return { kept: members.length ? kept : null, keptMembers: members, sourceHadWal, ...info };
+  } finally {
+    release();
   }
-  renameSync(tmp, dbPath);
-  return { kept: existsSync(kept) ? kept : null, ...info };
+}
+
+function readIntent(dbPath: string): RestoreIntent {
+  const path = restoreIntentPath(dbPath);
+  let it: RestoreIntent;
+  try {
+    it = JSON.parse(readFileSync(path, 'utf8')) as RestoreIntent;
+  } catch (e) {
+    throw new Error(`cannot read ${path} (${(e as Error).message}); recover by hand`);
+  }
+  const valid =
+    it?.version === 1 &&
+    it.dbPath === dbPath &&
+    it.tmp === `${dbPath}.restoring` &&
+    typeof it.kept === 'string' &&
+    it.kept.startsWith(`${dbPath}.pre-restore-`) &&
+    !it.kept.slice(dbPath.length).includes('/') &&
+    Array.isArray(it.members) &&
+    it.members.every((m) => (MEMBERS as readonly string[]).includes(m));
+  if (!valid) throw new Error(`${path} is not a restore intent for ${dbPath}; recover by hand`);
+  return it;
+}
+
+/**
+ * Put the previous database back after an interrupted restore. Every precondition is checked
+ * before any file moves; anything unexpected stops it (fail closed). Whatever occupies the
+ * database path is set aside as `.interrupted-<time>`, never deleted.
+ */
+function rollBack(it: RestoreIntent) {
+  const { dbPath, kept, members, tmp } = it;
+  const moved = members.filter((m) => existsSync(kept + m));
+  const unmoved = members.filter((m) => !moved.includes(m));
+  const missing = unmoved.filter((m) => !existsSync(dbPath + m));
+  if (missing.length)
+    throw new Error(
+      `cannot tell where ${missing.map((m) => `${dbPath}${m}`).join(', ')} went: neither at the database path nor kept as ${kept}*`,
+    );
+  // The database path holds the new snapshot only once every member was moved and the swap ran.
+  const swapped = unmoved.length === 0 && existsSync(dbPath);
+  const strays = MEMBERS.filter((m) => existsSync(dbPath + m) && !unmoved.includes(m));
+  if (!swapped && strays.length)
+    throw new Error(
+      `unexpected files at the database path (${strays.map((m) => dbPath + m).join(', ')}); recover by hand`,
+    );
+  const aside = `${dbPath}.interrupted-${stampNow()}`;
+  if (swapped) for (const m of strays) renameSync(dbPath + m, aside + m);
+  for (const m of moved) renameSync(kept + m, dbPath + m);
+  if (existsSync(tmp)) rmSync(tmp); // a copy of the backup, which still exists
+  rmSync(restoreIntentPath(dbPath));
+  fsyncPath(dirname(dbPath));
+  return { restoredMembers: moved, setAside: swapped ? aside : null };
+}
+
+/** `backup recover`: roll back an interrupted restore, under the backend's lock. */
+export function recoverInterruptedRestore(dbPath: string) {
+  if (!existsSync(restoreIntentPath(dbPath)))
+    throw new Error(`no interrupted restore of ${dbPath}`);
+  const release = lockForRestore(dbPath);
+  try {
+    return rollBack(readIntent(dbPath));
+  } finally {
+    release();
+  }
 }
 
 if (process.argv[1] && resolve(process.argv[1]).endsWith('backup.ts')) {
@@ -188,12 +424,20 @@ if (process.argv[1] && resolve(process.argv[1]).endsWith('backup.ts')) {
       const info = inspect(file);
       console.log(JSON.stringify(info, null, 2));
       if (!info.ok) process.exit(1);
+    } else if (cmd === 'recover') {
+      console.log(
+        JSON.stringify(
+          { recovered: cfg.dbPath, ...recoverInterruptedRestore(cfg.dbPath) },
+          null,
+          2,
+        ),
+      );
     } else if (cmd === 'restore' && file) {
       console.log(
         JSON.stringify({ restored: cfg.dbPath, ...restoreBackup(cfg.dbPath, file) }, null, 2),
       );
     } else {
-      console.error('usage: backup create [--out file] | verify <file> | restore <file>');
+      console.error('usage: backup create [--out file] | verify <file> | restore <file> | recover');
       process.exit(2);
     }
   } catch (e) {
