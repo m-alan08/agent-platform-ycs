@@ -562,7 +562,25 @@ export function createApp(opts: AppOptions) {
     201,
   );
   route('GET', '/runs', ({ query }) => listRuns(ctx, query));
-  route('POST', '/runs/claim', ({ body }) => (runsAllowed(), claimRun(ctx, body)));
+  route('POST', '/runs/claim', ({ body }) => {
+    runsAllowed();
+    const ended: string[] = [];
+    const claimed = claimRun(ctx, body, ended);
+    // (1.9.3) Runs this claim ended (worker lost with a pending cancel, or on its last attempt)
+    // take the same next steps as a worker's result: the autonomy loop, then the objective. The
+    // claim has committed and its lease must reach the worker, so a failing step is only logged.
+    for (const id of ended)
+      for (const [name, step] of [
+        ['autonomy', afterImplementRun],
+        ['objective', afterObjectiveRun],
+      ] as const)
+        try {
+          step(ctx, getRunRecord(ctx, id));
+        } catch (e) {
+          console.warn(`[ycs] ${name}: ${(e as Error).message}`);
+        }
+    return claimed;
+  });
   route('GET', '/runs/:runId', ({ params }) => getRun(ctx, params.runId!));
   route(
     'POST',

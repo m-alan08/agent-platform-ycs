@@ -528,8 +528,12 @@ export function setRunPolicy(ctx: Ctx, agentId: string, input: unknown): RunPoli
  * Take the oldest runnable run for this agent: queued and due, paused for a usage limit that has
  * reset, or running with an expired lease (its worker died). Each claim is a new attempt with a new
  * lease token.
+ *
+ * (1.9.3) A run this claim ends because its worker was lost (a pending cancel, or the last attempt
+ * used up) is added to `ended`, so the caller can run the same follow-up steps as a worker's
+ * result, after this transaction commits.
  */
-export function claimRun(ctx: Ctx, input: unknown): { run: Run | null } {
+export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run: Run | null } {
   const req = ClaimRunRequest.parse(input);
   return ctx.db.tx(() => {
     assertActor(ctx, req.as);
@@ -582,6 +586,7 @@ export function claimRun(ctx: Ctx, input: unknown): { run: Run | null } {
           const done = move(ctx, r, 'cancelled', 'cancel requested; previous worker lost');
           delete done.lease;
           save(ctx, done);
+          ended.push(done.id);
           continue;
         }
         if (r.attempts >= r.maxAttempts) {
@@ -593,6 +598,7 @@ export function claimRun(ctx: Ctx, input: unknown): { run: Run | null } {
           );
           delete failed.lease;
           save(ctx, failed);
+          ended.push(failed.id);
           continue;
         }
       }

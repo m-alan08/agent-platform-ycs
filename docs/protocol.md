@@ -153,6 +153,14 @@ Task ownership fences managed runs (`codex/task-lifecycle-fencing`).
   cancelled queued planning run stops the objective. A running run still only gets a cancel
   request; the worker's result reaches the objective as before. A repeated cancel is refused
   (`400`) and changes nothing. With managed runs off, nothing is started or stopped.
+- **Objectives and the autonomy loop notice runs ended by a claim.** When `POST /runs/claim`
+  finds a run whose worker was lost and ends it (a pending cancel: `cancelled`; the last attempt
+  used up: `failed`), the server now takes the same next steps as for a worker's result: the
+  autonomy loop blocks the task and tells the owner about a run that failed for good, and the
+  objective starts its next ready task or stops when nothing can continue. Before, the objective
+  stayed `running` until its deadline. The claim's response is unchanged; a run is ended once,
+  so a later claim repeats nothing. Claims take candidates oldest first, so a dead run is ended
+  when a claim of that agent reaches it.
 - **Unchanged (known limit):** a former assignee can still record evidence (including
   `observed` test runs, which count in `task.verification`), send messages and edit other task
   fields. The tests pin this behaviour so that tightening it later is deliberate.
