@@ -89,5 +89,6 @@ poll.
 
 Overview → what needs attention. Agents → each session's timeline (activity, messages, reviews).
 Messages → threads with truthful delivery states; you can message an agent as yourself.
-Tasks → delegation and the verification ladder. A task becomes _verified_ only through human
-approval, or through an independent approving review plus a passing _observed_ test.
+Tasks → delegation and the verification ladder. A task becomes _verified_ only after a human
+approves the current implementation. Independent reviews and observed test results inform that
+decision but cannot replace the approval.
