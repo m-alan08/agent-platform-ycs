@@ -54,6 +54,12 @@ export class Db {
   private migrate() {
     const current = (this.raw.prepare('PRAGMA user_version').get() as { user_version: number })
       .user_version;
+    if (current < 0) {
+      this.raw.close();
+      throw new Error(
+        `${this.path} has an invalid schema version (${current}); it is not a YCS database`,
+      );
+    }
     if (current > MIGRATIONS.length) {
       this.raw.close();
       // Running against tables this build does not know would silently ignore, or corrupt, data.

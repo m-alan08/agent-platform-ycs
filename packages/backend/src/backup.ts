@@ -15,6 +15,7 @@ import {
   mkdirSync,
   openSync,
   fsyncSync,
+  lstatSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -87,6 +88,7 @@ export function inspect(file: string) {
     if (integrity !== 'ok') problems.push(`integrity check failed: ${integrity}`);
     const present = new Set(integrity === 'ok' ? tableNames(db) : []);
     if (schema === 0) problems.push('not a YCS database (schema version 0)');
+    else if (schema < 0) problems.push(`invalid schema version ${schema}`);
     else if (schema > latestSchema)
       problems.push(
         `schema ${schema} is newer than this build (${latestSchema}); use a build at least as new`,
@@ -140,12 +142,21 @@ export interface RestoreOptions {
   onStep?: (step: RestoreStep) => void;
 }
 
+/** A file's identity on disk: renames keep it, so recovery can tell which file is which. */
+interface FileId {
+  dev: number;
+  ino: number;
+}
+
 interface RestoreIntent {
-  version: 1;
+  version: 2;
   dbPath: string;
   tmp: string;
   kept: string;
   members: Member[];
+  /** Identity of each original file (by member), and of the rebuilt copy. */
+  originals: Partial<Record<Member, FileId>>;
+  snapshot: FileId;
   counts: Record<string, number>;
   startedAt: string;
   pid: number;
@@ -178,6 +189,19 @@ function tableCounts(file: string): Record<string, number> {
 const sameCounts = (a: Record<string, number>, b: Record<string, number>) =>
   JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
 
+function fileId(p: string): FileId | null {
+  try {
+    const st = lstatSync(p);
+    return { dev: st.dev, ino: st.ino };
+  } catch {
+    return null;
+  }
+}
+const isFile = (p: string, id: FileId | undefined) => {
+  const x = fileId(p);
+  return !!x && !!id && x.dev === id.dev && x.ino === id.ino;
+};
+
 /** Same file on disk (symlinks, hard links and case-insensitive names included). */
 function sameFile(a: string, b: string): boolean {
   try {
@@ -204,7 +228,7 @@ function lockForRestore(dbPath: string): () => void {
     return lockDatabase(dbPath);
   } catch (e) {
     throw new Error(
-      `cannot take the database lock: ${(e as Error).message} stop it before restoring.`,
+      `cannot take the database lock (${(e as Error).message}); stop it before restoring`,
     );
   }
 }
@@ -291,12 +315,16 @@ export function restoreBackup(dbPath: string, backup: string, opts: RestoreOptio
     const members = MEMBERS.filter((m) => existsSync(dbPath + m));
     for (const m of members)
       if (existsSync(kept + m)) throw new Error(`${kept + m} already exists; retry in a moment`);
+    const originals: Partial<Record<Member, FileId>> = {};
+    for (const m of members) originals[m] = fileId(dbPath + m)!;
     const intent: RestoreIntent = {
-      version: 1,
+      version: 2,
       dbPath,
       tmp,
       kept,
       members,
+      originals,
+      snapshot: fileId(tmp)!,
       counts: sourceCounts,
       startedAt: new Date().toISOString(),
       pid: process.pid,
@@ -343,6 +371,12 @@ export function restoreBackup(dbPath: string, backup: string, opts: RestoreOptio
   }
 }
 
+const validId = (x: unknown): x is FileId =>
+  !!x &&
+  Number.isSafeInteger((x as FileId).dev) &&
+  Number.isSafeInteger((x as FileId).ino) &&
+  (x as FileId).ino > 0;
+
 function readIntent(dbPath: string): RestoreIntent {
   const path = restoreIntentPath(dbPath);
   let it: RestoreIntent;
@@ -352,43 +386,68 @@ function readIntent(dbPath: string): RestoreIntent {
     throw new Error(`cannot read ${path} (${(e as Error).message}); recover by hand`);
   }
   const valid =
-    it?.version === 1 &&
+    it?.version === 2 &&
     it.dbPath === dbPath &&
     it.tmp === `${dbPath}.restoring` &&
     typeof it.kept === 'string' &&
     it.kept.startsWith(`${dbPath}.pre-restore-`) &&
     !it.kept.slice(dbPath.length).includes('/') &&
     Array.isArray(it.members) &&
-    it.members.every((m) => (MEMBERS as readonly string[]).includes(m));
+    it.members.every((m) => (MEMBERS as readonly string[]).includes(m)) &&
+    it.members.every((m) => validId(it.originals?.[m])) &&
+    validId(it.snapshot);
   if (!valid) throw new Error(`${path} is not a restore intent for ${dbPath}; recover by hand`);
   return it;
 }
 
 /**
- * Put the previous database back after an interrupted restore. Every precondition is checked
- * before any file moves; anything unexpected stops it (fail closed). Whatever occupies the
- * database path is set aside as `.interrupted-<time>`, never deleted.
+ * Put the previous database back after an interrupted restore. Every file is identified by its
+ * inode, recorded before anything moved: each original must be found exactly once, at the
+ * database path or at its kept path, and nothing else may sit at either. The database path may
+ * otherwise hold only the rebuilt copy, and only once every original was moved. Any other file set
+ * cannot come from this restore (someone moved, replaced or deleted a file): recovery then refuses
+ * and moves nothing, so files of different databases are never paired. The rebuilt copy is set
+ * aside as `.interrupted-<time>`, never deleted.
  */
 function rollBack(it: RestoreIntent) {
-  const { dbPath, kept, members, tmp } = it;
-  const moved = members.filter((m) => existsSync(kept + m));
-  const unmoved = members.filter((m) => !moved.includes(m));
-  const missing = unmoved.filter((m) => !existsSync(dbPath + m));
-  if (missing.length)
+  const { dbPath, kept, members, tmp, originals, snapshot } = it;
+  const problems: string[] = [];
+  const moved: Member[] = [];
+  for (const m of members) {
+    const atKept = isFile(kept + m, originals[m]);
+    const atDb = isFile(dbPath + m, originals[m]);
+    if (atKept) moved.push(m);
+    else if (!atDb)
+      problems.push(`the original ${dbPath}${m} is neither in place nor at ${kept}${m}`);
+  }
+  // Kept paths hold only originals; anything else there was not put there by this restore.
+  for (const m of MEMBERS)
+    if (fileId(kept + m) && !isFile(kept + m, originals[m]))
+      problems.push(`${kept}${m} is not the file this restore moved there`);
+  const allMoved = moved.length === members.length;
+  const swapped = isFile(dbPath, snapshot);
+  if (swapped && !allMoved)
+    problems.push(`${dbPath} is the rebuilt copy, but not every original was moved aside`);
+  for (const m of MEMBERS) {
+    if (!fileId(dbPath + m)) continue;
+    const original = members.includes(m) && !moved.includes(m) && isFile(dbPath + m, originals[m]);
+    const copy = m === '' && swapped;
+    if (!original && !copy)
+      problems.push(
+        `${dbPath}${m} is not a file this restore knows (an original or its rebuilt copy)`,
+      );
+  }
+  if (fileId(tmp) && !isFile(tmp, snapshot))
+    problems.push(`${tmp} is not this restore's rebuilt copy`);
+  if (problems.length)
     throw new Error(
-      `cannot tell where ${missing.map((m) => `${dbPath}${m}`).join(', ')} went: neither at the database path nor kept as ${kept}*`,
+      `cannot recover safely; nothing was moved: ${problems.join('; ')}. Recover by hand`,
     );
-  // The database path holds the new snapshot only once every member was moved and the swap ran.
-  const swapped = unmoved.length === 0 && existsSync(dbPath);
-  const strays = MEMBERS.filter((m) => existsSync(dbPath + m) && !unmoved.includes(m));
-  if (!swapped && strays.length)
-    throw new Error(
-      `unexpected files at the database path (${strays.map((m) => dbPath + m).join(', ')}); recover by hand`,
-    );
+
   const aside = `${dbPath}.interrupted-${stampNow()}`;
-  if (swapped) for (const m of strays) renameSync(dbPath + m, aside + m);
+  if (swapped) renameSync(dbPath, aside);
   for (const m of moved) renameSync(kept + m, dbPath + m);
-  if (existsSync(tmp)) rmSync(tmp); // a copy of the backup, which still exists
+  if (fileId(tmp)) rmSync(tmp); // this restore's copy of the backup, which still exists
   rmSync(restoreIntentPath(dbPath));
   fsyncPath(dirname(dbPath));
   return { restoredMembers: moved, setAside: swapped ? aside : null };

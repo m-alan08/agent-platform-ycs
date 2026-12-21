@@ -409,7 +409,7 @@ describe('restore keeps every committed row and never pairs files of different d
     const it = JSON.parse(readFileSync(restoreIntentPath(db), 'utf8')) as { kept: string };
     renameSync(it.kept, join(dir, 'elsewhere.sqlite'));
     const before = readdirSync(dir).sort();
-    expect(() => recoverInterruptedRestore(db)).toThrow(/cannot tell where/);
+    expect(() => recoverInterruptedRestore(db)).toThrow(/cannot recover safely/);
     expect(readdirSync(dir).sort()).toEqual(before);
   });
 
@@ -476,5 +476,146 @@ describe('restore keeps every committed row and never pairs files of different d
     } finally {
       chmodSync(ro, 0o700);
     }
+  });
+
+  // ---- Recovery identifies files by inode and refuses any set this restore cannot have left.
+  const crashAt = (db: string, g: string, step: RestoreStep) => {
+    expect(() =>
+      restoreBackup(db, g, {
+        onStep: (s) => {
+          if (s === step) throw new SimulatedCrash(s);
+        },
+      }),
+    ).toThrow(SimulatedCrash);
+    return JSON.parse(readFileSync(restoreIntentPath(db), 'utf8')) as {
+      kept: string;
+      members: string[];
+      version: number;
+    };
+  };
+  const refusesUnchanged = (db: string) => {
+    const before = readdirSync(dir).sort();
+    expect(() => recoverInterruptedRestore(db)).toThrow(/cannot recover safely; nothing was moved/);
+    expect(readdirSync(dir).sort()).toEqual(before);
+    expect(() => new Db(db)).toThrow(/interrupted restore/); // still blocked
+  };
+
+  it('refuses (moving nothing) when the kept main file is gone after the swap: with side files', () => {
+    setup();
+    const db = join(dir, 'ycs.sqlite');
+    crashed(db, 3, 'o');
+    const it = crashAt(db, goodBackup(join(dir, 'g.sqlite')), 'swapped');
+    expect(it.members).toEqual(['', '-wal', '-shm']);
+    renameSync(it.kept, join(dir, 'operator-copy.sqlite'));
+    refusesUnchanged(db);
+    expect(ids(join(dir, 'operator-copy.sqlite')).length).toBe(0); // its rows are in its kept -wal
+  });
+
+  it('refuses (moving nothing) when the kept main file is gone after the swap: main file only', () => {
+    setup();
+    const db = join(dir, 'ycs.sqlite');
+    walDb(db, 3, 'o').close(); // closed cleanly: no side files
+    const it = crashAt(db, goodBackup(join(dir, 'g.sqlite')), 'swapped');
+    expect(it.members).toEqual(['']);
+    renameSync(it.kept, join(dir, 'operator-copy.sqlite'));
+    refusesUnchanged(db);
+    expect(ids(join(dir, 'operator-copy.sqlite'))).toEqual(['o0', 'o1', 'o2']);
+  });
+
+  it('refuses when a kept file or the rebuilt copy was replaced by another file', () => {
+    for (const what of ['kept-main', 'kept-wal', 'tmp', 'db-wal-after-swap']) {
+      setup();
+      const db = join(dir, 'ycs.sqlite');
+      crashed(db, 2, 'o');
+      const g = goodBackup(join(dir, 'g.sqlite'));
+      const it = crashAt(db, g, what === 'db-wal-after-swap' ? 'swapped' : 'moved');
+      const other = join(dir, 'other.sqlite');
+      crashed(other, 1, 'x');
+      if (what === 'kept-main') {
+        rmSync(it.kept);
+        copyFileSync(other, it.kept);
+      } else if (what === 'kept-wal') {
+        rmSync(`${it.kept}-wal`);
+        copyFileSync(`${other}-wal`, `${it.kept}-wal`);
+      } else if (what === 'tmp') {
+        rmSync(`${db}.restoring`);
+        copyFileSync(other, `${db}.restoring`);
+      } else copyFileSync(`${other}-wal`, `${db}-wal`);
+      refusesUnchanged(db);
+      rmSync(dir, { recursive: true, force: true });
+    }
+    dir = '';
+  });
+
+  it('refuses when an original side file was put back next to the rebuilt copy', () => {
+    setup();
+    const db = join(dir, 'ycs.sqlite');
+    crashed(db, 2, 'o');
+    const it = crashAt(db, goodBackup(join(dir, 'g.sqlite')), 'swapped');
+    renameSync(`${it.kept}-wal`, `${db}-wal`); // the old -wal now beside the new main file
+    refusesUnchanged(db);
+  });
+
+  it('recovers from a crash inside the rename loop and from crashes inside recovery itself', () => {
+    const cases: Array<[string, (db: string, kept: string) => void]> = [
+      ['only the main file moved', (db, kept) => renameSync(db, kept)],
+      [
+        'main and -wal moved',
+        (db, kept) => {
+          renameSync(db, kept);
+          renameSync(`${db}-wal`, `${kept}-wal`);
+        },
+      ],
+    ];
+    for (const [name, partial] of cases) {
+      setup();
+      const db = join(dir, 'ycs.sqlite');
+      crashed(db, 3, 'o');
+      const it = crashAt(db, goodBackup(join(dir, 'g.sqlite')), 'intent');
+      partial(db, it.kept);
+      recoverInterruptedRestore(db);
+      expect([name, ids(db)]).toEqual([name, ['o0', 'o1', 'o2']]);
+      rmSync(dir, { recursive: true, force: true });
+    }
+    // Recovery interrupted after setting the copy aside, then after the main file went back.
+    for (const stage of ['copy set aside', 'main file back']) {
+      setup();
+      const db = join(dir, 'ycs.sqlite');
+      crashed(db, 3, 'o');
+      const it = crashAt(db, goodBackup(join(dir, 'g.sqlite')), 'swapped');
+      renameSync(db, `${db}.interrupted-manual`);
+      if (stage === 'main file back') renameSync(it.kept, db);
+      const r = recoverInterruptedRestore(db);
+      expect([stage, ids(db)]).toEqual([stage, ['o0', 'o1', 'o2']]);
+      expect(r.setAside).toBeNull();
+      rmSync(dir, { recursive: true, force: true });
+    }
+    dir = '';
+  });
+
+  it('an intent without file identities (older format) is refused for manual recovery', () => {
+    setup();
+    const db = join(dir, 'ycs.sqlite');
+    crashed(db, 2, 'o');
+    crashAt(db, goodBackup(join(dir, 'g.sqlite')), 'moved');
+    const it = JSON.parse(readFileSync(restoreIntentPath(db), 'utf8')) as Record<string, unknown>;
+    delete it.originals;
+    delete it.snapshot;
+    writeFileSync(restoreIntentPath(db), JSON.stringify({ ...it, version: 1 }));
+    expect(() => recoverInterruptedRestore(db)).toThrow(/not a restore intent/);
+  });
+
+  it('a negative schema version is refused by verify, restore and the server', () => {
+    setup();
+    const neg = join(dir, 'neg.sqlite');
+    const d = new DatabaseSync(neg);
+    for (const m of MIGRATIONS.slice(0, -1)) d.exec(m);
+    d.exec('PRAGMA user_version = -1');
+    d.close();
+    expect(inspect(neg)).toMatchObject({ ok: false, schema: -1 });
+    expect(inspect(neg).problems.join()).toMatch(/invalid schema version -1/);
+    const db = join(dir, 'ycs.sqlite');
+    expect(() => restoreBackup(db, neg)).toThrow(/refusing to restore/);
+    expect(() => new Db(neg)).toThrow(/invalid schema version/);
   });
 });
