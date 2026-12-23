@@ -13,16 +13,7 @@
 // letter or digit may run on past a fixed-length token's end (E).
 const S = String.raw`(?:(?<![A-Za-z0-9])|(?<=\\[nrt]))`;
 const E = '(?![A-Za-z0-9])';
-// A private key, not only its first line: up to the matching end line (not across another key), or,
-// when the end is missing (cut output), over the key lines that follow. Lines may carry a diff
-// prefix, and line ends may be written as a literal "\n".
-const KEY = String.raw`(?:[A-Z]+ )?PRIVATE KEY(?: BLOCK)?-----`;
-const PEM =
-  `-----BEGIN ${KEY}` +
-  `(?:(?:(?!-----BEGIN )[\\s\\S]){0,16000}?-----END ${KEY}` +
-  String.raw`|(?:(?:\s|\\[nr]|[-+>|])*[A-Za-z0-9+/=]{40,})*)`;
 const PATTERNS: Array<{ name: string; re: RegExp }> = [
-  { name: 'private_key', re: new RegExp(PEM) },
   { name: 'aws_access_key', re: new RegExp(`${S}(?:AKIA|ASIA)[0-9A-Z]{16}${E}`) },
   {
     name: 'github_token',
@@ -48,6 +39,126 @@ const PATTERNS: Array<{ name: string; re: RegExp }> = [
   { name: 'url_credentials', re: /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:[^\s@/]{3,}@/i },
 ];
 
+const KEY_MARKER = /-----(BEGIN|END) (?:[A-Z]+ )?PRIVATE KEY(?: BLOCK)?-----/g;
+// A line end, possibly written out as "\n" and escaped any number of times (JSON inside JSON).
+const LINE_END = /\r?\n|\r|(?<!\\)\\+[nr]/g;
+const KEY_HEADER = /[A-Z][A-Za-z-]{2,20}: /;
+/** A short last line of key text: nothing beside it but a line number or a diff or quote mark. */
+const SHORT_KEY_LINE = /^[\s\d:|>+-]*?([A-Za-z0-9+/=]{1,39})["',;\s]*$/;
+const LONG = 40;
+const MAX_KEY = 16_000;
+
+const isKeyChar = (c: number) =>
+  (c >= 48 && c <= 57) ||
+  (c >= 65 && c <= 90) ||
+  (c >= 97 && c <= 122) ||
+  c === 43 ||
+  c === 47 ||
+  c === 61; // 0-9 A-Z a-z + / =
+
+interface Line {
+  start: number;
+  end: number;
+}
+
+function linesOf(text: string, start: number, end: number): Line[] {
+  const out: Line[] = [];
+  let at = start;
+  for (const m of text.slice(start, end).matchAll(LINE_END)) {
+    out.push({ start: at, end: start + m.index });
+    at = start + m.index + m[0].length;
+  }
+  out.push({ start: at, end });
+  return out;
+}
+
+/** The key text that ends a line, whatever precedes it (line number, log or diff prefix). */
+function keyText(text: string, l: Line): Line | null {
+  let end = l.end;
+  while (end > l.start && `"',;) \t`.includes(text[end - 1]!)) end--;
+  let start = end;
+  while (start > l.start && isKeyChar(text.charCodeAt(start - 1))) start--;
+  return end - start >= LONG ? { start, end } : null;
+}
+
+const isFiller = (s: string) => s.length <= 40 && !/[A-Za-z0-9]/.test(s.replace(/^\s*\d+/, ''));
+
+/** Where key text that follows a begin marker stops, when the end marker is missing (cut output). */
+function keyAfter(text: string, from: number, to: number): number {
+  let end = from;
+  let passed = 0;
+  let body = false;
+  for (const l of linesOf(text, from, to)) {
+    const key = keyText(text, l);
+    if (key) {
+      end = key.end;
+      body = true;
+      passed = 0;
+      continue;
+    }
+    const s = text.slice(l.start, Math.min(l.end, l.start + 400));
+    const short = body && l.end - l.start < 200 ? SHORT_KEY_LINE.exec(s)?.[1] : undefined;
+    // The last line of the key, whole or cut. A word that merely follows the key is not one.
+    if (short && (short.endsWith('=') || short.length >= 20)) return l.end;
+    if (!(isFiller(s) || (!body && KEY_HEADER.test(s))) || ++passed > 8) break;
+  }
+  return end;
+}
+
+/** Where key text that precedes an end marker starts, when the begin marker is missing. */
+function keyBefore(text: string, from: number, to: number): number {
+  let start = to;
+  let passed = 0;
+  let body = false;
+  const lines = linesOf(text, from, to);
+  lines.pop(); // what precedes the marker on its own line
+  for (const l of lines.reverse()) {
+    const key = keyText(text, l);
+    if (key) {
+      start = key.start;
+      body = true;
+      passed = 0;
+      continue;
+    }
+    if (++passed > 8) break;
+    const s = text.slice(l.start, Math.min(l.end, l.start + 400));
+    if (isFiller(s)) continue;
+    const short = l.end - l.start < 200 ? SHORT_KEY_LINE.exec(s)?.[1] : undefined;
+    if (body || !short) break;
+    if (short.length >= 16) start = l.start;
+  }
+  return start;
+}
+
+/**
+ * Private keys, whole: from the begin marker to its end marker, or, when one of them was cut off,
+ * the marker that is left and the key lines next to it. A begin marker alone counts as a key; an
+ * end marker without key lines does not. Linear in the length of the text.
+ */
+function privateKeys(text: string): Line[] {
+  const marks = [...text.matchAll(KEY_MARKER)].map((m) => ({
+    begin: m[1] === 'BEGIN',
+    start: m.index,
+    end: m.index + m[0].length,
+  }));
+  const out: Line[] = [];
+  let done = 0;
+  for (let i = 0; i < marks.length; i++) {
+    const m = marks[i]!;
+    const next = marks[i + 1];
+    if (!m.begin) {
+      const start = keyBefore(text, done, m.start);
+      if (start < m.start) out.push({ start, end: (done = m.end) });
+    } else if (next && !next.begin && next.start - m.end <= MAX_KEY) {
+      out.push({ start: m.start, end: (done = next.end) });
+      i++;
+    } else {
+      out.push({ start: m.start, end: (done = keyAfter(text, m.end, next?.start ?? text.length)) });
+    }
+  }
+  return out;
+}
+
 export interface SecretFinding {
   type: string;
   index: number;
@@ -55,6 +166,8 @@ export interface SecretFinding {
 
 export function findSecrets(text: string): SecretFinding[] {
   const out: SecretFinding[] = [];
+  const [key] = privateKeys(text);
+  if (key) out.push({ type: 'private_key', index: key.start });
   for (const { name, re } of PATTERNS) {
     const m = re.exec(text);
     if (m) out.push({ type: name, index: m.index });
@@ -65,8 +178,15 @@ export function findSecrets(text: string): SecretFinding[] {
 export const containsSecret = (text: string) => findSecrets(text).length > 0;
 
 export function redactSecrets(text: string): { text: string; redacted: boolean } {
-  let redacted = false;
-  let out = text;
+  const keys = privateKeys(text);
+  let redacted = keys.length > 0;
+  let out = '';
+  let at = 0;
+  for (const k of keys) {
+    out += `${text.slice(at, k.start)}[REDACTED]`;
+    at = k.end;
+  }
+  out += text.slice(at);
   for (const { re } of PATTERNS) {
     const global = new RegExp(re.source, re.flags.includes('g') ? re.flags : re.flags + 'g');
     out = out.replace(global, () => {

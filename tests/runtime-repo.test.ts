@@ -1348,6 +1348,24 @@ describe('verification review 1.7.2 regressions (rvr_01M9RWMAPWM2DPZ7BC2Z2FZF21)
     expect(c.text()).toContain('next line');
   });
 
+  it('a private key cut in two by the 64k trim leaves none of its lines', async () => {
+    const { OutputCollector, boundedTail } = await import('../packages/client/src/runtime');
+    const keyLines = Array.from({ length: 25 }, (_, i) => `K${i}`.padEnd(64, 'Ab1+/9zQ'));
+    const mark = (edge: string) => `-----${edge} RSA PRIVATE KEY-----`;
+    const key = [mark('BEGIN'), ...keyLines, mark('END')].join('\n') + '\n';
+    let trimmedInside = 0;
+    for (let after = 30_000; after < 32_500; after += 50) {
+      const c = new OutputCollector();
+      c.add('out', 'x\n'.repeat(20_000) + key);
+      c.add('out', 'y\n'.repeat(after / 2));
+      const kept = c.text();
+      if (kept.includes(mark('END')) && !kept.includes(mark('BEGIN'))) trimmedInside++;
+      const stored = boundedTail(kept, c.truncated, 64_000);
+      expect(keyLines.filter((l) => stored.includes(l.slice(0, 20)))).toEqual([]);
+    }
+    expect(trimmedInside).toBeGreaterThan(5);
+  });
+
   it('[finding 0] end to end: 64000 characters, a label and half a token, then the rest 180 ms later', async () => {
     const x = await setup();
     const script = [

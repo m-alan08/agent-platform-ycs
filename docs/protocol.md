@@ -144,7 +144,8 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - **Coordination summary**: a failure settled by later work is no longer listed as needing action,
   nor are fixes requested in a review whose reviewer has since approved the task.
 - **Private keys are redacted whole** (`packages/protocol/src/secrets.ts`): the header, the key and
-  its end line, also inside diffs and JSON strings and when the end was cut off. Only the header
+  its end line, also inside diffs, numbered listings and (nested) JSON strings, and when the first
+  or the last line was cut off. Only the header
   line used to be replaced, so the key itself stayed in stored test output and diffs. Encrypted and
   PGP key blocks are recognised too, so a message that contains one is refused. **Records stored
   before this change are not rewritten.**
