@@ -72,6 +72,12 @@ function reviewed(ctx: Ctx, t: Task): boolean {
   );
 }
 
+/** Finished work whose code changed after its review: nobody but a reviewer can continue it. */
+const changedSinceReview = (ctx: Ctx, t: Task): boolean =>
+  ['completed', 'verified'].includes(t.state) &&
+  !reviewed(ctx, t) &&
+  !!verificationFor(ctx, t).reviewOutdated;
+
 function agentDoc(ctx: Ctx, id: string): Agent {
   const a = doc<Agent>(ctx.db.get('SELECT doc FROM agents WHERE id = ?', id));
   if (!a) throw notFound('agent', id);
@@ -406,8 +412,24 @@ export function advanceObjective(ctx: Ctx, id: string): Objective {
     if (
       o.status === 'ready_for_approval' &&
       !o.tasks.every((e) => reviewed(ctx, tasks.get(e.taskId)!))
-    )
+    ) {
       o = save(ctx, { ...o, status: 'running' });
+      const changed = o.tasks.filter((e) => changedSinceReview(ctx, tasks.get(e.taskId)!));
+      if (changed.length)
+        tell(
+          ctx,
+          o,
+          'Changed after review',
+          `Code was recorded after its review, so **${o.title}** (\`${o.id}\`) is no longer ready for approval:\n\n${changed
+            .map((e) => {
+              const t = tasks.get(e.taskId)!;
+              return `- ${t.title} (\`${t.id}\`), now at \`${verificationFor(ctx, t).latestCommit ?? '?'}\``;
+            })
+            .join(
+              '\n',
+            )}\n\nLook at the current commits and approve them to complete the objective, by ${o.deadline}.`,
+        );
+    }
     // (1.9.2) Only agent work is cut off at the deadline; the owner's approvals still count.
     if (o.status === 'running' && iso(ctx) > o.deadline)
       return stop(
@@ -435,6 +457,7 @@ export function advanceObjective(ctx: Ctx, id: string): Objective {
       inFlight++;
       started++;
     }
+    const wasReady = o.tasks.every((e) => (o.reportedReviewed ?? []).includes(e.taskId));
     // Progress: each task the first time it is independently reviewed.
     const done = o.tasks.filter((e) => reviewed(ctx, tasks.get(e.taskId)!));
     const reported = new Set(o.reportedReviewed ?? []);
@@ -470,6 +493,8 @@ export function advanceObjective(ctx: Ctx, id: string): Objective {
           const why = p && commitProblem(ctx, p, e.taskId, latestCommit);
           return why ? [`${tasks.get(e.taskId)!.title}: ${why}`] : [];
         });
+        // A commit made by hand after that was not tested by the loop: its owner was told and decides.
+        if (unproven.length && wasReady) return o;
         if (unproven.length) return stop(ctx, o, 'blocked', unproven.join('; '));
         o = save(ctx, { ...o, status: 'ready_for_approval' });
         tell(
@@ -486,8 +511,11 @@ export function advanceObjective(ctx: Ctx, id: string): Objective {
       }
       return o;
     }
-    // The owner can still start what waits for them, until the deadline.
-    if (!inFlight && !started && !waiting.length) {
+    // The owner can still start what waits for them, until the deadline. So can work that was ready
+    // and then changed: its owner was told, and decides.
+    const awaitsReview =
+      wasReady && o.tasks.some((e) => changedSinceReview(ctx, tasks.get(e.taskId)!));
+    if (!inFlight && !started && !waiting.length && !awaitsReview) {
       const stuck = o.tasks
         .filter((e) => tasks.get(e.taskId)!.state === 'blocked')
         .map((e) => `${tasks.get(e.taskId)!.title} (${tasks.get(e.taskId)!.state})`);
@@ -527,6 +555,15 @@ export function afterObjectiveRun(ctx: Ctx, run: Run): void {
 export function advanceForTask(ctx: Ctx, taskId: string): void {
   const owned = objectiveTaskOf(ctx, taskId);
   if (owned && owned.entry) advanceObjective(ctx, owned.objective.id);
+}
+
+/**
+ * After a commit or an observed edit was recorded for a task: an objective that was ready for
+ * approval may not be any more. Others notice at their next step.
+ */
+export function afterCodeChange(ctx: Ctx, taskId: string): void {
+  const o = objectiveTaskOf(ctx, taskId)?.objective;
+  if (o?.status === 'ready_for_approval') advanceObjective(ctx, o.id);
 }
 
 /**

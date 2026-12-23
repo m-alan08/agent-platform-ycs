@@ -717,7 +717,7 @@ async function applySideEffects(
       await record(`${ref}:test:${t.name}`, {
         kind: 'test_run',
         summary:
-          `"${t.name}" ${t.exitCode === 0 ? 'passed' : `failed (exit ${t.exitCode}${t.timedOut ? ', timed out' : ''})`} on ${workspace.commit?.slice(0, 10)}${t.sandboxed ? ' (sandboxed)' : ' (NOT sandboxed)'}${t.passed === undefined ? '; counts not reported' : ''}${sim}`.slice(
+          `"${t.name}" ${t.modifiedFiles?.length ? `is not valid evidence (exit ${t.exitCode}): it changed tracked files,` : t.exitCode === 0 ? 'passed' : `failed (exit ${t.exitCode}${t.timedOut ? ', timed out' : ''})`} on ${workspace.commit?.slice(0, 10)}${t.sandboxed ? ' (sandboxed)' : ' (NOT sandboxed)'}${t.passed === undefined ? '; counts not reported' : ''}${sim}`.slice(
             0,
             200,
           ),

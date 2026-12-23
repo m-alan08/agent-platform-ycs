@@ -533,7 +533,20 @@ function TasksInner() {
                         <Badge title="Has dependencies">⛓ {t.dependsOn.length}</Badge>
                       )}
                       {t.verification.latestObservedTest && (
-                        <Badge tone={t.verification.latestObservedTest === 'passed' ? 'ok' : 'bad'}>
+                        <Badge
+                          tone={
+                            t.verification.latestObservedTest === 'failed'
+                              ? 'bad'
+                              : t.verification.testOutdated || t.verification.testUnpinned
+                                ? 'neutral'
+                                : 'ok'
+                          }
+                          title={
+                            t.verification.testOutdated || t.verification.testUnpinned
+                              ? 'Does not cover the current commit'
+                              : undefined
+                          }
+                        >
                           tests {t.verification.latestObservedTest}
                         </Badge>
                       )}
