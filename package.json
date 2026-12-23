@@ -29,7 +29,8 @@
     "seed:demo": "pnpm --filter @ycs/backend seed:demo",
     "backend:demo": "YCS_DATA_MODE=demo pnpm --filter @ycs/backend start",
     "doctor": "node scripts/doctor.mjs",
-    "metrics": "node scripts/dogfood-metrics.mjs"
+    "metrics": "node scripts/dogfood-metrics.mjs",
+    "smoke": "node scripts/onboarding-smoke.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.0",
