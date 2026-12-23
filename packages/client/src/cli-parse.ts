@@ -6,8 +6,12 @@ export interface TestCounts {
   skipped: number;
 }
 
-const COUNT = String.raw`\d+[ \t]+(?:passed|failed|skipped|todo|pending|total|xfailed|xpassed|warnings?|errors?|deselected)`;
-const COUNTS = String.raw`${COUNT}(?:[ \t]*[|,][ \t]*${COUNT})*`;
+const KNOWN =
+  'passed|failed|skipped|todo|pending|total|xfailed|xpassed|warnings?|errors?|deselected';
+// An item of another kind ("1 expected fail", "2 rerun") is passed over, not a reason to discard the
+// line, but only next to a count that is known: "4 passed validation" is no summary.
+const COUNT = String.raw`\d+[ \t]+(?:(?:${KNOWN})|(?!(?:${KNOWN})\b)[a-z]+(?:[ \t]+[a-z]+)?)`;
+const COUNTS = String.raw`(?=.*\d[ \t]+(?:${KNOWN})\b)${COUNT}(?:[ \t]*[|,][ \t]*${COUNT})*`;
 /** Vitest "Tests  1 failed | 5 passed (6)", Jest "Tests: 1 failed, 5 passed, 6 total". */
 const TESTS_LINE = new RegExp(
   String.raw`^(?:.*[: \t])?Tests:?[ \t]+(${COUNTS})[ \t]*(?:\(\d+\))?[ \t]*$`,
@@ -32,7 +36,7 @@ export function testCounts(output: string): TestCounts | null {
     const lines = [...text.matchAll(re)];
     if (!lines.length) continue;
     for (const [, counts] of lines)
-      for (const [, n, what] of counts!.matchAll(/(\d+)[ \t]+(passed|failed|skipped)/g))
+      for (const [, n, what] of counts!.matchAll(/(\d+)[ \t]+(passed|failed|skipped)\b/g))
         c[what as keyof TestCounts] += Number(n);
     return c;
   }

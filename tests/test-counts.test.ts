@@ -21,6 +21,9 @@ describe('test counts read from a runner’s own summary', () => {
       '  1 failed\n    a.spec.ts:3:1 › logs in\n  2 skipped\n  5 passed (3.2s)\n',
       [5, 1, 2],
     ],
+    // `test.fails`: an item this parser does not know must not discard the ones it does.
+    ['Vitest, an expected failure', '      Tests  3 passed | 1 expected fail (4)\n', [3, 0, 0]],
+    ['pytest, reruns', '==== 1 failed, 5 passed, 2 rerun in 0.12s ====\n', [5, 1, 0]],
     ['several packages', 'a:  Tests  2 passed (2)\nb:  Tests  3 passed (3)\n', [5, 0, 0]],
   ])('%s', (_name, text, [passed, failed, skipped]) => {
     expect(testCounts(text)).toEqual({ passed, failed, skipped });
@@ -29,7 +32,8 @@ describe('test counts read from a runner’s own summary', () => {
   });
 
   it('does not take ordinary log lines for a summary', () => {
-    const log = 'retrying after 5 failed attempts\nuser 12 passed validation\n';
+    const log =
+      'retrying after 5 failed attempts\nuser 12 passed validation\nTests: 4 passed validation\nTests 5 retries\n';
     expect(testCounts(log)).toBeNull();
     expect(parseTestOutput(log)).toEqual({ passed: 0, failed: 0, skipped: 0 });
     expect(parseCounts(log)).toEqual({});
