@@ -1,0 +1,303 @@
+/**
+ * The GitHub App's requests (REST 2026-03-10). A person's token is used while they sign in and
+ * then dropped; everything later is asked with the app's own key.
+ */
+import { createHash, sign } from 'node:crypto';
+import { z } from 'zod';
+import type { AppOptions } from '../app';
+
+const TIMEOUT_MS = 10_000;
+const PER_PAGE = 100;
+
+/** Never carries a token, a code or a query string: it is logged. */
+export class GithubError extends Error {
+  /** `status` is null when GitHub did not answer, or not in the way it documents. */
+  constructor(
+    readonly status: number | null,
+    what: string,
+  ) {
+    super(`GitHub: ${what}`);
+  }
+}
+
+const Account = z.object({ id: z.number().int().positive(), login: z.string().min(1) });
+const Repository = z.object({
+  id: z.number().int().positive(),
+  full_name: z.string(),
+  private: z.boolean(),
+  owner: Account,
+});
+const Permissions = z.object({ push: z.boolean(), admin: z.boolean() });
+
+export interface GithubUser {
+  id: number;
+  login: string;
+  name: string | null;
+}
+export interface GithubRepository {
+  id: number;
+  fullName: string;
+  private: boolean;
+  ownerId: number;
+  ownerLogin: string;
+}
+export interface Rights {
+  push: boolean;
+  admin: boolean;
+}
+/** A repository the app may look at, with a token that reaches only that one. */
+export interface OpenedRepository extends GithubRepository {
+  installationId: number;
+  token: string;
+}
+
+const repositoryOf = (r: z.infer<typeof Repository>): GithubRepository => ({
+  id: r.id,
+  fullName: r.full_name,
+  private: r.private,
+  ownerId: r.owner.id,
+  ownerLogin: r.owner.login,
+});
+const challengeOf = (verifier: string) => createHash('sha256').update(verifier).digest('base64url');
+const repoPath = (fullName: string) =>
+  `/repos/${fullName.split('/').map(encodeURIComponent).join('/')}`;
+
+export class Github {
+  private readonly web: string;
+  private readonly api: string;
+  private readonly stopped = new AbortController();
+
+  constructor(
+    private readonly app: NonNullable<AppOptions['github']>,
+    private readonly now: () => Date,
+  ) {
+    this.web = app.webUrl ?? 'https://github.com';
+    this.api = app.apiUrl ?? 'https://api.github.com';
+  }
+
+  /** Requests under way fail at once. */
+  stop() {
+    this.stopped.abort();
+  }
+  get stopping() {
+    return this.stopped.signal.aborted;
+  }
+
+  get installUrl() {
+    return `${this.web}/apps/${encodeURIComponent(this.app.slug)}/installations/new`;
+  }
+
+  authorizeUrl(o: { state: string; verifier: string; redirectUri: string }): string {
+    const query = new URLSearchParams({
+      client_id: this.app.clientId,
+      redirect_uri: o.redirectUri,
+      state: o.state,
+      code_challenge: challengeOf(o.verifier),
+      code_challenge_method: 'S256',
+    });
+    return `${this.web}/login/oauth/authorize?${query}`;
+  }
+
+  async userToken(o: { code: string; verifier: string; redirectUri: string }): Promise<string> {
+    const { body } = await this.request(
+      `${this.web}/login/oauth/access_token`,
+      // A refused code is an answer with status 200 and an `error` instead of the token.
+      z.object({ access_token: z.string().min(1) }),
+      {
+        body: {
+          client_id: this.app.clientId,
+          client_secret: this.app.clientSecret,
+          code: o.code,
+          redirect_uri: o.redirectUri,
+          code_verifier: o.verifier,
+        },
+      },
+    );
+    return body.access_token;
+  }
+
+  async user(token: string): Promise<GithubUser> {
+    const { body } = await this.request(
+      `${this.api}/user`,
+      Account.extend({ name: z.string().nullish() }),
+      { token },
+    );
+    return { id: body.id, login: body.login, name: body.name ?? null };
+  }
+
+  /** Every repository the app is installed on that this person has been given access to. */
+  async userRepositories(
+    token: string,
+  ): Promise<Array<GithubRepository & Rights & { installationId: number }>> {
+    const installations = await this.pages(
+      `${this.api}/user/installations`,
+      z.object({
+        installations: z.array(
+          z.object({ id: z.number().int(), suspended_at: z.string().nullish() }),
+        ),
+      }),
+      (b) => b.installations,
+      token,
+    );
+    const lists = await Promise.all(
+      installations
+        .filter((i) => !i.suspended_at)
+        .map(async (i) => {
+          const repos = await this.pages(
+            `${this.api}/user/installations/${i.id}/repositories`,
+            z.object({ repositories: z.array(Repository.extend({ permissions: Permissions })) }),
+            (b) => b.repositories,
+            token,
+          );
+          return repos.map((r) => ({
+            ...repositoryOf(r),
+            push: r.permissions.push,
+            admin: r.permissions.admin,
+            installationId: i.id,
+          }));
+        }),
+    );
+    return lists.flat();
+  }
+
+  /**
+   * A repository by its numeric id. It keeps that through a rename or a move to another account,
+   * and `installationId` is only where it was last seen. Fails when the app is not installed on it.
+   */
+  async open(repo: {
+    id: number;
+    fullName: string;
+    installationId: number;
+  }): Promise<OpenedRepository> {
+    try {
+      return await this.openIn(repo.installationId, repo.id);
+    } catch (e) {
+      // Gone, or without this repository: the app may have been installed again since.
+      if (!(e instanceof GithubError && (e.status === 404 || e.status === 422))) throw e;
+    }
+    const { body } = await this.request(
+      `${this.api}${repoPath(repo.fullName)}/installation`,
+      z.object({ id: z.number().int() }),
+      { token: this.appToken() },
+    );
+    return this.openIn(body.id, repo.id);
+  }
+
+  private async openIn(installationId: number, repoId: number): Promise<OpenedRepository> {
+    const { body } = await this.request(
+      `${this.api}/app/installations/${installationId}/access_tokens`,
+      z.object({ token: z.string().min(1) }),
+      {
+        token: this.appToken(),
+        body: { repository_ids: [repoId], permissions: { metadata: 'read' } },
+      },
+    );
+    const list = await this.request(
+      `${this.api}/installation/repositories`,
+      z.object({ repositories: z.array(Repository) }),
+      { token: body.token },
+    );
+    const found = list.body.repositories.find((r) => r.id === repoId);
+    if (!found) throw new GithubError(404, 'repository not visible to the app');
+    return { ...repositoryOf(found), installationId, token: body.token };
+  }
+
+  /** What everyone with access to a repository may do there, by numeric user id. */
+  async collaborators(repo: OpenedRepository): Promise<Map<number, Rights>> {
+    const people = await this.pages(
+      `${this.api}${repoPath(repo.fullName)}/collaborators`,
+      z.array(z.object({ id: z.number().int(), permissions: Permissions })),
+      (b) => b,
+      repo.token,
+    );
+    return new Map(people.map((p) => [p.id, p.permissions]));
+  }
+
+  /** What one person may do in a repository now. A login can pass to somebody else, an id cannot. */
+  async rightsOf(repo: OpenedRepository, person: { id: number; login: string }): Promise<Rights> {
+    try {
+      const { body } = await this.request(
+        `${this.api}${repoPath(repo.fullName)}/collaborators/${encodeURIComponent(person.login)}/permission`,
+        z.object({
+          permission: z.string(),
+          user: z.object({ id: z.number().int() }).nullable(),
+        }),
+        { token: repo.token },
+      );
+      const known = body.user?.id === person.id;
+      const admin = known && body.permission === 'admin';
+      return { admin, push: admin || (known && body.permission === 'write') };
+    } catch (e) {
+      if (e instanceof GithubError && e.status === 404) return { push: false, admin: false };
+      throw e;
+    }
+  }
+
+  /** Signs in as the app itself, for at most ten minutes. */
+  private appToken(): string {
+    const part = (v: object) => Buffer.from(JSON.stringify(v)).toString('base64url');
+    const at = Math.floor(this.now().getTime() / 1000);
+    const data = `${part({ alg: 'RS256', typ: 'JWT' })}.${part({
+      iat: at - 60, // GitHub's clock may be behind ours
+      exp: at + 8 * 60,
+      iss: this.app.appId,
+    })}`;
+    return `${data}.${sign('RSA-SHA256', Buffer.from(data), this.app.privateKey).toString('base64url')}`;
+  }
+
+  private async pages<B, T>(
+    url: string,
+    schema: z.ZodType<B>,
+    itemsOf: (body: B) => T[],
+    token: string,
+  ): Promise<T[]> {
+    const all: T[] = [];
+    for (let page = 1; ; page++) {
+      const { body, more } = await this.request(
+        `${url}?per_page=${PER_PAGE}&page=${page}`,
+        schema,
+        { token },
+      );
+      const items = itemsOf(body);
+      all.push(...items);
+      if (!items.length || (!more && items.length < PER_PAGE)) return all;
+    }
+  }
+
+  private async request<T>(
+    url: string,
+    schema: z.ZodType<T>,
+    o: { token?: string; body?: object },
+  ): Promise<{ body: T; more: boolean }> {
+    const what = `${o.body ? 'POST' : 'GET'} ${new URL(url).pathname}`;
+    let res: Response;
+    let text: string;
+    try {
+      res = await fetch(url, {
+        method: o.body ? 'POST' : 'GET',
+        headers: {
+          Accept: url.startsWith(this.api) ? 'application/vnd.github+json' : 'application/json',
+          'User-Agent': 'agentycs',
+          'X-GitHub-Api-Version': '2026-03-10',
+          ...(o.token ? { Authorization: `Bearer ${o.token}` } : {}),
+          ...(o.body ? { 'Content-Type': 'application/json' } : {}),
+        },
+        ...(o.body ? { body: JSON.stringify(o.body) } : {}),
+        signal: AbortSignal.any([this.stopped.signal, AbortSignal.timeout(TIMEOUT_MS)]),
+      });
+      text = await res.text();
+    } catch {
+      throw new GithubError(null, `no answer to ${what}`);
+    }
+    if (!res.ok) throw new GithubError(res.status, `${res.status} for ${what}`);
+    try {
+      return {
+        body: schema.parse(JSON.parse(text)),
+        more: /rel="next"/.test(res.headers.get('link') ?? ''),
+      };
+    } catch {
+      // Not the parser's own message: it can quote the answer, and that may hold a token.
+      throw new GithubError(null, `unexpected answer to ${what}`);
+    }
+  }
+}

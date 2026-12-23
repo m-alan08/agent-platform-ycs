@@ -9,8 +9,8 @@ shared.
   a foreign `Origin` are rejected. CORS allows only the configured dashboard origin.
 - Local mode (default) has no authentication: any local process can call the API. Do not expose
   the port. Binding beyond loopback is refused unless `YCS_AUTH=required`.
-- Shared-server mode (`YCS_AUTH=required`): every route except `/health` and `/auth/accept`
-  requires a bearer credential. The threat model and controls are in [pilot.md](pilot.md).
+- Shared-server mode (`YCS_AUTH=required`): every route except `/health`, `/auth/accept` and, with
+  sign-in through GitHub, `/auth/github/exchange` (a one-time code) requires a bearer credential. The threat model and controls are in [pilot.md](pilot.md).
 - No paid inference APIs. The server never calls an LLM.
 - No remote command execution endpoints. The server never runs commands from messages.
 
