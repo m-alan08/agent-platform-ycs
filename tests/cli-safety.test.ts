@@ -1,6 +1,8 @@
 /** The CLI must not guess: a mistyped flag, a broken file or hostile text, through the real CLI. */
 import { execFile, execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
@@ -155,4 +157,75 @@ it('names changed files exactly and no branch on a detached HEAD', async () => {
   expect(first.branch).toBe('work');
   git('checkout', '-q', '--detach');
   expect((await review()).branch).toBeUndefined();
+});
+
+it('keeps the credential of an accepted invite even when the check after it fails', async () => {
+  // The invite is spent once it is accepted: losing the answer would lock the person out.
+  const server = createServer((req, res) => {
+    const accepted = req.url === '/v1/auth/accept';
+    res.statusCode = accepted ? 201 : 500;
+    res.end(
+      JSON.stringify(
+        accepted
+          ? {
+              data: {
+                token: `ycs_h_${'t'.repeat(43)}`,
+                credentialId: 'crd_1',
+                developer: { id: 'dev_1', handle: 'eve', displayName: 'Eve' },
+                workspace: { id: 'wsp_1', slug: 'team', name: 'Team', createdAt: '2026-01-01' },
+                role: 'member',
+              },
+            }
+          : { error: { code: 'internal_error', message: 'internal error' } },
+      ),
+    );
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+  const creds = join(dir, 'home', '.config', 'ycs', 'credentials.json');
+  try {
+    const r = await ycs(['login', '--server', url, '--invite', 'code', '--handle', 'eve']);
+    expect(existsSync(creds)).toBe(true);
+    const saved = JSON.parse(readFileSync(creds, 'utf8')) as { servers: Record<string, unknown> };
+    expect(saved.servers[url]).toMatchObject({ handle: 'eve', workspace: 'team' });
+    expect(r.code).toBe(0);
+    expect(r.stdout + r.stderr).not.toContain('tttt');
+  } finally {
+    server.close();
+  }
+});
+
+it('says so when there is no credential to log out of', async () => {
+  const r = await ycs(['logout', '--server', 'https://typo.example/v1']);
+  expect(r.stdout + r.stderr).toMatch(/no local credential for https:\/\/typo\.example\/v1/i);
+  expect(r.code).toBe(1);
+});
+
+it('refuses an unknown role instead of inviting a member', async () => {
+  const r = await ycs(['invite', '--role', 'admin']);
+  expect(r.code).toBe(1);
+  expect(r.stderr).toMatch(/--role must be member or owner/);
+});
+
+it('records nothing for a completion report it cannot finish', async () => {
+  await register();
+  const task = async () => {
+    const t = await ycs(['task', 'create', '--title', 'T', '--assign', 'cc:alan', '--json']);
+    return (JSON.parse(t.stdout) as { id: string }).id;
+  };
+  const id = await task();
+  const done = (...args: string[]) => ycs(['task', 'done', id, '--summary', 's', ...args]);
+  expect((await done('--evidence', 'commit:abc1234,oops')).stderr).toContain('got "oops"');
+  expect((await done('--evidence', 'commit:abc1234', '--review-by', 'nobody')).stderr).toContain(
+    'no agent matching "nobody"',
+  );
+  const d = await client.getTask(id);
+  expect(d.evidence).toEqual([]);
+  expect(d.task.state).toBe('assigned');
+  // Spaces after the commas are fine.
+  const ok = await done('--evidence', 'commit:abc1234, file:src/a.ts', '--json');
+  expect((JSON.parse(ok.stdout) as { evidenceIds: string[] }).evidenceIds).toHaveLength(2);
+  const [a, b] = [await task(), await task()];
+  const dep = await ycs(['task', 'depend', a, '--on', `${id}, ${b}`]);
+  expect(dep.stdout).toContain(b);
 });

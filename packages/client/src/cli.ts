@@ -491,11 +491,13 @@ const listArg = (k: string) =>
     .map((x) => x.trim())
     .filter(Boolean);
 
-const pathList = () =>
-  (str('paths') ?? '')
+/** A comma-separated option; spaces around the commas do not matter. */
+const csv = (k: string) =>
+  (str(k) ?? '')
     .split(',')
-    .map((p) => p.trim())
+    .map((x) => x.trim())
     .filter(Boolean);
+const pathList = () => csv('paths');
 
 /** Print related/overlapping open tasks. Overlap is potential; nothing is blocked. */
 function printRelated(rs: RelatedTask[], header: string, names?: Map<string, string>) {
@@ -666,7 +668,7 @@ async function main() {
         session: {
           project: need('project'),
           ...(o.repo ? { repository: (o.repo as string[])[0]! } : {}),
-          ...(gitBranch() ? { branch: str('branch') ?? gitBranch()! } : {}),
+          ...((str('branch') ?? gitBranch()) ? { branch: (str('branch') ?? gitBranch())! } : {}),
           ...(top ? { worktree: basename(top) } : {}),
           status: 'working',
         },
@@ -793,51 +795,59 @@ async function main() {
         const entered = await readSecret(name === 'token' ? 'Credential: ' : 'Invite code: ');
         return entered || refuse(`no ${name === 'token' ? 'credential' : 'invite code'} entered`);
       };
-      let token = await secret('token');
-      let credentialId = '';
+      const token = await secret('token');
       const invite = token ? undefined : await secret('invite');
-      if (!token && invite) {
-        try {
-          const acc = await new YcsClient({ baseUrl: apiUrl }).acceptInvite({
+      if (!token && !invite)
+        refuse('provide --token <credential|-> or --invite <code|-> --handle <h> ("-" prompts)');
+      let who: { token: string; credentialId: string; handle: string; workspace: string };
+      let role: string | null | undefined;
+      if (invite) {
+        // The answer names the account. It is saved without another request that could fail: the
+        // invite is spent now, so losing this credential would lock the person out.
+        const acc = await new YcsClient({ baseUrl: apiUrl })
+          .acceptInvite({
             code: invite,
             handle: need('handle'),
             displayName: str('name') ?? str('handle')!,
-          });
-          token = acc.token;
-          credentialId = acc.credentialId;
-        } catch (e) {
-          refuse(`invite not accepted: ${(e as Error).message}`);
-        }
-      }
-      if (!token)
-        refuse('provide --token <credential|-> or --invite <code|-> --handle <h> ("-" prompts)');
-      let meNow: Awaited<ReturnType<YcsClient['me']>>;
-      try {
-        meNow = await mkClient(token).me();
-      } catch (e) {
-        return refuse(`login failed: ${(e as Error).message}`);
-      }
-      if (meNow.auth !== 'required' || !meNow.developer || meNow.agent) {
-        refuse('that server/credential is not a developer credential on a shared server');
+          })
+          .catch((e: unknown) => refuse(`invite not accepted: ${(e as Error).message}`));
+        who = {
+          token: acc.token,
+          credentialId: acc.credentialId,
+          handle: acc.developer.handle,
+          workspace: acc.workspace.slug,
+        };
+        role = acc.role;
+      } else {
+        const meNow = await mkClient(token)
+          .me()
+          .catch((e: unknown) => refuse(`login failed: ${(e as Error).message}`));
+        if (meNow.auth !== 'required' || !meNow.developer || meNow.agent)
+          refuse('that server/credential is not a developer credential on a shared server');
+        who = {
+          token: token!,
+          credentialId: meNow.credentialId || '',
+          handle: meNow.developer!.handle,
+          workspace: meNow.workspace!.slug,
+        };
+        role = meNow.role;
       }
       trustServer(server);
       const c = loadCreds();
-      c.servers[apiUrl] = {
-        token: token!,
-        credentialId: credentialId || meNow.credentialId || '',
-        handle: meNow.developer!.handle,
-        workspace: meNow.workspace!.slug,
-        savedAt: new Date().toISOString(),
-      };
+      c.servers[apiUrl] = { ...who, savedAt: new Date().toISOString() };
       c.default = apiUrl;
       writePrivate(credFile(), c);
       return console.log(
-        `Logged in to ${server} as @${meNow.developer!.handle} (${meNow.role}) in workspace ${meNow.workspace!.slug}.\nCredential saved to ${credFile()} (mode 0600).`,
+        `Logged in to ${server} as @${who.handle} (${role}) in workspace ${who.workspace}.\nCredential saved to ${credFile()} (mode 0600).`,
       );
     }
 
     case 'logout': {
       const c = loadCreds();
+      if (!c.servers[apiUrl])
+        fail(
+          `no local credential for ${apiUrl}. Stored: ${Object.keys(c.servers).join(', ') || 'none'}`,
+        );
       delete c.servers[apiUrl];
       if (c.default === apiUrl) delete c.default;
       writePrivate(credFile(), c);
@@ -847,9 +857,9 @@ async function main() {
     }
 
     case 'invite': {
-      const inv = await client.createInvite({
-        role: str('role') === 'owner' ? 'owner' : 'member',
-      });
+      const role = str('role') ?? 'member';
+      if (role !== 'owner' && role !== 'member') fail('--role must be member or owner');
+      const inv = await client.createInvite({ role });
       return out(inv, () =>
         console.log(
           `Invite (${inv.role}) valid until ${inv.expiresAt}. Share privately; one use only:\n\n  ${inv.code}\n\nThey run (and paste the code at the hidden prompt):\n  pnpm ycs login --server ${apiUrl} --invite - --handle <handle> --name "<Name>"`,
@@ -1011,14 +1021,15 @@ async function main() {
         const s = loadSession();
         if (!s) return; // not registered in this worktree: stay silent
         const self: ActorRef = { kind: 'agent', id: s.agentId };
-        let r;
+        let r: Awaited<ReturnType<typeof client.peekInbox>>;
+        let names: Map<string, string>;
         try {
           r = await client.peekInbox(self);
+          if (!r.messages.length) return;
+          names = await nameMap();
         } catch {
           return; // backend not running: stay silent rather than break the agent's turn
         }
-        if (!r.messages.length) return;
-        const names = await nameMap();
         const by = new Map<string, number>();
         for (const m of r.messages) {
           const who = (names.get(m.from.id) ?? m.from.id).replace(/[^\w ().:@-]/g, '').slice(0, 40);
@@ -1058,10 +1069,13 @@ async function main() {
 
     case 'thread': {
       const self = await me();
-      const msgs = await client.listMessages({ participant: `${self.kind}:${self.id}`, limit: 50 });
       const other = str('with') ? await resolveWho(str('with')!) : null;
+      const msgs = await client.listMessages({
+        participant: `${self.kind}:${self.id}`,
+        limit: other ? 500 : 50,
+      });
       const filtered = other
-        ? msgs.filter((m) => m.from.id === other.id || m.to?.id === other.id)
+        ? msgs.filter((m) => m.from.id === other.id || m.to?.id === other.id).slice(-50)
         : msgs;
       return out(filtered, async () => {
         const names = await nameMap();
@@ -1154,7 +1168,7 @@ async function main() {
           ...(str('desc') ? { description: str('desc')! } : {}),
           ...criteria(),
           assignee: self,
-          ...(str('depends') ? { dependsOn: str('depends')!.split(',') } : {}),
+          ...(str('depends') ? { dependsOn: csv('depends') } : {}),
           via: 'cli',
         });
         await client.updateTask(t.id, { as: self, state: 'in_progress', via: 'cli' });
@@ -1216,7 +1230,7 @@ async function main() {
       }
       if (sub === 'depend' && arg) {
         const detail = await client.getTask(arg);
-        const add = (str('on') ?? need('depends')).split(',').filter(Boolean);
+        const add = str('on') ? csv('on') : (need('depends'), csv('depends'));
         const t = await client.updateTask(arg, {
           as: await me(),
           dependsOn: [...new Set([...detail.task.dependsOn, ...add])],
@@ -1242,7 +1256,7 @@ async function main() {
           ...(str('desc') ? { description: str('desc')! } : {}),
           ...criteria(),
           ...(str('assign') ? { assignee: await resolveWho(str('assign')!) } : {}),
-          ...(str('depends') ? { dependsOn: str('depends')!.split(',') } : {}),
+          ...(str('depends') ? { dependsOn: csv('depends') } : {}),
           via: 'cli',
         });
         return out(t, () => console.log(`Created ${t.id} [${t.state}] ${t.title}`));
@@ -1309,17 +1323,23 @@ async function main() {
         const self = await me();
         const summary = need('summary');
         const detail = await client.getTask(arg);
-        const evidenceIds: string[] = [];
-        for (const item of (str('evidence') ?? '').split(',').filter(Boolean)) {
+        // Everything that can be wrong is checked first, so a refused report leaves no half of itself.
+        const items = csv('evidence').map((item) => {
           const [kind, ...rest] = item.split(':');
-          if (!['commit', 'file', 'url', 'note', 'pr'].includes(kind ?? '') || !rest.length)
+          const ref = rest.join(':').trim();
+          if (!['commit', 'file', 'url', 'note', 'pr'].includes(kind!) || !ref)
             fail(`--evidence items look like commit:<sha>,file:<path>,url:<url> (got "${item}")`);
+          return { kind: kind as 'commit', ref };
+        });
+        const reviewer = str('review-by') ? await resolveWho(str('review-by')!) : undefined;
+        const evidenceIds: string[] = [];
+        for (const { kind, ref } of items) {
           const ev = await client.recordEvidence({
             project: project(),
             as: self,
             taskId: arg,
-            kind: kind as 'commit',
-            ref: rest.join(':'),
+            kind,
+            ref,
             summary: summary.slice(0, 280),
             via: 'cli',
           });
@@ -1330,13 +1350,13 @@ async function main() {
         if (state === 'assigned')
           state = (await client.updateTask(arg, { as: self, state: 'in_progress', via: 'cli' }))
             .state;
-        if (str('review-by')) {
-          const files = str('files') ? str('files')!.split(',') : changedFiles(str('base'));
+        if (reviewer) {
+          const files = str('files') ? csv('files') : changedFiles(str('base'));
           const head = git('rev-parse', 'HEAD');
           const r = await client.createReview({
             project: project(),
             as: self,
-            reviewer: await resolveWho(str('review-by')!),
+            reviewer,
             requirements: str('requirements') ?? `Independent review of: ${summary}`.slice(0, 2000),
             taskId: arg,
             ...(gitBranch() ? { branch: gitBranch()! } : {}),
@@ -1479,7 +1499,7 @@ async function main() {
             ? { commit: (str('commit') ?? git('rev-parse', 'HEAD'))! }
             : {}),
           ...(() => {
-            const files = str('files') ? str('files')!.split(',') : changedFiles(str('base'));
+            const files = str('files') ? csv('files') : changedFiles(str('base'));
             return files.length ? { changedFiles: files } : {};
           })(),
           via: 'cli',
@@ -1512,7 +1532,7 @@ async function main() {
                 ...(loc ? { file: loc[0]!, line: Number(loc[1]) } : {}),
               };
             }),
-          ...(str('evidence') ? { evidenceIds: str('evidence')!.split(',') } : {}),
+          ...(str('evidence') ? { evidenceIds: csv('evidence') } : {}),
           via: 'cli',
         });
         return out(r, () =>
@@ -1583,7 +1603,7 @@ async function main() {
 
     case 'decide': {
       const self = await me();
-      const evidenceIds = (str('evidence') ?? '').split(',').filter(Boolean);
+      const evidenceIds = csv('evidence');
       if (o.commit !== undefined)
         evidenceIds.push((await commitEvidence(str('commit'), str('task'), self)).id);
       const d = await client.recordDecision({
@@ -1593,7 +1613,7 @@ async function main() {
         title: need('title'),
         body: need('body'),
         ...(str('task') ? { taskId: str('task')! } : {}),
-        ...(str('tags') ? { tags: str('tags')!.split(',').filter(Boolean) } : {}),
+        ...(str('tags') ? { tags: csv('tags') } : {}),
         ...(str('supersedes') ? { supersedes: str('supersedes')! } : {}),
         evidenceIds,
         via: 'cli',
@@ -1613,12 +1633,12 @@ async function main() {
         );
       const taskId = sub!;
       const self = await me();
-      const evidenceIds = (str('evidence') ?? '').split(',').filter(Boolean);
+      const evidenceIds = csv('evidence');
       if (o.commit !== undefined)
         evidenceIds.push((await commitEvidence(str('commit'), taskId, self)).id);
       const branch = gitBranch();
       const head = git('rev-parse', 'HEAD');
-      const files = str('files') ? str('files')!.split(',') : changedFiles(str('base'));
+      const files = str('files') ? csv('files') : changedFiles(str('base'));
       const h = await client.createHandoff({
         as: self,
         taskId,
@@ -1754,10 +1774,7 @@ async function main() {
                   repository: need('repository'),
                   ...(str('scope')
                     ? {
-                        scope: str('scope')!
-                          .split(',')
-                          .map((x) => x.trim())
-                          .filter(Boolean),
+                        scope: csv('scope'),
                       }
                     : {}),
                   ...((o.test as string[] | undefined)?.[0]
@@ -1789,19 +1806,14 @@ async function main() {
             console.log(policy ? JSON.stringify(policy, null, 2) : 'No autonomy policy.'),
           );
         }
-        const list = (k: string) =>
-          (str(k) ?? '')
-            .split(',')
-            .map((x) => x.trim())
-            .filter(Boolean);
         const p = await client.setAutonomyPolicy(agent.id, {
           as: await me(),
           reviewer: { kind: 'agent', id: (await resolveWho(need('reviewer'))).id },
           project: project(),
           repository: need('repository'),
-          scope: list('scope'),
+          scope: csv('scope'),
           test: (o.test as string[] | undefined)?.[0] ?? fail('--test <name> is required'),
-          protectedPaths: list('protect'),
+          protectedPaths: csv('protect'),
           ...(str('rounds') ? { maxReviewRounds: Number(str('rounds')) } : {}),
           enabled: !o.off,
         });
@@ -1815,13 +1827,7 @@ async function main() {
       }
       if (sub === 'policy') {
         const agent = await resolveWho(need('agent'));
-        const allow = await Promise.all(
-          (str('allow') ?? '')
-            .split(',')
-            .map((x) => x.trim())
-            .filter(Boolean)
-            .map(resolveWho),
-        );
+        const allow = await Promise.all(csv('allow').map(resolveWho));
         const p = await client.setRunPolicy(agent.id, { as: await me(), autoApprove: allow });
         return out(p, () =>
           console.log(
