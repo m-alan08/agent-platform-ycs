@@ -47,6 +47,28 @@ export const sameSha = (a: string, b: string) => {
   return x.length >= 7 && y.length >= 7 && (x.startsWith(y) || y.startsWith(x));
 };
 
+/**
+ * The time to record on a change, approval, review result or test of a task: now, but always later
+ * than everything recorded for that task before. The wall clock alone is not an order: it can be
+ * stepped back (NTP, a restored machine), and an edit made after an approval would then carry an
+ * earlier time and leave the approval current. Call it inside the transaction that inserts.
+ */
+export function recordedStamp(ctx: Ctx, taskId: string): string {
+  const last = ctx.db.get<{ at: string | null }>(
+    `SELECT max(at) AS at FROM (
+       SELECT max(json_extract(doc, '$.receivedAt')) AS at FROM events WHERE task_id = ?1
+       UNION ALL SELECT max(recorded_at) FROM evidence WHERE task_id = ?1
+       UNION ALL SELECT max(created_at) FROM approvals WHERE task_id = ?1
+       UNION ALL SELECT max(rr.created_at) FROM review_results rr
+         JOIN reviews r ON r.id = rr.review_id WHERE r.task_id = ?1
+       UNION ALL SELECT max(json_extract(doc, '$.updatedAt')) FROM runs
+         WHERE task_id = ?1 AND status = 'succeeded')`,
+    taskId,
+  )?.at;
+  const now = ctx.now().getTime();
+  return new Date(last ? Math.max(now, Date.parse(last) + 1) : now).toISOString();
+}
+
 /** Every recorded change to the task's code, oldest first. */
 export function taskChanges(ctx: Ctx, taskId: string): Change[] {
   const out: Change[] = [];
@@ -105,10 +127,17 @@ function compareChanges(a: Change, b: Change): number {
   return Number(!a.sha) - Number(!b.sha);
 }
 
-/** The latest recorded commit, with the full sha and repository from any record of it. */
+/**
+ * The latest recorded commit, with the full sha and repository from any record of it. Its time is
+ * when it became the head: recording the same commit again does not make it newer, so it cannot
+ * hide an edit made in between (that edit is not in the commit).
+ */
 export function implementationHead(changes: Change[]): Change | null {
-  const head = [...changes].reverse().find((c) => c.sha);
-  if (!head) return null;
+  const commits = changes.filter((c) => c.sha);
+  let i = commits.length - 1;
+  if (i < 0) return null;
+  while (i > 0 && sameSha(commits[i - 1]!.sha!, commits.at(-1)!.sha!)) i--;
+  const head = commits[i]!;
   const same = changes.filter((c) => c.sha && sameSha(c.sha, head.sha!));
   const repositoryId = same.find((c) => c.repositoryId)?.repositoryId;
   const full = same.find((c) => FULL_SHA.test(c.sha!.toLowerCase()));

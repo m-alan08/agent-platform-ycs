@@ -44,6 +44,7 @@ import {
 } from '@ycs/storage';
 import { autonomyApproves, getAutonomyPolicy, policyWorkspace } from './autonomy';
 import { activeClaimForTask, activeClaims } from './claims';
+import { recordedStamp } from './freshness';
 import { objectiveAllowsRun } from './objectives';
 import { getTaskRecord } from './tasks';
 
@@ -726,6 +727,8 @@ export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
       } else next = move(ctx, base, 'failed', `${errorKind}: ${message}`);
     }
     delete next.cancelRequested;
+    // A successful implement run is a change to the task: record it in the task's own order.
+    if (next.status === 'succeeded') next.updatedAt = recordedStamp(ctx, next.taskId);
     save(ctx, next);
     return publicRun(next);
   });

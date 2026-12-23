@@ -26,8 +26,8 @@ const B = 'b'.repeat(40);
 const LONG_AGO = '2020-01-01T00:00:00Z';
 const settle = () => new Promise((r) => setTimeout(r, 5));
 
-async function setup() {
-  s = await startServer();
+async function setup(now?: () => Date) {
+  s = await startServer(undefined, now);
   const ids = await bootstrap(s);
   const task = await s.call<{ id: string }>('POST', '/tasks', {
     project: P,
@@ -65,8 +65,24 @@ async function setup() {
       .task.verification;
   const verify = () =>
     s.call('PATCH', `/tasks/${taskId}`, { as: ref(ids.human), state: 'verified' });
+  const review = async () => {
+    const r = await s.call<{ id: string }>('POST', '/reviews', {
+      project: P,
+      as: ref(ids.codex),
+      taskId,
+      reviewer: ref(ids.claude),
+      requirements: 'r',
+      commit: A,
+    });
+    const done = await s.call('POST', `/reviews/${r.data.id}/results`, {
+      as: ref(ids.claude),
+      verdict: 'approve',
+      summary: 'ok',
+    });
+    expect(done.status).toBe(201);
+  };
   await send(['commit-a-0001', new Date().toISOString(), { type: 'commit_created', sha: A }]);
-  return { ids, taskId, send, approve, verification, verify };
+  return { ids, taskId, send, approve, review, verification, verify };
 }
 const edit = { type: 'files_changed', files: ['src/a.ts'] };
 const testRun = (failed: number) => ({
@@ -130,19 +146,7 @@ describe('review and test evidence against client-supplied occurredAt', () => {
   it('a backdated edit outdates the approving review and the passing test', async () => {
     const x = await setup();
     await x.send(['test-pass-0001', new Date().toISOString(), testRun(0)]);
-    const review = await s.call<{ id: string }>('POST', '/reviews', {
-      project: P,
-      as: ref(x.ids.codex),
-      taskId: x.taskId,
-      reviewer: ref(x.ids.claude),
-      requirements: 'r',
-      commit: A,
-    });
-    await s.call('POST', `/reviews/${review.data.id}/results`, {
-      as: ref(x.ids.claude),
-      verdict: 'approve',
-      summary: 'ok',
-    });
+    await x.review();
     expect(await x.verification()).toMatchObject({ reviewOutdated: false, testOutdated: false });
     await x.send(['edit-back-0001', LONG_AGO, edit]);
     expect(await x.verification()).toMatchObject({ reviewOutdated: true, testOutdated: true });
@@ -195,5 +199,80 @@ describe('changes recorded in the same millisecond, order unknown', () => {
     const review = { taskId: 't', commit: A } as unknown as ReviewRequest;
     expect(reviewFreshness(review, changes).status).toBe('outdated');
     expect(approvalCurrent({ createdAt: at, commit: A }, changes)).toBe(false);
+  });
+});
+
+describe("the server's own clock stepping back does not reorder records", () => {
+  /** A server whose clock can be stepped, as NTP or a restored machine may do. */
+  const stepped = async () => {
+    let offset = 0;
+    const x = await setup(() => new Date(Date.now() + offset));
+    return { ...x, stepBack: () => (offset -= 3_600_000) };
+  };
+  const now = () => new Date().toISOString();
+
+  it.each([
+    ['edit', edit, A],
+    ['commit', { type: 'commit_created', sha: B }, B],
+  ])('an %s recorded after the approval outdates it', async (_, data, head) => {
+    const x = await stepped();
+    await x.approve();
+    x.stepBack();
+    await x.send(['after-step-0001', now(), data]);
+    expect(await x.verification()).toMatchObject({ approvalOutdated: true, latestCommit: head });
+    expect((await x.verify()).status).not.toBe(200);
+  });
+
+  it('commit evidence recorded after the approval becomes the head', async () => {
+    const x = await stepped();
+    await x.approve();
+    x.stepBack();
+    const r = await s.call('POST', '/evidence', {
+      project: P,
+      as: ref(x.ids.codex),
+      taskId: x.taskId,
+      kind: 'commit',
+      ref: B,
+      summary: 'b',
+    });
+    expect(r.status).toBe(201);
+    expect(await x.verification()).toMatchObject({ approvalOutdated: true, latestCommit: B });
+  });
+
+  it('a failing test run after a passing one is the latest', async () => {
+    const x = await stepped();
+    await x.send(['test-pass-0001', now(), testRun(0)]);
+    x.stepBack();
+    await x.send(['test-fail-0001', now(), testRun(1)]);
+    expect((await x.verification()).latestObservedTest).toBe('failed');
+  });
+
+  it('a new approval after the step covers the earlier edit, and stays current', async () => {
+    const x = await stepped();
+    await x.send(['edit-first-0001', now(), edit]);
+    x.stepBack();
+    await x.approve();
+    expect((await x.verification()).approvalOutdated).toBe(false);
+  });
+});
+
+describe('recording the same commit again', () => {
+  it('does not hide an edit made in between from the review and the test', async () => {
+    const x = await setup();
+    const now = new Date().toISOString();
+    await x.send(['test-pass-0001', now, testRun(0)]);
+    await x.review();
+    await x.send(['edit-0001-key', now, edit]);
+    await x.send(['commit-a-0002', now, { type: 'commit_created', sha: A }]);
+    expect(await x.verification()).toMatchObject({ reviewOutdated: true, testOutdated: true });
+  });
+
+  it('a different commit after the edit is a new head, with nothing after it', async () => {
+    const x = await setup();
+    const now = new Date().toISOString();
+    await x.send(['edit-0001-key', now, edit]);
+    await x.send(['commit-b-0001', now, { type: 'commit_created', sha: B }]);
+    await x.send(['test-b-0001', now, { ...testRun(0), test: { ...testRun(0).test, commit: B } }]);
+    expect(await x.verification()).toMatchObject({ latestCommit: B, testOutdated: false });
   });
 });
