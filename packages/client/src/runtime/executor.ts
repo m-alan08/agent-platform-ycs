@@ -245,27 +245,65 @@ export function classifyProviderError(
   return { kind: 'error' };
 }
 
+/** The server's bound on `retryAfterSeconds`: a longer wait would make it refuse the report. */
+const MAX_RETRY_S = 7 * 24 * 3600;
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const SECONDS: Record<string, number> = { d: 86_400, h: 3600, m: 60, s: 1 };
+const DURATION = String.raw`(\d+)\s*(days?|d|hours?|hrs?|hr|h|minutes?|mins?|m|seconds?|secs?|s)\b`;
+const RESETS_IN = new RegExp(
+  String.raw`(?:try again|resets?|retry)\s+(?:in|after)\s+(?:about\s+)?((?:${DURATION}[\s,]*(?:and\s+)?)+)`,
+);
+const RESETS_AT = new RegExp(
+  String.raw`(?:try again|resets?|available again)\s+(?:at\s+)?` +
+    // An optional date: "Dec 4th, 2026" or "Dec 4,"
+    String.raw`(?:(${MONTHS.join('|')})[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(?:(\d{4}),?\s+)?(?:at\s+)?)?` +
+    String.raw`(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?![\w:])`,
+);
+
+/** Seconds until a provider limit resets, when its (lowercased) message says so. */
 function parseRetryAfter(t: string, now = new Date()): number | undefined {
-  // "try again at 5:04 AM" (Codex): a local wall-clock time, the next occurrence of it.
-  const at = /(?:try again|resets?|available again)\s+at\s+(\d{1,2}):(\d{2})\s*(am|pm)?/.exec(t);
-  if (at) {
-    let h = Number(at[1]) % 12;
-    if (at[3] === 'pm') h += 12;
-    else if (!at[3]) h = Number(at[1]);
-    const when = new Date(now);
-    when.setHours(h, Number(at[2]), 0, 0);
-    if (when <= now) when.setDate(when.getDate() + 1);
-    // One minute of slack so the first try is after the reset, not on it.
-    return Math.ceil((when.getTime() - now.getTime()) / 1000) + 60;
+  // One minute of slack so the first try is after the reset, not on it.
+  const until = (when: Date) =>
+    Math.min(MAX_RETRY_S, Math.ceil((when.getTime() - now.getTime()) / 1000) + 60);
+  // "usage limit reached|1764600000" (Claude Code): Unix time in seconds.
+  const epoch = /limit reached\|(\d{10})\b/.exec(t);
+  if (epoch) {
+    const when = new Date(Number(epoch[1]) * 1000);
+    return when > now ? until(when) : undefined;
   }
-  const m =
-    /(?:try again|resets?|retry)\s+in\s+(?:about\s+)?(\d+)\s*(second|sec|s|minute|min|m|hour|hr|h)\w*/.exec(
-      t,
-    );
-  if (!m) return undefined;
-  const n = Number(m[1]);
-  const unit = m[2]!;
-  return unit.startsWith('h') ? n * 3600 : unit.startsWith('m') ? n * 60 : n;
+  const at = RESETS_AT.exec(t);
+  // A bare number is not a time: it needs minutes, or am/pm.
+  if (at && (at[5] || at[6])) return untilClock(at, now, until);
+  const inn = RESETS_IN.exec(t);
+  if (!inn) return undefined;
+  let total = 0;
+  for (const m of inn[1]!.matchAll(new RegExp(DURATION, 'g')))
+    total += Number(m[1]) * SECONDS[m[2]![0]!]!;
+  return total > 0 ? Math.min(MAX_RETRY_S, total) : undefined;
+}
+
+/**
+ * A wall-clock time as providers print it: local to this machine, and its next occurrence unless
+ * the message names the day.
+ */
+function untilClock(
+  [, month, day, year, hour, minute, half]: RegExpExecArray,
+  now: Date,
+  until: (when: Date) => number,
+): number | undefined {
+  const h = half ? (Number(hour) % 12) + (half === 'pm' ? 12 : 0) : Number(hour);
+  const min = Number(minute ?? 0);
+  if (h > 23 || min > 59 || (half && Number(hour) > 12)) return undefined;
+  const when = new Date(now);
+  if (month)
+    when.setFullYear(Number(year ?? now.getFullYear()), MONTHS.indexOf(month), Number(day));
+  when.setHours(h, min, 0, 0);
+  if (when <= now) {
+    if (year) return undefined;
+    if (month) when.setFullYear(when.getFullYear() + 1);
+    else when.setDate(when.getDate() + 1);
+  }
+  return until(when);
 }
 
 export function parseOutput(raw: unknown): RunOutput {
@@ -393,8 +431,10 @@ export function runProcess(
     let stdout = '';
     let stderr = '';
     let pending = '';
-    child.stdout.on('data', (d: Buffer) => {
-      const s = d.toString();
+    // Decoded as a stream: a character's bytes may arrive in two chunks.
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (s: string) => {
       stdout += s;
       if (opts.onStdoutLine) {
         pending += s;
@@ -405,7 +445,7 @@ export function runProcess(
         }
       }
     });
-    child.stderr.on('data', (d: Buffer) => (stderr += d.toString()));
+    child.stderr.on('data', (s: string) => (stderr += s));
     let why: 'cancelled' | 'timeout' | null = null;
     const kill = (w: 'cancelled' | 'timeout') => {
       why = w;
@@ -428,6 +468,8 @@ export function runProcess(
     child.on('close', (code) => {
       clearTimeout(timer);
       opts.signal.removeEventListener('abort', onAbort);
+      // The last line may come without a line break; it is often the one with the result.
+      if (pending) opts.onStdoutLine?.(pending);
       if (why === 'cancelled') return reject(new ExecutorError('cancelled', 'cancelled'));
       if (why === 'timeout')
         return reject(

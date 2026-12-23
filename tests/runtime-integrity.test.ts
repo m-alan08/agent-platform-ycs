@@ -23,7 +23,13 @@ import {
   allowRepository,
   runWorker,
 } from '../packages/client/src/runtime';
-import { runTests } from '../packages/client/src/runtime/repo';
+import {
+  detectConflicts,
+  git,
+  loadAllowlist,
+  repoAllowlistFile,
+  runTests,
+} from '../packages/client/src/runtime/repo';
 import type { WorkerOptions } from '../packages/client/src/runtime/worker';
 import { bootstrap, ref, startServer } from '../packages/backend/test/helpers';
 
@@ -397,4 +403,47 @@ it('a long review history does not prevent the next review request', async () =>
   expect(message.body).toContain('round 2 finding 59');
   expect(message.body).toMatch(/earlier one\(s\) omitted/);
   expect(message.body).toContain(`/v1/reviews/${last.id}/results`);
+});
+
+describe('git output', () => {
+  it('names conflicting files whose names are not ASCII', async () => {
+    const repo = makeRepo('');
+    const name = 'src/été ✓.js';
+    writeFileSync(join(repo, name), 'base\n');
+    g(repo, 'add', '-A');
+    g(repo, 'commit', '-q', '-m', 'base');
+    const wt = worktree(repo);
+    g(repo, 'checkout', '-q', '-b', 'work');
+    writeFileSync(join(repo, name), 'work\n');
+    g(repo, 'commit', '-qam', 'work');
+    const commit = g(repo, 'rev-parse', 'HEAD');
+    g(repo, 'checkout', '-q', 'main');
+    writeFileSync(join(repo, name), 'main\n');
+    g(repo, 'commit', '-qam', 'main');
+    const entry = { path: repo, baseBranch: 'main', tests: {}, addedAt: '', addedBy: '' };
+    expect((await detectConflicts(entry, wt, commit))?.files).toEqual([name]);
+  });
+
+  it('keeps every character of a large output', async () => {
+    const repo = makeRepo('');
+    // An odd first byte shifts the three-byte characters across every chunk boundary.
+    const text = `x${'✓'.repeat(200_000)}`;
+    writeFileSync(join(repo, 'src', 'big.txt'), text);
+    g(repo, 'add', '-A');
+    g(repo, 'commit', '-q', '-m', 'big');
+    expect((await git(['show', 'HEAD:src/big.txt'], repo)) === text).toBe(true);
+  });
+});
+
+describe('the repository allowlist', () => {
+  it('is not replaced when it cannot be read', async () => {
+    const repo = makeRepo('');
+    const broken = '{"version":1,"repositories":{"other":';
+    writeFileSync(repoAllowlistFile(), broken);
+    // A worker finds nothing it may use; a person who edits the list is told.
+    expect(loadAllowlist().repositories).toEqual({});
+    await expect(allowRepository('app', repo)).rejects.toThrow(/cannot be read/);
+    expect(readFileSync(repoAllowlistFile(), 'utf8')).toBe(broken);
+    rmSync(repoAllowlistFile());
+  });
 });

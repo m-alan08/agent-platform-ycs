@@ -6,6 +6,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { basename, dirname, join } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { parseArgs } from 'node:util';
 import type {
   ActorRef,
@@ -1398,8 +1399,14 @@ async function main() {
         : undefined;
       const child = spawn(argv[0]!, argv.slice(1), { stdio: ['inherit', 'pipe', 'pipe'] });
       let text = '';
-      child.stdout.on('data', (d: Buffer) => (process.stdout.write(d), (text += d.toString())));
-      child.stderr.on('data', (d: Buffer) => (process.stderr.write(d), (text += d.toString())));
+      for (const [from, to] of [
+        [child.stdout, process.stdout],
+        [child.stderr, process.stderr],
+      ] as const) {
+        // Shown byte for byte; the copy that is read is decoded across chunks.
+        const decoder = new StringDecoder('utf8');
+        from.on('data', (d: Buffer) => (to.write(d), (text += decoder.write(d))));
+      }
       const exitCode: number = await new Promise((r) => {
         child.on('error', (e) => {
           // It never ran, so there is no outcome to record. 127 as in a shell.
@@ -1408,8 +1415,7 @@ async function main() {
         });
         child.on('close', (c) => r(c ?? 1));
       });
-      // eslint-disable-next-line no-control-regex
-      const counts = parseTestOutput(text.replace(/\u001b\[[0-9;]*m/g, ''));
+      const counts = parseTestOutput(text);
       const test: TestOutcome = {
         command: argv.join(' ').slice(0, 300),
         ...counts,

@@ -1,15 +1,54 @@
 import type { TestOutcome } from '@ycs/protocol';
 
-export function parseTestOutput(text: string): Pick<TestOutcome, 'passed' | 'failed' | 'skipped'> {
-  // Prefer a summary line such as Vitest "Tests  12 passed | 1 failed (13)" or Jest "Tests: 1 failed, 12 passed".
-  const line = /^[ \t]*Tests:?[ \t]+(.*\d+[ \t]+(?:passed|failed).*)$/m.exec(text)?.[1] ?? text;
-  const pick = (re: RegExp) => Number(re.exec(line)?.[1] ?? 0);
-  return {
-    passed: pick(/(\d+)\s+passed/),
-    failed: pick(/(\d+)\s+failed/),
-    skipped: pick(/(\d+)\s+skipped/),
-  };
+export interface TestCounts {
+  passed: number;
+  failed: number;
+  skipped: number;
 }
+
+const COUNT = String.raw`\d+[ \t]+(?:passed|failed|skipped|todo|pending|total|xfailed|xpassed|warnings?|errors?|deselected)`;
+const COUNTS = String.raw`${COUNT}(?:[ \t]*[|,][ \t]*${COUNT})*`;
+/** Vitest "Tests  1 failed | 5 passed (6)", Jest "Tests: 1 failed, 5 passed, 6 total". */
+const TESTS_LINE = new RegExp(
+  String.raw`^(?:.*[: \t])?Tests:?[ \t]+(${COUNTS})[ \t]*(?:\(\d+\))?[ \t]*$`,
+  'gm',
+);
+/** pytest "=== 1 failed, 5 passed in 0.12s ===". */
+const PYTEST_LINE = new RegExp(String.raw`^=+ (${COUNTS}) in [\d.]+s.*$`, 'gm');
+/** node --test, as TAP ("# pass 3") or, from Node 24 on, the spec reporter ("ℹ pass 3"). */
+const NODE_LINE = /^(?:.*[: \t])?[#ℹ] (pass|fail|skipped) (\d+)[ \t]*$/gm;
+/** Playwright: one count per line, "  5 passed (3.2s)". */
+const PLAYWRIGHT_LINE = /^[ \t]*(\d+) (passed|failed|skipped)(?: \([\d.]+m?s\))?[ \t]*$/gm;
+
+/**
+ * The counts in a test runner's own summary, or null when there is none. Only summary lines are
+ * read, never numbers in ordinary output. Several summaries (one per package) are added up.
+ */
+export function testCounts(output: string): TestCounts | null {
+  // eslint-disable-next-line no-control-regex
+  const text = output.replace(/\u001b\[[0-9;]*m/g, '').replace(/\r$/gm, '');
+  const c: TestCounts = { passed: 0, failed: 0, skipped: 0 };
+  for (const re of [TESTS_LINE, PYTEST_LINE]) {
+    const lines = [...text.matchAll(re)];
+    if (!lines.length) continue;
+    for (const [, counts] of lines)
+      for (const [, n, what] of counts!.matchAll(/(\d+)[ \t]+(passed|failed|skipped)/g))
+        c[what as keyof TestCounts] += Number(n);
+    return c;
+  }
+  const node = [...text.matchAll(NODE_LINE)];
+  if (node.some(([, what]) => what !== 'skipped')) {
+    const key = { pass: 'passed', fail: 'failed', skipped: 'skipped' } as const;
+    for (const [, what, n] of node) c[key[what as keyof typeof key]] += Number(n);
+    return c;
+  }
+  const playwright = [...text.matchAll(PLAYWRIGHT_LINE)];
+  for (const [, n, what] of playwright) c[what as keyof TestCounts] += Number(n);
+  return playwright.length ? c : null;
+}
+
+export const parseTestOutput = (text: string): Pick<TestOutcome, 'passed' | 'failed' | 'skipped'> =>
+  testCounts(text) ?? { passed: 0, failed: 0, skipped: 0 };
 
 /** Text safe to print: no terminal control characters except newline and tab. */
 export const printable = (text: string): string =>

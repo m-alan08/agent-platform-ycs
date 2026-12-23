@@ -30,6 +30,7 @@ import {
   redactedHead,
   redactedTail,
 } from '@ycs/protocol';
+import { testCounts } from '../cli-parse';
 import { ExecutorError, baseEnv } from './executor';
 
 export interface AllowedRepository {
@@ -58,14 +59,30 @@ export function defaultWorktreeRoot(): string {
   return join(userInfo().homedir, '.local', 'share', 'ycs', 'worktrees');
 }
 
+function readAllowlist(): AllowlistFile {
+  const f = repoAllowlistFile();
+  if (!existsSync(f)) return { version: 1, repositories: {} };
+  const d = JSON.parse(readFileSync(f, 'utf8')) as AllowlistFile;
+  return { version: 1, repositories: d.repositories ?? {} };
+}
+
+/** For using repositories: an unreadable list allows nothing. */
 export function loadAllowlist(): AllowlistFile {
   try {
-    const f = repoAllowlistFile();
-    if (!existsSync(f)) return { version: 1, repositories: {} };
-    const d = JSON.parse(readFileSync(f, 'utf8')) as AllowlistFile;
-    return { version: 1, repositories: d.repositories ?? {} };
+    return readAllowlist();
   } catch {
     return { version: 1, repositories: {} };
+  }
+}
+
+/** For changing the list: treating an unreadable one as empty would erase what it holds. */
+function editAllowlist(): AllowlistFile {
+  try {
+    return readAllowlist();
+  } catch (e) {
+    throw new Error(
+      `${repoAllowlistFile()} cannot be read (${(e as Error).message}); fix or remove it first`,
+    );
   }
 }
 
@@ -100,7 +117,7 @@ export async function allowRepository(
   }
   const baseBranch = o.baseBranch ?? 'main';
   await git(['rev-parse', '--verify', `${baseBranch}^{commit}`], real);
-  const d = loadAllowlist();
+  const d = editAllowlist();
   const entry: AllowedRepository = {
     path: real,
     baseBranch,
@@ -115,7 +132,7 @@ export async function allowRepository(
 }
 
 export function revokeRepository(name: string): boolean {
-  const d = loadAllowlist();
+  const d = editAllowlist();
   if (!d.repositories[name]) return false;
   delete d.repositories[name];
   saveAllowlist(d);
@@ -161,8 +178,11 @@ export function git(
     );
     let out = '';
     let err = '';
-    child.stdout.on('data', (d) => (out += d));
-    child.stderr.on('data', (d) => (err += d));
+    // Decoded as a stream: a character (in a file name, say) may be split across two chunks.
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (d: string) => (out += d));
+    child.stderr.on('data', (d: string) => (err += d));
     const t = setTimeout(() => child.kill('SIGKILL'), o.timeoutMs ?? 60_000);
     child.on('error', (e) => {
       clearTimeout(t);
@@ -459,12 +479,12 @@ export async function detectConflicts(
   const tip = (await git(['rev-parse', `${wt.baseRef}^{commit}`], entry.path)).trim();
   if (tip === wt.baseCommit) return undefined;
   const out = await git(
-    ['merge-tree', '--write-tree', '--name-only', '--no-messages', tip, commit],
+    // -z: names as they are, not quoted.
+    ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', tip, commit],
     entry.path,
     { allowExit: [1] },
   );
-  const lines = out.split('\n').filter(Boolean);
-  const files = lines.slice(1);
+  const files = out.split('\0').filter(Boolean).slice(1);
   return files.length ? { tip, files: files.slice(0, 500) } : undefined;
 }
 
@@ -593,15 +613,8 @@ const SECRETISH =
 export const redact = (s: string) => redactSecrets(s.replace(SECRETISH, '[redacted]')).text;
 
 export function parseCounts(out: string): { passed?: number; failed?: number } {
-  // node --test: TAP ("# pass 3") or, from Node 24 on, the spec reporter ("ℹ pass 3").
-  const node = { p: /^(?:#|ℹ) pass (\d+)/m.exec(out), f: /^(?:#|ℹ) fail (\d+)/m.exec(out) };
-  if (node.p || node.f)
-    return { passed: Number(node.p?.[1] ?? 0), failed: Number(node.f?.[1] ?? 0) };
-  const vt = /Tests\s+(?:(\d+) failed\s*\|\s*)?(\d+) passed/.exec(out);
-  if (vt) return { passed: Number(vt[2]), failed: Number(vt[1] ?? 0) };
-  const jest = /Tests:\s+(?:(\d+) failed,\s*)?(\d+) passed/.exec(out);
-  if (jest) return { passed: Number(jest[2]), failed: Number(jest[1] ?? 0) };
-  return {};
+  const c = testCounts(out);
+  return c ? { passed: c.passed, failed: c.failed } : {};
 }
 
 /**
