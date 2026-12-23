@@ -12,6 +12,8 @@ interface IdentityState {
   developers: Developer[];
   me: Developer | null;
   setMe: (id: string) => void;
+  /** Fetch the developers again: the backend does not announce a new one on the live stream. */
+  reloadDevelopers: () => void;
   projectId: string | null;
   setProjectId: (id: string | null) => void;
 }
@@ -22,6 +24,7 @@ const Ctx = createContext<IdentityState>({
   developers: [],
   me: null,
   setMe: () => {},
+  reloadDevelopers: () => {},
   projectId: null,
   setProjectId: () => {},
 });
@@ -60,6 +63,7 @@ export function IdentityProvider({ children }: { children: React.ReactNode }) {
           localStorage.setItem('ycs.me', id);
           setMeId(id);
         },
+        reloadDevelopers: devs.reload,
         projectId,
         setProjectId: (id) => {
           if (id) localStorage.setItem('ycs.project', id);

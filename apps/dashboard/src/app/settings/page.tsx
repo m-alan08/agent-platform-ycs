@@ -114,7 +114,7 @@ function ServerConnection() {
 }
 
 export default function SettingsPage() {
-  const { developers, me, setMe, auth } = useIdentity();
+  const { developers, me, setMe, reloadDevelopers, auth } = useIdentity();
   const conn = useStoredConnection();
   const health = useResource('health', () => api.health());
   const [handle, setHandle] = useState('');
@@ -167,6 +167,7 @@ export default function SettingsPage() {
                   try {
                     const d = await api.upsertDeveloper({ handle, displayName: name || handle });
                     setMe(d.id);
+                    reloadDevelopers();
                     setHandle('');
                     setName('');
                   } catch (err) {

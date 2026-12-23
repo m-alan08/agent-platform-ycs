@@ -98,7 +98,7 @@ try {
   await page.addInitScript(
     ([apiUrl, me, project]) => {
       localStorage.setItem('ycs.connection', JSON.stringify({ apiUrl }));
-      localStorage.setItem('ycs.me', me!);
+      if (!localStorage.getItem('ycs.me')) localStorage.setItem('ycs.me', me!);
       if (!localStorage.getItem('ycs.project')) localStorage.setItem('ycs.project', project!);
     },
     [api, human.id, first.id],
@@ -139,6 +139,15 @@ try {
   const refusal = page.locator('main').getByRole('alert').filter({ hasText: 'cannot be approved' });
   await refusal.waitFor({ timeout: 5000 }).catch(() => {});
   check((await refusal.count()) === 1, 'reviews: a refused approval shows the reason');
+
+  // A person added in Settings is who the dashboard acts as from then on.
+  await page.goto(base + '/settings', { waitUntil: 'domcontentloaded' });
+  await page.getByLabel('Handle').fill('newcomer');
+  await page.getByRole('button', { name: 'Add developer' }).click({ timeout: 30000 });
+  await page.waitForTimeout(1500);
+  const acting = await page.getByLabel('Identity').locator('option:checked').textContent();
+  check(!!acting?.includes('@newcomer'), `settings: acts as the added developer (${acting})`);
+  await page.getByLabel('Identity').selectOption(human.id);
 
   // A reply is one message: the next one is not silently attached to the same message.
   await page.goto(`${base}/messages?c=${msg.conversationId}`, { waitUntil: 'domcontentloaded' });
