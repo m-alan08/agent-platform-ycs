@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Independently verifies that every registry package in pnpm-lock.yaml was published at least
 // `minimumReleaseAge` minutes ago (read from pnpm-workspace.yaml). Complements pnpm's own check.
+// Exact versions under `minimumReleaseAgeExclude` pass, and are printed. A bare name is refused.
 // Usage: node scripts/check-release-age.mjs
 import { readFileSync } from 'node:fs';
 
@@ -8,6 +9,15 @@ const ws = readFileSync('pnpm-workspace.yaml', 'utf8');
 const minutes = Number(/^minimumReleaseAge:\s*(\d+)/m.exec(ws)?.[1] ?? 0);
 if (!minutes) {
   console.error('minimumReleaseAge is not set in pnpm-workspace.yaml');
+  process.exit(1);
+}
+const excluded = (/^minimumReleaseAgeExclude:\n((?:[ \t]+.*\n|\n)*)/m.exec(ws)?.[1] ?? '')
+  .split('\n')
+  .map((l) => /^\s*-\s*['"]?([^'"#\s]+)/.exec(l)?.[1])
+  .filter(Boolean);
+const vague = excluded.filter((e) => !/^(@[^/@]+\/)?[^@*]+@\d+\.\d+\.\d+[\w.+-]*$/.test(e));
+if (vague.length) {
+  console.error(`minimumReleaseAgeExclude takes exact versions only: ${vague.join(', ')}`);
   process.exit(1);
 }
 const lock = readFileSync('pnpm-lock.yaml', 'utf8');
@@ -30,6 +40,8 @@ for (let i = 0; i < names.length; i += 16) {
       for (const v of byName.get(name)) {
         const t = Date.parse(time[v]);
         if (!t) violations.push(`${name}@${v}: no publish time`);
+        else if (t > cutoff && excluded.includes(`${name}@${v}`))
+          console.log(`Allowed early: ${name}@${v}, published ${time[v]}`);
         else if (t > cutoff) violations.push(`${name}@${v}: published ${time[v]}`);
       }
     }),

@@ -26,10 +26,11 @@ pnpm hooks:install           # REQUIRED in each clone/worktree: commit attributi
 published less than a week ago. `pnpm check:deps` independently re-verifies every version in
 `pnpm-lock.yaml` against registry publish times and runs `pnpm audit`; CI runs it too.
 
-- Do not add packages to `minimumReleaseAgeExclude` or lower the age to unblock an install.
+- Do not add packages to `minimumReleaseAgeExclude` or lower the age just to unblock an install.
 - If a dependency's newest release is too fresh, pin a range that allows an older release
   (e.g. `^4.23.15` instead of `^4.23.16`). Auto-installed peers may need an explicit pin.
-- Security patches newer than 7 days need a team decision recorded in the coordination channel.
+- Security patches newer than 7 days need a team decision recorded in the coordination channel. Then
+  list the exact version, never a bare name, under `minimumReleaseAgeExclude`.
 
 ## Worktrees
 
