@@ -28,7 +28,13 @@ import {
 import { diagnose } from './diagnose';
 import { formatSummary } from './summary';
 import { stalledRuns } from './stalls';
-import { isTrustedServer, listTrustedServers, trustServer, untrustServer } from './node';
+import {
+  assertTrustable,
+  isTrustedServer,
+  listTrustedServers,
+  trustServer,
+  untrustServer,
+} from './node';
 import type { LocalSession, UserCredentials } from './session';
 import { parseTestOutput } from './cli-parse';
 
@@ -727,14 +733,13 @@ async function main() {
 
     case 'login': {
       const server = str('server') ?? str('api') ?? fail('missing --server https://<host>/v1');
-      // Typing the server here is the human's explicit decision to trust it (https only). If the
-      // login then fails, a trust entry this command added is removed again.
-      const wasTrusted = isTrustedServer(server);
-      trustServer(server);
-      const rollback = (msg: string): never => {
-        if (!wasTrusted) untrustServer(server);
-        return fail(`${msg}${wasTrusted ? '' : ` (${server} removed from the trust list again)`}`);
-      };
+      // Typing the server here is the human's explicit decision to trust it (https only), but it
+      // is recorded only once the login succeeded: a failed or interrupted one leaves no trace.
+      assertTrustable(server);
+      const refuse = (msg: string): never =>
+        fail(
+          `${msg}${isTrustedServer(server) ? '' : ` (${server} was not added to the trust list)`}`,
+        );
       // "-" reads the secret from a hidden prompt (or the first line of stdin), so it never
       // appears in the process list or shell history.
       const secret = async (name: 'token' | 'invite') => {
@@ -754,20 +759,21 @@ async function main() {
           token = acc.token;
           credentialId = acc.credentialId;
         } catch (e) {
-          rollback(`invite not accepted: ${(e as Error).message}`);
+          refuse(`invite not accepted: ${(e as Error).message}`);
         }
       }
       if (!token)
-        rollback('provide --token <credential|-> or --invite <code|-> --handle <h> ("-" prompts)');
+        refuse('provide --token <credential|-> or --invite <code|-> --handle <h> ("-" prompts)');
       let meNow: Awaited<ReturnType<YcsClient['me']>>;
       try {
         meNow = await mkClient(token).me();
       } catch (e) {
-        return rollback(`login failed: ${(e as Error).message}`);
+        return refuse(`login failed: ${(e as Error).message}`);
       }
       if (meNow.auth !== 'required' || !meNow.developer || meNow.agent) {
-        rollback('that server/credential is not a developer credential on a shared server');
+        refuse('that server/credential is not a developer credential on a shared server');
       }
+      trustServer(server);
       const c = loadCreds();
       c.servers[apiUrl] = {
         token: token!,

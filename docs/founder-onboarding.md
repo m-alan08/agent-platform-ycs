@@ -42,8 +42,8 @@ Use a private terminal on a trusted device.
    ```
 
 2. Adam signs in with his own invite. `--invite -` asks for the code at a hidden prompt, so it
-   never appears in the process list or shell history. If the login fails, the server is removed
-   from the trust list again.
+   never appears in the process list or shell history. If the login fails, the server is not added
+   to the trust list.
 
    ```sh
    pnpm ycs login --server "$SERVER" --invite - --handle adam --name Adam

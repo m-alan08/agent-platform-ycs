@@ -223,7 +223,7 @@ describe('multi-founder pilot (isolated clients, one shared server)', () => {
       'adam',
     );
     expect(r.code).not.toBe(0);
-    expect(r.out).toMatch(/removed from the trust list again/);
+    expect(r.out).toMatch(/was not added to the trust list/);
     expect(r.out).not.toContain('not-a-real-invite');
     expect((await adam.ycs('trust', 'list')).out).not.toContain('ycs-host.invalid');
   });

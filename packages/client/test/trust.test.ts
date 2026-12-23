@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -42,6 +42,13 @@ describe('trusted servers', () => {
     expect(() => normalizeServer('https://user:pw@host/v1')).toThrow(/credentials/);
     untrustServer(SERVER);
     expect(isTrustedServer(SERVER)).toBe(false);
+  });
+
+  it('does not write the list when there is nothing to remove', () => {
+    setup();
+    untrustServer('http://127.0.0.1:4317/v1');
+    untrustServer(SERVER);
+    expect(existsSync(trustFile())).toBe(false);
   });
 
   it('gives provider processes only agent credentials, only for trusted servers', () => {

@@ -66,18 +66,27 @@ function writeTrust(servers: string[]) {
   chmodSync(f, 0o600);
 }
 
+/** Refuses a server that could never be trusted, without recording anything. */
+export function assertTrustable(url: string): string {
+  const s = normalizeServer(url);
+  if (!isLoopback(s) && !s.startsWith('https://'))
+    throw new TrustError('only https servers can be trusted');
+  return s;
+}
+
 /** Human action only (CLI login / trust add). Only https servers can be trusted. */
 export function trustServer(url: string): string {
-  const s = normalizeServer(url);
+  const s = assertTrustable(url);
   if (isLoopback(s)) return s; // always trusted; nothing to record
-  if (!s.startsWith('https://')) throw new TrustError('only https servers can be trusted');
   writeTrust([...listTrustedServers(), s]);
   return s;
 }
 
 export function untrustServer(url: string): void {
   const s = normalizeServer(url);
-  writeTrust(listTrustedServers().filter((x) => x !== s));
+  const servers = listTrustedServers();
+  // Nothing to remove (every loopback server): leave the person's file alone.
+  if (servers.includes(s)) writeTrust(servers.filter((x) => x !== s));
 }
 
 export function isTrustedServer(url: string): boolean {

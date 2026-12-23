@@ -143,7 +143,8 @@ describe('worker process crash', () => {
       ...process.env,
       YCS_API_URL: s.url,
       YCS_SESSION_FILE: sessionFile,
-      YCS_SIMULATED_STEPS: JSON.stringify([{ hangMs: 150 }, { ok: {} }]),
+      // Each worker's first run outlasts the others' start-up, so the runs really are contended.
+      YCS_SIMULATED_STEPS: JSON.stringify([{ hangMs: 4000 }, { ok: {} }]),
     };
     // Each worker runs until nothing is claimable (no --once: --workdir only).
     const worker = (n: number) =>
