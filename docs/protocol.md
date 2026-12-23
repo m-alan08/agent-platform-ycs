@@ -135,6 +135,18 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   not the 500 updated last.
 - **`currentSession`** is the agent's best-connected open session, then the newest.
 - **Malformed request targets** get `400 validation_error`.
+- **Oversized bodies** get their `413 payload_too_large`. The connection used to be reset first.
+- **Follow-ups** (a review run, the next step of the loop or of an objective) can no longer turn a
+  stored change into an error response. One that cannot start is logged by the server.
+- **Coordination summary**: a failure settled by later work is no longer listed as needing action.
+- **Review loop.** A review with verdict `comment` stops the loop and is handed to the owner. In a
+  fix run's instructions a long task description is shortened, never the findings.
+- **Objectives** whose description leaves no room for the planner's instructions get a `400` that
+  says so.
+- **Event stream.** `hello` carries no `id`. A `Last-Event-ID` from before a server restart replays
+  every event the server still holds.
+- **Server settings.** `YCS_DATA_MODE`, `YCS_ISOLATED`, `YCS_TRUST_PROXY` and `YCS_PORT` refuse
+  values they do not know instead of ignoring them. An empty `YCS_*` variable counts as unset.
 
 ### 1.9.4 (security behaviour; two additive fields)
 

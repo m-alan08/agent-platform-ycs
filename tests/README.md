@@ -7,3 +7,13 @@ throwaway directory before every test, and `setup/guard-user-state.ts` fails the
 `~/.config/ycs`, the managed worktrees, provider configuration, or this checkout's `.ycs/` or
 `data/` changed meanwhile. Processes a test starts find those files through the OS account, not
 `$HOME`: run them only with commands that do not write there.
+
+## In a browser
+
+These use the installed Chrome and a dashboard that already runs (`YCS_DASHBOARD_URL`, by default
+port 3317). They are not part of `pnpm check`.
+
+- `pnpm test:e2e`: every page loads, is labelled and logs no error. Uses the running backend.
+- `pnpm test:e2e:runs`: the controls of managed runs. Starts its own temporary backend.
+- `pnpm test:e2e:behaviour`: what a person sees when clocks differ, an approval is refused or events
+  keep arriving. Starts its own temporary backend.

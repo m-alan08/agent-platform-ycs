@@ -52,6 +52,7 @@ writes once, in person:
   protected **only if the owner adds it** (`ycs run autonomy … --protect <path>`). Narrowing the
   scope is the stronger control;
 - a round limit (default 3): after that many rounds of changes requested, the owner decides.
+  The owner also decides when a reviewer only comments, without approving or requesting changes.
 
 **Evidence (1.8.1, 1.9.2).** The worker checks scope and protected paths over the complete
 change set and reports what it checked. The server refuses a successful implement run whose
