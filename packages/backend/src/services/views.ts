@@ -15,7 +15,7 @@ import { listDecisions, listHandoffs } from '@ycs/memory';
 import { type Ctx, docs, iso, parseActorKey, resolveProject, projectScope } from '@ycs/storage';
 import { listAgents, listSessions } from './agents';
 import { activeClaims, ownerActivity } from './claims';
-import { reviewFreshness, taskChanges } from './freshness';
+import { reviewFreshness, reviewsOwnWork, taskChanges } from './freshness';
 import { listEvents } from './events';
 import { decidingResult, projectTasks, verificationFor } from './tasks';
 import { listProjects, listRepositories } from './workspace';
@@ -33,6 +33,7 @@ function outdatedApprovals(ctx: Ctx, projectId: string) {
   );
   const latest = new Map<string, ReviewRequest>();
   for (const r of docs<ReviewRequest>(rows)) {
+    if (reviewsOwnWork(r, taskChanges(ctx, r.taskId!))) continue;
     const results = docs<ReviewResult>(
       ctx.db.all('SELECT doc FROM review_results WHERE review_id = ? ORDER BY created_at', r.id),
     );

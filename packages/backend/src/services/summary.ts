@@ -23,6 +23,7 @@ import {
 import { NEEDS_ATTENTION } from '@ycs/messaging';
 import { type Ctx, docs, invalid, parseActorKey, resolveProject } from '@ycs/storage';
 import { activeClaimForTask, activeClaims } from './claims';
+import { reviewsOwnWork, taskChanges } from './freshness';
 import { decidingResult, getTaskRecord, projectTasks, verificationFor } from './tasks';
 import { coordinationSignals } from './views';
 
@@ -150,6 +151,13 @@ export function buildSummary(
       .find(
         (n) => !!n.taskId && n.taskId === r.taskId && actorKey(n.reviewer) === actorKey(r.reviewer),
       );
+  const changes = new Map<string, ReturnType<typeof taskChanges>>();
+  /** A review of the reviewer's own work decides nothing, as in `verification`. */
+  const ownWork = (r: ReviewRequest) => {
+    if (!r.taskId) return false;
+    if (!changes.has(r.taskId)) changes.set(r.taskId, taskChanges(ctx, r.taskId));
+    return reviewsOwnWork(r, changes.get(r.taskId)!);
+  };
   /** Whether the same reviewer approved the task in a later request. */
   const approvedLater = (r: ReviewRequest) =>
     reviews
@@ -158,6 +166,7 @@ export function buildSummary(
         (n) =>
           n.taskId === r.taskId &&
           actorKey(n.reviewer) === actorKey(r.reviewer) &&
+          !ownWork(n) &&
           decidingResult(
             docs<ReviewResult>(
               ctx.db.all(
@@ -185,6 +194,7 @@ export function buildSummary(
       });
       continue;
     }
+    if (ownWork(r)) continue;
     const results = docs<ReviewResult>(
       ctx.db.all('SELECT doc FROM review_results WHERE review_id = ? ORDER BY created_at', r.id),
     );

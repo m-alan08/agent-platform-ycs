@@ -888,6 +888,123 @@ describe('who may review the work of an objective', () => {
     expect((await x.client.getObjective(obj.id)).progress.reviewed).toBe(0);
     expect((await x.runs()).filter((r) => r.mode === 'implement')).toHaveLength(1);
   }, 60_000);
+
+  /** Two tasks, the second built on the first, whose commit awaits the policy's reviewer. */
+  const awaiting = async () => {
+    const x = await setup();
+    const obj = await x.create();
+    await x.work(
+      x.rev.id,
+      x.plan([
+        x.task({ key: 'add', scope: ['src/math.js'] }),
+        x.task({ key: 'mul', dependsOn: ['add'], scope: ['src/mul.js'] }),
+      ]),
+    );
+    await x.work(x.claude.id, { ok: { writeFile: { path: 'src/math.js', content: FIXED } } });
+    const { taskId } = (await x.client.getObjective(obj.id)).progress.tasks[0]!;
+    const commit = (await x.client.getTask(taskId)).task.verification.latestCommit!;
+    const { agent } = (
+      await s.call<{ agent: { id: string } }>('POST', '/agents/register', {
+        agent: {
+          ...{ agentKey: 'test:third', provider: 'other', displayName: 'Third' },
+          ...{ origin: 'test_client', capabilities: [] },
+        },
+        developer: { handle: 'alan', displayName: 'Alan' },
+        session: { project: P, providerSessionRef: 'third-1' },
+      })
+    ).data;
+    const third = { kind: 'agent' as const, id: agent.id };
+    const approve = async (as: typeof third | typeof x.human) => {
+      const r = await x.client.createReview({
+        ...{ as, project: P, repository: REPO, taskId, commit },
+        ...{ implementer: x.claude, reviewer: as, requirements: 'Works.' },
+      });
+      await x.client.submitReviewResult(r.id, { as, verdict: 'approve', summary: 'Fine.' });
+    };
+    const object = async (as: typeof third) => {
+      const r = await x.client.createReview({
+        ...{ as, project: P, repository: REPO, taskId, commit },
+        ...{ implementer: x.claude, reviewer: as, requirements: 'Works.' },
+      });
+      await x.client.submitReviewResult(r.id, {
+        ...{ as, verdict: 'request_changes', summary: 'No.' },
+        findings: [{ severity: 'major', summary: 'Handle NaN.' }],
+      });
+    };
+    const complete = () => x.client.updateTask(taskId, { as: x.claude, state: 'completed' });
+    const reviewed = async () => (await x.client.getObjective(obj.id)).progress.reviewed;
+    const started = async () => (await x.runs()).filter((r) => r.mode === 'implement').length - 1;
+    return { x, obj, taskId, third, approve, object, complete, reviewed, started };
+  };
+
+  it("another agent's approval starts nothing; the policy's reviewer still decides", async () => {
+    const { x, third, approve, complete, reviewed, started } = await awaiting();
+    await complete();
+    await approve(third);
+    expect([await reviewed(), await started()]).toEqual([0, 0]);
+    await x.work(x.rev.id, x.approve);
+    expect([await reviewed(), await started()]).toEqual([1, 1]);
+  }, 60_000);
+
+  it("nor does it displace the changes the policy's reviewer asked for", async () => {
+    const { x, taskId, third, approve, complete, reviewed, started } = await awaiting();
+    const [review] = (await x.client.getTask(taskId)).reviews;
+    await x.client.submitReviewResult(review!.id, {
+      ...{ as: x.rev, verdict: 'request_changes', summary: 'No.' },
+      findings: [{ severity: 'major', summary: 'Handle NaN.' }],
+    });
+    const before = await started(); // the fix run
+    await complete();
+    await approve(third);
+    expect([await reviewed(), await started()]).toEqual([0, before]);
+  }, 60_000);
+
+  it('reassigning the task does not change who may approve it', async () => {
+    const { x, obj, taskId, third, approve, complete, reviewed, started } = await awaiting();
+    // Another implementer, whose own policy names another reviewer.
+    const { agent } = (
+      await s.call<{ agent: { id: string } }>('POST', '/agents/register', {
+        agent: {
+          ...{ agentKey: 'test:other', provider: 'other', displayName: 'Other' },
+          ...{ origin: 'test_client', capabilities: ['managed_runs'] },
+        },
+        developer: { handle: 'alan', displayName: 'Alan' },
+        session: { project: P, providerSessionRef: 'other-1' },
+      })
+    ).data;
+    const other = { kind: 'agent' as const, id: agent.id };
+    await x.client.setAutonomyPolicy(other.id, {
+      ...{ as: x.human, reviewer: third, project: P, repository: REPO },
+      ...{ scope: ['src/'], test: 'unit' },
+    });
+    // As their assignees, both may do all of this.
+    await complete();
+    await x.client.updateTask(taskId, { as: x.claude, state: 'in_progress' });
+    await x.client.assignTask(taskId, { as: x.claude, assignee: other });
+    await approve(third);
+    await x.client.updateTask(taskId, { as: other, state: 'in_progress' });
+    await x.client.updateTask(taskId, { as: other, state: 'completed' });
+    advanceObjective(s.app.ctx, obj.id);
+    expect([await reviewed(), await started()]).toEqual([0, 0]);
+    await approve(x.human);
+    expect([await reviewed(), await started()]).toEqual([1, 1]);
+  }, 60_000);
+
+  it('another agent can object after the approval, and withdraw that in a new review', async () => {
+    const { x, third, approve, object, reviewed, started } = await awaiting();
+    await x.work(x.rev.id, x.approve);
+    await object(third);
+    expect(await reviewed()).toBe(0);
+    await approve(third);
+    expect([await reviewed(), await started()]).toEqual([1, 1]);
+  }, 60_000);
+
+  it("a person may approve instead of the policy's reviewer", async () => {
+    const { x, approve, complete, reviewed, started } = await awaiting();
+    await complete();
+    await approve(x.human);
+    expect([await reviewed(), await started()]).toEqual([1, 1]);
+  }, 60_000);
 });
 
 describe('objective deadlines (1.9.2)', () => {

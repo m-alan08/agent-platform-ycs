@@ -24,6 +24,7 @@ import {
   newId,
   normalizeClaimPath,
   protectedMatches,
+  sameActor,
 } from '@ycs/protocol';
 import { assertNoSecrets, sendMessage } from '@ycs/messaging';
 import {
@@ -53,11 +54,19 @@ const SYSTEM = { kind: 'system', id: 'system' } as const;
 /**
  * Independently reviewed: an approving review pinned to the task's current commit and repository.
  * The worker marking its own task completed, or an approval that names no commit, is not enough to
- * start dependents or to report progress.
+ * start dependents or to report progress. Only the reviewer the owner chose in the autonomy policy,
+ * or a person, can approve here: work goes on without the owner on the strength of it.
  */
 function reviewed(ctx: Ctx, t: Task): boolean {
   if (!['completed', 'verified'].includes(t.state)) return false;
-  const v = verificationFor(ctx, t);
+  // The implementer the objective planned with: its assignee can hand the task to somebody else.
+  const implementer = objectiveTaskOf(ctx, t.id)?.entry?.assignee;
+  const p = implementer ? getAutonomyPolicy(ctx, implementer.id) : null;
+  const v = verificationFor(
+    ctx,
+    t,
+    (by) => by.kind === 'human' || (!!p && sameActor(by, p.reviewer)),
+  );
   return (
     v.independentReview === 'approve' && !v.reviewOutdated && !v.reviewUnpinned && !!v.latestCommit
   );

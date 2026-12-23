@@ -450,6 +450,42 @@ describe('work reported as blocked or declined', () => {
   }
 });
 
+describe('a review that cannot be requested', () => {
+  it('whoever recorded the commit earlier, the run made it, and the reviewer is asked', async () => {
+    const x = await setup();
+    await x.request(x.human);
+    const run = (await x.claim(x.claude))!;
+    // Through the API: the reviewer records the commit before the run reports it.
+    await s.call('POST', '/evidence', {
+      ...{ project: P, as: x.rev, taskId: x.taskId, kind: 'commit', ref: A, summary: 'Seen.' },
+    });
+    await x.report(run, A);
+    const { reviews } = await x.client.getTask(x.taskId);
+    expect(reviews).toMatchObject([{ commit: A, reviewer: x.rev }]);
+    await x.answer(reviews[0]!, 'approve');
+    const { task } = await x.client.getTask(x.taskId);
+    expect(task.verification.independentReview).toBe('approve');
+  }, 60_000);
+
+  it('stops for the owner instead of stopping silently, and leaves nothing half done', async () => {
+    const x = await setup();
+    await x.request(x.human);
+    const run = (await x.claim(x.claude))!;
+    // A review names a registered repository; this one is not registered any more.
+    s.app.ctx.db.run("UPDATE repositories SET name = 'gone' WHERE name = ?", P);
+    await x.report(run, A);
+    const { task, reviews } = await x.client.getTask(x.taskId);
+    expect(reviews).toEqual([]);
+    expect(task.state).toBe('blocked');
+    const mail = await x.client.listMessages({ project: P } as never);
+    const told = (mail as Array<{ subject?: string; body: string }>).filter((m) =>
+      m.subject?.startsWith('Needs you'),
+    );
+    expect(told).toHaveLength(1);
+    expect(told[0]!.body).toContain(A);
+  }, 60_000);
+});
+
 describe('the reviewer gets the whole task', () => {
   const reviewPrompt = async (description?: string) => {
     const x = await setup(description ? { description } : {});

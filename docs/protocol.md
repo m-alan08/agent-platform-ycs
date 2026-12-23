@@ -156,9 +156,18 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - **Who may take access away.** A person's access to a shared project can be removed by themselves,
   by whoever shared it with them, by the project's creator and by workspace owners. Anyone else
   gets `403`; any member could lock out the owner before.
+- **Who approves an objective's work.** Tasks that depend on another, progress and readiness need the
+  approval of a person or of the reviewer in the autonomy policy of the task's planned implementer,
+  also after the task is reassigned. Another agent's approval is recorded and shown, but starts
+  nothing and does not displace that reviewer's verdict. Its later objection counts until it approves
+  the current commit. If the owner names another reviewer in the policy, approvals by the earlier one
+  stop counting here.
+- **A step that cannot be requested** after an implement run (for example, a review in a repository
+  that is no longer registered) stops the task for the owner. It was only logged before.
 - **Names.** An agent credential no longer changes its developer's display name.
-- **Independent review.** Whoever first recorded a commit is its author, whatever the review request
-  says about the implementer. Their review of it is refused (`400`) and does not count in
+- **Independent review.** The agent whose managed run made a commit, otherwise whoever first recorded
+  it, is its author, whatever the review request says about the implementer. A short sha counts only
+  while nobody has recorded the full one. Their review of it is refused (`400`) and does not count in
   `verification`. An agent may not name the task's assignee as the reviewer of a commit that nobody
   else has recorded; a person may. An agent could approve its own commit before, and an objective
   then started the tasks that depend on it.

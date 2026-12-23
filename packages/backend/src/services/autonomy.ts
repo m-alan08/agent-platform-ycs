@@ -26,8 +26,10 @@ import {
   protectedMatches,
   sameActor,
 } from '@ycs/protocol';
+import { ZodError } from 'zod';
 import { sendMessage } from '@ycs/messaging';
 import {
+  AppError,
   type Ctx,
   assertActor,
   doc,
@@ -378,6 +380,25 @@ const fixOf = (ctx: Ctx, prior: Run) =>
  * the policy reviewer; failing tests get a fix round; anything else stops for the owner.
  */
 export function afterImplementRun(ctx: Ctx, run: Run): void {
+  try {
+    nextStep(ctx, run);
+  } catch (e) {
+    // Nothing of the step was saved. Without this the task would wait for good, and nobody be told.
+    if (!(e instanceof AppError || e instanceof ZodError)) throw e;
+    const p = getAutonomyPolicy(ctx, run.agent.id)!;
+    const commit = run.result?.workspace?.commit;
+    ctx.db.tx(() =>
+      escalate(
+        ctx,
+        p,
+        getTaskRecord(ctx, run.taskId),
+        `the next step after run ${run.id}${commit ? ` (commit ${commit})` : ''} could not be requested: ${e.message.slice(0, 500)}`,
+      ),
+    );
+  }
+}
+
+function nextStep(ctx: Ctx, run: Run): void {
   if (run.mode !== 'implement' || !['succeeded', 'failed'].includes(run.status)) return;
   const p = getAutonomyPolicy(ctx, run.agent.id);
   if (!p?.enabled || p.projectId !== run.projectId || run.workspace?.repository !== p.repository)

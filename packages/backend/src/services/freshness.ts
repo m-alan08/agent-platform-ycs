@@ -36,6 +36,8 @@ export interface Change {
   /** The registered repository, when known (managed implement runs). */
   repositoryId?: string;
   by?: ActorRef;
+  /** A managed implement run made this commit, so `by` is its author. */
+  byRun?: true;
   source: string;
 }
 
@@ -92,6 +94,7 @@ export function taskChanges(ctx: Ctx, taskId: string): Change[] {
       sha: ws.commit,
       ...(repo ? { repositoryId: repo.id } : {}),
       by: { kind: 'agent', id: r.agent.id },
+      byRun: true,
       source: `run ${r.id}`,
     });
   }
@@ -210,9 +213,11 @@ export function reviewFreshness(r: ReviewRequest, changes: Change[]): Freshness 
 }
 
 /**
- * Did the reviewer make what is reviewed? Who recorded a commit first counts as its author, whatever
- * the request says about the implementer; recording somebody else's commit again does not. A review
- * that names no commit is about all of the task's commits.
+ * Did the reviewer make what is reviewed, whatever the request says about the implementer? A commit
+ * was made by the agent whose managed run produced it, otherwise by whoever recorded it first:
+ * recording somebody else's commit again does not make it one's own. A short sha can fit several
+ * commits, so it counts only while nobody has recorded the full one. A review that names no commit
+ * is about all of the task's commits.
  */
 export function reviewsOwnWork(
   r: { commit?: string | undefined; reviewer: ActorRef },
@@ -220,8 +225,11 @@ export function reviewsOwnWork(
 ): boolean {
   const commits = changes.filter((c) => c.sha);
   const own = (sha: string) => {
-    const by = commits.find((c) => sameSha(c.sha!, sha))?.by;
-    return !!by && sameActor(by, r.reviewer);
+    const same = commits.filter((c) => sameSha(c.sha!, sha));
+    const full = same.filter((c) => FULL_SHA.test(c.sha!.toLowerCase()));
+    const makers = full.filter((c) => c.byRun);
+    const by = makers.length ? makers : (full.length ? full : same).slice(0, 1);
+    return by.some((c) => !!c.by && sameActor(c.by, r.reviewer));
   };
   return r.commit ? own(r.commit) : commits.some((c) => own(c.sha!));
 }
