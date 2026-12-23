@@ -1,4 +1,4 @@
-import type { ActorRef, ProvenanceSource } from '@ycs/protocol';
+import type { ActorRef, ProvenanceSource, RunTestResult } from '@ycs/protocol';
 
 export type RecordKind = 'automated' | 'worker' | 'agent' | 'observed' | 'human';
 
@@ -13,3 +13,14 @@ const EVIDENCE: Record<ProvenanceSource, RecordKind> = {
   system_derived: 'automated',
 };
 export const evidenceRecord = (source: ProvenanceSource): RecordKind => EVIDENCE[source];
+
+/** A passing exit code alone is no pass: a test that changed the code did not test the commit. */
+export function testVerdict(t: Pick<RunTestResult, 'exitCode' | 'timedOut' | 'modifiedFiles'>): {
+  tone: 'ok' | 'warn' | 'bad';
+  label: string;
+} {
+  if (t.timedOut) return { tone: 'bad', label: 'timed out' };
+  if (t.exitCode !== 0) return { tone: 'bad', label: `failed (exit ${t.exitCode})` };
+  if (t.modifiedFiles?.length) return { tone: 'warn', label: 'invalid, changed tracked files' };
+  return { tone: 'ok', label: 'passed' };
+}

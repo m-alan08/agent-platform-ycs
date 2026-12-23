@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { buildSummary } from './services/summary';
 import {
   advanceForTask,
+  afterCodeChange,
   afterOwnershipChange as objectiveAfterOwnershipChange,
   afterObjectiveRun,
   cancelObjective,
@@ -93,6 +94,7 @@ import {
   CreateInviteRequest,
   type Developer,
   type Me,
+  IngestEventsRequest,
   SetMemberRequest,
   newId,
 } from '@ycs/protocol';
@@ -419,7 +421,20 @@ export function createApp(opts: AppOptions) {
   );
   route('POST', '/sessions/:sessionId/end', ({ params }) => endSession(ctx, params.sessionId!));
   // --- activity
-  route('POST', '/events', ({ body }) => ingestEvents(ctx, body));
+  route('POST', '/events', ({ body }) => {
+    const out = ingestEvents(ctx, body);
+    if (runsOn) {
+      const { events } = IngestEventsRequest.parse(body);
+      const changed = events.filter(
+        (e, i) =>
+          out.results[i]?.status === 'created' &&
+          ['commit_created', 'files_changed'].includes(e.data.type),
+      );
+      for (const taskId of new Set(changed.map((e) => e.taskId)))
+        if (taskId) optionally('objective', () => afterCodeChange(ctx, taskId));
+    }
+    return out;
+  });
   route('GET', '/events', ({ query }) => listEvents(ctx, query));
   // --- messaging
   route('POST', '/messages', ({ body, res }) => {
@@ -505,7 +520,17 @@ export function createApp(opts: AppOptions) {
       ...(query.taskId ? { taskId: query.taskId } : {}),
     }),
   );
-  route('POST', '/evidence', ({ body }) => recordEvidence(ctx, body), 201);
+  route(
+    'POST',
+    '/evidence',
+    ({ body }) => {
+      const ev = recordEvidence(ctx, body);
+      if (runsOn && ev.taskId && ev.kind === 'commit')
+        optionally('objective', () => afterCodeChange(ctx, ev.taskId!));
+      return ev;
+    },
+    201,
+  );
   route('GET', '/evidence', ({ query }) =>
     listEvidence(ctx, {
       ...(pid(query) ? { projectId: pid(query)! } : {}),

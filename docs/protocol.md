@@ -122,6 +122,13 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### Unreleased (server behaviour; no schema change)
+
+- **An objective that is ready for approval** goes back to `running` when a commit or an observed edit
+  is recorded for one of its tasks after the review, and its owner is told. The owner's approval of the
+  current commits completes it; its deadline applies again. It used to stay ready until something else happened.
+- **A worker's test evidence** says so when the test command changed tracked files, instead of "passed".
+
 ### 1.10.0 (additive: usage limits, automatic handoff, team overview; one visibility change)
 
 - **Usage per agent.** `POST /agents/:id/usage` records the share of a plan or rate limit used

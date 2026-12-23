@@ -13,7 +13,7 @@ import { api } from '@/lib/api';
 import { humanize, relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
-import { type RecordKind, actorRecord, evidenceRecord } from '@/lib/records';
+import { type RecordKind, actorRecord, evidenceRecord, testVerdict } from '@/lib/records';
 
 export const runTone = {
   awaiting_approval: 'warn',
@@ -128,9 +128,8 @@ export function RunWorkspaceView({ run }: { run: Run }) {
           )}
           {res.test && (
             <div className="flex flex-wrap items-center gap-2">
-              <Badge tone={res.test.exitCode === 0 ? 'ok' : 'bad'}>
-                tests {res.test.name}:{' '}
-                {res.test.exitCode === 0 ? 'passed' : `failed (exit ${res.test.exitCode})`}
+              <Badge tone={testVerdict(res.test).tone}>
+                tests {res.test.name}: {testVerdict(res.test).label}
               </Badge>
               {res.test.passed !== undefined && (
                 <span className="text-xs text-muted">
@@ -142,6 +141,12 @@ export function RunWorkspaceView({ run }: { run: Run }) {
               </Badge>
               <Mono>{res.test.command}</Mono>
             </div>
+          )}
+          {!!res.test?.modifiedFiles?.length && (
+            <p className="text-xs text-warn">
+              The test command changed tracked files, so its result does not cover the commit:{' '}
+              <Mono>{res.test.modifiedFiles.join(', ')}</Mono>
+            </p>
           )}
           {res.conflicts && (
             <p className="text-xs text-bad">

@@ -1086,6 +1086,89 @@ describe('objective deadlines (1.9.2)', () => {
     }, 60_000);
   });
 
+  describe('code changed after the objective was ready for approval', () => {
+    const ready = async () => {
+      const x = await setup();
+      const obj = await x.create({ maxDurationMinutes: 10 });
+      await x.work(x.rev.id, x.plan([x.task({ key: 'a', scope: ['src/math.js'] })]));
+      await x.work(x.claude.id, { ok: { writeFile: { path: 'src/math.js', content: FIXED } } });
+      await x.work(x.rev.id, x.approve);
+      const detail = () => x.client.getObjective(obj.id);
+      const { taskId, latestCommit } = (await detail()).progress.tasks[0]!;
+      const status = async () => (await detail()).objective.status;
+      expect(await status()).toBe('ready_for_approval');
+      const commit = (sha: string) =>
+        x.client.recordEvidence({
+          ...{ project: P, as: x.claude, taskId, kind: 'commit' as const },
+          ...{ ref: sha, summary: 'changed by hand' },
+        });
+      const warnings = async () =>
+        (await x.ownerMessages()).filter((m) => m.subject?.startsWith('Changed after review'));
+      return { x, taskId, latestCommit: latestCommit!, status, commit, warnings };
+    };
+    const NEW = 'a'.repeat(40);
+
+    it('a new commit reopens it and tells the owner once; the owner can still complete it', async () => {
+      const { x, taskId, status, commit, warnings } = await ready();
+      await commit(NEW);
+      expect(await status()).toBe('running');
+      expect(await warnings()).toHaveLength(1);
+      expect((await warnings())[0]!.body).toContain(taskId);
+      await commit('b'.repeat(40));
+      advanceObjective(s.app.ctx, (await x.client.listObjectives(P))[0]!.id);
+      expect(await status()).toBe('running');
+      expect(await warnings()).toHaveLength(1);
+      const review = await x.client.createReview({
+        ...{ project: P, as: x.claude, taskId, implementer: x.claude, reviewer: x.human },
+        ...{ repository: REPO, commit: 'b'.repeat(40), requirements: 'Look again.' },
+      });
+      await x.client.submitReviewResult(review.id, {
+        ...{ as: x.human, verdict: 'approve', summary: 'Fine.', findings: [] },
+      });
+      // Reviewed, but the loop never tested this commit: it waits for the owner, not for good.
+      expect(await status()).toBe('running');
+      await x.client.approve({ as: x.human, taskId, commit: 'b'.repeat(40) });
+      expect(await status()).toBe('completed');
+    }, 60_000);
+
+    it('an observed edit reopens it too; the same commit again does not', async () => {
+      const { x, taskId, latestCommit, status, commit } = await ready();
+      await commit(latestCommit);
+      expect(await status()).toBe('ready_for_approval');
+      const { session } = (
+        await s.call<{ session: { id: string } }>('POST', '/agents/register', {
+          agent: {
+            agentKey: 'test:claude',
+            provider: 'claude-code',
+            displayName: 'Test Claude',
+            origin: 'test_client',
+          },
+          developer: { handle: 'alan', displayName: 'Alan' },
+          session: { project: P, providerSessionRef: 'edits' },
+        })
+      ).data;
+      const r = await x.client.ingestEvents({
+        events: [
+          {
+            ...{ sessionId: session.id, eventKey: 'late-edit-1', taskId, source: 'observed' },
+            occurredAt: '2026-12-14T09:00:00Z',
+            data: { type: 'files_changed', files: ['src/math.js'] },
+          },
+        ],
+      });
+      expect(r.results[0]!.status).toBe('created');
+      expect(await status()).toBe('running');
+    }, 60_000);
+
+    it('the deadline applies again', async () => {
+      const { x, status, commit } = await ready();
+      await commit(NEW);
+      x.advance(11 * 60_000);
+      expect(expireOverdueObjectives(s.app.ctx)).toBe(1);
+      expect(await status()).toBe('blocked');
+    }, 60_000);
+  });
+
   it('an overdue objective stops even when no worker comes back: planning and running', async () => {
     for (const phase of ['planning', 'running'] as const) {
       const x = await setup();
