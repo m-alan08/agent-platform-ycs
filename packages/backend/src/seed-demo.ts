@@ -14,11 +14,16 @@ if (!cfg.dbPath.endsWith('demo.sqlite') && !process.env.YCS_ALLOW_SEED_PATH) {
     `Refusing to seed ${cfg.dbPath}: demo data must live in a separate demo database.`,
   );
 }
-const { ctx, close } = createApp(cfg);
+// The chats took place earlier today; everything else is now.
+let earlier = 0;
+const { ctx, close } = createApp({ ...cfg, now: () => new Date(Date.now() - earlier) });
 const { createProject } = await import('./services/workspace');
 const { registerAgent, heartbeat } = await import('./services/agents');
 const { ingestEvents } = await import('./services/events');
 const { createTask, updateTask } = await import('./services/tasks');
+const { startChat, sendToChat, continueChat } = await import('./services/chats');
+const { claimRun, completeRun } = await import('./services/runs');
+const { usageFromRun, reportUsage } = await import('./services/usage');
 const { createReview } = await import('./services/reviews');
 const { sendMessage } = await import('@ycs/messaging');
 const { recordDecision } = await import('@ycs/memory');
@@ -30,7 +35,7 @@ if (ctx.db.get("SELECT 1 AS x FROM projects WHERE slug = 'demo-shop'")) {
 }
 createProject(ctx, {
   slug: 'demo-shop',
-  name: 'Demo Shop (sample data)',
+  name: 'Demo Shop',
   repositories: [{ name: 'shop-web' }, { name: 'shop-api' }],
 });
 const reg = (
@@ -43,7 +48,7 @@ const reg = (
 ) =>
   registerAgent(ctx, {
     agent: { agentKey: key, provider, displayName: name, origin: 'demo' },
-    developer: { handle: dev, displayName: dev[0]!.toUpperCase() + dev.slice(1) + ' (demo)' },
+    developer: { handle: dev, displayName: dev[0]!.toUpperCase() + dev.slice(1) },
     session: {
       project: 'demo-shop',
       repository: repo,
@@ -145,6 +150,122 @@ recordDecision(ctx, {
   title: 'Client-side price calculation',
   body: 'Rejected: totals must be computed server-side to prevent tampering.',
 });
+
+// Chats: two people, each with their own AIs, in the same repository.
+earlier = 90 * 60_000;
+const answers = (key: string, provider: 'claude-code' | 'codex', name: string, dev: string) => {
+  const r = registerAgent(ctx, {
+    agent: {
+      agentKey: key,
+      provider,
+      displayName: name,
+      origin: 'demo',
+      capabilities: ['managed_runs'],
+    },
+    developer: { handle: dev, displayName: `${dev[0]!.toUpperCase()}${dev.slice(1)}` },
+    session: { project: 'demo-shop', status: 'idle' },
+    via: 'seed',
+  });
+  return { ref: { kind: 'agent' as const, id: r.agent.id }, session: r.session.id };
+};
+const claude = answers('demo:claude:chat', 'claude-code', 'Claude', 'riley');
+const codex = answers('demo:codex:chat', 'codex', 'Codex', 'riley');
+const samClaude = answers('demo:claude:sam', 'claude-code', 'Claude', 'sam');
+const riley = { kind: 'human', id: a.agent.developerId } as const;
+const sam = { kind: 'human', id: b.agent.developerId } as const;
+let commits = 0;
+/** What a worker would report. No AI is involved. */
+const finish = (
+  ai: typeof claude,
+  outcome: { reply: string; files?: string[]; added?: number; removed?: number } | 'limit',
+) => {
+  earlier -= 3 * 60_000;
+  const run = claimRun(ctx, { as: ai.ref, workerId: 'demo' }).run!;
+  earlier -= 4 * 60_000;
+  const held = { as: ai.ref, leaseToken: run.lease!.token };
+  if (outcome === 'limit') {
+    const paused = completeRun(ctx, run.id, {
+      ...held,
+      outcome: 'failed',
+      errorKind: 'usage_limit',
+      message: 'usage limit reached',
+      retryAfterSeconds: 5 * 3600,
+    });
+    for (const h of usageFromRun(ctx, paused)?.handoffs ?? []) continueChat(ctx, h);
+    return;
+  }
+  const { reply, files = [], added = 0, removed = 0 } = outcome;
+  const sha = (n: number) => n.toString(16).padStart(40, '0');
+  completeRun(ctx, run.id, {
+    ...held,
+    outcome: 'succeeded',
+    result: {
+      output: { acknowledged: true, outcome: 'completed', summary: reply.slice(0, 300), reply },
+      workspace: {
+        branch: `ycs/${run.id.toLowerCase()}`,
+        baseCommit: sha(++commits),
+        ...(files.length ? { commit: sha(++commits) } : {}),
+        changedFiles: files,
+        diffStat: `${files.length} files changed, ${added} insertions(+), ${removed} deletions(-)`,
+        scopeViolations: [],
+      },
+    },
+  });
+  earlier -= 2 * 60_000;
+};
+const inWeb = { project: 'demo-shop', repository: 'shop-web' };
+startChat(ctx, { as: sam, ...inWeb, agentId: samClaude.ref.id, text: 'Speed up product search' });
+finish(samClaude, {
+  reply:
+    'Search now waits until you stop typing and keeps the last results on screen. Typing “shoes” went from 5 requests to 1.\n\nI also moved `formatPrice` to `lib/money.ts`, because two pages had their own copy.',
+  files: ['src/search/useSearch.ts', 'src/search/Results.tsx', 'src/lib/money.ts'],
+  added: 64,
+  removed: 41,
+});
+startChat(ctx, {
+  as: riley,
+  project: 'demo-shop',
+  repository: 'shop-api',
+  agentId: codex.ref.id,
+  text: 'Why does the orders test fail sometimes?',
+});
+finish(codex, {
+  reply:
+    'It compares `createdAt` of two orders that are made in the same millisecond, so their order is random.\n\nSort by `createdAt`, then by `id`. Want me to change it?',
+});
+const { chat } = startChat(ctx, {
+  as: riley,
+  ...inWeb,
+  agentId: claude.ref.id,
+  text: 'Add a discount code field to checkout',
+});
+sendMessage(ctx, {
+  project: 'demo-shop',
+  as: samClaude.ref,
+  to: claude.ref,
+  kind: 'status_update',
+  body: '`formatPrice` is in `lib/money.ts` now. Please import it from there, so the total looks the same everywhere.',
+  taskId: chat.taskId,
+});
+finish(claude, {
+  reply:
+    'Checkout has a discount code field now.\n\n- The code is checked on the server when you press **Apply**.\n- A wrong or expired code says so under the field.\n- The total uses `formatPrice` from `lib/money.ts`, as Sam’s Claude asked.',
+  files: ['src/checkout/Discount.tsx', 'src/checkout/Checkout.tsx', 'src/checkout/api.ts'],
+  added: 118,
+  removed: 9,
+});
+sendToChat(ctx, chat.id, { as: riley, text: 'Show how much was saved, and add a test' });
+finish(claude, 'limit');
+finish(codex, {
+  reply:
+    'The summary shows “You saved €12.00” under the total. The new test covers a valid, a wrong and an expired code.',
+  files: ['src/checkout/Summary.tsx', 'src/checkout/Discount.test.tsx'],
+  added: 57,
+  removed: 3,
+});
+earlier = 0;
+reportUsage(ctx, codex.ref.id, { usedPercent: 38 });
+for (const x of [claude, codex, samClaude]) heartbeat(ctx, x.session, { status: 'idle' });
 console.log(`Seeded demo data into ${cfg.dbPath}. Start with: YCS_DATA_MODE=demo pnpm backend`);
 await close();
 export {};

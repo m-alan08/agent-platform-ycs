@@ -394,4 +394,22 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE identities ADD COLUMN repos TEXT NOT NULL DEFAULT '[]';
   `,
+  // (1.12.0) Chats. Each has one task underneath, so runs, handoffs and messages work as they do.
+  `
+  CREATE TABLE chats (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id),
+    owner_id TEXT NOT NULL REFERENCES developers(id),
+    updated_at TEXT NOT NULL,
+    doc TEXT NOT NULL
+  );
+  CREATE INDEX chats_project ON chats (project_id, updated_at);
+  CREATE TABLE chat_messages (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id TEXT NOT NULL REFERENCES chats(id),
+    doc TEXT NOT NULL
+  );
+  CREATE INDEX chat_messages_chat ON chat_messages (chat_id, seq);
+  `,
 ];

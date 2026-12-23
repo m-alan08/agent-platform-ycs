@@ -226,6 +226,8 @@ export const Run = z.object({
   /** Absent means "task" (1.5.0 behaviour). */
   mode: RunMode.optional(),
   workspace: RunWorkspace.optional(),
+  /** (1.12.0) The chat this run answers. Set by the server only. */
+  chatId: idOf('chat').optional(),
   status: RunStatus,
   attempts: z.number().int().min(0),
   maxAttempts: z.number().int().min(1).max(10),

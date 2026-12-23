@@ -47,6 +47,10 @@ Every fact carries `provenance: { source, reportedBy, via }`:
 | POST      | `/agents/register`                          | Register agent + developer + start (or resume) a session      |
 | GET       | `/agents`, `/agents/:id`                    | Discovery: agents with sessions and counters                  |
 | POST/GET  | `/agents/:id/usage`                         | Report limit usage (may hand work over) / its history         |
+| GET       | `/chats`, `/chats/:id`                      | Chats the caller may read / one with everything in it         |
+| GET       | `/chats/options?as=human:<id>`              | The person's own AIs with what is left, and repositories      |
+| POST      | `/chats`, `/chats/:id/messages`             | Start a chat / write in one's own; one of one's AIs answers   |
+| POST      | `/chats/:id/stop`                           | Stop the answer under way                                     |
 | GET       | `/team`                                     | People the caller may see, their agents, tasks and handoffs   |
 | GET/POST  | `/members`                                  | People and roles in view / set a role or manager (owners)     |
 | GET       | `/sessions?projectId&agentId&active`        | Session discovery                                             |
@@ -121,6 +125,20 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 (`type`, `projectId`, `entityId`, `at`). Clients refetch the entity. A `: ping` comment every 15s.
 
 ## Changelog
+
+### 1.12.0 (additive: chats)
+
+- New `chats.ts`: `Chat`, `ChatDetail` (messages, answers, switches, messages between agents),
+  `ChatOptions` and `CHAT_ROUTES`. A chat is one task with runs underneath; nothing about those changed.
+- **New data (see [security.md](security.md)):** what a person writes in a chat, and the AI's answer to it.
+- Readable by everyone with access to the project. Only the person who started a chat writes in it, and
+  only their own agents with the `managed_runs` capability answer.
+- `Run.chatId?`, set by the server only. A worker older than 1.12.0 treats such a run as any other: it
+  blocks the task when a question changed no file, and refuses the whole-repository scope below.
+- `WHOLE_REPOSITORY` (`./`) as a scope: every file. Protected paths and agent configuration files are
+  refused as before. Chats use it; other runs may.
+- When an agent reaches its limit, a chat in progress goes on with another of the same person's managed
+  agents at once, without approval: the person asked for that answer themselves.
 
 ### 1.11.0 (additive: organizations by repository, connected AI apps; one visibility change)
 

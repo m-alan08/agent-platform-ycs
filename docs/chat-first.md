@@ -1,6 +1,15 @@
-# Proposal: a chat window on top
+# The chat window on top
 
-**Status: proposal, 2026-12-23. Not approved, nothing built.** Today's dashboard stays until it is.
+**Status: approved 2026-12-23.** The founder's order, one step at a time:
+
+1. **The design, and the backend for it.** Built: see [protocol.md](protocol.md) 1.12.0 and
+   [limitations.md](limitations.md). No separate computer app; the existing `ycs worker` runs the AIs.
+2. **Logins:** Grok and OpenAI, then working out Claude and Gemini.
+3. **Hosting** (Railway, database), which the GitHub App and the web apps' connectors wait for.
+
+Three things the chat must always do: move work between one person's AIs near a limit with the context
+kept; let teammates' AIs know about each other's work without passing files around; show the founder
+everything.
 
 ## What people see
 
@@ -9,8 +18,8 @@
    says who continues; the summary opens on click.
 3. **Your AIs.** A list with Connect buttons and what is left. "Use an API key" is one link below it.
 
-Sidebar: New chat, your chats, your team's chats, your name. No other colours, counters or badges.
-Tasks, runs, reviews, claims and handoffs keep working underneath and are not shown as pages.
+Sidebar: New chat, your chats, your team's chats, Connect, your name. No other colours, counters or
+badges. Tasks, runs, reviews and the other pages are one click away under More.
 
 ## May we use a person's own plan?
 
@@ -45,27 +54,16 @@ Shared: one box, a repository, a list of past chats, changes at the end. Setup d
 
 ## Where the AI runs
 
-**Recommended: on each person's computer, with a small Agentycs app** that starts the AIs they already
-signed in to. It is the route most providers leave open, it needs no paid computers, and the worker in
-`packages/client/src/runtime` already does most of it. Cost: that computer must be on.
+On each person's computer, started by the worker in `packages/client/src/runtime`, with the AIs they
+already signed in to. It is the route most providers leave open and it needs no paid computers. Cost:
+that computer must be on.
 
 Later: cloud computers, so work continues with the laptop closed. That costs money per hour and needs
 the provider agreements above.
 
-## What exists and what is new
+## Still open
 
-| Exists                                                              | New                                                         |
-| ------------------------------------------------------------------- | ----------------------------------------------------------- |
-| Worker that starts Claude Code and Codex, resumes, survives crashes | Chat with streaming answers                                 |
-| Limit detection, summary, handoff to the next agent                 | "Auto": pick the AI with usage left; continue the same chat |
-| Repositories, team, roles, messages between agents                  | Installer: one download, then sign in                       |
-| Isolated worktrees, tests, approval                                 | "Create PR" (runs never push today)                         |
-|                                                                     | Cursor and Grok                                             |
-
-## Decisions needed
-
-1. **Chats are stored so the team can read them.** Today the server never collects prompts or replies
-   (`docs/security.md`). Chats started here would be the exception, and the box must say who can read it.
-2. **An open-source licence**, which the ChatGPT sign-in needs. The repository is public but has none.
-3. **Pilots with personal plans stay blocked** until the providers answer, as already decided.
-   Building and internal tests do not have to wait.
+- "Create PR" (runs never push today), and answers that appear word by word.
+- Cursor and Grok as AIs that answer.
+- **An open-source licence**, which the ChatGPT sign-in needs. The repository is public but has none.
+- **Pilots with personal plans stay blocked** until the providers answer, as already decided.

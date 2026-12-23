@@ -148,17 +148,19 @@ export const INACTIVE_OWNER_MS = 2 * 60 * 60_000;
 // Pure helpers shared by the backend and coordination signals
 // ---------------------------------------------------------------------------
 
-export const normalizeClaimPath = (p: string) =>
-  p
-    .replace(/\\/g, '/')
-    .replace(/^\.\//, '')
-    .replace(/\/{2,}/g, '/');
+/** (1.12.0) The scope of a chat: every file of the repository. */
+export const WHOLE_REPOSITORY = './';
+
+export const normalizeClaimPath = (p: string) => {
+  const s = p.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+  return s === WHOLE_REPOSITORY ? s : s.replace(/^\.\//, '');
+};
 
 /** Equal paths, or one is a directory prefix (ending in "/") of the other. */
 export function pathsOverlap(a: string, b: string): boolean {
   const x = normalizeClaimPath(a);
   const y = normalizeClaimPath(b);
-  if (x === y) return true;
+  if (x === y || x === WHOLE_REPOSITORY || y === WHOLE_REPOSITORY) return true;
   if (x.endsWith('/') && y.startsWith(x)) return true;
   if (y.endsWith('/') && x.startsWith(y)) return true;
   return false;

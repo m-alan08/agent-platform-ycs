@@ -143,6 +143,15 @@ import {
   submitReviewResult,
 } from './services/reviews';
 import { assignTask, createTask, getTaskDetail, listTasks, updateTask } from './services/tasks';
+import {
+  chatOptions,
+  continueChat,
+  getChat,
+  listChats,
+  sendToChat,
+  startChat,
+  stopChat,
+} from './services/chats';
 import { teamOverview } from './services/team';
 import { listUsage, reportUsage, usageFromRun } from './services/usage';
 import { coordinationSignals, overview, projectContext } from './services/views';
@@ -425,7 +434,9 @@ export function createApp(opts: AppOptions) {
     if (runsOn)
       for (const h of r.handoffs) {
         if (h.to) afterOwnershipChange(h.taskId);
-        optionally('handoff run', () => requestScope.exit(() => requestRunForHandoff(ctx, h)));
+        optionally('handoff run', () =>
+          requestScope.exit(() => continueChat(ctx, h) ?? requestRunForHandoff(ctx, h)),
+        );
       }
     return r;
   };
@@ -649,6 +660,18 @@ export function createApp(opts: AppOptions) {
   );
   route('GET', '/objectives', ({ query }) => listObjectives(ctx, { project: pid(query) }));
   route('GET', '/objectives/:objectiveId', ({ params }) => getObjective(ctx, params.objectiveId!));
+  // --- chats (1.12.0): the main screen; one task with runs underneath
+  route('GET', '/chats', () => listChats(ctx));
+  route('GET', '/chats/options', ({ query }) => chatOptions(ctx, query.as));
+  route('GET', '/chats/:chatId', ({ params }) => getChat(ctx, params.chatId!));
+  route('POST', '/chats', ({ body }) => (runsAllowed(), startChat(ctx, body)), 201);
+  route(
+    'POST',
+    '/chats/:chatId/messages',
+    ({ params, body }) => (runsAllowed(), sendToChat(ctx, params.chatId!, body)),
+    201,
+  );
+  route('POST', '/chats/:chatId/stop', ({ params, body }) => stopChat(ctx, params.chatId!, body));
   route('POST', '/objectives/:objectiveId/cancel', ({ params, body }) =>
     cancelObjective(ctx, params.objectiveId!, body),
   );

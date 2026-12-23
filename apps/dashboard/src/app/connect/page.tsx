@@ -8,6 +8,7 @@ import { foundersSee, OrganizationSwitcher } from '@/components/organizations';
 import { Button, ErrorNote, Fold, List, PageHeader, Section } from '@/components/ui';
 import { api, loadConnection, setConnection } from '@/lib/api';
 import { APP_NAME, type Guide, guides, isLocalOnly } from '@/lib/apps';
+import { usageNote } from '@/lib/chats';
 import { relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { type Resource, useResource } from '@/lib/live';
@@ -30,14 +31,25 @@ export default function ConnectPage() {
       <div className="mx-auto max-w-xl space-y-8 p-6 max-sm:px-4">
         {!health.data ? null : !mcpUrl ? (
           <>
-            <Centered title="Not set up on this server">
-              <Link href="/settings" className="text-xs underline">
-                Use another server
-              </Link>
-            </Centered>
+            <LocalAis>
+              <Centered title="Not set up on this server">
+                <Link href="/settings" className="text-xs underline">
+                  Use another server
+                </Link>
+              </Centered>
+            </LocalAis>
             <Fold title="Connect from the command line">
-              <pre className="font-mono text-xs break-words whitespace-pre-wrap">
-                {`pnpm ycs register --provider claude-code --key claude-code:<you>:<folder> --name "Claude Code" --dev <you> --project <project>`}
+              <pre
+                tabIndex={0}
+                className="overflow-x-auto font-mono text-xs leading-relaxed whitespace-pre"
+              >
+                {[
+                  'pnpm ycs register --provider claude-code --key claude-code:<you>:<folder> \\',
+                  '  --name "Claude" --dev <you> --project <project> --managed',
+                  'pnpm ycs repo allow <repository> <folder>',
+                  'pnpm ycs runtime consent --executor claude',
+                  'pnpm ycs worker --executor claude',
+                ].join('\n')}
               </pre>
             </Fold>
           </>
@@ -159,9 +171,33 @@ function Row({
   );
 }
 
+/** Without sign-in the AIs come from the command line. What is left of each still matters. */
+function LocalAis({ children }: { children: ReactNode }) {
+  const { me } = useIdentity();
+  const list = useResource(me && `chat-options:${me.id}`, () => api.chatOptions(`human:${me!.id}`));
+  const ais = list.data?.ais.filter((a) => a.answers) ?? [];
+  if (!ais.length) return children;
+  return (
+    <Section title="Your AIs">
+      <List>
+        {ais.map((a) => (
+          <Row key={a.id} name={a.name} note={usageNote(a.usage)} />
+        ))}
+      </List>
+    </Section>
+  );
+}
+
 function Ais({ url }: { url: string }) {
   const { me, developers } = useIdentity();
   const list = useResource('connections', () => api.connections());
+  const options = useResource(me && `chat-options:${me.id}`, () =>
+    api.chatOptions(`human:${me!.id}`),
+  );
+  const left = (own: Connection[]) =>
+    own
+      .map((c) => usageNote(options.data?.ais.find((a) => a.id === c.agentId)?.usage ?? null))
+      .find(Boolean);
   const [open, setOpen] = useState<string | null>(null);
   const toggle = (key: string) => ({
     open: open === key,
@@ -184,6 +220,7 @@ function Ais({ url }: { url: string }) {
               <Row
                 key={g.app}
                 name={APP_NAME[g.app]}
+                note={left(own) ?? ''}
                 button={own.length ? 'Connected' : 'Connect'}
                 {...toggle(g.app)}
               >
