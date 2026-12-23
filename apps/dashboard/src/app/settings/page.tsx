@@ -119,6 +119,8 @@ export default function SettingsPage() {
   const health = useResource('health', () => api.health());
   const [handle, setHandle] = useState('');
   const [name, setName] = useState('');
+  const [addError, setAddError] = useState<string | null>(null);
+  const shared = auth === 'required';
   return (
     <>
       <PageHeader
@@ -130,7 +132,7 @@ export default function SettingsPage() {
           <ServerConnection />
         </Section>
 
-        {auth === 'required' ? (
+        {shared ? (
           <Section title="Your identity">
             <Panel className="p-4 text-[13px]">
               Signed in as <b>{me?.displayName}</b> (@{me?.handle}). On a shared server your
@@ -161,10 +163,15 @@ export default function SettingsPage() {
                 className="grid gap-2.5 sm:grid-cols-[1fr_1fr_auto]"
                 onSubmit={async (e) => {
                   e.preventDefault();
-                  const d = await api.upsertDeveloper({ handle, displayName: name || handle });
-                  setMe(d.id);
-                  setHandle('');
-                  setName('');
+                  setAddError(null);
+                  try {
+                    const d = await api.upsertDeveloper({ handle, displayName: name || handle });
+                    setMe(d.id);
+                    setHandle('');
+                    setName('');
+                  } catch (err) {
+                    setAddError((err as Error).message);
+                  }
                 }}
               >
                 <Input
@@ -182,6 +189,11 @@ export default function SettingsPage() {
                 />
                 <Button type="submit">Add developer</Button>
               </form>
+              {addError && (
+                <p role="alert" className="text-xs text-bad">
+                  {addError}
+                </p>
+              )}
             </Panel>
           </Section>
         )}
@@ -264,10 +276,18 @@ pnpm ycs test --task <id> -- pnpm test   # records an observed test run`}</Code>
               <span className="font-medium">Allowlist:</span> agents can only register into projects
               listed under Projects.
             </p>
-            <p>
-              <span className="font-medium">Local only:</span> the backend binds to 127.0.0.1 and
-              rejects foreign Host/Origin headers. No data leaves this machine.
-            </p>
+            {shared ? (
+              <p>
+                <span className="font-medium">Shared server:</span> what is listed as shared above
+                is stored on <Mono>{conn.apiUrl}</Mono>, where the members of your workspace can see
+                it.
+              </p>
+            ) : (
+              <p>
+                <span className="font-medium">Local only:</span> the backend binds to 127.0.0.1 and
+                rejects foreign Host/Origin headers. No data leaves this machine.
+              </p>
+            )}
           </Panel>
         </Section>
       </div>

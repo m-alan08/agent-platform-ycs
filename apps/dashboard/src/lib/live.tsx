@@ -3,6 +3,7 @@
 import type { StreamEvent } from '@ycs/protocol';
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { api } from './api';
+import { LIVE_EVENTS, coalesce, createGate } from './updates';
 
 export type Connection = 'connecting' | 'live' | 'disconnected';
 
@@ -29,12 +30,12 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
     lastEvent: null,
     recent: new Set(),
   });
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     let es: EventSource | null = null;
     let retry: ReturnType<typeof setTimeout> | null = null;
     let closed = false;
+    const refresh = coalesce(() => setState((s) => ({ ...s, version: s.version + 1 })), 150);
     const connect = async () => {
       // Shared servers: EventSource cannot send headers, so each (re)connect redeems a fresh,
       // single-use ticket instead of putting the credential in the URL.
@@ -78,26 +79,9 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
             4000,
           );
         }
-        if (timer.current) clearTimeout(timer.current);
-        timer.current = setTimeout(() => setState((s) => ({ ...s, version: s.version + 1 })), 150);
+        refresh.call();
       };
-      for (const t of [
-        'agent.registered',
-        'session.updated',
-        'activity.recorded',
-        'message.created',
-        'message.updated',
-        'task.created',
-        'task.updated',
-        'handoff.created',
-        'review.created',
-        'review.updated',
-        'evidence.recorded',
-        'decision.recorded',
-        'project.created',
-        'run.updated',
-      ])
-        es.addEventListener(t, onEvent as EventListener);
+      for (const t of LIVE_EVENTS) es.addEventListener(t, onEvent as EventListener);
     };
     void connect();
     // Connection state (online/stale/offline) is time-derived: refresh periodically.
@@ -106,6 +90,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       closed = true;
       es?.close();
       if (retry) clearTimeout(retry);
+      refresh.cancel();
       clearInterval(tick);
     };
   }, []);
@@ -132,29 +117,35 @@ export function useResource<T>(key: string | null, fetcher: () => Promise<T>): R
   const fetcherRef = useRef(fetcher);
   fetcherRef.current = fetcher;
 
-  useEffect(() => {
-    if (key === null) return;
-    let cancelled = false;
-    fetcherRef
-      .current()
-      .then((d) => {
-        if (!cancelled) {
-          setData(d);
-          setError(null);
-        }
-      })
-      .catch((e: Error) => !cancelled && setError(e))
-      .finally(() => !cancelled && setLoading(false));
-    return () => {
-      cancelled = true;
-    };
-  }, [key, version, nonce]);
+  const [gate] = useState(createGate);
 
+  // Declared before the fetch so that a new key starts clean: nothing from the previous one stays.
   useEffect(() => {
     setData(undefined);
+    setError(null);
     setLoading(true);
-  }, [key]);
+    return () => gate.close();
+  }, [key, gate]);
+
+  useEffect(() => {
+    if (key === null) return;
+    const mayShow = gate.start(key);
+    fetcherRef.current().then(
+      (d) => {
+        if (!mayShow()) return;
+        setData(d);
+        setError(null);
+        setLoading(false);
+      },
+      (e: Error) => {
+        if (!mayShow()) return;
+        setError(e);
+        setLoading(false);
+      },
+    );
+  }, [key, version, nonce, gate]);
 
   const reload = useCallback(() => setNonce((n) => n + 1), []);
-  return { data, error, loading, reload };
+  // Without a key nothing is being fetched.
+  return { data, error, loading: key !== null && loading, reload };
 }

@@ -13,6 +13,7 @@ import { api } from '@/lib/api';
 import { humanize, relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
+import { type RecordKind, actorRecord, evidenceRecord } from '@/lib/records';
 
 export const runTone = {
   awaiting_approval: 'warn',
@@ -24,7 +25,6 @@ export const runTone = {
   cancelled: 'neutral',
 } as const;
 
-export type RecordKind = 'automated' | 'worker' | 'agent' | 'observed' | 'human';
 const KIND_LABEL: Record<RecordKind, string> = {
   automated: 'Automated',
   worker: 'Worker observation',
@@ -510,13 +510,7 @@ export function Workflow({ detail, runs }: { detail: TaskDetail; runs: Run[] }) 
       at: h.at,
       // workerRunId is set by the backend only when a managed run was running for this agent and
       // task: the worker changed state from what it observed, not the agent asserting it.
-      kind: h.workerRunId
-        ? 'worker'
-        : h.by.kind === 'human'
-          ? 'human'
-          : h.by.kind === 'agent'
-            ? 'agent'
-            : 'automated',
+      kind: h.workerRunId ? 'worker' : actorRecord(h.by),
       who: h.by,
       text: `${h.from ? `${humanize(h.from)} → ` : 'created as '}${humanize(h.to)}${h.note ? ` — ${h.note}` : ''}${h.workerRunId ? ` (worker of run ${h.workerRunId.slice(-6)})` : ''}`,
     });
@@ -533,26 +527,21 @@ export function Workflow({ detail, runs }: { detail: TaskDetail; runs: Run[] }) 
   for (const e of detail.evidence)
     steps.push({
       at: e.recordedAt,
-      kind: e.provenance.source === 'observed' ? 'observed' : 'agent',
+      kind: evidenceRecord(e.provenance.source),
       who: e.provenance.reportedBy,
       text: `${humanize(e.kind)}: ${e.summary}`,
     });
   for (const rv of detail.reviews) {
     steps.push({
       at: rv.createdAt,
-      kind:
-        rv.requestedBy.kind === 'human'
-          ? 'human'
-          : rv.requestedBy.kind === 'agent'
-            ? 'agent'
-            : 'automated',
+      kind: actorRecord(rv.requestedBy),
       who: rv.requestedBy,
       text: `review requested${rv.commit ? ` of ${rv.commit.slice(0, 10)}` : ''}`,
     });
     for (const x of rv.results)
       steps.push({
         at: x.createdAt,
-        kind: 'agent',
+        kind: actorRecord(x.reviewer),
         who: x.reviewer,
         text: `review verdict: ${humanize(x.verdict)} (${x.findings.length} finding${x.findings.length === 1 ? '' : 's'})`,
       });

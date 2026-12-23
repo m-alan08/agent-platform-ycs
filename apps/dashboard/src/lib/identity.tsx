@@ -33,11 +33,16 @@ const Ctx = createContext<IdentityState>({
 export function IdentityProvider({ children }: { children: React.ReactNode }) {
   const devs = useResource('developers', () => api.listDevelopers());
   const [meId, setMeId] = useState<string | null>(null);
-  const [projectId, setProjectIdState] = useState<string | null>(null);
+  const [storedProject, setProjectIdState] = useState<string | null>(null);
   useEffect(() => {
     setMeId(localStorage.getItem('ycs.me'));
     setProjectIdState(localStorage.getItem('ycs.project'));
   }, []);
+  // The same browser may have remembered a project of another database (live and demo share a port).
+  // Asking for it would only return errors, so it counts as no choice.
+  const projects = useResource('projects', () => api.listProjects());
+  const projectId =
+    projects.data && !projects.data.some((p) => p.id === storedProject) ? null : storedProject;
   const who = useResource('me', () => api.me());
   const developers = devs.data ?? [];
   const authed = who.data?.auth === 'required' && who.data.developer;

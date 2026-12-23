@@ -35,7 +35,7 @@ export default function RunsPage() {
             {waiting.length} run{waiting.length > 1 ? 's' : ''} waiting for your approval.
           </p>
         )}
-        {list.length === 0 && (
+        {runs.data && list.length === 0 && (
           <Empty title="No managed runs yet">
             Request one with <Mono>pnpm ycs run create --task tsk_… --agent claude-code:…</Mono>,
             then start a worker with <Mono>pnpm ycs worker --executor claude</Mono>.

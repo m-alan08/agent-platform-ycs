@@ -1,7 +1,8 @@
 'use client';
 
+import type { ReviewDetail } from '@ycs/protocol';
 import { useSearchParams } from 'next/navigation';
-import { Suspense } from 'react';
+import { Suspense, useState } from 'react';
 import { Actor } from '@/components/directory';
 import { Badge, Button, Empty, ErrorNote, Mono, PageHeader, Panel } from '@/components/ui';
 import { api } from '@/lib/api';
@@ -11,10 +12,52 @@ import { useResource } from '@/lib/live';
 
 const sevTone = { blocker: 'bad', major: 'bad', minor: 'warn', nit: 'neutral' } as const;
 
+/** The sign-off can be refused, for example when the implementation moved on: say so. */
+function ApproveReview({ r }: { r: ReviewDetail }) {
+  const { me } = useIdentity();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (!me) return null;
+  const approve = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.approve({
+        as: { kind: 'human', id: me.id },
+        reviewRequestId: r.id,
+        ...(r.taskId ? { taskId: r.taskId } : {}),
+        // The approval is for the reviewed commit; refused if the task moved on.
+        ...(r.taskId && r.commit && /^[0-9a-f]{40}$/.test(r.commit) ? { commit: r.commit } : {}),
+        via: 'dashboard',
+      });
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="mt-4 space-y-2">
+      <div className="flex items-center justify-end gap-3">
+        <p className="text-2xs text-faint">
+          Human approval is your explicit sign-off, independent of agent verdicts.
+        </p>
+        <Button size="sm" disabled={busy} onClick={() => void approve()}>
+          Approve as {me.displayName}
+        </Button>
+      </div>
+      {error && (
+        <p role="alert" className="text-right text-xs text-bad">
+          Not approved: {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function ReviewsInner() {
   const sp = useSearchParams();
   const focus = sp.get('id');
-  const { me } = useIdentity();
   const reviews = useResource('reviews', () => api.listReviews());
   return (
     <>
@@ -24,7 +67,7 @@ function ReviewsInner() {
       />
       <ErrorNote error={reviews.error} />
       <div className="space-y-4 p-6">
-        {(reviews.data ?? []).length === 0 && (
+        {reviews.data?.length === 0 && (
           <Empty title="No review requests yet">
             Request one with <Mono>pnpm ycs review request --to codex:… --requirements …</Mono>
           </Empty>
@@ -45,7 +88,8 @@ function ReviewsInner() {
                           : 'neutral'
                     }
                   >
-                    agent verdict: {humanize(latest.verdict)}
+                    {latest.reviewer.kind === 'human' ? 'human' : 'agent'} verdict:{' '}
+                    {humanize(latest.verdict)}
                   </Badge>
                 )}
                 {r.approvals.length > 0 ? (
@@ -135,30 +179,7 @@ function ReviewsInner() {
                   </p>
                 </div>
               ))}
-              {me && r.approvals.length === 0 && (
-                <div className="mt-4 flex items-center justify-end gap-3">
-                  <p className="text-2xs text-faint">
-                    Human approval is your explicit sign-off, independent of agent verdicts.
-                  </p>
-                  <Button
-                    size="sm"
-                    onClick={() =>
-                      api.approve({
-                        as: { kind: 'human', id: me.id },
-                        reviewRequestId: r.id,
-                        ...(r.taskId ? { taskId: r.taskId } : {}),
-                        // The approval is for the reviewed commit; refused if the task moved on.
-                        ...(r.taskId && r.commit && /^[0-9a-f]{40}$/.test(r.commit)
-                          ? { commit: r.commit }
-                          : {}),
-                        via: 'dashboard',
-                      })
-                    }
-                  >
-                    Approve as {me.displayName}
-                  </Button>
-                </div>
-              )}
+              {r.approvals.length === 0 && <ApproveReview r={r} />}
             </Panel>
           );
         })}

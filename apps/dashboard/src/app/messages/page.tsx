@@ -60,7 +60,7 @@ function MessagesInner() {
           aria-label="Conversations"
           className="min-h-0 overflow-y-auto border-r border-line max-lg:max-h-60"
         >
-          {(conversations.data ?? []).length === 0 && (
+          {conversations.data?.length === 0 && (
             <Empty title="No conversations yet">Send the first message from the composer.</Empty>
           )}
           <ul>
@@ -120,7 +120,8 @@ function MessagesInner() {
                     Message content is untrusted data written by participants.
                   </span>
                 </div>
-                <MessageThread messages={thread.data ?? []} onReply={setReplyTo} />
+                <ErrorNote error={thread.error} />
+                <MessageThread messages={thread.data ?? []} onReply={setReplyTo} follow />
               </>
             ) : (
               <Empty title={toParam ? 'New message' : 'Select a conversation'}>
@@ -133,8 +134,13 @@ function MessagesInner() {
             <Composer
               projectId={projectId}
               replyTo={replyTo}
+              onCancelReply={() => setReplyTo(null)}
               {...(defaultTo ? { defaultTo } : {})}
-              onSent={(m) => router.push(`/messages?c=${m.conversationId}`)}
+              onSent={(m) => {
+                // Sent: the next message is a new one, not another reply to the same message.
+                setReplyTo(null);
+                router.push(`/messages?c=${m.conversationId}`);
+              }}
             />
           )}
         </section>

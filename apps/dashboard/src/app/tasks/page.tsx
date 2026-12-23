@@ -506,7 +506,7 @@ function TasksInner() {
               onDone={(t) => (setCreating(false), router.push(`/tasks?id=${t.id}`))}
             />
           )}
-          {groups.length === 0 && !tasks.loading && (
+          {tasks.data && groups.length === 0 && (
             <Empty title="No tasks yet">
               Create one here or with <Mono>pnpm ycs task create</Mono>.
             </Empty>
@@ -566,7 +566,7 @@ function TasksInner() {
             className="min-h-0 overflow-y-auto border-l border-line bg-panel"
             aria-label="Task details"
           >
-            <TaskDetailPanel id={selected} onClose={() => router.push('/tasks')} />
+            <TaskDetailPanel key={selected} id={selected} onClose={() => router.push('/tasks')} />
           </aside>
         )}
       </div>

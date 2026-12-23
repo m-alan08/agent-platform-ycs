@@ -11,6 +11,7 @@ import { api } from '@/lib/api';
 import { cx, relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
+import { mostUrgentFirst } from '@/lib/signals';
 
 function Stat({
   label,
@@ -41,26 +42,15 @@ function Stat({
   );
 }
 
-const SEVERITY = { action: 0, warning: 1, info: 2 } as const;
-const KIND_ORDER = [
-  'scope_conflict',
-  'blocked_by_dependency',
-  'unanswered_message',
-  'awaiting_review',
-  'scope_overlap',
-  'file_overlap',
-  'stale_assignment',
-  'context_gap',
-  'unclaimed_work',
-];
-
 export default function OverviewPage() {
   const { projectId, me } = useIdentity();
-  const [f, setF] = useState<FilterState>({
-    projectId: projectId ?? '',
+  const [rest, setRest] = useState<Omit<FilterState, 'projectId'>>({
     provider: '',
     developerId: '',
   });
+  // The project is the shared preference, which is only known after the first render: a copy in
+  // state would miss it and show every project after a reload.
+  const f: FilterState = { ...rest, projectId: projectId ?? '' };
   const key = `overview:${f.projectId}:${f.provider}:${f.developerId}`;
   const ov = useResource(key, () =>
     api.overview({
@@ -72,7 +62,7 @@ export default function OverviewPage() {
   const d = ov.data;
   const [mine, setMine] = useState(false);
   const projects = useResource('projects', () => api.listProjects());
-  const summaryProject = f.projectId || projectId || projects.data?.[0]?.id || null;
+  const summaryProject = f.projectId || projects.data?.[0]?.id || null;
   const sum = useResource(
     summaryProject ? `summary:${summaryProject}:${mine && me ? me.id : ''}` : null,
     () =>
@@ -82,11 +72,7 @@ export default function OverviewPage() {
       }),
   );
   // Most urgent first: severity, then how directly the item blocks someone.
-  const sorted = [...(d?.signals ?? [])].sort(
-    (a, b) =>
-      SEVERITY[a.severity] - SEVERITY[b.severity] ||
-      KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind),
-  );
+  const sorted = mostUrgentFirst(d?.signals ?? []);
   const needs = sorted.filter((s) => s.severity !== 'info');
   const info = sorted.filter((s) => s.severity === 'info');
   const confirmed = sorted.filter((s) => s.kind === 'scope_conflict').length;
@@ -100,7 +86,7 @@ export default function OverviewPage() {
         title="Overview"
         description="What needs attention across agents, tasks, messages and reviews."
       >
-        <Filters value={f} onChange={setF} />
+        <Filters value={f} onChange={setRest} />
       </PageHeader>
       <ErrorNote error={ov.error} />
       {d && (
