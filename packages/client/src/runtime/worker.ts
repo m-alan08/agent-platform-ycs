@@ -32,7 +32,7 @@ import {
   provisionWorktree,
   redact,
   removeWorktree,
-  runTests,
+  runTestsOnCommit,
 } from './repo';
 
 export type WorkerPhase =
@@ -351,7 +351,7 @@ async function processRun(
         const testable = testArgv && captured.commit && !captured.scopeViolations.length;
         if (testable) await authorized();
         const test = testable
-          ? await runTests(ws.test!, testArgv, wt, {
+          ? await runTestsOnCommit(entry, wt, captured.commit!, ws.test!, testArgv, {
               signal: ac.signal,
               ...(o.testTimeoutMs ? { timeoutMs: o.testTimeoutMs } : {}),
               ...(o.sandboxTests === false ? { sandbox: false } : {}),
