@@ -24,6 +24,7 @@ async function setup(rounds = 3) {
   const client = new YcsClient({ baseUrl: s.url });
   const human = ref(ids.human);
   const claude = ref(ids.claude);
+  const codex = ref(ids.codex);
   const { agent } = (
     await s.call<{ agent: { id: string } }>('POST', '/agents/register', {
       agent: {
@@ -137,7 +138,20 @@ async function setup(rounds = 3) {
     return { r1, r2 };
   };
   return {
-    ...{ client, human, claude, rev, taskId, claim, start, implement, finish, reviewOf, answer },
+    ...{
+      client,
+      human,
+      claude,
+      codex,
+      rev,
+      taskId,
+      claim,
+      start,
+      implement,
+      finish,
+      reviewOf,
+      answer,
+    },
     ...{ snapshot, twoCommits, later: (ms: number) => (skew += ms) },
   };
 }
@@ -212,6 +226,129 @@ describe('a late result of an older review', () => {
     }
   });
 
+  describe('takes effect after all when the newer run is cancelled without a commit', () => {
+    const pending = async () => {
+      const x = await setup();
+      await x.start();
+      await x.implement(A);
+      const r1 = await x.reviewOf(A);
+      const next = await x.start();
+      return { x, r1, next };
+    };
+    const ready = ['Ready for your approval: Fix add()'];
+
+    it('an approval, sent once or twice', async () => {
+      for (const times of [1, 2]) {
+        const { x, r1, next } = await pending();
+        await x.client.updateTask(x.taskId, { as: x.claude, state: 'in_progress' } as never);
+        for (let i = 0; i < times; i++) await x.answer(r1, 'approve');
+        expect((await x.snapshot()).owner).toEqual([]);
+        await x.client.cancelRun(next.id, { as: x.human });
+        expect(await x.snapshot()).toMatchObject({ state: 'completed', owner: ready });
+        await s.close();
+        s.cleanup();
+      }
+      await setup(); // for afterEach
+    });
+
+    it('requested changes: the fix run is requested then', async () => {
+      const { x, r1, next } = await pending();
+      await x.answer(r1, 'request_changes');
+      await x.client.cancelRun(next.id, { as: x.human });
+      const { runs, owner } = await x.snapshot();
+      expect(runs.filter((r) => r.endsWith('implement queued'))).toHaveLength(1);
+      expect(owner).toEqual([]);
+    });
+
+    it('a comment goes to the owner', async () => {
+      const { x, r1, next } = await pending();
+      await x.answer(r1, 'comment');
+      await x.client.cancelRun(next.id, { as: x.human });
+      expect((await x.snapshot()).owner).toEqual(['Needs you: Fix add()']);
+    });
+
+    it('also when the worker stops the run, or is lost with the cancellation pending', async () => {
+      for (const lost of [false, true]) {
+        const { x, r1, next } = await pending();
+        const run = await x.claim(x.claude as never);
+        expect(run.id).toBe(next.id);
+        await x.answer(r1, 'approve');
+        await x.client.cancelRun(run.id, { as: x.human });
+        expect((await x.snapshot()).owner).toEqual([]);
+        if (lost) {
+          x.later(120_000);
+          await x.client.claimRun({ as: x.claude, workerId: 'w2', leaseSeconds: 30 } as never);
+        } else
+          await x.client.completeRun(run.id, {
+            as: x.claude,
+            leaseToken: run.lease!.token,
+            outcome: 'cancelled',
+          } as never);
+        expect(await x.snapshot()).toMatchObject({ state: 'completed', owner: ready });
+        await s.close();
+        s.cleanup();
+      }
+      await setup(); // for afterEach
+    });
+
+    it('a failed review run is reported then, not lost', async () => {
+      const { x, next } = await pending();
+      const review = await x.claim(x.rev);
+      await x.client.completeRun(review.id, {
+        as: x.rev,
+        leaseToken: review.lease!.token,
+        outcome: 'failed',
+        errorKind: 'forbidden',
+        message: 'no checkout',
+      } as never);
+      expect((await x.snapshot()).owner).toEqual([]);
+      await x.client.cancelRun(next.id, { as: x.human });
+      expect((await x.snapshot()).owner).toEqual(['Needs you: Fix add()']);
+    });
+
+    it('not a verdict that already had its effect before that run', async () => {
+      const x = await setup();
+      await x.start();
+      await x.implement(A);
+      const r1 = await x.reviewOf(A);
+      await x.answer(r1, 'approve');
+      // The owner sends the approved work back, starts over, and changes their mind.
+      await x.client.updateTask(x.taskId, { as: x.human, state: 'in_progress' } as never);
+      const next = await x.start();
+      const before = await x.snapshot();
+      await x.answer(r1, 'approve'); // the same approval once more
+      await x.client.cancelRun(next.id, { as: x.human });
+      const after = await x.snapshot();
+      expect({ ...after, runs: null }).toEqual({ ...before, runs: null });
+      expect(after.state).toBe('in_progress');
+    });
+
+    it('once, also when runs overlap in another order', async () => {
+      const { x, r1, next } = await pending();
+      await x.answer(r1, 'approve');
+      const third = await x.start(); // requested after the verdict
+      await x.client.cancelRun(next.id, { as: x.human });
+      expect((await x.snapshot()).owner).toEqual([]);
+      await x.client.cancelRun(third.id, { as: x.human });
+      expect(await x.snapshot()).toMatchObject({ state: 'completed', owner: ready });
+      // Sent back by the owner; another run is requested and cancelled: nothing is repeated.
+      await x.client.updateTask(x.taskId, { as: x.human, state: 'in_progress' } as never);
+      const fourth = await x.start();
+      await x.client.cancelRun(fourth.id, { as: x.human });
+      expect(await x.snapshot()).toMatchObject({ state: 'in_progress', owner: ready });
+    });
+
+    it('not while another newer run is still open', async () => {
+      const { x, r1, next } = await pending();
+      const third = await x.start();
+      await x.answer(r1, 'approve');
+      await x.client.cancelRun(next.id, { as: x.human });
+      expect((await x.snapshot()).owner).toEqual([]);
+      await x.client.cancelRun(third.id, { as: x.human });
+      expect((await x.snapshot()).owner).toEqual(ready);
+    });
+  });
+
   it('for a commit replaced outside the loop starts no fix; the owner hears that nobody reviews it', async () => {
     const x = await setup();
     await x.start();
@@ -233,6 +370,32 @@ describe('a late result of an older review', () => {
     expect(after.state).toBe(before.state);
     expect(after.owner).toEqual(['Not reviewed yet: Fix add()']);
   });
+
+  it('requested changes on a review that names no commit are not hidden by an approval', async () => {
+    const x = await setup();
+    await x.start();
+    await x.implement(A);
+    await x.answer(await x.reviewOf(A), 'approve');
+    const second = await x.client.createReview({
+      project: P,
+      as: x.human,
+      taskId: x.taskId,
+      implementer: x.claude,
+      reviewer: x.codex,
+      requirements: 'Second opinion.',
+    } as never);
+    await x.client.submitReviewResult(second.id, {
+      as: x.codex,
+      verdict: 'request_changes',
+      summary: 'Loses data.',
+      findings: [{ severity: 'blocker', summary: 'Loses data.' }],
+    } as never);
+    const { verification } = (await x.client.getTask(x.taskId)).task;
+    expect(verification).toMatchObject({
+      independentReview: 'request_changes',
+      reviewUnpinned: true,
+    });
+  });
 });
 
 describe('duplicate and concurrent results', () => {
@@ -246,6 +409,16 @@ describe('duplicate and concurrent results', () => {
     expect(runs.filter((r) => r.endsWith('implement queued'))).toHaveLength(1);
     expect(state).toBe('in_progress');
     expect(owner).toEqual([]);
+  });
+
+  it('a comment sent twice is handed to the owner once', async () => {
+    const x = await setup();
+    await x.start();
+    await x.implement(A);
+    const r1 = await x.reviewOf(A);
+    await x.answer(r1, 'comment');
+    await x.answer(r1, 'comment');
+    expect((await x.snapshot()).owner).toEqual(['Needs you: Fix add()']);
   });
 
   it('requested changes sent again past the round limit tell the owner once', async () => {

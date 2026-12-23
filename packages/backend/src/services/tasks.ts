@@ -29,6 +29,7 @@ import {
   approvalCurrent,
   implementationHead,
   reviewFreshness,
+  reviewSuperseded,
   taskChanges,
   testPinning,
 } from './freshness';
@@ -87,8 +88,9 @@ export function verificationFor(
   let reviewedFrom: ReviewRequest | null = null;
   let best = { rank: -1, at: '' };
   const changes = taskChanges(ctx, task.id);
-  // The latest verdict on the current implementation. One about another commit counts only when
-  // there is none, however late it arrived, and a comment does not take back a decision.
+  // The latest verdict, but one that names a replaced commit counts only when there is no other,
+  // however late it arrived, and a comment does not take back a decision. A review that names no
+  // commit is not about a replaced one: its objection must stay visible (as unpinned).
   for (const r of reviews) {
     if (sameActor(r.reviewer, r.implementer)) continue;
     const results = docs<ReviewResult>(
@@ -96,8 +98,8 @@ export function verificationFor(
     ).filter((x) => sameActor(x.reviewer, r.reviewer));
     const res = results.findLast((x) => x.verdict !== 'comment') ?? results.at(-1);
     if (!res) continue;
-    const current = reviewFreshness(r, changes).status === 'current';
-    const rank = current ? (res.verdict === 'comment' ? 1 : 2) : 0;
+    const replaced = !!r.commit && reviewSuperseded(r, changes);
+    const rank = replaced ? 0 : res.verdict === 'comment' ? 1 : 2;
     if (rank > best.rank || (rank === best.rank && res.createdAt >= best.at)) {
       best = { rank, at: res.createdAt };
       independentReview = res.verdict;

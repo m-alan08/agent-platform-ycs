@@ -407,14 +407,16 @@ export function afterReviewRun(ctx: Ctx, run: Run): void {
   });
 }
 
-/** Verdicts, other than comments, this review got before `result`. */
-const earlierDecisions = (ctx: Ctx, reviewId: string, result: ReviewResult) =>
+/** What this review was answered before `result`. */
+const earlierResults = (ctx: Ctx, reviewId: string, result: ReviewResult) =>
   docs<ReviewResult>(
     ctx.db.all(
       'SELECT doc FROM review_results WHERE review_id = ? ORDER BY created_at, rowid',
       reviewId,
     ),
-  ).filter((x) => x.id !== result.id && x.createdAt <= result.createdAt && x.verdict !== 'comment');
+  ).filter((x) => x.id !== result.id && x.createdAt <= result.createdAt);
+const earlierDecisions = (ctx: Ctx, reviewId: string, result: ReviewResult) =>
+  earlierResults(ctx, reviewId, result).filter((x) => x.verdict !== 'comment');
 
 /** True when this reviewer has approved, or requested changes to, the commit under review. */
 const reviewerDecided = (ctx: Ctx, review: ReviewRequest, result: ReviewResult): boolean =>
@@ -472,8 +474,9 @@ function unreviewedHead(
  * mere comment decides nothing, so the owner does, unless that reviewer already decided.
  *
  * Only a verdict on the current implementation does any of this. One about a commit that was
- * replaced, or is being replaced by a run under way, stays on record and changes nothing: arriving
- * later does not make it newer.
+ * replaced stays on record and changes nothing: arriving later does not make it newer. While a run
+ * is under way that may replace the commit, the verdict waits for its end: a new commit has its own
+ * review, a failure is reported by itself, and see `afterImplementCancelled` for the rest.
  */
 export function afterReviewResult(ctx: Ctx, review: ReviewRequest, result: ReviewResult): void {
   if (!review.taskId || review.requestedBy.kind !== 'agent') return;
@@ -495,7 +498,7 @@ export function afterReviewResult(ctx: Ctx, review: ReviewRequest, result: Revie
     // The run that made the reviewed commit, which is not always the one started last.
     const prior =
       implementRuns(ctx, task.id, p.implementer.id).find(
-        (r) => r.result?.workspace?.commit === review.commit,
+        (r) => !!review.commit && r.result?.workspace?.commit === review.commit,
       ) ?? lastImplementRun(ctx, task.id, p.implementer.id);
     if (result.verdict === 'request_changes') {
       if (!prior)
@@ -531,7 +534,8 @@ export function afterReviewResult(ctx: Ctx, review: ReviewRequest, result: Revie
     }
     if (result.verdict === 'comment') {
       // Not about a commit this reviewer has decided on: an approval stands, as does a fix request.
-      if (reviewerDecided(ctx, review, result) || task.state === 'blocked') return;
+      if (reviewerDecided(ctx, review, result)) return;
+      if (earlierResults(ctx, review.id, result).length) return; // said before, and passed on
       return escalate(
         ctx,
         p,
@@ -555,4 +559,65 @@ export function afterReviewResult(ctx: Ctx, review: ReviewRequest, result: Revie
       );
     }
   });
+}
+
+/**
+ * An implement run that was cancelled leaves the commit before it as the current one, and a verdict
+ * on that commit that waited for the run (see `afterReviewResult`) takes effect now. One that had
+ * its effect before the run was requested does not take it again.
+ */
+export function afterImplementCancelled(ctx: Ctx, run: Run): void {
+  if (run.mode !== 'implement' || run.status !== 'cancelled') return;
+  const p = getAutonomyPolicy(ctx, run.agent.id);
+  if (!p?.enabled || p.projectId !== run.projectId) return;
+  if (implementing(ctx, run.taskId, p.implementer.id)) return; // it still waits, for that one
+  // When something that happened at `at` could take effect: once no implement run was open.
+  const spans = docs<Run>(
+    ctx.db.all(
+      'SELECT doc FROM runs WHERE task_id = ? AND agent_id = ?',
+      run.taskId,
+      p.implementer.id,
+    ),
+  )
+    .filter((r) => r.mode === 'implement')
+    .map((r) => ({
+      from: r.history.find((h) => h.to === 'queued')?.at ?? '~',
+      to: r.history.at(-1)!.at,
+    }));
+  const ended = run.history.at(-1)!.at;
+  const waited = (at: string) => {
+    let t = at;
+    for (let s; (s = spans.find((x) => x.from <= t && x.to > t));) t = s.to;
+    // It fell within a run, and the last run it waited for is this one.
+    return t === ended && spans.some((x) => x.from <= at && x.to >= at);
+  };
+  const changes = taskChanges(ctx, run.taskId);
+  const reviews = docs<ReviewRequest>(
+    ctx.db.all('SELECT doc FROM reviews WHERE task_id = ?', run.taskId),
+  ).filter((r) => sameActor(r.reviewer, p.reviewer) && !reviewSuperseded(r, changes));
+  const verdicts = reviews
+    .flatMap((review) =>
+      docs<ReviewResult>(
+        ctx.db.all(
+          'SELECT doc FROM review_results WHERE review_id = ? ORDER BY created_at, rowid',
+          review.id,
+        ),
+      ).map((result) => ({ review, result })),
+    )
+    .sort((a, b) => a.result.createdAt.localeCompare(b.result.createdAt));
+  const decided = verdicts.filter((v) => v.result.verdict !== 'comment');
+  // The one that counts, and the first time it was given: repeating a verdict adds nothing.
+  const all = decided.length ? decided : verdicts;
+  let i = all.length - 1;
+  while (i > 0 && all[i - 1]!.result.verdict === all[i]!.result.verdict) i--;
+  const last = all[i];
+  if (last) {
+    if (waited(last.result.createdAt)) afterReviewResult(ctx, last.review, last.result);
+    return;
+  }
+  // No verdict: a review run that failed meanwhile is still to be reported.
+  const failed = docs<Run>(
+    ctx.db.all("SELECT doc FROM runs WHERE task_id = ? AND status = 'failed'", run.taskId),
+  ).findLast((r) => r.mode === 'review' && waited(r.updatedAt));
+  if (failed) afterReviewRun(ctx, failed);
 }

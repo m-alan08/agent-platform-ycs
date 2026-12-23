@@ -210,12 +210,14 @@ export function reviewFreshness(r: ReviewRequest, changes: Change[]): Freshness 
 }
 
 /**
- * Does this review name another commit than the task's current implementation? Its results are
- * kept, but they are about code that was replaced: however late they arrive, they decide nothing.
+ * Is this review about code that was replaced: another commit than the task's current one, or no
+ * commit and asked for before the current one was recorded? Its results are kept, but they decide
+ * nothing, however late they arrive.
  */
 export function reviewSuperseded(r: ReviewRequest, changes: Change[]): boolean {
   const head = implementationHead(changes);
-  return !!head && !(r.commit && sameSha(head.sha!, r.commit));
+  if (!head) return false;
+  return r.commit ? !sameSha(head.sha!, r.commit) : Date.parse(r.createdAt) < Date.parse(head.at);
 }
 
 /** Is this observed test run pinned to the current implementation? */
