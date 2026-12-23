@@ -16,6 +16,19 @@ Stated plainly so nobody mistakes intent for capability.
   automatic notice: it checks explicitly. No workaround (polling loop, terminal injection) is implemented,
   by design.
 
+## Usage limits and automatic handoff (1.10.0)
+
+- **The receiving agent is not woken.** It finds the work at its next inbox check. A managed receiver gets
+  a run request, which its owner must approve.
+- **Usage must be reported.** Claude Code gives percentages to its status line on Pro, Max and Ultra plans
+  only, so set up the status line (`packages/collector/README.md`). Whether Codex exposes usage in advance
+  is unconfirmed: its handoff starts at the limit, or when it reports with `ycs usage` or
+  `ycs_report_usage`.
+- If nobody can receive a task, it is not retried when an agent frees up later; the person is told once.
+- Files in an assembled handoff are those the agent changed in the project since it got the task. With
+  several tasks at once they may belong to another one.
+- Unpushed work stays on the first agent's machine. The handoff says so; it does not move code.
+
 ## Identity and security
 
 - **Local mode (default) has no authentication.** Any local process can call the API and act as any

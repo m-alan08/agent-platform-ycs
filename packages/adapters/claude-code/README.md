@@ -57,6 +57,9 @@ command path is the YCS checkout, not your worktree:
 }
 ```
 
+The example file also has a `StopFailure` hook and a status line, which report plan limits so work can
+be handed over in time (see [Usage limits](../../collector/README.md#usage-limits-protocol-1100)).
+
 The local settings file stays out of Git. The collector checks the hook's
 `cwd` against the exact configured Git root before sending anything. At a
 prompt checkpoint, pending messages appear as a context reminder. Claude

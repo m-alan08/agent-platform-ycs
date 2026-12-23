@@ -167,12 +167,12 @@ function AgentRow({ a }: { a: TeamAgent }) {
 
 function HandoffRow({ h }: { h: TeamHandoff }) {
   return (
-    <li className="flex items-baseline gap-2 text-xs">
+    <li className="flex flex-wrap items-baseline gap-2 text-xs">
       <span className="w-20 shrink-0 text-faint tabular-nums">{relTime(h.createdAt)}</span>
       {h.private ? (
         <span className="text-muted">Private project</span>
       ) : (
-        <span className="min-w-0 flex-1 truncate" title={h.nextAction}>
+        <span className="min-w-0 flex-1 truncate max-sm:basis-full" title={h.nextAction}>
           <Link href={`/tasks?id=${h.taskId}`} className="hover:underline">
             {h.taskTitle}
           </Link>

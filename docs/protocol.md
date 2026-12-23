@@ -46,6 +46,9 @@ Every fact carries `provenance: { source, reportedBy, via }`:
 | GET/POST  | `/developers`                               | List / upsert human identities                                |
 | POST      | `/agents/register`                          | Register agent + developer + start (or resume) a session      |
 | GET       | `/agents`, `/agents/:id`                    | Discovery: agents with sessions and counters                  |
+| POST/GET  | `/agents/:id/usage`                         | Report limit usage (may hand work over) / its history         |
+| GET       | `/team`                                     | People the caller may see, their agents, tasks and handoffs   |
+| GET/POST  | `/members`                                  | People and roles in view / set a role or manager (owners)     |
 | GET       | `/sessions?projectId&agentId&active`        | Session discovery                                             |
 | POST      | `/sessions/:id/heartbeat`                   | Heartbeat with status / current task                          |
 | POST      | `/sessions/:id/end`                         | End a session                                                 |
@@ -118,6 +121,35 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 (`type`, `projectId`, `entityId`, `at`). Clients refetch the entity. A `: ping` comment every 15s.
 
 ## Changelog
+
+### 1.10.0 (additive: usage limits, automatic handoff, team overview; one visibility change)
+
+- **Usage per agent.** `POST /agents/:id/usage` records the share of a plan or rate limit used
+  (`usedPercent`), `limited`, and `resetsAt`; `GET` returns the changes, newest first. Only the agent
+  itself or its developer may report. State is `ok`, `near` (from 80%) or `limited` (from 95%, or on a
+  limit error). It returns to `ok` when `resetsAt` passes, or 5 hours after the last report without one.
+- **Automatic handoff.** On entering `near`, the agent gets one message per open task asking for a
+  handoff. At `limited`, each open task (`assigned`, `in_progress`, `blocked`) goes to another agent of
+  the same person: with a session in the project, not near its own limit, of the same `origin`, and on a
+  shared server with a valid credential; connected ones first. The agent's own handoff since the warning
+  is used, else the server assembles one from records (`provenance.source: system_derived`). Without a
+  receiver the handoff is saved, the task stays, and the person is told. Once per task and limit period.
+  Tasks of a running objective stay, and so does the task of a run that resumes within 15 minutes.
+- **A managed run that fails with `rate_limit` or `usage_limit`** counts as a limit of its agent. If the
+  task is handed over, that run is cancelled instead of resuming later. A managed receiver gets a run
+  request, which still needs its owner's approval.
+- `Handoff` gains `openDecisions?` and `trigger?: 'usage_limit'`; `CreateHandoffRequest` gains
+  `openDecisions`.
+- **Roles.** `WorkspaceRole` gains `manager`. `GET /members` lists the people the caller may see;
+  `POST /members` (owners, in person) sets a role and a manager. `GET /team` returns those people with
+  their agents, current task, status, usage and recent handoffs; work in a project not shared with the
+  caller is `{ private: true }`. All three are refused without sign-in.
+- **Visibility change (shared servers only).** `/agents`, `/agents/:id`, `/sessions`, `/overview` and the
+  project context now show the work of the caller's own agents, plus reports' for a manager and
+  everyone's for an owner. Other agents are returned with `restricted: true`: name, developer and
+  `connection` only, with empty lists and zero counters that mean "withheld", not "none". An agent
+  credential always sees its own person's agents only. Local mode is unchanged.
+- `AgentSummary` gains `connection?` (use it instead of `currentSession.connection`) and `restricted?`.
 
 ### Unreleased (server behaviour; no schema change)
 

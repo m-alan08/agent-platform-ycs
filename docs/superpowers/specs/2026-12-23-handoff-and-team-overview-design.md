@@ -1,7 +1,7 @@
 # Automatic handoff and team overview: plan
 
-Status: approved 2026-12-23, in progress. Built on `fix/post-stabilize-hardening` (PR 5), because
-`main` has no login and role checks need one. Nothing here merges to `main` by itself.
+Status: approved and built 2026-12-23 (protocol 1.10.0). Built on `fix/post-stabilize-hardening` (PR 5),
+because `main` has no login and role checks need one, so merging this also brings in PRs 4 and 5.
 
 ## Why
 
@@ -22,6 +22,9 @@ agents are doing, and nobody else should.
    without a receiver and the person is told.
 5. **Passing the work** reuses the existing handoff record (plus `openDecisions`): the task is
    reassigned, the receiver gets a message, and the first agent's unfinished runs end.
+
+Settled while building: tasks of a running objective stay with it, since it resumes them itself. A
+managed run that continues within 15 minutes keeps its task. Tasks waiting for a reviewer stay.
 
 One limit window hands a task off once. An agent with no open task has nothing to hand off.
 

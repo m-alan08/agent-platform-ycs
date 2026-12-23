@@ -62,3 +62,15 @@ Codex CLI 0.177.1 reports `hooks stable true`; the project hook example is
 provided as an opt-in configuration, but its live behavior has not yet been
 demonstrated on this machine. Do not describe these hooks as push
 notifications.
+
+## Usage limits (protocol 1.10.0)
+
+`bin/ycs-statusline.mjs` is a Claude Code status line. It needs the same variables as the hooks, reads
+only the used percentage and reset time of the plan limits (Pro, Max and Ultra), reports the tighter one
+and prints a line such as `YCS · 42% of plan limit used`. The `StopFailure` hook reports a turn that
+ended on a rate limit; it never reads the error text or the answer. At 80% the agent is asked for a
+handoff, at 95% its open tasks go to another agent of the same person.
+
+`examples/claude-code/settings.local.json` has both entries. If you already use a status line, keep it and
+report with `ycs usage --used <percent>` from it instead. Codex has no confirmed signal before its limit;
+an agent can report with the `ycs_report_usage` tool.
