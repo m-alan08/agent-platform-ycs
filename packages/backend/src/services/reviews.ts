@@ -6,6 +6,7 @@ import {
   type ReviewDetail,
   type ReviewRequest,
   type ReviewResult,
+  type Run,
   CreateHandoffRequest,
   CancelReviewRequest,
   CreateReviewRequest,
@@ -37,6 +38,7 @@ import {
   implementationHead,
   recordedStamp,
   reviewFreshness,
+  reviewSuperseded,
   sameSha,
   taskChanges,
 } from './freshness';
@@ -363,6 +365,28 @@ export function createReview(ctx: Ctx, input: unknown): ReviewRequest {
   });
 }
 
+/**
+ * A review run delivers one verdict. A worker that lost its lease may still try to deliver its own
+ * after another worker did, or after the run was cancelled or given up: the verdict already
+ * recorded stands and is returned, and a run that ended without one takes none.
+ */
+function workerVerdict(ctx: Ctx, reviewId: string): ReviewResult | undefined {
+  const earlier = docs<ReviewResult>(
+    ctx.db.all('SELECT doc FROM review_results WHERE review_id = ? ORDER BY created_at', reviewId),
+  ).find((r) => r.provenance.via === 'worker');
+  if (earlier) return earlier;
+  const runs = docs<Run>(
+    ctx.db.all(
+      "SELECT doc FROM runs WHERE json_extract(doc, '$.workspace.reviewRequestId') = ?",
+      reviewId,
+    ),
+  );
+  if (runs.length && runs.every((r) => r.cancelRequested || ENDED.includes(r.status)))
+    throw invalid('the review run was cancelled or has ended; its verdict is not taken');
+  return undefined;
+}
+const ENDED = ['succeeded', 'failed', 'cancelled'];
+
 export function submitReviewResult(ctx: Ctx, reviewId: string, input: unknown): ReviewResult {
   const req = SubmitReviewResultRequest.parse(input);
   return ctx.db.tx(() => {
@@ -370,6 +394,10 @@ export function submitReviewResult(ctx: Ctx, reviewId: string, input: unknown): 
     if (!sameActor(review.reviewer, req.as))
       throw forbidden('only the assigned reviewer may submit results');
     if (review.status === 'cancelled') throw invalid('review was cancelled');
+    if (req.via === 'worker') {
+      const earlier = workerVerdict(ctx, review.id);
+      if (earlier) return earlier;
+    }
     assertNoSecrets({
       summary: req.summary,
       findings: req.findings.map((f) => f.summary).join('\n'),
@@ -417,7 +445,10 @@ export function submitReviewResult(ctx: Ctx, reviewId: string, input: unknown): 
     );
     if (review.taskId && req.verdict === 'request_changes') {
       const task = getTaskRecord(ctx, review.taskId);
-      if (task.state === 'review_requested')
+      if (
+        task.state === 'review_requested' &&
+        !reviewSuperseded(review, taskChanges(ctx, review.taskId))
+      )
         transition(ctx, task, 'in_progress', req.as, `changes requested in ${result.id}`);
     }
     const fresh = review.taskId
@@ -488,7 +519,12 @@ export function cancelReview(ctx: Ctx, reviewId: string, input: unknown): Review
     );
     if (review.taskId) {
       const task = getTaskRecord(ctx, review.taskId);
-      if (task.state === 'review_requested')
+      // Still in review while another request is open.
+      const open = ctx.db.get(
+        "SELECT 1 AS x FROM reviews WHERE task_id = ? AND status IN ('requested','in_review')",
+        review.taskId,
+      );
+      if (task.state === 'review_requested' && !open)
         transition(ctx, task, 'in_progress', req.as, `review ${review.id} cancelled`);
     }
     notifyActor(ctx, {

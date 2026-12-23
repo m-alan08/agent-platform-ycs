@@ -37,6 +37,7 @@ import {
   resolveProject,
 } from '@ycs/storage';
 import { workspaceEvidenceProblem } from './evidence';
+import { implementationHead, reviewSuperseded, sameSha, taskChanges } from './freshness';
 import { objectiveTaskOf } from './objectives';
 import { createReview } from './reviews';
 import { MAX_INSTRUCTIONS, createRun, requestRunForReview } from './runs';
@@ -256,14 +257,22 @@ function requestFix(ctx: Ctx, p: AutonomyPolicy, task: Task, prior: Run, instruc
   });
 }
 
-export const lastImplementRun = (ctx: Ctx, taskId: string, agentId: string) =>
+/** The succeeded implement runs, the one started last first. */
+const implementRuns = (ctx: Ctx, taskId: string, agentId: string) =>
   docs<Run>(
     ctx.db.all(
       "SELECT doc FROM runs WHERE task_id = ? AND agent_id = ? AND status = 'succeeded' ORDER BY created_at DESC, rowid DESC",
       taskId,
       agentId,
     ),
-  ).find((r) => r.mode === 'implement');
+  ).filter((r) => r.mode === 'implement');
+
+export const lastImplementRun = (ctx: Ctx, taskId: string, agentId: string) =>
+  implementRuns(ctx, taskId, agentId)[0];
+
+/** The fix run already requested for what this run made, whatever became of it. */
+const fixOf = (ctx: Ctx, prior: Run) =>
+  doc<Run>(ctx.db.get('SELECT doc FROM runs WHERE idempotency_key = ?', `${FIX_KEY}${prior.id}`));
 
 /**
  * After a covered implement run succeeds: a passing, in-scope commit gets a pinned review from
@@ -387,8 +396,8 @@ export function afterReviewRun(ctx: Ctx, run: Run): void {
   ctx.db.tx(() => {
     const task = getTaskRecord(ctx, run.taskId);
     if (['verified', 'cancelled'].includes(task.state)) return;
-    const latest = lastImplementRun(ctx, task.id, p.implementer.id)?.result?.workspace?.commit;
-    if (latest && latest !== review.commit) return;
+    if (reviewSuperseded(review, taskChanges(ctx, task.id))) return;
+    if (implementing(ctx, task.id, p.implementer.id)) return;
     escalate(
       ctx,
       p,
@@ -398,27 +407,73 @@ export function afterReviewRun(ctx: Ctx, run: Run): void {
   });
 }
 
+/** Verdicts, other than comments, this review got before `result`. */
+const earlierDecisions = (ctx: Ctx, reviewId: string, result: ReviewResult) =>
+  docs<ReviewResult>(
+    ctx.db.all(
+      'SELECT doc FROM review_results WHERE review_id = ? ORDER BY created_at, rowid',
+      reviewId,
+    ),
+  ).filter((x) => x.id !== result.id && x.createdAt <= result.createdAt && x.verdict !== 'comment');
+
 /** True when this reviewer has approved, or requested changes to, the commit under review. */
-function reviewerDecided(ctx: Ctx, review: ReviewRequest): boolean {
-  return docs<ReviewRequest>(
-    ctx.db.all('SELECT doc FROM reviews WHERE task_id = ?', review.taskId!),
-  )
+const reviewerDecided = (ctx: Ctx, review: ReviewRequest, result: ReviewResult): boolean =>
+  docs<ReviewRequest>(ctx.db.all('SELECT doc FROM reviews WHERE task_id = ?', review.taskId!))
     .filter(
       (r) =>
         r.id === review.id ||
         (!!r.commit && r.commit === review.commit && sameActor(r.reviewer, review.reviewer)),
     )
-    .some((r) =>
-      docs<ReviewResult>(
-        ctx.db.all('SELECT doc FROM review_results WHERE review_id = ?', r.id),
-      ).some((x) => x.verdict !== 'comment'),
+    .some((r) => earlierDecisions(ctx, r.id, result).length > 0);
+
+/** An implement run of the task that may still replace the commit under review. */
+const implementing = (ctx: Ctx, taskId: string, agentId: string) =>
+  docs<Run>(
+    ctx.db.all(
+      "SELECT doc FROM runs WHERE task_id = ? AND agent_id = ? AND status IN ('queued', 'running', 'paused')",
+      taskId,
+      agentId,
+    ),
+  ).some((r) => r.mode === 'implement');
+
+/**
+ * The verdict is about an older commit. The newer one normally has its own review in the loop; when
+ * it came from outside (a commit made by hand) nothing would go on, so the owner is told, once.
+ */
+function unreviewedHead(
+  ctx: Ctx,
+  p: AutonomyPolicy,
+  task: Task,
+  review: ReviewRequest,
+  result: ReviewResult,
+) {
+  const head = implementationHead(taskChanges(ctx, task.id))!.sha!;
+  const covered =
+    implementRuns(ctx, task.id, p.implementer.id).some(
+      (r) => r.result?.workspace?.commit && sameSha(r.result.workspace.commit, head),
+    ) ||
+    implementing(ctx, task.id, p.implementer.id) ||
+    docs<ReviewRequest>(ctx.db.all('SELECT doc FROM reviews WHERE task_id = ?', task.id)).some(
+      (r) => r.commit && sameSha(r.commit, head),
     );
+  if (covered || earlierDecisions(ctx, review.id, result).length || !review.commit) return;
+  notifyOwner(
+    ctx,
+    p,
+    task,
+    `Not reviewed yet: ${task.title}`,
+    `The reviewer answered ${review.id} about \`${review.commit}\`, but **${task.title}** (\`${task.id}\`) is now at \`${head}\`, which no run of the loop made and nobody was asked to review. The answer was recorded and nothing else was done. Request a review of the newer commit to continue.`,
+  );
 }
 
 /**
  * After the policy reviewer answers a review the implementer requested: changes requested get a
  * fix round (or stop at the limit); an approval makes the task ready for the owner's approval; a
  * mere comment decides nothing, so the owner does, unless that reviewer already decided.
+ *
+ * Only a verdict on the current implementation does any of this. One about a commit that was
+ * replaced, or is being replaced by a run under way, stays on record and changes nothing: arriving
+ * later does not make it newer.
  */
 export function afterReviewResult(ctx: Ctx, review: ReviewRequest, result: ReviewResult): void {
   if (!review.taskId || review.requestedBy.kind !== 'agent') return;
@@ -433,10 +488,32 @@ export function afterReviewResult(ctx: Ctx, review: ReviewRequest, result: Revie
   ctx.db.tx(() => {
     const task = getTaskRecord(ctx, review.taskId!);
     if (['verified', 'cancelled'].includes(task.state)) return;
-    const prior = lastImplementRun(ctx, task.id, p.implementer.id);
+    const changes = taskChanges(ctx, task.id);
+    if (reviewSuperseded(review, changes)) return unreviewedHead(ctx, p, task, review, result);
+    if (implementing(ctx, task.id, p.implementer.id)) return;
+    const earlier = earlierDecisions(ctx, review.id, result);
+    // The run that made the reviewed commit, which is not always the one started last.
+    const prior =
+      implementRuns(ctx, task.id, p.implementer.id).find(
+        (r) => r.result?.workspace?.commit === review.commit,
+      ) ?? lastImplementRun(ctx, task.id, p.implementer.id);
     if (result.verdict === 'request_changes') {
       if (!prior)
         return escalate(ctx, p, task, 'changes were requested but no implement run exists');
+      // Sent again after the loop already stopped for it.
+      if (task.state === 'blocked' && earlier.at(-1)?.verdict === 'request_changes') return;
+      // One fix per reviewed run. Had it made a commit, this review would be superseded.
+      const fix = fixOf(ctx, prior);
+      if (fix) {
+        if (fix.status !== 'awaiting_approval' && task.state !== 'blocked')
+          escalate(
+            ctx,
+            p,
+            task,
+            `changes are still requested on ${review.commit ?? 'the last commit'} and the run that was to make them ended without a commit`,
+          );
+        return;
+      }
       const findings = result.findings
         .map(
           (f, i) =>
@@ -453,11 +530,8 @@ export function afterReviewResult(ctx: Ctx, review: ReviewRequest, result: Revie
       return;
     }
     if (result.verdict === 'comment') {
-      // Not about a commit that was replaced meanwhile: the newer one has its own review.
-      const latest = prior?.result?.workspace?.commit;
-      if (latest && latest !== review.commit) return;
-      // Nor about one this reviewer has decided on: an approval stands, and a requested fix runs.
-      if (reviewerDecided(ctx, review)) return;
+      // Not about a commit this reviewer has decided on: an approval stands, as does a fix request.
+      if (reviewerDecided(ctx, review, result) || task.state === 'blocked') return;
       return escalate(
         ctx,
         p,
@@ -466,6 +540,7 @@ export function afterReviewResult(ctx: Ctx, review: ReviewRequest, result: Revie
       );
     }
     if (result.verdict === 'approve') {
+      if (earlier.at(-1)?.verdict === 'approve') return; // the same approval, sent again
       const t = canTransition(task.state, 'completed')
         ? transition(ctx, task, 'completed', SYSTEM, `independently reviewed: ${result.id}`)
         : task;

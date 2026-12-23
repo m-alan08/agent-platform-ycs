@@ -155,6 +155,16 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   rolled back with a `404`).
 - **Review loop.** A review with verdict `comment` stops the loop and is handed to the owner, unless
   that reviewer has already approved or requested changes to the same commit. In a fix run's instructions a long task description is shortened, never the findings.
+- **Stale reviews.** A review result decides only about the commit it names. One about a commit that
+  was replaced, or is being replaced by an implement run under way, is recorded and shown, and does
+  nothing else: no fix run, no task transition, no "ready" or "needs you" message, and it does not
+  displace a verdict on the current commit in `verification`, however late it arrives. The same
+  result sent again has no further effect. When the newer commit was made outside the loop and
+  nobody was asked to review it, the owner is told once. Cancelling one of several open reviews
+  leaves the task in review.
+- **One verdict per review run.** `POST /reviews/:id/results` with `via: "worker"` returns the
+  verdict a worker already delivered for that review instead of adding another, and is refused
+  (`validation_error`) once its run was cancelled or ended without one. No schema change.
 - **Objectives** whose description leaves no room for the planner's instructions get a `400` that
   says so.
 - **Event stream.** `hello` carries no `id`. A `Last-Event-ID` from before a server restart replays

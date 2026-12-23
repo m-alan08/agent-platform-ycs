@@ -85,20 +85,25 @@ export function verificationFor(
 
   let independentReview: VerificationSummary['independentReview'] = null;
   let reviewedFrom: ReviewRequest | null = null;
-  let latestAt = '';
+  let best = { rank: -1, at: '' };
+  const changes = taskChanges(ctx, task.id);
+  // The latest verdict on the current implementation. One about another commit counts only when
+  // there is none, however late it arrived, and a comment does not take back a decision.
   for (const r of reviews) {
     if (sameActor(r.reviewer, r.implementer)) continue;
-    for (const res of docs<ReviewResult>(
-      ctx.db.all('SELECT doc FROM review_results WHERE review_id = ?', r.id),
-    )) {
-      if (res.createdAt >= latestAt && sameActor(res.reviewer, r.reviewer)) {
-        latestAt = res.createdAt;
-        independentReview = res.verdict;
-        reviewedFrom = r;
-      }
+    const results = docs<ReviewResult>(
+      ctx.db.all('SELECT doc FROM review_results WHERE review_id = ? ORDER BY created_at', r.id),
+    ).filter((x) => sameActor(x.reviewer, r.reviewer));
+    const res = results.findLast((x) => x.verdict !== 'comment') ?? results.at(-1);
+    if (!res) continue;
+    const current = reviewFreshness(r, changes).status === 'current';
+    const rank = current ? (res.verdict === 'comment' ? 1 : 2) : 0;
+    if (rank > best.rank || (rank === best.rank && res.createdAt >= best.at)) {
+      best = { rank, at: res.createdAt };
+      independentReview = res.verdict;
+      reviewedFrom = r;
     }
   }
-  const changes = taskChanges(ctx, task.id);
   const head = implementationHead(changes);
   const latestApproval = doc<HumanApproval>(
     ctx.db.get(

@@ -507,8 +507,10 @@ export function createApp(opts: AppOptions) {
     'POST',
     '/reviews/:reviewId/results',
     ({ params, body }) => {
+      const known = new Set(getReview(ctx, params.reviewId!).results.map((r) => r.id));
       const result = submitReviewResult(ctx, params.reviewId!, body);
-      if (runsOn)
+      // A verdict a worker delivers twice is returned, not recorded, and has had its effects.
+      if (runsOn && !known.has(result.id))
         optionally('autonomy', () => {
           const review = getReview(ctx, params.reviewId!);
           afterReviewResult(ctx, review, result);

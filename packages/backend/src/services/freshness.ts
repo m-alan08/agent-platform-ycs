@@ -209,6 +209,15 @@ export function reviewFreshness(r: ReviewRequest, changes: Change[]): Freshness 
   return { status: 'current', latestCommit: latest };
 }
 
+/**
+ * Does this review name another commit than the task's current implementation? Its results are
+ * kept, but they are about code that was replaced: however late they arrive, they decide nothing.
+ */
+export function reviewSuperseded(r: ReviewRequest, changes: Change[]): boolean {
+  const head = implementationHead(changes);
+  return !!head && !(r.commit && sameSha(head.sha!, r.commit));
+}
+
 /** Is this observed test run pinned to the current implementation? */
 export function testPinning(
   test: { outcome: TestOutcome },
