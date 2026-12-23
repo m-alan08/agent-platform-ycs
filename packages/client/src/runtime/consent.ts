@@ -50,13 +50,29 @@ export function consentFile(): string {
   return fileOverride ?? join(userInfo().homedir, '.config', 'ycs', 'runtime-consent.json');
 }
 
+function read(): ConsentFile {
+  return existsSync(consentFile())
+    ? (JSON.parse(readFileSync(consentFile(), 'utf8')) as ConsentFile)
+    : {};
+}
+
+/** For using consent: an unreadable file grants nothing. */
 function load(): ConsentFile {
   try {
-    return existsSync(consentFile())
-      ? (JSON.parse(readFileSync(consentFile(), 'utf8')) as ConsentFile)
-      : {};
+    return read();
   } catch {
     return {};
+  }
+}
+
+/** For changing it: treating an unreadable file as empty would erase the other provider's record. */
+function edit(): ConsentFile {
+  try {
+    return read();
+  } catch (e) {
+    throw new Error(
+      `${consentFile()} cannot be read (${(e as Error).message}); fix or remove it first`,
+    );
   }
 }
 
@@ -65,14 +81,14 @@ export function hasConsent(executor: ConsentExecutor): boolean {
 }
 
 export function recordConsent(executor: ConsentExecutor, now = new Date()): void {
-  const data = load();
+  const data = edit();
   data[executor] = { version: CONSENT_VERSION, at: now.toISOString(), user: userInfo().username };
   mkdirSync(dirname(consentFile()), { recursive: true, mode: 0o700 });
   writeFileSync(consentFile(), JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
 }
 
 export function revokeConsent(executor: ConsentExecutor): void {
-  const data = load();
+  const data = edit();
   delete data[executor];
   if (Object.keys(data).length)
     writeFileSync(consentFile(), JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
