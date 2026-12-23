@@ -45,6 +45,10 @@ export function authenticate(db: Db, token: string, nowIso: string): Principal {
   return principalWhere(db, 'c.token_hash = ?', hashSecret(token), nowIso);
 }
 
+/** Was this credential ever issued here? One that ended is an old sign-in, not a guess. */
+export const isKnownCredential = (db: Db, token: string): boolean =>
+  !!db.get('SELECT 1 AS x FROM credentials WHERE token_hash = ?', hashSecret(token));
+
 /** (1.11.0) The caller behind an OAuth access token, whose grant names a credential. */
 export const principalForCredential = (db: Db, credentialId: string, nowIso: string): Principal =>
   principalWhere(db, 'c.id = ?', credentialId, nowIso);

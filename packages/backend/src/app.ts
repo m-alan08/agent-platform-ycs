@@ -75,6 +75,7 @@ import {
   acknowledgeNotice,
   addMember,
   authenticate,
+  isKnownCredential,
   consumeInvite,
   createInvite,
   doc,
@@ -905,7 +906,9 @@ export function createApp(opts: AppOptions) {
       if (!m) throw unauthorized('missing bearer credential');
       return authenticate(db, m[1]!, ctx.now().toISOString());
     } catch (e) {
-      limiter.fail(clientIp(req));
+      // Only guesses count. A dashboard that is signed out, or whose sign-in has ended, keeps
+      // asking, and must not lock out everyone who shares its address.
+      if (m && !isKnownCredential(db, m[1]!)) limiter.fail(clientIp(req));
       throw e;
     }
   }

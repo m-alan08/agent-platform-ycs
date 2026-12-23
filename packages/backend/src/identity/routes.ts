@@ -14,6 +14,7 @@ import {
   doc,
   forbidden,
   hashSecret,
+  isKnownCredential,
   iso,
   unauthorized,
 } from '@ycs/storage';
@@ -171,7 +172,7 @@ export function identityModule(deps: ModuleDeps): AppModule {
     try {
       principal = authenticate(ctx.db, token, iso(ctx));
     } catch (e) {
-      limiter.fail(clientIp(raw));
+      if (token && !isKnownCredential(ctx.db, token)) limiter.fail(clientIp(raw));
       throw e;
     }
     if (principal.kind !== 'human') throw forbidden('only a person can connect repositories');
