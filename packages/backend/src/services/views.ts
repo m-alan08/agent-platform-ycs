@@ -80,7 +80,13 @@ export function coordinationSignals(ctx: Ctx, projectId: string): CoordinationSi
     claims: activeClaims(ctx, projectId),
     ownerActivity: ownerActivity(ctx, projectId),
     outdatedReviews: outdatedApprovals(ctx, projectId),
-    agents: docs<Agent>(ctx.db.all('SELECT doc FROM agents')),
+    // Those of the project's workspace: another organization's agent must not lend its name here.
+    agents: docs<Agent>(
+      ctx.db.all(
+        'SELECT doc FROM agents WHERE workspace_id IS (SELECT workspace_id FROM projects WHERE id = ?)',
+        projectId,
+      ),
+    ),
     sessions: listSessions(ctx, { projectId, active: true }),
     fileEvents: docs<ActivityEvent>(
       ctx.db.all(

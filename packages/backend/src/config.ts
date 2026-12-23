@@ -1,4 +1,5 @@
-import { existsSync } from 'node:fs';
+import { createPrivateKey } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { assertIsolatedDb, assertKnownEnv, isIsolated } from './safety';
 
@@ -32,6 +33,63 @@ function portOf(v: string | undefined): number {
   return Number(v);
 }
 
+/** The GitHub App people sign in with (1.11.0). Its secrets come from the operator, never git. */
+export interface GithubAppConfig {
+  appId: string;
+  slug: string;
+  clientId: string;
+  clientSecret: string;
+  /** PEM. Signs the app's own requests, so nobody's GitHub token has to be kept. */
+  privateKey: string;
+}
+
+const GITHUB_VARS = [
+  'YCS_GITHUB_APP_ID',
+  'YCS_GITHUB_APP_SLUG',
+  'YCS_GITHUB_CLIENT_ID',
+  'YCS_GITHUB_CLIENT_SECRET',
+  'YCS_GITHUB_PRIVATE_KEY_FILE',
+] as const;
+
+/** All of the settings or none: half of them would fail at the first sign-in instead of here. */
+function githubOf(env: NodeJS.ProcessEnv, auth: 'off' | 'required'): GithubAppConfig | undefined {
+  const missing = GITHUB_VARS.filter((k) => !env[k]);
+  if (missing.length === GITHUB_VARS.length) return undefined;
+  if (missing.length) throw new Error(`sign-in with GitHub also needs ${missing.join(', ')}`);
+  if (auth !== 'required') throw new Error('sign-in with GitHub needs YCS_AUTH=required');
+  const file = env.YCS_GITHUB_PRIVATE_KEY_FILE!;
+  let privateKey: string;
+  try {
+    privateKey = readFileSync(file, 'utf8');
+    createPrivateKey(privateKey);
+  } catch {
+    throw new Error(`YCS_GITHUB_PRIVATE_KEY_FILE: ${file} is not a readable PEM private key`);
+  }
+  return {
+    appId: env.YCS_GITHUB_APP_ID!,
+    slug: env.YCS_GITHUB_APP_SLUG!,
+    clientId: env.YCS_GITHUB_CLIENT_ID!,
+    clientSecret: env.YCS_GITHUB_CLIENT_SECRET!,
+    privateKey,
+  };
+}
+
+/** The address people and AI apps use. OAuth compares it letter by letter, hence one form only. */
+function publicUrlOf(v: string | undefined): string | undefined {
+  if (v === undefined) return undefined;
+  const url = URL.canParse(v) ? new URL(v) : null;
+  const local = url && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+  if (
+    !url ||
+    url.origin !== v ||
+    !(url.protocol === 'https:' || (url.protocol === 'http:' && local))
+  )
+    throw new Error(
+      `YCS_PUBLIC_URL must be an https address without a path or trailing slash, e.g. https://ycs.example.com (got "${v}")`,
+    );
+  return v;
+}
+
 export function loadConfig(input: NodeJS.ProcessEnv = process.env) {
   // `YCS_DB=` in an environment file means "not set". SQLite would take the empty name for a
   // temporary database that vanishes when the server stops.
@@ -60,26 +118,39 @@ export function loadConfig(input: NodeJS.ProcessEnv = process.env) {
   const dataDir = join(root, 'data');
   // Test and scratch processes never fall back to the default (live or demo) database.
   assertIsolatedDb(env.YCS_DB, dataDir, env);
+  const github = githubOf(env, auth);
+  const publicUrl = publicUrlOf(env.YCS_PUBLIC_URL);
+  const dbPath = env.YCS_DB ?? join(dataDir, dataMode === 'demo' ? 'demo.sqlite' : 'ycs.sqlite');
+  const allowedOrigins = (
+    env.YCS_ALLOWED_ORIGINS ?? `http://localhost:${dashPort},http://127.0.0.1:${dashPort}`
+  )
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
   return {
     host,
     port: portOf(env.YCS_PORT),
     dataMode,
     // Demo data always lives in a separate file so it can never mix with real records.
     isolated: isIsolated(env),
-    dbPath: env.YCS_DB ?? join(dataDir, dataMode === 'demo' ? 'demo.sqlite' : 'ycs.sqlite'),
-    allowedOrigins: (
-      env.YCS_ALLOWED_ORIGINS ?? `http://localhost:${dashPort},http://127.0.0.1:${dashPort}`
-    )
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean),
+    dbPath,
+    allowedOrigins,
     auth,
     trustProxy: choice(env, 'YCS_TRUST_PROXY', ['1', '0']) === '1',
     managedRuns,
     /** Host names the TLS proxy forwards (e.g. ycs.example.ts.net). Only used with auth required. */
-    publicHosts: (env.YCS_PUBLIC_HOSTS ?? '')
-      .split(',')
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean),
+    publicHosts: [
+      ...(env.YCS_PUBLIC_HOSTS ?? '')
+        .split(',')
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean),
+      ...(publicUrl ? [new URL(publicUrl).hostname] : []),
+    ],
+    /** (1.11.0) Sign-in with GitHub and connected AI apps; both off without a GitHub App. */
+    ...(github ? { github } : {}),
+    ...(publicUrl ? { publicUrl } : {}),
+    dashboardUrl: env.YCS_DASHBOARD_URL ?? allowedOrigins[0] ?? `http://localhost:${dashPort}`,
+    /** Signing keys, created on first start next to the database. */
+    oauthKeysFile: env.YCS_OAUTH_KEYS_FILE ?? `${dbPath}.oauth-keys.json`,
   };
 }

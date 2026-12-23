@@ -122,6 +122,21 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.11.0 (additive: organizations by repository, connected AI apps; one visibility change)
+
+- **Visibility change (shared servers only).** An owner, in person, has every project of the workspace,
+  shared with them or not. Agents never do, an owner's included: they keep the projects shared with
+  their person. Members get `Me.founderNotice` until they send `POST /me/notice`.
+- **Several workspaces per person.** A credential still works in one; `Me.organizations` lists all. An
+  agent belongs to the workspace it was registered in, and its `agentKey` cannot be reused in another.
+- An owner who registers an agent in a project becomes one of the people with access to it.
+- `Agent.app?` and `TeamAgent.app?` name the app behind an agent that signed in through OAuth.
+  `provider` is unchanged, because older clients check its fixed list.
+- `CredentialInfo.expiresAt?`; `Health.connect?` when sign-in with GitHub is set up.
+- New `connect.ts` with `CONNECT_ROUTES`: sign-in exchange, switching organization, repositories, and
+  connections. These routes exist only on a server with a GitHub App configured.
+- Database migration: older builds cannot open the database afterwards. Back it up first.
+
 ### Unreleased (server behaviour; no schema change)
 
 - **An objective that is ready for approval** goes back to `running` when a commit or an observed edit

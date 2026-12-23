@@ -1,0 +1,95 @@
+import { z } from 'zod';
+import { Workspace, WorkspaceRole } from './auth';
+import { AgentId, DeveloperId, ProjectId, Timestamp } from './common';
+import { ConnectedApp } from './entities';
+
+/** Sign-in with GitHub, organizations by repository, and connected AI apps (protocol 1.11.0). */
+
+/** The one-time code the dashboard gets back after a GitHub sign-in. */
+export const ExchangeCodeRequest = z.object({
+  code: z.string().min(20).max(200),
+  /** Which organization to open. Default: the one the person joined first. */
+  workspaceId: z.string().optional(),
+});
+export type ExchangeCodeRequest = z.input<typeof ExchangeCodeRequest>;
+
+/** A dashboard credential for one organization. */
+export const SignInResponse = z.object({
+  /** Null when the person is in no organization yet; `reason` then says what to do. */
+  token: z.string().nullable(),
+  expiresAt: Timestamp.nullable(),
+  developer: z.object({ id: DeveloperId, handle: z.string(), displayName: z.string() }),
+  organizations: z.array(z.object({ workspace: Workspace, role: WorkspaceRole })),
+  reason: z.string().optional(),
+});
+export type SignInResponse = z.infer<typeof SignInResponse>;
+
+export const SwitchOrganizationRequest = z.object({ workspaceId: z.string() });
+export type SwitchOrganizationRequest = z.input<typeof SwitchOrganizationRequest>;
+
+/** A repository the GitHub App can see and the person can push to. */
+export const GithubRepo = z.object({
+  /** GitHub's numeric id, which survives renames. */
+  id: z.number().int().positive(),
+  fullName: z.string(),
+  private: z.boolean(),
+  /** Only an admin of the repository can connect it. */
+  admin: z.boolean(),
+  /** The project it is connected to, when the person can see that project. */
+  projectId: ProjectId.nullable(),
+  connected: z.boolean(),
+  /** Who will see everything in it, once connected. Empty: whoever connects it. */
+  founders: z.array(z.string()),
+});
+export type GithubRepo = z.infer<typeof GithubRepo>;
+
+export const GithubRepos = z.object({
+  repos: z.array(GithubRepo),
+  /** Where to install the GitHub App on more repositories. */
+  installUrl: z.string(),
+});
+export type GithubRepos = z.infer<typeof GithubRepos>;
+
+export const ConnectRepoRequest = z.object({
+  repoId: z.number().int().positive(),
+  /** Link the caller's present workspace (owners only) instead of creating an organization. */
+  useCurrentWorkspace: z.boolean().default(false),
+});
+export type ConnectRepoRequest = z.input<typeof ConnectRepoRequest>;
+export const ConnectRepoResponse = z.object({
+  workspace: Workspace,
+  role: WorkspaceRole,
+  projectId: ProjectId,
+  created: z.boolean(),
+});
+export type ConnectRepoResponse = z.infer<typeof ConnectRepoResponse>;
+
+/** An AI app a person approved. It acts as `agentId`. */
+export const Connection = z.object({
+  /** The credential id: revoking either revokes both. */
+  id: z.string(),
+  agentId: AgentId,
+  developerId: DeveloperId,
+  app: ConnectedApp,
+  /** What the app calls itself. */
+  clientName: z.string(),
+  /** The app proved that it belongs to the provider it names. */
+  verified: z.boolean(),
+  /** Null: every project of the person in this organization, later ones included. */
+  projectScope: z.array(ProjectId).nullable(),
+  createdAt: Timestamp,
+  lastUsedAt: Timestamp.nullable(),
+  revokedAt: Timestamp.nullable(),
+});
+export type Connection = z.infer<typeof Connection>;
+
+export const CONNECT_ROUTES = {
+  exchange: { method: 'POST', path: '/auth/github/exchange' },
+  linkGithub: { method: 'POST', path: '/auth/github/link' },
+  switchOrganization: { method: 'POST', path: '/auth/switch' },
+  acknowledgeNotice: { method: 'POST', path: '/me/notice' },
+  listRepos: { method: 'GET', path: '/github/repos' },
+  connectRepo: { method: 'POST', path: '/github/connect' },
+  listConnections: { method: 'GET', path: '/connections' },
+  revokeConnection: { method: 'POST', path: '/connections/:connectionId/revoke' },
+} as const;

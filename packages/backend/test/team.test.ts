@@ -227,6 +227,12 @@ describe('team visibility', () => {
         usage: { usedPercent: 85 },
         currentTask: { private: false, title: 'Public work', projectName: 'Core' },
       });
+      // An owner has every project (1.11.0); a manager has those shared with them.
+      if (n === 'fay') {
+        expect(ann.agents[1]!.currentTask).toMatchObject({ private: false, title: 'Secret work' });
+        expect(ann.recentHandoffs[0]).toMatchObject({ private: false, taskTitle: 'Secret work' });
+        continue;
+      }
       expect(ann.agents[1]).toMatchObject({ status: 'working', currentTask: { private: true } });
       expect(ann.recentHandoffs).toEqual([
         { private: true, id: expect.any(String), createdAt: expect.any(String) },
@@ -305,7 +311,11 @@ describe('upgrading an existing database', () => {
           VALUES ('w', 'a', 'owner', 't1'), ('w', 'b', 'member', 't2');`);
       old.close();
       const db = new Db(file);
-      expect(db.all('SELECT * FROM workspace_members ORDER BY created_at')).toEqual([
+      expect(
+        db.all(
+          'SELECT workspace_id, developer_id, role, created_at, manager_id FROM workspace_members ORDER BY created_at',
+        ),
+      ).toEqual([
         { workspace_id: 'w', developer_id: 'a', role: 'owner', created_at: 't1', manager_id: null },
         {
           workspace_id: 'w',

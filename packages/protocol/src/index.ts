@@ -10,3 +10,4 @@ export * from './summary';
 export * from './runtime';
 export * from './objectives';
 export * from './team';
+export * from './connect';

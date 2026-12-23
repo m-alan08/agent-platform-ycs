@@ -17,11 +17,18 @@
     "backup": "tsx src/backup.ts"
   },
   "dependencies": {
+    "@modelcontextprotocol/node": "2.1.2",
+    "@modelcontextprotocol/server": "2.5.0",
     "@ycs/coordination": "workspace:*",
+    "@ycs/mcp": "workspace:*",
     "@ycs/memory": "workspace:*",
     "@ycs/messaging": "workspace:*",
     "@ycs/protocol": "workspace:*",
     "@ycs/storage": "workspace:*",
     "zod": "^4.6.6"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.5.0",
+    "@modelcontextprotocol/sdk": "1.32.2"
   }
 }

@@ -305,7 +305,8 @@ function handOver(
 function findReceiver(ctx: Ctx, from: Agent, projectId: string, p: Principal | undefined) {
   const candidates = docs<Agent>(
     ctx.db.all(
-      'SELECT doc FROM agents WHERE developer_id = ? AND id != ?',
+      `SELECT doc FROM agents WHERE developer_id = ?1 AND id != ?2
+         AND workspace_id IS (SELECT workspace_id FROM agents WHERE id = ?2)`,
       from.developerId,
       from.id,
     ),
@@ -337,8 +338,10 @@ function findReceiver(ctx: Ctx, from: Agent, projectId: string, p: Principal | u
 const hasCredential = (ctx: Ctx, agentId: string, projectId: string) =>
   !!ctx.db.get(
     `SELECT 1 AS x FROM credentials c WHERE c.agent_id = ? AND c.revoked_at IS NULL
+       AND (c.expires_at IS NULL OR c.expires_at > ?)
        AND (c.project_scope IS NULL OR EXISTS (SELECT 1 FROM json_each(c.project_scope) WHERE value = ?))`,
     agentId,
+    iso(ctx),
     projectId,
   );
 

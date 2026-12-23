@@ -1,7 +1,8 @@
 /**
  * (1.10.0) The team page: every person the caller may see, their agents and what those work on.
  * Who is included is decided by role (`visibleDeveloperIds`); what a project's records show is
- * still decided by project sharing, so work elsewhere appears as private.
+ * still decided by project sharing, so work elsewhere appears as private. An owner has every
+ * project of the workspace (1.11.0), so nothing is private to them.
  */
 import {
   type Agent,
@@ -32,7 +33,11 @@ export function teamOverview(ctx: Ctx, p: Principal): TeamOverview {
   return {
     people: listMembers(ctx.db, p).map((m) => {
       const agents = docs<Agent>(
-        ctx.db.all('SELECT doc FROM agents WHERE developer_id = ? ORDER BY rowid', m.developerId),
+        ctx.db.all(
+          'SELECT doc FROM agents WHERE developer_id = ? AND workspace_id = ? ORDER BY rowid',
+          m.developerId,
+          p.workspaceId,
+        ),
       );
       return {
         ...m,
@@ -71,6 +76,7 @@ function teamAgent(ctx: Ctx, a: Agent, shared: Set<string>): TeamAgent {
     id: a.id,
     displayName: a.displayName,
     provider: a.provider,
+    ...(a.app ? { app: a.app } : {}),
     origin: a.origin,
     status:
       usage?.state === 'limited'

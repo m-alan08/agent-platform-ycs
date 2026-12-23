@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { buildSummary } from './services/summary';
 import {
   advanceForTask,
@@ -71,18 +72,22 @@ import {
   AppError,
   Db,
   accessibleProjectIds,
+  acknowledgeNotice,
   addMember,
   authenticate,
   consumeInvite,
   createInvite,
   doc,
   forbidden,
+  founderNotice,
   getWorkspace,
   issueCredential,
   listCredentials,
   listMembers,
   markInviteUsed,
+  membershipsOf,
   notFound,
+  principalForCredential,
   requestScope,
   revokeCredential,
   setMember,
@@ -109,6 +114,11 @@ import {
   sanitize,
 } from './auth-http';
 import { EventBus } from './bus';
+import type { GithubAppConfig } from './config';
+import { type AppModule, type ModuleDeps, isAsync } from './module';
+import { identityModule } from './identity/routes';
+import { mcpModule } from './mcp-http';
+import { oauthModule } from './oauth/routes';
 import {
   endSession,
   getAgent,
@@ -162,6 +172,17 @@ export interface AppOptions {
    */
   managedRuns?: 'on' | 'off';
   now?: () => Date;
+  /**
+   * (1.11.0) The GitHub App people sign in with. With it (and auth required) people join by
+   * repository and AI apps connect through OAuth. `webUrl`/`apiUrl` are for tests.
+   */
+  github?: GithubAppConfig & { webUrl?: string; apiUrl?: string };
+  /** The address people and AI apps use. Default: this server's loopback address. */
+  publicUrl?: string;
+  /** Where a browser goes after signing in. Default: the first allowed origin. */
+  dashboardUrl?: string;
+  /** Where the OAuth signing keys are kept. Default: in memory, new on every start. */
+  oauthKeysFile?: string;
 }
 
 type Query = Record<string, string>;
@@ -199,6 +220,7 @@ export function createApp(opts: AppOptions) {
   };
   const startedAt = new Date().toISOString();
   const routes: Route[] = [];
+  const modules: AppModule[] = [];
   const authRequired = opts.auth === 'required';
   const runsOn = (opts.managedRuns ?? (authRequired ? 'off' : 'on')) === 'on';
   // Disabling managed runs revokes every live lease, so no worker continues (1.7.1).
@@ -233,6 +255,9 @@ export function createApp(opts: AppOptions) {
     );
     routes.push({ method, re, keys, handler, ...(status ? { status } : {}) });
   };
+  const publicUrl = () =>
+    opts.publicUrl ?? `http://127.0.0.1:${(server.address() as AddressInfo | null)?.port ?? 0}`;
+  const connectOn = authRequired && !!opts.github;
   const pid = (q: Query) => (q.project ? resolveProject(ctx, q.project).id : q.projectId);
 
   // --- system
@@ -243,6 +268,7 @@ export function createApp(opts: AppOptions) {
     startedAt,
     auth: authRequired ? 'required' : 'off',
     managedRuns: runsOn ? 'on' : 'off',
+    ...(connectOn ? { connect: { mcpUrl: `${publicUrl()}/mcp` } } : {}),
     ...(authRequired ? {} : { dbPath: opts.dbPath }),
   }));
   // --- identity and access (shared servers)
@@ -274,7 +300,15 @@ export function createApp(opts: AppOptions) {
         : null,
       credentialId: p.credentialId,
       projects,
+      ...(p.kind === 'human' ? { organizations: membershipsOf(db, p.developerId) } : {}),
+      ...founderNotice(db, p),
     };
+  });
+  route('POST', '/me/notice', () => {
+    const p = me();
+    if (p.kind !== 'human') throw forbidden('only a person can acknowledge the notice');
+    acknowledgeNotice(db, p, ctx.now().toISOString());
+    return { ok: true };
   });
   route(
     'POST',
@@ -815,11 +849,13 @@ export function createApp(opts: AppOptions) {
     const ping = setInterval(() => {
       // A revoked credential loses its live stream within one ping interval.
       if (principal) {
-        const r = db.get<{ revoked_at: string | null }>(
-          'SELECT revoked_at FROM credentials WHERE id = ?',
-          principal.credentialId,
-        );
-        if (!r || r.revoked_at) return res.end();
+        // Also when it expired, or its person left or got another role (the client reconnects).
+        try {
+          const now = principalForCredential(db, principal.credentialId, ctx.now().toISOString());
+          if (now.role !== principal.role) return res.end();
+        } catch {
+          return res.end();
+        }
       }
       res.write(': ping\n\n');
     }, 15_000);
@@ -876,6 +912,45 @@ export function createApp(opts: AppOptions) {
     }
   }
 
+  const paramsOf = (r: Route, pathname: string) => {
+    const m = r.re.exec(pathname)!;
+    return Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1]!)]));
+  };
+  const pathOf = (pathname: string) => pathname.slice(API_PREFIX.length).replace(/\/$/, '');
+
+  /** Run a route as an authenticated caller: bind the actor, guard ids, then prune the response. */
+  function perform(principal: Principal, r: Route, path: string, q: Req): unknown {
+    return requestScope.run(principal, () => {
+      bindActor(principal, q.body, q.query);
+      guardParams(db, principal, q.params);
+      guardReferences(db, principal, q.body);
+      if (path === '/inbox') guardInbox(db, principal, q.query);
+      if (r.method === 'POST' && path === '/events') guardEventSessions(db, principal, q.body);
+      const out = r.handler(q);
+      return isAsync(out)
+        ? out.then((x) => sanitize(db, principal, x))
+        : sanitize(db, principal, out);
+    });
+  }
+
+  /**
+   * (1.11.0) A /v1 request made inside the server for an already authenticated caller, with every
+   * check the HTTP route has. `target` is relative to /v1 and may carry a query string.
+   */
+  async function dispatch(principal: Principal, method: string, target: string, body?: unknown) {
+    const url = parseTarget(API_PREFIX + target);
+    const r = routes.find((x) => x.method === method && x.re.test(url.pathname));
+    if (!r) throw notFound('route', `${method} ${url.pathname}`);
+    return perform(principal, r, pathOf(url.pathname), {
+      params: paramsOf(r, url.pathname),
+      query: Object.fromEntries(url.searchParams.entries()),
+      // As over HTTP: plain JSON, detached from the caller's objects.
+      body: body === undefined ? {} : (JSON.parse(JSON.stringify(body)) as unknown),
+      raw: undefined as never,
+      res: { statusCode: 200 } as ServerResponse,
+    });
+  }
+
   async function handle(req: IncomingMessage, res: ServerResponse) {
     // DNS-rebinding protection: only loopback Host headers are served.
     const host = (req.headers.host ?? '').replace(/:\d+$/, '').toLowerCase();
@@ -883,6 +958,15 @@ export function createApp(opts: AppOptions) {
       return sendJson(res, 403, {
         error: { code: 'forbidden_origin', message: 'Host header not allowed' },
       });
+    }
+    // Sign-in pages, OAuth and /mcp: outside /v1, with their own formats and origin rules.
+    if (modules.length && !(req.url ?? '').startsWith(`${API_PREFIX}/`)) {
+      try {
+        const url = parseTarget(req.url);
+        for (const m of modules) if (await m.http?.(req, res, url)) return;
+      } catch (err) {
+        return sendError(res, err);
+      }
     }
     // Cross-origin protection: browsers send Origin; only the configured dashboard is allowed.
     const origin = req.headers.origin;
@@ -928,24 +1012,16 @@ export function createApp(opts: AppOptions) {
         }
         body = await readBody(req);
       }
-      const m = r.re.exec(url.pathname)!;
-      const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1]!)]));
+      const params = paramsOf(r, url.pathname);
       res.statusCode = r.status ?? 200;
-      const path = url.pathname.slice(API_PREFIX.length).replace(/\/$/, '');
+      const path = pathOf(url.pathname);
       if (!authRequired || PUBLIC.has(`${req.method} ${path}`)) {
-        const data = r.handler({ params, query, body, raw: req, res });
+        const data = await r.handler({ params, query, body, raw: req, res });
         return sendJson(res, res.statusCode, { data });
       }
       // Shared server: authenticate, bind the actor, guard ids, then prune the response.
       const principal = authenticateRequest(req);
-      const data = requestScope.run(principal, () => {
-        bindActor(principal, body, query);
-        guardParams(db, principal, params);
-        guardReferences(db, principal, body);
-        if (path === '/inbox') guardInbox(db, principal, query);
-        if (req.method === 'POST' && path === '/events') guardEventSessions(db, principal, body);
-        return sanitize(db, principal, r.handler({ params, query, body, raw: req, res }));
-      });
+      const data = await perform(principal, r, path, { params, query, body, raw: req, res });
       sendJson(res, res.statusCode, { data });
     } catch (err) {
       sendError(res, err);
@@ -953,6 +1029,22 @@ export function createApp(opts: AppOptions) {
   }
 
   const server = createServer((req, res) => void handle(req, res));
+  if (connectOn) {
+    const deps: ModuleDeps = {
+      ctx,
+      opts: { ...opts, github: opts.github! },
+      route: (method, path, handler, o) => {
+        if (o?.public) PUBLIC.add(`${method} ${path}`);
+        route(method, path, handler as Handler, o?.status);
+      },
+      me,
+      publicUrl,
+      clientIp,
+      limiter,
+      dispatch,
+    };
+    modules.push(identityModule(deps), oauthModule(deps), mcpModule(deps));
+  }
   let closed = false;
   // (1.9.2) One timer, set for the earliest objective deadline (never a polling loop): an
   // overdue objective stops and its owner is told even when no worker is active to notice.
@@ -989,11 +1081,12 @@ export function createApp(opts: AppOptions) {
       if (closed) return resolve();
       closed = true;
       if (deadlineTimer) clearTimeout(deadlineTimer);
+      for (const m of modules) m.close?.();
       server.close(() => {
         db.close();
         resolve();
       });
       server.closeAllConnections();
     });
-  return { server, ctx, bus, db, close };
+  return { server, ctx, bus, db, close, dispatch };
 }

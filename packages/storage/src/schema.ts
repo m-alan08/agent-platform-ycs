@@ -303,4 +303,90 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX agent_usage_agent ON agent_usage (agent_id, seq);
   `,
+  // (1.11.0) Organizations linked to a GitHub account, people signing in with GitHub, and AI apps
+  // connected through OAuth. A person may now be in several workspaces (the UNIQUE goes, so the
+  // table is rebuilt), therefore an agent carries its own workspace instead of its owner's.
+  `
+  CREATE TABLE workspace_members_new (
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+    developer_id TEXT NOT NULL REFERENCES developers(id),
+    role TEXT NOT NULL CHECK (role IN ('owner','manager','member')),
+    created_at TEXT NOT NULL,
+    manager_id TEXT REFERENCES developers(id),
+    source TEXT NOT NULL DEFAULT 'invite' CHECK (source IN ('invite','github')),
+    notice_seen_at TEXT,
+    PRIMARY KEY (workspace_id, developer_id)
+  );
+  INSERT INTO workspace_members_new (workspace_id, developer_id, role, created_at, manager_id)
+    SELECT workspace_id, developer_id, role, created_at, manager_id FROM workspace_members ORDER BY rowid;
+  DROP TABLE workspace_members;
+  ALTER TABLE workspace_members_new RENAME TO workspace_members;
+  CREATE INDEX workspace_members_developer ON workspace_members (developer_id);
+  ALTER TABLE agents ADD COLUMN workspace_id TEXT REFERENCES workspaces(id);
+  UPDATE agents SET workspace_id =
+    (SELECT m.workspace_id FROM workspace_members m WHERE m.developer_id = agents.developer_id);
+  CREATE INDEX agents_workspace ON agents (workspace_id);
+  ALTER TABLE workspaces ADD COLUMN github_account_id INTEGER;
+  ALTER TABLE workspaces ADD COLUMN github_login TEXT;
+  CREATE UNIQUE INDEX workspaces_github ON workspaces (github_account_id);
+  ALTER TABLE projects ADD COLUMN github_repo_id INTEGER;
+  ALTER TABLE projects ADD COLUMN github_full_name TEXT;
+  ALTER TABLE projects ADD COLUMN github_installation_id INTEGER;
+  ALTER TABLE projects ADD COLUMN github_checked_at TEXT;
+  ALTER TABLE projects ADD COLUMN github_state TEXT CHECK (github_state IN ('ok','held','suspended','moved'));
+  CREATE UNIQUE INDEX projects_github ON projects (github_repo_id);
+  ALTER TABLE project_access ADD COLUMN source TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual','github'));
+  ALTER TABLE credentials ADD COLUMN expires_at TEXT;
+  ALTER TABLE credentials ADD COLUMN source TEXT NOT NULL DEFAULT 'issued' CHECK (source IN ('issued','github','oauth'));
+  CREATE INDEX credentials_agent ON credentials (agent_id);
+  CREATE TABLE identities (
+    provider TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    developer_id TEXT NOT NULL REFERENCES developers(id),
+    login TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (provider, subject),
+    UNIQUE (provider, developer_id)
+  );
+  CREATE TABLE web_sessions (
+    id_hash TEXT PRIMARY KEY,
+    developer_id TEXT NOT NULL REFERENCES developers(id),
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+  );
+  CREATE TABLE login_states (
+    id_hash TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('state','code')),
+    expires_at TEXT NOT NULL,
+    doc TEXT NOT NULL
+  );
+  CREATE TABLE oauth_records (
+    kind TEXT NOT NULL,
+    id_hash TEXT NOT NULL,
+    uid TEXT,
+    grant_id TEXT,
+    created_at TEXT NOT NULL,
+    expires_at TEXT,
+    consumed_at TEXT,
+    doc TEXT NOT NULL,
+    PRIMARY KEY (kind, id_hash)
+  );
+  CREATE INDEX oauth_records_grant ON oauth_records (grant_id);
+  CREATE INDEX oauth_records_uid ON oauth_records (kind, uid);
+  CREATE INDEX oauth_records_expiry ON oauth_records (expires_at);
+  CREATE TABLE connections (
+    credential_id TEXT PRIMARY KEY REFERENCES credentials(id),
+    grant_id TEXT NOT NULL UNIQUE,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+    developer_id TEXT NOT NULL REFERENCES developers(id),
+    agent_id TEXT NOT NULL REFERENCES agents(id),
+    client_id TEXT NOT NULL,
+    client_name TEXT NOT NULL,
+    app TEXT,
+    verified INTEGER NOT NULL DEFAULT 0,
+    redirect_host TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX connections_developer ON connections (workspace_id, developer_id);
+  `,
 ];

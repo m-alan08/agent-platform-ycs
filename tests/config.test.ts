@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { generateKeyPairSync } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
 import { loadConfig } from '../packages/backend/src/config';
 
 describe('demo versus live data separation', () => {
@@ -45,5 +49,49 @@ describe('settings that would otherwise be misread', () => {
     expect(empty).toEqual(loadConfig({}));
     expect(empty.port).toBe(4317);
     expect(loadConfig({ YCS_PORT: '0' }).port).toBe(0);
+  });
+});
+
+describe('sign-in with GitHub', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ycs-config-'));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const key = join(dir, 'key.pem');
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  writeFileSync(key, privateKey.export({ type: 'pkcs1', format: 'pem' }));
+  const env = {
+    YCS_AUTH: 'required',
+    YCS_GITHUB_APP_ID: '1',
+    YCS_GITHUB_APP_SLUG: 'agentycs',
+    YCS_GITHUB_CLIENT_ID: 'id',
+    YCS_GITHUB_CLIENT_SECRET: 'secret',
+    YCS_GITHUB_PRIVATE_KEY_FILE: key,
+  };
+
+  it('is off by default and on with all settings', () => {
+    expect(loadConfig({ YCS_AUTH: 'required' }).github).toBeUndefined();
+    expect(loadConfig(env).github).toMatchObject({ appId: '1', slug: 'agentycs' });
+  });
+
+  it('names what is missing or unreadable instead of starting half configured', () => {
+    expect(() => loadConfig({ ...env, YCS_GITHUB_CLIENT_SECRET: '' })).toThrow(
+      /YCS_GITHUB_CLIENT_SECRET/,
+    );
+    expect(() => loadConfig({ ...env, YCS_AUTH: 'off' })).toThrow(/YCS_AUTH=required/);
+    expect(() => loadConfig({ ...env, YCS_GITHUB_PRIVATE_KEY_FILE: join(dir, 'none') })).toThrow(
+      /not a readable PEM/,
+    );
+  });
+
+  it('accepts one form of public address and serves its host', () => {
+    const c = loadConfig({ YCS_PUBLIC_URL: 'https://ycs.example.com', YCS_PUBLIC_HOSTS: 'other' });
+    expect(c.publicHosts).toEqual(['other', 'ycs.example.com']);
+    expect(loadConfig({ YCS_PUBLIC_URL: 'http://127.0.0.1:4317' }).publicUrl).toBeDefined();
+    for (const bad of [
+      'https://a.example/',
+      'https://a.example/x',
+      'http://a.example',
+      'a.example',
+    ])
+      expect(() => loadConfig({ YCS_PUBLIC_URL: bad }), bad).toThrow(/YCS_PUBLIC_URL/);
   });
 });

@@ -6,6 +6,7 @@
  *   pnpm --filter @ycs/backend admin init --workspace ycs --name "YCS" --owner alan [--owner-name "Alan"]
  *   pnpm --filter @ycs/backend admin invite [--role member|manager|owner] [--hours 72]
  *   pnpm --filter @ycs/backend admin members | credentials | revoke <credentialId>
+ *   (several organizations in one database: add --workspace <slug>)
  *   pnpm --filter @ycs/backend admin credential --handle <handle>   (a member who has none, e.g. adopted by init)
  */
 process.removeAllListeners('warning');
@@ -78,11 +79,20 @@ if (existsSync(cfg.dbPath)) {
 const db = new Db(cfg.dbPath);
 const now = () => new Date().toISOString();
 
+/** The workspace named with --workspace. Needed only when there are several (1.11.0). */
 function ownerPrincipal(): Principal {
+  const slugs = db.all<{ slug: string }>('SELECT slug FROM workspaces ORDER BY created_at, rowid');
+  if (!slugs.length) return die('no workspace yet: run `admin init` first');
+  const slug = values.workspace ?? slugs[0]!.slug;
+  if (!values.workspace && slugs.length > 1)
+    die(`say which one with --workspace: ${slugs.map((x) => x.slug).join(', ')}`);
   const r = db.get<{ workspace_id: string; developer_id: string }>(
-    "SELECT workspace_id, developer_id FROM workspace_members WHERE role = 'owner' ORDER BY created_at LIMIT 1",
+    `SELECT m.workspace_id, m.developer_id FROM workspace_members m
+       JOIN workspaces w ON w.id = m.workspace_id
+      WHERE m.role = 'owner' AND w.slug = ? ORDER BY m.created_at LIMIT 1`,
+    slug,
   );
-  if (!r) return die('no workspace yet: run `admin init` first');
+  if (!r) return die(`no workspace "${slug}" with an owner`);
   return {
     kind: 'human',
     credentialId: 'admin-cli',
@@ -131,6 +141,7 @@ if (cmd === 'init') {
       addMember(db, ws.id, d.id, 'member', now());
       for (const p of orphans) grantProject(db, p.id, d.id, dev.id, now());
     }
+    db.run('UPDATE agents SET workspace_id = ? WHERE workspace_id IS NULL', ws.id);
     const cred = issueCredential(db, {
       kind: 'human',
       workspaceId: ws.id,
@@ -166,7 +177,9 @@ if (cmd === 'init') {
   );
 } else if (cmd === 'members') {
   for (const r of db.all<{ handle: string; role: string; created_at: string }>(
-    `SELECT d.handle, m.role, m.created_at FROM workspace_members m JOIN developers d ON d.id = m.developer_id ORDER BY m.created_at`,
+    `SELECT d.handle, m.role, m.created_at FROM workspace_members m JOIN developers d ON d.id = m.developer_id
+      WHERE m.workspace_id = ? ORDER BY m.created_at`,
+    ownerPrincipal().workspaceId,
   ))
     console.log(`${r.role.padEnd(7)} ${r.handle.padEnd(20)} since ${r.created_at}`);
 } else if (cmd === 'credentials') {
@@ -187,8 +200,11 @@ if (cmd === 'init') {
   );
   if (!m) die(`no member has the handle "${handle}" (see: admin members)`);
   const active = db.get(
-    "SELECT 1 AS x FROM credentials WHERE kind = 'human' AND developer_id = ? AND revoked_at IS NULL",
+    `SELECT 1 AS x FROM credentials WHERE kind = 'human' AND developer_id = ? AND workspace_id = ?
+       AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`,
     m!.id,
+    p.workspaceId,
+    now(),
   );
   if (active)
     die(
