@@ -207,6 +207,16 @@ export function addMember(
   );
 }
 
+/** What keeps the caller in their workspace: access they take for themselves ends with it. */
+export const membershipSource = (db: Db, p: Principal) =>
+  db.get<{ source: 'invite' | 'github' }>(
+    'SELECT source FROM workspace_members WHERE workspace_id = ? AND developer_id = ?',
+    p.workspaceId,
+    p.developerId,
+  )?.source === 'github'
+    ? 'github'
+    : 'manual';
+
 /** (1.11.0) Every workspace a person is in, oldest membership first. */
 export function membershipsOf(
   db: Db,

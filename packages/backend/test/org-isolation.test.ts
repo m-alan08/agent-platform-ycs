@@ -235,8 +235,6 @@ describe('credentials that end', () => {
 describe('access that comes from GitHub', () => {
   it('ends while it cannot be confirmed, for the owner too, but not what was shared by hand', async () => {
     const w = await world();
-    const bob = newId('developer');
-    w.db.run('INSERT INTO developers (id, handle, doc) VALUES (?, ?, ?)', bob, 'bob', '{}');
     w.db.run("UPDATE projects SET github_state = 'suspended' WHERE slug = 'a-lab'");
     expect((await w.annA('GET', '/projects/a-lab/context')).status).toBe(200);
     w.db.run("UPDATE project_access SET source = 'github' WHERE developer_id = ?", w.annId);
@@ -244,6 +242,15 @@ describe('access that comes from GitHub', () => {
     expect((await w.fay('GET', '/projects/a-lab/context')).status).toBe(200);
     w.db.run("UPDATE workspace_members SET source = 'github' WHERE developer_id = ?", w.fayId);
     expect((await w.fay('GET', '/projects/a-lab/context')).status).toBe(404);
+  });
+
+  it('stays bound to GitHub when an owner brings an agent into a project', async () => {
+    const w = await world();
+    const sourceOf = () =>
+      w.db.get('SELECT source FROM project_access WHERE developer_id = ?', w.fayId);
+    w.db.run("UPDATE workspace_members SET source = 'github' WHERE developer_id = ?", w.fayId);
+    await w.agent(w.fay, 'fay', 'fay:bot', 'a-lab');
+    expect(sourceOf()).toEqual({ source: 'github' });
   });
 });
 

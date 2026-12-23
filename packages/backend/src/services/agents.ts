@@ -21,6 +21,7 @@ import {
   forbidden,
   grantProject,
   issueCredential,
+  membershipSource,
   doc,
   docs,
   iso,
@@ -191,7 +192,14 @@ export function registerAgent(ctx: Ctx, input: unknown): RegisterAgentResponse {
     // An owner sees every project, but an agent works only where its person takes part: bringing
     // one is taking part.
     if (principal?.kind === 'human')
-      grantProject(ctx.db, project.id, developer.id, developer.id, now);
+      grantProject(
+        ctx.db,
+        project.id,
+        developer.id,
+        null, // naming themselves would make them the project's creator (setProjectAccess)
+        now,
+        membershipSource(ctx.db, principal),
+      );
     let session: AgentSession | undefined;
     let resumed = false;
     if (req.session.providerSessionRef) {
