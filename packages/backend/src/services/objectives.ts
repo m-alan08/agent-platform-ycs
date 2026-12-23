@@ -390,6 +390,15 @@ export function advanceObjective(ctx: Ctx, id: string): Objective {
   return ctx.db.tx(() => {
     let o = getObjectiveRecord(ctx, id);
     if (!['running', 'ready_for_approval'].includes(o.status)) return o;
+    const tasks = new Map<string, Task>(
+      o.tasks.map((e) => [e.taskId, getTaskRecord(ctx, e.taskId)]),
+    );
+    // A task that needs further work is the agents' work again, and so is the deadline.
+    if (
+      o.status === 'ready_for_approval' &&
+      !o.tasks.every((e) => reviewed(ctx, tasks.get(e.taskId)!))
+    )
+      o = save(ctx, { ...o, status: 'running' });
     // (1.9.2) Only agent work is cut off at the deadline; the owner's approvals still count.
     if (o.status === 'running' && iso(ctx) > o.deadline)
       return stop(
@@ -398,9 +407,6 @@ export function advanceObjective(ctx: Ctx, id: string): Objective {
         'blocked',
         `the duration limit of ${o.limits.maxDurationMinutes} minutes was reached`,
       );
-    const tasks = new Map<string, Task>(
-      o.tasks.map((e) => [e.taskId, getTaskRecord(ctx, e.taskId)]),
-    );
     let inFlight = o.tasks.filter((e) => openRunCount(ctx, e.taskId) > 0).length;
     let started = 0;
     const waiting: string[] = [];
@@ -654,13 +660,19 @@ export function expireOverdueObjectives(ctx: Ctx): number {
   });
 }
 
-/** (1.9.2) The earliest deadline among objectives whose agents are still at work. */
+/**
+ * (1.9.2) The earliest deadline among objectives whose agents are still at work, or could be again:
+ * one ready for approval runs again when a reviewer asks for changes before its deadline.
+ */
 export function nextObjectiveDeadline(ctx: Ctx): string | null {
+  const now = iso(ctx);
   const ds = docs<Objective>(
     ctx.db.all(
-      `SELECT doc FROM objectives WHERE status IN (${AGENT_PHASES.map(() => '?').join(', ')})`,
+      `SELECT doc FROM objectives WHERE status IN (${AGENT_PHASES.map(() => '?').join(', ')}, 'ready_for_approval')`,
       ...AGENT_PHASES,
     ),
-  ).map((o) => o.deadline);
+  )
+    .filter((o) => o.status !== 'ready_for_approval' || o.deadline >= now)
+    .map((o) => o.deadline);
   return ds.length ? ds.sort()[0]! : null;
 }

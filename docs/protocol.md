@@ -180,6 +180,10 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   from a review run that was not completed is recorded as a `comment`.
 - **Reviewers get the task's description**, whole and framed as untrusted data, in the prompt of a
   review run; the review request points to it.
+- **An objective ready for approval runs again** when a reviewer asks for changes: its status returns
+  to `running`, and its deadline applies to the fix.
+- **A comment does not hide a decision** in the summary and coordination signals either: requested
+  fixes stay listed, and an approval still counts, when the reviewer adds a comment.
 - **Provider schemas** for structured output are generated from `RunOutput` and `ObjectivePlan`
   (`@ycs/protocol/provider-output`, a new entry point). They now refuse what the protocol refuses:
   globs, absolute paths and `..` in paths, and blank titles. The contracts themselves are unchanged.

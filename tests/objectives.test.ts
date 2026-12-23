@@ -18,7 +18,10 @@ import {
 } from '../packages/client/src/runtime';
 import { bootstrap, ref, startServer } from '../packages/backend/test/helpers';
 import { addRepository } from '../packages/backend/src/services/workspace';
-import { expireOverdueObjectives } from '../packages/backend/src/services/objectives';
+import {
+  expireOverdueObjectives,
+  nextObjectiveDeadline,
+} from '../packages/backend/src/services/objectives';
 import { stalledRuns } from '../packages/client/src/stalls';
 
 const P = 'agent-platform-ycs';
@@ -876,6 +879,61 @@ describe('objective deadlines (1.9.2)', () => {
       'Needs you: Arithmetic helpers',
     );
   }, 60_000);
+
+  describe('changes requested after the objective was ready for approval', () => {
+    /** One reviewed task; then the reviewer changes its mind about the same commit. */
+    const reopened = async (after = 0) => {
+      const x = await setup();
+      const obj = await x.create({ maxDurationMinutes: 10 });
+      await x.work(x.rev.id, x.plan([x.task({ key: 'a', scope: ['src/math.js'] })]));
+      await x.work(x.claude.id, { ok: { writeFile: { path: 'src/math.js', content: FIXED } } });
+      await x.work(x.rev.id, x.approve);
+      const status = async () => (await x.client.getObjective(obj.id)).objective.status;
+      expect(await status()).toBe('ready_for_approval');
+      // A server that starts now must watch it, or nothing would end a fix nobody claims.
+      expect(nextObjectiveDeadline(s.app.ctx)).not.toBeNull();
+      x.advance(after);
+      if (after) expect(nextObjectiveDeadline(s.app.ctx)).toBeNull();
+      const { taskId } = (await x.client.getObjective(obj.id)).progress.tasks[0]!;
+      const [review] = (await x.client.getTask(taskId)).reviews;
+      await x.client.submitReviewResult(review!.id, {
+        ...{ as: x.rev, verdict: 'request_changes', summary: 'On reflection, no.' },
+        findings: [{ severity: 'major', summary: 'Handle NaN.' }],
+      });
+      const open = async () =>
+        (await x.runs()).filter((r) => ['queued', 'running', 'paused'].includes(r.status));
+      const subjects = async () => (await x.ownerMessages()).map((m) => m.subject);
+      return { x, status, open, subjects };
+    };
+
+    it('it runs again, and is ready again once the fix is reviewed', async () => {
+      const { x, status, open, subjects } = await reopened();
+      expect(await open()).toHaveLength(1);
+      expect(await status()).toBe('running');
+      const content = `/** NaN is refused. */\n${FIXED}`;
+      await x.work(x.claude.id, { ok: { writeFile: { path: 'src/math.js', content } } });
+      expect(await status()).toBe('running');
+      await x.work(x.rev.id, x.approve);
+      expect(await status()).toBe('ready_for_approval');
+      expect((await subjects()).filter((m) => m?.startsWith('Ready for your'))).toHaveLength(2);
+    }, 60_000);
+
+    it('its deadline applies to the fix nobody claims', async () => {
+      const { x, status, open, subjects } = await reopened();
+      x.advance(11 * 60_000);
+      expect(expireOverdueObjectives(s.app.ctx)).toBe(1);
+      expect(await status()).toBe('blocked');
+      expect(await open()).toEqual([]);
+      expect(await subjects()).toContain('Needs you: Arithmetic helpers');
+    }, 60_000);
+
+    it("after the deadline the agents' time is over: no fix waits, and the owner is told", async () => {
+      const { status, open, subjects } = await reopened(11 * 60_000);
+      expect(await status()).toBe('blocked');
+      expect(await open()).toEqual([]);
+      expect(await subjects()).toContain('Needs you: Arithmetic helpers');
+    }, 60_000);
+  });
 
   it('an overdue objective stops even when no worker comes back: planning and running', async () => {
     for (const phase of ['planning', 'running'] as const) {

@@ -6,6 +6,7 @@ import {
   type Overview,
   type ProjectContext,
   type ReviewRequest,
+  type ReviewResult,
   actorKey,
 } from '@ycs/protocol';
 import { computeSignals } from '@ycs/coordination';
@@ -16,7 +17,7 @@ import { listAgents, listSessions } from './agents';
 import { activeClaims, ownerActivity } from './claims';
 import { reviewFreshness, taskChanges } from './freshness';
 import { listEvents } from './events';
-import { projectTasks, verificationFor } from './tasks';
+import { decidingResult, projectTasks, verificationFor } from './tasks';
 import { listProjects, listRepositories } from './workspace';
 
 const OPEN = new Set(['unassigned', 'assigned', 'in_progress', 'blocked', 'review_requested']);
@@ -32,11 +33,10 @@ function outdatedApprovals(ctx: Ctx, projectId: string) {
   );
   const latest = new Map<string, ReviewRequest>();
   for (const r of docs<ReviewRequest>(rows)) {
-    const verdict = ctx.db.get<{ doc: string }>(
-      'SELECT doc FROM review_results WHERE review_id = ? ORDER BY created_at DESC LIMIT 1',
-      r.id,
+    const results = docs<ReviewResult>(
+      ctx.db.all('SELECT doc FROM review_results WHERE review_id = ? ORDER BY created_at', r.id),
     );
-    if (verdict && JSON.parse(verdict.doc).verdict === 'approve') latest.set(r.taskId!, r);
+    if (decidingResult(results)?.verdict === 'approve') latest.set(r.taskId!, r);
     else latest.delete(r.taskId!);
   }
   for (const [taskId, r] of latest) {

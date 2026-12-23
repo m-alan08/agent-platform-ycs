@@ -50,6 +50,11 @@ import { revokeTaskRuns, stopRunsForTasks } from './runs';
 
 const passed = (t: { failed: number; exitCode: number }) => t.failed === 0 && t.exitCode === 0;
 
+/** What a review's results (oldest first) decide: a comment does not take back a decision. */
+export function decidingResult(results: ReviewResult[]): ReviewResult | undefined {
+  return results.findLast((x) => x.verdict !== 'comment') ?? results.at(-1);
+}
+
 /** Compute every verification signal separately from stored records. */
 export function verificationFor(
   ctx: Ctx,
@@ -96,7 +101,7 @@ export function verificationFor(
     const results = docs<ReviewResult>(
       ctx.db.all('SELECT doc FROM review_results WHERE review_id = ? ORDER BY created_at', r.id),
     ).filter((x) => sameActor(x.reviewer, r.reviewer));
-    const res = results.findLast((x) => x.verdict !== 'comment') ?? results.at(-1);
+    const res = decidingResult(results);
     if (!res) continue;
     const replaced = !!r.commit && reviewSuperseded(r, changes);
     const rank = replaced ? 0 : res.verdict === 'comment' ? 1 : 2;
