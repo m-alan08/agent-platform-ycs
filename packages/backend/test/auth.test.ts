@@ -486,3 +486,30 @@ describe('shared server authentication', () => {
 });
 
 void grantProject;
+
+describe('leaving a shared project', () => {
+  it('a person can give up their own access', async () => {
+    const w = await world();
+    await w.alan.call('POST', '/projects', { slug: 'core', name: 'Core' });
+    const inv = (await w.alan.call<{ code: string }>('POST', '/auth/invites', {})).data;
+    const adam = w.as(
+      (
+        await s.call<{ token: string }>('POST', '/auth/accept', {
+          code: inv.code,
+          handle: 'adam',
+          displayName: 'Adam',
+        })
+      ).data.token,
+    );
+    const access = (who: typeof adam, developer: string, revoke = false) =>
+      who.call<Array<{ handle: string }>>('POST', '/projects/core/access', { developer, revoke });
+    expect((await access(w.alan, 'adam')).data.map((x) => x.handle)).toEqual(['alan', 'adam']);
+
+    const left = await access(adam, 'adam', true);
+    expect(left.status).toBe(200);
+    expect((await w.alan.call('GET', '/projects/core/access')).data).toHaveLength(1);
+    expect((await adam.call('GET', '/projects/core/access')).status).toBe(404);
+    // The last one still cannot.
+    expect((await access(w.alan, 'alan', true)).status).toBe(409);
+  });
+});

@@ -99,12 +99,15 @@ export function listProjects(ctx: Ctx): Project[] {
 
 /** Who can see a project (shared servers). Any developer with access may view the list. */
 export function listProjectAccess(ctx: Ctx, project: string): ProjectAccessEntry[] {
-  const p = resolveProject(ctx, project);
+  return accessEntries(ctx, resolveProject(ctx, project).id);
+}
+
+function accessEntries(ctx: Ctx, projectId: string): ProjectAccessEntry[] {
   return ctx.db
     .all<{ developer_id: string; created_at: string; doc: string }>(
       `SELECT a.developer_id, a.created_at, d.doc FROM project_access a
          JOIN developers d ON d.id = a.developer_id WHERE a.project_id = ? ORDER BY a.created_at`,
-      p.id,
+      projectId,
     )
     .map((r) => {
       const d = JSON.parse(r.doc) as Developer;
@@ -151,7 +154,8 @@ export function setProjectAccess(ctx: Ctx, project: string, input: unknown) {
       grantProject(ctx.db, p.id, dev.id, principal.developerId, iso(ctx));
     }
     ctx.emit('project.created', p.id, p.id);
-    return listProjectAccess(ctx, p.id);
+    // Not through the access check: a person who just gave up their own access gets the answer too.
+    return accessEntries(ctx, p.id);
   });
 }
 

@@ -27,6 +27,7 @@ import {
 import { existsSync, readFileSync } from 'node:fs';
 import { inspect } from './backup';
 import { loadConfig } from './config';
+import { alive } from './safety';
 
 const { positionals, values } = parseArgs({
   allowPositionals: true,
@@ -40,14 +41,30 @@ const { positionals, values } = parseArgs({
     handle: { type: 'string' },
   },
 });
+const die = (m: string): never => {
+  console.error(`ycs admin: ${m}`);
+  process.exit(1);
+};
+const USAGE =
+  'usage: admin init|invite|members|credentials|credential --handle <h>|revoke <id>  (see header of src/admin.ts)';
+const cmd = positionals[0];
+if (!cmd || cmd === 'help') {
+  console.log(USAGE);
+  process.exit(0);
+}
+if (!['init', 'invite', 'members', 'credentials', 'credential', 'revoke'].includes(cmd))
+  die(`unknown command "${cmd}"\n${USAGE}`);
 const cfg = loadConfig();
+// Opening a missing file would create an empty database there and hide a wrong path.
+if (cmd !== 'init' && !existsSync(cfg.dbPath))
+  die(`there is no database at ${cfg.dbPath} (set YCS_DB, or run \`admin init\` first)`);
 // Opening Db migrates the schema. Never do that underneath a running (possibly older) backend.
 if (existsSync(cfg.dbPath)) {
   const { schema, latestSchema } = inspect(cfg.dbPath);
   let holder: number | null = null;
   try {
     holder = (JSON.parse(readFileSync(`${cfg.dbPath}.lock`, 'utf8')) as { pid: number }).pid;
-    process.kill(holder, 0);
+    if (!alive(holder)) holder = null; // one of another user counts as running
   } catch {
     holder = null;
   }
@@ -60,10 +77,6 @@ if (existsSync(cfg.dbPath)) {
 }
 const db = new Db(cfg.dbPath);
 const now = () => new Date().toISOString();
-const die = (m: string): never => {
-  console.error(`ycs admin: ${m}`);
-  process.exit(1);
-};
 
 function ownerPrincipal(): Principal {
   const r = db.get<{ workspace_id: string; developer_id: string }>(
@@ -81,7 +94,6 @@ function ownerPrincipal(): Principal {
   };
 }
 
-const cmd = positionals[0];
 if (cmd === 'init') {
   const slug = values.workspace ?? die('--workspace <slug> is required');
   const owner = values.owner ?? die('--owner <handle> is required');
@@ -140,8 +152,11 @@ if (cmd === 'init') {
     '  pnpm ycs login --server https://<host>/v1 --token -   (paste it at the hidden prompt)',
   );
 } else if (cmd === 'invite') {
-  const role = values.role === 'owner' ? 'owner' : 'member';
-  const inv = createInvite(db, ownerPrincipal(), role, Number(values.hours), new Date());
+  const role = values.role;
+  if (role !== 'owner' && role !== 'member') die('--role must be member or owner');
+  const hours = Number(values.hours);
+  if (!(hours >= 1 && hours <= 168)) die('--hours must be a number from 1 to 168');
+  const inv = createInvite(db, ownerPrincipal(), role as 'owner' | 'member', hours, new Date());
   console.log(
     `Invite ${inv.id} (${inv.role}), expires ${inv.expiresAt}. One-time code:\n\n  ${inv.code}\n`,
   );
@@ -193,9 +208,5 @@ if (cmd === 'init') {
   const id = positionals[1] ?? die('usage: admin revoke <credentialId>');
   const c = revokeCredential(db, ownerPrincipal(), id, now());
   console.log(`Revoked ${c.id} (${c.label}).`);
-} else {
-  console.log(
-    'usage: admin init|invite|members|credentials|credential --handle <h>|revoke <id>  (see header of src/admin.ts)',
-  );
 }
 db.close();
