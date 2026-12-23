@@ -54,8 +54,10 @@ export function verificationFor(
   const history = docs<TaskHistoryEntry>(
     ctx.db.all('SELECT doc FROM task_history WHERE task_id = ? ORDER BY seq', task.id),
   );
+  // Recorded order, not the client's `occurredAt`: a backdated failure must not hide behind an
+  // older pass (see freshness.ts).
   const events = docs<ActivityEvent>(
-    ctx.db.all('SELECT doc FROM events WHERE task_id = ? ORDER BY occurred_at', task.id),
+    ctx.db.all('SELECT doc FROM events WHERE task_id = ? ORDER BY rowid', task.id),
   );
   const evidence = docs<EvidenceRef>(
     ctx.db.all('SELECT doc FROM evidence WHERE task_id = ? ORDER BY recorded_at', task.id),
@@ -67,7 +69,7 @@ export function verificationFor(
   const observedTests: Array<{ at: string; ok: boolean; outcome: TestOutcome }> = [];
   for (const e of events) {
     if (e.data.type === 'test_run' && e.provenance.source === 'observed') {
-      observedTests.push({ at: e.occurredAt, ok: passed(e.data.test), outcome: e.data.test });
+      observedTests.push({ at: e.receivedAt, ok: passed(e.data.test), outcome: e.data.test });
     }
   }
   for (const ev of evidence) {
@@ -75,7 +77,7 @@ export function verificationFor(
       observedTests.push({ at: ev.recordedAt, ok: passed(ev.test), outcome: ev.test });
     }
   }
-  observedTests.sort((a, b) => a.at.localeCompare(b.at));
+  observedTests.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   const latest = observedTests.at(-1);
 
   let independentReview: VerificationSummary['independentReview'] = null;

@@ -10,6 +10,10 @@
  * to the head: the same commit (reviews: a full sha) and, when the head's repository is known, the
  * same repository, with no uncommitted edits recorded after it. Anything else is shown, but is
  * outdated or unpinned and carries no weight. When in doubt: re-review, re-run, re-approve.
+ *
+ * "After" always means the order in which *this server* recorded things. An event's `occurredAt`
+ * is a claim by the client (any date, any UTC offset) and is for display only: ordering by it let
+ * a backdated or offset edit slip in before an approval it really followed.
  */
 import {
   type ActivityEvent,
@@ -23,7 +27,10 @@ import {
 import { type Ctx, doc, docs } from '@ycs/storage';
 
 export interface Change {
+  /** When this server recorded the change. Never a client-supplied time. */
   at: string;
+  /** Insertion order among activity events, which can share a millisecond (one batch). */
+  seq?: number;
   /** A commit sha when the change is a commit; absent for uncommitted observed file edits. */
   sha?: string;
   /** The registered repository, when known (managed implement runs). */
@@ -71,19 +78,31 @@ export function taskChanges(ctx: Ctx, taskId: string): Change[] {
   ))
     if (SHA.test(e.ref))
       out.push({ at: e.recordedAt, sha: e.ref, by: e.provenance.reportedBy, source: 'evidence' });
-  for (const e of docs<ActivityEvent>(
-    ctx.db.all(
-      "SELECT doc FROM events WHERE task_id = ? AND type IN ('commit_created','files_changed')",
-      taskId,
-    ),
+  for (const row of ctx.db.all<{ seq: number; doc: string }>(
+    "SELECT rowid AS seq, doc FROM events WHERE task_id = ? AND type IN ('commit_created','files_changed') ORDER BY rowid",
+    taskId,
   )) {
+    const e = JSON.parse(row.doc) as ActivityEvent;
     const by: ActorRef = { kind: 'agent', id: e.agentId };
+    const recorded = { at: e.receivedAt, seq: row.seq, by };
     if (e.data.type === 'commit_created')
-      out.push({ at: e.occurredAt, sha: e.data.sha, by, source: 'commit event' });
+      out.push({ ...recorded, sha: e.data.sha, source: 'commit event' });
     else if (e.provenance.source === 'observed')
-      out.push({ at: e.occurredAt, by, source: 'observed file edit' });
+      out.push({ ...recorded, source: 'observed file edit' });
   }
-  return out.sort((a, b) => a.at.localeCompare(b.at));
+  return out.sort(compareChanges);
+}
+
+/**
+ * Recorded order. Within one millisecond, events keep their insertion order; otherwise the order
+ * is unknown and an uncommitted edit counts as the later one, so that evidence goes stale rather
+ * than staying current by accident.
+ */
+function compareChanges(a: Change, b: Change): number {
+  const byTime = Date.parse(a.at) - Date.parse(b.at);
+  if (byTime) return byTime;
+  if (a.seq !== undefined && b.seq !== undefined) return a.seq - b.seq;
+  return Number(!a.sha) - Number(!b.sha);
 }
 
 /** The latest recorded commit, with the full sha and repository from any record of it. */
@@ -102,9 +121,14 @@ export function implementationHead(changes: Change[]): Change | null {
 
 export const latestCommit = (changes: Change[]) => implementationHead(changes)?.sha ?? null;
 
-/** Uncommitted edits recorded after `at` (by anyone but `ignore`). */
-const editsAfter = (changes: Change[], at: string, ignore?: ActorRef) =>
-  changes.filter((c) => !c.sha && c.at > at && !(ignore && c.by && sameActor(c.by, ignore)));
+/** Uncommitted edits recorded after the head commit (by anyone but `ignore`). */
+const editsAfterHead = (changes: Change[], head: Change, ignore?: ActorRef) =>
+  changes.filter(
+    (c) => !c.sha && compareChanges(c, head) > 0 && !(ignore && c.by && sameActor(c.by, ignore)),
+  );
+
+/** Recorded after an approval; the same millisecond counts as after (order unknown). */
+const recordedSince = (c: Change, approvedAt: string) => Date.parse(c.at) >= Date.parse(approvedAt);
 
 export interface Freshness {
   status: 'current' | 'outdated' | 'unpinned';
@@ -146,7 +170,7 @@ export function reviewFreshness(r: ReviewRequest, changes: Change[]): Freshness 
         : 'the review names no repository; the implementation’s is known',
     };
   // The reviewer's own edits (e.g. a suggested patch) do not invalidate their review.
-  const edits = editsAfter(changes, head.at, r.reviewer);
+  const edits = editsAfterHead(changes, head, r.reviewer);
   if (edits.length)
     return {
       status: 'outdated',
@@ -164,7 +188,7 @@ export function testPinning(
   const head = implementationHead(changes);
   if (!head || !test.outcome.commit || test.outcome.dirty) return 'unpinned';
   if (!sameSha(head.sha!, test.outcome.commit)) return 'outdated';
-  return editsAfter(changes, head.at).length ? 'outdated' : 'current';
+  return editsAfterHead(changes, head).length ? 'outdated' : 'current';
 }
 
 /**
@@ -177,7 +201,7 @@ export function approvalCurrent(
   changes: Change[],
 ): boolean {
   const head = implementationHead(changes);
-  if (!head) return !changes.some((c) => c.at > approval.createdAt);
+  if (!head) return !changes.some((c) => recordedSince(c, approval.createdAt));
   if (!approval.commit || !sameSha(approval.commit, head.sha!)) return false;
-  return !editsAfter(changes, approval.createdAt).length;
+  return !changes.some((c) => !c.sha && recordedSince(c, approval.createdAt));
 }
