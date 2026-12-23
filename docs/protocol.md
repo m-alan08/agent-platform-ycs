@@ -153,8 +153,8 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   `running` until a worker for that agent came back. A live worker is still asked to stop.
 - **Project access.** A person may give up their own access to a shared project (it used to be
   rolled back with a `404`).
-- **Review loop.** A review with verdict `comment` stops the loop and is handed to the owner. In a
-  fix run's instructions a long task description is shortened, never the findings.
+- **Review loop.** A review with verdict `comment` stops the loop and is handed to the owner, unless
+  that reviewer has already approved or requested changes to the same commit. In a fix run's instructions a long task description is shortened, never the findings.
 - **Objectives** whose description leaves no room for the planner's instructions get a `400` that
   says so.
 - **Event stream.** `hello` carries no `id`. A `Last-Event-ID` from before a server restart replays

@@ -398,10 +398,27 @@ export function afterReviewRun(ctx: Ctx, run: Run): void {
   });
 }
 
+/** True when this reviewer has approved, or requested changes to, the commit under review. */
+function reviewerDecided(ctx: Ctx, review: ReviewRequest): boolean {
+  return docs<ReviewRequest>(
+    ctx.db.all('SELECT doc FROM reviews WHERE task_id = ?', review.taskId!),
+  )
+    .filter(
+      (r) =>
+        r.id === review.id ||
+        (!!r.commit && r.commit === review.commit && sameActor(r.reviewer, review.reviewer)),
+    )
+    .some((r) =>
+      docs<ReviewResult>(
+        ctx.db.all('SELECT doc FROM review_results WHERE review_id = ?', r.id),
+      ).some((x) => x.verdict !== 'comment'),
+    );
+}
+
 /**
  * After the policy reviewer answers a review the implementer requested: changes requested get a
  * fix round (or stop at the limit); an approval makes the task ready for the owner's approval; a
- * mere comment decides nothing, so the owner does.
+ * mere comment decides nothing, so the owner does, unless that reviewer already decided.
  */
 export function afterReviewResult(ctx: Ctx, review: ReviewRequest, result: ReviewResult): void {
   if (!review.taskId || review.requestedBy.kind !== 'agent') return;
@@ -439,6 +456,8 @@ export function afterReviewResult(ctx: Ctx, review: ReviewRequest, result: Revie
       // Not about a commit that was replaced meanwhile: the newer one has its own review.
       const latest = prior?.result?.workspace?.commit;
       if (latest && latest !== review.commit) return;
+      // Nor about one this reviewer has decided on: an approval stands, and a requested fix runs.
+      if (reviewerDecided(ctx, review)) return;
       return escalate(
         ctx,
         p,

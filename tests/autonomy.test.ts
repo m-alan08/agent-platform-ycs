@@ -638,4 +638,45 @@ describe('what must not get lost in the loop', () => {
     expect(told.map((m) => m.subject)).toEqual([`Needs you: ${x.task.title}`]);
     expect(told[0]!.body).toContain('I could not judge this.');
   }, 60_000);
+
+  const comment = async (x: Awaited<ReturnType<typeof setup>>, reviewId: string) =>
+    x.client.submitReviewResult(reviewId, {
+      as: x.rev,
+      verdict: 'comment',
+      summary: 'One more thought.',
+      findings: [],
+    });
+
+  it('a comment after an approval does not undo it', async () => {
+    const x = await setup();
+    await x.start();
+    await x.work(x.claude.id, { ok: { writeFile: write } });
+    await x.work(x.rev.id, {
+      ok: { review: { verdict: 'approve', summary: 'Correct.', findings: [] } },
+    });
+    const { task, reviews } = await x.client.getTask(x.task.id);
+    expect(task.state).toBe('completed');
+    await comment(x, reviews[0]!.id);
+    expect((await x.client.getTask(x.task.id)).task.state).toBe('completed');
+    expect((await x.ownerMessages()).filter((m) => m.subject?.startsWith('Needs you'))).toEqual([]);
+  }, 60_000);
+
+  it('a comment after requested changes does not stop the fix', async () => {
+    const x = await setup();
+    await x.start();
+    await x.work(x.claude.id, { ok: { writeFile: write } });
+    await x.work(x.rev.id, {
+      ok: {
+        review: {
+          verdict: 'request_changes',
+          summary: 'Not yet.',
+          findings: [{ severity: 'major', summary: 'Document it.' }],
+        },
+      },
+    });
+    const { task, reviews } = await x.client.getTask(x.task.id);
+    await comment(x, reviews[0]!.id);
+    expect((await x.client.getTask(x.task.id)).task.state).toBe(task.state);
+    expect((await x.ownerMessages()).filter((m) => m.subject?.startsWith('Needs you'))).toEqual([]);
+  }, 60_000);
 });
