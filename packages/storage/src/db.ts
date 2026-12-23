@@ -6,14 +6,14 @@ import { MIGRATIONS } from './schema';
 export type SqlValue = string | number | null;
 export type Row = Record<string, SqlValue>;
 
+/** Written by `backup restore` before it touches the database; removed when it finishes. */
+export const restoreIntentPath = (dbPath: string) => `${dbPath}.restore-intent`;
+
 /**
  * The database holds credential hashes, messages and membership: only its owner may read it.
  * Creates the file 0600 when it does not exist and tightens an existing one (SQLite gives its
  * -wal and -shm files the database file's mode). Returns a warning when it cannot.
  */
-/** Written by `backup restore` before it touches the database; removed when it finishes. */
-export const restoreIntentPath = (dbPath: string) => `${dbPath}.restore-intent`;
-
 export function makePrivateFile(path: string): string | null {
   try {
     if (!existsSync(path)) closeSync(openSync(path, 'a', 0o600));
@@ -104,7 +104,11 @@ export class Db {
       this.raw.exec('COMMIT');
       return out;
     } catch (e) {
-      this.raw.exec('ROLLBACK');
+      try {
+        this.raw.exec('ROLLBACK');
+      } catch {
+        // SQLite already rolled back by itself (e.g. disk full): report that, not this.
+      }
       throw e;
     } finally {
       this.depth = 0;

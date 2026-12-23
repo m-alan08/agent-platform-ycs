@@ -169,6 +169,9 @@ interface Route {
 
 const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 const MAX_BODY = 1_000_000;
+/** How much of a refused body is still read (and dropped), and for how long, before hanging up. */
+const MAX_DISCARD = 32_000_000;
+const DISCARD_MS = 5_000;
 
 export function createApp(opts: AppOptions) {
   // Test runners and scratch processes may only open explicit scratch databases.
@@ -684,13 +687,21 @@ export function createApp(opts: AppOptions) {
       let size = 0;
       const chunks: Buffer[] = [];
       req.on('data', (c: Buffer) => {
+        const before = size;
         size += c.length;
-        if (size > MAX_BODY) {
+        if (size <= MAX_BODY) return void chunks.push(c);
+        // The rest is read and dropped: hanging up at once would reset the connection, and the
+        // client would see a network failure (and try again) instead of this answer.
+        if (before <= MAX_BODY) {
+          chunks.length = 0;
           reject(new AppError('payload_too_large', 'request body exceeds 1 MB', 413));
-          req.destroy();
-        } else chunks.push(c);
+          const giveUp = setTimeout(() => req.destroy(), DISCARD_MS).unref();
+          req.once('close', () => clearTimeout(giveUp));
+        }
+        if (size > MAX_DISCARD) req.destroy();
       });
       req.on('end', () => {
+        if (size > MAX_BODY) return;
         if (!chunks.length) return resolve({});
         try {
           resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
@@ -723,7 +734,9 @@ export function createApp(opts: AppOptions) {
       if (project && e.projectId && e.projectId !== project) return;
       if (principal && e.projectId && !accessibleProjectIds(db, principal)!.has(e.projectId))
         return;
-      res.write(`id: ${e.seq}\nevent: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
+      // The greeting has no id: it would reset the reader's Last-Event-ID to 0.
+      const id = e.seq ? `id: ${e.seq}\n` : '';
+      res.write(`${id}event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
     };
     res.write(`retry: 2000\n`);
     write({
@@ -801,7 +814,7 @@ export function createApp(opts: AppOptions) {
 
   async function handle(req: IncomingMessage, res: ServerResponse) {
     // DNS-rebinding protection: only loopback Host headers are served.
-    const host = (req.headers.host ?? '').replace(/:\d+$/, '');
+    const host = (req.headers.host ?? '').replace(/:\d+$/, '').toLowerCase();
     if (!allowedHosts.has(host)) {
       return sendJson(res, 403, {
         error: { code: 'forbidden_origin', message: 'Host header not allowed' },

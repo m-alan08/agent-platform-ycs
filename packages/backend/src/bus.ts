@@ -22,7 +22,9 @@ export class EventBus {
     for (const l of this.listeners) l(e);
   }
 
+  /** Events after `seq`. A number this process never handed out is from before a restart: all. */
   since(seq: number): StreamEvent[] {
+    if (seq > this.seq) return [...this.buffer];
     return this.buffer.filter((e) => e.seq > seq);
   }
 

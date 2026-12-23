@@ -185,6 +185,7 @@ export function sanitize(db: Db, p: Principal, data: unknown): unknown {
 /** Brute-force damping: too many failed credentials from one address → 429 for a while. */
 export class FailureLimiter {
   private readonly hits = new Map<string, { n: number; until: number }>();
+  private sweepAt = 0;
   constructor(
     private readonly max = 20,
     private readonly windowMs = 10 * 60_000,
@@ -195,8 +196,16 @@ export class FailureLimiter {
   }
   fail(ip: string, now = Date.now()) {
     const h = this.hits.get(ip);
-    if (!h || h.until <= now) this.hits.set(ip, { n: 1, until: now + this.windowMs });
-    else h.n++;
+    if (h && h.until > now) return void h.n++;
+    // At most one sweep per window: addresses are not kept forever.
+    if (now >= this.sweepAt) {
+      for (const [k, x] of this.hits) if (x.until <= now) this.hits.delete(k);
+      this.sweepAt = now + this.windowMs;
+    }
+    this.hits.set(ip, { n: 1, until: now + this.windowMs });
+  }
+  get size() {
+    return this.hits.size;
   }
 }
 
