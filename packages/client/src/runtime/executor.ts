@@ -151,9 +151,18 @@ export function outputSchema(review: boolean | undefined, strict: boolean, plan?
 
 /**
  * Text by other participants, inside the block that marks it as data. A closing tag written in the
- * text itself would end the block early and let what follows pass for the worker's own rules.
+ * text itself would end the block early and let what follows pass for the worker's own rules. A
+ * model reads tags loosely, so this does too: anything that looks like one counts, with attributes,
+ * without its ">", or with spaces or invisible characters in it.
  */
-const CLOSING = /<(?=\s*\/\s*(?:task-text|project-context|prior-attempts|diff-under-review)\s*>)/gi;
+const UNSEEN = String.raw`[\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]*`;
+const TAGS = ['task-text', 'project-context', 'prior-attempts', 'diff-under-review'].map((t) =>
+  [...t].map((c) => (c === '-' ? String.raw`\p{Pd}` : c)).join(UNSEEN),
+);
+const CLOSING = new RegExp(
+  `<(?=${UNSEEN}/${UNSEEN}(?:${TAGS.join('|')})(?![\\p{L}\\p{N}_-]))`,
+  'giu',
+);
 const block = (tag: string, text: string) => [
   `<${tag}>`,
   text.replace(CLOSING, '&lt;'),
