@@ -181,6 +181,28 @@ describe('database lock under contention (staged interleavings, one process)', (
     expect(() => lockDatabase(db)).toThrow(new RegExp(`in use by backend PID ${process.ppid}`));
   });
 
+  /** As Linux often does it: the new file gets the inode number of the deleted one. */
+  const replaceWithReusedInode = (db: string, pid: number) => {
+    const { ino } = statSync(`${db}.lock`);
+    writeFileSync(`${db}.lock`, JSON.stringify({ pid }));
+    expect(statSync(`${db}.lock`).ino).toBe(ino);
+  };
+
+  it("a replacement lock that reuses the old one's inode number is not the old one", () => {
+    const db = setupLock();
+    writeFileSync(`${db}.lock`, JSON.stringify({ pid: DEAD }));
+    expect(() =>
+      lockDatabase(db, { beforeBreak: () => replaceWithReusedInode(db, process.ppid) }),
+    ).toThrow(/being locked by another process/);
+    expect(holder(db)).toBe(process.ppid);
+    rmSync(`${db}.lock`);
+
+    const release = lockDatabase(db);
+    replaceWithReusedInode(db, process.ppid);
+    release();
+    expect(holder(db)).toBe(process.ppid);
+  });
+
   it('a stale lock released by its breaker just before we break it: we take it cleanly', () => {
     const db = setupLock();
     writeFileSync(`${db}.lock`, JSON.stringify({ pid: DEAD }));

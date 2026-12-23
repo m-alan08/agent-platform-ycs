@@ -155,7 +155,7 @@ commands and further restores refuse to open the database:
 pnpm --filter @ycs/backend backup recover    # puts the previous database back; sets anything else aside as .interrupted-<time>
 ```
 
-`recover` identifies every file by its inode, recorded before anything moved. It refuses, moving
+`recover` identifies every file by its inode and creation time, recorded before anything moved. It refuses, moving
 nothing, when any original is missing, when a kept or temporary file was replaced, or when a file
 beside the database belongs to neither the original nor the rebuilt copy (it never pairs files of
 different databases); resolve that by hand. Run it with the same `YCS_DB` spelling the restore

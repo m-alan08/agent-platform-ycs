@@ -142,14 +142,20 @@ export interface RestoreOptions {
   onStep?: (step: RestoreStep) => void;
 }
 
-/** A file's identity on disk: renames keep it, so recovery can tell which file is which. */
+/**
+ * A file's identity on disk: renames keep it, so recovery can tell which file is which. The inode
+ * number is not enough: Linux gives a deleted file's number to the next file created. `born` is the
+ * creation time in nanoseconds, or on a file system that records none, the modification time (no
+ * file of an interrupted restore is written to before recovery).
+ */
 interface FileId {
   dev: number;
   ino: number;
+  born: string;
 }
 
 interface RestoreIntent {
-  version: 2;
+  version: 3;
   dbPath: string;
   tmp: string;
   kept: string;
@@ -191,15 +197,19 @@ const sameCounts = (a: Record<string, number>, b: Record<string, number>) =>
 
 function fileId(p: string): FileId | null {
   try {
-    const st = lstatSync(p);
-    return { dev: st.dev, ino: st.ino };
+    const st = lstatSync(p, { bigint: true });
+    return {
+      dev: Number(st.dev),
+      ino: Number(st.ino),
+      born: String(st.birthtimeNs || st.mtimeNs),
+    };
   } catch {
     return null;
   }
 }
 const isFile = (p: string, id: FileId | undefined) => {
   const x = fileId(p);
-  return !!x && !!id && x.dev === id.dev && x.ino === id.ino;
+  return !!x && !!id && x.dev === id.dev && x.ino === id.ino && x.born === id.born;
 };
 
 /** Same file on disk (symlinks, hard links and case-insensitive names included). */
@@ -318,7 +328,7 @@ export function restoreBackup(dbPath: string, backup: string, opts: RestoreOptio
     const originals: Partial<Record<Member, FileId>> = {};
     for (const m of members) originals[m] = fileId(dbPath + m)!;
     const intent: RestoreIntent = {
-      version: 2,
+      version: 3,
       dbPath,
       tmp,
       kept,
@@ -381,7 +391,8 @@ const validId = (x: unknown): x is FileId =>
   !!x &&
   Number.isSafeInteger((x as FileId).dev) &&
   Number.isSafeInteger((x as FileId).ino) &&
-  (x as FileId).ino > 0;
+  (x as FileId).ino > 0 &&
+  /^[1-9][0-9]*$/.test((x as FileId).born);
 
 function readIntent(dbPath: string): RestoreIntent {
   const path = restoreIntentPath(dbPath);
@@ -392,7 +403,7 @@ function readIntent(dbPath: string): RestoreIntent {
     throw new Error(`cannot read ${path} (${(e as Error).message}); recover by hand`);
   }
   const valid =
-    it?.version === 2 &&
+    it?.version === 3 &&
     it.dbPath === dbPath &&
     it.tmp === `${dbPath}.restoring` &&
     typeof it.kept === 'string' &&
@@ -408,12 +419,12 @@ function readIntent(dbPath: string): RestoreIntent {
 
 /**
  * Put the previous database back after an interrupted restore. Every file is identified by its
- * inode, recorded before anything moved: each original must be found exactly once, at the
- * database path or at its kept path, and nothing else may sit at either. The database path may
- * otherwise hold only the rebuilt copy, and only once every original was moved. Any other file set
- * cannot come from this restore (someone moved, replaced or deleted a file): recovery then refuses
- * and moves nothing, so files of different databases are never paired. The rebuilt copy is set
- * aside as `.interrupted-<time>`, never deleted.
+ * inode and creation time, recorded before anything moved: each original must be found exactly
+ * once, at the database path or at its kept path, and nothing else may sit at either. The database
+ * path may otherwise hold only the rebuilt copy, and only once every original was moved. Any other
+ * file set cannot come from this restore (someone moved, replaced or deleted a file): recovery
+ * then refuses and moves nothing, so files of different databases are never paired. The rebuilt
+ * copy is set aside as `.interrupted-<time>`, never deleted.
  */
 function rollBack(it: RestoreIntent) {
   const { dbPath, kept, members, tmp, originals, snapshot } = it;

@@ -395,7 +395,7 @@ describe('restore keeps every committed row and never pairs files of different d
         if (existsSync(at)) seen.push(`${s}:${JSON.parse(readFileSync(at, 'utf8')).version}`);
       },
     });
-    expect(seen).toEqual(['intent:2', 'moved:2', 'swapped:2']);
+    expect(seen).toEqual(['intent:3', 'moved:3', 'swapped:3']);
   });
 
   it('a crash while rebuilding the copy changes nothing; the next restore proceeds', () => {
@@ -587,6 +587,23 @@ describe('restore keeps every committed row and never pairs files of different d
       rmSync(dir, { recursive: true, force: true });
     }
     dir = '';
+  });
+
+  it("refuses a replacement that got the original's inode number, as Linux often gives it", () => {
+    setup();
+    const db = join(dir, 'ycs.sqlite');
+    crashed(db, 2, 'o');
+    const it = crashAt(db, goodBackup(join(dir, 'g.sqlite')), 'moved');
+    const other = join(dir, 'other.sqlite');
+    crashed(other, 1, 'x');
+    rmSync(it.kept);
+    copyFileSync(other, it.kept);
+    // Whatever number this system gave the new file, make it the one the intent recorded.
+    const at = restoreIntentPath(db);
+    const intent = JSON.parse(readFileSync(at, 'utf8'));
+    intent.originals[''].ino = statSync(it.kept).ino;
+    writeFileSync(at, JSON.stringify(intent));
+    refusesUnchanged(db);
   });
 
   it('refuses when an original side file was put back next to the rebuilt copy', () => {

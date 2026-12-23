@@ -139,8 +139,12 @@ export interface LockHooks {
  * The lock file appears atomically with its content (written to a private temporary file, then
  * hard-linked into place, which fails if a lock exists), so no reader ever sees it empty. A stale
  * lock is broken by renaming it away and checking that the renamed file is the very one judged
- * stale (same inode); if another process replaced it meanwhile, its lock is put back and this
- * attempt fails as contended instead of taking the lock too.
+ * stale; if another process replaced it meanwhile, its lock is put back and this attempt fails as
+ * contended instead of taking the lock too.
+ *
+ * "The very one" means the same content, which carries a random token, as well as the same inode
+ * and modification time. The inode alone is not an identity: Linux gives a deleted file's number
+ * to the next file created, so another process's new lock can have the old one's inode.
  */
 export function lockDatabase(dbPath: string, hooks: LockHooks = {}): () => void {
   if (dbPath === ':memory:') return () => {};
@@ -152,22 +156,26 @@ export function lockDatabase(dbPath: string, hooks: LockHooks = {}): () => void 
     new Error(`database ${dbPath} is being locked by another process; try again`);
   for (let attempt = 0; attempt < 3; attempt++) {
     const tmp = unique();
+    const content = JSON.stringify({
+      pid: process.pid,
+      startedAt: new Date().toISOString(),
+      token: randomBytes(16).toString('hex'),
+    });
     const fd = openSync(tmp, 'wx', 0o600);
     try {
-      writeSync(fd, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }));
+      writeSync(fd, content);
       fsyncSync(fd);
     } finally {
       closeSync(fd);
     }
     try {
       linkSync(tmp, lock);
-      const mine = statSync(lock).ino;
       let released = false;
       return () => {
         if (released) return;
         released = true;
         try {
-          if (statSync(lock).ino === mine) unlinkSync(lock);
+          if (readFileSync(lock, 'utf8') === content) unlinkSync(lock);
         } catch {
           /* already gone */
         }
@@ -206,7 +214,8 @@ export function lockDatabase(dbPath: string, hooks: LockHooks = {}): () => void 
     } catch {
       continue; // gone meanwhile: try again
     }
-    if (statSync(aside).ino !== ino) {
+    const taken = statSync(aside);
+    if (taken.ino !== ino || taken.mtimeMs !== mtimeMs || readFileSync(aside, 'utf8') !== text) {
       // Another process took the lock after we judged it stale: give it back, do not take it.
       try {
         linkSync(aside, lock);
