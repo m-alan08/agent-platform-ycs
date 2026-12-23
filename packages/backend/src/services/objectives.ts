@@ -38,6 +38,8 @@ import {
   resolveProject,
 } from '@ycs/storage';
 import {
+  cancelHold,
+  commitProblem,
   fixRounds,
   getAutonomyPolicy,
   lastImplementRun,
@@ -336,6 +338,24 @@ function acceptPlan(ctx: Ctx, o0: Objective, run: Run): Objective {
   return o;
 }
 
+/**
+ * Why a task whose dependency is reviewed does not start by itself, or null: the dependency's work
+ * was cancelled and its owner has not decided since, or its commit is not finished work that
+ * passed the policy's test.
+ */
+function dependencyProblem(ctx: Ctx, o: Objective, taskId: string): string | null {
+  const held = cancelHold(ctx, taskId);
+  if (held) {
+    const dep = o.tasks.find((t) => t.taskId === taskId)!;
+    const branch = lastImplementRun(ctx, taskId, dep.assignee.id)?.result?.workspace?.branch;
+    return `run ${held.run} of the task it depends on was cancelled${branch ? ` (that task's reviewed work is on \`${branch}\`)` : ''}`;
+  }
+  const p = getAutonomyPolicy(ctx, o.tasks.find((t) => t.taskId === taskId)!.assignee.id);
+  return p
+    ? commitProblem(ctx, p, taskId, verificationFor(ctx, getTaskRecord(ctx, taskId)).latestCommit)
+    : null; // reported when the run is requested
+}
+
 function startTaskRun(ctx: Ctx, o: Objective, e: ObjectiveTask): string | null {
   const p = getAutonomyPolicy(ctx, e.assignee.id);
   if (!p?.enabled) return `the autonomy policy of ${e.assignee.id} is no longer enabled`;
@@ -383,12 +403,18 @@ export function advanceObjective(ctx: Ctx, id: string): Objective {
     );
     let inFlight = o.tasks.filter((e) => openRunCount(ctx, e.taskId) > 0).length;
     let started = 0;
+    const waiting: string[] = [];
     for (const e of o.tasks) {
       if (inFlight >= o.limits.maxConcurrentRuns) break;
       const t = tasks.get(e.taskId)!;
       if (!['assigned', 'unassigned'].includes(t.state)) continue;
       if (ctx.db.get('SELECT 1 AS x FROM runs WHERE task_id = ? LIMIT 1', e.taskId)) continue;
       if (e.dependsOn && !reviewed(ctx, tasks.get(e.dependsOn)!)) continue;
+      const wait = e.dependsOn ? dependencyProblem(ctx, o, e.dependsOn) : null;
+      if (wait) {
+        waiting.push(`${t.title} (\`${e.taskId}\`): ${wait}`);
+        continue;
+      }
       const problem = startTaskRun(ctx, o, e);
       if (problem) return stop(ctx, o, 'blocked', problem);
       inFlight++;
@@ -405,7 +431,7 @@ export function advanceObjective(ctx: Ctx, id: string): Objective {
           ctx,
           o,
           'Progress',
-          `${done.length} of ${o.tasks.length} task(s) independently reviewed. Just now: ${fresh.map((e) => tasks.get(e.taskId)!.title).join('; ')}.`,
+          `${done.length} of ${o.tasks.length} task(s) independently reviewed. Just now: ${fresh.map((e) => tasks.get(e.taskId)!.title).join('; ')}.${waiting.length ? `\n\nNot started, because it needs your decision:\n${waiting.map((w) => `- ${w}`).join('\n')}\n\nTo continue, start a run of that task yourself, based on that branch if there is one.` : ''}`,
         );
     }
     const approved = o.tasks.filter((e) =>
@@ -422,6 +448,14 @@ export function advanceObjective(ctx: Ctx, id: string): Objective {
     }
     if (done.length === o.tasks.length) {
       if (o.status !== 'ready_for_approval') {
+        // "Implemented and tested" is said of every task, so it must be known of every task.
+        const unproven = o.tasks.flatMap((e) => {
+          const p = getAutonomyPolicy(ctx, e.assignee.id);
+          const { latestCommit } = verificationFor(ctx, tasks.get(e.taskId)!);
+          const why = p && commitProblem(ctx, p, e.taskId, latestCommit);
+          return why ? [`${tasks.get(e.taskId)!.title}: ${why}`] : [];
+        });
+        if (unproven.length) return stop(ctx, o, 'blocked', unproven.join('; '));
         o = save(ctx, { ...o, status: 'ready_for_approval' });
         tell(
           ctx,
@@ -437,7 +471,8 @@ export function advanceObjective(ctx: Ctx, id: string): Objective {
       }
       return o;
     }
-    if (!inFlight && !started) {
+    // The owner can still start what waits for them, until the deadline.
+    if (!inFlight && !started && !waiting.length) {
       const stuck = o.tasks
         .filter((e) => tasks.get(e.taskId)!.state === 'blocked')
         .map((e) => `${tasks.get(e.taskId)!.title} (${tasks.get(e.taskId)!.state})`);

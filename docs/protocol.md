@@ -161,7 +161,28 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   result sent again has no further effect. When the newer commit was made outside the loop and
   nobody was asked to review it, the owner is told once. Cancelling one of several open reviews
   leaves the task in review. While an implement run that may replace the commit is open, a verdict
-  waits for it, and takes effect if that run is cancelled.
+  waits for it. If that run is cancelled, an approval takes effect; requested changes and comments go
+  to the owner.
+- **A cancellation is final until the owner decides.** After anyone cancels a run of a task, no
+  standing policy starts another run of that task: a further request waits as `awaiting_approval`,
+  the review loop stops with "Needs you" instead of asking for a fix, and objective tasks that
+  depend on it wait. It counts from the request, also when the worker still reports success. The
+  owner starting, approving or resuming a run of the task lifts it (allowing a review run does not
+  allow an implement run); so does, for `task` runs, a run policy set afterwards. Cancelling a
+  running run adds a `cancel requested` entry with its author to the run's `history`. A cancellation
+  pending when managed runs are switched off ends the run instead of pausing it. Other, independent
+  tasks of an objective still start.
+- **Only the policy's test counts.** The loop goes on, and work is reported as ready, only for a
+  commit whose run asked for and passed the policy's own test. Any other allowlisted test, or a
+  commit no run of the loop made, stops for the owner.
+- **Unfinished work is not reviewed.** An implement run whose `output.outcome` is `blocked`,
+  `declined` or missing keeps its commit and test as evidence and stops for the owner. An approval
+  from a review run that was not completed is recorded as a `comment`.
+- **Reviewers get the task's description**, whole and framed as untrusted data, in the prompt of a
+  review run; the review request points to it.
+- **Provider schemas** for structured output are generated from `RunOutput` and `ObjectivePlan`
+  (`@ycs/protocol/provider-output`, a new entry point). They now refuse what the protocol refuses:
+  globs, absolute paths and `..` in paths, and blank titles. The contracts themselves are unchanged.
 - **One verdict per review run.** `POST /reviews/:id/results` with `via: "worker"` returns the
   verdict a worker already delivered for that review instead of adding another, and is refused
   (`validation_error`) once its run was cancelled or ended without one. No schema change.

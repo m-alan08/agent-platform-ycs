@@ -313,6 +313,84 @@ describe('objectives (1.9.0)', () => {
     expect(await implementing()).toHaveLength(2);
   }, 60_000);
 
+  it('a dependent of a task whose run was cancelled waits for the owner', async () => {
+    const x = await setup();
+    const obj = await x.create();
+    await x.work(
+      x.rev.id,
+      x.plan([
+        x.task({ key: 'a', scope: ['src/math.js'] }),
+        x.task({ key: 'b', dependsOn: ['a'], scope: ['src/b.js'] }),
+      ]),
+    );
+    await x.work(x.claude.id, { ok: { writeFile: { path: 'src/math.js', content: FIXED } } });
+    const implementing = async () => (await x.runs()).filter((r) => r.mode === 'implement');
+    const [first] = await implementing();
+    const implement = (taskId: string, baseRef?: string) =>
+      x.client.createRun({
+        ...{ as: x.human, taskId, agent: x.claude, mode: 'implement' },
+        workspace: { repository: REPO, scope: ['src/'], test: 'unit', baseRef },
+      } as never);
+    await x.client.updateTask(first!.taskId, { as: x.human, state: 'in_progress' });
+    const extra = await implement(first!.taskId);
+    await x.client.cancelRun(extra.id, { as: x.human });
+    // The approval still counts for task a, but does not set the agents to work on task b.
+    await x.work(x.rev.id, x.approve);
+    expect((await x.client.getTask(first!.taskId)).task.state).toBe('completed');
+    expect((await implementing()).filter((r) => r.status === 'queued')).toEqual([]);
+    const { objective } = await x.client.getObjective(obj.id);
+    expect(objective.status).toBe('running');
+    const told = (await x.ownerMessages()).filter((m) => m.subject?.startsWith('Progress'));
+    expect(told).toHaveLength(1);
+    expect(told[0]!.body).toContain(extra.id);
+    // The owner starts it: the objective goes on.
+    const b = objective.tasks.find((t) => t.key === 'b')!;
+    const branch = (await x.client.getRun(first!.id)).result!.workspace!.branch!;
+    expect(told[0]!.body).toContain(branch);
+    expect((await implement(b.taskId, branch)).status).toBe('queued');
+    await x.work(x.claude.id, { ok: { writeFile: { path: 'src/b.js', content: FIXED } } });
+    await x.work(x.rev.id, x.approve);
+    expect((await x.client.getObjective(obj.id)).objective.status).toBe('ready_for_approval');
+  }, 60_000);
+
+  for (const outcome of ['blocked', 'declined'] as const)
+    it(`work reported as ${outcome} starts no dependent task, whatever is said about it later`, async () => {
+      const x = await setup();
+      const obj = await x.create();
+      await x.work(
+        x.rev.id,
+        x.plan([
+          x.task({ key: 'a', scope: ['src/math.js'] }),
+          x.task({ key: 'b', dependsOn: ['a'], scope: ['src/b.js'] }),
+          x.task({ key: 'c', scope: ['src/c.js'] }), // keeps the objective running
+        ]),
+      );
+      const partial = { path: 'src/math.js', content: FIXED };
+      await x.work(x.claude.id, { ok: { writeFile: partial, outcome, summary: 'Half done.' } });
+      const implementing = async () => (await x.runs()).filter((r) => r.mode === 'implement');
+      const done = (await implementing()).find((r) => r.status === 'succeeded')!;
+      const { commit, test } = done.result!.workspace!;
+      expect(test).toMatchObject({ name: 'unit', exitCode: 0 });
+      expect((await x.client.getTask(done.taskId)).reviews).toEqual([]);
+      const { objective } = await x.client.getObjective(obj.id);
+      expect(objective.status).toBe('running');
+      const as = x.claude;
+      const review = await x.client.createReview({
+        ...{ project: P, as, taskId: done.taskId, reviewer: x.rev, repository: REPO },
+        ...{ commit: commit!, requirements: 'r' },
+      });
+      await x.client.submitReviewResult(review.id, {
+        ...{ as: x.rev, verdict: 'approve', summary: 'fine', findings: [] },
+      });
+      expect((await x.client.getTask(done.taskId)).task.state).toBe('blocked');
+      // Not even when the implementer then calls the task completed itself.
+      for (const state of ['in_progress', 'completed'] as const)
+        await x.client.updateTask(done.taskId, { as, state });
+      await x.work(x.claude.id, { ok: { writeFile: { path: 'src/c.js', content: FIXED } } });
+      const b = objective.tasks.find((t) => t.key === 'b')!;
+      expect((await implementing()).filter((r) => r.taskId === b.taskId)).toEqual([]);
+    }, 60_000);
+
   it('a dependency in another repository keeps the order, not the branch', async () => {
     const x = await setup();
     const site = join(dir, 'site');
