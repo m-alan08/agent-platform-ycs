@@ -1,0 +1,408 @@
+/**
+ * A GitHub to test against: the sign-in pages and the few REST endpoints the platform uses, with
+ * the documented shapes, paging and refusals (REST 2026-03-10). People, repositories and
+ * permissions can be changed at any time. Nothing here reaches the network.
+ */
+import { createHash, createPublicKey, generateKeyPairSync, randomBytes, verify } from 'node:crypto';
+import { type IncomingMessage, type ServerResponse, createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import type { SignInResponse } from '@ycs/protocol';
+
+export type FakeRole = 'admin' | 'maintain' | 'push' | 'triage' | 'pull';
+export interface FakeAccount {
+  id: number;
+  login: string;
+  name: string | null;
+}
+export interface FakeRepo {
+  id: number;
+  name: string;
+  owner: FakeAccount;
+  private: boolean;
+  /** Whether the GitHub App may look at it. */
+  installed: boolean;
+  /** Account id → role. */
+  people: Map<number, FakeRole>;
+}
+interface Installation {
+  id: number;
+  account: FakeAccount;
+  suspended: boolean;
+}
+/** An HTTP status to answer with, or `drop` to hang up without one. */
+export type FakeFailure = number | 'drop';
+
+const rights = (role: FakeRole | undefined) => ({
+  admin: role === 'admin',
+  maintain: role === 'admin' || role === 'maintain',
+  push: role === 'admin' || role === 'maintain' || role === 'push',
+  triage: !!role && role !== 'pull',
+  pull: !!role,
+});
+const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+
+export class FakeGithub {
+  readonly app = {
+    appId: '4711',
+    slug: 'agentycs-test',
+    clientId: 'Iv1.fake',
+    clientSecret: 'fake-client-secret-value',
+    privateKey: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+  };
+  /** Who is signed in to GitHub in a browser that does not say (see `signIn`). */
+  browser: FakeAccount | null = null;
+  /** Whether people press "Cancel" on the authorization page. */
+  cancels = false;
+  /** Lets a request fail, or wait for a promise: `fail = (what) => (what.includes('/collaborators') ? 500 : undefined)`. */
+  fail: (what: string) => FakeFailure | undefined | Promise<undefined> = () => undefined;
+  /** Answers the collaborator list as if it were empty or cut off, for as long as it is set. */
+  collaboratorsShown: number | null = null;
+  /** Every request so far, as "GET /path". */
+  readonly requests: string[] = [];
+  /** Every secret handed out, to check that none is stored or logged. */
+  readonly secrets: string[] = [];
+
+  private nextId = 1000;
+  private origin = '';
+  private readonly accounts: FakeAccount[] = [];
+  private readonly repos: FakeRepo[] = [];
+  private readonly oldNames = new Map<string, FakeRepo>();
+  private readonly installations: Installation[] = [];
+  private readonly codes = new Map<
+    string,
+    { person: FakeAccount; challenge: string; redirectUri: string }
+  >();
+  private readonly userTokens = new Map<string, FakeAccount>();
+  private readonly appTokens = new Map<string, { installation: Installation; repos: number[] }>();
+  private readonly server = createServer((req, res) => void this.answer(req, res));
+
+  async start(): Promise<this> {
+    await new Promise<void>((r) => this.server.listen(0, '127.0.0.1', r));
+    this.origin = `http://127.0.0.1:${(this.server.address() as AddressInfo).port}`;
+    return this;
+  }
+  close(): Promise<void> {
+    return new Promise((r) => {
+      this.server.close(() => r());
+      this.server.closeAllConnections();
+    });
+  }
+  get url() {
+    return this.origin;
+  }
+  /** Options for `createApp` (and `startServer`) that make this the GitHub people sign in with. */
+  options(dashboardUrl = 'http://localhost:3317') {
+    return {
+      auth: 'required' as const,
+      github: { ...this.app, webUrl: this.origin, apiUrl: `${this.origin}/api` },
+      dashboardUrl,
+    };
+  }
+
+  // --- the world
+
+  /** A person or an organization; the same login gives the same account. */
+  account(login: string, name: string | null = null): FakeAccount {
+    let a = this.accounts.find((x) => x.login === login);
+    if (!a) this.accounts.push((a = { id: this.nextId++, login, name }));
+    return a;
+  }
+  /** A repository "owner/name" the app is installed on. A person who owns one is its admin. */
+  repo(
+    fullName: string,
+    people: Record<string, FakeRole> = {},
+    o: { private?: boolean; installed?: boolean } = {},
+  ): FakeRepo {
+    const [owner, name] = fullName.split('/') as [string, string];
+    const repo: FakeRepo = {
+      id: this.nextId++,
+      name,
+      owner: this.account(owner),
+      private: o.private ?? true,
+      installed: o.installed ?? true,
+      people: new Map(),
+    };
+    for (const [login, role] of Object.entries(people)) this.allow(repo, login, role);
+    this.repos.push(repo);
+    if (repo.installed) this.install(repo.owner);
+    return repo;
+  }
+  allow(repo: FakeRepo, login: string, role: FakeRole) {
+    repo.people.set(this.account(login).id, role);
+  }
+  remove(repo: FakeRepo, login: string) {
+    repo.people.delete(this.account(login).id);
+  }
+  rename(repo: FakeRepo, name: string) {
+    this.oldNames.set(this.fullName(repo), repo);
+    repo.name = name;
+  }
+  /** The app has to be installed on the new account to go on seeing it. */
+  transfer(repo: FakeRepo, owner: string, o: { installed?: boolean } = {}) {
+    this.oldNames.set(this.fullName(repo), repo);
+    repo.owner = this.account(owner);
+    repo.installed = o.installed ?? true;
+    if (repo.installed) this.install(repo.owner);
+  }
+  install(account: FakeAccount): Installation {
+    let i = this.installations.find((x) => x.account === account);
+    if (!i) this.installations.push((i = { id: this.nextId++, account, suspended: false }));
+    return i;
+  }
+  uninstall(login: string) {
+    const at = this.installations.findIndex((x) => x.account.login === login);
+    if (at >= 0) this.installations.splice(at, 1);
+  }
+
+  // --- HTTP
+
+  private fullName = (r: FakeRepo) => `${r.owner.login}/${r.name}`;
+  private visible = (i: Installation) =>
+    this.repos.filter((r) => r.installed && r.owner === i.account);
+  private secret(prefix: string) {
+    const s = `${prefix}_${randomBytes(24).toString('hex')}`;
+    this.secrets.push(s);
+    return s;
+  }
+  private repoJson = (r: FakeRepo) => ({
+    id: r.id,
+    name: r.name,
+    full_name: this.fullName(r),
+    private: r.private,
+    owner: { id: r.owner.id, login: r.owner.login },
+  });
+
+  private async answer(req: IncomingMessage, res: ServerResponse) {
+    const url = new URL(req.url ?? '/', this.origin);
+    const what = `${req.method} ${url.pathname}`;
+    this.requests.push(what);
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    const failure = await this.fail(what);
+    if (failure === 'drop') return void req.socket.destroy();
+    const send = (status: number, body: unknown, headers: Record<string, string> = {}) => {
+      res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
+      res.end(JSON.stringify(body));
+    };
+    if (failure) return send(failure, { message: 'made to fail' });
+    const refuse = (status: number, message: string) => send(status, { message });
+    const body = chunks.length
+      ? (JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>)
+      : {};
+    /** One page, with the Link header GitHub sends while there are more. */
+    const page = <T>(items: T[], wrap: (page: T[]) => unknown) => {
+      const size = Math.min(Number(url.searchParams.get('per_page') ?? 30), 100);
+      const n = Number(url.searchParams.get('page') ?? 1);
+      const next = new URL(url);
+      next.searchParams.set('page', String(n + 1));
+      send(200, wrap(items.slice((n - 1) * size, n * size)), {
+        ...(n * size < items.length ? { Link: `<${next}>; rel="next"` } : {}),
+      });
+    };
+
+    if (url.pathname === '/login/oauth/authorize') return this.authorize(req, res, url);
+    if (what === 'POST /login/oauth/access_token') return send(200, this.exchange(body));
+    if (!url.pathname.startsWith('/api/')) return refuse(404, 'Not Found');
+    const path = url.pathname.slice('/api'.length);
+    const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1] ?? '';
+
+    // As the app itself.
+    const mint = /^\/app\/installations\/(\d+)\/access_tokens$/.exec(path);
+    const find = /^\/repos\/([^/]+\/[^/]+)\/installation$/.exec(path);
+    if (mint || find) {
+      if (!this.isApp(bearer)) return refuse(401, 'A JSON web token could not be decoded');
+      if (find) {
+        const name = decodeURIComponent(find[1]!);
+        const moved = this.oldNames.get(name);
+        if (moved)
+          return send(
+            301,
+            { message: 'Moved Permanently' },
+            { Location: `${this.origin}/api/repos/${this.fullName(moved)}/installation` },
+          );
+        const repo = this.repos.find((r) => this.fullName(r) === name);
+        const at = this.installations.find((i) => repo && this.visible(i).includes(repo));
+        return at ? send(200, { id: at.id }) : refuse(404, 'Not Found');
+      }
+      const installation = this.installations.find((i) => i.id === Number(mint![1]));
+      if (!installation) return refuse(404, 'Not Found');
+      if (installation.suspended) return refuse(403, 'This installation has been suspended');
+      const may = this.visible(installation).map((r) => r.id);
+      const wanted = (body.repository_ids as number[] | undefined) ?? may;
+      if (!wanted.every((id) => may.includes(id)))
+        return refuse(422, 'There is at least one repository that does not exist');
+      const token = this.secret('ghs');
+      this.appTokens.set(token, { installation, repos: wanted });
+      return send(201, { token, expires_at: new Date(Date.now() + 3_600_000).toISOString() });
+    }
+
+    // As a person who is signing in.
+    const person = this.userTokens.get(bearer);
+    if (path === '/user' || path.startsWith('/user/')) {
+      if (!person) return refuse(401, 'Bad credentials');
+      if (path === '/user') return send(200, person);
+      const mine = (i: Installation) => this.visible(i).filter((r) => r.people.has(person.id));
+      if (path === '/user/installations')
+        return page(
+          this.installations.filter((i) => mine(i).length),
+          (x) => ({
+            total_count: x.length,
+            installations: x.map((i) => ({
+              id: i.id,
+              account: i.account,
+              suspended_at: i.suspended ? new Date().toISOString() : null,
+            })),
+          }),
+        );
+      const at = /^\/user\/installations\/(\d+)\/repositories$/.exec(path);
+      const installation = this.installations.find((i) => i.id === Number(at?.[1]));
+      if (!installation) return refuse(404, 'Not Found');
+      return page(mine(installation), (x) => ({
+        total_count: x.length,
+        repositories: x.map((r) => ({
+          ...this.repoJson(r),
+          permissions: rights(r.people.get(person.id)),
+        })),
+      }));
+    }
+
+    // As an installation.
+    const token = this.appTokens.get(bearer);
+    if (!token || !this.installations.includes(token.installation))
+      return refuse(401, 'Bad credentials');
+    const may = this.visible(token.installation).filter((r) => token.repos.includes(r.id));
+    if (path === '/installation/repositories')
+      return page(may, (x) => ({ total_count: may.length, repositories: x.map(this.repoJson) }));
+    const at = /^\/repos\/([^/]+\/[^/]+)\/collaborators(?:\/([^/]+)\/permission)?$/.exec(path);
+    const repo = at && may.find((r) => this.fullName(r) === decodeURIComponent(at[1]!));
+    if (!repo) return refuse(404, 'Not Found');
+    if (!at[2]) {
+      const all = [...repo.people].slice(0, this.collaboratorsShown ?? undefined);
+      return page(all, (x) =>
+        x.map(([id, role]) => ({
+          id,
+          login: this.accounts.find((a) => a.id === id)!.login,
+          permissions: rights(role),
+          role_name: role,
+        })),
+      );
+    }
+    const asked = this.accounts.find((a) => a.login === decodeURIComponent(at[2]!));
+    if (!asked) return refuse(404, 'Not Found');
+    const r = rights(repo.people.get(asked.id));
+    const read = r.pull || !repo.private;
+    return send(200, {
+      permission: r.admin ? 'admin' : r.push ? 'write' : read ? 'read' : 'none',
+      role_name: repo.people.get(asked.id) ?? 'none',
+      user: asked,
+    });
+  }
+
+  private authorize(req: IncomingMessage, res: ServerResponse, url: URL) {
+    const q = url.searchParams;
+    const login = req.headers['x-fake-user'];
+    const person = login ? this.account(String(login)) : this.browser;
+    const back = new URL(q.get('redirect_uri') ?? 'about:blank');
+    if (q.get('client_id') !== this.app.clientId || q.get('code_challenge_method') !== 'S256')
+      return void res.writeHead(400).end('bad authorization request');
+    if (!person) return void res.writeHead(401).end('nobody is signed in to the fake GitHub');
+    if (this.cancels) back.searchParams.set('error', 'access_denied');
+    else {
+      const code = this.secret('code');
+      this.codes.set(code, {
+        person,
+        challenge: q.get('code_challenge') ?? '',
+        redirectUri: back.href,
+      });
+      back.searchParams.set('code', code);
+    }
+    back.searchParams.set('state', q.get('state') ?? '');
+    res.writeHead(302, { Location: back.href }).end();
+  }
+
+  private exchange(body: Record<string, unknown>) {
+    const code = this.codes.get(String(body.code));
+    this.codes.delete(String(body.code));
+    const challenge = createHash('sha256').update(String(body.code_verifier)).digest('base64url');
+    if (body.client_id !== this.app.clientId || body.client_secret !== this.app.clientSecret)
+      return { error: 'incorrect_client_credentials' };
+    if (!code || code.challenge !== challenge || code.redirectUri !== body.redirect_uri)
+      return { error: 'bad_verification_code' };
+    const token = this.secret('ghu');
+    this.userTokens.set(token, code.person);
+    return { access_token: token, token_type: 'bearer', scope: '' };
+  }
+
+  private isApp(jwt: string): boolean {
+    const [head, claims, signature] = jwt.split('.');
+    if (!head || !claims || !signature) return false;
+    const c = JSON.parse(Buffer.from(claims, 'base64url').toString()) as Record<string, unknown>;
+    return (
+      c.iss === this.app.appId &&
+      Number(c.exp) - Number(c.iat) <= 660 &&
+      verify(
+        'RSA-SHA256',
+        Buffer.from(`${head}.${claims}`),
+        createPublicKey(publicKey.export({ type: 'spki', format: 'pem' })),
+        Buffer.from(signature, 'base64url'),
+      )
+    );
+  }
+}
+
+export const startFakeGithub = () => new FakeGithub().start();
+
+/** A browser with cookies that does not follow redirects by itself. */
+export class Browser {
+  private readonly jar = new Map<string, string>();
+  constructor(
+    /** Who is signed in to GitHub in it. */
+    readonly login: string,
+  ) {}
+  get cookie() {
+    return [...this.jar].map(([k, v]) => `${k}=${v}`).join('; ');
+  }
+  async open(url: string, init: RequestInit = {}): Promise<Response> {
+    const res = await fetch(url, {
+      ...init,
+      redirect: 'manual',
+      headers: { ...init.headers, 'x-fake-user': this.login, Cookie: this.cookie },
+    });
+    for (const c of res.headers.getSetCookie()) {
+      const [, name, value] = /^([^=]+)=([^;]*)/.exec(c)!;
+      if (/max-age=0/i.test(c)) this.jar.delete(name!);
+      else this.jar.set(name!, value!);
+    }
+    return res;
+  }
+  /** Follow redirects from `url` until a page, or an address `stop` accepts. */
+  async follow(url: string, stop: (url: string) => boolean = () => false) {
+    for (let at = url; ;) {
+      if (stop(at)) return { url: at, res: null };
+      const res = await this.open(at);
+      const next = res.headers.get('location');
+      if (res.status < 300 || res.status > 399 || !next) return { url: at, res };
+      at = new URL(next, at).href;
+    }
+  }
+}
+
+/**
+ * A person signs in with GitHub in a new browser, as far as the dashboard. `server` is the origin
+ * (no /v1). `cookie` holds the web session on the server's own pages; `signIn.token` is the
+ * dashboard credential, null for somebody without an organization.
+ */
+export async function signIn(server: string, login: string, workspaceId?: string) {
+  const browser = new Browser(login);
+  const end = await browser.follow(`${server}/auth/github/start`, (u) => u.includes('#code='));
+  if (end.res) throw new Error(`sign-in ended at ${end.res.status}: ${await end.res.text()}`);
+  const code = decodeURIComponent(end.url.split('#code=')[1]!);
+  const res = await fetch(`${server}/v1/auth/github/exchange`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code, ...(workspaceId ? { workspaceId } : {}) }),
+  });
+  const { data, error } = (await res.json()) as { data?: SignInResponse; error?: unknown };
+  if (!data) throw new Error(`exchange refused: ${JSON.stringify(error)}`);
+  return { ...data, browser, cookie: browser.cookie, code };
+}

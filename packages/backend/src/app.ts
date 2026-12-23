@@ -329,7 +329,16 @@ export function createApp(opts: AppOptions) {
         const now = ctx.now().toISOString();
         const inv = consumeInvite(db, req.code, now);
         let dev = doc<Developer>(db.get('SELECT doc FROM developers WHERE handle = ?', req.handle));
-        if (dev && db.get('SELECT 1 AS x FROM workspace_members WHERE developer_id = ?', dev.id)) {
+        // Also somebody who signed in with GitHub and is in no organization now (1.11.0): the
+        // invitee would get their account.
+        if (
+          dev &&
+          db.get(
+            `SELECT 1 AS x FROM workspace_members WHERE developer_id = ?1
+             UNION SELECT 1 FROM identities WHERE developer_id = ?1`,
+            dev.id,
+          )
+        ) {
           throw new AppError('conflict', `handle "${req.handle}" is already taken`, 409);
         }
         if (!dev) {

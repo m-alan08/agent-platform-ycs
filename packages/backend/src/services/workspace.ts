@@ -1,5 +1,6 @@
 import {
   type Developer,
+  type GithubLink,
   type Project,
   type Repository,
   CreateProjectRequest,
@@ -31,12 +32,33 @@ export function createProject(
   if (principal?.kind === 'agent') {
     throw forbidden('projects are an explicit human allowlist: agents cannot create them');
   }
+  return ctx.db.tx(() => {
+    if (ctx.db.get('SELECT 1 AS x FROM projects WHERE slug = ?', req.slug))
+      throw conflict(`project "${req.slug}" exists`);
+    const out = insertProject(ctx, req, principal?.workspaceId ?? null);
+    if (principal)
+      grantProject(
+        ctx.db,
+        out.project.id,
+        principal.developerId,
+        principal.developerId,
+        out.project.createdAt,
+      );
+    ctx.emit('project.created', out.project.id, out.project.id);
+    return out;
+  });
+}
+
+/** Store a project whose slug is free. Sharing it, and then telling streams, is up to the caller. */
+export function insertProject(
+  ctx: Ctx,
+  req: ReturnType<typeof CreateProjectRequest.parse>,
+  workspaceId: string | null,
+): { project: Project; repositories: Repository[] } {
   const names = req.repositories.map((r) => r.name);
   const twice = names.find((n, i) => names.indexOf(n) !== i);
   if (twice) throw invalid(`repository "${twice}" is listed twice`);
   return ctx.db.tx(() => {
-    if (ctx.db.get('SELECT 1 AS x FROM projects WHERE slug = ?', req.slug))
-      throw conflict(`project "${req.slug}" exists`);
     const now = iso(ctx);
     const project: Project = {
       schemaVersion: 1,
@@ -47,22 +69,14 @@ export function createProject(
       createdAt: now,
     };
     ctx.db.run(
-      'INSERT INTO projects (id, slug, created_at, doc) VALUES (?, ?, ?, ?)',
+      'INSERT INTO projects (id, slug, created_at, doc, workspace_id) VALUES (?, ?, ?, ?, ?)',
       project.id,
       project.slug,
       now,
       JSON.stringify(project),
+      workspaceId,
     );
-    if (principal) {
-      ctx.db.run(
-        'UPDATE projects SET workspace_id = ? WHERE id = ?',
-        principal.workspaceId,
-        project.id,
-      );
-      grantProject(ctx.db, project.id, principal.developerId, principal.developerId, now);
-    }
     const repositories = req.repositories.map((r) => addRepository(ctx, project.id, r));
-    ctx.emit('project.created', project.id, project.id);
     return { project, repositories };
   });
 }
@@ -91,8 +105,30 @@ export function addRepository(
   return repo;
 }
 
+const GITHUB_COLUMNS = 'github_full_name, github_state, github_checked_at';
+interface GithubColumns {
+  github_full_name: string | null;
+  github_state: GithubLink['state'] | null;
+  github_checked_at: string | null;
+}
+/** (1.11.0) The repository behind a project, and whether access could be confirmed lately. */
+export const githubLinkOf = (r: GithubColumns): { github?: GithubLink } =>
+  r.github_full_name && r.github_state && r.github_checked_at
+    ? {
+        github: {
+          fullName: r.github_full_name,
+          state: r.github_state,
+          checkedAt: r.github_checked_at,
+        },
+      }
+    : {};
+
 export function listProjects(ctx: Ctx): Project[] {
-  const all = docs<Project>(ctx.db.all('SELECT doc FROM projects ORDER BY created_at ASC'));
+  const all = ctx.db
+    .all<{ doc: string } & GithubColumns>(
+      `SELECT doc, ${GITHUB_COLUMNS} FROM projects ORDER BY created_at ASC`,
+    )
+    .map((r) => ({ ...(JSON.parse(r.doc) as Project), ...githubLinkOf(r) }));
   const ids = accessibleProjectIds(ctx.db);
   return ids ? all.filter((p) => ids.has(p.id)) : all;
 }

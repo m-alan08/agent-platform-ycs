@@ -106,6 +106,24 @@ export function releaseClaimsForTask(ctx: Ctx, taskId: string, reason: string): 
   ctx.emit('task.updated', c.projectId, taskId);
 }
 
+/** (1.11.0) Free the scope held in a project by a person who left it, and by their agents. */
+export function releaseClaimsOf(
+  ctx: Ctx,
+  projectId: string,
+  developerId: string,
+  reason: string,
+): void {
+  const theirs = ctx.db.all<{ task_id: string }>(
+    `SELECT task_id FROM work_claims WHERE project_id = ? AND active = 1
+       AND (owner = 'human:' || ?
+         OR owner IN (SELECT 'agent:' || id FROM agents WHERE developer_id = ?))`,
+    projectId,
+    developerId,
+    developerId,
+  );
+  for (const c of theirs) releaseClaimsForTask(ctx, c.task_id, reason);
+}
+
 function openTasks(ctx: Ctx, projectId: string): Task[] {
   return docs<Task>(
     ctx.db.all(`SELECT doc FROM tasks WHERE project_id = ? AND state IN ${OPEN}`, projectId),
