@@ -356,6 +356,48 @@ describe('restore keeps every committed row and never pairs files of different d
     dir = '';
   });
 
+  it('a crash while writing the intent file changes nothing; the next restore proceeds', () => {
+    // Killed after creating the draft, in the middle of the write, and before the rename.
+    for (const written of [0, 20, Infinity]) {
+      setup();
+      const db = join(dir, 'ycs.sqlite');
+      crashed(db, 2, 'o');
+      const g = goodBackup(join(dir, 'g.sqlite'));
+      const draft = `${restoreIntentPath(db)}.draft`;
+      expect(() =>
+        restoreBackup(db, g, {
+          onStep: (s) => {
+            if (s === 'draft') throw new SimulatedCrash(s);
+          },
+        }),
+      ).toThrow(SimulatedCrash);
+      writeFileSync(draft, readFileSync(draft, 'utf8').slice(0, written));
+      expect(existsSync(restoreIntentPath(db))).toBe(false);
+      expect(() => recoverInterruptedRestore(db)).toThrow(/no interrupted restore/);
+      new Db(db).close(); // the previous database still opens
+      expect(ids(db)).toEqual(['o0', 'o1']);
+      restoreBackup(db, g);
+      expect(existsSync(draft)).toBe(false);
+      expect(ids(db)).not.toContain('o0');
+      rmSync(dir, { recursive: true, force: true });
+    }
+    dir = '';
+  });
+
+  it('an intent file is complete the moment it exists', () => {
+    setup();
+    const db = join(dir, 'ycs.sqlite');
+    crashed(db, 2, 'o');
+    const seen: string[] = [];
+    restoreBackup(db, goodBackup(join(dir, 'g.sqlite')), {
+      onStep: (s) => {
+        const at = restoreIntentPath(db);
+        if (existsSync(at)) seen.push(`${s}:${JSON.parse(readFileSync(at, 'utf8')).version}`);
+      },
+    });
+    expect(seen).toEqual(['intent:2', 'moved:2', 'swapped:2']);
+  });
+
   it('a crash while rebuilding the copy changes nothing; the next restore proceeds', () => {
     setup();
     const db = join(dir, 'ycs.sqlite');

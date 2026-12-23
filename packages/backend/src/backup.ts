@@ -135,7 +135,7 @@ const MEMBERS = ['', '-wal', '-shm', '-journal'] as const;
 type Member = (typeof MEMBERS)[number];
 
 /** Steps of a restore, for tests that inject failures and crashes. */
-export type RestoreStep = 'snapshot' | 'intent' | 'moved' | 'swapped';
+export type RestoreStep = 'snapshot' | 'draft' | 'intent' | 'moved' | 'swapped';
 /** Thrown by a test hook to leave the files exactly as a crash at that step would. */
 export class SimulatedCrash extends Error {}
 export interface RestoreOptions {
@@ -330,13 +330,19 @@ export function restoreBackup(dbPath: string, backup: string, opts: RestoreOptio
       pid: process.pid,
     };
     const intentPath = restoreIntentPath(dbPath);
-    const fd = openSync(intentPath, 'wx', 0o600);
+    // Published whole, by rename: a crash while writing it leaves only the draft, which nothing
+    // reads, and the database has not been touched yet.
+    const draft = `${intentPath}.draft`;
+    rmSync(draft, { force: true });
+    const fd = openSync(draft, 'wx', 0o600);
     try {
       writeSync(fd, JSON.stringify(intent));
       fsyncSync(fd);
     } finally {
       closeSync(fd);
     }
+    opts.onStep?.('draft');
+    renameSync(draft, intentPath);
     fsyncPath(dirname(dbPath));
 
     try {

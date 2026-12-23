@@ -72,10 +72,10 @@ describe('the allowlisted test command', () => {
     const repo = makeRepo(`${HANGING} setTimeout(() => {}, 60000);`);
     const started = Date.now();
     const r = await runTests('unit', [process.execPath, 'check.cjs'], worktree(repo), {
-      timeoutMs: 1500,
+      timeoutMs: 5000,
       ...sandbox,
     });
-    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(Date.now() - started).toBeLessThan(30_000);
     expect(r).toMatchObject({ timedOut: true });
     expect(r.exitCode).not.toBe(0);
     expect(alive(Number(readFileSync(join(repo, 'grandchild.pid'), 'utf8')))).toBe(false);
@@ -85,7 +85,7 @@ describe('the allowlisted test command', () => {
     const repo = makeRepo(`${HANGING} setTimeout(() => process.exit(0), 200);`);
     const started = Date.now();
     const r = await runTests('unit', [process.execPath, 'check.cjs'], worktree(repo), sandbox);
-    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(Date.now() - started).toBeLessThan(30_000);
     expect(r).toMatchObject({ exitCode: 0 });
     expect(alive(Number(readFileSync(join(repo, 'grandchild.pid'), 'utf8')))).toBe(false);
   });

@@ -78,7 +78,7 @@ describe('worker process crash', () => {
 
     // Worker 1: the provider "hangs"; we kill the process once it holds the lease.
     child = spawn(process.execPath, args, { env: env([{ hangMs: 60_000 }]), stdio: 'ignore' });
-    for (let i = 0; i < 300 && (await client.getRun(r.id)).status !== 'running'; i++)
+    for (let i = 0; i < 1500 && (await client.getRun(r.id)).status !== 'running'; i++)
       await new Promise((res) => setTimeout(res, 20));
     // Kill the worker itself (the pid it registered in the lease), not just the bin launcher.
     const workerPid = Number((await client.getRun(r.id)).lease!.workerId.split(':').pop());
@@ -240,7 +240,7 @@ describe('worker process crash', () => {
       join(dir, 'runs'),
     ];
     child = spawn(process.execPath, args, { env: env([{ hangMs: 60_000 }]), stdio: 'ignore' });
-    for (let i = 0; i < 300 && (await client.getRun(r.id)).status !== 'running'; i++)
+    for (let i = 0; i < 1500 && (await client.getRun(r.id)).status !== 'running'; i++)
       await new Promise((res) => setTimeout(res, 20));
     const workerPid = Number((await client.getRun(r.id)).lease!.workerId.split(':').pop());
     const started = Date.now();

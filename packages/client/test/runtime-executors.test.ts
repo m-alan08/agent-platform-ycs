@@ -2,10 +2,12 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { AgentId, newId } from '@ycs/protocol';
 import {
   ClaudeHeadlessExecutor,
   CodexExecExecutor,
   ExecutorError,
+  PLAN_OUTPUT_JSON_SCHEMA,
   buildPrompt,
   classifyProviderError,
   parseOutput,
@@ -203,5 +205,15 @@ describe('Claude executor stream parsing (fake claude binary; no provider call)'
       retryAfterSeconds: 7200,
     });
     rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe('the plan schema given to providers', () => {
+  it('accepts exactly the agent ids the protocol accepts', () => {
+    const { assignee } = PLAN_OUTPUT_JSON_SCHEMA.properties.plan.properties.tasks.items.properties;
+    const pattern = new RegExp(assignee.pattern);
+    for (const id of [newId('agent'), 'codex', 'agt_short', newId('task'), `${newId('agent')}x`])
+      expect([id, pattern.test(id)]).toEqual([id, AgentId.safeParse(id).success]);
+    expect(pattern.test(newId('agent'))).toBe(true);
   });
 });

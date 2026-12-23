@@ -119,7 +119,8 @@ const PLANNED_TASK = {
       maxItems: 10,
     },
     dependsOn: { type: 'array', items: { type: 'string', maxLength: 32 }, maxItems: 1 },
-    assignee: { type: 'string', maxLength: 40 },
+    // The protocol's AgentId: without it a provider may answer "codex", and the plan is refused.
+    assignee: { type: 'string', pattern: '^agt_[0-9A-HJKMNP-TV-Z]{26}$' },
     scope: { type: 'array', items: { type: 'string', maxLength: 400 }, minItems: 1, maxItems: 20 },
   },
 } as const;

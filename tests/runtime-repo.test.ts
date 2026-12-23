@@ -664,7 +664,7 @@ describe('test sandbox', () => {
             env: { ...process.env, TMPDIR: tmp },
           },
         );
-        expect(r.stdout + r.stderr).toMatch(/# pass 1/);
+        expect(r.stdout + r.stderr).toMatch(/(#|ℹ) pass 1/);
         expect(r.status).toBe(0);
       } finally {
         rmSync(root, { recursive: true, force: true });
