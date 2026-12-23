@@ -126,6 +126,19 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.13.0 (additive: drafts and messages between teammates' AIs in chats)
+
+- A chat's answer that is cut off keeps its changes: the worker commits them to the run's own branch and
+  reports them as `checkpoint.workspace` without an `output`. The next answer starts from there.
+  `ChatEntry` `switch` has `changes`.
+- When an agent reports 95 % or a limit in the middle of an answer and another one can go on,
+  `Run.limitReached` is set and the heartbeat answers `limitReached: true`. The worker then stops the
+  provider, saves the draft and ends the run with `usage_limit`; the switch follows. Before, the run was
+  revoked at once. An older worker ignores it and finishes the answer.
+- `RunOutput.teamMessages?` (at most 3): what a chat's answer has for teammates' AIs. The server delivers
+  it to chats of other people in the same project and repository, and ignores any other address. It never
+  starts a run. `ChatEntry` `agent_message` has `toOwner`.
+
 ### 1.12.0 (additive: chats)
 
 - New `chats.ts`: `Chat`, `ChatDetail` (messages, answers, switches, messages between agents),

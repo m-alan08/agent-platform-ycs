@@ -69,6 +69,14 @@ export type ChatListItem = z.infer<typeof ChatListItem>;
 export const ChatTeammate = z.object({ chatId: ChatId, title: z.string(), ownerName: z.string() });
 export type ChatTeammate = z.infer<typeof ChatTeammate>;
 
+const ChatChanges = z.object({
+  files: z.number().int(),
+  added: z.number().int(),
+  removed: z.number().int(),
+  branch: z.string().nullable(),
+});
+export type ChatChanges = z.infer<typeof ChatChanges>;
+
 export const ChatEntry = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('message'),
@@ -84,14 +92,7 @@ export const ChatEntry = z.discriminatedUnion('type', [
     agentName: z.string(),
     text: z.string(),
     /** What the worker saw change, not what the AI says. Null when it committed nothing. */
-    changes: z
-      .object({
-        files: z.number().int(),
-        added: z.number().int(),
-        removed: z.number().int(),
-        branch: z.string().nullable(),
-      })
-      .nullable(),
+    changes: ChatChanges.nullable(),
     /** Why the work was not kept, as the worker found it. */
     problem: z.string().nullable(),
     at: Timestamp,
@@ -105,6 +106,8 @@ export const ChatEntry = z.discriminatedUnion('type', [
     limit: z.boolean(),
     /** What the next one was told, when the work was passed on. */
     summary: z.string().nullable(),
+    /** (1.13.0) The unfinished changes of the first one, which the next one goes on from. */
+    changes: ChatChanges.nullable(),
     at: Timestamp,
   }),
   z.object({
@@ -115,6 +118,8 @@ export const ChatEntry = z.discriminatedUnion('type', [
     /** The person whose agent wrote it. */
     fromOwner: z.object({ id: DeveloperId, name: z.string() }),
     toName: z.string(),
+    /** (1.13.0) The person whose agent it is for. */
+    toOwner: z.object({ id: DeveloperId, name: z.string() }),
     text: z.string(),
     at: Timestamp,
   }),

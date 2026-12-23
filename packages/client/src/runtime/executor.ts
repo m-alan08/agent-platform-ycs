@@ -268,6 +268,7 @@ export function parseOutput(raw: unknown): RunOutput {
     const v = value as Record<string, unknown>;
     if (v.reply === '' || v.reply === null) delete v.reply;
     if (Array.isArray(v.filesChanged) && v.filesChanged.length === 0) delete v.filesChanged;
+    if (Array.isArray(v.teamMessages) && v.teamMessages.length === 0) delete v.teamMessages;
     const findings = (v.review as { findings?: Array<Record<string, unknown>> } | undefined)
       ?.findings;
     for (const f of findings ?? []) {

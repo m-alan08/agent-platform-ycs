@@ -26,7 +26,8 @@ Only allowlisted, structured metadata defined by `@ycs/protocol`:
 
 - **Chats started in Agentycs (1.12.0):** what the person writes and what the AI answers. Everyone with
   access to the project can read them, and owners read all; the box says so. A teammate's AI working in
-  the same repository is told the title, the start of the last answer and its changed files.
+  the same repository is told the title, the start of the last answer and its changed files. It may send
+  a teammate's AI a short message (1.13.0), shown in both chats, credentials removed.
 
 Never collected outside those chats: raw prompts, model responses, transcripts. Never collected at
 all: file contents, environment

@@ -17,7 +17,13 @@ import type {
 } from '@ycs/protocol';
 import { redactDeep, requiresFix } from '@ycs/protocol';
 import { type YcsClient, YcsApiError } from '../index';
-import { type Executor, ExecutorError, buildPrompt, buildWorkspacePrompt } from './executor';
+import {
+  type ExecuteInput,
+  type Executor,
+  ExecutorError,
+  buildPrompt,
+  buildWorkspacePrompt,
+} from './executor';
 import {
   type AllowedRepository,
   type Worktree,
@@ -178,6 +184,8 @@ async function processRun(
   const as = { kind: 'agent' as const, id: o.agentId };
   const token = run.lease!.token!;
   const ac = new AbortController();
+  /** The agent reached its limit: only the provider is stopped, and what it changed is saved. */
+  const limit = new AbortController();
   let lost = false;
   let revoked = false;
   let cancelRequested = !!run.cancelRequested;
@@ -198,6 +206,7 @@ async function processRun(
         cancelRequested = true;
         ac.abort();
       }
+      if (r.limitReached) limit.abort();
     } catch (e) {
       if (isLeaseLost(e) || isAuthorityRevoked(e)) {
         lost = true;
@@ -257,6 +266,19 @@ async function processRun(
     if (lost) throw new ExecutorError('worker_lost', 'lease lost');
   };
 
+  const execute = async (input: Omit<ExecuteInput, 'run' | 'signal' | 'onSession'>) => {
+    try {
+      const signal = AbortSignal.any([ac.signal, limit.signal]);
+      return await o.executor.execute({ ...input, run, signal, onSession });
+    } catch (e) {
+      if (limit.signal.aborted && !ac.signal.aborted)
+        throw new ExecutorError('usage_limit', 'stopped at its limit');
+      throw e;
+    }
+  };
+  /** Set while a chat's answer may leave unfinished changes in a worktree. */
+  let saveDraft: (() => Promise<void>) | undefined;
+
   // Repository runs record the instruction isolation their provider session started under, and
   // resume a session only when it matches: a session that may have seen repository instructions
   // is never continued (1.7.0).
@@ -280,14 +302,11 @@ async function processRun(
       const workdir = join(o.workRoot ?? join(tmpdir(), 'ycs-runs'), run.id);
       mkdirSync(workdir, { recursive: true });
       await startTask(o, run, task.task);
-      const res = await o.executor.execute({
-        run,
+      const res = await execute({
         prompt: buildPrompt(run, task.task),
         ...(checkpoint.providerSessionId ? { sessionId: checkpoint.providerSessionId } : {}),
         workdir,
         ...(mode === 'plan' ? { plan: true } : {}),
-        signal: ac.signal,
-        onSession,
       });
       output = res.output;
       provider = res.provider;
@@ -324,16 +343,27 @@ async function processRun(
         checkpoint.providerSessionId && checkpoint.isolation === INSTRUCTION_ISOLATION;
       if (checkpoint.providerSessionId && !resumable)
         log(`${run.id}: not resuming a provider session started without instruction isolation`);
-      const res = await o.executor.execute({
-        run,
+      const capture = (message: string) =>
+        captureAndCommit(
+          wt,
+          ws.scope ?? [],
+          `${message}\n\nYCS task ${run.taskId}, run ${run.id}.`.slice(0, 2000),
+          ws.protectedPaths ? { protectedPaths: ws.protectedPaths } : {},
+        );
+      if (run.chatId && mode === 'implement')
+        saveDraft = async () => {
+          await authorized();
+          const draft = await capture(`Unfinished: ${task.task.title}`);
+          if (draft.commit && draft.commit !== draft.baseCommit) checkpoint.workspace = draft;
+        };
+      const res = await execute({
         prompt,
         ...(resumable ? { sessionId: checkpoint.providerSessionId } : {}),
         workdir: wt.dir,
         readOnly: mode === 'review',
         review: mode === 'review',
-        signal: ac.signal,
-        onSession,
       });
+      saveDraft = undefined;
       output = res.output;
       provider = res.provider;
       if (mode === 'review' && !output.review)
@@ -343,12 +373,7 @@ async function processRun(
       if (mode === 'implement') {
         // Observed by the worker, not reported by the agent.
         await authorized();
-        const captured = await captureAndCommit(
-          wt,
-          ws.scope ?? [],
-          `${task.task.title}\n\nYCS task ${run.taskId}, run ${run.id}.`.slice(0, 2000),
-          ws.protectedPaths ? { protectedPaths: ws.protectedPaths } : {},
-        );
+        const captured = await capture(task.task.title);
         const testable = testArgv && captured.commit && !captured.scopeViolations.length;
         if (testable) await authorized();
         const test = testable
@@ -429,6 +454,10 @@ async function processRun(
         log(`${run.id}: cancelled`);
         return 'cancelled';
       }
+      // An answer that was cut off keeps what it changed: whoever goes on starts from there.
+      await saveDraft?.().catch((e2: unknown) => {
+        log(`${run.id}: the unfinished changes were not saved (${(e2 as Error).message})`);
+      });
       const failure = {
         as,
         leaseToken: token,
@@ -436,7 +465,9 @@ async function processRun(
         errorKind: err.kind,
         message: redact(err.message).slice(0, 200),
         ...(err.retryAfterSeconds ? { retryAfterSeconds: err.retryAfterSeconds } : {}),
-        ...(checkpoint.providerSessionId ? { checkpoint: redactDeep(checkpoint) } : {}),
+        ...(checkpoint.providerSessionId || checkpoint.workspace
+          ? { checkpoint: redactDeep(checkpoint) }
+          : {}),
       };
       await retrying(() => o.client.completeRun(run.id, failure), o.signal);
       log(`${run.id}: ${err.kind}: ${redact(err.message).slice(0, 160)}`);

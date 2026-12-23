@@ -2,6 +2,16 @@
 
 Owner: core (Claude Code) unless marked. Updated 2026-12-13 05:55 UTC.
 
+## Chats: what is left (founder's list, 2026-12-23)
+
+- [x] An answer cut off by a limit keeps its changes, also when stopped at 95 % (1.13.0)
+- [x] An AI tells a teammate's AI what it should know (1.13.0)
+- [ ] Nobody has to start `ycs worker` by hand: start it with the computer. With the logins
+- [ ] More AIs that answer: Grok and Cursor. With the logins
+- [ ] Try real Claude Code and Codex. Needs a person's computer and their go-ahead
+- [ ] "Create PR", and going on from another computer. Needs pushing to GitHub, so the GitHub App and hosting
+- [ ] Answers word by word
+
 ## Now: pilot readiness
 
 - [x] CI actions on Node 24 (SHA-pinned)

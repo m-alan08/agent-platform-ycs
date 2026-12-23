@@ -146,6 +146,7 @@ import { assignTask, createTask, getTaskDetail, listTasks, updateTask } from './
 import {
   chatOptions,
   continueChat,
+  deliverTeamMessages,
   getChat,
   listChats,
   sendToChat,
@@ -751,6 +752,8 @@ export function createApp(opts: AppOptions) {
     });
     // (1.9.0) The objective's next step: accept a plan, start ready tasks, report progress.
     optionally('objective', () => afterObjectiveRun(ctx, getRunRecord(ctx, run.id)));
+    // (1.13.0) What a chat's answer has for teammates' AIs.
+    optionally('team messages', () => deliverTeamMessages(ctx, getRunRecord(ctx, run.id)));
     // (1.10.0) A limit the provider reported to the worker counts like one the agent reported.
     optionally('usage', () => {
       const r = usageFromRun(ctx, getRunRecord(ctx, run.id));

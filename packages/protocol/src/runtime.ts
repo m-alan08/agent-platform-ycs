@@ -63,6 +63,14 @@ export const RunOutput = z.object({
   filesChanged: ListOf(z.string().max(400), 100).optional(),
   /** Review runs (1.6.0): the reviewer's verdict and findings, submitted by the worker. */
   review: z.object({ verdict: ReviewVerdict, findings: ListOf(ReviewFinding, 100) }).optional(),
+  /**
+   * (1.13.0) Runs that answer in a chat: what teammates' AIs should know, addressed by their chat.
+   * The server delivers it; an address the run was not given is ignored.
+   */
+  teamMessages: ListOf(
+    z.object({ chatId: z.string().min(1).max(60), text: z.string().min(1).max(1000) }),
+    3,
+  ).optional(),
   /** Plan runs (1.9.0): the planner's decomposition, validated by the server before use. */
   plan: ObjectivePlan.optional(),
 });
@@ -194,7 +202,10 @@ export const RunCheckpoint = z.object({
    * side effects from it instead of running the provider again.
    */
   output: RunOutput.optional(),
-  /** Implement runs: the observed workspace result, saved with the output before side effects. */
+  /**
+   * Implement runs: the observed workspace result, saved with the output before side effects.
+   * (1.13.0) Without an output: a draft, the changes of an answer that was cut off.
+   */
   workspace: RunWorkspaceResult.optional(),
   at: Timestamp,
 });
@@ -241,6 +252,8 @@ export const Run = z.object({
     })
     .optional(),
   cancelRequested: z.boolean().optional(),
+  /** (1.13.0) Its agent reached its limit: save the changes and stop, so that another goes on. */
+  limitReached: z.object({ until: Timestamp.nullable() }).optional(),
   checkpoint: RunCheckpoint.optional(),
   pause: z
     .object({ kind: RunErrorKind, reason: ShortText, until: Timestamp.optional() })
@@ -412,6 +425,8 @@ export const ClaimRunResponse = z.object({ run: Run.nullable() });
 export type ClaimRunResponse = z.infer<typeof ClaimRunResponse>;
 export const RunHeartbeatResponse = z.object({
   cancelRequested: z.boolean(),
+  /** (1.13.0) Save the changes so far and end the run with `usage_limit`. */
+  limitReached: z.boolean().optional(),
   expiresAt: Timestamp,
 });
 export type RunHeartbeatResponse = z.infer<typeof RunHeartbeatResponse>;

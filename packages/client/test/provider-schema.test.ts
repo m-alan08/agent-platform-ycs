@@ -88,6 +88,7 @@ const work = () => ({
   summary: 'Done.',
   reply: 'ok',
   filesChanged: ['src/math.js'],
+  teamMessages: [{ chatId: newId('chat'), text: 'Moved.' }],
 });
 
 const PATHS = {

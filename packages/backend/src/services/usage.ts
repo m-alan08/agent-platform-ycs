@@ -38,7 +38,7 @@ import {
 import { CONNECTION_RANK, getAgent, listSessions } from './agents';
 import { objectiveTaskOf } from './objectives';
 import { handoffBody, insertHandoff } from './reviews';
-import { MANAGED_RUNS } from './runs';
+import { MANAGED_RUNS, saveBeforeHandover } from './runs';
 import { assignTask } from './tasks';
 
 const SYSTEM = { kind: 'system', id: 'system' } as const;
@@ -248,6 +248,10 @@ function handOver(
   // Only an agent that answers by itself can take over a chat.
   const chat = !!ctx.db.get('SELECT 1 AS x FROM chats WHERE task_id = ?', task.id);
   const to = findReceiver(ctx, agent, task.projectId, p, chat);
+  const soon =
+    !!usage.resetsAt && Date.parse(usage.resetsAt) - ctx.now().getTime() <= SHORT_WAIT_MS;
+  // Its worker reports back once the changes are saved, and then this runs again.
+  if (chat && to && saveBeforeHandover(ctx, task.id, usage, soon)) return null;
   const written = recent.find((h) => !h.to);
   const h: Handoff = {
     ...(written ?? assembleHandoff(ctx, agent, task, usage)),

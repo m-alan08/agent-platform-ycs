@@ -270,7 +270,20 @@ export async function provisionWorktree(
   );
   if (exists.trim()) await git(['worktree', 'add', dir, branch], entry.path);
   else {
-    await git(['rev-parse', '--verify', `${baseRef}^{commit}`], entry.path);
+    const found = await git(
+      ['rev-parse', '--verify', '--quiet', `${baseRef}^{commit}`],
+      entry.path,
+      {
+        allowExit: [1],
+      },
+    );
+    if (!found.trim())
+      throw run.chatId
+        ? new ExecutorError(
+            'forbidden',
+            'The changes so far are on another computer. Choose the AI that made them.',
+          )
+        : new ExecutorError('error', `no such branch or commit: ${baseRef}`);
     await git(['worktree', 'add', '-b', branch, dir, baseRef], entry.path);
   }
   const baseCommit = (await git(['merge-base', branch, baseRef], entry.path)).trim();

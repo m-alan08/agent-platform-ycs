@@ -7,15 +7,20 @@ import { dirname, join } from 'node:path';
 import type { RunErrorKind, RunOutput } from '@ycs/protocol';
 import { type ExecuteInput, type ExecuteResult, type Executor, ExecutorError } from './executor';
 
+interface SimFile {
+  path: string;
+  content: string;
+}
+
 export type SimStep =
   | {
       ok: Partial<RunOutput> & {
-        writeFile?: { path: string; content: string };
-        writeFiles?: Array<{ path: string; content: string }>;
+        writeFile?: SimFile;
+        writeFiles?: SimFile[];
       };
     }
-  | { error: RunErrorKind; message?: string; retryAfterSeconds?: number }
-  | { hangMs: number };
+  | { error: RunErrorKind; message?: string; retryAfterSeconds?: number; writeFiles?: SimFile[] }
+  | { hangMs: number; writeFiles?: SimFile[] };
 
 /** Steps are consumed per attempt, in order; the last step repeats. */
 export class SimulatedExecutor implements Executor {
@@ -35,6 +40,12 @@ export class SimulatedExecutor implements Executor {
     input.onSession?.(sessionId);
     // Like the real providers: an abort that came first is not waited for.
     if (input.signal.aborted) throw new ExecutorError('cancelled', 'cancelled');
+    // An attempt that is cut off leaves what it had written so far.
+    if (!('ok' in step))
+      for (const f of step.writeFiles ?? []) {
+        mkdirSync(dirname(join(input.workdir, f.path)), { recursive: true });
+        writeFileSync(join(input.workdir, f.path), f.content);
+      }
     if ('hangMs' in step) {
       await new Promise<void>((resolve, reject) => {
         const t = setTimeout(resolve, step.hangMs);

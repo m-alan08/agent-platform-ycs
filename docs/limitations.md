@@ -35,12 +35,14 @@ Stated plainly so nobody mistakes intent for capability.
 - Claude Code and Codex answer. An AI connected only through its own app (MCP) cannot be started from here.
 - Tested with the simulated provider, not yet with real Claude Code or Codex.
 - Answers arrive whole, not word by word, and are at most 4,000 characters.
-- An answer cut off by a limit loses its uncommitted edits; the next AI redoes that step from the last
-  saved changes. The first AI's own notes are passed on when it wrote any.
+- (1.13.0) An answer cut off by a limit keeps its changes as a draft, and the next AI goes on from it.
+  Not kept: a draft that touches agent configuration files, and one whose computer went off.
+- Stopping at 95 % needs something that reports the percentage (`ycs usage`, a status line). Otherwise
+  the switch comes when the provider refuses.
 - Changes stay on a branch on the computer that made them. There is no "Create PR" yet, and an AI on
-  another computer cannot start from that branch.
-- During an answer an AI cannot write to a teammate's AI. It is told what theirs are doing, and sees
-  messages that connected agents sent about the chat's task.
+  another computer cannot start from that branch: the chat says so.
+- (1.13.0) An AI can tell a teammate's AI something with its answer. The other one reads it with its
+  person's next message, not at once: starting it by itself would spend that person's plan.
 
 ## Connected AI apps and organizations (1.11.0)
 
