@@ -144,7 +144,7 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - **Coordination summary**: a failure settled by later work is no longer listed as needing action,
   nor are fixes requested in a review whose reviewer has since approved the task.
 - **Private keys are redacted whole** (`packages/protocol/src/secrets.ts`): the header, the key and
-  its end line, also inside diffs, numbered listings and (nested) JSON strings, and when the first
+  its end line, also inside diffs, numbered or colored output and (nested) JSON strings, and when the first
   or the last line was cut off. Only the header
   line used to be replaced, so the key itself stayed in stored test output and diffs. Encrypted and
   PGP key blocks are recognised too, so a message that contains one is refused. **Records stored
@@ -156,12 +156,12 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - **Review loop.** A review with verdict `comment` stops the loop and is handed to the owner, unless
   that reviewer has already approved or requested changes to the same commit. In a fix run's instructions a long task description is shortened, never the findings.
 - **Stale reviews.** A review result decides only about the commit it names. One about a commit that
-  was replaced, or is being replaced by an implement run under way, is recorded and shown, and does
-  nothing else: no fix run, no task transition, no "ready" or "needs you" message, and it does not
+  was replaced is recorded and shown, and does nothing else: no fix run, no task transition, no "ready" or "needs you" message, and it does not
   displace a verdict on the current commit in `verification`, however late it arrives. The same
   result sent again has no further effect. When the newer commit was made outside the loop and
   nobody was asked to review it, the owner is told once. Cancelling one of several open reviews
-  leaves the task in review.
+  leaves the task in review. While an implement run that may replace the commit is open, a verdict
+  waits for it, and takes effect if that run is cancelled.
 - **One verdict per review run.** `POST /reviews/:id/results` with `via: "worker"` returns the
   verdict a worker already delivered for that review instead of adding another, and is refused
   (`validation_error`) once its run was cancelled or ended without one. No schema change.

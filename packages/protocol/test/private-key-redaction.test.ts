@@ -49,6 +49,10 @@ describe('private keys', () => {
     ['a PGP version', [mark('BEGIN', 'PGP '), 'Version: GnuPG v2', '', ...body].join('\n')],
     ['line numbers', [mark('BEGIN'), ...body].map(numbered).join('\n')],
     ['log prefixes', [mark('BEGIN'), ...body].map((l) => `web-1  | ${l}`).join('\n')],
+    [
+      'encryption headers and log prefixes',
+      [mark('BEGIN'), ...headers, ...body].map((l) => `web-1  | ${l}`).join('\n'),
+    ],
     ['escaped line ends', [mark('BEGIN'), ...body].join('\\n')],
     ['double-escaped line ends', [mark('BEGIN'), ...body].join('\\\\n')],
   ])('when the end is missing, with %s', (_name, text) => {
@@ -62,6 +66,10 @@ describe('private keys', () => {
     ['plain', [...body, mark('END')].join('\n')],
     ['line numbers', [...body, mark('END')].map(numbered).join('\n')],
     ['a diff', [...body, mark('END')].map((l) => `+${l}`).join('\n')],
+    [
+      'source text with a short last line',
+      [...lines, 'c2hvcnQga2V5IGxpbmU', mark('END')].map((l) => `  "${l}\\n" +`).join('\n'),
+    ],
     ['Windows line ends', [...body, mark('END')].join('\r\n')],
     ['double-escaped line ends', [...body, mark('END')].join('\\\\n')],
     ['a PGP checksum', [...body, '=aB3d', mark('END', 'PGP ')].join('\n')],
@@ -72,6 +80,46 @@ describe('private keys', () => {
     expect(r).toContain('before the key\n');
     expect(r).toContain('\nafter the key');
     expect(findSecrets(text)).toHaveLength(1);
+  });
+
+  // Cut output is often embedded in something else, so more text can follow the last key line.
+  const cut = [mark('BEGIN'), ...lines].join('\n');
+  const color = (l: string) => `\u001b[32m${l}\u001b[0m`;
+  it.each([
+    ['a JSON object', JSON.stringify({ k: cut })],
+    ['a JSON object with more fields', JSON.stringify({ k: cut, next: 'keep this' })],
+    ['a JSON array', JSON.stringify([cut])],
+    ['JSON inside JSON', JSON.stringify({ log: JSON.stringify({ k: cut }) })],
+    ['an ellipsis', `${cut}...`],
+    ['a closing tag', `<pre>${cut}</pre>`],
+    ['a code span', `\`${cut}\``],
+    ['terminal colors', [mark('BEGIN'), ...lines].map(color).join('\n')],
+    ['terminal colors in JSON', JSON.stringify([mark('BEGIN'), ...lines].map(color).join('\n'))],
+    ['terminal colors, no beginning', [...lines, 'c2hvcnQ=', mark('END')].map(color).join('\n')],
+    [
+      'encryption headers in quoted source inside JSON',
+      JSON.stringify({
+        k: [mark('BEGIN'), ...headers, ...lines].map((l) => `  "${l}\\n" +`).join('\r\n'),
+      }),
+    ],
+    ['line ends turned into spaces', cut.replace(/\n/g, ' ')],
+    ['spaces, no beginning', [...lines, 'c2hvcnQ=', mark('END')].join(' ')],
+    ['a list of lines in JSON', JSON.stringify([mark('BEGIN'), ...lines])],
+    ['a list of lines, no beginning', JSON.stringify([...lines, 'c2hvcnQ=', mark('END')])],
+    ['a short last line in JSON', JSON.stringify({ k: `${cut}\nc2hvcnQ=` })],
+  ])('when the end is missing or the key is wrapped: %s', (_name, text) => {
+    const r = redactSecrets(text).text;
+    expect(leaked(r)).toEqual([]);
+    expect(r).not.toContain('c2hvcnQ=');
+    if (text.includes('keep this')) expect(r).toContain('keep this');
+  });
+
+  it('leaves the rest of one-line JSON that only mentions a marker', () => {
+    const image = lines.join('');
+    const after = JSON.stringify({ a: mark('BEGIN'), text: 'words '.repeat(60), image });
+    expect(redactSecrets(after).text).toContain(image);
+    const before = JSON.stringify({ image, text: 'words '.repeat(60), a: mark('END') });
+    expect(redactSecrets(before)).toEqual({ text: before, redacted: false });
   });
 
   it('an end marker alone is not a key', () => {
@@ -97,5 +145,30 @@ describe('private keys', () => {
     redactSecrets(`${mark('BEGIN')}\n${'\\'.repeat(200_000)}!`);
     redactSecrets(`${`${lines[0]}\n`.repeat(4000)}!\n${mark('END')}\n`.repeat(3));
     expect(Date.now() - t).toBeLessThan(2000);
+  });
+
+  it.each([
+    ['end markers', `${mark('END')}\n`],
+    ['begin markers', `${mark('BEGIN')}\n`],
+    ['end markers after a word', `x\n${mark('END')}\n`],
+    ['end markers after a short line', `c2hvcnQ=\n${mark('END')}\n`],
+    ['end markers after key text', `${lines[0]}\n${mark('END')}\n`],
+    ['end markers after blank lines', `\n\n\n${mark('END')}\n`],
+    ['markers on one line', `${mark('END')} ${mark('BEGIN')} `],
+  ])('takes time in proportion to the text: %s', (_name, unit) => {
+    const time = (size: number) => {
+      const text = unit.repeat(Math.ceil(size / unit.length));
+      let best = Infinity;
+      for (let i = 0; i < 3; i++) {
+        const t = performance.now();
+        redactSecrets(text);
+        best = Math.min(best, performance.now() - t);
+      }
+      return best;
+    };
+    time(50_000);
+    const small = time(100_000);
+    // Eight times the text: about 8 times as long, 64 times if it were quadratic.
+    expect(time(800_000)).toBeLessThan(Math.max(small, 1) * 30);
   });
 });

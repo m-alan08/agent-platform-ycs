@@ -43,18 +43,16 @@ const KEY_MARKER = /-----(BEGIN|END) (?:[A-Z]+ )?PRIVATE KEY(?: BLOCK)?-----/g;
 // A line end, possibly written out as "\n" and escaped any number of times (JSON inside JSON).
 const LINE_END = /\r?\n|\r|(?<!\\)\\+[nr]/g;
 const KEY_HEADER = /[A-Z][A-Za-z-]{2,20}: /;
-/** A short last line of key text: nothing beside it but a line number or a diff or quote mark. */
-const SHORT_KEY_LINE = /^[\s\d:|>+-]*?([A-Za-z0-9+/=]{1,39})["',;\s]*$/;
-const LONG = 40;
+/** Terminal colors, as such or written out in JSON or source text. */
+// eslint-disable-next-line no-control-regex
+const COLOR = /(?:\u001b|\\+(?:u001b|x1b|e|033))\[[0-9;]*m/gi;
+/** Key text, wherever it is in a line: numbered, quoted, in color or followed by other text. */
+const LONG_KEY_TEXT = /[A-Za-z0-9+/=]{40,}/g;
+/** A short last line of key text, with at most a label before it and punctuation after it. */
+const SHORT_KEY_TEXT = /^(?:.{0,80}[\s|:>+"'`-])?([A-Za-z0-9+/=]{1,39})(?![\w+/=]|[ \t]+\w)/;
 const MAX_KEY = 16_000;
-
-const isKeyChar = (c: number) =>
-  (c >= 48 && c <= 57) ||
-  (c >= 65 && c <= 90) ||
-  (c >= 97 && c <= 122) ||
-  c === 43 ||
-  c === 47 ||
-  c === 61; // 0-9 A-Z a-z + / =
+/** Lines without key text to look past: blank ones, headers, leftovers of quoting. */
+const MAX_SKIPPED = 16;
 
 interface Line {
   start: number;
@@ -72,23 +70,41 @@ function linesOf(text: string, start: number, end: number): Line[] {
   return out;
 }
 
-/** The key text that ends a line, whatever precedes it (line number, log or diff prefix). */
-function keyText(text: string, l: Line): Line | null {
-  let end = l.end;
-  while (end > l.start && `"',;) \t`.includes(text[end - 1]!)) end--;
-  let start = end;
-  while (start > l.start && isKeyChar(text.charCodeAt(start - 1))) start--;
-  return end - start >= LONG ? { start, end } : null;
+/**
+ * The key text in a line that starts (or, read backwards, ends) with it, give or take a label. Runs
+ * of key characters with only punctuation between them ("line ends" turned into spaces, or a list
+ * of quoted lines) belong together. Further text in a long line, such as one-line JSON, does not.
+ */
+function keyText(text: string, l: Line, backwards = false): Line | null {
+  const groups: Line[] = [];
+  for (const m of text.slice(l.start, l.end).matchAll(LONG_KEY_TEXT)) {
+    const start = l.start + m.index;
+    const last = groups.at(-1);
+    if (last && start - last.end <= 8 && !/[A-Za-z0-9]/.test(text.slice(last.end, start)))
+      last.end = start + m[0].length;
+    else groups.push({ start, end: start + m[0].length });
+  }
+  const key = groups.at(backwards ? -1 : 0);
+  if (!key) return null;
+  return (backwards ? l.end - key.end : key.start - l.start) <= 200 ? key : null;
 }
 
+const plain = (text: string, l: Line) =>
+  text.slice(l.start, Math.min(l.end, l.start + 400)).replace(COLOR, '');
+/** Where in the line it is (not found when colors were removed from its middle). */
+function within(text: string, l: Line, part: string): Line | null {
+  const at = text.slice(l.start, l.end).indexOf(part);
+  return at < 0 ? null : { start: l.start + at, end: l.start + at + part.length };
+}
 const isFiller = (s: string) => s.length <= 40 && !/[A-Za-z0-9]/.test(s.replace(/^\s*\d+/, ''));
 
 /** Where key text that follows a begin marker stops, when the end marker is missing (cut output). */
-function keyAfter(text: string, from: number, to: number): number {
+function keyAfter(text: string, lines: Line[], from: number): number {
   let end = from;
   let passed = 0;
   let body = false;
-  for (const l of linesOf(text, from, to)) {
+  let headers = false;
+  for (const l of lines) {
     const key = keyText(text, l);
     if (key) {
       end = key.end;
@@ -96,36 +112,40 @@ function keyAfter(text: string, from: number, to: number): number {
       passed = 0;
       continue;
     }
-    const s = text.slice(l.start, Math.min(l.end, l.start + 400));
-    const short = body && l.end - l.start < 200 ? SHORT_KEY_LINE.exec(s)?.[1] : undefined;
+    const s = plain(text, l);
+    const short = body ? SHORT_KEY_TEXT.exec(s)?.[1] : undefined;
     // The last line of the key, whole or cut. A word that merely follows the key is not one.
-    if (short && (short.endsWith('=') || short.length >= 20)) return l.end;
-    if (!(isFiller(s) || (!body && KEY_HEADER.test(s))) || ++passed > 8) break;
+    if (short && (short.endsWith('=') || short.length >= 20))
+      return within(text, l, short)?.end ?? l.end;
+    if (!body && KEY_HEADER.test(s)) headers = true;
+    // Between the headers and the key is a line that is blank but for a label.
+    else if (!isFiller(s) && !(headers && !body && s.length <= 80)) break;
+    if (++passed > MAX_SKIPPED) break;
   }
   return end;
 }
 
 /** Where key text that precedes an end marker starts, when the begin marker is missing. */
-function keyBefore(text: string, from: number, to: number): number {
+function keyBefore(text: string, lines: Line[], to: number): number {
   let start = to;
   let passed = 0;
   let body = false;
-  const lines = linesOf(text, from, to);
-  lines.pop(); // what precedes the marker on its own line
-  for (const l of lines.reverse()) {
-    const key = keyText(text, l);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const l = lines[i]!;
+    const key = keyText(text, l, true);
     if (key) {
       start = key.start;
       body = true;
       passed = 0;
       continue;
     }
-    if (++passed > 8) break;
-    const s = text.slice(l.start, Math.min(l.end, l.start + 400));
+    if (i === lines.length - 1) continue; // what precedes the marker on its own line
+    if (++passed > MAX_SKIPPED) break;
+    const s = plain(text, l);
     if (isFiller(s)) continue;
-    const short = l.end - l.start < 200 ? SHORT_KEY_LINE.exec(s)?.[1] : undefined;
+    const short = SHORT_KEY_TEXT.exec(s)?.[1];
     if (body || !short) break;
-    if (short.length >= 16) start = l.start;
+    if (short.length >= 16) start = within(text, l, short)?.start ?? l.start;
   }
   return start;
 }
@@ -133,7 +153,8 @@ function keyBefore(text: string, from: number, to: number): number {
 /**
  * Private keys, whole: from the begin marker to its end marker, or, when one of them was cut off,
  * the marker that is left and the key lines next to it. A begin marker alone counts as a key; an
- * end marker without key lines does not. Linear in the length of the text.
+ * end marker without key lines does not. Each stretch between two markers is read at most twice,
+ * so the time is linear in the length of the text, which others choose.
  */
 function privateKeys(text: string): Line[] {
   const marks = [...text.matchAll(KEY_MARKER)].map((m) => ({
@@ -142,18 +163,20 @@ function privateKeys(text: string): Line[] {
     end: m.index + m[0].length,
   }));
   const out: Line[] = [];
-  let done = 0;
   for (let i = 0; i < marks.length; i++) {
     const m = marks[i]!;
     const next = marks[i + 1];
     if (!m.begin) {
-      const start = keyBefore(text, done, m.start);
-      if (start < m.start) out.push({ start, end: (done = m.end) });
+      // Not past the previous marker, nor into what was taken as the text after it.
+      const from = Math.max(marks[i - 1]?.end ?? 0, out.at(-1)?.end ?? 0);
+      const start = keyBefore(text, linesOf(text, from, m.start), m.start);
+      if (start < m.start) out.push({ start, end: m.end });
     } else if (next && !next.begin && next.start - m.end <= MAX_KEY) {
-      out.push({ start: m.start, end: (done = next.end) });
+      out.push({ start: m.start, end: next.end });
       i++;
     } else {
-      out.push({ start: m.start, end: (done = keyAfter(text, m.end, next?.start ?? text.length)) });
+      const lines = linesOf(text, m.end, next?.start ?? text.length);
+      out.push({ start: m.start, end: keyAfter(text, lines, m.end) });
     }
   }
   return out;
