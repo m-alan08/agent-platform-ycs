@@ -2,8 +2,10 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useEffect } from 'react';
+import type { ChatListItem } from '@ycs/protocol';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
+import { isBusy } from '@/lib/chats';
 import { cx } from '@/lib/format';
 import { IdentityProvider, useIdentity } from '@/lib/identity';
 import { LiveProvider, useLive, useResource } from '@/lib/live';
@@ -12,28 +14,26 @@ import { DirectoryProvider } from './directory';
 import { FounderNotice, OrganizationSwitcher } from './organizations';
 import { Dot } from './ui';
 
-const NAV = [
-  { href: '/', label: 'Overview' },
+/** Everything behind the chats: one click away, and open while one of them is on screen. */
+const MORE = [
+  { href: '/overview', label: 'Overview' },
   { href: '/tasks', label: 'Tasks' },
   { href: '/messages', label: 'Messages' },
   { href: '/agents', label: 'Agents' },
   { href: '/team', label: 'Team' },
-  { href: '/connect', label: 'Connect' },
-];
-/** Needed now and then: one click away, and open while one of them is on screen. */
-const MORE = [
   { href: '/reviews', label: 'Reviews' },
   { href: '/runs', label: 'Runs' },
   { href: '/memory', label: 'Memory' },
   { href: '/projects', label: 'Projects' },
 ];
-const ALL = [...NAV, ...MORE, { href: '/settings', label: 'Settings' }];
 
 const isActive = (href: string, path: string) =>
   href === '/' ? path === '/' : path.startsWith(href);
 
 function NavIcon({ label }: { label: string }) {
   const d: Record<string, string> = {
+    'New chat': 'M12 5v14M5 12h14',
+    Menu: 'M4 8h16M4 16h16',
     Overview: 'M3 3h7v7H3zM14 3h7v4h-7zM14 11h7v10h-7zM3 14h7v7H3z',
     Agents: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0',
     Team: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14a6.5 6.5 0 0 1 3.5 6',
@@ -97,13 +97,13 @@ function Identity() {
       aria-label="Settings"
       aria-current={path.startsWith('/settings') ? 'page' : undefined}
       className={cx(
-        'flex items-center gap-2.5 rounded-md px-2 py-2 text-[13px] hover:bg-raised',
+        'flex items-center gap-2.5 rounded-lg px-2 py-2 text-[13px] hover:bg-raised',
         path.startsWith('/settings') ? 'bg-raised font-medium text-fg' : 'text-muted',
       )}
     >
       <span
         aria-hidden
-        className="flex size-5 items-center justify-center rounded-full bg-accent/15 text-[10px] font-semibold text-accent"
+        className="flex size-5 items-center justify-center rounded-full bg-fg text-[10px] font-semibold text-bg"
       >
         {(me?.displayName ?? '?').slice(0, 1).toUpperCase()}
       </span>
@@ -120,7 +120,7 @@ function NavItem({ href, label }: { href: string; label: string }) {
       href={href}
       aria-current={active ? 'page' : undefined}
       className={cx(
-        'flex h-8 items-center gap-2.5 rounded-md px-2 text-[13px] transition-colors',
+        'flex h-8 items-center gap-2.5 rounded-lg px-2 text-[13px]',
         active ? 'bg-raised font-medium text-fg' : 'text-muted hover:bg-raised/70 hover:text-fg',
       )}
     >
@@ -130,61 +130,149 @@ function NavItem({ href, label }: { href: string; label: string }) {
   );
 }
 
-function Sidebar() {
+/** The newest few. The rest on request. */
+const SHOWN = 8;
+
+function Chats({ title, chats, team }: { title: string; chats: ChatListItem[]; team?: boolean }) {
   const path = usePathname();
+  const [all, setAll] = useState(false);
+  if (!chats.length) return null;
   return (
-    <aside className="sticky top-0 flex h-dvh w-[216px] shrink-0 flex-col border-r border-line bg-panel max-md:hidden">
-      <div className="flex h-14 items-center px-4 text-[15px] font-semibold tracking-tight">
-        Agentycs
-      </div>
-      <nav aria-label="Primary" className="flex-1 space-y-0.5 overflow-y-auto px-2 py-2">
-        {NAV.map((n) => (
-          <NavItem key={n.href} {...n} />
-        ))}
-        <details open={MORE.some((n) => isActive(n.href, path))} className="group">
-          <summary className="flex h-8 cursor-pointer list-none items-center gap-2.5 rounded-md px-2 text-[13px] text-muted hover:bg-raised/70 hover:text-fg [&::-webkit-details-marker]:hidden">
-            <span aria-hidden className="w-4 text-center transition-transform group-open:rotate-90">
-              ›
-            </span>
-            More
-          </summary>
-          <div className="space-y-0.5">
-            {MORE.map((n) => (
-              <NavItem key={n.href} {...n} />
-            ))}
-          </div>
-        </details>
+    <section aria-label={title} className="pt-5">
+      <h2 className="px-2 pb-1 text-xs text-muted">{title}</h2>
+      <ul>
+        {(all ? chats : chats.slice(0, SHOWN)).map((c) => {
+          const active = path === `/chats/${c.id}`;
+          return (
+            <li key={c.id}>
+              <Link
+                href={`/chats/${c.id}`}
+                aria-current={active ? 'page' : undefined}
+                className={cx(
+                  'flex h-8 items-center gap-2 rounded-lg px-2 text-[13px]',
+                  active ? 'bg-raised font-medium' : 'hover:bg-raised/70',
+                )}
+              >
+                <span className="min-w-0 flex-1 truncate">{c.title}</span>
+                {isBusy(c.status) && <Dot tone="faint" pulse label="Working" />}
+                {team && (
+                  <span className="max-w-20 shrink-0 truncate text-xs font-normal text-muted">
+                    {c.ownerName}
+                  </span>
+                )}
+              </Link>
+            </li>
+          );
+        })}
+      </ul>
+      {!all && chats.length > SHOWN && (
+        <button
+          type="button"
+          onClick={() => setAll(true)}
+          className="h-8 rounded-lg px-2 text-xs text-muted hover:text-fg"
+        >
+          Show all {chats.length}
+        </button>
+      )}
+    </section>
+  );
+}
+
+function SidebarContent() {
+  const path = usePathname();
+  const { me } = useIdentity();
+  const chats = useResource('chats', () => api.listChats());
+  const mine = (chats.data ?? []).filter((c) => c.ownerId === me?.id);
+  const team = (chats.data ?? []).filter((c) => c.ownerId !== me?.id);
+  return (
+    <>
+      <nav aria-label="Primary" className="flex min-h-0 flex-1 flex-col">
+        <div className="px-2">
+          <NavItem href="/" label="New chat" />
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-4">
+          <Chats title="Yours" chats={mine} />
+          <Chats title="Team" chats={team} team />
+        </div>
+        <div className="max-h-[55%] shrink-0 space-y-0.5 overflow-y-auto px-2 pt-2">
+          <details open={MORE.some((n) => isActive(n.href, path))} className="group">
+            <summary className="flex h-8 cursor-pointer list-none items-center gap-2.5 rounded-lg px-2 text-[13px] text-muted hover:bg-raised/70 hover:text-fg [&::-webkit-details-marker]:hidden">
+              <span
+                aria-hidden
+                className="w-4 text-center transition-transform group-open:rotate-90"
+              >
+                ›
+              </span>
+              More
+            </summary>
+            <div className="space-y-0.5">
+              {MORE.map((n) => (
+                <NavItem key={n.href} {...n} />
+              ))}
+            </div>
+          </details>
+          <NavItem href="/connect" label="Connect" />
+        </div>
       </nav>
-      <div className="space-y-1 px-2 pb-2">
+      <div className="space-y-1 px-2 pt-0.5 pb-2">
         <OrganizationSwitcher />
         <Identity />
       </div>
+    </>
+  );
+}
+
+function Sidebar() {
+  return (
+    <aside className="sticky top-0 flex h-dvh w-[250px] shrink-0 flex-col border-r border-line bg-side max-md:hidden">
+      <div className="flex h-14 shrink-0 items-center px-4 text-[15px] font-semibold tracking-tight">
+        Agentycs
+      </div>
+      <SidebarContent />
       <BackendStatus />
     </aside>
   );
 }
 
-function MobileNav() {
+const iconButton =
+  'flex size-9 items-center justify-center rounded-full text-muted hover:bg-raised hover:text-fg';
+
+/** On a phone the sidebar is a drawer. A native dialog keeps the focus in it and closes on Escape. */
+function MobileBar() {
   const path = usePathname();
+  const ref = useRef<HTMLDialogElement>(null);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (open) ref.current?.showModal();
+    else ref.current?.close();
+  }, [open]);
+  useEffect(() => setOpen(false), [path]);
   return (
-    <nav
-      aria-label="Primary"
-      className="flex shrink-0 gap-1 overflow-x-auto border-b border-line bg-panel px-2 py-2 md:hidden"
-    >
-      {ALL.map((n) => (
-        <Link
-          key={n.href}
-          href={n.href}
-          aria-current={isActive(n.href, path) ? 'page' : undefined}
-          className={cx(
-            'shrink-0 rounded px-2 py-1 text-xs',
-            isActive(n.href, path) ? 'bg-raised text-fg' : 'text-muted',
-          )}
-        >
-          {n.label}
-        </Link>
-      ))}
-    </nav>
+    <div className="flex h-12 shrink-0 items-center justify-between px-2 md:hidden">
+      <button type="button" aria-label="Menu" className={iconButton} onClick={() => setOpen(true)}>
+        <NavIcon label="Menu" />
+      </button>
+      <span className="text-[15px] font-semibold tracking-tight">Agentycs</span>
+      <Link href="/" aria-label="New chat" className={iconButton}>
+        <NavIcon label="New chat" />
+      </Link>
+      <dialog
+        ref={ref}
+        aria-label="Menu"
+        onClose={() => setOpen(false)}
+        // A click beside the drawer, or on the page that is already open.
+        onClick={(e) => {
+          if (e.target === e.currentTarget || (e.target as Element).closest('a')) setOpen(false);
+        }}
+        className="m-0 h-dvh max-h-none w-[280px] bg-side text-fg backdrop:bg-black/40"
+      >
+        {open && (
+          <div className="flex h-full flex-col pt-3">
+            <SidebarContent />
+          </div>
+        )}
+      </dialog>
+    </div>
   );
 }
 
@@ -218,7 +306,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           <div className="flex min-h-dvh">
             <Sidebar />
             <div className="flex h-dvh min-w-0 flex-1 flex-col">
-              <MobileNav />
+              <MobileBar />
               <DemoNotice />
               <FounderNotice />
               <SessionEnded />

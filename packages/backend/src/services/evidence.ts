@@ -10,7 +10,12 @@
  * This cannot detect a self-consistent lie: the server never sees the repository. That residual
  * risk is closed by the person approving the exact reviewed commit (docs/autonomy.md).
  */
-import { normalizeClaimPath, protectedMatches, type RunWorkspaceResult } from '@ycs/protocol';
+import {
+  WHOLE_REPOSITORY,
+  normalizeClaimPath,
+  protectedMatches,
+  type RunWorkspaceResult,
+} from '@ycs/protocol';
 
 /** The protocol's bound on listed paths (`ListOf(RepoPath, 500)`). */
 export const REPORT_MAX_FILES = 500;
@@ -24,7 +29,7 @@ export function pathInScope(file: string, scope: readonly string[]): boolean {
   const f = normalizeClaimPath(file);
   return scope.some((s) => {
     const p = normalizeClaimPath(s);
-    return p.endsWith('/') ? f.startsWith(p) : f === p;
+    return p === WHOLE_REPOSITORY || (p.endsWith('/') ? f.startsWith(p) : f === p);
   });
 }
 

@@ -281,7 +281,8 @@ function policy(ctx: Ctx, agentId: string): RunPolicy | null {
 const isOwner = (r: Pick<Run, 'ownerId'>, as: { kind: string; id: string }) =>
   as.kind === 'human' && as.id === r.ownerId;
 
-export function createRun(ctx: Ctx, input: unknown): Run {
+/** `chatId` comes from the server's own chat service, never from a request. */
+export function createRun(ctx: Ctx, input: unknown, chatId?: string): Run {
   const req = CreateRunRequest.parse(input);
   return ctx.db.tx(() => {
     assertActor(ctx, req.as);
@@ -379,6 +380,7 @@ export function createRun(ctx: Ctx, input: unknown): Run {
       ...(req.messageId ? { messageId: req.messageId } : {}),
       ...(mode !== 'task' ? { mode } : {}),
       ...(workspace ? { workspace } : {}),
+      ...(chatId ? { chatId } : {}),
       status: approved ? 'queued' : 'awaiting_approval',
       attempts: 0,
       maxAttempts: req.maxAttempts,
@@ -422,6 +424,9 @@ function runStopped(ctx: Ctx, taskId: string): string | null {
   if (t?.state === 'cancelled') return 'its task was cancelled';
   return objectiveAllowsRun(ctx, taskId) ? null : 'its objective is no longer running';
 }
+
+/** The note on a run that ended because its task went to another agent. */
+export const REASSIGNED = 'task reassigned';
 
 /** Agents that execute delegations through managed runs register with this capability. */
 export const MANAGED_RUNS = 'managed_runs';

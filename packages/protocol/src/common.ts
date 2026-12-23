@@ -30,6 +30,8 @@ export const ID_PREFIX = {
   claim: 'clm',
   run: 'run',
   objective: 'obj',
+  chat: 'cht',
+  chatMessage: 'chm',
 } as const;
 export type IdKind = keyof typeof ID_PREFIX;
 

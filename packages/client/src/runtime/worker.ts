@@ -315,7 +315,8 @@ async function processRun(
         ...(mode === 'implement'
           ? {
               context: await projectContextText(o, run),
-              prior: await priorAttemptsText(o, run, task),
+              // A chat goes on from what was done; its earlier answers were not rejected.
+              prior: run.chatId ? '' : await priorAttemptsText(o, run, task),
             }
           : { diff: await reviewDiff(entry, wt), description: task.task.description }),
       });
@@ -645,7 +646,7 @@ async function applySideEffects(
 
   const { task } = await o.client.getTask(run.taskId);
   // For implement runs the worker's observations decide, not the agent's claim of completion.
-  const problem = workspace ? workspaceProblem(workspace) : undefined;
+  const problem = workspace ? workspaceProblem(workspace, !!run.chatId) : undefined;
   const target = problem
     ? 'blocked'
     : output.outcome === 'completed'
@@ -737,6 +738,9 @@ async function applySideEffects(
   const ws = workspace ? { ...workspace, evidenceIds } : undefined;
   await phase('evidence');
 
+  // The chat shows the answer itself; a message about it would only be a second copy.
+  if (run.chatId) return ws ? { workspace: ws } : {};
+
   const reply = await o.client.sendMessage({
     project: run.projectId,
     as,
@@ -770,12 +774,14 @@ async function applySideEffects(
 }
 
 /** Why the worker will not let an implement run count as completed. */
-export function workspaceProblem(w: RunWorkspaceResult): string | undefined {
+/** `mayBeEmpty`: a question in a chat is answered without changing anything. */
+export function workspaceProblem(w: RunWorkspaceResult, mayBeEmpty = false): string | undefined {
   if (w.scopeViolations.length)
     return `changes outside the declared scope (nothing committed): ${w.scopeViolations.slice(0, 5).join(', ')}${(w.scopeViolationsTotal ?? w.scopeViolations.length) > 5 ? ` and ${(w.scopeViolationsTotal ?? w.scopeViolations.length) - 5} more` : ''}`;
   if (w.changeLimitExceeded)
     return `too many changed files to accept (${w.changedFilesTotal ?? w.changedFiles.length}; nothing committed)`;
-  if (!w.commit || w.commit === w.baseCommit) return 'no changes were made';
+  if (!w.commit || w.commit === w.baseCommit)
+    return mayBeEmpty ? undefined : 'no changes were made';
   if (w.test && w.test.exitCode !== 0)
     return `tests "${w.test.name}" failed (exit ${w.test.exitCode}${w.test.timedOut ? ', timed out' : ''})`;
   if (w.test?.modifiedFiles?.length)

@@ -38,6 +38,7 @@ import {
 import { CONNECTION_RANK, getAgent, listSessions } from './agents';
 import { objectiveTaskOf } from './objectives';
 import { handoffBody, insertHandoff } from './reviews';
+import { MANAGED_RUNS } from './runs';
 import { assignTask } from './tasks';
 
 const SYSTEM = { kind: 'system', id: 'system' } as const;
@@ -244,7 +245,9 @@ function handOver(
     ),
   );
   if (recent.some((h) => h.trigger === 'usage_limit')) return null;
-  const to = findReceiver(ctx, agent, task.projectId, p);
+  // Only an agent that answers by itself can take over a chat.
+  const chat = !!ctx.db.get('SELECT 1 AS x FROM chats WHERE task_id = ?', task.id);
+  const to = findReceiver(ctx, agent, task.projectId, p, chat);
   const written = recent.find((h) => !h.to);
   const h: Handoff = {
     ...(written ?? assembleHandoff(ctx, agent, task, usage)),
@@ -262,6 +265,9 @@ function handOver(
       notifyAssignee: false,
       via: 'backend',
     });
+  }
+  // A chat shows it itself, and its next run carries the notes.
+  if (h.to && !chat)
     notifyActor(ctx, {
       project: task.projectId,
       as: SYSTEM,
@@ -274,9 +280,8 @@ function handOver(
       correlationId: task.correlationId,
       via: 'backend',
     });
-  }
   // The person hears about it when nothing will happen without them.
-  if (!to || to.connection !== 'online')
+  if (!chat && (!to || to.connection !== 'online'))
     notifyActor(ctx, {
       project: task.projectId,
       as: SYSTEM,
@@ -302,7 +307,13 @@ function handOver(
  * Another agent of the same person that works in the project and has room under its own limit:
  * connected ones first, then the one seen last.
  */
-function findReceiver(ctx: Ctx, from: Agent, projectId: string, p: Principal | undefined) {
+function findReceiver(
+  ctx: Ctx,
+  from: Agent,
+  projectId: string,
+  p: Principal | undefined,
+  managed: boolean,
+) {
   const candidates = docs<Agent>(
     ctx.db.all(
       `SELECT doc FROM agents WHERE developer_id = ?1 AND id != ?2
@@ -315,6 +326,7 @@ function findReceiver(ctx: Ctx, from: Agent, projectId: string, p: Principal | u
     .flatMap((agent) => {
       // Work of a real agent never goes to a test or demo one.
       if (agent.origin !== from.origin) return [];
+      if (managed && !agent.capabilities.includes(MANAGED_RUNS)) return [];
       if ((currentUsage(ctx, agent.id)?.state ?? 'ok') !== 'ok') return [];
       if (p && !hasCredential(ctx, agent.id, projectId)) return [];
       const sessions = listSessions(ctx, { agentId: agent.id, projectId });
@@ -334,8 +346,11 @@ function findReceiver(ctx: Ctx, from: Agent, projectId: string, p: Principal | u
     )[0];
 }
 
+/** How a handoff begins that the agent did not write itself. */
+export const PLATFORM_WROTE = 'Written by the platform';
+
 /** Shared servers: an agent whose credential was revoked could never pick the work up. */
-const hasCredential = (ctx: Ctx, agentId: string, projectId: string) =>
+export const hasCredential = (ctx: Ctx, agentId: string, projectId: string) =>
   !!ctx.db.get(
     `SELECT 1 AS x FROM credentials c WHERE c.agent_id = ? AND c.revoked_at IS NULL
        AND (c.expires_at IS NULL OR c.expires_at > ?)
@@ -391,7 +406,7 @@ function assembleHandoff(ctx: Ctx, agent: Agent, task: Task, usage: AgentUsage):
   return {
     ...redactDeep({
       progress:
-        `Written by the platform from its records, because ${agent.displayName} ${usedText(usage)} ` +
+        `${PLATFORM_WROTE} from its records, because ${agent.displayName} ${usedText(usage)} ` +
         'before writing a handoff. The agent did not confirm it.\n\n' +
         `The task is ${task.state.replace('_', ' ')}.` +
         (session?.statusNote ? ` Last status note: ${session.statusNote}` : '') +

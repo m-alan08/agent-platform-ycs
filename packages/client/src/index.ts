@@ -3,6 +3,12 @@
  * the protocol record types. Works in Node >= 18 and browsers (uses global fetch).
  */
 import type {
+  ChatDetail,
+  ChatListItem,
+  ChatOptions,
+  SendToChatRequest,
+  StartChatRequest,
+  StopChatRequest,
   ClaimRunRequest,
   ClaimRunResponse,
   CompleteRunRequest,
@@ -265,6 +271,17 @@ export class YcsClient {
   listDevelopers = () => this.request<Developer[]>('GET', '/developers');
   upsertDeveloper = (body: UpsertDeveloperRequest) =>
     this.request<Developer>('POST', '/developers', body);
+
+  // chats (1.12.0)
+  listChats = () => this.request<ChatListItem[]>('GET', '/chats');
+  getChat = (chatId: string) => this.request<ChatDetail>('GET', `/chats/${enc(chatId)}`);
+  /** `as` is "human:<id>": the person whose AIs are asked for. */
+  chatOptions = (as: string) => this.request<ChatOptions>('GET', `/chats/options${qs({ as })}`);
+  startChat = (body: StartChatRequest) => this.request<ChatDetail>('POST', '/chats', body);
+  sendToChat = (chatId: string, body: SendToChatRequest) =>
+    this.request<ChatDetail>('POST', `/chats/${enc(chatId)}/messages`, body);
+  stopChat = (chatId: string, body: StopChatRequest) =>
+    this.request<ChatDetail>('POST', `/chats/${enc(chatId)}/stop`, body);
 
   // roles, team overview and usage (1.10.0)
   team = () => this.request<TeamOverview>('GET', '/team');

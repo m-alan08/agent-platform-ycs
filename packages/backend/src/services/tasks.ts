@@ -47,7 +47,7 @@ import {
   forbidden,
   projectScope,
 } from '@ycs/storage';
-import { revokeTaskRuns, stopRunsForTasks } from './runs';
+import { REASSIGNED, revokeTaskRuns, stopRunsForTasks } from './runs';
 
 const passed = (t: { failed: number; exitCode: number }) => t.failed === 0 && t.exitCode === 0;
 
@@ -474,7 +474,7 @@ export function assignTask(ctx: Ctx, id: string, input: unknown): Task {
     }
     const prev = task.assignee;
     if (!sameActor(prev, req.assignee) && prev?.kind === 'agent')
-      revokeTaskRuns(ctx, id, prev.id, 'task reassigned');
+      revokeTaskRuns(ctx, id, prev.id, REASSIGNED);
     const next: Task = { ...task, assignee: req.assignee, updatedAt: iso(ctx) };
     saveTask(ctx, next);
     // Scope belongs to an owner: a new owner declares its own.

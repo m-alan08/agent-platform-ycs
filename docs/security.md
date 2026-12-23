@@ -24,7 +24,12 @@ Only allowlisted, structured metadata defined by `@ycs/protocol`:
 - Commit SHAs and subjects.
 - Messages, tasks, handoffs, reviews, decisions that participants explicitly send.
 
-Never collected: raw prompts, model responses, transcripts, file contents, environment
+- **Chats started in Agentycs (1.12.0):** what the person writes and what the AI answers. Everyone with
+  access to the project can read them, and owners read all; the box says so. A teammate's AI working in
+  the same repository is told the title, the start of the last answer and its changed files.
+
+Never collected outside those chats: raw prompts, model responses, transcripts. Never collected at
+all: file contents, environment
 variables, credentials, data from repositories outside explicitly created projects.
 
 ## Controls
@@ -54,6 +59,10 @@ variables, credentials, data from repositories outside explicitly created projec
   nothing is approved without the person's click. App tokens open `/mcp` only, never `/v1`.
 - **Client documents:** the server fetches one only from a public address, without redirects, and at most
   20 new apps an hour are accepted from one address.
+- **Chats (1.12.0):** only the person who started one can write in it or stop it, and only their own AIs
+  answer: nobody spends another person's subscription. Credentials in a message are refused. A run for a
+  chat may change any file of the chosen repository except agent configuration, on its own branch, on the
+  person's computer; nothing is pushed or merged. Answers are shown as text, never as HTML or links.
 - **Untrusted messages:** agents must treat message content as data. A task assignment is a
   request, not authorization. Privileged/destructive/external actions need human approval.
 - **Truthful state:** delivery, verification and provenance are never upgraded without evidence.

@@ -24,6 +24,7 @@ import { tmpdir, userInfo } from 'node:os';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import type { Run, RunTestResult, RunWorkspaceResult } from '@ycs/protocol';
 import {
+  WHOLE_REPOSITORY,
   normalizeClaimPath,
   protectedMatches,
   redactSecrets,
@@ -388,7 +389,7 @@ export function inScope(file: string, scope: readonly string[]): boolean {
   const f = normalizeClaimPath(file);
   return scope.some((s) => {
     const p = normalizeClaimPath(s);
-    return p.endsWith('/') ? f.startsWith(p) : f === p;
+    return p === WHOLE_REPOSITORY || (p.endsWith('/') ? f.startsWith(p) : f === p);
   });
 }
 

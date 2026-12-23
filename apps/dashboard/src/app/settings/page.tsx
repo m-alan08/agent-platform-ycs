@@ -255,11 +255,11 @@ export default function SettingsPage() {
             <p>
               <b className="font-medium">Shared:</b> names, computer names, status, file names,
               commands, branches, commits, test results, and the messages, tasks and decisions you
-              or your agents send.
+              or your agents send. Chats you start here, with their answers.
             </p>
             <p>
-              <b className="font-medium">Never collected:</b> prompts, AI replies, file contents and
-              passwords.
+              <b className="font-medium">Never collected:</b> what you and your AI say anywhere
+              else, file contents and passwords.
             </p>
           </div>
         </Fold>

@@ -29,6 +29,19 @@ Stated plainly so nobody mistakes intent for capability.
   several tasks at once they may belong to another one.
 - Unpushed work stays on the first agent's machine. The handoff says so; it does not move code.
 
+## Chats (1.12.0)
+
+- **Somebody's computer has to run `ycs worker`** for each AI that answers. Without it a chat waits.
+- Claude Code and Codex answer. An AI connected only through its own app (MCP) cannot be started from here.
+- Tested with the simulated provider, not yet with real Claude Code or Codex.
+- Answers arrive whole, not word by word, and are at most 4,000 characters.
+- An answer cut off by a limit loses its uncommitted edits; the next AI redoes that step from the last
+  saved changes. The first AI's own notes are passed on when it wrote any.
+- Changes stay on a branch on the computer that made them. There is no "Create PR" yet, and an AI on
+  another computer cannot start from that branch.
+- During an answer an AI cannot write to a teammate's AI. It is told what theirs are doing, and sees
+  messages that connected agents sent about the chat's task.
+
 ## Connected AI apps and organizations (1.11.0)
 
 - **Tested with the official MCP clients, not with the apps themselves.** What is left to check, and

@@ -1,0 +1,580 @@
+/**
+ * (1.12.0) Chats: a person writes, one of their own AIs answers. A chat is one task underneath, and
+ * every message is a run of it, so limits, handoffs, approvals and access work as they always do.
+ * Nothing here calls a model: the runs are executed by the worker on the person's own computer.
+ */
+import {
+  type ActorRef,
+  type Agent,
+  type Chat,
+  type ChatAi,
+  type ChatDetail,
+  type ChatEntry,
+  type ChatListItem,
+  type ChatOptions,
+  type ChatStatus,
+  type ChatTeammate,
+  type Handoff,
+  type Message,
+  type Run,
+  type RunWorkspaceResult,
+  type Task,
+  SendToChatRequest,
+  StartChatRequest,
+  StopChatRequest,
+  WHOLE_REPOSITORY,
+  newId,
+  sameActor,
+} from '@ycs/protocol';
+import { assertNoSecrets } from '@ycs/messaging';
+import {
+  type Ctx,
+  AppError,
+  assertActor,
+  currentPrincipal,
+  doc,
+  docs,
+  forbidden,
+  invalid,
+  iso,
+  notFound,
+  projectScope,
+  resolveProject,
+} from '@ycs/storage';
+import { CONNECTION_RANK, listSessions } from './agents';
+import { handoffBody } from './reviews';
+import { MANAGED_RUNS, MAX_INSTRUCTIONS, REASSIGNED, cancelRun, createRun } from './runs';
+import { assignTask, createTask, getTaskRecord, transition } from './tasks';
+import { PLATFORM_WROTE, currentUsage, hasCredential } from './usage';
+import { listProjects } from './workspace';
+
+interface ChatMessage {
+  id: string;
+  text: string;
+  teammates: ChatTeammate[];
+  at: string;
+}
+
+const TITLE_LENGTH = 60;
+/** What teammates did longer ago than this is not news. */
+const TEAMMATES_MS = 7 * 24 * 3_600_000;
+const TEAMMATES_MAX = 5;
+
+// --- reading
+
+function chatRecord(ctx: Ctx, id: string): Chat {
+  const c = doc<Chat>(ctx.db.get('SELECT doc FROM chats WHERE id = ?', id));
+  if (!c) throw notFound('chat', id);
+  return c;
+}
+
+const nameOf = (ctx: Ctx, kind: 'agent' | 'human', id: string) =>
+  doc<{ displayName: string }>(
+    ctx.db.get(`SELECT doc FROM ${kind === 'agent' ? 'agents' : 'developers'} WHERE id = ?`, id),
+  )?.displayName ?? id;
+
+/** The runs that answer in this chat, oldest first. */
+const chatRuns = (ctx: Ctx, c: Chat) =>
+  docs<Run>(
+    ctx.db.all(
+      `SELECT doc FROM runs WHERE task_id = ? AND json_extract(doc, '$.chatId') = ? ORDER BY rowid`,
+      c.taskId,
+      c.id,
+    ),
+  );
+
+const latestRun = (ctx: Ctx, c: Chat) =>
+  doc<Run>(
+    ctx.db.get(
+      `SELECT doc FROM runs WHERE task_id = ? AND json_extract(doc, '$.chatId') = ?
+       ORDER BY rowid DESC LIMIT 1`,
+      c.taskId,
+      c.id,
+    ),
+  );
+
+function statusOf(ctx: Ctx, r: Run | undefined): ChatStatus {
+  if (!r) return { state: 'stopped', agentId: null, agentName: null, until: null, reason: null };
+  const state = {
+    awaiting_approval: 'queued',
+    queued: 'queued',
+    running: 'working',
+    succeeded: 'done',
+    failed: 'failed',
+    cancelled: 'stopped',
+    paused: r.pause?.kind === 'usage_limit' ? 'limited' : 'unavailable',
+  } as const;
+  return {
+    state: r.cancelRequested ? 'stopped' : state[r.status],
+    agentId: r.agent.id,
+    agentName: nameOf(ctx, 'agent', r.agent.id),
+    until: r.status === 'paused' ? (r.pause?.until ?? null) : null,
+    reason: ['failed', 'paused'].includes(r.status) ? (r.lastError?.message ?? null) : null,
+  };
+}
+
+const listItem = (ctx: Ctx, c: Chat, latest = latestRun(ctx, c)): ChatListItem => ({
+  ...c,
+  ownerName: nameOf(ctx, 'human', c.ownerId),
+  status: statusOf(ctx, latest),
+});
+
+/** Every chat in the caller's projects: for an owner in person, everyone's. */
+export function listChats(ctx: Ctx): ChatListItem[] {
+  const scope = projectScope(ctx.db);
+  return docs<Chat>(
+    ctx.db.all(
+      `SELECT doc FROM chats WHERE ${scope.sql} ORDER BY updated_at DESC, rowid DESC LIMIT 200`,
+      ...scope.params,
+    ),
+  ).map((c) => listItem(ctx, c));
+}
+
+function changesOf(ws: RunWorkspaceResult | undefined) {
+  if (!ws?.commit || ws.commit === ws.baseCommit) return null;
+  const count = (word: string) => Number(new RegExp(`(\\d+) ${word}`).exec(ws.diffStat)?.[1] ?? 0);
+  return {
+    files: ws.changedFilesTotal ?? ws.changedFiles.length,
+    added: count('insertion'),
+    removed: count('deletion'),
+    branch: ws.branch ?? null,
+  };
+}
+
+function problemOf(ws: RunWorkspaceResult | undefined): string | null {
+  if (!ws) return null;
+  const some = (files: string[]) =>
+    files.slice(0, 3).join(', ') + (files.length > 3 ? ` and ${files.length - 3} more` : '');
+  if (ws.changeLimitExceeded) return 'Too many files changed, so nothing was kept.';
+  if (ws.scopeViolations.length)
+    return `It changed files it may not change, so nothing was kept: ${some(ws.scopeViolations)}`;
+  if (ws.protectedCheck?.hitsTotal)
+    return `It changed protected files, so nothing was kept: ${some(ws.protectedCheck.hits)}`;
+  if (ws.conflicts) return `Conflicts with newer changes in ${some(ws.conflicts.files)}`;
+  return null;
+}
+
+/** Everything in the order it happened. */
+function entriesOf(ctx: Ctx, c: Chat, runs = chatRuns(ctx, c)): ChatEntry[] {
+  const names = new Map<string, string>();
+  const agentName = (id: string) => {
+    if (!names.has(id)) names.set(id, nameOf(ctx, 'agent', id));
+    return names.get(id)!;
+  };
+  const handoffs = docs<Handoff>(
+    ctx.db.all('SELECT doc FROM handoffs WHERE task_id = ? ORDER BY created_at, rowid', c.taskId),
+  );
+  const out: ChatEntry[] = docs<ChatMessage>(
+    ctx.db.all('SELECT doc FROM chat_messages WHERE chat_id = ? ORDER BY seq', c.id),
+  ).map((m) => ({ type: 'message', ...m }));
+  runs.forEach((r, i) => {
+    const before = runs[i - 1];
+    if (before && before.agent.id !== r.agent.id) {
+      const h = handoffs.findLast(
+        (x) => r.idempotencyKey === `handoff:${x.id}` && x.from.id === before.agent.id,
+      );
+      out.push({
+        type: 'switch',
+        id: r.id,
+        fromName: agentName(before.agent.id),
+        toName: agentName(r.agent.id),
+        limit: !!h,
+        summary: h
+          ? (notesOf(h) ?? `${agentName(r.agent.id)} was given this chat and the changes in it.`)
+          : null,
+        at: r.createdAt,
+      });
+    }
+    const output = r.status === 'succeeded' ? r.result?.output : undefined;
+    if (output)
+      out.push({
+        type: 'answer',
+        id: r.id,
+        agentName: agentName(r.agent.id),
+        text: output.reply?.trim() || output.summary,
+        changes: changesOf(r.result?.workspace),
+        problem: problemOf(r.result?.workspace),
+        at: r.history.findLast((x) => x.to === 'succeeded')?.at ?? r.updatedAt,
+      });
+  });
+  for (const m of docs<Message>(
+    ctx.db.all(
+      `SELECT doc FROM messages WHERE task_id = ? AND sender LIKE 'agent:%' AND recipient LIKE 'agent:%'
+       ORDER BY created_at, rowid`,
+      c.taskId,
+    ),
+  )) {
+    if (m.kind === 'handoff') continue;
+    const owner = doc<Agent>(
+      ctx.db.get('SELECT doc FROM agents WHERE id = ?', m.from.id),
+    )!.developerId;
+    out.push({
+      type: 'agent_message',
+      id: m.id,
+      fromName: agentName(m.from.id),
+      fromOwner: { id: owner, name: nameOf(ctx, 'human', owner) },
+      toName: agentName(m.to!.id),
+      text: m.body,
+      at: m.createdAt,
+    });
+  }
+  // The clock can stand still: what a message caused comes after it.
+  const rank = { message: 0, switch: 1, agent_message: 2, answer: 3 };
+  return out.sort((a, b) => a.at.localeCompare(b.at) || rank[a.type] - rank[b.type]);
+}
+
+export function getChat(ctx: Ctx, id: string): ChatDetail {
+  const c = chatRecord(ctx, id);
+  const runs = chatRuns(ctx, c);
+  return { chat: listItem(ctx, c, runs.at(-1)), entries: entriesOf(ctx, c, runs) };
+}
+
+// --- choosing an AI
+
+/** This person's AIs in the caller's organization, best first: room under the limit, then online. */
+function aisOf(ctx: Ctx, developerId: string): ChatAi[] {
+  const p = currentPrincipal();
+  const agents = docs<Agent>(
+    ctx.db.all(
+      `SELECT doc FROM agents WHERE developer_id = ?1 AND (?2 IS NULL OR workspace_id = ?2)`,
+      developerId,
+      p?.workspaceId ?? null,
+    ),
+  );
+  const room = (a: ChatAi) => ({ ok: 0, near: 1, limited: 2 })[a.usage?.state ?? 'ok'];
+  return agents
+    .map((a) => {
+      const sessions = listSessions(ctx, { agentId: a.id });
+      const best = sessions
+        .map((s) => s.connection)
+        .sort((x, y) => CONNECTION_RANK[x] - CONNECTION_RANK[y])[0];
+      return {
+        seen: sessions.reduce((t, s) => (s.lastHeartbeatAt > t ? s.lastHeartbeatAt : t), ''),
+        ai: {
+          id: a.id,
+          name: a.displayName,
+          provider: a.provider,
+          ...(a.app ? { app: a.app } : {}),
+          connection: best ?? 'ended',
+          usage: currentUsage(ctx, a.id),
+          answers: a.capabilities.includes(MANAGED_RUNS),
+          projectIds: [...new Set(sessions.map((s) => s.projectId))].filter(
+            (id) => !p || hasCredential(ctx, a.id, id),
+          ),
+        } satisfies ChatAi,
+      };
+    })
+    .sort(
+      (x, y) =>
+        room(x.ai) - room(y.ai) ||
+        CONNECTION_RANK[x.ai.connection] - CONNECTION_RANK[y.ai.connection] ||
+        y.seen.localeCompare(x.seen),
+    )
+    .map((x) => x.ai);
+}
+
+export function chatOptions(ctx: Ctx, as: string | undefined): ChatOptions {
+  const [kind, id] = (as ?? '').split(':');
+  if (kind !== 'human' || !id) throw invalid('as is required: human:<id>');
+  assertActor(ctx, { kind, id });
+  return {
+    ais: aisOf(ctx, id),
+    places: listProjects(ctx).flatMap((p) => {
+      const repos = docs<{ name: string }>(
+        ctx.db.all('SELECT doc FROM repositories WHERE project_id = ? ORDER BY rowid', p.id),
+      );
+      return (repos.length ? repos.map((r) => r.name) : [null]).map((repository) => ({
+        projectId: p.id,
+        projectName: p.name,
+        repository,
+      }));
+    }),
+  };
+}
+
+/** The one asked for, or the one already on it while it has room, or the best other one. */
+function chooseAi(ctx: Ctx, c: Chat, asked: string | undefined, current: string | undefined) {
+  const able = aisOf(ctx, c.ownerId).filter((a) => a.answers && a.projectIds.includes(c.projectId));
+  if (asked) {
+    const a = able.find((x) => x.id === asked);
+    if (!a) throw invalid('That AI cannot answer here. Choose one of your own that is connected.');
+    return a;
+  }
+  const same = able.find((a) => a.id === current && (a.usage?.state ?? 'ok') === 'ok');
+  const best = same ?? able[0];
+  if (!best) throw new AppError('conflict', 'None of your AIs can answer here yet.', 409);
+  return best;
+}
+
+// --- what the AI is told
+
+/** The AI's own notes for the next one. Null when it ran out before it could write any. */
+function notesOf(h: Handoff): string | null {
+  if (h.progress.startsWith(PLATFORM_WROTE)) return null;
+  return handoffBody(h)
+    .replace(/^\*\*Handoff\*\*[^\n]*\n+/, '')
+    .concat(`\n\n**Next:** ${h.nextAction}`);
+}
+
+/** What teammates' AIs are doing in the same place, so that nobody has to pass files around. */
+function teammatesOf(ctx: Ctx, c: Chat) {
+  const since = new Date(ctx.now().getTime() - TEAMMATES_MS).toISOString();
+  return docs<Chat>(
+    ctx.db.all(
+      `SELECT doc FROM chats WHERE project_id = ? AND owner_id != ? AND updated_at >= ?
+       ORDER BY updated_at DESC, rowid DESC LIMIT 50`,
+      c.projectId,
+      c.ownerId,
+      since,
+    ),
+  )
+    .filter((x) => x.repository === c.repository)
+    .slice(0, TEAMMATES_MAX)
+    .map((x) => {
+      const answered = chatRuns(ctx, x).findLast((r) => r.status === 'succeeded');
+      const files = answered?.result?.workspace?.changedFiles ?? [];
+      const ownerName = nameOf(ctx, 'human', x.ownerId);
+      return {
+        ref: { chatId: x.id, title: x.title, ownerName },
+        text:
+          `- ${ownerName}: ${x.title} (${statusOf(ctx, latestRun(ctx, x)).state})` +
+          (answered?.result?.output ? `\n  ${answered.result.output.summary.slice(0, 400)}` : '') +
+          (files.length ? `\n  Files: ${files.slice(0, 10).join(', ')}` : ''),
+      };
+    });
+}
+
+/** The chat so far, within a run's bound. The newest parts stay; what is left out is stated. */
+function instructionsOf(entries: ChatEntry[], teammates: string[], handoff?: Handoff): string {
+  const head = [
+    'You are answering in a chat with the person whose AI you are.',
+    'Answer the last message from the person. Put what they should read in "reply", in plain words.',
+    'Another AI may have written earlier answers. Go on from them; do not start over.',
+    ...(teammates.length
+      ? ['', "What teammates' AIs are doing in the same place. Do not undo it:", ...teammates]
+      : []),
+    ...(handoff
+      ? [
+          '',
+          'The AI before you ran out while it was answering the last message.',
+          ...(notesOf(handoff) ? ['Its notes:', notesOf(handoff)!] : []),
+        ]
+      : []),
+  ]
+    .join('\n')
+    .slice(0, 7_500);
+  const lines = entries.flatMap((e) =>
+    e.type === 'message'
+      ? [`Person: ${e.text}`]
+      : e.type === 'answer'
+        ? [`${e.agentName}: ${e.text}`]
+        : e.type === 'agent_message'
+          ? [`${e.fromName} (${e.fromOwner.name}) to ${e.toName}: ${e.text}`]
+          : [],
+  );
+  const cut = '[Earlier messages left out]';
+  const asked = entries.findLastIndex((e) => e.type === 'message');
+  const last = entries[asked]?.type === 'message' ? `Person: ${entries[asked].text}` : '';
+  let room = MAX_INSTRUCTIONS - head.length - cut.length - last.length - 100;
+  const kept: string[] = [];
+  let missing = false;
+  for (const l of lines.reverse()) {
+    if (l === last && !kept.includes(l)) {
+      kept.unshift(l); // the question itself is never left out
+      continue;
+    }
+    if (missing || l.length + 2 > room) {
+      missing = true;
+      continue;
+    }
+    room -= l.length + 2;
+    kept.unshift(l);
+  }
+  return `${head}\n\nThe chat:\n\n${missing ? `${cut}\n\n` : ''}${kept.join('\n\n')}`;
+}
+
+/** Ask an AI for the next answer. It goes on from the branch of the last answer that has one. */
+function requestAnswer(ctx: Ctx, c: Chat, agentId: string, key: string, handoff?: Handoff): Run {
+  const runs = chatRuns(ctx, c);
+  const base = runs.findLast((r) => changesOf(r.result?.workspace)?.branch)?.result?.workspace;
+  return createRun(
+    ctx,
+    {
+      // The person asked for this answer themselves, by any of their own AIs.
+      as: { kind: 'human', id: c.ownerId },
+      taskId: c.taskId,
+      agent: { kind: 'agent', id: agentId },
+      instructions: instructionsOf(
+        entriesOf(ctx, c, runs),
+        teammatesOf(ctx, c).map((t) => t.text),
+        handoff,
+      ),
+      ...(c.repository
+        ? {
+            mode: 'implement' as const,
+            workspace: {
+              repository: c.repository,
+              scope: [WHOLE_REPOSITORY],
+              ...(base?.branch ? { baseRef: base.branch } : {}),
+            },
+          }
+        : {}),
+      idempotencyKey: key,
+      via: 'chat',
+    },
+    c.id,
+  );
+}
+
+// --- writing
+
+function save(ctx: Ctx, c: Chat) {
+  ctx.db.run(
+    `INSERT INTO chats (id, project_id, task_id, owner_id, updated_at, doc) VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at, doc = excluded.doc`,
+    c.id,
+    c.projectId,
+    c.taskId,
+    c.ownerId,
+    c.updatedAt,
+    JSON.stringify(c),
+  );
+}
+
+function addMessage(ctx: Ctx, c: Chat, text: string): string {
+  const m: ChatMessage = {
+    id: newId('chatMessage'),
+    text,
+    teammates: teammatesOf(ctx, c).map((t) => t.ref),
+    at: iso(ctx),
+  };
+  ctx.db.run('INSERT INTO chat_messages (chat_id, doc) VALUES (?, ?)', c.id, JSON.stringify(m));
+  save(ctx, { ...c, updatedAt: m.at });
+  return m.id;
+}
+
+function titleFrom(text: string): string {
+  const line = text
+    .split('\n')
+    .find((l) => l.trim())!
+    .trim()
+    .replace(/\s+/g, ' ');
+  if (line.length <= TITLE_LENGTH) return line;
+  const cut = line.slice(0, TITLE_LENGTH);
+  return `${cut.slice(0, cut.lastIndexOf(' ') > 20 ? cut.lastIndexOf(' ') : undefined)}…`;
+}
+
+export function startChat(ctx: Ctx, input: unknown): ChatDetail {
+  const req = StartChatRequest.parse(input);
+  return ctx.db.tx(() => {
+    assertActor(ctx, req.as);
+    if (req.as.kind !== 'human') throw forbidden('only a person can start a chat');
+    const project = resolveProject(ctx, req.project);
+    if (
+      req.repository &&
+      !ctx.db.get(
+        'SELECT 1 AS x FROM repositories WHERE project_id = ? AND name = ?',
+        project.id,
+        req.repository,
+      )
+    )
+      throw notFound('repository', req.repository);
+    assertNoSecrets({ message: req.text });
+    const now = iso(ctx);
+    const draft: Chat = {
+      schemaVersion: 1,
+      id: newId('chat'),
+      projectId: project.id,
+      taskId: '',
+      ownerId: req.as.id,
+      title: titleFrom(req.text),
+      repository: req.repository ?? null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const ai = chooseAi(ctx, draft, req.agentId, undefined);
+    const task = createTask(ctx, {
+      project: project.id,
+      as: req.as,
+      title: draft.title,
+      assignee: { kind: 'agent', id: ai.id },
+      notifyAssignee: false,
+      via: 'chat',
+    });
+    const c = { ...draft, taskId: task.id };
+    save(ctx, c);
+    requestAnswer(ctx, c, ai.id, `chat:${addMessage(ctx, c, req.text)}`);
+    return getChat(ctx, c.id);
+  });
+}
+
+/** The person's own chat, or a refusal: nobody spends somebody else's subscription. */
+function ownChat(ctx: Ctx, id: string, as: { kind: string; id: string }): Chat {
+  const c = chatRecord(ctx, id);
+  if (as.kind !== 'human' || as.id !== c.ownerId)
+    throw forbidden('only the person who started a chat can write in it');
+  return c;
+}
+
+export function sendToChat(ctx: Ctx, id: string, input: unknown): ChatDetail {
+  const req = SendToChatRequest.parse(input);
+  return ctx.db.tx(() => {
+    assertActor(ctx, req.as);
+    const c = ownChat(ctx, id, req.as);
+    assertNoSecrets({ message: req.text });
+    const last = latestRun(ctx, c);
+    // One that was stopped ends at its worker's next sign of life; it need not be waited for.
+    if (
+      last &&
+      !last.cancelRequested &&
+      ['queued', 'running', 'awaiting_approval'].includes(last.status)
+    )
+      throw new AppError('conflict', 'Wait for the answer, or stop it first.', 409);
+    // Waiting for a limit or a sign-in: the new message replaces it.
+    if (last?.status === 'paused') cancelRun(ctx, last.id, { as: req.as, note: 'new message' });
+    const ai = chooseAi(ctx, c, req.agentId, last?.agent.id);
+    handTo(ctx, getTaskRecord(ctx, c.taskId), ai.id, req.as);
+    requestAnswer(ctx, c, ai.id, `chat:${addMessage(ctx, c, req.text)}`);
+    return getChat(ctx, c.id);
+  });
+}
+
+/** Reopen the task if it was finished, and give it to this AI. */
+function handTo(ctx: Ctx, task: Task, agentId: string, by: ActorRef) {
+  const to = { kind: 'agent' as const, id: agentId };
+  let t = task;
+  if (t.state === 'completed' || t.state === 'verified')
+    t = transition(ctx, t, 'in_progress', by, 'new message in the chat');
+  if (t.state === 'cancelled') t = transition(ctx, t, 'unassigned', by, 'new message in the chat');
+  if (!sameActor(t.assignee, to) || t.state === 'unassigned')
+    assignTask(ctx, t.id, { as: by, assignee: to, notifyAssignee: false, via: 'chat' });
+}
+
+export function stopChat(ctx: Ctx, id: string, input: unknown): ChatDetail {
+  const req = StopChatRequest.parse(input);
+  return ctx.db.tx(() => {
+    assertActor(ctx, req.as);
+    const c = ownChat(ctx, id, req.as);
+    const last = latestRun(ctx, c);
+    if (last && !['succeeded', 'failed', 'cancelled'].includes(last.status))
+      cancelRun(ctx, last.id, { as: req.as, note: 'stopped in the chat' });
+    return getChat(ctx, c.id);
+  });
+}
+
+/**
+ * An AI reached its limit and its task went to another one of the same person. If it was in the
+ * middle of an answer, the next one goes on with it. Null when the task is not a chat.
+ */
+export function continueChat(ctx: Ctx, h: Handoff): ChatDetail | null {
+  const c = doc<Chat>(ctx.db.get('SELECT doc FROM chats WHERE task_id = ?', h.taskId));
+  if (!c) return null;
+  return ctx.db.tx(() => {
+    const last = latestRun(ctx, c);
+    // Answered, failed or stopped by the person: nothing to go on with until they write.
+    const interrupted =
+      last?.status === 'cancelled' && last.history.at(-1)?.note === REASSIGNED && !!h.to;
+    if (interrupted) requestAnswer(ctx, c, h.to!.id, `handoff:${h.id}`, h);
+    return getChat(ctx, c.id);
+  });
+}

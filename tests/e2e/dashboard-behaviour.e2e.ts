@@ -105,7 +105,7 @@ try {
   );
 
   // The remembered project is applied after a full page load.
-  await page.goto(base + '/', { waitUntil: 'domcontentloaded' });
+  await page.goto(base + '/overview', { waitUntil: 'domcontentloaded' });
   await page.getByText('Agents online').waitFor({ timeout: 30000 });
   await page.waitForTimeout(1000);
   const picked = await page.getByLabel('Project', { exact: true }).inputValue();
@@ -201,6 +201,83 @@ try {
   await noise;
   check(appeared, 'live updates: a new task appears during a constant event stream');
   check(errors.length === 0, `no page errors${errors.length ? `: ${errors.join(' | ')}` : ''}`);
+
+  // A chat, from the first screen: written, switched at a limit, answered, and read by a teammate.
+  const answering = async (key: string, handle: string) =>
+    (
+      await call<{ agent: Id & { developerId: string } }>('POST', '/agents/register', {
+        agent: {
+          agentKey: key.replace(' ', '-'),
+          provider: 'other',
+          displayName: key,
+          origin: 'test_client',
+          capabilities: ['managed_runs'],
+        },
+        developer: { handle, displayName: handle },
+        session: { project: 'first', providerSessionRef: `${key}-1` },
+      })
+    ).agent;
+  const one = await answering('First AI', 'owner');
+  const two = await answering('Second AI', 'owner');
+  const mate = await answering('Third AI', 'mate');
+  const run = async (agentId: string, body: object) => {
+    const as = { kind: 'agent', id: agentId };
+    const { run: r } = await call<{ run: Id & { lease: { token: string } } }>(
+      'POST',
+      '/runs/claim',
+      {
+        as,
+        workerId: 'e2e',
+      },
+    );
+    await call('POST', `/runs/${r.id}/complete`, { as, leaseToken: r.lease.token, ...body });
+  };
+  await page.goto(base + '/', { waitUntil: 'domcontentloaded' });
+  const picker = page.getByLabel('AI', { exact: true });
+  await picker.waitFor({ timeout: 30000 });
+  check(
+    (await picker.locator('option').count()) === 3,
+    'new chat: offers Auto and the two AIs of this person that can answer',
+  );
+  await picker.selectOption(one.id);
+  await page.getByLabel('Repository').selectOption(`${first.id}/`);
+  await page.getByLabel('Describe a task').fill('Explain the build');
+  await page.keyboard.press('Enter');
+  await page.waitForURL('**/chats/cht_*', { timeout: 15000 });
+  await page.getByText('Waiting for First AI').waitFor();
+  check(await page.getByRole('button', { name: 'Stop' }).isVisible(), 'chat: can be stopped');
+  await run(one.id, {
+    outcome: 'failed',
+    errorKind: 'usage_limit',
+    message: 'usage limit',
+    retryAfterSeconds: 3600,
+  });
+  await page.getByText('First AI reached its limit. Second AI is continuing.').waitFor();
+  await run(two.id, {
+    outcome: 'succeeded',
+    result: {
+      output: {
+        acknowledged: true,
+        outcome: 'completed',
+        summary: 'Explained',
+        reply: 'It runs **tsc**. <img src=x onerror=alert(1)>',
+      },
+    },
+  });
+  await page.getByText('It runs tsc. <img').waitFor();
+  check((await page.locator('main img').count()) === 0, 'chat: an answer is never HTML');
+  check(await page.getByLabel('Reply').isVisible(), 'chat: its owner can go on');
+  // The other person sees it under Team, and cannot write in it.
+  await page.evaluate((id) => localStorage.setItem('ycs.me', id), mate.developerId);
+  await page.goto(base + '/', { waitUntil: 'domcontentloaded' });
+  await page.getByRole('region', { name: 'Team' }).getByText('Explain the build').click();
+  await page.getByText('Only Owner can write here.').waitFor({ timeout: 15000 });
+  check((await page.getByLabel('Reply').count()) === 0, 'chat: a teammate reads, and cannot write');
+  await page.evaluate((id) => localStorage.setItem('ycs.me', id), human.id);
+  check(
+    errors.length === 0,
+    `chat: no page errors${errors.length ? `: ${errors.join(' | ')}` : ''}`,
+  );
 
   // This machine's clock is five minutes behind the server's.
   errors.length = 0;
