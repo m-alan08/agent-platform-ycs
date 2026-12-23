@@ -140,6 +140,15 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   and gets a fix round instead of a review. A timed-out test is always a failure.
 - **Review requests** with a long history keep the newest requested fixes and say how many were
   left out, instead of failing on the message size limit.
+- **An autonomy policy covers its own project only.** A repository of the same name in another
+  project needs the owner's approval, and the policy's loop does not continue runs there.
+- **An objective's dependent tasks** start only after a review pinned to the implementation's commit
+  and repository. A dependency in another repository keeps the order but passes on no branch.
+- **Cancelling a task** ends its waiting runs and asks a running one to stop; no run of a cancelled
+  task is claimed. `/objectives/{id}` paths check project access before anything changes.
+- **Workers** commit, test and submit only after the server confirmed the lease. Without an answer
+  the attempt is left to lease expiry and replay. A stop that arrives during a claim is honoured.
+  A run its own agent requested is reported to the owner.
 - **`GET /summary`** names a next step after an approving review and for a completed task without a
   current human approval.
 

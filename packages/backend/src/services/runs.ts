@@ -329,7 +329,7 @@ export function createRun(ctx: Ctx, input: unknown): Run {
     const byAutonomy =
       !byOwner &&
       (mode === 'implement' || mode === 'review') &&
-      autonomyApproves(ctx, agent.id, mode, req.workspace, req.as);
+      autonomyApproves(ctx, task.projectId, agent.id, mode, req.workspace, req.as);
     const approved =
       byOwner ||
       byAutonomy ||
@@ -378,6 +378,16 @@ export function createRun(ctx: Ctx, input: unknown): Run {
     save(ctx, run, true);
     return publicRun(run);
   });
+}
+
+/**
+ * Asked at every claim and heartbeat: may runs of this task go on? Not when the task was cancelled,
+ * nor when its objective ended, is blocked or is overdue. Returns why not, or null.
+ */
+function runStopped(ctx: Ctx, taskId: string): string | null {
+  const t = ctx.db.get<{ state: string }>('SELECT state FROM tasks WHERE id = ?', taskId);
+  if (t?.state === 'cancelled') return 'its task was cancelled';
+  return objectiveAllowsRun(ctx, taskId) ? null : 'its objective is no longer running';
 }
 
 /** Agents that execute delegations through managed runs register with this capability. */
@@ -561,15 +571,11 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
       ),
     );
     for (let r of candidates) {
-      // (1.9.0) A run of an ended, blocked or overdue objective is never started again.
-      if (!objectiveAllowsRun(ctx, r.taskId)) {
-        const done = move(
-          ctx,
-          r,
-          'cancelled',
-          'its objective is no longer running',
-          'system:system',
-        );
+      // (1.9.0) A run of an ended, blocked or overdue objective, or of a cancelled task, is never
+      // started again.
+      const stopped = runStopped(ctx, r.taskId);
+      if (stopped) {
+        const done = move(ctx, r, 'cancelled', stopped, 'system:system');
         delete done.lease;
         save(ctx, done);
         continue;
@@ -646,8 +652,9 @@ export function heartbeatRun(ctx: Ctx, id: string, input: unknown) {
       ...(req.checkpoint ? { checkpoint: { ...r.checkpoint, ...req.checkpoint, at: now } } : {}),
       updatedAt: now,
     };
-    // (1.9.0) Past its objective's deadline, or once it ended, a running run is asked to stop.
-    const stopNow = !r.cancelRequested && !objectiveAllowsRun(ctx, r.taskId);
+    // (1.9.0) Past its objective's deadline, or once that or its task ended, a running run is asked
+    // to stop.
+    const stopNow = !r.cancelRequested && !!runStopped(ctx, r.taskId);
     save(ctx, stopNow ? { ...next, cancelRequested: true } : next);
     return { cancelRequested: !!r.cancelRequested || stopNow, expiresAt };
   });

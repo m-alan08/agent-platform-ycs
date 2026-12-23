@@ -200,6 +200,65 @@ describe('autonomy policy (1.8.0)', () => {
     expect(msgs[0]!.body).toContain(c2);
   }, 60_000);
 
+  it('a policy never covers a repository of the same name in another project', async () => {
+    const x = await setup();
+    await s.call('POST', '/projects', { slug: 'lab', name: 'lab', repositories: [{ name: REPO }] });
+    for (const [agentKey, provider] of [
+      ['test:claude', 'claude-code'],
+      ['test:codex-reviewer', 'codex'],
+    ] as const) {
+      const r = await s.call('POST', '/agents/register', {
+        agent: {
+          agentKey,
+          provider,
+          displayName: agentKey,
+          origin: 'test_client',
+          capabilities: ['managed_runs'],
+        },
+        developer: { handle: 'alan', displayName: 'Alan' },
+        session: { project: 'lab', repository: REPO, providerSessionRef: `lab-${agentKey}` },
+      });
+      expect(r.status).toBe(201);
+    }
+    const request = async (project: string) => {
+      const task = await x.client.createTask({
+        project,
+        as: x.human,
+        title: 'T',
+        assignee: x.claude,
+      });
+      const implement = await x.client.createRun({
+        as: x.claude,
+        taskId: task.id,
+        agent: x.claude,
+        mode: 'implement',
+        workspace: { repository: REPO, scope: ['src/'], test: 'unit' },
+      });
+      const review = await x.client.createReview({
+        project,
+        as: x.claude,
+        taskId: task.id,
+        reviewer: x.rev,
+        repository: REPO,
+        commit: g(x.repo, 'rev-parse', 'main'),
+        requirements: 'r',
+      });
+      const runs = await x.client.listRuns({ project });
+      const reviewRun = runs.find((r) => r.workspace?.reviewRequestId === review.id);
+      return { implement, statuses: [implement.status, reviewRun?.status] };
+    };
+    expect((await request(P)).statuses).toEqual(['queued', 'queued']);
+    const lab = await request('lab');
+    expect(lab.statuses).toEqual(['awaiting_approval', 'awaiting_approval']);
+
+    // Nor does its loop continue a run the owner approved there.
+    for (const r of await x.runs()) await x.client.cancelRun(r.id, { as: x.human });
+    await x.client.approveRun(lab.implement.id, { as: x.human });
+    await x.work(x.claude.id, { ok: { writeFile: { path: 'src/math.js', content: FIXED } } });
+    expect((await x.client.getRun(lab.implement.id)).status).toBe('succeeded');
+    expect(await x.client.listReviews({ project: 'lab' })).toHaveLength(1); // only the one above
+  }, 60_000);
+
   it('stops for the owner after the round limit', async () => {
     const x = await setup({ rounds: 1 });
     await x.start();

@@ -178,7 +178,7 @@ async function processRun(
   let checkpoint: Omit<RunCheckpoint, 'at'> = { ...run.checkpoint };
   delete (checkpoint as { at?: string }).at;
 
-  const beat = async (extra?: Omit<RunCheckpoint, 'at'>) => {
+  const beat = async (extra?: Omit<RunCheckpoint, 'at'>, required = !!extra) => {
     if (extra) checkpoint = { ...checkpoint, ...extra };
     try {
       const r = await o.client.runHeartbeat(run.id, {
@@ -197,7 +197,7 @@ async function processRun(
         lost = true;
         revoked ||= isAuthorityRevoked(e);
         ac.abort();
-      } else if (extra) throw e; // a checkpoint must be durable before side effects
+      } else if (required) throw e; // a checkpoint, or an answer needed before a side effect
       // A missed plain heartbeat is retried at the next interval; the lease has slack for it.
     }
   };
@@ -209,6 +209,7 @@ async function processRun(
     ac.abort();
   };
   o.signal?.addEventListener('abort', onStop, { once: true });
+  if (o.signal?.aborted) onStop(); // it arrived while the claim was in flight
   const timer = setInterval(() => void beat(), (leaseSeconds * 1000) / 3);
   timer.unref?.();
   const phase = async (p: WorkerPhase) => {
@@ -216,9 +217,10 @@ async function processRun(
     if (lost) throw new ExecutorError('worker_lost', 'lease lost');
   };
   // Asked of the server, not assumed from the last heartbeat: before anything is committed or
-  // agent-written tests are started, the lease must still be held (1.7.2) and not cancelled.
+  // agent-written tests are started, the lease must still be held (1.7.2) and not cancelled. No
+  // answer is not a yes: after a few tries the attempt is left to lease expiry and replay.
   const authorized = async () => {
-    if (!lost) await beat();
+    if (!lost) await retrying(() => beat(undefined, true), ac.signal);
     if (lost)
       throw new ExecutorError('worker_lost', revoked ? 'authorization revoked' : 'lease lost');
     // A cancellation acknowledged by now must not end in a commit or a completed task.
@@ -257,6 +259,8 @@ async function processRun(
     : { isolation: INSTRUCTION_ISOLATION };
   try {
     await phase('claimed');
+    // The provider is never started for a worker already told to stop.
+    if (stopping) throw new ExecutorError('worker_lost', 'worker stopping');
     if (cancelRequested) throw new ExecutorError('cancelled', 'cancel requested');
     const task = await o.client.getTask(run.taskId);
     let output: RunOutput | undefined = checkpoint.output;
@@ -710,7 +714,12 @@ async function applySideEffects(
   const reply = await o.client.sendMessage({
     project: run.projectId,
     as,
-    to: run.requestedBy.kind === 'system' ? { kind: 'human', id: run.ownerId } : run.requestedBy,
+    // A run the agent requested itself is reported to its owner: nobody messages themselves.
+    to:
+      run.requestedBy.kind === 'system' ||
+      (run.requestedBy.kind === 'agent' && run.requestedBy.id === o.agentId)
+        ? { kind: 'human', id: run.ownerId }
+        : run.requestedBy,
     kind: 'status_update',
     subject: `Run ${problem ? 'blocked' : output.outcome}: ${task.title}`.slice(0, 200),
     body: [

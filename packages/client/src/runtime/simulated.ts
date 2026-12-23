@@ -33,6 +33,8 @@ export class SimulatedExecutor implements Executor {
     });
     const sessionId = input.sessionId ?? `sim-${input.run.id}`;
     input.onSession?.(sessionId);
+    // Like the real providers: an abort that came first is not waited for.
+    if (input.signal.aborted) throw new ExecutorError('cancelled', 'cancelled');
     if ('hangMs' in step) {
       await new Promise<void>((resolve, reject) => {
         const t = setTimeout(resolve, step.hangMs);

@@ -122,10 +122,12 @@ export const within = (path: string, scope: readonly string[]) => {
  * Does the owner's standing policy approve this run? Implement runs: the implementer, in the
  * policy's repository, inside its scope, with its test, requested by the implementer itself or
  * its reviewer (another agent's request still waits for the owner). Review runs: the reviewer,
- * on the policy's repository, requested by the implementer.
+ * on the policy's repository, requested by the implementer. Both only in the policy's project: a
+ * repository name is unique within a project, not across them.
  */
 export function autonomyApproves(
   ctx: Ctx,
+  projectId: string,
   agentId: string,
   mode: 'task' | 'implement' | 'review',
   workspace: Pick<RunWorkspace, 'repository' | 'scope' | 'test'> | undefined,
@@ -136,6 +138,7 @@ export function autonomyApproves(
     const p = getAutonomyPolicy(ctx, agentId);
     return (
       !!p?.enabled &&
+      p.projectId === projectId &&
       workspace.repository === p.repository &&
       workspace.test === p.test &&
       !!workspace.scope?.length &&
@@ -146,7 +149,12 @@ export function autonomyApproves(
   if (mode === 'review') {
     if (requester.kind !== 'agent') return false;
     const p = getAutonomyPolicy(ctx, requester.id);
-    return !!p?.enabled && p.reviewer.id === agentId && workspace.repository === p.repository;
+    return (
+      !!p?.enabled &&
+      p.projectId === projectId &&
+      p.reviewer.id === agentId &&
+      workspace.repository === p.repository
+    );
   }
   return false;
 }
@@ -257,7 +265,8 @@ export const lastImplementRun = (ctx: Ctx, taskId: string, agentId: string) =>
 export function afterImplementRun(ctx: Ctx, run: Run): void {
   if (run.mode !== 'implement' || !['succeeded', 'failed'].includes(run.status)) return;
   const p = getAutonomyPolicy(ctx, run.agent.id);
-  if (!p?.enabled || run.workspace?.repository !== p.repository) return;
+  if (!p?.enabled || p.projectId !== run.projectId || run.workspace?.repository !== p.repository)
+    return;
   ctx.db.tx(() => {
     const task = getTaskRecord(ctx, run.taskId);
     if (['verified', 'cancelled'].includes(task.state)) return;
@@ -357,6 +366,7 @@ export function afterReviewResult(ctx: Ctx, review: ReviewRequest, result: Revie
   const p = getAutonomyPolicy(ctx, review.requestedBy.id);
   if (
     !p?.enabled ||
+    p.projectId !== review.projectId ||
     !sameActor(review.reviewer, p.reviewer) ||
     !sameActor(result.reviewer, p.reviewer)
   )

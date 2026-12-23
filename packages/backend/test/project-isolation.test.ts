@@ -285,3 +285,57 @@ describe('claiming with many paused runs', () => {
     expect(r.data.run?.id).toBe(first);
   });
 });
+
+describe('objectives', () => {
+  it('a creator without access to the project any more cannot cancel its objective', async () => {
+    const w = await world();
+    const put = async (project: string) => {
+      const planningTaskId = await w.task(project);
+      const id = newId('objective');
+      const projectId = w.db.get<{ project_id: string }>(
+        'SELECT project_id FROM tasks WHERE id = ?',
+        planningTaskId,
+      )!.project_id;
+      const at = now();
+      const limits = {
+        maxTasks: 1,
+        maxConcurrentRuns: 1,
+        maxReviewRounds: 1,
+        maxDurationMinutes: 60,
+      };
+      w.db.run(
+        'INSERT INTO objectives (id, project_id, status, created_at, doc) VALUES (?, ?, ?, ?, ?)',
+        id,
+        projectId,
+        'planning',
+        at,
+        JSON.stringify({
+          schemaVersion: 1,
+          id,
+          projectId,
+          title: 'O',
+          description: 'd',
+          createdBy: w.adam.ref,
+          planner: w.core.ref,
+          limits,
+          status: 'planning',
+          planningTaskId,
+          tasks: [],
+          deadline: new Date(Date.now() + 3_600_000).toISOString(),
+          createdAt: at,
+          updatedAt: at,
+        }),
+      );
+      return id;
+    };
+    const status = (id: string) =>
+      w.db.get<{ status: string }>('SELECT status FROM objectives WHERE id = ?', id)!.status;
+    const [secret, shared] = [await put('lab'), await put('core')];
+    const cancel = (id: string) =>
+      w.adam.call('POST', `/objectives/${id}/cancel`, { as: w.adam.ref });
+    expect((await cancel(secret)).status).toBe(404);
+    expect(status(secret)).toBe('planning');
+    expect((await cancel(shared)).status).toBe(200);
+    expect(status(shared)).toBe('cancelled');
+  });
+});

@@ -1330,14 +1330,19 @@ describe('verification review 1.7.2 regressions (rvr_01M9RWMAPWM2DPZ7BC2Z2FZF21)
   }, 20_000);
 
   /** The real client, except that the server now refuses this worker: runs were switched off. */
-  const revokedClient = (client: YcsClient, refuse: 'all' | 'plain-network') =>
+  /** `outage`: how many plain heartbeats fail before the network is back. */
+  const revokedClient = (
+    client: YcsClient,
+    refuse: 'all' | 'plain-network',
+    outage = Number.POSITIVE_INFINITY,
+  ) =>
     new Proxy(client, {
       get(target, prop, recv) {
         if (prop === 'runHeartbeat' || prop === 'completeRun')
           return async (id: string, input: { checkpoint?: unknown }) => {
             if (refuse === 'all')
               throw new YcsApiError(403, 'forbidden', 'managed runs are disabled on this server');
-            if (prop === 'runHeartbeat' && !input.checkpoint)
+            if (prop === 'runHeartbeat' && !input.checkpoint && outage-- > 0)
               throw new YcsApiError(0, 'network_error', 'fetch failed');
             return (target[prop] as (a: string, b: unknown) => unknown).call(target, id, input);
           };
@@ -1401,7 +1406,20 @@ describe('verification review 1.7.2 regressions (rvr_01M9RWMAPWM2DPZ7BC2Z2FZF21)
     const x = await setup();
     await x.implement();
     const w = x.worker([{ ok: { writeFile: { path: 'src/math.js', content: MATH_FIXED } } }]);
-    const stats = await runWorker({ ...w.opts, client: revokedClient(x.client, 'plain-network') });
+    const client = revokedClient(x.client, 'plain-network', 2);
+    const stats = await runWorker({ ...w.opts, client });
     expect(stats).toMatchObject({ succeeded: 1, revoked: 0 });
   }, 20_000);
+
+  it('[finding 1] an outage that lasts is no revocation either, but nothing is committed without an answer', async () => {
+    const x = await setup();
+    const run = await x.implement();
+    const w = x.worker([{ ok: { writeFile: { path: 'src/math.js', content: MATH_FIXED } } }]);
+    const stats = await runWorker({ ...w.opts, client: revokedClient(x.client, 'plain-network') });
+    expect(stats).toMatchObject({ abandoned: 1, succeeded: 0, revoked: 0 });
+    expect(g(x.repo, 'rev-parse', `ycs/${run.id.toLowerCase()}`)).toBe(
+      g(x.repo, 'rev-parse', 'main'),
+    );
+    expect((await x.client.getRun(run.id)).status).toBe('running'); // reclaimed after its lease
+  }, 60_000);
 });

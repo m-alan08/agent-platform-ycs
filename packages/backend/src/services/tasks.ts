@@ -45,7 +45,7 @@ import {
   forbidden,
   projectScope,
 } from '@ycs/storage';
-import { revokeTaskRuns } from './runs';
+import { revokeTaskRuns, stopRunsForTasks } from './runs';
 
 const passed = (t: { failed: number; exitCode: number }) => t.failed === 0 && t.exitCode === 0;
 
@@ -332,6 +332,8 @@ export function transition(
   addHistory(ctx, task.id, by, task.state, to, note, workerRunId);
   if (to === 'completed' || to === 'verified' || to === 'cancelled')
     releaseClaimsForTask(ctx, task.id, `task ${to}`);
+  // Nobody wants the result any more: waiting runs end now, a running one is asked to stop.
+  if (to === 'cancelled') stopRunsForTasks(ctx, [task.id], 'task cancelled');
   ctx.emit('task.updated', task.projectId, task.id);
   return next;
 }

@@ -4,11 +4,19 @@
  * provider that really ran.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { YcsClient } from '../packages/client/src';
+import { YcsApiError, YcsClient } from '../packages/client/src';
 import {
   SimulatedCrash,
   SimulatedExecutor,
@@ -189,6 +197,115 @@ describe('managed runs', () => {
     expect(stats).toMatchObject({ cancelled: 1, succeeded: 0 });
     expect((await w.client.getRun(run.id)).status).toBe('cancelled');
     expect((await w.client.getTask(w.task.id)).task.state).toBe('in_progress');
+  });
+
+  it.each(['commit', 'tests'])(
+    'no heartbeat answer before the %s: the attempt is left to replay, not continued',
+    async (before) => {
+      const w = await world(`require('node:fs').writeFileSync('tests-ran.txt', 'x');`);
+      const run = await w.implement();
+      const branches = () => g(w.repo, 'for-each-ref', '--format=%(objectname)', 'refs/heads/ycs/');
+      const base = g(w.repo, 'rev-parse', 'main');
+      // The backend is unreachable for plain heartbeats from the chosen check on.
+      let down = false;
+      const client = new Proxy(w.client, {
+        get(t, k) {
+          if (k !== 'runHeartbeat') {
+            const v = Reflect.get(t, k) as unknown;
+            return typeof v === 'function' ? v.bind(t) : v;
+          }
+          return async (...a: Parameters<typeof t.runHeartbeat>) => {
+            if (!a[1].checkpoint && before === 'tests') down ||= branches() !== base;
+            if (down) throw new YcsApiError(0, 'network_error', 'fetch failed');
+            return t.runHeartbeat(...a);
+          };
+        },
+      });
+      const executor = new SimulatedExecutor([
+        { ok: { writeFile: { path: 'src/a.js', content: 'module.exports = 2;\n' } } },
+      ]);
+      const execute = executor.execute.bind(executor);
+      executor.execute = async (i) => {
+        const r = await execute(i);
+        if (before === 'commit') down = true;
+        return r;
+      };
+      expect(await w.work({ client, executor })).toMatchObject({ abandoned: 1, succeeded: 0 });
+      expect(down).toBe(true);
+      if (before === 'commit') expect(branches()).toBe(base);
+      else expect(branches()).not.toBe(base);
+      const files = readdirSync(join(dir, 'worktrees'), { recursive: true }).map(String);
+      expect(files.some((f) => f.endsWith('check.cjs'))).toBe(true);
+      expect(files.some((f) => f.endsWith('tests-ran.txt'))).toBe(false);
+      const r = await w.client.getRun(run.id);
+      expect(r.status).toBe('running'); // reclaimed when its lease expires
+      expect(r.checkpoint?.output).toBeUndefined();
+      expect((await w.client.getTask(w.task.id)).evidence).toEqual([]);
+    },
+    60_000,
+  );
+
+  it.each(['the claim is in flight', 'the run was just claimed'])(
+    'a stop that arrives while %s never starts the provider',
+    async (when) => {
+      const w = await world('');
+      const run = await w.implement();
+      const stop = new AbortController();
+      const executor = new SimulatedExecutor([{ ok: {} }]);
+      const client = new Proxy(w.client, {
+        get(t, k) {
+          const v = Reflect.get(t, k) as unknown;
+          if (k === 'claimRun' && when === 'the claim is in flight')
+            return async (...a: Parameters<typeof t.claimRun>) => {
+              const r = await t.claimRun(...a);
+              stop.abort();
+              return r;
+            };
+          return typeof v === 'function' ? v.bind(t) : v;
+        },
+      });
+      const stats = await w.work({
+        client,
+        executor,
+        signal: stop.signal,
+        onPhase: (p) => {
+          if (p === 'claimed') stop.abort();
+        },
+      });
+      expect(stats).toMatchObject({ abandoned: 1, succeeded: 0 });
+      expect(executor.calls).toHaveLength(0);
+      expect((await w.client.getRun(run.id)).status).toBe('running');
+      expect((await w.client.getTask(w.task.id)).task.state).toBe('assigned');
+    },
+  );
+
+  it('cancelling a task ends its waiting run and stops the one in progress before it commits', async () => {
+    const w = await world('');
+    const cancelTask = () =>
+      w.client.updateTask(w.task.id, { as: w.human, state: 'cancelled', via: 'cli' });
+    const queued = await w.implement();
+    await cancelTask();
+    expect((await w.client.getRun(queued.id)).status).toBe('cancelled');
+    expect(await w.work()).toMatchObject({ claimed: 0 });
+
+    await w.client.assignTask(w.task.id, { as: w.human, assignee: null });
+    await w.client.assignTask(w.task.id, { as: w.human, assignee: w.claude });
+    const running = await w.implement();
+    const executor = new SimulatedExecutor([
+      { ok: { writeFile: { path: 'src/a.js', content: 'module.exports = 2;\n' } } },
+    ]);
+    const execute = executor.execute.bind(executor);
+    executor.execute = async (i) => {
+      const r = await execute(i);
+      await cancelTask();
+      return r;
+    };
+    expect(await w.work({ executor })).toMatchObject({ cancelled: 1, succeeded: 0 });
+    expect((await w.client.getRun(running.id)).status).toBe('cancelled');
+    expect(g(w.repo, 'for-each-ref', '--format=%(objectname)', 'refs/heads/ycs/')).toBe(
+      g(w.repo, 'rev-parse', 'main'),
+    );
+    expect((await w.client.getTask(w.task.id)).task.state).toBe('cancelled');
   });
 
   it('a replay names the provider that produced the output', async () => {

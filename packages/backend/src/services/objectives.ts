@@ -49,13 +49,16 @@ import { createTask, getTaskRecord, transition, verificationFor } from './tasks'
 
 const SYSTEM = { kind: 'system', id: 'system' } as const;
 /**
- * Independently reviewed: an approving review of the task's current commit. The worker marking
- * its own task completed is not enough to start dependents or to report progress.
+ * Independently reviewed: an approving review pinned to the task's current commit and repository.
+ * The worker marking its own task completed, or an approval that names no commit, is not enough to
+ * start dependents or to report progress.
  */
 function reviewed(ctx: Ctx, t: Task): boolean {
   if (!['completed', 'verified'].includes(t.state)) return false;
   const v = verificationFor(ctx, t);
-  return v.independentReview === 'approve' && !v.reviewOutdated && !!v.latestCommit;
+  return (
+    v.independentReview === 'approve' && !v.reviewOutdated && !v.reviewUnpinned && !!v.latestCommit
+  );
 }
 
 function agentDoc(ctx: Ctx, id: string): Agent {
@@ -182,7 +185,7 @@ function planningInstructions(ctx: Ctx, o: Objective): string {
         `- ${p.implementer.id} (${agentDoc(ctx, p.implementer.id).displayName}): repository ${p.repository}, scope ${p.scope.join(', ')}, test "${p.test}"; never touch ${p.protectedPaths.join(', ')}`,
     ),
     '',
-    'For each task give: key (short, lowercase, unique), title, description, 1-10 acceptance criteria a reviewer or the test can check, dependsOn ([] or the key of ONE earlier task; the dependent task starts from that task\'s reviewed branch), assignee, and scope (files, or directories ending in "/", inside that agent\'s scope).',
+    'For each task give: key (short, lowercase, unique), title, description, 1-10 acceptance criteria a reviewer or the test can check, dependsOn ([] or the key of ONE earlier task; the dependent task starts after that task is reviewed, and from its branch when both are in the same repository), assignee, and scope (files, or directories ending in "/", inside that agent\'s scope).',
     'Prefer few, independent tasks. If the objective cannot be done within these limits and scopes, return outcome "blocked" and explain in the summary.',
   ].join('\n');
 }
@@ -332,7 +335,9 @@ function startTaskRun(ctx: Ctx, o: Objective, e: ObjectiveTask): string | null {
   let baseRef: string | undefined;
   if (e.dependsOn) {
     const dep = o.tasks.find((t) => t.taskId === e.dependsOn)!;
-    baseRef = lastImplementRun(ctx, dep.taskId, dep.assignee.id)?.result?.workspace?.branch;
+    const prior = lastImplementRun(ctx, dep.taskId, dep.assignee.id);
+    // A branch exists only in its own repository: across repositories only the order is kept.
+    if (prior?.workspace?.repository === p.repository) baseRef = prior.result?.workspace?.branch;
   }
   const run = createRun(ctx, {
     // Requested by the policy's reviewer, so it passes the policy gate (repository, scope, test

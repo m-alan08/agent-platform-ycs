@@ -17,6 +17,7 @@ import {
   setRepoAllowlistFileForTests,
 } from '../packages/client/src/runtime';
 import { bootstrap, ref, startServer } from '../packages/backend/test/helpers';
+import { addRepository } from '../packages/backend/src/services/workspace';
 import { expireOverdueObjectives } from '../packages/backend/src/services/objectives';
 import { stalledRuns } from '../packages/client/src/stalls';
 
@@ -277,6 +278,103 @@ describe('objectives (1.9.0)', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 120_000);
+
+  it('an approval that names no commit does not start a dependent task', async () => {
+    const x = await setup();
+    await x.create();
+    await x.work(
+      x.rev.id,
+      x.plan([
+        x.task({ key: 'a', scope: ['src/math.js'] }),
+        x.task({ key: 'b', dependsOn: ['a'], scope: ['src/b.js'] }),
+      ]),
+    );
+    await x.work(x.claude.id, { ok: { writeFile: { path: 'src/math.js', content: FIXED } } });
+    const implementing = async () => (await x.runs()).filter((r) => r.mode === 'implement');
+    const [first] = await implementing();
+    const review = await x.client.createReview({
+      project: P,
+      as: x.claude,
+      taskId: first!.taskId,
+      reviewer: x.codex,
+      requirements: 'r',
+    });
+    await x.client.submitReviewResult(review.id, {
+      as: x.codex,
+      verdict: 'approve',
+      summary: 'fine',
+      findings: [],
+    });
+    const { task } = await x.client.getTask(first!.taskId);
+    expect(task.verification).toMatchObject({ independentReview: 'approve', reviewUnpinned: true });
+    expect(await implementing()).toHaveLength(1);
+    // The pinned review does.
+    await x.work(x.rev.id, x.approve);
+    expect(await implementing()).toHaveLength(2);
+  }, 60_000);
+
+  it('a dependency in another repository keeps the order, not the branch', async () => {
+    const x = await setup();
+    const site = join(dir, 'site');
+    g(dir, 'clone', '-q', x.repo, site);
+    g(site, 'config', 'user.name', 'Test Owner');
+    g(site, 'config', 'user.email', 'owner@example.test');
+    await allowRepository('site', site, {
+      baseBranch: 'main',
+      tests: { unit: [process.execPath, '-e', '0'] },
+    });
+    addRepository(s.app.ctx, (await x.client.listProjects())[0]!.id, { name: 'site' });
+    const { agent } = (
+      await s.call<{ agent: { id: string } }>('POST', '/agents/register', {
+        agent: {
+          agentKey: 'test:site',
+          provider: 'claude-code',
+          displayName: 'Site',
+          origin: 'test_client',
+          capabilities: ['managed_runs'],
+        },
+        developer: { handle: 'alan', displayName: 'Alan' },
+        session: { project: P, repository: 'site', providerSessionRef: 'site-1' },
+      })
+    ).data;
+    await x.client.setAutonomyPolicy(agent.id, {
+      as: x.human,
+      reviewer: x.rev,
+      project: P,
+      repository: 'site',
+      scope: ['src/'],
+      test: 'unit',
+    });
+    const obj = await x.create();
+    await x.work(
+      x.rev.id,
+      x.plan([
+        x.task({ key: 'api', scope: ['src/math.js'] }),
+        x.task({ key: 'ui', dependsOn: ['api'], assignee: agent.id, scope: ['src/ui.js'] }),
+      ]),
+    );
+    const ui = async () => (await x.runs()).find((r) => r.agent.id === agent.id);
+    await x.work(x.claude.id, { ok: { writeFile: { path: 'src/math.js', content: FIXED } } });
+    expect(await ui()).toBeUndefined(); // still after its dependency's review
+    await x.work(x.rev.id, x.approve);
+    expect((await ui())!.workspace).toMatchObject({ repository: 'site' });
+    expect((await ui())!.workspace!.baseRef).toBeUndefined();
+    await x.work(agent.id, { ok: { writeFile: { path: 'src/ui.js', content: '1;\n' } } });
+    expect((await ui())!.status).toBe('succeeded');
+    await x.work(x.rev.id, x.approve);
+    expect((await x.client.getObjective(obj.id)).objective.status).toBe('ready_for_approval');
+  }, 60_000);
+
+  it('cancelling the only task of an objective stops it, and says so', async () => {
+    const x = await setup();
+    const obj = await x.create();
+    await x.work(x.rev.id, x.plan([x.task({ key: 'a' })]));
+    const run = (await x.runs()).find((r) => r.mode === 'implement')!;
+    await x.client.updateTask(run.taskId, { as: x.human, state: 'cancelled', via: 'cli' });
+    expect((await x.client.getRun(run.id)).status).toBe('cancelled');
+    expect((await x.client.getObjective(obj.id)).objective.status).toBe('blocked');
+    expect((await x.ownerMessages()).some((m) => m.subject?.startsWith('Needs you'))).toBe(true);
+  }, 60_000);
 
   it('at most maxConcurrentRuns tasks are in flight', async () => {
     const x = await setup();

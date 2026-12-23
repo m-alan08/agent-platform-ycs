@@ -436,7 +436,12 @@ export function createApp(opts: AppOptions) {
     releaseClaim(ctx, params.taskId!, body),
   );
   route('GET', '/tasks/:taskId', ({ params }) => getTaskDetail(ctx, params.taskId!));
-  route('PATCH', '/tasks/:taskId', ({ params, body }) => updateTask(ctx, params.taskId!, body));
+  route('PATCH', '/tasks/:taskId', ({ params, body }) => {
+    const task = updateTask(ctx, params.taskId!, body);
+    // Cancelling a task ends its waiting runs: its objective re-evaluates, as after a revocation.
+    if (task.state === 'cancelled') afterOwnershipChange(task.id);
+    return task;
+  });
   route('POST', '/tasks/:taskId/assign', ({ params, body }) => {
     const task = assignTask(ctx, params.taskId!, body);
     afterOwnershipChange(task.id);
