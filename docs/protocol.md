@@ -148,6 +148,8 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   line used to be replaced, so the key itself stayed in stored test output and diffs. Encrypted and
   PGP key blocks are recognised too, so a message that contains one is refused. **Records stored
   before this change are not rewritten.**
+- **Cancelling a run whose worker is gone** (its lease has expired) ends it at once. It used to stay
+  `running` until a worker for that agent came back. A live worker is still asked to stop.
 - **Project access.** A person may give up their own access to a shared project (it used to be
   rolled back with a `404`).
 - **Review loop.** A review with verdict `comment` stops the loop and is handed to the owner. In a

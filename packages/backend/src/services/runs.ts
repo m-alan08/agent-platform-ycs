@@ -508,10 +508,17 @@ export function cancelRun(ctx: Ctx, id: string, input: unknown): Run {
     if (!allowed) throw forbidden('only the owner, the requester or the agent can cancel a run');
     if (TERMINAL.includes(r.status)) throw invalid(`run is already ${r.status}`);
     // A running attempt stops cooperatively: the worker sees the request at its next heartbeat.
-    const next =
-      r.status === 'running'
-        ? { ...r, cancelRequested: true, updatedAt: iso(ctx) }
-        : move(ctx, r, 'cancelled', req.note ?? 'cancelled', actorKey(req.as));
+    // Once its lease has lapsed nobody may be there to see it, and the run would stay open (and keep
+    // new runs of the task away) until a worker returns: it ends now. A worker that does return is
+    // refused, like after any lost lease.
+    const live = r.status === 'running' && !!r.lease && r.lease.expiresAt >= iso(ctx);
+    const next: Run = live
+      ? { ...r, cancelRequested: true, updatedAt: iso(ctx) }
+      : move(ctx, r, 'cancelled', req.note ?? 'cancelled', actorKey(req.as));
+    if (!live) {
+      delete next.lease;
+      delete next.cancelRequested;
+    }
     save(ctx, next);
     return publicRun(next);
   });
