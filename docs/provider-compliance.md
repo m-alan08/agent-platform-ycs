@@ -173,5 +173,8 @@ These are readings, not facts. Each is a reason to ask, not a basis to proceed.
 
 - Participants using their own Claude Code or Codex interactively, with YCS only coordinating
   through messages, tasks and reviews.
+- AI apps that connect through OAuth ([connect-ai.md](connect-ai.md)). The person adds our server in
+  their own app and approves it on our page. The platform holds no provider password, key or login, runs
+  nothing on anyone's subscription, and calls no model.
 - The simulated provider.
 - Internal tests on the founder's own login, under the founder's 2026-12-13 decision.

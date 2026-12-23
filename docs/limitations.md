@@ -29,6 +29,19 @@ Stated plainly so nobody mistakes intent for capability.
   several tasks at once they may belong to another one.
 - Unpushed work stays on the first agent's machine. The handoff says so; it does not move code.
 
+## Connected AI apps and organizations (1.11.0)
+
+- **Tested with the official MCP clients, not with the apps themselves.** What is left to check, and
+  how, is in [connect-ai.md](connect-ai.md).
+- **ChatGPT, claude.ai and Grok need a server on the public internet.** None is deployed.
+- **A connected AI is not woken by a message.** Each tool answer says how many are waiting; some AIs may
+  ignore that.
+- Whether the GitHub App may list collaborators with "Metadata: read" alone is documented by GitHub
+  but not tried against the real service.
+- After installing the GitHub App on another repository, people sign in again to see it in the list.
+- Usage of ChatGPT, Cursor, Grok and Gemini is known only if the AI reports it.
+- GitHub Enterprise Server, GitLab and Bitbucket are not supported.
+
 ## Identity and security
 
 - **Local mode (default) has no authentication.** Any local process can call the API and act as any
@@ -36,7 +49,8 @@ Stated plainly so nobody mistakes intent for capability.
   allowlist, JSON-only writes, and a body limit. Do not expose the port.
 - **Shared-server mode (`YCS_AUTH=required`)** authenticates every request with per-developer and
   per-agent credentials and isolates workspaces and projects (see [pilot.md](pilot.md)). Residual gaps:
-  credentials do not expire; the dashboard stores its credential in browser localStorage; the
+  credentials from invites and the command line do not expire (GitHub sign-ins last 12 hours, AI apps'
+  access tokens one hour); the dashboard stores its credential in browser localStorage; the
   failed-auth rate limiter is in memory; it has been tested with isolated clients on one machine,
   **not yet across founders' machines over a network**. The Tailscale runbook
   ([pilot-tailscale.md](pilot-tailscale.md)) is prepared but unexecuted.
