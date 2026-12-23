@@ -844,6 +844,23 @@ describe('objective deadlines (1.9.2)', () => {
   }, 60_000);
 });
 
+describe('an objective too long for its planner', () => {
+  it('is refused with the reason, and nothing is left behind', async () => {
+    const x = await setup();
+    const create = (length: number) =>
+      x.client.createObjective({
+        as: x.human,
+        project: P,
+        title: 'Long',
+        description: 'd'.repeat(length),
+        planner: x.rev,
+      });
+    await expect(create(20_000)).rejects.toThrow(/description is \d+ characters too long/);
+    expect(s.app.db.all('SELECT id FROM objectives')).toEqual([]);
+    expect((await create(15_000)).status).toBe('planning');
+  }, 60_000);
+});
+
 describe('what an objective is waiting for (1.9.2, client-side)', () => {
   it('real runs: an unclaimed plan run, then a lapsed lease', async () => {
     const x = await setup();

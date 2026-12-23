@@ -109,6 +109,17 @@ describe('database safeguards', () => {
     const second = await runMain({ YCS_ISOLATED: '1', YCS_DB: db, YCS_PORT: '0' });
     expect(second.code).toBe(1);
     expect(second.out).toMatch(/already in use by backend PID/);
+    // The same port with another database: a reason, not a stack trace.
+    const port = /listening on http:\/\/127\.0\.0\.1:(\d+)/.exec(first.out)![1]!;
+    expect(port).not.toBe('0');
+    const taken = await runMain({
+      YCS_ISOLATED: '1',
+      YCS_DB: join(dir, 'other.sqlite'),
+      YCS_PORT: port,
+    });
+    expect(taken.code).toBe(1);
+    expect(taken.out).toMatch(/already in use: is another backend running/);
+    expect(taken.out).not.toMatch(/node:net/);
     first.kill();
     second.kill();
 

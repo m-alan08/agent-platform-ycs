@@ -134,7 +134,7 @@ function checkWorkspace(
 
 const TERMINAL: RunStatus[] = ['succeeded', 'failed', 'cancelled'];
 /** The protocol's bound on a run's instructions (`LongText`). */
-const MAX_INSTRUCTIONS = 20_000;
+export const MAX_INSTRUCTIONS = 20_000;
 const BACKOFF_BASE_S = 15;
 const BACKOFF_MAX_S = 30 * 60;
 const DEFAULT_LIMIT_PAUSE_S = 5 * 60;

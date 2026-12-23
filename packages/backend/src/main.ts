@@ -1,3 +1,4 @@
+import type { AddressInfo } from 'node:net';
 // Silence node:sqlite's ExperimentalWarning only; keep every other warning.
 process.removeAllListeners('warning');
 process.on('warning', (w) => {
@@ -19,9 +20,19 @@ try {
 }
 process.on('exit', () => releaseLock());
 const app = createApp(cfg);
+app.server.once('error', (e: NodeJS.ErrnoException) => {
+  console.error(
+    e.code === 'EADDRINUSE'
+      ? `[ycs] ${cfg.host}:${cfg.port} is already in use: is another backend running? Set YCS_PORT to use another port.`
+      : `[ycs] cannot listen on ${cfg.host}:${cfg.port}: ${e.message}`,
+  );
+  process.exit(1);
+});
 app.server.listen(cfg.port, cfg.host, () => {
+  // With YCS_PORT=0 the system picked the port.
+  const { port } = app.server.address() as AddressInfo;
   console.log(
-    `[ycs] backend listening on http://${cfg.host}:${cfg.port}/v1  (data mode: ${cfg.dataMode})`,
+    `[ycs] backend listening on http://${cfg.host}:${port}/v1  (data mode: ${cfg.dataMode})`,
   );
   console.log(`[ycs] database: ${cfg.dbPath}${cfg.isolated ? '  (isolated)' : ''}`);
   console.log(`[ycs] allowed dashboard origins: ${cfg.allowedOrigins.join(', ')}`);
@@ -41,4 +52,3 @@ const shutdown = () => {
 };
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
-export {};

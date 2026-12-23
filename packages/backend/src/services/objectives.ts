@@ -44,7 +44,7 @@ import {
   policyWorkspace,
   within,
 } from './autonomy';
-import { MANAGED_RUNS, createRun, openRunCount, stopRunsForTasks } from './runs';
+import { MANAGED_RUNS, MAX_INSTRUCTIONS, createRun, openRunCount, stopRunsForTasks } from './runs';
 import { createTask, getTaskRecord, transition, verificationFor } from './tasks';
 
 const SYSTEM = { kind: 'system', id: 'system' } as const;
@@ -172,7 +172,7 @@ function implementers(ctx: Ctx, projectId: string) {
 
 function planningInstructions(ctx: Ctx, o: Objective): string {
   const pols = implementers(ctx, o.projectId);
-  return [
+  const text = [
     `Objective from the project owner: ${o.title}`,
     '',
     o.description,
@@ -188,6 +188,13 @@ function planningInstructions(ctx: Ctx, o: Objective): string {
     'For each task give: key (short, lowercase, unique), title, description, 1-10 acceptance criteria a reviewer or the test can check, dependsOn ([] or the key of ONE earlier task; the dependent task starts after that task is reviewed, and from its branch when both are in the same repository), assignee, and scope (files, or directories ending in "/", inside that agent\'s scope).',
     'Prefer few, independent tasks. If the objective cannot be done within these limits and scopes, return outcome "blocked" and explain in the summary.',
   ].join('\n');
+  // Never shortened silently: the planner would plan for something else than was asked.
+  const over = text.length - MAX_INSTRUCTIONS;
+  if (over > 0)
+    throw invalid(
+      `the objective's description is ${over} characters too long to send to the planner with its instructions; shorten it`,
+    );
+  return text;
 }
 
 export function createObjective(ctx: Ctx, input: unknown): Objective {

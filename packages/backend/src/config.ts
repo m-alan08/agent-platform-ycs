@@ -11,20 +11,43 @@ export function repoRoot(start = process.cwd()): string {
   return process.cwd();
 }
 
-export function loadConfig(env = process.env) {
+/** One of the allowed values, or undefined when unset. Anything else is refused, never guessed. */
+function choice<T extends string>(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  allowed: readonly [T, T],
+): T | undefined {
+  const v = env[name];
+  if (v === undefined) return undefined;
+  if (!(allowed as readonly string[]).includes(v))
+    throw new Error(`${name} must be "${allowed[0]}" or "${allowed[1]}" (got "${v}")`);
+  return v as T;
+}
+
+function portOf(v: string | undefined): number {
+  if (v === undefined) return 4317;
+  // 0 asks the system for a free port (tests).
+  if (!/^\d{1,5}$/.test(v) || Number(v) > 65_535)
+    throw new Error(`YCS_PORT must be a port number from 0 to 65535 (got "${v}")`);
+  return Number(v);
+}
+
+export function loadConfig(input: NodeJS.ProcessEnv = process.env) {
+  // `YCS_DB=` in an environment file means "not set". SQLite would take the empty name for a
+  // temporary database that vanishes when the server stops.
+  const env = Object.fromEntries(
+    Object.entries(input).filter(([k, v]) => !(k.startsWith('YCS_') && v === '')),
+  ) as NodeJS.ProcessEnv;
   assertKnownEnv(env);
-  const dataMode = env.YCS_DATA_MODE === 'demo' ? 'demo' : 'live';
+  const dataMode = choice(env, 'YCS_DATA_MODE', ['live', 'demo']) ?? 'live';
+  // Checked although read elsewhere: a scratch process that says "true" must not open live data.
+  choice(env, 'YCS_ISOLATED', ['1', '0']);
   const root = repoRoot();
-  const auth = env.YCS_AUTH === 'required' ? 'required' : 'off';
-  if (env.YCS_AUTH && !['required', 'off'].includes(env.YCS_AUTH)) {
-    throw new Error(`YCS_AUTH must be "required" or "off" (got "${env.YCS_AUTH}")`);
-  }
-  if (env.YCS_MANAGED_RUNS && !['on', 'off'].includes(env.YCS_MANAGED_RUNS))
-    throw new Error(`YCS_MANAGED_RUNS must be "on" or "off" (got "${env.YCS_MANAGED_RUNS}")`);
+  const auth = choice(env, 'YCS_AUTH', ['required', 'off']) ?? 'off';
   // Managed runs execute agents on participants' machines. A shared server (pilot) has them off
   // unless its operator turns them on explicitly (1.7.0).
-  const managedRuns: 'on' | 'off' =
-    (env.YCS_MANAGED_RUNS as 'on' | 'off' | undefined) ?? (auth === 'required' ? 'off' : 'on');
+  const managedRuns =
+    choice(env, 'YCS_MANAGED_RUNS', ['on', 'off']) ?? (auth === 'required' ? 'off' : 'on');
   const host = env.YCS_HOST ?? '127.0.0.1';
   const loopback = ['127.0.0.1', 'localhost', '::1'].includes(host);
   if (!loopback && auth !== 'required') {
@@ -39,8 +62,8 @@ export function loadConfig(env = process.env) {
   assertIsolatedDb(env.YCS_DB, dataDir, env);
   return {
     host,
-    port: Number(env.YCS_PORT ?? 4317),
-    dataMode: dataMode as 'live' | 'demo',
+    port: portOf(env.YCS_PORT),
+    dataMode,
     // Demo data always lives in a separate file so it can never mix with real records.
     isolated: isIsolated(env),
     dbPath: env.YCS_DB ?? join(dataDir, dataMode === 'demo' ? 'demo.sqlite' : 'ycs.sqlite'),
@@ -50,8 +73,8 @@ export function loadConfig(env = process.env) {
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean),
-    auth: auth as 'off' | 'required',
-    trustProxy: env.YCS_TRUST_PROXY === '1',
+    auth,
+    trustProxy: choice(env, 'YCS_TRUST_PROXY', ['1', '0']) === '1',
     managedRuns,
     /** Host names the TLS proxy forwards (e.g. ycs.example.ts.net). Only used with auth required. */
     publicHosts: (env.YCS_PUBLIC_HOSTS ?? '')
