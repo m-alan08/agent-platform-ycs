@@ -771,7 +771,11 @@ export function heartbeatRun(ctx: Ctx, id: string, input: unknown) {
     // to stop.
     const stopNow = !r.cancelRequested && !!runStopped(ctx, r.taskId);
     save(ctx, stopNow ? { ...next, cancelRequested: true } : next);
-    return { cancelRequested: !!r.cancelRequested || stopNow, expiresAt };
+    return {
+      cancelRequested: !!r.cancelRequested || stopNow,
+      ...(r.limitReached ? { limitReached: true } : {}),
+      expiresAt,
+    };
   });
 }
 
@@ -826,7 +830,9 @@ export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
         const until =
           errorKind === 'usage_limit' && req.retryAfterSeconds
             ? new Date(Date.parse(now) + req.retryAfterSeconds * 1000).toISOString()
-            : undefined;
+            : errorKind === 'usage_limit'
+              ? (r.limitReached?.until ?? undefined)
+              : undefined;
         next = move(
           ctx,
           { ...refund, pause: { kind: errorKind, reason: message, ...(until ? { until } : {}) } },
@@ -849,6 +855,7 @@ export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
       } else next = move(ctx, base, 'failed', `${errorKind}: ${message}`);
     }
     delete next.cancelRequested;
+    delete next.limitReached;
     // A successful implement run is a change to the task: record it in the task's own order.
     if (next.status === 'succeeded') next.updatedAt = recordedStamp(ctx, next.taskId);
     save(ctx, next);
@@ -887,6 +894,29 @@ export function listRuns(
 
 export function getRun(ctx: Ctx, id: string): Run {
   return publicRun(getRunRecord(ctx, id));
+}
+
+/**
+ * (1.13.0) An agent reached its limit while it is answering. Ask its worker to save the changes and
+ * stop; the task moves on when it has. False when nothing is running: there is nothing to wait for.
+ */
+export function saveBeforeHandover(
+  ctx: Ctx,
+  taskId: string,
+  usage: { resetsAt: string | null },
+  /** The limit resets in minutes: let it finish instead. */
+  soon: boolean,
+): boolean {
+  const r = doc<Run>(
+    ctx.db.get(
+      `SELECT doc FROM runs WHERE task_id = ? AND status = 'running' AND lease_expires_at >= ?`,
+      taskId,
+      iso(ctx),
+    ),
+  );
+  if (!r) return false;
+  if (!soon && !r.limitReached) save(ctx, { ...r, limitReached: { until: usage.resetsAt } });
+  return true;
 }
 
 /**

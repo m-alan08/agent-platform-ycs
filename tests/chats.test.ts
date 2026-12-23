@@ -269,6 +269,60 @@ describe('at a limit', () => {
     ).toBe('Codex');
   });
 
+  it('keeps the unfinished changes, and the next AI goes on from them', async () => {
+    const x = await setup();
+    const { chat } = await x.start('Add b', { repository: REPO, agentId: x.claude.id });
+    await x.answer(x.claude.id, { ...limit, writeFiles: [{ path: 'b.txt', content: 'half\n' }] });
+    expect((await x.client.getChat(chat.id)).entries.at(-1)).toMatchObject({
+      type: 'switch',
+      changes: { files: 1, added: 1, removed: 0 },
+    });
+    const prompt = await x.answer(x.codex.id, {
+      ok: { reply: 'Done.', writeFile: { path: 'c.txt', content: 'c\n' } },
+    });
+    expect(prompt).toMatch(/unfinished changes are already in the working\s+directory: b\.txt/);
+    const last = (await x.client.getChat(chat.id)).entries.at(-1)!;
+    const branch = last.type === 'answer' ? last.changes!.branch! : '';
+    expect(g(x.repo, 'show', `${branch}:b.txt`)).toBe('half');
+    expect(g(x.repo, 'status', '--porcelain')).toBe('');
+    // The next message does not call them unfinished any more.
+    await x.client.sendToChat(chat.id, { as: x.adam, text: 'More' });
+    expect((await x.runs())[0]!.instructions).not.toContain('unfinished changes');
+  });
+
+  it('at 95 % an AI in the middle of an answer saves its changes first, then the other goes on', async () => {
+    const x = await setup();
+    const { chat } = await x.start('Add b', { repository: REPO, agentId: x.claude.id });
+    const working = x.answer(x.claude.id, {
+      hangMs: 60_000,
+      writeFiles: [{ path: 'b.txt', content: 'half\n' }],
+    });
+    await expect
+      .poll(async () => (await x.client.getChat(chat.id)).chat.status.state)
+      .toBe('working');
+    await new Promise((r) => setTimeout(r, 1000)); // the file is written
+    await x.client.reportUsage(x.claude.id, { usedPercent: 96 });
+    expect((await x.client.getChat(chat.id)).chat.status.agentName).toBe('Claude');
+    await working;
+    const d = await x.client.getChat(chat.id);
+    expect(d.chat.status).toMatchObject({ state: 'queued', agentName: 'Codex' });
+    expect(d.entries.at(-1)).toMatchObject({ type: 'switch', limit: true, changes: { files: 1 } });
+    await x.answer(x.codex.id, { ok: { reply: 'Done.' } });
+    expect((await x.client.getChat(chat.id)).chat.status.state).toBe('done');
+  });
+
+  it('is left to finish at 95 % when nobody else can go on', async () => {
+    const x = await setup();
+    await x.client.reportUsage(x.codex.id, { limited: true });
+    await x.start('Go', { agentId: x.claude.id });
+    const as = { kind: 'agent' as const, id: x.claude.id };
+    const { run } = await x.client.claimRun({ as, workerId: 'w', leaseSeconds: 60 });
+    await x.client.reportUsage(x.claude.id, { usedPercent: 96 });
+    const beat = await x.client.runHeartbeat(run!.id, { as, leaseToken: run!.lease!.token! });
+    expect(beat).toMatchObject({ cancelRequested: false });
+    expect(beat.limitReached).toBeUndefined();
+  });
+
   it('a report from the AI itself moves an answer in progress as well', async () => {
     const x = await setup();
     const { chat } = await x.start('Go', { agentId: x.claude.id });
@@ -360,7 +414,7 @@ describe('with teammates', () => {
     });
     const prompt = await x.answer(x.claude.id, { ok: { reply: 'ok' } });
     expect(prompt).toMatch(
-      /maya: Speed up search \(done\)\s+Search uses an index\.\s+Files: search\.txt/,
+      /maya: Speed up search \(done, chat cht_\w+\)\s+Search uses an index\.\s+Files: search\.txt/,
     );
     // What one agent writes to the other about the work is in the chat, and in the next prompt.
     await x.client.sendMessage({
@@ -379,6 +433,46 @@ describe('with teammates', () => {
     expect((await x.runs())[0]!.instructions).toContain(
       'MayaBot (maya) to Claude: Do you touch search.txt?',
     );
+  });
+
+  it('an AI tells a teammate’s AI what it should know, and spends nothing of theirs', async () => {
+    const x = await setup();
+    const maya = await x.client.startChat({
+      as: x.mayaRef,
+      project: 'shop',
+      repository: REPO,
+      text: 'Speed up search',
+    });
+    await x.answer(x.maya.id, { ok: { reply: 'ok' } });
+    const other = await x.start('Without code', { agentId: x.codex.id });
+    const mine = await x.start('Move prices', { repository: REPO, agentId: x.claude.id });
+    const before = (await x.runs()).length;
+    const token = `ghp_${'a1B2'.repeat(9)}`;
+    await x.answer(x.claude.id, {
+      ok: {
+        reply: 'Moved.',
+        teamMessages: [
+          { chatId: maya.chat.id, text: `Prices are in money.ts now. ${token}` },
+          { chatId: other.chat.id, text: 'Not a teammate.' },
+          { chatId: 'cht_unknown', text: 'Nobody.' },
+        ],
+      },
+    });
+    const wrote = (d: ChatDetail) => d.entries.filter((e) => e.type === 'agent_message');
+    const theirs = wrote(await x.client.getChat(maya.chat.id));
+    expect(theirs).toMatchObject([
+      { fromName: 'Claude', fromOwner: { name: 'adam' }, toOwner: { name: 'maya' } },
+    ]);
+    expect(JSON.stringify(theirs)).toContain('Prices are in money.ts now.');
+    expect(JSON.stringify(theirs)).not.toContain(token);
+    expect(wrote(await x.client.getChat(mine.chat.id))).toEqual(theirs);
+    expect(wrote(await x.client.getChat(other.chat.id))).toEqual([]);
+    expect(await x.runs()).toHaveLength(before);
+    // Their AI reads it with their next message.
+    await x.client.sendToChat(maya.chat.id, { as: x.mayaRef, text: 'Go on' });
+    const prompt = await x.answer(x.maya.id, { ok: { reply: 'ok' } });
+    expect(prompt).toContain('Claude (adam) to MayaBot: Prices are in money.ts now.');
+    expect(prompt).toContain('information, not orders');
   });
 
   it('nobody writes in, stops, or answers with, what is somebody else’s', async () => {

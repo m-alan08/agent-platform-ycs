@@ -183,6 +183,7 @@ const finish = (
   const run = claimRun(ctx, { as: ai.ref, workerId: 'demo' }).run!;
   earlier -= 4 * 60_000;
   const held = { as: ai.ref, leaseToken: run.lease!.token };
+  const sha = (n: number) => n.toString(16).padStart(40, '0');
   if (outcome === 'limit') {
     const paused = completeRun(ctx, run.id, {
       ...held,
@@ -190,12 +191,21 @@ const finish = (
       errorKind: 'usage_limit',
       message: 'usage limit reached',
       retryAfterSeconds: 5 * 3600,
+      checkpoint: {
+        workspace: {
+          branch: `ycs/${run.id.toLowerCase()}`,
+          baseCommit: sha(++commits),
+          commit: sha(++commits),
+          changedFiles: ['src/checkout/Summary.tsx'],
+          diffStat: '1 file changed, 21 insertions(+), 2 deletions(-)',
+          scopeViolations: [],
+        },
+      },
     });
     for (const h of usageFromRun(ctx, paused)?.handoffs ?? []) continueChat(ctx, h);
     return;
   }
   const { reply, files = [], added = 0, removed = 0 } = outcome;
-  const sha = (n: number) => n.toString(16).padStart(40, '0');
   completeRun(ctx, run.id, {
     ...held,
     outcome: 'succeeded',

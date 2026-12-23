@@ -1,6 +1,6 @@
 'use client';
 
-import type { ChatDetail, ChatEntry } from '@ycs/protocol';
+import type { ChatChanges, ChatDetail, ChatEntry } from '@ycs/protocol';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
@@ -149,14 +149,20 @@ function Entry({
     const text = e.limit
       ? `${e.fromName} reached its limit. ${e.toName} is continuing.`
       : `${e.toName} is continuing.`;
-    return <Switch text={text} summary={e.summary} />;
+    return (
+      <div className="space-y-7">
+        {e.changes && <Changes changes={e.changes} draft />}
+        <Switch text={text} summary={e.summary} />
+      </div>
+    );
   }
+  const whose = (owner: { id: string; name: string }, name: string) =>
+    owner.id === ownerId ? name : `${owner.name}’s ${name}`;
   if (e.type === 'agent_message')
     return (
       <div className="border-l-2 border-line-strong pl-4">
         <p className="mb-1 text-[13px] text-muted">
-          {e.fromOwner.id === ownerId ? e.fromName : `${e.fromOwner.name}’s ${e.fromName}`} to{' '}
-          {e.toName}
+          {whose(e.fromOwner, e.fromName)} to {whose(e.toOwner, e.toName)}
         </p>
         <Prose text={e.text} />
       </div>
@@ -166,26 +172,34 @@ function Entry({
       <p className="mb-1 text-[13px] text-muted">{e.agentName}</p>
       <Prose text={e.text} />
       {e.changes && (
-        <p className="mt-4 flex items-center gap-3 rounded-xl border border-line px-4 py-2.5 text-[13px]">
-          <span className="shrink-0 font-medium">
-            {e.changes.files} {e.changes.files === 1 ? 'file' : 'files'} changed
-          </span>
-          <span className="shrink-0 tabular-nums">
-            <span className="text-ok">+{e.changes.added}</span>{' '}
-            <span className="text-bad">−{e.changes.removed}</span>
-          </span>
-          {e.changes.branch && (
-            <span
-              title={`On this branch, on the computer that did the work: ${e.changes.branch}`}
-              className="ml-auto min-w-0 truncate font-mono text-xs text-muted"
-            >
-              {e.changes.branch}
-            </span>
-          )}
-        </p>
+        <div className="mt-4">
+          <Changes changes={e.changes} />
+        </div>
       )}
       {e.problem && <p className="mt-3 text-[13px] break-words text-warn">{e.problem}</p>}
     </div>
+  );
+}
+
+function Changes({ changes: c, draft }: { changes: ChatChanges; draft?: boolean }) {
+  return (
+    <p className="flex items-center gap-3 rounded-xl border border-line px-4 py-2.5 text-[13px]">
+      <span className="shrink-0 font-medium">
+        {draft && 'Draft saved, '}
+        {c.files} {c.files === 1 ? 'file' : 'files'} changed
+      </span>
+      <span className="shrink-0 tabular-nums">
+        <span className="text-ok">+{c.added}</span> <span className="text-bad">−{c.removed}</span>
+      </span>
+      {c.branch && (
+        <span
+          title={`On this branch, on the computer that did the work: ${c.branch}`}
+          className="ml-auto min-w-0 truncate font-mono text-xs text-muted"
+        >
+          {c.branch}
+        </span>
+      )}
+    </p>
   );
 }
 
