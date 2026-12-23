@@ -662,6 +662,11 @@ export function createApp(opts: AppOptions) {
     res.end(JSON.stringify(payload));
   };
   const sendError = (res: ServerResponse, err: unknown) => {
+    if (res.headersSent) {
+      // Too late for an error response (e.g. an open event stream): the client sees it end.
+      console.error('[backend] error after the response started', err);
+      return void res.destroy();
+    }
     let status = 500;
     let body: ApiError = { error: { code: 'internal_error', message: 'internal error' } };
     if (err instanceof AppError) {
@@ -799,6 +804,17 @@ export function createApp(opts: AppOptions) {
     }
   }
 
+  /** The request target comes from the network and need not be a valid URL (e.g. "//"). */
+  function parseTarget(target = '/'): URL {
+    try {
+      const url = new URL(target, 'http://127.0.0.1');
+      decodeURIComponent(url.pathname); // route parameters are decoded later
+      return url;
+    } catch {
+      throw new AppError('validation_error', 'malformed request URL', 400);
+    }
+  }
+
   async function handle(req: IncomingMessage, res: ServerResponse) {
     // DNS-rebinding protection: only loopback Host headers are served.
     const host = (req.headers.host ?? '').replace(/:\d+$/, '');
@@ -824,9 +840,9 @@ export function createApp(opts: AppOptions) {
       res.statusCode = 204;
       return res.end();
     }
-    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
-    const query: Query = Object.fromEntries(url.searchParams.entries());
     try {
+      const url = parseTarget(req.url);
+      const query: Query = Object.fromEntries(url.searchParams.entries());
       // (1.7.3) A blocked address still serves requests with a valid credential: behind a
       // local proxy without forwarded-address trust every client shares one address, and one
       // failing (e.g. revoked) client must not lock everyone out. Credentials and invite codes
