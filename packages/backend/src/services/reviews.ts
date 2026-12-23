@@ -156,10 +156,21 @@ export function listEvidence(
   const scope = projectScope(ctx.db);
   where.push(scope.sql);
   params.push(...scope.params);
+  const all = where.join(' AND ');
+  // The newest, and whatever a decision or handoff of the project cites, however old: without it a
+  // reader would call a decision unsupported although its evidence is on record.
+  const cited = filter.projectId
+    ? `OR id IN (SELECT value FROM decisions d, json_each(d.doc, '$.evidenceIds') WHERE d.project_id = ?
+         UNION SELECT value FROM handoffs h, json_each(h.doc, '$.evidenceIds') WHERE h.project_id = ?)`
+    : '';
   return docs<EvidenceRef>(
     ctx.db.all(
-      `SELECT doc FROM evidence WHERE ${where.join(' AND ')} ORDER BY recorded_at DESC LIMIT 200`,
+      `SELECT doc FROM evidence WHERE ${all} AND (rowid IN (
+         SELECT rowid FROM evidence WHERE ${all} ORDER BY recorded_at DESC LIMIT 200) ${cited})
+       ORDER BY recorded_at DESC`,
       ...params,
+      ...params,
+      ...(filter.projectId ? [filter.projectId, filter.projectId] : []),
     ),
   );
 }
@@ -532,9 +543,14 @@ export function listReviews(
   const scope = projectScope(ctx.db);
   where.push(scope.sql);
   params.push(...scope.params);
+  const all = where.join(' AND ');
+  // The newest, and every one still waiting for its reviewer, however old.
   return docs<ReviewRequest>(
     ctx.db.all(
-      `SELECT doc FROM reviews WHERE ${where.join(' AND ')} ORDER BY created_at DESC LIMIT 200`,
+      `SELECT doc FROM reviews WHERE ${all} AND (status NOT IN ('completed', 'cancelled') OR rowid IN (
+         SELECT rowid FROM reviews WHERE ${all} ORDER BY created_at DESC LIMIT 200))
+       ORDER BY created_at DESC`,
+      ...params,
       ...params,
     ),
   ).map((r) => getReview(ctx, r.id));
@@ -548,6 +564,10 @@ export function approve(ctx: Ctx, input: unknown): HumanApproval {
       throw invalid('approval needs taskId or reviewRequestId');
     assertNoSecrets({ note: req.note });
     const review = req.reviewRequestId ? getReviewRecord(ctx, req.reviewRequestId) : undefined;
+    if (req.taskId && review && review.taskId !== req.taskId)
+      throw invalid(
+        `review ${review.id} is not about task ${req.taskId}: approve one or the other`,
+      );
     const taskId = req.taskId ?? review?.taskId;
     const task = taskId ? getTaskRecord(ctx, taskId) : undefined;
     const projectId = task?.projectId ?? review!.projectId;

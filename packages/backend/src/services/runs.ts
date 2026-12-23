@@ -777,9 +777,14 @@ export function listRuns(
     where.push('agent_id = ?');
     params.push(q.agent.replace(/^agent:/, ''));
   }
+  const all = where.join(' AND ');
+  // The newest, and every unfinished one (it may wait for an approval), however old.
   return docs<Run>(
     ctx.db.all(
-      `SELECT doc FROM runs WHERE ${where.join(' AND ')} ORDER BY created_at DESC LIMIT 200`,
+      `SELECT doc FROM runs WHERE ${all} AND (status NOT IN ('succeeded', 'failed', 'cancelled') OR rowid IN (
+         SELECT rowid FROM runs WHERE ${all} ORDER BY created_at DESC LIMIT 200))
+       ORDER BY created_at DESC`,
+      ...params,
       ...params,
     ),
   ).map(publicRun);
