@@ -126,6 +126,9 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   order. The client's `occurredAt` is for display only: a backdated event, or an honest one with a
   UTC offset, can no longer leave an approval current (coordination request 0003). Changes and
   approvals in the same millisecond count as outdated.
+  Each change, approval, review result and test of a task is recorded later than the one before it,
+  even if the server's clock steps back. Recording the head commit again does not make it newer, so
+  it cannot hide an edit made in between.
 - **Project scope is enforced before anything happens.** On a shared server, ids in a request body
   (task, message, review, session, …) are checked against the caller's projects before the write.
   Lists, inbox delivery, summaries and `POST /runs/claim` are scoped in the query, before `LIMIT`,
