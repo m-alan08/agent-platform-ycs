@@ -38,6 +38,8 @@ export interface ModuleDeps {
   /** Origin of this server as clients see it: no path, no trailing slash. Known once listening. */
   publicUrl(): string;
   clientIp(req: IncomingMessage): string;
+  /** The parsed JSON body: 413 above 1 MB, 400 when it is not JSON. */
+  readBody(req: IncomingMessage): Promise<unknown>;
   /** Shared count of failed attempts per address. */
   limiter: FailureLimiter;
   /** Run a /v1 request for an authenticated caller, with every check the HTTP route has. */
