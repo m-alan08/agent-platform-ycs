@@ -7,7 +7,7 @@ import {
   newId,
   redactSecrets,
 } from '@ycs/protocol';
-import { type Ctx, docs, iso } from '@ycs/storage';
+import { type Ctx, docs, iso, projectScope } from '@ycs/storage';
 import { getSession } from './agents';
 
 function redact(data: ActivityData): { data: ActivityData; redacted: boolean } {
@@ -121,9 +121,12 @@ export function listEvents(ctx: Ctx, query: unknown): ActivityEvent[] {
     where.push('task_id = ?');
     params.push(q.taskId);
   }
+  const scope = projectScope(ctx.db);
+  where.push(scope.sql);
+  params.push(...scope.params);
   return docs<ActivityEvent>(
     ctx.db.all(
-      `SELECT doc FROM events ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY occurred_at DESC, rowid DESC LIMIT ?`,
+      `SELECT doc FROM events WHERE ${where.join(' AND ')} ORDER BY occurred_at DESC, rowid DESC LIMIT ?`,
       ...params,
       q.limit,
     ),

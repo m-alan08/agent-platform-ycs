@@ -25,6 +25,7 @@ import {
   iso,
   notFound,
   resolveProject,
+  projectScope,
 } from '@ycs/storage';
 import { upsertDeveloper } from './workspace';
 
@@ -310,9 +311,12 @@ export function listSessions(ctx: Ctx, query: unknown): AgentSession[] {
     params.push(q.agentId);
   }
   if (q.active) where.push('ended_at IS NULL');
+  const scope = projectScope(ctx.db);
+  where.push(scope.sql);
+  params.push(...scope.params);
   return docs<AgentSession>(
     ctx.db.all(
-      `SELECT doc FROM sessions ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY started_at DESC`,
+      `SELECT doc FROM sessions WHERE ${where.join(' AND ')} ORDER BY started_at DESC`,
       ...params,
     ),
   ).map((s) => withConnection(ctx, s));
@@ -328,15 +332,20 @@ export function summarizeAgent(ctx: Ctx, agent: Agent, projectId?: string): Agen
   }).slice(0, 10);
   const currentSession = sessions.find((s) => !s.endedAt) ?? null;
   const actor = { kind: 'agent', id: agent.id } as const;
+  // Everything below is derived from the agent's records, which can span projects.
+  const scope = projectScope(ctx.db);
   const openTasks =
     ctx.db.get<{ n: number }>(
-      "SELECT COUNT(*) AS n FROM tasks WHERE assignee = ? AND state NOT IN ('completed','verified','cancelled')",
+      "SELECT COUNT(*) AS n FROM tasks WHERE assignee = ? AND state NOT IN ('completed','verified','cancelled') AND " +
+        scope.sql,
       `agent:${agent.id}`,
+      ...scope.params,
     )?.n ?? 0;
   const recent = docs<ActivityEvent>(
     ctx.db.all(
-      'SELECT doc FROM events WHERE agent_id = ? ORDER BY occurred_at DESC LIMIT 100',
+      `SELECT doc FROM events WHERE agent_id = ? AND ${scope.sql} ORDER BY occurred_at DESC LIMIT 100`,
       agent.id,
+      ...scope.params,
     ),
   );
   const files: string[] = [];

@@ -11,7 +11,7 @@ import {
 import { computeSignals } from '@ycs/coordination';
 import { NEEDS_ATTENTION } from '@ycs/messaging';
 import { listDecisions, listHandoffs } from '@ycs/memory';
-import { type Ctx, docs, iso, parseActorKey, resolveProject } from '@ycs/storage';
+import { type Ctx, docs, iso, parseActorKey, resolveProject, projectScope } from '@ycs/storage';
 import { listAgents, listSessions } from './agents';
 import { activeClaims, ownerActivity } from './claims';
 import { reviewFreshness, taskChanges } from './freshness';
@@ -176,8 +176,12 @@ export function overview(
     limit: 60,
   }).filter((e) => !(filter.provider || filter.developerId) || agentIds.has(e.agentId));
   const projectIds = new Set(scoped.map((p) => p.id));
+  const scope = projectScope(ctx.db);
   const recentMessages = docs<Message>(
-    ctx.db.all('SELECT doc FROM messages ORDER BY created_at DESC LIMIT 30'),
+    ctx.db.all(
+      `SELECT doc FROM messages WHERE ${scope.sql} ORDER BY created_at DESC LIMIT 30`,
+      ...scope.params,
+    ),
   ).filter((m) => projectIds.has(m.projectId));
   const pending = ctx.db
     .all<{ project_id: string }>(`SELECT project_id FROM messages WHERE ${NEEDS_ATTENTION}`)

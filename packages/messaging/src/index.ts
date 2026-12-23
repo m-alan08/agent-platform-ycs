@@ -31,6 +31,7 @@ import {
   notFound,
   parseActorKey,
   resolveProject,
+  projectScope,
 } from '@ycs/storage';
 
 /**
@@ -283,10 +284,12 @@ export function readInbox(ctx: Ctx, query: unknown): InboxResponse {
     q.include === 'pending'
       ? NEEDS_ATTENTION
       : "state IN ('queued','delivered','acknowledged','failed','expired')";
+  const scope = projectScope(ctx.db);
   const messages = docs<Message>(
     ctx.db.all(
-      `SELECT doc FROM messages WHERE recipient = ? AND ${filter} ORDER BY created_at ASC LIMIT ?`,
+      `SELECT doc FROM messages WHERE recipient = ? AND ${filter} AND ${scope.sql} ORDER BY created_at ASC LIMIT ?`,
       q.recipient,
+      ...scope.params,
       q.limit,
     ),
   );
@@ -379,9 +382,10 @@ export function listMessages(ctx: Ctx, query: unknown): Message[] {
     where.push('(sender = ? OR recipient = ?)');
     params.push(q.participant, q.participant);
   }
-  const sql = `SELECT doc FROM (SELECT doc, created_at FROM messages ${
-    where.length ? 'WHERE ' + where.join(' AND ') : ''
-  } ORDER BY created_at DESC LIMIT ?) ORDER BY created_at ASC`;
+  const scope = projectScope(ctx.db);
+  where.push(scope.sql);
+  params.push(...scope.params);
+  const sql = `SELECT doc FROM (SELECT doc, created_at FROM messages WHERE ${where.join(' AND ')} ORDER BY created_at DESC LIMIT ?) ORDER BY created_at ASC`;
   return docs<Message>(ctx.db.all(sql, ...params, q.limit));
 }
 
@@ -416,10 +420,12 @@ export function listConversations(ctx: Ctx, projectId?: string): ConversationSum
 }
 
 export function pendingCountFor(ctx: Ctx, actor: ActorRef): number {
+  const scope = projectScope(ctx.db);
   return (
     ctx.db.get<{ n: number }>(
-      `SELECT COUNT(*) AS n FROM messages WHERE recipient = ? AND ${NEEDS_ATTENTION}`,
+      `SELECT COUNT(*) AS n FROM messages WHERE recipient = ? AND ${NEEDS_ATTENTION} AND ${scope.sql}`,
       actorKey(actor),
+      ...scope.params,
     )?.n ?? 0
   );
 }

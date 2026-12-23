@@ -19,6 +19,7 @@ import {
   iso,
   notFound,
   resolveProject,
+  projectScope,
 } from '@ycs/storage';
 
 export function recordDecision(ctx: Ctx, input: unknown): ProjectDecision {
@@ -133,9 +134,12 @@ export function listHandoffs(
     where.push('task_id = ?');
     params.push(filter.taskId);
   }
+  const scope = projectScope(ctx.db);
+  where.push(scope.sql);
+  params.push(...scope.params);
   return docs<Handoff>(
     ctx.db.all(
-      `SELECT doc FROM handoffs ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY created_at DESC LIMIT ?`,
+      `SELECT doc FROM handoffs WHERE ${where.join(' AND ')} ORDER BY created_at DESC LIMIT ?`,
       ...params,
       filter.limit ?? 100,
     ),

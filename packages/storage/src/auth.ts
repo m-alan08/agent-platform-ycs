@@ -80,6 +80,20 @@ export function accessibleProjectIds(db: Db, p = currentPrincipal()): Set<string
   return new Set(p.projectScope ? ids.filter((id) => p.projectScope!.includes(id)) : ids);
 }
 
+/**
+ * SQL condition on a project id column: only projects the caller may touch (everything in local
+ * mode). It belongs in the query itself, before any LIMIT and before any state change: pruning
+ * the response afterwards hides records but cannot undo a delivery, a claim or a cut-off list.
+ */
+export function projectScope(db: Db, column = 'project_id'): { sql: string; params: string[] } {
+  const ids = accessibleProjectIds(db);
+  if (!ids) return { sql: '1 = 1', params: [] };
+  return {
+    sql: `${column} IN (SELECT value FROM json_each(?))`,
+    params: [JSON.stringify([...ids])],
+  };
+}
+
 export function assertProjectAccess(db: Db, projectId: string): void {
   const ids = accessibleProjectIds(db);
   // Same error as an unknown project: do not reveal that another workspace's project exists.

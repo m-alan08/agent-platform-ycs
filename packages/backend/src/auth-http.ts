@@ -3,6 +3,7 @@
  * domain-level checks (project access, workspace membership) live in @ycs/storage/auth.
  */
 import { randomBytes } from 'node:crypto';
+import { type IdKind, ID_PREFIX } from '@ycs/protocol';
 import type { Db, Principal } from '@ycs/storage';
 import {
   accessibleProjectIds,
@@ -79,16 +80,64 @@ export function guardParams(db: Db, p: Principal, params: Record<string, string>
       if (!row || !developerInWorkspace(db, row.developer_id, p.workspaceId))
         throw notFound('agent', value);
     } else if (key === 'sessionId') {
-      const row = db.get<{ agent_id: string; developer_id: string }>(
-        'SELECT s.agent_id, a.developer_id FROM sessions s JOIN agents a ON a.id = s.agent_id WHERE s.id = ?',
+      const row = db.get<{ agent_id: string; developer_id: string; project_id: string }>(
+        'SELECT s.agent_id, s.project_id, a.developer_id FROM sessions s JOIN agents a ON a.id = s.agent_id WHERE s.id = ?',
         value,
       );
       const owns =
         row &&
         (p.kind === 'agent' ? row.agent_id === p.agentId : row.developer_id === p.developerId);
-      if (!owns) throw notFound('session', value);
+      // Owning the agent is not enough: a credential may be scoped to another of its projects.
+      if (!owns || !accessibleProjectIds(db, p)!.has(row.project_id))
+        throw notFound('session', value);
     }
   }
+}
+
+/** Tables of records that belong to one project, by the kind of their id. */
+const PROJECT_RECORDS: Partial<Record<IdKind, string>> = {
+  task: 'tasks',
+  message: 'messages',
+  conversation: 'conversations',
+  review: 'reviews',
+  handoff: 'handoffs',
+  evidence: 'evidence',
+  decision: 'decisions',
+  event: 'events',
+  session: 'sessions',
+  claim: 'work_claims',
+  run: 'runs',
+  objective: 'objectives',
+};
+const RECORD_BY_PREFIX = new Map(
+  Object.entries(PROJECT_RECORDS).map(([kind, table]) => [
+    ID_PREFIX[kind as IdKind] as string,
+    { kind, table },
+  ]),
+);
+const RECORD_ID = /^([a-z]{3})_[0-9A-HJKMNP-TV-Z]{26}$/;
+
+/**
+ * Every record a request body names, at any depth, must be in a project the caller can access.
+ * Handlers commit before the response is pruned, so this has to run first. Unknown ids are left
+ * to the handler; an inaccessible one gives the same error as an unknown one.
+ */
+export function guardReferences(db: Db, p: Principal, body: unknown): void {
+  let ids: Set<string> | undefined;
+  const visit = (v: unknown): void => {
+    if (typeof v === 'string') {
+      const record = RECORD_BY_PREFIX.get(RECORD_ID.exec(v)?.[1] ?? '');
+      if (!record) return;
+      const row = db.get<{ project_id: string }>(
+        `SELECT project_id FROM ${record.table} WHERE id = ?`,
+        v,
+      );
+      if (row && !(ids ??= accessibleProjectIds(db, p)!).has(row.project_id))
+        throw notFound(record.kind, v);
+    } else if (Array.isArray(v)) v.forEach(visit);
+    else if (v && typeof v === 'object') Object.values(v).forEach(visit);
+  };
+  visit(body);
 }
 
 /** Activity events name sessions in the body; each must belong to the caller. */

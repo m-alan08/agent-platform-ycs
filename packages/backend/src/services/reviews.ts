@@ -30,6 +30,7 @@ import {
   iso,
   notFound,
   resolveProject,
+  projectScope,
 } from '@ycs/storage';
 import { assignTask, getTaskRecord, transition } from './tasks';
 import { implementationHead, reviewFreshness, sameSha, taskChanges } from './freshness';
@@ -130,9 +131,12 @@ export function listEvidence(
     where.push('task_id = ?');
     params.push(filter.taskId);
   }
+  const scope = projectScope(ctx.db);
+  where.push(scope.sql);
+  params.push(...scope.params);
   return docs<EvidenceRef>(
     ctx.db.all(
-      `SELECT doc FROM evidence ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY recorded_at DESC LIMIT 200`,
+      `SELECT doc FROM evidence WHERE ${where.join(' AND ')} ORDER BY recorded_at DESC LIMIT 200`,
       ...params,
     ),
   );
@@ -499,9 +503,12 @@ export function listReviews(
     where.push('status = ?');
     params.push(filter.status);
   }
+  const scope = projectScope(ctx.db);
+  where.push(scope.sql);
+  params.push(...scope.params);
   return docs<ReviewRequest>(
     ctx.db.all(
-      `SELECT doc FROM reviews ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY created_at DESC LIMIT 200`,
+      `SELECT doc FROM reviews WHERE ${where.join(' AND ')} ORDER BY created_at DESC LIMIT 200`,
       ...params,
     ),
   ).map((r) => getReview(ctx, r.id));

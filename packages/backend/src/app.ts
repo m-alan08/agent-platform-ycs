@@ -92,6 +92,7 @@ import {
   guardEventSessions,
   guardInbox,
   guardParams,
+  guardReferences,
   sanitize,
 } from './auth-http';
 import { EventBus } from './bus';
@@ -855,6 +856,7 @@ export function createApp(opts: AppOptions) {
       const data = requestScope.run(principal, () => {
         bindActor(principal, body, query);
         guardParams(db, principal, params);
+        guardReferences(db, principal, body);
         if (path === '/inbox') guardInbox(db, principal, query);
         if (req.method === 'POST' && path === '/events') guardEventSessions(db, principal, body);
         return sanitize(db, principal, r.handler({ params, query, body, raw: req, res }));

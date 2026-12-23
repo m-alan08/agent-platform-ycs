@@ -43,6 +43,7 @@ import {
   notFound,
   resolveProject,
   forbidden,
+  projectScope,
 } from '@ycs/storage';
 import { revokeTaskRuns } from './runs';
 
@@ -482,9 +483,12 @@ export function listTasks(ctx: Ctx, query: unknown): Task[] {
     where.push('assignee = ?');
     params.push(q.assignee);
   }
+  const scope = projectScope(ctx.db);
+  where.push(scope.sql);
+  params.push(...scope.params);
   return docs<Task>(
     ctx.db.all(
-      `SELECT doc FROM tasks ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY updated_at DESC LIMIT ?`,
+      `SELECT doc FROM tasks WHERE ${where.join(' AND ')} ORDER BY updated_at DESC LIMIT ?`,
       ...params,
       q.limit,
     ),

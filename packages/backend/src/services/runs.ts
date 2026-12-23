@@ -40,6 +40,7 @@ import {
   iso,
   notFound,
   resolveProject,
+  projectScope,
 } from '@ycs/storage';
 import { autonomyApproves, getAutonomyPolicy, policyWorkspace } from './autonomy';
 import { activeClaimForTask, activeClaims } from './claims';
@@ -538,14 +539,22 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
   return ctx.db.tx(() => {
     assertActor(ctx, req.as);
     const now = iso(ctx);
+    // Eligibility and access are decided here, before the limit: runs that wait for a person, or
+    // belong to a project outside this credential's scope, must not hide a runnable one. Of the
+    // paused ones, only usage and rate limits with a known reset time resume by themselves.
+    const scope = projectScope(ctx.db);
     const candidates = docs<Run>(
       ctx.db.all(
-        `SELECT doc FROM runs WHERE agent_id = ? AND (
+        `SELECT doc FROM runs WHERE agent_id = ? AND ${scope.sql} AND (
            (status = 'queued' AND run_at <= ?) OR
            (status = 'running' AND lease_expires_at < ?) OR
-           status = 'paused')
+           (status = 'paused'
+             AND json_extract(doc, '$.pause.kind') IN ('usage_limit', 'rate_limit')
+             AND json_extract(doc, '$.pause.until') <= ?))
          ORDER BY run_at, created_at LIMIT 50`,
         req.as.id,
+        ...scope.params,
+        now,
         now,
         now,
       ),
@@ -563,15 +572,6 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
         delete done.lease;
         save(ctx, done);
         continue;
-      }
-      if (r.status === 'paused') {
-        // Only usage/rate limits with a known reset time resume by themselves.
-        if (
-          !r.pause?.until ||
-          r.pause.until > now ||
-          !['usage_limit', 'rate_limit'].includes(r.pause.kind)
-        )
-          continue;
       }
       if (r.status === 'running') {
         r = {
