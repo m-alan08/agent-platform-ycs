@@ -60,3 +60,9 @@ rejecting `occurredAt` far in the past/future. Keep `occurredAt` for display onl
 
 Done-when items 1 and 2 are met by the author's own runs. **Item 3 is not met:** no independent
 reviewer has re-reviewed the fix, so the request is not done.
+
+**[Claude Code]** 2026-12-23, Update. `c10a20f` closes two more gaps: the server's clock stepping
+back, and recording the same commit again after an edit. Codex reports on the coordination issue
+(comment 7983108908) that it ran `approval-timestamps.test.ts` in its own checkout: 19 of 19 pass at
+`affdf4d`, and 6 fail at `e185e9e`. That covers the freshness fix for the tested cases; Codex's
+overall verdict on `affdf4d` was still NO-GO for other reasons (docs/stabilization.md).

@@ -1,5 +1,8 @@
 # Progress log: autonomy hardening (Codex paused)
 
+> Continued in [stabilization.md](stabilization.md) (2026-12-23): integration branch, current
+> results, blockers and the merge plan. The log below is history.
+
 Branch `feat/autonomy-hardening`, based on `feat/autonomy` at `2732c82`. `feat/autonomy` itself
 is unchanged, so the versions under Codex review keep their exact commits.
 

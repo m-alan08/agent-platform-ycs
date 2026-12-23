@@ -1,6 +1,6 @@
 # Implementation status
 
-Updated 2026-12-13 (evening) on `feat/pilot`. Legend:
+Updated 2026-12-13 (evening) on `feat/pilot`; for later work see [stabilization.md](stabilization.md). Legend:
 
 - **Verified (live)**: exercised with real providers or real agents, with records or output to show it.
 - **Tested**: automated tests pass (vitest, isolated temporary databases, synthetic identities).
