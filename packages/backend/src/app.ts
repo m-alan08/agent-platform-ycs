@@ -1052,6 +1052,7 @@ export function createApp(opts: AppOptions) {
       me,
       publicUrl,
       clientIp,
+      readBody,
       limiter,
       dispatch,
     };

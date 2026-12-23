@@ -139,6 +139,11 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   `GET /github/repos` and `POST /github/connect` only. Connecting returns a dashboard credential.
 - `Project.github?`: the connected repository, and when GitHub last confirmed access to it (`ok`, `held`,
   `suspended`, `moved`).
+- Outside `/v1`, for AI apps: OAuth 2.1 (`/.well-known/oauth-protected-resource`,
+  `/.well-known/oauth-authorization-server`, `/oauth/*`, with dynamic registration and client documents)
+  and the tools of `@ycs/mcp` over Streamable HTTP at `POST /mcp`. There is no `ycs_register`: signing in
+  did that. `ycs_projects` lists the projects, and `project` names one where there are several.
+- A request without a credential, or with one that has ended, no longer counts as a failed attempt.
 - Database migration: older builds cannot open the database afterwards. Back it up first.
 
 ### Unreleased (server behaviour; no schema change)

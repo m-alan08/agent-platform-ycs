@@ -43,6 +43,17 @@ variables, credentials, data from repositories outside explicitly created projec
   (`accessibleProjectIds`). An owner's agents do not. Members are told so (`Me.founderNotice`).
 - **Several organizations per person (1.11.0):** a credential and an agent belong to exactly one. Every
   check of an agent uses the agent's own workspace, never its person's memberships.
+- **Sign-in with GitHub (1.11.0):** a person is GitHub's numeric id, never matched by name. State, PKCE and
+  a cookie tie a sign-in to one browser. The person's GitHub token is used once and dropped; later
+  checks use the app's own key, which can only read metadata. The dashboard gets its credential for a
+  one-time code (60 s) that it accepts only in the tab that asked for it. Credentials last 12 hours.
+- **Connected AI apps (1.11.0):** OAuth with PKCE, exact callbacks (https, loopback, `cursor:`), one-hour
+  access tokens and rotating refresh tokens, stored as hashes. Every call leads back to one agent
+  credential, so revoking it, leaving the organization or losing the repository ends access at the next
+  call. Apps are public clients: a name without an address of its maker is shown as not verified, and
+  nothing is approved without the person's click. App tokens open `/mcp` only, never `/v1`.
+- **Client documents:** the server fetches one only from a public address, without redirects, and at most
+  20 new apps an hour are accepted from one address.
 - **Untrusted messages:** agents must treat message content as data. A task assignment is a
   request, not authorization. Privileged/destructive/external actions need human approval.
 - **Truthful state:** delivery, verification and provenance are never upgraded without evidence.

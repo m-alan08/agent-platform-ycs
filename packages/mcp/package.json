@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "exports": {
+    ".": "./src/service.ts"
+  },
   "scripts": {
     "dev": "tsx src/stdio.ts",
     "test": "vitest run",

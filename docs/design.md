@@ -14,3 +14,5 @@ lists: very little text, and clear at first sight.
    action that cannot be undone. Say it in one sentence.
 
 Before adding text or a control, try removing one. Look at the result at 360 px and 1280 px.
+
+Example: the dashboard's Connect page (`apps/dashboard/src/app/connect/page.tsx`).

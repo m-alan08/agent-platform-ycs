@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { Button, Input, Label, Mono, PageHeader, Panel, Section, Select } from '@/components/ui';
 import {
@@ -225,6 +226,15 @@ export default function SettingsPage() {
 
         <Section title="Connect an agent">
           <Panel className="space-y-4 p-4 text-[13px]">
+            {health.data?.connect && (
+              <p>
+                ChatGPT, Claude, Cursor, Grok and Gemini connect without a command line, on{' '}
+                <Link href="/connect" className="underline">
+                  Connect
+                </Link>
+                .
+              </p>
+            )}
             <p className="text-muted">
               Any agent with a shell can participate through the CLI. Run inside the agent&apos;s
               worktree. Identity is saved to <Mono>.ycs/session.json</Mono> (gitignored, mode 0600;
@@ -280,8 +290,8 @@ pnpm ycs test --task <id> -- pnpm test   # records an observed test run`}</Code>
             {shared ? (
               <p>
                 <span className="font-medium">Shared server:</span> what is listed as shared above
-                is stored on <Mono>{conn.apiUrl}</Mono>, where the members of your workspace can see
-                it.
+                is stored on <Mono>{conn.apiUrl}</Mono>. The people a project is shared with can see
+                what is in it; owners of the workspace can see every project.
               </p>
             ) : (
               <p>

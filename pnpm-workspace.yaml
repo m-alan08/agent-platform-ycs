@@ -8,5 +8,14 @@ packages:
 # Do not lower or bypass this without team agreement.
 minimumReleaseAge: 10080
 
+# Exact versions a person approved before they were 7 days old. Never a bare package name.
+minimumReleaseAgeExclude:
+  # Fixes GHSA-hmmp-q352-cg4j. Approved by the founder on 2026-12-23, see issue 1. Old enough, and
+  # this entry can go, from 2026-12-24T06:02Z.
+  - koa@3.3.1
+
+overrides:
+  koa: 3.3.1
+
 onlyBuiltDependencies:
   - esbuild
