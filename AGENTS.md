@@ -74,6 +74,11 @@ a recorded platform message). Never fabricate test results.
 - Professional, descriptive messages: imperative subject ≤ 72 chars, body explains why.
 - Do not rewrite shared history without human approval.
 
+## Interface
+
+Keep every screen as simple as Claude's or ChatGPT's: very little text, one main action, details only
+when opened. Read [docs/design.md](docs/design.md) before changing anything people see.
+
 ## Definition of done
 
 Run `pnpm check` (format, lint, typecheck, tests). Report what you actually ran and its output.

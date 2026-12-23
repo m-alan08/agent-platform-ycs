@@ -179,6 +179,21 @@ describe('shared server authentication', () => {
     expect((await s.call('GET', '/health')).status).toBe(429);
   });
 
+  it('does not count a missing or an ended credential as a guess', async () => {
+    const w = await world();
+    const { data } = await w.alan.call<{ token: string; credential: { id: string } }>(
+      'POST',
+      '/auth/credentials',
+      { label: 'old' },
+    );
+    await w.alan.call('POST', `/auth/credentials/${data.credential.id}/revoke`, {});
+    for (let i = 0; i < 25; i++) {
+      expect((await s.call('GET', '/me')).status).toBe(401);
+      expect((await s.call('GET', '/me', undefined, bearer(data.token))).status).toBe(401);
+    }
+    expect((await s.call('GET', '/health')).status).toBe(200);
+  });
+
   it('behind a trusted loopback proxy, limits failed auth per forwarded client', async () => {
     s = await startServer(undefined, undefined, { auth: 'required', trustProxy: true });
     const bad = bearer('ycs_h_' + 'y'.repeat(43));
