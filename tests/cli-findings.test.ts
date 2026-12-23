@@ -209,8 +209,9 @@ it('the operator can issue one credential to a member adopted by init', async ()
   db.close();
   const admin = (...args: string[]) =>
     run(
-      'pnpm',
-      ['--silent', '--filter', '@ycs/backend', 'admin', ...args],
+      // Not through pnpm: it need not be on PATH (corepack).
+      join(ROOT, 'node_modules', '.bin', 'tsx'),
+      [join(ROOT, 'packages', 'backend', 'src', 'admin.ts'), ...args],
       { YCS_DB: dbPath, YCS_ISOLATED: '1' },
       ROOT,
     );

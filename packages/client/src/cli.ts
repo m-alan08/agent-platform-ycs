@@ -36,7 +36,7 @@ import {
   untrustServer,
 } from './node';
 import type { LocalSession, UserCredentials } from './session';
-import { parseTestOutput } from './cli-parse';
+import { optionProblem, parseTestOutput, printable } from './cli-parse';
 
 const HELP = `ycs — YCS platform CLI
 
@@ -99,7 +99,7 @@ Tasks & evidence
                 [--review-by <who> [--requirements <text>] [--base origin/main]]
                                         Structured completion report (+ independent review request)
   ycs context --brief                   Bounded context for SessionStart hooks (titles/counts only)
-  ycs task show <id>  |  ycs tasks [--mine]
+  ycs task show <id>  |  ycs tasks [--mine] [--project <p>]
   ycs test [--task <id>] -- <command...>   Run a test command; record its observed outcome
   ycs evidence --kind commit|file|url|note --ref <ref> --summary <s> [--task <id>]
   ycs review request --to <who> --requirements <text> [--task <id>] [--branch b] [--commit sha] [--files a,b]
@@ -138,109 +138,126 @@ Managed runs (a worker executes a task with a provider on its owner's machine; d
 Options: --api <url> (default $YCS_API_URL or ${DEFAULT_API_URL}), --json, --as-human <handle>
 `;
 
-const { values: o, positionals: pos } = parseArgs({
+// Titles, names and message bodies are written by others. Nothing this CLI prints may carry terminal
+// control sequences (clear the screen, write the clipboard, fake output), so none can slip by.
+for (const k of ['log', 'error'] as const) {
+  const write = console[k].bind(console);
+  console[k] = (...args: unknown[]) =>
+    write(...args.map((a) => (typeof a === 'string' ? printable(a) : a)));
+}
+
+const OPTIONS = {
+  api: { type: 'string' },
+  json: { type: 'boolean' },
+  'as-human': { type: 'string' },
+  slug: { type: 'string' },
+  name: { type: 'string' },
+  repo: { type: 'string', multiple: true },
+  provider: { type: 'string' },
+  key: { type: 'string' },
+  dev: { type: 'string' },
+  project: { type: 'string' },
+  origin: { type: 'string' },
+  branch: { type: 'string' },
+  status: { type: 'string' },
+  note: { type: 'string' },
+  task: { type: 'string' },
+  to: { type: 'string' },
+  with: { type: 'string' },
+  kind: { type: 'string' },
+  subject: { type: 'string' },
+  body: { type: 'string' },
+  'body-file': { type: 'string' },
+  reply: { type: 'string' },
+  channel: { type: 'string' },
+  peek: { type: 'boolean' },
+  brief: { type: 'boolean' },
+  all: { type: 'boolean' },
+  mine: { type: 'boolean' },
+  title: { type: 'string' },
+  desc: { type: 'string' },
+  assign: { type: 'string' },
+  depends: { type: 'string' },
+  on: { type: 'string' },
+  state: { type: 'string' },
+  'blocked-reason': { type: 'string' },
+  criteria: { type: 'string' },
+  criterion: { type: 'string', multiple: true },
+  result: { type: 'string' },
+  finding: { type: 'string' },
+  findings: { type: 'string' },
+  reason: { type: 'string' },
+  'no-scope': { type: 'boolean' },
+  ref: { type: 'string' },
+  summary: { type: 'string' },
+  requirements: { type: 'string' },
+  commit: { type: 'string' },
+  files: { type: 'string' },
+  verdict: { type: 'string' },
+  base: { type: 'string' },
+  'review-by': { type: 'string' },
+  evidence: { type: 'string' },
+  intent: { type: 'string' },
+  supersedes: { type: 'string' },
+  tags: { type: 'string' },
+  next: { type: 'string' },
+  failed: { type: 'string' },
+  issues: { type: 'string' },
+  remaining: { type: 'string' },
+  done: { type: 'string' },
+  progress: { type: 'string' },
+  paths: { type: 'string' },
+  label: { type: 'string' },
+  revoke: { type: 'boolean' },
+  role: { type: 'string' },
+  handle: { type: 'string' },
+  invite: { type: 'string' },
+  token: { type: 'string' },
+  server: { type: 'string' },
+  agent: { type: 'string' },
+  message: { type: 'string' },
+  'max-attempts': { type: 'string' },
+  allow: { type: 'string' },
+  executor: { type: 'string' },
+  once: { type: 'boolean' },
+  workdir: { type: 'string' },
+  lease: { type: 'string' },
+  model: { type: 'string' },
+  'worker-id': { type: 'string' },
+  managed: { type: 'boolean' },
+  implement: { type: 'boolean' },
+  repository: { type: 'string' },
+  scope: { type: 'string' },
+  test: { type: 'string', multiple: true },
+  read: { type: 'string', multiple: true },
+  'worktree-root': { type: 'string' },
+  'no-sandbox-tests': { type: 'boolean' },
+  force: { type: 'boolean' },
+  diff: { type: 'boolean' },
+  // 1.8.0 autonomy policies, 1.9.0 objectives
+  reviewer: { type: 'string' },
+  protect: { type: 'string' },
+  rounds: { type: 'string' },
+  show: { type: 'boolean' },
+  off: { type: 'boolean' },
+  planner: { type: 'string' },
+  'desc-file': { type: 'string' },
+  'max-tasks': { type: 'string' },
+  concurrency: { type: 'string' },
+  minutes: { type: 'string' },
+  help: { type: 'boolean', short: 'h' },
+} as const;
+
+const {
+  values: o,
+  positionals: pos,
+  tokens,
+} = parseArgs({
   allowPositionals: true,
+  // Not strict: a value may start with "-" (--body "- item"). optionProblem() checks the rest.
   strict: false,
-  options: {
-    api: { type: 'string' },
-    json: { type: 'boolean' },
-    'as-human': { type: 'string' },
-    slug: { type: 'string' },
-    name: { type: 'string' },
-    repo: { type: 'string', multiple: true },
-    provider: { type: 'string' },
-    key: { type: 'string' },
-    dev: { type: 'string' },
-    project: { type: 'string' },
-    origin: { type: 'string' },
-    branch: { type: 'string' },
-    status: { type: 'string' },
-    note: { type: 'string' },
-    task: { type: 'string' },
-    to: { type: 'string' },
-    with: { type: 'string' },
-    kind: { type: 'string' },
-    subject: { type: 'string' },
-    body: { type: 'string' },
-    'body-file': { type: 'string' },
-    reply: { type: 'string' },
-    channel: { type: 'string' },
-    peek: { type: 'boolean' },
-    brief: { type: 'boolean' },
-    all: { type: 'boolean' },
-    mine: { type: 'boolean' },
-    title: { type: 'string' },
-    desc: { type: 'string' },
-    assign: { type: 'string' },
-    depends: { type: 'string' },
-    on: { type: 'string' },
-    state: { type: 'string' },
-    'blocked-reason': { type: 'string' },
-    criteria: { type: 'string' },
-    criterion: { type: 'string', multiple: true },
-    result: { type: 'string' },
-    finding: { type: 'string' },
-    findings: { type: 'string' },
-    reason: { type: 'string' },
-    'no-scope': { type: 'boolean' },
-    ref: { type: 'string' },
-    summary: { type: 'string' },
-    requirements: { type: 'string' },
-    commit: { type: 'string' },
-    files: { type: 'string' },
-    verdict: { type: 'string' },
-    base: { type: 'string' },
-    'review-by': { type: 'string' },
-    evidence: { type: 'string' },
-    intent: { type: 'string' },
-    supersedes: { type: 'string' },
-    tags: { type: 'string' },
-    next: { type: 'string' },
-    failed: { type: 'string' },
-    issues: { type: 'string' },
-    remaining: { type: 'string' },
-    done: { type: 'string' },
-    progress: { type: 'string' },
-    paths: { type: 'string' },
-    label: { type: 'string' },
-    revoke: { type: 'boolean' },
-    role: { type: 'string' },
-    handle: { type: 'string' },
-    invite: { type: 'string' },
-    token: { type: 'string' },
-    server: { type: 'string' },
-    agent: { type: 'string' },
-    message: { type: 'string' },
-    'max-attempts': { type: 'string' },
-    allow: { type: 'string' },
-    executor: { type: 'string' },
-    once: { type: 'boolean' },
-    workdir: { type: 'string' },
-    lease: { type: 'string' },
-    model: { type: 'string' },
-    'worker-id': { type: 'string' },
-    managed: { type: 'boolean' },
-    implement: { type: 'boolean' },
-    repository: { type: 'string' },
-    scope: { type: 'string' },
-    test: { type: 'string', multiple: true },
-    read: { type: 'string', multiple: true },
-    'worktree-root': { type: 'string' },
-    'no-sandbox-tests': { type: 'boolean' },
-    force: { type: 'boolean' },
-    diff: { type: 'boolean' },
-    // 1.8.0 autonomy policies, 1.9.0 objectives
-    reviewer: { type: 'string' },
-    protect: { type: 'string' },
-    rounds: { type: 'string' },
-    show: { type: 'boolean' },
-    off: { type: 'boolean' },
-    planner: { type: 'string' },
-    'desc-file': { type: 'string' },
-    'max-tasks': { type: 'string' },
-    concurrency: { type: 'string' },
-    minutes: { type: 'string' },
-  },
+  tokens: true,
+  options: OPTIONS,
 });
 const str = (k: string) => (typeof o[k] === 'string' ? (o[k] as string) : undefined);
 const need = (k: string) => {
@@ -252,6 +269,14 @@ function fail(msg: string): never {
   console.error(`ycs: ${msg}`);
   process.exit(1);
 }
+
+if (o.help) {
+  console.log(HELP);
+  process.exit(0);
+}
+// A mistyped flag must not change what a command does ("task assign" without --to unassigns).
+const problem = optionProblem(tokens, OPTIONS);
+if (problem) fail(`${problem}. Run "ycs help".`);
 
 function gitTop(): string | null {
   try {
@@ -277,27 +302,30 @@ function git(...args: string[]): string | undefined {
 function changedFiles(base = 'origin/main'): string[] {
   const mb = git('merge-base', base, 'HEAD');
   if (!mb) return [];
-  return (git('diff', '--name-only', `${mb}..HEAD`) ?? '')
-    .split('\n')
+  // -z: otherwise git quotes and escapes names with non-ASCII characters.
+  return (git('diff', '--name-only', '-z', `${mb}..HEAD`) ?? '')
+    .split('\0')
     .filter(Boolean)
     .slice(0, 200);
 }
+/** The checked-out branch; undefined on a detached HEAD, which git calls "HEAD". */
 function gitBranch(): string | undefined {
-  try {
-    return execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
-  } catch {
-    return undefined;
-  }
+  const b = git('rev-parse', '--abbrev-ref', 'HEAD');
+  return b && b !== 'HEAD' ? b : undefined;
 }
 const sessionFile = () =>
   process.env.YCS_SESSION_FILE ?? join(gitTop() ?? process.cwd(), '.ycs', 'session.json');
-const loadSession = (): LocalSession | null =>
-  existsSync(sessionFile())
-    ? (JSON.parse(readFileSync(sessionFile(), 'utf8')) as LocalSession)
-    : null;
+/** A local JSON file, or null when it does not exist. */
+function readLocal<T>(file: string): T | null {
+  if (!existsSync(file)) return null;
+  try {
+    return JSON.parse(readFileSync(file, 'utf8')) as T;
+  } catch (e) {
+    if (o.brief) process.exit(0); // provider hooks: never break the agent's turn
+    return fail(`cannot read ${file}: ${(e as Error).message}. Fix or remove it.`);
+  }
+}
+const loadSession = () => readLocal<LocalSession>(sessionFile());
 const requireSession = () =>
   loadSession() ??
   fail(`not registered in this worktree (${sessionFile()}). Run "ycs register" first.`);
@@ -310,10 +338,7 @@ function writePrivate(file: string, data: unknown) {
 }
 const credFile = () =>
   process.env.YCS_CREDENTIALS_FILE ?? join(homedir(), '.config', 'ycs', 'credentials.json');
-const loadCreds = (): UserCredentials =>
-  existsSync(credFile())
-    ? (JSON.parse(readFileSync(credFile(), 'utf8')) as UserCredentials)
-    : { servers: {} };
+const loadCreds = () => readLocal<UserCredentials>(credFile()) ?? { servers: {} };
 
 const normalizeUrl = (u: string) => u.replace(/\/$/, '');
 const session0 = loadSession();
@@ -442,7 +467,9 @@ async function commitEvidence(ref: string | undefined, taskId: string | undefine
   const sha = git('rev-parse', '--verify', `${ref ?? 'HEAD'}^{commit}`);
   if (!sha) fail(`not a commit in this repository: ${ref ?? 'HEAD'}`);
   const subject = git('show', '-s', '--format=%s', sha) ?? '';
-  const files = (git('show', '--name-only', '--format=', sha) ?? '').split('\n').filter(Boolean);
+  const files = (git('show', '--name-only', '-z', '--format=', sha) ?? '')
+    .split('\0')
+    .filter(Boolean);
   const summary =
     `${subject} (${files.length} file${files.length === 1 ? '' : 's'}: ${files.slice(0, 4).join(', ')}` +
     `${files.length > 4 ? ` +${files.length - 4}` : ''})`;
@@ -1069,10 +1096,15 @@ async function main() {
     }
 
     case 'tasks': {
-      const s = loadSession();
+      const slug = str('project');
+      const projectId = slug
+        ? ((await client.listProjects()).find((p) => p.slug === slug || p.id === slug)?.id ??
+          fail(`no project "${slug}"`))
+        : loadSession()?.projectId;
+      const self = o.mine ? await me() : undefined;
       const r = await client.listTasks({
-        ...(s ? { projectId: s.projectId } : {}),
-        ...(o.mine && s ? { assignee: `agent:${s.agentId}` } : {}),
+        ...(projectId ? { projectId } : {}),
+        ...(self ? { assignee: `${self.kind}:${self.id}` } : {}),
       });
       return out(r, () => {
         for (const t of r)
@@ -1368,7 +1400,14 @@ async function main() {
       let text = '';
       child.stdout.on('data', (d: Buffer) => (process.stdout.write(d), (text += d.toString())));
       child.stderr.on('data', (d: Buffer) => (process.stderr.write(d), (text += d.toString())));
-      const exitCode: number = await new Promise((r) => child.on('close', (c) => r(c ?? 1)));
+      const exitCode: number = await new Promise((r) => {
+        child.on('error', (e) => {
+          // It never ran, so there is no outcome to record. 127 as in a shell.
+          console.error(`ycs: cannot run "${argv[0]}": ${e.message}. Nothing was recorded.`);
+          process.exit(127);
+        });
+        child.on('close', (c) => r(c ?? 1));
+      });
       // eslint-disable-next-line no-control-regex
       const counts = parseTestOutput(text.replace(/\u001b\[[0-9;]*m/g, ''));
       const test: TestOutcome = {
@@ -1539,8 +1578,8 @@ async function main() {
     case 'decide': {
       const self = await me();
       const evidenceIds = (str('evidence') ?? '').split(',').filter(Boolean);
-      if (str('commit') !== undefined)
-        evidenceIds.push((await commitEvidence(str('commit') || undefined, str('task'), self)).id);
+      if (o.commit !== undefined)
+        evidenceIds.push((await commitEvidence(str('commit'), str('task'), self)).id);
       const d = await client.recordDecision({
         project: project(),
         as: self,
@@ -1569,8 +1608,8 @@ async function main() {
       const taskId = sub!;
       const self = await me();
       const evidenceIds = (str('evidence') ?? '').split(',').filter(Boolean);
-      if (str('commit') !== undefined)
-        evidenceIds.push((await commitEvidence(str('commit') || undefined, taskId, self)).id);
+      if (o.commit !== undefined)
+        evidenceIds.push((await commitEvidence(str('commit'), taskId, self)).id);
       const branch = gitBranch();
       const head = git('rev-parse', 'HEAD');
       const files = str('files') ? str('files')!.split(',') : changedFiles(str('base'));
@@ -1930,10 +1969,15 @@ async function main() {
         const root = str('worktree-root') ?? R.defaultWorktreeRoot();
         const { readdirSync, existsSync } = await import('node:fs');
         const { join } = await import('node:path');
+        const dirs = (d: string) =>
+          readdirSync(d, { withFileTypes: true })
+            .filter((e) => e.isDirectory())
+            .map((e) => e.name);
         const rows: Array<{ repo: string; run: string; dir: string }> = [];
         if (existsSync(root))
-          for (const repo of readdirSync(root))
-            for (const run of readdirSync(join(root, repo)))
+          // Directories only: Finder leaves .DS_Store files here.
+          for (const repo of dirs(root))
+            for (const run of dirs(join(root, repo)))
               rows.push({ repo, run, dir: join(root, repo, run) });
         if (sub === 'worktrees') {
           if (!rows.length) return console.log(`No run worktrees under ${root}.`);
