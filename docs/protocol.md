@@ -141,7 +141,15 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - **Bounded lists** (`/reviews`, `/runs`, `/evidence`) hold the newest 200 and also every open
   review, every unfinished run, and the evidence that the project's decisions and handoffs cite.
 - **Approvals** that name both a task and a review are refused when the review is about another task.
-- **Coordination summary**: a failure settled by later work is no longer listed as needing action.
+- **Coordination summary**: a failure settled by later work is no longer listed as needing action,
+  nor are fixes requested in a review whose reviewer has since approved the task.
+- **Private keys are redacted whole** (`packages/protocol/src/secrets.ts`): the header, the key and
+  its end line, also inside diffs and JSON strings and when the end was cut off. Only the header
+  line used to be replaced, so the key itself stayed in stored test output and diffs. Encrypted and
+  PGP key blocks are recognised too, so a message that contains one is refused. **Records stored
+  before this change are not rewritten.**
+- **Project access.** A person may give up their own access to a shared project (it used to be
+  rolled back with a `404`).
 - **Review loop.** A review with verdict `comment` stops the loop and is handed to the owner. In a
   fix run's instructions a long task description is shortened, never the findings.
 - **Objectives** whose description leaves no room for the planner's instructions get a `400` that

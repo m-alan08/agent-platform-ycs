@@ -13,8 +13,16 @@
 // letter or digit may run on past a fixed-length token's end (E).
 const S = String.raw`(?:(?<![A-Za-z0-9])|(?<=\\[nrt]))`;
 const E = '(?![A-Za-z0-9])';
+// A private key, not only its first line: up to the matching end line (not across another key), or,
+// when the end is missing (cut output), over the key lines that follow. Lines may carry a diff
+// prefix, and line ends may be written as a literal "\n".
+const KEY = String.raw`(?:[A-Z]+ )?PRIVATE KEY(?: BLOCK)?-----`;
+const PEM =
+  `-----BEGIN ${KEY}` +
+  `(?:(?:(?!-----BEGIN )[\\s\\S]){0,16000}?-----END ${KEY}` +
+  String.raw`|(?:(?:\s|\\[nr]|[-+>|])*[A-Za-z0-9+/=]{40,})*)`;
 const PATTERNS: Array<{ name: string; re: RegExp }> = [
-  { name: 'private_key', re: /-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----/ },
+  { name: 'private_key', re: new RegExp(PEM) },
   { name: 'aws_access_key', re: new RegExp(`${S}(?:AKIA|ASIA)[0-9A-Z]{16}${E}`) },
   {
     name: 'github_token',
