@@ -13,20 +13,22 @@ providers, no model called; **live** = real provider runs. There are no live res
 | --------------------------------------- | ---------------------------------------------------------------------- |
 | Every local and remote branch included? | Yes, at `d512b3b`, with history preserved (merge commits, no rewrites) |
 | Protocol                                | 1.9.4 (two additive fields; changelog in [protocol.md](protocol.md))   |
-| Codex's verdict                         | **NO-GO** at `affdf4d`; `d512b3b` addresses it and is not yet reviewed |
+| Codex's verdict                         | **NO-GO** at `affdf4d`; `c4ad0ac` addresses it and is not yet reviewed |
 | Live provider run                       | Not started                                                            |
 
 ## Changes
 
-| Commit               | Change                                                                                                                                                       | Proof                                                                                                                                  |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `e185e9e`, `c10a20f` | **Approval freshness (request 0003).** Evidence is ordered by the server's receipt, never the client's `occurredAt`, also when the server clock steps back.  | **Independent:** Codex ran 19 of 19 at `affdf4d`; 6 fail at the parent `e185e9e`                                                       |
-| `295099d`            | A failed login no longer writes the trust list. Tests cannot touch real user files; a guard fails the run if one does.                                       | Author: the guard was triggered on purpose                                                                                             |
-| `5b3e1ee`            | Project isolation applies before writes, claims, deliveries and list limits, not only to responses.                                                          | Author: 7 tests, all failing without the fix                                                                                           |
-| `ee199c1`            | Managed-run tests speak only for the tested commit; timeouts, cancellation and leftover processes are handled; replays name the real provider.               | Author: 9 tests, all failing without the fix; 1 more added                                                                             |
-| `2e06960`            | CLI, onboarding, dashboard and metrics findings; a credential command for adopted members; acceptance preflight and run record.                              | Author: 7 tests, all failing without the fixes. The dashboard changes have no test of their own                                        |
-| `d512b3b`            | **Restore (Codex, High).** The intent file is published whole, by rename. **Plan schema (Codex, Medium)** and **Node 24 reporter (Codex, Low)** fixed.       | Author: tests for a kill at each point of the write; 450 real kills in 3 runs, no lost or corrupt database. Node 24 itself was not run |
-| 9 merges             | `feat/adam-onboarding`, `fix/restore-wal-safety`, the 1.9.3 stack, `feat/agent-integrations`, two docs branches, the coordination folder and the fixes above | `fix/backup-verify`, `feat/pilot` and `feat/autonomy` were already contained                                                           |
+| Commit               | Change                                                                                                                                                                                                                                                                                                                       | Proof                                                                                                                                                                                        |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `e185e9e`, `c10a20f` | **Approval freshness (request 0003).** Evidence is ordered by the server's receipt, never the client's `occurredAt`, also when the server clock steps back.                                                                                                                                                                  | **Independent:** Codex ran 19 of 19 at `affdf4d`; 6 fail at the parent `e185e9e`                                                                                                             |
+| `295099d`            | A failed login no longer writes the trust list. Tests cannot touch real user files; a guard fails the run if one does.                                                                                                                                                                                                       | Author: the guard was triggered on purpose                                                                                                                                                   |
+| `5b3e1ee`            | Project isolation applies before writes, claims, deliveries and list limits, not only to responses.                                                                                                                                                                                                                          | Author: 7 tests, all failing without the fix                                                                                                                                                 |
+| `ee199c1`            | Managed-run tests speak only for the tested commit; timeouts, cancellation and leftover processes are handled; replays name the real provider.                                                                                                                                                                               | Author: 9 tests, all failing without the fix; 1 more added                                                                                                                                   |
+| `2e06960`            | CLI, onboarding, dashboard and metrics findings; a credential command for adopted members; acceptance preflight and run record.                                                                                                                                                                                              | Author: 7 tests, all failing without the fixes. The dashboard changes have no test of their own                                                                                              |
+| `d512b3b`            | **Restore (Codex, High).** The intent file is published whole, by rename. **Plan schema (Codex, Medium)** and **Node 24 reporter (Codex, Low)** fixed.                                                                                                                                                                       | Author: tests for a kill at each point of the write; 450 real kills in 3 runs, no lost or corrupt database. Node 24 itself was not run                                                       |
+| `5993385`            | **File identity (found by Linux CI).** Linux reuses a deleted file's inode number, so a replaced lock or restore file could pass for the original. Locks now carry a random token; restore files are also matched by creation time.                                                                                          | CI: 3 failures at `8807f6c`, none after. Author: 2 tests that force the reuse on any system fail without the fix                                                                             |
+| `c4ad0ac`            | **Codex's automatic PR review (2 P1, 4 P2):** policy bound to its project, pinned reviews for objectives, lease confirmed before a commit, task cancellation ends runs, objective paths guarded, no branch across repositories. Also: a stop during a claim was lost, and a run an agent requested itself failed at the end. | Author: 11 test cases, all failing without the fixes. One old test let a worker commit during an endless outage; it is now two: an outage that ends succeeds, one that lasts commits nothing |
+| 9 merges             | `feat/adam-onboarding`, `fix/restore-wal-safety`, the 1.9.3 stack, `feat/agent-integrations`, two docs branches, the coordination folder and the fixes above                                                                                                                                                                 | `fix/backup-verify`, `feat/pilot` and `feat/autonomy` were already contained                                                                                                                 |
 
 ## Checks on `d512b3b` (author)
 
@@ -44,6 +46,15 @@ An earlier full check failed 3 timing-sensitive tests on a loaded machine; their
 now realistic. Two others exited 1 because the user-state guard saw `~/.codex/config.toml` change.
 The Codex app's helpers started in the same second, so the tests are not the likely cause. Expect
 this while that app is in use.
+
+## Checks on `c4ad0ac` (author)
+
+Run in a fresh clone on macOS, Node 22. The other checks above were not repeated on this commit.
+
+| Check                      | Result                                      |
+| -------------------------- | ------------------------------------------- |
+| `pnpm check`               | exit 0; 41 files, 385 of 385 tests          |
+| `pnpm acceptance:rehearse` | main, escalate, cancel: PASS. **Simulated** |
 
 ## Autonomous engineering readiness
 
@@ -65,7 +76,7 @@ Limits to know before the experiment:
 
 ### What blocks the live experiment
 
-1. **Independent review of this build.** Codex's NO-GO stands until it reviews `d512b3b` or later.
+1. **Independent review of this build.** Codex's NO-GO stands until it reviews `c4ad0ac` or later.
    It also has to cover 1.9.0 objectives (`rvw_01M9S691NYDW8QVGBMEFD03FZQ`) and the 1.8.1 fix.
 2. **Provider terms.** The founder approved internal tests on their own Claude login
    (2026-12-13). No such decision is recorded for unattended Codex runs. The questions to both
