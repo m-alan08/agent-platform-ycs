@@ -162,6 +162,9 @@ export const TestOutcome = z
     skipped: z.number().int().min(0).default(0),
     exitCode: z.number().int(),
     durationMs: z.number().int().min(0).optional(),
+    /** HEAD when the run started (1.4.0), and whether the working tree had uncommitted changes. */
+    commit: GitSha.optional(),
+    dirty: z.boolean().optional(),
   })
   .strict();
 export type TestOutcome = z.infer<typeof TestOutcome>;
@@ -361,12 +364,39 @@ export const VerificationSummary = z.object({
   independentReview: z.enum(['approve', 'request_changes', 'comment']).nullable(),
   /** A human explicitly approved. Distinct from any agent review. */
   humanApproved: z.boolean(),
+  /**
+   * Freshness (1.4.0). The commit the latest independent review covered, and the latest commit
+   * recorded for the task. A review or test older than the task's latest recorded change is
+   * *outdated* and does not count toward verification.
+   */
+  reviewedCommit: GitSha.nullable().optional(),
+  latestCommit: GitSha.nullable().optional(),
+  reviewOutdated: z.boolean().optional(),
+  testOutdated: z.boolean().optional(),
+  /**
+   * The latest human approval does not cover the current implementation (1.7.0): it names
+   * another commit, names none while the task has one, or predates a later recorded change.
+   * An outdated approval does not verify the task.
+   */
+  approvalOutdated: z.boolean().optional(),
+  /** (1.7.0) The commit the latest human approval was bound to, when the task had one. */
+  approvedCommit: GitSha.nullable().optional(),
+  /**
+   * (1.7.0) The latest independent review or observed test is not pinned to the task's
+   * implementation commit (no commit, a short or other commit, or another repository). Unpinned
+   * signals are shown but carry no weight.
+   */
+  reviewUnpinned: z.boolean().optional(),
+  testUnpinned: z.boolean().optional(),
 });
 export type VerificationSummary = z.infer<typeof VerificationSummary>;
 
-/** A task may move to `verified` only with human approval, or independent approval + passing observed tests. */
-export const isVerifiable = (v: VerificationSummary) =>
-  v.humanApproved || (v.independentReview === 'approve' && v.latestObservedTest === 'passed');
+/**
+ * A task may move to `verified` only with a current human approval (1.7.0): one bound to the
+ * implementation as it is now. Reviews and observed tests inform that decision; they never replace
+ * it. (Before 1.7.0, an independent approving review plus a passing test also sufficed.)
+ */
+export const isVerifiable = (v: VerificationSummary) => v.humanApproved && !v.approvalOutdated;
 
 export const Task = z.object({
   schemaVersion: SchemaVersion,
@@ -381,6 +411,8 @@ export const Task = z.object({
   dependsOn: ListOf(TaskId, 50),
   /** Free-text external blocker (e.g. "waiting for API contract decision"). */
   blockedReason: ShortText.optional(),
+  /** What "done" means, checked by the reviewer (1.4.0). */
+  acceptanceCriteria: ListOf(ShortText, 20).optional(),
   priority: TaskPriority,
   correlationId: CorrelationId,
   createdAt: Timestamp,
@@ -409,6 +441,15 @@ export const TaskHistoryEntry = z.object({
   from: TaskState.nullable(),
   to: TaskState,
   note: ShortText.optional(),
+  /**
+   * (1.6.1) Set by the backend, never by the caller: the change came from the worker of this
+   * managed run, which was running for this agent and task at the time. Absent means the actor
+   * made the change itself (an agent's or person's own assertion).
+   */
+  workerRunId: z
+    .string()
+    .regex(/^run_[0-9A-HJKMNP-TV-Z]{26}$/)
+    .optional(),
 });
 export type TaskHistoryEntry = z.infer<typeof TaskHistoryEntry>;
 
@@ -457,8 +498,12 @@ export const Handoff = z.object({
   remainingWork: ListOf(ShortText, 50),
   knownIssues: ListOf(ShortText, 50),
   failedApproaches: ListOf(ShortText, 50),
+  /** (1.10.0) Questions and choices still open. */
+  openDecisions: ListOf(ShortText, 50).optional(),
   evidenceIds: ListOf(EvidenceId, 50),
   nextAction: ShortText.min(1),
+  /** (1.10.0) Set when the platform passed the work on, not a participant. */
+  trigger: z.literal('usage_limit').optional(),
   provenance: Provenance,
   createdAt: Timestamp,
 });
@@ -481,6 +526,13 @@ export const ReviewRequest = z.object({
   commit: GitSha.optional(),
   changedFiles: ListOf(RepoPath),
   requirements: LongText.min(1),
+  /** The task's acceptance criteria when the review was requested (1.4.0). */
+  acceptanceCriteria: ListOf(ShortText, 20).optional(),
+  /** The implementer's response to individual findings (1.4.0). Agent-reported. */
+  findingResolutions: ListOf(
+    z.lazy(() => FindingResolution),
+    200,
+  ).optional(),
   status: ReviewStatus,
   correlationId: CorrelationId,
   createdAt: Timestamp,
@@ -496,6 +548,26 @@ export const ReviewFinding = z.object({
   line: z.number().int().min(1).optional(),
 });
 export type ReviewFinding = z.infer<typeof ReviewFinding>;
+
+/** Blockers and majors are requested fixes; minors and nits are suggestions. */
+export const requiresFix = (f: Pick<ReviewFinding, 'severity'>) =>
+  f.severity === 'blocker' || f.severity === 'major';
+
+/**
+ * The implementer's response to one finding (1.4.0). "fixed" is a claim, confirmed only by a new
+ * review of the fixing commit. "disputed" asks the reviewer or a human to decide.
+ */
+export const FindingResolutionStatus = z.enum(['fixed', 'wont_fix', 'disputed']);
+export const FindingResolution = z.object({
+  resultId: ReviewResultId,
+  index: z.number().int().min(0).max(99),
+  status: FindingResolutionStatus,
+  commit: GitSha.optional(),
+  note: ShortText.min(1),
+  by: ActorRef,
+  at: Timestamp,
+});
+export type FindingResolution = z.infer<typeof FindingResolution>;
 
 /** An independent reviewer's result. Model agreement is NOT correctness; this is one signal. */
 export const ReviewResult = z.object({
@@ -522,6 +594,11 @@ export const HumanApproval = z.object({
   reviewRequestId: ReviewRequestId.optional(),
   approvedBy: z.object({ kind: z.literal('human'), id: DeveloperId }),
   note: ShortText.optional(),
+  /**
+   * (1.7.0) Set by the backend: the task's implementation commit (full sha) when the approval was
+   * given. A later change to the implementation makes this approval outdated.
+   */
+  commit: GitSha.optional(),
   createdAt: Timestamp,
 });
 export type HumanApproval = z.infer<typeof HumanApproval>;
@@ -565,6 +642,16 @@ export const CoordinationKind = z.enum([
   'blocked_by_dependency',
   'stale_assignment',
   'context_gap',
+  /** Declared claims intersect (potential; nothing has collided yet). Protocol 1.3.0. */
+  'scope_overlap',
+  /** Observed edits landed inside another owner's active claim (confirmed concurrent change). */
+  'scope_conflict',
+  /** Work started without declared scope. */
+  'unclaimed_work',
+  /** An owner holds a claim or in-progress task but has been inactive for long (1.4.0). */
+  'inactive_owner',
+  /** The latest approving review covers an older commit than the task's latest change (1.4.0). */
+  'outdated_review',
 ]);
 export type CoordinationKind = z.infer<typeof CoordinationKind>;
 

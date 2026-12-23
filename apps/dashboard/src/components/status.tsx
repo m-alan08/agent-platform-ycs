@@ -107,6 +107,18 @@ export function ProvenanceBadge({ source }: { source: ProvenanceSource }) {
 
 /** The verification ladder: each signal shown separately, never collapsed into "done". */
 export function VerificationLadder({ v }: { v: VerificationSummary }) {
+  const short = (c?: string | null) => (c ? c.slice(0, 10) : 'none');
+  // (1.7.0) A signal that does not speak for the current implementation carries no weight.
+  const testStale = v.testOutdated
+    ? ` (outdated: the implementation is now ${short(v.latestCommit)})`
+    : v.testUnpinned
+      ? ' (not pinned to an implementation commit)'
+      : '';
+  const reviewStale = v.reviewOutdated
+    ? ` of ${short(v.reviewedCommit)} (outdated: the implementation is now ${short(v.latestCommit)})`
+    : v.reviewUnpinned
+      ? ' (not pinned to the implementation commit and repository)'
+      : '';
   const rows: Array<{ label: string; state: 'yes' | 'no' | 'bad'; detail: string }> = [
     {
       label: 'Agent-reported completion',
@@ -121,29 +133,35 @@ export function VerificationLadder({ v }: { v: VerificationSummary }) {
     {
       label: 'Executed tests (observed)',
       state:
-        v.latestObservedTest === 'passed'
-          ? 'yes'
-          : v.latestObservedTest === 'failed'
-            ? 'bad'
+        v.latestObservedTest === 'failed'
+          ? 'bad'
+          : v.latestObservedTest === 'passed' && !testStale
+            ? 'yes'
             : 'no',
       detail: v.latestObservedTest
-        ? `Latest observed run ${v.latestObservedTest}`
+        ? `Latest observed run ${v.latestObservedTest}${testStale}`
         : 'No observed test run linked',
     },
     {
       label: 'Independent agent review',
       state:
-        v.independentReview === 'approve'
-          ? 'yes'
-          : v.independentReview === 'request_changes'
-            ? 'bad'
+        v.independentReview === 'request_changes'
+          ? 'bad'
+          : v.independentReview === 'approve' && !reviewStale
+            ? 'yes'
             : 'no',
-      detail: v.independentReview ? humanize(v.independentReview) : 'Not reviewed',
+      detail: v.independentReview
+        ? `${humanize(v.independentReview)}${reviewStale}`
+        : 'Not reviewed',
     },
     {
       label: 'Human approval',
-      state: v.humanApproved ? 'yes' : 'no',
-      detail: v.humanApproved ? 'Approved by a human' : 'Not approved',
+      state: v.humanApproved && !v.approvalOutdated ? 'yes' : 'no',
+      detail: !v.humanApproved
+        ? 'Not approved'
+        : v.approvalOutdated
+          ? `Approved ${short(v.approvedCommit)}; outdated: the implementation is now ${short(v.latestCommit)}`
+          : `Approved by a human${v.approvedCommit ? ` (${short(v.approvedCommit)})` : ''}`,
     },
   ];
   return (

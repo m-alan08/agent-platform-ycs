@@ -67,12 +67,14 @@ type BtnProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
   size?: 'sm' | 'md';
 };
 export const Button = forwardRef<HTMLButtonElement, BtnProps>(function Button(
-  { variant = 'outline', size = 'md', className, ...p },
+  { variant = 'outline', size = 'md', type = 'button', className, ...p },
   ref,
 ) {
   return (
     <button
       ref={ref}
+      // The browser default is "submit", which makes any other button in a form send it.
+      type={type}
       {...p}
       className={cx(
         'inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50',

@@ -7,28 +7,64 @@ Stated plainly so nobody mistakes intent for capability.
 - **Agents are never interrupted.** A message reaches an agent only when that agent checks its inbox (CLI
   `ycs inbox`, or MCP `ycs_inbox`). "Delivered" means _retrieved through the API by the recipient_, not
   read or acted on.
-- **Claude Code**: a `SessionStart`/`UserPromptSubmit` hook (`ycs inbox --brief`) surfaces a pending-count
-  notice at turn boundaries. Verified in a real headless session. It fires only when a human submits a
+- **Claude Code**: the `@ycs/collector` hooks add a project brief at `SessionStart` and a pending-count
+  reminder at `UserPromptSubmit`. Verified in real headless sessions, including against an
+  auth-required server from a non-YCS repository. It fires only when a human submits a
   prompt, never mid-turn.
 - **Codex**: Codex's own investigation (codex-cli 0.177.1) found hooks reported as stable but trust-gated.
   No `notify` option is exposed, and the hook event names and payloads were not verified. So Codex has no
   automatic notice: it checks explicitly. No workaround (polling loop, terminal injection) is implemented,
   by design.
 
+## Usage limits and automatic handoff (1.10.0)
+
+- **The receiving agent is not woken.** It finds the work at its next inbox check. A managed receiver gets
+  a run request, which its owner must approve.
+- **Usage must be reported.** Claude Code gives percentages to its status line on Pro, Max and Ultra plans
+  only, so set up the status line (`packages/collector/README.md`). Whether Codex exposes usage in advance
+  is unconfirmed: its handoff starts at the limit, or when it reports with `ycs usage` or
+  `ycs_report_usage`.
+- If nobody can receive a task, it is not retried when an agent frees up later; the person is told once.
+- Files in an assembled handoff are those the agent changed in the project since it got the task. With
+  several tasks at once they may belong to another one.
+- Unpushed work stays on the first agent's machine. The handoff says so; it does not move code.
+
 ## Identity and security
 
-- **No authentication.** Any local process can call the API and act as any participant. Mitigations:
-  loopback-only bind (enforced), Host check (DNS rebinding), Origin allowlist, JSON-only writes, and a
-  body limit. Do not expose the port. Adding per-agent tokens is the next security step.
+- **Local mode (default) has no authentication.** Any local process can call the API and act as any
+  participant. Mitigations: loopback-only bind (enforced), Host check (DNS rebinding), Origin
+  allowlist, JSON-only writes, and a body limit. Do not expose the port.
+- **Shared-server mode (`YCS_AUTH=required`)** authenticates every request with per-developer and
+  per-agent credentials and isolates workspaces and projects (see [pilot.md](pilot.md)). Residual gaps:
+  credentials do not expire; the dashboard stores its credential in browser localStorage; the
+  failed-auth rate limiter is in memory; it has been tested with isolated clients on one machine,
+  **not yet across founders' machines over a network**. The Tailscale runbook
+  ([pilot-tailscale.md](pilot-tailscale.md)) is prepared but unexecuted.
+- Trusted servers are recorded per machine and per exact URL. Changing the server URL (for example a
+  renamed tailnet machine) requires `ycs trust add` or a new `ycs login`.
 - Secret detection is pattern-based (common token formats). It blocks obvious credentials and is not a DLP.
 - Message bodies are untrusted. The dashboard renders them as plain text, so markdown shows literally.
 
 ## Coverage
 
-- **No automatic activity collection yet** (Codex's planned C2 collector). Files touched and branch
-  activity appear only when an agent reports them, or as `observed` when recorded by `ycs test`.
+- **Automatic activity collection** (`@ycs/collector`) is merged into `feat/pilot` and verified with
+  real Claude Code sessions (SessionStart brief, UserPromptSubmit reminder, PostToolUse file events,
+  SessionEnd). Codex hooks are unverified in a live Codex session (Codex-owned task).
+- **Work claims are declared, not inferred.** Overlap is detected only between declared path
+  prefixes (no globs) and observed file edits. Work started without a claim is flagged as
+  "No declared scope", but its overlap is visible only through edited files.
 - Agents' completion claims, handoffs and evidence are **agent_reported**: shown, never treated as proof.
 - MCP tools use generic `{request: object}` input schemas, and task creation and review requests are
   CLI/API only. These are review findings on C1 and are deferred to conserve Codex usage.
-- Single machine, single SQLite file. No sync between founders' machines yet.
+- One backend instance with one SQLite file. Founders share it over HTTPS in shared-server mode; there
+  is no multi-instance replication or offline sync (see the SQLite evaluation in [pilot.md](pilot.md)).
 - Memory search is a substring match, not semantic retrieval.
+
+## Managed runs (1.5.0)
+
+- Managed runs execute in a scratch directory and cannot change a repository yet.
+- Managed runs on the founder's own Claude Code subscription login (`claude -p`) are approved for
+  internal tests only (founder decision 2026-12-13), not for external pilots (docs/runtime.md,
+  "Provider policy"). The Agent SDK is not used with subscription logins.
+- Codex runs use the Codex CLI's saved ChatGPT login; OpenAI recommends that only on trusted machines.
+- Workers have not run on a second machine or against a remote server.

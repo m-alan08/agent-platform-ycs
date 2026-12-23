@@ -1,0 +1,882 @@
+/**
+ * Managed-run worker: claims runs for one agent, executes them with a provider executor in a
+ * per-run scratch directory, keeps the lease alive, and performs every YCS write with keys derived
+ * from the run (not the attempt), so a crash at any point never duplicates a side effect.
+ * See docs/runtime.md.
+ */
+import { mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type {
+  Run,
+  RunCheckpoint,
+  RunOutput,
+  RunWorkspaceResult,
+  Task,
+  TaskDetail,
+} from '@ycs/protocol';
+import { redactDeep, requiresFix } from '@ycs/protocol';
+import { type YcsClient, YcsApiError } from '../index';
+import { type Executor, ExecutorError, buildPrompt, buildWorkspacePrompt } from './executor';
+import {
+  type AllowedRepository,
+  type Worktree,
+  INSTRUCTION_ISOLATION,
+  allowedRepository,
+  assertPristine,
+  captureAndCommit,
+  checkoutStatus,
+  defaultWorktreeRoot,
+  detectConflicts,
+  git,
+  provisionWorktree,
+  redact,
+  removeWorktree,
+  runTestsOnCommit,
+} from './repo';
+
+export type WorkerPhase =
+  'claimed' | 'executed' | 'acknowledged' | 'task_updated' | 'evidence' | 'reviewed' | 'replied';
+
+export interface WorkerOptions {
+  client: YcsClient;
+  agentId: string;
+  workerId: string;
+  executor: Executor;
+  /** Parent of per-run scratch directories (kept across attempts so provider sessions resume). */
+  workRoot?: string;
+  /** Parent of implement/review worktrees (default ~/.local/share/ycs/worktrees). */
+  worktreeRoot?: string;
+  /** Test commands run under the OS sandbox where available (default true). */
+  sandboxTests?: boolean;
+  testTimeoutMs?: number;
+  leaseSeconds?: number;
+  /** Stop after this many runs (default: run until aborted). */
+  maxRuns?: number;
+  /** Stop when nothing is claimable instead of waiting. */
+  exitWhenIdle?: boolean;
+  /** Idle wait between claim attempts: starts here, doubles to idleMaxMs. Local HTTP only. */
+  idleMs?: number;
+  idleMaxMs?: number;
+  signal?: AbortSignal;
+  log?: (line: string) => void;
+  /** Test hook: throw to simulate the worker dying at this point (no cleanup, no completion). */
+  onPhase?: (phase: WorkerPhase, run: Run) => void | Promise<void>;
+}
+
+export interface WorkerStats {
+  claimed: number;
+  succeeded: number;
+  failed: number;
+  cancelled: number;
+  leaseLost: number;
+  /** The server refused the worker's authority (runs switched off, credential revoked). */
+  revoked: number;
+  /** The backend was unreachable while finishing; the lease will expire and the run replays. */
+  abandoned: number;
+}
+
+/** Thrown by onPhase in tests to emulate a process crash: the worker stops without reporting. */
+export class SimulatedCrash extends Error {}
+
+const sleep = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    // The listener goes with the timer: an idle worker sleeps thousands of times on one signal.
+    const done = () => {
+      clearTimeout(t);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    const t = setTimeout(done, ms);
+    signal?.addEventListener('abort', done);
+  });
+
+/**
+ * Backend restarting, unreachable or failing internally: worth waiting for, never a reason to give
+ * up on a run.
+ */
+export const isTransient = (e: unknown) =>
+  e instanceof YcsApiError && (e.code === 'network_error' || e.status >= 500);
+
+async function retrying<T>(fn: () => Promise<T>, signal?: AbortSignal, tries = 5): Promise<T> {
+  for (let i = 0; ; i++) {
+    try {
+      return await fn();
+    } catch (e) {
+      if (!isTransient(e) || i >= tries || signal?.aborted) throw e;
+      await sleep(500 * 2 ** i, signal);
+    }
+  }
+}
+
+const isLeaseLost = (e: unknown) =>
+  e instanceof YcsApiError && e.status === 409 && /lease_lost/.test(e.message);
+
+/**
+ * The server refused this worker's authority outright (1.7.2): managed runs were switched off
+ * (403) or the agent's credential was revoked (401). Terminal, unlike a network outage: the
+ * executor is stopped and nothing more is committed, tested or submitted.
+ */
+export const isAuthorityRevoked = (e: unknown) =>
+  e instanceof YcsApiError && (e.status === 401 || e.status === 403);
+
+export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
+  const stats: WorkerStats = {
+    claimed: 0,
+    succeeded: 0,
+    failed: 0,
+    cancelled: 0,
+    leaseLost: 0,
+    revoked: 0,
+    abandoned: 0,
+  };
+  const as = { kind: 'agent' as const, id: o.agentId };
+  const leaseSeconds = o.leaseSeconds ?? 120;
+  const log = o.log ?? (() => {});
+  const idleMin = o.idleMs ?? 5_000;
+  const idleMax = o.idleMaxMs ?? 60_000;
+  let idle = idleMin;
+  while (!o.signal?.aborted) {
+    if (o.maxRuns !== undefined && stats.claimed >= o.maxRuns) break;
+    let run: Run | null;
+    try {
+      ({ run } = await o.client.claimRun({ as, workerId: o.workerId, leaseSeconds }));
+    } catch (e) {
+      if (!isTransient(e)) throw e;
+      // A lost claim response is harmless: that lease expires and the run is reclaimed.
+      log(`backend unavailable (${(e as Error).message}); waiting`);
+      if (o.exitWhenIdle && o.maxRuns === undefined) break;
+      await sleep(idle, o.signal);
+      idle = Math.min(idle * 2, idleMax);
+      continue;
+    }
+    if (!run) {
+      if (o.exitWhenIdle) break;
+      await sleep(idle, o.signal);
+      idle = Math.min(idle * 2, idleMax);
+      continue;
+    }
+    idle = idleMin;
+    stats.claimed++;
+    log(`claimed ${run.id} (attempt ${run.attempts}/${run.maxAttempts})`);
+    const outcome = await processRun(o, run, leaseSeconds, log);
+    stats[outcome]++;
+    if (outcome === 'revoked') {
+      log('authorization revoked by the server; worker stopping');
+      break;
+    }
+  }
+  return stats;
+}
+
+async function processRun(
+  o: WorkerOptions,
+  run: Run,
+  leaseSeconds: number,
+  log: (l: string) => void,
+): Promise<'succeeded' | 'failed' | 'cancelled' | 'leaseLost' | 'revoked' | 'abandoned'> {
+  const as = { kind: 'agent' as const, id: o.agentId };
+  const token = run.lease!.token!;
+  const ac = new AbortController();
+  let lost = false;
+  let revoked = false;
+  let cancelRequested = !!run.cancelRequested;
+  let checkpoint: Omit<RunCheckpoint, 'at'> = { ...run.checkpoint };
+  delete (checkpoint as { at?: string }).at;
+
+  const beat = async (extra?: Omit<RunCheckpoint, 'at'>, required = !!extra) => {
+    if (extra) checkpoint = { ...checkpoint, ...extra };
+    try {
+      const r = await o.client.runHeartbeat(run.id, {
+        as,
+        leaseToken: token,
+        leaseSeconds,
+        // Redacted before it leaves this machine; the backend redacts again on storage (1.7.0).
+        ...(extra ? { checkpoint: redactDeep(checkpoint) } : {}),
+      });
+      if (r.cancelRequested && !cancelRequested) {
+        cancelRequested = true;
+        ac.abort();
+      }
+    } catch (e) {
+      if (isLeaseLost(e) || isAuthorityRevoked(e)) {
+        lost = true;
+        revoked ||= isAuthorityRevoked(e);
+        ac.abort();
+      } else if (required) throw e; // a checkpoint, or an answer needed before a side effect
+      // A missed plain heartbeat is retried at the next interval; the lease has slack for it.
+    }
+  };
+  // Stopping the worker (Ctrl-C, SIGTERM) stops the provider too. The run is left to lease expiry,
+  // like a crash, and the next worker resumes the checkpointed provider session.
+  let stopping = false;
+  const onStop = () => {
+    stopping = true;
+    ac.abort();
+  };
+  o.signal?.addEventListener('abort', onStop, { once: true });
+  if (o.signal?.aborted) onStop(); // it arrived while the claim was in flight
+  const timer = setInterval(() => void beat(), (leaseSeconds * 1000) / 3);
+  timer.unref?.();
+  const phase = async (p: WorkerPhase) => {
+    await o.onPhase?.(p, run);
+    if (lost) throw new ExecutorError('worker_lost', 'lease lost');
+  };
+  // Asked of the server, not assumed from the last heartbeat: before anything is committed or
+  // agent-written tests are started, the lease must still be held (1.7.2) and not cancelled. No
+  // answer is not a yes: after a few tries the attempt is left to lease expiry and replay.
+  const authorized = async () => {
+    if (!lost) await retrying(() => beat(undefined, true), ac.signal);
+    if (lost)
+      throw new ExecutorError('worker_lost', revoked ? 'authorization revoked' : 'lease lost');
+    // A cancellation acknowledged by now must not end in a commit or a completed task.
+    if (cancelRequested) throw new ExecutorError('cancelled', 'cancel requested');
+  };
+
+  const onSession = (sid: string) => {
+    // Best effort: if this early checkpoint is lost, the session id is saved again with the
+    // output. Never let it become an unhandled rejection (that would kill the worker).
+    if (sid !== checkpoint.providerSessionId)
+      beat({ providerSessionId: sid, step: 0, ...isolation }).catch(() => {});
+  };
+  // Durable before any side effect: a crash from here on replays, never re-executes.
+  const saveOutput = async (
+    sessionId: string | undefined,
+    provider: string,
+    output: RunOutput,
+    workspace?: RunWorkspaceResult,
+  ) => {
+    await beat({
+      ...(sessionId ? { providerSessionId: sessionId, ...isolation } : {}),
+      step: 1,
+      note: `executed by ${provider}`,
+      provider,
+      output,
+      ...(workspace ? { workspace } : {}),
+    });
+    if (lost) throw new ExecutorError('worker_lost', 'lease lost');
+  };
+
+  // Repository runs record the instruction isolation their provider session started under, and
+  // resume a session only when it matches: a session that may have seen repository instructions
+  // is never continued (1.7.0).
+  const isolation: Pick<RunCheckpoint, 'isolation'> = ['task', 'plan'].includes(run.mode ?? 'task')
+    ? {}
+    : { isolation: INSTRUCTION_ISOLATION };
+  try {
+    await phase('claimed');
+    // The provider is never started for a worker already told to stop.
+    if (stopping) throw new ExecutorError('worker_lost', 'worker stopping');
+    if (cancelRequested) throw new ExecutorError('cancelled', 'cancel requested');
+    const task = await o.client.getTask(run.taskId);
+    let output: RunOutput | undefined = checkpoint.output;
+    let workspace: RunWorkspaceResult | undefined = checkpoint.workspace;
+    // A replay reports the provider that produced the output, not this worker's executor.
+    let provider = checkpoint.provider ?? o.executor.name;
+    const mode = run.mode ?? 'task';
+    if (output) {
+      log(`${run.id}: provider output already checkpointed; replaying side effects only`);
+    } else if (mode === 'task' || mode === 'plan') {
+      const workdir = join(o.workRoot ?? join(tmpdir(), 'ycs-runs'), run.id);
+      mkdirSync(workdir, { recursive: true });
+      await startTask(o, run, task.task);
+      const res = await o.executor.execute({
+        run,
+        prompt: buildPrompt(run, task.task),
+        ...(checkpoint.providerSessionId ? { sessionId: checkpoint.providerSessionId } : {}),
+        workdir,
+        ...(mode === 'plan' ? { plan: true } : {}),
+        signal: ac.signal,
+        onSession,
+      });
+      output = res.output;
+      provider = res.provider;
+      await saveOutput(res.sessionId, res.provider, output);
+    } else {
+      // Repository access is checked here, on the owner's machine, before the provider starts.
+      const ws = run.workspace;
+      if (!ws) throw new ExecutorError('forbidden', `${mode} run without a workspace`);
+      const entry = allowedRepository(ws.repository);
+      const testArgv = ws.test ? entry.tests[ws.test] : undefined;
+      if (ws.test && !testArgv)
+        throw new ExecutorError(
+          'forbidden',
+          `test "${ws.test}" is not allowlisted for ${ws.repository} on this machine`,
+        );
+      const wt = await provisionWorktree(entry, run, o.worktreeRoot ?? defaultWorktreeRoot());
+      log(
+        `${run.id}: worktree ${wt.reused ? 'reused' : 'created'}${wt.branch ? ` on ${wt.branch}` : ''}`,
+      );
+      const before = mode === 'implement' ? await checkoutStatus(entry.path) : '';
+      if (mode === 'implement') await startTask(o, run, task.task);
+      const prompt = buildWorkspacePrompt(run, task.task, {
+        ...(wt.branch ? { branch: wt.branch } : {}),
+        ...(ws.test ? { test: ws.test } : {}),
+        ...(mode === 'implement'
+          ? {
+              context: await projectContextText(o, run),
+              prior: await priorAttemptsText(o, run, task),
+            }
+          : { diff: await reviewDiff(entry, wt), description: task.task.description }),
+      });
+      const resumable =
+        checkpoint.providerSessionId && checkpoint.isolation === INSTRUCTION_ISOLATION;
+      if (checkpoint.providerSessionId && !resumable)
+        log(`${run.id}: not resuming a provider session started without instruction isolation`);
+      const res = await o.executor.execute({
+        run,
+        prompt,
+        ...(resumable ? { sessionId: checkpoint.providerSessionId } : {}),
+        workdir: wt.dir,
+        readOnly: mode === 'review',
+        review: mode === 'review',
+        signal: ac.signal,
+        onSession,
+      });
+      output = res.output;
+      provider = res.provider;
+      if (mode === 'review' && !output.review)
+        throw new ExecutorError('bad_output', 'review run returned no verdict');
+      // The verdict is about exactly the commit: recheck the checkout before it is submitted.
+      if (mode === 'review') await assertPristine(wt, wt.baseCommit);
+      if (mode === 'implement') {
+        // Observed by the worker, not reported by the agent.
+        await authorized();
+        const captured = await captureAndCommit(
+          wt,
+          ws.scope ?? [],
+          `${task.task.title}\n\nYCS task ${run.taskId}, run ${run.id}.`.slice(0, 2000),
+          ws.protectedPaths ? { protectedPaths: ws.protectedPaths } : {},
+        );
+        const testable = testArgv && captured.commit && !captured.scopeViolations.length;
+        if (testable) await authorized();
+        const test = testable
+          ? await runTestsOnCommit(entry, wt, captured.commit!, ws.test!, testArgv, {
+              signal: ac.signal,
+              ...(o.testTimeoutMs ? { timeoutMs: o.testTimeoutMs } : {}),
+              ...(o.sandboxTests === false ? { sandbox: false } : {}),
+              ...(entry.sandboxReadPaths ? { readPaths: entry.sandboxReadPaths } : {}),
+            })
+          : undefined;
+        const conflicts = captured.commit
+          ? await detectConflicts(entry, wt, captured.commit)
+          : undefined;
+        const after = await checkoutStatus(entry.path);
+        workspace = {
+          ...captured,
+          ...(test ? { test } : {}),
+          ...(conflicts ? { conflicts } : {}),
+          ...(before !== after ? { mainCheckoutChanged: true } : {}),
+        };
+      }
+      await saveOutput(res.sessionId, res.provider, output, workspace);
+    }
+    await phase('executed');
+    // Messages, reviews and evidence are posted with the agent's own credential, which the
+    // server may still accept after runs were switched off: the lease decides, not the credential.
+    await authorized();
+    const fx = await applySideEffects(o, run, output, provider, phase, workspace);
+    await retrying(
+      () =>
+        o.client.completeRun(run.id, {
+          as,
+          leaseToken: token,
+          outcome: 'succeeded',
+          result: redactDeep({
+            output,
+            provider,
+            ...(fx.replyId ? { replyMessageId: fx.replyId } : {}),
+            ...(fx.workspace ? { workspace: fx.workspace } : {}),
+          }),
+        }),
+      o.signal,
+    );
+    // A review worktree is a read-only checkout of a commit: nothing to keep.
+    if (run.mode === 'review') await cleanupReviewTree(o, run);
+    log(`${run.id}: succeeded (${output.outcome})`);
+    return 'succeeded';
+  } catch (e) {
+    if (e instanceof SimulatedCrash) throw e;
+    if (stopping) {
+      log(`${run.id}: worker stopping; the run resumes elsewhere after its lease expires`);
+      return 'abandoned';
+    }
+    if (revoked || isAuthorityRevoked(e)) {
+      log(`${run.id}: authorization revoked; stopped without submitting`);
+      return 'revoked';
+    }
+    if (lost || isLeaseLost(e)) {
+      log(`${run.id}: lease lost; another worker owns it now`);
+      return 'leaseLost';
+    }
+    if (isTransient(e)) {
+      log(`${run.id}: backend unavailable; leaving the run to lease expiry and replay`);
+      return 'abandoned';
+    }
+    const err =
+      e instanceof ExecutorError
+        ? e
+        : new ExecutorError('error', e instanceof Error ? e.message : String(e));
+    try {
+      if (err.kind === 'cancelled' || cancelRequested) {
+        await o.client.completeRun(run.id, {
+          as,
+          leaseToken: token,
+          outcome: 'cancelled',
+          message: 'cancelled on request',
+        });
+        log(`${run.id}: cancelled`);
+        return 'cancelled';
+      }
+      const failure = {
+        as,
+        leaseToken: token,
+        outcome: 'failed' as const,
+        errorKind: err.kind,
+        message: redact(err.message).slice(0, 200),
+        ...(err.retryAfterSeconds ? { retryAfterSeconds: err.retryAfterSeconds } : {}),
+        ...(checkpoint.providerSessionId ? { checkpoint: redactDeep(checkpoint) } : {}),
+      };
+      await retrying(() => o.client.completeRun(run.id, failure), o.signal);
+      log(`${run.id}: ${err.kind}: ${redact(err.message).slice(0, 160)}`);
+      return 'failed';
+    } catch (e2) {
+      if (isAuthorityRevoked(e2)) return 'revoked';
+      if (isLeaseLost(e2)) return 'leaseLost';
+      // The backend does not take the report. Ending the worker would strand every other run too:
+      // this one is left to lease expiry, and its attempts are limited.
+      log(`${run.id}: the result could not be reported (${(e2 as Error).message}); left to replay`);
+      return 'abandoned';
+    }
+  } finally {
+    clearInterval(timer);
+    o.signal?.removeEventListener('abort', onStop);
+  }
+}
+
+async function startTask(o: WorkerOptions, run: Run, task: Task) {
+  if (task.state !== 'assigned' && task.state !== 'blocked') return;
+  try {
+    await o.client.updateTask(run.taskId, {
+      as: { kind: 'agent', id: o.agentId },
+      state: 'in_progress',
+      note: `managed run ${run.id} started`,
+      via: 'worker',
+    });
+  } catch (e) {
+    if (!(e instanceof YcsApiError && e.code === 'invalid_transition')) throw e;
+  }
+}
+
+async function cleanupReviewTree(o: WorkerOptions, run: Run) {
+  try {
+    const entry = allowedRepository(run.workspace!.repository);
+    const dir = join(
+      o.worktreeRoot ?? defaultWorktreeRoot(),
+      run.workspace!.repository.replace(/[^a-zA-Z0-9._-]/g, '_'),
+      run.id,
+    );
+    await removeWorktree(entry, dir);
+  } catch {
+    // Left in place; `ycs repo worktrees` lists it.
+  }
+}
+
+/** Decisions, known issues and rejected approaches: what an implementer should know first. */
+async function projectContextText(o: WorkerOptions, run: Run): Promise<string> {
+  try {
+    const c = await o.client.projectContext(run.projectId);
+    const line = (d: { title: string; body: string }) =>
+      `- ${d.title}: ${d.body.replace(/\s+/g, ' ').slice(0, 300)}`;
+    const parts = [
+      c.decisions.length ? ['Decisions:', ...c.decisions.slice(0, 10).map(line)] : [],
+      c.knownIssues.length ? ['Known issues:', ...c.knownIssues.slice(0, 10).map(line)] : [],
+      c.rejectedApproaches.length
+        ? ['Rejected approaches (do not repeat):', ...c.rejectedApproaches.slice(0, 10).map(line)]
+        : [],
+      (c.claims ?? []).filter((x) => x.taskId !== run.taskId).length
+        ? [
+            "Other participants' declared scopes (do not change these paths):",
+            ...(c.claims ?? [])
+              .filter((x) => x.taskId !== run.taskId)
+              .slice(0, 10)
+              .map((x) => `- ${x.paths.join(', ')} (${x.intent})`),
+          ]
+        : [],
+    ].flat();
+    return parts.join('\n').slice(0, 8000);
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * A corrective run sees why earlier attempts were not accepted: earlier implement runs on the task
+ * (their commits stay on their own branches), people's rejection notes, and requested fixes from
+ * reviews. All of it was written by other participants; it is passed as data.
+ */
+export function priorAttemptsSummary(
+  run: Pick<Run, 'id' | 'taskId'>,
+  detail: Pick<TaskDetail, 'history' | 'reviews'>,
+  runs: readonly Run[],
+): string {
+  const earlier = runs
+    .filter((r) => r.taskId === run.taskId && r.id !== run.id && r.mode === 'implement')
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const rejections = detail.history.filter(
+    (h) => h.by.kind === 'human' && h.from && ['completed', 'verified'].includes(h.from) && h.note,
+  );
+  // Newest review first: when not everything fits, the oldest findings are the ones left out.
+  const findings = [...detail.reviews]
+    .reverse()
+    .flatMap((rv) =>
+      [...rv.results]
+        .reverse()
+        .flatMap((res) =>
+          res.findings
+            .filter(requiresFix)
+            .map(
+              (f) =>
+                `- [${f.severity}] ${f.file ? `${f.file}${f.line ? `:${f.line}` : ''}: ` : ''}${f.summary.replace(/\s+/g, ' ').slice(0, 600)} (review ${rv.id}${rv.commit ? ` of ${rv.commit.slice(0, 10)}` : ''}, verdict ${res.verdict})`,
+            ),
+        ),
+    );
+  if (!earlier.length && !rejections.length && !findings.length) return '';
+  const text = [
+    'This is a corrective attempt. Earlier work on this task was not accepted.',
+    ...(earlier.length
+      ? [
+          'Earlier implement runs (their commits stay on their own branches; you start from the base):',
+          ...earlier
+            .slice(-5)
+            .map(
+              (r) =>
+                `- ${r.id}: ${r.status}${r.result?.workspace?.commit ? `, commit ${r.result.workspace.commit.slice(0, 10)}` : ''}${r.result?.workspace?.test ? `, tests exit ${r.result.workspace.test.exitCode}` : ''}`,
+            ),
+        ]
+      : []),
+    ...(rejections.length
+      ? [
+          'Rejected by a person:',
+          ...rejections.slice(-3).map((h) => `- ${h.note!.replace(/\s+/g, ' ')}`),
+        ]
+      : []),
+    ...(findings.length
+      ? ['Requested fixes from independent reviews (address each; newest review first):']
+      : []),
+  ]
+    .join('\n')
+    .slice(0, 6000);
+  const shown: string[] = [];
+  let room = 7900 - text.length; // the rest is for the line about what was left out
+  for (const f of findings.slice(0, 20)) {
+    if (f.length + 1 > room) break;
+    room -= f.length + 1;
+    shown.push(f);
+  }
+  const left = findings.length - shown.length;
+  return [
+    text,
+    ...shown,
+    ...(left ? [`(${left} older requested fix${left > 1 ? 'es' : ''} not shown)`] : []),
+  ].join('\n');
+}
+
+async function priorAttemptsText(o: WorkerOptions, run: Run, detail: TaskDetail): Promise<string> {
+  try {
+    const runs = await o.client.listRuns({ project: run.projectId });
+    return priorAttemptsSummary(run, detail, runs);
+  } catch {
+    return '';
+  }
+}
+
+/** The change under review: the commit against where it branched from the base. */
+async function reviewDiff(entry: AllowedRepository, wt: Worktree): Promise<string> {
+  const commit = wt.baseCommit;
+  const base = await git(['merge-base', commit, wt.baseRef], entry.path, { allowExit: [1] }).catch(
+    () => '',
+  );
+  const from = base.trim() && base.trim() !== commit ? base.trim() : `${commit}~1`;
+  const d = await git(['diff', '--no-ext-diff', '--no-textconv', from, commit], entry.path).catch(
+    () => '',
+  );
+  return d.length > 60_000 ? `${d.slice(0, 60_000)}\n[diff truncated]` : d;
+}
+
+/** Every write is keyed by the run, so replaying after a crash changes nothing twice. */
+async function applySideEffects(
+  o: WorkerOptions,
+  run: Run,
+  output: RunOutput,
+  provider: string,
+  phase: (p: WorkerPhase) => Promise<void>,
+  workspace?: RunWorkspaceResult,
+): Promise<{ replyId?: string; workspace?: RunWorkspaceResult }> {
+  const as = { kind: 'agent' as const, id: o.agentId };
+  if (run.mode === 'review') return reviewSideEffects(o, run, output, provider, phase);
+  if (output.acknowledged) {
+    // The run's own delegation, plus any other delegation about this task addressed to this agent
+    // (e.g. the automatic "Task assigned" notice): the run is the agent's answer to all of them.
+    const pending = (await o.client.listMessages({ taskId: run.taskId, limit: 200 }))
+      .filter(
+        (m) =>
+          m.to?.kind === 'agent' &&
+          m.to.id === o.agentId &&
+          (m.kind === 'delegation' ||
+            (m.kind === 'review_request' &&
+              m.reviewRequestId === run.workspace?.reviewRequestId)) &&
+          m.delivery.state !== 'acknowledged' &&
+          m.delivery.state !== 'failed',
+      )
+      .map((m) => m.id);
+    const ids = [...new Set([...(run.messageId ? [run.messageId] : []), ...pending])];
+    for (const id of ids) {
+      try {
+        await o.client.ack(id, { as, note: `accepted by managed run ${run.id}`, via: 'worker' });
+      } catch (e) {
+        // Already acknowledged (an earlier attempt, or the agent by hand) is fine.
+        if (!(e instanceof YcsApiError && ['invalid_transition', 'conflict'].includes(e.code)))
+          throw e;
+      }
+    }
+  }
+  await phase('acknowledged');
+
+  const { task } = await o.client.getTask(run.taskId);
+  // For implement runs the worker's observations decide, not the agent's claim of completion.
+  const problem = workspace ? workspaceProblem(workspace) : undefined;
+  const target = problem
+    ? 'blocked'
+    : output.outcome === 'completed'
+      ? 'completed'
+      : output.outcome === 'blocked'
+        ? 'blocked'
+        : null;
+  const reason = problem ?? output.summary;
+  if (target && task.state !== target && !(target === 'completed' && task.state === 'verified')) {
+    if (task.state === 'assigned' || (task.state === 'blocked' && target === 'completed'))
+      await o.client.updateTask(run.taskId, { as, state: 'in_progress', via: 'worker' });
+    await o.client.updateTask(run.taskId, {
+      as,
+      state: target,
+      note: `managed run ${run.id}: ${reason.slice(0, 180)}`,
+      ...(target === 'blocked' ? { blockedReason: reason.slice(0, 200) } : {}),
+      via: 'worker',
+    });
+  }
+  await phase('task_updated');
+
+  const ref = `run:${run.id}`;
+  const existing = await o.client.listEvidence({ taskId: run.taskId });
+  const record = async (
+    r: string,
+    body: Omit<
+      Parameters<YcsClient['recordEvidence']>[0],
+      'project' | 'as' | 'ref' | 'source' | 'via' | 'taskId'
+    >,
+  ) =>
+    existing.find((e) => e.ref === r)?.id ??
+    (
+      await o.client.recordEvidence({
+        project: run.projectId,
+        as,
+        taskId: run.taskId,
+        ref: r,
+        source: 'observed',
+        via: 'worker',
+        ...body,
+      })
+    ).id;
+  const sim = provider === 'simulated' ? ' (SIMULATED, no model called)' : '';
+  // Observed: the worker saw the provider run and exit. What the agent says it did is in the reply.
+  const evidenceIds = [
+    await record(ref, {
+      kind: 'note',
+      summary:
+        `Managed run by ${provider}${sim}: ${output.outcome}${output.filesChanged?.length ? `; files: ${output.filesChanged.slice(0, 5).join(', ')}` : ''}`.slice(
+          0,
+          200,
+        ),
+    }),
+  ];
+  if (workspace?.commit && workspace.commit !== workspace.baseCommit)
+    evidenceIds.push(
+      await record(workspace.commit, {
+        kind: 'commit',
+        summary:
+          `Run ${run.id}${sim} committed ${workspace.changedFiles.length} file(s) on ${workspace.branch}: ${workspace.changedFiles.slice(0, 4).join(', ')}`.slice(
+            0,
+            200,
+          ),
+      }),
+    );
+  if (workspace?.test) {
+    const t = workspace.test;
+    evidenceIds.push(
+      await record(`${ref}:test:${t.name}`, {
+        kind: 'test_run',
+        summary:
+          `"${t.name}" ${t.exitCode === 0 ? 'passed' : `failed (exit ${t.exitCode}${t.timedOut ? ', timed out' : ''})`} on ${workspace.commit?.slice(0, 10)}${t.sandboxed ? ' (sandboxed)' : ' (NOT sandboxed)'}${t.passed === undefined ? '; counts not reported' : ''}${sim}`.slice(
+            0,
+            200,
+          ),
+        test: {
+          command: t.command,
+          passed: t.passed ?? 0,
+          failed: t.failed ?? (t.exitCode === 0 ? 0 : 1),
+          skipped: 0,
+          exitCode: t.exitCode,
+          durationMs: t.durationMs,
+          ...(workspace.commit ? { commit: workspace.commit } : {}),
+          dirty: !!t.modifiedFiles?.length,
+        },
+      }),
+    );
+  }
+  const ws = workspace ? { ...workspace, evidenceIds } : undefined;
+  await phase('evidence');
+
+  const reply = await o.client.sendMessage({
+    project: run.projectId,
+    as,
+    // A run the agent requested itself is reported to its owner: nobody messages themselves.
+    to:
+      run.requestedBy.kind === 'system' ||
+      (run.requestedBy.kind === 'agent' && run.requestedBy.id === o.agentId)
+        ? { kind: 'human', id: run.ownerId }
+        : run.requestedBy,
+    kind: 'status_update',
+    subject: `Run ${problem ? 'blocked' : output.outcome}: ${task.title}`.slice(0, 200),
+    body: [
+      `Managed run ${run.id} (${provider}${provider === 'simulated' ? ', simulated' : ''}) finished: ${problem ? `blocked by the worker: ${problem}` : output.outcome}.`,
+      '',
+      `Agent-reported summary: ${output.summary}`,
+      output.reply ? `\nReply: ${output.reply}` : '',
+      ws ? `\n${workspaceReport(ws)}` : '',
+      !ws && output.filesChanged?.length
+        ? `\nFiles (in the run's scratch directory): ${output.filesChanged.join(', ')}`
+        : '',
+    ]
+      .join('\n')
+      .slice(0, 20_000),
+    taskId: run.taskId,
+    ...(run.messageId ? { inReplyTo: run.messageId } : {}),
+    clientMessageId: `run-${run.id}-reply`,
+    via: 'worker',
+  });
+  await phase('replied');
+  return { replyId: reply.id, ...(ws ? { workspace: ws } : {}) };
+}
+
+/** Why the worker will not let an implement run count as completed. */
+export function workspaceProblem(w: RunWorkspaceResult): string | undefined {
+  if (w.scopeViolations.length)
+    return `changes outside the declared scope (nothing committed): ${w.scopeViolations.slice(0, 5).join(', ')}${(w.scopeViolationsTotal ?? w.scopeViolations.length) > 5 ? ` and ${(w.scopeViolationsTotal ?? w.scopeViolations.length) - 5} more` : ''}`;
+  if (w.changeLimitExceeded)
+    return `too many changed files to accept (${w.changedFilesTotal ?? w.changedFiles.length}; nothing committed)`;
+  if (!w.commit || w.commit === w.baseCommit) return 'no changes were made';
+  if (w.test && w.test.exitCode !== 0)
+    return `tests "${w.test.name}" failed (exit ${w.test.exitCode}${w.test.timedOut ? ', timed out' : ''})`;
+  if (w.test?.modifiedFiles?.length)
+    return `tests "${w.test.name}" changed tracked files, so they did not test the commit: ${w.test.modifiedFiles.slice(0, 5).join(', ')}`;
+  if (w.conflicts)
+    return `conflicts with the current base in: ${w.conflicts.files.slice(0, 5).join(', ')}`;
+  return undefined;
+}
+
+/** Observed facts, labelled as such (the agent's own account is reported separately). */
+function workspaceReport(w: RunWorkspaceResult): string {
+  return [
+    'Observed by the worker:',
+    `- branch ${w.branch ?? '(none)'}; base ${w.baseCommit.slice(0, 10)}; commit ${w.commit ? w.commit.slice(0, 10) : 'none'} (local, not pushed)`,
+    `- changed files: ${w.changedFiles.join(', ') || 'none'}${w.changedFilesTotal ? ` (first ${w.changedFiles.length} of ${w.changedFilesTotal})` : ''}`,
+    w.changeLimitExceeded ? '- REFUSED: too many changed files; nothing committed' : '',
+    w.scopeViolations.length
+      ? `- OUT OF SCOPE: ${w.scopeViolations.join(', ')}`
+      : '- all changes within the declared scope',
+    w.test
+      ? `- tests "${w.test.name}": exit ${w.test.exitCode}${w.test.passed !== undefined ? `, ${w.test.passed} passed, ${w.test.failed ?? 0} failed` : ''}${w.test.sandboxed ? ' (sandboxed)' : ' (not sandboxed)'}`
+      : '- no tests configured',
+    w.conflicts
+      ? `- would conflict with ${w.conflicts.tip.slice(0, 10)} in: ${w.conflicts.files.join(', ')}`
+      : '',
+    w.mainCheckoutChanged
+      ? "- note: the owner's own checkout changed during the run (not by the worker)"
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+async function reviewSideEffects(
+  o: WorkerOptions,
+  run: Run,
+  output: RunOutput,
+  provider: string,
+  phase: (p: WorkerPhase) => Promise<void>,
+): Promise<{ replyId?: string }> {
+  const as = { kind: 'agent' as const, id: o.agentId };
+  const reviewId = run.workspace!.reviewRequestId!;
+  // A review its reviewer did not complete approves nothing; as a comment it reaches the owner.
+  const unfinished = output.outcome !== 'completed';
+  const verdict =
+    unfinished && output.review!.verdict === 'approve' ? 'comment' : output.review!.verdict;
+  const pending = (await o.client.listMessages({ taskId: run.taskId, limit: 200 })).filter(
+    (m) =>
+      m.to?.kind === 'agent' &&
+      m.to.id === o.agentId &&
+      m.kind === 'review_request' &&
+      m.reviewRequestId === reviewId &&
+      m.delivery.state !== 'acknowledged' &&
+      m.delivery.state !== 'failed',
+  );
+  for (const m of pending) {
+    try {
+      await o.client.ack(m.id, { as, note: `taken by review run ${run.id}`, via: 'worker' });
+    } catch (e) {
+      if (!(e instanceof YcsApiError && ['invalid_transition', 'conflict'].includes(e.code)))
+        throw e;
+    }
+  }
+  await phase('acknowledged');
+  const ref = `run:${run.id}`;
+  const existing = await o.client.listEvidence({ taskId: run.taskId });
+  const sim = provider === 'simulated' ? ' (SIMULATED, no model called)' : '';
+  const evidenceId =
+    existing.find((e) => e.ref === ref)?.id ??
+    (
+      await o.client.recordEvidence({
+        project: run.projectId,
+        as,
+        taskId: run.taskId,
+        kind: 'note',
+        ref,
+        summary:
+          `Review run by ${provider}${sim} read commit ${run.workspace!.commit?.slice(0, 10)} (read-only checkout): ${verdict}, ${output.review!.findings.length} finding(s)`.slice(
+            0,
+            200,
+          ),
+        source: 'observed',
+        via: 'worker',
+      })
+    ).id;
+  await phase('evidence');
+  const review = await o.client.getReview(reviewId);
+  const marker = `review run ${run.id}`;
+  if (!review.results.some((r) => r.summary.includes(marker)))
+    await o.client.submitReviewResult(reviewId, {
+      as,
+      verdict,
+      summary:
+        `${unfinished ? `The reviewer reported this review as ${output.outcome}, not completed. ` : ''}${output.summary}\n\n(Submitted by ${marker} at commit ${run.workspace!.commit}; verdict and findings are the reviewer's assertions.)`.slice(
+          0,
+          20_000,
+        ),
+      findings: output.review!.findings,
+      evidenceIds: [evidenceId],
+      via: 'worker',
+    });
+  await phase('reviewed');
+  return {};
+}

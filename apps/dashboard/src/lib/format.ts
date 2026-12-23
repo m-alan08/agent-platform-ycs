@@ -1,14 +1,17 @@
 export function relTime(iso: string | null | undefined, now = Date.now()): string {
   if (!iso) return '—';
-  const s = Math.round((now - Date.parse(iso)) / 1000);
-  if (s < 0) return 'in ' + relTime(new Date(now - s * 1000).toISOString(), now);
+  const diff = Math.round((now - Date.parse(iso)) / 1000);
+  if (Number.isNaN(diff)) return '—';
+  // Also covers a server whose clock runs slightly ahead of this machine's.
+  const s = Math.abs(diff);
   if (s < 10) return 'just now';
-  if (s < 60) return `${s}s ago`;
+  const say = (n: number, unit: string) => (diff < 0 ? `in ${n}${unit}` : `${n}${unit} ago`);
+  if (s < 60) return say(s, 's');
   const m = Math.round(s / 60);
-  if (m < 60) return `${m}m ago`;
+  if (m < 60) return say(m, 'm');
   const h = Math.round(m / 60);
-  if (h < 24) return `${h}h ago`;
-  return `${Math.round(h / 24)}d ago`;
+  if (h < 24) return say(h, 'h');
+  return say(Math.round(h / 24), 'd');
 }
 
 export const clock = (iso: string) =>

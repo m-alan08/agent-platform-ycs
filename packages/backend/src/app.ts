@@ -1,7 +1,60 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { buildSummary } from './services/summary';
+import {
+  advanceForTask,
+  afterOwnershipChange as objectiveAfterOwnershipChange,
+  afterObjectiveRun,
+  cancelObjective,
+  createObjective,
+  expireOverdueObjectives,
+  nextObjectiveDeadline,
+  getObjective,
+  listObjectives,
+} from './services/objectives';
+import {
+  afterImplementCancelled,
+  afterImplementRun,
+  afterReviewResult,
+  afterReviewRun,
+  getAutonomyPolicy,
+  setAutonomyPolicy,
+} from './services/autonomy';
+import {
+  approveRun,
+  cancelRun,
+  claimRun,
+  completeRun,
+  createRun,
+  getRunRecord,
+  getRun,
+  heartbeatRun,
+  listRuns,
+  requestRunForDelegation,
+  requestRunForHandoff,
+  requestRunForReview,
+  suspendLeasedRuns,
+  resumeRun,
+  setRunPolicy,
+} from './services/runs';
+import {
+  claimTask,
+  coordinateClaim,
+  listClaims,
+  relatedTasks,
+  releaseClaim,
+  transferTask,
+} from './services/claims';
+import { join } from 'node:path';
+import { repoRoot } from './config';
+import { assertIsolatedDb } from './safety';
 import { createServer } from 'node:http';
 import { ZodError } from 'zod';
-import { type ApiError, API_PREFIX, PROTOCOL_VERSION } from '@ycs/protocol';
+import {
+  type ApiError,
+  type ReportUsageResponse,
+  API_PREFIX,
+  PROTOCOL_VERSION,
+} from '@ycs/protocol';
 import {
   ackMessage,
   failMessage,
@@ -11,21 +64,63 @@ import {
   sendMessage,
 } from '@ycs/messaging';
 import { listDecisions, listHandoffs, recordDecision } from '@ycs/memory';
-import { type Ctx, AppError, Db, notFound } from '@ycs/storage';
+import {
+  type Ctx,
+  type Principal,
+  AppError,
+  Db,
+  accessibleProjectIds,
+  addMember,
+  authenticate,
+  consumeInvite,
+  createInvite,
+  doc,
+  forbidden,
+  getWorkspace,
+  issueCredential,
+  listCredentials,
+  listMembers,
+  markInviteUsed,
+  notFound,
+  requestScope,
+  revokeCredential,
+  setMember,
+  unauthorized,
+} from '@ycs/storage';
+import {
+  AcceptInviteRequest,
+  CreateCredentialRequest,
+  CreateInviteRequest,
+  type Developer,
+  type Me,
+  SetMemberRequest,
+  newId,
+} from '@ycs/protocol';
+import {
+  FailureLimiter,
+  StreamTickets,
+  bindActor,
+  guardEventSessions,
+  guardInbox,
+  guardParams,
+  guardReferences,
+  sanitize,
+} from './auth-http';
 import { EventBus } from './bus';
 import {
   endSession,
   getAgent,
   heartbeat,
   listAgents,
-  listSessions,
   registerAgent,
   summarizeAgent,
+  visibleSessions,
 } from './services/agents';
 import { ingestEvents, listEvents } from './services/events';
 import {
   approve,
   cancelReview,
+  resolveFinding,
   createHandoff,
   createReview,
   getReview,
@@ -35,14 +130,35 @@ import {
   submitReviewResult,
 } from './services/reviews';
 import { assignTask, createTask, getTaskDetail, listTasks, updateTask } from './services/tasks';
+import { teamOverview } from './services/team';
+import { listUsage, reportUsage, usageFromRun } from './services/usage';
 import { coordinationSignals, overview, projectContext } from './services/views';
-import { createProject, listDevelopers, listProjects, upsertDeveloper } from './services/workspace';
+import {
+  createProject,
+  listDevelopers,
+  listProjectAccess,
+  listProjects,
+  setProjectAccess,
+  upsertDeveloper,
+} from './services/workspace';
 import { resolveProject } from '@ycs/storage';
 
 export interface AppOptions {
+  /** Trust X-Forwarded-For from a loopback proxy for per-client rate limiting. */
+  trustProxy?: boolean;
   dbPath: string;
   dataMode: 'live' | 'demo';
   allowedOrigins: string[];
+  /** 'required' for shared servers. Default 'off' (single machine, loopback only). */
+  auth?: 'off' | 'required';
+  /** Extra Host header values accepted when auth is required (e.g. the TLS proxy's name). */
+  publicHosts?: string[];
+  /**
+   * Managed runs (agents executed by workers). Default: off on a shared server (auth required),
+   * on for a single machine. When off, runs cannot be requested, approved, resumed or claimed;
+   * messaging, tasks, reviews and approvals work as usual.
+   */
+  managedRuns?: 'on' | 'off';
   now?: () => Date;
 }
 
@@ -65,8 +181,13 @@ interface Route {
 
 const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 const MAX_BODY = 1_000_000;
+/** How much of a refused body is still read (and dropped), and for how long, before hanging up. */
+const MAX_DISCARD = 32_000_000;
+const DISCARD_MS = 5_000;
 
 export function createApp(opts: AppOptions) {
+  // Test runners and scratch processes may only open explicit scratch databases.
+  assertIsolatedDb(opts.dbPath, join(repoRoot(), 'data'), process.env);
   const db = new Db(opts.dbPath);
   const bus = new EventBus();
   const ctx: Ctx = {
@@ -76,6 +197,29 @@ export function createApp(opts: AppOptions) {
   };
   const startedAt = new Date().toISOString();
   const routes: Route[] = [];
+  const authRequired = opts.auth === 'required';
+  const runsOn = (opts.managedRuns ?? (authRequired ? 'off' : 'on')) === 'on';
+  // Disabling managed runs revokes every live lease, so no worker continues (1.7.1).
+  const suspended = runsOn ? 0 : suspendLeasedRuns(ctx);
+  if (suspended)
+    console.warn(`[ycs] managed runs off: ${suspended} running run(s) paused, leases revoked`);
+  const runsAllowed = () => {
+    if (!runsOn)
+      throw new AppError(
+        'forbidden',
+        'managed runs are disabled on this server (YCS_MANAGED_RUNS=off); messaging, tasks, reviews and approvals still work',
+        403,
+      );
+  };
+  const allowedHosts = new Set([...LOCAL_HOSTS, ...(authRequired ? (opts.publicHosts ?? []) : [])]);
+  const PUBLIC = new Set(['GET /health', 'POST /auth/accept']);
+  const limiter = new FailureLimiter();
+  const tickets = new StreamTickets();
+  const me = (): Principal => {
+    const p = requestScope.getStore();
+    if (!p) throw forbidden('this endpoint requires a shared server with authentication');
+    return p;
+  };
 
   const route = (method: string, path: string, handler: Handler, status?: number) => {
     const keys: string[] = [];
@@ -95,8 +239,150 @@ export function createApp(opts: AppOptions) {
     protocolVersion: PROTOCOL_VERSION,
     dataMode: opts.dataMode,
     startedAt,
-    dbPath: opts.dbPath,
+    auth: authRequired ? 'required' : 'off',
+    managedRuns: runsOn ? 'on' : 'off',
+    ...(authRequired ? {} : { dbPath: opts.dbPath }),
   }));
+  // --- identity and access (shared servers)
+  route('GET', '/me', (): Me => {
+    const p = requestScope.getStore();
+    const projects = [
+      ...(accessibleProjectIds(db, p) ?? new Set(listProjects(ctx).map((x) => x.id))),
+    ];
+    if (!p) {
+      return {
+        auth: 'off',
+        workspace: null,
+        role: null,
+        developer: null,
+        agent: null,
+        credentialId: null,
+        projects,
+      };
+    }
+    const dev = doc<Developer>(db.get('SELECT doc FROM developers WHERE id = ?', p.developerId))!;
+    const agent = p.agentId ? getAgent(ctx, p.agentId) : null;
+    return {
+      auth: 'required',
+      workspace: getWorkspace(db, p.workspaceId),
+      role: p.role,
+      developer: { id: dev.id, handle: dev.handle, displayName: dev.displayName },
+      agent: agent
+        ? { id: agent.id, agentKey: agent.agentKey, displayName: agent.displayName }
+        : null,
+      credentialId: p.credentialId,
+      projects,
+    };
+  });
+  route(
+    'POST',
+    '/auth/invites',
+    ({ body }) => {
+      const req = CreateInviteRequest.parse(body);
+      return createInvite(db, me(), req.role, req.expiresInHours, ctx.now());
+    },
+    201,
+  );
+  route(
+    'POST',
+    '/auth/accept',
+    ({ body }) => {
+      if (!authRequired) throw forbidden('invites apply to shared servers only');
+      const req = AcceptInviteRequest.parse(body);
+      return db.tx(() => {
+        const now = ctx.now().toISOString();
+        const inv = consumeInvite(db, req.code, now);
+        let dev = doc<Developer>(db.get('SELECT doc FROM developers WHERE handle = ?', req.handle));
+        if (dev && db.get('SELECT 1 AS x FROM workspace_members WHERE developer_id = ?', dev.id)) {
+          throw new AppError('conflict', `handle "${req.handle}" is already taken`, 409);
+        }
+        if (!dev) {
+          dev = {
+            schemaVersion: 1,
+            id: newId('developer'),
+            handle: req.handle,
+            displayName: req.displayName,
+            createdAt: now,
+          };
+          db.run(
+            'INSERT INTO developers (id, handle, doc) VALUES (?, ?, ?)',
+            dev.id,
+            dev.handle,
+            JSON.stringify(dev),
+          );
+        }
+        addMember(db, inv.workspace_id, dev.id, inv.role, now);
+        markInviteUsed(db, inv.id, dev.id, now);
+        const { token, credential } = issueCredential(db, {
+          kind: 'human',
+          workspaceId: inv.workspace_id,
+          developerId: dev.id,
+          label: `${dev.handle} (invite)`,
+          nowIso: now,
+        });
+        return {
+          token,
+          credentialId: credential.id,
+          developer: { id: dev.id, handle: dev.handle, displayName: dev.displayName },
+          workspace: getWorkspace(db, inv.workspace_id),
+          role: inv.role,
+        };
+      });
+    },
+    201,
+  );
+  route('GET', '/auth/credentials', () => listCredentials(db, me()));
+  route(
+    'POST',
+    '/auth/credentials',
+    ({ body }) => {
+      const p = me();
+      if (p.kind !== 'human') throw forbidden('only developers can create developer credentials');
+      const req = CreateCredentialRequest.parse(body);
+      return issueCredential(db, {
+        kind: 'human',
+        workspaceId: p.workspaceId,
+        developerId: p.developerId,
+        label: req.label,
+        nowIso: ctx.now().toISOString(),
+      });
+    },
+    201,
+  );
+  route('POST', '/auth/credentials/:credentialId/revoke', ({ params }) =>
+    revokeCredential(db, me(), params.credentialId!, ctx.now().toISOString()),
+  );
+  route('GET', '/members', () => listMembers(db, me()));
+  route('POST', '/members', ({ body }) => setMember(db, me(), SetMemberRequest.parse(body)));
+  route('GET', '/team', () => teamOverview(ctx, me()));
+  route('POST', '/stream/ticket', () => tickets.issue(me()), 201);
+  route('GET', '/projects/:project/access', ({ params }) =>
+    listProjectAccess(ctx, params.project!),
+  );
+  route('POST', '/projects/:project/access', ({ params, body }) =>
+    setProjectAccess(ctx, params.project!, body),
+  );
+  /**
+   * A follow-up to a change that is already stored. When it is refused, the change still stands:
+   * reporting an error would make the caller repeat what has been done.
+   */
+  const optionally = (what: string, followUp: () => unknown) => {
+    try {
+      followUp();
+    } catch (e) {
+      if (!(e instanceof AppError || e instanceof ZodError)) throw e;
+      console.warn(`[ycs] ${what}: ${e.message}`);
+    }
+  };
+  /** Work handed to a managed agent needs a run; its owner's approval still applies. */
+  const afterUsage = (r: ReportUsageResponse) => {
+    if (runsOn)
+      for (const h of r.handoffs) {
+        if (h.to) afterOwnershipChange(h.taskId);
+        optionally('handoff run', () => requestScope.exit(() => requestRunForHandoff(ctx, h)));
+      }
+    return r;
+  };
   route('GET', '/overview', ({ query }) =>
     overview(ctx, opts.dataMode, {
       ...(pid(query) ? { projectId: pid(query)! } : {}),
@@ -123,7 +409,11 @@ export function createApp(opts: AppOptions) {
   route('GET', '/agents/:agentId', ({ params }) =>
     summarizeAgent(ctx, getAgent(ctx, params.agentId!)),
   );
-  route('GET', '/sessions', ({ query }) => listSessions(ctx, query));
+  route('GET', '/agents/:agentId/usage', ({ params }) => listUsage(ctx, params.agentId!));
+  route('POST', '/agents/:agentId/usage', ({ params, body }) =>
+    afterUsage(reportUsage(ctx, params.agentId!, body)),
+  );
+  route('GET', '/sessions', ({ query }) => visibleSessions(ctx, query));
   route('POST', '/sessions/:sessionId/heartbeat', ({ params, body }) =>
     heartbeat(ctx, params.sessionId!, body),
   );
@@ -134,6 +424,10 @@ export function createApp(opts: AppOptions) {
   // --- messaging
   route('POST', '/messages', ({ body, res }) => {
     const { message, duplicate } = sendMessage(ctx, body);
+    // Delegating to a managed agent requests a run (owner approval still applies).
+    // The message is already stored: a run that cannot be requested is not a failed message.
+    if (!duplicate && runsOn)
+      optionally('delegation run', () => requestRunForDelegation(ctx, message));
     res.statusCode = duplicate ? 200 : 201;
     return message;
   });
@@ -149,13 +443,62 @@ export function createApp(opts: AppOptions) {
   // --- tasks
   route('POST', '/tasks', ({ body }) => createTask(ctx, body), 201);
   route('GET', '/tasks', ({ query }) => listTasks(ctx, query));
-  route('GET', '/tasks/:taskId', ({ params }) => getTaskDetail(ctx, params.taskId!));
-  route('PATCH', '/tasks/:taskId', ({ params, body }) => updateTask(ctx, params.taskId!, body));
-  route('POST', '/tasks/:taskId/assign', ({ params, body }) =>
-    assignTask(ctx, params.taskId!, body),
+  route('GET', '/tasks/related', ({ query }) =>
+    relatedTasks(ctx, {
+      ...query,
+      ...(query.paths ? { paths: String(query.paths).split(',').filter(Boolean) } : {}),
+    }),
   );
+  route('GET', '/claims', ({ query }) => listClaims(ctx, query));
+  route(
+    'POST',
+    '/tasks/:taskId/claim',
+    ({ params, body }) => claimTask(ctx, params.taskId!, body),
+    201,
+  );
+  route('POST', '/tasks/:taskId/claim/coordinate', ({ params, body }) =>
+    coordinateClaim(ctx, params.taskId!, body),
+  );
+  /**
+   * (1.9.3) A change of owner revokes the former agent's runs. An objective re-evaluates its
+   * tasks then, so it stops visibly ("Needs you") when nothing can continue instead of waiting
+   * for its deadline.
+   */
+  const afterOwnershipChange = (taskId: string) => {
+    if (!runsOn) return;
+    optionally('objective', () => objectiveAfterOwnershipChange(ctx, taskId));
+  };
+  route('POST', '/tasks/:taskId/transfer', ({ params, body }) => {
+    const task = transferTask(ctx, params.taskId!, body);
+    afterOwnershipChange(task.id);
+    return task;
+  });
+  route('POST', '/tasks/:taskId/claim/release', ({ params, body }) =>
+    releaseClaim(ctx, params.taskId!, body),
+  );
+  route('GET', '/tasks/:taskId', ({ params }) => getTaskDetail(ctx, params.taskId!));
+  route('PATCH', '/tasks/:taskId', ({ params, body }) => {
+    const task = updateTask(ctx, params.taskId!, body);
+    // Cancelling a task ends its waiting runs: its objective re-evaluates, as after a revocation.
+    if (task.state === 'cancelled') afterOwnershipChange(task.id);
+    return task;
+  });
+  route('POST', '/tasks/:taskId/assign', ({ params, body }) => {
+    const task = assignTask(ctx, params.taskId!, body);
+    afterOwnershipChange(task.id);
+    return task;
+  });
   // --- handoffs, evidence, reviews, approvals, decisions
-  route('POST', '/handoffs', ({ body }) => createHandoff(ctx, body), 201);
+  route(
+    'POST',
+    '/handoffs',
+    ({ body }) => {
+      const h = createHandoff(ctx, body);
+      if ((body as { reassign?: boolean } | null)?.reassign) afterOwnershipChange(h.taskId);
+      return h;
+    },
+    201,
+  );
   route('GET', '/handoffs', ({ query }) =>
     listHandoffs(ctx, {
       ...(pid(query) ? { projectId: pid(query)! } : {}),
@@ -169,7 +512,18 @@ export function createApp(opts: AppOptions) {
       ...(query.taskId ? { taskId: query.taskId } : {}),
     }),
   );
-  route('POST', '/reviews', ({ body }) => createReview(ctx, body), 201);
+  route(
+    'POST',
+    '/reviews',
+    ({ body }) => {
+      const review = createReview(ctx, body);
+      // A managed reviewer with a named commit gets a review run (its owner still approves it).
+      // The review stands either way: a run that cannot be requested is not a failed review.
+      if (runsOn) optionally('review run', () => requestRunForReview(ctx, review));
+      return review;
+    },
+    201,
+  );
   route('GET', '/reviews', ({ query }) =>
     listReviews(ctx, {
       ...(pid(query) ? { projectId: pid(query)! } : {}),
@@ -180,16 +534,146 @@ export function createApp(opts: AppOptions) {
   route(
     'POST',
     '/reviews/:reviewId/results',
-    ({ params, body }) => submitReviewResult(ctx, params.reviewId!, body),
+    ({ params, body }) => {
+      const known = new Set(getReview(ctx, params.reviewId!).results.map((r) => r.id));
+      const result = submitReviewResult(ctx, params.reviewId!, body);
+      // A verdict a worker delivers twice is returned, not recorded, and has had its effects.
+      if (runsOn && !known.has(result.id))
+        optionally('autonomy', () => {
+          const review = getReview(ctx, params.reviewId!);
+          afterReviewResult(ctx, review, result);
+          if (review.taskId) advanceForTask(ctx, review.taskId);
+        });
+      return result;
+    },
     201,
   );
   route('POST', '/reviews/:reviewId/cancel', ({ params, body }) =>
     cancelReview(ctx, params.reviewId!, body),
   );
-  route('POST', '/approvals', ({ body }) => approve(ctx, body), 201);
+  route('POST', '/reviews/:reviewId/findings/resolve', ({ params, body }) =>
+    resolveFinding(ctx, params.reviewId!, body),
+  );
+  route(
+    'POST',
+    '/approvals',
+    ({ body }) => {
+      const approval = approve(ctx, body);
+      // (1.9.0) The owner's approval of the last task completes its objective.
+      const { taskId } = approval;
+      if (runsOn && taskId) optionally('objective', () => advanceForTask(ctx, taskId));
+      return approval;
+    },
+    201,
+  );
+  // --- objectives (1.9.0): created and cancelled by a person only; limits never change
+  route(
+    'POST',
+    '/objectives',
+    ({ body }) => {
+      runsAllowed();
+      const o = createObjective(ctx, body);
+      armDeadline();
+      return o;
+    },
+    201,
+  );
+  route('GET', '/objectives', ({ query }) => listObjectives(ctx, { project: pid(query) }));
+  route('GET', '/objectives/:objectiveId', ({ params }) => getObjective(ctx, params.objectiveId!));
+  route('POST', '/objectives/:objectiveId/cancel', ({ params, body }) =>
+    cancelObjective(ctx, params.objectiveId!, body),
+  );
   route('POST', '/decisions', ({ body }) => recordDecision(ctx, body), 201);
   route('GET', '/decisions', ({ query }) =>
     listDecisions(ctx, { ...query, projectId: pid(query) }),
+  );
+  route('GET', '/summary', ({ query }) => buildSummary(ctx, query));
+  route(
+    'POST',
+    '/runs',
+    ({ body }) => {
+      runsAllowed();
+      if ((body as { mode?: unknown } | null)?.mode === 'plan')
+        throw new AppError('forbidden', 'plan runs are created by objectives only', 403);
+      return createRun(ctx, body);
+    },
+    201,
+  );
+  route('GET', '/runs', ({ query }) => listRuns(ctx, query));
+  route('POST', '/runs/claim', ({ body }) => {
+    runsAllowed();
+    const ended: string[] = [];
+    const claimed = claimRun(ctx, body, ended);
+    // (1.9.3) Runs this claim ended (worker lost with a pending cancel, or on its last attempt)
+    // take the same next steps as a worker's result: the autonomy loop, then the objective. The
+    // claim has committed and its lease must reach the worker, so a failing step is only logged.
+    for (const id of ended)
+      for (const [name, step] of [
+        ['autonomy', afterImplementRun],
+        ['autonomy', afterReviewRun],
+        ['autonomy', afterImplementCancelled],
+        ['objective', afterObjectiveRun],
+      ] as const)
+        try {
+          step(ctx, getRunRecord(ctx, id));
+        } catch (e) {
+          console.warn(`[ycs] ${name}: ${(e as Error).message}`);
+        }
+    return claimed;
+  });
+  route('GET', '/runs/:runId', ({ params }) => getRun(ctx, params.runId!));
+  route(
+    'POST',
+    '/runs/:runId/approve',
+    ({ params, body }) => (runsAllowed(), approveRun(ctx, params.runId!, body)),
+  );
+  route('POST', '/runs/:runId/cancel', ({ params, body }) => {
+    const run = cancelRun(ctx, params.runId!, body);
+    // (1.9.3) A run that was not running is cancelled now: its objective takes its next step
+    // (start the next ready task, or stop when nothing can continue). A running run only gets a
+    // cancel request; its worker's result reaches the objective through /complete.
+    if (runsOn && run.status === 'cancelled') {
+      optionally('autonomy', () => afterImplementCancelled(ctx, getRunRecord(ctx, run.id)));
+      optionally('objective', () => afterObjectiveRun(ctx, getRunRecord(ctx, run.id)));
+    }
+    return run;
+  });
+  route(
+    'POST',
+    '/runs/:runId/resume',
+    ({ params, body }) => (runsAllowed(), resumeRun(ctx, params.runId!, body)),
+  );
+  route(
+    'POST',
+    '/runs/:runId/heartbeat',
+    ({ params, body }) => (runsAllowed(), heartbeatRun(ctx, params.runId!, body)),
+  );
+  route('POST', '/runs/:runId/complete', ({ params, body }) => {
+    runsAllowed();
+    const run = completeRun(ctx, params.runId!, body);
+    // (1.8.0) The loop's next step; a step that cannot be requested leaves the run as it is.
+    optionally('autonomy', () => {
+      afterImplementRun(ctx, getRunRecord(ctx, run.id));
+      afterReviewRun(ctx, getRunRecord(ctx, run.id));
+      afterImplementCancelled(ctx, getRunRecord(ctx, run.id));
+    });
+    // (1.9.0) The objective's next step: accept a plan, start ready tasks, report progress.
+    optionally('objective', () => afterObjectiveRun(ctx, getRunRecord(ctx, run.id)));
+    // (1.10.0) A limit the provider reported to the worker counts like one the agent reported.
+    optionally('usage', () => {
+      const r = usageFromRun(ctx, getRunRecord(ctx, run.id));
+      if (r) afterUsage(r);
+    });
+    return run;
+  });
+  route('GET', '/agents/:agentId/autonomy', ({ params }) => ({
+    policy: getAutonomyPolicy(ctx, params.agentId!),
+  }));
+  route('PUT', '/agents/:agentId/autonomy', ({ params, body }) =>
+    setAutonomyPolicy(ctx, params.agentId!, body),
+  );
+  route('POST', '/agents/:agentId/run-policy', ({ params, body }) =>
+    setRunPolicy(ctx, params.agentId!, body),
   );
   route('GET', '/coordination', ({ query }) => {
     const p = pid(query);
@@ -204,6 +688,11 @@ export function createApp(opts: AppOptions) {
     res.end(JSON.stringify(payload));
   };
   const sendError = (res: ServerResponse, err: unknown) => {
+    if (res.headersSent) {
+      // Too late for an error response (e.g. an open event stream): the client sees it end.
+      console.error('[backend] error after the response started', err);
+      return void res.destroy();
+    }
     let status = 500;
     let body: ApiError = { error: { code: 'internal_error', message: 'internal error' } };
     if (err instanceof AppError) {
@@ -237,13 +726,21 @@ export function createApp(opts: AppOptions) {
       let size = 0;
       const chunks: Buffer[] = [];
       req.on('data', (c: Buffer) => {
+        const before = size;
         size += c.length;
-        if (size > MAX_BODY) {
+        if (size <= MAX_BODY) return void chunks.push(c);
+        // The rest is read and dropped: hanging up at once would reset the connection, and the
+        // client would see a network failure (and try again) instead of this answer.
+        if (before <= MAX_BODY) {
+          chunks.length = 0;
           reject(new AppError('payload_too_large', 'request body exceeds 1 MB', 413));
-          req.destroy();
-        } else chunks.push(c);
+          const giveUp = setTimeout(() => req.destroy(), DISCARD_MS).unref();
+          req.once('close', () => clearTimeout(giveUp));
+        }
+        if (size > MAX_DISCARD) req.destroy();
       });
       req.on('end', () => {
+        if (size > MAX_BODY) return;
         if (!chunks.length) return resolve({});
         try {
           resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
@@ -255,8 +752,16 @@ export function createApp(opts: AppOptions) {
     });
 
   const stream = (req: IncomingMessage, res: ServerResponse, query: Query) => {
+    let principal: Principal | undefined;
+    if (authRequired) {
+      principal = tickets.redeem(query.ticket);
+      if (!principal)
+        throw unauthorized('stream requires a fresh ticket from POST /v1/stream/ticket');
+    }
     const project = query.project
-      ? resolveProject(ctx, query.project).id
+      ? principal
+        ? requestScope.run(principal, () => resolveProject(ctx, query.project!).id)
+        : resolveProject(ctx, query.project).id
       : (query.projectId ?? null);
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
@@ -266,7 +771,11 @@ export function createApp(opts: AppOptions) {
     });
     const write = (e: { seq: number; type: string; projectId: string | null }) => {
       if (project && e.projectId && e.projectId !== project) return;
-      res.write(`id: ${e.seq}\nevent: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
+      if (principal && e.projectId && !accessibleProjectIds(db, principal)!.has(e.projectId))
+        return;
+      // The greeting has no id: it would reset the reader's Last-Event-ID to 0.
+      const id = e.seq ? `id: ${e.seq}\n` : '';
+      res.write(`${id}event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
     };
     res.write(`retry: 2000\n`);
     write({
@@ -278,19 +787,76 @@ export function createApp(opts: AppOptions) {
     const last = Number(req.headers['last-event-id'] ?? query.since ?? 0);
     if (last > 0) for (const e of bus.since(last)) write(e);
     const unsub = bus.subscribe(write);
-    const ping = setInterval(() => res.write(': ping\n\n'), 15_000);
+    const ping = setInterval(() => {
+      // A revoked credential loses its live stream within one ping interval.
+      if (principal) {
+        const r = db.get<{ revoked_at: string | null }>(
+          'SELECT revoked_at FROM credentials WHERE id = ?',
+          principal.credentialId,
+        );
+        if (!r || r.revoked_at) return res.end();
+      }
+      res.write(': ping\n\n');
+    }, 15_000);
     req.on('close', () => {
       clearInterval(ping);
       unsub();
     });
   };
 
+  // Behind a local TLS proxy (tailscale serve, caddy) every socket is loopback. With trustProxy,
+  // use the rightmost X-Forwarded-For entry, the one our own proxy appended, so failed-auth
+  // limiting is per client device rather than shared. Never trusted from non-loopback sockets.
+  const clientIp = (req: IncomingMessage) => {
+    const sock = req.socket.remoteAddress ?? 'unknown';
+    const xff = req.headers['x-forwarded-for'];
+    if (!opts.trustProxy || !xff || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(sock))
+      return sock;
+    const last = String(Array.isArray(xff) ? xff.at(-1) : xff)
+      .split(',')
+      .at(-1)
+      ?.trim();
+    return last || sock;
+  };
+  /** Does the request carry a currently valid credential? Never counts a failure. */
+  function validBearer(req: IncomingMessage): boolean {
+    const m = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '');
+    if (!m) return false;
+    try {
+      authenticate(db, m[1]!, ctx.now().toISOString());
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  function authenticateRequest(req: IncomingMessage): Principal {
+    const m = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '');
+    try {
+      if (!m) throw unauthorized('missing bearer credential');
+      return authenticate(db, m[1]!, ctx.now().toISOString());
+    } catch (e) {
+      limiter.fail(clientIp(req));
+      throw e;
+    }
+  }
+
+  /** The request target comes from the network and need not be a valid URL (e.g. "//"). */
+  function parseTarget(target = '/'): URL {
+    try {
+      const url = new URL(target, 'http://127.0.0.1');
+      decodeURIComponent(url.pathname); // route parameters are decoded later
+      return url;
+    } catch {
+      throw new AppError('validation_error', 'malformed request URL', 400);
+    }
+  }
+
   async function handle(req: IncomingMessage, res: ServerResponse) {
     // DNS-rebinding protection: only loopback Host headers are served.
-    const host = (req.headers.host ?? '').replace(/:\d+$/, '');
-    if (!LOCAL_HOSTS.has(host)) {
+    const host = (req.headers.host ?? '').replace(/:\d+$/, '').toLowerCase();
+    if (!allowedHosts.has(host)) {
       return sendJson(res, 403, {
-        error: { code: 'forbidden_origin', message: 'non-local Host header rejected' },
+        error: { code: 'forbidden_origin', message: 'Host header not allowed' },
       });
     }
     // Cross-origin protection: browsers send Origin; only the configured dashboard is allowed.
@@ -303,16 +869,28 @@ export function createApp(opts: AppOptions) {
       }
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Last-Event-ID');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Last-Event-ID, Authorization');
     }
     if (req.method === 'OPTIONS') {
       res.statusCode = 204;
       return res.end();
     }
-    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
-    const query: Query = Object.fromEntries(url.searchParams.entries());
     try {
+      const url = parseTarget(req.url);
+      const query: Query = Object.fromEntries(url.searchParams.entries());
+      // (1.7.3) A blocked address still serves requests with a valid credential: behind a
+      // local proxy without forwarded-address trust every client shares one address, and one
+      // failing (e.g. revoked) client must not lock everyone out. Credentials and invite codes
+      // are too long to guess, so the limit only dampens noise; failing and anonymous requests
+      // (invite acceptance included) stay limited, and nothing here resets the count.
+      if (authRequired && limiter.blocked(clientIp(req)) && !validBearer(req)) {
+        throw new AppError(
+          'rate_limited',
+          'too many failed authentication attempts; retry later',
+          429,
+        );
+      }
       if (req.method === 'GET' && url.pathname === `${API_PREFIX}/stream`)
         return stream(req, res, query);
       const r = routes.find((x) => x.method === req.method && x.re.test(url.pathname));
@@ -328,7 +906,21 @@ export function createApp(opts: AppOptions) {
       const m = r.re.exec(url.pathname)!;
       const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1]!)]));
       res.statusCode = r.status ?? 200;
-      const data = r.handler({ params, query, body, raw: req, res });
+      const path = url.pathname.slice(API_PREFIX.length).replace(/\/$/, '');
+      if (!authRequired || PUBLIC.has(`${req.method} ${path}`)) {
+        const data = r.handler({ params, query, body, raw: req, res });
+        return sendJson(res, res.statusCode, { data });
+      }
+      // Shared server: authenticate, bind the actor, guard ids, then prune the response.
+      const principal = authenticateRequest(req);
+      const data = requestScope.run(principal, () => {
+        bindActor(principal, body, query);
+        guardParams(db, principal, params);
+        guardReferences(db, principal, body);
+        if (path === '/inbox') guardInbox(db, principal, query);
+        if (req.method === 'POST' && path === '/events') guardEventSessions(db, principal, body);
+        return sanitize(db, principal, r.handler({ params, query, body, raw: req, res }));
+      });
       sendJson(res, res.statusCode, { data });
     } catch (err) {
       sendError(res, err);
@@ -337,11 +929,41 @@ export function createApp(opts: AppOptions) {
 
   const server = createServer((req, res) => void handle(req, res));
   let closed = false;
+  // (1.9.2) One timer, set for the earliest objective deadline (never a polling loop): an
+  // overdue objective stops and its owner is told even when no worker is active to notice.
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  function armDeadline(minMs = 1000) {
+    if (deadlineTimer) clearTimeout(deadlineTimer);
+    deadlineTimer = undefined;
+    if (closed) return;
+    const next = nextObjectiveDeadline(ctx);
+    if (!next) return;
+    // Just after the deadline (expiry is "past", not "at"); at most ~24 days per setTimeout.
+    const ms = Math.min(
+      Math.max(Date.parse(next) - ctx.now().getTime() + 1000, minMs),
+      2 ** 31 - 1,
+    );
+    deadlineTimer = setTimeout(() => {
+      let failed = false;
+      try {
+        const n = expireOverdueObjectives(ctx);
+        if (n) console.warn(`[ycs] objectives: ${n} stopped at their duration limit`);
+      } catch (e) {
+        failed = true;
+        console.warn(`[ycs] objectives: deadline check failed: ${(e as Error).message}`);
+      }
+      // A failing check is retried a minute later, not in a tight loop.
+      armDeadline(failed ? 60_000 : 1000);
+    }, ms);
+    deadlineTimer.unref();
+  }
+  armDeadline();
   /** Idempotent shutdown: stop accepting, drop open (incl. SSE) connections, close the DB. */
   const close = () =>
     new Promise<void>((resolve) => {
       if (closed) return resolve();
       closed = true;
+      if (deadlineTimer) clearTimeout(deadlineTimer);
       server.close(() => {
         db.close();
         resolve();

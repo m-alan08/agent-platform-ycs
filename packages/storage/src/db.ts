@@ -1,10 +1,29 @@
-import { mkdirSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { MIGRATIONS } from './schema';
 
 export type SqlValue = string | number | null;
 export type Row = Record<string, SqlValue>;
+
+/** Written by `backup restore` before it touches the database; removed when it finishes. */
+export const restoreIntentPath = (dbPath: string) => `${dbPath}.restore-intent`;
+
+/**
+ * The database holds credential hashes, messages and membership: only its owner may read it.
+ * Creates the file 0600 when it does not exist and tightens an existing one (SQLite gives its
+ * -wal and -shm files the database file's mode). Returns a warning when it cannot.
+ */
+export function makePrivateFile(path: string): string | null {
+  try {
+    if (!existsSync(path)) closeSync(openSync(path, 'a', 0o600));
+    for (const f of [path, `${path}-wal`, `${path}-shm`])
+      if (existsSync(f) && (statSync(f).mode & 0o077) !== 0) chmodSync(f, 0o600);
+    return null;
+  } catch (e) {
+    return `could not make ${path} private (0600): ${(e as Error).message}`;
+  }
+}
 
 /** Thin synchronous wrapper over node:sqlite with migrations and transactions. */
 export class Db {
@@ -14,7 +33,17 @@ export class Db {
 
   constructor(path: string) {
     this.path = path;
-    if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
+    // Fail closed: after an interrupted restore the file here may be incomplete or absent, and
+    // opening it would create or migrate a database on top of the kept original.
+    if (path !== ':memory:' && existsSync(restoreIntentPath(path)))
+      throw new Error(
+        `an interrupted restore left ${restoreIntentPath(path)}; ${path} may be incomplete. Run \`pnpm --filter @ycs/backend backup recover\` (puts the previous database back) before opening it.`,
+      );
+    if (path !== ':memory:') {
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+      const warning = makePrivateFile(path);
+      if (warning) console.warn(`[ycs] ${warning}`);
+    }
     this.raw = new DatabaseSync(path);
     this.raw.exec(
       'PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;',
@@ -25,6 +54,19 @@ export class Db {
   private migrate() {
     const current = (this.raw.prepare('PRAGMA user_version').get() as { user_version: number })
       .user_version;
+    if (current < 0) {
+      this.raw.close();
+      throw new Error(
+        `${this.path} has an invalid schema version (${current}); it is not a YCS database`,
+      );
+    }
+    if (current > MIGRATIONS.length) {
+      this.raw.close();
+      // Running against tables this build does not know would silently ignore, or corrupt, data.
+      throw new Error(
+        `${this.path} has schema ${current}, newer than this build (${MIGRATIONS.length}). Use a build at least as new, or restore a backup made by this build.`,
+      );
+    }
     for (let v = current; v < MIGRATIONS.length; v++) {
       this.tx(() => {
         this.raw.exec(MIGRATIONS[v]!);
@@ -62,7 +104,11 @@ export class Db {
       this.raw.exec('COMMIT');
       return out;
     } catch (e) {
-      this.raw.exec('ROLLBACK');
+      try {
+        this.raw.exec('ROLLBACK');
+      } catch {
+        // SQLite already rolled back by itself (e.g. disk full): report that, not this.
+      }
       throw e;
     } finally {
       this.depth = 0;

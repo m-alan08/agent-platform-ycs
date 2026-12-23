@@ -36,7 +36,7 @@ function ProjectCard({ slug }: { slug: string }) {
               <li key={a.agent.id} className="flex items-center gap-2">
                 <Actor actor={{ kind: 'agent', id: a.agent.id }} />
                 <span className="flex-1" />
-                <ConnectionBadge state={a.currentSession?.connection} />
+                <ConnectionBadge state={a.connection} />
               </li>
             ))}
           </ul>

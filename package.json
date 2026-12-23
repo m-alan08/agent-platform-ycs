@@ -20,13 +20,18 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test",
+    "acceptance:rehearse": "tsx examples/acceptance/harness.ts rehearse",
     "check:commits": "node scripts/check-commit-range.mjs",
     "hooks:install": "git config core.hooksPath .githooks && echo 'Commit-message hook enabled (core.hooksPath=.githooks).'",
     "check:deps": "node scripts/check-release-age.mjs && pnpm audit --prod=false",
     "test:e2e": "node tests/e2e/dashboard.e2e.mjs",
+    "test:e2e:runs": "tsx tests/e2e/run-controls.e2e.ts",
+    "test:e2e:behaviour": "tsx tests/e2e/dashboard-behaviour.e2e.ts",
     "seed:demo": "pnpm --filter @ycs/backend seed:demo",
     "backend:demo": "YCS_DATA_MODE=demo pnpm --filter @ycs/backend start",
-    "doctor": "node scripts/doctor.mjs"
+    "doctor": "node scripts/doctor.mjs",
+    "metrics": "node scripts/dogfood-metrics.mjs",
+    "smoke": "node scripts/onboarding-smoke.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.0",

@@ -7,8 +7,9 @@ import {
   newId,
   redactSecrets,
 } from '@ycs/protocol';
-import { type Ctx, docs, iso } from '@ycs/storage';
+import { type Ctx, docs, iso, projectScope } from '@ycs/storage';
 import { getSession } from './agents';
+import { recordedStamp } from './freshness';
 
 function redact(data: ActivityData): { data: ActivityData; redacted: boolean } {
   if (data.type === 'command_run') {
@@ -71,8 +72,9 @@ export function ingestEvents(ctx: Ctx, input: unknown): IngestEventsResponse {
           projectId: session.projectId,
           sessionId: session.id,
           agentId: session.agentId,
-          occurredAt: e.occurredAt,
-          receivedAt: iso(ctx),
+          // Stored in UTC: timelines sort this column as text, and clients may use any offset.
+          occurredAt: new Date(e.occurredAt).toISOString(),
+          receivedAt: e.taskId ? recordedStamp(ctx, e.taskId) : iso(ctx),
           data,
           provenance: { source, reportedBy: { kind: 'agent', id: session.agentId }, via: req.via },
           redacted,
@@ -121,9 +123,12 @@ export function listEvents(ctx: Ctx, query: unknown): ActivityEvent[] {
     where.push('task_id = ?');
     params.push(q.taskId);
   }
+  const scope = projectScope(ctx.db);
+  where.push(scope.sql);
+  params.push(...scope.params);
   return docs<ActivityEvent>(
     ctx.db.all(
-      `SELECT doc FROM events ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY occurred_at DESC, rowid DESC LIMIT ?`,
+      `SELECT doc FROM events WHERE ${where.join(' AND ')} ORDER BY occurred_at DESC, rowid DESC LIMIT ?`,
       ...params,
       q.limit,
     ),

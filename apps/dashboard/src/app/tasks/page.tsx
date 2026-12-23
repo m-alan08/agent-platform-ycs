@@ -1,26 +1,35 @@
 'use client';
 
-import type { ActorRef, Task, TaskState } from '@ycs/protocol';
+import type { ActorRef, TaskState } from '@ycs/protocol';
 import { TASK_TRANSITIONS, isVerifiable } from '@ycs/protocol';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useState } from 'react';
 import { EventRow } from '@/components/activity';
+import { AcceptanceCriteria } from '@/components/criteria';
 import { Actor, useDirectory } from '@/components/directory';
 import { MessageThread } from '@/components/messages';
+import { NewTask } from '@/components/new-task';
+import {
+  RequestImplementation,
+  RequestReview,
+  RunControls,
+  RunWorkspaceView,
+  SendBack,
+  Workflow,
+  runTone,
+} from '@/components/runs';
 import { ProvenanceBadge, TaskStateBadge, VerificationLadder } from '@/components/status';
 import {
   Badge,
   Button,
   Empty,
   ErrorNote,
-  Input,
   Label,
   Mono,
   PageHeader,
   Panel,
   Section,
   Select,
-  Textarea,
 } from '@/components/ui';
 import { api } from '@/lib/api';
 import { cx, humanize, relTime } from '@/lib/format';
@@ -38,94 +47,33 @@ const ORDER: TaskState[] = [
   'cancelled',
 ];
 
-function NewTask({ projectId, onDone }: { projectId: string; onDone: (t: Task) => void }) {
-  const { me } = useIdentity();
-  const dir = useDirectory();
-  const [title, setTitle] = useState('');
-  const [desc, setDesc] = useState('');
-  const [assignee, setAssignee] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  return (
-    <form
-      className="space-y-2.5 border-b border-line bg-panel p-4"
-      onSubmit={async (e) => {
-        e.preventDefault();
-        if (!me) return setError('Choose your identity in Settings first.');
-        try {
-          const [k, id] = assignee.split(':');
-          const t = await api.createTask({
-            project: projectId,
-            as: { kind: 'human', id: me.id },
-            title,
-            ...(desc ? { description: desc } : {}),
-            ...(assignee ? { assignee: { kind: k, id } as ActorRef } : {}),
-            via: 'dashboard',
-          });
-          setTitle('');
-          setDesc('');
-          onDone(t);
-        } catch (err) {
-          setError((err as Error).message);
-        }
-      }}
-    >
-      <div className="grid gap-2.5 sm:grid-cols-[1fr_240px]">
-        <Input
-          aria-label="Task title"
-          placeholder="Task title"
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          required
-        />
-        <Select
-          aria-label="Assignee"
-          value={assignee}
-          onChange={(e) => setAssignee(e.target.value)}
-        >
-          <option value="">Unassigned</option>
-          {dir.agents.map((a) => (
-            <option key={a.agent.id} value={`agent:${a.agent.id}`}>
-              {a.agent.displayName}
-            </option>
-          ))}
-          {dir.developers.map((d) => (
-            <option key={d.id} value={`human:${d.id}`}>
-              {d.displayName} (human)
-            </option>
-          ))}
-        </Select>
-      </div>
-      <Textarea
-        aria-label="Description"
-        placeholder="Description, acceptance criteria…"
-        value={desc}
-        onChange={(e) => setDesc(e.target.value)}
-      />
-      {error && (
-        <p role="alert" className="text-xs text-bad">
-          {error}
-        </p>
-      )}
-      <div className="flex items-center gap-3">
-        <p className="flex-1 text-2xs text-faint">
-          Assigning sends a delegation message. It is a request, not permission for privileged
-          actions.
-        </p>
-        <Button type="submit" variant="primary" disabled={!title}>
-          Create task
-        </Button>
-      </div>
-    </form>
-  );
-}
-
 function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
   const { me } = useIdentity();
   const dir = useDirectory();
   const detail = useResource(`task:${id}`, () => api.getTask(id));
+  const claimPaths = detail.data?.claim?.paths.join(',') ?? '';
+  // Open tasks that overlap this one's declared scope or look similar by title.
+  const related = useResource(
+    detail.data ? `task-related:${id}:${claimPaths}` : 'task-related:none',
+    async () =>
+      detail.data
+        ? api.relatedTasks({
+            project: detail.data.task.projectId,
+            title: detail.data.task.title,
+            ...(claimPaths ? { paths: claimPaths.split(',') } : {}),
+            excludeTaskId: id,
+          })
+        : [],
+  );
+  const runsRes = useResource(
+    detail.data ? `runs:${detail.data.task.projectId}` : 'runs:none',
+    async () => (detail.data ? api.listRuns({ project: detail.data.task.projectId }) : []),
+  );
   const [error, setError] = useState<string | null>(null);
+  const [runError, setRunError] = useState<Error | null>(null);
   const d = detail.data;
   if (!d) return <ErrorNote error={detail.error} />;
+  const taskRuns = (runsRes.data ?? []).filter((r) => r.taskId === id);
   const t = d.task;
   const as = me ? ({ kind: 'human', id: me.id } as const) : null;
   const act = async (fn: () => Promise<unknown>) => {
@@ -158,6 +106,10 @@ function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
           {t.description}
         </p>
       )}
+      <div>
+        <Label>Acceptance criteria</Label>
+        <AcceptanceCriteria task={t} />
+      </div>
       {t.blockedReason && (
         <p className="rounded border border-bad/30 bg-bad/5 px-3 py-2 text-xs text-bad">
           Blocked: {t.blockedReason}
@@ -218,7 +170,9 @@ function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
                 disabled={s === 'verified' && !isVerifiable(t.verification)}
               >
                 {humanize(s)}
-                {s === 'verified' && !isVerifiable(t.verification) ? ' (needs evidence)' : ''}
+                {s === 'verified' && !isVerifiable(t.verification)
+                  ? ' (needs your current approval)'
+                  : ''}
               </option>
             ))}
           </Select>
@@ -230,24 +184,151 @@ function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
         </p>
       )}
 
+      <Section title="Ownership and scope">
+        <Panel className="space-y-1.5 px-3 py-2.5 text-[13px]">
+          <div className="flex items-center gap-2">
+            <span className="w-24 text-2xs text-faint">Owner</span>
+            {t.assignee ? (
+              <Actor actor={t.assignee} />
+            ) : (
+              <span className="text-muted">Unassigned</span>
+            )}
+          </div>
+          {d.claim ? (
+            <>
+              <div className="flex items-start gap-2">
+                <span className="w-24 shrink-0 text-2xs text-faint">Declared intent</span>
+                <span>{d.claim.intent}</span>
+              </div>
+              <div className="flex items-start gap-2">
+                <span className="w-24 shrink-0 text-2xs text-faint">Claimed paths</span>
+                <span className="flex flex-wrap gap-1">
+                  {d.claim.paths.map((p) => (
+                    <Mono key={p}>{p}</Mono>
+                  ))}
+                </span>
+              </div>
+              <p className="text-2xs text-faint">
+                Claimed {relTime(d.claim.createdAt)}. A claim makes overlap visible early; it does
+                not lock files or block anyone.
+              </p>
+            </>
+          ) : (
+            <p className="text-xs text-muted">
+              No declared scope.{' '}
+              {t.state === 'in_progress'
+                ? 'Work has started without one: '
+                : 'The owner can declare it with '}
+              <Mono>ycs task claim {t.id.slice(-6)}… --intent … --paths …</Mono>
+            </p>
+          )}
+        </Panel>
+        {(related.data ?? []).length > 0 && (
+          <Panel className="mt-2">
+            <div className="border-b border-line px-3 py-1.5 text-2xs font-medium text-faint uppercase">
+              Related open work
+            </div>
+            <ul className="divide-y divide-line">
+              {related.data!.map((r) => (
+                <li key={r.task.id} className="px-3 py-2 text-[13px]">
+                  <div className="flex items-center gap-2">
+                    {r.reasons.includes('scope_overlap') ? (
+                      <Badge
+                        tone="warn"
+                        title="Declared scopes intersect. Nothing has collided yet."
+                      >
+                        Potential overlap
+                      </Badge>
+                    ) : (
+                      <Badge title="Shares distinctive title terms">Similar</Badge>
+                    )}
+                    <TaskStateBadge state={r.task.state} />
+                    <span className="flex-1 truncate">{r.task.title}</span>
+                    {r.owner && <Actor actor={r.owner} />}
+                  </div>
+                  {r.overlapPaths.length > 0 && (
+                    <div className="mt-1 text-xs text-muted">
+                      Overlapping paths: {r.overlapPaths.slice(0, 6).join(', ')}
+                    </div>
+                  )}
+                  {r.claim && (
+                    <div className="mt-0.5 text-xs text-muted">Their intent: {r.claim.intent}</div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </Panel>
+        )}
+      </Section>
+
+      <Section title="Managed runs" count={taskRuns.length}>
+        <div className="space-y-2">
+          {taskRuns.map((r) => (
+            <Panel key={r.id} className="p-3">
+              <div className="flex flex-wrap items-center gap-2 text-[13px]">
+                <Badge tone={runTone[r.status]}>{humanize(r.status)}</Badge>
+                {r.result?.provider && (
+                  <Badge tone={r.result.provider === 'simulated' ? 'warn' : 'neutral'}>
+                    {r.result.provider === 'simulated' ? 'simulated provider' : r.result.provider}
+                  </Badge>
+                )}
+                <Actor actor={r.agent} />
+                <span className="flex-1" />
+                <Mono>{r.id}</Mono>
+              </div>
+              {r.result?.output && (
+                <p className="mt-2 text-xs text-muted">
+                  <Badge tone="warn">Agent assertion</Badge> {humanize(r.result.output.outcome)} —{' '}
+                  {r.result.output.summary}
+                </p>
+              )}
+              {r.lastError && r.status !== 'succeeded' && (
+                <p className="mt-2 text-xs text-bad">
+                  {humanize(r.lastError.kind)}: {r.lastError.message}
+                </p>
+              )}
+              <RunWorkspaceView run={r} />
+              {r.status === 'succeeded' && <RequestReview run={r} task={t} />}
+              <RunControls run={r} onError={setRunError} />
+            </Panel>
+          ))}
+          <ErrorNote error={runError} />
+          <RequestImplementation task={t} claimPaths={d.claim?.paths ?? []} />
+        </div>
+      </Section>
+
       <Section title="Verification">
         <Panel className="px-3">
           <VerificationLadder v={t.verification} />
         </Panel>
         <div className="mt-2 flex items-center gap-2">
           <p className="flex-1 text-2xs text-faint">
-            Verified requires human approval, or an independent approving review plus a passing
-            observed test.
+            Verified requires your approval of the current implementation. Reviews and observed
+            tests inform it; they never replace it.
           </p>
-          {as && !t.verification.humanApproved && (
+          {as && (!t.verification.humanApproved || t.verification.approvalOutdated) && (
             <Button
               size="sm"
-              onClick={() => act(() => api.approve({ as, taskId: t.id, via: 'dashboard' }))}
+              onClick={() =>
+                act(() =>
+                  api.approve({
+                    as,
+                    taskId: t.id,
+                    // Bound to what is on screen: refused if the implementation moved meanwhile.
+                    ...(t.verification.latestCommit ? { commit: t.verification.latestCommit } : {}),
+                    via: 'dashboard',
+                  }),
+                )
+              }
             >
-              Approve as {me!.displayName}
+              Approve
+              {t.verification.latestCommit
+                ? ` ${t.verification.latestCommit.slice(0, 10)}`
+                : ''} as {me!.displayName}
             </Button>
           )}
         </div>
+        <SendBack task={t} />
       </Section>
 
       {(d.dependencies.length > 0 || d.dependents.length > 0) && (
@@ -358,6 +439,14 @@ function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
         </Panel>
       </Section>
 
+      <Section title="Workflow">
+        <p className="mb-2 text-2xs text-faint">
+          Everything recorded about this task, labelled: automated actions, what agents asserted,
+          what was observed, and what people decided.
+        </p>
+        <Workflow detail={d} runs={taskRuns} />
+      </Section>
+
       <Section title="History" count={d.history.length}>
         <ol className="space-y-1.5 border-l border-line pl-4">
           {d.history.map((h, i) => (
@@ -417,7 +506,7 @@ function TasksInner() {
               onDone={(t) => (setCreating(false), router.push(`/tasks?id=${t.id}`))}
             />
           )}
-          {groups.length === 0 && !tasks.loading && (
+          {tasks.data && groups.length === 0 && (
             <Empty title="No tasks yet">
               Create one here or with <Mono>pnpm ycs task create</Mono>.
             </Empty>
@@ -477,7 +566,7 @@ function TasksInner() {
             className="min-h-0 overflow-y-auto border-l border-line bg-panel"
             aria-label="Task details"
           >
-            <TaskDetailPanel id={selected} onClose={() => router.push('/tasks')} />
+            <TaskDetailPanel key={selected} id={selected} onClose={() => router.push('/tasks')} />
           </aside>
         )}
       </div>

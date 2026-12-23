@@ -1,4 +1,4 @@
-export { Db } from './db';
+export { Db, makePrivateFile, restoreIntentPath } from './db';
 export type { Row, SqlValue } from './db';
 export { MIGRATIONS } from './schema';
 
@@ -8,3 +8,4 @@ export const docs = <T>(rows: Array<{ doc: unknown }>): T[] =>
 export const doc = <T>(row: { doc: unknown } | undefined): T | undefined =>
   row ? (JSON.parse(String(row.doc)) as T) : undefined;
 export * from './context';
+export * from './auth';

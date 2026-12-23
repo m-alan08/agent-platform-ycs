@@ -1,0 +1,62 @@
+// Repro for coordination/requests/0003. Copy to packages/backend/test/approval-timestamps.test.ts
+// on feat/pilot (167f5f9) and run: npx vitest run packages/backend/test/approval-timestamps.test.ts
+// Expected today: 1 passed (control), 3 failed. After a fix: 4 passed.
+import { afterEach, describe, expect, it } from 'vitest';
+import { bootstrap, ref, startServer, type TestServer } from './helpers';
+
+let s: TestServer;
+afterEach(async () => { await s?.close(); s?.cleanup(); });
+
+const A = 'a'.repeat(40);
+const B = 'b'.repeat(40);
+
+async function setup() {
+  s = await startServer();
+  const ids = await bootstrap(s);
+  const t = await s.call<{ id: string }>('POST', '/tasks', {
+    project: 'agent-platform-ycs', as: ref(ids.claude), title: 'x', assignee: ref(ids.codex),
+  });
+  const ev = (key: string, occurredAt: string, data: unknown) =>
+    s.call<{ results: Array<{ status: string; error?: string }> }>('POST', '/events', {
+      events: [{ eventKey: key, sessionId: ids.codex.sessionId, occurredAt, source: 'observed', taskId: t.data.id, data }],
+    });
+  await ev('commit-a-0001', new Date().toISOString(), { type: 'commit_created', sha: A });
+  await new Promise((r) => setTimeout(r, 20));
+  const ap = await s.call<{ commit?: string; createdAt: string }>('POST', '/approvals', { as: ids.human, taskId: t.data.id, commit: A });
+  expect(ap.status).toBe(201);
+  const v = async () => (await s.call<{ task: { verification: Record<string, unknown> } }>('GET', `/tasks/${t.data.id}`)).data.task.verification;
+  return { ids, t, ev, ap: ap.data, v };
+}
+
+describe('approval freshness vs client-supplied occurredAt', () => {
+  it('control: a correctly-timestamped edit after approval outdates it', async () => {
+    const x = await setup();
+    await x.ev('edit-now-0001', new Date(Date.now() + 1000).toISOString(), { type: 'files_changed', files: ['src/a.ts'] });
+    expect((await x.v()).approvalOutdated).toBe(true);
+  });
+
+  it('backdated edit (recorded after approval, occurredAt before it) leaves approval current', async () => {
+    const x = await setup();
+    const r = await x.ev('edit-back-0001', '2020-01-01T00:00:00Z', { type: 'files_changed', files: ['src/a.ts'] });
+    console.log('backdated edit ingest:', JSON.stringify(r.data.results));
+    console.log('verification:', JSON.stringify(await x.v()));
+    expect((await x.v()).approvalOutdated).toBe(true); // expected secure behaviour
+  });
+
+  it('later edit with a negative UTC offset string-sorts before the approval', async () => {
+    const x = await setup();
+    // 1 minute after approval in real time, but written with -05:00 offset.
+    const later = new Date(Date.parse(x.ap.createdAt) + 60_000 - 5 * 3600_000).toISOString().replace('Z', '-05:00');
+    const r = await x.ev('edit-off-0001', later, { type: 'files_changed', files: ['src/a.ts'] });
+    console.log('offset edit', later, 'approval', x.ap.createdAt, JSON.stringify(r.data.results));
+    expect((await x.v()).approvalOutdated).toBe(true);
+  });
+
+  it('new commit B backdated does not move the head', async () => {
+    const x = await setup();
+    await x.ev('commit-b-0001', '2020-01-01T00:00:00Z', { type: 'commit_created', sha: B });
+    const v = await x.v();
+    console.log('head after backdated B:', v.latestCommit, 'outdated:', v.approvalOutdated);
+    expect(v.latestCommit).toBe(B);
+  });
+});

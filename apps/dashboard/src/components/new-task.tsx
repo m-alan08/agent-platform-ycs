@@ -1,0 +1,108 @@
+'use client';
+
+import type { ActorRef, Task } from '@ycs/protocol';
+import { parseCriteriaText } from '@ycs/protocol';
+import { useState } from 'react';
+import { CriteriaInput, criteriaProblems } from '@/components/criteria';
+import { useDirectory } from '@/components/directory';
+import { Button, Input, Select, Textarea } from '@/components/ui';
+import { api } from '@/lib/api';
+import { useIdentity } from '@/lib/identity';
+
+export function NewTask({
+  projectId,
+  onDone,
+  defaultAssignee = '',
+  lockAssignee = false,
+}: {
+  projectId: string;
+  onDone: (t: Task) => void;
+  /** e.g. "agent:agt_…" */
+  defaultAssignee?: string;
+  lockAssignee?: boolean;
+}) {
+  const { me } = useIdentity();
+  const dir = useDirectory();
+  const [title, setTitle] = useState('');
+  const [desc, setDesc] = useState('');
+  const [criteria, setCriteria] = useState('');
+  const parsed = parseCriteriaText(criteria);
+  const [assignee, setAssignee] = useState(defaultAssignee);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <form
+      className="space-y-2.5 border-b border-line bg-panel p-4"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        if (!me) return setError('Choose your identity in Settings first.');
+        try {
+          const [k, id] = assignee.split(':');
+          const t = await api.createTask({
+            project: projectId,
+            as: { kind: 'human', id: me.id },
+            title,
+            ...(desc ? { description: desc } : {}),
+            ...(parsed.length ? { acceptanceCriteria: parsed } : {}),
+            ...(assignee ? { assignee: { kind: k, id } as ActorRef } : {}),
+            via: 'dashboard',
+          });
+          setTitle('');
+          setDesc('');
+          setCriteria('');
+          onDone(t);
+        } catch (err) {
+          setError((err as Error).message);
+        }
+      }}
+    >
+      <div className="grid gap-2.5 sm:grid-cols-[1fr_240px]">
+        <Input
+          aria-label="Task title"
+          placeholder="Task title"
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          required
+        />
+        <Select
+          aria-label="Assignee"
+          disabled={lockAssignee}
+          value={assignee}
+          onChange={(e) => setAssignee(e.target.value)}
+        >
+          <option value="">Unassigned</option>
+          {dir.agents.map((a) => (
+            <option key={a.agent.id} value={`agent:${a.agent.id}`}>
+              {a.agent.displayName}
+            </option>
+          ))}
+          {dir.developers.map((d) => (
+            <option key={d.id} value={`human:${d.id}`}>
+              {d.displayName} (human)
+            </option>
+          ))}
+        </Select>
+      </div>
+      <Textarea
+        aria-label="Description"
+        placeholder="Description"
+        value={desc}
+        onChange={(e) => setDesc(e.target.value)}
+      />
+      <CriteriaInput value={criteria} onChange={setCriteria} id="new-task-criteria" />
+      {error && (
+        <p role="alert" className="text-xs text-bad">
+          {error}
+        </p>
+      )}
+      <div className="flex items-center gap-3">
+        <p className="flex-1 text-2xs text-faint">
+          Assigning sends a delegation message. It is a request, not permission for privileged
+          actions.
+        </p>
+        <Button type="submit" variant="primary" disabled={!title || !!criteriaProblems(parsed)}>
+          Create task
+        </Button>
+      </div>
+    </form>
+  );
+}

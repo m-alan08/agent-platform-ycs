@@ -1,0 +1,227 @@
+/**
+ * HTTP-side enforcement for shared servers (auth required). Pure helpers used by app.ts; the
+ * domain-level checks (project access, workspace membership) live in @ycs/storage/auth.
+ */
+import { randomBytes } from 'node:crypto';
+import { type IdKind, ID_PREFIX } from '@ycs/protocol';
+import type { Db, Principal } from '@ycs/storage';
+import {
+  accessibleProjectIds,
+  AppError,
+  developerInWorkspace,
+  forbidden,
+  notFound,
+} from '@ycs/storage';
+
+export const actorOf = (p: Principal) =>
+  p.kind === 'agent'
+    ? { kind: 'agent' as const, id: p.agentId! }
+    : { kind: 'human' as const, id: p.developerId };
+
+/** Every `as` (body object or query "kind:id") must be the authenticated principal. */
+export function bindActor(p: Principal, body: unknown, query: Record<string, string>): void {
+  const me = actorOf(p);
+  const check = (kind: string | undefined, id: string | undefined, where: string) => {
+    if (kind === undefined && id === undefined) return;
+    if (kind !== me.kind || id !== me.id) {
+      throw forbidden(`${where} must be the authenticated ${me.kind} (${me.kind}:${me.id})`);
+    }
+  };
+  if (body && typeof body === 'object' && 'as' in body) {
+    const as = (body as { as?: { kind?: string; id?: string } }).as;
+    check(as?.kind ?? '', as?.id ?? '', '"as"');
+  }
+  if (query.as) {
+    const [k, i] = query.as.split(':');
+    check(k, i, 'query "as"');
+  }
+}
+
+/** Inbox: an agent reads its own; a human reads their own, or peeks at one of their agents. */
+export function guardInbox(db: Db, p: Principal, query: Record<string, string>): void {
+  if (!query.recipient) return;
+  const [kind, id] = query.recipient.split(':');
+  const me = actorOf(p);
+  if (kind === me.kind && id === me.id) return;
+  const peek = query.peek === 'true' || query.peek === '1';
+  if (p.kind === 'human' && kind === 'agent' && peek) {
+    const own = db.get<{ developer_id: string }>(
+      'SELECT developer_id FROM agents WHERE id = ?',
+      id ?? '',
+    );
+    if (own?.developer_id === p.developerId) return;
+  }
+  throw forbidden('you can only read your own inbox (humans may peek at their own agents)');
+}
+
+const ENTITY_TABLE: Record<string, string> = {
+  taskId: 'tasks',
+  messageId: 'messages',
+  reviewId: 'reviews',
+  runId: 'runs',
+  objectiveId: 'objectives',
+};
+
+/** Check every path parameter that names a protected entity before the handler runs. */
+export function guardParams(db: Db, p: Principal, params: Record<string, string>): void {
+  for (const [key, value] of Object.entries(params)) {
+    const table = ENTITY_TABLE[key];
+    if (table) {
+      const row = db.get<{ project_id: string }>(
+        `SELECT project_id FROM ${table} WHERE id = ?`,
+        value,
+      );
+      const ids = accessibleProjectIds(db, p)!;
+      if (!row || !ids.has(row.project_id)) throw notFound(key.replace(/Id$/, ''), value);
+    } else if (key === 'agentId') {
+      const row = db.get<{ developer_id: string }>(
+        'SELECT developer_id FROM agents WHERE id = ?',
+        value,
+      );
+      if (!row || !developerInWorkspace(db, row.developer_id, p.workspaceId))
+        throw notFound('agent', value);
+    } else if (key === 'sessionId') {
+      const row = db.get<{ agent_id: string; developer_id: string; project_id: string }>(
+        'SELECT s.agent_id, s.project_id, a.developer_id FROM sessions s JOIN agents a ON a.id = s.agent_id WHERE s.id = ?',
+        value,
+      );
+      const owns =
+        row &&
+        (p.kind === 'agent' ? row.agent_id === p.agentId : row.developer_id === p.developerId);
+      // Owning the agent is not enough: a credential may be scoped to another of its projects.
+      if (!owns || !accessibleProjectIds(db, p)!.has(row.project_id))
+        throw notFound('session', value);
+    }
+  }
+}
+
+/** Tables of records that belong to one project, by the kind of their id. */
+const PROJECT_RECORDS: Partial<Record<IdKind, string>> = {
+  task: 'tasks',
+  message: 'messages',
+  conversation: 'conversations',
+  review: 'reviews',
+  handoff: 'handoffs',
+  evidence: 'evidence',
+  decision: 'decisions',
+  event: 'events',
+  session: 'sessions',
+  claim: 'work_claims',
+  run: 'runs',
+  objective: 'objectives',
+};
+const RECORD_BY_PREFIX = new Map(
+  Object.entries(PROJECT_RECORDS).map(([kind, table]) => [
+    ID_PREFIX[kind as IdKind] as string,
+    { kind, table },
+  ]),
+);
+const RECORD_ID = /^([a-z]{3})_[0-9A-HJKMNP-TV-Z]{26}$/;
+
+/**
+ * Every record a request body names, at any depth, must be in a project the caller can access.
+ * Handlers commit before the response is pruned, so this has to run first. Unknown ids are left
+ * to the handler; an inaccessible one gives the same error as an unknown one.
+ */
+export function guardReferences(db: Db, p: Principal, body: unknown): void {
+  let ids: Set<string> | undefined;
+  const visit = (v: unknown): void => {
+    if (typeof v === 'string') {
+      const record = RECORD_BY_PREFIX.get(RECORD_ID.exec(v)?.[1] ?? '');
+      if (!record) return;
+      const row = db.get<{ project_id: string }>(
+        `SELECT project_id FROM ${record.table} WHERE id = ?`,
+        v,
+      );
+      if (row && !(ids ??= accessibleProjectIds(db, p)!).has(row.project_id))
+        throw notFound(record.kind, v);
+    } else if (Array.isArray(v)) v.forEach(visit);
+    else if (v && typeof v === 'object') Object.values(v).forEach(visit);
+  };
+  visit(body);
+}
+
+/** Activity events name sessions in the body; each must belong to the caller. */
+export function guardEventSessions(db: Db, p: Principal, body: unknown): void {
+  const events = (body as { events?: Array<{ sessionId?: string }> })?.events;
+  if (!Array.isArray(events)) return;
+  for (const s of new Set(events.map((e) => e.sessionId ?? '')))
+    guardParams(db, p, { sessionId: s });
+}
+
+/**
+ * Defense in depth: remove anything belonging to a project the caller cannot access, or to a
+ * developer outside the caller's workspace, from any response, at any depth.
+ */
+export function sanitize(db: Db, p: Principal, data: unknown): unknown {
+  const projects = accessibleProjectIds(db, p)!;
+  const members = new Set(
+    db
+      .all<{ developer_id: string }>(
+        'SELECT developer_id FROM workspace_members WHERE workspace_id = ?',
+        p.workspaceId,
+      )
+      .map((r) => r.developer_id),
+  );
+  const DROP = Symbol('drop');
+  const visit = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(visit).filter((x) => x !== DROP);
+    if (!v || typeof v !== 'object') return v;
+    const o = v as Record<string, unknown>;
+    if (typeof o.projectId === 'string' && !projects.has(o.projectId)) return DROP;
+    if (typeof o.developerId === 'string' && !members.has(o.developerId)) return DROP;
+    const out: Record<string, unknown> = {};
+    for (const [k, x] of Object.entries(o)) {
+      const y = visit(x);
+      out[k] = y === DROP ? null : y;
+    }
+    return out;
+  };
+  const result = visit(data);
+  if (result === DROP) throw new AppError('not_found', 'not found', 404);
+  return result;
+}
+
+/** Brute-force damping: too many failed credentials from one address → 429 for a while. */
+export class FailureLimiter {
+  private readonly hits = new Map<string, { n: number; until: number }>();
+  private sweepAt = 0;
+  constructor(
+    private readonly max = 20,
+    private readonly windowMs = 10 * 60_000,
+  ) {}
+  blocked(ip: string, now = Date.now()) {
+    const h = this.hits.get(ip);
+    return !!h && h.until > now && h.n >= this.max;
+  }
+  fail(ip: string, now = Date.now()) {
+    const h = this.hits.get(ip);
+    if (h && h.until > now) return void h.n++;
+    // At most one sweep per window: addresses are not kept forever.
+    if (now >= this.sweepAt) {
+      for (const [k, x] of this.hits) if (x.until <= now) this.hits.delete(k);
+      this.sweepAt = now + this.windowMs;
+    }
+    this.hits.set(ip, { n: 1, until: now + this.windowMs });
+  }
+  get size() {
+    return this.hits.size;
+  }
+}
+
+/** Single-use, short-lived tickets so EventSource (which cannot send headers) never carries a token. */
+export class StreamTickets {
+  private readonly tickets = new Map<string, { p: Principal; exp: number }>();
+  issue(p: Principal, now = Date.now()) {
+    for (const [k, t] of this.tickets) if (t.exp < now) this.tickets.delete(k);
+    const ticket = randomBytes(24).toString('base64url');
+    this.tickets.set(ticket, { p, exp: now + 60_000 });
+    return { ticket, expiresInSeconds: 60 };
+  }
+  redeem(ticket: string | undefined, now = Date.now()): Principal | undefined {
+    if (!ticket) return undefined;
+    const t = this.tickets.get(ticket);
+    this.tickets.delete(ticket);
+    return t && t.exp >= now ? t.p : undefined;
+  }
+}

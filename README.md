@@ -5,19 +5,23 @@ Local-first coordination layer for AI-native engineering teams. It lets humans a
 sessions register, message each other, delegate tasks, hand off work, request independent
 reviews and accumulate evidence-grounded project memory. A dashboard is the human interface.
 
-> Status: early development (v0.1). The shared protocol is published; backend, dashboard and
-> provider adapters are in progress on feature branches. Nothing here is a validated product claim.
+> Status: early development (protocol 1.9.x; `GET /v1/health` reports the exact version). Works locally on one machine and, in pilot form, as a
+> shared authenticated server. Nothing here is a validated product claim.
 
 ## Quick start
 
 ```sh
 corepack enable && pnpm install && pnpm hooks:install
+pnpm smoke        # ~10 s end-to-end check on throwaway data (nothing persists)
 pnpm dev          # backend :4317 + dashboard http://127.0.0.1:3317
-pnpm doctor       # preflight check
+pnpm run doctor   # preflight check (plain `pnpm doctor` is pnpm's built-in and skips it)
 ```
 
 Full guide for founders, including connecting Claude Code and Codex sessions: [docs/getting-started.md](docs/getting-started.md).
 Known limitations: [docs/limitations.md](docs/limitations.md).
+Multi-developer pilot (shared server, authentication, deployment): [docs/pilot.md](docs/pilot.md).
+Backlog: [docs/backlog.md](docs/backlog.md). Dogfooding log: [docs/dogfooding.md](docs/dogfooding.md).
+First-run onboarding findings: [docs/onboarding-findings.md](docs/onboarding-findings.md).
 
 ## Repository layout
 
@@ -35,6 +39,7 @@ Known limitations: [docs/limitations.md](docs/limitations.md).
 | `packages/collector`            | Session/activity collection runtime                    | Codex (integrations)        |
 | `packages/adapters/claude-code` | Claude Code adapter (hooks, MCP config)                | Codex (integrations)        |
 | `packages/adapters/codex`       | Codex adapter                                          | Codex (integrations)        |
+| `coordination/`                 | Founder ↔ agent work and test requests (async, in git) | shared                      |
 | `docs/`                         | Architecture, protocol, security, development, roadmap | shared, core edits protocol |
 
 See [AGENTS.md](AGENTS.md) for coordination rules and [docs/architecture.md](docs/architecture.md).

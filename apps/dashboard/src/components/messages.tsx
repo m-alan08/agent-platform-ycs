@@ -28,6 +28,7 @@ export function MessageBubble({ m, onReply }: { m: Message; onReply?: (m: Messag
   const { me } = useIdentity();
   const { recent } = useLive();
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const toMe = m.to?.kind === 'human' && m.to.id === me?.id;
   const canAck = toMe && (m.delivery.state === 'queued' || m.delivery.state === 'delivered');
   return (
@@ -72,14 +73,22 @@ export function MessageBubble({ m, onReply }: { m: Message; onReply?: (m: Messag
         {m.delivery.ackNote && <span className="text-xs text-muted">“{m.delivery.ackNote}”</span>}
         <DeliveryDetail m={m} />
         <span className="flex-1" />
+        {error && (
+          <span role="alert" className="text-xs text-bad">
+            {error}
+          </span>
+        )}
         {canAck && (
           <Button
             size="sm"
             disabled={busy}
             onClick={async () => {
               setBusy(true);
+              setError(null);
               try {
                 await api.ack(m.id, { as: { kind: 'human', id: me!.id }, via: 'dashboard' });
+              } catch (e) {
+                setError((e as Error).message);
               } finally {
                 setBusy(false);
               }
@@ -107,15 +116,19 @@ export function MessageThread({
   messages,
   emptyText,
   onReply,
+  follow = false,
 }: {
   messages: Message[];
   emptyText?: string;
   onReply?: (m: Message) => void;
+  /** Keep the newest message in view. Only for a thread that has its own scroll area: elsewhere it
+   * would scroll the page around it, past whatever the reader opened. */
+  follow?: boolean;
 }) {
   const end = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    end.current?.scrollIntoView({ block: 'end' });
-  }, [messages.length]);
+    if (follow) end.current?.scrollIntoView({ block: 'end' });
+  }, [messages.length, follow]);
   if (!messages.length) return <Empty title="No messages">{emptyText}</Empty>;
   return (
     <div className="divide-y divide-line">
@@ -142,12 +155,14 @@ export function Composer({
   projectId,
   defaultTo,
   replyTo,
+  onCancelReply,
   onSent,
   lockRecipient,
 }: {
   projectId: string;
   defaultTo?: string;
   replyTo?: Message | null;
+  onCancelReply?: () => void;
   onSent?: (m: Message) => void;
   lockRecipient?: boolean;
 }) {
@@ -174,7 +189,7 @@ export function Composer({
   const recipients = [
     ...dir.agents.map((a) => ({
       value: `agent:${a.agent.id}`,
-      label: `${a.agent.displayName}${a.agent.origin !== 'live' ? ` (${a.agent.origin})` : ''} — ${a.currentSession?.connection ?? 'no session'}`,
+      label: `${a.agent.displayName}${a.agent.origin !== 'live' ? ` (${a.agent.origin})` : ''} — ${a.connection && a.connection !== 'ended' ? a.connection : 'no session'}`,
     })),
     ...dir.developers
       .filter((d) => d.id !== me?.id)
@@ -219,6 +234,18 @@ export function Composer({
 
   return (
     <form onSubmit={send} className="space-y-2.5 border-t border-line bg-panel p-4">
+      {replyTo && (
+        <div className="flex items-center gap-2 text-xs text-muted">
+          <span className="min-w-0 flex-1 truncate">
+            Replying to: {replyTo.subject ?? replyTo.body.slice(0, 120)}
+          </span>
+          {onCancelReply && (
+            <Button size="sm" variant="ghost" onClick={onCancelReply}>
+              Cancel reply
+            </Button>
+          )}
+        </div>
+      )}
       <div className="grid gap-2.5 sm:grid-cols-[1fr_170px]">
         <div>
           <Label htmlFor="to">To</Label>
@@ -247,6 +274,7 @@ export function Composer({
               </optgroup>
               <optgroup label="Channels">
                 <option value="#general">#general</option>
+                {to.startsWith('#') && to !== '#general' && <option value={to}>{to}</option>}
               </optgroup>
             </Select>
           )}
@@ -294,7 +322,7 @@ export function Composer({
         <p className="flex-1 text-2xs leading-snug text-faint">
           Sending as <span className="text-muted">{me?.displayName ?? '—'} (human)</span>.{' '}
           {targetAgent
-            ? `Agents are not interrupted: ${targetAgent.agent.displayName} sees this when it next checks its inbox${targetAgent.currentSession?.connection !== 'online' ? ' (currently not online)' : ''}.`
+            ? `Agents are not interrupted: ${targetAgent.agent.displayName} sees this when it next checks its inbox${targetAgent.connection !== 'online' ? ' (currently not online)' : ''}.`
             : to.startsWith('#')
               ? 'Channel posts have no per-recipient delivery tracking.'
               : ''}

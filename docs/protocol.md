@@ -46,6 +46,9 @@ Every fact carries `provenance: { source, reportedBy, via }`:
 | GET/POST  | `/developers`                               | List / upsert human identities                                |
 | POST      | `/agents/register`                          | Register agent + developer + start (or resume) a session      |
 | GET       | `/agents`, `/agents/:id`                    | Discovery: agents with sessions and counters                  |
+| POST/GET  | `/agents/:id/usage`                         | Report limit usage (may hand work over) / its history         |
+| GET       | `/team`                                     | People the caller may see, their agents, tasks and handoffs   |
+| GET/POST  | `/members`                                  | People and roles in view / set a role or manager (owners)     |
 | GET       | `/sessions?projectId&agentId&active`        | Session discovery                                             |
 | POST      | `/sessions/:id/heartbeat`                   | Heartbeat with status / current task                          |
 | POST      | `/sessions/:id/end`                         | End a session                                                 |
@@ -84,7 +87,7 @@ Request/response schemas: see `src/api.ts` (`RegisterAgentRequest`, `SendMessage
 | `delivered`    | The **recipient itself** called `GET /inbox` with `as` = recipient and `peek` = false. Records `deliveredVia`. Does not imply a model read or acted on it. |
 | `acknowledged` | Recipient called `POST /messages/:id/ack`.                                                                                                                 |
 | `failed`       | An adapter reported delivery failure.                                                                                                                      |
-| `expired`      | `expiresAt` passed before acknowledgment.                                                                                                                  |
+| `expired`      | `expiresAt` passed while the message still needed its recipient (not retrieved, or awaiting a requested acknowledgment).                                   |
 | `posted`       | Channel message: no per-recipient tracking.                                                                                                                |
 
 Agents are **not** interrupted by new messages. They must check their inbox (via MCP tool, CLI,
@@ -96,12 +99,15 @@ are rejected with `secret_detected`.
 States: `unassigned → assigned → in_progress → (blocked | review_requested) → completed → verified`
 (plus `cancelled`). Transition table: `TASK_TRANSITIONS`.
 
-`verified` is enforced server-side by `isVerifiable`: requires a human approval, **or** an
-`approve` verdict from an independent reviewer (≠ implementer) **and** a passing **observed**
-test run linked to the task. Each verification signal is exposed separately in
-`task.verification` so UIs never collapse claims into proof.
+`verified` is enforced server-side by `isVerifiable` (1.7.0): it requires a **current human
+approval**, one bound to the task's implementation as it is now. Independent reviews and observed
+test runs inform that decision but never replace it. Each verification signal is exposed
+separately in `task.verification` (including whether it is outdated or unpinned) so UIs never
+collapse claims into proof.
 
 Assignment is a structured request. It never grants permission for privileged actions.
+Only a human, the current assignee or the task's creator may assign, reassign or unassign a task
+(1.9.3). A change of owner revokes the former agent's open task runs; see the 1.9.3 changelog.
 
 ## Activity events
 
@@ -116,6 +122,441 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.10.0 (additive: usage limits, automatic handoff, team overview; one visibility change)
+
+- **Usage per agent.** `POST /agents/:id/usage` records the share of a plan or rate limit used
+  (`usedPercent`), `limited`, and `resetsAt`; `GET` returns the changes, newest first. Only the agent
+  itself or its developer may report. State is `ok`, `near` (from 80%) or `limited` (from 95%, or on a
+  limit error). It returns to `ok` when `resetsAt` passes, or 5 hours after the last report without one.
+- **Automatic handoff.** On entering `near`, the agent gets one message per open task asking for a
+  handoff. At `limited`, each open task (`assigned`, `in_progress`, `blocked`) goes to another agent of
+  the same person: with a session in the project, not near its own limit, of the same `origin`, and on a
+  shared server with a valid credential; connected ones first. The agent's own handoff since the warning
+  is used, else the server assembles one from records (`provenance.source: system_derived`). Without a
+  receiver the handoff is saved, the task stays, and the person is told. Once per task and limit period.
+  Tasks of a running objective stay, and so does the task of a run that resumes within 15 minutes.
+- **A managed run that fails with `rate_limit` or `usage_limit`** counts as a limit of its agent. If the
+  task is handed over, that run is cancelled instead of resuming later. A managed receiver gets a run
+  request, which still needs its owner's approval.
+- `Handoff` gains `openDecisions?` and `trigger?: 'usage_limit'`; `CreateHandoffRequest` gains
+  `openDecisions`.
+- **Roles.** `WorkspaceRole` gains `manager`. `GET /members` lists the people the caller may see;
+  `POST /members` (owners, in person) sets a role and a manager. `GET /team` returns those people with
+  their agents, current task, status, usage and recent handoffs; work in a project not shared with the
+  caller is `{ private: true }`. All three are refused without sign-in.
+- **Visibility change (shared servers only).** `/agents`, `/agents/:id`, `/sessions`, `/overview` and the
+  project context now show the work of the caller's own agents, plus reports' for a manager and
+  everyone's for an owner. Other agents are returned with `restricted: true`: name, developer and
+  `connection` only, with empty lists and zero counters that mean "withheld", not "none". An agent
+  credential always sees its own person's agents only. Local mode is unchanged.
+- `AgentSummary` gains `connection?` (use it instead of `currentSession.connection`) and `restricted?`.
+
+### Unreleased (server behaviour; no schema change)
+
+- **Inbox pages.** With `include=pending`, a page is filled with messages not retrieved yet before
+  retrieved ones that still await an acknowledgement, so those can no longer keep new messages from
+  being delivered. With `include=all`, a page holds the newest messages. Both stay oldest first.
+- **Expiry.** `expiresAt` is compared as an instant, whatever its UTC offset. A `delivered` message
+  that asked for no acknowledgement stays `delivered`.
+- **Activity events** store `occurredAt` in UTC (the same instant), so timelines sort correctly.
+- **Generated messages** (delegations, handoffs, review requests and results) are shortened when
+  they exceed the message limits; the closing instructions are kept and the record has the full
+  text. Nobody is messaged about their own action, so a person may take over a task or review work
+  themselves. Both cases used to reject the request.
+- **Project context, coordination signals, task detail and overview** cover every task of a project,
+  not the 500 updated last.
+- **`currentSession`** is the agent's best-connected open session, then the newest.
+- **Malformed request targets** get `400 validation_error`.
+- **Oversized bodies** get their `413 payload_too_large`. The connection used to be reset first.
+- **Follow-ups** (a review run, the next step of the loop or of an objective) can no longer turn a
+  stored change into an error response. One that cannot start is logged by the server.
+- **Bounded lists** (`/reviews`, `/runs`, `/evidence`) hold the newest 200 and also every open
+  review, every unfinished run, and the evidence that the project's decisions and handoffs cite.
+- **Approvals** that name both a task and a review are refused when the review is about another task.
+- **Coordination summary**: a failure settled by later work is no longer listed as needing action,
+  nor are fixes requested in a review whose reviewer has since approved the task.
+- **Private keys are redacted whole** (`packages/protocol/src/secrets.ts`): the header, the key and
+  its end line, also inside diffs, numbered or colored output and (nested) JSON strings, and when the first
+  or the last line was cut off. Only the header
+  line used to be replaced, so the key itself stayed in stored test output and diffs. Encrypted and
+  PGP key blocks are recognised too, so a message that contains one is refused. **Records stored
+  before this change are not rewritten.**
+- **Cancelling a run whose worker is gone** (its lease has expired) ends it at once. It used to stay
+  `running` until a worker for that agent came back. A live worker is still asked to stop.
+- **Project access.** A person may give up their own access to a shared project (it used to be
+  rolled back with a `404`).
+- **Who may take access away.** A person's access to a shared project can be removed by themselves,
+  by whoever shared it with them, by the project's creator and by workspace owners. Anyone else
+  gets `403`; any member could lock out the owner before.
+- **Who approves an objective's work.** Tasks that depend on another, progress and readiness need the
+  approval of a person or of the reviewer in the autonomy policy of the task's planned implementer,
+  also after the task is reassigned. Another agent's approval is recorded and shown, but starts
+  nothing and does not displace that reviewer's verdict. Its later objection counts until it approves
+  the current commit. If the owner names another reviewer in the policy, approvals by the earlier one
+  stop counting here.
+- **A step that cannot be requested** after an implement run (for example, a review in a repository
+  that is no longer registered) stops the task for the owner. It was only logged before.
+- **Names.** An agent credential no longer changes its developer's display name.
+- **Independent review.** The agent whose managed run made a commit, otherwise whoever first recorded
+  it, is its author, whatever the review request says about the implementer. A short sha counts only
+  while nobody has recorded the full one. Their review of it is refused (`400`) and does not count in
+  `verification`. An agent may not name the task's assignee as the reviewer of a commit that nobody
+  else has recorded; a person may. An agent could approve its own commit before, and an objective
+  then started the tasks that depend on it.
+- **Review loop.** A review with verdict `comment` stops the loop and is handed to the owner, unless
+  that reviewer has already approved or requested changes to the same commit. In a fix run's instructions a long task description is shortened, never the findings.
+- **Stale reviews.** A review result decides only about the commit it names. One about a commit that
+  was replaced is recorded and shown, and does nothing else: no fix run, no task transition, no "ready" or "needs you" message, and it does not
+  displace a verdict on the current commit in `verification`, however late it arrives. The same
+  result sent again has no further effect. When the newer commit was made outside the loop and
+  nobody was asked to review it, the owner is told once. Cancelling one of several open reviews
+  leaves the task in review. While an implement run that may replace the commit is open, a verdict
+  waits for it. If that run is cancelled, an approval takes effect; requested changes and comments go
+  to the owner.
+- **A cancellation is final until the owner decides.** After anyone cancels a run of a task, no
+  standing policy starts another run of that task: a further request waits as `awaiting_approval`,
+  the review loop stops with "Needs you" instead of asking for a fix, and objective tasks that
+  depend on it wait. It counts from the request, also when the worker still reports success. The
+  owner starting, approving or resuming a run of the task lifts it (allowing a review run does not
+  allow an implement run); so does, for `task` runs, a run policy set afterwards. Cancelling a
+  running run adds a `cancel requested` entry with its author to the run's `history`. A cancellation
+  pending when managed runs are switched off ends the run instead of pausing it. Other, independent
+  tasks of an objective still start.
+- **Only the policy's test counts.** The loop goes on, and work is reported as ready, only for a
+  commit whose run asked for and passed the policy's own test. Any other allowlisted test, or a
+  commit no run of the loop made, stops for the owner.
+- **Unfinished work is not reviewed.** An implement run whose `output.outcome` is `blocked`,
+  `declined` or missing keeps its commit and test as evidence and stops for the owner. An approval
+  from a review run that was not completed is recorded as a `comment`.
+- **Reviewers get the task's description**, whole and framed as untrusted data, in the prompt of a
+  review run; the review request points to it.
+- **An objective ready for approval runs again** when a reviewer asks for changes: its status returns
+  to `running`, and its deadline applies to the fix.
+- **A comment does not hide a decision** in the summary and coordination signals either: requested
+  fixes stay listed, and an approval still counts, when the reviewer adds a comment.
+- **Provider schemas** for structured output are generated from `RunOutput` and `ObjectivePlan`
+  (`@ycs/protocol/provider-output`, a new entry point). They now refuse what the protocol refuses:
+  globs, absolute paths and `..` in paths, and blank titles. The contracts themselves are unchanged.
+- **One verdict per review run.** `POST /reviews/:id/results` with `via: "worker"` returns the
+  verdict a worker already delivered for that review instead of adding another, and is refused
+  (`validation_error`) once its run was cancelled or ended without one. No schema change.
+- **Objectives** whose description leaves no room for the planner's instructions get a `400` that
+  says so.
+- **Event stream.** `hello` carries no `id`. A `Last-Event-ID` from before a server restart replays
+  every event the server still holds.
+- **Server settings.** `YCS_DATA_MODE`, `YCS_ISOLATED`, `YCS_TRUST_PROXY` and `YCS_PORT` refuse
+  values they do not know instead of ignoring them. An empty `YCS_*` variable counts as unset.
+
+### 1.9.4 (security behaviour; two additive fields)
+
+- **Freshness follows the server's clock.** Whether an approval, review or test is outdated is
+  decided by when the server received each change (`receivedAt`, `recordedAt`), then by insertion
+  order. The client's `occurredAt` is for display only: a backdated event, or an honest one with a
+  UTC offset, can no longer leave an approval current (coordination request 0003). Changes and
+  approvals in the same millisecond count as outdated.
+  Each change, approval, review result and test of a task is recorded later than the one before it,
+  even if the server's clock steps back. Recording the head commit again does not make it newer, so
+  it cannot hide an edit made in between.
+- **Project scope is enforced before anything happens.** On a shared server, ids in a request body
+  (task, message, review, session, …) are checked against the caller's projects before the write.
+  Lists, inbox delivery, summaries and `POST /runs/claim` are scoped in the query, before `LIMIT`,
+  so nothing is marked delivered or claimed for a caller who may not see it.
+- **`project_not_allowed`** gives one answer for "unknown" and "not shared with you", in the name
+  the caller typed.
+- **Additive:** `RunTestResult.modifiedFiles` (tracked files the test command itself changed) and
+  `RunCheckpoint.provider`. A run whose test changed tracked files is recorded with `dirty: true`
+  and gets a fix round instead of a review. A timed-out test is always a failure.
+- **Review requests** with a long history keep the newest requested fixes and say how many were
+  left out, instead of failing on the message size limit.
+- **An autonomy policy covers its own project only.** A repository of the same name in another
+  project needs the owner's approval, and the policy's loop does not continue runs there.
+- **An objective's dependent tasks** start only after a review pinned to the implementation's commit
+  and repository. A dependency in another repository keeps the order but passes on no branch.
+- **Cancelling a task** ends its waiting runs and asks a running one to stop; no run of a cancelled
+  task is claimed. `/objectives/{id}` paths check project access before anything changes.
+- **Workers** commit, test and submit only after the server confirmed the lease. Without an answer
+  the attempt is left to lease expiry and replay. A stop that arrives during a claim is honoured.
+  A run its own agent requested is reported to the owner.
+- **A review run of the autonomy loop that fails for good** blocks the task and tells the owner, as a
+  failed implement run does. Browsers on an allowed origin may use `PUT` (the autonomy policy).
+- **Tests of an implement run** run in a fresh checkout of the commit, not in the worktree the agent
+  used, so files left out of the commit cannot make them pass. No schema change.
+- **`GET /summary`** names a next step after an approving review and for a completed task without a
+  current human approval.
+
+### 1.9.3 (server behaviour; no schema change; one intentional compatibility change)
+
+Task ownership fences managed runs (`codex/task-lifecycle-fencing`).
+
+- **Compatibility change: who may assign.** `POST /tasks/:id/assign` (also used by the CLI, the
+  MCP `ycs_assign_task` tool and `POST /handoffs` with `reassign: true`) is now refused with
+  `403 forbidden` unless the caller is a human, the task's current assignee or the task's
+  creator. Before, any agent could assign or unassign any task, including assigning an
+  unassigned task to itself. Agents that picked up work that way must now be assigned by a
+  human or by the task's creator or owner. A refused reassigning handoff stores nothing.
+  `POST /tasks/:id/transfer` already had this rule and is unchanged.
+- **Ownership changes revoke the former agent's runs.** Reassigning, unassigning or transferring
+  a task (including a reassigning handoff) cancels the former agent assignee's open `task`,
+  `plan` and `implement` runs (`awaiting_approval`, `queued`, `running` or `paused`) in the same
+  transaction and removes their leases. That worker's next heartbeat or result gets
+  `409 lease_lost`. A revoked run cannot be approved, resumed or claimed. Terminal runs keep
+  their history. `review` runs continue, because they belong to their review request.
+  Reassigning to the same agent changes nothing.
+- **Former managed agents cannot change task state.** `PATCH /tasks/:id` with `state`, from an
+  agent that is not the current assignee, is refused with `403 forbidden` when the agent has any
+  earlier non-review run of that task (claimed or not), whatever `via` says, or when the request
+  says `via: "worker"`. Other agents' interactive requests (no earlier task run, `via` other than
+  `worker`), including a reviewer that only has review runs, behave as before.
+- **Objectives notice.** After an assign, transfer or reassigning handoff of an objective's task,
+  the objective re-evaluates at once. When the revocation leaves nothing that can continue, it
+  stops `blocked` ("no task can continue") and tells its creator ("Needs you"), as
+  [autonomy.md](autonomy.md) describes, instead of staying `running` until its deadline. Other
+  tasks still in flight keep it running.
+  Changing the owner of an objective's planning task revokes its plan run; the objective, still
+  `planning`, then stops `blocked` ("the planning run cancelled") and tells its creator, as a
+  directly cancelled plan run does. Reassigning it to the same planner changes nothing.
+- **Objectives notice a direct cancel.** `POST /runs/:id/cancel` of a run that was not running
+  (queued, paused or awaiting approval) now lets its objective take its next step at once: start
+  the next ready task, or stop `blocked` and tell its creator when nothing can continue. A
+  cancelled queued planning run stops the objective. A running run still only gets a cancel
+  request; the worker's result reaches the objective as before. A repeated cancel is refused
+  (`400`) and changes nothing. With managed runs off, nothing is started or stopped.
+- **Objectives and the autonomy loop notice runs ended by a claim.** When `POST /runs/claim`
+  finds a run whose worker was lost and ends it (a pending cancel: `cancelled`; the last attempt
+  used up: `failed`), the server now takes the same next steps as for a worker's result: the
+  autonomy loop blocks the task and tells the owner about a run that failed for good, and the
+  objective starts its next ready task or stops when nothing can continue. Before, the objective
+  stayed `running` until its deadline. The claim's response is unchanged; a run is ended once,
+  so a later claim repeats nothing. Claims take candidates oldest first, so a dead run is ended
+  when a claim of that agent reaches it.
+- **Unchanged (known limit):** a former assignee can still record evidence (including
+  `observed` test runs, which count in `task.verification`), send messages and edit other task
+  fields. The tests pin this behaviour so that tightening it later is deliberate.
+
+### 1.9.2 (server behaviour; no schema change)
+
+- `POST /runs/:id/complete`: a successful repository implement run must carry workspace
+  evidence whose parts agree with each other and with the run's own scope and protected paths
+  (`services/evidence.ts`). Otherwise the run fails with `bad_output` (no retry) instead of
+  succeeding. Fixes Codex's 1.8.1 re-review probe (500 listed paths, a total of 1, a check of 1).
+- An autonomy-loop implement run that fails for good now blocks its task and tells the owner
+  ("Needs you") instead of leaving the loop waiting silently.
+- Objective deadlines bound the agents' time, not the owner's. An objective that is
+  `ready_for_approval` is no longer blocked when the owner approves after the deadline; it
+  completes. Previously an approval after the deadline blocked it.
+- Overdue `planning` and `running` objectives stop at their deadline, with their open runs
+  cancelled and the owner told, even when no worker claims or heartbeats. This uses one backend
+  timer set for the earliest deadline, re-armed at startup, so an objective that went overdue
+  while the backend was down stops shortly after restart.
+
+### 1.9.1 (additive: usage)
+
+- `ObjectiveProgress.usage`: runs by mode and status, attempts, provider running time, providers
+  used and minutes left, derived from the objective's runs (planning run included).
+
+### 1.9.0 (additive: objectives)
+
+One objective from a person, planned and carried out by agents within limits. See
+[autonomy.md](autonomy.md).
+
+- `POST /objectives` (`CreateObjectiveRequest`, a person who owns the planner and every
+  implementing agent with a policy in the project; needs managed runs on), `GET /objectives?project=`,
+  `GET /objectives/:id` (`ObjectiveDetail` with derived progress), `POST /objectives/:id/cancel`
+  (its creator). No route changes limits; agents can neither create nor cancel objectives.
+- `ObjectiveLimits`: `maxTasks` (≤20), `maxConcurrentRuns` (≤4), `maxDurationMinutes` (≤1440),
+  `maxReviewRounds` (≤5; the lower of this and the policy's applies).
+- Run mode `plan` (server-created only; `POST /runs` refuses it): a repository-free run whose
+  output carries `plan.tasks` (`PlannedTask`). The server validates the plan: task count, unique
+  keys, at most one dependency on an earlier task, assignees with an enabled policy, scope inside
+  that policy and clear of protected paths, no credentials. A violating plan blocks the objective.
+- The server starts tasks whose dependency is independently reviewed (an approving review of its
+  current commit), at most `maxConcurrentRuns` in flight, each from its dependency's branch, through
+  the autonomy policy gate. Past the deadline, claims cancel the objective's runs and heartbeats
+  ask running ones to stop.
+- The creator gets `status_update` messages: plan accepted, progress, needs you, ready for
+  approval, completed (after the person approves every task's commit). Nothing is merged.
+- Stream event `objective.updated`.
+
+### 1.8.1 (security fix, additive fields)
+
+From Codex's review of 1.8.0 (rvr_01M9RXZYNB2WTQMYTDCWE7J474): protected paths were checked
+only in `changedFiles`, which lists the first 500 of up to 2,000 changed paths.
+
+- `RunWorkspace.protectedPaths`: the server puts the policy's protected paths on every implement
+  run of the policy's implementer in its repository, however the run was requested.
+- The worker checks them against the complete change set before committing and commits nothing
+  on a hit. `RunWorkspaceResult.protectedCheck` (`checked`, `hits`, `hitsTotal`) reports it.
+- The loop continues only when `protectedCheck` exists and `checked` equals the number of
+  changed paths; missing or partial evidence blocks the task and notifies the owner.
+- `protectedMatches` (shared matcher) is exported from the protocol.
+
+### 1.8.0 (additive: autonomy policies)
+
+The implement → review → fix loop runs without a human relaying steps, inside a standing policy
+the owner sets once. See [autonomy.md](autonomy.md).
+
+- `PUT /agents/:agentId/autonomy` (`SetAutonomyPolicyRequest`) and `GET` (`{ policy }`). Only a
+  person who owns both the implementing and the reviewing agent may set it; the reviewer must be
+  a different agent. `DEFAULT_PROTECTED_PATHS` (CI, Dockerfile, package manifests and lockfiles,
+  `.npmrc`) are always protected.
+- Implement runs of the implementer in the policy's repository, inside its scope, with its test,
+  requested by the implementer or its reviewer, start without per-run approval. So do review
+  runs of the reviewer requested by the implementer. Anyone else's request still waits.
+- The server continues the loop: a succeeded implement run with a passing, in-scope commit gets a
+  pinned review request; failing tests or `request_changes` get a fix run that continues from
+  the previous run branch (`baseRef`), up to `maxReviewRounds`; `approve` moves the task to
+  `completed` and tells the owner it is ready for approval. Protected paths, no commit, scope
+  violations and exhausted rounds block the task and tell the owner (`status_update` from
+  `system`).
+- Unchanged: `verified` still needs a current human approval; nothing is merged; with managed
+  runs off nothing runs.
+
+### 1.7.3 (security fix, no wire change)
+
+- The database file, its `-wal` and `-shm` files, backups and restored copies are private
+  (0600) whatever the umask. A new database is created 0600; an existing one is tightened when
+  opened. A backup is written into a file created 0600. A restore goes through a 0600 temporary
+  file and an atomic rename. Before this, under the usual umask 022, the pilot database (credential
+  hashes, messages, membership) and its backups were readable by every local user. Found by the
+  local rehearsal of the messaging-only pilot runbook.
+- A blocked address (too many failed authentications) still serves requests that carry a valid
+  credential. Behind the pilot's local TLS proxy without forwarded-address trust, every client
+  shares 127.0.0.1, so before this one failing client (for example a revoked one that kept
+  retrying) locked every founder out for up to 10 minutes. Failing, anonymous and invite-acceptance
+  requests stay limited. The dashboard's event stream (ticket-based) is not exempt.
+
+### 1.7.2 (security fixes, no wire change)
+
+From Codex's review of 1.7.1 (rvr_01M9RWMAPWM2DPZ7BC2Z2FZF21).
+
+- **Test output is redacted once, when complete.** The worker no longer redacts a partial window
+  (that masked the first half of a credential and let the second half through when it arrived).
+  Each stream's partial line waits for its newline, only whole lines are kept, the window is cut
+  at a line start, and one redaction pass runs on the finished output. A line longer than the
+  window is dropped with its continuation.
+- **Revoked authority is terminal for a worker.** A 401 or 403 on a heartbeat or result (managed
+  runs switched off, credential revoked) stops the executor; the worker asks the server again
+  before committing, before starting tests and before posting anything, and then exits. Network
+  outages still only wait.
+
+### 1.7.1 (security fixes, no wire change)
+
+From Codex's verification review (rvr_01M9R5TSKKM3J9WC8MH4SEA7JD).
+
+- **Redaction boundaries.** Credential patterns no longer depend on `\b`, which treats `_` as a
+  word character: `LABEL_ycs_a_…` and `ghp_…_suffix` were not recognized. Distinctive prefixes
+  (YCS, GitHub, Anthropic, Slack, Google) now match anywhere; short ones (AWS, OpenAI, Stripe,
+  JWT) need only that no letter or digit runs into them, with escape sequences such as a literal
+  `\n` counting as a boundary. This also makes message scanning stricter for such values.
+- **Bounded output.** `redactedTail` (and the new `redactedHead`, used for diffs and diff stats)
+  reserve room for the `[truncated]` label and drop the whole word at the cut, so stored output
+  never exceeds its limit (8000 for test tails) and keeps no credential fragment.
+- **Turning managed runs off revokes leases.** A server started with managed runs off pauses
+  every running run and removes its lease; run heartbeats and results are refused (403), and the
+  old lease never becomes valid again.
+- `YCS_MANAGED_RUNS` is a known variable: explicit `on` and `off` now start the server.
+
+### 1.7.0 (behavior change: verification; additive fields)
+
+From Codex's final security review (rvr_01M9R4C30MRHBDAM9904FBW9BF).
+
+- **Verification requires a current human approval.** `isVerifiable` no longer accepts an
+  independent approving review plus a passing observed test on its own. That path let a review
+  naming no commit, or an outdated approval, verify newer code.
+- **Approvals are bound to a commit.** `HumanApproval.commit` is set by the backend to the task's
+  implementation commit. `HumanApprovalRequest.commit` (optional) names the commit the person
+  looked at; it is refused (409) unless it is still the current one. An approval that names
+  another commit, or none while the task has one, or predates a later recorded edit, is outdated
+  (`verification.approvalOutdated`, `approvedCommit`) and does not verify.
+- **The implementation head comes from actual changes only:** succeeded implement runs (with their
+  repository), commit evidence, commit events and observed edits. Review requests and handoffs no
+  longer move it, so a review request naming an old base cannot make itself current.
+- **Reviews and tests are pinned or carry no weight.** A review counts as current only for the
+  full sha of the head and, when the head's repository is known, the same repository
+  (`verification.reviewUnpinned`). A test counts only for the head commit and a clean tree
+  (`verification.testUnpinned`).
+- **Review runs** require the review request's own repository binding and a full 40-character sha.
+- `RunCheckpoint.isolation`: the repository-instruction isolation version a provider session
+  started under. Workers resume a repository run's session only when it matches.
+- `Health.managedRuns` (`on` | `off`). Shared servers default to `off`
+  (`YCS_MANAGED_RUNS=on` to enable); with it off, run creation, approval, resume and claiming
+  return 403. Messaging, tasks, reviews and approvals are unaffected.
+- Secret patterns: YCS invite codes (`ycs_inv_…`) are detected; YCS credentials match from 20
+  characters. Stored runs are redacted by the backend whatever a worker sends.
+
+### 1.6.1 (additive, security fix)
+
+- `RunWorkspaceResult` gains optional `changedFilesTotal`, `scopeViolationsTotal` and
+  `changeLimitExceeded`. The worker now validates scope over every staged path (previously only
+  the first 500 were checked, so an out-of-scope file sorting after them could be committed:
+  Codex's finding). `changedFiles` and `scopeViolations` stay capped at 500 for display; the
+  totals say when they were capped. More than 2000 changed paths are refused outright.
+- Sandboxed tests on macOS now read deny-by-default: the worktree, a private temp directory,
+  system locations, the test runtime's install directory and owner-granted paths
+  (`ycs repo allow --read <abs-path>`). Previously any non-credential local file was readable
+  (Codex's second finding). No wire change.
+
+### 1.6.0 (additive)
+
+Repository-aware runs. `Run.mode` (`task` when absent, `implement`, `review`) and `Run.workspace`
+(`repository` name, `baseRef`, declared `scope`, `test` name, review `commit` and
+`reviewRequestId`, server-computed `overlaps`). `RunWorkspaceResult` (branch, base commit, the
+worker's commit, changed files, diff stat and diff, scope violations, test result, merge conflicts)
+in `Run.result.workspace` and `RunCheckpoint.workspace`. `RunOutput.review` (verdict, findings) for
+review runs. `RunErrorKind` adds `forbidden` (never retried). Implement and review runs always need
+the owner's approval unless the owner requests them; run policies do not apply. A review request
+that names a commit and a repository, addressed to an agent with the `managed_runs` capability,
+requests a review run. Clients that ignore the new fields keep working.
+
+### 1.5.0 (additive)
+
+- Managed runs (`runtime.ts`, id prefix `run`, migration 4): `Run`, `RunStatus`
+  (`awaiting_approval → queued → running → succeeded | failed | cancelled`, plus `paused`),
+  `RunErrorKind`, `RunCheckpoint`, `RunOutput`, `RunPolicy` and request types, `RUN_ROUTES`.
+  Runs requested by anyone but the managed agent's owner wait for the owner's approval (or an
+  owner-set auto-approve policy). Claims issue a lease token; heartbeat and completion must present
+  it (`409 lease_lost` otherwise). Rate and usage limits, auth and unavailability do not consume an
+  attempt; other errors retry with backoff up to `maxAttempts`; an expired lease is reclaimed.
+  Stream event `run.updated`. Design: docs/runtime.md.
+
+### 1.4.0 (additive)
+
+- **Verification freshness.** `VerificationSummary` gains `reviewedCommit`, `latestCommit`,
+  `reviewOutdated`, `testOutdated` and `approvalOutdated`. `isVerifiable` now also requires the
+  approving review and the passing observed test to be current: a different commit or an observed
+  edit recorded for the task after them makes them outdated (recorded time, not git ancestry;
+  conservative). Human approval stays authoritative and is only flagged.
+- `TestOutcome.commit` / `dirty`: what a test run ran against (`ycs test` fills them from git).
+- `Task.acceptanceCriteria` (create and update); copied into `ReviewRequest.acceptanceCriteria`.
+- Findings: blocker and major are requested fixes (`requiresFix`). `POST /reviews/:id/findings/resolve`
+  records the implementer's response (`fixed` / `wont_fix` / `disputed`, agent-reported).
+  `ReviewDetail.freshness` and `openFixes` are computed on read.
+- Claims: `POST /tasks/:id/claim/coordinate` records an agreed split (`WorkClaim.coordinated`), which
+  silences the overlap warning for that pair. `POST /tasks/:id/transfer` hands a task (and by default
+  its scope) to another participant; allowed for the owner, the creator or a human.
+  `ClaimResponse.suppressed`: owners not re-notified because a scope update added no new intersection
+  or the overlap was agreed. `RelatedTask.ownerLastActiveAt` / `coordinated`.
+- Signal kinds `inactive_owner` (no recorded activity for 2 h and no live session) and
+  `outdated_review`.
+
+- **1.3.0** (2026-12-13). Additive: work claims. New `claims.ts`: `WorkClaim`, `ClaimRequest`,
+  `ReleaseClaimRequest`, `ClaimResponse`, `RelatedTask`, `RelatedTasksQuery`, `CLAIM_ROUTES`
+  (`POST /tasks/:id/claim`, `POST /tasks/:id/claim/release`, `GET /claims`, `GET /tasks/related`), ID
+  prefix `clm`, and pure helpers `pathsOverlap`, `overlappingPaths`, `claimCovers`, `titleTerms`.
+  `TaskDetail.claim` and `ProjectContext.claims` are optional. New coordination kinds
+  `scope_overlap` (declared scopes intersect: potential), `scope_conflict` (observed edits inside
+  another owner's active claim: confirmed concurrent change) and `unclaimed_work` (info). Semantics:
+  only the assignee claims; claims are released when a task closes or changes owner; overlap
+  triggers a system `dependency` message (ack requested) to the other owner. Nothing is locked or
+  blocked.
+- **1.2.0** (2026-12-13). Additive: shared-server mode (`YCS_AUTH=required`). Adds `auth.ts`
+  schemas (Workspace, CredentialInfo, Me, invites, credentials, project access), `AUTH_ROUTES`
+  (`/me`, `/auth/*`, `/stream/ticket`, `/projects/:p/access`), error codes `unauthorized` and
+  `rate_limited`, `Health.auth`, optional `Health.dbPath` (omitted on shared servers),
+  `RegisterAgentResponse.credential` (returned once), ID prefixes `wsp`/`crd`/`inv`, and the
+  `ycs_token` secret pattern. Semantics: inbox `include=pending` and pending counts now mean
+  _queued, or delivered and awaiting a requested ack_. Retrieved messages that asked for no ack
+  no longer count as pending. Local mode is otherwise unchanged. See docs/pilot.md.
 - **1.1.0** (2026-12-13) — Additive. `POST /reviews/:id/cancel` (`CancelReviewRequest`): the requester can
   withdraw an open review request; the reviewer is notified with a `status_update` message.
 - **1.0.1** (2026-12-13) — Non-breaking. zod upgraded 3 → 4.6.7 (GHSA-mrhx-c7xc-m3w5). Query booleans

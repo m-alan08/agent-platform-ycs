@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { WorkClaim } from './claims';
 import {
   ActorRef,
   AgentId,
@@ -18,6 +19,7 @@ import {
   QueryBool,
   RepoPath,
   ReviewRequestId,
+  ReviewResultId,
   SessionId,
   ShortText,
   Slug,
@@ -26,6 +28,7 @@ import {
   Title,
 } from './common';
 import {
+  ConnectionState,
   ActivityData,
   ActivityEvent,
   Agent,
@@ -39,6 +42,7 @@ import {
   Developer,
   EvidenceKind,
   EvidenceRef,
+  FindingResolutionStatus,
   Handoff,
   HumanApproval,
   Message,
@@ -72,6 +76,8 @@ export const ErrorCode = z.enum([
   'secret_detected',
   'payload_too_large',
   'internal_error',
+  'unauthorized',
+  'rate_limited',
 ]);
 export type ErrorCode = z.infer<typeof ErrorCode>;
 
@@ -158,6 +164,13 @@ export const RegisterAgentResponse = z.object({
   project: Project,
   /** True if an existing session was resumed (same agentKey + providerSessionRef). */
   resumed: z.boolean(),
+  /**
+   * Shared servers only (auth required), when registered with a developer token: a new agent
+   * credential, returned exactly once. Store it in the worktree session file, never in git.
+   */
+  credential: z
+    .object({ id: z.string(), token: z.string(), projectScope: z.array(z.string()) })
+    .optional(),
 });
 export type RegisterAgentResponse = z.infer<typeof RegisterAgentResponse>;
 
@@ -188,6 +201,13 @@ export const AgentSummary = z.object({
   lastActivityAt: Timestamp.nullable(),
   recentFiles: z.array(z.string()),
   latestTest: TestOutcome.extend({ at: Timestamp, source: ProvenanceSource }).nullable(),
+  /** (1.10.0) Best connection of the agent's sessions, also when `restricted`. */
+  connection: ConnectionState.optional(),
+  /**
+   * (1.10.0) Another person's agent, outside the caller's view: only name and connection are
+   * given. Sessions, counters and activity are withheld (empty, zero or null), not absent.
+   */
+  restricted: z.boolean().optional(),
 });
 export type AgentSummary = z.infer<typeof AgentSummary>;
 
@@ -321,6 +341,7 @@ export const CreateTaskRequest = z.object({
   assignee: ActorRef.optional(),
   dependsOn: ListOf(TaskId, 50).default([]),
   priority: TaskPriority.default('normal'),
+  acceptanceCriteria: ListOf(ShortText, 20).optional(),
   correlationId: CorrelationId.optional(),
   /** Also send a `delegation` message to the assignee containing the task. Default true. */
   notifyAssignee: z.boolean().default(true),
@@ -336,6 +357,7 @@ export const UpdateTaskRequest = z.object({
   dependsOn: ListOf(TaskId, 50).optional(),
   blockedReason: ShortText.nullable().optional(),
   priority: TaskPriority.optional(),
+  acceptanceCriteria: ListOf(ShortText, 20).optional(),
   note: ShortText.optional(),
   via: Via.default('api'),
 });
@@ -368,6 +390,8 @@ export const TaskDetail = z.object({
   reviews: z.array(ReviewRequest.extend({ results: z.array(ReviewResult) })),
   approvals: z.array(HumanApproval),
   events: z.array(ActivityEvent),
+  /** Active work claim, if the owner declared scope (protocol 1.3.0). */
+  claim: WorkClaim.nullable().optional(),
 });
 export type TaskDetail = z.infer<typeof TaskDetail>;
 
@@ -401,6 +425,7 @@ export const CreateHandoffRequest = z.object({
   remainingWork: ListOf(ShortText, 50).default([]),
   knownIssues: ListOf(ShortText, 50).default([]),
   failedApproaches: ListOf(ShortText, 50).default([]),
+  openDecisions: ListOf(ShortText, 50).default([]),
   evidenceIds: ListOf(EvidenceId, 50).default([]),
   nextAction: ShortText.min(1),
   /** Reassign the task to `to` and notify them. Default true when `to` is set. */
@@ -448,6 +473,11 @@ export const HumanApprovalRequest = z.object({
   taskId: TaskId.optional(),
   reviewRequestId: ReviewRequestId.optional(),
   note: ShortText.optional(),
+  /**
+   * (1.7.0) The implementation commit the person looked at. When given, it must equal the task's
+   * current implementation commit, so an approval cannot land on code the person did not see.
+   */
+  commit: GitSha.optional(),
   via: Via.default('dashboard'),
 });
 export type HumanApprovalRequest = z.input<typeof HumanApprovalRequest>;
@@ -455,7 +485,33 @@ export type HumanApprovalRequest = z.input<typeof HumanApprovalRequest>;
 export const ReviewDetail = ReviewRequest.extend({
   results: z.array(ReviewResult),
   approvals: z.array(HumanApproval),
+  /**
+   * Computed on read (1.4.0). "outdated": the task recorded a different commit, or observed
+   * changes by others than the reviewer, after this review was requested; a result here does not
+   * verify the newer changes. "unpinned": no commit was named, so freshness is by time only.
+   */
+  freshness: z
+    .object({
+      status: z.enum(['current', 'outdated', 'unpinned']),
+      latestCommit: GitSha.nullable(),
+      reason: z.string().max(300).optional(),
+    })
+    .optional(),
+  /** Requested fixes (blocker/major findings) still without a resolution (1.4.0). */
+  openFixes: z.number().int().optional(),
 });
+
+/** The implementer responds to one finding (1.4.0). */
+export const ResolveFindingRequest = z.object({
+  as: AsActor,
+  resultId: ReviewResultId,
+  index: z.number().int().min(0).max(99),
+  status: FindingResolutionStatus,
+  commit: GitSha.optional(),
+  note: ShortText.pipe(z.string().min(1)),
+  via: Via.default('api'),
+});
+export type ResolveFindingRequest = z.input<typeof ResolveFindingRequest>;
 export type ReviewDetail = z.infer<typeof ReviewDetail>;
 
 export const RecordDecisionRequest = z.object({
@@ -487,6 +543,8 @@ export const MemoryQuery = z.object({
 export const ProjectContext = z.object({
   project: Project,
   repositories: z.array(Repository),
+  /** Active work claims in the project (protocol 1.3.0). */
+  claims: z.array(WorkClaim).optional(),
   activeAgents: z.array(AgentSummary),
   openTasks: z.array(Task),
   decisions: z.array(ProjectDecision),
@@ -526,7 +584,12 @@ export const Health = z.object({
   protocolVersion: z.string(),
   dataMode: z.enum(['live', 'demo']),
   startedAt: Timestamp,
-  dbPath: z.string(),
+  /** Present only in local (auth off) mode. Never exposed by a shared server. */
+  dbPath: z.string().optional(),
+  /** 'required' on a shared server: every call except health/accept needs a bearer token. */
+  auth: z.enum(['off', 'required']).default('off'),
+  /** (1.7.0) Whether this server accepts managed runs. Off by default on shared servers. */
+  managedRuns: z.enum(['on', 'off']).optional(),
 });
 export type Health = z.infer<typeof Health>;
 

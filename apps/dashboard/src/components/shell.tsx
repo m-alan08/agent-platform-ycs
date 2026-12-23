@@ -12,12 +12,14 @@ import { Dot } from './ui';
 
 const NAV = [
   { href: '/', label: 'Overview', key: 'G O' },
+  { href: '/team', label: 'Team' },
   { href: '/agents', label: 'Agents' },
   { href: '/messages', label: 'Messages' },
   { href: '/tasks', label: 'Tasks' },
   { href: '/projects', label: 'Projects' },
   { href: '/memory', label: 'Memory' },
   { href: '/reviews', label: 'Reviews' },
+  { href: '/runs', label: 'Runs' },
   { href: '/settings', label: 'Settings' },
 ];
 
@@ -25,11 +27,13 @@ function NavIcon({ label }: { label: string }) {
   const d: Record<string, string> = {
     Overview: 'M3 3h7v7H3zM14 3h7v4h-7zM14 11h7v10h-7zM3 14h7v7H3z',
     Agents: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0',
+    Team: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14a6.5 6.5 0 0 1 3.5 6',
     Messages: 'M4 5h16v11H8l-4 4z',
     Tasks: 'M4 6h2M4 12h2M4 18h2M9 6h11M9 12h11M9 18h11',
     Projects: 'M3 7l9-4 9 4-9 4zM3 12l9 4 9-4M3 17l9 4 9-4',
     Memory: 'M5 4h11l3 3v13H5zM8 9h8M8 13h8M8 17h5',
     Reviews: 'M9 12l2 2 4-4M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z',
+    Runs: 'M8 5v14l11-7z',
     Settings:
       'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19 12h2M3 12h2M12 3v2M12 19v2M17 7l1.5-1.5M5.5 18.5 7 17M17 17l1.5 1.5M5.5 5.5 7 7',
   };
@@ -85,7 +89,7 @@ function BackendStatus() {
 }
 
 function Identity() {
-  const { me } = useIdentity();
+  const { me, session } = useIdentity();
   return (
     <Link
       href="/settings"
@@ -95,7 +99,7 @@ function Identity() {
         {(me?.displayName ?? '?').slice(0, 1).toUpperCase()}
       </span>
       <span className="truncate">{me ? me.displayName : 'Choose identity'}</span>
-      <span className="ml-auto text-2xs text-faint">human</span>
+      <span className="ml-auto text-2xs text-faint">{session?.role ?? 'human'}</span>
     </Link>
   );
 }
@@ -126,6 +130,8 @@ function ThemeToggle() {
 
 function Sidebar() {
   const path = usePathname();
+  const { session } = useIdentity();
+  const where = session?.workspace ? session.workspace.slug : 'local';
   return (
     <aside className="sticky top-0 flex h-dvh w-[216px] shrink-0 flex-col border-r border-line bg-panel max-md:hidden">
       <div className="flex h-14 items-center gap-2 px-4">
@@ -136,7 +142,14 @@ function Sidebar() {
           y
         </span>
         <span className="text-[13px] font-semibold tracking-tight">YCS</span>
-        <span className="text-2xs text-faint">local</span>
+        <span
+          className="truncate text-2xs text-faint"
+          title={
+            session?.workspace ? `Shared workspace: ${session.workspace.name}` : 'Local backend'
+          }
+        >
+          {where}
+        </span>
         <span className="ml-auto">
           <ThemeToggle />
         </span>

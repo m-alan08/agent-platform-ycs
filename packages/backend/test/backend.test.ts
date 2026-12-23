@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { bootstrap, ref, startServer, type TestServer } from './helpers';
 
@@ -355,11 +357,70 @@ describe('tasks, dependencies and verification', () => {
         },
       ],
     });
+    // (1.7.0) An independent approving review plus a passing observed test informs the human's
+    // decision; it never replaces it.
+    const auto = await s.call('PATCH', `/tasks/${t.data.id}`, {
+      as: ref(ids.claude),
+      state: 'verified',
+    });
+    expect(auto.status).toBe(409);
+    expect(auto.error?.message).toMatch(/human approval/);
+    await s.call('POST', '/approvals', { as: ids.human, taskId: t.data.id });
     const ok = await s.call<{ state: string }>('PATCH', `/tasks/${t.data.id}`, {
       as: ref(ids.claude),
       state: 'verified',
     });
     expect(ok.data.state).toBe('verified');
+  });
+
+  it('counts as pending only unretrieved messages or those awaiting a requested ack', async () => {
+    s = await startServer();
+    const ids = await bootstrap(s);
+    const send = (requiresAck: boolean) =>
+      s.call('POST', '/messages', {
+        project: 'agent-platform-ycs',
+        as: ref(ids.claude),
+        to: ref(ids.codex),
+        kind: requiresAck ? 'question' : 'status_update',
+        body: 'x',
+        requiresAck,
+      });
+    await send(true);
+    await send(false);
+    const inbox = (q: string) =>
+      s.call<{ messages: unknown[] }>(
+        'GET',
+        `/inbox?recipient=agent:${ids.codex.id}&as=agent:${ids.codex.id}&${q}`,
+      );
+    expect((await inbox('peek=true')).data.messages).toHaveLength(2);
+    await inbox('peek=false'); // retrieve both: now delivered
+    // The status update needs nothing more; the question still awaits its ack.
+    expect((await inbox('peek=true')).data.messages).toHaveLength(1);
+    const agents = await s.call<Array<{ agent: { id: string }; pendingInbox: number }>>(
+      'GET',
+      '/agents',
+    );
+    expect(agents.data.find((a) => a.agent.id === ids.codex.id)!.pendingInbox).toBe(1);
+  });
+
+  it('stops flagging unacknowledged delegation once the task is closed', async () => {
+    let t = Date.parse('2026-12-13T00:00:00Z');
+    s = await startServer(undefined, () => new Date(t));
+    const ids = await bootstrap(s);
+    const task = await s.call<{ id: string }>('POST', '/tasks', {
+      project: 'agent-platform-ycs',
+      as: ref(ids.claude),
+      title: 'Delegated',
+      assignee: ref(ids.codex),
+    });
+    t += 3 * 3_600_000; // well past the unanswered threshold
+    const kinds = async () =>
+      (
+        await s.call<Array<{ kind: string }>>('GET', '/coordination?project=agent-platform-ycs')
+      ).data.map((x) => x.kind);
+    expect(await kinds()).toContain('unanswered_message');
+    await s.call('PATCH', `/tasks/${task.data.id}`, { as: ref(ids.claude), state: 'cancelled' });
+    expect(await kinds()).not.toContain('unanswered_message');
   });
 
   it('lets only the requester cancel a review and notifies the reviewer', async () => {
@@ -517,5 +578,64 @@ describe('local-only HTTP surface', () => {
     await until((b) => b.includes('event: message.created'));
     expect(buf).toContain('event: message.created');
     ctrl.abort();
+  });
+});
+
+describe('messaging-only server (managed runs off, 1.7.0)', () => {
+  it('refuses to request, approve, resume or claim runs; messaging, tasks and approvals still work', async () => {
+    s = await startServer(undefined, undefined, { managedRuns: 'off' });
+    const ids = await bootstrap(s);
+    const health = await s.call<{ managedRuns: string }>('GET', '/health');
+    expect(health.data.managedRuns).toBe('off');
+    const t = await s.call<{ id: string }>('POST', '/tasks', {
+      project: 'agent-platform-ycs',
+      as: ref(ids.human),
+      title: 'Messaging pilot task',
+      assignee: ref(ids.claude),
+    });
+    expect(t.status).toBe(201);
+    const run = await s.call('POST', '/runs', {
+      as: ref(ids.human),
+      taskId: t.data.id,
+      agent: ref(ids.claude),
+    });
+    expect(run.status).toBe(403);
+    expect(run.error?.message).toMatch(/managed runs are disabled/);
+    const claim = await s.call('POST', '/runs/claim', { as: ref(ids.claude), workerId: 'w' });
+    expect(claim.status).toBe(403);
+    const msg = await s.call('POST', '/messages', {
+      project: 'agent-platform-ycs',
+      as: ref(ids.human),
+      to: ref(ids.claude),
+      kind: 'chat',
+      subject: 'hello',
+      body: 'messaging works',
+    });
+    expect(msg.status).toBe(201);
+    const approval = await s.call('POST', '/approvals', { as: ids.human, taskId: t.data.id });
+    expect(approval.status).toBe(201);
+  });
+});
+
+describe('CORS preflight', () => {
+  it('offers an allowed origin every method the client uses, and another origin none', async () => {
+    const source = readFileSync(join(__dirname, '../../client/src/index.ts'), 'utf8');
+    const used = new Set(
+      [...source.matchAll(/'(GET|POST|PUT|PATCH|DELETE)',\s*[`']\//g)].map((m) => m[1]!),
+    );
+    expect([...used]).toEqual(expect.arrayContaining(['GET', 'POST', 'PUT', 'PATCH']));
+    s = await startServer();
+    const preflight = (origin: string) =>
+      fetch(`${s.url}/agents/x/autonomy`, {
+        method: 'OPTIONS',
+        headers: { Origin: origin, 'Access-Control-Request-Method': 'PUT' },
+      });
+    const ok = await preflight('http://localhost:3317');
+    expect(ok.status).toBe(204);
+    const offered = ok.headers.get('access-control-allow-methods')!.split(/,\s*/);
+    expect(offered).toEqual(expect.arrayContaining([...used]));
+    const other = await preflight('http://evil.example');
+    expect(other.status).toBe(403);
+    expect(other.headers.get('access-control-allow-methods')).toBeNull();
   });
 });

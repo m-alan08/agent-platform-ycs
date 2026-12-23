@@ -3,6 +3,22 @@
  * the protocol record types. Works in Node >= 18 and browsers (uses global fetch).
  */
 import type {
+  ClaimRunRequest,
+  ClaimRunResponse,
+  CompleteRunRequest,
+  CreateRunRequest,
+  Run,
+  RunActionRequest,
+  RunHeartbeatRequest,
+  RunHeartbeatResponse,
+  RunPolicy,
+  AutonomyPolicy,
+  Objective,
+  ObjectiveDetail,
+  CreateObjectiveRequest,
+  CancelObjectiveRequest,
+  SetAutonomyPolicyRequest,
+  SetRunPolicyRequest,
   AckMessageRequest,
   ActivityEvent,
   ActorRef,
@@ -39,6 +55,7 @@ import type {
   RegisterAgentResponse,
   Repository,
   ReviewDetail,
+  CoordinationSummary,
   ReviewRequest,
   ReviewResult,
   SendMessageRequest,
@@ -47,6 +64,29 @@ import type {
   TaskDetail,
   UpdateTaskRequest,
   UpsertDeveloperRequest,
+  AcceptInviteRequest,
+  AcceptInviteResponse,
+  CreateCredentialResponse,
+  CreateInviteRequest,
+  CreateInviteResponse,
+  CredentialInfo,
+  Me,
+  ProjectAccessEntry,
+  ProjectAccessRequest,
+  ClaimRequest,
+  ClaimResponse,
+  RelatedTask,
+  ReleaseClaimRequest,
+  CoordinateClaimRequest,
+  TransferTaskRequest,
+  ResolveFindingRequest,
+  WorkClaim,
+  AgentUsage,
+  ReportUsageRequest,
+  ReportUsageResponse,
+  SetMemberRequest,
+  TeamMember,
+  TeamOverview,
 } from '@ycs/protocol';
 import { actorKey } from '@ycs/protocol';
 
@@ -77,33 +117,83 @@ const enc = encodeURIComponent;
 export interface ClientOptions {
   baseUrl?: string;
   fetch?: typeof fetch;
+  /** Bearer credential for shared servers (developer `ycs_h_…` or agent `ycs_a_…`). */
+  token?: string;
+  /** Retries for network failures on safe requests (GET, idempotent message sends). Default 2. */
+  retries?: number;
 }
+
+const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
+/** Refuse to send a credential in clear text anywhere but this machine. */
+export function assertSafeTransport(baseUrl: string, token: string | undefined): void {
+  if (!token) return;
+  const u = new URL(baseUrl);
+  if (u.protocol !== 'https:' && !LOOPBACK.has(u.hostname)) {
+    throw new YcsApiError(
+      0,
+      'forbidden',
+      `refusing to send a credential over ${u.protocol}// to ${u.hostname}: shared servers must use https`,
+    );
+  }
+}
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export class YcsClient {
   readonly baseUrl: string;
+  readonly token: string | undefined;
   private readonly f: typeof fetch;
+  private readonly retries: number;
 
   constructor(opts: ClientOptions = {}) {
     this.baseUrl = (opts.baseUrl ?? DEFAULT_API_URL).replace(/\/$/, '');
+    this.token = opts.token;
+    this.retries = opts.retries ?? 2;
     this.f = opts.fetch ?? globalThis.fetch.bind(globalThis);
+    assertSafeTransport(this.baseUrl, this.token);
   }
 
   async request<T>(method: string, path: string, body?: unknown): Promise<T> {
     let res: Response;
-    try {
-      res = await this.f(this.baseUrl + path, {
-        method,
-        headers: body !== undefined ? { 'Content-Type': 'application/json' } : {},
-        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-      });
-    } catch (e) {
-      throw new YcsApiError(
-        0,
-        'network_error',
-        `cannot reach YCS backend at ${this.baseUrl}: ${(e as Error).message}`,
-      );
+    let text: string;
+    // Retrying is safe for reads and for message sends carrying a clientMessageId (deduplicated).
+    const idempotent =
+      method === 'GET' ||
+      (method === 'POST' &&
+        path === '/messages' &&
+        !!(body as { clientMessageId?: string } | undefined)?.clientMessageId);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        res = await this.f(this.baseUrl + path, {
+          method,
+          // The YCS API never redirects. Refusing redirects keeps a bearer token from following
+          // one to another origin, whatever the server or a man-in-the-middle answers.
+          redirect: 'error',
+          headers: {
+            ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+            ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
+          },
+          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        });
+        // A TLS proxy (tailscale serve, caddy) answers 502-504 while the backend restarts.
+        if (idempotent && [502, 503, 504].includes(res.status) && attempt < this.retries) {
+          await sleep(300 * 3 ** attempt);
+          continue;
+        }
+        // Inside the try: the connection can also break while the answer is being read.
+        text = await res.text();
+        break;
+      } catch (e) {
+        if (idempotent && attempt < this.retries) {
+          await sleep(300 * 3 ** attempt);
+          continue;
+        }
+        throw new YcsApiError(
+          0,
+          'network_error',
+          `cannot reach YCS backend at ${this.baseUrl}: ${(e as Error).message}`,
+        );
+      }
     }
-    const text = await res.text();
     let json: { data?: T; error?: { code: ErrorCode; message: string; details?: unknown } } = {};
     try {
       json = text ? JSON.parse(text) : {};
@@ -123,6 +213,24 @@ export class YcsClient {
 
   // system
   health = () => this.request<Health>('GET', '/health');
+  me = () => this.request<Me>('GET', '/me');
+
+  // identity & access (shared servers)
+  createInvite = (body: CreateInviteRequest = {}) =>
+    this.request<CreateInviteResponse>('POST', '/auth/invites', body);
+  acceptInvite = (body: AcceptInviteRequest) =>
+    this.request<AcceptInviteResponse>('POST', '/auth/accept', body);
+  listCredentials = () => this.request<CredentialInfo[]>('GET', '/auth/credentials');
+  createCredential = (label: string) =>
+    this.request<CreateCredentialResponse>('POST', '/auth/credentials', { label });
+  revokeCredential = (id: string) =>
+    this.request<CredentialInfo>('POST', `/auth/credentials/${enc(id)}/revoke`, {});
+  streamTicket = () =>
+    this.request<{ ticket: string; expiresInSeconds: number }>('POST', '/stream/ticket', {});
+  projectAccess = (project: string) =>
+    this.request<ProjectAccessEntry[]>('GET', `/projects/${enc(project)}/access`);
+  setProjectAccess = (project: string, body: ProjectAccessRequest) =>
+    this.request<ProjectAccessEntry[]>('POST', `/projects/${enc(project)}/access`, body);
   overview = (q: { project?: string; provider?: string; developerId?: string } = {}) =>
     this.request<Overview>('GET', `/overview${qs(q)}`);
 
@@ -138,6 +246,15 @@ export class YcsClient {
   listDevelopers = () => this.request<Developer[]>('GET', '/developers');
   upsertDeveloper = (body: UpsertDeveloperRequest) =>
     this.request<Developer>('POST', '/developers', body);
+
+  // roles, team overview and usage (1.10.0)
+  team = () => this.request<TeamOverview>('GET', '/team');
+  listMembers = () => this.request<TeamMember[]>('GET', '/members');
+  setMember = (body: SetMemberRequest) => this.request<TeamMember>('POST', '/members', body);
+  reportUsage = (agentId: string, body: ReportUsageRequest) =>
+    this.request<ReportUsageResponse>('POST', `/agents/${enc(agentId)}/usage`, body);
+  listUsage = (agentId: string) =>
+    this.request<AgentUsage[]>('GET', `/agents/${enc(agentId)}/usage`);
 
   // agents & sessions
   register = (body: RegisterAgentRequest) =>
@@ -206,6 +323,33 @@ export class YcsClient {
   listTasks = (q: { projectId?: string; state?: string; assignee?: string; limit?: number } = {}) =>
     this.request<Task[]>('GET', `/tasks${qs(q)}`);
   getTask = (taskId: string) => this.request<TaskDetail>('GET', `/tasks/${enc(taskId)}`);
+  claimTask = (taskId: string, body: ClaimRequest) =>
+    this.request<ClaimResponse>('POST', `/tasks/${enc(taskId)}/claim`, body);
+  releaseClaim = (taskId: string, body: ReleaseClaimRequest) =>
+    this.request<WorkClaim>('POST', `/tasks/${enc(taskId)}/claim/release`, body);
+  coordinateClaim = (taskId: string, body: CoordinateClaimRequest) =>
+    this.request<WorkClaim>('POST', `/tasks/${enc(taskId)}/claim/coordinate`, body);
+  transferTask = (taskId: string, body: TransferTaskRequest) =>
+    this.request<Task>('POST', `/tasks/${enc(taskId)}/transfer`, body);
+  resolveFinding = (reviewId: string, body: ResolveFindingRequest) =>
+    this.request<ReviewDetail>('POST', `/reviews/${enc(reviewId)}/findings/resolve`, body);
+  listClaims = (project: string, active = true) =>
+    this.request<WorkClaim[]>('GET', `/claims${qs({ project, active: String(active) })}`);
+  relatedTasks = (q: {
+    project: string;
+    title?: string;
+    paths?: string[];
+    excludeTaskId?: string;
+  }) =>
+    this.request<RelatedTask[]>(
+      'GET',
+      `/tasks/related${qs({
+        project: q.project,
+        title: q.title,
+        excludeTaskId: q.excludeTaskId,
+        paths: q.paths?.join(','),
+      })}`,
+    );
   updateTask = (taskId: string, body: UpdateTaskRequest) =>
     this.request<Task>('PATCH', `/tasks/${enc(taskId)}`, body);
   assignTask = (taskId: string, body: AssignTaskRequest) =>
@@ -223,6 +367,42 @@ export class YcsClient {
     this.request<ReviewRequest>('POST', '/reviews', body);
   listReviews = (q: { project?: string; status?: string } = {}) =>
     this.request<ReviewDetail[]>('GET', `/reviews${qs(q)}`);
+  // managed runs (1.5.0)
+  createRun = (body: CreateRunRequest) => this.request<Run>('POST', '/runs', body);
+  listRuns = (q: { project: string; status?: string; agent?: string }) =>
+    this.request<Run[]>('GET', `/runs${qs(q)}`);
+  getRun = (runId: string) => this.request<Run>('GET', `/runs/${enc(runId)}`);
+  approveRun = (runId: string, body: RunActionRequest) =>
+    this.request<Run>('POST', `/runs/${enc(runId)}/approve`, body);
+  cancelRun = (runId: string, body: RunActionRequest) =>
+    this.request<Run>('POST', `/runs/${enc(runId)}/cancel`, body);
+  resumeRun = (runId: string, body: RunActionRequest) =>
+    this.request<Run>('POST', `/runs/${enc(runId)}/resume`, body);
+  claimRun = (body: ClaimRunRequest) => this.request<ClaimRunResponse>('POST', '/runs/claim', body);
+  runHeartbeat = (runId: string, body: RunHeartbeatRequest) =>
+    this.request<RunHeartbeatResponse>('POST', `/runs/${enc(runId)}/heartbeat`, body);
+  completeRun = (runId: string, body: CompleteRunRequest) =>
+    this.request<Run>('POST', `/runs/${enc(runId)}/complete`, body);
+  setRunPolicy = (agentId: string, body: SetRunPolicyRequest) =>
+    this.request<RunPolicy>('POST', `/agents/${enc(agentId)}/run-policy`, body);
+  /** (1.8.0) The owner's standing permission for the implement → review → fix loop. */
+  setAutonomyPolicy = (implementerId: string, body: SetAutonomyPolicyRequest) =>
+    this.request<AutonomyPolicy>('PUT', `/agents/${enc(implementerId)}/autonomy`, body);
+  /** (1.9.0) Objectives: a person's one objective, planned and carried out within limits. */
+  createObjective = (body: CreateObjectiveRequest) =>
+    this.request<Objective>('POST', '/objectives', body);
+  getObjective = (id: string) => this.request<ObjectiveDetail>('GET', `/objectives/${enc(id)}`);
+  listObjectives = (project: string) =>
+    this.request<Objective[]>('GET', `/objectives${qs({ project })}`);
+  cancelObjective = (id: string, body: CancelObjectiveRequest) =>
+    this.request<Objective>('POST', `/objectives/${enc(id)}/cancel`, body);
+  getAutonomyPolicy = (implementerId: string) =>
+    this.request<{ policy: AutonomyPolicy | null }>(
+      'GET',
+      `/agents/${enc(implementerId)}/autonomy`,
+    );
+  summary = (q: { project: string; for?: string; task?: string }) =>
+    this.request<CoordinationSummary>('GET', `/summary${qs(q)}`);
   getReview = (reviewId: string) => this.request<ReviewDetail>('GET', `/reviews/${enc(reviewId)}`);
   submitReviewResult = (reviewId: string, body: SubmitReviewResultRequest) =>
     this.request<ReviewResult>('POST', `/reviews/${enc(reviewId)}/results`, body);
@@ -241,3 +421,8 @@ export class YcsClient {
 }
 
 export * from './session';
+export * from './brief';
+export * from './memory';
+
+export * from './summary';
+export * from './stalls';

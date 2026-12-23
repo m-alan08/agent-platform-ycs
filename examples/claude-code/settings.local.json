@@ -1,11 +1,20 @@
 {
+  "env": {
+    "YCS_PROVIDER": "claude-code",
+    "YCS_PROJECT": "<project-slug>",
+    "YCS_REPOSITORY": "<repository-name>",
+    "YCS_WORKTREE": "/ABSOLUTE/PATH/TO/YOUR/WORKTREE",
+    "YCS_AGENT_NAME": "Claude Code (<role>)",
+    "YCS_DEVELOPER_HANDLE": "<you>",
+    "YCS_API_URL": "http://127.0.0.1:4317/v1"
+  },
   "hooks": {
     "SessionStart": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "node packages/client/bin/ycs.mjs inbox --brief",
+            "command": "node /ABSOLUTE/PATH/TO/agent-platform-ycs/packages/collector/bin/ycs-hook.mjs",
             "timeout": 10
           }
         ]
@@ -16,11 +25,50 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node packages/client/bin/ycs.mjs inbox --brief",
+            "command": "node /ABSOLUTE/PATH/TO/agent-platform-ycs/packages/collector/bin/ycs-hook.mjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node /ABSOLUTE/PATH/TO/agent-platform-ycs/packages/collector/bin/ycs-hook.mjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node /ABSOLUTE/PATH/TO/agent-platform-ycs/packages/collector/bin/ycs-hook.mjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "matcher": "rate_limit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node /ABSOLUTE/PATH/TO/agent-platform-ycs/packages/collector/bin/ycs-hook.mjs",
             "timeout": 10
           }
         ]
       }
     ]
+  },
+  "statusLine": {
+    "type": "command",
+    "command": "node /ABSOLUTE/PATH/TO/agent-platform-ycs/packages/collector/bin/ycs-statusline.mjs"
   }
 }

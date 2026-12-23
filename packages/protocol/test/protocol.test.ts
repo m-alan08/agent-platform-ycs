@@ -88,10 +88,12 @@ describe('contracts', () => {
     } as const;
     expect(isVerifiable(base)).toBe(false);
     expect(isVerifiable({ ...base, independentReview: 'approve' })).toBe(false);
+    // (1.7.0) Review and tests inform a person's decision; they never replace it.
     expect(
       isVerifiable({ ...base, independentReview: 'approve', latestObservedTest: 'passed' }),
-    ).toBe(true);
+    ).toBe(false);
     expect(isVerifiable({ ...base, humanApproved: true })).toBe(true);
+    expect(isVerifiable({ ...base, humanApproved: true, approvalOutdated: true })).toBe(false);
   });
 
   it('derives connection state from heartbeat age', () => {
@@ -104,5 +106,54 @@ describe('contracts', () => {
     expect(connectionStateFor(new Date(now).toISOString(), new Date(now).toISOString(), now)).toBe(
       'ended',
     );
+  });
+});
+
+describe('redaction boundaries (1.7.1, Codex findings 0 and 2)', () => {
+  const agent = `ycs_a_${'Q'.repeat(43)}`;
+  const human = `ycs_h_${'H'.repeat(43)}`;
+  const invite = `ycs_inv_${'Z'.repeat(32)}`;
+  const gh = `ghp_${'G'.repeat(36)}`;
+  const aws = `AKIA${'A'.repeat(16)}`;
+  const leaks = (s: string) => /Q{8}|H{8}|Z{8}|G{8}|AKIAA/.test(s);
+
+  it('redacts credentials attached to labels, punctuation or other tokens on either side', () => {
+    for (const tok of [agent, human, invite, gh, aws])
+      for (const around of [
+        (t: string) => `LABEL_${t}`,
+        (t: string) => `${t}_suffix`,
+        (t: string) => `x=${t};`,
+        (t: string) => `"token":"${t}"`,
+        (t: string) => `\\n${t}`,
+        (t: string) => `[${t}]`,
+      ]) {
+        const text = around(tok);
+        expect(findSecrets(text).length, text).toBeGreaterThan(0);
+        expect(leaks(redactSecrets(text).text), text).toBe(false);
+      }
+  });
+
+  it('redacts inside structured output (JSON as stored)', async () => {
+    const { redactDeep } = await import('../src');
+    const doc = redactDeep({ out: { lines: [`TOKEN_${agent}`, { k: `${invite}_x` }] } });
+    expect(leaks(JSON.stringify(doc))).toBe(false);
+  });
+
+  it('never exceeds the limit, and leaves no fragment at a cut, for any cut position', async () => {
+    const { redactedTail, redactedHead } = await import('../src');
+    // Codex's reproduction: a 33-character word, a space and 7998 letters.
+    const repro = `${'w'.repeat(33)} ${'l'.repeat(7998)}`;
+    expect(redactedTail(repro, 8000).length).toBeLessThanOrEqual(8000);
+    for (let pad = 0; pad < 120; pad += 7) {
+      const text = `${'a '.repeat(pad)}LABEL_${agent} ${'b'.repeat(50)} tail_${human}_end ${'c '.repeat(pad)}`;
+      for (const max of [20, 40, 64, 80, 100, 150]) {
+        const t = redactedTail(text, max);
+        const h = redactedHead(text, max);
+        expect(t.length).toBeLessThanOrEqual(max);
+        expect(h.length).toBeLessThanOrEqual(max);
+        expect(leaks(t) || /Q{3,}|H{3,}/.test(t)).toBe(false);
+        expect(leaks(h) || /Q{3,}|H{3,}/.test(h)).toBe(false);
+      }
+    }
   });
 });

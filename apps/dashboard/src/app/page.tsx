@@ -11,20 +11,23 @@ import { api } from '@/lib/api';
 import { cx, relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
+import { mostUrgentFirst } from '@/lib/signals';
 
 function Stat({
   label,
   value,
   tone,
   href,
+  title,
 }: {
   label: string;
   value: number | string;
   tone?: 'bad' | 'warn';
   href: string;
+  title?: string;
 }) {
   return (
-    <Link href={href} className="group flex-1 px-5 py-3.5 hover:bg-raised/50">
+    <Link href={href} title={title} className="group flex-1 px-5 py-3.5 hover:bg-raised/50">
       <div className="text-2xs font-medium tracking-wide text-faint uppercase">{label}</div>
       <div
         className={cx(
@@ -40,12 +43,14 @@ function Stat({
 }
 
 export default function OverviewPage() {
-  const { projectId } = useIdentity();
-  const [f, setF] = useState<FilterState>({
-    projectId: projectId ?? '',
+  const { projectId, me } = useIdentity();
+  const [rest, setRest] = useState<Omit<FilterState, 'projectId'>>({
     provider: '',
     developerId: '',
   });
+  // The project is the shared preference, which is only known after the first render: a copy in
+  // state would miss it and show every project after a reload.
+  const f: FilterState = { ...rest, projectId: projectId ?? '' };
   const key = `overview:${f.projectId}:${f.provider}:${f.developerId}`;
   const ov = useResource(key, () =>
     api.overview({
@@ -55,8 +60,25 @@ export default function OverviewPage() {
     }),
   );
   const d = ov.data;
-  const needs = d?.signals.filter((s) => s.severity !== 'info') ?? [];
-  const info = d?.signals.filter((s) => s.severity === 'info') ?? [];
+  const [mine, setMine] = useState(false);
+  const projects = useResource('projects', () => api.listProjects());
+  const summaryProject = f.projectId || projects.data?.[0]?.id || null;
+  const sum = useResource(
+    summaryProject ? `summary:${summaryProject}:${mine && me ? me.id : ''}` : null,
+    () =>
+      api.summary({
+        project: summaryProject!,
+        ...(mine && me ? { for: `human:${me.id}` } : {}),
+      }),
+  );
+  // Most urgent first: severity, then how directly the item blocks someone.
+  const sorted = mostUrgentFirst(d?.signals ?? []);
+  const needs = sorted.filter((s) => s.severity !== 'info');
+  const info = sorted.filter((s) => s.severity === 'info');
+  const confirmed = sorted.filter((s) => s.kind === 'scope_conflict').length;
+  const potential = sorted.filter(
+    (s) => s.kind === 'scope_overlap' || s.kind === 'file_overlap',
+  ).length;
 
   return (
     <>
@@ -64,7 +86,7 @@ export default function OverviewPage() {
         title="Overview"
         description="What needs attention across agents, tasks, messages and reviews."
       >
-        <Filters value={f} onChange={setF} />
+        <Filters value={f} onChange={setRest} />
       </PageHeader>
       <ErrorNote error={ov.error} />
       {d && (
@@ -76,12 +98,25 @@ export default function OverviewPage() {
               href="/agents"
             />
             <Stat label="Active tasks" value={d.counts.tasksActive} href="/tasks" />
-            <Stat label="Blocked" value={d.counts.tasksBlocked} tone="bad" href="/tasks" />
+            <Stat
+              label="Blocked"
+              value={sorted.filter((s) => s.kind === 'blocked_by_dependency').length}
+              title="Tasks marked blocked or waiting on unfinished dependencies"
+              tone="bad"
+              href="/tasks"
+            />
             <Stat
               label="Pending messages"
               value={d.counts.messagesPending}
               tone="warn"
               href="/messages"
+            />
+            <Stat
+              label="Overlaps"
+              value={confirmed || potential ? `${confirmed} / ${potential}` : 0}
+              title="Confirmed conflicts (observed edits inside another owner's claim) / potential overlaps (declared scopes or edited files intersect)"
+              tone={confirmed ? 'bad' : 'warn'}
+              href="/"
             />
             <Stat
               label="Pending reviews"
@@ -93,6 +128,57 @@ export default function OverviewPage() {
 
           <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_380px]">
             <div className="min-w-0 space-y-6">
+              <Section title="Who acts next" count={sum.data?.items.length ?? 0}>
+                {me && (
+                  <label className="mb-2 flex items-center gap-2 text-2xs text-faint">
+                    <input
+                      type="checkbox"
+                      checked={mine}
+                      onChange={(e) => setMine(e.target.checked)}
+                    />
+                    Only what I am expected to do
+                  </label>
+                )}
+                <Panel>
+                  {sum.data?.items.length ? (
+                    <ul className="divide-y divide-line">
+                      {sum.data.items.slice(0, 15).map((it) => (
+                        <li key={it.id} className="px-4 py-3 text-[13px]">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={cx(
+                                'text-2xs font-semibold uppercase',
+                                it.severity === 'action'
+                                  ? 'text-bad'
+                                  : it.severity === 'warning'
+                                    ? 'text-warn'
+                                    : 'text-faint',
+                              )}
+                            >
+                              {it.kind.replace(/_/g, ' ')}
+                            </span>
+                            <span className="min-w-0 flex-1 truncate">{it.title}</span>
+                            {it.responsible ? (
+                              <Actor actor={it.responsible} />
+                            ) : (
+                              <span className="text-2xs text-faint">any human</span>
+                            )}
+                          </div>
+                          <p className="mt-1 text-xs text-muted">{it.why}</p>
+                          <p className="mt-1">
+                            <Mono>{it.action}</Mono>
+                          </p>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <Empty title="Nobody is waiting on anybody">
+                      Items appear here with the participant expected to act and the step that
+                      resolves them, derived from records only.
+                    </Empty>
+                  )}
+                </Panel>
+              </Section>
               <Section title="Needs attention" count={needs.length}>
                 <Panel>
                   {needs.length ? (
@@ -103,8 +189,8 @@ export default function OverviewPage() {
                     </ul>
                   ) : (
                     <Empty title="Nothing needs action right now">
-                      Unanswered requests, blockers, stalled assignments and potential file overlaps
-                      appear here.
+                      Confirmed conflicts, blockers, unanswered requests, pending reviews and
+                      potential overlaps appear here, most urgent first.
                     </Empty>
                   )}
                 </Panel>
@@ -153,7 +239,7 @@ export default function OverviewPage() {
                           <div className="flex items-center gap-2">
                             <Actor actor={{ kind: 'agent', id: a.agent.id }} />
                             <span className="flex-1" />
-                            <ConnectionBadge state={a.currentSession?.connection} />
+                            <ConnectionBadge state={a.connection} />
                           </div>
                           <div className="mt-1 flex items-center gap-3 pl-5.5 text-xs text-muted">
                             <span className="truncate">

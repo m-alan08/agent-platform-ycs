@@ -17,7 +17,16 @@ export interface TestServer {
   cleanup: () => void;
 }
 
-export async function startServer(dbPath?: string, now?: () => Date): Promise<TestServer> {
+export async function startServer(
+  dbPath?: string,
+  now?: () => Date,
+  extra: {
+    auth?: 'off' | 'required';
+    publicHosts?: string[];
+    trustProxy?: boolean;
+    managedRuns?: 'on' | 'off';
+  } = {},
+): Promise<TestServer & { app: ReturnType<typeof createApp> }> {
   const dir = dbPath ? null : mkdtempSync(join(tmpdir(), 'ycs-test-'));
   const path = dbPath ?? join(dir!, 'test.sqlite');
   const app = createApp({
@@ -25,11 +34,13 @@ export async function startServer(dbPath?: string, now?: () => Date): Promise<Te
     dataMode: 'live',
     allowedOrigins: ['http://localhost:3317'],
     ...(now ? { now } : {}),
+    ...extra,
   });
   await new Promise<void>((r) => app.server.listen(0, '127.0.0.1', r));
   const port = (app.server.address() as AddressInfo).port;
   const url = `http://127.0.0.1:${port}/v1`;
   return {
+    app,
     url,
     dbPath: path,
     async call(method, p, body, headers = {}) {

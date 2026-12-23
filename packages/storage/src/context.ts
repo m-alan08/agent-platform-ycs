@@ -1,5 +1,6 @@
 import type { ActorRef, ErrorCode, Project, StreamEventType } from '@ycs/protocol';
 import { actorKey } from '@ycs/protocol';
+import { accessibleProjectIds, assertActorInWorkspace } from './auth';
 import type { Db } from './db';
 
 export class AppError extends Error {
@@ -42,14 +43,19 @@ export function resolveProject(ctx: Ctx, slugOrId: string): Project {
     slugOrId,
     slugOrId,
   );
-  if (!row) {
+  const project = row ? (JSON.parse(row.doc) as Project) : null;
+  const shared = accessibleProjectIds(ctx.db); // null in local mode
+  // One answer for "unknown" and "not yours", in the caller's own words: it must not reveal that
+  // another workspace's project exists.
+  if (!project || (shared && !shared.has(project.id)))
     throw new AppError(
       'project_not_allowed',
-      `Project "${slugOrId}" is not registered. Projects are an explicit allowlist: create it first.`,
+      shared
+        ? `Project "${slugOrId}" is not registered or not shared with you. Create it, or ask its owner to run: ycs share --project ${slugOrId} --with <your handle>`
+        : `Project "${slugOrId}" is not registered. Projects are an explicit allowlist: create it first.`,
       404,
     );
-  }
-  return JSON.parse(row.doc) as Project;
+  return project;
 }
 
 /** Verify a referenced actor exists. Returns the actor unchanged. */
@@ -58,6 +64,7 @@ export function assertActor(ctx: Ctx, actor: ActorRef): ActorRef {
   const table = actor.kind === 'agent' ? 'agents' : 'developers';
   if (!ctx.db.get(`SELECT 1 AS x FROM ${table} WHERE id = ?`, actor.id))
     throw notFound(actor.kind, actor.id);
+  assertActorInWorkspace(ctx.db, actor.kind, actor.id); // no-op in local mode
   return actor;
 }
 

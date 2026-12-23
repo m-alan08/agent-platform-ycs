@@ -24,6 +24,12 @@ export const ID_PREFIX = {
   approval: 'apr',
   decision: 'dcn',
   correlation: 'cor',
+  workspace: 'wsp',
+  credential: 'crd',
+  invite: 'inv',
+  claim: 'clm',
+  run: 'run',
+  objective: 'obj',
 } as const;
 export type IdKind = keyof typeof ID_PREFIX;
 
@@ -184,3 +190,15 @@ export const QueryBool = z.preprocess(
 );
 
 export const ListOf = <T extends z.ZodTypeAny>(t: T, max = 200) => z.array(t).max(max);
+
+/**
+ * Acceptance criteria typed as text: one per line (a leading "-", "*", "•" or "1." is dropped);
+ * a single line may also separate criteria with ";". Empty items are dropped. Validation of the
+ * count (20) and length (280) stays with the request schemas.
+ */
+export function parseCriteriaText(text: string): string[] {
+  return text
+    .split(/\r?\n|;/)
+    .map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '').trim())
+    .filter(Boolean);
+}

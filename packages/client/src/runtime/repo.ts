@@ -1,0 +1,822 @@
+/**
+ * Repository-aware runs (protocol 1.6.0). Everything here happens on the owner's machine:
+ *
+ * - The allowlist (~/.config/ycs/repositories.json, per OS account) maps a project repository name
+ *   to a local path, a base branch and the test commands that may run in it. Only a person at a
+ *   terminal edits it (`ycs repo allow`); the backend never learns paths or commands.
+ * - Each implement run gets its own worktree and branch, so the owner's checkout (and any
+ *   uncommitted work in it) is never touched. Review runs get a detached worktree of one commit.
+ * - The worker, not the agent, stages, checks scope, commits (never pushes), runs tests in an OS
+ *   sandbox, and detects merge conflicts with the current base.
+ */
+import { superviseTree } from './process-tree';
+import { spawn } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir, userInfo } from 'node:os';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import type { Run, RunTestResult, RunWorkspaceResult } from '@ycs/protocol';
+import {
+  normalizeClaimPath,
+  protectedMatches,
+  redactSecrets,
+  redactedHead,
+  redactedTail,
+} from '@ycs/protocol';
+import { testCounts } from '../cli-parse';
+import { ExecutorError, baseEnv } from './executor';
+
+export interface AllowedRepository {
+  path: string;
+  baseBranch: string;
+  /** name -> argv (no shell). */
+  tests: Record<string, string[]>;
+  /** Extra absolute paths sandboxed tests may read (e.g. a package store), granted by the owner. */
+  sandboxReadPaths?: string[];
+  addedAt: string;
+  addedBy: string;
+}
+interface AllowlistFile {
+  version: 1;
+  repositories: Record<string, AllowedRepository>;
+}
+
+let allowlistOverride: string | null = null;
+export function setRepoAllowlistFileForTests(path: string | null): void {
+  allowlistOverride = path;
+}
+export function repoAllowlistFile(): string {
+  return allowlistOverride ?? join(userInfo().homedir, '.config', 'ycs', 'repositories.json');
+}
+export function defaultWorktreeRoot(): string {
+  return join(userInfo().homedir, '.local', 'share', 'ycs', 'worktrees');
+}
+
+function readAllowlist(): AllowlistFile {
+  const f = repoAllowlistFile();
+  if (!existsSync(f)) return { version: 1, repositories: {} };
+  const d = JSON.parse(readFileSync(f, 'utf8')) as AllowlistFile;
+  return { version: 1, repositories: d.repositories ?? {} };
+}
+
+/** For using repositories: an unreadable list allows nothing. */
+export function loadAllowlist(): AllowlistFile {
+  try {
+    return readAllowlist();
+  } catch {
+    return { version: 1, repositories: {} };
+  }
+}
+
+/** For changing the list: treating an unreadable one as empty would erase what it holds. */
+function editAllowlist(): AllowlistFile {
+  try {
+    return readAllowlist();
+  } catch (e) {
+    throw new Error(
+      `${repoAllowlistFile()} cannot be read (${(e as Error).message}); fix or remove it first`,
+    );
+  }
+}
+
+function saveAllowlist(d: AllowlistFile) {
+  const f = repoAllowlistFile();
+  mkdirSync(dirname(f), { recursive: true, mode: 0o700 });
+  writeFileSync(f, JSON.stringify(d, null, 2) + '\n', { mode: 0o600 });
+}
+
+const NAME = /^[a-z0-9][a-z0-9._-]{0,39}$/;
+
+/** Human action (the CLI requires an interactive terminal). Validates that the path is a repo root. */
+export async function allowRepository(
+  name: string,
+  path: string,
+  o: { baseBranch?: string; tests?: Record<string, string[]>; sandboxReadPaths?: string[] } = {},
+): Promise<AllowedRepository> {
+  if (!name || name.length > 120) throw new Error('repository name required');
+  if (!isAbsolute(path)) throw new Error('give an absolute path');
+  const real = realpathSync(path);
+  const top = (await git(['rev-parse', '--show-toplevel'], real)).trim();
+  if (realpathSync(top) !== real) throw new Error(`${path} is not the root of a git repository`);
+  for (const [t, argv] of Object.entries(o.tests ?? {})) {
+    if (!NAME.test(t)) throw new Error(`test name "${t}": use a short lowercase name`);
+    if (!argv.length) throw new Error(`test "${t}" has no command`);
+  }
+  const home = userInfo().homedir;
+  for (const r of o.sandboxReadPaths ?? []) {
+    if (!isAbsolute(r)) throw new Error(`--read ${r}: give an absolute path`);
+    if (r === '/' || r === home || home.startsWith(`${r.replace(/\/$/, '')}/`))
+      throw new Error(`--read ${r}: too broad (it would expose your home directory)`);
+  }
+  const baseBranch = o.baseBranch ?? 'main';
+  await git(['rev-parse', '--verify', `${baseBranch}^{commit}`], real);
+  const d = editAllowlist();
+  const entry: AllowedRepository = {
+    path: real,
+    baseBranch,
+    tests: o.tests ?? {},
+    ...(o.sandboxReadPaths?.length ? { sandboxReadPaths: o.sandboxReadPaths } : {}),
+    addedAt: new Date().toISOString(),
+    addedBy: userInfo().username,
+  };
+  d.repositories[name] = entry;
+  saveAllowlist(d);
+  return entry;
+}
+
+export function revokeRepository(name: string): boolean {
+  const d = editAllowlist();
+  if (!d.repositories[name]) return false;
+  delete d.repositories[name];
+  saveAllowlist(d);
+  return true;
+}
+
+export function allowedRepository(name: string): AllowedRepository {
+  const e = loadAllowlist().repositories[name];
+  if (!e)
+    throw new ExecutorError(
+      'forbidden',
+      `repository "${name}" is not on this machine's allowlist (the owner runs: ycs repo allow ${name} <path>)`,
+    );
+  if (!existsSync(e.path))
+    throw new ExecutorError('forbidden', `allowlisted path for "${name}" no longer exists`);
+  return e;
+}
+
+// --- git -----------------------------------------------------------------------------------------
+
+function gitEnv(): NodeJS.ProcessEnv {
+  const env = baseEnv();
+  // Never let an inherited GIT_DIR or index redirect commands to another repository.
+  for (const k of Object.keys(env)) if (/^GIT_/.test(k)) delete env[k];
+  return { ...env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' };
+}
+
+/** Git with repository hooks, external diff and textconv disabled: content under review is untrusted. */
+export function git(
+  args: string[],
+  cwd: string,
+  o: { allowExit?: number[]; timeoutMs?: number } = {},
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      'git',
+      ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...args],
+      {
+        cwd,
+        env: gitEnv(),
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    );
+    let out = '';
+    let err = '';
+    // Decoded as a stream: a character (in a file name, say) may be split across two chunks.
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (d: string) => (out += d));
+    child.stderr.on('data', (d: string) => (err += d));
+    const t = setTimeout(() => child.kill('SIGKILL'), o.timeoutMs ?? 60_000);
+    child.on('error', (e) => {
+      clearTimeout(t);
+      reject(new ExecutorError('unavailable', `git: ${e.message}`));
+    });
+    child.on('close', (code) => {
+      clearTimeout(t);
+      if (code === 0 || o.allowExit?.includes(code ?? -1)) resolve(out);
+      else
+        reject(
+          new ExecutorError('error', `git ${args[0]} failed: ${(err || out).trim().slice(0, 300)}`),
+        );
+    });
+  });
+}
+
+export const runBranch = (run: Pick<Run, 'id'>) => `ycs/${run.id.toLowerCase()}`;
+
+export interface Worktree {
+  dir: string;
+  branch?: string;
+  baseCommit: string;
+  /** The base ref (branch) the run started from. */
+  baseRef: string;
+  reused: boolean;
+}
+
+async function discardCheckout(entry: AllowedRepository, dir: string) {
+  await git(['worktree', 'remove', '--force', dir], entry.path, { allowExit: [128] });
+  rmSync(dir, { recursive: true, force: true });
+  await git(['worktree', 'prune'], entry.path);
+}
+
+/** A new detached checkout at `dir` that holds exactly `commit`; whatever was there is discarded. */
+async function freshCheckout(
+  entry: AllowedRepository,
+  dir: string,
+  commit: string,
+  baseRef: string,
+): Promise<Worktree> {
+  if (existsSync(dir)) await discardCheckout(entry, dir);
+  await git(['worktree', 'add', '--detach', dir, commit], entry.path);
+  const wt = { dir, baseCommit: commit, baseRef, reused: false };
+  await isolateAgentConfig(wt);
+  await assertPristine(wt, commit);
+  return wt;
+}
+
+/** Idempotent: a reclaimed attempt finds and reuses its worktree. */
+export async function provisionWorktree(
+  entry: AllowedRepository,
+  run: Run,
+  root: string,
+): Promise<Worktree> {
+  const ws = run.workspace;
+  if (!ws) throw new ExecutorError('forbidden', 'run has no workspace');
+  const dir = join(root, ws.repository.replace(/[^a-zA-Z0-9._-]/g, '_'), run.id);
+  mkdirSync(dirname(dir), { recursive: true });
+  const baseRef = ws.baseRef ?? entry.baseBranch;
+  if (run.mode === 'review') {
+    const commit = (
+      await git(['rev-parse', '--verify', `${ws.commit}^{commit}`], entry.path)
+    ).trim();
+    // Never reuse a review checkout (1.7.0): whatever a crashed attempt left in it, modified,
+    // staged, untracked or ignored, is discarded with it. Each attempt reviews a fresh tree.
+    return freshCheckout(entry, dir, commit, baseRef);
+  }
+  const branch = runBranch(run);
+  if (existsSync(dir)) {
+    const head = (await git(['rev-parse', '--abbrev-ref', 'HEAD'], dir)).trim();
+    if (head !== branch)
+      throw new ExecutorError('error', `worktree ${dir} is on ${head}, not ${branch}`);
+    const baseCommit = (await git(['merge-base', branch, baseRef], entry.path)).trim();
+    const wt = { dir, branch, baseCommit, baseRef, reused: true };
+    await isolateAgentConfig(wt);
+    return wt;
+  }
+  const exists = await git(
+    ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`],
+    entry.path,
+    {
+      allowExit: [1],
+    },
+  );
+  if (exists.trim()) await git(['worktree', 'add', dir, branch], entry.path);
+  else {
+    await git(['rev-parse', '--verify', `${baseRef}^{commit}`], entry.path);
+    await git(['worktree', 'add', '-b', branch, dir, baseRef], entry.path);
+  }
+  const baseCommit = (await git(['merge-base', branch, baseRef], entry.path)).trim();
+  const wt = { dir, branch, baseCommit, baseRef, reused: !!exists.trim() };
+  await isolateAgentConfig(wt);
+  return wt;
+}
+
+// --- repository instructions and agent configuration ----------------------------------------------
+
+/**
+ * Version of the isolation below. A provider session started under another version (or none) is
+ * never resumed for a repository run.
+ */
+export const INSTRUCTION_ISOLATION = 1;
+/** Files that coding agents read as instructions or configuration, at any depth (case-insensitive). */
+const AGENT_FILES = new Set(
+  ['AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md', 'CLAUDE.local.md', 'GEMINI.md', '.mcp.json'].map(
+    (f) => f.toLowerCase(),
+  ),
+);
+/** Directories of agent settings, hooks, skills, commands and MCP configuration, at any depth. */
+const AGENT_DIRS = new Set(['.claude', '.codex', '.agents', '.gemini', '.cursor']);
+
+/** Is this repository path an agent instruction or configuration file? */
+export function isAgentConfigPath(path: string): boolean {
+  const parts = normalizeClaimPath(path)
+    .split('/')
+    .filter(Boolean)
+    .map((p) => p.toLowerCase());
+  return (
+    parts.some((p, i) => i < parts.length - 1 && AGENT_DIRS.has(p)) ||
+    AGENT_FILES.has(parts.at(-1) ?? '') ||
+    AGENT_DIRS.has(parts.at(-1) ?? '')
+  );
+}
+
+/** Every agent instruction or configuration path present in a worktree (not following links). */
+export function findAgentConfig(dir: string): string[] {
+  const found: string[] = [];
+  const walk = (d: string) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      if (d === dir && e.name === '.git') continue;
+      const full = join(d, e.name);
+      const rel = relative(dir, full).split(sep).join('/');
+      if (isAgentConfigPath(rel)) found.push(rel);
+      else if (e.isDirectory()) walk(full);
+    }
+  };
+  walk(dir);
+  return found.sort();
+}
+
+/**
+ * Repository instructions and agent configuration are untrusted (1.7.0): a repository must not
+ * steer the agent working in it (Codex loads AGENTS.md from its working directory into the
+ * model's context). The worker hides every such file from the run's worktree before the provider
+ * starts: tracked ones are marked skip-worktree in this worktree's own index (so the run never
+ * commits their removal) and deleted from disk. It then fails closed if any remain, or if an
+ * ancestor directory the providers search holds instructions.
+ *
+ * The originals stay in git: a review sees changes to them in the diff, as data.
+ */
+export async function isolateAgentConfig(wt: Worktree): Promise<string[]> {
+  const tracked = (await git(['ls-files', '-z'], wt.dir))
+    .split('\0')
+    .filter((f) => f && isAgentConfigPath(f));
+  for (let i = 0; i < tracked.length; i += 200)
+    await git(['update-index', '--skip-worktree', '--', ...tracked.slice(i, i + 200)], wt.dir);
+  for (const rel of [...tracked, ...findAgentConfig(wt.dir)])
+    rmSync(join(wt.dir, rel), { recursive: true, force: true });
+  const left = findAgentConfig(wt.dir);
+  if (left.length)
+    throw new ExecutorError(
+      'forbidden',
+      `could not hide repository agent instructions from the run (${left.slice(0, 5).join(', ')}); the run was not started`,
+    );
+  // Providers also search ancestor directories of the working directory for instructions. Above
+  // the worktree, up to the home directory, there must be none.
+  const home = userInfo().homedir;
+  for (let d = dirname(realpathSync(wt.dir)); d.startsWith(home + sep); d = dirname(d))
+    for (const f of readdirSync(d))
+      if (AGENT_FILES.has(f.toLowerCase()) && f !== '.mcp.json')
+        throw new ExecutorError(
+          'forbidden',
+          `${join(d, f)} would be read as instructions by the agent in a run worktree below it; move it or choose another --worktree-root`,
+        );
+  return tracked;
+}
+
+/** A review or test checkout is exactly the commit: HEAD matches and nothing is modified, staged, untracked or ignored. */
+export async function assertPristine(wt: Worktree, commit: string): Promise<void> {
+  const head = (await git(['rev-parse', 'HEAD'], wt.dir)).trim();
+  if (head !== commit)
+    throw new ExecutorError(
+      'error',
+      `checkout is at ${head.slice(0, 10)}, not ${commit.slice(0, 10)}`,
+    );
+  const status = await git(
+    ['status', '--porcelain=v1', '--ignored=matching', '--untracked-files=all'],
+    wt.dir,
+  );
+  if (status.trim())
+    throw new ExecutorError(
+      'error',
+      `checkout of ${commit.slice(0, 10)} is not clean: ${status.trim().split('\n').slice(0, 3).join('; ')}`,
+    );
+}
+
+export async function removeWorktree(entry: AllowedRepository, dir: string, force = false) {
+  await git(['worktree', 'remove', ...(force ? ['--force'] : []), dir], entry.path);
+}
+
+/** A file is in scope when it equals a declared file or lies under a declared directory ("dir/"). */
+export function inScope(file: string, scope: readonly string[]): boolean {
+  const f = normalizeClaimPath(file);
+  return scope.some((s) => {
+    const p = normalizeClaimPath(s);
+    return p.endsWith('/') ? f.startsWith(p) : f === p;
+  });
+}
+
+export async function checkoutStatus(repoPath: string): Promise<string> {
+  return git(['status', '--porcelain=v1', '--untracked-files=normal'], repoPath);
+}
+
+const DIFF_MAX = 100_000;
+/** Paths listed in a result (the protocol's bound). Validation always covers every path. */
+const REPORT_MAX_FILES = 500;
+/** Above this many changed paths a run's change is refused outright, in scope or not. */
+export const MAX_CHANGED_FILES = 2000;
+
+/**
+ * Stage everything in the worktree, check the scope, and commit if (and only if) every changed file
+ * is in scope. Safe to repeat: a replay finds the commit already made.
+ */
+export async function captureAndCommit(
+  wt: Worktree,
+  scope: readonly string[],
+  message: string,
+  o: { maxChangedFiles?: number; protectedPaths?: readonly string[] } = {},
+): Promise<Omit<RunWorkspaceResult, 'test' | 'conflicts' | 'mainCheckoutChanged' | 'evidenceIds'>> {
+  // An agent may not plant instructions or configuration for later runs or reviewers (1.7.0):
+  // such paths are never in scope. Checked before staging; nothing is committed.
+  const planted = findAgentConfig(wt.dir);
+  if (planted.length)
+    return {
+      ...(wt.branch ? { branch: wt.branch } : {}),
+      baseCommit: wt.baseCommit,
+      changedFiles: planted.slice(0, REPORT_MAX_FILES),
+      diffStat: '',
+      scopeViolations: planted.slice(0, REPORT_MAX_FILES),
+    };
+  await git(['add', '-A'], wt.dir);
+  // Validate the complete list of staged paths: `git commit` commits all of them, so the scope check
+  // must see all of them. -z keeps unusual file names (quotes, newlines) intact. Only the report is
+  // capped, after validation.
+  const allChanged = (
+    await git(['diff', '--cached', '--name-only', '--no-renames', '-z', wt.baseCommit], wt.dir)
+  )
+    .split('\0')
+    .filter(Boolean);
+  const allViolations = allChanged.filter((f) => !inScope(f, scope) || isAgentConfigPath(f));
+  // (1.8.1) Protected paths are checked on the same complete list, never on the capped report: a
+  // hit anywhere in it means nothing is committed.
+  const protectedHits = o.protectedPaths ? protectedMatches(allChanged, o.protectedPaths) : [];
+  // Fail closed on an unreviewable change set, even when every path is in scope.
+  const changeLimitExceeded = allChanged.length > (o.maxChangedFiles ?? MAX_CHANGED_FILES);
+  const changedFiles = allChanged.slice(0, REPORT_MAX_FILES);
+  const scopeViolations = allViolations.slice(0, REPORT_MAX_FILES);
+  let commit: string | undefined;
+  const head = (await git(['rev-parse', 'HEAD'], wt.dir)).trim();
+  if (allChanged.length && !allViolations.length && !protectedHits.length && !changeLimitExceeded) {
+    const staged =
+      (await git(['diff', '--cached', '--name-only', 'HEAD'], wt.dir)).trim().length > 0;
+    if (staged) await git(['commit', '-q', '--no-verify', '-m', message], wt.dir);
+    commit = (await git(['rev-parse', 'HEAD'], wt.dir)).trim();
+  } else if (head !== wt.baseCommit) commit = head;
+  const target = commit ?? null;
+  const diffArgs = target ? [wt.baseCommit, target] : ['--cached', wt.baseCommit];
+  const diffStat = redactedHead(
+    await git(['diff', '--no-ext-diff', '--no-textconv', '--stat', ...diffArgs], wt.dir),
+    8000,
+  );
+  const full = await git(['diff', '--no-ext-diff', '--no-textconv', ...diffArgs], wt.dir);
+  return {
+    ...(wt.branch ? { branch: wt.branch } : {}),
+    baseCommit: wt.baseCommit,
+    ...(commit ? { commit } : {}),
+    changedFiles,
+    diffStat,
+    // Redacted before the cut, cut on a word boundary (1.7.1): no credential fragment at the end.
+    ...(full ? { diff: redactedHead(full, DIFF_MAX) } : {}),
+    ...(full.length > DIFF_MAX ? { diffTruncated: true } : {}),
+    scopeViolations,
+    ...(allChanged.length > changedFiles.length ? { changedFilesTotal: allChanged.length } : {}),
+    ...(allViolations.length > scopeViolations.length
+      ? { scopeViolationsTotal: allViolations.length }
+      : {}),
+    ...(changeLimitExceeded ? { changeLimitExceeded: true } : {}),
+    ...(o.protectedPaths
+      ? {
+          protectedCheck: {
+            checked: allChanged.length,
+            hits: protectedHits.slice(0, 100),
+            hitsTotal: protectedHits.length,
+          },
+        }
+      : {}),
+  };
+}
+
+/** Would merging the commit into the current tip of the base ref conflict? (git merge-tree) */
+export async function detectConflicts(
+  entry: AllowedRepository,
+  wt: Worktree,
+  commit: string,
+): Promise<RunWorkspaceResult['conflicts']> {
+  const tip = (await git(['rev-parse', `${wt.baseRef}^{commit}`], entry.path)).trim();
+  if (tip === wt.baseCommit) return undefined;
+  const out = await git(
+    // -z: names as they are, not quoted.
+    ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', tip, commit],
+    entry.path,
+    { allowExit: [1] },
+  );
+  const files = out.split('\0').filter(Boolean).slice(1);
+  return files.length ? { tip, files: files.slice(0, 500) } : undefined;
+}
+
+// --- tests ---------------------------------------------------------------------------------------
+
+/** Credential locations a test process may not read, even inside the sandbox. */
+function secretPaths(): string[] {
+  const h = userInfo().homedir;
+  return [
+    '.ssh',
+    '.config',
+    '.codex',
+    '.claude',
+    '.aws',
+    '.gnupg',
+    '.docker',
+    '.kube',
+    '.azure',
+    '.local/share/ycs',
+    'Library/Keychains',
+    'Library/Application Support',
+  ].map((p) => join(h, p));
+}
+const secretFiles = () =>
+  ['.netrc', '.npmrc', '.pypirc', '.git-credentials', '.claude.json'].map((f) =>
+    join(userInfo().homedir, f),
+  );
+
+const q = (p: string) => JSON.stringify(p);
+
+function ancestors(p: string): string[] {
+  const out: string[] = [];
+  for (let d = dirname(p); d !== dirname(d); d = dirname(d)) out.push(d);
+  return out;
+}
+
+/** System locations every test runtime needs to read (binaries, libraries, configuration). */
+const SYSTEM_READ_PATHS = [
+  '/usr',
+  '/bin',
+  '/sbin',
+  '/System',
+  '/Library',
+  '/private/etc',
+  '/etc',
+  '/dev',
+  '/opt/homebrew',
+  '/private/var/db/timezone',
+  '/var/db/timezone',
+  '/private/var/select',
+  '/var/select',
+  '/private/var/db/xcode_select_link',
+];
+
+/**
+ * The install prefix of the test command's executable (e.g. ~/.local/node for
+ * ~/.local/node/bin/node), so a runtime outside the system directories can load its own files.
+ * Refused when it would expose the home directory or the root: then only the binary's own
+ * directory is readable.
+ */
+export function runtimeReadPaths(executable: string, pathEnv = process.env.PATH ?? ''): string[] {
+  let bin = executable;
+  if (!isAbsolute(bin)) {
+    const found = pathEnv
+      .split(':')
+      .filter(Boolean)
+      .map((d) => join(d, executable))
+      .find((c) => existsSync(c));
+    if (!found) return [];
+    bin = found;
+  }
+  let real: string;
+  try {
+    real = realpathSync(bin);
+  } catch {
+    return [];
+  }
+  const binDir = dirname(real);
+  const prefix = dirname(binDir);
+  const home = userInfo().homedir;
+  const tooBroad = (p: string) => p === '/' || p === home || home.startsWith(`${p}/`);
+  if (SYSTEM_READ_PATHS.some((s) => real.startsWith(`${s}/`))) return [];
+  return tooBroad(prefix) ? (tooBroad(binDir) ? [] : [binDir]) : [prefix];
+}
+
+/**
+ * macOS seatbelt profile: no network; writes only to the worktree and a private temp dir; reads
+ * denied by default, allowed only for the worktree, the temp dir, system locations and the given
+ * runtime paths. Credential locations stay denied even when an allowed path contains them.
+ */
+export function sandboxProfile(
+  worktree: string,
+  tmp: string,
+  readPaths: readonly string[] = [],
+): string {
+  const subpaths = (ps: readonly string[]) => ps.map((p) => `(subpath ${q(p)})`).join(' ');
+  return [
+    '(version 1)',
+    '(allow default)',
+    '(deny network*)',
+    '(allow network* (local unix))',
+    '(deny file-write*)',
+    `(allow file-write* (subpath ${q(worktree)}) (subpath ${q(tmp)}) (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/"))`,
+    // Deny by default: a test (or a script it runs) can read nothing outside the allowances below.
+    '(deny file-read*)',
+    '(allow file-read* (literal "/"))',
+    `(allow file-read* ${subpaths([...SYSTEM_READ_PATHS, ...readPaths])})`,
+    // Defense in depth: credential locations stay unreadable even inside an allowed path.
+    `(deny file-read* ${subpaths(secretPaths())} ${secretFiles()
+      .map((f) => `(literal ${q(f)})`)
+      .join(' ')})`,
+    // Last matching rule wins: the worktree and temp dir stay readable even when they lie under a
+    // denied directory (run worktrees live in ~/.local/share/ycs by default; other runs' worktrees
+    // there stay unreadable).
+    `(allow file-read* (subpath ${q(worktree)}) (subpath ${q(tmp)}))`,
+    // Path resolution stats every ancestor directory; allow only their metadata, not their contents.
+    `(allow file-read-metadata ${ancestors(worktree)
+      .concat(ancestors(tmp))
+      .map((a) => `(literal ${q(a)})`)
+      .join(' ')})`,
+  ].join('\n');
+}
+
+const SECRETISH =
+  /(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abpr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/g;
+export const redact = (s: string) => redactSecrets(s.replace(SECRETISH, '[redacted]')).text;
+
+export function parseCounts(out: string): { passed?: number; failed?: number } {
+  const c = testCounts(out);
+  return c ? { passed: c.passed, failed: c.failed } : {};
+}
+
+/**
+ * Test output, held raw and bounded in memory, redacted only once it is complete (1.7.2).
+ *
+ * Redacting a window whose end may hold the first half of a credential masks that half and lets
+ * the second half through when it arrives (Codex's finding on 1.7.1). So nothing here redacts:
+ * each stream's partial line waits until its newline, only whole lines enter the shared window,
+ * and the window is trimmed at a line start. A credential is therefore never split across what is
+ * kept, and the single redaction pass at the end sees it whole. A line longer than the window is
+ * dropped together with everything up to its newline, never kept in part.
+ */
+export class OutputCollector {
+  private out = '';
+  private readonly partial = new Map<string, { text: string; skip: boolean }>();
+  truncated = false;
+
+  constructor(
+    private readonly hi = 64_000,
+    private readonly lo = 32_000,
+  ) {}
+
+  add(stream: string, chunk: string) {
+    let p = this.partial.get(stream);
+    if (!p) this.partial.set(stream, (p = { text: '', skip: false }));
+    let c = chunk;
+    if (p.skip) {
+      const nl = c.indexOf('\n');
+      if (nl < 0) return;
+      c = c.slice(nl + 1);
+      p.skip = false;
+    }
+    p.text += c;
+    const nl = p.text.lastIndexOf('\n');
+    if (nl >= 0) {
+      this.push(p.text.slice(0, nl + 1));
+      p.text = p.text.slice(nl + 1);
+    }
+    if (p.text.length > this.lo) {
+      p.text = '';
+      p.skip = true;
+      this.push('[line truncated]\n');
+    }
+  }
+
+  private push(lines: string) {
+    this.out += lines;
+    if (this.out.length <= this.hi) return;
+    this.truncated = true;
+    const w = this.out.slice(-this.lo);
+    const nl = w.indexOf('\n');
+    this.out = nl >= 0 ? w.slice(nl + 1) : '';
+  }
+
+  /** Everything kept, with each stream's unfinished last line (the process has exited). */
+  text(): string {
+    let rest = '';
+    for (const p of this.partial.values()) if (!p.skip && p.text) rest += `${p.text}\n`;
+    return this.out + rest;
+  }
+}
+
+/** The stored tail: redacted whole, cut safely, labelled when lines were dropped, at most `max`. */
+export function boundedTail(text: string, truncated: boolean, max: number): string {
+  const label = '[truncated]\n';
+  const tail = redactedTail(text, truncated ? max - label.length : max);
+  return truncated && !tail.startsWith('[truncated]') ? label + tail : tail;
+}
+
+/** Tracked files that differ from the tested commit (skip-worktree files excepted). */
+async function modifiedSince(wt: Worktree, commit: string): Promise<string[]> {
+  const out = await git(['diff', '--no-ext-diff', '--name-only', '-z', commit], wt.dir);
+  return out.split('\0').filter(Boolean);
+}
+
+/**
+ * Tests a run's commit in a checkout of its own that holds nothing else, removed afterwards. The
+ * run's worktree may contain files the commit lacks (ignored files, the contents of a nested
+ * repository), and a result that needs them says nothing about the commit.
+ */
+export async function runTestsOnCommit(
+  entry: AllowedRepository,
+  wt: Worktree,
+  commit: string,
+  name: string,
+  argv: string[],
+  o: Parameters<typeof runTests>[3] = {},
+): Promise<RunTestResult> {
+  const dir = `${wt.dir}-test`;
+  try {
+    return await runTests(name, argv, await freshCheckout(entry, dir, commit, wt.baseRef), o);
+  } finally {
+    await discardCheckout(entry, dir);
+  }
+}
+
+/**
+ * Runs the allowlisted test command on the committed worktree. If the command itself changes
+ * tracked files (a repair or code-generation step), what it tested is not the commit: those files
+ * are reported in `modifiedFiles`, and the result says nothing about the commit.
+ */
+export async function runTests(
+  name: string,
+  argv: string[],
+  wt: Worktree,
+  o: { signal?: AbortSignal; timeoutMs?: number; sandbox?: boolean; readPaths?: string[] } = {},
+): Promise<RunTestResult> {
+  // Resolved before the command runs, so that a commit it makes cannot hide what it changed.
+  const tested = (await git(['rev-parse', 'HEAD'], wt.dir)).trim();
+  const tmp = realpathSync(tmpdir());
+  const privateTmp = join(tmp, `ycs-test-${Date.now()}-${process.pid}`);
+  mkdirSync(privateTmp, { recursive: true });
+  const dir = realpathSync(wt.dir);
+  const env = { ...baseEnv(), CI: '1', TMPDIR: privateTmp, NO_COLOR: '1', FORCE_COLOR: '0' };
+  const sandboxAvailable = process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec');
+  const useSandbox = (o.sandbox ?? true) && sandboxAvailable;
+  // Fail closed: without an OS sandbox, agent-written code runs only when the owner said so at a
+  // terminal (`ycs worker --no-sandbox-tests`), never silently.
+  if ((o.sandbox ?? true) && !useSandbox) {
+    rmSync(privateTmp, { recursive: true, force: true });
+    throw new ExecutorError(
+      'forbidden',
+      'no OS sandbox for tests on this machine (macOS sandbox-exec only); tests were not run. The owner can accept unsandboxed tests with `ycs worker --no-sandbox-tests`.',
+    );
+  }
+  const [cmd, args] = useSandbox
+    ? [
+        '/usr/bin/sandbox-exec',
+        [
+          '-p',
+          sandboxProfile(dir, privateTmp, [
+            ...runtimeReadPaths(argv[0]!, (env as NodeJS.ProcessEnv).PATH),
+            ...(o.readPaths ?? []),
+          ]),
+          ...argv,
+        ],
+      ]
+    : [argv[0]!, argv.slice(1)];
+  const started = Date.now();
+  const res = await new Promise<{
+    code: number;
+    out: string;
+    truncated?: boolean;
+    timedOut: boolean;
+  }>((resolve) => {
+    const child = spawn(cmd, args, {
+      cwd: dir,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: true,
+    });
+    const tree = superviseTree(child, 2000);
+    const collected = new OutputCollector();
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (d: string) => collected.add('out', d));
+    child.stderr.on('data', (d: string) => collected.add('err', d));
+    let timedOut = false;
+    const t = setTimeout(
+      () => {
+        timedOut = true;
+        tree.stop();
+      },
+      o.timeoutMs ?? 10 * 60_000,
+    );
+    o.signal?.addEventListener('abort', tree.stop, { once: true });
+    if (o.signal?.aborted) tree.stop();
+    child.on('error', (e) => {
+      clearTimeout(t);
+      resolve({ code: 127, out: `${collected.text()}\n${e.message}`, timedOut });
+    });
+    child.on('close', (code) => {
+      clearTimeout(t);
+      // A command that catches SIGTERM and exits 0 still did not finish in time.
+      if (timedOut && code === 0) code = 124;
+      resolve({ code: code ?? 1, out: collected.text(), truncated: collected.truncated, timedOut });
+    });
+  });
+  rmSync(privateTmp, { recursive: true, force: true });
+  if (o.signal?.aborted) throw new ExecutorError('cancelled', 'cancelled during tests');
+  const modified = await modifiedSince(wt, tested);
+  return {
+    name,
+    command: redact(argv.join(' ')).slice(0, 300),
+    exitCode: res.code,
+    ...(res.timedOut ? { timedOut: true } : {}),
+    ...(modified.length ? { modifiedFiles: modified.slice(0, 100) } : {}),
+    sandboxed: useSandbox,
+    durationMs: Date.now() - started,
+    ...parseCounts(res.out),
+    outputTail: boundedTail(res.out, !!res.truncated, 8000),
+  };
+}

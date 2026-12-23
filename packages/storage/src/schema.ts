@@ -173,4 +173,134 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (agent_id, project_id)
   );
   `,
+  // 2: shared-server identity and access control (protocol 1.2.0). Unused in local mode.
+  `
+  CREATE TABLE workspaces (
+    id TEXT PRIMARY KEY,
+    slug TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE workspace_members (
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+    developer_id TEXT NOT NULL UNIQUE REFERENCES developers(id),
+    role TEXT NOT NULL CHECK (role IN ('owner','member')),
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, developer_id)
+  );
+  ALTER TABLE projects ADD COLUMN workspace_id TEXT REFERENCES workspaces(id);
+  CREATE TABLE project_access (
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    developer_id TEXT NOT NULL REFERENCES developers(id),
+    granted_by TEXT,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (project_id, developer_id)
+  );
+  CREATE TABLE credentials (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('human','agent')),
+    token_hash TEXT NOT NULL UNIQUE,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+    developer_id TEXT NOT NULL REFERENCES developers(id),
+    agent_id TEXT REFERENCES agents(id),
+    label TEXT NOT NULL,
+    project_scope TEXT,
+    created_at TEXT NOT NULL,
+    last_used_at TEXT,
+    revoked_at TEXT
+  );
+  CREATE INDEX credentials_developer ON credentials(developer_id);
+  CREATE TABLE invites (
+    id TEXT PRIMARY KEY,
+    code_hash TEXT NOT NULL UNIQUE,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+    role TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
+    used_by TEXT
+  );
+  `,
+  // 3: work claims (protocol 1.3.0).
+  `
+  CREATE TABLE work_claims (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    task_id TEXT NOT NULL REFERENCES tasks(id),
+    owner TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    doc TEXT NOT NULL
+  );
+  CREATE INDEX work_claims_project_active ON work_claims (project_id, active);
+  CREATE UNIQUE INDEX work_claims_one_active_per_task ON work_claims (task_id) WHERE active = 1;
+  `,
+  // 4: managed runs (protocol 1.5.0).
+  `
+  CREATE TABLE runs (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    task_id TEXT NOT NULL REFERENCES tasks(id),
+    agent_id TEXT NOT NULL REFERENCES agents(id),
+    status TEXT NOT NULL,
+    run_at TEXT NOT NULL,
+    lease_expires_at TEXT,
+    idempotency_key TEXT UNIQUE,
+    created_at TEXT NOT NULL,
+    doc TEXT NOT NULL
+  );
+  CREATE INDEX runs_claimable ON runs (agent_id, status, run_at);
+  CREATE INDEX runs_project ON runs (project_id, created_at);
+  CREATE TABLE run_policies (
+    agent_id TEXT PRIMARY KEY REFERENCES agents(id),
+    doc TEXT NOT NULL
+  );
+  `,
+  // (1.8.0) Standing autonomy policies, one per implementing agent.
+  `
+  CREATE TABLE autonomy_policies (
+    implementer_id TEXT PRIMARY KEY REFERENCES agents(id),
+    reviewer_id TEXT NOT NULL REFERENCES agents(id),
+    doc TEXT NOT NULL
+  );
+  CREATE INDEX autonomy_reviewer ON autonomy_policies (reviewer_id);
+  `,
+  // (1.9.0) Objectives and the tasks they own (the planning task included).
+  `
+  CREATE TABLE objectives (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    status TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    doc TEXT NOT NULL
+  );
+  CREATE INDEX objectives_project ON objectives (project_id, created_at);
+  CREATE TABLE objective_tasks (
+    task_id TEXT PRIMARY KEY REFERENCES tasks(id),
+    objective_id TEXT NOT NULL REFERENCES objectives(id)
+  );
+  `,
+  // (1.10.0) The manager role and who reports to whom (a CHECK cannot be altered, so the table is
+  // rebuilt; nothing references it), and each agent's limit reports, newest last.
+  `
+  CREATE TABLE workspace_members_new (
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+    developer_id TEXT NOT NULL UNIQUE REFERENCES developers(id),
+    role TEXT NOT NULL CHECK (role IN ('owner','manager','member')),
+    created_at TEXT NOT NULL,
+    manager_id TEXT REFERENCES developers(id),
+    PRIMARY KEY (workspace_id, developer_id)
+  );
+  INSERT INTO workspace_members_new (workspace_id, developer_id, role, created_at)
+    SELECT workspace_id, developer_id, role, created_at FROM workspace_members ORDER BY rowid;
+  DROP TABLE workspace_members;
+  ALTER TABLE workspace_members_new RENAME TO workspace_members;
+  CREATE TABLE agent_usage (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent_id TEXT NOT NULL REFERENCES agents(id),
+    doc TEXT NOT NULL
+  );
+  CREATE INDEX agent_usage_agent ON agent_usage (agent_id, seq);
+  `,
 ];

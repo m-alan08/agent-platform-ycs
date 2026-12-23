@@ -1,0 +1,38 @@
+{
+  "description": "YCS session lifecycle and inbox checkpoints (replace the absolute path)",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node /ABSOLUTE/YCS/CHECKOUT/packages/collector/bin/ycs-hook.mjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node /ABSOLUTE/YCS/CHECKOUT/packages/collector/bin/ycs-hook.mjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node /ABSOLUTE/YCS/CHECKOUT/packages/collector/bin/ycs-hook.mjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

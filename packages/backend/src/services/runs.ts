@@ -1,0 +1,945 @@
+/**
+ * Managed runs (protocol 1.5.0): durable, leased, fenced executions of a task by a managed agent.
+ * See docs/runtime.md. SQLite serialises writers, so a claim inside one transaction is atomic.
+ */
+import { workspaceEvidenceProblem } from './evidence';
+import {
+  type Agent,
+  type Handoff,
+  type Message,
+  type Run,
+  type RunErrorKind,
+  type RunPolicy,
+  type RunStatus,
+  type RunWorkspace,
+  type ReviewRequest,
+  type WorkClaim,
+  ClaimRunRequest,
+  CompleteRunRequest,
+  CreateRunRequest,
+  RunActionRequest,
+  RunHeartbeatRequest,
+  SetRunPolicyRequest,
+  actorKey,
+  newId,
+  normalizeClaimPath,
+  overlappingPaths,
+  sameActor,
+  ulid,
+  redactDeep,
+  redactSecrets,
+} from '@ycs/protocol';
+import { assertNoSecrets } from '@ycs/messaging';
+import {
+  type Ctx,
+  AppError,
+  assertActor,
+  doc,
+  docs,
+  forbidden,
+  invalid,
+  iso,
+  notFound,
+  resolveProject,
+  projectScope,
+} from '@ycs/storage';
+import {
+  CANCEL_REQUESTED,
+  autonomyApproves,
+  cancelHold,
+  getAutonomyPolicy,
+  policyWorkspace,
+} from './autonomy';
+import { activeClaimForTask, activeClaims } from './claims';
+import { recordedStamp } from './freshness';
+import { objectiveAllowsRun } from './objectives';
+import { getTaskRecord } from './tasks';
+
+const OPEN: RunStatus[] = ['awaiting_approval', 'queued', 'running', 'paused'];
+
+function repositoryNamed(ctx: Ctx, projectId: string, name: string): { id: string } | undefined {
+  return doc<{ id: string }>(
+    ctx.db.get('SELECT doc FROM repositories WHERE project_id = ? AND name = ?', projectId, name),
+  );
+}
+
+/**
+ * Validate an implement or review workspace and find open work whose declared scope intersects it.
+ * Overlaps are potential conflicts shown to the approver, never locks.
+ */
+function checkWorkspace(
+  ctx: Ctx,
+  mode: 'implement' | 'review',
+  ws: Omit<RunWorkspace, 'overlaps'> | undefined,
+  task: { id: string; projectId: string },
+  agentId: string,
+  claim: WorkClaim | null,
+): RunWorkspace {
+  if (!ws) throw invalid(`${mode} runs need a workspace (repository and scope)`);
+  const repo = repositoryNamed(ctx, task.projectId, ws.repository);
+  if (!repo)
+    throw invalid(
+      `repository "${ws.repository}" is not registered in this project (ycs repo register)`,
+    );
+  if (mode === 'review') {
+    if (!ws.commit || !ws.reviewRequestId)
+      throw invalid('review runs name the commit and the review request they answer');
+    const review = doc<ReviewRequest>(
+      ctx.db.get('SELECT doc FROM reviews WHERE id = ?', ws.reviewRequestId),
+    );
+    if (!review) throw notFound('review', ws.reviewRequestId);
+    if (review.reviewer.kind !== 'agent' || review.reviewer.id !== agentId)
+      throw invalid('a review run executes as the review request’s reviewer');
+    if (review.taskId !== task.id) throw invalid('the review request is about another task');
+    // A review run answers for exactly the code the request names: same repository, same commit.
+    if (!review.commit || review.commit.toLowerCase() !== ws.commit.toLowerCase())
+      throw invalid(
+        `the review request is for commit ${review.commit ?? '(none)'}, not ${ws.commit}: a review run reviews exactly the requested commit`,
+      );
+    // (1.7.0) Pinned or not at all: a full sha and the request's own repository binding.
+    if (!/^[0-9a-f]{40}$/i.test(ws.commit))
+      throw invalid('a review run names the full 40-character commit sha');
+    if (!review.repositoryId)
+      throw invalid(
+        'the review request names no repository; request the review with --repository so the run is bound to it',
+      );
+    if (review.repositoryId !== repo.id)
+      throw invalid('the review request is for another repository');
+    const { scope: _s, test: _t, ...rest } = ws;
+    return rest;
+  }
+  // The declared scope is the request's, or the task's active claim.
+  const scope = [
+    ...new Set((ws.scope?.length ? ws.scope : (claim?.paths ?? [])).map(normalizeClaimPath)),
+  ].sort();
+  if (!scope.length)
+    throw invalid(
+      'declare the implementation scope: --scope <paths> (files, or directories ending in "/"), or claim the task first',
+    );
+  const overlaps: NonNullable<RunWorkspace['overlaps']> = [];
+  for (const c of activeClaims(ctx, task.projectId)) {
+    if (c.taskId === task.id) continue;
+    const paths = overlappingPaths(scope, c.paths);
+    if (paths.length) overlaps.push({ taskId: c.taskId, paths: paths.slice(0, 50) });
+  }
+  for (const other of docs<Run>(
+    ctx.db.all(
+      `SELECT doc FROM runs WHERE project_id = ? AND task_id != ? AND status IN (${OPEN.map(() => '?').join(', ')})`,
+      task.projectId,
+      task.id,
+      ...OPEN,
+    ),
+  )) {
+    if (other.mode !== 'implement' || other.workspace?.repository !== ws.repository) continue;
+    const paths = overlappingPaths(scope, other.workspace.scope ?? []);
+    if (paths.length && !overlaps.some((o) => o.taskId === other.taskId && !o.runId))
+      overlaps.push({ taskId: other.taskId, runId: other.id, paths: paths.slice(0, 50) });
+  }
+  const { commit: _c, reviewRequestId: _r, ...rest } = ws;
+  return { ...rest, scope, ...(overlaps.length ? { overlaps: overlaps.slice(0, 20) } : {}) };
+}
+
+const TERMINAL: RunStatus[] = ['succeeded', 'failed', 'cancelled'];
+/** The protocol's bound on a run's instructions (`LongText`). */
+export const MAX_INSTRUCTIONS = 20_000;
+const BACKOFF_BASE_S = 15;
+const BACKOFF_MAX_S = 30 * 60;
+const DEFAULT_LIMIT_PAUSE_S = 5 * 60;
+
+const leaseLost = () =>
+  new AppError(
+    'conflict',
+    'lease_lost: this worker no longer holds the run lease (it was reclaimed or ended)',
+    409,
+  );
+
+function save(ctx: Ctx, r0: Run, insert = false) {
+  // Defense in depth (1.7.0): nothing that looks like a credential is ever stored with a run, in
+  // its checkpoint, result (diff, test output, review), errors or notes, whatever the worker sent.
+  const { lease, ...rest } = r0;
+  const r: Run = { ...redactDeep(rest), ...(lease ? { lease } : {}) };
+  const cols: [string, string, string | null, string] = [
+    r.status,
+    r.runAt,
+    r.status === 'running' ? (r.lease?.expiresAt ?? null) : null,
+    JSON.stringify(r),
+  ];
+  if (insert)
+    ctx.db.run(
+      'INSERT INTO runs (id, project_id, task_id, agent_id, status, run_at, lease_expires_at, idempotency_key, created_at, doc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      r.id,
+      r.projectId,
+      r.taskId,
+      r.agent.id,
+      cols[0],
+      cols[1],
+      cols[2],
+      r.idempotencyKey ?? null,
+      r.createdAt,
+      cols[3],
+    );
+  else
+    ctx.db.run(
+      'UPDATE runs SET status = ?, run_at = ?, lease_expires_at = ?, doc = ? WHERE id = ?',
+      ...cols,
+      r.id,
+    );
+  ctx.emit('run.updated', r.projectId, r.id);
+}
+
+/**
+ * The time to record on a cancellation, or on the owner's decision to run: now, but always later
+ * than anything in the history of the task's (or agent's) runs, because `cancelHold` compares them
+ * and the wall clock can stand still or be set back. Call it inside the transaction that saves.
+ */
+function decisionStamp(ctx: Ctx, of: { taskId: string } | { agentId: string }): string {
+  const [column, id] = 'taskId' in of ? ['task_id', of.taskId] : ['agent_id', of.agentId];
+  const last = docs<Run>(ctx.db.all(`SELECT doc FROM runs WHERE ${column} = ?`, id))
+    .flatMap((r) => r.history.map((h) => Date.parse(h.at)))
+    .reduce((a, b) => Math.max(a, b), 0);
+  return new Date(Math.max(ctx.now().getTime(), last + 1)).toISOString();
+}
+
+function move(ctx: Ctx, r: Run, to: RunStatus, note?: string, by?: string, at = iso(ctx)): Run {
+  const next: Run = {
+    ...r,
+    status: to,
+    updatedAt: at,
+    history: [
+      ...r.history,
+      {
+        at,
+        from: r.status,
+        to,
+        attempt: r.attempts,
+        ...(note ? { note: note.slice(0, 500) } : {}),
+        ...(by ? { by } : {}),
+      },
+    ].slice(-200),
+  };
+  return next;
+}
+
+/**
+ * Managed runs are off on this server (1.7.1): no worker may continue. Every running run loses its
+ * lease (a capability) and is paused, so heartbeats and results from a worker that claimed it
+ * before are refused, and the work resumes only if a person turns runs on and resumes it.
+ */
+export function suspendLeasedRuns(ctx: Ctx): number {
+  return ctx.db.tx(() => {
+    const running = docs<Run>(ctx.db.all("SELECT doc FROM runs WHERE status = 'running'"));
+    for (const r of running) {
+      const { lease: _lease, cancelRequested, ...rest } = r;
+      // Nobody is left to act on a pending cancellation: it takes effect now, not after a resume.
+      if (cancelRequested) {
+        save(ctx, move(ctx, rest, 'cancelled', 'managed runs disabled; cancel was requested'));
+        continue;
+      }
+      save(
+        ctx,
+        move(
+          ctx,
+          {
+            ...rest,
+            pause: { kind: 'unavailable', reason: 'managed runs are disabled on this server' },
+          },
+          'paused',
+          'managed runs disabled: lease revoked',
+          'system',
+        ),
+      );
+    }
+    return running.length;
+  });
+}
+
+/** Leases are capabilities: only the claim response carries the token. */
+export function publicRun(r: Run): Run {
+  if (!r.lease) return r;
+  const { token: _token, ...lease } = r.lease;
+  return { ...r, lease };
+}
+
+export function getRunRecord(ctx: Ctx, id: string): Run {
+  const r = doc<Run>(ctx.db.get('SELECT doc FROM runs WHERE id = ?', id));
+  if (!r) throw notFound('run', id);
+  return r;
+}
+
+function agentRecord(ctx: Ctx, id: string): Agent {
+  const a = doc<Agent>(ctx.db.get('SELECT doc FROM agents WHERE id = ?', id));
+  if (!a) throw notFound('agent', id);
+  return a;
+}
+
+function policy(ctx: Ctx, agentId: string): RunPolicy | null {
+  return (
+    doc<RunPolicy>(ctx.db.get('SELECT doc FROM run_policies WHERE agent_id = ?', agentId)) ?? null
+  );
+}
+
+const isOwner = (r: Pick<Run, 'ownerId'>, as: { kind: string; id: string }) =>
+  as.kind === 'human' && as.id === r.ownerId;
+
+export function createRun(ctx: Ctx, input: unknown): Run {
+  const req = CreateRunRequest.parse(input);
+  return ctx.db.tx(() => {
+    assertActor(ctx, req.as);
+    const task = getTaskRecord(ctx, req.taskId);
+    resolveProject(ctx, task.projectId);
+    const agent = agentRecord(ctx, req.agent.id);
+    assertActor(ctx, req.agent);
+    if (req.idempotencyKey) {
+      const existing = doc<Run>(
+        ctx.db.get('SELECT doc FROM runs WHERE idempotency_key = ?', req.idempotencyKey),
+      );
+      if (existing) {
+        if (existing.taskId !== task.id || existing.agent.id !== agent.id)
+          throw new AppError('conflict', 'idempotency key already used for a different run', 409);
+        return publicRun(existing); // duplicate submission: nothing new is created
+      }
+    }
+    const mode = req.mode ?? 'task';
+    if (mode === 'review') {
+      // A review reads committed code; the task may already be completed (it is not yet verified).
+      if (['verified', 'cancelled'].includes(task.state)) throw invalid(`task is ${task.state}`);
+    } else {
+      if (['completed', 'verified', 'cancelled'].includes(task.state))
+        throw invalid(`task is ${task.state}`);
+      if (!task.assignee || !sameActor(task.assignee, req.agent))
+        throw invalid(
+          'assign the task to the managed agent first (ycs task assign <id> --to <agent>); a run executes its own task',
+        );
+    }
+    if ((mode === 'task' || mode === 'plan') && req.workspace)
+      throw invalid('a workspace needs mode implement or review');
+    const checked =
+      mode === 'task' || mode === 'plan'
+        ? undefined
+        : checkWorkspace(
+            ctx,
+            mode,
+            req.workspace,
+            task,
+            agent.id,
+            mode === 'implement' ? activeClaimForTask(ctx, task.id) : null,
+          );
+    // (1.8.1) Every implement run of a policy's implementer in its repository carries the policy's
+    // protected paths, however it was requested, so the worker checks them before committing.
+    const ap = mode === 'implement' ? getAutonomyPolicy(ctx, agent.id) : null;
+    const workspace =
+      checked && ap && ap.repository === checked.repository
+        ? {
+            ...checked,
+            protectedPaths: [
+              ...new Set([...ap.protectedPaths, ...(checked.protectedPaths ?? [])]),
+            ].slice(0, 100),
+          }
+        : checked;
+    const instructions =
+      req.instructions ??
+      [
+        `Task: ${task.title}`,
+        task.description ? `\n${task.description}` : '',
+        task.acceptanceCriteria?.length
+          ? `\nAcceptance criteria:\n${task.acceptanceCriteria.map((c, i) => `${i + 1}. ${c}`).join('\n')}`
+          : '',
+      ].join('');
+    assertNoSecrets({ instructions });
+    const now = iso(ctx);
+    // Untrusted requests wait for the owner. The owner, or a requester the owner pre-approved, starts at once.
+    // Repository access is a human decision: the owner requesting it in person, approving it, or
+    // (1.8.0) the owner's standing autonomy policy, which covers only its own agents, repository,
+    // scope and test. Run policies never cover implement or review runs.
+    const byOwner = req.as.kind === 'human' && req.as.id === agent.developerId;
+    // A standing permission does not outlast a cancellation: the owner decides about the next run.
+    const held = byOwner ? null : cancelHold(ctx, task.id);
+    const byAutonomy =
+      !byOwner &&
+      !held &&
+      (mode === 'implement' || mode === 'review') &&
+      autonomyApproves(ctx, task.projectId, agent.id, mode, req.workspace, req.as);
+    const standing = policy(ctx, agent.id);
+    const approved =
+      byOwner ||
+      byAutonomy ||
+      (mode === 'task' &&
+        !!standing?.autoApprove.some((a) => sameActor(a, req.as)) &&
+        // Set after the cancellation, it is the owner's newer decision.
+        (!held || standing.at > held.at));
+    const run: Run = {
+      schemaVersion: 1,
+      id: newId('run'),
+      projectId: task.projectId,
+      taskId: task.id,
+      agent: { kind: 'agent', id: agent.id },
+      ownerId: agent.developerId,
+      requestedBy: req.as,
+      instructions,
+      ...(req.messageId ? { messageId: req.messageId } : {}),
+      ...(mode !== 'task' ? { mode } : {}),
+      ...(workspace ? { workspace } : {}),
+      status: approved ? 'queued' : 'awaiting_approval',
+      attempts: 0,
+      maxAttempts: req.maxAttempts,
+      runAt: now,
+      ...(approved
+        ? {
+            approvedBy: req.as.kind === 'human' ? req.as : { kind: 'human', id: agent.developerId },
+          }
+        : {}),
+      ...(req.idempotencyKey ? { idempotencyKey: req.idempotencyKey } : {}),
+      history: [
+        {
+          at: byOwner ? decisionStamp(ctx, { taskId: task.id }) : now,
+          from: null,
+          to: approved ? 'queued' : 'awaiting_approval',
+          attempt: 0,
+          note: approved
+            ? req.as.kind === 'human' && req.as.id === agent.developerId
+              ? 'requested by the owner'
+              : byAutonomy
+                ? "covered by the owner's autonomy policy"
+                : "pre-approved by the owner's run policy"
+            : `waiting for the owner's approval${held ? ` (run ${held.run} of this task was cancelled)` : ''}`,
+          by: actorKey(req.as),
+        },
+      ],
+      createdAt: now,
+      updatedAt: now,
+    };
+    save(ctx, run, true);
+    return publicRun(run);
+  });
+}
+
+/**
+ * Asked at every claim and heartbeat: may runs of this task go on? Not when the task was cancelled,
+ * nor when its objective ended, is blocked or is overdue. Returns why not, or null.
+ */
+function runStopped(ctx: Ctx, taskId: string): string | null {
+  const t = ctx.db.get<{ state: string }>('SELECT state FROM tasks WHERE id = ?', taskId);
+  if (t?.state === 'cancelled') return 'its task was cancelled';
+  return objectiveAllowsRun(ctx, taskId) ? null : 'its objective is no longer running';
+}
+
+/** Agents that execute delegations through managed runs register with this capability. */
+export const MANAGED_RUNS = 'managed_runs';
+
+/**
+ * A delegation about a task assigned to a managed agent requests a run (still subject to the
+ * owner's approval). One open run per task and agent: further delegations do not add runs.
+ */
+export function requestRunForDelegation(ctx: Ctx, m: Message): Run | null {
+  if (m.kind !== 'delegation' || !m.taskId || m.to?.kind !== 'agent' || m.from.kind === 'system')
+    return null;
+  const agent = doc<Agent>(ctx.db.get('SELECT doc FROM agents WHERE id = ?', m.to.id));
+  if (!agent?.capabilities.includes(MANAGED_RUNS)) return null;
+  const task = getTaskRecord(ctx, m.taskId);
+  if (!task.assignee || !sameActor(task.assignee, m.to)) return null;
+  if (['completed', 'verified', 'cancelled'].includes(task.state)) return null;
+  const open = ctx.db.get(
+    "SELECT 1 AS x FROM runs WHERE task_id = ? AND agent_id = ? AND status IN ('awaiting_approval', 'queued', 'running', 'paused')",
+    task.id,
+    agent.id,
+  );
+  if (open) return null;
+  // (1.8.0) Under an autonomy policy a delegation becomes an implement run in the policy's
+  // workspace. Who may start it without the owner is still decided in createRun.
+  const autonomy = getAutonomyPolicy(ctx, agent.id);
+  return createRun(ctx, {
+    as: m.from,
+    taskId: task.id,
+    agent: { kind: 'agent', id: agent.id },
+    messageId: m.id,
+    ...(autonomy?.enabled && autonomy.projectId === task.projectId
+      ? { mode: 'implement' as const, workspace: policyWorkspace(autonomy) }
+      : {}),
+    idempotencyKey: `delegation:${m.id}`,
+    via: 'delegation',
+  });
+}
+
+/**
+ * (1.10.0) An automatic handoff to a managed agent requests a run on behalf of the agent that ran
+ * out: nobody reads a managed agent's inbox. Same rules as a delegation.
+ */
+export function requestRunForHandoff(ctx: Ctx, h: Handoff): Run | null {
+  if (h.to?.kind !== 'agent' || !agentRecord(ctx, h.to.id).capabilities.includes(MANAGED_RUNS))
+    return null;
+  return createRun(ctx, {
+    as: h.from,
+    taskId: h.taskId,
+    agent: h.to,
+    idempotencyKey: `handoff:${h.id}`,
+    via: 'handoff',
+  });
+}
+
+/**
+ * What a review run is asked to do, within the protocol's bound. The parts of a review request are
+ * each allowed to be long, so together they may not fit. The file list gives way first (the commit
+ * shows it anyway), then the end of the requirements. What was left out is always stated.
+ */
+function reviewInstructions(review: ReviewRequest): string {
+  const head = `Review request ${review.id}${review.branch ? ` (branch ${review.branch})` : ''} at commit ${review.commit}.\n\n`;
+  const criteria = review.acceptanceCriteria?.length
+    ? `\n\nAcceptance criteria:\n${review.acceptanceCriteria.map((c, i) => `${i + 1}. ${c}`).join('\n')}`
+    : '';
+  const cut = `\n[Requirements shortened. The full text is in review request ${review.id}.]`;
+  const room = MAX_INSTRUCTIONS - head.length - criteria.length;
+  const requirements =
+    review.requirements.length <= room
+      ? review.requirements
+      : review.requirements.slice(0, room - cut.length) + cut;
+  const text = head + requirements + criteria;
+  const files = review.changedFiles;
+  if (!files.length) return text;
+  const list = (n: number) =>
+    `\n\nChanged files: ${files.slice(0, n).join(', ')}${n < files.length ? ` and ${files.length - n} more` : ''}`;
+  let shown = files.length;
+  while (shown > 0 && text.length + list(shown).length > MAX_INSTRUCTIONS) shown--;
+  return shown ? text + list(shown) : text;
+}
+
+/**
+ * A review request naming a commit, addressed to a managed reviewer, requests a review run (the
+ * reviewer's owner approves it like any repository access).
+ */
+export function requestRunForReview(ctx: Ctx, review: ReviewRequest): Run | null {
+  if (review.reviewer.kind !== 'agent' || !review.taskId || !review.commit || !review.repositoryId)
+    return null;
+  if (review.requestedBy.kind === 'system') return null;
+  const agent = doc<Agent>(ctx.db.get('SELECT doc FROM agents WHERE id = ?', review.reviewer.id));
+  if (!agent?.capabilities.includes(MANAGED_RUNS)) return null;
+  const repo = doc<{ name: string }>(
+    ctx.db.get('SELECT doc FROM repositories WHERE id = ?', review.repositoryId),
+  );
+  if (!repo) return null;
+  return createRun(ctx, {
+    as: review.requestedBy,
+    taskId: review.taskId,
+    agent: { kind: 'agent', id: agent.id },
+    mode: 'review',
+    workspace: { repository: repo.name, commit: review.commit, reviewRequestId: review.id },
+    instructions: reviewInstructions(review),
+    idempotencyKey: `review:${review.id}`,
+    via: 'review_request',
+  });
+}
+
+export function approveRun(ctx: Ctx, id: string, input: unknown): Run {
+  const req = RunActionRequest.parse(input);
+  return ctx.db.tx(() => {
+    assertActor(ctx, req.as);
+    const r = getRunRecord(ctx, id);
+    if (!isOwner(r, req.as)) throw forbidden("only the managed agent's owner can approve its runs");
+    if (r.status !== 'awaiting_approval') throw invalid(`run is ${r.status}`);
+    const next = {
+      ...move(
+        ctx,
+        r,
+        'queued',
+        req.note ?? 'approved by the owner',
+        actorKey(req.as),
+        decisionStamp(ctx, r),
+      ),
+      approvedBy: req.as,
+      runAt: iso(ctx),
+    };
+    save(ctx, next);
+    return publicRun(next);
+  });
+}
+
+export function cancelRun(ctx: Ctx, id: string, input: unknown): Run {
+  const req = RunActionRequest.parse(input);
+  return ctx.db.tx(() => {
+    assertActor(ctx, req.as);
+    const r = getRunRecord(ctx, id);
+    const allowed =
+      isOwner(r, req.as) || sameActor(r.requestedBy, req.as) || sameActor(r.agent, req.as);
+    if (!allowed) throw forbidden('only the owner, the requester or the agent can cancel a run');
+    if (TERMINAL.includes(r.status)) throw invalid(`run is already ${r.status}`);
+    // A running attempt stops cooperatively: the worker sees the request at its next heartbeat.
+    // Once its lease has lapsed nobody may be there to see it, and the run would stay open (and keep
+    // new runs of the task away) until a worker returns: it ends now. A worker that does return is
+    // refused, like after any lost lease.
+    const live = r.status === 'running' && !!r.lease && r.lease.expiresAt >= iso(ctx);
+    // Who asked, and when, is recorded at once: the worker may still report something else.
+    const at = decisionStamp(ctx, r);
+    const again = r.history.some((h) => h.note?.startsWith(CANCEL_REQUESTED));
+    if (live && r.cancelRequested && again) return publicRun(r); // asked already
+    const next: Run = live
+      ? {
+          ...move(
+            ctx,
+            r,
+            'running',
+            `${CANCEL_REQUESTED}${req.note ? `: ${req.note}` : ''}`,
+            actorKey(req.as),
+            at,
+          ),
+          cancelRequested: true,
+        }
+      : move(ctx, r, 'cancelled', req.note ?? 'cancelled', actorKey(req.as), at);
+    if (!live) {
+      delete next.lease;
+      delete next.cancelRequested;
+    }
+    save(ctx, next);
+    return publicRun(next);
+  });
+}
+
+export function resumeRun(ctx: Ctx, id: string, input: unknown): Run {
+  const req = RunActionRequest.parse(input);
+  return ctx.db.tx(() => {
+    assertActor(ctx, req.as);
+    const r = getRunRecord(ctx, id);
+    if (!isOwner(r, req.as) && !sameActor(r.requestedBy, req.as))
+      throw forbidden('only the owner or the requester can resume a run');
+    if (r.status !== 'paused') throw invalid(`run is ${r.status}`);
+    const next = move(
+      ctx,
+      { ...r, runAt: iso(ctx) },
+      'queued',
+      req.note ?? 'resumed',
+      actorKey(req.as),
+      isOwner(r, req.as) ? decisionStamp(ctx, r) : iso(ctx),
+    );
+    delete next.pause;
+    save(ctx, next);
+    return publicRun(next);
+  });
+}
+
+export function setRunPolicy(ctx: Ctx, agentId: string, input: unknown): RunPolicy {
+  const req = SetRunPolicyRequest.parse(input);
+  return ctx.db.tx(() => {
+    assertActor(ctx, req.as);
+    const agent = agentRecord(ctx, agentId);
+    if (req.as.kind !== 'human' || req.as.id !== agent.developerId)
+      throw forbidden("only the agent's owner can set its run policy");
+    for (const a of req.autoApprove) assertActor(ctx, a);
+    const p: RunPolicy = {
+      agentId,
+      autoApprove: req.autoApprove,
+      setBy: req.as,
+      at: decisionStamp(ctx, { agentId }),
+    };
+    ctx.db.run(
+      'INSERT INTO run_policies (agent_id, doc) VALUES (?, ?) ON CONFLICT(agent_id) DO UPDATE SET doc = excluded.doc',
+      agentId,
+      JSON.stringify(p),
+    );
+    return p;
+  });
+}
+
+/**
+ * Take the oldest runnable run for this agent: queued and due, paused for a usage limit that has
+ * reset, or running with an expired lease (its worker died). Each claim is a new attempt with a new
+ * lease token.
+ *
+ * (1.9.3) A run this claim ends because its worker was lost (a pending cancel, or the last attempt
+ * used up) is added to `ended`, so the caller can run the same follow-up steps as a worker's
+ * result, after this transaction commits.
+ */
+export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run: Run | null } {
+  const req = ClaimRunRequest.parse(input);
+  return ctx.db.tx(() => {
+    assertActor(ctx, req.as);
+    const now = iso(ctx);
+    // Eligibility and access are decided here, before the limit: runs that wait for a person, or
+    // belong to a project outside this credential's scope, must not hide a runnable one. Of the
+    // paused ones, only usage and rate limits with a known reset time resume by themselves.
+    const scope = projectScope(ctx.db);
+    const candidates = docs<Run>(
+      ctx.db.all(
+        `SELECT doc FROM runs WHERE agent_id = ? AND ${scope.sql} AND (
+           (status = 'queued' AND run_at <= ?) OR
+           (status = 'running' AND lease_expires_at < ?) OR
+           (status = 'paused'
+             AND json_extract(doc, '$.pause.kind') IN ('usage_limit', 'rate_limit')
+             AND json_extract(doc, '$.pause.until') <= ?))
+         ORDER BY run_at, created_at LIMIT 50`,
+        req.as.id,
+        ...scope.params,
+        now,
+        now,
+        now,
+      ),
+    );
+    for (let r of candidates) {
+      // (1.9.0) A run of an ended, blocked or overdue objective, or of a cancelled task, is never
+      // started again.
+      const stopped = runStopped(ctx, r.taskId);
+      if (stopped) {
+        const done = move(ctx, r, 'cancelled', stopped, 'system:system');
+        delete done.lease;
+        save(ctx, done);
+        continue;
+      }
+      // Paused with a cancellation pending (stored before that ended the run at once).
+      if (r.cancelRequested && r.status !== 'running') {
+        const done = move(ctx, r, 'cancelled', 'cancel requested');
+        delete done.pause;
+        delete done.cancelRequested;
+        save(ctx, done);
+        ended.push(done.id);
+        continue;
+      }
+      if (r.status === 'running') {
+        r = {
+          ...r,
+          lastError: {
+            kind: 'worker_lost',
+            message: `lease of ${r.lease?.workerId ?? 'a worker'} expired`,
+            at: now,
+          },
+        };
+        if (r.cancelRequested) {
+          const done = move(ctx, r, 'cancelled', 'cancel requested; previous worker lost');
+          delete done.lease;
+          save(ctx, done);
+          ended.push(done.id);
+          continue;
+        }
+        if (r.attempts >= r.maxAttempts) {
+          const failed = move(
+            ctx,
+            r,
+            'failed',
+            `worker lost on the last attempt (${r.attempts}/${r.maxAttempts})`,
+          );
+          delete failed.lease;
+          save(ctx, failed);
+          ended.push(failed.id);
+          continue;
+        }
+      }
+      const expiresAt = new Date(Date.parse(now) + req.leaseSeconds * 1000).toISOString();
+      const claimed: Run = {
+        ...move(
+          ctx,
+          { ...r, attempts: r.attempts + 1 },
+          'running',
+          r.status === 'running'
+            ? 'reclaimed after an expired lease'
+            : `claimed by ${req.workerId}`,
+          req.workerId,
+        ),
+        lease: { workerId: req.workerId, token: ulid(), expiresAt },
+      };
+      delete claimed.pause;
+      save(ctx, claimed);
+      return { run: claimed };
+    }
+    return { run: null };
+  });
+}
+
+function held(ctx: Ctx, id: string, as: { id: string }, token: string): Run {
+  const r = getRunRecord(ctx, id);
+  if (r.agent.id !== as.id) throw forbidden('this run belongs to another agent');
+  // The token alone fences: a reclaim always issues a new one. A holder whose lease lapsed but was
+  // not reclaimed (e.g. the machine slept) may continue instead of redoing the work elsewhere.
+  if (r.status !== 'running' || r.lease?.token !== token) throw leaseLost();
+  return r;
+}
+
+export function heartbeatRun(ctx: Ctx, id: string, input: unknown) {
+  const req = RunHeartbeatRequest.parse(input);
+  return ctx.db.tx(() => {
+    assertActor(ctx, req.as);
+    const r = held(ctx, id, req.as, req.leaseToken);
+    const now = iso(ctx);
+    const expiresAt = new Date(Date.parse(now) + req.leaseSeconds * 1000).toISOString();
+    const next: Run = {
+      ...r,
+      lease: { ...r.lease!, expiresAt },
+      ...(req.checkpoint ? { checkpoint: { ...r.checkpoint, ...req.checkpoint, at: now } } : {}),
+      updatedAt: now,
+    };
+    // (1.9.0) Past its objective's deadline, or once that or its task ended, a running run is asked
+    // to stop.
+    const stopNow = !r.cancelRequested && !!runStopped(ctx, r.taskId);
+    save(ctx, stopNow ? { ...next, cancelRequested: true } : next);
+    return { cancelRequested: !!r.cancelRequested || stopNow, expiresAt };
+  });
+}
+
+export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
+  const req = CompleteRunRequest.parse(input);
+  return ctx.db.tx(() => {
+    assertActor(ctx, req.as);
+    const r = held(ctx, id, req.as, req.leaseToken);
+    const now = iso(ctx);
+    let base: Run = {
+      ...r,
+      ...(req.checkpoint ? { checkpoint: { ...r.checkpoint, ...req.checkpoint, at: now } } : {}),
+      ...(req.result ? { result: { ...r.result, ...req.result } } : {}),
+    };
+    delete base.lease;
+    const errorKind: RunErrorKind = req.errorKind ?? 'error';
+    // Redact before cutting, so the cut cannot leave an unrecognizable credential fragment.
+    const message = redactSecrets(req.message ?? errorKind).text.slice(0, 200);
+    let next: Run;
+    // (1.9.2) A repository implement run's evidence must agree with itself and with the run's own
+    // scope and protected paths; otherwise its success is refused, without retry (fail closed).
+    const evidence =
+      req.outcome === 'succeeded' && r.mode === 'implement' && r.workspace
+        ? base.result?.workspace
+          ? workspaceEvidenceProblem(base.result.workspace, {
+              scope: r.workspace.scope ?? [],
+              ...(r.workspace.protectedPaths ? { protectedPaths: r.workspace.protectedPaths } : {}),
+            })
+          : 'no workspace evidence'
+        : null;
+    if (evidence) {
+      const why = `bad_output: inconsistent workspace evidence: ${evidence}`.slice(0, 200);
+      base = { ...base, lastError: { kind: 'bad_output', message: why, at: now } };
+      next = move(ctx, base, 'failed', why);
+    } else if (req.outcome === 'succeeded') next = move(ctx, base, 'succeeded', req.message);
+    else if (req.outcome === 'cancelled' || r.cancelRequested)
+      next = move(ctx, base, 'cancelled', req.message ?? 'cancelled by request');
+    else {
+      base = { ...base, lastError: { kind: errorKind, message, at: now } };
+      // Limits and missing auth are not the task's fault: the attempt is refunded.
+      const refund = { ...base, attempts: Math.max(0, base.attempts - 1) };
+      if (errorKind === 'rate_limit') {
+        const runAt = new Date(
+          Date.parse(now) + (req.retryAfterSeconds ?? DEFAULT_LIMIT_PAUSE_S) * 1000,
+        ).toISOString();
+        next = move(ctx, { ...refund, runAt }, 'queued', `rate limited; retry at ${runAt}`);
+      } else if (
+        errorKind === 'usage_limit' ||
+        errorKind === 'auth' ||
+        errorKind === 'unavailable'
+      ) {
+        const until =
+          errorKind === 'usage_limit' && req.retryAfterSeconds
+            ? new Date(Date.parse(now) + req.retryAfterSeconds * 1000).toISOString()
+            : undefined;
+        next = move(
+          ctx,
+          { ...refund, pause: { kind: errorKind, reason: message, ...(until ? { until } : {}) } },
+          'paused',
+          `${errorKind}: ${message}`,
+        );
+      } else if (
+        base.attempts < base.maxAttempts &&
+        errorKind !== 'bad_output' &&
+        errorKind !== 'forbidden'
+      ) {
+        const delay = Math.min(BACKOFF_BASE_S * 2 ** (base.attempts - 1), BACKOFF_MAX_S);
+        const runAt = new Date(Date.parse(now) + delay * 1000).toISOString();
+        next = move(
+          ctx,
+          { ...base, runAt },
+          'queued',
+          `${errorKind}: ${message}; retry ${base.attempts + 1}/${base.maxAttempts} in ${delay}s`,
+        );
+      } else next = move(ctx, base, 'failed', `${errorKind}: ${message}`);
+    }
+    delete next.cancelRequested;
+    // A successful implement run is a change to the task: record it in the task's own order.
+    if (next.status === 'succeeded') next.updatedAt = recordedStamp(ctx, next.taskId);
+    save(ctx, next);
+    return publicRun(next);
+  });
+}
+
+export function listRuns(
+  ctx: Ctx,
+  q: { project?: string; status?: string; agent?: string },
+): Run[] {
+  if (!q.project) throw invalid('project is required');
+  const project = resolveProject(ctx, q.project);
+  const where = ['project_id = ?'];
+  const params: string[] = [project.id];
+  if (q.status) {
+    where.push('status = ?');
+    params.push(q.status);
+  }
+  if (q.agent) {
+    where.push('agent_id = ?');
+    params.push(q.agent.replace(/^agent:/, ''));
+  }
+  const all = where.join(' AND ');
+  // The newest, and every unfinished one (it may wait for an approval), however old.
+  return docs<Run>(
+    ctx.db.all(
+      `SELECT doc FROM runs WHERE ${all} AND (status NOT IN ('succeeded', 'failed', 'cancelled') OR rowid IN (
+         SELECT rowid FROM runs WHERE ${all} ORDER BY created_at DESC LIMIT 200))
+       ORDER BY created_at DESC`,
+      ...params,
+      ...params,
+    ),
+  ).map(publicRun);
+}
+
+export function getRun(ctx: Ctx, id: string): Run {
+  return publicRun(getRunRecord(ctx, id));
+}
+
+/**
+ * (1.9.0) Stop every open run of these tasks: queued, paused or awaiting runs are cancelled now,
+ * running ones are asked to stop at their next heartbeat. Used when an objective ends.
+ */
+export function stopRunsForTasks(ctx: Ctx, taskIds: readonly string[], note: string): number {
+  let n = 0;
+  for (const id of taskIds) {
+    const open = docs<Run>(
+      ctx.db.all(
+        `SELECT doc FROM runs WHERE task_id = ? AND status IN (${OPEN.map(() => '?').join(', ')})`,
+        id,
+        ...OPEN,
+      ),
+    );
+    for (const r of open) {
+      const next =
+        r.status === 'running'
+          ? { ...r, cancelRequested: true, updatedAt: iso(ctx) }
+          : move(ctx, r, 'cancelled', note, 'system:system');
+      save(ctx, next);
+      n++;
+    }
+  }
+  return n;
+}
+
+/** Revoke the former assignee's task executions when ownership changes. Review runs belong to
+ * their separate review request and continue across a task transfer. A running lease is removed
+ * immediately so a stale worker cannot heartbeat or submit a result after reassignment. */
+export function revokeTaskRuns(ctx: Ctx, taskId: string, agentId: string, note: string): number {
+  const open = docs<Run>(
+    ctx.db.all(
+      `SELECT doc FROM runs WHERE task_id = ? AND agent_id = ? AND status IN (${OPEN.map(() => '?').join(', ')})`,
+      taskId,
+      agentId,
+      ...OPEN,
+    ),
+  );
+  let count = 0;
+  for (const r of open) {
+    if (r.mode === 'review') continue;
+    const next = move(ctx, r, 'cancelled', note, 'system:system');
+    delete next.lease;
+    delete next.cancelRequested;
+    save(ctx, next);
+    count++;
+  }
+  return count;
+}
+
+/** (1.9.0) Open runs of a task. */
+export const openRunCount = (ctx: Ctx, taskId: string) =>
+  (
+    ctx.db.get(
+      `SELECT COUNT(*) AS n FROM runs WHERE task_id = ? AND status IN (${OPEN.map(() => '?').join(', ')})`,
+      taskId,
+      ...OPEN,
+    ) as { n: number }
+  ).n;

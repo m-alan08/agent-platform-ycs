@@ -11,8 +11,9 @@ import type {
   Message,
   ReviewRequest,
   Task,
+  WorkClaim,
 } from '@ycs/protocol';
-import { actorKey } from '@ycs/protocol';
+import { INACTIVE_OWNER_MS, actorKey, claimCovers, overlappingPaths } from '@ycs/protocol';
 
 export interface CoordinationInput {
   projectId: string;
@@ -27,6 +28,12 @@ export interface CoordinationInput {
   reviews: ReviewRequest[];
   /** agentId -> last time it fetched project context. */
   contextReads: Map<string, string>;
+  /** Active work claims (declared scope). Optional for callers predating protocol 1.3.0. */
+  claims?: WorkClaim[];
+  /** Latest recorded activity per actorKey (1.4.0). Enables inactive-owner signals. */
+  ownerActivity?: Map<string, string>;
+  /** Tasks whose latest approving review is outdated (1.4.0): taskId → reason. */
+  outdatedReviews?: Map<string, { reviewId: string; reason: string }>;
 }
 
 export const THRESHOLDS = {
@@ -52,6 +59,8 @@ function filesOf(e: ActivityEvent): string[] {
   if (e.data.type === 'commit_created') return e.data.files ?? [];
   return [];
 }
+
+const taskState0 = (tasks: Task[], id: string) => tasks.find((t) => t.id === id)?.state;
 
 export function computeSignals(input: CoordinationInput): CoordinationSignal[] {
   const { now, projectId } = input;
@@ -100,9 +109,153 @@ export function computeSignals(input: CoordinationInput): CoordinationSignal[] {
     }
   }
 
+  // 1b. Declared scope. Potential overlap (claims intersect) is kept distinct from a confirmed
+  // conflict (observed edits inside another owner's claim). Neither says the changes are
+  // incompatible, and neither authorizes discarding anyone's work.
+  const claims = input.claims ?? [];
+  const taskTitle = new Map(input.tasks.map((t) => [t.id, t.title]));
+  const ownerName = (c: WorkClaim) =>
+    c.owner.kind === 'agent' ? (agentName.get(c.owner.id) ?? c.owner.id) : c.owner.kind;
+  for (let i = 0; i < claims.length; i++) {
+    for (let j = i + 1; j < claims.length; j++) {
+      const a = claims[i]!;
+      const b = claims[j]!;
+      if (actorKey(a.owner) === actorKey(b.owner)) continue;
+      const paths = overlappingPaths(a.paths, b.paths);
+      if (!paths.length) continue;
+      // Owners recorded how they split this: no repeated warning (observed edits still report).
+      if (
+        a.coordinated?.some((c) => c.taskId === b.taskId) ||
+        b.coordinated?.some((c) => c.taskId === a.taskId)
+      )
+        continue;
+      out.push({
+        id: sigId('scope_overlap', [a.id, b.id]),
+        projectId,
+        kind: 'scope_overlap',
+        severity: 'warning',
+        title: `Potential overlap: ${ownerName(a)} and ${ownerName(b)} claimed the same area`,
+        detail:
+          `Declared scope intersects (nothing has collided yet): "${taskTitle.get(a.taskId) ?? a.taskId}" ` +
+          `and "${taskTitle.get(b.taskId) ?? b.taskId}" both cover ${paths.slice(0, 8).join(', ')}` +
+          `${paths.length > 8 ? ` and ${paths.length - 8} more` : ''}. Agree on ownership or split the work.`,
+        subjects: [
+          { type: 'task', id: a.taskId },
+          { type: 'task', id: b.taskId },
+          ...paths.slice(0, 40).map((f) => ({ type: 'file' as const, id: f })),
+        ],
+        detectedAt: at,
+      });
+    }
+  }
+  for (const c of claims) {
+    if (c.owner.kind !== 'agent') continue;
+    const intruders = new Map<string, Set<string>>(); // agentId -> files
+    for (const e of input.fileEvents) {
+      if (e.agentId === c.owner.id || e.provenance.source !== 'observed') continue;
+      if (Date.parse(e.occurredAt) < Date.parse(c.createdAt)) continue;
+      if (ago(now, e.occurredAt) > THRESHOLDS.overlapWindowMs) continue;
+      for (const f of filesOf(e))
+        if (claimCovers(c.paths, f))
+          intruders.set(e.agentId, (intruders.get(e.agentId) ?? new Set()).add(f));
+    }
+    for (const [agentId, files] of intruders) {
+      const list = [...files].sort();
+      out.push({
+        id: sigId('scope_conflict', [c.id, agentId]),
+        projectId,
+        kind: 'scope_conflict',
+        severity: 'action',
+        title: `Confirmed: ${agentName.get(agentId) ?? agentId} edited ${list.length} file${list.length > 1 ? 's' : ''} inside ${ownerName(c)}'s claimed scope`,
+        detail:
+          `Observed edits (not agent-reported) after "${taskTitle.get(c.taskId) ?? c.taskId}" was claimed: ` +
+          `${list.slice(0, 8).join(', ')}${list.length > 8 ? ` and ${list.length - 8} more` : ''}. ` +
+          'This confirms concurrent changes in a declared area, not that they are incompatible. ' +
+          'Coordinate before merging; do not discard either side.',
+        subjects: [
+          { type: 'task', id: c.taskId },
+          { type: 'agent', id: c.owner.id },
+          { type: 'agent', id: agentId },
+          ...list.slice(0, 40).map((f) => ({ type: 'file' as const, id: f })),
+        ],
+        detectedAt: at,
+      });
+    }
+  }
+  const claimedTasks = new Set(claims.map((c) => c.taskId));
+  for (const t of input.tasks) {
+    if (t.state !== 'in_progress' || claimedTasks.has(t.id) || t.assignee?.kind !== 'agent')
+      continue;
+    out.push({
+      id: sigId('unclaimed_work', [t.id]),
+      projectId,
+      kind: 'unclaimed_work',
+      severity: 'info',
+      title: `"${t.title}" is in progress without declared scope`,
+      detail:
+        'Declaring the files or packages it will change lets others see overlap before it happens: ' +
+        '`ycs task claim <id> --intent "…" --paths a/,b.ts`.',
+      subjects: [{ type: 'task', id: t.id }],
+      detectedAt: at,
+    });
+  }
+
+  // 1c. Owners that hold a claim or in-progress task but show no recorded activity for long.
+  if (input.ownerActivity) {
+    const claimByTask = new Map(claims.map((c) => [c.taskId, c]));
+    for (const t of input.tasks) {
+      const c = claimByTask.get(t.id);
+      if (!c && t.state !== 'in_progress') continue;
+      const owner = c?.owner ?? t.assignee;
+      if (!owner || owner.kind !== 'agent') continue;
+      const seen = input.ownerActivity.get(actorKey(owner)) ?? '';
+      const since = [seen, c?.createdAt ?? '', t.updatedAt].sort().at(-1)!;
+      const idle = ago(now, since);
+      if (idle < INACTIVE_OWNER_MS || liveAgentIds.has(owner.id)) continue;
+      const name = agentName.get(owner.id) ?? owner.id;
+      out.push({
+        id: sigId('inactive_owner', [t.id]),
+        projectId,
+        kind: 'inactive_owner',
+        severity: 'warning',
+        title: `${name} has been inactive for ${fmtAge(idle)} on "${t.title}"`,
+        detail:
+          `${c ? `It still holds the declared scope (${c.paths.slice(0, 4).join(', ')}${c.paths.length > 4 ? ', …' : ''}). ` : ''}` +
+          'This may be a paused session, not abandoned work. Ask the owner first (`ycs task request <id>`); ' +
+          'the owner, the task creator or a human can transfer it (`ycs task transfer <id> --to … --note …`).',
+        subjects: [
+          { type: 'task', id: t.id },
+          { type: 'agent', id: owner.id },
+        ],
+        detectedAt: at,
+      });
+    }
+  }
+  for (const [taskId, o] of input.outdatedReviews ?? []) {
+    const st = taskState0(input.tasks, taskId);
+    if (!st || st === 'cancelled') continue;
+    out.push({
+      id: sigId('outdated_review', [taskId]),
+      projectId,
+      kind: 'outdated_review',
+      severity: 'warning',
+      title: `Approval for "${taskTitle.get(taskId) ?? taskId}" covers older code`,
+      detail: `${o.reason}. The approval does not verify the newer changes: request a re-review of the latest commit.`,
+      subjects: [
+        { type: 'task', id: taskId },
+        { type: 'review', id: o.reviewId },
+      ],
+      detectedAt: at,
+    });
+  }
+
   // 2. Unanswered direct messages that expect an acknowledgment.
+  const taskState = new Map(input.tasks.map((t) => [t.id, t.state]));
   for (const m of input.pendingMessages) {
     if (!m.requiresAck || !m.to) continue;
+    // A message about work that is already closed no longer needs anyone's attention.
+    const st = m.taskId ? taskState.get(m.taskId) : undefined;
+    if (st === 'cancelled' || st === 'completed' || st === 'verified') continue;
     const age = ago(now, m.createdAt);
     if (age < THRESHOLDS.unansweredMs) continue;
     const recipientLive = m.to.kind === 'agent' ? liveAgentIds.has(m.to.id) : true;
@@ -206,8 +359,10 @@ export function computeSignals(input: CoordinationInput): CoordinationSignal[] {
   }
 
   // 6. Live agents that never loaded project context.
+  const gaps = new Set<string>(); // one signal per agent, however many sessions it has open
   for (const s of liveSessions) {
-    if (input.contextReads.has(s.agentId)) continue;
+    if (input.contextReads.has(s.agentId) || gaps.has(s.agentId)) continue;
+    gaps.add(s.agentId);
     out.push({
       id: sigId('context_gap', [s.agentId]),
       projectId,

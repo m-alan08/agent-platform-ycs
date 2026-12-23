@@ -5,7 +5,8 @@ import Link from 'next/link';
 import { use, useState } from 'react';
 import { EventRow, MessageRow } from '@/components/activity';
 import { Actor, OriginBadge, ProviderMark, providerLabel } from '@/components/directory';
-import { MessageThread } from '@/components/messages';
+import { Composer, MessageThread } from '@/components/messages';
+import { NewTask } from '@/components/new-task';
 import { ConnectionBadge, ProvenanceBadge, TaskStateBadge } from '@/components/status';
 import {
   Badge,
@@ -91,68 +92,78 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
                   <div className="flex items-center gap-1.5 font-medium">
                     {a.agent.displayName} <OriginBadge origin={a.agent.origin} />
                   </div>
-                  <ConnectionBadge state={s?.connection} />
+                  <ConnectionBadge state={a.connection} />
                 </div>
               </div>
               <dl className="divide-y divide-line">
                 <KV k="Provider">{providerLabel[a.agent.provider]}</KV>
                 <KV k="Developer">{a.developer.displayName}</KV>
-                <KV k="Session">
-                  {s ? (
-                    <Mono title={s.id}>{s.id}</Mono>
-                  ) : (
-                    <span className="text-faint">none active</span>
-                  )}
-                </KV>
-                <KV k="Status">
-                  {s ? `${s.reportedStatus}${s.statusNote ? ` — ${s.statusNote}` : ''}` : '—'}
-                </KV>
-                <KV k="Current task">
-                  {s?.currentTaskId ? (
-                    <Link href={`/tasks?id=${s.currentTaskId}`}>
-                      <Mono>{s.currentTaskId}</Mono>
-                    </Link>
-                  ) : (
-                    '—'
-                  )}
-                </KV>
-                <KV k="Branch">
-                  <Mono>{s?.branch ?? '—'}</Mono>
-                </KV>
-                <KV k="Worktree">
-                  <Mono>{s?.worktree ?? '—'}</Mono>
-                </KV>
-                <KV k="Machine">{a.agent.machine ?? '—'}</KV>
-                <KV k="Heartbeat">{relTime(s?.lastHeartbeatAt)}</KV>
-                <KV k="Started">{relTime(s?.startedAt)}</KV>
-                <KV k="Pending inbox">
-                  {a.pendingInbox ? (
-                    <Badge tone="warn">{a.pendingInbox} unacknowledged</Badge>
-                  ) : (
-                    '0'
-                  )}
-                </KV>
+                {a.restricted ? (
+                  <KV k="Status">
+                    Not visible to you: only its developer, their manager and owners see its work
+                  </KV>
+                ) : (
+                  <>
+                    <KV k="Session">
+                      {s ? (
+                        <Mono title={s.id}>{s.id}</Mono>
+                      ) : (
+                        <span className="text-faint">none active</span>
+                      )}
+                    </KV>
+                    <KV k="Status">
+                      {s ? `${s.reportedStatus}${s.statusNote ? ` — ${s.statusNote}` : ''}` : '—'}
+                    </KV>
+                    <KV k="Current task">
+                      {s?.currentTaskId ? (
+                        <Link href={`/tasks?id=${s.currentTaskId}`}>
+                          <Mono>{s.currentTaskId}</Mono>
+                        </Link>
+                      ) : (
+                        '—'
+                      )}
+                    </KV>
+                    <KV k="Branch">
+                      <Mono>{s?.branch ?? '—'}</Mono>
+                    </KV>
+                    <KV k="Worktree">
+                      <Mono>{s?.worktree ?? '—'}</Mono>
+                    </KV>
+                    <KV k="Machine">{a.agent.machine ?? '—'}</KV>
+                    <KV k="Heartbeat">{relTime(s?.lastHeartbeatAt)}</KV>
+                    <KV k="Started">{relTime(s?.startedAt)}</KV>
+                    <KV k="Pending inbox">
+                      {a.pendingInbox ? (
+                        <Badge tone="warn">{a.pendingInbox} unacknowledged</Badge>
+                      ) : (
+                        '0'
+                      )}
+                    </KV>
+                  </>
+                )}
                 <KV k="Capabilities">{a.agent.capabilities.join(', ') || '—'}</KV>
               </dl>
             </Panel>
-            <Section title="Files touched" count={a.recentFiles.length}>
-              <Panel className="px-3 py-2">
-                {a.recentFiles.length ? (
-                  <ul className="space-y-1">
-                    {a.recentFiles.map((f) => (
-                      <li key={f}>
-                        <Mono>{f}</Mono>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="py-2 text-xs text-muted">
-                    No file activity reported. File activity requires a collector (Codex C2) or
-                    explicit events.
-                  </p>
-                )}
-              </Panel>
-            </Section>
+            {!a.restricted && (
+              <Section title="Files touched" count={a.recentFiles.length}>
+                <Panel className="px-3 py-2">
+                  {a.recentFiles.length ? (
+                    <ul className="space-y-1">
+                      {a.recentFiles.map((f) => (
+                        <li key={f}>
+                          <Mono>{f}</Mono>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="py-2 text-xs text-muted">
+                      No file activity reported. File activity requires a collector (Codex C2) or
+                      explicit events.
+                    </p>
+                  )}
+                </Panel>
+              </Section>
+            )}
             <Section title="Test outcomes" count={testEvents.length}>
               <Panel>
                 {testEvents.length ? (
@@ -166,20 +177,22 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
                 )}
               </Panel>
             </Section>
-            <Section title="Sessions" count={a.sessions.length}>
-              <Panel>
-                <ul className="divide-y divide-line">
-                  {a.sessions.map((x) => (
-                    <li key={x.id} className="flex items-center gap-2 px-3 py-2 text-xs">
-                      <ConnectionBadge state={x.connection} />
-                      <Mono className="truncate">{x.branch ?? '—'}</Mono>
-                      <span className="flex-1" />
-                      <span className="text-faint">{relTime(x.startedAt)}</span>
-                    </li>
-                  ))}
-                </ul>
-              </Panel>
-            </Section>
+            {!a.restricted && (
+              <Section title="Sessions" count={a.sessions.length}>
+                <Panel>
+                  <ul className="divide-y divide-line">
+                    {a.sessions.map((x) => (
+                      <li key={x.id} className="flex items-center gap-2 px-3 py-2 text-xs">
+                        <ConnectionBadge state={x.connection} />
+                        <Mono className="truncate">{x.branch ?? '—'}</Mono>
+                        <span className="flex-1" />
+                        <span className="text-faint">{relTime(x.startedAt)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </Panel>
+              </Section>
+            )}
           </div>
 
           <Panel className="min-w-0 overflow-hidden">
@@ -240,10 +253,28 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
               ) : (
                 <Empty title="No activity" />
               ))}
+            {tab === 'messages' && s && (
+              <div className="border-b border-line">
+                <Composer
+                  projectId={s.projectId}
+                  defaultTo={`agent:${id}`}
+                  lockRecipient
+                  onSent={() => messages.reload()}
+                />
+              </div>
+            )}
             {tab === 'messages' && (
               <MessageThread
                 messages={messages.data ?? []}
                 emptyText="No messages sent or received by this agent."
+              />
+            )}
+            {tab === 'tasks' && s && (
+              <NewTask
+                projectId={s.projectId}
+                defaultAssignee={`agent:${id}`}
+                lockAssignee
+                onDone={() => tasks.reload()}
               />
             )}
             {tab === 'tasks' &&

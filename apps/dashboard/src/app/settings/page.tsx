@@ -1,10 +1,26 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Button, Input, Label, Mono, PageHeader, Panel, Section, Select } from '@/components/ui';
-import { API_URL, api } from '@/lib/api';
+import {
+  type Connection,
+  DEFAULT_API_URL,
+  api,
+  loadConnection,
+  setConnection,
+  testConnection,
+} from '@/lib/api';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
+
+/** Browser-only connection, read after mount so server and client render the same markup. */
+function useStoredConnection(): Connection {
+  const [c, setC] = useState<Connection>({ apiUrl: DEFAULT_API_URL });
+  useEffect(() => {
+    setC(loadConnection());
+  }, []);
+  return c;
+}
 
 function Code({ children }: { children: string }) {
   return (
@@ -14,11 +30,97 @@ function Code({ children }: { children: string }) {
   );
 }
 
+function ServerConnection() {
+  const current = useStoredConnection();
+  const { session } = useIdentity();
+  const [url, setUrl] = useState('');
+  useEffect(() => {
+    if (current.apiUrl !== DEFAULT_API_URL) setUrl(current.apiUrl);
+  }, [current.apiUrl]);
+  const [token, setToken] = useState('');
+  const [status, setStatus] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const shared = !!current.token;
+  return (
+    <Panel className="space-y-3 p-4 text-[13px]">
+      <p className="text-xs text-muted">
+        {shared ? (
+          <>
+            Connected to a shared team server as <b>@{session?.developer?.handle ?? '…'}</b>
+            {session?.workspace ? ` in workspace ${session.workspace.name}` : ''}
+            {session?.role ? ` (${session.role})` : ''}. Your credential is stored in this browser
+            only and is sent only to this server over https.
+          </>
+        ) : (
+          <>
+            Using the local backend on this machine. To join your team&apos;s shared server, paste
+            its URL and your developer credential (from <Mono>pnpm ycs login</Mono> or{' '}
+            <Mono>pnpm ycs tokens create --label dashboard</Mono>).
+          </>
+        )}
+      </p>
+      <form
+        className="grid gap-2.5 sm:grid-cols-[1fr_1fr_auto]"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          setBusy(true);
+          setStatus(null);
+          try {
+            const c = { apiUrl: url.replace(/\/$/, ''), token: token.trim() };
+            const r = await testConnection(c);
+            if (r.me.auth !== 'required' || !r.me.developer || r.me.agent) {
+              throw new Error('that is not a developer credential on a shared server');
+            }
+            setConnection(c);
+          } catch (err) {
+            setStatus((err as Error).message);
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        <Input
+          aria-label="Server URL"
+          placeholder="https://ycs.<team>.ts.net/v1"
+          value={url}
+          onChange={(e) => setUrl(e.target.value)}
+          required
+        />
+        <Input
+          aria-label="Developer credential"
+          type="password"
+          autoComplete="off"
+          placeholder="ycs_h_…"
+          value={token}
+          onChange={(e) => setToken(e.target.value)}
+          required
+        />
+        <Button type="submit" disabled={busy}>
+          {busy ? 'Checking…' : 'Connect'}
+        </Button>
+      </form>
+      {status && (
+        <p role="alert" className="text-xs text-bad">
+          {status}
+        </p>
+      )}
+      {shared && (
+        <Button variant="ghost" size="sm" onClick={() => setConnection(null)}>
+          Disconnect and use the local backend
+        </Button>
+      )}
+    </Panel>
+  );
+}
+
 export default function SettingsPage() {
-  const { developers, me, setMe } = useIdentity();
+  const { developers, me, setMe, reloadDevelopers, auth } = useIdentity();
+  const conn = useStoredConnection();
   const health = useResource('health', () => api.health());
   const [handle, setHandle] = useState('');
   const [name, setName] = useState('');
+  const [addError, setAddError] = useState<string | null>(null);
+  const shared = auth === 'required';
   return (
     <>
       <PageHeader
@@ -26,58 +128,82 @@ export default function SettingsPage() {
         description="Local workspace settings, provider connection and privacy."
       />
       <div className="max-w-3xl space-y-8 p-6">
-        <Section title="Your identity">
-          <Panel className="space-y-3 p-4">
-            <p className="text-xs text-muted">
-              The dashboard acts as a human developer. v0.1 has no authentication; this choice is
-              stored in this browser only and recorded on everything you send.
-            </p>
-            <div className="grid gap-2.5 sm:grid-cols-[1fr_auto]">
-              <Select
-                aria-label="Identity"
-                value={me?.id ?? ''}
-                onChange={(e) => setMe(e.target.value)}
-              >
-                {developers.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.displayName} (@{d.handle})
-                  </option>
-                ))}
-              </Select>
-            </div>
-            <form
-              className="grid gap-2.5 sm:grid-cols-[1fr_1fr_auto]"
-              onSubmit={async (e) => {
-                e.preventDefault();
-                const d = await api.upsertDeveloper({ handle, displayName: name || handle });
-                setMe(d.id);
-                setHandle('');
-                setName('');
-              }}
-            >
-              <Input
-                aria-label="Handle"
-                placeholder="handle (e.g. sam)"
-                value={handle}
-                onChange={(e) => setHandle(e.target.value)}
-                required
-              />
-              <Input
-                aria-label="Display name"
-                placeholder="Display name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-              />
-              <Button type="submit">Add developer</Button>
-            </form>
-          </Panel>
+        <Section title="Server">
+          <ServerConnection />
         </Section>
+
+        {shared ? (
+          <Section title="Your identity">
+            <Panel className="p-4 text-[13px]">
+              Signed in as <b>{me?.displayName}</b> (@{me?.handle}). On a shared server your
+              identity comes from your credential and cannot be changed here.
+            </Panel>
+          </Section>
+        ) : (
+          <Section title="Your identity">
+            <Panel className="space-y-3 p-4">
+              <p className="text-xs text-muted">
+                The dashboard acts as a human developer. This local server does not check who you
+                are; this choice is stored in this browser only and recorded on everything you send.
+              </p>
+              <div className="grid gap-2.5 sm:grid-cols-[1fr_auto]">
+                <Select
+                  aria-label="Identity"
+                  value={me?.id ?? ''}
+                  onChange={(e) => setMe(e.target.value)}
+                >
+                  {developers.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.displayName} (@{d.handle})
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <form
+                className="grid gap-2.5 sm:grid-cols-[1fr_1fr_auto]"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setAddError(null);
+                  try {
+                    const d = await api.upsertDeveloper({ handle, displayName: name || handle });
+                    setMe(d.id);
+                    reloadDevelopers();
+                    setHandle('');
+                    setName('');
+                  } catch (err) {
+                    setAddError((err as Error).message);
+                  }
+                }}
+              >
+                <Input
+                  aria-label="Handle"
+                  placeholder="handle (e.g. sam)"
+                  value={handle}
+                  onChange={(e) => setHandle(e.target.value)}
+                  required
+                />
+                <Input
+                  aria-label="Display name"
+                  placeholder="Display name"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                />
+                <Button type="submit">Add developer</Button>
+              </form>
+              {addError && (
+                <p role="alert" className="text-xs text-bad">
+                  {addError}
+                </p>
+              )}
+            </Panel>
+          </Section>
+        )}
 
         <Section title="Backend">
           <Panel className="space-y-1 p-4 text-[13px]">
             <div>
               <Label>API</Label>
-              <Mono>{API_URL}</Mono>
+              <Mono>{conn.apiUrl}</Mono>
             </div>
             <div className="pt-2">
               <Label>Data mode</Label>
@@ -85,9 +211,15 @@ export default function SettingsPage() {
               {health.data?.dataMode === 'demo' && ' (seeded sample data, separate database)'}
             </div>
             <div className="pt-2">
-              <Label>Database</Label>
-              <Mono>{health.data?.dbPath ?? '—'}</Mono>
+              <Label>Authentication</Label>
+              {health.data?.auth === 'required' ? 'required (shared server)' : 'off (local only)'}
             </div>
+            {health.data?.dbPath && (
+              <div className="pt-2">
+                <Label>Database</Label>
+                <Mono>{health.data.dbPath}</Mono>
+              </div>
+            )}
           </Panel>
         </Section>
 
@@ -95,8 +227,13 @@ export default function SettingsPage() {
           <Panel className="space-y-4 p-4 text-[13px]">
             <p className="text-muted">
               Any agent with a shell can participate through the CLI. Run inside the agent&apos;s
-              worktree. Identity is saved to <Mono>.ycs/session.json</Mono> (gitignored, ids only).
+              worktree. Identity is saved to <Mono>.ycs/session.json</Mono> (gitignored, mode 0600;
+              on a shared server it also holds the agent&apos;s own revocable credential).
             </p>
+            <div>
+              <Label>Shared server (once per machine)</Label>
+              <Code>{`pnpm ycs login --server https://<host>/v1 --invite <code> --handle <you> --name "<Your Name>"`}</Code>
+            </div>
             <div>
               <Label>Claude Code</Label>
               <Code>{`pnpm ycs register --provider claude-code --key claude-code:<you>:<worktree> \\
@@ -140,10 +277,18 @@ pnpm ycs test --task <id> -- pnpm test   # records an observed test run`}</Code>
               <span className="font-medium">Allowlist:</span> agents can only register into projects
               listed under Projects.
             </p>
-            <p>
-              <span className="font-medium">Local only:</span> the backend binds to 127.0.0.1 and
-              rejects foreign Host/Origin headers. No data leaves this machine.
-            </p>
+            {shared ? (
+              <p>
+                <span className="font-medium">Shared server:</span> what is listed as shared above
+                is stored on <Mono>{conn.apiUrl}</Mono>, where the members of your workspace can see
+                it.
+              </p>
+            ) : (
+              <p>
+                <span className="font-medium">Local only:</span> the backend binds to 127.0.0.1 and
+                rejects foreign Host/Origin headers. No data leaves this machine.
+              </p>
+            )}
           </Panel>
         </Section>
       </div>

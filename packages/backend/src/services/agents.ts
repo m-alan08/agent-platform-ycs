@@ -17,11 +17,16 @@ import {
   type Ctx,
   AppError,
   conflict,
+  currentPrincipal,
+  forbidden,
+  issueCredential,
   doc,
   docs,
   iso,
   notFound,
   resolveProject,
+  projectScope,
+  visibleDeveloperIds,
 } from '@ycs/storage';
 import { upsertDeveloper } from './workspace';
 
@@ -113,6 +118,12 @@ export function registerAgent(ctx: Ctx, input: unknown): RegisterAgentResponse {
     let agent = doc<Agent>(
       ctx.db.get('SELECT doc FROM agents WHERE agent_key = ?', req.agent.agentKey),
     );
+    const principal = currentPrincipal();
+    if (principal?.kind === 'agent' && (!agent || agent.id !== principal.agentId)) {
+      throw forbidden(
+        'an agent credential can only start sessions for its own agent; register new agents with a developer credential',
+      );
+    }
     if (agent) {
       if (agent.developerId !== developer.id) {
         throw conflict(`agentKey "${req.agent.agentKey}" belongs to another developer`);
@@ -213,7 +224,36 @@ export function registerAgent(ctx: Ctx, input: unknown): RegisterAgentResponse {
       lifecycleEvent(ctx, session, 'session_started');
     }
     ctx.emit('agent.registered', project.id, agent.id);
-    return { agent, developer, session: withConnection(ctx, session), project, resumed };
+    // Shared servers: a developer credential registering an agent mints a credential for that
+    // agent, scoped to this project, returned once. The agent then acts only as itself.
+    const credential =
+      principal?.kind === 'human'
+        ? issueCredential(ctx.db, {
+            kind: 'agent',
+            workspaceId: principal.workspaceId,
+            developerId: principal.developerId,
+            agentId: agent.id,
+            label: `${agent.agentKey} @ ${project.slug}`,
+            projectScope: [project.id],
+            nowIso: now,
+          })
+        : undefined;
+    return {
+      agent,
+      developer,
+      session: withConnection(ctx, session),
+      project,
+      resumed,
+      ...(credential
+        ? {
+            credential: {
+              id: credential.credential.id,
+              token: credential.token,
+              projectScope: [project.id],
+            },
+          }
+        : {}),
+    };
   });
 }
 
@@ -259,6 +299,14 @@ export function endSession(ctx: Ctx, sessionId: string): AgentSession {
   });
 }
 
+/** Sessions the caller may see: other people's are withheld on a shared server (1.10.0). */
+export function visibleSessions(ctx: Ctx, query: unknown): AgentSession[] {
+  const visible = visibleDeveloperIds(ctx.db);
+  const all = listSessions(ctx, query);
+  return visible ? all.filter((s) => visible.has(getAgent(ctx, s.agentId).developerId)) : all;
+}
+
+/** For the server's own use (signals, summaries): not narrowed to whom the caller may see. */
 export function listSessions(ctx: Ctx, query: unknown): AgentSession[] {
   const q = SessionQuery.parse(query);
   const where: string[] = [];
@@ -272,33 +320,65 @@ export function listSessions(ctx: Ctx, query: unknown): AgentSession[] {
     params.push(q.agentId);
   }
   if (q.active) where.push('ended_at IS NULL');
+  const scope = projectScope(ctx.db);
+  where.push(scope.sql);
+  params.push(...scope.params);
   return docs<AgentSession>(
     ctx.db.all(
-      `SELECT doc FROM sessions ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY started_at DESC`,
+      `SELECT doc FROM sessions WHERE ${where.join(' AND ')} ORDER BY started_at DESC`,
       ...params,
     ),
   ).map((s) => withConnection(ctx, s));
 }
 
+export const CONNECTION_RANK = { online: 0, stale: 1, offline: 2, ended: 3 } as const;
+
 export function summarizeAgent(ctx: Ctx, agent: Agent, projectId?: string): AgentSummary {
   const developer = doc<Developer>(
     ctx.db.get('SELECT doc FROM developers WHERE id = ?', agent.developerId),
   )!;
-  const sessions = listSessions(ctx, {
-    agentId: agent.id,
-    ...(projectId ? { projectId } : {}),
-  }).slice(0, 10);
-  const currentSession = sessions.find((s) => !s.endedAt) ?? null;
+  const all = listSessions(ctx, { agentId: agent.id, ...(projectId ? { projectId } : {}) });
+  const sessions = all.slice(0, 10);
+  // The best-connected open session, then the newest: one that crashed without ending must not
+  // make an agent look offline while an older session is still working.
+  const currentSession =
+    all
+      .filter((s) => !s.endedAt)
+      .sort((a, b) => CONNECTION_RANK[a.connection] - CONNECTION_RANK[b.connection])[0] ?? null;
+  const connection = currentSession?.connection ?? 'ended';
+  const visible = visibleDeveloperIds(ctx.db);
+  if (visible && !visible.has(agent.developerId)) {
+    // Enough to address a teammate's agent and to see whether it is there; nothing about its work.
+    const { machine: _machine, ...known } = agent;
+    return {
+      agent: known,
+      developer,
+      sessions: [],
+      currentSession: null,
+      pendingInbox: 0,
+      openTasks: 0,
+      lastActivityAt: null,
+      recentFiles: [],
+      latestTest: null,
+      connection,
+      restricted: true,
+    };
+  }
   const actor = { kind: 'agent', id: agent.id } as const;
+  // Everything below is derived from the agent's records, which can span projects.
+  const scope = projectScope(ctx.db);
   const openTasks =
     ctx.db.get<{ n: number }>(
-      "SELECT COUNT(*) AS n FROM tasks WHERE assignee = ? AND state NOT IN ('completed','verified','cancelled')",
+      "SELECT COUNT(*) AS n FROM tasks WHERE assignee = ? AND state NOT IN ('completed','verified','cancelled') AND " +
+        scope.sql,
       `agent:${agent.id}`,
+      ...scope.params,
     )?.n ?? 0;
   const recent = docs<ActivityEvent>(
     ctx.db.all(
-      'SELECT doc FROM events WHERE agent_id = ? ORDER BY occurred_at DESC LIMIT 100',
+      `SELECT doc FROM events WHERE agent_id = ? AND ${scope.sql} ORDER BY occurred_at DESC LIMIT 100`,
       agent.id,
+      ...scope.params,
     ),
   );
   const files: string[] = [];
@@ -329,6 +409,7 @@ export function summarizeAgent(ctx: Ctx, agent: Agent, projectId?: string): Agen
     lastActivityAt,
     recentFiles: files.slice(0, 12),
     latestTest,
+    connection,
   };
 }
 
@@ -336,7 +417,16 @@ export function listAgents(
   ctx: Ctx,
   filter: { projectId?: string; provider?: string } = {},
 ): AgentSummary[] {
-  let agents = docs<Agent>(ctx.db.all('SELECT doc FROM agents ORDER BY rowid'));
+  const principal = currentPrincipal();
+  let agents = principal
+    ? docs<Agent>(
+        ctx.db.all(
+          `SELECT a.doc FROM agents a JOIN workspace_members m ON m.developer_id = a.developer_id
+            WHERE m.workspace_id = ? ORDER BY a.rowid`,
+          principal.workspaceId,
+        ),
+      )
+    : docs<Agent>(ctx.db.all('SELECT doc FROM agents ORDER BY rowid'));
   if (filter.provider) agents = agents.filter((a) => a.provider === filter.provider);
   if (filter.projectId) {
     const inProject = new Set(
@@ -349,13 +439,11 @@ export function listAgents(
     );
     agents = agents.filter((a) => inProject.has(a.id));
   }
-  const rank = { online: 0, stale: 1, offline: 2, ended: 3 } as const;
   return agents
     .map((a) => summarizeAgent(ctx, a, filter.projectId))
     .sort(
       (a, b) =>
-        rank[a.currentSession?.connection ?? 'ended'] -
-          rank[b.currentSession?.connection ?? 'ended'] ||
+        CONNECTION_RANK[a.connection ?? 'ended'] - CONNECTION_RANK[b.connection ?? 'ended'] ||
         a.agent.displayName.localeCompare(b.agent.displayName),
     );
 }

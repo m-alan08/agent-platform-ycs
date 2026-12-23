@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- YCS shared backend (macOS host, e.g. an always-on Mac mini). Copy to
+     ~/Library/LaunchAgents/dev.ycs.backend.plist, replace the placeholders, then:
+     launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.ycs.backend.plist -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>dev.ycs.backend</string>
+  <key>WorkingDirectory</key><string>/Users/YOU/agent-platform-ycs</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/env</string><string>corepack</string><string>pnpm</string>
+    <string>--filter</string><string>@ycs/backend</string><string>start</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin</string>
+    <key>YCS_AUTH</key><string>required</string>
+    <key>YCS_HOST</key><string>127.0.0.1</string>
+    <key>YCS_PORT</key><string>4317</string>
+    <key>YCS_DB</key><string>/Users/YOU/ycs-data/ycs.sqlite</string>
+    <key>YCS_PUBLIC_HOSTS</key><string>MACHINE.TAILNET.ts.net</string>
+    <key>YCS_TRUST_PROXY</key><string>1</string>
+  </dict>
+  <key>KeepAlive</key><true/>
+  <key>RunAtLoad</key><true/>
+  <key>Umask</key><integer>63</integer>
+  <key>StandardOutPath</key><string>/Users/YOU/ycs-data/backend.log</string>
+  <key>StandardErrorPath</key><string>/Users/YOU/ycs-data/backend.log</string>
+</dict>
+</plist>
