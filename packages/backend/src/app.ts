@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { buildSummary } from './services/summary';
 import {
   advanceForTask,
+  afterOwnershipChange as objectiveAfterOwnershipChange,
   afterObjectiveRun,
   cancelObjective,
   createObjective,
@@ -411,19 +412,46 @@ export function createApp(opts: AppOptions) {
   route('POST', '/tasks/:taskId/claim/coordinate', ({ params, body }) =>
     coordinateClaim(ctx, params.taskId!, body),
   );
-  route('POST', '/tasks/:taskId/transfer', ({ params, body }) =>
-    transferTask(ctx, params.taskId!, body),
-  );
+  /**
+   * (1.9.3) A change of owner revokes the former agent's runs. An objective re-evaluates its
+   * tasks then, so it stops visibly ("Needs you") when nothing can continue instead of waiting
+   * for its deadline.
+   */
+  const afterOwnershipChange = (taskId: string) => {
+    if (!runsOn) return;
+    try {
+      objectiveAfterOwnershipChange(ctx, taskId);
+    } catch (e) {
+      if (!(e instanceof AppError)) throw e;
+      console.warn(`[ycs] objective: ${e.message}`);
+    }
+  };
+  route('POST', '/tasks/:taskId/transfer', ({ params, body }) => {
+    const task = transferTask(ctx, params.taskId!, body);
+    afterOwnershipChange(task.id);
+    return task;
+  });
   route('POST', '/tasks/:taskId/claim/release', ({ params, body }) =>
     releaseClaim(ctx, params.taskId!, body),
   );
   route('GET', '/tasks/:taskId', ({ params }) => getTaskDetail(ctx, params.taskId!));
   route('PATCH', '/tasks/:taskId', ({ params, body }) => updateTask(ctx, params.taskId!, body));
-  route('POST', '/tasks/:taskId/assign', ({ params, body }) =>
-    assignTask(ctx, params.taskId!, body),
-  );
+  route('POST', '/tasks/:taskId/assign', ({ params, body }) => {
+    const task = assignTask(ctx, params.taskId!, body);
+    afterOwnershipChange(task.id);
+    return task;
+  });
   // --- handoffs, evidence, reviews, approvals, decisions
-  route('POST', '/handoffs', ({ body }) => createHandoff(ctx, body), 201);
+  route(
+    'POST',
+    '/handoffs',
+    ({ body }) => {
+      const h = createHandoff(ctx, body);
+      if ((body as { reassign?: boolean } | null)?.reassign) afterOwnershipChange(h.taskId);
+      return h;
+    },
+    201,
+  );
   route('GET', '/handoffs', ({ query }) =>
     listHandoffs(ctx, {
       ...(pid(query) ? { projectId: pid(query)! } : {}),
@@ -535,14 +563,45 @@ export function createApp(opts: AppOptions) {
     201,
   );
   route('GET', '/runs', ({ query }) => listRuns(ctx, query));
-  route('POST', '/runs/claim', ({ body }) => (runsAllowed(), claimRun(ctx, body)));
+  route('POST', '/runs/claim', ({ body }) => {
+    runsAllowed();
+    const ended: string[] = [];
+    const claimed = claimRun(ctx, body, ended);
+    // (1.9.3) Runs this claim ended (worker lost with a pending cancel, or on its last attempt)
+    // take the same next steps as a worker's result: the autonomy loop, then the objective. The
+    // claim has committed and its lease must reach the worker, so a failing step is only logged.
+    for (const id of ended)
+      for (const [name, step] of [
+        ['autonomy', afterImplementRun],
+        ['objective', afterObjectiveRun],
+      ] as const)
+        try {
+          step(ctx, getRunRecord(ctx, id));
+        } catch (e) {
+          console.warn(`[ycs] ${name}: ${(e as Error).message}`);
+        }
+    return claimed;
+  });
   route('GET', '/runs/:runId', ({ params }) => getRun(ctx, params.runId!));
   route(
     'POST',
     '/runs/:runId/approve',
     ({ params, body }) => (runsAllowed(), approveRun(ctx, params.runId!, body)),
   );
-  route('POST', '/runs/:runId/cancel', ({ params, body }) => cancelRun(ctx, params.runId!, body));
+  route('POST', '/runs/:runId/cancel', ({ params, body }) => {
+    const run = cancelRun(ctx, params.runId!, body);
+    // (1.9.3) A run that was not running is cancelled now: its objective takes its next step
+    // (start the next ready task, or stop when nothing can continue). A running run only gets a
+    // cancel request; its worker's result reaches the objective through /complete.
+    if (runsOn && run.status === 'cancelled')
+      try {
+        afterObjectiveRun(ctx, getRunRecord(ctx, run.id));
+      } catch (e) {
+        if (!(e instanceof AppError)) throw e;
+        console.warn(`[ycs] objective: ${e.message}`);
+      }
+    return run;
+  });
   route(
     'POST',
     '/runs/:runId/resume',

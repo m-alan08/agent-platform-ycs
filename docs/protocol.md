@@ -103,6 +103,8 @@ separately in `task.verification` (including whether it is outdated or unpinned)
 collapse claims into proof.
 
 Assignment is a structured request. It never grants permission for privileged actions.
+Only a human, the current assignee or the task's creator may assign, reassign or unassign a task
+(1.9.3). A change of owner revokes the former agent's open task runs; see the 1.9.3 changelog.
 
 ## Activity events
 
@@ -116,6 +118,55 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 (`type`, `projectId`, `entityId`, `at`). Clients refetch the entity. A `: ping` comment every 15s.
 
 ## Changelog
+
+### 1.9.3 (server behaviour; no schema change; one intentional compatibility change)
+
+Task ownership fences managed runs (`codex/task-lifecycle-fencing`).
+
+- **Compatibility change: who may assign.** `POST /tasks/:id/assign` (also used by the CLI, the
+  MCP `ycs_assign_task` tool and `POST /handoffs` with `reassign: true`) is now refused with
+  `403 forbidden` unless the caller is a human, the task's current assignee or the task's
+  creator. Before, any agent could assign or unassign any task, including assigning an
+  unassigned task to itself. Agents that picked up work that way must now be assigned by a
+  human or by the task's creator or owner. A refused reassigning handoff stores nothing.
+  `POST /tasks/:id/transfer` already had this rule and is unchanged.
+- **Ownership changes revoke the former agent's runs.** Reassigning, unassigning or transferring
+  a task (including a reassigning handoff) cancels the former agent assignee's open `task`,
+  `plan` and `implement` runs (`awaiting_approval`, `queued`, `running` or `paused`) in the same
+  transaction and removes their leases. That worker's next heartbeat or result gets
+  `409 lease_lost`. A revoked run cannot be approved, resumed or claimed. Terminal runs keep
+  their history. `review` runs continue, because they belong to their review request.
+  Reassigning to the same agent changes nothing.
+- **Former managed agents cannot change task state.** `PATCH /tasks/:id` with `state`, from an
+  agent that is not the current assignee, is refused with `403 forbidden` when the agent has any
+  earlier non-review run of that task (claimed or not), whatever `via` says, or when the request
+  says `via: "worker"`. Other agents' interactive requests (no earlier task run, `via` other than
+  `worker`), including a reviewer that only has review runs, behave as before.
+- **Objectives notice.** After an assign, transfer or reassigning handoff of an objective's task,
+  the objective re-evaluates at once. When the revocation leaves nothing that can continue, it
+  stops `blocked` ("no task can continue") and tells its creator ("Needs you"), as
+  [autonomy.md](autonomy.md) describes, instead of staying `running` until its deadline. Other
+  tasks still in flight keep it running.
+  Changing the owner of an objective's planning task revokes its plan run; the objective, still
+  `planning`, then stops `blocked` ("the planning run cancelled") and tells its creator, as a
+  directly cancelled plan run does. Reassigning it to the same planner changes nothing.
+- **Objectives notice a direct cancel.** `POST /runs/:id/cancel` of a run that was not running
+  (queued, paused or awaiting approval) now lets its objective take its next step at once: start
+  the next ready task, or stop `blocked` and tell its creator when nothing can continue. A
+  cancelled queued planning run stops the objective. A running run still only gets a cancel
+  request; the worker's result reaches the objective as before. A repeated cancel is refused
+  (`400`) and changes nothing. With managed runs off, nothing is started or stopped.
+- **Objectives and the autonomy loop notice runs ended by a claim.** When `POST /runs/claim`
+  finds a run whose worker was lost and ends it (a pending cancel: `cancelled`; the last attempt
+  used up: `failed`), the server now takes the same next steps as for a worker's result: the
+  autonomy loop blocks the task and tells the owner about a run that failed for good, and the
+  objective starts its next ready task or stops when nothing can continue. Before, the objective
+  stayed `running` until its deadline. The claim's response is unchanged; a run is ended once,
+  so a later claim repeats nothing. Claims take candidates oldest first, so a dead run is ended
+  when a claim of that agent reaches it.
+- **Unchanged (known limit):** a former assignee can still record evidence (including
+  `observed` test runs, which count in `task.verification`), send messages and edit other task
+  fields. The tests pin this behaviour so that tightening it later is deliberate.
 
 ### 1.9.2 (server behaviour; no schema change)
 

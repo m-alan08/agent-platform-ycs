@@ -467,6 +467,31 @@ export function advanceForTask(ctx: Ctx, taskId: string): void {
   if (owned && owned.entry) advanceObjective(ctx, owned.objective.id);
 }
 
+/**
+ * (1.9.3) After a task's owner changed (its former agent's open runs were revoked). A planning task
+ * has no plan entry, so `advanceForTask` skips it, and a `planning` objective does not advance:
+ * when its plan run was revoked, it takes the same step as a cancelled plan run (it stops and says
+ * so). Every other task of an objective advances as usual.
+ */
+export function afterOwnershipChange(ctx: Ctx, taskId: string): void {
+  const owned = objectiveTaskOf(ctx, taskId);
+  if (!owned) return;
+  if (owned.entry) {
+    advanceObjective(ctx, owned.objective.id);
+    return;
+  }
+  const o = owned.objective;
+  if (o.status !== 'planning' || taskId !== o.planningTaskId) return;
+  if (openRunCount(ctx, taskId) > 0) return; // the plan run was not revoked (e.g. same owner)
+  const last = doc<Run>(
+    ctx.db.get(
+      "SELECT doc FROM runs WHERE task_id = ? AND json_extract(doc, '$.mode') = 'plan' ORDER BY rowid DESC LIMIT 1",
+      taskId,
+    ),
+  );
+  if (last?.status === 'cancelled') afterObjectiveRun(ctx, last);
+}
+
 export function cancelObjective(ctx: Ctx, id: string, input: unknown): Objective {
   const req = CancelObjectiveRequest.parse(input);
   return ctx.db.tx(() => {

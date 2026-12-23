@@ -42,7 +42,9 @@ import {
   iso,
   notFound,
   resolveProject,
+  forbidden,
 } from '@ycs/storage';
+import { revokeTaskRuns } from './runs';
 
 const passed = (t: { failed: number; exitCode: number }) => t.failed === 0 && t.exitCode === 0;
 
@@ -338,6 +340,20 @@ export function updateTask(ctx: Ctx, id: string, input: unknown): Task {
   return ctx.db.tx(() => {
     assertActor(ctx, req.as);
     let task = getTaskRecord(ctx, id);
+    if (req.as.kind === 'agent' && req.state && !sameActor(task.assignee, req.as)) {
+      // A worker and an interactive session use the same agent credential; `via` is caller data.
+      // Fence a former managed task agent independently of that label, even if its run was not
+      // claimed yet. Review runs are separate requests about a commit and do not affect task
+      // execution ownership.
+      const executed = ctx.db.get<{ present: number }>(
+        `SELECT 1 AS present FROM runs WHERE task_id = ? AND agent_id = ?
+         AND COALESCE(json_extract(doc, '$.mode'), 'task') != 'review' LIMIT 1`,
+        task.id,
+        req.as.id,
+      );
+      if (req.via === 'worker' || executed)
+        throw forbidden('a former managed task agent cannot change state after ownership changes');
+    }
     assertNoSecrets({
       title: req.title,
       description: req.description,
@@ -405,7 +421,15 @@ export function assignTask(ctx: Ctx, id: string, input: unknown): Task {
     assertActor(ctx, req.as);
     if (req.assignee) assertActor(ctx, req.assignee);
     let task = getTaskRecord(ctx, id);
+    if (
+      req.as.kind !== 'human' &&
+      !sameActor(task.assignee, req.as) &&
+      !sameActor(task.createdBy, req.as)
+    )
+      throw forbidden('only the current owner, the task creator or a human can assign it');
     if (req.assignee === null) {
+      if (task.assignee?.kind === 'agent')
+        revokeTaskRuns(ctx, id, task.assignee.id, 'task unassigned');
       const next: Task = { ...task, updatedAt: iso(ctx) };
       delete next.assignee;
       saveTask(ctx, next);
@@ -417,6 +441,8 @@ export function assignTask(ctx: Ctx, id: string, input: unknown): Task {
       throw new AppError('invalid_transition', `cannot assign a ${task.state} task`, 409);
     }
     const prev = task.assignee;
+    if (!sameActor(prev, req.assignee) && prev?.kind === 'agent')
+      revokeTaskRuns(ctx, id, prev.id, 'task reassigned');
     const next: Task = { ...task, assignee: req.assignee, updatedAt: iso(ctx) };
     saveTask(ctx, next);
     // Scope belongs to an owner: a new owner declares its own.

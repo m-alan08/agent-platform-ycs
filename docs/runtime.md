@@ -44,6 +44,12 @@ awaiting_approval ───────────► queued ──────
 - **Fencing.** Heartbeats, checkpoints and completion must present the current lease token. After a
   reclaim, the old worker's writes are rejected (`409 lease_lost`), so a worker that was only slow
   cannot overwrite the new attempt's results.
+- **Ownership changes.** Reassigning, transferring or unassigning a task cancels the former
+  assignee's open task executions and revokes their leases in the same transaction. Terminal runs
+  keep their history; review runs continue under their separate review request. An agent with any
+  prior managed task run, including one that was never claimed, cannot change that task's state
+  after ownership moves, regardless of the `via` label on the request. Human updates and ordinary
+  agent assertions without a prior task execution keep their existing behavior.
 - **Heartbeat.** The worker extends the lease every third of its length (default lease 120 s) and
   learns whether cancellation was requested.
 - **Checkpoint.** The provider's session id (`claude --resume`, `codex exec resume`) and a step note.

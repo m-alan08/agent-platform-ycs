@@ -342,6 +342,341 @@ describe('objectives (1.9.0)', () => {
   }, 60_000);
 });
 
+describe('ownership changes inside an objective (1.9.3)', () => {
+  for (const action of ['reassign', 'unassign', 'transfer', 'handoff'] as const)
+    it(`${action}: the task's run is revoked and the objective stops when nothing can continue`, async () => {
+      const x = await setup();
+      const obj = await x.create();
+      await x.work(x.rev.id, x.plan([x.task({ key: 'a', scope: ['src/math.js'] })]));
+      const [impl] = (await x.runs()).filter((r) => r.mode === 'implement');
+      expect(impl!.status).toBe('queued');
+      const taskId = impl!.taskId;
+      const res =
+        action === 'reassign'
+          ? await s.call('POST', `/tasks/${taskId}/assign`, { as: x.human, assignee: x.codex })
+          : action === 'unassign'
+            ? await s.call('POST', `/tasks/${taskId}/assign`, { as: x.human, assignee: null })
+            : action === 'transfer'
+              ? await s.call('POST', `/tasks/${taskId}/transfer`, {
+                  as: x.human,
+                  to: x.codex,
+                  note: 'owner moved it',
+                })
+              : await s.call('POST', '/handoffs', {
+                  as: x.human,
+                  taskId,
+                  to: x.codex,
+                  reassign: true,
+                  progress: 'owner moved it',
+                  nextAction: 'continue',
+                });
+      expect(res.status).toBe(action === 'handoff' ? 201 : 200);
+      expect((await x.client.getRun(impl!.id)).status).toBe('cancelled');
+      // Documented in autonomy.md: the objective stops when nothing can continue, and says so,
+      // instead of waiting silently for its deadline.
+      const d = await x.client.getObjective(obj.id);
+      expect(d.objective.status).toBe('blocked');
+      expect(d.objective.statusReason).toMatch(/no task can continue/);
+      expect((await x.ownerMessages()).map((m) => m.subject)).toContain(
+        `Needs you: Arithmetic helpers`,
+      );
+    }, 60_000);
+});
+
+describe('ownership changes inside an objective: other work continues (1.9.3)', () => {
+  it('reassigning one task while another is in flight keeps the objective running', async () => {
+    const x = await setup();
+    const obj = await x.create({ maxConcurrentRuns: 2 });
+    await x.work(
+      x.rev.id,
+      x.plan([
+        x.task({ key: 'a', scope: ['src/a.js'] }),
+        x.task({ key: 'b', scope: ['src/b.js'] }),
+      ]),
+    );
+    const impl = (await x.runs()).filter((r) => r.mode === 'implement');
+    expect(impl.map((r) => r.status)).toEqual(['queued', 'queued']);
+    const res = await s.call('POST', `/tasks/${impl[0]!.taskId}/assign`, {
+      as: x.human,
+      assignee: x.codex,
+    });
+    expect(res.status).toBe(200);
+    expect((await x.client.getRun(impl[0]!.id)).status).toBe('cancelled');
+    expect((await x.client.getRun(impl[1]!.id)).status).toBe('queued');
+    expect((await x.client.getObjective(obj.id)).objective.status).toBe('running');
+  }, 60_000);
+});
+
+describe('cancelling an objective run directly (1.9.3)', () => {
+  const needsYou = async (x: Awaited<ReturnType<typeof setup>>) =>
+    (await x.ownerMessages()).filter((m) => m.subject === 'Needs you: Arithmetic helpers').length;
+
+  it('a cancelled queued run with nothing else to do stops the objective once, and says so', async () => {
+    const x = await setup();
+    const obj = await x.create();
+    await x.work(x.rev.id, x.plan([x.task({ key: 'a', scope: ['src/math.js'] })]));
+    const [impl] = (await x.runs()).filter((r) => r.mode === 'implement');
+    // Someone who may not cancel it changes nothing, objective included.
+    const refused = await s.call('POST', `/runs/${impl!.id}/cancel`, { as: x.codex });
+    expect(refused.status).toBe(403);
+    expect((await x.client.getObjective(obj.id)).objective.status).toBe('running');
+    expect((await x.client.cancelRun(impl!.id, { as: x.human })).status).toBe('cancelled');
+    const d = await x.client.getObjective(obj.id);
+    expect(d.objective.status).toBe('blocked');
+    expect(d.objective.statusReason).toMatch(/no task can continue/);
+    expect(await needsYou(x)).toBe(1);
+    // Cancelling again is refused before anything else happens: no second notice.
+    const again = await s.call('POST', `/runs/${impl!.id}/cancel`, { as: x.human });
+    expect(again.status).toBe(400);
+    expect(await needsYou(x)).toBe(1);
+  }, 60_000);
+
+  it('a cancelled queued run lets the next runnable task start instead of stopping early', async () => {
+    const x = await setup();
+    const obj = await x.create({ maxConcurrentRuns: 1 });
+    await x.work(
+      x.rev.id,
+      x.plan([
+        x.task({ key: 'a', scope: ['src/a.js'] }),
+        x.task({ key: 'b', scope: ['src/b.js'] }),
+      ]),
+    );
+    const first = (await x.runs()).filter((r) => r.mode === 'implement');
+    expect(first).toHaveLength(1); // b waits for the concurrency limit
+    await x.client.cancelRun(first[0]!.id, { as: x.human });
+    const impl = (await x.runs()).filter((r) => r.mode === 'implement');
+    expect(impl).toHaveLength(2);
+    const next = impl.find((r) => r.id !== first[0]!.id)!;
+    expect(next.status).toBe('queued');
+    expect(next.taskId).not.toBe(first[0]!.taskId);
+    expect((await x.client.getObjective(obj.id)).objective.status).toBe('running');
+    expect(await needsYou(x)).toBe(0);
+  }, 60_000);
+
+  it('a cancel request for a running run does not stop the objective until the worker reports', async () => {
+    const x = await setup();
+    const obj = await x.create();
+    await x.work(x.rev.id, x.plan([x.task({ key: 'a', scope: ['src/math.js'] })]));
+    const claimed = (
+      await s.call<{ run: { id: string; lease: { token: string } } }>('POST', '/runs/claim', {
+        as: x.claude,
+        workerId: 'w',
+        leaseSeconds: 60,
+      })
+    ).data.run;
+    expect((await x.client.cancelRun(claimed.id, { as: x.human })).status).toBe('running');
+    expect((await x.client.getObjective(obj.id)).objective.status).toBe('running');
+    await s.call('POST', `/runs/${claimed.id}/complete`, {
+      as: x.claude,
+      leaseToken: claimed.lease.token,
+      outcome: 'cancelled',
+    });
+    expect((await x.client.getObjective(obj.id)).objective.status).toBe('blocked');
+    expect(await needsYou(x)).toBe(1);
+  }, 60_000);
+
+  it('cancelling the queued planning run stops the objective', async () => {
+    const x = await setup();
+    const obj = await x.create();
+    const [planRun] = (await x.runs()).filter((r) => r.mode === 'plan');
+    expect(planRun!.status).toBe('queued');
+    await x.client.cancelRun(planRun!.id, { as: x.human });
+    const d = await x.client.getObjective(obj.id);
+    expect(d.objective.status).toBe('blocked');
+    expect(d.objective.statusReason).toMatch(/planning run cancelled/);
+  }, 60_000);
+});
+
+describe('runs ended by a later claim (1.9.3)', () => {
+  type Claimed = { id: string; taskId: string; attempts: number; lease: { token: string } } | null;
+  const claim = async (agent: { kind: 'agent'; id: string }) =>
+    (
+      await s.call<{ run: Claimed }>('POST', '/runs/claim', {
+        as: agent,
+        workerId: 'w',
+        leaseSeconds: 30,
+      })
+    ).data.run;
+  const needsYou = async (x: Awaited<ReturnType<typeof setup>>) =>
+    (await x.ownerMessages()).filter((m) => m.subject === 'Needs you: Arithmetic helpers').length;
+  const expire = (x: Awaited<ReturnType<typeof setup>>) => x.advance(31_000);
+
+  it('an expired lease with a pending cancel: the claim cancels it and the objective stops once', async () => {
+    const x = await setup();
+    const obj = await x.create();
+    await x.work(x.rev.id, x.plan([x.task({ key: 'a', scope: ['src/math.js'] })]));
+    const held = (await claim(x.claude))!;
+    expect((await x.client.cancelRun(held.id, { as: x.human })).status).toBe('running');
+    expire(x); // the worker died without reporting
+    expect(await claim(x.claude)).toBeNull();
+    expect((await x.client.getRun(held.id)).status).toBe('cancelled');
+    const d = await x.client.getObjective(obj.id);
+    expect(d.objective.status).toBe('blocked');
+    expect(d.objective.statusReason).toMatch(/no task can continue/);
+    expect(await needsYou(x)).toBe(1);
+    // Later claims find nothing and change nothing.
+    expect(await claim(x.claude)).toBeNull();
+    expect(await needsYou(x)).toBe(1);
+  }, 60_000);
+
+  it('the last attempt lost: the claim fails it and the objective stops once', async () => {
+    const x = await setup();
+    const obj = await x.create();
+    await x.work(x.rev.id, x.plan([x.task({ key: 'a', scope: ['src/math.js'] })]));
+    let r = (await claim(x.claude))!;
+    const id = r.id;
+    const max = (await x.client.getRun(id)).maxAttempts;
+    while (r) {
+      expire(x);
+      r = await claim(x.claude); // reclaims until the attempts are used up, then fails it
+      if (r) expect(r.id).toBe(id);
+    }
+    const run = await x.client.getRun(id);
+    expect(run).toMatchObject({ status: 'failed', attempts: max });
+    const d = await x.client.getObjective(obj.id);
+    expect(d.objective.status).toBe('blocked');
+    // The same visible result as a worker reporting a permanent failure through /complete
+    // (next test): the autonomy loop blocks the task, then the objective stops.
+    expect((await x.client.getTask(run.taskId)).task.state).toBe('blocked');
+    expect(d.objective.statusReason).toMatch(/no task can continue; blocked: Task a/);
+    const subjects = async () => (await x.ownerMessages()).map((m) => m.subject);
+    expect(await subjects()).toEqual([
+      'Plan accepted: Arithmetic helpers',
+      'Needs you: Task a',
+      'Needs you: Arithmetic helpers',
+    ]);
+    expect(await claim(x.claude)).toBeNull();
+    expect(await subjects()).toHaveLength(3);
+  }, 60_000);
+
+  it('(parity) a permanent failure reported through /complete has the same visible result', async () => {
+    const x = await setup();
+    const obj = await x.create();
+    await x.work(x.rev.id, x.plan([x.task({ key: 'a', scope: ['src/math.js'] })]));
+    const r = (await claim(x.claude))!;
+    await s.call('POST', `/runs/${r.id}/complete`, {
+      as: x.claude,
+      leaseToken: r.lease.token,
+      outcome: 'failed',
+      errorKind: 'bad_output',
+      message: 'unusable output',
+    });
+    expect((await x.client.getRun(r.id)).status).toBe('failed');
+    expect((await x.client.getTask(r.taskId)).task.state).toBe('blocked');
+    expect((await x.client.getObjective(obj.id)).objective.status).toBe('blocked');
+    expect((await x.ownerMessages()).map((m) => m.subject)).toEqual([
+      'Plan accepted: Arithmetic helpers',
+      'Needs you: Task a',
+      'Needs you: Arithmetic helpers',
+    ]);
+  }, 60_000);
+
+  it('with a task waiting for the concurrency limit, the claim lets it start instead of stopping', async () => {
+    const x = await setup();
+    const obj = await x.create({ maxConcurrentRuns: 1 });
+    await x.work(
+      x.rev.id,
+      x.plan([
+        x.task({ key: 'a', scope: ['src/a.js'] }),
+        x.task({ key: 'b', scope: ['src/b.js'] }),
+      ]),
+    );
+    const held = (await claim(x.claude))!;
+    await x.client.cancelRun(held.id, { as: x.human });
+    expire(x);
+    await claim(x.claude); // cancels the dead run
+    expect((await x.client.getRun(held.id)).status).toBe('cancelled');
+    const next = (await x.runs()).find((r) => r.mode === 'implement' && r.taskId !== held.taskId);
+    expect(next?.status).toBe('queued');
+    expect((await x.client.getObjective(obj.id)).objective.status).toBe('running');
+    expect(await needsYou(x)).toBe(0);
+    expect((await claim(x.claude))?.id).toBe(next!.id);
+  }, 60_000);
+
+  it('with another run already queued, claims hand it out and end the dead run; the objective keeps running', async () => {
+    const x = await setup();
+    const obj = await x.create({ maxConcurrentRuns: 2 });
+    await x.work(
+      x.rev.id,
+      x.plan([
+        x.task({ key: 'a', scope: ['src/a.js'] }),
+        x.task({ key: 'b', scope: ['src/b.js'] }),
+      ]),
+    );
+    const held = (await claim(x.claude))!;
+    await x.client.cancelRun(held.id, { as: x.human });
+    expire(x);
+    // Claims take candidates oldest first: the other task's queued run may be handed out before
+    // the dead run is reached. Keep claiming (as live workers do) until the dead run is ended.
+    const handedOut: string[] = [];
+    for (let i = 0; i < 3 && (await x.client.getRun(held.id)).status === 'running'; i++) {
+      const r = await claim(x.claude);
+      if (r) handedOut.push(r.taskId);
+    }
+    expect((await x.client.getRun(held.id)).status).toBe('cancelled');
+    expect(handedOut).toHaveLength(1);
+    expect(handedOut[0]).not.toBe(held.taskId);
+    expect((await x.client.getObjective(obj.id)).objective.status).toBe('running');
+    expect(await needsYou(x)).toBe(0);
+  }, 60_000);
+});
+
+describe('ownership changes of the planning task (1.9.3)', () => {
+  for (const action of ['reassign', 'unassign', 'transfer', 'handoff'] as const)
+    it(`${action}: the revoked plan run stops the planning objective once, and says so`, async () => {
+      const x = await setup();
+      const obj = await x.create();
+      const [planRun] = (await x.runs()).filter((r) => r.mode === 'plan');
+      expect(planRun!.status).toBe('queued');
+      const taskId = planRun!.taskId;
+      const change = () =>
+        action === 'reassign'
+          ? s.call('POST', `/tasks/${taskId}/assign`, { as: x.human, assignee: x.codex })
+          : action === 'unassign'
+            ? s.call('POST', `/tasks/${taskId}/assign`, { as: x.human, assignee: null })
+            : action === 'transfer'
+              ? s.call('POST', `/tasks/${taskId}/transfer`, {
+                  as: x.human,
+                  to: x.codex,
+                  note: 'owner moved it',
+                })
+              : s.call('POST', '/handoffs', {
+                  as: x.human,
+                  taskId,
+                  to: x.codex,
+                  reassign: true,
+                  progress: 'owner moved it',
+                  nextAction: 'continue',
+                });
+      expect((await change()).status).toBe(action === 'handoff' ? 201 : 200);
+      expect((await x.client.getRun(planRun!.id)).status).toBe('cancelled');
+      const d = await x.client.getObjective(obj.id);
+      expect(d.objective.status).toBe('blocked');
+      expect(d.objective.statusReason).toMatch(/the planning run cancelled/);
+      const needsYou = async () =>
+        (await x.ownerMessages()).filter((m) => m.subject === 'Needs you: Arithmetic helpers')
+          .length;
+      expect(await needsYou()).toBe(1);
+      // A further ownership change of the same task adds nothing.
+      if (action !== 'unassign')
+        await s.call('POST', `/tasks/${taskId}/assign`, { as: x.human, assignee: x.claude });
+      expect(await needsYou()).toBe(1);
+    }, 60_000);
+
+  it('reassigning the planning task to the same planner keeps the plan run and the objective', async () => {
+    const x = await setup();
+    const obj = await x.create();
+    const [planRun] = (await x.runs()).filter((r) => r.mode === 'plan');
+    const res = await s.call('POST', `/tasks/${planRun!.taskId}/assign`, {
+      as: x.human,
+      assignee: x.rev,
+    });
+    expect(res.status).toBe(200);
+    expect((await x.client.getRun(planRun!.id)).status).toBe('queued');
+    expect((await x.client.getObjective(obj.id)).objective.status).toBe('planning');
+  }, 60_000);
+});
+
 describe('objective deadlines (1.9.2)', () => {
   it('the owner can still approve after the deadline: an objective ready for approval completes', async () => {
     const x = await setup();

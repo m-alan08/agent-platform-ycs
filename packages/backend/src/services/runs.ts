@@ -528,8 +528,12 @@ export function setRunPolicy(ctx: Ctx, agentId: string, input: unknown): RunPoli
  * Take the oldest runnable run for this agent: queued and due, paused for a usage limit that has
  * reset, or running with an expired lease (its worker died). Each claim is a new attempt with a new
  * lease token.
+ *
+ * (1.9.3) A run this claim ends because its worker was lost (a pending cancel, or the last attempt
+ * used up) is added to `ended`, so the caller can run the same follow-up steps as a worker's
+ * result, after this transaction commits.
  */
-export function claimRun(ctx: Ctx, input: unknown): { run: Run | null } {
+export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run: Run | null } {
   const req = ClaimRunRequest.parse(input);
   return ctx.db.tx(() => {
     assertActor(ctx, req.as);
@@ -582,6 +586,7 @@ export function claimRun(ctx: Ctx, input: unknown): { run: Run | null } {
           const done = move(ctx, r, 'cancelled', 'cancel requested; previous worker lost');
           delete done.lease;
           save(ctx, done);
+          ended.push(done.id);
           continue;
         }
         if (r.attempts >= r.maxAttempts) {
@@ -593,6 +598,7 @@ export function claimRun(ctx: Ctx, input: unknown): { run: Run | null } {
           );
           delete failed.lease;
           save(ctx, failed);
+          ended.push(failed.id);
           continue;
         }
       }
@@ -777,6 +783,30 @@ export function stopRunsForTasks(ctx: Ctx, taskIds: readonly string[], note: str
     }
   }
   return n;
+}
+
+/** Revoke the former assignee's task executions when ownership changes. Review runs belong to
+ * their separate review request and continue across a task transfer. A running lease is removed
+ * immediately so a stale worker cannot heartbeat or submit a result after reassignment. */
+export function revokeTaskRuns(ctx: Ctx, taskId: string, agentId: string, note: string): number {
+  const open = docs<Run>(
+    ctx.db.all(
+      `SELECT doc FROM runs WHERE task_id = ? AND agent_id = ? AND status IN (${OPEN.map(() => '?').join(', ')})`,
+      taskId,
+      agentId,
+      ...OPEN,
+    ),
+  );
+  let count = 0;
+  for (const r of open) {
+    if (r.mode === 'review') continue;
+    const next = move(ctx, r, 'cancelled', note, 'system:system');
+    delete next.lease;
+    delete next.cancelRequested;
+    save(ctx, next);
+    count++;
+  }
+  return count;
 }
 
 /** (1.9.0) Open runs of a task. */
