@@ -19,7 +19,9 @@ import {
   conflict,
   currentPrincipal,
   forbidden,
+  grantProject,
   issueCredential,
+  membershipSource,
   doc,
   docs,
   iso,
@@ -128,6 +130,22 @@ export function registerAgent(ctx: Ctx, input: unknown): RegisterAgentResponse {
       if (agent.developerId !== developer.id) {
         throw conflict(`agentKey "${req.agent.agentKey}" belongs to another developer`);
       }
+      if (principal) {
+        const { workspace_id: at } = ctx.db.get<{ workspace_id: string | null }>(
+          'SELECT workspace_id FROM agents WHERE id = ?',
+          agent.id,
+        )!;
+        if (at && at !== principal.workspaceId)
+          throw conflict(
+            `agentKey "${req.agent.agentKey}" is in use in another organization; use a different key`,
+          );
+        if (!at)
+          ctx.db.run(
+            'UPDATE agents SET workspace_id = ? WHERE id = ?',
+            principal.workspaceId,
+            agent.id,
+          );
+      }
       if (agent.origin !== req.agent.origin) {
         throw conflict(
           `agentKey "${req.agent.agentKey}" is registered with origin "${agent.origin}"; use a different key`,
@@ -160,16 +178,28 @@ export function registerAgent(ctx: Ctx, input: unknown): RegisterAgentResponse {
         createdAt: iso(ctx),
       };
       ctx.db.run(
-        'INSERT INTO agents (id, agent_key, developer_id, provider, doc) VALUES (?, ?, ?, ?, ?)',
+        'INSERT INTO agents (id, agent_key, developer_id, provider, doc, workspace_id) VALUES (?, ?, ?, ?, ?, ?)',
         agent.id,
         agent.agentKey,
         developer.id,
         agent.provider,
         JSON.stringify(agent),
+        principal?.workspaceId ?? null,
       );
     }
 
     const now = iso(ctx);
+    // An owner sees every project, but an agent works only where its person takes part: bringing
+    // one is taking part.
+    if (principal?.kind === 'human')
+      grantProject(
+        ctx.db,
+        project.id,
+        developer.id,
+        null, // naming themselves would make them the project's creator (setProjectAccess)
+        now,
+        membershipSource(ctx.db, principal),
+      );
     let session: AgentSession | undefined;
     let resumed = false;
     if (req.session.providerSessionRef) {
@@ -421,8 +451,9 @@ export function listAgents(
   let agents = principal
     ? docs<Agent>(
         ctx.db.all(
-          `SELECT a.doc FROM agents a JOIN workspace_members m ON m.developer_id = a.developer_id
-            WHERE m.workspace_id = ? ORDER BY a.rowid`,
+          `SELECT a.doc FROM agents a JOIN workspace_members m
+             ON m.developer_id = a.developer_id AND m.workspace_id = a.workspace_id
+            WHERE a.workspace_id = ? ORDER BY a.rowid`,
           principal.workspaceId,
         ),
       )

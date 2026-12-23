@@ -11,7 +11,7 @@ import {
   TaskId,
   Timestamp,
 } from './common';
-import { AgentProvider, ConnectionState, Handoff, TaskState } from './entities';
+import { AgentProvider, ConnectedApp, ConnectionState, Handoff, TaskState } from './entities';
 
 /** Plan and rate limits per agent, automatic handoffs, and the team overview (protocol 1.10.0). */
 
@@ -72,6 +72,8 @@ export const TeamAgent = z.object({
   id: AgentId,
   displayName: z.string(),
   provider: AgentProvider,
+  /** (1.11.0) See `Agent.app`. */
+  app: ConnectedApp.optional(),
   origin: DataOrigin,
   status: TeamAgentStatus,
   connection: ConnectionState,

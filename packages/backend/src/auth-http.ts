@@ -7,8 +7,8 @@ import { type IdKind, ID_PREFIX } from '@ycs/protocol';
 import type { Db, Principal } from '@ycs/storage';
 import {
   accessibleProjectIds,
+  agentInWorkspace,
   AppError,
-  developerInWorkspace,
   forbidden,
   notFound,
 } from '@ycs/storage';
@@ -49,7 +49,7 @@ export function guardInbox(db: Db, p: Principal, query: Record<string, string>):
       'SELECT developer_id FROM agents WHERE id = ?',
       id ?? '',
     );
-    if (own?.developer_id === p.developerId) return;
+    if (own?.developer_id === p.developerId && agentInWorkspace(db, id!, p.workspaceId)) return;
   }
   throw forbidden('you can only read your own inbox (humans may peek at their own agents)');
 }
@@ -74,12 +74,7 @@ export function guardParams(db: Db, p: Principal, params: Record<string, string>
       const ids = accessibleProjectIds(db, p)!;
       if (!row || !ids.has(row.project_id)) throw notFound(key.replace(/Id$/, ''), value);
     } else if (key === 'agentId') {
-      const row = db.get<{ developer_id: string }>(
-        'SELECT developer_id FROM agents WHERE id = ?',
-        value,
-      );
-      if (!row || !developerInWorkspace(db, row.developer_id, p.workspaceId))
-        throw notFound('agent', value);
+      if (!agentInWorkspace(db, value, p.workspaceId)) throw notFound('agent', value);
     } else if (key === 'sessionId') {
       const row = db.get<{ agent_id: string; developer_id: string; project_id: string }>(
         'SELECT s.agent_id, s.project_id, a.developer_id FROM sessions s JOIN agents a ON a.id = s.agent_id WHERE s.id = ?',
@@ -151,7 +146,7 @@ export function guardEventSessions(db: Db, p: Principal, body: unknown): void {
 
 /**
  * Defense in depth: remove anything belonging to a project the caller cannot access, or to a
- * developer outside the caller's workspace, from any response, at any depth.
+ * developer or agent outside the caller's workspace, from any response, at any depth.
  */
 export function sanitize(db: Db, p: Principal, data: unknown): unknown {
   const projects = accessibleProjectIds(db, p)!;
@@ -163,6 +158,13 @@ export function sanitize(db: Db, p: Principal, data: unknown): unknown {
       )
       .map((r) => r.developer_id),
   );
+  // One person's agents in two workspaces are strangers to each other (1.11.0).
+  const agents = new Map<string, boolean>();
+  const foreignAgent = (id: string) => {
+    let here = agents.get(id);
+    if (here === undefined) agents.set(id, (here = agentInWorkspace(db, id, p.workspaceId)));
+    return !here;
+  };
   const DROP = Symbol('drop');
   const visit = (v: unknown): unknown => {
     if (Array.isArray(v)) return v.map(visit).filter((x) => x !== DROP);
@@ -170,6 +172,8 @@ export function sanitize(db: Db, p: Principal, data: unknown): unknown {
     const o = v as Record<string, unknown>;
     if (typeof o.projectId === 'string' && !projects.has(o.projectId)) return DROP;
     if (typeof o.developerId === 'string' && !members.has(o.developerId)) return DROP;
+    if (typeof o.agentKey === 'string' && typeof o.id === 'string' && foreignAgent(o.id))
+      return DROP;
     const out: Record<string, unknown> = {};
     for (const [k, x] of Object.entries(o)) {
       const y = visit(x);

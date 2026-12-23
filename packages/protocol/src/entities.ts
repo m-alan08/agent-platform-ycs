@@ -75,6 +75,19 @@ export type Developer = z.infer<typeof Developer>;
 export const AgentProvider = z.enum(['claude-code', 'codex', 'other']);
 export type AgentProvider = z.infer<typeof AgentProvider>;
 
+/** (1.11.0) Apps the platform recognizes; any other MCP client connects as `other`. */
+export const ConnectedApp = z.enum([
+  'chatgpt',
+  'claude',
+  'claude-code',
+  'codex',
+  'cursor',
+  'grok',
+  'gemini',
+  'other',
+]);
+export type ConnectedApp = z.infer<typeof ConnectedApp>;
+
 export const Agent = z.object({
   schemaVersion: SchemaVersion,
   id: AgentId,
@@ -85,6 +98,11 @@ export const Agent = z.object({
     .max(120)
     .regex(/^[A-Za-z0-9_.:-]+$/),
   provider: AgentProvider,
+  /**
+   * (1.11.0) The app behind an agent that signed in through OAuth, e.g. "chatgpt". Kept apart from
+   * `provider`, whose fixed list older clients check.
+   */
+  app: ConnectedApp.optional(),
   developerId: DeveloperId,
   displayName: Title,
   origin: DataOrigin,

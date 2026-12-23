@@ -590,6 +590,8 @@ export const Health = z.object({
   auth: z.enum(['off', 'required']).default('off'),
   /** (1.7.0) Whether this server accepts managed runs. Off by default on shared servers. */
   managedRuns: z.enum(['on', 'off']).optional(),
+  /** (1.11.0) Sign-in with GitHub, and AI apps connecting through OAuth, are set up here. */
+  connect: z.object({ mcpUrl: z.string() }).optional(),
 });
 export type Health = z.infer<typeof Health>;
 

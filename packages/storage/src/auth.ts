@@ -42,6 +42,19 @@ export const newToken = (kind: 'human' | 'agent') =>
 
 export function authenticate(db: Db, token: string, nowIso: string): Principal {
   if (!/^ycs_[ha]_[A-Za-z0-9_-]{30,}$/.test(token)) throw unauthorized();
+  return principalWhere(db, 'c.token_hash = ?', hashSecret(token), nowIso);
+}
+
+/** (1.11.0) The caller behind an OAuth access token, whose grant names a credential. */
+export const principalForCredential = (db: Db, credentialId: string, nowIso: string): Principal =>
+  principalWhere(db, 'c.id = ?', credentialId, nowIso);
+
+function principalWhere(
+  db: Db,
+  where: 'c.token_hash = ?' | 'c.id = ?',
+  value: string,
+  nowIso: string,
+): Principal {
   const row = db.get<{
     id: string;
     kind: 'human' | 'agent';
@@ -50,17 +63,19 @@ export function authenticate(db: Db, token: string, nowIso: string): Principal {
     agent_id: string | null;
     project_scope: string | null;
     revoked_at: string | null;
+    expires_at: string | null;
     role: WorkspaceRole | null;
   }>(
     `SELECT c.id, c.kind, c.workspace_id, c.developer_id, c.agent_id, c.project_scope, c.revoked_at,
-            m.role
+            c.expires_at, m.role
        FROM credentials c
        LEFT JOIN workspace_members m
          ON m.developer_id = c.developer_id AND m.workspace_id = c.workspace_id
-      WHERE c.token_hash = ?`,
-    hashSecret(token),
+      WHERE ${where}`,
+    value,
   );
-  if (!row || row.revoked_at || !row.role) throw unauthorized();
+  if (!row || row.revoked_at || !row.role || (row.expires_at && row.expires_at <= nowIso))
+    throw unauthorized();
   db.run('UPDATE credentials SET last_used_at = ? WHERE id = ?', nowIso, row.id);
   return {
     kind: row.kind,
@@ -73,17 +88,32 @@ export function authenticate(db: Db, token: string, nowIso: string): Principal {
   };
 }
 
-/** Project ids the principal can touch, or null when unrestricted (local mode). */
+/**
+ * Project ids the principal can touch, or null when unrestricted (local mode). An owner in person
+ * has the whole workspace (1.11.0); everyone else, and every agent (an owner's too), has the
+ * projects shared with that person. Access that came from GitHub ends while the platform has been
+ * unable to confirm it (`suspended`).
+ */
 export function accessibleProjectIds(db: Db, p = currentPrincipal()): Set<string> | null {
   if (!p) return null;
-  const ids = db
-    .all<{ project_id: string }>(
-      `SELECT a.project_id FROM project_access a JOIN projects pr ON pr.id = a.project_id
-        WHERE a.developer_id = ? AND pr.workspace_id = ?`,
-      p.developerId,
-      p.workspaceId,
-    )
-    .map((r) => r.project_id);
+  const rows =
+    p.kind === 'human' && p.role === 'owner'
+      ? db.all<{ project_id: string }>(
+          `SELECT pr.id AS project_id FROM projects pr JOIN workspace_members m
+             ON m.workspace_id = pr.workspace_id AND m.developer_id = ?
+            WHERE pr.workspace_id = ? AND m.role = 'owner'
+              AND NOT (m.source = 'github' AND pr.github_state IS 'suspended')`,
+          p.developerId,
+          p.workspaceId,
+        )
+      : db.all<{ project_id: string }>(
+          `SELECT a.project_id FROM project_access a JOIN projects pr ON pr.id = a.project_id
+            WHERE a.developer_id = ? AND pr.workspace_id = ?
+              AND NOT (a.source = 'github' AND pr.github_state IS 'suspended')`,
+          p.developerId,
+          p.workspaceId,
+        );
+  const ids = rows.map((r) => r.project_id);
   return new Set(p.projectScope ? ids.filter((id) => p.projectScope!.includes(id)) : ids);
 }
 
@@ -117,16 +147,22 @@ export function developerInWorkspace(db: Db, developerId: string, workspaceId: s
   );
 }
 
+/** An agent belongs to one workspace, whatever others its person is in (1.11.0). */
+export function agentInWorkspace(db: Db, agentId: string, workspaceId: string): boolean {
+  return !!db.get(
+    `SELECT 1 AS x FROM agents a JOIN workspace_members m
+       ON m.developer_id = a.developer_id AND m.workspace_id = a.workspace_id
+      WHERE a.id = ? AND a.workspace_id = ?`,
+    agentId,
+    workspaceId,
+  );
+}
+
 export function assertActorInWorkspace(db: Db, kind: 'agent' | 'human', id: string): void {
   const p = currentPrincipal();
   if (!p) return;
-  const developerId =
-    kind === 'human'
-      ? id
-      : db.get<{ developer_id: string }>('SELECT developer_id FROM agents WHERE id = ?', id)
-          ?.developer_id;
-  if (!developerId || !developerInWorkspace(db, developerId, p.workspaceId))
-    throw notFound(kind, id);
+  const here = kind === 'human' ? developerInWorkspace : agentInWorkspace;
+  if (!here(db, id, p.workspaceId)) throw notFound(kind, id);
 }
 
 // --- workspace administration (server-side CLI and HTTP)
@@ -158,23 +194,77 @@ export function addMember(
   developerId: string,
   role: WorkspaceRole,
   nowIso: string,
+  source: 'invite' | 'github' = 'invite',
 ): void {
-  const existing = db.get<{ workspace_id: string }>(
-    'SELECT workspace_id FROM workspace_members WHERE developer_id = ?',
+  db.run(
+    `INSERT INTO workspace_members (workspace_id, developer_id, role, created_at, source)
+     VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+    workspaceId,
     developerId,
+    role,
+    nowIso,
+    source,
   );
-  if (existing && existing.workspace_id !== workspaceId) {
-    throw forbidden('developer already belongs to another workspace');
-  }
-  if (!existing) {
+}
+
+/** What keeps the caller in their workspace: access they take for themselves ends with it. */
+export const membershipSource = (db: Db, p: Principal) =>
+  db.get<{ source: 'invite' | 'github' }>(
+    'SELECT source FROM workspace_members WHERE workspace_id = ? AND developer_id = ?',
+    p.workspaceId,
+    p.developerId,
+  )?.source === 'github'
+    ? 'github'
+    : 'manual';
+
+/** (1.11.0) Every workspace a person is in, oldest membership first. */
+export function membershipsOf(
+  db: Db,
+  developerId: string,
+): Array<{ workspace: Workspace; role: WorkspaceRole }> {
+  return db
+    .all<{ workspace_id: string; role: WorkspaceRole }>(
+      'SELECT workspace_id, role FROM workspace_members WHERE developer_id = ? ORDER BY created_at, rowid',
+      developerId,
+    )
+    .map((r) => ({ workspace: getWorkspace(db, r.workspace_id), role: r.role }));
+}
+
+/**
+ * (1.11.0) Take a person out of a workspace: their project access there ends and every credential
+ * they and their agents hold there is revoked. What they wrote stays.
+ */
+export function removeMember(
+  db: Db,
+  workspaceId: string,
+  developerId: string,
+  nowIso: string,
+): void {
+  db.tx(() => {
     db.run(
-      'INSERT INTO workspace_members (workspace_id, developer_id, role, created_at) VALUES (?, ?, ?, ?)',
+      `DELETE FROM project_access WHERE developer_id = ?
+         AND project_id IN (SELECT id FROM projects WHERE workspace_id = ?)`,
+      developerId,
+      workspaceId,
+    );
+    db.run(
+      `UPDATE credentials SET revoked_at = ?
+        WHERE developer_id = ? AND workspace_id = ? AND revoked_at IS NULL`,
+      nowIso,
+      developerId,
+      workspaceId,
+    );
+    db.run(
+      'UPDATE workspace_members SET manager_id = NULL WHERE workspace_id = ? AND manager_id = ?',
       workspaceId,
       developerId,
-      role,
-      nowIso,
     );
-  }
+    db.run(
+      'DELETE FROM workspace_members WHERE workspace_id = ? AND developer_id = ?',
+      workspaceId,
+      developerId,
+    );
+  });
 }
 
 export function grantProject(
@@ -183,14 +273,18 @@ export function grantProject(
   developerId: string,
   grantedBy: string | null,
   nowIso: string,
+  source: 'manual' | 'github' = 'manual',
 ): void {
+  // An existing grant keeps its source: re-sharing must not turn access that ends with the GitHub
+  // repository into access that never does.
   db.run(
-    `INSERT INTO project_access (project_id, developer_id, granted_by, created_at)
-     VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+    `INSERT INTO project_access (project_id, developer_id, granted_by, created_at, source)
+     VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
     projectId,
     developerId,
     grantedBy,
     nowIso,
+    source,
   );
 }
 
@@ -204,6 +298,9 @@ export function issueCredential(
     label: string;
     projectScope?: string[] | null;
     nowIso: string;
+    /** null or absent: valid until revoked. */
+    expiresAt?: string | null;
+    source?: 'issued' | 'github' | 'oauth';
   },
 ): { token: string; credential: CredentialInfo } {
   const token = newToken(o.kind);
@@ -217,10 +314,11 @@ export function issueCredential(
     createdAt: o.nowIso,
     lastUsedAt: null,
     revokedAt: null,
+    expiresAt: o.expiresAt ?? null,
   };
   db.run(
     `INSERT INTO credentials (id, kind, token_hash, workspace_id, developer_id, agent_id, label,
-       project_scope, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       project_scope, created_at, expires_at, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     credential.id,
     o.kind,
     hashSecret(token),
@@ -230,6 +328,8 @@ export function issueCredential(
     o.label,
     o.projectScope ? JSON.stringify(o.projectScope) : null,
     o.nowIso,
+    o.expiresAt ?? null,
+    o.source ?? 'issued',
   );
   return { token, credential };
 }
@@ -244,6 +344,7 @@ type CredRow = {
   created_at: string;
   last_used_at: string | null;
   revoked_at: string | null;
+  expires_at: string | null;
 };
 const toInfo = (r: CredRow): CredentialInfo => ({
   id: r.id,
@@ -255,6 +356,7 @@ const toInfo = (r: CredRow): CredentialInfo => ({
   createdAt: r.created_at,
   lastUsedAt: r.last_used_at,
   revokedAt: r.revoked_at,
+  expiresAt: r.expires_at,
 });
 
 /** Owners see every credential in the workspace; members see their own. */
@@ -266,8 +368,9 @@ export function listCredentials(db: Db, p: Principal): CredentialInfo[] {
           p.workspaceId,
         )
       : db.all<CredRow>(
-          'SELECT * FROM credentials WHERE developer_id = ? ORDER BY created_at DESC',
+          'SELECT * FROM credentials WHERE developer_id = ? AND workspace_id = ? ORDER BY created_at DESC',
           p.developerId,
+          p.workspaceId,
         );
   return rows.map(toInfo);
 }
@@ -433,14 +536,52 @@ export function setMember(db: Db, p: Principal, req: SetMemberRequest) {
       managerId = boss.id;
     }
     db.run(
-      'UPDATE workspace_members SET role = ?, manager_id = ? WHERE developer_id = ?',
+      'UPDATE workspace_members SET role = ?, manager_id = ? WHERE workspace_id = ? AND developer_id = ?',
       role,
       managerId,
+      p.workspaceId,
       m.id,
     );
     // Nobody reports to someone who does not manage: a later promotion must not revive old lines.
     if (role !== 'manager')
-      db.run('UPDATE workspace_members SET manager_id = NULL WHERE manager_id = ?', m.id);
+      db.run(
+        'UPDATE workspace_members SET manager_id = NULL WHERE workspace_id = ? AND manager_id = ?',
+        p.workspaceId,
+        m.id,
+      );
     return listMembers(db, p).find((x) => x.developerId === m.id)!;
   });
+}
+
+// --- what members are told about owners (1.11.0)
+
+/** For a member who has not acknowledged it yet: the owners, who see all work in the workspace. */
+export function founderNotice(db: Db, p: Principal): { founderNotice?: { founders: string[] } } {
+  if (p.kind !== 'human' || p.role === 'owner') return {};
+  const unseen = db.get(
+    `SELECT 1 AS x FROM workspace_members
+      WHERE workspace_id = ? AND developer_id = ? AND notice_seen_at IS NULL`,
+    p.workspaceId,
+    p.developerId,
+  );
+  return unseen ? { founderNotice: { founders: foundersOf(db, p.workspaceId) } } : {};
+}
+
+export const foundersOf = (db: Db, workspaceId: string): string[] =>
+  db
+    .all<{ doc: string }>(
+      `SELECT d.doc FROM workspace_members m JOIN developers d ON d.id = m.developer_id
+        WHERE m.workspace_id = ? AND m.role = 'owner' ORDER BY m.created_at, m.rowid`,
+      workspaceId,
+    )
+    .map((r) => (JSON.parse(r.doc) as Developer).displayName);
+
+export function acknowledgeNotice(db: Db, p: Principal, nowIso: string): void {
+  db.run(
+    `UPDATE workspace_members SET notice_seen_at = ?
+      WHERE workspace_id = ? AND developer_id = ? AND notice_seen_at IS NULL`,
+    nowIso,
+    p.workspaceId,
+    p.developerId,
+  );
 }

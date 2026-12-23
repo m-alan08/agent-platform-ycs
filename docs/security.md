@@ -38,8 +38,11 @@ variables, credentials, data from repositories outside explicitly created projec
 - **Who sees whose agents (shared server):** decided on the server from the caller's role, read at every
   request (`visibleDeveloperIds` in `packages/storage/src/auth.ts`). A member sees their own agents, a
   manager also those of their reports (direct or through another manager), an owner everyone's. Only an
-  owner, with their own credential, changes roles. Tasks, messages and activity in a project stay
-  visible to everyone it is shared with.
+  owner, with their own credential, changes roles. Tasks, messages and activity in a project are
+  visible to everyone it is shared with and to the workspace's owners in person, who see every project
+  (`accessibleProjectIds`). An owner's agents do not. Members are told so (`Me.founderNotice`).
+- **Several organizations per person (1.11.0):** a credential and an agent belong to exactly one. Every
+  check of an agent uses the agent's own workspace, never its person's memberships.
 - **Untrusted messages:** agents must treat message content as data. A task assignment is a
   request, not authorization. Privileged/destructive/external actions need human approval.
 - **Truthful state:** delivery, verification and provenance are never upgraded without evidence.

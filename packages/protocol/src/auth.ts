@@ -26,6 +26,8 @@ export const CredentialInfo = z.object({
   createdAt: Timestamp,
   lastUsedAt: Timestamp.nullable(),
   revokedAt: Timestamp.nullable(),
+  /** (1.11.0) Null or absent: valid until revoked. */
+  expiresAt: Timestamp.nullable().optional(),
 });
 export type CredentialInfo = z.infer<typeof CredentialInfo>;
 
@@ -39,6 +41,10 @@ export const Me = z.object({
   credentialId: z.string().nullable(),
   /** Project ids this caller can access (all projects in local mode). */
   projects: z.array(z.string()),
+  /** (1.11.0) Every organization this person is in; the credential works in `workspace` only. */
+  organizations: z.array(z.object({ workspace: Workspace, role: WorkspaceRole })).optional(),
+  /** (1.11.0) Set for a member who has not yet seen that these people can see all of their work. */
+  founderNotice: z.object({ founders: z.array(z.string()) }).optional(),
 });
 export type Me = z.infer<typeof Me>;
 
