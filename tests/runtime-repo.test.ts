@@ -150,6 +150,52 @@ async function setup() {
 }
 
 describe('implement runs', () => {
+  // The change only works with a file the commit does not contain.
+  it.each([
+    ['an ignored file', 'src/add.local.js', './add.local.js'],
+    ['a file inside a nested repository', 'src/math.js.d/add.js', './math.js.d/add.js'],
+  ])('tests that need %s are no evidence for the commit', async (kind, helper, required) => {
+    const x = await setup();
+    writeFileSync(join(x.repo, '.gitignore'), '*.local.js\n');
+    g(x.repo, 'add', '.gitignore');
+    g(x.repo, 'commit', '-q', '-m', 'ignore local files');
+    const run = await x.implement(x.human, {
+      workspace: { repository: REPO, scope: ['src/'], test: 'unit' },
+    });
+    const w = x.worker([
+      {
+        ok: {
+          writeFiles: [
+            { path: 'src/math.js', content: `exports.add = require('${required}');\n` },
+            { path: helper, content: 'module.exports = (a, b) => a + b;\n' },
+          ],
+        },
+      },
+    ]);
+    const execute = w.executor.execute.bind(w.executor);
+    w.executor.execute = async (i) => {
+      const r = await execute(i);
+      if (kind.includes('nested')) {
+        const nested = join(i.workdir, 'src', 'math.js.d');
+        g(nested, 'init', '-q');
+        g(nested, 'add', '-A');
+        g(nested, '-c', 'user.name=N', '-c', 'user.email=n@example.test', 'commit', '-qm', 'n');
+      }
+      return r;
+    };
+    await runWorker(w.opts);
+    const ws = (await x.client.getRun(run.id)).result!.workspace!;
+    expect(ws.commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(ws.test!.exitCode).not.toBe(0);
+    expect(ws.test!.outputTail).toContain('Cannot find module');
+    const { task, evidence } = await x.client.getTask(x.task.id);
+    expect(task.state).toBe('blocked');
+    expect(evidence.find((e) => e.kind === 'test_run')!.test!.exitCode).not.toBe(0);
+    // The checkout the tests ran in is gone; the run's own worktree is kept as the agent left it.
+    expect(g(x.repo, 'worktree', 'list').split('\n')).toHaveLength(2);
+    expect(existsSync(join(x.worktrees, REPO, run.id, helper))).toBe(true);
+  });
+
   it('change, commit, sandboxed tests and evidence in a dedicated worktree; owner checkout untouched; then an independent review run and human approval', async () => {
     const x = await setup();
     const headBefore = g(x.repo, 'rev-parse', 'main');

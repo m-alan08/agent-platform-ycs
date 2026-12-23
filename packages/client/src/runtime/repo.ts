@@ -191,6 +191,27 @@ export interface Worktree {
 }
 
 /** Idempotent: a reclaimed attempt finds and reuses its worktree. */
+async function discardCheckout(entry: AllowedRepository, dir: string) {
+  await git(['worktree', 'remove', '--force', dir], entry.path, { allowExit: [128] });
+  rmSync(dir, { recursive: true, force: true });
+  await git(['worktree', 'prune'], entry.path);
+}
+
+/** A new detached checkout at `dir` that holds exactly `commit`; whatever was there is discarded. */
+async function freshCheckout(
+  entry: AllowedRepository,
+  dir: string,
+  commit: string,
+  baseRef: string,
+): Promise<Worktree> {
+  if (existsSync(dir)) await discardCheckout(entry, dir);
+  await git(['worktree', 'add', '--detach', dir, commit], entry.path);
+  const wt = { dir, baseCommit: commit, baseRef, reused: false };
+  await isolateAgentConfig(wt);
+  await assertPristine(wt, commit);
+  return wt;
+}
+
 export async function provisionWorktree(
   entry: AllowedRepository,
   run: Run,
@@ -207,16 +228,7 @@ export async function provisionWorktree(
     ).trim();
     // Never reuse a review checkout (1.7.0): whatever a crashed attempt left in it, modified,
     // staged, untracked or ignored, is discarded with it. Each attempt reviews a fresh tree.
-    if (existsSync(dir)) {
-      await git(['worktree', 'remove', '--force', dir], entry.path, { allowExit: [128] });
-      rmSync(dir, { recursive: true, force: true });
-      await git(['worktree', 'prune'], entry.path);
-    }
-    await git(['worktree', 'add', '--detach', dir, commit], entry.path);
-    const wt = { dir, baseCommit: commit, baseRef, reused: false };
-    await isolateAgentConfig(wt);
-    await assertPristine(wt, commit);
-    return wt;
+    return freshCheckout(entry, dir, commit, baseRef);
   }
   const branch = runBranch(run);
   if (existsSync(dir)) {
@@ -328,13 +340,13 @@ export async function isolateAgentConfig(wt: Worktree): Promise<string[]> {
   return tracked;
 }
 
-/** A review checkout is exactly the commit: HEAD matches and nothing is modified, staged, untracked or ignored. */
+/** A review or test checkout is exactly the commit: HEAD matches and nothing is modified, staged, untracked or ignored. */
 export async function assertPristine(wt: Worktree, commit: string): Promise<void> {
   const head = (await git(['rev-parse', 'HEAD'], wt.dir)).trim();
   if (head !== commit)
     throw new ExecutorError(
       'error',
-      `review checkout is at ${head.slice(0, 10)}, not ${commit.slice(0, 10)}`,
+      `checkout is at ${head.slice(0, 10)}, not ${commit.slice(0, 10)}`,
     );
   const status = await git(
     ['status', '--porcelain=v1', '--ignored=matching', '--untracked-files=all'],
@@ -343,7 +355,7 @@ export async function assertPristine(wt: Worktree, commit: string): Promise<void
   if (status.trim())
     throw new ExecutorError(
       'error',
-      `review checkout of ${commit.slice(0, 10)} is not clean: ${status.trim().split('\n').slice(0, 3).join('; ')}`,
+      `checkout of ${commit.slice(0, 10)} is not clean: ${status.trim().split('\n').slice(0, 3).join('; ')}`,
     );
 }
 
@@ -675,6 +687,27 @@ export function boundedTail(text: string, truncated: boolean, max: number): stri
 async function modifiedSince(wt: Worktree, commit: string): Promise<string[]> {
   const out = await git(['diff', '--no-ext-diff', '--name-only', '-z', commit], wt.dir);
   return out.split('\0').filter(Boolean);
+}
+
+/**
+ * Tests a run's commit in a checkout of its own that holds nothing else, removed afterwards. The
+ * run's worktree may contain files the commit lacks (ignored files, the contents of a nested
+ * repository), and a result that needs them says nothing about the commit.
+ */
+export async function runTestsOnCommit(
+  entry: AllowedRepository,
+  wt: Worktree,
+  commit: string,
+  name: string,
+  argv: string[],
+  o: Parameters<typeof runTests>[3] = {},
+): Promise<RunTestResult> {
+  const dir = `${wt.dir}-test`;
+  try {
+    return await runTests(name, argv, await freshCheckout(entry, dir, commit, wt.baseRef), o);
+  } finally {
+    await discardCheckout(entry, dir);
+  }
 }
 
 /**

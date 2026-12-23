@@ -4,15 +4,7 @@
  * provider that really ran.
  */
 import { execFileSync } from 'node:child_process';
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -202,7 +194,9 @@ describe('managed runs', () => {
   it.each(['commit', 'tests'])(
     'no heartbeat answer before the %s: the attempt is left to replay, not continued',
     async (before) => {
-      const w = await world(`require('node:fs').writeFileSync('tests-ran.txt', 'x');`);
+      const out = mkdtempSync(join(tmpdir(), 'ycs-marker-'));
+      const marker = join(out, 'tests-ran.txt');
+      const w = await world(`require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'x');`);
       const run = await w.implement();
       const branches = () => g(w.repo, 'for-each-ref', '--format=%(objectname)', 'refs/heads/ycs/');
       const base = g(w.repo, 'rev-parse', 'main');
@@ -230,13 +224,20 @@ describe('managed runs', () => {
         if (before === 'commit') down = true;
         return r;
       };
-      expect(await w.work({ client, executor })).toMatchObject({ abandoned: 1, succeeded: 0 });
+      expect(await w.work({ client, executor, sandboxTests: false })).toMatchObject({
+        abandoned: 1,
+        succeeded: 0,
+      });
       expect(down).toBe(true);
       if (before === 'commit') expect(branches()).toBe(base);
       else expect(branches()).not.toBe(base);
-      const files = readdirSync(join(dir, 'worktrees'), { recursive: true }).map(String);
-      expect(files.some((f) => f.endsWith('check.cjs'))).toBe(true);
-      expect(files.some((f) => f.endsWith('tests-ran.txt'))).toBe(false);
+      expect(existsSync(marker)).toBe(false);
+      // The marker does work: the same tests leave it once the backend answers.
+      if (before === 'tests') {
+        execFileSync(process.execPath, ['check.cjs'], { cwd: w.repo });
+        expect(existsSync(marker)).toBe(true);
+      }
+      rmSync(out, { recursive: true, force: true });
       const r = await w.client.getRun(run.id);
       expect(r.status).toBe('running'); // reclaimed when its lease expires
       expect(r.checkpoint?.output).toBeUndefined();

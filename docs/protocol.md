@@ -151,6 +151,8 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   A run its own agent requested is reported to the owner.
 - **A review run of the autonomy loop that fails for good** blocks the task and tells the owner, as a
   failed implement run does. Browsers on an allowed origin may use `PUT` (the autonomy policy).
+- **Tests of an implement run** run in a fresh checkout of the commit, not in the worktree the agent
+  used, so files left out of the commit cannot make them pass. No schema change.
 - **`GET /summary`** names a next step after an approving review and for a completed task without a
   current human approval.
 

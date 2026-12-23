@@ -1930,6 +1930,8 @@ async function main() {
         const root = str('worktree-root') ?? R.defaultWorktreeRoot();
         const { readdirSync, existsSync } = await import('node:fs');
         const { join } = await import('node:path');
+        // `<run>-test` is the checkout a run's tests use while they run; it belongs to that run.
+        const runOf = (name: string) => client.getRun(name.replace(/-test$/, '')).catch(() => null);
         const rows: Array<{ repo: string; run: string; dir: string }> = [];
         if (existsSync(root))
           for (const repo of readdirSync(root))
@@ -1938,7 +1940,7 @@ async function main() {
         if (sub === 'worktrees') {
           if (!rows.length) return console.log(`No run worktrees under ${root}.`);
           for (const w of rows) {
-            const r = await client.getRun(w.run).catch(() => null);
+            const r = await runOf(w.run);
             const st = r ? r.status : 'unknown run';
             const stale = !r || ['succeeded', 'failed', 'cancelled'].includes(r.status);
             console.log(
@@ -1949,7 +1951,7 @@ async function main() {
         }
         const w = rows.find((x) => x.run === arg);
         if (!w) fail(`no worktree for ${arg}`);
-        const r = await client.getRun(w.run).catch(() => null);
+        const r = await runOf(w.run);
         if (r && !['succeeded', 'failed', 'cancelled'].includes(r.status))
           fail(`run ${w.run} is ${r.status}; cancel it first`);
         const entry = R.allowedRepository(w.repo);
