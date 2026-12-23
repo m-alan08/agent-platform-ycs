@@ -52,6 +52,17 @@ the collector exited with status 0 but emitted no reminder and logged
 remaining failure is inside the collector's Codex execution context and has
 not been narrowed further.
 
+On 2026-12-23, a genuine Codex CLI 0.180.0-alpha.5 session in a disposable
+trusted Git project ran the project `UserPromptSubmit` collector hook after
+Codex's hook trust review. The loopback YCS server contained synthetic
+`test_client` agents and one queued message. The model reported receiving the
+pending-message reminder. The backend showed a new session with that Codex
+thread ID, and the message remained queued (the hook only peeks). A preceding
+run without hook trust delivered no reminder. This validates the current hook
+path under that configuration; it does not explain the earlier 0.177.1
+`type=Error` failure. The scratch project and its saved project/hook trust were
+removed after testing.
+
 A later local fixture ran the actual collector entry point from a disposable
 Git repository with a Codex-shaped `UserPromptSubmit` payload, an authenticated
 loopback backend, a synthetic agent credential and one queued message. It
