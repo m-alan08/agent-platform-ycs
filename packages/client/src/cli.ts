@@ -419,6 +419,8 @@ async function resolveWho(who: string): Promise<ActorRef> {
   const agents = await client.listAgents();
   const exact = agents.find((a) => a.agent.agentKey === who);
   if (exact) return { kind: 'agent', id: exact.agent.id };
+  const named = agents.filter((a) => a.agent.displayName.toLowerCase() === who.toLowerCase());
+  if (named.length === 1) return { kind: 'agent', id: named[0]!.agent.id };
   const fuzzy = agents.filter(
     (a) =>
       a.agent.displayName.toLowerCase().includes(who.toLowerCase()) ||
@@ -1443,7 +1445,14 @@ async function main() {
         durationMs: Date.now() - started,
         ...(head && /^[0-9a-f]{40}$/.test(head) ? { commit: head, dirty: !!dirty } : {}),
       };
-      const r = await client.ingestEvents({
+      const outcome = `exit ${exitCode}, ${test.passed} passed, ${test.failed} failed`;
+      // Never quietly: whoever relies on the evidence must learn that there is none. A failing
+      // run keeps its own exit code, a passing one becomes 1.
+      const unrecorded = (why: string): never => {
+        console.error(`\nycs: the tests ran (${outcome}) but this was NOT recorded: ${why}`);
+        process.exit(exitCode || 1);
+      };
+      const ingest = client.ingestEvents({
         via: 'cli:test-runner',
         events: [
           {
@@ -1457,9 +1466,9 @@ async function main() {
           },
         ],
       });
-      console.error(
-        `\nycs: recorded observed test_run (exit ${exitCode}, ${test.passed} passed, ${test.failed} failed) → ${r.results[0]?.status} ${r.results[0]?.id ?? r.results[0]?.error ?? ''}`,
-      );
+      const r = (await ingest.catch((e: Error) => unrecorded(e.message))).results[0];
+      if (!r || r.status === 'rejected') unrecorded(r?.error ?? 'no answer for it');
+      console.error(`\nycs: recorded observed test_run (${outcome}) → ${r!.status} ${r!.id ?? ''}`);
       return process.exit(exitCode);
     }
 

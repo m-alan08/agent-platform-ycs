@@ -150,6 +150,21 @@ export function buildSummary(
       .find(
         (n) => !!n.taskId && n.taskId === r.taskId && actorKey(n.reviewer) === actorKey(r.reviewer),
       );
+  /** Whether the same reviewer approved the task in a later request. */
+  const approvedLater = (r: ReviewRequest) =>
+    reviews
+      .slice(reviews.indexOf(r) + 1)
+      .some(
+        (n) =>
+          n.taskId === r.taskId &&
+          actorKey(n.reviewer) === actorKey(r.reviewer) &&
+          docs<ReviewResult>(
+            ctx.db.all(
+              'SELECT doc FROM review_results WHERE review_id = ? ORDER BY created_at',
+              n.id,
+            ),
+          ).at(-1)?.verdict === 'approve',
+      );
   for (const r of reviews) {
     const task = r.taskId ? byId.get(r.taskId) : undefined;
     if (task && DONE.has(task.state) && task.state !== 'completed') continue;
@@ -195,6 +210,8 @@ export function buildSummary(
         !(r.findingResolutions ?? []).some((x) => x.resultId === last.id && x.index === i),
     );
     if (!open.length) continue;
+    // The same reviewer approved a later version: what they asked for here is settled.
+    if (approvedLater(r)) continue;
     items.push({
       id: `fixes:${r.id}`,
       kind: 'changes_requested',

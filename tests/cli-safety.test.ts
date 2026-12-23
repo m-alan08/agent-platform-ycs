@@ -229,3 +229,39 @@ it('records nothing for a completion report it cannot finish', async () => {
   const dep = await ycs(['task', 'depend', a, '--on', `${id}, ${b}`]);
   expect(dep.stdout).toContain(b);
 });
+
+it('prefers an exact display name over names that contain it', async () => {
+  const agent = (agentKey: string, displayName: string) =>
+    client.register({
+      agent: { agentKey, provider: 'claude-code', displayName, origin: 'test_client' },
+      developer: { handle: 'alan' },
+      session: { project: P },
+    });
+  const wanted = await agent('x:one', 'Builder');
+  await agent('x:two', 'Builder 2');
+  await register();
+  const sent = await ycs(['send', '--to', 'builder', '--body', 'hi', '--json']);
+  expect(sent.stderr).not.toContain('ambiguous');
+  expect(JSON.parse(sent.stdout).to.id).toBe(wanted.agent.id);
+  // Still no guessing between two partial matches.
+  expect((await ycs(['send', '--to', 'build', '--body', 'hi'])).stderr).toContain('ambiguous');
+});
+
+it('says when a test run could not be recorded, and keeps the exit code of a failing one', async () => {
+  await register();
+  const run = (code: number, ...args: string[]) =>
+    ycs(['test', ...args, '--', process.execPath, '-e', `process.exit(${code})`]);
+  // Rejected by the server: no such task.
+  const rejected = await run(0, '--task', 'tsk_01MAH1T7PFTY1GVHJ8A5D4QN3Z');
+  expect(rejected.stderr).toContain('NOT recorded');
+  expect(rejected.code).toBe(1);
+
+  await s.close();
+  const failed = await run(3);
+  expect(failed.stderr).toContain('NOT recorded');
+  expect(failed.stderr).toContain('exit 3');
+  expect(failed.code).toBe(3);
+  const passed = await run(0);
+  expect(passed.stderr).toContain('NOT recorded');
+  expect(passed.code).toBe(1);
+}, 60_000);
