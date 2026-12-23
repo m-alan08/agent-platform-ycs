@@ -18,7 +18,7 @@ import {
   requiresFix,
   sameActor,
 } from '@ycs/protocol';
-import { assertNoSecrets, sendMessage } from '@ycs/messaging';
+import { assertNoSecrets, notifyActor } from '@ycs/messaging';
 import {
   type Ctx,
   assertActor,
@@ -235,7 +235,7 @@ export function createHandoff(ctx: Ctx, input: unknown): Handoff {
       });
     }
     if (req.to) {
-      sendMessage(ctx, {
+      notifyActor(ctx, {
         project: task.projectId,
         as: req.as,
         to: req.to,
@@ -248,8 +248,8 @@ export function createHandoff(ctx: Ctx, input: unknown): Handoff {
           bullets('Remaining', h.remainingWork) +
           bullets('Known issues', h.knownIssues) +
           bullets('Failed approaches', h.failedApproaches) +
-          bullets('Relevant files', h.relevantFiles) +
-          `\n\n**Recommended next action:** ${h.nextAction}`,
+          bullets('Relevant files', h.relevantFiles),
+        tail: `\n\n**Recommended next action:** ${h.nextAction}`,
         taskId: task.id,
         correlationId: task.correlationId,
         via: req.via,
@@ -332,7 +332,7 @@ export function createReview(ctx: Ctx, input: unknown): ReviewRequest {
       (r.commit ? '' : '\n\n_No commit named: this review cannot be pinned to exact code._') +
       bullets('Changed files', r.changedFiles);
     const after = `\n\nSubmit findings with POST /v1/reviews/${r.id}/results.`;
-    sendMessage(ctx, {
+    notifyActor(ctx, {
       project: project.id,
       as: req.as,
       to: req.reviewer,
@@ -340,8 +340,8 @@ export function createReview(ctx: Ctx, input: unknown): ReviewRequest {
       subject: `Review requested${task ? `: ${task.title}` : ''}`,
       body:
         before +
-        (task ? priorReviewSummary(ctx, task.id, MESSAGE_MAX - before.length - after.length) : '') +
-        after,
+        (task ? priorReviewSummary(ctx, task.id, MESSAGE_MAX - before.length - after.length) : ''),
+      tail: after,
       ...(task ? { taskId: task.id } : {}),
       reviewRequestId: r.id,
       correlationId: r.correlationId,
@@ -416,7 +416,7 @@ export function submitReviewResult(ctx: Ctx, reviewId: string, input: unknown): 
       (a, f) => ((a[f.severity] = (a[f.severity] ?? 0) + 1), a),
       {},
     );
-    sendMessage(ctx, {
+    notifyActor(ctx, {
       project: review.projectId,
       as: req.as,
       to: review.requestedBy,
@@ -437,10 +437,11 @@ export function submitReviewResult(ctx: Ctx, reviewId: string, input: unknown): 
                 (f, i) =>
                   `${i}. **${f.severity}**${requiresFix(f) ? ' (fix requested)' : ''}${f.file ? ` \`${f.file}${f.line ? `:${f.line}` : ''}\`` : ''}: ${f.summary}`,
               )
-              .join('\n') +
-            (req.findings.some(requiresFix)
-              ? `\n\nRespond to each requested fix: \`ycs review resolve ${review.id} --result ${result.id} --finding <n> --status fixed|wont_fix|disputed --note "…" [--commit <sha>]\`, then request a re-review of the fixing commit.`
-              : '')
+              .join('\n')
+          : ''),
+      tail:
+        (req.findings.some(requiresFix)
+          ? `\n\nRespond to each requested fix: \`ycs review resolve ${review.id} --result ${result.id} --finding <n> --status fixed|wont_fix|disputed --note "…" [--commit <sha>]\`, then request a re-review of the fixing commit.`
           : '') +
         (fresh.status === 'outdated'
           ? `\n\n⚠ This review is **outdated** (${fresh.reason}). It does not verify the newer changes.`
@@ -479,7 +480,7 @@ export function cancelReview(ctx: Ctx, reviewId: string, input: unknown): Review
       if (task.state === 'review_requested')
         transition(ctx, task, 'in_progress', req.as, `review ${review.id} cancelled`);
     }
-    sendMessage(ctx, {
+    notifyActor(ctx, {
       project: review.projectId,
       as: req.as,
       to: review.reviewer,

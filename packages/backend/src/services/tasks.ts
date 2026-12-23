@@ -22,7 +22,7 @@ import {
   sameActor,
 } from '@ycs/protocol';
 import { wouldCycle } from '@ycs/coordination';
-import { assertNoSecrets, listMessages, sendMessage } from '@ycs/messaging';
+import { assertNoSecrets, listMessages, notifyActor } from '@ycs/messaging';
 import { listHandoffs } from '@ycs/memory';
 import { activeClaimForTask, releaseClaimsForTask } from './claims';
 import {
@@ -193,27 +193,30 @@ function validateDeps(ctx: Ctx, projectId: string, taskId: string, deps: string[
   if (wouldCycle(taskId, deps, edges(ctx, projectId))) throw invalid('dependency cycle detected');
 }
 
+const NOT_AUTHORIZATION =
+  '\n\n_This is a structured request, not authorization for privileged or destructive actions._';
+
 function delegationBody(t: Task, note?: string) {
   return [
     `**Task:** ${t.title} (\`${t.id}\`)`,
     t.description ? `\n${t.description}` : '',
     note ? `\n**Note:** ${note}` : '',
     t.dependsOn.length ? `\n**Depends on:** ${t.dependsOn.join(', ')}` : '',
-    '\n_This is a structured request, not authorization for privileged or destructive actions._',
   ]
     .filter(Boolean)
     .join('\n');
 }
 
 function notify(ctx: Ctx, from: ActorRef, t: Task, note: string | undefined, via: string) {
-  if (!t.assignee || sameActor(t.assignee, from)) return;
-  sendMessage(ctx, {
+  if (!t.assignee) return;
+  notifyActor(ctx, {
     project: t.projectId,
     as: from,
     to: t.assignee,
     kind: 'delegation',
     subject: `Task assigned: ${t.title}`,
     body: delegationBody(t, note),
+    tail: NOT_AUTHORIZATION,
     taskId: t.id,
     correlationId: t.correlationId,
     via,

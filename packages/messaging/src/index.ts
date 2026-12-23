@@ -7,6 +7,7 @@ import {
   type InboxResponse,
   type Message,
   type MessageKind,
+  type SendMessageRequest,
   AckMessageRequest as AckSchema,
   FailMessageRequest as FailSchema,
   InboxQuery,
@@ -262,6 +263,33 @@ export function sendMessage(ctx: Ctx, input: unknown): { message: Message; dupli
     ctx.emit('message.created', project.id, message.id);
     return { message, duplicate: false };
   });
+}
+
+const SUBJECT_MAX = 200;
+const BODY_MAX = 20_000;
+const SHORTENED = '\n\n_… shortened; the record has the full text._';
+
+/**
+ * Tell a participant about a record that was just stored. The record matters, not the message, so
+ * a valid request never fails here: long text is shortened (`tail`, e.g. the next action, is always
+ * kept) and nobody is told about their own action (returns null).
+ */
+export function notifyActor(
+  ctx: Ctx,
+  input: Omit<SendMessageRequest, 'channel' | 'to' | 'subject'> & {
+    to: ActorRef;
+    subject: string;
+    tail?: string;
+  },
+): Message | null {
+  const { tail = '', subject, body, ...rest } = input;
+  if (sameActor(rest.as, rest.to)) return null;
+  const room = BODY_MAX - tail.length;
+  return sendMessage(ctx, {
+    ...rest,
+    subject: subject.length > SUBJECT_MAX ? `${subject.slice(0, SUBJECT_MAX - 1)}…` : subject,
+    body: (body.length > room ? body.slice(0, room - SHORTENED.length) + SHORTENED : body) + tail,
+  }).message;
 }
 
 /**

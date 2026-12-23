@@ -20,7 +20,7 @@ import {
   sameActor,
   titleTerms,
 } from '@ycs/protocol';
-import { assertNoSecrets, sendMessage } from '@ycs/messaging';
+import { assertNoSecrets, notifyActor } from '@ycs/messaging';
 import {
   type Ctx,
   assertActor,
@@ -224,12 +224,12 @@ export function claimTask(ctx: Ctx, taskId: string, input: unknown): ClaimRespon
         if (!suppressed.some((n) => sameActor(n, r.owner!))) suppressed.push(r.owner);
         continue;
       }
-      sendMessage(ctx, {
+      notifyActor(ctx, {
         project: task.projectId,
         as: { kind: 'system', id: 'system' },
         to: r.owner,
         kind: 'dependency',
-        subject: `Potential overlap with your task: ${r.task.title}`.slice(0, 200),
+        subject: `Potential overlap with your task: ${r.task.title}`,
         body: [
           `Another participant just claimed scope that intersects your active claim.`,
           ``,
@@ -368,12 +368,12 @@ export function transferTask(ctx: Ctx, taskId: string, input: unknown): Task {
       old && req.keepScope
         ? `\n\n**Declared scope (now yours):** ${old.intent}\n${old.paths.map((p) => `- \`${p}\``).join('\n')}`
         : '';
-    sendMessage(ctx, {
+    notifyActor(ctx, {
       project: task.projectId,
       as: req.as,
       to: req.to,
       kind: 'delegation',
-      subject: `Task transferred to you: ${task.title}`.slice(0, 200),
+      subject: `Task transferred to you: ${task.title}`,
       body:
         `**Task** \`${task.id}\`: ${task.title}\n\n**Why:** ${req.note}${scope}\n\n` +
         `Read the context first (\`ycs context --task ${task.id}\`), then acknowledge with \`ycs task ack ${task.id}\`.`,
@@ -383,12 +383,12 @@ export function transferTask(ctx: Ctx, taskId: string, input: unknown): Task {
       via: req.via ?? 'api',
     });
     if (prev && !sameActor(prev, req.as) && prev.kind !== 'system')
-      sendMessage(ctx, {
+      notifyActor(ctx, {
         project: task.projectId,
         as: req.as,
         to: prev,
         kind: 'status_update',
-        subject: `Your task was transferred: ${task.title}`.slice(0, 200),
+        subject: `Your task was transferred: ${task.title}`,
         body: `\`${task.id}\` now belongs to ${actorKey(req.to)}. Reason: ${req.note}\n\nIf you have unpushed work, record a handoff (\`ycs handoff ${task.id} …\`). Nothing of yours was discarded.`,
         taskId: task.id,
         correlationId: task.correlationId,
