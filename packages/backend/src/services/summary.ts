@@ -23,7 +23,7 @@ import {
 import { NEEDS_ATTENTION } from '@ycs/messaging';
 import { type Ctx, docs, invalid, parseActorKey, resolveProject } from '@ycs/storage';
 import { activeClaimForTask, activeClaims } from './claims';
-import { getTaskRecord, listTasks } from './tasks';
+import { getTaskRecord, projectTasks, verificationFor } from './tasks';
 import { coordinationSignals } from './views';
 
 const DONE = new Set(['completed', 'verified', 'cancelled']);
@@ -51,7 +51,8 @@ export function buildSummary(
   if (!query.project) throw invalid('project is required');
   const project = resolveProject(ctx, query.project);
   const pid = project.id;
-  const tasks = listTasks(ctx, { projectId: pid, limit: 500 });
+  // Every task: one left out would hide who has to act on it, or what others wait for.
+  const tasks = projectTasks(ctx, pid);
   const byId = new Map(tasks.map((t) => [t.id, t]));
   const owner = (t: Task): ActorRef | null =>
     activeClaimForTask(ctx, t.id)?.owner ?? t.assignee ?? null;
@@ -107,8 +108,9 @@ export function buildSummary(
   }
   // Completed but not verifiable from evidence.
   for (const t of tasks) {
-    if (t.state !== 'completed' || isVerifiable(t.verification)) continue;
-    const v = t.verification;
+    if (t.state !== 'completed') continue;
+    const v = verificationFor(ctx, t);
+    if (isVerifiable(v)) continue;
     const missing = [
       v.independentReview !== 'approve'
         ? 'an approving independent review'
@@ -319,6 +321,23 @@ export function buildSummary(
 
   // Managed runs that need a person. Run text is untrusted: titles come from the task record.
   const day = 24 * 3600_000;
+  // A failure needs nobody once the work was requested again or is over. Reviewing is work of its
+  // own: it goes on after the task is completed, and each reviewer answers separately.
+  const failureStands = (r: Run, state: Task['state'] | undefined) =>
+    state !== 'verified' &&
+    state !== 'cancelled' &&
+    (r.mode === 'review' || state !== 'completed') &&
+    !ctx.db.get(
+      `SELECT 1 AS x FROM runs later JOIN runs failed ON failed.id = ?
+        WHERE later.task_id = failed.task_id AND later.rowid > failed.rowid
+          AND later.status != 'cancelled'
+          AND ${
+            r.mode === 'review'
+              ? "json_extract(later.doc, '$.mode') = 'review' AND later.agent_id = failed.agent_id"
+              : "coalesce(json_extract(later.doc, '$.mode'), 'task') != 'review'"
+          } LIMIT 1`,
+      r.id,
+    );
   for (const r of docs<Run>(
     ctx.db.all(
       "SELECT doc FROM runs WHERE project_id = ? AND status IN ('awaiting_approval', 'paused', 'failed')",
@@ -360,7 +379,11 @@ export function buildSummary(
         taskId: r.taskId,
         since: r.updatedAt,
       });
-    else if (r.status === 'failed' && Date.parse(now) - Date.parse(r.updatedAt) < 7 * day)
+    else if (
+      r.status === 'failed' &&
+      Date.parse(now) - Date.parse(r.updatedAt) < 7 * day &&
+      failureStands(r, t?.state)
+    )
       items.push({
         id: `run_failed:${r.id}`,
         kind: 'run_failed',
