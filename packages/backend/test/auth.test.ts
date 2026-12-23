@@ -513,3 +513,26 @@ describe('leaving a shared project', () => {
     expect((await access(w.alan, 'alan', true)).status).toBe(409);
   });
 });
+
+it('conversations of other workspaces are never listed, with or without a project', async () => {
+  const w = await world();
+  const secret = (
+    await w.alan.call<{ project: { id: string } }>('POST', '/projects', {
+      slug: 'core',
+      name: 'Core',
+    })
+  ).data.project;
+  const posted = await w.alan.call('POST', '/messages', {
+    project: 'core',
+    as: { kind: 'human', id: w.alan.devId },
+    channel: 'general',
+    kind: 'chat',
+    body: 'private to acme',
+  });
+  expect(posted.status).toBe(201);
+  expect((await w.alan.call('GET', '/conversations')).data).toHaveLength(1);
+  const eve = await w.eve.call('GET', '/conversations');
+  expect(JSON.stringify(eve.data)).not.toContain('private to acme');
+  const named = await w.eve.call('GET', `/conversations?projectId=${secret.id}`);
+  expect(JSON.stringify(named)).not.toContain('private to acme');
+});

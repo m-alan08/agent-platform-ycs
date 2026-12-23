@@ -526,18 +526,23 @@ export function priorAttemptsSummary(
   const rejections = detail.history.filter(
     (h) => h.by.kind === 'human' && h.from && ['completed', 'verified'].includes(h.from) && h.note,
   );
-  const findings = detail.reviews.flatMap((rv) =>
-    rv.results.flatMap((res) =>
-      res.findings
-        .filter(requiresFix)
-        .map(
-          (f) =>
-            `- [${f.severity}] ${f.file ? `${f.file}${f.line ? `:${f.line}` : ''}: ` : ''}${f.summary.replace(/\s+/g, ' ').slice(0, 600)} (review ${rv.id}${rv.commit ? ` of ${rv.commit.slice(0, 10)}` : ''}, verdict ${res.verdict})`,
+  // Newest review first: when not everything fits, the oldest findings are the ones left out.
+  const findings = [...detail.reviews]
+    .reverse()
+    .flatMap((rv) =>
+      [...rv.results]
+        .reverse()
+        .flatMap((res) =>
+          res.findings
+            .filter(requiresFix)
+            .map(
+              (f) =>
+                `- [${f.severity}] ${f.file ? `${f.file}${f.line ? `:${f.line}` : ''}: ` : ''}${f.summary.replace(/\s+/g, ' ').slice(0, 600)} (review ${rv.id}${rv.commit ? ` of ${rv.commit.slice(0, 10)}` : ''}, verdict ${res.verdict})`,
+            ),
         ),
-    ),
-  );
+    );
   if (!earlier.length && !rejections.length && !findings.length) return '';
-  return [
+  const text = [
     'This is a corrective attempt. Earlier work on this task was not accepted.',
     ...(earlier.length
       ? [
@@ -557,11 +562,24 @@ export function priorAttemptsSummary(
         ]
       : []),
     ...(findings.length
-      ? ['Requested fixes from independent reviews (address each):', ...findings.slice(0, 20)]
+      ? ['Requested fixes from independent reviews (address each; newest review first):']
       : []),
   ]
     .join('\n')
-    .slice(0, 8000);
+    .slice(0, 6000);
+  const shown: string[] = [];
+  let room = 7900 - text.length; // the rest is for the line about what was left out
+  for (const f of findings.slice(0, 20)) {
+    if (f.length + 1 > room) break;
+    room -= f.length + 1;
+    shown.push(f);
+  }
+  const left = findings.length - shown.length;
+  return [
+    text,
+    ...shown,
+    ...(left ? [`(${left} older requested fix${left > 1 ? 'es' : ''} not shown)`] : []),
+  ].join('\n');
 }
 
 async function priorAttemptsText(o: WorkerOptions, run: Run, detail: TaskDetail): Promise<string> {

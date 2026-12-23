@@ -4,7 +4,13 @@
  * title terms. Every claim carries a support label so agents and humans can tell verified facts
  * from agent-reported ones.
  */
-import { type EvidenceRef, type ProjectDecision, type TaskDetail, titleTerms } from '@ycs/protocol';
+import {
+  type EvidenceRef,
+  type ProjectDecision,
+  type TaskDetail,
+  requiresFix,
+  titleTerms,
+} from '@ycs/protocol';
 
 export type Support = 'verified' | 'agent-reported' | 'no evidence';
 
@@ -110,16 +116,21 @@ export function formatTaskPack(
     L.push('Independent reviews (one signal each, not proof):');
     for (const { x } of reviews.slice(-3)) {
       L.push(`  ${x.verdict} by ${name(x.reviewer)}: ${clip(x.summary, 120)}`);
-      for (const f of x.findings.filter((f) => f.severity !== 'nit').slice(0, 5))
+      const findings = x.findings.filter((f) => f.severity !== 'nit');
+      const ordered = [...findings.filter(requiresFix), ...findings.filter((f) => !requiresFix(f))];
+      for (const f of ordered.slice(0, 5))
         L.push(
           `    - ${f.severity}${f.file ? ` ${f.file}${f.line ? `:${f.line}` : ''}` : ''}: ${clip(f.summary, 120)}`,
         );
+      if (ordered.length > 5) L.push(`    - …and ${ordered.length - 5} more`);
     }
   }
 
   if (detail.evidence.length) {
     L.push('Evidence:');
-    for (const e of detail.evidence.slice(0, 10))
+    const older = detail.evidence.length - 10; // recorded oldest first: show the latest
+    if (older > 0) L.push(`  (${older} older not shown)`);
+    for (const e of detail.evidence.slice(-10))
       L.push(`  [${src(e)}] ${e.kind} ${clip(e.ref, 60)}: ${clip(e.summary, 100)}`);
   }
   L.push(`Verification: ${describeVerification(t.verification)}`);
