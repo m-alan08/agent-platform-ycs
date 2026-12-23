@@ -58,3 +58,21 @@ it('still lets a live worker stop by itself', async () => {
   expect((await cancel()).data).toMatchObject({ status: 'running', cancelRequested: true });
   expect((await beat()).data.cancelRequested).toBe(true);
 });
+
+it('a cancellation still pending when managed runs are switched off is final', async () => {
+  const { cancel, beat } = await claimed();
+  const { id } = (await cancel()).data;
+  const { dbPath } = s;
+  await s.close();
+  const old = s;
+  s = await startServer(dbPath, () => new Date(clock), { managedRuns: 'off' });
+  // It used to be paused instead, and resuming it made the cancelled run claimable again.
+  expect((await s.call<Run>('GET', `/runs/${id}`)).data.status).toBe('cancelled');
+  await s.close();
+  s = await startServer(dbPath, () => new Date(clock), { managedRuns: 'on' });
+  expect((await beat()).status).toBe(409);
+  const as = ref(who.claude);
+  const claim = await s.call<{ run: Run | null }>('POST', '/runs/claim', { as, workerId: 'w2' });
+  expect(claim.data.run).toBeNull();
+  old.cleanup();
+});

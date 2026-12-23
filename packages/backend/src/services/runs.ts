@@ -43,7 +43,13 @@ import {
   resolveProject,
   projectScope,
 } from '@ycs/storage';
-import { autonomyApproves, getAutonomyPolicy, policyWorkspace } from './autonomy';
+import {
+  CANCEL_REQUESTED,
+  autonomyApproves,
+  cancelHold,
+  getAutonomyPolicy,
+  policyWorkspace,
+} from './autonomy';
 import { activeClaimForTask, activeClaims } from './claims';
 import { recordedStamp } from './freshness';
 import { objectiveAllowsRun } from './objectives';
@@ -181,8 +187,20 @@ function save(ctx: Ctx, r0: Run, insert = false) {
   ctx.emit('run.updated', r.projectId, r.id);
 }
 
-function move(ctx: Ctx, r: Run, to: RunStatus, note?: string, by?: string): Run {
-  const at = iso(ctx);
+/**
+ * The time to record on a cancellation, or on the owner's decision to run: now, but always later
+ * than anything in the history of the task's (or agent's) runs, because `cancelHold` compares them
+ * and the wall clock can stand still or be set back. Call it inside the transaction that saves.
+ */
+function decisionStamp(ctx: Ctx, of: { taskId: string } | { agentId: string }): string {
+  const [column, id] = 'taskId' in of ? ['task_id', of.taskId] : ['agent_id', of.agentId];
+  const last = docs<Run>(ctx.db.all(`SELECT doc FROM runs WHERE ${column} = ?`, id))
+    .flatMap((r) => r.history.map((h) => Date.parse(h.at)))
+    .reduce((a, b) => Math.max(a, b), 0);
+  return new Date(Math.max(ctx.now().getTime(), last + 1)).toISOString();
+}
+
+function move(ctx: Ctx, r: Run, to: RunStatus, note?: string, by?: string, at = iso(ctx)): Run {
   const next: Run = {
     ...r,
     status: to,
@@ -211,7 +229,12 @@ export function suspendLeasedRuns(ctx: Ctx): number {
   return ctx.db.tx(() => {
     const running = docs<Run>(ctx.db.all("SELECT doc FROM runs WHERE status = 'running'"));
     for (const r of running) {
-      const { lease: _lease, ...rest } = r;
+      const { lease: _lease, cancelRequested, ...rest } = r;
+      // Nobody is left to act on a pending cancellation: it takes effect now, not after a resume.
+      if (cancelRequested) {
+        save(ctx, move(ctx, rest, 'cancelled', 'managed runs disabled; cancel was requested'));
+        continue;
+      }
       save(
         ctx,
         move(
@@ -329,14 +352,21 @@ export function createRun(ctx: Ctx, input: unknown): Run {
     // (1.8.0) the owner's standing autonomy policy, which covers only its own agents, repository,
     // scope and test. Run policies never cover implement or review runs.
     const byOwner = req.as.kind === 'human' && req.as.id === agent.developerId;
+    // A standing permission does not outlast a cancellation: the owner decides about the next run.
+    const held = byOwner ? null : cancelHold(ctx, task.id);
     const byAutonomy =
       !byOwner &&
+      !held &&
       (mode === 'implement' || mode === 'review') &&
       autonomyApproves(ctx, task.projectId, agent.id, mode, req.workspace, req.as);
+    const standing = policy(ctx, agent.id);
     const approved =
       byOwner ||
       byAutonomy ||
-      (mode === 'task' && !!policy(ctx, agent.id)?.autoApprove.some((a) => sameActor(a, req.as)));
+      (mode === 'task' &&
+        !!standing?.autoApprove.some((a) => sameActor(a, req.as)) &&
+        // Set after the cancellation, it is the owner's newer decision.
+        (!held || standing.at > held.at));
     const run: Run = {
       schemaVersion: 1,
       id: newId('run'),
@@ -361,7 +391,7 @@ export function createRun(ctx: Ctx, input: unknown): Run {
       ...(req.idempotencyKey ? { idempotencyKey: req.idempotencyKey } : {}),
       history: [
         {
-          at: now,
+          at: byOwner ? decisionStamp(ctx, { taskId: task.id }) : now,
           from: null,
           to: approved ? 'queued' : 'awaiting_approval',
           attempt: 0,
@@ -371,7 +401,7 @@ export function createRun(ctx: Ctx, input: unknown): Run {
               : byAutonomy
                 ? "covered by the owner's autonomy policy"
                 : "pre-approved by the owner's run policy"
-            : "waiting for the owner's approval",
+            : `waiting for the owner's approval${held ? ` (run ${held.run} of this task was cancelled)` : ''}`,
           by: actorKey(req.as),
         },
       ],
@@ -506,7 +536,14 @@ export function approveRun(ctx: Ctx, id: string, input: unknown): Run {
     if (!isOwner(r, req.as)) throw forbidden("only the managed agent's owner can approve its runs");
     if (r.status !== 'awaiting_approval') throw invalid(`run is ${r.status}`);
     const next = {
-      ...move(ctx, r, 'queued', req.note ?? 'approved by the owner', actorKey(req.as)),
+      ...move(
+        ctx,
+        r,
+        'queued',
+        req.note ?? 'approved by the owner',
+        actorKey(req.as),
+        decisionStamp(ctx, r),
+      ),
       approvedBy: req.as,
       runAt: iso(ctx),
     };
@@ -529,9 +566,23 @@ export function cancelRun(ctx: Ctx, id: string, input: unknown): Run {
     // new runs of the task away) until a worker returns: it ends now. A worker that does return is
     // refused, like after any lost lease.
     const live = r.status === 'running' && !!r.lease && r.lease.expiresAt >= iso(ctx);
+    // Who asked, and when, is recorded at once: the worker may still report something else.
+    const at = decisionStamp(ctx, r);
+    const again = r.history.some((h) => h.note?.startsWith(CANCEL_REQUESTED));
+    if (live && r.cancelRequested && again) return publicRun(r); // asked already
     const next: Run = live
-      ? { ...r, cancelRequested: true, updatedAt: iso(ctx) }
-      : move(ctx, r, 'cancelled', req.note ?? 'cancelled', actorKey(req.as));
+      ? {
+          ...move(
+            ctx,
+            r,
+            'running',
+            `${CANCEL_REQUESTED}${req.note ? `: ${req.note}` : ''}`,
+            actorKey(req.as),
+            at,
+          ),
+          cancelRequested: true,
+        }
+      : move(ctx, r, 'cancelled', req.note ?? 'cancelled', actorKey(req.as), at);
     if (!live) {
       delete next.lease;
       delete next.cancelRequested;
@@ -555,6 +606,7 @@ export function resumeRun(ctx: Ctx, id: string, input: unknown): Run {
       'queued',
       req.note ?? 'resumed',
       actorKey(req.as),
+      isOwner(r, req.as) ? decisionStamp(ctx, r) : iso(ctx),
     );
     delete next.pause;
     save(ctx, next);
@@ -570,7 +622,12 @@ export function setRunPolicy(ctx: Ctx, agentId: string, input: unknown): RunPoli
     if (req.as.kind !== 'human' || req.as.id !== agent.developerId)
       throw forbidden("only the agent's owner can set its run policy");
     for (const a of req.autoApprove) assertActor(ctx, a);
-    const p: RunPolicy = { agentId, autoApprove: req.autoApprove, setBy: req.as, at: iso(ctx) };
+    const p: RunPolicy = {
+      agentId,
+      autoApprove: req.autoApprove,
+      setBy: req.as,
+      at: decisionStamp(ctx, { agentId }),
+    };
     ctx.db.run(
       'INSERT INTO run_policies (agent_id, doc) VALUES (?, ?) ON CONFLICT(agent_id) DO UPDATE SET doc = excluded.doc',
       agentId,
@@ -622,6 +679,15 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
         const done = move(ctx, r, 'cancelled', stopped, 'system:system');
         delete done.lease;
         save(ctx, done);
+        continue;
+      }
+      // Paused with a cancellation pending (stored before that ended the run at once).
+      if (r.cancelRequested && r.status !== 'running') {
+        const done = move(ctx, r, 'cancelled', 'cancel requested');
+        delete done.pause;
+        delete done.cancelRequested;
+        save(ctx, done);
+        ended.push(done.id);
         continue;
       }
       if (r.status === 'running') {

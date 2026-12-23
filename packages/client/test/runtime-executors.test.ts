@@ -210,8 +210,8 @@ describe('Claude executor stream parsing (fake claude binary; no provider call)'
 
 describe('the plan schema given to providers', () => {
   it('accepts exactly the agent ids the protocol accepts', () => {
-    const { assignee } = PLAN_OUTPUT_JSON_SCHEMA.properties.plan.properties.tasks.items.properties;
-    const pattern = new RegExp(assignee.pattern);
+    const task = PLAN_OUTPUT_JSON_SCHEMA.properties!.plan!.properties!.tasks!.items!;
+    const pattern = new RegExp(task.properties!.assignee!.pattern!);
     for (const id of [newId('agent'), 'codex', 'agt_short', newId('task'), `${newId('agent')}x`])
       expect([id, pattern.test(id)]).toEqual([id, AgentId.safeParse(id).success]);
     expect(pattern.test(newId('agent'))).toBe(true);

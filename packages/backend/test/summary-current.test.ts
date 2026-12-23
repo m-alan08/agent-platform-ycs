@@ -88,4 +88,51 @@ describe('the summary lists only what still needs someone', () => {
     for (let i = 0; i < 505; i++) await task(`Later task ${i}`);
     expect((await kinds()).map((i) => i.id)).toContain(`blocked:${waiting.id}:${base.id}`);
   });
+
+  describe("a reviewer's comment after its decision", () => {
+    const review = async (taskId: string) => {
+      clock += 1000;
+      const r = await s.call<{ id: string }>('POST', '/reviews', {
+        project: PROJECT,
+        taskId,
+        reviewer: ref(who.codex),
+        implementer: ref(who.claude),
+        as: ref(who.claude),
+        scope: ['src/'],
+        requirements: 'Works.',
+      });
+      expect(r.status).toBe(201);
+      return r.data.id;
+    };
+    const say = async (id: string, verdict: string, severity?: string) => {
+      clock += 1000;
+      const r = await s.call('POST', `/reviews/${id}/results`, {
+        as: ref(who.codex),
+        verdict,
+        summary: verdict,
+        findings: severity ? [{ severity, summary: 'Handle NaN.' }] : [],
+      });
+      expect(r.status).toBe(201);
+    };
+    const ids = async () => (await kinds()).map((i) => i.id);
+
+    it('does not hide the changes it asked for', async () => {
+      const t = await task('Divide', { assignee: ref(who.claude) });
+      const id = await review(t.id);
+      await say(id, 'request_changes', 'major');
+      expect(await ids()).toContain(`fixes:${id}`);
+      await say(id, 'comment');
+      expect(await ids()).toContain(`fixes:${id}`);
+    });
+
+    it('does not bring back what it approved later', async () => {
+      const t = await task('Divide', { assignee: ref(who.claude) });
+      const first = await review(t.id);
+      await say(first, 'request_changes', 'major');
+      const second = await review(t.id);
+      await say(second, 'approve');
+      await say(second, 'comment');
+      expect(await ids()).not.toContain(`fixes:${first}`);
+    });
+  });
 });

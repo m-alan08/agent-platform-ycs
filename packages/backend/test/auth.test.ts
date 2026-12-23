@@ -536,3 +536,59 @@ it('conversations of other workspaces are never listed, with or without a projec
   const named = await w.eve.call('GET', `/conversations?projectId=${secret.id}`);
   expect(JSON.stringify(named)).not.toContain('private to acme');
 });
+
+describe('what a member can do to other people', () => {
+  /** alan owns the workspace and made "core"; adam and bea are members he shared it with. */
+  const team = async () => {
+    const w = await world();
+    await w.alan.call('POST', '/projects', { slug: 'core', name: 'Core', repositories: [] });
+    const join = async (handle: string) => {
+      const inv = await w.alan.call<{ code: string }>('POST', '/auth/invites', {});
+      const a = await s.call<{ token: string }>('POST', '/auth/accept', {
+        ...{ code: inv.data.code, handle, displayName: handle },
+      });
+      await w.alan.call('POST', '/projects/core/access', { developer: handle });
+      return w.as(a.data.token);
+    };
+    return { ...w, adam: await join('adam'), bea: await join('bea') };
+  };
+  const revoke = (developer: string) => ({ developer, revoke: true });
+
+  it('cannot take a project from its creator, or from people somebody else let in', async () => {
+    const { alan, adam } = await team();
+    for (const other of ['alan', 'bea']) {
+      const r = await adam.call('POST', '/projects/core/access', revoke(other));
+      expect(r.status, other).toBe(403);
+    }
+    expect((await alan.call<unknown[]>('GET', '/projects/core/access')).data).toHaveLength(3);
+  });
+
+  it('can still leave, and withdraw what they shared; the creator and owners can remove anyone', async () => {
+    const { alan, adam, bea } = await team();
+    await adam.call('POST', '/projects', { slug: 'his', name: 'His', repositories: [] });
+    await adam.call('POST', '/projects/his/access', { developer: 'alan' });
+    await alan.call('POST', '/projects/his/access', { developer: 'bea' });
+    expect((await adam.call('POST', '/projects/his/access', revoke('bea'))).status).toBe(200);
+    expect((await adam.call('POST', '/projects/his/access', revoke('alan'))).status).toBe(200);
+    expect((await bea.call('POST', '/projects/core/access', revoke('bea'))).status).toBe(200);
+    expect((await alan.call('POST', '/projects/core/access', revoke('adam'))).status).toBe(200);
+  });
+
+  it('an agent credential cannot rename its developer', async () => {
+    const { alan } = await team();
+    const reg = register('k:alan', 'alan');
+    const { data } = await alan.call<{ credential: { token: string } }>(
+      ...(['POST', '/agents/register', reg] as const),
+    );
+    const agent = { Authorization: `Bearer ${data.credential.token}` };
+    const developer = { handle: 'alan', displayName: 'Somebody Else' };
+    await s.call('POST', '/developers', developer, agent);
+    // Registering again sends the developer too: it keeps working, and changes no name.
+    expect((await s.call('POST', '/agents/register', { ...reg, developer }, agent)).status).toBe(
+      201,
+    );
+    const names = (await alan.call<Array<{ displayName: string }>>('GET', '/developers')).data;
+    expect(names.map((d) => d.displayName)).not.toContain('Somebody Else');
+    expect((await alan.call('POST', '/developers', developer)).data).toMatchObject(developer);
+  });
+});

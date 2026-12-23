@@ -74,7 +74,7 @@ async function setup(rounds = 3) {
       leaseToken: run.lease!.token,
       outcome: 'succeeded',
       result: {
-        summary: 'done',
+        output: { acknowledged: true, outcome: 'completed', summary: 'done' },
         workspace: {
           repository: P,
           branch: `ycs/${run.id}`,
@@ -251,13 +251,15 @@ describe('a late result of an older review', () => {
       await setup(); // for afterEach
     });
 
-    it('requested changes: the fix run is requested then', async () => {
+    it('requested changes: they go to the owner, and no run is requested (loop-authority.test.ts)', async () => {
       const { x, r1, next } = await pending();
       await x.answer(r1, 'request_changes');
       await x.client.cancelRun(next.id, { as: x.human });
-      const { runs, owner } = await x.snapshot();
-      expect(runs.filter((r) => r.endsWith('implement queued'))).toHaveLength(1);
-      expect(owner).toEqual([]);
+      const { runs, owner, state } = await x.snapshot();
+      expect(runs.filter((r) => /implement (queued|running|paused)$/.test(r))).toEqual([]);
+      expect(state).toBe('blocked');
+      expect(owner).toEqual(['Needs you: Fix add()']);
+      expect((await x.client.getReview(r1.id)).results).toHaveLength(1);
     });
 
     it('a comment goes to the owner', async () => {

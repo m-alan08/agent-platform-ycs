@@ -30,6 +30,7 @@ import {
   implementationHead,
   reviewFreshness,
   reviewSuperseded,
+  reviewsOwnWork,
   taskChanges,
   testPinning,
 } from './freshness';
@@ -50,10 +51,17 @@ import { revokeTaskRuns, stopRunsForTasks } from './runs';
 
 const passed = (t: { failed: number; exitCode: number }) => t.failed === 0 && t.exitCode === 0;
 
+/** What a review's results (oldest first) decide: a comment does not take back a decision. */
+export function decidingResult(results: ReviewResult[]): ReviewResult | undefined {
+  return results.findLast((x) => x.verdict !== 'comment') ?? results.at(-1);
+}
+
 /** Compute every verification signal separately from stored records. */
 export function verificationFor(
   ctx: Ctx,
   task: Pick<Task, 'id' | 'assignee'>,
+  /** Whose approval counts, when not every independent reviewer's does. Objections always do. */
+  mayApprove: (reviewer: ActorRef) => boolean = () => true,
 ): VerificationSummary {
   const history = docs<TaskHistoryEntry>(
     ctx.db.all('SELECT doc FROM task_history WHERE task_id = ? ORDER BY seq', task.id),
@@ -84,28 +92,39 @@ export function verificationFor(
   observedTests.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   const latest = observedTests.at(-1);
 
-  let independentReview: VerificationSummary['independentReview'] = null;
-  let reviewedFrom: ReviewRequest | null = null;
-  let best = { rank: -1, at: '' };
+  type Verdict = {
+    rank: number;
+    at: string;
+    verdict: ReviewResult['verdict'];
+    review: ReviewRequest;
+  };
+  /** `b` decides rather than `a`. */
+  const outranks = (b: Verdict, a: Verdict | undefined) =>
+    !a || b.rank > a.rank || (b.rank === a.rank && b.at >= a.at);
   const changes = taskChanges(ctx, task.id);
   // The latest verdict, but one that names a replaced commit counts only when there is no other,
   // however late it arrived, and a comment does not take back a decision. A review that names no
   // commit is not about a replaced one: its objection must stay visible (as unpinned).
+  // First each reviewer's own: an approval that does not count still withdraws their objection.
+  const byReviewer = new Map<string, Verdict>();
   for (const r of reviews) {
-    if (sameActor(r.reviewer, r.implementer)) continue;
+    if (sameActor(r.reviewer, r.implementer) || reviewsOwnWork(r, changes)) continue;
     const results = docs<ReviewResult>(
       ctx.db.all('SELECT doc FROM review_results WHERE review_id = ? ORDER BY created_at', r.id),
     ).filter((x) => sameActor(x.reviewer, r.reviewer));
-    const res = results.findLast((x) => x.verdict !== 'comment') ?? results.at(-1);
+    const res = decidingResult(results);
     if (!res) continue;
     const replaced = !!r.commit && reviewSuperseded(r, changes);
     const rank = replaced ? 0 : res.verdict === 'comment' ? 1 : 2;
-    if (rank > best.rank || (rank === best.rank && res.createdAt >= best.at)) {
-      best = { rank, at: res.createdAt };
-      independentReview = res.verdict;
-      reviewedFrom = r;
-    }
+    const v = { rank, at: res.createdAt, verdict: res.verdict, review: r };
+    if (outranks(v, byReviewer.get(actorKey(r.reviewer)))) byReviewer.set(actorKey(r.reviewer), v);
   }
+  let deciding: Verdict | undefined;
+  for (const v of byReviewer.values())
+    if ((v.verdict !== 'approve' || mayApprove(v.review.reviewer)) && outranks(v, deciding))
+      deciding = v;
+  const independentReview = deciding?.verdict ?? null;
+  const reviewedFrom = deciding?.review ?? null;
   const head = implementationHead(changes);
   const latestApproval = doc<HumanApproval>(
     ctx.db.get(

@@ -210,7 +210,6 @@ export interface Worktree {
   reused: boolean;
 }
 
-/** Idempotent: a reclaimed attempt finds and reuses its worktree. */
 async function discardCheckout(entry: AllowedRepository, dir: string) {
   await git(['worktree', 'remove', '--force', dir], entry.path, { allowExit: [128] });
   rmSync(dir, { recursive: true, force: true });
@@ -232,6 +231,7 @@ async function freshCheckout(
   return wt;
 }
 
+/** Idempotent: a reclaimed attempt finds and reuses its worktree. */
 export async function provisionWorktree(
   entry: AllowedRepository,
   run: Run,

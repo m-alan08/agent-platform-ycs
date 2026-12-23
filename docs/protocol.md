@@ -185,6 +185,24 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   `running` until a worker for that agent came back. A live worker is still asked to stop.
 - **Project access.** A person may give up their own access to a shared project (it used to be
   rolled back with a `404`).
+- **Who may take access away.** A person's access to a shared project can be removed by themselves,
+  by whoever shared it with them, by the project's creator and by workspace owners. Anyone else
+  gets `403`; any member could lock out the owner before.
+- **Who approves an objective's work.** Tasks that depend on another, progress and readiness need the
+  approval of a person or of the reviewer in the autonomy policy of the task's planned implementer,
+  also after the task is reassigned. Another agent's approval is recorded and shown, but starts
+  nothing and does not displace that reviewer's verdict. Its later objection counts until it approves
+  the current commit. If the owner names another reviewer in the policy, approvals by the earlier one
+  stop counting here.
+- **A step that cannot be requested** after an implement run (for example, a review in a repository
+  that is no longer registered) stops the task for the owner. It was only logged before.
+- **Names.** An agent credential no longer changes its developer's display name.
+- **Independent review.** The agent whose managed run made a commit, otherwise whoever first recorded
+  it, is its author, whatever the review request says about the implementer. A short sha counts only
+  while nobody has recorded the full one. Their review of it is refused (`400`) and does not count in
+  `verification`. An agent may not name the task's assignee as the reviewer of a commit that nobody
+  else has recorded; a person may. An agent could approve its own commit before, and an objective
+  then started the tasks that depend on it.
 - **Review loop.** A review with verdict `comment` stops the loop and is handed to the owner, unless
   that reviewer has already approved or requested changes to the same commit. In a fix run's instructions a long task description is shortened, never the findings.
 - **Stale reviews.** A review result decides only about the commit it names. One about a commit that
@@ -193,7 +211,32 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   result sent again has no further effect. When the newer commit was made outside the loop and
   nobody was asked to review it, the owner is told once. Cancelling one of several open reviews
   leaves the task in review. While an implement run that may replace the commit is open, a verdict
-  waits for it, and takes effect if that run is cancelled.
+  waits for it. If that run is cancelled, an approval takes effect; requested changes and comments go
+  to the owner.
+- **A cancellation is final until the owner decides.** After anyone cancels a run of a task, no
+  standing policy starts another run of that task: a further request waits as `awaiting_approval`,
+  the review loop stops with "Needs you" instead of asking for a fix, and objective tasks that
+  depend on it wait. It counts from the request, also when the worker still reports success. The
+  owner starting, approving or resuming a run of the task lifts it (allowing a review run does not
+  allow an implement run); so does, for `task` runs, a run policy set afterwards. Cancelling a
+  running run adds a `cancel requested` entry with its author to the run's `history`. A cancellation
+  pending when managed runs are switched off ends the run instead of pausing it. Other, independent
+  tasks of an objective still start.
+- **Only the policy's test counts.** The loop goes on, and work is reported as ready, only for a
+  commit whose run asked for and passed the policy's own test. Any other allowlisted test, or a
+  commit no run of the loop made, stops for the owner.
+- **Unfinished work is not reviewed.** An implement run whose `output.outcome` is `blocked`,
+  `declined` or missing keeps its commit and test as evidence and stops for the owner. An approval
+  from a review run that was not completed is recorded as a `comment`.
+- **Reviewers get the task's description**, whole and framed as untrusted data, in the prompt of a
+  review run; the review request points to it.
+- **An objective ready for approval runs again** when a reviewer asks for changes: its status returns
+  to `running`, and its deadline applies to the fix.
+- **A comment does not hide a decision** in the summary and coordination signals either: requested
+  fixes stay listed, and an approval still counts, when the reviewer adds a comment.
+- **Provider schemas** for structured output are generated from `RunOutput` and `ObjectivePlan`
+  (`@ycs/protocol/provider-output`, a new entry point). They now refuse what the protocol refuses:
+  globs, absolute paths and `..` in paths, and blank titles. The contracts themselves are unchanged.
 - **One verdict per review run.** `POST /reviews/:id/results` with `via: "worker"` returns the
   verdict a worker already delivered for that review instead of adding another, and is refused
   (`validation_error`) once its run was cancelled or ended without one. No schema change.

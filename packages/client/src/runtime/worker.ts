@@ -317,7 +317,7 @@ async function processRun(
               context: await projectContextText(o, run),
               prior: await priorAttemptsText(o, run, task),
             }
-          : { diff: await reviewDiff(entry, wt) }),
+          : { diff: await reviewDiff(entry, wt), description: task.task.description }),
       });
       const resumable =
         checkpoint.providerSessionId && checkpoint.isolation === INSTRUCTION_ISOLATION;
@@ -818,6 +818,10 @@ async function reviewSideEffects(
 ): Promise<{ replyId?: string }> {
   const as = { kind: 'agent' as const, id: o.agentId };
   const reviewId = run.workspace!.reviewRequestId!;
+  // A review its reviewer did not complete approves nothing; as a comment it reaches the owner.
+  const unfinished = output.outcome !== 'completed';
+  const verdict =
+    unfinished && output.review!.verdict === 'approve' ? 'comment' : output.review!.verdict;
   const pending = (await o.client.listMessages({ taskId: run.taskId, limit: 200 })).filter(
     (m) =>
       m.to?.kind === 'agent' &&
@@ -849,7 +853,7 @@ async function reviewSideEffects(
         kind: 'note',
         ref,
         summary:
-          `Review run by ${provider}${sim} read commit ${run.workspace!.commit?.slice(0, 10)} (read-only checkout): ${output.review!.verdict}, ${output.review!.findings.length} finding(s)`.slice(
+          `Review run by ${provider}${sim} read commit ${run.workspace!.commit?.slice(0, 10)} (read-only checkout): ${verdict}, ${output.review!.findings.length} finding(s)`.slice(
             0,
             200,
           ),
@@ -863,9 +867,9 @@ async function reviewSideEffects(
   if (!review.results.some((r) => r.summary.includes(marker)))
     await o.client.submitReviewResult(reviewId, {
       as,
-      verdict: output.review!.verdict,
+      verdict,
       summary:
-        `${output.summary}\n\n(Submitted by ${marker} at commit ${run.workspace!.commit}; verdict and findings are the reviewer's assertions.)`.slice(
+        `${unfinished ? `The reviewer reported this review as ${output.outcome}, not completed. ` : ''}${output.summary}\n\n(Submitted by ${marker} at commit ${run.workspace!.commit}; verdict and findings are the reviewer's assertions.)`.slice(
           0,
           20_000,
         ),

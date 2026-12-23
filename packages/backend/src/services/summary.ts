@@ -23,7 +23,8 @@ import {
 import { NEEDS_ATTENTION } from '@ycs/messaging';
 import { type Ctx, docs, invalid, parseActorKey, resolveProject } from '@ycs/storage';
 import { activeClaimForTask, activeClaims } from './claims';
-import { getTaskRecord, projectTasks, verificationFor } from './tasks';
+import { reviewsOwnWork, taskChanges } from './freshness';
+import { decidingResult, getTaskRecord, projectTasks, verificationFor } from './tasks';
 import { coordinationSignals } from './views';
 
 const DONE = new Set(['completed', 'verified', 'cancelled']);
@@ -150,6 +151,13 @@ export function buildSummary(
       .find(
         (n) => !!n.taskId && n.taskId === r.taskId && actorKey(n.reviewer) === actorKey(r.reviewer),
       );
+  const changes = new Map<string, ReturnType<typeof taskChanges>>();
+  /** A review of the reviewer's own work decides nothing, as in `verification`. */
+  const ownWork = (r: ReviewRequest) => {
+    if (!r.taskId) return false;
+    if (!changes.has(r.taskId)) changes.set(r.taskId, taskChanges(ctx, r.taskId));
+    return reviewsOwnWork(r, changes.get(r.taskId)!);
+  };
   /** Whether the same reviewer approved the task in a later request. */
   const approvedLater = (r: ReviewRequest) =>
     reviews
@@ -158,12 +166,15 @@ export function buildSummary(
         (n) =>
           n.taskId === r.taskId &&
           actorKey(n.reviewer) === actorKey(r.reviewer) &&
-          docs<ReviewResult>(
-            ctx.db.all(
-              'SELECT doc FROM review_results WHERE review_id = ? ORDER BY created_at',
-              n.id,
+          !ownWork(n) &&
+          decidingResult(
+            docs<ReviewResult>(
+              ctx.db.all(
+                'SELECT doc FROM review_results WHERE review_id = ? ORDER BY created_at',
+                n.id,
+              ),
             ),
-          ).at(-1)?.verdict === 'approve',
+          )?.verdict === 'approve',
       );
   for (const r of reviews) {
     const task = r.taskId ? byId.get(r.taskId) : undefined;
@@ -183,10 +194,11 @@ export function buildSummary(
       });
       continue;
     }
+    if (ownWork(r)) continue;
     const results = docs<ReviewResult>(
       ctx.db.all('SELECT doc FROM review_results WHERE review_id = ? ORDER BY created_at', r.id),
     );
-    const last = results.at(-1);
+    const last = decidingResult(results);
     // Approved, but the task still waits for its owner to finish it.
     if (last?.verdict === 'approve' && task?.state === 'review_requested' && !supersededBy(r)) {
       items.push({

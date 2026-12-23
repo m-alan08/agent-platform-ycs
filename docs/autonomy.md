@@ -43,8 +43,13 @@ The 1.7.0 rule stays: **verification needs a current human approval.** Autonomy 
 anything verified. It replaces per-step approval with a **standing autonomy policy** the owner
 writes once, in person:
 
-- which agent implements and which different agent reviews, in which repository;
+- which agent implements and which different agent reviews, in which repository. In an objective,
+  only that reviewer's approval or a person's lets dependent work start;
 - the paths autonomous runs may change and the allowlisted test that must pass;
+- **cancelling a run stops the task**: agents cannot start another run of it, and tasks that depend
+  on it wait, until you start or approve one yourself. The reviewer's verdict is kept;
+- **only this test counts**: a run with another test, or one the implementer reports as blocked or
+  declined, is not reviewed and comes to you;
 - **protected paths**: a change touching one stops the loop for the owner. The defaults
   (`DEFAULT_PROTECTED_PATHS`) are generic: CI configuration (`.github/`, `.gitlab-ci.yml`),
   `Dockerfile`, package manifests, lockfiles and `.npmrc`. Anything else, such as YCS's own

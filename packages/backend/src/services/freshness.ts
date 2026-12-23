@@ -36,6 +36,8 @@ export interface Change {
   /** The registered repository, when known (managed implement runs). */
   repositoryId?: string;
   by?: ActorRef;
+  /** A managed implement run made this commit, so `by` is its author. */
+  byRun?: true;
   source: string;
 }
 
@@ -92,6 +94,7 @@ export function taskChanges(ctx: Ctx, taskId: string): Change[] {
       sha: ws.commit,
       ...(repo ? { repositoryId: repo.id } : {}),
       by: { kind: 'agent', id: r.agent.id },
+      byRun: true,
       source: `run ${r.id}`,
     });
   }
@@ -207,6 +210,28 @@ export function reviewFreshness(r: ReviewRequest, changes: Change[]): Freshness 
       reason: `${edits[0]!.source} after ${head.sha!.slice(0, 10)}`,
     };
   return { status: 'current', latestCommit: latest };
+}
+
+/**
+ * Did the reviewer make what is reviewed, whatever the request says about the implementer? A commit
+ * was made by the agent whose managed run produced it, otherwise by whoever recorded it first:
+ * recording somebody else's commit again does not make it one's own. A short sha can fit several
+ * commits, so it counts only while nobody has recorded the full one. A review that names no commit
+ * is about all of the task's commits.
+ */
+export function reviewsOwnWork(
+  r: { commit?: string | undefined; reviewer: ActorRef },
+  changes: Change[],
+): boolean {
+  const commits = changes.filter((c) => c.sha);
+  const own = (sha: string) => {
+    const same = commits.filter((c) => sameSha(c.sha!, sha));
+    const full = same.filter((c) => FULL_SHA.test(c.sha!.toLowerCase()));
+    const makers = full.filter((c) => c.byRun);
+    const by = makers.length ? makers : (full.length ? full : same).slice(0, 1);
+    return by.some((c) => !!c.by && sameActor(c.by, r.reviewer));
+  };
+  return r.commit ? own(r.commit) : commits.some((c) => own(c.sha!));
 }
 
 /**

@@ -39,6 +39,7 @@ import {
   recordedStamp,
   reviewFreshness,
   reviewSuperseded,
+  reviewsOwnWork,
   sameSha,
   taskChanges,
 } from './freshness';
@@ -302,6 +303,25 @@ export function createReview(ctx: Ctx, input: unknown): ReviewRequest {
     assertActor(ctx, implementer);
     if (sameActor(implementer, req.reviewer)) {
       throw invalid('reviewer must be independent of the implementer');
+    }
+    // The request's own word about the implementer is not enough: the records must not contradict it.
+    // A person may still ask the assignee to review a commit that nobody has recorded yet.
+    if (task) {
+      const changes = taskChanges(ctx, task.id);
+      const others = changes.some(
+        (c) =>
+          c.sha &&
+          (!req.commit || sameSha(c.sha, req.commit)) &&
+          c.by &&
+          !sameActor(c.by, req.reviewer),
+      );
+      if (
+        reviewsOwnWork(req, changes) ||
+        (req.as.kind === 'agent' && sameActor(task.assignee, req.reviewer) && !others)
+      )
+        throw invalid(
+          'reviewer must be independent of the implementer: they are assigned to this task or recorded its commit. If somebody else made the commit, let them record it first.',
+        );
     }
     let repository: Repository | undefined;
     if (req.repository) {
