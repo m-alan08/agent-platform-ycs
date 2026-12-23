@@ -48,8 +48,9 @@ export function OrganizationSwitcher() {
 
 const listNames = new Intl.ListFormat('en', { type: 'conjunction' });
 
-export const whatFoundersSee =
-  'every project here, with its messages, tasks, handoffs, reviews and usage, including what your AIs write';
+/** Who sees everybody's work, in one sentence. Without names: the founder, whoever it is. */
+export const foundersSee = (founders: string[] | null) =>
+  `${founders?.length ? listNames.format(founders) : 'The founder'} can see everything people and their AIs do here.`;
 
 /** Told once to each member, until they say they have seen it. */
 export function FounderNotice() {
@@ -63,13 +64,7 @@ export function FounderNotice() {
       className="flex flex-wrap items-center gap-3 border-b border-warn/30 bg-warn/10 px-6 py-3 text-[13px]"
     >
       <p className="min-w-0 flex-1 basis-60">
-        {founders.length ? (
-          <>
-            <b>{listNames.format(founders)}</b> can see {whatFoundersSee}.
-          </>
-        ) : (
-          <>The founder of this organization can see {whatFoundersSee}.</>
-        )}
+        {foundersSee(founders)}
         {error && (
           <span role="alert" className="block text-xs text-bad">
             {error}

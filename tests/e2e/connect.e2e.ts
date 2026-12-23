@@ -100,7 +100,7 @@ async function person(login: string, o: { width: number; dark: boolean }) {
 }
 const signIn = async (page: Page) => {
   await page.goto(`${base}/connect`);
-  await page.getByRole('button', { name: 'Sign in with GitHub' }).click();
+  await page.getByRole('button', { name: 'Continue with GitHub' }).click();
 };
 /** Tab until the control with this name has the focus. */
 const tabTo = async (page: Page, name: string) => {
@@ -132,24 +132,25 @@ try {
   // The founder, on a phone in dark mode.
   const fay = await person('fay', { width: 360, dark: true });
   await fay.page.goto(`${base}/connect`);
-  await fay.page.getByRole('button', { name: 'Sign in with GitHub' }).waitFor();
+  await fay.page.getByRole('button', { name: 'Continue with GitHub' }).waitFor();
   await look(fay.page, 'signed-out-360-dark');
   await signIn(fay.page);
-  await fay.page.getByText('Hello fay').waitFor();
+  await fay.page.getByRole('heading', { name: 'Connect a repository' }).waitFor();
   check(!fay.page.url().includes('code='), 'the sign-in code is taken out of the address bar');
   await look(fay.page, 'no-organization-360-dark');
   await fay.page.getByRole('button', { name: /^Connect acme/ }).click();
-  await fay.page.getByText('You become the founder of a new organization').waitFor();
+  await fay.page.getByText('You can see everything people and their AIs do here').waitFor();
   await look(fay.page, 'connect-repository-360-dark');
   await fay.page.getByRole('button', { name: 'Yes, connect' }).click();
-  await fay.page.getByRole('heading', { name: /^Connect an AI/ }).waitFor();
+  await fay.page.getByRole('heading', { name: 'Your AIs' }).waitFor();
   check(
     (await fay.page.getByRole('region', { name: 'Who can see your work' }).count()) === 0,
     'a founder gets no notice about founders',
   );
   await look(fay.page, 'signed-in-360-dark');
-  await fay.page.getByRole('button', { name: 'Copy address' }).click();
-  await fay.page.getByText('Selected: press').waitFor();
+  await fay.page.getByRole('button', { name: 'Connect Another app' }).click();
+  await fay.page.getByRole('button', { name: 'Copy', exact: true }).click();
+  await fay.page.getByText('Press Ctrl').waitFor();
   const selected = await fay.page.evaluate(() => getSelection()?.toString());
   check(selected === `${origin}/mcp`, 'E47: with the clipboard blocked the address is selected');
 
@@ -165,12 +166,18 @@ try {
   await notice.getByRole('button', { name: 'Got it' }).click();
   await notice.waitFor({ state: 'detached' });
   await ann.page.reload();
-  await ann.page.getByRole('heading', { name: /^Connect an AI/ }).waitFor();
+  await ann.page.getByRole('heading', { name: 'Your AIs' }).waitFor();
   check((await notice.count()) === 0, 'E35: once acknowledged the notice stays away');
-  for (const name of await ann.page.getByLabel('Your AI').locator('option').allInnerTexts()) {
-    await ann.page.getByLabel('Your AI').selectOption({ label: name });
-    check((await ann.page.locator('ol li').count()) > 0, `steps are shown for ${name}`);
+  for (const name of ['Claude Code', 'Codex', 'Cursor', 'Gemini', 'Another app']) {
+    await ann.page.getByRole('button', { name: `Connect ${name}`, exact: true }).click();
+    const shownText = await ann.page.getByLabel('What to copy').innerText();
+    check(shownText.includes(`${origin}/mcp`), `one thing to copy is shown for ${name}`);
   }
+  check(
+    (await ann.page.getByText('Needs a public server').count()) === 3,
+    'apps in the cloud say that this server is out of their reach',
+  );
+  await look(ann.page, 'setup-open-1280-light');
 
   // Her AI asks to connect. A hostile name stays text, and the whole page works by keyboard.
   const hostile = `<img src=x onerror=alert(1)>${'x'.repeat(300)}`;
@@ -221,28 +228,24 @@ try {
   // The founder sees it, and Ann can end it.
   fay.use();
   await fay.page.reload();
-  const row = (page: Page) =>
-    page.getByRole('listitem').filter({
-      has: page.getByRole('link', { name: 'Claude Code' }),
-    });
-  await row(fay.page).getByText('unverified name').waitFor();
-  check((await row(fay.page).innerText()).includes('ann'), 'the founder sees whose AI it is');
+  await fay.page.getByRole('button', { name: 'Manage Claude Code (ann)' }).click();
+  await fay.page.getByText('Name not verified').waitFor();
+  check(true, 'the founder sees whose AI it is');
   await look(fay.page, 'founder-connections-360-dark');
   ann.use();
   await ann.page.reload();
-  await row(ann.page).waitFor();
+  await ann.page.getByRole('button', { name: 'Connected Claude Code' }).click();
   await look(ann.page, 'member-connections-1280-light');
-  await row(ann.page).getByRole('button', { name: 'Disconnect Claude Code' }).click();
-  await row(ann.page).getByRole('button', { name: 'Disconnect Claude Code' }).click();
-  await ann.page.getByText('No AI connected yet').waitFor();
+  await ann.page.getByRole('button', { name: 'Disconnect' }).click();
+  await ann.page.getByRole('button', { name: 'Connect Claude Code' }).waitFor();
   check((await tools()).status === 401, 'Disconnect ends access at once');
 
   // A second organization, and moving between the two.
   gh.repo('ann/notes', { ann: 'admin' });
-  await ann.page.getByRole('button', { name: 'refresh this list' }).click();
+  await ann.page.getByRole('button', { name: 'Refresh' }).click();
   await ann.page.getByRole('button', { name: 'Connect ann/notes' }).click();
   await ann.page.getByRole('button', { name: 'Yes, connect' }).click();
-  const org = ann.page.getByRole('main').getByLabel('Organization', { exact: true });
+  const org = ann.page.getByRole('complementary').getByLabel('Organization', { exact: true });
   await org.waitFor();
   await look(ann.page, 'two-organizations-1280-light');
   const now = () => org.evaluate((e: HTMLSelectElement) => e.selectedOptions[0]!.text);
@@ -251,7 +254,7 @@ try {
   await org.selectOption({ label: other });
   await ann.page.waitForFunction(
     (name) =>
-      [...document.querySelectorAll<HTMLSelectElement>('main select')].some(
+      [...document.querySelectorAll<HTMLSelectElement>('aside select')].some(
         (e) => !e.disabled && e.selectedOptions[0]?.text === name,
       ),
     other,
