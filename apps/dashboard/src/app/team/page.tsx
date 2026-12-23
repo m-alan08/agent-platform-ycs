@@ -6,6 +6,7 @@ import { OriginBadge, ProviderMark } from '@/components/directory';
 import { ConnectionBadge } from '@/components/status';
 import { Badge, Empty, ErrorNote, PageHeader, Panel, Section } from '@/components/ui';
 import { api } from '@/lib/api';
+import { APP_NAME } from '@/lib/apps';
 import { relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
@@ -118,6 +119,7 @@ function AgentRow({ a }: { a: TeamAgent }) {
         <Link href={`/agents/${a.id}`} className="flex items-center gap-2 font-medium">
           <ProviderMark provider={a.provider} />
           <span className="truncate">{a.displayName}</span>
+          {a.app && <span className="text-2xs text-faint">{APP_NAME[a.app]}</span>}
           <OriginBadge origin={a.origin} />
         </Link>
       </td>

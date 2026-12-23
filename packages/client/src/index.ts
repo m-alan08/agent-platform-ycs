@@ -87,6 +87,12 @@ import type {
   SetMemberRequest,
   TeamMember,
   TeamOverview,
+  Connection,
+  ConnectRepoRequest,
+  ConnectRepoResponse,
+  ExchangeCodeRequest,
+  GithubRepos,
+  SignInResponse,
 } from '@ycs/protocol';
 import { actorKey } from '@ycs/protocol';
 
@@ -216,6 +222,19 @@ export class YcsClient {
   me = () => this.request<Me>('GET', '/me');
 
   // identity & access (shared servers)
+  // sign-in with GitHub, repositories and connected AI apps (1.11.0)
+  exchangeCode = (body: ExchangeCodeRequest) =>
+    this.request<SignInResponse>('POST', '/auth/github/exchange', body);
+  linkGithub = () => this.request<{ url: string }>('POST', '/auth/github/link', {});
+  switchOrganization = (workspaceId: string) =>
+    this.request<SignInResponse>('POST', '/auth/switch', { workspaceId });
+  acknowledgeNotice = () => this.request<{ ok: true }>('POST', '/me/notice', {});
+  githubRepos = () => this.request<GithubRepos>('GET', '/github/repos');
+  connectRepo = (body: ConnectRepoRequest) =>
+    this.request<ConnectRepoResponse>('POST', '/github/connect', body);
+  connections = () => this.request<Connection[]>('GET', '/connections');
+  revokeConnection = (id: string) =>
+    this.request<Connection>('POST', `/connections/${enc(id)}/revoke`, {});
   createInvite = (body: CreateInviteRequest = {}) =>
     this.request<CreateInviteResponse>('POST', '/auth/invites', body);
   acceptInvite = (body: AcceptInviteRequest) =>

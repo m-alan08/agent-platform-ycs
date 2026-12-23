@@ -1,6 +1,7 @@
 'use client';
 
 import type { Developer, Me } from '@ycs/protocol';
+import { YcsApiError } from '@ycs/client';
 import { createContext, useContext, useEffect, useState } from 'react';
 import { api } from './api';
 import { useResource } from './live';
@@ -9,6 +10,9 @@ interface IdentityState {
   /** Shared server: identity is the authenticated developer and cannot be switched here. */
   auth: 'off' | 'required' | 'unknown';
   session: Me | null;
+  reloadSession: () => void;
+  /** The server no longer accepts this browser's credential (expired or revoked). */
+  sessionEnded: boolean;
   developers: Developer[];
   me: Developer | null;
   setMe: (id: string) => void;
@@ -21,6 +25,8 @@ interface IdentityState {
 const Ctx = createContext<IdentityState>({
   auth: 'unknown',
   session: null,
+  reloadSession: () => {},
+  sessionEnded: false,
   developers: [],
   me: null,
   setMe: () => {},
@@ -47,6 +53,7 @@ export function IdentityProvider({ children }: { children: React.ReactNode }) {
   const projectId =
     projects.data && !projects.data.some((p) => p.id === storedProject) ? null : storedProject;
   const who = useResource('me', () => api.me());
+  const sessionEnded = !!api.token && who.error instanceof YcsApiError && who.error.status === 401;
   const developers = devs.data ?? [];
   const authed = who.data?.auth === 'required' && who.data.developer;
   const me = authed
@@ -56,7 +63,9 @@ export function IdentityProvider({ children }: { children: React.ReactNode }) {
     <Ctx.Provider
       value={{
         auth: who.data?.auth ?? 'unknown',
-        session: who.data ?? null,
+        session: sessionEnded ? null : (who.data ?? null),
+        reloadSession: who.reload,
+        sessionEnded,
         developers,
         me,
         setMe: (id) => {
