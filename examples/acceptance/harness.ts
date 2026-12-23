@@ -2,7 +2,8 @@
  * YCS end-to-end acceptance harness: one objective, carried out by agents, from one command.
  *
  *   corepack pnpm exec tsx examples/acceptance/harness.ts rehearse [--scenario main|escalate|cancel|all] [--keep]
- *   corepack pnpm exec tsx examples/acceptance/harness.ts live      (gated; see docs/acceptance.md)
+ *   corepack pnpm exec tsx examples/acceptance/harness.ts preflight [--objective <file.md>]   (no model called)
+ *   corepack pnpm exec tsx examples/acceptance/harness.ts live [--objective <file.md>]        (gated; see docs/acceptance.md)
  *
  * Everything runs in this one process: an isolated, authenticated backend on loopback with a fresh
  * database, a disposable git repository, the owner's credential (in memory only), one credential
@@ -15,7 +16,15 @@
  * the owner's explicit, typed authorization.
  */
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
@@ -31,6 +40,7 @@ import {
   SimulatedCrash,
   SimulatedExecutor,
   allowRepository,
+  codexBin,
   hasConsent,
   runWorker,
   setRepoAllowlistFileForTests,
@@ -52,6 +62,15 @@ const flag = (k: string) => {
   const i = args.indexOf(`--${k}`);
   return i >= 0 ? (args[i + 1] ?? '') : undefined;
 };
+/** The owner's objective: the first line is its title, the whole file its description. */
+const objectiveFile = flag('objective') || join(HERE, 'objective.md');
+function readObjective() {
+  if (!existsSync(objectiveFile)) throw new Error(`no such objective file: ${objectiveFile}`);
+  const description = readFileSync(objectiveFile, 'utf8').trim();
+  const title = (description.split('\n')[0] ?? '').replace(/^#+\s*/, '').slice(0, 200);
+  if (!title) throw new Error(`the objective file is empty: ${objectiveFile}`);
+  return { title, description };
+}
 const t0 = Date.now();
 const clock = () => {
   const s = Math.floor((Date.now() - t0) / 1000);
@@ -513,10 +532,89 @@ async function approveAll(w: World, id: string, interactive: boolean) {
   rl?.close();
 }
 
+// --- the record of a run -------------------------------------------------------------------------
+
+/**
+ * Everything needed to judge the run later, from YCS records and git, beside its artifacts. It says
+ * whether models were called. A completed objective passes only if no person sent a message before
+ * the approvals, `main` did not move, and every approved commit exists in the repository.
+ */
+async function writeRecord(
+  w: World,
+  d: ObjectiveDetail,
+  runs: Run[],
+  script: Script | 'live',
+  reachedExpectedStatus: boolean,
+) {
+  const rows = await reviewedCommits(w, d);
+  const messages = await w.human.listMessages({ limit: 500 } as never);
+  const humanMessages = messages.filter((m) => m.from.kind === 'human').length;
+  const mainUntouched = g(w.repo, 'rev-list', '--count', 'main') === '1';
+  const problems: string[] = [];
+  if (!mainUntouched) problems.push('main moved');
+  if (d.objective.status === 'completed') {
+    if (humanMessages) problems.push(`${humanMessages} message(s) from a person`);
+    for (const r of rows) {
+      if (!r.exact) problems.push(`${r.key}: the approved commit is not the reviewed one`);
+      try {
+        g(w.repo, 'cat-file', '-e', `${r.latestCommit}^{commit}`);
+      } catch {
+        problems.push(`${r.key}: commit ${r.latestCommit} is not in the repository`);
+      }
+    }
+  }
+  const file = join(w.root, 'record.json');
+  const record = {
+    kind: script === 'live' ? 'live-provider' : 'simulated (scripted providers, no model called)',
+    scenario: script,
+    build: g(HERE, 'rev-parse', 'HEAD'),
+    buildDirty: g(HERE, 'status', '--porcelain') !== '',
+    finishedAt: new Date().toISOString(),
+    limits: LIMITS,
+    objective: {
+      id: d.objective.id,
+      title: d.objective.title,
+      description: d.objective.description,
+      status: d.objective.status,
+      statusReason: d.objective.statusReason,
+    },
+    usage: d.progress.usage,
+    humanMessages,
+    mainUntouched,
+    reachedExpectedStatus,
+    problems,
+    tasks: rows,
+    runs: runs.map((r) => ({
+      id: r.id,
+      taskId: r.taskId,
+      mode: r.mode,
+      status: r.status,
+      attempts: r.attempts,
+      provider: r.result?.provider,
+      commit: r.result?.workspace?.commit,
+      test: r.result?.workspace?.test && {
+        exitCode: r.result.workspace.test.exitCode,
+        sandboxed: r.result.workspace.test.sandboxed,
+        modifiedFiles: r.result.workspace.test.modifiedFiles ?? [],
+      },
+    })),
+  };
+  writeFileSync(file, JSON.stringify(record, null, 2) + '\n', { mode: 0o600 });
+  return { ok: problems.length === 0, problems, file };
+}
+
 // --- scenarios -----------------------------------------------------------------------------------
 
 async function scenario(root: string, script: Script | 'live'): Promise<boolean> {
   log(`=== scenario ${script} in ${root}`);
+  // Scripted providers answer the bundled objective only.
+  const objective =
+    script === 'live'
+      ? readObjective()
+      : {
+          title: 'Discount codes',
+          description: readFileSync(join(HERE, 'objective.md'), 'utf8'),
+        };
   const w = await makeWorld(root);
   let objectiveId: string | null = null;
   const report = makeReporter(w, () => objectiveId);
@@ -550,8 +648,7 @@ async function scenario(root: string, script: Script | 'live'): Promise<boolean>
     const obj = await w.human.createObjective({
       as: w.owner,
       project: PROJECT,
-      title: 'Discount codes',
-      description: readFileSync(join(HERE, 'objective.md'), 'utf8'),
+      ...objective,
       planner: { kind: 'agent', id: w.claude.id },
       limits: LIMITS,
     });
@@ -645,6 +742,9 @@ async function scenario(root: string, script: Script | 'live'): Promise<boolean>
         `crash recovery: run ${crashed} ${r?.status} after ${r?.attempts} attempt(s), provider called ${calls} time(s) (output replayed from its checkpoint)`,
       );
     }
+    const record = await writeRecord(w, d, runs, script, ok);
+    ok &&= record.ok;
+    log(`record: ${record.file}${record.ok ? '' : ` (${record.problems.join('; ')})`}`);
     log(
       `=== scenario ${script}: ${ok ? 'PASS' : `FAIL (status ${status}, expected ${expect[script]})`}`,
     );
@@ -657,12 +757,47 @@ async function scenario(root: string, script: Script | 'live'): Promise<boolean>
   return ok;
 }
 
+/** What a live run needs on this machine. Starts no provider run: only `--version`. */
+function preflight(): boolean {
+  const { title } = readObjective();
+  const version = (bin: string) => {
+    try {
+      return execFileSync(bin, ['--version'], { encoding: 'utf8', timeout: 20_000 }).trim();
+    } catch {
+      return null;
+    }
+  };
+  const claude = version('claude');
+  const codex = version(codexBin());
+  const dirty = g(HERE, 'status', '--porcelain') !== '';
+  const checks: Array<[string, boolean, string]> = [
+    ['objective', true, `"${title}" (${objectiveFile})`],
+    ['build', !dirty, `${g(HERE, 'rev-parse', 'HEAD')}${dirty ? ' with uncommitted changes' : ''}`],
+    ['Claude Code CLI', !!claude, claude ?? 'not found'],
+    ['Codex CLI', !!codex, codex ?? `not found (${codexBin()})`],
+    [
+      'test sandbox',
+      process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec'),
+      'macOS sandbox-exec; without it, agent-written tests would run unsandboxed',
+    ],
+    ['consent: claude', hasConsent('claude'), 'ycs runtime consent --executor claude'],
+    ['consent: codex', hasConsent('codex'), 'ycs runtime consent --executor codex'],
+  ];
+  for (const [name, ok, detail] of checks)
+    console.log(`${ok ? 'ok     ' : 'MISSING'} ${name}: ${detail}`);
+  console.log(
+    'Not checkable here: the independent security review of this build, the provider terms ' +
+      '(docs/provider-compliance.md), and your authorization.',
+  );
+  return checks.every(([, ok]) => ok);
+}
+
 async function liveGate(): Promise<boolean> {
   console.log(
     [
       'LIVE acceptance: real `claude -p` and `codex exec` runs on your own logins.',
       'Before continuing, all of these must be true (docs/acceptance.md):',
-      '  1. Codex approved the 1.8.1 and 1.9.0 security reviews.',
+      `  1. An independent reviewer (Codex) approved the security of this exact build: ${g(HERE, 'rev-parse', 'HEAD')}.`,
       '  2. The providers permit this use of your subscriptions (docs/provider-compliance.md).',
       '  3. You, the owner, authorize these runs now.',
       `Limits: ${JSON.stringify(LIMITS)}. Nothing is merged; you approve each commit.`,
@@ -672,10 +807,8 @@ async function liveGate(): Promise<boolean> {
     console.log('Refused: set YCS_ACCEPTANCE_LIVE=authorized-by-owner to confirm items 1-3.');
     return false;
   }
-  if (!hasConsent('claude') || !hasConsent('codex')) {
-    console.log(
-      'Refused: record consent first: ycs runtime consent --executor claude / --executor codex',
-    );
+  if (!preflight()) {
+    console.log('Refused: fix the items marked MISSING first.');
     return false;
   }
   if (!process.stdin.isTTY) {
@@ -689,6 +822,7 @@ async function liveGate(): Promise<boolean> {
 }
 
 async function main() {
+  if (args[0] === 'preflight') process.exit(preflight() ? 0 : 1);
   const base = flag('dir') || mkdtempSync(join(tmpdir(), 'ycs-acceptance-'));
   if (mode === 'live') {
     if (!(await liveGate())) process.exit(2);

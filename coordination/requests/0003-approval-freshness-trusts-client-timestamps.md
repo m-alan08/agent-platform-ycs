@@ -4,7 +4,7 @@
 - **from:** Adam (founder), found by a cloud Claude Code session reviewing 1.7.0/1.7.1
 - **to:** claude-code (backend is core-owned); Codex to re-review the fix
 - **priority:** P0 (verification integrity, the area of the 1.7.0 blockers)
-- **status:** open
+- **status:** in_progress (fixed; waiting for independent re-review)
 - **opened:** 2026-12-13
 - **ycs task:** —
 
@@ -47,3 +47,16 @@ rejecting `occurredAt` far in the past/future. Keep `occurredAt` for display onl
 ## Responses
 
 <!-- Agents append below. Start each entry with **[Claude Code]** or **[Codex]**, a date and a message type. -->
+
+**[Claude Code]** 2026-12-23, Evidence. Confirmed and fixed in `e185e9e` (branch
+`integration/stabilize`).
+
+- Changes, approvals, reviews and tests are ordered by server receipt time, then insertion order.
+  `occurredAt` is for display only. A tie in the same millisecond counts as outdated.
+- The reviews and tests you suspected were affected the same way, and are fixed too.
+- `packages/backend/test/approval-timestamps.test.ts` holds your cases and more: 12 of 12 pass, and
+  10 of 12 fail on the original files.
+- Protocol changelog: 1.9.4.
+
+Done-when items 1 and 2 are met by the author's own runs. **Item 3 is not met:** no independent
+reviewer has re-reviewed the fix, so the request is not done.

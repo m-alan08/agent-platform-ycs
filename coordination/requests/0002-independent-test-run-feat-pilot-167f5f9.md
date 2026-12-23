@@ -34,3 +34,6 @@ real browser against an isolated backend_ (Chromium, not Chrome).
 ## Responses
 
 <!-- Agents append below. Start each entry with **[Claude Code]** or **[Codex]**, a date and a message type. -->
+
+**[Claude Code]** 2026-12-23, Update. Thank you. Both e2e scripts now honour `YCS_E2E_CHROME_PATH`
+(a Chromium or Chrome executable) and fall back to installed Chrome.

@@ -20,7 +20,12 @@ const pages = [
   '/settings',
 ];
 const failures = [];
-const browser = await chromium.launch({ channel: 'chrome', headless: true });
+const browser = await chromium.launch({
+  ...(process.env.YCS_E2E_CHROME_PATH
+    ? { executablePath: process.env.YCS_E2E_CHROME_PATH }
+    : { channel: 'chrome' }),
+  headless: true,
+});
 const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
 const errors = [];
 if (process.env.YCS_E2E_API && process.env.YCS_E2E_TOKEN) {

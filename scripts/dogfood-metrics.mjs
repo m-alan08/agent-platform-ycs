@@ -3,7 +3,28 @@
 // Usage: pnpm metrics [--project <slug>] [--since <ISO time>]   (YCS_API_URL / YCS_TOKEN for a shared server)
 // Reports only what the records prove. Genuine agent activity, test clients and the system are kept
 // apart. Anything that needs human judgment is listed as such, never estimated.
+import { existsSync, readFileSync } from 'node:fs';
+import { userInfo } from 'node:os';
+import { join } from 'node:path';
+
 const api = (process.env.YCS_API_URL || 'http://127.0.0.1:4317/v1').replace(/\/$/, '');
+// The CLI's rule (packages/client/src/node.ts): a credential goes only to this machine, or over
+// https to a server a human trusted here.
+if (process.env.YCS_TOKEN) {
+  const u = new URL(api);
+  const file = join(userInfo().homedir, '.config', 'ycs', 'trusted-servers.json');
+  const trusted = () => existsSync(file) && JSON.parse(readFileSync(file, 'utf8')).servers;
+  if (
+    !['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname) &&
+    !(u.protocol === 'https:' && (trusted() || []).includes(api))
+  ) {
+    console.error(
+      `metrics: ${api} is not a trusted https server on this machine; refusing to send a credential. ` +
+        'A human can run `pnpm ycs trust add <url>`.',
+    );
+    process.exit(1);
+  }
+}
 const headers = process.env.YCS_TOKEN ? { Authorization: `Bearer ${process.env.YCS_TOKEN}` } : {};
 const arg = (k) => (process.argv.includes(k) ? process.argv[process.argv.indexOf(k) + 1] : null);
 const projectArg = arg('--project');
@@ -75,6 +96,8 @@ function messaging(list) {
           (x) =>
             x.from.kind === q.to.kind &&
             x.from.id === q.to.id &&
+            x.to?.kind === q.from.kind &&
+            x.to.id === q.from.id &&
             x.createdAt > q.createdAt &&
             (x.inReplyTo === q.id ||
               (q.taskId && x.taskId === q.taskId) ||

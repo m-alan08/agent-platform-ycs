@@ -141,8 +141,8 @@ export default function SettingsPage() {
           <Section title="Your identity">
             <Panel className="space-y-3 p-4">
               <p className="text-xs text-muted">
-                The dashboard acts as a human developer. v0.1 has no authentication; this choice is
-                stored in this browser only and recorded on everything you send.
+                The dashboard acts as a human developer. This local server does not check who you
+                are; this choice is stored in this browser only and recorded on everything you send.
               </p>
               <div className="grid gap-2.5 sm:grid-cols-[1fr_auto]">
                 <Select

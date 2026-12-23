@@ -114,15 +114,12 @@ Nothing below has been run. Choosing a host, and any account or cost, is a found
 6. **Existing local history:** `admin init` adopts projects and developers from an existing
    single-machine database. Copy `data/ycs.sqlite` to the host before running it.
 
-   **Known gap: adopted developers cannot sign in.** Only the `--owner` handle receives a
-   credential. Every other existing developer becomes a workspace member with no credential, and
-   no supported command issues one for an existing handle: accepting an invite with that handle
-   is refused (`409 handle "<h>" is already taken`). Their agents and history stay in the
-   database, and the adopted projects stay visible to the owner, but nobody can act as that
-   identity. An invite accepted under a different handle creates a separate developer, and the
-   adopted identity keeps its history and agent keys. A supported way to link an adopted identity
-   is not built yet. Until it is, adopt an existing database only when its other developers do
-   not need to sign in under their existing handles.
+   **Adopted developers need a credential.** Only the `--owner` handle receives one from
+   `admin init`. Every other existing developer becomes a member without a credential, and an
+   invite cannot take an existing handle (`409 handle "<h>" is already taken`). On the server
+   host, issue it with `pnpm --filter @ycs/backend admin credential --handle <h>` and hand it over
+   privately. It is printed once and refused while that member already has an active credential.
+   Whoever holds it acts as that identity, with its history, so check who it is for.
 
    The messaging-only founder pilot never adopts: it requires a fresh database
    ([pilot-messaging-only.md](pilot-messaging-only.md)).

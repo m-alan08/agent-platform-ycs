@@ -119,6 +119,27 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.9.4 (security behaviour; two additive fields)
+
+- **Freshness follows the server's clock.** Whether an approval, review or test is outdated is
+  decided by when the server received each change (`receivedAt`, `recordedAt`), then by insertion
+  order. The client's `occurredAt` is for display only: a backdated event, or an honest one with a
+  UTC offset, can no longer leave an approval current (coordination request 0003). Changes and
+  approvals in the same millisecond count as outdated.
+- **Project scope is enforced before anything happens.** On a shared server, ids in a request body
+  (task, message, review, session, …) are checked against the caller's projects before the write.
+  Lists, inbox delivery, summaries and `POST /runs/claim` are scoped in the query, before `LIMIT`,
+  so nothing is marked delivered or claimed for a caller who may not see it.
+- **`project_not_allowed`** gives one answer for "unknown" and "not shared with you", in the name
+  the caller typed.
+- **Additive:** `RunTestResult.modifiedFiles` (tracked files the test command itself changed) and
+  `RunCheckpoint.provider`. A run whose test changed tracked files is recorded with `dirty: true`
+  and gets a fix round instead of a review. A timed-out test is always a failure.
+- **Review requests** with a long history keep the newest requested fixes and say how many were
+  left out, instead of failing on the message size limit.
+- **`GET /summary`** names a next step after an approving review and for a completed task without a
+  current human approval.
+
 ### 1.9.3 (server behaviour; no schema change; one intentional compatibility change)
 
 Task ownership fences managed runs (`codex/task-lifecycle-fencing`).

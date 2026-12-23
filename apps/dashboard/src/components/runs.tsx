@@ -382,6 +382,9 @@ export function RequestImplementation({ task, claimPaths }: { task: Task; claimP
 }
 
 /** Ask someone other than the implementer to review the run's exact commit. */
+/** The protocol's limit for `CreateReviewRequest.changedFiles`. */
+const MAX_REVIEW_FILES = 200;
+
 export function RequestReview({ run, task }: { run: Run; task: Task }) {
   const { me } = useIdentity();
   const dir = useDirectory();
@@ -391,6 +394,7 @@ export function RequestReview({ run, task }: { run: Run; task: Task }) {
   const [sent, setSent] = useState<string | null>(null);
   if (!me || run.mode !== 'implement' || !res?.commit || !run.workspace) return null;
   const candidates = dir.agents.filter((a) => a.agent.id !== run.agent.id);
+  const total = res.changedFilesTotal ?? res.changedFiles.length;
   const submit = async () => {
     setError(null);
     try {
@@ -403,11 +407,14 @@ export function RequestReview({ run, task }: { run: Run; task: Task }) {
         repository: run.workspace!.repository,
         ...(res.branch ? { branch: res.branch } : {}),
         commit: res.commit!,
-        changedFiles: res.changedFiles,
+        changedFiles: res.changedFiles.slice(0, MAX_REVIEW_FILES),
         requirements:
           `Independent review of run ${run.id} (commit ${res.commit!.slice(0, 10)}) for: ${task.title}.` +
           (task.acceptanceCriteria?.length
             ? ` Check each acceptance criterion: ${task.acceptanceCriteria.join('; ')}.`
+            : '') +
+          (total > MAX_REVIEW_FILES
+            ? ` The file list names the first ${MAX_REVIEW_FILES} of ${total} changed files; review the whole commit.`
             : ''),
         via: 'dashboard',
       });
@@ -455,6 +462,7 @@ export function SendBack({ task }: { task: Task }) {
     <div className="mt-2 space-y-1.5">
       <Textarea
         rows={2}
+        maxLength={280 - `Rejected by ${me.displayName}: `.length}
         value={reason}
         onChange={(e) => setReason(e.target.value)}
         placeholder="Why this is not accepted (sent to the assignee as the reason)"
@@ -470,7 +478,7 @@ export function SendBack({ task }: { task: Task }) {
               await api.updateTask(task.id, {
                 as: { kind: 'human', id: me.id },
                 state: 'in_progress',
-                note: `Rejected by ${me.displayName}: ${reason.trim()}`.slice(0, 500),
+                note: `Rejected by ${me.displayName}: ${reason.trim()}`.slice(0, 280),
                 via: 'dashboard',
               });
               setReason('');

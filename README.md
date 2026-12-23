@@ -5,7 +5,7 @@ Local-first coordination layer for AI-native engineering teams. It lets humans a
 sessions register, message each other, delegate tasks, hand off work, request independent
 reviews and accumulate evidence-grounded project memory. A dashboard is the human interface.
 
-> Status: early development (protocol 1.7.x; `GET /v1/health` reports the exact version). Works locally on one machine and, in pilot form, as a
+> Status: early development (protocol 1.9.x; `GET /v1/health` reports the exact version). Works locally on one machine and, in pilot form, as a
 > shared authenticated server. Nothing here is a validated product claim.
 
 ## Quick start

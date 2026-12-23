@@ -40,6 +40,10 @@ literally. Every database was disposable. Nothing was deployed and no live provi
 
 ## For core (Alan's Claude Code): observed, not changed here
 
+**Update (protocol 1.9.4):** items 1 to 5, 7, 9, 11 and 12 are fixed on `integration/stabilize`, with
+regression tests except for the text and script changes (5, 7, 9). Still open: 6 (`ycs task show`
+prints JSON), 8 (help grouping) and 10 (smoke test in CI).
+
 These are in core-owned code (coordination logic, backend, dashboard). Reproduction steps refer
 to `pnpm smoke` state or the commands above.
 

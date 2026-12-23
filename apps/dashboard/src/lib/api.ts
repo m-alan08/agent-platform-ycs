@@ -46,6 +46,7 @@ export async function testConnection(c: Connection) {
 export function setConnection(c: Connection | null) {
   if (c) localStorage.setItem(KEY, JSON.stringify(c));
   else localStorage.removeItem(KEY);
+  localStorage.removeItem('ycs.project'); // it belongs to the previous server
   window.location.reload();
 }
 

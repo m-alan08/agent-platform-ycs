@@ -109,7 +109,12 @@ try {
   check((await call<Run>('GET', `/runs/${c.id}`)).status === 'paused', 'seed: run C paused');
   check(b.status === 'queued', 'seed: run B queued');
 
-  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  const browser = await chromium.launch({
+    ...(process.env.YCS_E2E_CHROME_PATH
+      ? { executablePath: process.env.YCS_E2E_CHROME_PATH }
+      : { channel: 'chrome' }),
+    headless: true,
+  });
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));

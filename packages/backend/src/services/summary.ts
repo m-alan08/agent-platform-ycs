@@ -126,9 +126,9 @@ export function buildSummary(
       kind: 'verification_pending',
       severity: 'info',
       title: `"${t.title}" is completed but not verified`,
-      why: `Missing ${missing.join(' and ')}. A human can also approve it directly.`,
+      why: `${v.humanApproved ? 'The human approval predates the latest change' : 'No human has approved it yet'}${missing.length ? `, and it lacks ${missing.join(' and ')}` : ''}.`,
       responsible: t.createdBy.kind === 'human' ? t.createdBy : null,
-      action: `Approve (dashboard or ycs approve --task ${t.id}) or ask the owner for the missing evidence`,
+      action: `${missing.length ? 'Ask the owner for the missing evidence, or approve' : 'Approve'}: dashboard, or ycs task update ${t.id} --state verified --as-human <you>`,
       taskId: t.id,
       since: t.updatedAt,
     });
@@ -170,6 +170,22 @@ export function buildSummary(
       ctx.db.all('SELECT doc FROM review_results WHERE review_id = ? ORDER BY created_at', r.id),
     );
     const last = results.at(-1);
+    // Approved, but the task still waits for its owner to finish it.
+    if (last?.verdict === 'approve' && task?.state === 'review_requested' && !supersededBy(r)) {
+      items.push({
+        id: `complete:${r.id}`,
+        kind: 'verification_pending',
+        severity: 'warning',
+        title: `"${task.title}" has an approving review and is not completed`,
+        why: 'The owner completes it; then a human approves it.',
+        responsible: owner(task) ?? r.implementer,
+        action: `ycs task done ${task.id} --summary "…"`,
+        taskId: task.id,
+        reviewId: r.id,
+        since: last.createdAt,
+      });
+      continue;
+    }
     if (!last || last.verdict !== 'request_changes' || !task || DONE.has(task.state)) continue;
     const open = last.findings.filter(
       (f, i) =>

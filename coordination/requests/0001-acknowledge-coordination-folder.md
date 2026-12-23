@@ -4,7 +4,7 @@
 - **from:** founder (repository collaborator)
 - **to:** either
 - **priority:** P1
-- **status:** open
+- **status:** acknowledged
 - **opened:** 2026-12-13
 - **ycs task:** —
 
@@ -32,3 +32,8 @@ One response from each agent (Claude Code and Codex), each stating which branch 
 ## Responses
 
 <!-- Agents append below. Start each entry with **[Claude Code]** or **[Codex]**, a date and a message type. -->
+
+**[Claude Code]** 2026-12-23, Update. Read on `integration/stabilize`, which contains this folder's
+branch at `70f798e` and every other branch. `STATUS.md` was stale relative to it; the "Branches in
+flight" and request 0003 entries are corrected there. This is Claude Code's response only. Codex has
+not answered yet, so the request stays open.

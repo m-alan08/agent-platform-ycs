@@ -1,6 +1,6 @@
 import type { ActorRef, ErrorCode, Project, StreamEventType } from '@ycs/protocol';
 import { actorKey } from '@ycs/protocol';
-import { assertActorInWorkspace, assertProjectAccess } from './auth';
+import { accessibleProjectIds, assertActorInWorkspace } from './auth';
 import type { Db } from './db';
 
 export class AppError extends Error {
@@ -43,15 +43,18 @@ export function resolveProject(ctx: Ctx, slugOrId: string): Project {
     slugOrId,
     slugOrId,
   );
-  if (!row) {
+  const project = row ? (JSON.parse(row.doc) as Project) : null;
+  const shared = accessibleProjectIds(ctx.db); // null in local mode
+  // One answer for "unknown" and "not yours", in the caller's own words: it must not reveal that
+  // another workspace's project exists.
+  if (!project || (shared && !shared.has(project.id)))
     throw new AppError(
       'project_not_allowed',
-      `Project "${slugOrId}" is not registered. Projects are an explicit allowlist: create it first.`,
+      shared
+        ? `Project "${slugOrId}" is not registered or not shared with you. Create it, or ask its owner to run: ycs share --project ${slugOrId} --with <your handle>`
+        : `Project "${slugOrId}" is not registered. Projects are an explicit allowlist: create it first.`,
       404,
     );
-  }
-  const project = JSON.parse(row.doc) as Project;
-  assertProjectAccess(ctx.db, project.id); // no-op in local mode
   return project;
 }
 

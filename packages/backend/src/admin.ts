@@ -6,6 +6,7 @@
  *   pnpm --filter @ycs/backend admin init --workspace ycs --name "YCS" --owner alan [--owner-name "Alan"]
  *   pnpm --filter @ycs/backend admin invite [--role member|owner] [--hours 72]
  *   pnpm --filter @ycs/backend admin members | credentials | revoke <credentialId>
+ *   pnpm --filter @ycs/backend admin credential --handle <handle>   (a member who has none, e.g. adopted by init)
  */
 process.removeAllListeners('warning');
 import { parseArgs } from 'node:util';
@@ -36,6 +37,7 @@ const { positionals, values } = parseArgs({
     'owner-name': { type: 'string' },
     role: { type: 'string', default: 'member' },
     hours: { type: 'string', default: '72' },
+    handle: { type: 'string' },
   },
 });
 const cfg = loadConfig();
@@ -156,13 +158,44 @@ if (cmd === 'init') {
     console.log(
       `${c.id}  ${c.kind.padEnd(5)} ${(c.revokedAt ? 'REVOKED' : 'active').padEnd(7)} last used ${c.lastUsedAt ?? 'never'}  ${c.label}`,
     );
+} else if (cmd === 'credential') {
+  // `init` adopts existing developers as members without a credential, and an invite cannot take an
+  // existing handle. The operator hands this one over out of band, as with the owner's.
+  const handle = values.handle ?? die('--handle <handle> is required');
+  const p = ownerPrincipal();
+  const m = db.get<{ id: string }>(
+    `SELECT d.id FROM developers d JOIN workspace_members m ON m.developer_id = d.id
+     WHERE d.handle = ? AND m.workspace_id = ?`,
+    handle,
+    p.workspaceId,
+  );
+  if (!m) die(`no member has the handle "${handle}" (see: admin members)`);
+  const active = db.get(
+    "SELECT 1 AS x FROM credentials WHERE kind = 'human' AND developer_id = ? AND revoked_at IS NULL",
+    m!.id,
+  );
+  if (active)
+    die(
+      `${handle} already has an active credential; they can run \`ycs tokens create\`, or revoke it first (admin credentials, admin revoke <id>)`,
+    );
+  const c = issueCredential(db, {
+    kind: 'human',
+    workspaceId: p.workspaceId,
+    developerId: m!.id,
+    label: `${handle} (issued by the operator)`,
+    nowIso: now(),
+  });
+  console.log(`Credential ${c.credential.id} for ${handle} (shown once):\n\n  ${c.token}\n`);
+  console.log(
+    'They run (and paste it at the hidden prompt): pnpm ycs login --server https://<host>/v1 --token -',
+  );
 } else if (cmd === 'revoke') {
   const id = positionals[1] ?? die('usage: admin revoke <credentialId>');
   const c = revokeCredential(db, ownerPrincipal(), id, now());
   console.log(`Revoked ${c.id} (${c.label}).`);
 } else {
   console.log(
-    'usage: admin init|invite|members|credentials|revoke <id>  (see header of src/admin.ts)',
+    'usage: admin init|invite|members|credentials|credential --handle <h>|revoke <id>  (see header of src/admin.ts)',
   );
 }
 db.close();

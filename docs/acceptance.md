@@ -14,7 +14,7 @@ started**. It waits for the three conditions under [Live run](#live-run).
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Backend        | Isolated, authentication required, managed runs on, loopback only, a fresh database in the run's directory. Never the development backend or its data.                                                                                              |
 | Repository     | A disposable copy of `examples/acceptance/fixture`: order pricing with a CLI and tests (`node --test`).                                                                                                                                             |
-| Objective      | `examples/acceptance/objective.md`: discount codes. The natural plan is four dependent tasks: a parser, then pricing, then the CLI flag, then documentation.                                                                                        |
+| Objective      | Yours (`--objective <file.md>`; the first line is the title), or `examples/acceptance/objective.md`: discount codes. The natural plan is four dependent tasks: a parser, then pricing, then the CLI flag, then documentation.                       |
 | Owner          | One person's credential, kept in memory only.                                                                                                                                                                                                       |
 | Planner        | Claude (managed). It plans in a run with no repository.                                                                                                                                                                                             |
 | Implementer    | Claude (managed) worker.                                                                                                                                                                                                                            |
@@ -49,8 +49,9 @@ agent's credential cannot:
 
 **Not started.** All three conditions must hold first:
 
-1. Codex has approved the 1.8.1 (`rvw_01M9S5KXB6N8MTHJ4PKVXXTG8Z`) and 1.9.0
-   (`rvw_01M9S691NYDW8QVGBMEFD03FZQ`) security reviews.
+1. An independent reviewer (Codex) has approved the security of the exact build that will run. That
+   covers the 1.8.1 fix (`rvw_01M9S5KXB6N8MTHJ4PKVXXTG8Z`), 1.9.0 objectives
+   (`rvw_01M9S691NYDW8QVGBMEFD03FZQ`), the 1.9.3 lifecycle and the 1.9.4 fixes.
 2. The providers permit this use of the owner's subscriptions (`docs/provider-compliance.md`).
 3. The owner explicitly authorizes execution.
 
@@ -58,13 +59,29 @@ The harness enforces condition 3 itself. It refuses to start live mode unless al
 
 - `YCS_ACCEPTANCE_LIVE=authorized-by-owner` is set;
 - consent is recorded for both executors (`ycs runtime consent --executor claude` and `--executor codex`);
+- the preflight passes (clean build, both CLIs found, test sandbox available);
 - a person is at an interactive terminal and types `start provider runs`.
 
 At the end, the person approves each commit by typing its first 12 characters.
 
+Write the objective for the bundled `shop` repository (order pricing: `src/`, `test/`,
+`README.md`), in one file. Then check the machine; this calls no model:
+
 ```sh
-YCS_ACCEPTANCE_LIVE=authorized-by-owner corepack pnpm exec tsx examples/acceptance/harness.ts live
+corepack pnpm exec tsx examples/acceptance/harness.ts preflight --objective my-objective.md
 ```
+
+When all three conditions hold:
+
+```sh
+YCS_ACCEPTANCE_LIVE=authorized-by-owner corepack pnpm exec tsx examples/acceptance/harness.ts live --objective my-objective.md
+```
+
+Every run writes `record.json` beside its artifacts: the build commit, the objective, each run with
+its provider and test result, each task's reviewed and approved commit, the number of messages from
+a person, and whether models were called (`live-provider` or `simulated`). To repeat an experiment,
+check out the same build and use the same objective file. Model output varies between runs, so a
+repeat reproduces the conditions, not the exact code.
 
 Expected cost: one planning run, about 4 to 8 implement runs and as many review runs, on the
 owner's own Claude and Codex logins, within the 60-minute limit. No paid API keys reach providers
@@ -77,6 +94,8 @@ in the printed directory for inspection.
 - every task head equals its reviewed commit;
 - the person's approvals complete the objective;
 - `main` is unchanged.
+
+The harness checks all four and fails the run if one does not hold.
 
 ## Worker startup and shutdown: findings
 

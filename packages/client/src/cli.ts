@@ -173,6 +173,7 @@ const { values: o, positionals: pos } = parseArgs({
     desc: { type: 'string' },
     assign: { type: 'string' },
     depends: { type: 'string' },
+    on: { type: 'string' },
     state: { type: 'string' },
     'blocked-reason': { type: 'string' },
     criteria: { type: 'string' },
@@ -643,10 +644,12 @@ async function main() {
         },
         via: 'cli',
       };
-      // A revoked or expired agent credential falls back to the developer credential, which
-      // issues a fresh agent credential.
+      // A revoked or expired agent credential, or one scoped to other projects, falls back to the
+      // developer credential, which issues a fresh agent credential for this project.
       const r = await regClient.register(regRequest).catch((e: unknown) => {
-        if (e instanceof YcsApiError && e.status === 401 && humanToken && regClient === client)
+        const refused =
+          e instanceof YcsApiError && (e.status === 401 || e.code === 'project_not_allowed');
+        if (refused && humanToken && regClient === client)
           return mkClient(humanToken).register(regRequest);
         throw e;
       });
@@ -681,20 +684,33 @@ async function main() {
 
     case 'whoami': {
       const local = loadSession();
-      const remote = await client.me().catch(() => null);
-      const safe = local ? { ...local, token: local.token ? '(stored)' : undefined } : null;
-      return out({ session: safe, server: apiUrl, me: remote }, () => {
-        console.log(`server   ${apiUrl}  (auth ${remote?.auth ?? 'unknown'})`);
-        if (remote?.workspace)
-          console.log(
-            `as       @${remote.developer?.handle} in ${remote.workspace.slug} (${remote.role})${remote.agent ? ` via agent ${remote.agent.agentKey}` : ''}`,
-          );
-        console.log(
-          local
-            ? `agent    ${local.displayName} (${local.agentKey}) session ${local.sessionId}`
-            : 'agent    (not registered in this worktree)',
-        );
+      let problem = '';
+      const remote = await client.me().catch((e: unknown) => {
+        problem =
+          e instanceof YcsApiError && e.status === 401
+            ? 'the server refused the stored credential (revoked or expired)'
+            : (e as Error).message;
+        return null;
       });
+      if (!problem && local && local.apiUrl !== apiUrl)
+        problem = `this worktree is registered on ${local.apiUrl}, not here`;
+      const safe = local ? { ...local, token: local.token ? '(stored)' : undefined } : null;
+      return out(
+        { session: safe, server: apiUrl, me: remote, ...(problem ? { problem } : {}) },
+        () => {
+          console.log(`server   ${apiUrl}  (auth ${remote?.auth ?? 'unknown'})`);
+          if (remote?.workspace)
+            console.log(
+              `as       @${remote.developer?.handle} in ${remote.workspace.slug} (${remote.role})${remote.agent ? ` via agent ${remote.agent.agentKey}` : ''}`,
+            );
+          console.log(
+            local
+              ? `agent    ${local.displayName} (${local.agentKey}) session ${local.sessionId}`
+              : 'agent    (not registered in this worktree)',
+          );
+          if (problem) console.log(`problem  ${problem}. Run: ycs diagnose`);
+        },
+      );
     }
 
     case 'diagnose': {
@@ -837,7 +853,7 @@ async function main() {
       }
       if (sub === 'create') {
         const r = await client.createCredential(need('label'));
-        return out({ id: r.credential.id }, () =>
+        return out({ id: r.credential.id, token: r.token }, () =>
           console.log(
             `New developer credential ${r.credential.id} (shown once):\n\n  ${r.token}\n`,
           ),
@@ -1097,7 +1113,7 @@ async function main() {
         if (!pathList().length) fail('--paths is required (files or directories ending in "/")');
         const before = await client.relatedTasks({ project: project(), title, paths: pathList() });
         const names = await nameMap();
-        printRelated(before, 'Before you start, related open tasks exist:', names);
+        if (!o.json) printRelated(before, 'Before you start, related open tasks exist:', names);
         const t = await client.createTask({
           project: project(),
           as: self,
@@ -1110,7 +1126,7 @@ async function main() {
         });
         await client.updateTask(t.id, { as: self, state: 'in_progress', via: 'cli' });
         const r = await claimAndReport(t.id, self);
-        return out({ task: t, claim: r }, () => {
+        return out({ task: t, claim: r, relatedBefore: before }, () => {
           console.log(`Started ${t.id} ${t.title}`);
           reportClaim(r, names);
         });
@@ -1283,7 +1299,7 @@ async function main() {
             .state;
         if (str('review-by')) {
           const files = str('files') ? str('files')!.split(',') : changedFiles(str('base'));
-          const head = git('rev-parse', '--short', 'HEAD');
+          const head = git('rev-parse', 'HEAD');
           const r = await client.createReview({
             project: project(),
             as: self,
@@ -1414,8 +1430,8 @@ async function main() {
           ...(str('repository') ? { repository: str('repository')! } : {}),
           // Defaults from git so reviewers get exact coordinates without extra typing.
           ...((str('branch') ?? gitBranch()) ? { branch: (str('branch') ?? gitBranch())! } : {}),
-          ...((str('commit') ?? git('rev-parse', '--short', 'HEAD'))
-            ? { commit: (str('commit') ?? git('rev-parse', '--short', 'HEAD'))! }
+          ...((str('commit') ?? git('rev-parse', 'HEAD'))
+            ? { commit: (str('commit') ?? git('rev-parse', 'HEAD'))! }
             : {}),
           ...(() => {
             const files = str('files') ? str('files')!.split(',') : changedFiles(str('base'));
