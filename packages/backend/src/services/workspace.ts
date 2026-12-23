@@ -16,6 +16,7 @@ import {
   doc,
   forbidden,
   grantProject,
+  invalid,
   iso,
   notFound,
   resolveProject,
@@ -30,6 +31,9 @@ export function createProject(
   if (principal?.kind === 'agent') {
     throw forbidden('projects are an explicit human allowlist: agents cannot create them');
   }
+  const names = req.repositories.map((r) => r.name);
+  const twice = names.find((n, i) => names.indexOf(n) !== i);
+  if (twice) throw invalid(`repository "${twice}" is listed twice`);
   return ctx.db.tx(() => {
     if (ctx.db.get('SELECT 1 AS x FROM projects WHERE slug = ?', req.slug))
       throw conflict(`project "${req.slug}" exists`);

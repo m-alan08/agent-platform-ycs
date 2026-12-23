@@ -133,6 +133,8 @@ function checkWorkspace(
 }
 
 const TERMINAL: RunStatus[] = ['succeeded', 'failed', 'cancelled'];
+/** The protocol's bound on a run's instructions (`LongText`). */
+const MAX_INSTRUCTIONS = 20_000;
 const BACKOFF_BASE_S = 15;
 const BACKOFF_MAX_S = 30 * 60;
 const DEFAULT_LIMIT_PAUSE_S = 5 * 60;
@@ -428,6 +430,32 @@ export function requestRunForDelegation(ctx: Ctx, m: Message): Run | null {
 }
 
 /**
+ * What a review run is asked to do, within the protocol's bound. The parts of a review request are
+ * each allowed to be long, so together they may not fit. The file list gives way first (the commit
+ * shows it anyway), then the end of the requirements. What was left out is always stated.
+ */
+function reviewInstructions(review: ReviewRequest): string {
+  const head = `Review request ${review.id}${review.branch ? ` (branch ${review.branch})` : ''} at commit ${review.commit}.\n\n`;
+  const criteria = review.acceptanceCriteria?.length
+    ? `\n\nAcceptance criteria:\n${review.acceptanceCriteria.map((c, i) => `${i + 1}. ${c}`).join('\n')}`
+    : '';
+  const cut = `\n[Requirements shortened. The full text is in review request ${review.id}.]`;
+  const room = MAX_INSTRUCTIONS - head.length - criteria.length;
+  const requirements =
+    review.requirements.length <= room
+      ? review.requirements
+      : review.requirements.slice(0, room - cut.length) + cut;
+  const text = head + requirements + criteria;
+  const files = review.changedFiles;
+  if (!files.length) return text;
+  const list = (n: number) =>
+    `\n\nChanged files: ${files.slice(0, n).join(', ')}${n < files.length ? ` and ${files.length - n} more` : ''}`;
+  let shown = files.length;
+  while (shown > 0 && text.length + list(shown).length > MAX_INSTRUCTIONS) shown--;
+  return shown ? text + list(shown) : text;
+}
+
+/**
  * A review request naming a commit, addressed to a managed reviewer, requests a review run (the
  * reviewer's owner approves it like any repository access).
  */
@@ -447,15 +475,7 @@ export function requestRunForReview(ctx: Ctx, review: ReviewRequest): Run | null
     agent: { kind: 'agent', id: agent.id },
     mode: 'review',
     workspace: { repository: repo.name, commit: review.commit, reviewRequestId: review.id },
-    instructions: [
-      `Review request ${review.id}${review.branch ? ` (branch ${review.branch})` : ''} at commit ${review.commit}.`,
-      '',
-      review.requirements,
-      review.acceptanceCriteria?.length
-        ? `\nAcceptance criteria:\n${review.acceptanceCriteria.map((c, i) => `${i + 1}. ${c}`).join('\n')}`
-        : '',
-      review.changedFiles.length ? `\nChanged files: ${review.changedFiles.join(', ')}` : '',
-    ].join('\n'),
+    instructions: reviewInstructions(review),
     idempotencyKey: `review:${review.id}`,
     via: 'review_request',
   });

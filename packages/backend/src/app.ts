@@ -344,6 +344,18 @@ export function createApp(opts: AppOptions) {
   route('POST', '/projects/:project/access', ({ params, body }) =>
     setProjectAccess(ctx, params.project!, body),
   );
+  /**
+   * A follow-up to a change that is already stored. When it is refused, the change still stands:
+   * reporting an error would make the caller repeat what has been done.
+   */
+  const optionally = (what: string, followUp: () => unknown) => {
+    try {
+      followUp();
+    } catch (e) {
+      if (!(e instanceof AppError || e instanceof ZodError)) throw e;
+      console.warn(`[ycs] ${what}: ${e.message}`);
+    }
+  };
   route('GET', '/overview', ({ query }) =>
     overview(ctx, opts.dataMode, {
       ...(pid(query) ? { projectId: pid(query)! } : {}),
@@ -382,7 +394,9 @@ export function createApp(opts: AppOptions) {
   route('POST', '/messages', ({ body, res }) => {
     const { message, duplicate } = sendMessage(ctx, body);
     // Delegating to a managed agent requests a run (owner approval still applies).
-    if (!duplicate && runsOn) requestRunForDelegation(ctx, message);
+    // The message is already stored: a run that cannot be requested is not a failed message.
+    if (!duplicate && runsOn)
+      optionally('delegation run', () => requestRunForDelegation(ctx, message));
     res.statusCode = duplicate ? 200 : 201;
     return message;
   });
@@ -421,12 +435,7 @@ export function createApp(opts: AppOptions) {
    */
   const afterOwnershipChange = (taskId: string) => {
     if (!runsOn) return;
-    try {
-      objectiveAfterOwnershipChange(ctx, taskId);
-    } catch (e) {
-      if (!(e instanceof AppError)) throw e;
-      console.warn(`[ycs] objective: ${e.message}`);
-    }
+    optionally('objective', () => objectiveAfterOwnershipChange(ctx, taskId));
   };
   route('POST', '/tasks/:taskId/transfer', ({ params, body }) => {
     const task = transferTask(ctx, params.taskId!, body);
@@ -479,11 +488,7 @@ export function createApp(opts: AppOptions) {
       const review = createReview(ctx, body);
       // A managed reviewer with a named commit gets a review run (its owner still approves it).
       // The review stands either way: a run that cannot be requested is not a failed review.
-      try {
-        if (runsOn) requestRunForReview(ctx, review);
-      } catch (e) {
-        if (!(e instanceof AppError)) throw e;
-      }
+      if (runsOn) optionally('review run', () => requestRunForReview(ctx, review));
       return review;
     },
     201,
@@ -501,14 +506,11 @@ export function createApp(opts: AppOptions) {
     ({ params, body }) => {
       const result = submitReviewResult(ctx, params.reviewId!, body);
       if (runsOn)
-        try {
+        optionally('autonomy', () => {
           const review = getReview(ctx, params.reviewId!);
           afterReviewResult(ctx, review, result);
           if (review.taskId) advanceForTask(ctx, review.taskId);
-        } catch (e) {
-          if (!(e instanceof AppError)) throw e;
-          console.warn(`[ycs] autonomy: ${e.message}`);
-        }
+        });
       return result;
     },
     201,
@@ -525,13 +527,8 @@ export function createApp(opts: AppOptions) {
     ({ body }) => {
       const approval = approve(ctx, body);
       // (1.9.0) The owner's approval of the last task completes its objective.
-      if (runsOn && approval.taskId)
-        try {
-          advanceForTask(ctx, approval.taskId);
-        } catch (e) {
-          if (!(e instanceof AppError)) throw e;
-          console.warn(`[ycs] objective: ${e.message}`);
-        }
+      const { taskId } = approval;
+      if (runsOn && taskId) optionally('objective', () => advanceForTask(ctx, taskId));
       return approval;
     },
     201,
@@ -602,12 +599,7 @@ export function createApp(opts: AppOptions) {
     // (start the next ready task, or stop when nothing can continue). A running run only gets a
     // cancel request; its worker's result reaches the objective through /complete.
     if (runsOn && run.status === 'cancelled')
-      try {
-        afterObjectiveRun(ctx, getRunRecord(ctx, run.id));
-      } catch (e) {
-        if (!(e instanceof AppError)) throw e;
-        console.warn(`[ycs] objective: ${e.message}`);
-      }
+      optionally('objective', () => afterObjectiveRun(ctx, getRunRecord(ctx, run.id)));
     return run;
   });
   route(
@@ -624,20 +616,12 @@ export function createApp(opts: AppOptions) {
     runsAllowed();
     const run = completeRun(ctx, params.runId!, body);
     // (1.8.0) The loop's next step; a step that cannot be requested leaves the run as it is.
-    try {
+    optionally('autonomy', () => {
       afterImplementRun(ctx, getRunRecord(ctx, run.id));
       afterReviewRun(ctx, getRunRecord(ctx, run.id));
-    } catch (e) {
-      if (!(e instanceof AppError)) throw e;
-      console.warn(`[ycs] autonomy: ${e.message}`);
-    }
+    });
     // (1.9.0) The objective's next step: accept a plan, start ready tasks, report progress.
-    try {
-      afterObjectiveRun(ctx, getRunRecord(ctx, run.id));
-    } catch (e) {
-      if (!(e instanceof AppError)) throw e;
-      console.warn(`[ycs] objective: ${e.message}`);
-    }
+    optionally('objective', () => afterObjectiveRun(ctx, getRunRecord(ctx, run.id)));
     return run;
   });
   route('GET', '/agents/:agentId/autonomy', ({ params }) => ({
