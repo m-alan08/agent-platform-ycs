@@ -233,7 +233,7 @@ describe('approval page', () => {
     const page = await w.begin(b, await w.newApp());
     const { text } = await b.open(page);
     expect(text).toContain('You are not in an organization yet');
-    expect(text).toContain('Ask for push access');
+    expect(text).toContain('ask for push access');
     expect(text).not.toContain('value="approve"');
     const r = await b.submit(page, [
       ['token', formToken(text)],
@@ -303,7 +303,7 @@ describe('approval page', () => {
     expect(html).not.toContain('A'.repeat(60));
     expect(html).toContain(`<strong>${long}</strong>`);
     expect(await open('Codex', LOOPBACK_CALLBACK)).toContain(
-      '<strong>127.0.0.1:33418</strong>, a program on this computer',
+      '<strong>127.0.0.1:33418</strong> on this computer',
     );
   });
 
@@ -321,11 +321,11 @@ describe('approval page', () => {
       const html = await open('ChatGPT', callback);
       expect(html).toContain('An app that calls itself “ChatGPT” wants to connect');
       expect(html).toContain('Not verified.');
-      expect(html).not.toContain('is verified');
+      expect(html).not.toContain('>Verified.');
     }
     const proven = await open('ChatGPT', CHATGPT_CALLBACK);
     expect(proven).toContain('<h1>ChatGPT wants to connect</h1>');
-    expect(proven).toContain('is verified');
+    expect(proven).toContain('>Verified.');
     // The proof is about the maker, so the maker's name is shown and not the claimed one.
     expect(await open('Claude', CHATGPT_CALLBACK)).toContain('<h1>ChatGPT wants to connect</h1>');
 

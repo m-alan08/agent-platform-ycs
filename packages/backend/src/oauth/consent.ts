@@ -11,7 +11,6 @@ body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,san
 main{max-width:34rem;margin:0 auto;padding:1.5rem 1rem}
 .card{background:var(--card);border-radius:.75rem;padding:1.25rem}
 h1{font-size:1.35rem;line-height:1.3;margin:0 0 1rem;overflow-wrap:anywhere}
-h2{font-size:1rem;margin:1.25rem 0 .25rem}
 p{margin:.25rem 0 .75rem;overflow-wrap:anywhere}
 .soft{color:var(--soft)}
 .warn{color:var(--warn);font-weight:600}
@@ -100,27 +99,23 @@ const who = ({ app }: Request) =>
 
 const about = (r: Request) => {
   const { app } = r;
-  return `<p>${
+  const back = `<strong>${esc(app.callback.host)}</strong>`;
+  return `${
     app.verified
-      ? `<strong>${esc(app.name)}</strong> is verified: it uses an address of its maker.`
-      : `<span class="warn">Not verified.</span> We could not check that this app is what it calls itself.`
-  }</p>
-<p>After you decide, you go back to <strong>${esc(app.callback.host)}</strong>${
-    app.callback.local
-      ? ', a program on this computer. Approve only if you started this yourself, just now.'
-      : '.'
-  }</p>
-<p class="soft">Signed in as ${esc(r.person)}.</p>`;
+      ? `<p>Verified. Returns you to ${back}.</p>`
+      : `<p><span class="warn">Not verified.</span> Approve only if you just started this. Returns you to ${back}${
+          app.callback.local ? ' on this computer' : ''
+        }.</p>`
+  }
+<p class="soft">Signed in as ${esc(r.person)}</p>`;
 };
 
 /** For someone who is in no organization: there is nothing to approve, only a way back (E20). */
 export const noOrganizationPage = (r: Request) =>
   page(
     'You are not in an organization yet',
-    `<p>${esc(who(r))} wants to work with you on Agentycs, but there is no project it could work in.</p>
-<h2>How to get one</h2>
-<p>Ask for push access to a repository that is already connected, or connect a repository you administer in the Agentycs dashboard. Then connect the app again.</p>
-<p class="soft">Signed in as ${esc(r.person)}.</p>
+    `<p>Connect a repository in the dashboard first, or ask for push access to one that is connected. Then try again.</p>
+<p class="soft">Signed in as ${esc(r.person)}</p>
 <form method="post">${tokenField(r)}
 <div class="actions"><button class="main" name="decision" value="cancel">Back to the app</button></div>
 </form>`,
@@ -142,14 +137,14 @@ export function approvalPage(
       )
       .join('\n');
     return `<div class="projects" role="group" aria-label="Projects in ${esc(o.name)}">
-<label><input type="radio" name="scope:${esc(o.id)}" value="all"${some ? '' : ' checked'}><span>All projects shared with me, later ones too</span></label>
+<label><input type="radio" name="scope:${esc(o.id)}" value="all"${some ? '' : ' checked'}><span>All my projects, new ones too</span></label>
 ${
   boxes
-    ? `<label><input type="radio" name="scope:${esc(o.id)}" value="some"${some ? ' checked' : ''}><span>Only these projects</span></label>
+    ? `<label><input type="radio" name="scope:${esc(o.id)}" value="some"${some ? ' checked' : ''}><span>Only some</span></label>
 <div class="some">${boxes}</div>`
     : '<p class="soft">No project is shared with you here yet.</p>'
 }
-<p class="soft">The founder${o.founders.length === 1 ? '' : 's'} of ${esc(o.name)} (${esc(o.founders.join(', '))}) can see everything your AI does here: messages, tasks, handoffs, reviews and usage.</p>
+<p class="soft">The founder${o.founders.length === 1 ? '' : 's'} of ${esc(o.name)} (${esc(o.founders.join(', '))}) can see everything your AI does here.</p>
 </div>`;
   };
   const choice =
@@ -169,7 +164,7 @@ ${projects(o)}</div>`,
     `${who(r)} wants to connect`,
     `${r.problem ? `<p class="warn" role="alert">${esc(r.problem)}</p>` : ''}
 ${about(r)}
-<p>If you approve, it can read and send messages, and work on tasks, handoffs and reviews, as your AI. It never gets your password. You can disconnect it in the dashboard at any time.</p>
+<p>It can read and send messages and work on tasks as your AI.</p>
 <form method="post">${tokenField(r)}
 ${choice}
 <div class="actions">
