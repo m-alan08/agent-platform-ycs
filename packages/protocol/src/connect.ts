@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { Workspace, WorkspaceRole } from './auth';
 import { AgentId, DeveloperId, ProjectId, Timestamp } from './common';
-import { ConnectedApp } from './entities';
+import { ConnectedApp, GithubLink } from './entities';
 
 /** Sign-in with GitHub, organizations by repository, and connected AI apps (protocol 1.11.0). */
 
@@ -21,13 +21,22 @@ export const SignInResponse = z.object({
   developer: z.object({ id: DeveloperId, handle: z.string(), displayName: z.string() }),
   organizations: z.array(z.object({ workspace: Workspace, role: WorkspaceRole })),
   reason: z.string().optional(),
+  /**
+   * Present exactly when `token` is null. A Bearer token for `listRepos` and `connectRepo` only,
+   * valid for 30 minutes or until an organization credential is issued from it.
+   */
+  setupToken: z.string().optional(),
 });
 export type SignInResponse = z.infer<typeof SignInResponse>;
+
+/** Where a signed-in person goes to link their GitHub account. Works once, for 10 minutes. */
+export const LinkGithubResponse = z.object({ url: z.string() });
+export type LinkGithubResponse = z.infer<typeof LinkGithubResponse>;
 
 export const SwitchOrganizationRequest = z.object({ workspaceId: z.string() });
 export type SwitchOrganizationRequest = z.input<typeof SwitchOrganizationRequest>;
 
-/** A repository the GitHub App can see and the person can push to. */
+/** A repository the GitHub App can see and the person could push to when they signed in. */
 export const GithubRepo = z.object({
   /** GitHub's numeric id, which survives renames. */
   id: z.number().int().positive(),
@@ -40,6 +49,8 @@ export const GithubRepo = z.object({
   connected: z.boolean(),
   /** Who will see everything in it, once connected. Empty: whoever connects it. */
   founders: z.array(z.string()),
+  /** What the platform knows about its access, when the person can see the project. */
+  link: GithubLink.optional(),
 });
 export type GithubRepo = z.infer<typeof GithubRepo>;
 
@@ -61,6 +72,9 @@ export const ConnectRepoResponse = z.object({
   role: WorkspaceRole,
   projectId: ProjectId,
   created: z.boolean(),
+  /** A dashboard credential for this organization. */
+  token: z.string(),
+  expiresAt: Timestamp,
 });
 export type ConnectRepoResponse = z.infer<typeof ConnectRepoResponse>;
 

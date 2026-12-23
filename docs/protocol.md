@@ -135,6 +135,10 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - `CredentialInfo.expiresAt?`; `Health.connect?` when sign-in with GitHub is set up.
 - New `connect.ts` with `CONNECT_ROUTES`: sign-in exchange, switching organization, repositories, and
   connections. These routes exist only on a server with a GitHub App configured.
+- Somebody new has no organization, so no credential: `SignInResponse.setupToken` (30 minutes) works on
+  `GET /github/repos` and `POST /github/connect` only. Connecting returns a dashboard credential.
+- `Project.github?`: the connected repository, and when GitHub last confirmed access to it (`ok`, `held`,
+  `suspended`, `moved`).
 - Database migration: older builds cannot open the database afterwards. Back it up first.
 
 ### Unreleased (server behaviour; no schema change)

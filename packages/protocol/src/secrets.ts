@@ -19,8 +19,8 @@ const PATTERNS: Array<{ name: string; re: RegExp }> = [
     name: 'github_token',
     re: /(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}/,
   },
-  // YCS credentials (human, agent) and invite codes: distinctive prefixes, matched anywhere.
-  { name: 'ycs_token', re: /ycs_[ha]_[A-Za-z0-9_-]{20,}/ },
+  // YCS credentials (human, agent, setup) and invite codes: distinctive prefixes, matched anywhere.
+  { name: 'ycs_token', re: /ycs_[has]_[A-Za-z0-9_-]{20,}/ },
   { name: 'ycs_invite', re: /ycs_inv_[A-Za-z0-9_-]{16,}/ },
   { name: 'anthropic_key', re: /sk-ant-[A-Za-z0-9_-]{20,}/ },
   { name: 'openai_key', re: new RegExp(`${S}sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{32,}`) },

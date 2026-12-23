@@ -36,6 +36,18 @@ import {
 // Workspace
 // ---------------------------------------------------------------------------
 
+/**
+ * (1.11.0) The GitHub repository a project is connected to. `held`: GitHub could not be asked since
+ * `checkedAt`; after 24 hours access that came from GitHub is `suspended` until it can. `moved`: the
+ * repository now belongs to another GitHub account, and nobody new joins.
+ */
+export const GithubLink = z.object({
+  fullName: z.string(),
+  state: z.enum(['ok', 'held', 'suspended', 'moved']),
+  checkedAt: Timestamp,
+});
+export type GithubLink = z.infer<typeof GithubLink>;
+
 /** A project is an explicit allowlist entry. Agents can only register into existing projects. */
 export const Project = z.object({
   schemaVersion: SchemaVersion,
@@ -44,6 +56,7 @@ export const Project = z.object({
   name: Title,
   description: ShortText.optional(),
   createdAt: Timestamp,
+  github: GithubLink.optional(),
 });
 export type Project = z.infer<typeof Project>;
 

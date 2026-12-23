@@ -389,4 +389,9 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX connections_developer ON connections (workspace_id, developer_id);
   `,
+  // (1.11.0) The repositories a person could push to when they last signed in: their GitHub token is
+  // not kept, so this is how the platform knows which ones to offer them.
+  `
+  ALTER TABLE identities ADD COLUMN repos TEXT NOT NULL DEFAULT '[]';
+  `,
 ];
