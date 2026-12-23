@@ -126,6 +126,8 @@ export const RunTestResult = z.object({
   command: z.string().max(300),
   exitCode: z.number().int(),
   timedOut: z.boolean().optional(),
+  /** (1.9.4) Tracked files the test command changed: the result does not cover the commit. */
+  modifiedFiles: ListOf(RepoPath, 100).optional(),
   /** Ran under an OS sandbox (no network, writes only in the worktree). */
   sandboxed: z.boolean().optional(),
   durationMs: z.number().int().min(0),
@@ -185,6 +187,8 @@ export const RunCheckpoint = z.object({
   isolation: z.number().int().min(0).max(1000).optional(),
   step: z.number().int().min(0).optional(),
   note: ShortText.optional(),
+  /** (1.9.4) The provider that produced `output`; a replay by another executor keeps it. */
+  provider: z.string().max(64).optional(),
   /**
    * The provider's output, saved before any side effect. A reclaimed attempt replays the (keyed)
    * side effects from it instead of running the provider again.

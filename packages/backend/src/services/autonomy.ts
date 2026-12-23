@@ -311,14 +311,15 @@ export function afterImplementRun(ctx: Ctx, run: Run): void {
           : 'the run produced no commit';
       return escalate(ctx, p, task, why);
     }
-    if (!ws.test || ws.test.exitCode !== 0) {
+    const modified = ws.test?.modifiedFiles ?? [];
+    if (!ws.test || ws.test.exitCode !== 0 || ws.test.timedOut || modified.length) {
       const tail = ws.test?.outputTail?.slice(-1500) ?? '(tests did not run)';
       requestFix(
         ctx,
         p,
         task,
         run,
-        `The allowlisted test "${p.test}" failed on commit ${ws.commit} (exit ${ws.test?.exitCode ?? 'none'}). Make it pass without widening scope.\n\nTest output (tail):\n${tail}`,
+        `The allowlisted test "${p.test}" ${modified.length ? `changed tracked files (${modified.slice(0, 5).join(', ')}), so it did not test commit ${ws.commit}. Commit what it generates, so that a run changes nothing, and make it pass` : `failed on commit ${ws.commit} (exit ${ws.test?.exitCode ?? 'none'}${ws.test?.timedOut ? ', timed out' : ''}). Make it pass`} without widening scope.\n\nTest output (tail):\n${tail}`,
       );
       return;
     }

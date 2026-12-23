@@ -216,11 +216,13 @@ async function processRun(
     if (lost) throw new ExecutorError('worker_lost', 'lease lost');
   };
   // Asked of the server, not assumed from the last heartbeat: before anything is committed or
-  // agent-written tests are started, the lease must still be held (1.7.2).
+  // agent-written tests are started, the lease must still be held (1.7.2) and not cancelled.
   const authorized = async () => {
     if (!lost) await beat();
     if (lost)
       throw new ExecutorError('worker_lost', revoked ? 'authorization revoked' : 'lease lost');
+    // A cancellation acknowledged by now must not end in a commit or a completed task.
+    if (cancelRequested) throw new ExecutorError('cancelled', 'cancel requested');
   };
 
   const onSession = (sid: string) => {
@@ -240,6 +242,7 @@ async function processRun(
       ...(sessionId ? { providerSessionId: sessionId, ...isolation } : {}),
       step: 1,
       note: `executed by ${provider}`,
+      provider,
       output,
       ...(workspace ? { workspace } : {}),
     });
@@ -258,7 +261,8 @@ async function processRun(
     const task = await o.client.getTask(run.taskId);
     let output: RunOutput | undefined = checkpoint.output;
     let workspace: RunWorkspaceResult | undefined = checkpoint.workspace;
-    let provider = o.executor.name;
+    // A replay reports the provider that produced the output, not this worker's executor.
+    let provider = checkpoint.provider ?? o.executor.name;
     const mode = run.mode ?? 'task';
     if (output) {
       log(`${run.id}: provider output already checkpointed; replaying side effects only`);
@@ -695,7 +699,7 @@ async function applySideEffects(
           exitCode: t.exitCode,
           durationMs: t.durationMs,
           ...(workspace.commit ? { commit: workspace.commit } : {}),
-          dirty: false,
+          dirty: !!t.modifiedFiles?.length,
         },
       }),
     );
@@ -739,6 +743,8 @@ export function workspaceProblem(w: RunWorkspaceResult): string | undefined {
   if (!w.commit || w.commit === w.baseCommit) return 'no changes were made';
   if (w.test && w.test.exitCode !== 0)
     return `tests "${w.test.name}" failed (exit ${w.test.exitCode}${w.test.timedOut ? ', timed out' : ''})`;
+  if (w.test?.modifiedFiles?.length)
+    return `tests "${w.test.name}" changed tracked files, so they did not test the commit: ${w.test.modifiedFiles.slice(0, 5).join(', ')}`;
   if (w.conflicts)
     return `conflicts with the current base in: ${w.conflicts.files.slice(0, 5).join(', ')}`;
   return undefined;

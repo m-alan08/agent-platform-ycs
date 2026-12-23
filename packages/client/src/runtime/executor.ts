@@ -3,6 +3,7 @@
  * directory and returns structured output; it never receives YCS credentials and never writes to
  * YCS itself (the worker does, with idempotency keys). See docs/runtime.md.
  */
+import { superviseTree } from './process-tree';
 import { spawn } from 'node:child_process';
 import type { Run, RunErrorKind, RunOutput, Task } from '@ycs/protocol';
 import { RunOutput as RunOutputSchema } from '@ycs/protocol';
@@ -385,7 +386,9 @@ export function runProcess(
       cwd: opts.cwd,
       env: providerEnv(),
       stdio: ['ignore', 'pipe', 'pipe'],
+      detached: true,
     });
+    const tree = superviseTree(child, 5000);
     let stdout = '';
     let stderr = '';
     let pending = '';
@@ -405,8 +408,7 @@ export function runProcess(
     let why: 'cancelled' | 'timeout' | null = null;
     const kill = (w: 'cancelled' | 'timeout') => {
       why = w;
-      child.kill('SIGTERM');
-      setTimeout(() => child.kill('SIGKILL'), 5000).unref();
+      tree.stop();
     };
     const onAbort = () => kill('cancelled');
     opts.signal.addEventListener('abort', onAbort, { once: true });

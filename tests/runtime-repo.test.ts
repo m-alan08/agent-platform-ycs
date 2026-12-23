@@ -766,6 +766,19 @@ describe('test sandbox reads (security finding: external local reads)', () => {
             '',
           ].join('\n'),
         );
+        g(wt, 'init', '-q');
+        g(
+          wt,
+          '-c',
+          'user.name=T',
+          '-c',
+          'user.email=t@example.test',
+          'commit',
+          '-q',
+          '--allow-empty',
+          '-m',
+          'x',
+        );
         const r = await runTests('unit', [process.execPath, '--test'], {
           dir: wt,
           baseCommit: '0'.repeat(40),
@@ -827,6 +840,19 @@ describe('tests without an OS sandbox', () => {
     const { runTests } = await import('../packages/client/src/runtime');
     const { realpathSync } = await import('node:fs');
     dir = realpathSync(mkdtempSync(join(tmpdir(), 'ycs-nosbx-')));
+    g(dir, 'init', '-q');
+    g(
+      dir,
+      '-c',
+      'user.name=T',
+      '-c',
+      'user.email=t@example.test',
+      'commit',
+      '-q',
+      '--allow-empty',
+      '-m',
+      'x',
+    );
     const marker = join(dir, 'ran');
     const wt = { dir, baseCommit: '0'.repeat(40), baseRef: 'main', reused: false };
     const argv = [

@@ -49,8 +49,11 @@ function openFixes(r: ReviewRequest, results: ReviewResult[]) {
   return out;
 }
 
+/** The message body limit (`SendMessageRequest.body`). */
+const MESSAGE_MAX = 20_000;
+
 /** Earlier reviews of the same task: their requested fixes and how the implementer answered. */
-function priorReviewSummary(ctx: Ctx, taskId: string): string {
+function priorReviewSummary(ctx: Ctx, taskId: string, budget: number): string {
   const lines: string[] = [];
   for (const r of docs<ReviewRequest>(
     ctx.db.all(
@@ -72,9 +75,22 @@ function priorReviewSummary(ctx: Ctx, taskId: string): string {
         );
       });
   }
-  return lines.length
-    ? `\n\n**Requested fixes from earlier reviews** (implementer's responses are agent-reported; please confirm):\n${lines.join('\n')}`
-    : '';
+  if (!lines.length) return '';
+  // The newest matter most and are kept; the message has a size limit, and a long history must
+  // not make the next review impossible to request.
+  const head =
+    "\n\n**Requested fixes from earlier reviews** (implementer's responses are agent-reported; please confirm):";
+  const omitted = (n: number) => `\n- … ${n} earlier one(s) omitted; see the task for its reviews`;
+  let room = budget - head.length - omitted(lines.length).length;
+  const kept: string[] = [];
+  for (const line of lines.reverse()) {
+    if (line.length + 1 > room) break;
+    room -= line.length + 1;
+    kept.unshift(line);
+  }
+  const left = lines.length - kept.length;
+  if (budget < head.length + omitted(left).length) return '';
+  return `${head}${left ? omitted(left) : ''}${kept.map((l) => `\n${l}`).join('')}`;
 }
 
 export function recordEvidence(ctx: Ctx, input: unknown): EvidenceRef {
@@ -301,6 +317,15 @@ export function createReview(ctx: Ctx, input: unknown): ReviewRequest {
     );
     if (task && task.state === 'in_progress')
       transition(ctx, task, 'review_requested', req.as, `review ${r.id}`);
+    const before =
+      `**Review request** \`${r.id}\`${task ? ` for task \`${task.id}\`` : ''}\n\n${r.requirements}` +
+      (r.acceptanceCriteria?.length
+        ? `\n\n**Acceptance criteria**\n${r.acceptanceCriteria.map((c, i) => `${i + 1}. ${c}`).join('\n')}`
+        : '') +
+      (r.branch ? `\n\n**Branch:** ${r.branch}${r.commit ? ` @ ${r.commit}` : ''}` : '') +
+      (r.commit ? '' : '\n\n_No commit named: this review cannot be pinned to exact code._') +
+      bullets('Changed files', r.changedFiles);
+    const after = `\n\nSubmit findings with POST /v1/reviews/${r.id}/results.`;
     sendMessage(ctx, {
       project: project.id,
       as: req.as,
@@ -308,15 +333,9 @@ export function createReview(ctx: Ctx, input: unknown): ReviewRequest {
       kind: 'review_request',
       subject: `Review requested${task ? `: ${task.title}` : ''}`,
       body:
-        `**Review request** \`${r.id}\`${task ? ` for task \`${task.id}\`` : ''}\n\n${r.requirements}` +
-        (r.acceptanceCriteria?.length
-          ? `\n\n**Acceptance criteria**\n${r.acceptanceCriteria.map((c, i) => `${i + 1}. ${c}`).join('\n')}`
-          : '') +
-        (r.branch ? `\n\n**Branch:** ${r.branch}${r.commit ? ` @ ${r.commit}` : ''}` : '') +
-        (r.commit ? '' : '\n\n_No commit named: this review cannot be pinned to exact code._') +
-        bullets('Changed files', r.changedFiles) +
-        (task ? priorReviewSummary(ctx, task.id) : '') +
-        `\n\nSubmit findings with POST /v1/reviews/${r.id}/results.`,
+        before +
+        (task ? priorReviewSummary(ctx, task.id, MESSAGE_MAX - before.length - after.length) : '') +
+        after,
       ...(task ? { taskId: task.id } : {}),
       reviewRequestId: r.id,
       correlationId: r.correlationId,

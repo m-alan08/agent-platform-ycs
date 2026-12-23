@@ -9,6 +9,7 @@
  * - The worker, not the agent, stages, checks scope, commits (never pushes), runs tests in an OS
  *   sandbox, and detects merge conflicts with the current base.
  */
+import { superviseTree } from './process-tree';
 import { spawn } from 'node:child_process';
 import {
   existsSync,
@@ -670,12 +671,25 @@ export function boundedTail(text: string, truncated: boolean, max: number): stri
   return truncated && !tail.startsWith('[truncated]') ? label + tail : tail;
 }
 
+/** Tracked files that differ from the tested commit (skip-worktree files excepted). */
+async function modifiedSince(wt: Worktree, commit: string): Promise<string[]> {
+  const out = await git(['diff', '--no-ext-diff', '--name-only', '-z', commit], wt.dir);
+  return out.split('\0').filter(Boolean);
+}
+
+/**
+ * Runs the allowlisted test command on the committed worktree. If the command itself changes
+ * tracked files (a repair or code-generation step), what it tested is not the commit: those files
+ * are reported in `modifiedFiles`, and the result says nothing about the commit.
+ */
 export async function runTests(
   name: string,
   argv: string[],
   wt: Worktree,
   o: { signal?: AbortSignal; timeoutMs?: number; sandbox?: boolean; readPaths?: string[] } = {},
 ): Promise<RunTestResult> {
+  // Resolved before the command runs, so that a commit it makes cannot hide what it changed.
+  const tested = (await git(['rev-parse', 'HEAD'], wt.dir)).trim();
   const tmp = realpathSync(tmpdir());
   const privateTmp = join(tmp, `ycs-test-${Date.now()}-${process.pid}`);
   mkdirSync(privateTmp, { recursive: true });
@@ -712,41 +726,48 @@ export async function runTests(
     truncated?: boolean;
     timedOut: boolean;
   }>((resolve) => {
-    const child = spawn(cmd, args, { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(cmd, args, {
+      cwd: dir,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: true,
+    });
+    const tree = superviseTree(child, 2000);
     const collected = new OutputCollector();
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
     child.stdout.on('data', (d: string) => collected.add('out', d));
     child.stderr.on('data', (d: string) => collected.add('err', d));
     let timedOut = false;
-    const kill = () => {
-      child.kill('SIGTERM');
-      setTimeout(() => child.kill('SIGKILL'), 2000).unref();
-    };
     const t = setTimeout(
       () => {
         timedOut = true;
-        kill();
+        tree.stop();
       },
       o.timeoutMs ?? 10 * 60_000,
     );
-    o.signal?.addEventListener('abort', kill, { once: true });
+    o.signal?.addEventListener('abort', tree.stop, { once: true });
+    if (o.signal?.aborted) tree.stop();
     child.on('error', (e) => {
       clearTimeout(t);
       resolve({ code: 127, out: `${collected.text()}\n${e.message}`, timedOut });
     });
     child.on('close', (code) => {
       clearTimeout(t);
+      // A command that catches SIGTERM and exits 0 still did not finish in time.
+      if (timedOut && code === 0) code = 124;
       resolve({ code: code ?? 1, out: collected.text(), truncated: collected.truncated, timedOut });
     });
   });
   rmSync(privateTmp, { recursive: true, force: true });
   if (o.signal?.aborted) throw new ExecutorError('cancelled', 'cancelled during tests');
+  const modified = await modifiedSince(wt, tested);
   return {
     name,
     command: redact(argv.join(' ')).slice(0, 300),
     exitCode: res.code,
     ...(res.timedOut ? { timedOut: true } : {}),
+    ...(modified.length ? { modifiedFiles: modified.slice(0, 100) } : {}),
     sandboxed: useSandbox,
     durationMs: Date.now() - started,
     ...parseCounts(res.out),

@@ -12,6 +12,7 @@ import {
   closeSync,
   fsyncSync,
   linkSync,
+  mkdirSync,
   openSync,
   readFileSync,
   realpathSync,
@@ -143,6 +144,8 @@ export interface LockHooks {
  */
 export function lockDatabase(dbPath: string, hooks: LockHooks = {}): () => void {
   if (dbPath === ':memory:') return () => {};
+  // The first start of a fresh checkout: the lock comes before the database that creates this.
+  mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
   const lock = `${dbPath}.lock`;
   const unique = () => `${lock}.${process.pid}.${randomBytes(6).toString('hex')}`;
   const contended = () =>
