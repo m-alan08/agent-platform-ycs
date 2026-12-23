@@ -10,19 +10,17 @@ import { useIdentity } from '@/lib/identity';
 import { useLive } from '@/lib/live';
 import { Actor, useDirectory } from './directory';
 import { DeliveryBadge } from './status';
-import { Badge, Button, Empty, Input, Label, Mono, Select, Textarea } from './ui';
+import { Badge, Button, Empty, Input, Select, Textarea } from './ui';
 
-function DeliveryDetail({ m }: { m: Message }) {
-  const d = m.delivery;
-  const parts = [
-    `sent ${clock(m.createdAt)}`,
-    d.deliveredAt &&
-      `retrieved ${clock(d.deliveredAt)}${d.deliveredVia ? ` via ${d.deliveredVia.replace('inbox_api:', '')}` : ''}`,
-    d.acknowledgedAt && `acknowledged ${clock(d.acknowledgedAt)}`,
-    d.failedAt && `failed: ${d.failedReason}`,
-  ].filter(Boolean);
-  return <span className="text-2xs text-faint">{parts.join(' · ')}</span>;
-}
+/** When each step happened: on the state itself, for who points at it. */
+const deliverySteps = (m: Message) =>
+  [
+    `Sent ${clock(m.createdAt)}`,
+    m.delivery.deliveredAt && `received ${clock(m.delivery.deliveredAt)}`,
+    m.delivery.acknowledgedAt && `confirmed ${clock(m.delivery.acknowledgedAt)}`,
+  ]
+    .filter(Boolean)
+    .join(', ');
 
 export function MessageBubble({ m, onReply }: { m: Message; onReply?: (m: Message) => void }) {
   const { me } = useIdentity();
@@ -40,15 +38,15 @@ export function MessageBubble({ m, onReply }: { m: Message; onReply?: (m: Messag
         <Actor actor={m.from} />
         <span className="text-faint">→</span>
         {m.to ? <Actor actor={m.to} /> : <span className="text-muted">channel</span>}
-        <Badge>{humanize(m.kind)}</Badge>
+        {m.kind !== 'chat' && <Badge>{humanize(m.kind)}</Badge>}
         {m.taskId && (
           <Link href={`/tasks?id=${m.taskId}`}>
-            <Badge tone="accent">task {m.taskId.slice(-6)}</Badge>
+            <Badge tone="accent">Task</Badge>
           </Link>
         )}
         {m.reviewRequestId && (
           <Link href={`/reviews?id=${m.reviewRequestId}`}>
-            <Badge tone="accent">review {m.reviewRequestId.slice(-6)}</Badge>
+            <Badge tone="accent">Review</Badge>
           </Link>
         )}
         <span className="flex-1" />
@@ -66,12 +64,11 @@ export function MessageBubble({ m, onReply }: { m: Message; onReply?: (m: Messag
         {m.body}
       </div>
       <footer className="mt-2 flex flex-wrap items-center gap-2">
-        <DeliveryBadge state={m.delivery.state} via={m.delivery.deliveredVia} />
-        {m.requiresAck && m.delivery.state !== 'acknowledged' && (
-          <span className="text-2xs text-warn">ack requested</span>
+        <DeliveryBadge state={m.delivery.state} detail={deliverySteps(m)} />
+        {m.delivery.failedReason && (
+          <span className="text-xs text-bad">{m.delivery.failedReason}</span>
         )}
         {m.delivery.ackNote && <span className="text-xs text-muted">“{m.delivery.ackNote}”</span>}
-        <DeliveryDetail m={m} />
         <span className="flex-1" />
         {error && (
           <span role="alert" className="text-xs text-bad">
@@ -94,14 +91,14 @@ export function MessageBubble({ m, onReply }: { m: Message; onReply?: (m: Messag
               }
             }}
           >
-            Acknowledge
+            Confirm
           </Button>
         )}
         {onReply && (
           <Button
             size="sm"
             variant="ghost"
-            className="opacity-0 group-hover:opacity-100 focus:opacity-100"
+            className="opacity-0 group-hover:opacity-100 focus:opacity-100 max-md:opacity-100"
             onClick={() => onReply(m)}
           >
             Reply
@@ -114,12 +111,10 @@ export function MessageBubble({ m, onReply }: { m: Message; onReply?: (m: Messag
 
 export function MessageThread({
   messages,
-  emptyText,
   onReply,
   follow = false,
 }: {
   messages: Message[];
-  emptyText?: string;
   onReply?: (m: Message) => void;
   /** Keep the newest message in view. Only for a thread that has its own scroll area: elsewhere it
    * would scroll the page around it, past whatever the reader opened. */
@@ -129,7 +124,7 @@ export function MessageThread({
   useEffect(() => {
     if (follow) end.current?.scrollIntoView({ block: 'end' });
   }, [messages.length, follow]);
-  if (!messages.length) return <Empty title="No messages">{emptyText}</Empty>;
+  if (!messages.length) return <Empty title="No messages yet" />;
   return (
     <div className="divide-y divide-line">
       {messages.map((m) => (
@@ -189,16 +184,16 @@ export function Composer({
   const recipients = [
     ...dir.agents.map((a) => ({
       value: `agent:${a.agent.id}`,
-      label: `${a.agent.displayName}${a.agent.origin !== 'live' ? ` (${a.agent.origin})` : ''} — ${a.connection && a.connection !== 'ended' ? a.connection : 'no session'}`,
+      label:
+        a.agent.origin === 'live'
+          ? a.agent.displayName
+          : `${a.agent.displayName} (${a.agent.origin})`,
     })),
     ...dir.developers
       .filter((d) => d.id !== me?.id)
-      .map((d) => ({ value: `human:${d.id}`, label: `${d.displayName} (human)` })),
+      .map((d) => ({ value: `human:${d.id}`, label: d.displayName })),
   ];
   const target = recipients.find((r) => r.value === to);
-  const targetAgent = to.startsWith('agent:')
-    ? dir.agents.find((a) => `agent:${a.agent.id}` === to)
-    : undefined;
 
   async function send(e: React.FormEvent) {
     e.preventDefault();
@@ -237,68 +232,45 @@ export function Composer({
       {replyTo && (
         <div className="flex items-center gap-2 text-xs text-muted">
           <span className="min-w-0 flex-1 truncate">
-            Replying to: {replyTo.subject ?? replyTo.body.slice(0, 120)}
+            Reply to: {replyTo.subject ?? replyTo.body.slice(0, 120)}
           </span>
           {onCancelReply && (
             <Button size="sm" variant="ghost" onClick={onCancelReply}>
-              Cancel reply
+              Cancel
             </Button>
           )}
         </div>
       )}
-      <div className="grid gap-2.5 sm:grid-cols-[1fr_170px]">
-        <div>
-          <Label htmlFor="to">To</Label>
-          {lockRecipient && target ? (
-            <div className="flex h-8 items-center text-[13px]">{target.label}</div>
-          ) : (
-            <Select id="to" value={to} onChange={(e) => setTo(e.target.value)} required>
-              <option value="">Select a recipient…</option>
-              <optgroup label="Agents">
-                {recipients
-                  .filter((r) => r.value.startsWith('agent'))
-                  .map((r) => (
-                    <option key={r.value} value={r.value}>
-                      {r.label}
-                    </option>
-                  ))}
-              </optgroup>
-              <optgroup label="Humans">
-                {recipients
-                  .filter((r) => r.value.startsWith('human'))
-                  .map((r) => (
-                    <option key={r.value} value={r.value}>
-                      {r.label}
-                    </option>
-                  ))}
-              </optgroup>
-              <optgroup label="Channels">
-                <option value="#general">#general</option>
-                {to.startsWith('#') && to !== '#general' && <option value={to}>{to}</option>}
-              </optgroup>
-            </Select>
-          )}
-        </div>
-        <div>
-          <Label htmlFor="kind">Type</Label>
-          <Select id="kind" value={kind} onChange={(e) => setKind(e.target.value as MessageKind)}>
-            {KINDS.map((k) => (
-              <option key={k} value={k}>
-                {humanize(k)}
-              </option>
-            ))}
-          </Select>
-        </div>
-      </div>
-      <Input
-        aria-label="Subject"
-        placeholder="Subject (optional)"
-        value={subject}
-        onChange={(e) => setSubject(e.target.value)}
-      />
+      {lockRecipient && target ? null : (
+        <Select aria-label="To" value={to} onChange={(e) => setTo(e.target.value)} required>
+          <option value="">To…</option>
+          <optgroup label="Agents">
+            {recipients
+              .filter((r) => r.value.startsWith('agent'))
+              .map((r) => (
+                <option key={r.value} value={r.value}>
+                  {r.label}
+                </option>
+              ))}
+          </optgroup>
+          <optgroup label="People">
+            {recipients
+              .filter((r) => r.value.startsWith('human'))
+              .map((r) => (
+                <option key={r.value} value={r.value}>
+                  {r.label}
+                </option>
+              ))}
+          </optgroup>
+          <optgroup label="Channels">
+            <option value="#general">#general</option>
+            {to.startsWith('#') && to !== '#general' && <option value={to}>{to}</option>}
+          </optgroup>
+        </Select>
+      )}
       <Textarea
         aria-label="Message"
-        placeholder={replyTo ? `Reply to ${replyTo.subject ?? 'message'}…` : 'Write a message…'}
+        placeholder={replyTo ? 'Reply…' : 'Message…'}
         value={body}
         onChange={(e) => setBody(e.target.value)}
         required
@@ -309,8 +281,7 @@ export function Composer({
       />
       {secret.length > 0 && (
         <p role="alert" className="text-xs text-bad">
-          This looks like it contains a credential ({secret.map((s) => s.type).join(', ')}). The
-          server will reject it.
+          This looks like it contains a password or key. Remove it to send.
         </p>
       )}
       {error && (
@@ -318,16 +289,32 @@ export function Composer({
           {error}
         </p>
       )}
+      <details className="text-xs">
+        <summary className="w-fit cursor-pointer text-muted hover:text-fg">Options</summary>
+        <div className="mt-2 grid gap-2.5 sm:grid-cols-[1fr_170px]">
+          <Input
+            aria-label="Subject"
+            placeholder="Subject"
+            value={subject}
+            onChange={(e) => setSubject(e.target.value)}
+          />
+          <Select
+            aria-label="Type"
+            value={kind}
+            onChange={(e) => setKind(e.target.value as MessageKind)}
+          >
+            {KINDS.map((k) => (
+              <option key={k} value={k}>
+                {humanize(k)}
+              </option>
+            ))}
+          </Select>
+        </div>
+      </details>
       <div className="flex items-center gap-3">
-        <p className="flex-1 text-2xs leading-snug text-faint">
-          Sending as <span className="text-muted">{me?.displayName ?? '—'} (human)</span>.{' '}
-          {targetAgent
-            ? `Agents are not interrupted: ${targetAgent.agent.displayName} sees this when it next checks its inbox${targetAgent.connection !== 'online' ? ' (currently not online)' : ''}.`
-            : to.startsWith('#')
-              ? 'Channel posts have no per-recipient delivery tracking.'
-              : ''}
+        <p className="flex-1 text-xs text-faint">
+          {to.startsWith('agent:') && 'Seen when the agent next checks its inbox.'}
         </p>
-        <Mono className="text-2xs text-faint max-sm:hidden">⌘↵</Mono>
         <Button
           type="submit"
           variant="primary"

@@ -14,9 +14,9 @@ export function ConnectionBadge({ state }: { state: ConnectionState | undefined 
   const s = state ?? 'ended';
   const map = {
     online: { tone: 'ok', text: 'Online', title: 'Heartbeat within the last 90s' },
-    stale: { tone: 'warn', text: 'Stale', title: 'No heartbeat for 90s–10m' },
+    stale: { tone: 'warn', text: 'Away', title: 'No heartbeat for 90s–10m' },
     offline: { tone: 'faint', text: 'Offline', title: 'No heartbeat for over 10 minutes' },
-    ended: { tone: 'faint', text: 'No session', title: 'No active session' },
+    ended: { tone: 'faint', text: 'Offline', title: 'No active session' },
   } as const;
   const m = map[s];
   return (
@@ -33,19 +33,19 @@ export const deliveryMeta: Record<
 > = {
   queued: {
     tone: 'neutral',
-    label: 'Queued',
+    label: 'Not seen yet',
     title:
       'Stored. The recipient has not checked its inbox yet. Agents are not notified automatically.',
   },
   delivered: {
     tone: 'info',
-    label: 'Retrieved',
+    label: 'Received',
     title:
       'The recipient retrieved it through the inbox API. This does not mean it was read or acted on.',
   },
   acknowledged: {
     tone: 'ok',
-    label: 'Acknowledged',
+    label: 'Confirmed',
     title: 'The recipient explicitly acknowledged it.',
   },
   failed: { tone: 'bad', label: 'Failed', title: 'An adapter reported delivery failure.' },
@@ -57,10 +57,12 @@ export const deliveryMeta: Record<
   },
 };
 
-export function DeliveryBadge({ state, via }: { state: DeliveryState; via?: string | undefined }) {
+export function DeliveryBadge({ state, detail }: { state: DeliveryState; detail?: string }) {
   const m = deliveryMeta[state];
+  // A channel has no recipient whose copy could be followed.
+  if (state === 'posted') return null;
   return (
-    <Badge tone={m.tone} title={m.title + (via ? ` (via ${via})` : '')}>
+    <Badge tone={m.tone} title={detail ? `${m.title}\n${detail}` : m.title}>
       {m.label}
     </Badge>
   );
@@ -91,7 +93,7 @@ export function ProvenanceBadge({ source }: { source: ProvenanceSource }) {
     },
     agent_reported: {
       tone: 'neutral',
-      label: 'agent-reported',
+      label: 'agent says',
       title: 'An agent asserted this. Unverified.',
     },
     human_entered: { tone: 'accent', label: 'human', title: 'Entered by a human' },
@@ -110,40 +112,38 @@ export function VerificationLadder({ v }: { v: VerificationSummary }) {
   const short = (c?: string | null) => (c ? c.slice(0, 10) : 'none');
   // (1.7.0) A signal that does not speak for the current implementation carries no weight.
   const testStale = v.testOutdated
-    ? ` (outdated: the implementation is now ${short(v.latestCommit)})`
+    ? ` (outdated: now at ${short(v.latestCommit)})`
     : v.testUnpinned
-      ? ' (not pinned to an implementation commit)'
+      ? ' (not tied to a commit)'
       : '';
   const reviewStale = v.reviewOutdated
-    ? ` of ${short(v.reviewedCommit)} (outdated: the implementation is now ${short(v.latestCommit)})`
+    ? ` of ${short(v.reviewedCommit)} (outdated: now at ${short(v.latestCommit)})`
     : v.reviewUnpinned
-      ? ' (not pinned to the implementation commit and repository)'
+      ? ' (not tied to this commit)'
       : '';
   const rows: Array<{ label: string; state: 'yes' | 'no' | 'bad'; detail: string }> = [
     {
-      label: 'Agent-reported completion',
+      label: 'Agent says it is done',
       state: v.agentClaimedComplete ? 'yes' : 'no',
-      detail: v.agentClaimedComplete ? 'An agent moved this to completed' : 'No completion claim',
+      detail: v.agentClaimedComplete ? 'Yes' : 'Not yet',
     },
     {
-      label: 'Observed implementation activity',
+      label: 'Changes seen',
       state: v.activityObserved ? 'yes' : 'no',
-      detail: v.activityObserved ? 'Observed file/commit activity linked' : 'None linked',
+      detail: v.activityObserved ? 'Yes' : 'None',
     },
     {
-      label: 'Executed tests (observed)',
+      label: 'Tests',
       state:
         v.latestObservedTest === 'failed'
           ? 'bad'
           : v.latestObservedTest === 'passed' && !testStale
             ? 'yes'
             : 'no',
-      detail: v.latestObservedTest
-        ? `Latest observed run ${v.latestObservedTest}${testStale}`
-        : 'No observed test run linked',
+      detail: v.latestObservedTest ? `${humanize(v.latestObservedTest)}${testStale}` : 'Not run',
     },
     {
-      label: 'Independent agent review',
+      label: 'Review',
       state:
         v.independentReview === 'request_changes'
           ? 'bad'
@@ -155,13 +155,13 @@ export function VerificationLadder({ v }: { v: VerificationSummary }) {
         : 'Not reviewed',
     },
     {
-      label: 'Human approval',
+      label: 'Approved by a person',
       state: v.humanApproved && !v.approvalOutdated ? 'yes' : 'no',
       detail: !v.humanApproved
         ? 'Not approved'
         : v.approvalOutdated
-          ? `Approved ${short(v.approvedCommit)}; outdated: the implementation is now ${short(v.latestCommit)}`
-          : `Approved by a human${v.approvedCommit ? ` (${short(v.approvedCommit)})` : ''}`,
+          ? `Approved ${short(v.approvedCommit)}; outdated: now at ${short(v.latestCommit)}`
+          : `Approved${v.approvedCommit ? ` (${short(v.approvedCommit)})` : ''}`,
     },
   ];
   return (

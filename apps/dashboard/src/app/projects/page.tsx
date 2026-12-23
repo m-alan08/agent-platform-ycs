@@ -1,158 +1,158 @@
 'use client';
 
+import type { Project } from '@ycs/protocol';
 import { useState } from 'react';
 import { Actor } from '@/components/directory';
-import { ConnectionBadge } from '@/components/status';
-import { Button, Empty, ErrorNote, Input, Mono, PageHeader, Panel, Section } from '@/components/ui';
+import { Button, Empty, ErrorNote, Input, List, PageHeader, Panel } from '@/components/ui';
 import { api } from '@/lib/api';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
 
-function ProjectCard({ slug }: { slug: string }) {
-  const ctx = useResource(`ctx:${slug}`, () => api.projectContext(slug));
-  const c = ctx.data;
-  if (!c) return null;
-  const devs = new Map(c.activeAgents.map((a) => [a.developer.id, a.developer.displayName]));
+function Details({ slug }: { slug: string }) {
+  const c = useResource(`ctx:${slug}`, () => api.projectContext(slug));
+  if (!c.data) return <ErrorNote error={c.error} />;
+  const d = c.data;
+  const facts: Array<[string, React.ReactNode]> = [
+    ['Repositories', d.repositories.map((r) => r.name).join(', ') || 'None'],
+    [
+      'Agents',
+      d.activeAgents.length ? (
+        <span className="flex flex-wrap gap-x-3 gap-y-1">
+          {d.activeAgents.map((a) => (
+            <Actor key={a.agent.id} actor={{ kind: 'agent', id: a.agent.id }} />
+          ))}
+        </span>
+      ) : (
+        'None'
+      ),
+    ],
+    ['Open tasks', d.openTasks.length],
+    ['Open reviews', d.pendingReviews.length],
+    ['Decisions', d.decisions.length + d.knownIssues.length + d.rejectedApproaches.length],
+  ];
   return (
-    <Panel className="p-5">
-      <div className="flex items-baseline gap-3">
-        <h2 className="text-[15px] font-semibold">{c.project.name}</h2>
-        <Mono>{c.project.slug}</Mono>
+    <>
+      {d.project.description && <p className="mb-2 text-muted">{d.project.description}</p>}
+      <dl className="space-y-1.5">
+        {facts.map(([k, v]) => (
+          <div key={k} className="flex gap-3">
+            <dt className="w-24 shrink-0 text-muted">{k}</dt>
+            <dd className="min-w-0 break-words">{v}</dd>
+          </div>
+        ))}
+      </dl>
+    </>
+  );
+}
+
+function Row({ p }: { p: Project }) {
+  const { setProjectId, projectId } = useIdentity();
+  const [open, setOpen] = useState(false);
+  return (
+    <li className="px-4 py-3">
+      <div className="flex items-center gap-3">
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+          className="min-w-0 flex-1 truncate text-left font-medium hover:underline"
+        >
+          {p.name}
+        </button>
+        {projectId === p.id ? (
+          <span className="text-xs text-muted">Current</span>
+        ) : (
+          <Button size="sm" aria-label={`Use ${p.name}`} onClick={() => setProjectId(p.id)}>
+            Use
+          </Button>
+        )}
       </div>
-      {c.project.description && <p className="mt-1 text-xs text-muted">{c.project.description}</p>}
-      <div className="mt-4 grid gap-6 md:grid-cols-3">
-        <Section title="Repositories" count={c.repositories.length}>
-          <ul className="space-y-1 text-[13px]">
-            {c.repositories.map((r) => (
-              <li key={r.id}>
-                <Mono>{r.name}</Mono>
-              </li>
-            ))}
-          </ul>
-        </Section>
-        <Section title="Connected agents" count={c.activeAgents.length}>
-          <ul className="space-y-1.5 text-[13px]">
-            {c.activeAgents.map((a) => (
-              <li key={a.agent.id} className="flex items-center gap-2">
-                <Actor actor={{ kind: 'agent', id: a.agent.id }} />
-                <span className="flex-1" />
-                <ConnectionBadge state={a.connection} />
-              </li>
-            ))}
-          </ul>
-          <p className="mt-2 text-2xs text-faint">
-            Developers: {[...devs.values()].join(', ') || '—'}
+      {open && (
+        <div className="mt-3 text-xs">
+          <Details slug={p.slug} />
+        </div>
+      )}
+    </li>
+  );
+}
+
+function NewProject({ onDone }: { onDone: () => void }) {
+  const [slug, setSlug] = useState('');
+  const [name, setName] = useState('');
+  const [repo, setRepo] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <Panel className="p-4">
+      <form
+        className="space-y-2.5"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          setError(null);
+          try {
+            await api.createProject({ slug, name, repositories: repo ? [{ name: repo }] : [] });
+            onDone();
+          } catch (err) {
+            setError((err as Error).message);
+          }
+        }}
+      >
+        <Input
+          aria-label="Name"
+          placeholder="Name"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          required
+        />
+        <Input
+          aria-label="Short name"
+          placeholder="Short name, e.g. web-shop"
+          value={slug}
+          onChange={(e) => setSlug(e.target.value)}
+          required
+        />
+        <Input
+          aria-label="Repository"
+          placeholder="Repository (optional)"
+          value={repo}
+          onChange={(e) => setRepo(e.target.value)}
+        />
+        {error && (
+          <p role="alert" className="text-xs text-bad">
+            {error}
           </p>
-        </Section>
-        <Section title="Activity">
-          <dl className="space-y-1 text-[13px]">
-            <div className="flex justify-between">
-              <dt className="text-muted">Open tasks</dt>
-              <dd className="tabular-nums">{c.openTasks.length}</dd>
-            </div>
-            <div className="flex justify-between">
-              <dt className="text-muted">Pending reviews</dt>
-              <dd className="tabular-nums">{c.pendingReviews.length}</dd>
-            </div>
-            <div className="flex justify-between">
-              <dt className="text-muted">Decisions recorded</dt>
-              <dd className="tabular-nums">
-                {c.decisions.length + c.knownIssues.length + c.rejectedApproaches.length}
-              </dd>
-            </div>
-            <div className="flex justify-between">
-              <dt className="text-muted">Coordination signals</dt>
-              <dd className="tabular-nums">{c.signals.length}</dd>
-            </div>
-          </dl>
-        </Section>
-      </div>
+        )}
+        <Button type="submit" variant="primary">
+          Create
+        </Button>
+      </form>
     </Panel>
   );
 }
 
 export default function ProjectsPage() {
   const projects = useResource('projects', () => api.listProjects());
-  const { setProjectId, projectId } = useIdentity();
-  const [slug, setSlug] = useState('');
-  const [name, setName] = useState('');
-  const [repo, setRepo] = useState('');
-  const [error, setError] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
   return (
     <>
       <PageHeader
         title="Projects"
-        description="Projects are an explicit allowlist. Agents can only register into projects listed here."
+        actions={
+          <Button size="sm" variant="primary" onClick={() => setCreating(!creating)}>
+            {creating ? 'Cancel' : 'New project'}
+          </Button>
+        }
       />
       <ErrorNote error={projects.error} />
-      <div className="space-y-6 p-6">
-        {(projects.data ?? []).length === 0 && <Empty title="No projects yet" />}
-        {(projects.data ?? []).map((p) => (
-          <div key={p.id} className="space-y-2">
-            <div className="flex justify-end">
-              <Button
-                size="sm"
-                variant={projectId === p.id ? 'primary' : 'outline'}
-                onClick={() => setProjectId(p.id)}
-              >
-                {projectId === p.id ? 'Current project' : 'Use as current project'}
-              </Button>
-            </div>
-            <ProjectCard slug={p.slug} />
-          </div>
-        ))}
-        <Section title="Add project to allowlist">
-          <Panel className="p-4">
-            <form
-              className="grid gap-2.5 sm:grid-cols-[160px_1fr_1fr_auto]"
-              onSubmit={async (e) => {
-                e.preventDefault();
-                setError(null);
-                try {
-                  await api.createProject({
-                    slug,
-                    name,
-                    repositories: repo ? [{ name: repo }] : [],
-                  });
-                  setSlug('');
-                  setName('');
-                  setRepo('');
-                } catch (err) {
-                  setError((err as Error).message);
-                }
-              }}
-            >
-              <Input
-                aria-label="Slug"
-                placeholder="slug"
-                value={slug}
-                onChange={(e) => setSlug(e.target.value)}
-                required
-              />
-              <Input
-                aria-label="Name"
-                placeholder="Display name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                required
-              />
-              <Input
-                aria-label="Repository"
-                placeholder="Repository name (optional)"
-                value={repo}
-                onChange={(e) => setRepo(e.target.value)}
-              />
-              <Button type="submit" variant="primary">
-                Add
-              </Button>
-            </form>
-            {error && (
-              <p role="alert" className="mt-2 text-xs text-bad">
-                {error}
-              </p>
-            )}
-          </Panel>
-        </Section>
+      <div className="mx-auto max-w-3xl space-y-6 p-6 max-sm:px-4">
+        {creating && <NewProject onDone={() => setCreating(false)} />}
+        {projects.data?.length === 0 && <Empty title="No projects yet" />}
+        {!!projects.data?.length && (
+          <List>
+            {projects.data.map((p) => (
+              <Row key={p.id} p={p} />
+            ))}
+          </List>
+        )}
       </div>
     </>
   );

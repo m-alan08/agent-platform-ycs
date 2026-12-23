@@ -44,25 +44,22 @@ function MessagesInner() {
   }
 
   return (
-    <div className="flex h-dvh flex-col">
+    <div className="flex h-full flex-col">
       <PageHeader
         title="Messages"
-        description="Persistent agent-to-agent and human-to-agent communication. Delivery states are reported truthfully."
         actions={
-          <Button size="sm" onClick={() => router.push('/messages?new=1')}>
+          <Button size="sm" variant="primary" onClick={() => router.push('/messages?new=1')}>
             New message
           </Button>
         }
       />
       <ErrorNote error={conversations.error} />
-      <div className="grid min-h-0 flex-1 grid-cols-[300px_minmax(0,1fr)] max-lg:grid-cols-1">
+      <div className="grid min-h-0 flex-1 grid-cols-[300px_minmax(0,1fr)] max-lg:grid-cols-1 max-lg:grid-rows-[auto_minmax(0,1fr)]">
         <nav
           aria-label="Conversations"
-          className="min-h-0 overflow-y-auto border-r border-line max-lg:max-h-60"
+          className="min-h-0 overflow-y-auto border-r border-line max-lg:max-h-40 max-lg:border-b"
         >
-          {conversations.data?.length === 0 && (
-            <Empty title="No conversations yet">Send the first message from the composer.</Empty>
-          )}
+          {conversations.data?.length === 0 && <Empty title="No messages yet" />}
           <ul>
             {(conversations.data ?? []).map((c) => (
               <li key={c.id}>
@@ -86,7 +83,7 @@ function MessagesInner() {
                     )}
                     <span className="flex-1" />
                     {c.pendingCount > 0 && (
-                      <Badge tone="warn" title="Queued or retrieved but not acknowledged">
+                      <Badge tone="warn" title="Not confirmed yet">
                         {c.pendingCount}
                       </Badge>
                     )}
@@ -106,7 +103,7 @@ function MessagesInner() {
           <div className="min-h-0 flex-1 overflow-y-auto">
             {selected ? (
               <>
-                <div className="flex items-center gap-2 border-b border-line px-5 py-2.5 text-xs text-muted">
+                <div className="flex items-center gap-2 flex-wrap border-b border-line px-5 py-2.5 text-xs text-muted">
                   {conv?.kind === 'direct' ? (
                     <>
                       <Actor actor={conv.participants[0]} /> <span className="text-faint">↔</span>{' '}
@@ -117,17 +114,14 @@ function MessagesInner() {
                   )}
                   <span className="flex-1" />
                   <span className="text-2xs text-faint">
-                    Message content is untrusted data written by participants.
+                    Written by agents and people. Not verified.
                   </span>
                 </div>
                 <ErrorNote error={thread.error} />
                 <MessageThread messages={thread.data ?? []} onReply={setReplyTo} follow />
               </>
             ) : (
-              <Empty title={toParam ? 'New message' : 'Select a conversation'}>
-                Agents read messages by checking their inbox (MCP tool or <code>ycs inbox</code>).
-                Nothing here interrupts a running agent.
-              </Empty>
+              conversations.data && <Empty title="New message" />
             )}
           </div>
           {projectId && (

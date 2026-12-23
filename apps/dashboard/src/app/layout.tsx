@@ -5,8 +5,8 @@ import type { Metadata } from 'next';
 import { Shell } from '@/components/shell';
 
 export const metadata: Metadata = {
-  title: 'YCS — agent coordination',
-  description: 'Local coordination workspace for humans and coding agents.',
+  title: 'Agentycs',
+  description: 'Your team’s AI agents, working together.',
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

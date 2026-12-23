@@ -32,24 +32,18 @@ export function CriteriaInput({
   const problem = criteriaProblems(items);
   return (
     <div className="space-y-1">
-      <Label htmlFor={id}>Acceptance criteria — one per line</Label>
+      <Label htmlFor={id}>Done when (one per line)</Label>
       <Textarea
         id={id}
         aria-label="Acceptance criteria"
         rows={Math.min(8, Math.max(3, items.length + 1))}
-        placeholder={
-          'orderTotal(200, 0.0725) returns 215\nAll unit tests pass\nOnly src/pricing.js changes'
-        }
+        placeholder={'All tests pass\nOnly src/pricing.js changes'}
         value={value}
         onChange={(e) => onChange(e.target.value)}
       />
       <p className="text-2xs text-faint" aria-live="polite" data-testid="criteria-preview">
-        {items.length === 0
-          ? 'No criteria.'
-          : `Will be stored as ${items.length} ${items.length === 1 ? 'criterion' : 'criteria'}.`}
-        {items.length === 1 && /\s\|\s/.test(items[0]!)
-          ? ' It contains "|": put each criterion on its own line if you meant several.'
-          : ''}
+        {items.length === 0 ? '' : `${items.length} ${items.length === 1 ? 'item' : 'items'}`}
+        {items.length === 1 && /\s\|\s/.test(items[0]!) ? '. Put each one on its own line.' : ''}
         {problem && <span className="text-bad"> {problem}</span>}
       </p>
     </div>
@@ -76,7 +70,7 @@ export function AcceptanceCriteria({ task }: { task: Task }) {
             ))}
           </ol>
         ) : (
-          <p className="text-xs text-muted">No acceptance criteria.</p>
+          <p className="text-xs text-muted">Not set</p>
         )}
         {me && (
           <Button
@@ -88,7 +82,7 @@ export function AcceptanceCriteria({ task }: { task: Task }) {
               setEditing(true);
             }}
           >
-            Edit criteria
+            Edit
           </Button>
         )}
       </div>
@@ -115,7 +109,7 @@ export function AcceptanceCriteria({ task }: { task: Task }) {
             }
           }}
         >
-          Save criteria
+          Save
         </Button>
         <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
           Cancel

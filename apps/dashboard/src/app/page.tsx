@@ -2,42 +2,19 @@
 
 import Link from 'next/link';
 import { useState } from 'react';
-import { EventRow, MessageRow, SignalRow } from '@/components/activity';
-import { Actor } from '@/components/directory';
+import { AttentionRow, EventRow } from '@/components/activity';
 import { type FilterState, Filters } from '@/components/filters';
-import { ConnectionBadge } from '@/components/status';
-import { Empty, ErrorNote, Mono, PageHeader, Panel, Section } from '@/components/ui';
+import { Empty, ErrorNote, Fold, List, PageHeader, Panel, Section } from '@/components/ui';
 import { api } from '@/lib/api';
-import { cx, relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
-import { mostUrgentFirst } from '@/lib/signals';
+import { attention } from '@/lib/signals';
 
-function Stat({
-  label,
-  value,
-  tone,
-  href,
-  title,
-}: {
-  label: string;
-  value: number | string;
-  tone?: 'bad' | 'warn';
-  href: string;
-  title?: string;
-}) {
+function Stat({ label, value, href }: { label: string; value: number | string; href: string }) {
   return (
-    <Link href={href} title={title} className="group flex-1 px-5 py-3.5 hover:bg-raised/50">
-      <div className="text-2xs font-medium tracking-wide text-faint uppercase">{label}</div>
-      <div
-        className={cx(
-          'mt-1 text-2xl font-semibold tracking-tight tabular-nums',
-          tone === 'bad' && value !== 0 && 'text-bad',
-          tone === 'warn' && value !== 0 && 'text-warn',
-        )}
-      >
-        {value}
-      </div>
+    <Link href={href} className="min-w-28 flex-1 px-4 py-3 hover:bg-raised/50">
+      <div className="text-xl font-semibold tabular-nums">{value}</div>
+      <div className="text-xs text-muted">{label}</div>
     </Link>
   );
 }
@@ -62,7 +39,9 @@ export default function OverviewPage() {
   const d = ov.data;
   const [mine, setMine] = useState(false);
   const projects = useResource('projects', () => api.listProjects());
-  const summaryProject = f.projectId || projects.data?.[0]?.id || null;
+  // Who acts next is worked out per project. Over all projects, the signals stand alone.
+  const only = projects.data?.length === 1 ? projects.data[0]!.id : null;
+  const summaryProject = f.projectId || only;
   const sum = useResource(
     summaryProject ? `summary:${summaryProject}:${mine && me ? me.id : ''}` : null,
     () =>
@@ -71,224 +50,76 @@ export default function OverviewPage() {
         ...(mine && me ? { for: `human:${me.id}` } : {}),
       }),
   );
-  // Most urgent first: severity, then how directly the item blocks someone.
-  const sorted = mostUrgentFirst(d?.signals ?? []);
-  const needs = sorted.filter((s) => s.severity !== 'info');
-  const info = sorted.filter((s) => s.severity === 'info');
-  const confirmed = sorted.filter((s) => s.kind === 'scope_conflict').length;
-  const potential = sorted.filter(
-    (s) => s.kind === 'scope_overlap' || s.kind === 'file_overlap',
-  ).length;
+  const forMe = mine && !!summaryProject;
+  const { now, later } = attention(
+    (summaryProject && sum.data?.items) || [],
+    forMe ? [] : (d?.signals ?? []),
+  );
 
   return (
     <>
-      <PageHeader
-        title="Overview"
-        description="What needs attention across agents, tasks, messages and reviews."
-      >
-        <Filters value={f} onChange={setRest} />
-      </PageHeader>
-      <ErrorNote error={ov.error} />
+      <PageHeader title="Overview" actions={<Filters value={f} onChange={setRest} />} />
+      <ErrorNote error={ov.error ?? sum.error} />
       {d && (
-        <div className="space-y-6 p-6">
-          <Panel className="flex divide-x divide-line overflow-hidden">
+        <div className="mx-auto max-w-3xl space-y-8 p-6 max-sm:px-4">
+          <Panel className="flex flex-wrap overflow-hidden">
             <Stat
               label="Agents online"
               value={`${d.counts.agentsOnline}/${d.counts.agentsTotal}`}
               href="/agents"
             />
             <Stat label="Active tasks" value={d.counts.tasksActive} href="/tasks" />
-            <Stat
-              label="Blocked"
-              value={sorted.filter((s) => s.kind === 'blocked_by_dependency').length}
-              title="Tasks marked blocked or waiting on unfinished dependencies"
-              tone="bad"
-              href="/tasks"
-            />
-            <Stat
-              label="Pending messages"
-              value={d.counts.messagesPending}
-              tone="warn"
-              href="/messages"
-            />
-            <Stat
-              label="Overlaps"
-              value={confirmed || potential ? `${confirmed} / ${potential}` : 0}
-              title="Confirmed conflicts (observed edits inside another owner's claim) / potential overlaps (declared scopes or edited files intersect)"
-              tone={confirmed ? 'bad' : 'warn'}
-              href="/"
-            />
-            <Stat
-              label="Pending reviews"
-              value={d.counts.reviewsPending}
-              tone="warn"
-              href="/reviews"
-            />
+            <Stat label="Unread messages" value={d.counts.messagesPending} href="/messages" />
+            <Stat label="Open reviews" value={d.counts.reviewsPending} href="/reviews" />
           </Panel>
-
-          <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_380px]">
-            <div className="min-w-0 space-y-6">
-              <Section title="Who acts next" count={sum.data?.items.length ?? 0}>
-                {me && (
-                  <label className="mb-2 flex items-center gap-2 text-2xs text-faint">
-                    <input
-                      type="checkbox"
-                      checked={mine}
-                      onChange={(e) => setMine(e.target.checked)}
-                    />
-                    Only what I am expected to do
-                  </label>
-                )}
-                <Panel>
-                  {sum.data?.items.length ? (
-                    <ul className="divide-y divide-line">
-                      {sum.data.items.slice(0, 15).map((it) => (
-                        <li key={it.id} className="px-4 py-3 text-[13px]">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span
-                              className={cx(
-                                'text-2xs font-semibold uppercase',
-                                it.severity === 'action'
-                                  ? 'text-bad'
-                                  : it.severity === 'warning'
-                                    ? 'text-warn'
-                                    : 'text-faint',
-                              )}
-                            >
-                              {it.kind.replace(/_/g, ' ')}
-                            </span>
-                            <span className="min-w-0 flex-1 truncate">{it.title}</span>
-                            {it.responsible ? (
-                              <Actor actor={it.responsible} />
-                            ) : (
-                              <span className="text-2xs text-faint">any human</span>
-                            )}
-                          </div>
-                          <p className="mt-1 text-xs text-muted">{it.why}</p>
-                          <p className="mt-1">
-                            <Mono>{it.action}</Mono>
-                          </p>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <Empty title="Nobody is waiting on anybody">
-                      Items appear here with the participant expected to act and the step that
-                      resolves them, derived from records only.
-                    </Empty>
-                  )}
-                </Panel>
-              </Section>
-              <Section title="Needs attention" count={needs.length}>
-                <Panel>
-                  {needs.length ? (
-                    <ul className="divide-y divide-line">
-                      {needs.map((s) => (
-                        <SignalRow key={s.id} s={s} />
-                      ))}
-                    </ul>
-                  ) : (
-                    <Empty title="Nothing needs action right now">
-                      Confirmed conflicts, blockers, unanswered requests, pending reviews and
-                      potential overlaps appear here, most urgent first.
-                    </Empty>
-                  )}
-                </Panel>
-                {info.length > 0 && (
-                  <Panel className="mt-2">
-                    <ul className="divide-y divide-line">
-                      {info.map((s) => (
-                        <SignalRow key={s.id} s={s} />
-                      ))}
-                    </ul>
-                  </Panel>
-                )}
-              </Section>
-              <Section title="Recent activity" count={d.recentEvents.length}>
-                <Panel>
-                  {d.recentEvents.length ? (
-                    <ul className="divide-y divide-line">
-                      {d.recentEvents.slice(0, 25).map((e) => (
-                        <EventRow key={e.id} e={e} />
-                      ))}
-                    </ul>
-                  ) : (
-                    <Empty title="No activity recorded">
-                      Activity appears when agents register, run tests through <Mono>ycs test</Mono>
-                      , or when a collector reports file changes.
-                    </Empty>
-                  )}
-                </Panel>
-              </Section>
-            </div>
-            <div className="min-w-0 space-y-6">
-              <Section
-                title="Agents"
-                count={d.agents.length}
-                action={
-                  <Link href="/agents" className="text-2xs text-faint hover:text-fg">
-                    View all
-                  </Link>
-                }
-              >
-                <Panel>
-                  {d.agents.length ? (
-                    <ul className="divide-y divide-line">
-                      {d.agents.map((a) => (
-                        <li key={a.agent.id} className="px-3 py-2.5">
-                          <div className="flex items-center gap-2">
-                            <Actor actor={{ kind: 'agent', id: a.agent.id }} />
-                            <span className="flex-1" />
-                            <ConnectionBadge state={a.connection} />
-                          </div>
-                          <div className="mt-1 flex items-center gap-3 pl-5.5 text-xs text-muted">
-                            <span className="truncate">
-                              {a.currentSession?.statusNote ??
-                                a.currentSession?.reportedStatus ??
-                                '—'}
-                            </span>
-                            <span className="flex-1" />
-                            {a.pendingInbox > 0 && (
-                              <span className="text-warn">{a.pendingInbox} unacked</span>
-                            )}
-                            <span className="text-2xs text-faint">
-                              {relTime(a.currentSession?.lastHeartbeatAt)}
-                            </span>
-                          </div>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <Empty title="No agents registered">
-                      Register a session with <Mono>pnpm ycs register</Mono>. See Settings for
-                      provider setup.
-                    </Empty>
-                  )}
-                </Panel>
-              </Section>
-              <Section
-                title="Recent messages"
-                count={d.recentMessages.length}
-                action={
-                  <Link href="/messages" className="text-2xs text-faint hover:text-fg">
-                    Open
-                  </Link>
-                }
-              >
-                <Panel>
-                  {d.recentMessages.length ? (
-                    <ul className="divide-y divide-line">
-                      {d.recentMessages.slice(0, 8).map((m) => (
-                        <MessageRow key={m.id} m={m} />
-                      ))}
-                    </ul>
-                  ) : (
-                    <Empty title="No messages yet" />
-                  )}
-                </Panel>
-              </Section>
-            </div>
-          </div>
+          <Section
+            title="Needs attention"
+            action={
+              me &&
+              summaryProject && (
+                <label className="flex items-center gap-1.5 text-xs text-muted">
+                  <input
+                    type="checkbox"
+                    checked={mine}
+                    onChange={(e) => setMine(e.target.checked)}
+                  />
+                  Only mine
+                </label>
+              )
+            }
+          >
+            {now.length ? (
+              <List>
+                {now.map((i) => (
+                  <AttentionRow key={i.id} item={i} />
+                ))}
+              </List>
+            ) : (
+              <Panel>
+                <Empty title="All clear" />
+              </Panel>
+            )}
+            {later.length > 0 && (
+              <div className="mt-2">
+                <Fold title="Less urgent" count={later.length}>
+                  <ul className="-m-4 divide-y divide-line">
+                    {later.map((i) => (
+                      <AttentionRow key={i.id} item={i} />
+                    ))}
+                  </ul>
+                </Fold>
+              </div>
+            )}
+          </Section>
+          {d.recentEvents.length > 0 && (
+            <Section title="Recent activity">
+              <List>
+                {d.recentEvents.slice(0, 8).map((e) => (
+                  <EventRow key={e.id} e={e} />
+                ))}
+              </List>
+            </Section>
+          )}
         </div>
       )}
     </>

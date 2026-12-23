@@ -152,7 +152,7 @@ export function PageHeader({
 }) {
   return (
     <header className="sticky top-0 z-10 border-b border-line bg-bg/85 backdrop-blur">
-      <div className="flex min-h-14 items-center gap-4 px-6">
+      <div className="flex min-h-14 items-center gap-4 px-6 max-sm:px-4">
         <div className="min-w-0 flex-1">
           <h1 className="text-[15px] font-semibold tracking-tight">{title}</h1>
           {description && <p className="truncate text-xs text-muted">{description}</p>}
@@ -194,6 +194,62 @@ export function Panel({ children, className }: { children: React.ReactNode; clas
   return <div className={cx('rounded-lg border border-line bg-panel', className)}>{children}</div>;
 }
 
+/** Rows with nothing around them: a name, a state, a button. */
+export const List = ({ children }: { children: React.ReactNode }) => (
+  <Panel className="text-[13px]">
+    <ul className="divide-y divide-line">{children}</ul>
+  </Panel>
+);
+
+/** Details that show when somebody asks for them (docs/design.md). */
+export function Fold({
+  title,
+  count,
+  open = false,
+  children,
+}: {
+  title: string;
+  count?: number;
+  open?: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <details open={open} className="group rounded-lg border border-line bg-panel">
+      <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg px-4 py-2.5 text-[13px] font-medium hover:bg-raised/50 focus-visible:outline-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
+        {title}
+        {!!count && <span className="text-xs font-normal text-faint">{count}</span>}
+        <span aria-hidden className="ml-auto text-faint transition-transform group-open:rotate-90">
+          ›
+        </span>
+      </summary>
+      <div className="border-t border-line p-4 text-[13px]">{children}</div>
+    </details>
+  );
+}
+
+/** Choices that most people never need, behind one button. A dot shows that one is in use. */
+export function Menu({
+  label,
+  active,
+  children,
+}: {
+  label: string;
+  active?: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <details className="relative">
+      <summary className="flex h-8 cursor-pointer list-none items-center gap-1.5 rounded-md border border-line-strong bg-panel px-3 text-[13px] font-medium hover:bg-raised focus-visible:outline-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
+        {label}
+        {active && <Dot tone="info" label="in use" />}
+      </summary>
+      <div className="absolute top-full right-0 z-20 mt-1 w-56 space-y-2 rounded-lg border border-line bg-panel p-3 shadow-lg">
+        {children}
+      </div>
+    </details>
+  );
+}
+
 export function Empty({ title, children }: { title: string; children?: React.ReactNode }) {
   return (
     <div className="flex flex-col items-center justify-center gap-1 px-6 py-10 text-center">
@@ -221,7 +277,7 @@ export function Mono({
 
 export function KV({ k, children }: { k: string; children: React.ReactNode }) {
   return (
-    <div className="grid grid-cols-[110px_1fr] items-baseline gap-3 py-1.5 text-[13px]">
+    <div className="grid grid-cols-[80px_1fr] items-baseline gap-3 py-1.5 text-[13px]">
       <dt className="text-xs text-faint">{k}</dt>
       <dd className="min-w-0 truncate">{children}</dd>
     </div>
@@ -238,7 +294,10 @@ export function Tabs<T extends string>({
   tabs: Array<{ id: T; label: string; count?: number }>;
 }) {
   return (
-    <div role="tablist" className="flex gap-1 border-b border-line px-6">
+    <div
+      role="tablist"
+      className="flex gap-1 overflow-x-auto overflow-y-hidden border-b border-line px-3"
+    >
       {tabs.map((t) => (
         <button
           key={t.id}
@@ -246,7 +305,7 @@ export function Tabs<T extends string>({
           aria-selected={value === t.id}
           onClick={() => onChange(t.id)}
           className={cx(
-            '-mb-px flex h-9 items-center gap-1.5 border-b-2 px-2 text-[13px] transition-colors',
+            'flex h-10 shrink-0 items-center gap-1.5 border-b-2 px-2 text-[13px] transition-colors',
             value === t.id ? 'border-fg text-fg' : 'border-transparent text-muted hover:text-fg',
           )}
         >

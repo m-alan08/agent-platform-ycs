@@ -128,22 +128,32 @@ try {
 
   // The details open at the top, not scrolled down to the messages.
   await page.goto(`${base}/tasks?id=${task.id}`, { waitUntil: 'domcontentloaded' });
-  await page.getByText('Progress note 11').waitFor({ timeout: 30000 });
+  const details = page.getByLabel('Task details');
+  const messages = details.locator('summary', { hasText: 'Messages' });
+  await messages.waitFor({ timeout: 30000 });
   await page.waitForTimeout(500);
-  const top = await page.getByLabel('Task details').evaluate((el) => el.scrollTop);
+  const top = await details.evaluate((el) => el.scrollTop);
   check(top === 0, `task details: open at the top (scrolled ${top}px)`);
+  check(
+    !(await page.getByText('Progress note 11').isVisible()),
+    'task details: messages stay closed until somebody opens them',
+  );
+  await messages.click();
+  await page.getByText('Progress note 11').waitFor({ timeout: 5000 });
 
   // A refused approval says why.
   await page.goto(base + '/reviews', { waitUntil: 'domcontentloaded' });
-  await page.getByRole('button', { name: /^Approve as/ }).click({ timeout: 30000 });
+  await page.locator('main').getByText('Check it').first().click({ timeout: 30000 });
+  await page.getByRole('button', { name: 'Approve', exact: true }).click();
   const refusal = page.locator('main').getByRole('alert').filter({ hasText: 'cannot be approved' });
   await refusal.waitFor({ timeout: 5000 }).catch(() => {});
   check((await refusal.count()) === 1, 'reviews: a refused approval shows the reason');
 
   // A person added in Settings is who the dashboard acts as from then on.
   await page.goto(base + '/settings', { waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: 'Add person' }).click({ timeout: 30000 });
   await page.getByLabel('Handle').fill('newcomer');
-  await page.getByRole('button', { name: 'Add developer' }).click({ timeout: 30000 });
+  await page.getByRole('button', { name: 'Add', exact: true }).click();
   await page.waitForTimeout(1500);
   const acting = await page.getByLabel('Identity').locator('option:checked').textContent();
   check(!!acting?.includes('@newcomer'), `settings: acts as the added developer (${acting})`);

@@ -5,7 +5,7 @@ import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
 import { api } from '@/lib/api';
 import { useDirectory } from './directory';
-import { Select } from './ui';
+import { Menu, Select } from './ui';
 
 export interface FilterState {
   projectId: string;
@@ -24,15 +24,12 @@ export function Filters({
   const { developers } = useDirectory();
   const { setProjectId } = useIdentity();
   return (
-    <div className="flex flex-wrap items-center gap-2 px-6 pb-3">
+    <>
       <Select
         aria-label="Project"
-        className="w-auto"
+        className="w-auto max-w-40"
         value={value.projectId}
-        onChange={(e) => (
-          setProjectId(e.target.value || null),
-          onChange({ ...value, projectId: e.target.value })
-        )}
+        onChange={(e) => setProjectId(e.target.value || null)}
       >
         <option value="">All projects</option>
         {(projects.data ?? []).map((p) => (
@@ -41,32 +38,32 @@ export function Filters({
           </option>
         ))}
       </Select>
-      <Select
-        aria-label="Provider"
-        className="w-auto"
-        value={value.provider}
-        onChange={(e) =>
-          onChange({ ...value, provider: e.target.value as FilterState['provider'] })
-        }
-      >
-        <option value="">All providers</option>
-        <option value="claude-code">Claude Code</option>
-        <option value="codex">Codex</option>
-        <option value="other">Other</option>
-      </Select>
-      <Select
-        aria-label="Developer"
-        className="w-auto"
-        value={value.developerId}
-        onChange={(e) => onChange({ ...value, developerId: e.target.value })}
-      >
-        <option value="">All developers</option>
-        {developers.map((d) => (
-          <option key={d.id} value={d.id}>
-            {d.displayName}
-          </option>
-        ))}
-      </Select>
-    </div>
+      <Menu label="Filter" active={!!value.provider || !!value.developerId}>
+        <Select
+          aria-label="AI"
+          value={value.provider}
+          onChange={(e) =>
+            onChange({ ...value, provider: e.target.value as FilterState['provider'] })
+          }
+        >
+          <option value="">All AIs</option>
+          <option value="claude-code">Claude Code</option>
+          <option value="codex">Codex</option>
+          <option value="other">Other</option>
+        </Select>
+        <Select
+          aria-label="Person"
+          value={value.developerId}
+          onChange={(e) => onChange({ ...value, developerId: e.target.value })}
+        >
+          <option value="">Everyone</option>
+          {developers.map((d) => (
+            <option key={d.id} value={d.id}>
+              {d.displayName}
+            </option>
+          ))}
+        </Select>
+      </Menu>
+    </>
   );
 }
