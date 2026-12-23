@@ -84,7 +84,7 @@ Request/response schemas: see `src/api.ts` (`RegisterAgentRequest`, `SendMessage
 | `delivered`    | The **recipient itself** called `GET /inbox` with `as` = recipient and `peek` = false. Records `deliveredVia`. Does not imply a model read or acted on it. |
 | `acknowledged` | Recipient called `POST /messages/:id/ack`.                                                                                                                 |
 | `failed`       | An adapter reported delivery failure.                                                                                                                      |
-| `expired`      | `expiresAt` passed before acknowledgment.                                                                                                                  |
+| `expired`      | `expiresAt` passed while the message still needed its recipient (not retrieved, or awaiting a requested acknowledgment).                                   |
 | `posted`       | Channel message: no per-recipient tracking.                                                                                                                |
 
 Agents are **not** interrupted by new messages. They must check their inbox (via MCP tool, CLI,
@@ -118,6 +118,23 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 (`type`, `projectId`, `entityId`, `at`). Clients refetch the entity. A `: ping` comment every 15s.
 
 ## Changelog
+
+### Unreleased (server behaviour; no schema change)
+
+- **Inbox pages.** With `include=pending`, a page is filled with messages not retrieved yet before
+  retrieved ones that still await an acknowledgement, so those can no longer keep new messages from
+  being delivered. With `include=all`, a page holds the newest messages. Both stay oldest first.
+- **Expiry.** `expiresAt` is compared as an instant, whatever its UTC offset. A `delivered` message
+  that asked for no acknowledgement stays `delivered`.
+- **Activity events** store `occurredAt` in UTC (the same instant), so timelines sort correctly.
+- **Generated messages** (delegations, handoffs, review requests and results) are shortened when
+  they exceed the message limits; the closing instructions are kept and the record has the full
+  text. Nobody is messaged about their own action, so a person may take over a task or review work
+  themselves. Both cases used to reject the request.
+- **Project context, coordination signals, task detail and overview** cover every task of a project,
+  not the 500 updated last.
+- **`currentSession`** is the agent's best-connected open session, then the newest.
+- **Malformed request targets** get `400 validation_error`.
 
 ### 1.9.4 (security behaviour; two additive fields)
 
