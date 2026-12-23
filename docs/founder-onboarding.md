@@ -3,6 +3,9 @@
 **Status — local simulation only.** No remote host has been authorized or validated.
 Use [the deployment design](pilot-tailscale.md) for host configuration. This checklist
 covers messaging and MCP identity. Leave managed execution disabled during onboarding.
+For the first isolated messaging trial, follow [Adam's pilot runbook](adam-private-pilot.md):
+it uses a separate port and database, and records the reviewed build's file-mode and
+revoked-client mitigations. The 4317 references below describe the general deployment design.
 
 ## Reproduce locally before rollout
 
@@ -52,7 +55,8 @@ Use a private terminal on a trusted device.
    ```
 
    Confirm the exact server, member role and Adam’s identity. Stop on an unexpected
-   destination or TLS error. Remove unintended trust entries even after failed login.
+   destination or TLS error. On the reviewed build, failed login rolls back any trust entry
+   it added; inspect the trust list if login fails.
 
 3. Owner grants just the intended project and checks membership.
 
