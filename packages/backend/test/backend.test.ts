@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { bootstrap, ref, startServer, type TestServer } from './helpers';
 
@@ -612,5 +614,28 @@ describe('messaging-only server (managed runs off, 1.7.0)', () => {
     expect(msg.status).toBe(201);
     const approval = await s.call('POST', '/approvals', { as: ids.human, taskId: t.data.id });
     expect(approval.status).toBe(201);
+  });
+});
+
+describe('CORS preflight', () => {
+  it('offers an allowed origin every method the client uses, and another origin none', async () => {
+    const source = readFileSync(join(__dirname, '../../client/src/index.ts'), 'utf8');
+    const used = new Set(
+      [...source.matchAll(/'(GET|POST|PUT|PATCH|DELETE)',\s*[`']\//g)].map((m) => m[1]!),
+    );
+    expect([...used]).toEqual(expect.arrayContaining(['GET', 'POST', 'PUT', 'PATCH']));
+    s = await startServer();
+    const preflight = (origin: string) =>
+      fetch(`${s.url}/agents/x/autonomy`, {
+        method: 'OPTIONS',
+        headers: { Origin: origin, 'Access-Control-Request-Method': 'PUT' },
+      });
+    const ok = await preflight('http://localhost:3317');
+    expect(ok.status).toBe(204);
+    const offered = ok.headers.get('access-control-allow-methods')!.split(/,\s*/);
+    expect(offered).toEqual(expect.arrayContaining([...used]));
+    const other = await preflight('http://evil.example');
+    expect(other.status).toBe(403);
+    expect(other.headers.get('access-control-allow-methods')).toBeNull();
   });
 });

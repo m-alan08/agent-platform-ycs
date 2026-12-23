@@ -358,6 +358,40 @@ export function afterImplementRun(ctx: Ctx, run: Run): void {
 }
 
 /**
+ * A review run of the loop that failed for good leaves no verdict, so nothing else continues or
+ * ends the loop: the owner is told. Not when the review was answered or cancelled, or covers an
+ * implementation that has been replaced (the newer one has its own review).
+ */
+export function afterReviewRun(ctx: Ctx, run: Run): void {
+  if (run.mode !== 'review' || run.status !== 'failed' || !run.workspace?.reviewRequestId) return;
+  const review = doc<ReviewRequest>(
+    ctx.db.get('SELECT doc FROM reviews WHERE id = ?', run.workspace.reviewRequestId),
+  );
+  if (review?.requestedBy.kind !== 'agent' || ['completed', 'cancelled'].includes(review.status))
+    return;
+  const p = getAutonomyPolicy(ctx, review.requestedBy.id);
+  if (
+    !p?.enabled ||
+    p.projectId !== run.projectId ||
+    p.repository !== run.workspace.repository ||
+    p.reviewer.id !== run.agent.id
+  )
+    return;
+  ctx.db.tx(() => {
+    const task = getTaskRecord(ctx, run.taskId);
+    if (['verified', 'cancelled'].includes(task.state)) return;
+    const latest = lastImplementRun(ctx, task.id, p.implementer.id)?.result?.workspace?.commit;
+    if (latest && latest !== review.commit) return;
+    escalate(
+      ctx,
+      p,
+      task,
+      `the review run ${run.id} of ${review.commit ?? 'the last commit'} failed: ${run.lastError?.message ?? 'no reason given'}`,
+    );
+  });
+}
+
+/**
  * After the policy reviewer answers a review the implementer requested: changes requested get a
  * fix round (or stop at the limit); an approval makes the task ready for the owner's approval.
  */

@@ -149,6 +149,8 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - **Workers** commit, test and submit only after the server confirmed the lease. Without an answer
   the attempt is left to lease expiry and replay. A stop that arrives during a claim is honoured.
   A run its own agent requested is reported to the owner.
+- **A review run of the autonomy loop that fails for good** blocks the task and tells the owner, as a
+  failed implement run does. Browsers on an allowed origin may use `PUT` (the autonomy policy).
 - **`GET /summary`** names a next step after an approving review and for a completed task without a
   current human approval.
 

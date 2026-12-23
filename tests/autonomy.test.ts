@@ -42,8 +42,8 @@ const TEST = [
   '',
 ].join('\n');
 
-async function setup(policy: { rounds?: number; protect?: string[] } = {}) {
-  s = await startServer();
+async function setup(policy: { rounds?: number; protect?: string[]; now?: () => Date } = {}) {
+  s = await startServer(undefined, policy.now);
   dir = mkdtempSync(join(tmpdir(), 'ycs-autonomy-test-'));
   const repo = join(dir, 'demo');
   mkdirSync(join(repo, 'src'), { recursive: true });
@@ -526,6 +526,68 @@ describe('evidence consistency at the completion boundary (1.9.2, Codex rvr on 0
     expect(m!.subject).toContain('Needs you');
     expect(m!.body).toContain('provider output did not match the schema');
   }, 60_000);
+
+  it('a review run that fails for good stops the loop visibly too', async () => {
+    const x = await setup();
+    await x.start();
+    await x.work(x.claude.id, { ok: { writeFile: { path: 'src/math.js', content: FIXED } } });
+    expect(await x.ownerMessages()).toEqual([]);
+    await x.work(x.rev.id, { error: 'bad_output', message: 'no verdict in the output' });
+    expect((await x.runs()).find((r) => r.mode === 'review')!.status).toBe('failed');
+    expect((await x.client.getTask(x.task.id)).task.state).toBe('blocked');
+    const messages = await x.ownerMessages();
+    expect(messages).toHaveLength(1);
+    expect(messages[0]!.subject).toContain('Needs you');
+    expect(messages[0]!.body).toContain('no verdict in the output');
+  }, 60_000);
+
+  it('a reviewer worker lost on its last attempt stops the loop at the next claim', async () => {
+    let t = Date.now();
+    const x = await setup({ now: () => new Date(t) });
+    await x.start();
+    await x.work(x.claude.id, { ok: { writeFile: { path: 'src/math.js', content: FIXED } } });
+    const claim = () => x.client.claimRun({ as: x.rev, workerId: 'w', leaseSeconds: 30 });
+    const { maxAttempts } = (await claim()).run!;
+    for (let i = 1; i < maxAttempts; i++) {
+      t += 60_000;
+      expect((await claim()).run!.attempts).toBe(i + 1);
+    }
+    expect(await x.ownerMessages()).toEqual([]);
+    t += 60_000;
+    expect((await claim()).run).toBeNull();
+    expect((await x.client.getTask(x.task.id)).task.state).toBe('blocked');
+    expect(await x.ownerMessages()).toHaveLength(1);
+  }, 60_000);
+
+  it.each(['cancelled', 'replaced'])(
+    'a failed run of a %s review does not stop the loop',
+    async (how) => {
+      const x = await setup();
+      await x.start();
+      await x.work(x.claude.id, { ok: { writeFile: { path: 'src/math.js', content: FIXED } } });
+      const claimed = (await x.client.claimRun({ as: x.rev, workerId: 'w', leaseSeconds: 300 }))
+        .run!;
+      if (how === 'cancelled')
+        await x.client.cancelReview(claimed.workspace!.reviewRequestId!, { as: x.claude });
+      else {
+        await x.client.updateTask(x.task.id, { as: x.human, state: 'in_progress', via: 'cli' });
+        await x.start();
+        await x.work(x.claude.id, { ok: { writeFile: { path: 'src/math.js', content: FIXED2 } } });
+        expect((await x.runs()).filter((r) => r.mode === 'review')).toHaveLength(2);
+      }
+      await x.client.completeRun(claimed.id, {
+        as: x.rev,
+        leaseToken: claimed.lease!.token!,
+        outcome: 'failed',
+        errorKind: 'bad_output',
+        message: 'm',
+      } as never);
+      expect((await x.client.getRun(claimed.id)).status).toBe('failed');
+      expect((await x.client.getTask(x.task.id)).task.state).not.toBe('blocked');
+      expect(await x.ownerMessages()).toEqual([]);
+    },
+    60_000,
+  );
 
   it('genuine worker evidence for planted agent configuration stops for its real reason', async () => {
     const x = await setup();

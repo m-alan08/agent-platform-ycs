@@ -14,6 +14,7 @@ import {
 import {
   afterImplementRun,
   afterReviewResult,
+  afterReviewRun,
   getAutonomyPolicy,
   setAutonomyPolicy,
 } from './services/autonomy';
@@ -579,6 +580,7 @@ export function createApp(opts: AppOptions) {
     for (const id of ended)
       for (const [name, step] of [
         ['autonomy', afterImplementRun],
+        ['autonomy', afterReviewRun],
         ['objective', afterObjectiveRun],
       ] as const)
         try {
@@ -624,6 +626,7 @@ export function createApp(opts: AppOptions) {
     // (1.8.0) The loop's next step; a step that cannot be requested leaves the run as it is.
     try {
       afterImplementRun(ctx, getRunRecord(ctx, run.id));
+      afterReviewRun(ctx, getRunRecord(ctx, run.id));
     } catch (e) {
       if (!(e instanceof AppError)) throw e;
       console.warn(`[ycs] autonomy: ${e.message}`);
@@ -814,7 +817,7 @@ export function createApp(opts: AppOptions) {
       }
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, OPTIONS');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Last-Event-ID, Authorization');
     }
     if (req.method === 'OPTIONS') {
