@@ -121,8 +121,10 @@ function accessEntries(ctx: Ctx, projectId: string): ProjectAccessEntry[] {
 }
 
 /**
- * Explicit project sharing: a human with access may grant or revoke access for another member
- * of the same workspace. The last member cannot be removed (the project would be orphaned).
+ * Explicit project sharing: a human with access may grant it to another member of the same
+ * workspace. Taking it away is for the person themselves, whoever let them in, the project's
+ * creator (who let themselves in) and workspace owners: a guest cannot lock out the others. The
+ * last member cannot be removed (the project would be orphaned).
  */
 export function setProjectAccess(ctx: Ctx, project: string, input: unknown) {
   const principal = currentPrincipal();
@@ -145,6 +147,21 @@ export function setProjectAccess(ctx: Ctx, project: string, input: unknown) {
         p.id,
       )!.n;
       if (count <= 1) throw conflict('cannot remove the last developer with access');
+      const letInBy = (id: string) =>
+        ctx.db.get<{ granted_by: string | null }>(
+          'SELECT granted_by FROM project_access WHERE project_id = ? AND developer_id = ?',
+          p.id,
+          id,
+        )?.granted_by;
+      const me = principal.developerId;
+      if (
+        ![dev.id, letInBy(dev.id)].includes(me) &&
+        letInBy(me) !== me &&
+        principal.role !== 'owner'
+      )
+        throw forbidden(
+          'only the person themselves, whoever shared the project with them, its creator or a workspace owner can remove their access',
+        );
       ctx.db.run(
         'DELETE FROM project_access WHERE project_id = ? AND developer_id = ?',
         p.id,
@@ -181,7 +198,12 @@ export function upsertDeveloper(ctx: Ctx, input: unknown): Developer {
       ctx.db.get('SELECT doc FROM developers WHERE handle = ?', req.handle),
     );
     if (existing) {
-      if (req.displayName && req.displayName !== existing.displayName) {
+      // An agent registers with its developer's handle, but the name is the person's to change.
+      if (
+        req.displayName &&
+        req.displayName !== existing.displayName &&
+        principal?.kind !== 'agent'
+      ) {
         const updated = { ...existing, displayName: req.displayName };
         ctx.db.run(
           'UPDATE developers SET doc = ? WHERE id = ?',

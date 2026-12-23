@@ -19,6 +19,7 @@ import {
 import { bootstrap, ref, startServer } from '../packages/backend/test/helpers';
 import { addRepository } from '../packages/backend/src/services/workspace';
 import {
+  advanceObjective,
   expireOverdueObjectives,
   nextObjectiveDeadline,
 } from '../packages/backend/src/services/objectives';
@@ -853,6 +854,39 @@ describe('ownership changes of the planning task (1.9.3)', () => {
     expect(res.status).toBe(200);
     expect((await x.client.getRun(planRun!.id)).status).toBe('queued');
     expect((await x.client.getObjective(obj.id)).objective.status).toBe('planning');
+  }, 60_000);
+});
+
+describe('who may review the work of an objective', () => {
+  it('an implementer that approves its own commit starts nothing and is not a review', async () => {
+    const x = await setup();
+    const obj = await x.create();
+    await x.work(
+      x.rev.id,
+      x.plan([
+        x.task({ key: 'add', scope: ['src/math.js'] }),
+        x.task({ key: 'mul', dependsOn: ['add'], scope: ['src/mul.js'] }),
+      ]),
+    );
+    await x.work(x.claude.id, { ok: { writeFile: { path: 'src/math.js', content: FIXED } } });
+    const { taskId } = (await x.client.getObjective(obj.id)).progress.tasks[0]!;
+    const commit = (await x.client.getTask(taskId)).task.verification.latestCommit!;
+    // With its own credential it names somebody else as the implementer and itself as the reviewer.
+    await x.client
+      .createReview({
+        ...{ as: x.claude, project: P, repository: REPO, taskId, commit },
+        ...{ implementer: x.rev, reviewer: x.claude, requirements: 'Works.' },
+      })
+      .then((r) =>
+        x.client.submitReviewResult(r.id, { as: x.claude, verdict: 'approve', summary: 'Fine.' }),
+      )
+      .catch(() => {});
+    await x.client.updateTask(taskId, { as: x.claude, state: 'completed' }).catch(() => {});
+    // Whatever makes the objective look at its tasks again.
+    advanceObjective(s.app.ctx, obj.id);
+    expect((await x.client.getTask(taskId)).task.verification.independentReview).toBeNull();
+    expect((await x.client.getObjective(obj.id)).progress.reviewed).toBe(0);
+    expect((await x.runs()).filter((r) => r.mode === 'implement')).toHaveLength(1);
   }, 60_000);
 });
 

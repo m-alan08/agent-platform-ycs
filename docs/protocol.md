@@ -153,6 +153,15 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   `running` until a worker for that agent came back. A live worker is still asked to stop.
 - **Project access.** A person may give up their own access to a shared project (it used to be
   rolled back with a `404`).
+- **Who may take access away.** A person's access to a shared project can be removed by themselves,
+  by whoever shared it with them, by the project's creator and by workspace owners. Anyone else
+  gets `403`; any member could lock out the owner before.
+- **Names.** An agent credential no longer changes its developer's display name.
+- **Independent review.** Whoever first recorded a commit is its author, whatever the review request
+  says about the implementer. Their review of it is refused (`400`) and does not count in
+  `verification`. An agent may not name the task's assignee as the reviewer of a commit that nobody
+  else has recorded; a person may. An agent could approve its own commit before, and an objective
+  then started the tasks that depend on it.
 - **Review loop.** A review with verdict `comment` stops the loop and is handed to the owner, unless
   that reviewer has already approved or requested changes to the same commit. In a fix run's instructions a long task description is shortened, never the findings.
 - **Stale reviews.** A review result decides only about the commit it names. One about a commit that

@@ -30,6 +30,7 @@ import {
   implementationHead,
   reviewFreshness,
   reviewSuperseded,
+  reviewsOwnWork,
   taskChanges,
   testPinning,
 } from './freshness';
@@ -97,7 +98,7 @@ export function verificationFor(
   // however late it arrived, and a comment does not take back a decision. A review that names no
   // commit is not about a replaced one: its objection must stay visible (as unpinned).
   for (const r of reviews) {
-    if (sameActor(r.reviewer, r.implementer)) continue;
+    if (sameActor(r.reviewer, r.implementer) || reviewsOwnWork(r, changes)) continue;
     const results = docs<ReviewResult>(
       ctx.db.all('SELECT doc FROM review_results WHERE review_id = ? ORDER BY created_at', r.id),
     ).filter((x) => sameActor(x.reviewer, r.reviewer));

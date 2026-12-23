@@ -210,6 +210,23 @@ export function reviewFreshness(r: ReviewRequest, changes: Change[]): Freshness 
 }
 
 /**
+ * Did the reviewer make what is reviewed? Who recorded a commit first counts as its author, whatever
+ * the request says about the implementer; recording somebody else's commit again does not. A review
+ * that names no commit is about all of the task's commits.
+ */
+export function reviewsOwnWork(
+  r: { commit?: string | undefined; reviewer: ActorRef },
+  changes: Change[],
+): boolean {
+  const commits = changes.filter((c) => c.sha);
+  const own = (sha: string) => {
+    const by = commits.find((c) => sameSha(c.sha!, sha))?.by;
+    return !!by && sameActor(by, r.reviewer);
+  };
+  return r.commit ? own(r.commit) : commits.some((c) => own(c.sha!));
+}
+
+/**
  * Is this review about code that was replaced: another commit than the task's current one, or no
  * commit and asked for before the current one was recorded? Its results are kept, but they decide
  * nothing, however late they arrive.
