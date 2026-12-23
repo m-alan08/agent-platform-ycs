@@ -57,6 +57,7 @@ export default function ConnectPage() {
             <Button variant="primary" onClick={() => startSignIn(signInUrl)}>
               Continue with GitHub
             </Button>
+            <p className="text-xs text-muted">{foundersSee(null)}</p>
             {signIn.error && <Problem>{signIn.error}</Problem>}
           </Centered>
         )}
@@ -261,6 +262,14 @@ function Details({ c, list }: { c: Connection; list: Resource<Connection[]> }) {
   );
 }
 
+/** Says more than "Connected" only when GitHub could not be asked, or the repository moved. */
+function status(link: GithubRepo['link']) {
+  if (link?.state === 'moved') return 'Moved on GitHub';
+  if (link?.state === 'suspended') return `Paused, last checked ${relTime(link.checkedAt)}`;
+  if (link?.state === 'held') return `Last checked ${relTime(link.checkedAt)}`;
+  return 'Connected';
+}
+
 function Repositories({
   setupToken,
   signInUrl,
@@ -324,14 +333,18 @@ function Repositories({
       {list.error && !expired && <Problem>{list.error.message}</Problem>}
       {repos && (
         <>
-          {repos.length > 0 && (
+          {repos.length === 0 ? (
+            <p className="text-[13px] text-muted">
+              None yet. Ask your team for push access, or add your own.
+            </p>
+          ) : (
             <List>
               {repos.map((r) =>
                 r.connected || !r.admin ? (
                   <Row
                     key={r.id}
                     name={r.fullName}
-                    note={r.connected ? 'Connected' : 'Ask a repo admin'}
+                    note={r.connected ? status(r.link) : 'Ask a repo admin'}
                   />
                 ) : (
                   <Row

@@ -133,6 +133,8 @@ try {
   const fay = await person('fay', { width: 360, dark: true });
   await fay.page.goto(`${base}/connect`);
   await fay.page.getByRole('button', { name: 'Continue with GitHub' }).waitFor();
+  await fay.page.getByText('The founder can see everything people and their AIs do here').waitFor();
+  check(true, 'people are told who can see their work before they sign in');
   await look(fay.page, 'signed-out-360-dark');
   await signIn(fay.page);
   await fay.page.getByRole('heading', { name: 'Connect a repository' }).waitFor();
@@ -268,6 +270,26 @@ try {
   await stranger.page.goto(`${base}/connect#code=${randomBytes(32).toString('base64url')}`);
   await stranger.page.getByText('This sign-in was not started in this tab').waitFor();
   check(true, 'a sign-in code that this tab did not ask for is refused');
+  await signIn(stranger.page);
+  await stranger.page.getByText('Ask your team for push access').waitFor();
+  check(true, 'someone without any repository is told what to do');
+
+  // GitHub could not be asked for more than a day.
+  ann.use();
+  await ann.page.route('**/github/repos', async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    const checkedAt = new Date(Date.now() - 26 * 3_600_000).toISOString();
+    for (const r of body.data.repos)
+      if (r.link) r.link = { ...r.link, state: 'suspended', checkedAt };
+    await route.fulfill({ response, json: body });
+  });
+  await ann.page.goto(`${base}/connect`);
+  await ann.page
+    .getByText(/^Paused, last checked/)
+    .first()
+    .waitFor();
+  check(true, 'the page says when access was last checked');
   check(!errors.length, `no page errors${errors.length ? `: ${errors.join(' | ')}` : ''}`);
 } catch (e) {
   failures.push(String(e));
