@@ -9,6 +9,7 @@ import {
 } from '@ycs/protocol';
 import { type Ctx, docs, iso, projectScope } from '@ycs/storage';
 import { getSession } from './agents';
+import { recordedStamp } from './freshness';
 
 function redact(data: ActivityData): { data: ActivityData; redacted: boolean } {
   if (data.type === 'command_run') {
@@ -72,7 +73,7 @@ export function ingestEvents(ctx: Ctx, input: unknown): IngestEventsResponse {
           sessionId: session.id,
           agentId: session.agentId,
           occurredAt: e.occurredAt,
-          receivedAt: iso(ctx),
+          receivedAt: e.taskId ? recordedStamp(ctx, e.taskId) : iso(ctx),
           data,
           provenance: { source, reportedBy: { kind: 'agent', id: session.agentId }, via: req.via },
           redacted,

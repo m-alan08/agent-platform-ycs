@@ -33,7 +33,13 @@ import {
   projectScope,
 } from '@ycs/storage';
 import { assignTask, getTaskRecord, transition } from './tasks';
-import { implementationHead, reviewFreshness, sameSha, taskChanges } from './freshness';
+import {
+  implementationHead,
+  recordedStamp,
+  reviewFreshness,
+  sameSha,
+  taskChanges,
+} from './freshness';
 
 /** Requested fixes (blocker/major) across a review's results that have no resolution yet. */
 function openFixes(r: ReviewRequest, results: ReviewResult[]) {
@@ -116,7 +122,7 @@ export function recordEvidence(ctx: Ctx, input: unknown): EvidenceRef {
       summary: req.summary,
       ...(req.test ? { test: req.test } : {}),
       provenance: { source, reportedBy: req.as, via: req.via },
-      recordedAt: iso(ctx),
+      recordedAt: req.taskId ? recordedStamp(ctx, req.taskId) : iso(ctx),
     };
     ctx.db.run(
       'INSERT INTO evidence (id, project_id, task_id, kind, recorded_at, doc) VALUES (?, ?, ?, ?, ?, ?)',
@@ -367,7 +373,7 @@ export function submitReviewResult(ctx: Ctx, reviewId: string, input: unknown): 
       )
         throw notFound('evidence', e);
     }
-    const now = iso(ctx);
+    const now = review.taskId ? recordedStamp(ctx, review.taskId) : iso(ctx);
     const result: ReviewResult = {
       schemaVersion: 1,
       id: newId('reviewResult'),
@@ -563,7 +569,7 @@ export function approve(ctx: Ctx, input: unknown): HumanApproval {
       approvedBy: req.as,
       ...(req.note ? { note: req.note } : {}),
       ...(head ? { commit: head.sha! } : {}),
-      createdAt: iso(ctx),
+      createdAt: task ? recordedStamp(ctx, task.id) : iso(ctx),
     };
     ctx.db.run(
       'INSERT INTO approvals (id, project_id, task_id, review_id, created_at, doc) VALUES (?, ?, ?, ?, ?, ?)',
