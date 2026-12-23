@@ -165,6 +165,13 @@ describe('YCS MCP tools', () => {
       expect(schema.required).toContain('taskId');
     }
   });
+  it('reads coordination signals only for the registered project and labels them untrusted', async () => {
+    const { tools, request } = harness();
+    await tools.call('ycs_register', { request: registration });
+    expect(await tools.call('ycs_coordination', {})).toMatchObject({ untrustedContent: true });
+    expect(request).toHaveBeenLastCalledWith('GET', `/coordination?project=${id('prj')}`);
+    expect(toolDefinitions.find((tool) => tool.name === 'ycs_coordination')).toBeDefined();
+  });
   it('maps task and review tools with the registered actor', async () => {
     const { tools, request } = harness();
     await tools.call('ycs_register', { request: registration });

@@ -146,6 +146,7 @@ const toolNames = [
   'ycs_release_claim',
   'ycs_related_tasks',
   'ycs_claims',
+  'ycs_coordination',
 ] as const;
 export type ToolName = (typeof toolNames)[number];
 
@@ -343,6 +344,16 @@ export class YcsTools {
           untrustedContent: true,
           data: await this.transport.request('GET', ROUTES.listAgents.path),
         };
+      case 'ycs_coordination': {
+        const self = this.self();
+        return {
+          untrustedContent: true,
+          data: await this.transport.request(
+            'GET',
+            `${ROUTES.coordination.path}?project=${encodeURIComponent(self.projectId)}`,
+          ),
+        };
+      }
       case 'ycs_project_context': {
         const self = this.self();
         const id = ProjectId.parse(self.projectId);
