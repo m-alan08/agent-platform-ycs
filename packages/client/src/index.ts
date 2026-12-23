@@ -147,7 +147,8 @@ export class YcsClient {
   }
 
   async request<T>(method: string, path: string, body?: unknown): Promise<T> {
-    let res: Response | undefined;
+    let res: Response;
+    let text: string;
     // Retrying is safe for reads and for message sends carrying a clientMessageId (deduplicated).
     const idempotent =
       method === 'GET' ||
@@ -172,6 +173,8 @@ export class YcsClient {
           await sleep(300 * 3 ** attempt);
           continue;
         }
+        // Inside the try: the connection can also break while the answer is being read.
+        text = await res.text();
         break;
       } catch (e) {
         if (idempotent && attempt < this.retries) {
@@ -185,7 +188,6 @@ export class YcsClient {
         );
       }
     }
-    const text = await res.text();
     let json: { data?: T; error?: { code: ErrorCode; message: string; details?: unknown } } = {};
     try {
       json = text ? JSON.parse(text) : {};

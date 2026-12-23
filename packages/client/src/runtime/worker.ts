@@ -91,9 +91,12 @@ const sleep = (ms: number, signal?: AbortSignal) =>
     signal?.addEventListener('abort', done);
   });
 
-/** Backend restarting or unreachable: worth waiting for, never a reason to give up on a run. */
+/**
+ * Backend restarting, unreachable or failing internally: worth waiting for, never a reason to give
+ * up on a run.
+ */
 export const isTransient = (e: unknown) =>
-  e instanceof YcsApiError && (e.code === 'network_error' || [502, 503, 504].includes(e.status));
+  e instanceof YcsApiError && (e.code === 'network_error' || e.status >= 500);
 
 async function retrying<T>(fn: () => Promise<T>, signal?: AbortSignal, tries = 5): Promise<T> {
   for (let i = 0; ; i++) {
@@ -141,7 +144,7 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
     } catch (e) {
       if (!isTransient(e)) throw e;
       // A lost claim response is harmless: that lease expires and the run is reclaimed.
-      log(`backend unreachable (${(e as Error).message}); waiting`);
+      log(`backend unavailable (${(e as Error).message}); waiting`);
       if (o.exitWhenIdle && o.maxRuns === undefined) break;
       await sleep(idle, o.signal);
       idle = Math.min(idle * 2, idleMax);
@@ -407,7 +410,7 @@ async function processRun(
       return 'leaseLost';
     }
     if (isTransient(e)) {
-      log(`${run.id}: backend unreachable; leaving the run to lease expiry and replay`);
+      log(`${run.id}: backend unavailable; leaving the run to lease expiry and replay`);
       return 'abandoned';
     }
     const err =
@@ -440,8 +443,10 @@ async function processRun(
     } catch (e2) {
       if (isAuthorityRevoked(e2)) return 'revoked';
       if (isLeaseLost(e2)) return 'leaseLost';
-      if (isTransient(e2)) return 'abandoned';
-      throw e2;
+      // The backend does not take the report. Ending the worker would strand every other run too:
+      // this one is left to lease expiry, and its attempts are limited.
+      log(`${run.id}: the result could not be reported (${(e2 as Error).message}); left to replay`);
+      return 'abandoned';
     }
   } finally {
     clearInterval(timer);
