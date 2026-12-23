@@ -31,13 +31,15 @@ export interface HookInput {
   tool_use_id?: unknown;
   tool_input?: unknown;
   tool_response?: unknown;
+  /** StopFailure: the kind of error, e.g. "rate_limit". */
+  error?: unknown;
 }
 
 type HookClient = Pick<
   YcsClient,
   'register' | 'ingestEvents' | 'peekInbox' | 'endSession' | 'listAgents'
 > &
-  Partial<Pick<YcsClient, 'projectContext'>>;
+  Partial<Pick<YcsClient, 'projectContext' | 'reportUsage'>>;
 
 function exactWorktree(input: HookInput, config: HookConfig, repositoryRoot: string): boolean {
   if (typeof input.cwd !== 'string') return false;
@@ -77,8 +79,14 @@ export async function handleHook(
   if (typeof input.session_id !== 'string' || !input.session_id || input.session_id.length > 200)
     return {};
   const event = input.hook_event_name;
-  if (!['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'SessionEnd'].includes(String(event)))
+  if (
+    !['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'SessionEnd', 'StopFailure'].includes(
+      String(event),
+    )
+  )
     return {};
+  // A turn that ended on a limit; other failures say nothing about usage.
+  if (event === 'StopFailure' && input.error !== 'rate_limit') return {};
 
   if (event === 'SessionEnd') {
     // Do not register at shutdown: a repeated SessionEnd would otherwise create
@@ -116,6 +124,15 @@ export async function handleHook(
   const out: { additionalContext?: string; registered?: boolean; eventStatus?: string } = {
     registered: true,
   };
+
+  if (event === 'StopFailure') {
+    await client.reportUsage?.(identity.id, {
+      limited: true,
+      note: 'the provider reported a rate limit',
+      source: 'observed',
+    });
+    return out;
+  }
 
   async function emit(
     discriminator: string,

@@ -12,6 +12,7 @@ import { Dot } from './ui';
 
 const NAV = [
   { href: '/', label: 'Overview', key: 'G O' },
+  { href: '/team', label: 'Team' },
   { href: '/agents', label: 'Agents' },
   { href: '/messages', label: 'Messages' },
   { href: '/tasks', label: 'Tasks' },
@@ -26,6 +27,7 @@ function NavIcon({ label }: { label: string }) {
   const d: Record<string, string> = {
     Overview: 'M3 3h7v7H3zM14 3h7v4h-7zM14 11h7v10h-7zM3 14h7v7H3z',
     Agents: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0',
+    Team: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14a6.5 6.5 0 0 1 3.5 6',
     Messages: 'M4 5h16v11H8l-4 4z',
     Tasks: 'M4 6h2M4 12h2M4 18h2M9 6h11M9 12h11M9 18h11',
     Projects: 'M3 7l9-4 9 4-9 4zM3 12l9 4 9-4M3 17l9 4 9-4',

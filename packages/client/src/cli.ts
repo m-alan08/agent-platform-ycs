@@ -52,13 +52,17 @@ Shared servers (team workspace):
   ycs login --server https://<host>/v1 --token -                    (owner, from server admin init)
   ycs login --server https://<host>/v1 --invite - --handle <h> --name "<Name>"
                                     ("-" asks at a hidden prompt: keeps secrets out of shell history)
-  ycs logout | ycs invite [--role member|owner]
+  ycs logout | ycs invite [--role member|manager|owner]
+  ycs members | ycs member <handle> [--role member|manager|owner] [--manager <handle>|none]   (owners)
+  ycs team                          The people you may see, their agents, tasks and limits
   ycs share --project <p> --with <handle> [--revoke]  |  ycs access [--project <p>]
   ycs tokens [create --label <l> | revoke <credentialId>]
 
 Presence
   ycs heartbeat [--status working|waiting|blocked|reviewing|idle] [--note <text>] [--task <id>]
   ycs agents
+  ycs usage --used <percent> [--resets <ISO time>] | --limited   Report this agent's plan limit: at 80%
+                                    you are asked for a handoff, at 95% your open tasks move on
   ycs context                       Project context for this agent (decisions, tasks, inbox)
 
 Messaging (inbox does NOT interrupt you; check it at checkpoints)
@@ -95,7 +99,7 @@ Tasks & evidence
   ycs evidence commit [sha] [--task <id>]   Record a commit read from git (observed)
   ycs decide --kind <k> --title <t> --body <b> [--task <id>] [--evidence evd_..] [--commit HEAD|<sha>]
   ycs handoff <taskId> --progress <p> --next <n> [--done "a;b"] [--remaining "a;b"]
-              [--issues "a;b"] [--failed "a;b"] [--to <who>] [--evidence ..] [--commit HEAD|<sha>]
+              [--issues "a;b"] [--failed "a;b"] [--open "a;b"] [--to <who>] [--evidence ..] [--commit HEAD|<sha>]
   ycs task done <id> --summary <text> [--evidence commit:<sha>,file:<path>,url:<u>]
                 [--review-by <who> [--requirements <text>] [--base origin/main]]
                                         Structured completion report (+ independent review request)
@@ -204,6 +208,11 @@ const OPTIONS = {
   next: { type: 'string' },
   failed: { type: 'string' },
   issues: { type: 'string' },
+  open: { type: 'string' },
+  used: { type: 'string' },
+  resets: { type: 'string' },
+  limited: { type: 'boolean' },
+  manager: { type: 'string' },
   remaining: { type: 'string' },
   done: { type: 'string' },
   progress: { type: 'string' },
@@ -860,7 +869,8 @@ async function main() {
 
     case 'invite': {
       const role = str('role') ?? 'member';
-      if (role !== 'owner' && role !== 'member') fail('--role must be member or owner');
+      if (role !== 'owner' && role !== 'manager' && role !== 'member')
+        fail('--role must be member, manager or owner');
       const inv = await client.createInvite({ role });
       return out(inv, () =>
         console.log(
@@ -930,13 +940,82 @@ async function main() {
       );
     }
 
+    case 'usage': {
+      const s = requireSession();
+      const used = str('used');
+      if (used === undefined && !o.limited) fail('give --used <percent>, --limited, or both');
+      const r = await client.reportUsage(s.agentId, {
+        ...(used !== undefined ? { usedPercent: Number(used) } : {}),
+        limited: !!o.limited,
+        ...(str('resets') ? { resetsAt: str('resets')! } : {}),
+        ...(str('note') ? { note: str('note')! } : {}),
+      });
+      return out(r, () => {
+        console.log(`Usage: ${r.usage.state}`);
+        for (const id of r.warnedTaskIds)
+          console.log(`Write a handoff for ${id} now: ycs handoff ${id} --progress … --next …`);
+        for (const h of r.handoffs)
+          console.log(
+            h.to
+              ? `${h.taskId} handed over (${h.id}). Stop working on it.`
+              : `${h.taskId}: handoff ${h.id} saved, no other agent available`,
+          );
+      });
+    }
+
+    case 'members': {
+      const r = await client.listMembers();
+      const handles = new Map(r.map((m) => [m.developerId, m.handle]));
+      return out(r, () =>
+        r.forEach((m) =>
+          console.log(
+            `@${m.handle.padEnd(16)} ${m.role.padEnd(8)}${m.managerId ? ` reports to @${handles.get(m.managerId) ?? m.managerId}` : ''}`,
+          ),
+        ),
+      );
+    }
+
+    case 'member': {
+      if (!sub)
+        fail('usage: ycs member <handle> [--role member|manager|owner] [--manager <handle>|none]');
+      const role = str('role');
+      const manager = str('manager');
+      if (role && !['owner', 'manager', 'member'].includes(role))
+        fail('--role must be member, manager or owner');
+      if (!role && !manager) fail('give --role, --manager, or both');
+      const r = await client.setMember({
+        developer: sub!.replace(/^@/, ''),
+        ...(role ? { role: role as 'member' } : {}),
+        ...(manager ? { manager: manager === 'none' ? null : manager.replace(/^@/, '') } : {}),
+      });
+      return out(r, () =>
+        console.log(`@${r.handle}: ${r.role}${r.managerId ? ', has a manager' : ''}`),
+      );
+    }
+
+    case 'team': {
+      const r = await client.team();
+      return out(r, () => {
+        for (const p of r.people) {
+          console.log(`@${p.handle} (${p.role})${p.agents.length ? '' : ': no agents'}`);
+          for (const a of p.agents) {
+            const t = a.currentTask;
+            const used = a.usage?.usedPercent;
+            console.log(
+              `  ${a.status.padEnd(11)} ${a.displayName.padEnd(28)} ${a.connection.padEnd(8)} ${typeof used === 'number' ? `${Math.floor(used)}% used  ` : ''}${!t ? '' : t.private ? '(private project)' : t.title}`,
+            );
+          }
+        }
+      });
+    }
+
     case 'agents': {
       const r = await client.listAgents(str('project') ? { project: str('project')! } : {});
       return out(r, () => {
         for (const a of r) {
           const s = a.currentSession;
           console.log(
-            `${(s?.connection ?? 'no session').padEnd(10)} ${a.agent.displayName.padEnd(28)} ${a.agent.agentKey.padEnd(34)} ${a.agent.provider.padEnd(11)} ${a.agent.origin.padEnd(11)} inbox:${a.pendingInbox} ${s?.branch ?? ''}`,
+            `${(s?.connection ?? (a.restricted && a.connection !== 'ended' ? a.connection! : 'no session')).padEnd(10)} ${a.agent.displayName.padEnd(28)} ${a.agent.agentKey.padEnd(34)} ${a.agent.provider.padEnd(11)} ${a.agent.origin.padEnd(11)} inbox:${a.restricted ? '-' : a.pendingInbox} ${s?.branch ?? ''}`,
           );
         }
       });
@@ -1658,6 +1737,7 @@ async function main() {
         remainingWork: listArg('remaining'),
         knownIssues: listArg('issues'),
         failedApproaches: listArg('failed'),
+        openDecisions: listArg('open'),
         relevantFiles: files.slice(0, 200),
         ...(branch ? { branch } : {}),
         ...(head ? { commit: head } : {}),

@@ -6,9 +6,16 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomBytes } from 'node:crypto';
-import type { CredentialInfo, Workspace, WorkspaceRole } from '@ycs/protocol';
+import type {
+  CredentialInfo,
+  Developer,
+  SetMemberRequest,
+  TeamMember,
+  Workspace,
+  WorkspaceRole,
+} from '@ycs/protocol';
 import { newId } from '@ycs/protocol';
-import { AppError, forbidden, invalid, notFound } from './context';
+import { AppError, conflict, forbidden, invalid, notFound } from './context';
 import type { Db } from './db';
 
 export interface Principal {
@@ -326,4 +333,114 @@ export function markInviteUsed(db: Db, id: string, developerId: string, nowIso: 
 
 export function assertValidScope(projectIds: string[]): void {
   if (!projectIds.length) throw invalid('agent credentials need at least one project in scope');
+}
+
+// --- who may see whom (1.10.0)
+
+/**
+ * Developers whose agents the caller may look at; null in local mode (no identity to check).
+ * Owners: the workspace. Managers: themselves and everyone who reports to them, also through
+ * another manager. Members and every agent credential: that person alone.
+ */
+export function visibleDeveloperIds(db: Db, p = currentPrincipal()): Set<string> | null {
+  if (!p) return null;
+  if (p.kind === 'human' && p.role === 'owner')
+    return new Set(
+      db
+        .all<{ id: string }>(
+          'SELECT developer_id AS id FROM workspace_members WHERE workspace_id = ?',
+          p.workspaceId,
+        )
+        .map((r) => r.id),
+    );
+  if (p.kind === 'human' && p.role === 'manager')
+    return new Set([p.developerId, ...reportsOf(db, p.workspaceId, p.developerId)]);
+  return new Set([p.developerId]);
+}
+
+/** Everyone below a manager. Only managers pass a view on; UNION ends on a cycle. */
+function reportsOf(db: Db, workspaceId: string, managerId: string): string[] {
+  return db
+    .all<{ id: string }>(
+      `WITH RECURSIVE below(id, role) AS (
+         SELECT developer_id, role FROM workspace_members WHERE workspace_id = ?1 AND manager_id = ?2
+         UNION
+         SELECT m.developer_id, m.role FROM workspace_members m JOIN below b ON m.manager_id = b.id
+          WHERE m.workspace_id = ?1 AND b.role = 'manager')
+       SELECT id FROM below`,
+      workspaceId,
+      managerId,
+    )
+    .map((r) => r.id);
+}
+
+/** Members the caller may see, with role and manager. */
+export function listMembers(db: Db, p: Principal): TeamMember[] {
+  const visible = visibleDeveloperIds(db, p)!;
+  return db
+    .all<{ id: string; role: WorkspaceRole; manager_id: string | null; doc: string }>(
+      `SELECT m.developer_id AS id, m.role, m.manager_id, d.doc FROM workspace_members m
+         JOIN developers d ON d.id = m.developer_id WHERE m.workspace_id = ? ORDER BY d.handle`,
+      p.workspaceId,
+    )
+    .filter((r) => visible.has(r.id))
+    .map((r) => {
+      const d = JSON.parse(r.doc) as Developer;
+      return {
+        developerId: d.id,
+        handle: d.handle,
+        displayName: d.displayName,
+        role: r.role,
+        managerId: r.manager_id,
+      };
+    });
+}
+
+/** Change a member's role or manager. Owners only, in person. */
+export function setMember(db: Db, p: Principal, req: SetMemberRequest) {
+  if (p.kind !== 'human' || p.role !== 'owner')
+    throw forbidden('only workspace owners can change roles and managers');
+  const find = (who: string) => {
+    const r = db.get<{ id: string; role: WorkspaceRole; manager_id: string | null }>(
+      `SELECT m.developer_id AS id, m.role, m.manager_id FROM workspace_members m
+         JOIN developers d ON d.id = m.developer_id
+        WHERE m.workspace_id = ? AND (d.handle = ? OR d.id = ?)`,
+      p.workspaceId,
+      who,
+      who,
+    );
+    if (!r) throw notFound('workspace member', who);
+    return r;
+  };
+  return db.tx(() => {
+    const m = find(req.developer);
+    const role = req.role ?? m.role;
+    if (m.role === 'owner' && role !== 'owner') {
+      const owners = db.get<{ n: number }>(
+        "SELECT COUNT(*) AS n FROM workspace_members WHERE workspace_id = ? AND role = 'owner'",
+        p.workspaceId,
+      )!.n;
+      if (owners <= 1) throw conflict('a workspace needs at least one owner');
+    }
+    let managerId = role === 'owner' ? null : m.manager_id;
+    if (req.manager === null) managerId = null;
+    else if (req.manager !== undefined) {
+      if (role === 'owner') throw invalid('an owner reports to nobody');
+      const boss = find(req.manager);
+      if (boss.role !== 'manager') throw invalid('make them a manager first (role: manager)');
+      if (boss.id === m.id || reportsOf(db, p.workspaceId, m.id).includes(boss.id))
+        throw conflict('that would make someone their own manager');
+      managerId = boss.id;
+    }
+    db.run(
+      'UPDATE workspace_members SET role = ?, manager_id = ? WHERE developer_id = ?',
+      role,
+      managerId,
+      m.id,
+    );
+    // Nobody reports to someone who does not manage: a later promotion must not revive old lines.
+    if (role !== 'manager')
+      db.run('UPDATE workspace_members SET manager_id = NULL WHERE manager_id = ?', m.id);
+    return listMembers(db, p).find((x) => x.developerId === m.id)!;
+  });
 }

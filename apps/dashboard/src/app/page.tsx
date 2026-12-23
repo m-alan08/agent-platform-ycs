@@ -239,7 +239,7 @@ export default function OverviewPage() {
                           <div className="flex items-center gap-2">
                             <Actor actor={{ kind: 'agent', id: a.agent.id }} />
                             <span className="flex-1" />
-                            <ConnectionBadge state={a.currentSession?.connection} />
+                            <ConnectionBadge state={a.connection} />
                           </div>
                           <div className="mt-1 flex items-center gap-3 pl-5.5 text-xs text-muted">
                             <span className="truncate">

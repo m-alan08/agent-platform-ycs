@@ -171,6 +171,20 @@ describe('YCS MCP tools', () => {
     expect(await tools.call('ycs_coordination', {})).toMatchObject({ untrustedContent: true });
     expect(request).toHaveBeenLastCalledWith('GET', `/coordination?project=${id('prj')}`);
     expect(toolDefinitions.find((tool) => tool.name === 'ycs_coordination')).toBeDefined();
+    expect(toolDefinitions.find((tool) => tool.name === 'ycs_report_usage')).toBeDefined();
+  });
+  it('reports only its own usage, and never as observed', async () => {
+    const { tools, request } = harness();
+    await tools.call('ycs_register', { request: registration });
+    await tools.call('ycs_report_usage', { request: { usedPercent: 85 } });
+    expect(request).toHaveBeenLastCalledWith(
+      'POST',
+      `/agents/${id('agt')}/usage`,
+      expect.objectContaining({ usedPercent: 85 }),
+    );
+    await expect(
+      tools.call('ycs_report_usage', { request: { usedPercent: 85, source: 'observed' } }),
+    ).rejects.toThrow('observed');
   });
   it('maps task and review tools with the registered actor', async () => {
     const { tools, request } = harness();

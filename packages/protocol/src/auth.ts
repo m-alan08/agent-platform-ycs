@@ -2,7 +2,8 @@ import { z } from 'zod';
 import { Slug, Timestamp } from './common';
 
 /** Shared-server identity and access control (protocol 1.2.0). Absent in local mode. */
-export const WorkspaceRole = z.enum(['owner', 'member']);
+/** `manager` (1.10.0) sees the people who report to them; `owner` sees everyone. */
+export const WorkspaceRole = z.enum(['owner', 'manager', 'member']);
 export type WorkspaceRole = z.infer<typeof WorkspaceRole>;
 
 export const Workspace = z.object({

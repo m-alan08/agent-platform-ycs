@@ -198,6 +198,8 @@ describe('managed-run worker', () => {
 
   it('pauses on a usage limit, keeps the provider session and resumes it after the reset', async () => {
     const x = await setup();
+    // With another agent of the owner available the task would be handed over instead.
+    await x.client.reportUsage(x.codex.id, { limited: true });
     const sim = new SimulatedExecutor([
       {
         error: 'usage_limit',

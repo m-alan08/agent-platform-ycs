@@ -166,8 +166,7 @@ export default function AgentsPage() {
                         {group}{' '}
                         <span className="font-normal text-faint">
                           · {members.length} agent{members.length === 1 ? '' : 's'} ·{' '}
-                          {members.filter((m) => m.currentSession?.connection === 'online').length}{' '}
-                          online
+                          {members.filter((m) => m.connection === 'online').length} online
                           {members.some((m) => m.pendingInbox)
                             ? ` · ${members.reduce((n, m) => n + m.pendingInbox, 0)} pending`
                             : ''}
@@ -196,10 +195,12 @@ export default function AgentsPage() {
                           </Link>
                         </td>
                         <td className="px-3">
-                          <ConnectionBadge state={s?.connection} />
+                          <ConnectionBadge state={a.connection} />
                         </td>
                         <td className="max-w-[220px] px-3">
-                          <div className="truncate text-xs">{s ? s.reportedStatus : '—'}</div>
+                          <div className="truncate text-xs">
+                            {s ? s.reportedStatus : a.restricted ? 'not visible to you' : '—'}
+                          </div>
                           {s?.statusNote && (
                             <div className="truncate text-xs text-muted">{s.statusNote}</div>
                           )}
@@ -238,7 +239,7 @@ export default function AgentsPage() {
                           {a.pendingInbox ? (
                             <Badge tone="warn">{a.pendingInbox} pending</Badge>
                           ) : (
-                            <span className="text-faint">0</span>
+                            <span className="text-faint">{a.restricted ? '—' : 0}</span>
                           )}
                         </td>
                         <td className="px-3">

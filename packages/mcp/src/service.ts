@@ -25,6 +25,8 @@ import {
   ProjectId,
   ReviewRequestId,
   RelatedTasksQuery,
+  ReportUsageRequest,
+  TEAM_ROUTES,
   TaskId,
 } from '@ycs/protocol';
 import { z } from 'zod';
@@ -147,6 +149,7 @@ const toolNames = [
   'ycs_related_tasks',
   'ycs_claims',
   'ycs_coordination',
+  'ycs_report_usage',
 ] as const;
 export type ToolName = (typeof toolNames)[number];
 
@@ -162,6 +165,7 @@ const requestSchemas = {
   ycs_create_task: CreateTaskRequest,
   ycs_assign_task: AssignTaskRequest,
   ycs_request_review: CreateReviewRequest,
+  ycs_report_usage: ReportUsageRequest,
 };
 
 function visibleSchema(schema: z.ZodType, serverFields: string[]): Record<string, unknown> {
@@ -296,6 +300,17 @@ export class YcsTools {
           'POST',
           ROUTES.heartbeat.path.replace(':sessionId', self.sessionId),
           HeartbeatRequest.parse(request),
+        );
+      }
+      case 'ycs_report_usage': {
+        const parsed = ReportUsageRequest.parse(request);
+        if (parsed.source === 'observed')
+          throw new Error('MCP assertions cannot claim observed provenance');
+        this.checkText(parsed);
+        return this.transport.request(
+          'POST',
+          TEAM_ROUTES.reportUsage.path.replace(':agentId', this.self().agentId),
+          parsed,
         );
       }
       case 'ycs_inbox': {

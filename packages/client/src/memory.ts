@@ -102,6 +102,9 @@ export function formatTaskPack(
     );
     L.push(`  next: ${clip(h.nextAction)}`);
     for (const x of h.remainingWork.slice(0, 6)) L.push(`  remaining: ${clip(x)}`);
+    if (h.provenance.source === 'system_derived')
+      L.push('  (assembled by the platform from records; the agent did not confirm it)');
+    for (const x of (h.openDecisions ?? []).slice(0, 4)) L.push(`  still open: ${clip(x)}`);
     for (const x of h.knownIssues.slice(0, 4)) L.push(`  known issue: ${clip(x)}`);
     for (const x of h.failedApproaches.slice(0, 4)) L.push(`  tried and rejected: ${clip(x)}`);
     if (h.branch || h.commit) L.push(`  at: ${h.branch ?? '?'} @ ${h.commit?.slice(0, 10) ?? '?'}`);

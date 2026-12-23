@@ -26,6 +26,7 @@ import {
   notFound,
   resolveProject,
   projectScope,
+  visibleDeveloperIds,
 } from '@ycs/storage';
 import { upsertDeveloper } from './workspace';
 
@@ -298,6 +299,14 @@ export function endSession(ctx: Ctx, sessionId: string): AgentSession {
   });
 }
 
+/** Sessions the caller may see: other people's are withheld on a shared server (1.10.0). */
+export function visibleSessions(ctx: Ctx, query: unknown): AgentSession[] {
+  const visible = visibleDeveloperIds(ctx.db);
+  const all = listSessions(ctx, query);
+  return visible ? all.filter((s) => visible.has(getAgent(ctx, s.agentId).developerId)) : all;
+}
+
+/** For the server's own use (signals, summaries): not narrowed to whom the caller may see. */
 export function listSessions(ctx: Ctx, query: unknown): AgentSession[] {
   const q = SessionQuery.parse(query);
   const where: string[] = [];
@@ -322,7 +331,7 @@ export function listSessions(ctx: Ctx, query: unknown): AgentSession[] {
   ).map((s) => withConnection(ctx, s));
 }
 
-const CONNECTION_RANK = { online: 0, stale: 1, offline: 2, ended: 3 } as const;
+export const CONNECTION_RANK = { online: 0, stale: 1, offline: 2, ended: 3 } as const;
 
 export function summarizeAgent(ctx: Ctx, agent: Agent, projectId?: string): AgentSummary {
   const developer = doc<Developer>(
@@ -336,6 +345,25 @@ export function summarizeAgent(ctx: Ctx, agent: Agent, projectId?: string): Agen
     all
       .filter((s) => !s.endedAt)
       .sort((a, b) => CONNECTION_RANK[a.connection] - CONNECTION_RANK[b.connection])[0] ?? null;
+  const connection = currentSession?.connection ?? 'ended';
+  const visible = visibleDeveloperIds(ctx.db);
+  if (visible && !visible.has(agent.developerId)) {
+    // Enough to address a teammate's agent and to see whether it is there; nothing about its work.
+    const { machine: _machine, ...known } = agent;
+    return {
+      agent: known,
+      developer,
+      sessions: [],
+      currentSession: null,
+      pendingInbox: 0,
+      openTasks: 0,
+      lastActivityAt: null,
+      recentFiles: [],
+      latestTest: null,
+      connection,
+      restricted: true,
+    };
+  }
   const actor = { kind: 'agent', id: agent.id } as const;
   // Everything below is derived from the agent's records, which can span projects.
   const scope = projectScope(ctx.db);
@@ -381,6 +409,7 @@ export function summarizeAgent(ctx: Ctx, agent: Agent, projectId?: string): Agen
     lastActivityAt,
     recentFiles: files.slice(0, 12),
     latestTest,
+    connection,
   };
 }
 
@@ -414,8 +443,7 @@ export function listAgents(
     .map((a) => summarizeAgent(ctx, a, filter.projectId))
     .sort(
       (a, b) =>
-        CONNECTION_RANK[a.currentSession?.connection ?? 'ended'] -
-          CONNECTION_RANK[b.currentSession?.connection ?? 'ended'] ||
+        CONNECTION_RANK[a.connection ?? 'ended'] - CONNECTION_RANK[b.connection ?? 'ended'] ||
         a.agent.displayName.localeCompare(b.agent.displayName),
     );
 }

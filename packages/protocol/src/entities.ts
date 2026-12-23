@@ -498,8 +498,12 @@ export const Handoff = z.object({
   remainingWork: ListOf(ShortText, 50),
   knownIssues: ListOf(ShortText, 50),
   failedApproaches: ListOf(ShortText, 50),
+  /** (1.10.0) Questions and choices still open. */
+  openDecisions: ListOf(ShortText, 50).optional(),
   evidenceIds: ListOf(EvidenceId, 50),
   nextAction: ShortText.min(1),
+  /** (1.10.0) Set when the platform passed the work on, not a participant. */
+  trigger: z.literal('usage_limit').optional(),
   provenance: Provenance,
   createdAt: Timestamp,
 });

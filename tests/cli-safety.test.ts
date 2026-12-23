@@ -204,7 +204,7 @@ it('says so when there is no credential to log out of', async () => {
 it('refuses an unknown role instead of inviting a member', async () => {
   const r = await ycs(['invite', '--role', 'admin']);
   expect(r.code).toBe(1);
-  expect(r.stderr).toMatch(/--role must be member or owner/);
+  expect(r.stderr).toMatch(/--role must be member, manager or owner/);
 });
 
 it('records nothing for a completion report it cannot finish', async () => {

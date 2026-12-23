@@ -81,6 +81,12 @@ import type {
   TransferTaskRequest,
   ResolveFindingRequest,
   WorkClaim,
+  AgentUsage,
+  ReportUsageRequest,
+  ReportUsageResponse,
+  SetMemberRequest,
+  TeamMember,
+  TeamOverview,
 } from '@ycs/protocol';
 import { actorKey } from '@ycs/protocol';
 
@@ -240,6 +246,15 @@ export class YcsClient {
   listDevelopers = () => this.request<Developer[]>('GET', '/developers');
   upsertDeveloper = (body: UpsertDeveloperRequest) =>
     this.request<Developer>('POST', '/developers', body);
+
+  // roles, team overview and usage (1.10.0)
+  team = () => this.request<TeamOverview>('GET', '/team');
+  listMembers = () => this.request<TeamMember[]>('GET', '/members');
+  setMember = (body: SetMemberRequest) => this.request<TeamMember>('POST', '/members', body);
+  reportUsage = (agentId: string, body: ReportUsageRequest) =>
+    this.request<ReportUsageResponse>('POST', `/agents/${enc(agentId)}/usage`, body);
+  listUsage = (agentId: string) =>
+    this.request<AgentUsage[]>('GET', `/agents/${enc(agentId)}/usage`);
 
   // agents & sessions
   register = (body: RegisterAgentRequest) =>

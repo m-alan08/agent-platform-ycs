@@ -118,7 +118,7 @@ export function projectContext(ctx: Ctx, project: string, forActor?: string): Pr
     project: p,
     repositories: listRepositories(ctx, p.id),
     claims: activeClaims(ctx, p.id),
-    activeAgents: listAgents(ctx, { projectId: p.id }).filter((a) => a.currentSession),
+    activeAgents: listAgents(ctx, { projectId: p.id }).filter((a) => a.connection !== 'ended'),
     openTasks,
     decisions: decisions.filter(
       (d) => d.kind === 'architecture' || d.kind === 'implementation' || d.kind === 'convention',
@@ -201,7 +201,7 @@ export function overview(
     projects,
     agents,
     counts: {
-      agentsOnline: agents.filter((a) => a.currentSession?.connection === 'online').length,
+      agentsOnline: agents.filter((a) => a.connection === 'online').length,
       agentsTotal: agents.length,
       tasksActive: tasks.filter((t) => OPEN.has(t.state)).length,
       tasksBlocked: tasks.filter((t) => t.state === 'blocked').length,

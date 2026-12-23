@@ -4,13 +4,13 @@
  * bootstrap endpoint to attack. Secrets are printed once and never stored in plain text.
  *
  *   pnpm --filter @ycs/backend admin init --workspace ycs --name "YCS" --owner alan [--owner-name "Alan"]
- *   pnpm --filter @ycs/backend admin invite [--role member|owner] [--hours 72]
+ *   pnpm --filter @ycs/backend admin invite [--role member|manager|owner] [--hours 72]
  *   pnpm --filter @ycs/backend admin members | credentials | revoke <credentialId>
  *   pnpm --filter @ycs/backend admin credential --handle <handle>   (a member who has none, e.g. adopted by init)
  */
 process.removeAllListeners('warning');
 import { parseArgs } from 'node:util';
-import type { Developer } from '@ycs/protocol';
+import type { Developer, WorkspaceRole } from '@ycs/protocol';
 import { newId } from '@ycs/protocol';
 import {
   type Principal,
@@ -153,10 +153,11 @@ if (cmd === 'init') {
   );
 } else if (cmd === 'invite') {
   const role = values.role;
-  if (role !== 'owner' && role !== 'member') die('--role must be member or owner');
+  if (role !== 'owner' && role !== 'manager' && role !== 'member')
+    die('--role must be member, manager or owner');
   const hours = Number(values.hours);
   if (!(hours >= 1 && hours <= 168)) die('--hours must be a number from 1 to 168');
-  const inv = createInvite(db, ownerPrincipal(), role as 'owner' | 'member', hours, new Date());
+  const inv = createInvite(db, ownerPrincipal(), role as WorkspaceRole, hours, new Date());
   console.log(
     `Invite ${inv.id} (${inv.role}), expires ${inv.expiresAt}. One-time code:\n\n  ${inv.code}\n`,
   );

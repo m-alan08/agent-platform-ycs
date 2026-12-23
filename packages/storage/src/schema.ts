@@ -281,4 +281,26 @@ export const MIGRATIONS: string[] = [
     objective_id TEXT NOT NULL REFERENCES objectives(id)
   );
   `,
+  // (1.10.0) The manager role and who reports to whom (a CHECK cannot be altered, so the table is
+  // rebuilt; nothing references it), and each agent's limit reports, newest last.
+  `
+  CREATE TABLE workspace_members_new (
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+    developer_id TEXT NOT NULL UNIQUE REFERENCES developers(id),
+    role TEXT NOT NULL CHECK (role IN ('owner','manager','member')),
+    created_at TEXT NOT NULL,
+    manager_id TEXT REFERENCES developers(id),
+    PRIMARY KEY (workspace_id, developer_id)
+  );
+  INSERT INTO workspace_members_new (workspace_id, developer_id, role, created_at)
+    SELECT workspace_id, developer_id, role, created_at FROM workspace_members ORDER BY rowid;
+  DROP TABLE workspace_members;
+  ALTER TABLE workspace_members_new RENAME TO workspace_members;
+  CREATE TABLE agent_usage (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent_id TEXT NOT NULL REFERENCES agents(id),
+    doc TEXT NOT NULL
+  );
+  CREATE INDEX agent_usage_agent ON agent_usage (agent_id, seq);
+  `,
 ];

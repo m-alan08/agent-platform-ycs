@@ -28,6 +28,7 @@ import {
   Title,
 } from './common';
 import {
+  ConnectionState,
   ActivityData,
   ActivityEvent,
   Agent,
@@ -200,6 +201,13 @@ export const AgentSummary = z.object({
   lastActivityAt: Timestamp.nullable(),
   recentFiles: z.array(z.string()),
   latestTest: TestOutcome.extend({ at: Timestamp, source: ProvenanceSource }).nullable(),
+  /** (1.10.0) Best connection of the agent's sessions, also when `restricted`. */
+  connection: ConnectionState.optional(),
+  /**
+   * (1.10.0) Another person's agent, outside the caller's view: only name and connection are
+   * given. Sessions, counters and activity are withheld (empty, zero or null), not absent.
+   */
+  restricted: z.boolean().optional(),
 });
 export type AgentSummary = z.infer<typeof AgentSummary>;
 
@@ -417,6 +425,7 @@ export const CreateHandoffRequest = z.object({
   remainingWork: ListOf(ShortText, 50).default([]),
   knownIssues: ListOf(ShortText, 50).default([]),
   failedApproaches: ListOf(ShortText, 50).default([]),
+  openDecisions: ListOf(ShortText, 50).default([]),
   evidenceIds: ListOf(EvidenceId, 50).default([]),
   nextAction: ShortText.min(1),
   /** Reassign the task to `to` and notify them. Default true when `to` is set. */

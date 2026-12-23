@@ -180,6 +180,28 @@ export function listEvidence(
 const bullets = (title: string, items: string[]) =>
   items.length ? `\n**${title}:**\n${items.map((i) => `- ${i}`).join('\n')}` : '';
 
+export function insertHandoff(ctx: Ctx, h: Handoff): void {
+  ctx.db.run(
+    'INSERT INTO handoffs (id, project_id, task_id, created_at, doc) VALUES (?, ?, ?, ?, ?)',
+    h.id,
+    h.projectId,
+    h.taskId,
+    h.createdAt,
+    JSON.stringify(h),
+  );
+}
+
+/** The handoff as its receiver reads it; the next action goes in the message's `tail`. */
+export const handoffBody = (h: Handoff): string =>
+  `**Handoff** \`${h.id}\` for task \`${h.taskId}\`\n\n${h.progress}` +
+  (h.branch ? `\n\n**Branch:** ${h.branch}${h.commit ? ` @ ${h.commit}` : ''}` : '') +
+  bullets('Completed', h.completedSteps) +
+  bullets('Remaining', h.remainingWork) +
+  bullets('Open decisions', h.openDecisions ?? []) +
+  bullets('Known issues', h.knownIssues) +
+  bullets('Failed approaches', h.failedApproaches) +
+  bullets('Relevant files', h.relevantFiles);
+
 export function createHandoff(ctx: Ctx, input: unknown): Handoff {
   const req = CreateHandoffRequest.parse(input);
   return ctx.db.tx(() => {
@@ -194,6 +216,7 @@ export function createHandoff(ctx: Ctx, input: unknown): Handoff {
         ...req.remainingWork,
         ...req.knownIssues,
         ...req.failedApproaches,
+        ...req.openDecisions,
       ].join('\n'),
     });
     for (const e of req.evidenceIds) {
@@ -221,6 +244,7 @@ export function createHandoff(ctx: Ctx, input: unknown): Handoff {
       remainingWork: req.remainingWork,
       knownIssues: req.knownIssues,
       failedApproaches: req.failedApproaches,
+      ...(req.openDecisions.length ? { openDecisions: req.openDecisions } : {}),
       evidenceIds: req.evidenceIds,
       nextAction: req.nextAction,
       provenance: {
@@ -230,14 +254,7 @@ export function createHandoff(ctx: Ctx, input: unknown): Handoff {
       },
       createdAt: iso(ctx),
     };
-    ctx.db.run(
-      'INSERT INTO handoffs (id, project_id, task_id, created_at, doc) VALUES (?, ?, ?, ?, ?)',
-      h.id,
-      h.projectId,
-      h.taskId,
-      h.createdAt,
-      JSON.stringify(h),
-    );
+    insertHandoff(ctx, h);
     if (req.to && req.reassign && !sameActor(task.assignee, req.to)) {
       assignTask(ctx, task.id, {
         as: req.as,
@@ -254,14 +271,7 @@ export function createHandoff(ctx: Ctx, input: unknown): Handoff {
         to: req.to,
         kind: 'handoff',
         subject: `Handoff: ${task.title}`,
-        body:
-          `**Handoff** \`${h.id}\` for task \`${task.id}\`\n\n${h.progress}` +
-          (h.branch ? `\n\n**Branch:** ${h.branch}${h.commit ? ` @ ${h.commit}` : ''}` : '') +
-          bullets('Completed', h.completedSteps) +
-          bullets('Remaining', h.remainingWork) +
-          bullets('Known issues', h.knownIssues) +
-          bullets('Failed approaches', h.failedApproaches) +
-          bullets('Relevant files', h.relevantFiles),
+        body: handoffBody(h),
         tail: `\n\n**Recommended next action:** ${h.nextAction}`,
         taskId: task.id,
         correlationId: task.correlationId,

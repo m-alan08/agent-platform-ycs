@@ -5,6 +5,7 @@
 import { workspaceEvidenceProblem } from './evidence';
 import {
   type Agent,
+  type Handoff,
   type Message,
   type Run,
   type RunErrorKind,
@@ -426,6 +427,22 @@ export function requestRunForDelegation(ctx: Ctx, m: Message): Run | null {
       : {}),
     idempotencyKey: `delegation:${m.id}`,
     via: 'delegation',
+  });
+}
+
+/**
+ * (1.10.0) An automatic handoff to a managed agent requests a run on behalf of the agent that ran
+ * out: nobody reads a managed agent's inbox. Same rules as a delegation.
+ */
+export function requestRunForHandoff(ctx: Ctx, h: Handoff): Run | null {
+  if (h.to?.kind !== 'agent' || !agentRecord(ctx, h.to.id).capabilities.includes(MANAGED_RUNS))
+    return null;
+  return createRun(ctx, {
+    as: h.from,
+    taskId: h.taskId,
+    agent: h.to,
+    idempotencyKey: `handoff:${h.id}`,
+    via: 'handoff',
   });
 }
 

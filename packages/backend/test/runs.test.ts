@@ -102,6 +102,8 @@ describe('managed runs', () => {
     expect((late as { error?: { message: string } }).error?.message).toMatch(/lease_lost/);
 
     // Usage limit: paused with the checkpoint kept, attempt refunded, resumes after the reset time.
+    // (The owner's other agent is at its own limit; otherwise the task would be handed to it.)
+    await s.call('POST', `/agents/${codex.id}/usage`, { limited: true });
     const limited = (
       await s.call<Run>('POST', `/runs/${b.id}/complete`, {
         as: claude,

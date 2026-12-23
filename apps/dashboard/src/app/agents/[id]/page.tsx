@@ -92,7 +92,7 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
                   <div className="flex items-center gap-1.5 font-medium">
                     {a.agent.displayName} <OriginBadge origin={a.agent.origin} />
                   </div>
-                  <ConnectionBadge state={s?.connection} />
+                  <ConnectionBadge state={a.connection} />
                 </div>
               </div>
               <dl className="divide-y divide-line">
@@ -106,7 +106,11 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
                   )}
                 </KV>
                 <KV k="Status">
-                  {s ? `${s.reportedStatus}${s.statusNote ? ` — ${s.statusNote}` : ''}` : '—'}
+                  {a.restricted
+                    ? 'Not visible to you: only its developer and their manager see its work'
+                    : s
+                      ? `${s.reportedStatus}${s.statusNote ? ` — ${s.statusNote}` : ''}`
+                      : '—'}
                 </KV>
                 <KV k="Current task">
                   {s?.currentTaskId ? (

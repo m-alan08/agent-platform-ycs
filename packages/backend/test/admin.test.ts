@@ -32,7 +32,7 @@ it('refuses a mistyped role, lifetime or command', async () => {
   expect((await admin(db, 'init', '--workspace', 'w', '--owner', 'alan')).code).toBe(0);
   const role = await admin(db, 'invite', '--role', 'ownr');
   expect(role).toMatchObject({ code: 1 });
-  expect(role.out).toContain('--role must be member or owner');
+  expect(role.out).toContain('--role must be member, manager or owner');
   for (const hours of ['abc', '-5', '0']) {
     const r = await admin(db, 'invite', `--hours=${hours}`);
     expect(r.code).toBe(1);

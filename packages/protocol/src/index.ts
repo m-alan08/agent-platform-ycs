@@ -9,3 +9,4 @@ export * from './claims';
 export * from './summary';
 export * from './runtime';
 export * from './objectives';
+export * from './team';

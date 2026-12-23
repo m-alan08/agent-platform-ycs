@@ -30,6 +30,7 @@ import {
   heartbeatRun,
   listRuns,
   requestRunForDelegation,
+  requestRunForHandoff,
   requestRunForReview,
   suspendLeasedRuns,
   resumeRun,
@@ -48,7 +49,12 @@ import { repoRoot } from './config';
 import { assertIsolatedDb } from './safety';
 import { createServer } from 'node:http';
 import { ZodError } from 'zod';
-import { type ApiError, API_PREFIX, PROTOCOL_VERSION } from '@ycs/protocol';
+import {
+  type ApiError,
+  type ReportUsageResponse,
+  API_PREFIX,
+  PROTOCOL_VERSION,
+} from '@ycs/protocol';
 import {
   ackMessage,
   failMessage,
@@ -73,10 +79,12 @@ import {
   getWorkspace,
   issueCredential,
   listCredentials,
+  listMembers,
   markInviteUsed,
   notFound,
   requestScope,
   revokeCredential,
+  setMember,
   unauthorized,
 } from '@ycs/storage';
 import {
@@ -85,6 +93,7 @@ import {
   CreateInviteRequest,
   type Developer,
   type Me,
+  SetMemberRequest,
   newId,
 } from '@ycs/protocol';
 import {
@@ -103,9 +112,9 @@ import {
   getAgent,
   heartbeat,
   listAgents,
-  listSessions,
   registerAgent,
   summarizeAgent,
+  visibleSessions,
 } from './services/agents';
 import { ingestEvents, listEvents } from './services/events';
 import {
@@ -121,6 +130,8 @@ import {
   submitReviewResult,
 } from './services/reviews';
 import { assignTask, createTask, getTaskDetail, listTasks, updateTask } from './services/tasks';
+import { teamOverview } from './services/team';
+import { listUsage, reportUsage, usageFromRun } from './services/usage';
 import { coordinationSignals, overview, projectContext } from './services/views';
 import {
   createProject,
@@ -341,6 +352,9 @@ export function createApp(opts: AppOptions) {
   route('POST', '/auth/credentials/:credentialId/revoke', ({ params }) =>
     revokeCredential(db, me(), params.credentialId!, ctx.now().toISOString()),
   );
+  route('GET', '/members', () => listMembers(db, me()));
+  route('POST', '/members', ({ body }) => setMember(db, me(), SetMemberRequest.parse(body)));
+  route('GET', '/team', () => teamOverview(ctx, me()));
   route('POST', '/stream/ticket', () => tickets.issue(me()), 201);
   route('GET', '/projects/:project/access', ({ params }) =>
     listProjectAccess(ctx, params.project!),
@@ -359,6 +373,15 @@ export function createApp(opts: AppOptions) {
       if (!(e instanceof AppError || e instanceof ZodError)) throw e;
       console.warn(`[ycs] ${what}: ${e.message}`);
     }
+  };
+  /** Work handed to a managed agent needs a run; its owner's approval still applies. */
+  const afterUsage = (r: ReportUsageResponse) => {
+    if (runsOn)
+      for (const h of r.handoffs) {
+        if (h.to) afterOwnershipChange(h.taskId);
+        optionally('handoff run', () => requestScope.exit(() => requestRunForHandoff(ctx, h)));
+      }
+    return r;
   };
   route('GET', '/overview', ({ query }) =>
     overview(ctx, opts.dataMode, {
@@ -386,7 +409,11 @@ export function createApp(opts: AppOptions) {
   route('GET', '/agents/:agentId', ({ params }) =>
     summarizeAgent(ctx, getAgent(ctx, params.agentId!)),
   );
-  route('GET', '/sessions', ({ query }) => listSessions(ctx, query));
+  route('GET', '/agents/:agentId/usage', ({ params }) => listUsage(ctx, params.agentId!));
+  route('POST', '/agents/:agentId/usage', ({ params, body }) =>
+    afterUsage(reportUsage(ctx, params.agentId!, body)),
+  );
+  route('GET', '/sessions', ({ query }) => visibleSessions(ctx, query));
   route('POST', '/sessions/:sessionId/heartbeat', ({ params, body }) =>
     heartbeat(ctx, params.sessionId!, body),
   );
@@ -632,6 +659,11 @@ export function createApp(opts: AppOptions) {
     });
     // (1.9.0) The objective's next step: accept a plan, start ready tasks, report progress.
     optionally('objective', () => afterObjectiveRun(ctx, getRunRecord(ctx, run.id)));
+    // (1.10.0) A limit the provider reported to the worker counts like one the agent reported.
+    optionally('usage', () => {
+      const r = usageFromRun(ctx, getRunRecord(ctx, run.id));
+      if (r) afterUsage(r);
+    });
     return run;
   });
   route('GET', '/agents/:agentId/autonomy', ({ params }) => ({

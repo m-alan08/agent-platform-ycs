@@ -10,6 +10,7 @@ import { chromium } from 'playwright-core';
 const base = process.env.YCS_DASHBOARD_URL ?? 'http://127.0.0.1:3317';
 const pages = [
   '/',
+  '/team',
   '/agents',
   '/messages',
   '/tasks',

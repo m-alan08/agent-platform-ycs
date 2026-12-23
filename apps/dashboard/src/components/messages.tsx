@@ -189,7 +189,7 @@ export function Composer({
   const recipients = [
     ...dir.agents.map((a) => ({
       value: `agent:${a.agent.id}`,
-      label: `${a.agent.displayName}${a.agent.origin !== 'live' ? ` (${a.agent.origin})` : ''} — ${a.currentSession?.connection ?? 'no session'}`,
+      label: `${a.agent.displayName}${a.agent.origin !== 'live' ? ` (${a.agent.origin})` : ''} — ${a.connection && a.connection !== 'ended' ? a.connection : 'no session'}`,
     })),
     ...dir.developers
       .filter((d) => d.id !== me?.id)
@@ -322,7 +322,7 @@ export function Composer({
         <p className="flex-1 text-2xs leading-snug text-faint">
           Sending as <span className="text-muted">{me?.displayName ?? '—'} (human)</span>.{' '}
           {targetAgent
-            ? `Agents are not interrupted: ${targetAgent.agent.displayName} sees this when it next checks its inbox${targetAgent.currentSession?.connection !== 'online' ? ' (currently not online)' : ''}.`
+            ? `Agents are not interrupted: ${targetAgent.agent.displayName} sees this when it next checks its inbox${targetAgent.connection !== 'online' ? ' (currently not online)' : ''}.`
             : to.startsWith('#')
               ? 'Channel posts have no per-recipient delivery tracking.'
               : ''}
