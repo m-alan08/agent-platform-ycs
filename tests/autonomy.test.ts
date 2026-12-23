@@ -42,7 +42,9 @@ const TEST = [
   '',
 ].join('\n');
 
-async function setup(policy: { rounds?: number; protect?: string[]; now?: () => Date } = {}) {
+async function setup(
+  policy: { rounds?: number; protect?: string[]; now?: () => Date; description?: string } = {},
+) {
   s = await startServer(undefined, policy.now);
   dir = mkdtempSync(join(tmpdir(), 'ycs-autonomy-test-'));
   const repo = join(dir, 'demo');
@@ -83,7 +85,7 @@ async function setup(policy: { rounds?: number; protect?: string[]; now?: () => 
     project: P,
     as: human,
     title: 'Fix add() in src/math.js',
-    description: 'add(2, 3) returns -1; it must return 5.',
+    description: policy.description ?? 'add(2, 3) returns -1; it must return 5.',
     acceptanceCriteria: ['test/math.test.js passes'],
     assignee: claude,
   });
@@ -598,5 +600,42 @@ describe('evidence consistency at the completion boundary (1.9.2, Codex rvr on 0
     const [m] = await x.ownerMessages();
     expect(m!.body).toContain('changes outside the policy scope: src/CLAUDE.md');
     expect(m!.body).not.toContain('evidence');
+  }, 60_000);
+});
+
+describe('what must not get lost in the loop', () => {
+  const write = { path: 'src/math.js', content: FIXED };
+
+  it('the findings reach the fix run however long the task description is', async () => {
+    const x = await setup({ description: `Start here. ${'background '.repeat(1810)}` });
+    await x.start();
+    await x.work(x.claude.id, { ok: { writeFile: write } });
+    await x.work(x.rev.id, {
+      ok: {
+        summary: 'One thing is missing.',
+        review: {
+          verdict: 'request_changes',
+          findings: [{ severity: 'major', summary: 'Document the sign convention.' }],
+        },
+      },
+    });
+    const fix = (await x.runs()).find((r) => r.status === 'queued')!;
+    expect(fix.instructions).toContain('Start here.');
+    expect(fix.instructions).toContain('Document the sign convention.');
+    expect(fix.instructions).toMatch(/shortened/);
+    expect(fix.instructions.length).toBeLessThanOrEqual(20_000);
+  }, 60_000);
+
+  it('a review that only comments is handed to the owner', async () => {
+    const x = await setup();
+    await x.start();
+    await x.work(x.claude.id, { ok: { writeFile: write } });
+    await x.work(x.rev.id, {
+      ok: { summary: 'I could not judge this.', review: { verdict: 'comment', findings: [] } },
+    });
+    expect((await x.client.getTask(x.task.id)).task.state).toBe('blocked');
+    const told = await x.ownerMessages();
+    expect(told.map((m) => m.subject)).toEqual([`Needs you: ${x.task.title}`]);
+    expect(told[0]!.body).toContain('I could not judge this.');
   }, 60_000);
 });
