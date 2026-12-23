@@ -69,7 +69,10 @@ async function checkProject(ctx: Ctx, github: Github, p: CheckedProject, round: 
       fullName: p.github_full_name,
       installationId: p.github_installation_id,
     });
-    people = await github.collaborators(repo);
+    people = await github.rightsIn(
+      repo,
+      membersOf(ctx, p.workspace_id).map((m) => ({ id: Number(m.subject), login: m.login })),
+    );
     // Every repository has at least its owner, so this is a fault and not an answer.
     if (!people.size) throw new GithubError(null, 'an empty list of collaborators');
     for (const who of peopleToConfirm(ctx, p)) {
@@ -87,11 +90,7 @@ async function checkProject(ctx: Ctx, github: Github, p: CheckedProject, round: 
   ctx.db.tx(() => {
     record(ctx, p, repo);
     round.checked.add(p.id);
-    for (const m of ctx.db.all<Person>(
-      `SELECT i.* FROM identities i JOIN workspace_members m ON m.developer_id = i.developer_id
-        WHERE i.provider = 'github' AND m.workspace_id = ?`,
-      p.workspace_id,
-    ))
+    for (const m of membersOf(ctx, p.workspace_id))
       if (people.get(Number(m.subject))?.push)
         round.canPush.add(keyOf(p.workspace_id, m.developer_id));
     for (const who of denied) {
@@ -100,6 +99,13 @@ async function checkProject(ctx: Ctx, github: Github, p: CheckedProject, round: 
     }
   });
 }
+
+const membersOf = (ctx: Ctx, workspaceId: string) =>
+  ctx.db.all<Person>(
+    `SELECT i.* FROM identities i JOIN workspace_members m ON m.developer_id = i.developer_id
+      WHERE i.provider = 'github' AND m.workspace_id = ?`,
+    workspaceId,
+  );
 
 /** Whoever has this project through GitHub, and the owners, who see it without a grant. */
 const peopleToConfirm = (ctx: Ctx, p: CheckedProject) =>

@@ -819,6 +819,19 @@ describe('the access check', () => {
     expect(roles(fay.workspace.id)).toEqual({ ann: 'member', fay: 'owner' });
   });
 
+  it('works when GitHub refuses the list of collaborators but answers about each person', async () => {
+    gh.fail = (w) => (w.endsWith('/collaborators') ? 403 : undefined);
+    const lab = gh.repo('acme/lab', { fay: 'admin', ann: 'push', bob: 'push' });
+    await enter('ann');
+    await enter('bob');
+    const fay = await connect('fay', lab);
+    expect(roles(fay.workspace.id)).toEqual({ ann: 'member', bob: 'member', fay: 'owner' });
+    gh.remove(lab, 'bob');
+    await check();
+    expect(stateOf(fay.projectId).github_state).toBe('ok');
+    expect(roles(fay.workspace.id)).toEqual({ ann: 'member', fay: 'owner' });
+  });
+
   it('E38: a founder without any repository left loses the role; the next admin gets it', async () => {
     const lab = gh.repo('acme/lab', { fay: 'admin', gus: 'admin', ann: 'push' });
     const tools = gh.repo('acme/tools', { fay: 'admin' });

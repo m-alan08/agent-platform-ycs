@@ -398,8 +398,7 @@ export async function connectRepo(
   const rights = await github.rightsOf(repo, { id: Number(me.subject), login: me.login });
   if (!rights.admin)
     throw forbidden('Only an admin of this repository can connect it. Ask a repo admin.');
-  // Also shows now, not in ten minutes, whether the app may ask who has access.
-  const people = await github.collaborators(repo);
+  const people = await github.rightsIn(repo, whoHasSeen(ctx, repo.id));
 
   return ctx.db.tx(() => {
     const caller = callerNow();
@@ -445,6 +444,16 @@ export async function connectRepo(
     };
   });
 }
+
+/** People who could push to a repository when they last signed in. */
+const whoHasSeen = (ctx: Ctx, repoId: number) =>
+  ctx.db
+    .all<Identity>(
+      `SELECT * FROM identities WHERE provider = 'github' AND EXISTS (
+         SELECT 1 FROM json_each(repos) r WHERE json_extract(r.value, '$.id') = ?)`,
+      repoId,
+    )
+    .map((i) => ({ id: Number(i.subject), login: i.login }));
 
 /** The organization of the account that owns the repository; `linkFor` brings their own instead. */
 function organizationFor(ctx: Ctx, repo: GithubRepository, linkFor: Caller | null): string {

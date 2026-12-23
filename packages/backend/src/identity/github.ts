@@ -202,8 +202,25 @@ export class Github {
     return { ...repositoryOf(found), installationId, token: body.token };
   }
 
-  /** What everyone with access to a repository may do there, by numeric user id. */
-  async collaborators(repo: OpenedRepository): Promise<Map<number, Rights>> {
+  /**
+   * What people may do in a repository, by numeric user id. GitHub documents the list for an app
+   * that reads metadata, but also asks for write access; if it refuses, `known` are asked one by one.
+   */
+  async rightsIn(
+    repo: OpenedRepository,
+    known: Array<{ id: number; login: string }>,
+  ): Promise<Map<number, Rights>> {
+    try {
+      return await this.collaborators(repo);
+    } catch (e) {
+      if (!(e instanceof GithubError && e.status === 403)) throw e;
+    }
+    const people = new Map<number, Rights>();
+    for (const who of known) people.set(who.id, await this.rightsOf(repo, who));
+    return people;
+  }
+
+  private async collaborators(repo: OpenedRepository): Promise<Map<number, Rights>> {
     const people = await this.pages(
       `${this.api}${repoPath(repo.fullName)}/collaborators`,
       z.array(z.object({ id: z.number().int(), permissions: Permissions })),
