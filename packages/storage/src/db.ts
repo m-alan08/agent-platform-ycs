@@ -11,6 +11,9 @@ export type Row = Record<string, SqlValue>;
  * Creates the file 0600 when it does not exist and tightens an existing one (SQLite gives its
  * -wal and -shm files the database file's mode). Returns a warning when it cannot.
  */
+/** Written by `backup restore` before it touches the database; removed when it finishes. */
+export const restoreIntentPath = (dbPath: string) => `${dbPath}.restore-intent`;
+
 export function makePrivateFile(path: string): string | null {
   try {
     if (!existsSync(path)) closeSync(openSync(path, 'a', 0o600));
@@ -30,6 +33,12 @@ export class Db {
 
   constructor(path: string) {
     this.path = path;
+    // Fail closed: after an interrupted restore the file here may be incomplete or absent, and
+    // opening it would create or migrate a database on top of the kept original.
+    if (path !== ':memory:' && existsSync(restoreIntentPath(path)))
+      throw new Error(
+        `an interrupted restore left ${restoreIntentPath(path)}; ${path} may be incomplete. Run \`pnpm --filter @ycs/backend backup recover\` (puts the previous database back) before opening it.`,
+      );
     if (path !== ':memory:') {
       mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
       const warning = makePrivateFile(path);
@@ -45,6 +54,12 @@ export class Db {
   private migrate() {
     const current = (this.raw.prepare('PRAGMA user_version').get() as { user_version: number })
       .user_version;
+    if (current < 0) {
+      this.raw.close();
+      throw new Error(
+        `${this.path} has an invalid schema version (${current}); it is not a YCS database`,
+      );
+    }
     if (current > MIGRATIONS.length) {
       this.raw.close();
       // Running against tables this build does not know would silently ignore, or corrupt, data.

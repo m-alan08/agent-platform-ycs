@@ -1,6 +1,16 @@
 /** Safeguards against test/scratch processes touching real databases. Never opens a live file. */
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -121,5 +131,70 @@ describe('YCS_MANAGED_RUNS through the real loader (1.7.1, Codex finding 3)', ()
     expect(loadConfig({ ...base, YCS_MANAGED_RUNS: 'off' }).managedRuns).toBe('off');
     expect(() => loadConfig({ ...base, YCS_MANAGED_RUNS: 'yes' })).toThrow(/must be "on" or "off"/);
     expect(() => loadConfig({ ...base, YCS_MANAGED_RUN: 'off' })).toThrow();
+  });
+});
+
+describe('database lock under contention (staged interleavings, one process)', () => {
+  const DEAD = 2 ** 22 + 12345;
+  const setupLock = () => {
+    dir = mkdtempSync(join(tmpdir(), 'ycs-lockrace-'));
+    return join(dir, 'a.sqlite');
+  };
+  const holder = (db: string) =>
+    (JSON.parse(readFileSync(`${db}.lock`, 'utf8')) as { pid: number }).pid;
+  /** Another process's fresh lock: a new file (new inode) at the lock path. */
+  const replaceWithFresh = (db: string, pid: number) => {
+    unlinkSync(`${db}.lock`);
+    writeFileSync(`${db}.lock`, JSON.stringify({ pid }));
+  };
+
+  it('the lock file is never empty and leaves no temporary files behind', () => {
+    const db = setupLock();
+    const release = lockDatabase(db);
+    expect(holder(db)).toBe(process.pid);
+    expect(readdirSync(dir)).toEqual(['a.sqlite.lock']);
+    release();
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it('an empty lock being written right now is contended, not stale; an old one is stale', () => {
+    const db = setupLock();
+    writeFileSync(`${db}.lock`, ''); // an older build between creating and writing its lock
+    expect(() => lockDatabase(db)).toThrow(/being locked by another process/);
+    expect(readFileSync(`${db}.lock`, 'utf8')).toBe(''); // untouched
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(`${db}.lock`, old, old);
+    const release = lockDatabase(db);
+    expect(holder(db)).toBe(process.pid);
+    release();
+  });
+
+  it('a stale lock replaced by another process just before it is broken: that lock is kept', () => {
+    const db = setupLock();
+    writeFileSync(`${db}.lock`, JSON.stringify({ pid: DEAD }));
+    expect(() =>
+      lockDatabase(db, { beforeBreak: () => replaceWithFresh(db, process.ppid) }),
+    ).toThrow(/being locked by another process/);
+    expect(holder(db)).toBe(process.ppid); // the other process still holds it, alone
+    expect(readdirSync(dir)).toEqual(['a.sqlite.lock']);
+    // And it is honoured afterwards.
+    expect(() => lockDatabase(db)).toThrow(new RegExp(`in use by backend PID ${process.ppid}`));
+  });
+
+  it('a stale lock released by its breaker just before we break it: we take it cleanly', () => {
+    const db = setupLock();
+    writeFileSync(`${db}.lock`, JSON.stringify({ pid: DEAD }));
+    const release = lockDatabase(db, { beforeBreak: () => unlinkSync(`${db}.lock`) });
+    expect(holder(db)).toBe(process.pid);
+    expect(readdirSync(dir)).toEqual(['a.sqlite.lock']);
+    release();
+  });
+
+  it('release never removes a lock another process now holds', () => {
+    const db = setupLock();
+    const release = lockDatabase(db);
+    replaceWithFresh(db, process.ppid);
+    release();
+    expect(holder(db)).toBe(process.ppid);
   });
 });

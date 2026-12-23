@@ -7,12 +7,17 @@
  * failure loud: unknown variables, a default path in an isolated process, and a second process
  * on the same file.
  */
+import { randomBytes } from 'node:crypto';
 import {
   closeSync,
-  existsSync,
+  fsyncSync,
+  linkSync,
   openSync,
   readFileSync,
   realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
   unlinkSync,
   writeSync,
 } from 'node:fs';
@@ -107,7 +112,8 @@ export function assertIsolatedDb(
     throw new Error(`isolated process refused database inside ${dataDir}: ${dbPath}`);
 }
 
-const alive = (pid: number) => {
+/** True when `pid` runs, including a process of another user (EPERM): unknown counts as alive. */
+export const alive = (pid: number) => {
   try {
     process.kill(pid, 0);
     return true;
@@ -116,43 +122,97 @@ const alive = (pid: number) => {
   }
 };
 
+/** An unreadable lock younger than this may be one an older build is still writing. */
+const UNREADABLE_LOCK_GRACE_MS = 10_000;
+
+/** Test-only seams that stage interleavings of two processes deterministically. */
+export interface LockHooks {
+  /** Called after a lock was judged stale, just before it is broken. */
+  beforeBreak?: () => void;
+}
+
 /**
- * Exclusive per-database lock for the backend process. A second backend on the same file refuses
- * to start. A lock left by a dead process is replaced. Returns a release function.
+ * Exclusive per-database lock for the backend process (and restore). A second holder refuses to
+ * start. A lock left by a dead process is replaced. Returns a release function.
+ *
+ * The lock file appears atomically with its content (written to a private temporary file, then
+ * hard-linked into place, which fails if a lock exists), so no reader ever sees it empty. A stale
+ * lock is broken by renaming it away and checking that the renamed file is the very one judged
+ * stale (same inode); if another process replaced it meanwhile, its lock is put back and this
+ * attempt fails as contended instead of taking the lock too.
  */
-export function lockDatabase(dbPath: string): () => void {
+export function lockDatabase(dbPath: string, hooks: LockHooks = {}): () => void {
   if (dbPath === ':memory:') return () => {};
   const lock = `${dbPath}.lock`;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  const unique = () => `${lock}.${process.pid}.${randomBytes(6).toString('hex')}`;
+  const contended = () =>
+    new Error(`database ${dbPath} is being locked by another process; try again`);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const tmp = unique();
+    const fd = openSync(tmp, 'wx', 0o600);
     try {
-      const fd = openSync(lock, 'wx', 0o600);
       writeSync(fd, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }));
+      fsyncSync(fd);
+    } finally {
       closeSync(fd);
+    }
+    try {
+      linkSync(tmp, lock);
+      const mine = statSync(lock).ino;
       let released = false;
       return () => {
         if (released) return;
         released = true;
         try {
-          const held = JSON.parse(readFileSync(lock, 'utf8')) as { pid: number };
-          if (held.pid === process.pid) unlinkSync(lock);
+          if (statSync(lock).ino === mine) unlinkSync(lock);
         } catch {
           /* already gone */
         }
       };
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-      let pid = 0;
-      try {
-        pid = (JSON.parse(readFileSync(lock, 'utf8')) as { pid: number }).pid;
-      } catch {
-        /* unreadable lock: treat as stale */
-      }
-      if (pid && pid !== process.pid && alive(pid))
-        throw new Error(
-          `database ${dbPath} is already in use by backend PID ${pid}. Refusing to open it twice.`,
-        );
-      if (existsSync(lock)) unlinkSync(lock);
+    } finally {
+      rmSync(tmp, { force: true });
     }
+    // A lock exists: refuse if its holder runs, break it if it is stale.
+    let ino: number;
+    let text: string;
+    let mtimeMs: number;
+    try {
+      const st = statSync(lock);
+      ino = st.ino;
+      mtimeMs = st.mtimeMs;
+      text = readFileSync(lock, 'utf8');
+    } catch {
+      continue; // released meanwhile: try again
+    }
+    let pid = 0;
+    try {
+      pid = (JSON.parse(text) as { pid: number }).pid;
+    } catch {
+      if (Date.now() - mtimeMs < UNREADABLE_LOCK_GRACE_MS) throw contended();
+    }
+    if (pid && pid !== process.pid && alive(pid))
+      throw new Error(
+        `database ${dbPath} is already in use by backend PID ${pid}. Refusing to open it twice.`,
+      );
+    hooks.beforeBreak?.();
+    const aside = `${unique()}.stale`;
+    try {
+      renameSync(lock, aside);
+    } catch {
+      continue; // gone meanwhile: try again
+    }
+    if (statSync(aside).ino !== ino) {
+      // Another process took the lock after we judged it stale: give it back, do not take it.
+      try {
+        linkSync(aside, lock);
+      } finally {
+        rmSync(aside, { force: true });
+      }
+      throw contended();
+    }
+    rmSync(aside, { force: true });
   }
-  throw new Error(`could not lock database ${dbPath}`);
+  throw contended();
 }
