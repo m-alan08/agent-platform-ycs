@@ -45,3 +45,7 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
+      - name: First-run smoke test (local loop)
+        run: pnpm smoke
+      - name: First-run smoke test (joining a private server)
+        run: pnpm smoke --shared
