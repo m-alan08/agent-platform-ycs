@@ -67,7 +67,7 @@ cloud and need an address on the public internet.
 
 The first admin who connects a repository of a GitHub account becomes the founder of its
 organization. To keep a workspace you already have, its owner first links their GitHub account in
-the Connect page and then ticks "Put it in … instead of a new organization".
+the Connect page and then ticks "Add to …".
 
 ## Who gets in, and for how long
 
