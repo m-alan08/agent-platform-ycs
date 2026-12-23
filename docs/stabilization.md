@@ -13,7 +13,7 @@ providers, no model called; **live** = real provider runs. There are no live res
 | --------------------------------------- | ---------------------------------------------------------------------- |
 | Every local and remote branch included? | Yes, at `d512b3b`, with history preserved (merge commits, no rewrites) |
 | Protocol                                | 1.9.4 (two additive fields; changelog in [protocol.md](protocol.md))   |
-| Codex's verdict                         | **NO-GO** at `affdf4d`; `c4ad0ac` addresses it and is not yet reviewed |
+| Codex's verdict                         | **NO-GO** at `affdf4d`; `539c8ab` addresses it and is not yet reviewed |
 | Live provider run                       | Not started                                                            |
 
 ## Changes
@@ -28,6 +28,7 @@ providers, no model called; **live** = real provider runs. There are no live res
 | `d512b3b`            | **Restore (Codex, High).** The intent file is published whole, by rename. **Plan schema (Codex, Medium)** and **Node 24 reporter (Codex, Low)** fixed.                                                                                                                                                                       | Author: tests for a kill at each point of the write; 450 real kills in 3 runs, no lost or corrupt database. Node 24 itself was not run                                                       |
 | `5993385`            | **File identity (found by Linux CI).** Linux reuses a deleted file's inode number, so a replaced lock or restore file could pass for the original. Locks now carry a random token; restore files are also matched by creation time.                                                                                          | CI: 3 failures at `8807f6c`, none after. Author: 2 tests that force the reuse on any system fail without the fix                                                                             |
 | `c4ad0ac`            | **Codex's automatic PR review (2 P1, 4 P2):** policy bound to its project, pinned reviews for objectives, lease confirmed before a commit, task cancellation ends runs, objective paths guarded, no branch across repositories. Also: a stop during a claim was lost, and a run an agent requested itself failed at the end. | Author: 11 test cases, all failing without the fixes. One old test let a worker commit during an endless outage; it is now two: an outage that ends succeeds, one that lasts commits nothing |
+| `539c8ab`            | **Codex's second automatic review (2 P2):** a review run that fails for good blocks the task and tells the owner; browsers may use `PUT` to set a policy.                                                                                                                                                                    | Author: 3 tests failing without the fixes, 2 that guard against stopping too often                                                                                                           |
 | 9 merges             | `feat/adam-onboarding`, `fix/restore-wal-safety`, the 1.9.3 stack, `feat/agent-integrations`, two docs branches, the coordination folder and the fixes above                                                                                                                                                                 | `fix/backup-verify`, `feat/pilot` and `feat/autonomy` were already contained                                                                                                                 |
 
 ## Checks on `d512b3b` (author)
@@ -47,13 +48,13 @@ now realistic. Two others exited 1 because the user-state guard saw `~/.codex/co
 The Codex app's helpers started in the same second, so the tests are not the likely cause. Expect
 this while that app is in use.
 
-## Checks on `c4ad0ac` (author)
+## Checks on `539c8ab` (author)
 
 Run in a fresh clone on macOS, Node 22. The other checks above were not repeated on this commit.
 
 | Check                      | Result                                      |
 | -------------------------- | ------------------------------------------- |
-| `pnpm check`               | exit 0; 41 files, 385 of 385 tests          |
+| `pnpm check`               | exit 0; 41 files, 390 of 390 tests          |
 | `pnpm acceptance:rehearse` | main, escalate, cancel: PASS. **Simulated** |
 
 ## Autonomous engineering readiness
@@ -76,7 +77,7 @@ Limits to know before the experiment:
 
 ### What blocks the live experiment
 
-1. **Independent review of this build.** Codex's NO-GO stands until it reviews `c4ad0ac` or later.
+1. **Independent review of this build.** Codex's NO-GO stands until it reviews `539c8ab` or later.
    It also has to cover 1.9.0 objectives (`rvw_01M9S691NYDW8QVGBMEFD03FZQ`) and the 1.8.1 fix.
 2. **Provider terms.** The founder approved internal tests on their own Claude login
    (2026-12-13). No such decision is recorded for unattended Codex runs. The questions to both
