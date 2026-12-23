@@ -497,9 +497,20 @@ export function listTasks(ctx: Ctx, query: unknown): Task[] {
   ).map((t) => ({ ...t, verification: verificationFor(ctx, t) }));
 }
 
+/** Every task of a project as stored: `verification` is not recomputed (see getTaskRecord). */
+export const projectTasks = (ctx: Ctx, projectId: string): Task[] =>
+  docs<Task>(
+    ctx.db.all(
+      'SELECT doc FROM tasks WHERE project_id = ? ORDER BY updated_at DESC, rowid DESC',
+      projectId,
+    ),
+  );
+
 export function getTaskDetail(ctx: Ctx, id: string): TaskDetail {
   const task = getTaskRecord(ctx, id);
-  const all = listTasks(ctx, { projectId: task.projectId, limit: 500 });
+  const related = projectTasks(ctx, task.projectId);
+  const verified = (tasks: Task[]) =>
+    tasks.map((t) => ({ ...t, verification: verificationFor(ctx, t) }));
   const reviews = docs<ReviewRequest>(
     ctx.db.all('SELECT doc FROM reviews WHERE task_id = ? ORDER BY created_at', id),
   ).map((r) => ({
@@ -513,8 +524,8 @@ export function getTaskDetail(ctx: Ctx, id: string): TaskDetail {
     history: docs<TaskHistoryEntry>(
       ctx.db.all('SELECT doc FROM task_history WHERE task_id = ? ORDER BY seq', id),
     ),
-    dependencies: all.filter((t) => task.dependsOn.includes(t.id)),
-    dependents: all.filter((t) => t.dependsOn.includes(id)),
+    dependencies: verified(related.filter((t) => task.dependsOn.includes(t.id))),
+    dependents: verified(related.filter((t) => t.dependsOn.includes(id))),
     messages: listMessages(ctx, { taskId: id }),
     evidence: docs<EvidenceRef>(
       ctx.db.all('SELECT doc FROM evidence WHERE task_id = ? ORDER BY recorded_at', id),

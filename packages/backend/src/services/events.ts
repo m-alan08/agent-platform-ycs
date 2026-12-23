@@ -72,7 +72,8 @@ export function ingestEvents(ctx: Ctx, input: unknown): IngestEventsResponse {
           projectId: session.projectId,
           sessionId: session.id,
           agentId: session.agentId,
-          occurredAt: e.occurredAt,
+          // Stored in UTC: timelines sort this column as text, and clients may use any offset.
+          occurredAt: new Date(e.occurredAt).toISOString(),
           receivedAt: e.taskId ? recordedStamp(ctx, e.taskId) : iso(ctx),
           data,
           provenance: { source, reportedBy: { kind: 'agent', id: session.agentId }, via: req.via },

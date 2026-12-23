@@ -134,20 +134,24 @@ export function getMessage(ctx: Ctx, id: string): Message {
   return m;
 }
 
-/** Mark unacknowledged messages past expiresAt as expired. Lazily invoked on reads. */
+/**
+ * Mark messages past expiresAt that still need their recipient as expired. A retrieved message that
+ * asked for no acknowledgement is done and stays `delivered`. Lazily invoked on reads.
+ */
 export function expireMessages(ctx: Ctx): number {
-  const now = iso(ctx);
+  const now = ctx.now().getTime();
+  // Compared as instants, not text: the sender may write any UTC offset.
   const rows = docs<Message>(
-    ctx.db.all(
-      "SELECT doc FROM messages WHERE expires_at IS NOT NULL AND expires_at < ? AND state IN ('queued','delivered')",
-      now,
-    ),
-  );
-  for (const m of rows) {
-    m.delivery = { ...m.delivery, state: 'expired' };
-    saveMessage(ctx, m);
-    ctx.emit('message.updated', m.projectId, m.id);
-  }
+    ctx.db.all(`SELECT doc FROM messages WHERE expires_at IS NOT NULL AND ${NEEDS_ATTENTION}`),
+  ).filter((m) => Date.parse(m.expiresAt!) < now);
+  if (!rows.length) return 0;
+  ctx.db.tx(() => {
+    for (const m of rows) {
+      m.delivery = { ...m.delivery, state: 'expired' };
+      saveMessage(ctx, m);
+      ctx.emit('message.updated', m.projectId, m.id);
+    }
+  });
   return rows.length;
 }
 
@@ -285,9 +289,18 @@ export function readInbox(ctx: Ctx, query: unknown): InboxResponse {
       ? NEEDS_ATTENTION
       : "state IN ('queued','delivered','acknowledged','failed','expired')";
   const scope = projectScope(ctx.db);
+  // What a full page keeps: for `pending`, messages not retrieved yet come before retrieved ones
+  // still awaiting an acknowledgement (otherwise a page of those would hide new mail for good);
+  // for `all`, the newest. The page itself is always oldest first.
+  const keep =
+    q.include === 'pending'
+      ? "state = 'queued' DESC, created_at ASC, rowid ASC"
+      : 'created_at DESC, rowid DESC';
   const messages = docs<Message>(
     ctx.db.all(
-      `SELECT doc FROM messages WHERE recipient = ? AND ${filter} AND ${scope.sql} ORDER BY created_at ASC LIMIT ?`,
+      `SELECT doc FROM (SELECT doc, created_at, rowid AS seq FROM messages
+         WHERE recipient = ? AND ${filter} AND ${scope.sql} ORDER BY ${keep} LIMIT ?)
+       ORDER BY created_at ASC, seq ASC`,
       q.recipient,
       ...scope.params,
       q.limit,
@@ -385,7 +398,7 @@ export function listMessages(ctx: Ctx, query: unknown): Message[] {
   const scope = projectScope(ctx.db);
   where.push(scope.sql);
   params.push(...scope.params);
-  const sql = `SELECT doc FROM (SELECT doc, created_at FROM messages WHERE ${where.join(' AND ')} ORDER BY created_at DESC LIMIT ?) ORDER BY created_at ASC`;
+  const sql = `SELECT doc FROM (SELECT doc, created_at, rowid AS seq FROM messages WHERE ${where.join(' AND ')} ORDER BY created_at DESC, rowid DESC LIMIT ?) ORDER BY created_at ASC, seq ASC`;
   return docs<Message>(ctx.db.all(sql, ...params, q.limit));
 }
 
@@ -406,7 +419,7 @@ export function listConversations(ctx: Ctx, projectId?: string): ConversationSum
     );
     const last = doc<Message>(
       ctx.db.get(
-        'SELECT doc FROM messages WHERE conversation_id = ? ORDER BY created_at DESC LIMIT 1',
+        'SELECT doc FROM messages WHERE conversation_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1',
         c.id,
       ),
     );

@@ -359,8 +359,10 @@ export function computeSignals(input: CoordinationInput): CoordinationSignal[] {
   }
 
   // 6. Live agents that never loaded project context.
+  const gaps = new Set<string>(); // one signal per agent, however many sessions it has open
   for (const s of liveSessions) {
-    if (input.contextReads.has(s.agentId)) continue;
+    if (input.contextReads.has(s.agentId) || gaps.has(s.agentId)) continue;
+    gaps.add(s.agentId);
     out.push({
       id: sigId('context_gap', [s.agentId]),
       projectId,

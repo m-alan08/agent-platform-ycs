@@ -9,14 +9,14 @@ import {
   actorKey,
 } from '@ycs/protocol';
 import { computeSignals } from '@ycs/coordination';
-import { NEEDS_ATTENTION } from '@ycs/messaging';
+import { NEEDS_ATTENTION, expireMessages } from '@ycs/messaging';
 import { listDecisions, listHandoffs } from '@ycs/memory';
 import { type Ctx, docs, iso, parseActorKey, resolveProject, projectScope } from '@ycs/storage';
 import { listAgents, listSessions } from './agents';
 import { activeClaims, ownerActivity } from './claims';
 import { reviewFreshness, taskChanges } from './freshness';
 import { listEvents } from './events';
-import { listTasks } from './tasks';
+import { projectTasks, verificationFor } from './tasks';
 import { listProjects, listRepositories } from './workspace';
 
 const OPEN = new Set(['unassigned', 'assigned', 'in_progress', 'blocked', 'review_requested']);
@@ -56,6 +56,7 @@ function outdatedApprovals(ctx: Ctx, projectId: string) {
 }
 
 export function coordinationSignals(ctx: Ctx, projectId: string): CoordinationSignal[] {
+  expireMessages(ctx); // an expired request is no longer unanswered
   const reads = new Map(
     ctx.db
       .all<{ agent_id: string; at: string }>(
@@ -86,7 +87,7 @@ export function coordinationSignals(ctx: Ctx, projectId: string): CoordinationSi
         projectId,
       ),
     ),
-    tasks: listTasks(ctx, { projectId, limit: 500 }),
+    tasks: projectTasks(ctx, projectId),
     pendingMessages: docs<Message>(
       ctx.db.all(`SELECT doc FROM messages WHERE project_id = ? AND ${NEEDS_ATTENTION}`, projectId),
     ).filter(
@@ -108,14 +109,17 @@ export function coordinationSignals(ctx: Ctx, projectId: string): CoordinationSi
 
 export function projectContext(ctx: Ctx, project: string, forActor?: string): ProjectContext {
   const p = resolveProject(ctx, project);
-  const tasks = listTasks(ctx, { projectId: p.id, limit: 500 });
+  expireMessages(ctx);
+  const openTasks = projectTasks(ctx, p.id)
+    .filter((t) => OPEN.has(t.state))
+    .map((t) => ({ ...t, verification: verificationFor(ctx, t) }));
   const decisions = listDecisions(ctx, { projectId: p.id });
   const out: ProjectContext = {
     project: p,
     repositories: listRepositories(ctx, p.id),
     claims: activeClaims(ctx, p.id),
     activeAgents: listAgents(ctx, { projectId: p.id }).filter((a) => a.currentSession),
-    openTasks: tasks.filter((t) => OPEN.has(t.state)),
+    openTasks,
     decisions: decisions.filter(
       (d) => d.kind === 'architecture' || d.kind === 'implementation' || d.kind === 'convention',
     ),
@@ -140,9 +144,7 @@ export function projectContext(ctx: Ctx, project: string, forActor?: string): Pr
         actorKey(who),
       ),
     );
-    out.yourTasks = tasks.filter(
-      (t) => t.assignee && actorKey(t.assignee) === actorKey(who) && OPEN.has(t.state),
-    );
+    out.yourTasks = openTasks.filter((t) => t.assignee && actorKey(t.assignee) === actorKey(who));
     if (who.kind === 'agent') {
       ctx.db.run(
         'INSERT INTO context_reads (agent_id, project_id, at) VALUES (?, ?, ?) ON CONFLICT(agent_id, project_id) DO UPDATE SET at = excluded.at',
@@ -161,6 +163,7 @@ export function overview(
   dataMode: 'live' | 'demo',
   filter: { projectId?: string; provider?: string; developerId?: string },
 ): Overview {
+  expireMessages(ctx);
   const projects = listProjects(ctx);
   const scoped = filter.projectId ? projects.filter((p) => p.id === filter.projectId) : projects;
   let agents = listAgents(ctx, {
@@ -169,18 +172,21 @@ export function overview(
   });
   if (filter.developerId) agents = agents.filter((a) => a.agent.developerId === filter.developerId);
   const agentIds = new Set(agents.map((a) => a.agent.id));
-  const tasks = scoped.flatMap((p) => listTasks(ctx, { projectId: p.id, limit: 500 }));
+  const tasks = scoped.flatMap((p) => projectTasks(ctx, p.id));
   const signals = scoped.flatMap((p) => coordinationSignals(ctx, p.id));
   const recentEvents = listEvents(ctx, {
     ...(filter.projectId ? { projectId: filter.projectId } : {}),
     limit: 60,
   }).filter((e) => !(filter.provider || filter.developerId) || agentIds.has(e.agentId));
   const projectIds = new Set(scoped.map((p) => p.id));
+  // Narrowed to the project before LIMIT: a busy project must not hide a quiet one's messages.
   const scope = projectScope(ctx.db);
   const recentMessages = docs<Message>(
     ctx.db.all(
-      `SELECT doc FROM messages WHERE ${scope.sql} ORDER BY created_at DESC LIMIT 30`,
+      `SELECT doc FROM messages WHERE ${scope.sql} ${filter.projectId ? 'AND project_id = ?' : ''}
+       ORDER BY created_at DESC, rowid DESC LIMIT 30`,
       ...scope.params,
+      ...(filter.projectId ? [filter.projectId] : []),
     ),
   ).filter((m) => projectIds.has(m.projectId));
   const pending = ctx.db

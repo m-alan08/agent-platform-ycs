@@ -322,15 +322,20 @@ export function listSessions(ctx: Ctx, query: unknown): AgentSession[] {
   ).map((s) => withConnection(ctx, s));
 }
 
+const CONNECTION_RANK = { online: 0, stale: 1, offline: 2, ended: 3 } as const;
+
 export function summarizeAgent(ctx: Ctx, agent: Agent, projectId?: string): AgentSummary {
   const developer = doc<Developer>(
     ctx.db.get('SELECT doc FROM developers WHERE id = ?', agent.developerId),
   )!;
-  const sessions = listSessions(ctx, {
-    agentId: agent.id,
-    ...(projectId ? { projectId } : {}),
-  }).slice(0, 10);
-  const currentSession = sessions.find((s) => !s.endedAt) ?? null;
+  const all = listSessions(ctx, { agentId: agent.id, ...(projectId ? { projectId } : {}) });
+  const sessions = all.slice(0, 10);
+  // The best-connected open session, then the newest: one that crashed without ending must not
+  // make an agent look offline while an older session is still working.
+  const currentSession =
+    all
+      .filter((s) => !s.endedAt)
+      .sort((a, b) => CONNECTION_RANK[a.connection] - CONNECTION_RANK[b.connection])[0] ?? null;
   const actor = { kind: 'agent', id: agent.id } as const;
   // Everything below is derived from the agent's records, which can span projects.
   const scope = projectScope(ctx.db);
@@ -405,13 +410,12 @@ export function listAgents(
     );
     agents = agents.filter((a) => inProject.has(a.id));
   }
-  const rank = { online: 0, stale: 1, offline: 2, ended: 3 } as const;
   return agents
     .map((a) => summarizeAgent(ctx, a, filter.projectId))
     .sort(
       (a, b) =>
-        rank[a.currentSession?.connection ?? 'ended'] -
-          rank[b.currentSession?.connection ?? 'ended'] ||
+        CONNECTION_RANK[a.currentSession?.connection ?? 'ended'] -
+          CONNECTION_RANK[b.currentSession?.connection ?? 'ended'] ||
         a.agent.displayName.localeCompare(b.agent.displayName),
     );
 }
