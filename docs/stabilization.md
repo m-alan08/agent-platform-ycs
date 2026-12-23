@@ -1,7 +1,7 @@
 # Stabilization log and merge plan
 
 Branch `integration/stabilize`, from `feat/autonomy-hardening` (`0eb7799`). Started 2026-12-22,
-updated 2026-12-23. Local only: nothing here is pushed or merged into `main`.
+updated 2026-12-23. Open as a pull request into `main`; not merged.
 
 Labels: **independent** = checked by Codex in its own checkout, reported on the coordination issue;
 **author** = run by Claude Code, which wrote most of the code; **simulated** = scripted
@@ -83,8 +83,8 @@ no model), then `live`. The preflight passes on this machine at `d512b3b`.
 
 ## Merge plan
 
-1. Push `integration/stabilize` and open one draft PR into `main`. It replaces PRs 2 and 3, whose
-   commits it contains. **Needs the owner's approval.**
+1. Open one PR from `integration/stabilize` into `main`. It replaces PRs 2 and 3, whose commits it
+   contains. Approved by the owner on 2026-12-23.
 2. Codex reviews that exact head. Fixes go on the same branch, then the checks above run again.
 3. CI passes on the PR.
 4. The owner approves, and the PR is merged with a **merge commit** (not squashed or rebased), so
@@ -99,7 +99,6 @@ run the previous build.
 
 ## Decisions for the owner
 
-1. Push the branch and open the draft PR (step 1).
-2. After Codex's approval: merge into `main` (step 4) and upgrade the backend (step 6).
-3. Whether unattended Codex runs on your own login are acceptable for an internal test.
-4. After all of these: authorize the live experiment.
+1. After Codex's approval: merge into `main` (step 4) and upgrade the backend (step 6).
+2. Whether unattended Codex runs on your own login are acceptable for an internal test.
+3. After all of these: authorize the live experiment.
