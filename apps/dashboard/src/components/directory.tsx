@@ -132,7 +132,7 @@ export function Actor({
         </span>
       ) : null}
       <span className="truncate font-medium">{e.name}</span>
-      {e.kind === 'human' && <span className="text-2xs text-faint">human</span>}
+      {e.kind === 'human' && <span className="sr-only">(person)</span>}
       <OriginBadge origin={e.origin} />
     </span>
   );

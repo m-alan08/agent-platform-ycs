@@ -77,7 +77,8 @@ try {
     taskId: await task('Approve me'),
     agent: managed,
   });
-  // C: claimed by a worker (the only queued run at that point), then paused on a usage limit.
+  // C: claimed by a worker (the only queued run at that point), then paused until somebody
+  // signs in again (at a usage limit the work would go to the other agent instead).
   const c0 = await call<Run>('POST', '/runs', {
     as: human,
     taskId: await task('Resume me'),
@@ -95,9 +96,8 @@ try {
     as: managed,
     leaseToken: c.lease!.token,
     outcome: 'failed',
-    errorKind: 'usage_limit',
-    message: 'usage limit reached; resets in 5h',
-    retryAfterSeconds: 18000,
+    errorKind: 'auth',
+    message: 'the provider asks to sign in again',
   });
   // B: requested by the owner → queued (nothing claims it).
   const b = await call<Run>('POST', '/runs', {
@@ -146,9 +146,11 @@ try {
 
   await card(a.id, 'Approve run').click({ timeout: 15000 });
   check((await waitStatus(a.id, 'queued')) === 'queued', 'Approve run: awaiting_approval → queued');
+  await page.getByText('Resume me').first().click({ timeout: 15000 });
   await card(c.id, 'Resume').click({ timeout: 15000 });
   const cAfter = await waitStatus(c.id, 'queued');
   check(cAfter === 'queued', `Resume: paused → queued (${cAfter})`);
+  await page.getByText('Cancel me').first().click({ timeout: 15000 });
   await card(b.id, 'Cancel run').click({ timeout: 15000 });
   const bAfter = await waitStatus(b.id, 'cancelled');
   check(bAfter === 'cancelled', `Cancel run: queued → ${bAfter}`);

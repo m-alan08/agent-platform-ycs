@@ -7,6 +7,7 @@ import { CriteriaInput, criteriaProblems } from '@/components/criteria';
 import { useDirectory } from '@/components/directory';
 import { Button, Input, Select, Textarea } from '@/components/ui';
 import { api } from '@/lib/api';
+import { cx } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 
 export function NewTask({
@@ -55,7 +56,7 @@ export function NewTask({
         }
       }}
     >
-      <div className="grid gap-2.5 sm:grid-cols-[1fr_240px]">
+      <div className={cx('grid gap-2.5', !lockAssignee && 'sm:grid-cols-[1fr_200px]')}>
         <Input
           aria-label="Task title"
           placeholder="Task title"
@@ -63,44 +64,49 @@ export function NewTask({
           onChange={(e) => setTitle(e.target.value)}
           required
         />
-        <Select
-          aria-label="Assignee"
-          disabled={lockAssignee}
-          value={assignee}
-          onChange={(e) => setAssignee(e.target.value)}
-        >
-          <option value="">Unassigned</option>
-          {dir.agents.map((a) => (
-            <option key={a.agent.id} value={`agent:${a.agent.id}`}>
-              {a.agent.displayName}
-            </option>
-          ))}
-          {dir.developers.map((d) => (
-            <option key={d.id} value={`human:${d.id}`}>
-              {d.displayName} (human)
-            </option>
-          ))}
-        </Select>
+        {!lockAssignee && (
+          <Select
+            aria-label="Assignee"
+            value={assignee}
+            onChange={(e) => setAssignee(e.target.value)}
+          >
+            <option value="">Unassigned</option>
+            {dir.agents.map((a) => (
+              <option key={a.agent.id} value={`agent:${a.agent.id}`}>
+                {a.agent.displayName}
+              </option>
+            ))}
+            {dir.developers.map((d) => (
+              <option key={d.id} value={`human:${d.id}`}>
+                {d.displayName}
+              </option>
+            ))}
+          </Select>
+        )}
       </div>
-      <Textarea
-        aria-label="Description"
-        placeholder="Description"
-        value={desc}
-        onChange={(e) => setDesc(e.target.value)}
-      />
-      <CriteriaInput value={criteria} onChange={setCriteria} id="new-task-criteria" />
+      <details className="text-xs">
+        <summary className="w-fit cursor-pointer text-muted hover:text-fg">Details</summary>
+        <div className="mt-2 space-y-2.5">
+          <Textarea
+            aria-label="Description"
+            placeholder="Description"
+            value={desc}
+            onChange={(e) => setDesc(e.target.value)}
+          />
+          <CriteriaInput value={criteria} onChange={setCriteria} id="new-task-criteria" />
+        </div>
+      </details>
       {error && (
         <p role="alert" className="text-xs text-bad">
           {error}
         </p>
       )}
       <div className="flex items-center gap-3">
-        <p className="flex-1 text-2xs text-faint">
-          Assigning sends a delegation message. It is a request, not permission for privileged
-          actions.
+        <p className="flex-1 text-xs text-faint">
+          {assignee && 'This asks for the work. It does not allow risky actions.'}
         </p>
         <Button type="submit" variant="primary" disabled={!title || !!criteriaProblems(parsed)}>
-          Create task
+          Create
         </Button>
       </div>
     </form>

@@ -5,7 +5,7 @@ import { YcsApiError } from '@ycs/client';
 import Link from 'next/link';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { foundersSee, OrganizationSwitcher } from '@/components/organizations';
-import { Button, ErrorNote, PageHeader, Panel, Section } from '@/components/ui';
+import { Button, ErrorNote, Fold, List, PageHeader, Section } from '@/components/ui';
 import { api, loadConnection, setConnection } from '@/lib/api';
 import { APP_NAME, type Guide, guides, isLocalOnly } from '@/lib/apps';
 import { relTime } from '@/lib/format';
@@ -29,11 +29,18 @@ export default function ConnectPage() {
       <ErrorNote error={health.error} />
       <div className="mx-auto max-w-xl space-y-8 p-6 max-sm:px-4">
         {!health.data ? null : !mcpUrl ? (
-          <Centered title="Not set up on this server">
-            <Link href="/settings" className="text-xs underline">
-              Use another server
-            </Link>
-          </Centered>
+          <>
+            <Centered title="Not set up on this server">
+              <Link href="/settings" className="text-xs underline">
+                Use another server
+              </Link>
+            </Centered>
+            <Fold title="Connect from the command line">
+              <pre className="font-mono text-xs break-words whitespace-pre-wrap">
+                {`pnpm ycs register --provider claude-code --key claude-code:<you>:<folder> --name "Claude Code" --dev <you> --project <project>`}
+              </pre>
+            </Fold>
+          </>
         ) : signIn.busy ? (
           <p role="status" className="py-16 text-center text-[13px] text-muted">
             Signing you in…
@@ -151,11 +158,6 @@ function Row({
     </li>
   );
 }
-const List = ({ children }: { children: ReactNode }) => (
-  <Panel className="text-[13px]">
-    <ul className="divide-y divide-line">{children}</ul>
-  </Panel>
-);
 
 function Ais({ url }: { url: string }) {
   const { me, developers } = useIdentity();

@@ -10,13 +10,14 @@ import { NewTask } from '@/components/new-task';
 import { ConnectionBadge, ProvenanceBadge, TaskStateBadge } from '@/components/status';
 import {
   Badge,
+  Button,
   Empty,
   ErrorNote,
+  Fold,
   KV,
   Mono,
   PageHeader,
   Panel,
-  Section,
   Tabs,
 } from '@/components/ui';
 import { api } from '@/lib/api';
@@ -48,7 +49,6 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
   const myReviews = (reviews.data ?? []).filter(mine);
   const myHandoffs = (handoffs.data ?? []).filter((h) => h.from.id === id || h.to?.id === id);
   const myEvidence = (evidence.data ?? []).filter((e) => e.provenance.reportedBy.id === id);
-  const testEvents = (events.data ?? []).filter((e) => e.data.type === 'test_run');
   type Item =
     | { t: 'event'; at: string; key: string; e: ActivityEvent }
     | { t: 'message'; at: string; key: string; m: Message }
@@ -63,149 +63,86 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
     ),
   ].sort((x, y) => (x.at < y.at ? 1 : x.at > y.at ? -1 : 0));
 
+  // Only tabs with something in them, besides the three everybody needs.
+  const extra = [
+    { id: 'reviews' as const, label: 'Reviews', count: myReviews.length },
+    { id: 'handoffs' as const, label: 'Handoffs', count: myHandoffs.length },
+    { id: 'evidence' as const, label: 'Evidence', count: myEvidence.length },
+  ].filter((t) => t.count > 0);
+
   return (
     <>
       <PageHeader
         title={a ? a.agent.displayName : 'Agent'}
-        description={
-          a
-            ? `${providerLabel[a.agent.provider]} · ${a.developer.displayName} · ${a.agent.agentKey}`
-            : undefined
-        }
         actions={
-          <Link
-            href={`/messages?to=agent:${id}`}
-            className="inline-flex h-8 items-center rounded-md border border-line-strong bg-panel px-3 text-[13px] font-medium hover:bg-raised"
-          >
+          <Button size="sm" variant="primary" onClick={() => setTab('messages')}>
             Message
-          </Link>
+          </Button>
         }
       />
       <ErrorNote error={agent.error} />
       {a && (
-        <div className="grid gap-6 p-6 xl:grid-cols-[320px_minmax(0,1fr)]">
-          <div className="space-y-6">
-            <Panel className="p-4">
-              <div className="mb-3 flex items-center gap-3">
-                <ProviderMark provider={a.agent.provider} size="md" />
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 font-medium">
-                    {a.agent.displayName} <OriginBadge origin={a.agent.origin} />
-                  </div>
-                  <ConnectionBadge state={a.connection} />
-                </div>
+        <div className="mx-auto max-w-3xl space-y-6 p-6 max-sm:px-4">
+          <div className="flex items-center gap-3">
+            <ProviderMark provider={a.agent.provider} size="md" />
+            <div className="min-w-0 flex-1 text-[13px]">
+              <div className="flex items-center gap-1.5">
+                {a.developer.displayName} <OriginBadge origin={a.agent.origin} />
               </div>
-              <dl className="divide-y divide-line">
-                <KV k="Provider">{providerLabel[a.agent.provider]}</KV>
-                <KV k="Developer">{a.developer.displayName}</KV>
-                {a.restricted ? (
-                  <KV k="Status">
-                    Not visible to you: only its developer, their manager and owners see its work
-                  </KV>
-                ) : (
-                  <>
-                    <KV k="Session">
-                      {s ? (
-                        <Mono title={s.id}>{s.id}</Mono>
-                      ) : (
-                        <span className="text-faint">none active</span>
-                      )}
-                    </KV>
-                    <KV k="Status">
-                      {s ? `${s.reportedStatus}${s.statusNote ? ` — ${s.statusNote}` : ''}` : '—'}
-                    </KV>
-                    <KV k="Current task">
-                      {s?.currentTaskId ? (
-                        <Link href={`/tasks?id=${s.currentTaskId}`}>
-                          <Mono>{s.currentTaskId}</Mono>
-                        </Link>
-                      ) : (
-                        '—'
-                      )}
-                    </KV>
-                    <KV k="Branch">
-                      <Mono>{s?.branch ?? '—'}</Mono>
-                    </KV>
-                    <KV k="Worktree">
-                      <Mono>{s?.worktree ?? '—'}</Mono>
-                    </KV>
-                    <KV k="Machine">{a.agent.machine ?? '—'}</KV>
-                    <KV k="Heartbeat">{relTime(s?.lastHeartbeatAt)}</KV>
-                    <KV k="Started">{relTime(s?.startedAt)}</KV>
-                    <KV k="Pending inbox">
-                      {a.pendingInbox ? (
-                        <Badge tone="warn">{a.pendingInbox} unacknowledged</Badge>
-                      ) : (
-                        '0'
-                      )}
-                    </KV>
-                  </>
-                )}
-                <KV k="Capabilities">{a.agent.capabilities.join(', ') || '—'}</KV>
-              </dl>
-            </Panel>
-            {!a.restricted && (
-              <Section title="Files touched" count={a.recentFiles.length}>
-                <Panel className="px-3 py-2">
-                  {a.recentFiles.length ? (
-                    <ul className="space-y-1">
-                      {a.recentFiles.map((f) => (
-                        <li key={f}>
-                          <Mono>{f}</Mono>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <p className="py-2 text-xs text-muted">
-                      No file activity reported. File activity requires a collector (Codex C2) or
-                      explicit events.
-                    </p>
-                  )}
-                </Panel>
-              </Section>
-            )}
-            <Section title="Test outcomes" count={testEvents.length}>
-              <Panel>
-                {testEvents.length ? (
-                  <ul className="divide-y divide-line">
-                    {testEvents.slice(0, 8).map((e) => (
-                      <EventRow key={e.id} e={e} showAgent={false} />
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="px-3 py-3 text-xs text-muted">No executed tests recorded.</p>
-                )}
-              </Panel>
-            </Section>
-            {!a.restricted && (
-              <Section title="Sessions" count={a.sessions.length}>
-                <Panel>
-                  <ul className="divide-y divide-line">
-                    {a.sessions.map((x) => (
-                      <li key={x.id} className="flex items-center gap-2 px-3 py-2 text-xs">
-                        <ConnectionBadge state={x.connection} />
-                        <Mono className="truncate">{x.branch ?? '—'}</Mono>
-                        <span className="flex-1" />
-                        <span className="text-faint">{relTime(x.startedAt)}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </Panel>
-              </Section>
-            )}
+              <div className="truncate text-xs text-muted">
+                {a.restricted
+                  ? 'Only its owner, their manager and founders see its work.'
+                  : (s?.statusNote ?? providerLabel[a.agent.provider])}
+              </div>
+            </div>
+            <ConnectionBadge state={a.connection} />
           </div>
+          {!a.restricted && (
+            <Fold title="Details">
+              <dl className="-my-1.5">
+                <KV k="Task">
+                  {s?.currentTaskId ? (
+                    <Link href={`/tasks?id=${s.currentTaskId}`} className="underline">
+                      {tasks.data?.find((t) => t.id === s.currentTaskId)?.title ?? 'Open'}
+                    </Link>
+                  ) : (
+                    'None'
+                  )}
+                </KV>
+                {s?.branch && (
+                  <KV k="Branch">
+                    <Mono>{s.branch}</Mono>
+                  </KV>
+                )}
+                {s?.worktree && <KV k="Folder">{s.worktree}</KV>}
+                {a.agent.machine && <KV k="Computer">{a.agent.machine}</KV>}
+                {s?.lastHeartbeatAt && <KV k="Last seen">{relTime(s.lastHeartbeatAt)}</KV>}
+                {a.pendingInbox > 0 && <KV k="Unread">{a.pendingInbox} messages</KV>}
+                {a.recentFiles.length > 0 && (
+                  <KV k="Files">
+                    {a.recentFiles.map((f) => (
+                      <Mono key={f} className="block truncate">
+                        {f}
+                      </Mono>
+                    ))}
+                  </KV>
+                )}
+                <KV k="ID">
+                  <Mono>{a.agent.agentKey}</Mono>
+                </KV>
+              </dl>
+            </Fold>
+          )}
 
           <Panel className="min-w-0 overflow-hidden">
             <Tabs
               value={tab}
               onChange={setTab}
               tabs={[
-                { id: 'timeline', label: 'Timeline', count: timeline.length },
-                { id: 'messages', label: 'Messages', count: messages.data?.length },
-                { id: 'tasks', label: 'Tasks', count: tasks.data?.length },
-                { id: 'evidence', label: 'Evidence', count: myEvidence.length },
-                { id: 'handoffs', label: 'Handoffs', count: myHandoffs.length },
-                { id: 'reviews', label: 'Reviews', count: myReviews.length },
+                { id: 'timeline', label: 'Activity' },
+                { id: 'messages', label: 'Messages' },
+                { id: 'tasks', label: 'Tasks' },
+                ...extra,
               ]}
             />
             {tab === 'timeline' &&
@@ -251,7 +188,7 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
                   )}
                 </ul>
               ) : (
-                <Empty title="No activity" />
+                <Empty title="No activity yet" />
               ))}
             {tab === 'messages' && s && (
               <div className="border-b border-line">
@@ -263,12 +200,7 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
                 />
               </div>
             )}
-            {tab === 'messages' && (
-              <MessageThread
-                messages={messages.data ?? []}
-                emptyText="No messages sent or received by this agent."
-              />
-            )}
+            {tab === 'messages' && <MessageThread messages={messages.data ?? []} />}
             {tab === 'tasks' && s && (
               <NewTask
                 projectId={s.projectId}
@@ -294,7 +226,7 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
                   ))}
                 </ul>
               ) : (
-                <Empty title="No assigned tasks" />
+                <Empty title="No tasks yet" />
               ))}
             {tab === 'evidence' &&
               (myEvidence.length ? (

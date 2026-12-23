@@ -15,4 +15,7 @@ lists: very little text, and clear at first sight.
 
 Before adding text or a control, try removing one. Look at the result at 360 px and 1280 px.
 
+Reuse `List`, `Fold` and `Menu` from `apps/dashboard/src/components/ui.tsx`: a list, details that open,
+and choices few people need.
+
 Example: the dashboard's Connect page (`apps/dashboard/src/app/connect/page.tsx`).

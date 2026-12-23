@@ -1,7 +1,8 @@
 'use client';
 
-import type { ActorRef, TaskState } from '@ycs/protocol';
+import type { ActorRef, Task, TaskState } from '@ycs/protocol';
 import { TASK_TRANSITIONS, isVerifiable } from '@ycs/protocol';
+import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useState } from 'react';
 import { EventRow } from '@/components/activity';
@@ -10,6 +11,7 @@ import { Actor, useDirectory } from '@/components/directory';
 import { MessageThread } from '@/components/messages';
 import { NewTask } from '@/components/new-task';
 import {
+  KindBadge,
   RequestImplementation,
   RequestReview,
   RunControls,
@@ -17,14 +19,17 @@ import {
   SendBack,
   Workflow,
   runTone,
+  useManagedAgents,
 } from '@/components/runs';
-import { ProvenanceBadge, TaskStateBadge, VerificationLadder } from '@/components/status';
+import { ProvenanceBadge, VerificationLadder } from '@/components/status';
 import {
   Badge,
   Button,
   Empty,
   ErrorNote,
+  Fold,
   Label,
+  List,
   Mono,
   PageHeader,
   Panel,
@@ -43,13 +48,12 @@ const ORDER: TaskState[] = [
   'assigned',
   'unassigned',
   'completed',
-  'verified',
-  'cancelled',
 ];
 
 function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
   const { me } = useIdentity();
   const dir = useDirectory();
+  const canRun = useManagedAgents().length > 0;
   const detail = useResource(`task:${id}`, () => api.getTask(id));
   const claimPaths = detail.data?.claim?.paths.join(',') ?? '';
   // Open tasks that overlap this one's declared scope or look similar by title.
@@ -84,231 +88,106 @@ function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
       setError((e as Error).message);
     }
   };
+  const overlaps = (related.data ?? []).filter((r) => r.overlapPaths.length > 0);
+  const similar = (related.data ?? []).filter((r) => r.overlapPaths.length === 0);
+  const needsApproval = !t.verification.humanApproved || t.verification.approvalOutdated;
+  const toCheck = t.state === 'completed' || t.state === 'review_requested';
   return (
-    <div className="space-y-5 p-5">
+    <div className="space-y-4 p-5">
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <TaskStateBadge state={t.state} />
-            <Mono>{t.id}</Mono>
-          </div>
-          <h2 className="mt-1.5 text-[15px] font-semibold">{t.title}</h2>
+          <h2 className="text-[15px] font-semibold break-words">{t.title}</h2>
           <p className="mt-1 text-xs text-muted">
-            Created by <Actor actor={t.createdBy} /> · updated {relTime(t.updatedAt)}
+            <Actor actor={t.createdBy} /> · {relTime(t.updatedAt)}
           </p>
         </div>
         <Button size="sm" variant="ghost" onClick={onClose} aria-label="Close details">
           ✕
         </Button>
       </div>
-      {t.description && (
-        <p className="text-[13px] leading-relaxed whitespace-pre-wrap text-fg/90">
-          {t.description}
-        </p>
-      )}
-      <div>
-        <Label>Acceptance criteria</Label>
-        <AcceptanceCriteria task={t} />
-      </div>
-      {t.blockedReason && (
-        <p className="rounded border border-bad/30 bg-bad/5 px-3 py-2 text-xs text-bad">
-          Blocked: {t.blockedReason}
-        </p>
-      )}
-
       <div className="grid gap-3 sm:grid-cols-2">
-        <div>
-          <Label>Assignee</Label>
-          <Select
-            value={t.assignee ? `${t.assignee.kind}:${t.assignee.id}` : ''}
-            disabled={!as}
-            onChange={(e) => {
-              const [k, aid] = e.target.value.split(':');
-              void act(() =>
-                api.assignTask(t.id, {
-                  as: as!,
-                  assignee: e.target.value ? ({ kind: k, id: aid } as ActorRef) : null,
-                  via: 'dashboard',
-                }),
-              );
-            }}
-          >
-            <option value="">Unassigned</option>
-            {dir.agents.map((a) => (
-              <option key={a.agent.id} value={`agent:${a.agent.id}`}>
-                {a.agent.displayName}
-              </option>
-            ))}
-            {dir.developers.map((x) => (
-              <option key={x.id} value={`human:${x.id}`}>
-                {x.displayName} (human)
-              </option>
-            ))}
-          </Select>
-        </div>
-        <div>
-          <Label>Move to</Label>
-          <Select
-            value=""
-            disabled={!as}
-            onChange={(e) =>
-              e.target.value &&
-              void act(() =>
-                api.updateTask(t.id, {
-                  as: as!,
-                  state: e.target.value as TaskState,
-                  via: 'dashboard',
-                }),
-              )
-            }
-          >
-            <option value="">Change state…</option>
-            {TASK_TRANSITIONS[t.state].map((s) => (
-              <option
-                key={s}
-                value={s}
-                disabled={s === 'verified' && !isVerifiable(t.verification)}
-              >
-                {humanize(s)}
-                {s === 'verified' && !isVerifiable(t.verification)
-                  ? ' (needs your current approval)'
-                  : ''}
-              </option>
-            ))}
-          </Select>
-        </div>
+        <Select
+          aria-label="Assigned to"
+          value={t.assignee ? `${t.assignee.kind}:${t.assignee.id}` : ''}
+          disabled={!as}
+          onChange={(e) => {
+            const [k, aid] = e.target.value.split(':');
+            void act(() =>
+              api.assignTask(t.id, {
+                as: as!,
+                assignee: e.target.value ? ({ kind: k, id: aid } as ActorRef) : null,
+                via: 'dashboard',
+              }),
+            );
+          }}
+        >
+          <option value="">Unassigned</option>
+          {dir.agents.map((a) => (
+            <option key={a.agent.id} value={`agent:${a.agent.id}`}>
+              {a.agent.displayName}
+            </option>
+          ))}
+          {dir.developers.map((x) => (
+            <option key={x.id} value={`human:${x.id}`}>
+              {x.displayName}
+            </option>
+          ))}
+        </Select>
+        <Select
+          aria-label="State"
+          value=""
+          disabled={!as}
+          onChange={(e) =>
+            e.target.value &&
+            void act(() =>
+              api.updateTask(t.id, {
+                as: as!,
+                state: e.target.value as TaskState,
+                via: 'dashboard',
+              }),
+            )
+          }
+        >
+          <option value="">{humanize(t.state)}</option>
+          {TASK_TRANSITIONS[t.state].map((s) => (
+            <option key={s} value={s} disabled={s === 'verified' && !isVerifiable(t.verification)}>
+              {humanize(s)}
+              {s === 'verified' && !isVerifiable(t.verification) ? ' (approve first)' : ''}
+            </option>
+          ))}
+        </Select>
       </div>
       {error && (
         <p role="alert" className="text-xs text-bad">
           {error}
         </p>
       )}
+      {t.blockedReason && <p className="text-[13px] text-bad">Blocked: {t.blockedReason}</p>}
+      {overlaps.map((r) => (
+        <p key={r.task.id} className="text-[13px] text-warn">
+          May overlap with{' '}
+          <Link href={`/tasks?id=${r.task.id}`} className="underline">
+            {r.task.title}
+          </Link>
+          : {r.overlapPaths.slice(0, 6).join(', ')}
+        </p>
+      ))}
+      {t.description && (
+        <p className="text-[13px] leading-relaxed break-words whitespace-pre-wrap">
+          {t.description}
+        </p>
+      )}
+      <div>
+        <Label>Done when</Label>
+        <AcceptanceCriteria task={t} />
+      </div>
 
-      <Section title="Ownership and scope">
-        <Panel className="space-y-1.5 px-3 py-2.5 text-[13px]">
-          <div className="flex items-center gap-2">
-            <span className="w-24 text-2xs text-faint">Owner</span>
-            {t.assignee ? (
-              <Actor actor={t.assignee} />
-            ) : (
-              <span className="text-muted">Unassigned</span>
-            )}
-          </div>
-          {d.claim ? (
-            <>
-              <div className="flex items-start gap-2">
-                <span className="w-24 shrink-0 text-2xs text-faint">Declared intent</span>
-                <span>{d.claim.intent}</span>
-              </div>
-              <div className="flex items-start gap-2">
-                <span className="w-24 shrink-0 text-2xs text-faint">Claimed paths</span>
-                <span className="flex flex-wrap gap-1">
-                  {d.claim.paths.map((p) => (
-                    <Mono key={p}>{p}</Mono>
-                  ))}
-                </span>
-              </div>
-              <p className="text-2xs text-faint">
-                Claimed {relTime(d.claim.createdAt)}. A claim makes overlap visible early; it does
-                not lock files or block anyone.
-              </p>
-            </>
-          ) : (
-            <p className="text-xs text-muted">
-              No declared scope.{' '}
-              {t.state === 'in_progress'
-                ? 'Work has started without one: '
-                : 'The owner can declare it with '}
-              <Mono>ycs task claim {t.id.slice(-6)}… --intent … --paths …</Mono>
-            </p>
-          )}
-        </Panel>
-        {(related.data ?? []).length > 0 && (
-          <Panel className="mt-2">
-            <div className="border-b border-line px-3 py-1.5 text-2xs font-medium text-faint uppercase">
-              Related open work
-            </div>
-            <ul className="divide-y divide-line">
-              {related.data!.map((r) => (
-                <li key={r.task.id} className="px-3 py-2 text-[13px]">
-                  <div className="flex items-center gap-2">
-                    {r.reasons.includes('scope_overlap') ? (
-                      <Badge
-                        tone="warn"
-                        title="Declared scopes intersect. Nothing has collided yet."
-                      >
-                        Potential overlap
-                      </Badge>
-                    ) : (
-                      <Badge title="Shares distinctive title terms">Similar</Badge>
-                    )}
-                    <TaskStateBadge state={r.task.state} />
-                    <span className="flex-1 truncate">{r.task.title}</span>
-                    {r.owner && <Actor actor={r.owner} />}
-                  </div>
-                  {r.overlapPaths.length > 0 && (
-                    <div className="mt-1 text-xs text-muted">
-                      Overlapping paths: {r.overlapPaths.slice(0, 6).join(', ')}
-                    </div>
-                  )}
-                  {r.claim && (
-                    <div className="mt-0.5 text-xs text-muted">Their intent: {r.claim.intent}</div>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </Panel>
-        )}
-      </Section>
-
-      <Section title="Managed runs" count={taskRuns.length}>
-        <div className="space-y-2">
-          {taskRuns.map((r) => (
-            <Panel key={r.id} className="p-3">
-              <div className="flex flex-wrap items-center gap-2 text-[13px]">
-                <Badge tone={runTone[r.status]}>{humanize(r.status)}</Badge>
-                {r.result?.provider && (
-                  <Badge tone={r.result.provider === 'simulated' ? 'warn' : 'neutral'}>
-                    {r.result.provider === 'simulated' ? 'simulated provider' : r.result.provider}
-                  </Badge>
-                )}
-                <Actor actor={r.agent} />
-                <span className="flex-1" />
-                <Mono>{r.id}</Mono>
-              </div>
-              {r.result?.output && (
-                <p className="mt-2 text-xs text-muted">
-                  <Badge tone="warn">Agent assertion</Badge> {humanize(r.result.output.outcome)} —{' '}
-                  {r.result.output.summary}
-                </p>
-              )}
-              {r.lastError && r.status !== 'succeeded' && (
-                <p className="mt-2 text-xs text-bad">
-                  {humanize(r.lastError.kind)}: {r.lastError.message}
-                </p>
-              )}
-              <RunWorkspaceView run={r} />
-              {r.status === 'succeeded' && <RequestReview run={r} task={t} />}
-              <RunControls run={r} onError={setRunError} />
-            </Panel>
-          ))}
-          <ErrorNote error={runError} />
-          <RequestImplementation task={t} claimPaths={d.claim?.paths ?? []} />
-        </div>
-      </Section>
-
-      <Section title="Verification">
-        <Panel className="px-3">
+      <Fold title="Checks" open={toCheck}>
+        <div className="-mt-2 space-y-3">
           <VerificationLadder v={t.verification} />
-        </Panel>
-        <div className="mt-2 flex items-center gap-2">
-          <p className="flex-1 text-2xs text-faint">
-            Verified requires your approval of the current implementation. Reviews and observed
-            tests inform it; they never replace it.
-          </p>
-          {as && (!t.verification.humanApproved || t.verification.approvalOutdated) && (
+          {as && needsApproval && (
             <Button
-              size="sm"
+              variant={toCheck ? 'primary' : 'outline'}
               onClick={() =>
                 act(() =>
                   api.approve({
@@ -321,146 +200,180 @@ function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
                 )
               }
             >
-              Approve
-              {t.verification.latestCommit
-                ? ` ${t.verification.latestCommit.slice(0, 10)}`
-                : ''} as {me!.displayName}
+              Approve {t.verification.latestCommit?.slice(0, 10)}
             </Button>
           )}
+          <SendBack task={t} />
         </div>
-        <SendBack task={t} />
-      </Section>
+      </Fold>
 
-      {(d.dependencies.length > 0 || d.dependents.length > 0) && (
-        <Section title="Dependencies">
-          <Panel>
-            <ul className="divide-y divide-line">
-              {d.dependencies.map((x) => (
-                <li key={x.id} className="flex items-center gap-2 px-3 py-2 text-[13px]">
-                  <span className="text-2xs text-faint w-16">waits on</span>
-                  <TaskStateBadge state={x.state} />
-                  <span className="truncate">{x.title}</span>
-                </li>
-              ))}
-              {d.dependents.map((x) => (
-                <li key={x.id} className="flex items-center gap-2 px-3 py-2 text-[13px]">
-                  <span className="text-2xs text-faint w-16">blocks</span>
-                  <TaskStateBadge state={x.state} />
-                  <span className="truncate">{x.title}</span>
-                </li>
-              ))}
-            </ul>
-          </Panel>
-        </Section>
+      {(taskRuns.length > 0 || canRun) && (
+        <Fold
+          title="Runs"
+          count={taskRuns.length}
+          open={taskRuns.some((r) => r.status === 'awaiting_approval' || r.status === 'paused')}
+        >
+          <div className="space-y-5">
+            {taskRuns.map((r) => (
+              <div key={r.id} className="space-y-3 border-b border-line pb-5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Actor actor={r.agent} />
+                  <Badge tone={runTone[r.status]}>{humanize(r.status)}</Badge>
+                  {r.result?.provider === 'simulated' && <Badge tone="warn">simulated</Badge>}
+                </div>
+                {r.lastError && r.status !== 'succeeded' && (
+                  <p className="text-xs text-bad">{r.lastError.message}</p>
+                )}
+                {r.result?.output && (
+                  <p>
+                    <KindBadge kind="agent" /> {r.result.output.summary}
+                  </p>
+                )}
+                <RunWorkspaceView run={r} />
+                {r.status === 'succeeded' && <RequestReview run={r} task={t} />}
+                <RunControls run={r} onError={setRunError} />
+              </div>
+            ))}
+            <ErrorNote error={runError} />
+            <RequestImplementation task={t} claimPaths={d.claim?.paths ?? []} />
+          </div>
+        </Fold>
       )}
 
-      <Section title="Evidence" count={d.evidence.length + d.events.length}>
-        <Panel>
-          {d.evidence.length + d.events.length === 0 ? (
-            <p className="px-3 py-3 text-xs text-muted">
-              No evidence linked. Agents can link test runs with{' '}
-              <Mono>ycs test --task {t.id.slice(-6)}…</Mono>
-            </p>
-          ) : (
-            <ul className="divide-y divide-line">
-              {d.evidence.map((e) => (
-                <li key={e.id} className="flex items-center gap-2 px-3 py-2 text-[13px]">
-                  <Badge>{humanize(e.kind)}</Badge>
-                  <Mono className="truncate">{e.ref}</Mono>
-                  <span className="flex-1 truncate text-muted">{e.summary}</span>
-                  <ProvenanceBadge source={e.provenance.source} />
-                </li>
-              ))}
-              {d.events.map((e) => (
-                <EventRow key={e.id} e={e} />
-              ))}
-            </ul>
-          )}
-        </Panel>
-      </Section>
+      {d.messages.length > 0 && (
+        <Fold title="Messages" count={d.messages.length}>
+          <div className="-m-4">
+            <MessageThread messages={d.messages} />
+          </div>
+        </Fold>
+      )}
 
       {d.reviews.length > 0 && (
-        <Section title="Reviews" count={d.reviews.length}>
-          <Panel>
-            <ul className="divide-y divide-line">
-              {d.reviews.map((r) => (
-                <li key={r.id} className="px-3 py-2 text-[13px]">
-                  <div className="flex items-center gap-2">
-                    <Actor actor={r.reviewer} />
-                    <span className="text-xs text-muted">reviewing</span>
-                    <Actor actor={r.implementer} />
-                    <span className="flex-1" />
-                    <Badge tone={r.status === 'completed' ? 'ok' : 'warn'}>
-                      {humanize(r.status)}
-                    </Badge>
-                  </div>
-                  {r.results.map((x) => (
-                    <p key={x.id} className="mt-1 text-xs text-muted">
-                      <Badge tone={x.verdict === 'approve' ? 'ok' : 'warn'}>
-                        {humanize(x.verdict)}
-                      </Badge>{' '}
-                      {x.summary}
-                    </p>
-                  ))}
-                </li>
-              ))}
-            </ul>
-          </Panel>
-        </Section>
+        <Fold title="Reviews" count={d.reviews.length}>
+          <ul className="space-y-3">
+            {d.reviews.map((r) => (
+              <li key={r.id}>
+                <Link href={`/reviews?id=${r.id}`} className="flex items-center gap-2">
+                  <Actor actor={r.reviewer} link={false} />
+                  <span className="flex-1" />
+                  <Badge tone={r.results.at(-1)?.verdict === 'approve' ? 'ok' : 'warn'}>
+                    {humanize(r.results.at(-1)?.verdict ?? r.status)}
+                  </Badge>
+                </Link>
+                {r.results.at(-1) && (
+                  <p className="mt-1 text-xs text-muted">{r.results.at(-1)!.summary}</p>
+                )}
+              </li>
+            ))}
+          </ul>
+        </Fold>
       )}
 
       {d.handoffs.length > 0 && (
-        <Section title="Handoffs" count={d.handoffs.length}>
-          <Panel>
-            <ul className="divide-y divide-line">
-              {d.handoffs.map((h) => (
-                <li key={h.id} className="px-3 py-2 text-[13px]">
-                  <div className="flex items-center gap-2">
-                    <Actor actor={h.from} />
-                    <span className="text-faint">→</span>
-                    {h.to ? <Actor actor={h.to} /> : '—'}
-                    <span className="flex-1" />
-                    <span className="text-2xs text-faint">{relTime(h.createdAt)}</span>
-                  </div>
-                  <p className="mt-1 text-xs text-muted">{h.progress}</p>
-                  <p className="mt-1 text-xs">
-                    <span className="text-faint">Next:</span> {h.nextAction}
-                  </p>
+        <Fold title="Handoffs" count={d.handoffs.length}>
+          <ul className="space-y-4">
+            {d.handoffs.map((h) => (
+              <li key={h.id}>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Actor actor={h.from} />
+                  <span className="text-faint">→</span>
+                  {h.to ? <Actor actor={h.to} /> : 'nobody'}
+                </div>
+                <p className="mt-1 text-xs text-muted">{h.progress}</p>
+                <p className="mt-1 text-xs">Next: {h.nextAction}</p>
+              </li>
+            ))}
+          </ul>
+        </Fold>
+      )}
+
+      {(d.claim || d.dependencies.length + d.dependents.length + similar.length > 0) && (
+        <Fold title="Related work">
+          <div className="space-y-3">
+            {d.claim && (
+              <div>
+                <p>{d.claim.intent}</p>
+                <p className="mt-1 text-xs text-muted">
+                  Works on <Mono className="break-all">{d.claim.paths.join(', ')}</Mono>
+                </p>
+              </div>
+            )}
+            <ul className="space-y-1.5 text-xs">
+              {[
+                ...d.dependencies.map((x) => ['Waits for', x] as const),
+                ...d.dependents.map((x) => ['Holds up', x] as const),
+                ...similar.map((x) => ['Similar to', x.task] as const),
+              ].map(([how, x]) => (
+                <li key={how + x.id}>
+                  <span className="text-muted">{how}</span>{' '}
+                  <Link href={`/tasks?id=${x.id}`} className="hover:underline">
+                    {x.title}
+                  </Link>
                 </li>
               ))}
             </ul>
-          </Panel>
-        </Section>
+          </div>
+        </Fold>
       )}
 
-      <Section title="Related messages" count={d.messages.length}>
-        <Panel>
-          <MessageThread messages={d.messages} emptyText="No messages linked to this task." />
-        </Panel>
-      </Section>
+      {d.evidence.length + d.events.length > 0 && (
+        <Fold title="Evidence" count={d.evidence.length + d.events.length}>
+          <ul className="-m-4 divide-y divide-line">
+            {d.evidence.map((e) => (
+              <li key={e.id} className="flex flex-wrap items-center gap-2 px-4 py-2.5">
+                <span className="min-w-0 flex-1 basis-40">{e.summary}</span>
+                <ProvenanceBadge source={e.provenance.source} />
+                <Mono className="basis-full truncate">{e.ref}</Mono>
+              </li>
+            ))}
+            {d.events.map((e) => (
+              <EventRow key={e.id} e={e} />
+            ))}
+          </ul>
+        </Fold>
+      )}
 
-      <Section title="Workflow">
-        <p className="mb-2 text-2xs text-faint">
-          Everything recorded about this task, labelled: automated actions, what agents asserted,
-          what was observed, and what people decided.
-        </p>
+      <Fold title="History">
         <Workflow detail={d} runs={taskRuns} />
-      </Section>
-
-      <Section title="History" count={d.history.length}>
-        <ol className="space-y-1.5 border-l border-line pl-4">
-          {d.history.map((h, i) => (
-            <li key={i} className="text-xs text-muted">
-              <span className="text-faint">{relTime(h.at)}</span> ·{' '}
-              <Actor actor={h.by} link={false} />{' '}
-              {h.from ? `${humanize(h.from)} → ` : 'created as '}
-              <span className="text-fg">{humanize(h.to)}</span>
-              {h.note ? ` — ${h.note}` : ''}
-            </li>
-          ))}
-        </ol>
-      </Section>
+        <p className="mt-3">
+          <Mono>{t.id}</Mono>
+        </p>
+      </Fold>
     </div>
+  );
+}
+
+function TaskRow({
+  t,
+  selected,
+  onOpen,
+}: {
+  t: Task;
+  selected: boolean;
+  onOpen: (id: string) => void;
+}) {
+  const { recent } = useLive();
+  return (
+    <li>
+      <button
+        onClick={() => onOpen(t.id)}
+        aria-current={selected ? 'true' : undefined}
+        className={cx(
+          'flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-raised/50',
+          selected && 'bg-raised',
+          recent.has(t.id) && 'flash-in',
+        )}
+      >
+        <span className="min-w-0 flex-1 truncate">{t.title}</span>
+        {t.verification.latestObservedTest === 'failed' && <Badge tone="bad">Tests failed</Badge>}
+        {t.assignee && (
+          <span className="max-w-36 truncate text-xs text-muted max-sm:hidden">
+            <Actor actor={t.assignee} link={false} />
+          </span>
+        )}
+        <span className="shrink-0 text-xs text-faint">{relTime(t.updatedAt)}</span>
+      </button>
+    </li>
   );
 }
 
@@ -469,23 +382,23 @@ function TasksInner() {
   const sp = useSearchParams();
   const selected = sp.get('id');
   const { projectId: stored } = useIdentity();
-  const { recent } = useLive();
   const projects = useResource('projects', () => api.listProjects());
   const projectId = stored ?? projects.data?.[0]?.id ?? null;
   const tasks = useResource(projectId ? `tasks:${projectId}` : null, () =>
     api.listTasks({ projectId: projectId! }),
   );
   const [creating, setCreating] = useState(false);
-  const groups = ORDER.map((s) => ({
-    s,
-    items: (tasks.data ?? []).filter((t) => t.state === s),
-  })).filter((g) => g.items.length);
+  const open = (id: string) => router.push(`/tasks?id=${id}`);
+  const rows = (states: TaskState[]) =>
+    (tasks.data ?? [])
+      .filter((t) => states.includes(t.state))
+      .map((t) => <TaskRow key={t.id} t={t} selected={selected === t.id} onOpen={open} />);
+  const closed = rows(['verified', 'cancelled']);
 
   return (
-    <div className="flex h-dvh flex-col">
+    <div className="flex h-full flex-col">
       <PageHeader
         title="Tasks"
-        description="Structured delegation between humans and agents, with evidence-based verification."
         actions={
           <Button size="sm" variant="primary" onClick={() => setCreating((c) => !c)}>
             {creating ? 'Cancel' : 'New task'}
@@ -499,84 +412,35 @@ function TasksInner() {
           selected ? 'grid-cols-[minmax(0,1fr)_minmax(0,520px)] max-xl:grid-cols-1' : 'grid-cols-1',
         )}
       >
-        <div className="min-h-0 overflow-y-auto">
-          {creating && projectId && (
-            <NewTask
-              projectId={projectId}
-              onDone={(t) => (setCreating(false), router.push(`/tasks?id=${t.id}`))}
-            />
-          )}
-          {tasks.data && groups.length === 0 && (
-            <Empty title="No tasks yet">
-              Create one here or with <Mono>pnpm ycs task create</Mono>.
-            </Empty>
-          )}
-          {groups.map((g) => (
-            <section key={g.s} aria-label={humanize(g.s)}>
-              <h2 className="sticky top-0 flex items-center gap-2 border-b border-line bg-bg/90 px-6 py-1.5 text-2xs font-semibold tracking-wide text-muted uppercase backdrop-blur">
-                {humanize(g.s)} <span className="font-mono text-faint">{g.items.length}</span>
-              </h2>
-              <ul className="divide-y divide-line">
-                {g.items.map((t) => (
-                  <li key={t.id}>
-                    <button
-                      onClick={() => router.push(`/tasks?id=${t.id}`)}
-                      className={cx(
-                        'flex w-full items-center gap-3 px-6 py-2.5 text-left hover:bg-raised/50',
-                        selected === t.id && 'bg-raised',
-                        recent.has(t.id) && 'flash-in',
-                      )}
-                    >
-                      <TaskStateBadge state={t.state} />
-                      <span className="min-w-0 flex-1 truncate text-[13px]">{t.title}</span>
-                      {t.dependsOn.length > 0 && (
-                        <Badge title="Has dependencies">⛓ {t.dependsOn.length}</Badge>
-                      )}
-                      {t.verification.latestObservedTest && (
-                        <Badge
-                          tone={
-                            t.verification.latestObservedTest === 'failed'
-                              ? 'bad'
-                              : t.verification.testOutdated || t.verification.testUnpinned
-                                ? 'neutral'
-                                : 'ok'
-                          }
-                          title={
-                            t.verification.testOutdated || t.verification.testUnpinned
-                              ? 'Does not cover the current commit'
-                              : undefined
-                          }
-                        >
-                          tests {t.verification.latestObservedTest}
-                        </Badge>
-                      )}
-                      {t.verification.independentReview && (
-                        <Badge
-                          tone={t.verification.independentReview === 'approve' ? 'ok' : 'warn'}
-                        >
-                          review
-                        </Badge>
-                      )}
-                      <span className="w-44 truncate text-right text-xs">
-                        {t.assignee ? (
-                          <Actor actor={t.assignee} link={false} />
-                        ) : (
-                          <span className="text-faint">unassigned</span>
-                        )}
-                      </span>
-                      <span className="w-14 text-right text-2xs text-faint">
-                        {relTime(t.updatedAt)}
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          ))}
+        {/* Next to the details there is only room for the list on a wide screen. */}
+        <div className={cx('min-h-0 overflow-y-auto', selected && 'max-xl:hidden')}>
+          <div className="mx-auto max-w-3xl space-y-6 p-6 max-sm:px-4">
+            {creating && projectId && (
+              <Panel className="overflow-hidden">
+                <NewTask projectId={projectId} onDone={(t) => (setCreating(false), open(t.id))} />
+              </Panel>
+            )}
+            {tasks.data?.length === 0 && !creating && <Empty title="No tasks yet" />}
+            {ORDER.map((s) => {
+              const items = rows([s]);
+              return (
+                items.length > 0 && (
+                  <Section key={s} title={humanize(s)}>
+                    <List>{items}</List>
+                  </Section>
+                )
+              );
+            })}
+            {closed.length > 0 && (
+              <Fold title="Finished" count={closed.length}>
+                <ul className="-m-4 divide-y divide-line">{closed}</ul>
+              </Fold>
+            )}
+          </div>
         </div>
         {selected && (
           <aside
-            className="min-h-0 overflow-y-auto border-l border-line bg-panel"
+            className="min-h-0 overflow-y-auto border-l border-line bg-panel max-xl:border-l-0"
             aria-label="Task details"
           >
             <TaskDetailPanel key={selected} id={selected} onClose={() => router.push('/tasks')} />

@@ -2,28 +2,35 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 import { api } from '@/lib/api';
 import { cx } from '@/lib/format';
 import { IdentityProvider, useIdentity } from '@/lib/identity';
 import { LiveProvider, useLive, useResource } from '@/lib/live';
+import { applyTheme } from '@/lib/theme';
 import { DirectoryProvider } from './directory';
 import { FounderNotice, OrganizationSwitcher } from './organizations';
 import { Dot } from './ui';
 
 const NAV = [
-  { href: '/', label: 'Overview', key: 'G O' },
-  { href: '/team', label: 'Team' },
-  { href: '/agents', label: 'Agents' },
-  { href: '/messages', label: 'Messages' },
+  { href: '/', label: 'Overview' },
   { href: '/tasks', label: 'Tasks' },
-  { href: '/projects', label: 'Projects' },
-  { href: '/memory', label: 'Memory' },
+  { href: '/messages', label: 'Messages' },
+  { href: '/agents', label: 'Agents' },
+  { href: '/team', label: 'Team' },
+  { href: '/connect', label: 'Connect' },
+];
+/** Needed now and then: one click away, and open while one of them is on screen. */
+const MORE = [
   { href: '/reviews', label: 'Reviews' },
   { href: '/runs', label: 'Runs' },
-  { href: '/connect', label: 'Connect' },
-  { href: '/settings', label: 'Settings' },
+  { href: '/memory', label: 'Memory' },
+  { href: '/projects', label: 'Projects' },
 ];
+const ALL = [...NAV, ...MORE, { href: '/settings', label: 'Settings' }];
+
+const isActive = (href: string, path: string) =>
+  href === '/' ? path === '/' : path.startsWith(href);
 
 function NavIcon({ label }: { label: string }) {
   const d: Record<string, string> = {
@@ -54,131 +61,101 @@ function NavIcon({ label }: { label: string }) {
   );
 }
 
+/** Says something only when something is wrong. Screen readers hear both. */
 function BackendStatus() {
   const { connection } = useLive();
-  const health = useResource('health', () => api.health());
-  const tone = connection === 'live' ? 'ok' : connection === 'connecting' ? 'warn' : 'bad';
+  if (connection === 'live')
+    return (
+      <p role="status" className="sr-only">
+        Live
+      </p>
+    );
   return (
-    <div className="space-y-2 border-t border-line px-3 py-3 text-xs">
-      <div
-        className="flex items-center gap-2"
-        title={
-          connection === 'live'
-            ? 'Live updates via server-sent events'
-            : 'Backend unreachable. Start it with: pnpm backend'
-        }
-      >
-        <Dot tone={tone} pulse={connection === 'live'} />
-        <span className="text-muted">
-          {connection === 'live'
-            ? 'Live'
-            : connection === 'connecting'
-              ? 'Connecting…'
-              : 'Backend offline'}
-        </span>
-        {health.data && (
-          <span className="ml-auto font-mono text-2xs text-faint">
-            v{health.data.protocolVersion}
-          </span>
-        )}
-      </div>
-      {health.data?.dataMode === 'demo' && (
-        <div className="rounded border border-warn/30 bg-warn/10 px-2 py-1.5 text-2xs leading-snug text-warn">
-          Demo database. Everything shown is seeded sample data, not real agents.
-        </div>
-      )}
-    </div>
+    <p role="status" className="flex items-center gap-2 px-4 pb-3 text-xs text-muted">
+      <Dot tone={connection === 'connecting' ? 'warn' : 'bad'} />
+      {connection === 'connecting' ? 'Connecting…' : 'Server offline'}
+    </p>
+  );
+}
+
+function DemoNotice() {
+  const health = useResource('health', () => api.health());
+  if (health.data?.dataMode !== 'demo') return null;
+  return (
+    <p className="border-b border-warn/30 bg-warn/10 px-6 py-2 text-xs text-warn max-sm:px-4">
+      Sample data. These are not real agents.
+    </p>
   );
 }
 
 function Identity() {
-  const { me, session } = useIdentity();
+  const { me } = useIdentity();
+  const path = usePathname();
   return (
     <Link
       href="/settings"
-      className="flex items-center gap-2 rounded-md px-2 py-1.5 text-xs text-muted hover:bg-raised hover:text-fg"
+      aria-label="Settings"
+      aria-current={path.startsWith('/settings') ? 'page' : undefined}
+      className={cx(
+        'flex items-center gap-2.5 rounded-md px-2 py-2 text-[13px] hover:bg-raised',
+        path.startsWith('/settings') ? 'bg-raised font-medium text-fg' : 'text-muted',
+      )}
     >
-      <span className="flex size-5 items-center justify-center rounded-full bg-accent/15 text-[10px] font-semibold text-accent">
+      <span
+        aria-hidden
+        className="flex size-5 items-center justify-center rounded-full bg-accent/15 text-[10px] font-semibold text-accent"
+      >
         {(me?.displayName ?? '?').slice(0, 1).toUpperCase()}
       </span>
-      <span className="truncate">{me ? me.displayName : 'Choose identity'}</span>
-      <span className="ml-auto text-2xs text-faint">{session?.role ?? 'human'}</span>
+      <span className="min-w-0 flex-1 truncate">{me?.displayName ?? 'Settings'}</span>
+      <NavIcon label="Settings" />
     </Link>
   );
 }
 
-function ThemeToggle() {
-  const [dark, setDark] = useState(true);
-  useEffect(() => {
-    const saved = localStorage.getItem('ycs.theme');
-    const isDark = saved ? saved === 'dark' : true;
-    setDark(isDark);
-    document.documentElement.classList.toggle('dark', isDark);
-  }, []);
+function NavItem({ href, label }: { href: string; label: string }) {
+  const active = isActive(href, usePathname());
   return (
-    <button
-      onClick={() => {
-        const next = !dark;
-        setDark(next);
-        localStorage.setItem('ycs.theme', next ? 'dark' : 'light');
-        document.documentElement.classList.toggle('dark', next);
-      }}
-      className="rounded px-1.5 py-1 text-2xs text-faint hover:bg-raised hover:text-fg"
-      aria-label={`Switch to ${dark ? 'light' : 'dark'} theme`}
+    <Link
+      href={href}
+      aria-current={active ? 'page' : undefined}
+      className={cx(
+        'flex h-8 items-center gap-2.5 rounded-md px-2 text-[13px] transition-colors',
+        active ? 'bg-raised font-medium text-fg' : 'text-muted hover:bg-raised/70 hover:text-fg',
+      )}
     >
-      {dark ? 'Light' : 'Dark'}
-    </button>
+      <NavIcon label={label} />
+      {label}
+    </Link>
   );
 }
 
 function Sidebar() {
   const path = usePathname();
-  const { session } = useIdentity();
-  const where = session?.workspace ? session.workspace.slug : 'local';
   return (
     <aside className="sticky top-0 flex h-dvh w-[216px] shrink-0 flex-col border-r border-line bg-panel max-md:hidden">
-      <div className="flex h-14 items-center gap-2 px-4">
-        <span
-          aria-hidden
-          className="flex size-6 items-center justify-center rounded-md bg-fg font-mono text-[11px] font-bold text-bg"
-        >
-          y
-        </span>
-        <span className="text-[13px] font-semibold tracking-tight">YCS</span>
-        <span
-          className="truncate text-2xs text-faint"
-          title={
-            session?.workspace ? `Shared workspace: ${session.workspace.name}` : 'Local backend'
-          }
-        >
-          {where}
-        </span>
-        <span className="ml-auto">
-          <ThemeToggle />
-        </span>
+      <div className="flex h-14 items-center px-4 text-[15px] font-semibold tracking-tight">
+        Agentycs
       </div>
-      <nav aria-label="Primary" className="flex-1 space-y-0.5 px-2 py-2">
-        {NAV.map((n) => {
-          const active = n.href === '/' ? path === '/' : path.startsWith(n.href);
-          return (
-            <Link
-              key={n.href}
-              href={n.href}
-              aria-current={active ? 'page' : undefined}
-              className={cx(
-                'flex h-8 items-center gap-2.5 rounded-md px-2 text-[13px] transition-colors',
-                active
-                  ? 'bg-raised font-medium text-fg'
-                  : 'text-muted hover:bg-raised/70 hover:text-fg',
-              )}
-            >
-              <NavIcon label={n.label} />
-              {n.label}
-            </Link>
-          );
-        })}
+      <nav aria-label="Primary" className="flex-1 space-y-0.5 overflow-y-auto px-2 py-2">
+        {NAV.map((n) => (
+          <NavItem key={n.href} {...n} />
+        ))}
+        <details open={MORE.some((n) => isActive(n.href, path))} className="group">
+          <summary className="flex h-8 cursor-pointer list-none items-center gap-2.5 rounded-md px-2 text-[13px] text-muted hover:bg-raised/70 hover:text-fg [&::-webkit-details-marker]:hidden">
+            <span aria-hidden className="w-4 text-center transition-transform group-open:rotate-90">
+              ›
+            </span>
+            More
+          </summary>
+          <div className="space-y-0.5">
+            {MORE.map((n) => (
+              <NavItem key={n.href} {...n} />
+            ))}
+          </div>
+        </details>
       </nav>
-      <div className="space-y-1 px-2 pb-1">
+      <div className="space-y-1 px-2 pb-2">
         <OrganizationSwitcher />
         <Identity />
       </div>
@@ -192,17 +169,16 @@ function MobileNav() {
   return (
     <nav
       aria-label="Primary"
-      className="flex gap-1 overflow-x-auto border-b border-line bg-panel px-2 py-2 md:hidden"
+      className="flex shrink-0 gap-1 overflow-x-auto border-b border-line bg-panel px-2 py-2 md:hidden"
     >
-      {NAV.map((n) => (
+      {ALL.map((n) => (
         <Link
           key={n.href}
           href={n.href}
+          aria-current={isActive(n.href, path) ? 'page' : undefined}
           className={cx(
             'shrink-0 rounded px-2 py-1 text-xs',
-            (n.href === '/' ? path === '/' : path.startsWith(n.href))
-              ? 'bg-raised text-fg'
-              : 'text-muted',
+            isActive(n.href, path) ? 'bg-raised text-fg' : 'text-muted',
           )}
         >
           {n.label}
@@ -228,6 +204,7 @@ function SessionEnded() {
 }
 
 export function Shell({ children }: { children: React.ReactNode }) {
+  useEffect(() => applyTheme(), []);
   return (
     <LiveProvider>
       <IdentityProvider>
@@ -240,11 +217,15 @@ export function Shell({ children }: { children: React.ReactNode }) {
           </a>
           <div className="flex min-h-dvh">
             <Sidebar />
-            <div className="min-w-0 flex-1">
+            <div className="flex h-dvh min-w-0 flex-1 flex-col">
               <MobileNav />
+              <DemoNotice />
               <FounderNotice />
               <SessionEnded />
-              <main id="main">{children}</main>
+              {/* It scrolls by itself, so notices above it never push a page off the screen. */}
+              <main id="main" className="relative min-h-0 flex-1 overflow-y-auto">
+                {children}
+              </main>
             </div>
           </div>
         </DirectoryProvider>

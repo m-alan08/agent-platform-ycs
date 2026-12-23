@@ -159,5 +159,5 @@ passing _observed_ test inform that decision but never replace it. There is no C
 open the task in the dashboard, use **Approve as <you>**, then move it to _verified_ (or
 `pnpm ycs task update <id> --state verified --as-human <you>`).
 
-The dashboard acts as the human selected under Settings → Your identity (stored in this browser
+The dashboard acts as the human selected under Settings → You (stored in this browser
 only). On a local backend with auth off, nothing checks that choice.

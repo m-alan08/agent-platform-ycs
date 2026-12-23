@@ -1,12 +1,12 @@
 'use client';
 
-import type { ActivityEvent, CoordinationSignal, Message } from '@ycs/protocol';
+import type { ActivityEvent, ActorRef, Message } from '@ycs/protocol';
 import Link from 'next/link';
 import { cx, humanize, relTime } from '@/lib/format';
 import { useLive } from '@/lib/live';
 import { Actor } from './directory';
 import { DeliveryBadge, ProvenanceBadge } from './status';
-import { Badge, Mono } from './ui';
+import { Badge, Dot, Mono } from './ui';
 
 export function describeEvent(e: ActivityEvent): {
   verb: string;
@@ -84,7 +84,7 @@ export function EventRow({ e, showAgent = true }: { e: ActivityEvent; showAgent?
         {x.detail && <div className="mt-0.5 truncate">{x.detail}</div>}
       </div>
       <div className="flex shrink-0 items-center gap-2">
-        {e.provenance.source !== 'system_derived' && (
+        {e.provenance.source === 'agent_reported' && (
           <ProvenanceBadge source={e.provenance.source} />
         )}
         {e.redacted && (
@@ -114,10 +114,10 @@ export function MessageRow({ m }: { m: Message }) {
           <span className="text-faint">→</span>
           {m.to ? <Actor actor={m.to} link={false} /> : <span className="text-muted">channel</span>}
           <span className="flex-1" />
-          <DeliveryBadge state={m.delivery.state} via={m.delivery.deliveredVia} />
+          <DeliveryBadge state={m.delivery.state} />
         </div>
         <div className="mt-0.5 flex items-center gap-2">
-          <Badge>{humanize(m.kind)}</Badge>
+          {m.kind !== 'chat' && <Badge>{humanize(m.kind)}</Badge>}
           <span className="min-w-0 flex-1 truncate text-xs text-muted">
             {m.subject ?? m.body.slice(0, 120)}
           </span>
@@ -128,41 +128,35 @@ export function MessageRow({ m }: { m: Message }) {
   );
 }
 
-const sigTone = { action: 'bad', warning: 'warn', info: 'info' } as const;
-const sigLabel: Record<CoordinationSignal['kind'], string> = {
-  file_overlap: 'Same files edited',
-  scope_overlap: 'Potential overlap',
-  scope_conflict: 'Confirmed conflict',
-  unclaimed_work: 'No declared scope',
-  inactive_owner: 'Owner inactive',
-  outdated_review: 'Outdated review',
-  unanswered_message: 'Unanswered',
-  awaiting_review: 'Awaiting review',
-  blocked_by_dependency: 'Blocked',
-  stale_assignment: 'Not started',
-  context_gap: 'Missing context',
-};
+export interface AttentionItem {
+  id: string;
+  title: string;
+  why: string;
+  /** Who is expected to act. Left out when nobody in particular is. */
+  who?: ActorRef | null;
+  href?: string;
+  urgent: boolean;
+}
 
-export function SignalRow({ s }: { s: CoordinationSignal }) {
-  const task = s.subjects.find((x) => x.type === 'task');
-  const msg = s.subjects.find((x) => x.type === 'message');
-  const href = task
-    ? `/tasks?id=${task.id}`
-    : msg
-      ? `/messages`
-      : s.subjects.find((x) => x.type === 'agent')
-        ? `/agents/${s.subjects.find((x) => x.type === 'agent')!.id}`
-        : undefined;
-  const body = (
-    <div className="flex items-start gap-3 px-3 py-2.5">
-      <Badge tone={sigTone[s.severity]} className="mt-px w-[108px] justify-center">
-        {sigLabel[s.kind]}
-      </Badge>
-      <div className="min-w-0 flex-1">
-        <p className="text-[13px] font-medium">{s.title}</p>
-        <p className="mt-0.5 text-xs leading-relaxed text-muted">{s.detail}</p>
-      </div>
-    </div>
+/** What is wrong and who acts. Why, and where, when it is opened. */
+export function AttentionRow({ item: i }: { item: AttentionItem }) {
+  return (
+    <li>
+      <details>
+        <summary className="flex cursor-pointer list-none items-center gap-3 px-4 py-3 hover:bg-raised/50 [&::-webkit-details-marker]:hidden">
+          <Dot tone={i.urgent ? 'bad' : 'warn'} label={i.urgent ? 'Urgent' : 'Soon'} />
+          <span className="min-w-0 flex-1 break-words">{i.title}</span>
+          {i.who && <Actor actor={i.who} link={false} className="max-w-32 text-xs" />}
+        </summary>
+        <p className="px-4 pb-3 pl-9 text-xs text-muted">
+          {i.why}{' '}
+          {i.href && (
+            <Link href={i.href} className="text-fg underline">
+              Open
+            </Link>
+          )}
+        </p>
+      </details>
+    </li>
   );
-  return <li className="hover:bg-raised/50">{href ? <Link href={href}>{body}</Link> : body}</li>;
 }

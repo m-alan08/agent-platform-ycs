@@ -26,11 +26,11 @@ export const runTone = {
 } as const;
 
 const KIND_LABEL: Record<RecordKind, string> = {
-  automated: 'Automated',
-  worker: 'Worker observation',
-  agent: 'Agent assertion',
-  observed: 'Observed evidence',
-  human: 'Human decision',
+  automated: 'Automatic',
+  worker: 'Seen by worker',
+  agent: 'Agent says',
+  observed: 'Observed',
+  human: 'Person',
 };
 const KIND_TONE = {
   automated: 'neutral',
@@ -50,69 +50,51 @@ export function RunWorkspaceView({ run }: { run: Run }) {
   const res = run.result?.workspace;
   const review = run.result?.output?.review;
   if (!w) return null;
+  const facts: Array<[string, string | undefined]> = [
+    ['Repository', w.repository],
+    ['From', w.baseRef],
+    ['Commit', w.commit?.slice(0, 10)],
+    ['May change', w.scope?.join(', ')],
+    ['Tests', w.test],
+  ];
   return (
-    <div className="mt-3 space-y-2 text-[13px]">
-      <div className="flex flex-wrap items-center gap-2">
-        <Badge tone="accent">{humanize(run.mode ?? 'task')}</Badge>
-        <span className="text-2xs text-faint">repository</span>
-        <Mono>{w.repository}</Mono>
-        {w.baseRef && (
-          <>
-            <span className="text-2xs text-faint">from</span>
-            <Mono>{w.baseRef}</Mono>
-          </>
+    <div className="space-y-3 text-[13px]">
+      <dl className="space-y-1 text-xs">
+        {facts.map(
+          ([k, v]) =>
+            v && (
+              <div key={k} className="flex gap-3">
+                <dt className="w-20 shrink-0 text-muted">{k}</dt>
+                <dd className="min-w-0 font-mono break-all">{v}</dd>
+              </div>
+            ),
         )}
-        {w.commit && (
-          <>
-            <span className="text-2xs text-faint">commit</span>
-            <Mono>{w.commit.slice(0, 10)}</Mono>
-          </>
-        )}
-        {w.test && (
-          <>
-            <span className="text-2xs text-faint">tests</span>
-            <Mono>{w.test}</Mono>
-          </>
-        )}
-      </div>
-      {w.scope && (
-        <div className="flex flex-wrap items-center gap-1">
-          <span className="text-2xs text-faint">Declared scope:</span>
-          {w.scope.map((p) => (
-            <Mono key={p}>{p}</Mono>
-          ))}
-        </div>
-      )}
+      </dl>
       {(w.overlaps ?? []).map((o) => (
         <p key={o.taskId + (o.runId ?? '')} className="text-xs text-warn">
-          Potential conflict: task <Mono>{o.taskId}</Mono>
-          {o.runId ? (
-            <>
-              {' '}
-              (run <Mono>{o.runId}</Mono>)
-            </>
-          ) : null}{' '}
-          declared {o.paths.join(', ')}. Nothing has collided yet.
+          May overlap with{' '}
+          <a href={`/tasks?id=${o.taskId}`} className="underline">
+            another task
+          </a>
+          : {o.paths.join(', ')}
         </p>
       ))}
       {res && (
         <Panel className="space-y-1.5 p-3">
           <div className="flex items-center gap-2">
             <KindBadge kind="observed" />
-            <span className="text-2xs text-faint">by the worker, after the agent finished</span>
           </div>
           <div>
-            Branch <Mono>{res.branch ?? '—'}</Mono> · base{' '}
-            <Mono>{res.baseCommit.slice(0, 10)}</Mono> · commit{' '}
+            Commit{' '}
             {res.commit ? (
               <Mono>{res.commit.slice(0, 10)}</Mono>
             ) : (
               <span className="text-warn">none</span>
             )}{' '}
-            <span className="text-2xs text-faint">(local, never pushed)</span>
+            on <Mono className="break-all">{res.branch ?? 'no branch'}</Mono>, not pushed
           </div>
           <div className="flex flex-wrap gap-1">
-            <span className="text-2xs text-faint">Changed files:</span>
+            Changed:
             {res.changedFiles.length === 0 && <span className="text-muted">none</span>}
             {res.changedFiles.map((f) => (
               <Mono key={f} className={res.scopeViolations.includes(f) ? 'text-bad' : ''}>
@@ -123,7 +105,7 @@ export function RunWorkspaceView({ run }: { run: Run }) {
           </div>
           {res.scopeViolations.length > 0 && (
             <p className="text-xs text-bad">
-              Changes outside the declared scope: nothing was committed.
+              It changed files it may not change. Nothing was committed.
             </p>
           )}
           {res.test && (
@@ -136,15 +118,12 @@ export function RunWorkspaceView({ run }: { run: Run }) {
                   {res.test.passed} passed, {res.test.failed ?? 0} failed
                 </span>
               )}
-              <Badge tone={res.test.sandboxed ? 'neutral' : 'warn'}>
-                {res.test.sandboxed ? 'sandboxed' : 'not sandboxed'}
-              </Badge>
-              <Mono>{res.test.command}</Mono>
+              {!res.test.sandboxed && <Badge tone="warn">not sandboxed</Badge>}
             </div>
           )}
           {!!res.test?.modifiedFiles?.length && (
             <p className="text-xs text-warn">
-              The test command changed tracked files, so its result does not cover the commit:{' '}
+              The tests changed files, so they do not cover this commit:{' '}
               <Mono>{res.test.modifiedFiles.join(', ')}</Mono>
             </p>
           )}
@@ -161,7 +140,7 @@ export function RunWorkspaceView({ run }: { run: Run }) {
           )}
           {res.test && (
             <details>
-              <summary className="cursor-pointer text-2xs text-faint">Test output (tail)</summary>
+              <summary className="cursor-pointer text-2xs text-faint">Test output</summary>
               <pre className="mt-1 max-h-64 overflow-auto font-mono text-xs whitespace-pre-wrap">
                 {res.test.outputTail}
               </pre>
@@ -170,8 +149,8 @@ export function RunWorkspaceView({ run }: { run: Run }) {
           {res.diff && (
             <details>
               <summary className="cursor-pointer text-2xs text-faint">
-                Diff ({res.diffStat.trim().split('\n').at(-1)})
-                {res.diffTruncated ? ' — truncated' : ''}
+                Changes
+                {res.diffTruncated ? ' (shortened)' : ''}
               </summary>
               <pre className="mt-1 max-h-96 overflow-auto font-mono text-xs whitespace-pre">
                 {res.diff}
@@ -184,7 +163,6 @@ export function RunWorkspaceView({ run }: { run: Run }) {
         <Panel className="space-y-1.5 p-3">
           <div className="flex items-center gap-2">
             <KindBadge kind="agent" />
-            <span className="text-2xs text-faint">reviewer&apos;s verdict</span>
             <Badge tone={review.verdict === 'approve' ? 'ok' : 'warn'}>
               {humanize(review.verdict)}
             </Badge>
@@ -237,13 +215,13 @@ export function RunControls({ run, onError }: { run: Run; onError: (e: Error | n
     }
   };
   return (
-    <div className="mt-3 flex items-center justify-end gap-2">
+    <div className="flex flex-wrap items-center gap-2">
       {run.status === 'awaiting_approval' && !isOwner && (
-        <span className="text-2xs text-faint">Waiting for the agent owner&apos;s approval.</span>
+        <span className="text-2xs text-faint">Waiting for the agent&apos;s owner to approve.</span>
       )}
       {isOwner && run.status === 'awaiting_approval' && (
-        <Button size="sm" disabled={busy} onClick={() => void act('approve')}>
-          {run.workspace ? 'Approve repository access and run' : 'Approve run'}
+        <Button variant="primary" disabled={busy} onClick={() => void act('approve')}>
+          {run.workspace ? 'Approve run and repository access' : 'Approve run'}
         </Button>
       )}
       {(isOwner || isRequester) && run.status === 'paused' && (
@@ -262,12 +240,15 @@ export function RunControls({ run, onError }: { run: Run; onError: (e: Error | n
 
 const MANAGED = 'managed_runs';
 
+/** Agents that work through a worker on their owner's machine. */
+export const useManagedAgents = () =>
+  useDirectory().agents.filter((a) => a.agent.capabilities.includes(MANAGED));
+
 /** Ask a managed agent to implement the task in an allowlisted repository. */
 export function RequestImplementation({ task, claimPaths }: { task: Task; claimPaths: string[] }) {
   const { me } = useIdentity();
-  const dir = useDirectory();
+  const eligible = useManagedAgents();
   const ctx = useResource(`ctx:${task.projectId}`, () => api.projectContext(task.projectId));
-  const eligible = dir.agents.filter((a) => a.agent.capabilities.includes(MANAGED));
   const repos = ctx.data?.repositories ?? [];
   // Default to the assigned managed agent. Derived on every render: the directory loads after the
   // first render, so a useState initializer would miss it and show "Choose…".
@@ -312,19 +293,13 @@ export function RequestImplementation({ task, claimPaths }: { task: Task; claimP
       setError((e as Error).message);
     }
   };
-  if (eligible.length === 0)
-    return (
-      <p className="text-xs text-muted">
-        No managed agents. An owner registers one with <Mono>ycs register … --managed</Mono> and
-        runs <Mono>ycs worker</Mono> on their machine.
-      </p>
-    );
+  if (eligible.length === 0) return null;
   return (
-    <Panel className="space-y-2 p-3">
+    <div className="space-y-3">
       <div className="grid gap-2 sm:grid-cols-2">
         <div>
-          <Label>Managed agent</Label>
-          <Select value={agentId} onChange={(e) => setAgentId(e.target.value)}>
+          <Label htmlFor="run-agent">Agent</Label>
+          <Select id="run-agent" value={agentId} onChange={(e) => setAgentId(e.target.value)}>
             <option value="">Choose…</option>
             {eligible.map((a) => (
               <option key={a.agent.id} value={a.agent.id}>
@@ -334,8 +309,8 @@ export function RequestImplementation({ task, claimPaths }: { task: Task; claimP
           </Select>
         </div>
         <div>
-          <Label>Repository</Label>
-          <Select value={repository} onChange={(e) => setRepo(e.target.value)}>
+          <Label htmlFor="run-repo">Repository</Label>
+          <Select id="run-repo" value={repository} onChange={(e) => setRepo(e.target.value)}>
             {repos.map((r) => (
               <option key={r.id} value={r.name}>
                 {r.name}
@@ -344,28 +319,27 @@ export function RequestImplementation({ task, claimPaths }: { task: Task; claimP
           </Select>
         </div>
         <div>
-          <Label>Declared scope (files, or directories ending in /)</Label>
+          <Label htmlFor="run-scope">May change</Label>
           <Input
+            id="run-scope"
             value={scope}
             onChange={(e) => setScope(e.target.value)}
             placeholder="src/pricing.js, test/"
           />
         </div>
         <div>
-          <Label>Test command name (from the owner&apos;s allowlist)</Label>
-          <Input value={test} onChange={(e) => setTest(e.target.value)} placeholder="unit" />
+          <Label htmlFor="run-test">Tests</Label>
+          <Input
+            id="run-test"
+            value={test}
+            onChange={(e) => setTest(e.target.value)}
+            placeholder="unit"
+          />
         </div>
       </div>
-      <p className="text-2xs text-faint">
-        Runs on the agent owner&apos;s machine, in its own worktree of a repository the owner
-        allowlisted there. Changes outside the scope are rejected; the worker commits locally and
-        never pushes.{' '}
-        {agent && agent.agent.developerId !== me.id
-          ? 'You are not this agent’s owner: the run waits for their approval.'
-          : 'You own this agent: the run starts when its worker is running.'}
-        {task.assignee?.kind !== 'agent' || task.assignee.id !== agentId
-          ? ' Requesting assigns the task to this agent.'
-          : ''}
+      <p className="text-xs text-muted">
+        Runs on the owner&apos;s computer and never pushes.
+        {agent && agent.agent.developerId !== me.id && ' Its owner has to approve first.'}
       </p>
       <div className="flex items-center gap-2">
         <Button
@@ -373,16 +347,12 @@ export function RequestImplementation({ task, claimPaths }: { task: Task; claimP
           disabled={!agentId || !repository || !scope.trim()}
           onClick={() => void submit()}
         >
-          Request implementation run
+          Start
         </Button>
-        {done && (
-          <span className="text-xs text-muted">
-            Requested <Mono>{done.id}</Mono> ({humanize(done.status)})
-          </span>
-        )}
+        {done && <span className="text-xs text-muted">{humanize(done.status)}</span>}
         {error && <span className="text-xs text-bad">{error}</span>}
       </div>
-    </Panel>
+    </div>
   );
 }
 
@@ -396,7 +366,7 @@ export function RequestReview({ run, task }: { run: Run; task: Task }) {
   const res = run.result?.workspace;
   const [reviewer, setReviewer] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [sent, setSent] = useState<string | null>(null);
+  const [sent, setSent] = useState(false);
   if (!me || run.mode !== 'implement' || !res?.commit || !run.workspace) return null;
   const candidates = dir.agents.filter((a) => a.agent.id !== run.agent.id);
   const total = res.changedFilesTotal ?? res.changedFiles.length;
@@ -404,7 +374,7 @@ export function RequestReview({ run, task }: { run: Run; task: Task }) {
     setError(null);
     try {
       const [kind, id] = reviewer.split(':') as ['agent' | 'human', string];
-      const r = await api.createReview({
+      await api.createReview({
         project: task.projectId,
         as: { kind: 'human', id: me.id },
         reviewer: { kind, id } as ActorRef,
@@ -423,35 +393,35 @@ export function RequestReview({ run, task }: { run: Run; task: Task }) {
             : ''),
         via: 'dashboard',
       });
-      setSent(r.id);
+      setSent(true);
     } catch (e) {
       setError((e as Error).message);
     }
   };
   return (
-    <div className="mt-2 flex flex-wrap items-center gap-2">
-      <Select value={reviewer} onChange={(e) => setReviewer(e.target.value)}>
-        <option value="">Independent reviewer…</option>
+    <div className="flex flex-wrap items-center gap-2">
+      <Select
+        aria-label="Reviewer"
+        className="w-auto max-w-full"
+        value={reviewer}
+        onChange={(e) => setReviewer(e.target.value)}
+      >
+        <option value="">Reviewer…</option>
         {candidates.map((a) => (
           <option key={a.agent.id} value={`agent:${a.agent.id}`}>
             {a.agent.displayName}
-            {a.agent.capabilities.includes(MANAGED) ? ' (managed: runs a review)' : ''}
           </option>
         ))}
         {dir.developers.map((d) => (
           <option key={d.id} value={`human:${d.id}`}>
-            {d.displayName} (human)
+            {d.displayName}
           </option>
         ))}
       </Select>
       <Button size="sm" variant="ghost" disabled={!reviewer} onClick={() => void submit()}>
-        Request review of {res.commit.slice(0, 10)}
+        Ask for a review
       </Button>
-      {sent && (
-        <span className="text-xs text-muted">
-          Review <Mono>{sent}</Mono> requested
-        </span>
-      )}
+      {sent && <span className="text-xs text-muted">Asked</span>}
       {error && <span className="text-xs text-bad">{error}</span>}
     </div>
   );
@@ -470,7 +440,8 @@ export function SendBack({ task }: { task: Task }) {
         maxLength={280 - `Rejected by ${me.displayName}: `.length}
         value={reason}
         onChange={(e) => setReason(e.target.value)}
-        placeholder="Why this is not accepted (sent to the assignee as the reason)"
+        aria-label="What is missing"
+        placeholder="What is missing?"
       />
       <div className="flex items-center gap-2">
         <Button
@@ -492,7 +463,7 @@ export function SendBack({ task }: { task: Task }) {
             }
           }}
         >
-          Reject and send back
+          Send back
         </Button>
         {error && <span className="text-xs text-bad">{error}</span>}
       </div>
@@ -517,7 +488,7 @@ export function Workflow({ detail, runs }: { detail: TaskDetail; runs: Run[] }) 
       // task: the worker changed state from what it observed, not the agent asserting it.
       kind: h.workerRunId ? 'worker' : actorRecord(h.by),
       who: h.by,
-      text: `${h.from ? `${humanize(h.from)} → ` : 'created as '}${humanize(h.to)}${h.note ? ` — ${h.note}` : ''}${h.workerRunId ? ` (worker of run ${h.workerRunId.slice(-6)})` : ''}`,
+      text: `${h.from ? `${humanize(h.from)} → ` : 'created as '}${humanize(h.to)}${h.note ? ` — ${h.note}` : ''}`,
     });
   for (const r of runs)
     for (const h of r.history) {
@@ -526,7 +497,7 @@ export function Workflow({ detail, runs }: { detail: TaskDetail; runs: Run[] }) 
         at: h.at,
         kind: human ? 'human' : 'automated',
         ...(human ? { who: { kind: 'human', id: h.by!.slice(6) } as ActorRef } : {}),
-        text: `${humanize(r.mode ?? 'task')} run ${r.id.slice(-6)}: ${h.from ? `${humanize(h.from)} → ` : ''}${humanize(h.to)}${h.note ? ` — ${h.note}` : ''}`,
+        text: `Run: ${h.from ? `${humanize(h.from)} → ` : ''}${humanize(h.to)}${h.note ? ` — ${h.note}` : ''}`,
       });
     }
   for (const e of detail.evidence)
@@ -563,7 +534,7 @@ export function Workflow({ detail, runs }: { detail: TaskDetail; runs: Run[] }) 
     <ol className="space-y-1.5 border-l border-line pl-4">
       {steps.map((s, i) => (
         <li key={i} className="flex flex-wrap items-center gap-1.5 text-xs">
-          <span className="w-16 shrink-0 text-faint">{relTime(s.at)}</span>
+          <span className="w-14 shrink-0 text-faint">{relTime(s.at)}</span>
           <KindBadge kind={s.kind} />
           {s.who && <Actor actor={s.who} link={false} />}
           <span className="text-muted">{s.text}</span>
