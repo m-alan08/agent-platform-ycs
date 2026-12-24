@@ -13,7 +13,10 @@ Owner: core (Claude Code) unless marked. Updated 2026-12-13 05:55 UTC.
 - [ ] Starting by itself on Linux and Windows
 - [ ] More AIs that answer: Grok and Cursor. With the logins
 - [x] Try real Claude Code on a person's computer (2026-12-24)
-- [ ] Try real Codex, with a picture. Its plan was used up at the first try
+- [x] Real chats on 1.16.0 on a person's Mac (2026-12-24): a new chat in 1.7 s, the next messages in 1.3 s, a
+      chosen model, web, code with a file, and from ChatGPT at its limit to Claude
+- [ ] Try real Codex, with a picture. Its week was used up both times, until 2026-12-27
+- [ ] Try on a hosted server: a real sign-in to Claude on a cloud computer, and a real pull request
 - [x] "Create PR", and going on from another computer. Needs the GitHub App (1.16.0)
 - [x] The founder picks a person and sees all their chats (1.16.0)
 - [x] Models, thinking, and answers while they are written (1.14.0). Codex gives its answer whole
