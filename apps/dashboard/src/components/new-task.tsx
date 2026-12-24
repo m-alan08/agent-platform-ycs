@@ -1,12 +1,13 @@
 'use client';
 
+import { lastUsed, preselect, rememberLast } from '@/lib/last';
 import { Field } from '@/components/field';
 import type { ActorRef, Task } from '@ycs/protocol';
 import { parseCriteriaText } from '@ycs/protocol';
 import { useState } from 'react';
 import { CriteriaInput, criteriaProblems } from '@/components/criteria';
 import { useDirectory } from '@/components/directory';
-import { Button, Input, Select, Textarea, usePending } from '@/components/ui';
+import { Button, Input, Select, Textarea, usePending, LastUsed } from '@/components/ui';
 import { api } from '@/lib/api';
 import { cx } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
@@ -29,7 +30,12 @@ export function NewTask({
   const [desc, setDesc] = useState('');
   const [criteria, setCriteria] = useState('');
   const parsed = parseCriteriaText(criteria);
-  const [assignee, setAssignee] = useState(defaultAssignee);
+  const [chosen, setAssignee] = useState<string | null>(null);
+  const own = preselect(
+    dir.agents.filter((a) => a.agent.developerId === me?.id).map((a) => `agent:${a.agent.id}`),
+    lastUsed(me?.id, 'assignee'),
+  );
+  const assignee = chosen ?? (defaultAssignee || own.value);
   const [error, setError] = useState<string | null>(null);
   const [state, run] = usePending();
   return (
@@ -54,6 +60,7 @@ export function NewTask({
             setTitle('');
             setDesc('');
             setCriteria('');
+            rememberLast(me!.id, 'assignee', assignee);
             onDone(t);
           },
           (err) => setError(err.message),
@@ -93,6 +100,7 @@ export function NewTask({
             ))}
           </Select>
         )}
+        <LastUsed shown={!lockAssignee && own.last && assignee === own.value} />
       </div>
       <details className="text-xs">
         <summary className="w-fit cursor-pointer text-muted hover:text-fg">Details</summary>

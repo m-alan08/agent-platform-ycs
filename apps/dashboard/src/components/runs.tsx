@@ -5,12 +5,13 @@
  * real backend endpoint; nothing here simulates execution or approval. Labels keep four kinds of
  * record apart: automated actions, agent assertions, observed evidence and human decisions.
  */
+import { lastUsed, preselect, rememberLast } from '@/lib/last';
 import { Field } from './field';
 import { pathsProblem, splitPaths } from '@/lib/tidy';
 import type { ActorRef, Run, Task, TaskDetail } from '@ycs/protocol';
 import { useState } from 'react';
 import { Actor, useDirectory } from './directory';
-import { ActionButton, Badge, Input, Label, Mono, Panel, Select, Textarea } from './ui';
+import { ActionButton, Badge, Input, Label, Mono, Panel, Select, Textarea, LastUsed } from './ui';
 import { api } from '@/lib/api';
 import { humanize, relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
@@ -269,18 +270,27 @@ export function RequestImplementation({ task, claimPaths }: { task: Task; claimP
   // Default to the assigned managed agent. Derived on every render: the directory loads after the
   // first render, so a useState initializer would miss it and show "Choose…".
   const [chosenAgent, setAgentId] = useState('');
-  const agentId =
-    chosenAgent ||
-    (task.assignee?.kind === 'agent' && eligible.some((a) => a.agent.id === task.assignee!.id)
+  const assigned =
+    task.assignee?.kind === 'agent' && eligible.some((a) => a.agent.id === task.assignee!.id)
       ? task.assignee.id
-      : '');
+      : '';
+  // Only an AI of their own: another one's costs somebody else and waits for them.
+  const own = preselect(
+    eligible.filter((a) => a.agent.developerId === me?.id).map((a) => a.agent.id),
+    lastUsed(me?.id, 'run-agent'),
+  );
+  const agentId = chosenAgent || assigned || own.value;
   const [repo, setRepo] = useState('');
   const [scope, setScope] = useState(claimPaths.join(', '));
   const [test, setTest] = useState('unit');
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<Run | null>(null);
   if (!me || ['completed', 'verified', 'cancelled'].includes(task.state)) return null;
-  const repository = repo || repos[0]?.name || '';
+  const before = preselect(
+    repos.map((r) => r.name),
+    lastUsed(me.id, `repo:${task.projectId}`),
+  );
+  const repository = repo || before.value || repos[0]?.name || '';
   const agent = eligible.find((a) => a.agent.id === agentId);
   const submit = async () => {
     setError(null);
@@ -302,6 +312,8 @@ export function RequestImplementation({ task, claimPaths }: { task: Task; claimP
         via: 'dashboard',
       });
       setDone(r);
+      rememberLast(me.id, 'run-agent', agentId);
+      rememberLast(me.id, `repo:${task.projectId}`, repository);
     } catch (e) {
       setError((e as Error).message);
       throw e;
@@ -312,7 +324,8 @@ export function RequestImplementation({ task, claimPaths }: { task: Task; claimP
     <div className="space-y-3">
       <div className="grid gap-2 sm:grid-cols-2">
         <div>
-          <Label htmlFor="run-agent">Agent</Label>
+          <Label htmlFor="run-agent">Agent</Label>{' '}
+          <LastUsed shown={own.last && agentId === own.value} />
           <Select id="run-agent" value={agentId} onChange={(e) => setAgentId(e.target.value)}>
             <option value="">Choose…</option>
             {eligible.map((a) => (
@@ -323,7 +336,8 @@ export function RequestImplementation({ task, claimPaths }: { task: Task; claimP
           </Select>
         </div>
         <div>
-          <Label htmlFor="run-repo">Repository</Label>
+          <Label htmlFor="run-repo">Repository</Label>{' '}
+          <LastUsed shown={before.last && repos.length > 1 && repository === before.value} />
           <Select id="run-repo" value={repository} onChange={(e) => setRepo(e.target.value)}>
             {repos.map((r) => (
               <option key={r.id} value={r.name}>
@@ -390,11 +404,16 @@ export function RequestReview({ run, task }: { run: Run; task: Task }) {
   const { me } = useIdentity();
   const dir = useDirectory();
   const res = run.result?.workspace;
-  const [reviewer, setReviewer] = useState('');
+  const [chosen, setReviewer] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [sent, setSent] = useState(false);
   if (!me || run.mode !== 'implement' || !res?.commit || !run.workspace) return null;
   const candidates = dir.agents.filter((a) => a.agent.id !== run.agent.id);
+  const own = preselect(
+    candidates.filter((a) => a.agent.developerId === me.id).map((a) => `agent:${a.agent.id}`),
+    lastUsed(me.id, 'reviewer'),
+  );
+  const reviewer = chosen ?? own.value;
   const total = res.changedFilesTotal ?? res.changedFiles.length;
   const submit = async () => {
     setError(null);
@@ -420,6 +439,7 @@ export function RequestReview({ run, task }: { run: Run; task: Task }) {
         via: 'dashboard',
       });
       setSent(true);
+      rememberLast(me.id, 'reviewer', reviewer);
     } catch (e) {
       setError((e as Error).message);
       throw e;
@@ -445,6 +465,7 @@ export function RequestReview({ run, task }: { run: Run; task: Task }) {
           </option>
         ))}
       </Select>
+      <LastUsed shown={own.last && reviewer === own.value} />
       <ActionButton
         size="sm"
         variant="ghost"

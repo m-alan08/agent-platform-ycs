@@ -1,5 +1,6 @@
 'use client';
 
+import { lastUsed, preselect, rememberLast } from '@/lib/last';
 import { Field } from './field';
 import type { ActorRef, Message, MessageKind } from '@ycs/protocol';
 import { findSecrets } from '@ycs/protocol';
@@ -11,7 +12,7 @@ import { useIdentity } from '@/lib/identity';
 import { useLive } from '@/lib/live';
 import { Actor, useDirectory } from './directory';
 import { DeliveryBadge } from './status';
-import { ActionButton, Badge, Button, Empty, usePending, Input, Select, Textarea } from './ui';
+import { ActionButton, Badge, Button, Empty, usePending, Input, Select, Textarea, LastUsed } from './ui';
 
 /** When each step happened: on the state itself, for who points at it. */
 const deliverySteps = (m: Message) =>
@@ -158,14 +159,20 @@ export function Composer({
 }) {
   const { me } = useIdentity();
   const dir = useDirectory();
-  const [to, setTo] = useState(defaultTo ?? '');
+  const [chosen, setTo] = useState<string | null>(defaultTo ?? null);
   const [kind, setKind] = useState<MessageKind>('chat');
   const [subject, setSubject] = useState('');
   const [body, setBody] = useState('');
   const [state, run] = usePending();
+  // Only an AI of their own is preselected: nothing goes to another person unasked.
+  const own = preselect(
+    dir.agents.filter((a) => a.agent.developerId === me?.id).map((a) => `agent:${a.agent.id}`),
+    lastUsed(me?.id, 'to'),
+  );
+  const to = chosen ?? own.value;
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
-    setTo(defaultTo ?? '');
+    setTo(defaultTo ?? null);
   }, [defaultTo]);
   useEffect(() => {
     if (replyTo) {
@@ -214,6 +221,7 @@ export function Composer({
       clientMessageId: `dash-${crypto.randomUUID()}`,
       via: 'dashboard',
     });
+    rememberLast(me!.id, 'to', to);
     setBody('');
     setSubject('');
     onSent?.(m);
@@ -269,6 +277,7 @@ export function Composer({
             </Select>
           )}
         </Field>
+        <LastUsed shown={own.last && to === own.value} />
       )}
       <Textarea
         aria-label="Message"

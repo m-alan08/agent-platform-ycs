@@ -440,3 +440,7 @@ export function NavLink({
     </Link>
   );
 }
+
+/** Why a choice is already made. */
+export const LastUsed = ({ shown }: { shown: boolean }) =>
+  shown ? <span className="text-2xs text-muted">Last used</span> : null;
