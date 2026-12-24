@@ -34,6 +34,7 @@ export const ID_PREFIX = {
   chatMessage: 'chm',
   file: 'fil',
   memory: 'mry',
+  question: 'qst',
 } as const;
 export type IdKind = keyof typeof ID_PREFIX;
 

@@ -40,6 +40,8 @@ import type {
   ActivityEvent,
   ActorRef,
   AddMemoryRequest,
+  AgentQuestion,
+  QuestionActionRequest,
   PersonMemory,
   ProjectGuide,
   UpdatePersonMemoryRequest,
@@ -397,6 +399,12 @@ export class YcsClient {
   runFiles = (runId: string) => this.request<RunFiles>('GET', `/runs/${enc(runId)}/files`);
   stopChat = (chatId: string, body: StopChatRequest) =>
     this.request<ChatDetail>('POST', `/chats/${enc(chatId)}/stop`, body);
+  /** What teammates' AIs ask this person's ("human:<id>") and nobody has decided yet. */
+  questions = (as: string) => this.request<AgentQuestion[]>('GET', `/questions${qs({ as })}`);
+  allowQuestion = (questionId: string, body: QuestionActionRequest) =>
+    this.request<AgentQuestion>('POST', `/questions/${enc(questionId)}/allow`, body);
+  dismissQuestion = (questionId: string, body: QuestionActionRequest) =>
+    this.request<AgentQuestion>('POST', `/questions/${enc(questionId)}/dismiss`, body);
 
   // roles, team overview and usage (1.10.0)
   team = () => this.request<TeamOverview>('GET', '/team');
