@@ -24,6 +24,23 @@ describe('whose AIs an objective uses', () => {
     expect(await w.claim(w.mimpl)).toBeNull();
   });
 
+  it('a plan gives no work under a policy that is off, or for another project', async () => {
+    for (const change of [{ enabled: false }, { project: 'other', repository: 'web' }]) {
+      w = await loopWorld();
+      await w.alan.call('POST', '/projects', {
+        ...{ slug: 'other', name: 'Other', repositories: [{ name: 'web' }] },
+      });
+      const o = await w.planning();
+      await w.policy(w.alan, w.impl, w.rev, change);
+      await w.plan(o.run, [w.planned('a')]);
+      const { objective } = await o.detail();
+      expect(objective.status).toBe('blocked');
+      expect(objective.statusReason).toContain('no enabled autonomy policy of');
+      expect(objective.tasks).toEqual([]);
+      if (change.project === undefined) await w.close();
+    }
+  });
+
   it('nor does one that an earlier version accepted start there', async () => {
     w = await loopWorld();
     const o = await w.objective({ maxConcurrentRuns: 1 });
@@ -174,6 +191,29 @@ describe('an objective never waits in silence', () => {
     expect((await w.task(o.a)).task.state).toBe('blocked');
     const said = (await w.told()).find((m) => m.subject === 'Needs you: Task a');
     expect(said?.body).toContain('could not be requested: repository');
+  });
+
+  it('does not wait for a given-away task that its owner has approved or cancelled', async () => {
+    for (const end of ['approved', 'cancelled']) {
+      w = await loopWorld();
+      const o = await w.objective({ maxConcurrentRuns: 1 });
+      await w.claim(w.impl); // `a` is still being worked on
+      const { alan } = w;
+      await alan.call('POST', `/tasks/${o.b}/assign`, { as: alan.ref, assignee: alan.ref });
+      await alan.call('PATCH', `/tasks/${o.b}`, { as: alan.ref, state: 'in_progress' });
+      expect((await o.detail()).objective.awaitingOwner).toEqual([o.b]);
+      if (end === 'approved') {
+        await alan.call('POST', '/evidence', {
+          ...{ as: alan.ref, project: 'core', taskId: o.b, kind: 'commit', ref: sha('b') },
+          summary: 'by hand',
+        });
+        await alan.call('POST', '/approvals', { as: alan.ref, taskId: o.b });
+      } else await alan.call('PATCH', `/tasks/${o.b}`, { as: alan.ref, state: 'cancelled' });
+      const { objective } = await o.detail();
+      expect(objective.awaitingOwner ?? []).toEqual([]);
+      expect(objective.status).toBe('running');
+      if (end === 'approved') await w.close();
+    }
   });
 
   it('completes when the owner did that task by hand and approved it', async () => {
