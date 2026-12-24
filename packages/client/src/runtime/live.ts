@@ -18,7 +18,11 @@ export class AnswerSoFar {
   private answeredAt: number | null = null;
   /** What comes now belongs to the answer, not to another tool. */
   writing = false;
-  constructor(private startedAt = Date.now()) {}
+  constructor(
+    private startedAt = Date.now(),
+    /** The answer is the text itself, not JSON. */
+    private plain = false,
+  ) {}
 
   /** A new block of thinking, or more of the one that is open. */
   think(text: string, more = false) {
@@ -35,13 +39,13 @@ export class AnswerSoFar {
   startAnswer() {
     this.json = '';
   }
-  /** More of the answer, which is JSON with the text in "reply". */
+  /** More of the answer: JSON with the text in "reply", or the text itself. */
   answer(json: string) {
     this.answeredAt ??= Date.now();
     this.json += json;
   }
   now = (): LiveAnswer => ({
-    text: replySoFar(this.json),
+    text: this.plain ? plainSoFar(this.json).trim() : replySoFar(this.json),
     thinking: this.thoughts
       .map((t) => t.trim())
       .filter(Boolean)
@@ -66,6 +70,12 @@ export function replySoFar(json: string): string {
     return '';
   }
 }
+
+/** Text without the block for the program at its end, also while that is only half there. */
+export const plainSoFar = (text: string): string =>
+  text
+    .replace(/(^|\n)[ \t]*```agentycs[\s\S]*$/, '$1')
+    .replace(/(^|\n)[ \t]*`{1,3}(a(g(e(n(t(y(cs?)?)?)?)?)?)?)?$/, '$1');
 
 /** Within bounds and without credentials: the beginning of the answer, the end of the thinking. */
 export const fit = (a: LiveAnswer): LiveAnswer => ({

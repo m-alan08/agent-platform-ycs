@@ -130,7 +130,7 @@ export class LineProgram {
   }
 }
 /** Parts of the providers' own apps: the program itself, its lock, and what keeps a Mac awake. */
-const OWN = /(^|\/)(codex[\w.-]*|claude|caffeinate|socat|ps|\(ps\))$/;
+const OWN = /(^|\/)(codex[\w.-]*|claude|caffeinate|socat|bwrap|antigravity|agy|grok|ps|\(ps\))$/;
 
 /** What makes a chat's program fit for its next message. */
 export interface Warm {
@@ -179,6 +179,8 @@ export class WarmPrograms<P extends Pick<LineProgram, 'stop' | 'busy' | 'gone'> 
       await program.stop();
       return;
     }
+    // The next message came before this one was put away, and got a program of its own.
+    void this.end(chatId);
     const timer = setTimeout(() => void this.end(chatId), this.staysMs);
     timer.unref();
     this.kept.set(chatId, { program, key, after: runId, timer });

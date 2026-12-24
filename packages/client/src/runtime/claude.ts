@@ -88,6 +88,8 @@ export class ClaudeHeadlessExecutor implements Executor {
   constructor(private opts: ClaudeExecutorOptions = {}) {}
 
   locksCode = () => canLockIn();
+  /** Its restricted mode reads only the folders it is given. */
+  closes = () => Promise.resolve(true);
 
   models = async (signal: AbortSignal) => {
     const models = await readClaudeModels(this.opts.bin ?? 'claude', { signal });

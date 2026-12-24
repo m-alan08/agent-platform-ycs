@@ -174,7 +174,7 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
   const waitSeconds = o.exitWhenIdle ? 0 : (o.waitSeconds ?? (o.idleMs === undefined ? 25 : 0));
   const codeOk = !!(await o.executor.locksCode?.());
   if (o.executor.locksCode && !codeOk) log(howToLock());
-  const closes = (await o.executor.closes?.()) ?? true;
+  const closes = (await o.executor.closes?.()) ?? false;
   // The models of this person's plan, so that they can choose. Nothing waits for the answer.
   const over = new AbortController();
   const listModels = async () => {
@@ -571,6 +571,7 @@ async function processRun(
         out: outDir,
         root: workRoot,
         draws,
+        ...(o.executor.plainReply ? { plain: true } : {}),
         code: codeOk ? { read: [files.dir], write: [dir, outDir], keep } : null,
       };
       const images = files.images;
@@ -606,7 +607,7 @@ async function processRun(
         rights.chat && {
           chatId: run.chatId,
           ...(run.followUp ? { after: run.followUp.after } : {}),
-          prompt: buildNextPrompt(run, run.followUp?.text ?? ''),
+          prompt: buildNextPrompt(run, run.followUp?.text ?? '', o.executor.plainReply),
           context: prompt({ ...run, id: 'run_', instructions: '' }),
         };
       const res = await execute({
@@ -667,7 +668,7 @@ async function processRun(
         rights.chat && {
           chatId: run.chatId,
           ...(run.followUp && wt.stays ? { after: run.followUp.after } : {}),
-          prompt: buildNextPrompt(run, run.followUp?.text ?? ''),
+          prompt: buildNextPrompt(run, run.followUp?.text ?? '', o.executor.plainReply),
           context: promptOf({ ...run, id: 'run_', instructions: '' }),
         };
       const resumable =
