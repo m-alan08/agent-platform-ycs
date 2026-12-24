@@ -11,6 +11,7 @@
  */
 import {
   type Agent,
+  type AutonomyPolicy,
   type Objective,
   type ObjectiveDetail,
   type ObjectiveTask,
@@ -302,6 +303,19 @@ export function createObjective(ctx: Ctx, input: unknown): Objective {
   });
 }
 
+/**
+ * The policy under which this objective gives an agent work, or null. Its owner's own AIs do its
+ * work: a policy somebody else sets in the same project is their permission for their own.
+ */
+function policyFor(ctx: Ctx, o: Objective, agentId: string): AutonomyPolicy | null {
+  const p = getAutonomyPolicy(ctx, agentId);
+  return p?.enabled &&
+    p.projectId === o.projectId &&
+    agentDoc(ctx, agentId).developerId === o.createdBy.id
+    ? p
+    : null;
+}
+
 /** Validate the planner's (untrusted) plan against the limits and policies; null if acceptable. */
 function planProblem(ctx: Ctx, o: Objective, run: Run): string | null {
   const out = run.result?.output ?? run.checkpoint?.output;
@@ -317,9 +331,9 @@ function planProblem(ctx: Ctx, o: Objective, run: Run): string | null {
     if (dep !== undefined && !seen.has(dep))
       return `task "${t.key}" depends on "${dep}", which is not an earlier task`;
     seen.add(t.key);
-    const p = getAutonomyPolicy(ctx, t.assignee);
-    if (!p?.enabled || p.projectId !== o.projectId)
-      return `task "${t.key}" is assigned to ${t.assignee}, which has no enabled autonomy policy in this project`;
+    const p = policyFor(ctx, o, t.assignee);
+    if (!p)
+      return `task "${t.key}" is assigned to ${t.assignee}, which has no enabled autonomy policy of the objective's owner in this project`;
     const outside = t.scope.filter((s) => !within(s, p.scope));
     if (outside.length)
       return `task "${t.key}" asks for ${outside.join(', ')}, outside its assignee's scope (${p.scope.join(', ')})`;
@@ -396,8 +410,8 @@ function dependencyProblem(ctx: Ctx, o: Objective, taskId: string): string | nul
 }
 
 function startTaskRun(ctx: Ctx, o: Objective, e: ObjectiveTask): string | null {
-  const p = getAutonomyPolicy(ctx, e.assignee.id);
-  if (!p?.enabled) return `the autonomy policy of ${e.assignee.id} is no longer enabled`;
+  const p = policyFor(ctx, o, e.assignee.id);
+  if (!p) return `the autonomy policy of ${e.assignee.id} is no longer enabled`;
   let baseRef: string | undefined;
   if (e.dependsOn) {
     const dep = o.tasks.find((t) => t.taskId === e.dependsOn)!;

@@ -188,6 +188,9 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   still gives the same run.
 - **The answer to a question is only the run that was started for it.** Another run that somebody requested for
   the same task ended the question when it was cancelled.
+- **An objective gives work only to the AIs of its owner.** Another member who set an autonomy policy after the
+  objective was created could be given its tasks by the plan; their worker ran them, recorded as approved by
+  them.
 - **A window whose `resetsAt` has passed** is left out of a usage report, and so is a refusal that came with
   it. Nothing is recorded when none is left. The other windows count.
 - **After a handoff with a recipient,** neither of the two agents is an independent reviewer of the task once
