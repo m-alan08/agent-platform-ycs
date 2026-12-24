@@ -254,6 +254,11 @@ export const Run = z.object({
   workspace: RunWorkspace.optional(),
   /** (1.12.0) The chat this run answers. Set by the server only. */
   chatId: idOf('chat').optional(),
+  /**
+   * (1.16.0) This run answers a message that comes right after the answer `after`, by the same AI.
+   * `text` is what is new since then, for an AI that still has the chat in mind. Set by the server.
+   */
+  followUp: z.object({ after: idOf('run'), text: z.string().max(20_000) }).optional(),
   /** (1.14.0) The model and effort to use. Absent: the app's own. Set by the server only. */
   model: ModelId.optional(),
   effort: EffortLevel.optional(),
@@ -323,6 +328,8 @@ export const ClaimRunRequest = z.object({
   leaseSeconds: z.number().int().min(10).max(3600).default(120),
   /** (1.15.0) What this worker can do. One that cannot fetch files gets no chat that has some. */
   can: z.array(z.string().max(20)).max(20).optional(),
+  /** (1.16.0) How long the server may hold this request until there is a run. */
+  waitSeconds: z.number().int().min(0).max(25).optional(),
 });
 export type ClaimRunRequest = z.input<typeof ClaimRunRequest>;
 

@@ -67,6 +67,8 @@ Stated plainly so nobody mistakes intent for capability.
   numbers come from the provider's own app, also while it does nothing: every 5 minutes near a limit, else
   every 30. Claude Code calls its report experimental. With an API key, or an old app, the switch comes when
   the provider refuses.
+- In a chat with a repository every answer starts a new program (about 0.3 s for Claude, 1 s for Codex); in
+  other chats it stays for the next message.
 - Changes stay on a branch on the computer that made them. There is no "Create PR" yet, and an AI on
   another computer cannot start from that branch: the chat says so.
 - (1.13.0) An AI can tell a teammate's AI something with its answer. The other one reads it with its

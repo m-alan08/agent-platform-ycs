@@ -12,6 +12,7 @@ import { MAX_FILE_BYTES, detectFile } from '@ycs/protocol';
 import { type AskOptions, askCli } from './ask';
 import { type ExecuteInput, ExecutorError } from './executor';
 import type { AnswerSoFar } from './live';
+import type { LineProgram, Send } from './warm';
 
 type Json = Record<string, unknown>;
 const obj = (v: unknown): Json => (v && typeof v === 'object' ? (v as Json) : {});
@@ -59,7 +60,6 @@ export function closing(read: unknown): string[] | null {
   return flags;
 }
 
-type Send = (m: object) => void;
 type Call = (method: string, params: object) => void;
 
 /** Starts it, makes sure of the settings, and hands over. Null: it cannot be used. */
@@ -70,6 +70,34 @@ async function talk<T>(
   /** Receives the answers to `call`, and what the program reports by itself (without a result). */
   next: (m: { method?: string; params: Json; result?: Json }, call: Call) => T | null | undefined,
 ): Promise<T | null> {
+  if (o.program) {
+    // It was made sure of when it started.
+    let id = 0;
+    const calls =
+      (send: Send): Call =>
+      (method, params) =>
+        send({ id: `next-${++id}`, method, params });
+    let first: T | null | undefined;
+    return askCli<T>(
+      bin,
+      [],
+      o,
+      (send) => void (first = next({ params: {} }, calls(send))),
+      (m, send) => {
+        if (first !== undefined) return first;
+        if (typeof m.method === 'string') {
+          if (m.id !== undefined) {
+            send({ id: m.id, error: { code: -32601, message: 'Nobody can answer this here.' } });
+            return undefined;
+          }
+          return next({ method: m.method, params: obj(m.params) }, calls(send));
+        }
+        // An answer to something else than the last question, or a refusal.
+        if (m.id !== `next-${id}`) return undefined;
+        return m.result ? next({ params: {}, result: obj(m.result) }, calls(send)) : null;
+      },
+    );
+  }
   let more: string[] = [];
   for (let attempt = 0; attempt < 2; attempt++) {
     let id = 0;
@@ -182,12 +210,20 @@ export async function answerFromCodexApp(
     model: string | undefined;
     timeoutMs: number;
     env: Record<string, string>;
+    /** One that has seen the chat so far, with its thread there; and what to do with it after. */
+    program?:
+      | { program: LineProgram; sessionId: string; model: string | undefined; prompt: string }
+      | undefined;
+    keep?:
+      ((program: LineProgram, sessionId: string, model: string | undefined) => boolean) | undefined;
     /** The things it did, in the words of `codex exec`. */
     onItem: (item: Json) => void;
   },
 ): Promise<AppAnswer | null> {
   const chat = input.chat!;
-  let sessionId = input.sessionId;
+  const known = o.program;
+  let model = known?.model;
+  let sessionId = known?.sessionId ?? input.sessionId;
   let text: string | undefined;
   let final = false;
   let error: AppAnswer['error'];
@@ -230,9 +266,28 @@ export async function answerFromCodexApp(
       timeoutMs: o.timeoutMs,
       env: o.env,
       untilClosed: true,
+      ...(known ? { program: known.program } : {}),
+      ...(o.keep ? { keep: (p: LineProgram) => !error && o.keep!(p, sessionId!, model) } : {}),
     },
     ({ method, params, result }, call) => {
+      const turn = (threadId: string, prompt: string) =>
+        call('turn/start', {
+          threadId,
+          input: [
+            { type: 'text', text: prompt, text_elements: [] },
+            ...(input.images ?? []).map((path) => ({ type: 'localImage', path })),
+          ],
+          outputSchema: o.schema,
+          summary: 'auto',
+          ...(input.effort ? { effort: input.effort } : {}),
+        });
       if (!method && !result) {
+        if (known) {
+          turn(known.sessionId, known.prompt);
+          input.onSession?.(known.sessionId);
+          if (model) input.onModel?.(model);
+          return undefined;
+        }
         const where = { cwd: input.workdir, ...(o.model ? { model: o.model } : {}) };
         if (input.sessionId)
           call('thread/resume', { threadId: input.sessionId, excludeTurns: true, ...where });
@@ -244,17 +299,8 @@ export async function answerFromCodexApp(
         if (typeof id !== 'string' || !locked(result)) return null;
         sessionId = id;
         input.onSession?.(id);
-        if (typeof result.model === 'string') input.onModel?.(result.model);
-        call('turn/start', {
-          threadId: id,
-          input: [
-            { type: 'text', text: input.prompt, text_elements: [] },
-            ...(input.images ?? []).map((path) => ({ type: 'localImage', path })),
-          ],
-          outputSchema: o.schema,
-          summary: 'auto',
-          ...(input.effort ? { effort: input.effort } : {}),
-        });
+        if (typeof result.model === 'string') input.onModel?.((model = result.model));
+        turn(id, input.prompt);
         return undefined;
       }
       // Work that it gives to a helper of its own has another thread.

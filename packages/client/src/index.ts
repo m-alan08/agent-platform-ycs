@@ -187,6 +187,7 @@ export class YcsClient {
     path: string,
     body?: unknown,
     headers: Record<string, string> = {},
+    signal?: AbortSignal,
   ): Promise<T> {
     const raw = body instanceof Uint8Array || body instanceof Blob;
     let res: Response;
@@ -204,6 +205,7 @@ export class YcsClient {
           // The YCS API never redirects. Refusing redirects keeps a bearer token from following
           // one to another origin, whatever the server or a man-in-the-middle answers.
           redirect: 'error',
+          ...(signal ? { signal } : {}),
           headers: {
             ...(body !== undefined
               ? { 'Content-Type': raw ? 'application/octet-stream' : 'application/json' }
@@ -527,7 +529,8 @@ export class YcsClient {
     this.request<Run>('POST', `/runs/${enc(runId)}/cancel`, body);
   resumeRun = (runId: string, body: RunActionRequest) =>
     this.request<Run>('POST', `/runs/${enc(runId)}/resume`, body);
-  claimRun = (body: ClaimRunRequest) => this.request<ClaimRunResponse>('POST', '/runs/claim', body);
+  claimRun = (body: ClaimRunRequest, signal?: AbortSignal) =>
+    this.request<ClaimRunResponse>('POST', '/runs/claim', body, {}, signal);
   runHeartbeat = (runId: string, body: RunHeartbeatRequest) =>
     this.request<RunHeartbeatResponse>('POST', `/runs/${enc(runId)}/heartbeat`, body);
   completeRun = (runId: string, body: CompleteRunRequest) =>

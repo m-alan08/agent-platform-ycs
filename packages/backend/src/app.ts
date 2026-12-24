@@ -248,6 +248,8 @@ interface Route {
   raw?: boolean;
 }
 
+/** A held request looks again this often: limits end and leases expire without an event. */
+const CLAIM_AGAIN_MS = 5_000;
 const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 const MAX_BODY = 1_000_000;
 /** How much of a refused body is still read (and dropped), and for how long, before hanging up. */
@@ -816,7 +818,28 @@ export function createApp(opts: AppOptions) {
     201,
   );
   route('GET', '/runs', ({ query }) => listRuns(ctx, query));
-  route('POST', '/runs/claim', ({ body }) => {
+  /** Until a run is ready for this agent, or the time is over. False: nobody waits any more. */
+  const runFor = (agentId: string, ms: number, res: ServerResponse) =>
+    new Promise<boolean>((resolve) => {
+      const done = (there: boolean) => {
+        clearTimeout(timer);
+        unsub();
+        res.off('close', gone);
+        resolve(there);
+      };
+      const gone = () => done(false);
+      const timer = setTimeout(() => done(true), ms);
+      const unsub = bus.subscribe((e) => {
+        if (e.type !== 'run.updated' || !e.entityId) return;
+        const run = ctx.db.get<{ agent_id: string; status: string }>(
+          'SELECT agent_id, status FROM runs WHERE id = ?',
+          e.entityId,
+        );
+        if (run?.agent_id === agentId && run.status === 'queued') done(true);
+      });
+      res.once('close', gone);
+    });
+  const claimNow = (body: unknown) => {
     runsAllowed();
     const ended: string[] = [];
     let claimed = claimRun(ctx, body, ended);
@@ -844,6 +867,19 @@ export function createApp(opts: AppOptions) {
           console.warn(`[ycs] ${name}: ${(e as Error).message}`);
         }
     return claimed;
+  };
+  /** (1.16.0) The worker has a run the moment there is one, instead of asking again and again. */
+  route('POST', '/runs/claim', async ({ body, raw, res }) => {
+    const { as, waitSeconds = 0 } = ClaimRunRequest.parse(body);
+    const until = Date.now() + waitSeconds * 1000;
+    for (;;) {
+      const claimed = claimNow(body);
+      const left = until - Date.now();
+      if (claimed.run || left <= 0 || !res.once) return claimed;
+      if (!(await runFor(as.id, Math.min(left, CLAIM_AGAIN_MS), res))) return { run: null };
+      // Its credential may have been taken back meanwhile.
+      if (authRequired) authenticateRequest(raw);
+    }
   });
   route('GET', '/runs/:runId', ({ params }) => getRun(ctx, params.runId!));
   route(

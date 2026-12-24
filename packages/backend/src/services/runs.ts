@@ -336,7 +336,7 @@ const isOwner = (r: Pick<Run, 'ownerId'>, as: { kind: string; id: string }) =>
 export function createRun(
   ctx: Ctx,
   input: unknown,
-  chat?: { chatId: string; model?: string; effort?: string },
+  chat?: { chatId: string; model?: string; effort?: string; followUp?: Run['followUp'] },
 ): Run {
   const req = CreateRunRequest.parse(input);
   return ctx.db.tx(() => {

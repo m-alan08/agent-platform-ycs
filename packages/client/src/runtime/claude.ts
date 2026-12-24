@@ -9,6 +9,7 @@ import {
   type ExecuteInput,
   type ExecuteResult,
   type Executor,
+  type ProcResult,
   ExecutorError,
   outputSchema,
   classifyProviderError,
@@ -21,6 +22,7 @@ import {
 import { AnswerSoFar } from './live';
 import { canLockIn, claudeLock, codeEnv } from './sandbox';
 import { readClaudeModels, withDefault } from './models';
+import { LineProgram, type Warm, WarmPrograms } from './warm';
 import { isModelLimitText, isModelWindow, readClaudeUsage, usageFromClaudeEvent } from './usage';
 
 interface StreamPart {
@@ -82,6 +84,7 @@ export class ClaudeHeadlessExecutor implements Executor {
   readonly name = 'claude-headless';
   /** This installed version does not know the options for thinking, effort and live text. */
   private plain = false;
+  private waiting = new WarmPrograms();
   constructor(private opts: ClaudeExecutorOptions = {}) {}
 
   locksCode = () => canLockIn();
@@ -106,13 +109,15 @@ export class ClaudeHeadlessExecutor implements Executor {
       | 'onLive'
       | 'readDirs'
       | 'chat'
+      | 'warm'
     >,
   ): string[] {
     const model = input.model ?? this.opts.model;
     const { chat } = input;
     return [
       '-p',
-      input.prompt,
+      // A chat's comes over stdin, and so can the next one.
+      ...(input.warm ? ['--input-format', 'stream-json'] : [input.prompt]),
       // stream-json reports the session id in its first (init) event, so a worker that dies
       // mid-run has already checkpointed a session to resume.
       '--output-format',
@@ -158,6 +163,61 @@ export class ClaudeHeadlessExecutor implements Executor {
     ];
   }
 
+  close = () => this.waiting.close();
+
+  /** A chat: its waiting program gets only the new message, a new one the whole chat. */
+  private async converse(
+    bin: string,
+    input: ExecuteInput,
+    warm: Warm,
+    timeoutMs: number,
+    { env }: { env?: Record<string, string> },
+    /** True: that was the answer. */
+    onEvent: (ev: Record<string, unknown>) => boolean,
+  ): Promise<ProcResult> {
+    const rest = { ...input };
+    delete rest.sessionId;
+    const key = JSON.stringify([this.args(rest), input.workdir, env, warm.context]);
+    const known = await this.waiting.take(warm, key);
+    if (input.signal.aborted) {
+      await known?.stop();
+      throw new ExecutorError('cancelled', 'cancelled before start');
+    }
+    const program =
+      known ??
+      new LineProgram(bin, this.args(input), { cwd: input.workdir, ...(env ? { env } : {}) }, 5000);
+    let heard = false;
+    const text = known ? warm.prompt : input.prompt;
+    const r = await program.talk<{ ok: boolean }>(
+      { signal: input.signal, timeoutMs },
+      (send) =>
+        send({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } }),
+      (ev) => {
+        heard ||= ev.type === 'stream_event' || ev.type === 'assistant';
+        const ok = onEvent(ev);
+        return ev.type === 'result' ? { ok } : undefined;
+      },
+    );
+    if ('value' in r && r.value.ok) {
+      void this.waiting.keep(warm.chatId, key, input.run.id, program);
+      return { code: 0, stdout: '', stderr: '' };
+    }
+    await program.stop();
+    if ('value' in r) return { code: 1, stdout: '', stderr: program.stderr };
+    if (r.why === 'cancelled') throw new ExecutorError('cancelled', 'cancelled');
+    if (r.why === 'timeout')
+      throw new ExecutorError('error', `timed out after ${Math.round(timeoutMs / 1000)}s`);
+    // It died while it waited, or before it said anything: nobody needs to notice.
+    if (known && !heard)
+      return this.converse(bin, input, warm, timeoutMs, env ? { env } : {}, onEvent);
+    if (program.error)
+      throw new ExecutorError(
+        program.error.code === 'ENOENT' ? 'unavailable' : 'error',
+        `${bin}: ${program.error.message}`,
+      );
+    return { code: program.code ?? 1, stdout: '', stderr: program.stderr };
+  }
+
   async execute(input: ExecuteInput): Promise<ExecuteResult> {
     type ResultEvent = {
       type?: string;
@@ -194,32 +254,41 @@ export class ClaudeHeadlessExecutor implements Executor {
     };
     let res: ResultEvent | null = null;
     let announced = false;
-    const r = await runProcess(this.opts.bin ?? 'claude', this.args(input), {
-      cwd: input.workdir,
-      signal: input.signal,
-      timeoutMs: this.opts.timeoutMs ?? 15 * 60_000,
-      ...(input.chat?.code ? { env: codeEnv() } : {}),
-      onStdoutLine: (line) => {
-        let ev: ResultEvent;
-        try {
-          ev = JSON.parse(line);
-        } catch {
-          return;
-        }
-        if (ev.session_id && !announced) {
-          announced = true;
-          input.onSession?.(ev.session_id);
-        }
-        if (ev.type === 'result') res = ev;
-        onAnswer(ev);
-        if (ev.type === 'rate_limit_event')
-          modelRanOut =
-            ev.rate_limit_info?.status === 'rejected' &&
-            isModelWindow(ev.rate_limit_info.rateLimitType, model);
-        const usage = input.onUsage && usageFromClaudeEvent(ev, model);
-        if (usage) input.onUsage!(usage);
-      },
-    });
+    const bin = this.opts.bin ?? 'claude';
+    const timeoutMs = this.opts.timeoutMs ?? 15 * 60_000;
+    const env = input.chat?.code ? { env: codeEnv() } : {};
+    const onEvent = (ev: ResultEvent) => {
+      if (ev.session_id && !announced) {
+        announced = true;
+        input.onSession?.(ev.session_id);
+      }
+      if (ev.type === 'result') res = ev;
+      onAnswer(ev);
+      if (ev.type === 'rate_limit_event')
+        modelRanOut =
+          ev.rate_limit_info?.status === 'rejected' &&
+          isModelWindow(ev.rate_limit_info.rateLimitType, model);
+      const usage = input.onUsage && usageFromClaudeEvent(ev, model);
+      if (usage) input.onUsage!(usage);
+    };
+    const r = input.warm
+      ? await this.converse(bin, input, input.warm, timeoutMs, env, (ev) => {
+          onEvent(ev as ResultEvent);
+          return ev.type === 'result' && !(ev as ResultEvent).is_error;
+        })
+      : await runProcess(bin, this.args(input), {
+          cwd: input.workdir,
+          signal: input.signal,
+          timeoutMs,
+          ...env,
+          onStdoutLine: (line) => {
+            try {
+              onEvent(JSON.parse(line) as ResultEvent);
+            } catch (e) {
+              if (!(e instanceof SyntaxError)) throw e;
+            }
+          },
+        });
     res = res as ResultEvent | null;
     if (!res || r.code !== 0 || res.is_error) {
       const text = [res?.result, res?.subtype, r.stderr, res ? '' : r.stdout]

@@ -246,7 +246,8 @@ Run results are in `ycs run show <id>`, the task's evidence (`run:<id>`, observe
 message to the requester (agent-reported summary). Provider files stay in the run's scratch
 directory (`$TMPDIR/ycs-runs/<runId>` by default); nothing is copied into a repository.
 
-An idle worker asks the backend for work every 1.5 s, so that a chat starts at once. While the
+The backend holds an idle worker's request for work for up to 25 s and answers it the moment there is some
+(1.16.0; an older one is asked every 1.5 s), so that a chat starts at once. While the
 backend cannot be reached it waits longer, up to 30 s. These are local HTTP requests; no provider call is made unless there is an approved run.
 
 ## Repository-aware runs (1.6.0)
@@ -340,3 +341,12 @@ What was observed with real providers is recorded in [implementation-status.md](
   killed with it and may finish its turn in the scratch directory. It cannot write to YCS (it has
   no credentials), so no side effect is duplicated, but that turn's provider usage is spent. A
   normal stop (Ctrl-C, SIGTERM) cancels the provider first.
+
+### Programs that stay (1.16.0)
+
+After an answer in a chat without a repository, Claude Code (`-p --input-format stream-json`) or Codex's app
+server stays for 10 minutes and takes the next message (`runtime/warm.ts`): at most two per worker, the one
+that waited longest ends first. It is used only if the message comes right after its own answer, and the
+rights, instructions, files, model and folders are the same. Anything else, a stop, an error, or code that
+the AI left running ends it, and a new one gets the whole chat. The files beside the chat are written anew
+for every answer. Its folders are named after the chat and the AI, no longer after the run.
