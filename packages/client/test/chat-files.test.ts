@@ -1,12 +1,27 @@
 /** (1.15.0) Documents as text, and what an AI finds beside a chat. Small files made here. */
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { strToU8, zipSync } from 'fflate';
 import { afterEach, describe, expect, it } from 'vitest';
-import { type ChatFile, MAX_ANSWER_FILE_BYTES, newId } from '@ycs/protocol';
+import { type ChatFile, MAX_ANSWER_FILE_BYTES, MAX_FILE_BYTES, newId } from '@ycs/protocol';
 import { YcsApiError, type YcsClient } from '../src';
-import { MAX_FILE_TEXT, fetchChatFiles, textOfFile, withFileIds } from '../src/runtime';
+import {
+  MAX_FILE_TEXT,
+  fetchChatFiles,
+  sendMadeFiles,
+  textOfFile,
+  withFileIds,
+} from '../src/runtime';
 
 const zip = (files: Record<string, string>) =>
   zipSync(Object.fromEntries(Object.entries(files).map(([k, v]) => [k, strToU8(v)])));
@@ -191,5 +206,35 @@ describe('the folder beside a chat', () => {
       );
     await expect(fail(500)).rejects.toThrow('The file a.txt could not be fetched');
     await expect(fail(401)).rejects.toMatchObject({ status: 401 });
+  });
+});
+
+describe('what an AI made', () => {
+  it('is sent once each, never by way of a link, and says what is left out', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ycs-made-'));
+    const sent: string[] = [];
+    const client = {
+      keepMadeFile: (_: unknown, name: string) => Promise.resolve(sent.push(name)),
+    } as unknown as YcsClient;
+    try {
+      mkdirSync(join(dir, 'sub'));
+      writeFileSync(join(dir, 'sub', 'a.txt'), 'a');
+      writeFileSync(join(dir, '.hidden'), 'x');
+      symlinkSync('/etc/hostname', join(dir, 'aa-link.txt'));
+      writeFileSync(join(dir, 'b-empty.txt'), '');
+      writeFileSync(join(dir, 'b-large.bin'), '');
+      truncateSync(join(dir, 'b-large.bin'), MAX_FILE_BYTES + 1);
+      for (let i = 10; i < 60; i++) writeFileSync(join(dir, `f${i}.txt`), 'x');
+      const left = await sendMadeFiles(client, {} as never, dir, 'lease');
+      expect(sent).toHaveLength(20);
+      expect(sent.join()).not.toMatch(/link|hidden|empty|large/);
+      expect(left).toEqual([
+        'b-empty.txt is empty.',
+        'b-large.bin is larger than 30 MB.',
+        '31 more: an answer can have 20 files.',
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

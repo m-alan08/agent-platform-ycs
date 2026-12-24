@@ -7,7 +7,9 @@ import { zipSync, strToU8 } from 'fflate';
 import { MAX_FILE_BYTES, cleanFileName, detectFile, newId } from '../packages/protocol/src';
 import { addMember, createWorkspace, issueCredential } from '../packages/storage/src';
 import { type YcsApiError, YcsClient } from '../packages/client/src';
+import { uploadFile } from '../packages/backend/src/services/files';
 import { startServer } from '../packages/backend/test/helpers';
+import { prepare } from '../apps/dashboard/src/lib/files';
 
 const bytes = (s: string) => new TextEncoder().encode(s);
 const office = (part: string) =>
@@ -182,5 +184,39 @@ describe('a file on the server', () => {
     s = await startServer(s.dbPath, () => new Date(late), { auth: 'required' });
     for (const table of ['files', 'file_contents'])
       expect(s.app.db.get(`SELECT count(*) AS n FROM ${table}`)).toEqual({ n: 0 });
+  });
+
+  it('of 30 MB is stored in under a second once it has arrived', async () => {
+    const { ann } = await shared();
+    const big = Buffer.alloc(MAX_FILE_BYTES, 'a');
+    const t = performance.now();
+    uploadFile(s.app.ctx, ann.as, 'big.txt', big);
+    const took = performance.now() - t;
+    console.log(`stored 30 MB in ${Math.round(took)} ms`);
+    expect(took).toBeLessThan(1000);
+  });
+});
+
+describe('a file before it is sent', () => {
+  const file = (name: string, body: BlobPart = 'x', type = '') => new File([body], name, { type });
+  const never = () => Promise.reject(new Error('no'));
+
+  it('is refused with the reason', async () => {
+    const no = (f: File, already = 0) => prepare(f, already, never);
+    await expect(no(file('a.txt'), 20)).rejects.toThrow('A message can have 20 files.');
+    await expect(no(file('a.txt', ''))).rejects.toThrow('a.txt is empty.');
+    await expect(no(file('a.txt', new Uint8Array(MAX_FILE_BYTES + 1)))).rejects.toThrow(
+      'a.txt is larger than 30 MB.',
+    );
+    await expect(no(file('a.exe', new Uint8Array([0x4d, 0x5a, 0, 0])))).rejects.toThrow(
+      'not a kind of file',
+    );
+  });
+
+  it('a photo that no AI reads becomes a JPEG, or the person is told what to send', async () => {
+    const photo = file('IMG_1.HEIC', new Uint8Array([0, 0, 0, 24, 1]));
+    await expect(prepare(photo, 0, never)).rejects.toThrow('Send it as JPEG or PNG.');
+    const got = await prepare(photo, 0, () => Promise.resolve(new Blob(['jpeg'])));
+    expect([got.name, got.type]).toEqual(['IMG_1.jpg', 'image/jpeg']);
   });
 });

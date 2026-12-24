@@ -994,6 +994,106 @@ describe('files an AI makes', () => {
   });
 });
 
+describe('at the edges', () => {
+  const beside = () => calls.at(-1)!.beside!;
+  const text = (t: string) => new TextEncoder().encode(t);
+
+  it('a picture asked for in a repository is a file of the chat, not of the code', async () => {
+    const x = await setup();
+    const { chat } = await x.start('Draw a logo', { agentId: x.codex.id, repository: REPO });
+    await x.answer(x.codex.id, {
+      makes: [{ name: 'picture.png', content: Buffer.from('89504e470d0a1a0a', 'hex') }],
+      ok: { reply: 'Here.' },
+    });
+    expect((await x.client.getChat(chat.id)).entries.at(-1)).toMatchObject({
+      files: [{ name: 'picture.png' }],
+      changes: null,
+      problem: null,
+    });
+  });
+
+  it('code that moves the link to its repository is not trusted with anything', async () => {
+    const x = await setup();
+    const { chat } = await x.start('Change it', { agentId: x.claude.id, repository: REPO });
+    await x.answer(x.claude.id, {
+      ok: { writeFile: { path: '.git', content: 'gitdir: /tmp/elsewhere' } },
+    });
+    expect((await x.client.getChat(chat.id)).chat.status.state).toBe('failed');
+    const [run] = await x.runs();
+    expect(run!.lastError?.message).toContain('changed the link to its repository');
+  });
+
+  it('a very long chat keeps its newest part in the file beside it', async () => {
+    const x = await setup();
+    const { chat } = await x.start('Oldest of all', { agentId: x.claude.id });
+    await x.answer(x.claude.id, { ok: {} });
+    const { db } = s.app;
+    const row = db.get<{ doc: string }>(
+      'SELECT doc FROM chat_messages WHERE chat_id = ?',
+      chat.id,
+    )!;
+    let parentId = (JSON.parse(row.doc) as { id: string }).id;
+    db.tx(() => {
+      for (let i = 0; i < 110; i++) {
+        const id = newId('chatMessage');
+        const doc = { ...JSON.parse(row.doc), id, parentId, text: `${i} ${'x'.repeat(20_000)}` };
+        db.run(
+          'INSERT INTO chat_messages (chat_id, doc) VALUES (?, ?)',
+          chat.id,
+          JSON.stringify(doc),
+        );
+        parentId = id;
+      }
+    });
+    await x.client.sendToChat(chat.id, { as: x.adam, agentId: x.claude.id, text: 'And now?' });
+    await x.answer(x.claude.id, { ok: {} });
+    const whole = beside()['chat.md']!;
+    expect(whole.length).toBeLessThanOrEqual(2_000_100);
+    expect(whole).toMatch(/^\[Earlier messages left out\]/);
+    expect(whole).toContain('And now?');
+    expect(whole).not.toContain('Oldest of all');
+  });
+
+  it('the same message edited in two tabs gives two versions', async () => {
+    const x = await setup();
+    const { chat, entries } = await x.start('One', { agentId: x.claude.id });
+    await x.answer(x.claude.id, { ok: {} });
+    for (const text of ['Two', 'Three']) {
+      await x.client.sendToChat(chat.id, { as: x.adam, text, editOf: entries[0]!.id });
+      await x.answer(x.claude.id, { ok: {} });
+    }
+    const last = message(await x.client.getChat(chat.id));
+    expect(last).toMatchObject({ text: 'Three', versions: { index: 2 } });
+  });
+
+  it('a file passed on stays with the other chat when its own is deleted', async () => {
+    const x = await setup();
+    const theirs = await x.client.startChat({ as: x.mayaRef, project: 'shop', text: 'Checkout' });
+    await x.answer(x.maya.id, { ok: {} });
+    const f = await x.client.uploadFile(x.adam, 'api.json', text('{"v":2}'));
+    const mine = await x.start('New API', { agentId: x.claude.id, fileIds: [f.id] });
+    await x.answer(x.claude.id, {
+      ok: { teamMessages: [{ chatId: theirs.chat.id, text: 'Changed.', files: ['api.json'] }] },
+    });
+    await x.client.deleteChat(mine.chat.id, `human:${x.adam.id}`);
+    await x.client.eraseDeletedChat(mine.chat.id, `human:${x.adam.id}`);
+    const kept = (await x.client.getChat(theirs.chat.id)).entries.find(
+      (e) => e.type === 'agent_message',
+    ) as { files: Array<{ id: string }> };
+    expect(await (await x.client.download(kept.files[0]!.id)).text()).toBe('{"v":2}');
+  });
+
+  it('a deleted chat is erased at the next start when the server was off on that day', async () => {
+    const x = await setup();
+    const { chat } = await x.start('Gone', { agentId: x.claude.id });
+    await x.client.deleteChat(chat.id, `human:${x.adam.id}`);
+    const late = x.advance(31 * 86_400_000);
+    await s.close();
+    s = await startServer(s.dbPath, () => new Date(late));
+    expect(s.app.db.get('SELECT count(*) AS n FROM deleted_chats')).toEqual({ n: 0 });
+  });
+});
+
 describe('what an answer may do', () => {
   const rights = () => calls.at(-1)!.chat!;
   it('any page without a repository, and with one only those the person wrote', async () => {
