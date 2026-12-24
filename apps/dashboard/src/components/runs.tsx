@@ -5,6 +5,8 @@
  * real backend endpoint; nothing here simulates execution or approval. Labels keep four kinds of
  * record apart: automated actions, agent assertions, observed evidence and human decisions.
  */
+import { Field } from './field';
+import { pathsProblem, splitPaths } from '@/lib/tidy';
 import type { ActorRef, Run, Task, TaskDetail } from '@ycs/protocol';
 import { useState } from 'react';
 import { Actor, useDirectory } from './directory';
@@ -294,10 +296,7 @@ export function RequestImplementation({ task, claimPaths }: { task: Task; claimP
         mode: 'implement',
         workspace: {
           repository,
-          scope: scope
-            .split(',')
-            .map((s) => s.trim())
-            .filter(Boolean),
+          scope: splitPaths(scope),
           ...(test.trim() ? { test: test.trim() } : {}),
         },
         via: 'dashboard',
@@ -335,12 +334,22 @@ export function RequestImplementation({ task, claimPaths }: { task: Task; claimP
         </div>
         <div>
           <Label htmlFor="run-scope">May change</Label>
-          <Input
-            id="run-scope"
+          <Field
             value={scope}
-            onChange={(e) => setScope(e.target.value)}
-            placeholder="src/pricing.js, test/"
-          />
+            tidy={(v) => splitPaths(v).join(', ')}
+            onTidy={setScope}
+            problem={pathsProblem}
+          >
+            {(f) => (
+              <Input
+                {...f}
+                id="run-scope"
+                value={scope}
+                onChange={(e) => setScope(e.target.value)}
+                placeholder="src/pricing.js, test/"
+              />
+            )}
+          </Field>
         </div>
         <div>
           <Label htmlFor="run-test">Tests</Label>
@@ -359,7 +368,7 @@ export function RequestImplementation({ task, claimPaths }: { task: Task; claimP
       <div className="flex items-center gap-2">
         <ActionButton
           size="sm"
-          disabled={!agentId || !repository || !scope.trim()}
+          disabled={!agentId || !repository || !!pathsProblem(scope)}
           action={submit}
           pendingLabel="Starting…"
           doneLabel="Started"

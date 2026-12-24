@@ -178,7 +178,7 @@ export const Check = ({ className }: { className?: string }) => (
 );
 
 const field =
-  'rounded-md border border-line-strong bg-panel px-2.5 text-[13px] text-fg placeholder:text-faint focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20';
+  'rounded-md border border-line-strong bg-panel px-2.5 text-[13px] text-fg placeholder:text-faint focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 aria-invalid:border-bad';
 export const Input = forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>(
   function Input({ className, ...p }, ref) {
     return (

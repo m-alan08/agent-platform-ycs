@@ -1,5 +1,6 @@
 'use client';
 
+import { Field } from '@/components/field';
 import type { Task } from '@ycs/protocol';
 import { parseCriteriaText } from '@ycs/protocol';
 import { useState } from 'react';
@@ -29,22 +30,26 @@ export function CriteriaInput({
   id?: string;
 }) {
   const items = parseCriteriaText(value);
-  const problem = criteriaProblems(items);
   return (
     <div className="space-y-1">
       <Label htmlFor={id}>Done when (one per line)</Label>
-      <Textarea
-        id={id}
-        aria-label="Acceptance criteria"
-        rows={Math.min(8, Math.max(3, items.length + 1))}
-        placeholder={'All tests pass\nOnly src/pricing.js changes'}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-      />
+      <Field value={value} check={false} problem={(v) => criteriaProblems(parseCriteriaText(v))}>
+        {(f) => (
+          <Textarea
+            {...f}
+            // The visible label above points here.
+            id={id}
+            aria-label="Acceptance criteria"
+            rows={Math.min(8, Math.max(3, items.length + 1))}
+            placeholder={'All tests pass\nOnly src/pricing.js changes'}
+            value={value}
+            onChange={(e) => onChange(e.target.value)}
+          />
+        )}
+      </Field>
       <p className="text-2xs text-faint" aria-live="polite" data-testid="criteria-preview">
         {items.length === 0 ? '' : `${items.length} ${items.length === 1 ? 'item' : 'items'}`}
         {items.length === 1 && /\s\|\s/.test(items[0]!) ? '. Put each one on its own line.' : ''}
-        {problem && <span className="text-bad"> {problem}</span>}
       </p>
     </div>
   );

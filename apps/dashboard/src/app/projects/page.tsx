@@ -1,5 +1,7 @@
 'use client';
 
+import { Field } from '@/components/field';
+import { slugProblem, tidyRepository, tidySlug } from '@/lib/tidy';
 import { Skeleton } from '@/components/skeleton';
 import type { Project } from '@ycs/protocol';
 import { useState } from 'react';
@@ -104,33 +106,72 @@ function NewProject({ onDone }: { onDone: () => void }) {
           setError(null);
           await run(
             async () => {
-              await api.createProject({ slug, name, repositories: repo ? [{ name: repo }] : [] });
+              const repository = tidyRepository(repo);
+              await api.createProject({
+                slug: tidySlug(slug),
+                name: name.trim(),
+                repositories: repository ? [{ name: repository }] : [],
+              });
               onDone();
             },
             (err) => setError(err.message),
           );
         }}
       >
-        <Input
-          aria-label="Name"
-          placeholder="Name"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          required
-        />
-        <Input
-          aria-label="Short name"
-          placeholder="Short name, e.g. web-shop"
+        <Field value={name} problem={(v) => (v.trim() ? null : 'Give it a name')}>
+          {(f) => (
+            <Input
+              {...f}
+              aria-label="Name"
+              placeholder="Name"
+              maxLength={200}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              required
+            />
+          )}
+        </Field>
+        <Field
           value={slug}
-          onChange={(e) => setSlug(e.target.value)}
-          required
-        />
-        <Input
-          aria-label="Repository"
-          placeholder="Repository (optional)"
+          tidy={tidySlug}
+          onTidy={setSlug}
+          problem={(v) => slugProblem(tidySlug(v))}
+        >
+          {(f) => (
+            <Input
+              {...f}
+              aria-label="Short name"
+              placeholder="Short name, e.g. web-shop"
+              autoCapitalize="none"
+              value={slug}
+              onChange={(e) => setSlug(e.target.value)}
+              required
+            />
+          )}
+        </Field>
+        <Field
           value={repo}
-          onChange={(e) => setRepo(e.target.value)}
-        />
+          tidy={tidyRepository}
+          onTidy={setRepo}
+          problem={(v) =>
+            tidyRepository(v).length > 120
+              ? 'At most 120 characters'
+              : /:\/\//.test(tidyRepository(v))
+                ? 'Use a GitHub address or owner/name'
+                : null
+          }
+        >
+          {(f) => (
+            <Input
+              {...f}
+              aria-label="Repository"
+              placeholder="Repository (optional)"
+              autoCapitalize="none"
+              value={repo}
+              onChange={(e) => setRepo(e.target.value)}
+            />
+          )}
+        </Field>
         {error && (
           <p role="alert" className="text-xs text-bad">
             {error}

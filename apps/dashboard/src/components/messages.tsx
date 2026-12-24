@@ -1,5 +1,6 @@
 'use client';
 
+import { Field } from './field';
 import type { ActorRef, Message, MessageKind } from '@ycs/protocol';
 import { findSecrets } from '@ycs/protocol';
 import Link from 'next/link';
@@ -233,31 +234,41 @@ export function Composer({
         </div>
       )}
       {lockRecipient && target ? null : (
-        <Select aria-label="To" value={to} onChange={(e) => setTo(e.target.value)} required>
-          <option value="">To…</option>
-          <optgroup label="Agents">
-            {recipients
-              .filter((r) => r.value.startsWith('agent'))
-              .map((r) => (
-                <option key={r.value} value={r.value}>
-                  {r.label}
-                </option>
-              ))}
-          </optgroup>
-          <optgroup label="People">
-            {recipients
-              .filter((r) => r.value.startsWith('human'))
-              .map((r) => (
-                <option key={r.value} value={r.value}>
-                  {r.label}
-                </option>
-              ))}
-          </optgroup>
-          <optgroup label="Channels">
-            <option value="#general">#general</option>
-            {to.startsWith('#') && to !== '#general' && <option value={to}>{to}</option>}
-          </optgroup>
-        </Select>
+        <Field value={to} check={false} problem={(v) => (v ? null : 'Choose who gets this')}>
+          {(f) => (
+            <Select
+              {...f}
+              aria-label="To"
+              value={to}
+              onChange={(e) => setTo(e.target.value)}
+              required
+            >
+              <option value="">To…</option>
+              <optgroup label="Agents">
+                {recipients
+                  .filter((r) => r.value.startsWith('agent'))
+                  .map((r) => (
+                    <option key={r.value} value={r.value}>
+                      {r.label}
+                    </option>
+                  ))}
+              </optgroup>
+              <optgroup label="People">
+                {recipients
+                  .filter((r) => r.value.startsWith('human'))
+                  .map((r) => (
+                    <option key={r.value} value={r.value}>
+                      {r.label}
+                    </option>
+                  ))}
+              </optgroup>
+              <optgroup label="Channels">
+                <option value="#general">#general</option>
+                {to.startsWith('#') && to !== '#general' && <option value={to}>{to}</option>}
+              </optgroup>
+            </Select>
+          )}
+        </Field>
       )}
       <Textarea
         aria-label="Message"

@@ -1,5 +1,6 @@
 'use client';
 
+import { Field } from '@/components/field';
 import type { ActorRef, Task } from '@ycs/protocol';
 import { parseCriteriaText } from '@ycs/protocol';
 import { useState } from 'react';
@@ -44,7 +45,7 @@ export function NewTask({
             const t = await api.createTask({
               project: projectId,
               as: { kind: 'human', id: me.id },
-              title,
+              title: title.trim(),
               ...(desc ? { description: desc } : {}),
               ...(parsed.length ? { acceptanceCriteria: parsed } : {}),
               ...(assignee ? { assignee: { kind: k, id } as ActorRef } : {}),
@@ -60,13 +61,19 @@ export function NewTask({
       }}
     >
       <div className={cx('grid gap-2.5', !lockAssignee && 'sm:grid-cols-[1fr_200px]')}>
-        <Input
-          aria-label="Task title"
-          placeholder="Task title"
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          required
-        />
+        <Field value={title} problem={(v) => (v.trim() ? null : 'Say what needs doing')}>
+          {(f) => (
+            <Input
+              {...f}
+              aria-label="Task title"
+              placeholder="Task title"
+              maxLength={200}
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              required
+            />
+          )}
+        </Field>
         {!lockAssignee && (
           <Select
             aria-label="Assignee"
@@ -111,7 +118,7 @@ export function NewTask({
         <Button
           type="submit"
           variant="primary"
-          disabled={!title || !!criteriaProblems(parsed)}
+          disabled={!title.trim() || !!criteriaProblems(parsed)}
           state={state}
           pendingLabel="Creating…"
           doneLabel="Created"

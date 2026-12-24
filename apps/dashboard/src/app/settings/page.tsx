@@ -1,5 +1,7 @@
 'use client';
 
+import { Field } from '@/components/field';
+import { serverUrlProblem, slugProblem, tidyHandle, tidyServerUrl } from '@/lib/tidy';
 import { Skeleton } from '@/components/skeleton';
 import type { DeletedChat } from '@ycs/protocol';
 import Link from 'next/link';
@@ -110,7 +112,9 @@ function ServerRow() {
           setStatus(null);
           await run(
             async () => {
-              const c = { apiUrl: url.replace(/\/$/, ''), token: token.trim() };
+              const c = { apiUrl: tidyServerUrl(url), token: token.trim() };
+              const wrong = serverUrlProblem(c.apiUrl);
+              if (wrong) throw new Error(wrong);
               const r = await testConnection(c);
               if (r.me.auth !== 'required' || !r.me.developer || r.me.agent) {
                 throw new Error('That is not a personal key for a shared server.');
@@ -121,22 +125,50 @@ function ServerRow() {
           );
         }}
       >
-        <Input
-          aria-label="Server URL"
-          placeholder="https://ycs.example.com/v1"
+        <Field
           value={url}
-          onChange={(e) => setUrl(e.target.value)}
-          required
-        />
-        <Input
-          aria-label="Your key"
-          type="password"
-          autoComplete="off"
-          placeholder="Your key (ycs_h_…)"
+          tidy={tidyServerUrl}
+          onTidy={setUrl}
+          problem={(v) => serverUrlProblem(tidyServerUrl(v))}
+        >
+          {(f) => (
+            <Input
+              {...f}
+              aria-label="Server URL"
+              placeholder="ycs.example.com"
+              inputMode="url"
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              required
+            />
+          )}
+        </Field>
+        <Field
           value={token}
-          onChange={(e) => setToken(e.target.value)}
-          required
-        />
+          tidy={(v) => v.trim()}
+          onTidy={setToken}
+          check={false}
+          problem={(v) =>
+            !v.trim()
+              ? 'Paste your key'
+              : v.trim().startsWith('ycs_h_')
+                ? null
+                : 'Starts with ycs_h_'
+          }
+        >
+          {(f) => (
+            <Input
+              {...f}
+              aria-label="Your key"
+              type="password"
+              autoComplete="off"
+              placeholder="Your key (ycs_h_…)"
+              value={token}
+              onChange={(e) => setToken(e.target.value)}
+              required
+            />
+          )}
+        </Field>
         <Button type="submit" state={state} pendingLabel="Checking…" doneLabel="Connected">
           Connect
         </Button>
@@ -372,7 +404,11 @@ export default function SettingsPage() {
                   setAddError(null);
                   await add(
                     async () => {
-                      const d = await api.upsertDeveloper({ handle, displayName: name || handle });
+                      const tidy = tidyHandle(handle);
+                      const d = await api.upsertDeveloper({
+                        handle: tidy,
+                        displayName: name.trim() || tidy,
+                      });
                       setMe(d.id);
                       reloadDevelopers();
                       setHandle('');
@@ -383,13 +419,24 @@ export default function SettingsPage() {
                   );
                 }}
               >
-                <Input
-                  aria-label="Handle"
-                  placeholder="Handle, e.g. sam"
+                <Field
                   value={handle}
-                  onChange={(e) => setHandle(e.target.value)}
-                  required
-                />
+                  tidy={tidyHandle}
+                  onTidy={setHandle}
+                  problem={(v) => slugProblem(tidyHandle(v))}
+                >
+                  {(f) => (
+                    <Input
+                      {...f}
+                      aria-label="Handle"
+                      placeholder="Handle, e.g. sam"
+                      autoCapitalize="none"
+                      value={handle}
+                      onChange={(e) => setHandle(e.target.value)}
+                      required
+                    />
+                  )}
+                </Field>
                 <Input
                   aria-label="Name"
                   placeholder="Name (optional)"
