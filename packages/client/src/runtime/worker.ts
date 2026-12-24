@@ -16,6 +16,7 @@ import type {
   TaskDetail,
 } from '@ycs/protocol';
 import { USAGE_LIMITED_PERCENT, redactDeep, requiresFix } from '@ycs/protocol';
+import { type ChatFiles, fetchChatFiles, withFileIds } from './chat-files';
 import { liveReporter } from './live';
 import type { UsageReading } from './usage';
 import { type YcsClient, YcsApiError } from '../index';
@@ -170,7 +171,12 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
       if (o.maxRuns !== undefined && stats.claimed >= o.maxRuns) break;
       let run: Run | null;
       try {
-        ({ run } = await o.client.claimRun({ as, workerId: o.workerId, leaseSeconds }));
+        ({ run } = await o.client.claimRun({
+          as,
+          workerId: o.workerId,
+          leaseSeconds,
+          can: ['files'],
+        }));
       } catch (e) {
         if (!isTransient(e)) throw e;
         // A lost claim response is harmless: that lease expires and the run is reclaimed.
@@ -369,6 +375,14 @@ async function processRun(
     // A replay reports the provider that produced the output, not this worker's executor.
     let provider = checkpoint.provider ?? o.executor.name;
     const mode = run.mode ?? 'task';
+    let files: ChatFiles | null = null;
+    if (run.chatId && !output)
+      files = await fetchChatFiles(
+        o.client,
+        run,
+        join(o.workRoot ?? join(tmpdir(), 'ycs-runs'), `${run.id}-files`),
+      );
+    const beside = files ? { readDirs: [files.dir], images: files.images } : {};
     if (output) {
       log(`${run.id}: provider output already checkpointed; replaying side effects only`);
     } else if (mode === 'task' || mode === 'plan') {
@@ -376,12 +390,13 @@ async function processRun(
       mkdirSync(workdir, { recursive: true });
       await startTask(o, run, task.task);
       const res = await execute({
-        prompt: buildPrompt(run, task.task),
+        ...beside,
+        prompt: buildPrompt(run, task.task, files),
         ...(checkpoint.providerSessionId ? { sessionId: checkpoint.providerSessionId } : {}),
         workdir,
         ...(mode === 'plan' ? { plan: true } : {}),
       });
-      output = res.output;
+      output = withFileIds(res.output, files);
       provider = res.provider;
       await saveOutput(res.sessionId, res.provider, output);
     } else {
@@ -402,6 +417,7 @@ async function processRun(
       const before = mode === 'implement' ? await checkoutStatus(entry.path) : '';
       if (mode === 'implement') await startTask(o, run, task.task);
       const prompt = buildWorkspacePrompt(run, task.task, {
+        files,
         ...(wt.branch ? { branch: wt.branch } : {}),
         ...(ws.test ? { test: ws.test } : {}),
         ...(mode === 'implement'
@@ -430,6 +446,7 @@ async function processRun(
           if (draft.commit && draft.commit !== draft.baseCommit) checkpoint.workspace = draft;
         };
       const res = await execute({
+        ...beside,
         prompt,
         ...(resumable ? { sessionId: checkpoint.providerSessionId } : {}),
         workdir: wt.dir,
@@ -437,7 +454,7 @@ async function processRun(
         review: mode === 'review',
       });
       saveDraft = undefined;
-      output = res.output;
+      output = withFileIds(res.output, files);
       provider = res.provider;
       if (mode === 'review' && !output.review)
         throw new ExecutorError('bad_output', 'review run returned no verdict');

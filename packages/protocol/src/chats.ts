@@ -17,11 +17,13 @@ import {
   idOf,
 } from './common';
 import { AgentProvider, ConnectedApp, ConnectionState } from './entities';
+import { ChatFile, FileId, MAX_CHAT_TEXT, MAX_FILES_PER_MESSAGE } from './files';
 import { AiModel, EffortLevel, ModelId } from './models';
 import { AgentUsage } from './team';
 
 export const ChatId = idOf('chat');
-export const ChatText = z.string().trim().min(1).max(10_000);
+/** (1.15.0) May be empty in a message that has files. */
+export const ChatText = z.string().trim().max(MAX_CHAT_TEXT);
 
 /** (1.14.0) The model a person chose for one of their AIs in a chat. */
 export const ModelPick = z.object({
@@ -73,6 +75,8 @@ export const ChatStatus = z.object({
   until: Timestamp.nullable(),
   /** Why, when it failed. */
   reason: z.string().nullable(),
+  /** (1.15.0) Its worker is too old for this chat's files. */
+  outdated: z.boolean().optional(),
 });
 export type ChatStatus = z.infer<typeof ChatStatus>;
 
@@ -97,6 +101,8 @@ export const ChatEntry = z.discriminatedUnion('type', [
     id: idOf('chatMessage'),
     text: z.string(),
     teammates: z.array(ChatTeammate),
+    /** (1.15.0) What the person attached. */
+    files: z.array(ChatFile).optional(),
     at: Timestamp,
   }),
   z.object({
@@ -143,6 +149,8 @@ export const ChatEntry = z.discriminatedUnion('type', [
     /** (1.13.0) The person whose agent it is for. */
     toOwner: z.object({ id: DeveloperId, name: z.string() }),
     text: z.string(),
+    /** (1.15.0) What it passed on. */
+    files: z.array(ChatFile).optional(),
     at: Timestamp,
   }),
 ]);
@@ -177,9 +185,11 @@ export const ChatOptions = z.object({
 });
 export type ChatOptions = z.infer<typeof ChatOptions>;
 
-export const SendToChatRequest = z.object({
+const SendFields = z.object({
   as: ActorRef,
-  text: ChatText,
+  text: ChatText.default(''),
+  /** (1.15.0) Uploaded before with `PUT /files`, by the same person. */
+  fileIds: z.array(FileId).max(MAX_FILES_PER_MESSAGE).optional(),
   /** Absent: the server picks one with room under its limit. */
   agentId: AgentId.optional(),
   /** (1.14.0) One of that AI's models; needs `agentId`. Absent: the one chosen before. */
@@ -188,12 +198,16 @@ export const SendToChatRequest = z.object({
   /** (1.14.0) Required once per chat for a model that costs extra. */
   extraCostOk: z.boolean().optional(),
 });
+const saysSomething = (m: { text: string; fileIds?: string[] | undefined }) =>
+  !!m.text || !!m.fileIds?.length;
+const EMPTY = { path: ['text'], message: 'write something or attach a file' };
+export const SendToChatRequest = SendFields.refine(saysSomething, EMPTY);
 export type SendToChatRequest = z.input<typeof SendToChatRequest>;
 
-export const StartChatRequest = SendToChatRequest.extend({
+export const StartChatRequest = SendFields.extend({
   project: z.string().min(1).max(120),
   repository: z.string().min(1).max(120).optional(),
-});
+}).refine(saysSomething, EMPTY);
 export type StartChatRequest = z.input<typeof StartChatRequest>;
 
 export const StopChatRequest = z.object({ as: ActorRef });

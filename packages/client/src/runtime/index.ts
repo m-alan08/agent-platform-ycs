@@ -8,3 +8,5 @@ export * from './repo';
 export * from './usage';
 export * from './models';
 export * from './live';
+export * from './chat-files';
+export * from './file-text';

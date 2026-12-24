@@ -33,9 +33,18 @@ Only allowlisted, structured metadata defined by `@ycs/protocol`:
   computer and again on the server. People who can read the chat can open it; no agent can, and it is never
   part of a prompt, a handoff, a message or a list of runs. Kept as long as its chat.
 
-Never collected outside those chats: raw prompts, model responses, thinking, transcripts. Never collected at
-all: file contents, environment
-variables, credentials, data from repositories outside explicitly created projects.
+- **Files in those chats (1.15.0, decided by the founder on 2026-12-24):** what a person attaches, exactly
+  as it is, in the server's database and so in its backups. Until it is sent only they can read it, and it
+  is erased after 24 hours. After that everyone who can read the chat can, and their AIs' workers. An AI
+  may pass a file of its chat on to a teammate's AI, shown in both chats. The server decides from the
+  contents what kind it is, refuses programs and other files that no AI reads, and never opens, converts
+  or shows one: a browser always gets it as a download. Files are **not** searched for credentials; a
+  document with one in it is stored with it. At most 30 MB each and 5 GB for each organization
+  (`YCS_FILES_MAX_BYTES`).
+
+Never collected outside those chats: raw prompts, model responses, thinking, transcripts, file contents.
+Never collected at all: environment variables, credentials, files of a repository, data from repositories
+outside explicitly created projects.
 
 ## Controls
 

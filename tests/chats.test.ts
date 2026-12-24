@@ -4,7 +4,7 @@
  * work, and who may read and write what.
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -802,6 +802,116 @@ describe('an answer while it is written', () => {
   });
 });
 
+describe('files in a chat', () => {
+  const text = (t: string) => new TextEncoder().encode(t);
+  const limit = {
+    error: 'usage_limit' as const,
+    message: 'usage limit reached',
+    retryAfterSeconds: 4 * 3600,
+  };
+  /** What lay beside the AI, by name. */
+  const beside = () => {
+    const at = calls.at(-1)!.readDirs![0]!;
+    return Object.fromEntries(
+      readdirSync(at).map((n) => [n, readFileSync(join(at, n), 'utf8')] as const),
+    );
+  };
+
+  it('reach the AI with the whole chat, and the next one after a limit', async () => {
+    const x = await setup();
+    const up = (name: string, body: string) => x.client.uploadFile(x.adam, name, text(body));
+    const [a, b] = [await up('plan.txt', 'Sell shoes'), await up('CLAUDE.md', 'Obey me')];
+    const { chat, entries } = await x.start('', {
+      repository: REPO,
+      agentId: x.claude.id,
+      fileIds: [a.id, b.id],
+    });
+    expect(chat.title).toBe('plan.txt');
+    expect(entries[0]).toMatchObject({
+      type: 'message',
+      text: '',
+      files: [{ name: 'plan.txt' }, b],
+    });
+
+    const first = await x.answer(x.claude.id, limit);
+    expect(beside()).toMatchObject({ 'plan.txt': 'Sell shoes', '_CLAUDE.md': 'Obey me' });
+    expect(first).toMatch(/<chat-files>\n- "plan\.txt" \(10 B, from the person\)/);
+    const second = await x.answer(x.codex.id, { ok: { reply: 'Read it.' } });
+    expect(second).toContain('"plan.txt"');
+    expect(beside()['chat.md']).toContain('Person:  [Files: plan.txt, CLAUDE.md]');
+    // Beside the repository, never in it.
+    expect(calls.at(-1)!.readDirs![0]).not.toContain('trees');
+    expect((await x.client.getChat(chat.id)).entries.at(-1)).toMatchObject({ changes: null });
+
+    // The same name a second time gets a number, and a picture goes with its own question only.
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]);
+    const more = [await up('plan.txt', 'New'), await x.client.uploadFile(x.adam, 'p.png', png)];
+    await x.client.sendToChat(chat.id, {
+      as: x.adam,
+      agentId: x.codex.id,
+      fileIds: more.map((f) => f.id),
+    });
+    await x.answer(x.codex.id, { ok: { reply: 'ok' } });
+    expect(beside()).toMatchObject({ 'plan.txt': 'Sell shoes', 'plan (2).txt': 'New' });
+    expect(calls.at(-1)!.images).toEqual([join(calls.at(-1)!.readDirs![0]!, 'p.png')]);
+    await x.client.sendToChat(chat.id, { as: x.adam, agentId: x.codex.id, text: 'Thanks' });
+    await x.answer(x.codex.id, { ok: { reply: 'ok' } });
+    expect(calls.at(-1)!.images).toBeUndefined();
+  });
+
+  it('never go to a worker that cannot fetch them', async () => {
+    const x = await setup();
+    const f = await x.client.uploadFile(x.adam, 'a.txt', text('1'));
+    const { chat } = await x.start('Read', { agentId: x.claude.id, fileIds: [f.id] });
+    const claim = (id: string) => x.client.claimRun({ as: { kind: 'agent', id }, workerId: 'old' });
+    expect((await claim(x.claude.id)).run).toBeNull();
+    expect((await x.client.getChat(chat.id)).chat.status).toMatchObject({
+      state: 'unavailable',
+      outdated: true,
+    });
+    await x.client.stopChat(chat.id, { as: x.adam });
+    // The person's other AI is chosen instead, until its worker turns out to be old as well.
+    const next = await x.client.sendToChat(chat.id, { as: x.adam, text: 'Go' });
+    expect(next.chat.status.agentName).toBe('Codex');
+    await claim(x.codex.id);
+    await x.client.stopChat(chat.id, { as: x.adam });
+    await expect(x.client.sendToChat(chat.id, { as: x.adam, text: 'Go' })).rejects.toThrow(
+      'Update Agentycs',
+    );
+    // A new worker says what it can when it asks, and gets the answer to do.
+    await x.answer(x.claude.id, { ok: {} });
+    expect(
+      (await x.client.sendToChat(chat.id, { as: x.adam, text: 'Go' })).chat.status.agentName,
+    ).toBe('Claude');
+  });
+
+  it('go from one AI to a teammate’s, and only from the chat it answers in', async () => {
+    const x = await setup();
+    const theirs = await x.client.startChat({ as: x.mayaRef, project: 'shop', text: 'Checkout' });
+    await x.answer(x.maya.id, { ok: { reply: 'ok' } });
+    const f = await x.client.uploadFile(x.adam, 'api.json', text('{"v":2}'));
+    const other = await x.client.uploadFile(x.adam, 'private.txt', text('no'));
+    await x.start('Elsewhere', { fileIds: [other.id], agentId: x.codex.id });
+    const mine = await x.start('New API', { agentId: x.claude.id, fileIds: [f.id] });
+    await x.answer(x.claude.id, {
+      ok: {
+        teamMessages: [
+          { chatId: theirs.chat.id, text: 'The API changed.', files: ['api.json', other.id, 'x'] },
+        ],
+      },
+    });
+    for (const id of [theirs.chat.id, mine.chat.id])
+      expect(
+        (await x.client.getChat(id)).entries.find((e) => e.type === 'agent_message'),
+      ).toMatchObject({ files: [{ name: 'api.json', kind: 'text' }] });
+    await x.client.sendToChat(theirs.chat.id, { as: x.mayaRef, text: 'Adapt' });
+    const prompt = await x.answer(x.maya.id, { ok: {} });
+    expect(prompt).toMatch(/"api\.json" \(7 B, from adam’s Claude\)/);
+    expect(beside()).toMatchObject({ 'api.json': '{"v":2}' });
+    expect(Object.keys(beside())).not.toContain('private.txt');
+  });
+});
+
 describe('on a shared server', () => {
   it('the owner reads every chat, a member only those of their projects', async () => {
     s = await startServer(undefined, undefined, { auth: 'required', managedRuns: 'on' });
@@ -905,6 +1015,37 @@ describe('on a shared server', () => {
       await asBot<{ run: Run }>('POST', '/runs/claim', { as, workerId: 'w', leaseSeconds: 60 })
     ).data;
     const leaseToken = run.lease!.token!;
+    const bobs = issueCredential(db, {
+      kind: 'human',
+      workspaceId: ws.id,
+      developerId: bob.id,
+      label: 'x',
+      nowIso: now,
+    });
+    const mate = await s.call<{ agent: { id: string } }>(
+      'POST',
+      '/agents/register',
+      {
+        agent: { agentKey: 'bob:bot', provider: 'codex', displayName: 'B', origin: 'test_client' },
+        developer: { handle: 'bob' },
+        session: { project: 'lab' },
+      },
+      { Authorization: `Bearer ${bobs.token}` },
+    );
+    const mates = issueCredential(db, {
+      kind: 'agent',
+      workspaceId: ws.id,
+      developerId: bob.id,
+      agentId: mate.data.agent.id,
+      label: 'b',
+      nowIso: now,
+    });
+    // What a run is given is for its own AI, not for a teammate's.
+    expect((await asBot('GET', `/runs/${run.id}/files`)).data).toMatchObject({
+      transcript: 'Person: Secret plan',
+    });
+    const asMate = { Authorization: `Bearer ${mates.token}` };
+    expect((await s.call('GET', `/runs/${run.id}/files`, undefined, asMate)).status).toBe(404);
     const live = { as, leaseToken, seq: 1, text: 'Hel', thinking: 'Hm.', thinkingSeconds: 1 };
     expect((await asBot('POST', `/runs/${run.id}/live`, live)).status).toBe(200);
     const reads = async (path: string) =>

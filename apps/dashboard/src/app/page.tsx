@@ -59,16 +59,18 @@ export default function NewChatPage() {
       </h1>
       <div className="mx-auto w-full max-w-[680px]">
         <Composer
+          me={me?.id}
           label="Describe a task"
           rows={2}
           disabled={!me || !place || !ais.length}
-          onSend={async (text) => {
+          onSend={async (text, fileIds) => {
             const { chat } = await api.startChat({
               as: { kind: 'human', id: me!.id },
               project: place!.projectId,
               ...(place!.repository ? { repository: place!.repository } : {}),
               ...chosen,
               text,
+              fileIds,
             });
             router.push(`/chats/${chat.id}`);
           }}

@@ -43,6 +43,10 @@ Stated plainly so nobody mistakes intent for capability.
   not name the model, it counts as the whole plan.
 - A list of models can be up to 6 hours old. A model that is gone gives way to the AI's usual one.
 - The worker must be able to reach a server of 1.14.0 or newer: update the server first.
+- **Files (1.15.0):** PDF, Word, Excel and PowerPoint also reach the AI as text, without their layout and
+  pictures. Claude reads PDF pages itself; for more than 10 pages it needs `pdftoppm` on the computer, else
+  the text. A scanned PDF has no text, so Codex cannot read one. Old formats (`.doc`, `.xls`, `.ppt`),
+  sound and video are refused. An answer is given at most 200 MB of files, the newest first.
 - (1.13.0) An answer cut off by a limit keeps its changes as a draft, and the next AI goes on from it.
   Not kept: a draft that touches agent configuration files, and one whose computer went off.
 - At 95 % an AI is stopped and the next one goes on. The percentage comes from the provider's own CLI

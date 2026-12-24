@@ -22,6 +22,7 @@ const { registerAgent, heartbeat } = await import('./services/agents');
 const { ingestEvents } = await import('./services/events');
 const { createTask, updateTask } = await import('./services/tasks');
 const { startChat, sendToChat, continueChat } = await import('./services/chats');
+const { uploadFile } = await import('./services/files');
 const { claimRun, completeRun } = await import('./services/runs');
 const { usageFromRun, reportUsage } = await import('./services/usage');
 const { reportModels } = await import('./services/models');
@@ -221,7 +222,7 @@ const finish = (
     | 'limit',
 ) => {
   earlier -= 3 * 60_000;
-  const run = claimRun(ctx, { as: ai.ref, workerId: 'demo' }).run!;
+  const run = claimRun(ctx, { as: ai.ref, workerId: 'demo', can: ['files'] }).run!;
   earlier -= 4 * 60_000;
   const held = { as: ai.ref, leaseToken: run.lease!.token };
   const sha = (n: number) => n.toString(16).padStart(40, '0');
@@ -329,10 +330,17 @@ finish(claude, {
     '```',
   ].join('\n'),
 });
+const codes = uploadFile(
+  ctx,
+  riley,
+  'discount-codes.csv',
+  Buffer.from('code,percent,ends\nWELCOME,10,2027-01-31\nWINTER,20,2026-12-31\n'),
+);
 const { chat } = startChat(ctx, {
   as: riley,
   ...inWeb,
   agentId: claude.ref.id,
+  fileIds: [codes.id],
   text: 'Add a discount code field to checkout',
 });
 sendMessage(ctx, {

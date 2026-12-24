@@ -10,6 +10,7 @@ import {
   type ChatAi,
   type ChatDetail,
   type ChatEntry,
+  type ChatFile,
   type ChatListItem,
   type ChatLive,
   type ChatOptions,
@@ -19,6 +20,7 @@ import {
   type Handoff,
   type Message,
   type Run,
+  type RunFiles,
   type RunWorkspaceResult,
   type Task,
   SendToChatRequest,
@@ -46,6 +48,7 @@ import {
 } from '@ycs/storage';
 import { CONNECTION_RANK, listSessions } from './agents';
 import { workspaceEvidenceProblem } from './evidence';
+import { attachFiles, copyFiles, filesByMessage, hasFiles, lacks, unsentFiles } from './files';
 import { liveOf, peopleOnly } from './live';
 import {
   chooseModel,
@@ -126,12 +129,15 @@ function statusOf(ctx: Ctx, r: Run | undefined): ChatStatus {
     cancelled: 'stopped',
     paused: r.pause?.kind === 'usage_limit' ? 'limited' : 'unavailable',
   } as const;
+  const outdated =
+    r.status === 'queued' && lacks(ctx, r.agent.id, 'files') && hasFiles(ctx, r.chatId!);
   return {
-    state: r.cancelRequested ? 'stopped' : state[r.status],
+    state: r.cancelRequested ? 'stopped' : outdated ? 'unavailable' : state[r.status],
     agentId: r.agent.id,
     agentName: nameOf(ctx, 'agent', r.agent.id),
     until: r.status === 'paused' ? (r.pause?.until ?? null) : null,
     reason: ['failed', 'paused'].includes(r.status) ? (r.lastError?.message ?? null) : null,
+    ...(outdated ? { outdated } : {}),
   };
 }
 
@@ -212,7 +218,7 @@ export function deliverTeamMessages(ctx: Ctx, run: Run): void {
   const messages = run.result?.output?.teamMessages;
   if (!run.chatId || run.status !== 'succeeded' || !messages) return;
   const c = chatRecord(ctx, run.chatId);
-  messages.forEach(({ chatId, text }, i) => {
+  messages.forEach(({ chatId, text, files }, i) => {
     const to = doc<Chat>(ctx.db.get('SELECT doc FROM chats WHERE id = ?', chatId));
     if (
       !to ||
@@ -223,7 +229,8 @@ export function deliverTeamMessages(ctx: Ctx, run: Run): void {
       return;
     const { assignee } = getTaskRecord(ctx, to.taskId);
     if (assignee?.kind !== 'agent') return;
-    notifyActor(ctx, {
+    const known = sentBy(ctx, run).some((m) => m.clientMessageId === TEAM(run.id, i));
+    const sent = notifyActor(ctx, {
       project: c.projectId,
       as: run.agent,
       to: assignee,
@@ -235,6 +242,7 @@ export function deliverTeamMessages(ctx: Ctx, run: Run): void {
       requiresAck: false,
       via: 'chat',
     });
+    if (sent && files && !known) copyFiles(ctx, c.id, files, to, sent.id);
   });
 }
 
@@ -337,6 +345,13 @@ function entriesOf(ctx: Ctx, c: Chat, runs = chatRuns(ctx, c)): ChatEntry[] {
       at: m.createdAt,
     });
   }
+  const files = filesByMessage(
+    ctx,
+    out.flatMap((e) => (e.type === 'message' || e.type === 'agent_message' ? [e.id] : [])),
+  );
+  for (const e of out)
+    if ((e.type === 'message' || e.type === 'agent_message') && files.has(e.id))
+      e.files = files.get(e.id)!;
   // The clock can stand still: what a message caused comes after it.
   const rank = { message: 0, switch: 1, agent_message: 2, answer: 3 };
   const rankOf = (e: ChatEntry) => (e.type === 'answer' && e.unfinished ? 0.5 : rank[e.type]);
@@ -433,8 +448,17 @@ export function chatOptions(ctx: Ctx, as: string | undefined): ChatOptions {
 }
 
 /** The one asked for, or the one already on it while it has room, or the best other one. */
-function chooseAi(ctx: Ctx, c: Chat, asked: string | undefined, current: string | undefined) {
-  const able = aisOf(ctx, c.ownerId).filter((a) => a.answers && a.projectIds.includes(c.projectId));
+function chooseAi(
+  ctx: Ctx,
+  c: Chat,
+  asked: string | undefined,
+  current: string | undefined,
+  withFiles: boolean,
+) {
+  const here = aisOf(ctx, c.ownerId).filter((a) => a.answers && a.projectIds.includes(c.projectId));
+  const able = here.filter((a) => !withFiles || !lacks(ctx, a.id, 'files'));
+  if (here.some((a) => !asked || a.id === asked) && !able.some((a) => !asked || a.id === asked))
+    throw new AppError('conflict', 'Update Agentycs on your computer to use files.', 409);
   if (asked) {
     const a = able.find((x) => x.id === asked);
     if (!a) throw invalid('That AI cannot answer here. Choose one of your own that is connected.');
@@ -515,6 +539,55 @@ function teammatesOf(ctx: Ctx, c: Chat) {
     });
 }
 
+const named = (files: ChatFile[] | undefined) =>
+  files ? ` [Files: ${files.map((f) => f.name).join(', ')}]` : '';
+
+/** The chat as text, one line of it per part. */
+const linesOf = (entries: ChatEntry[]) =>
+  entries.flatMap((e) =>
+    e.type === 'message'
+      ? [`Person: ${e.text}${named(e.files)}`]
+      : e.type === 'answer'
+        ? [`${e.agentName}${e.unfinished ? ' (cut off)' : ''}: ${e.text}`]
+        : e.type === 'agent_message'
+          ? [`${e.fromName} (${e.fromOwner.name}) to ${e.toName}: ${e.text}${named(e.files)}`]
+          : [],
+  );
+
+const MAX_TRANSCRIPT = 2_000_000;
+
+/** (1.15.0) What the worker puts beside the AI: every file of the chat, and all its text. */
+export function filesForRun(ctx: Ctx, runId: string): RunFiles {
+  const run = getRunRecord(ctx, runId);
+  const p = currentPrincipal();
+  if (p?.kind === 'agent' && p.agentId !== run.agent.id) throw notFound('run', runId);
+  if (!run.chatId) return { files: [], transcript: '' };
+  const entries = entriesOf(ctx, chatRecord(ctx, run.chatId));
+  const asked = entries.findLast((e) => e.type === 'message')?.id;
+  const kept: string[] = [];
+  let room = MAX_TRANSCRIPT;
+  for (const l of linesOf(entries).reverse()) {
+    if ((room -= l.length + 2) < 0) {
+      kept.unshift('[Earlier messages left out]');
+      break;
+    }
+    kept.unshift(l);
+  }
+  return {
+    files: entries.flatMap((e) =>
+      e.type === 'message' || e.type === 'agent_message'
+        ? (e.files ?? []).map((f) => ({
+            ...f,
+            from: e.type === 'message' ? 'the person' : `${e.fromOwner.name}’s ${e.fromName}`,
+            at: e.at,
+            asked: e.id === asked,
+          }))
+        : [],
+    ),
+    transcript: kept.join('\n\n'),
+  };
+}
+
 /** The chat so far, within a run's bound. The newest parts stay; what is left out is stated. */
 function instructionsOf(
   entries: ChatEntry[],
@@ -553,18 +626,10 @@ function instructionsOf(
   ]
     .join('\n')
     .slice(0, 7_500);
-  const lines = entries.flatMap((e) =>
-    e.type === 'message'
-      ? [`Person: ${e.text}`]
-      : e.type === 'answer'
-        ? [`${e.agentName}${e.unfinished ? ' (cut off)' : ''}: ${e.text}`]
-        : e.type === 'agent_message'
-          ? [`${e.fromName} (${e.fromOwner.name}) to ${e.toName}: ${e.text}`]
-          : [],
-  );
+  const lines = linesOf(entries);
   const cut = '[Earlier messages left out]';
   const asked = entries.findLastIndex((e) => e.type === 'message');
-  const last = entries[asked]?.type === 'message' ? `Person: ${entries[asked].text}` : '';
+  const last = asked < 0 ? '' : linesOf([entries[asked]!])[0]!;
   let room = MAX_INSTRUCTIONS - head.length - cut.length - last.length - 100;
   const kept: string[] = [];
   let missing = false;
@@ -638,7 +703,7 @@ function save(ctx: Ctx, c: Chat) {
   );
 }
 
-function addMessage(ctx: Ctx, c: Chat, text: string): string {
+function addMessage(ctx: Ctx, c: Chat, text: string, files: ChatFile[]): string {
   const m: ChatMessage = {
     id: newId('chatMessage'),
     text,
@@ -647,6 +712,7 @@ function addMessage(ctx: Ctx, c: Chat, text: string): string {
   };
   ctx.db.run('INSERT INTO chat_messages (chat_id, doc) VALUES (?, ?)', c.id, JSON.stringify(m));
   save(ctx, { ...c, updatedAt: m.at });
+  attachFiles(ctx, c, m.id, files);
   return m.id;
 }
 
@@ -677,6 +743,7 @@ export function startChat(ctx: Ctx, input: unknown): ChatDetail {
     )
       throw notFound('repository', req.repository);
     assertNoSecrets({ message: req.text });
+    const files = unsentFiles(ctx, req.as.id, req.fileIds);
     const now = iso(ctx);
     const draft: Chat = {
       schemaVersion: 1,
@@ -684,12 +751,12 @@ export function startChat(ctx: Ctx, input: unknown): ChatDetail {
       projectId: project.id,
       taskId: '',
       ownerId: req.as.id,
-      title: titleFrom(req.text),
+      title: titleFrom(req.text || files[0]!.name),
       repository: req.repository ?? null,
       createdAt: now,
       updatedAt: now,
     };
-    const ai = chooseAi(ctx, draft, req.agentId, undefined);
+    const ai = chooseAi(ctx, draft, req.agentId, undefined, !!files.length);
     const task = createTask(ctx, {
       project: project.id,
       as: req.as,
@@ -700,7 +767,7 @@ export function startChat(ctx: Ctx, input: unknown): ChatDetail {
     });
     const c = withChoice(ctx, { ...draft, taskId: task.id }, req);
     save(ctx, c);
-    requestAnswer(ctx, c, ai.id, `chat:${addMessage(ctx, c, req.text)}`);
+    requestAnswer(ctx, c, ai.id, `chat:${addMessage(ctx, c, req.text, files)}`);
     return getChat(ctx, c.id);
   });
 }
@@ -719,6 +786,7 @@ export function sendToChat(ctx: Ctx, id: string, input: unknown): ChatDetail {
     assertActor(ctx, req.as);
     const c = withChoice(ctx, ownChat(ctx, id, req.as), req);
     assertNoSecrets({ message: req.text });
+    const files = unsentFiles(ctx, req.as.id, req.fileIds);
     const last = latestRun(ctx, c);
     // One that was stopped ends at its worker's next sign of life; it need not be waited for.
     if (
@@ -729,9 +797,9 @@ export function sendToChat(ctx: Ctx, id: string, input: unknown): ChatDetail {
       throw new AppError('conflict', 'Wait for the answer, or stop it first.', 409);
     // Waiting for a limit or a sign-in: the new message replaces it.
     if (last?.status === 'paused') cancelRun(ctx, last.id, { as: req.as, note: 'new message' });
-    const ai = chooseAi(ctx, c, req.agentId, last?.agent.id);
+    const ai = chooseAi(ctx, c, req.agentId, last?.agent.id, !!files.length || hasFiles(ctx, c.id));
     handTo(ctx, getTaskRecord(ctx, c.taskId), ai.id, req.as);
-    requestAnswer(ctx, c, ai.id, `chat:${addMessage(ctx, c, req.text)}`);
+    requestAnswer(ctx, c, ai.id, `chat:${addMessage(ctx, c, req.text, files)}`);
     return getChat(ctx, c.id);
   });
 }

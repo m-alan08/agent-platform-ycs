@@ -28,6 +28,7 @@ export function stateLine(s: ChatStatus): string | null {
     case 'limited':
       return `${name} reached its limit. It continues ${s.until ? `at ${when(s.until)}` : 'when the limit resets'}.`;
     case 'unavailable':
+      if (s.outdated) return 'Update Agentycs on your computer to use files.';
       return `${name} could not start. Check that it is installed and signed in on your computer.`;
     case 'failed':
       return `${name} could not answer.`;

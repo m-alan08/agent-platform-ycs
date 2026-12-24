@@ -32,6 +32,7 @@ export const ID_PREFIX = {
   objective: 'obj',
   chat: 'cht',
   chatMessage: 'chm',
+  file: 'fil',
 } as const;
 export type IdKind = keyof typeof ID_PREFIX;
 

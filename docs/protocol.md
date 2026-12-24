@@ -130,6 +130,21 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.15.0 (additive: files in chats)
+
+- New `files.ts`. `PUT /files?as=human:<id>&name=` with the contents as the body gives a `ChatFile`; `GET
+/files/:id` gives them back, always as a download; `DELETE /files/:id?as=` works until it is sent.
+- `SendToChatRequest.fileIds?`, at most 20. `text` may then be empty. `ChatEntry` `message` and
+  `agent_message` have `files?`.
+- `GET /runs/:id/files` gives a worker every file of the run's chat and the whole chat as text. The worker
+  puts them in a folder beside the working directory, never in it.
+- `ClaimRunRequest.can?`: a worker says `files`. A chat with files is not given to one that does not, and
+  its `ChatStatus` has `outdated: true`. Update the server before the workers; a worker of 1.15.0 works
+  with an older server, without files.
+- `RunOutput.teamMessages[].files?` (at most 5): files of this chat that go along. The AI writes names, its
+  worker replaces them with ids, and the server copies them. Unknown ones are ignored.
+- **New data (see [security.md](security.md)):** the contents of these files.
+
 ### 1.14.0 (additive: models, thinking and live text in chats)
 
 - New `models.ts`. `PUT /agents/:id/models`: a worker reports the models that the provider's own app lists.

@@ -53,13 +53,15 @@ export class CodexExecExecutor implements Executor {
   args(
     input: Pick<
       ExecuteInput,
-      'prompt' | 'sessionId' | 'workdir' | 'readOnly' | 'model' | 'effort' | 'onLive'
+      'prompt' | 'sessionId' | 'workdir' | 'readOnly' | 'model' | 'effort' | 'onLive' | 'images'
     >,
     schemaFile: string,
     lastFile: string,
   ): string[] {
     const model = input.model ?? this.opts.model;
     const common = [
+      // Takes several values, so another option has to follow, never the prompt.
+      ...(input.images ?? []).flatMap((f) => ['--image', f]),
       '--json',
       '--skip-git-repo-check',
       '--ignore-user-config',

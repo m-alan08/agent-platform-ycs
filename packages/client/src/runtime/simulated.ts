@@ -47,6 +47,8 @@ export class SimulatedExecutor implements Executor {
     prompt: string;
     model?: string;
     effort?: string;
+    readDirs?: string[];
+    images?: string[];
   }> = [];
   private i = 0;
   readonly models?: Executor['models'];
@@ -65,6 +67,8 @@ export class SimulatedExecutor implements Executor {
       prompt: input.prompt,
       ...(input.model ? { model: input.model } : {}),
       ...(input.effort ? { effort: input.effort } : {}),
+      ...(input.readDirs ? { readDirs: input.readDirs } : {}),
+      ...(input.images?.length ? { images: input.images } : {}),
     });
     const sessionId = input.sessionId ?? `sim-${input.run.id}`;
     input.onSession?.(sessionId);

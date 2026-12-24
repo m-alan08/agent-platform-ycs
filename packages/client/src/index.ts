@@ -4,6 +4,8 @@
  */
 import type {
   ChatDetail,
+  ChatFile,
+  RunFiles,
   ChatLive,
   ChatThinking,
   ReportLiveRequest,
@@ -120,6 +122,7 @@ export class YcsApiError extends Error {
   }
 }
 
+type ApiErrorBody = { code: ErrorCode; message: string };
 type Q = Record<string, string | number | boolean | undefined | null>;
 const qs = (q: Q = {}) => {
   const p = new URLSearchParams();
@@ -168,7 +171,9 @@ export class YcsClient {
     assertSafeTransport(this.baseUrl, this.token);
   }
 
+  /** `body` is sent as JSON, or as it is when it is the contents of a file. */
   async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const raw = body instanceof Uint8Array || body instanceof Blob;
     let res: Response;
     let text: string;
     // Retrying is safe for reads and for message sends carrying a clientMessageId (deduplicated).
@@ -185,10 +190,12 @@ export class YcsClient {
           // one to another origin, whatever the server or a man-in-the-middle answers.
           redirect: 'error',
           headers: {
-            ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+            ...(body !== undefined
+              ? { 'Content-Type': raw ? 'application/octet-stream' : 'application/json' }
+              : {}),
             ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
           },
-          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+          ...(body !== undefined ? { body: raw ? (body as Blob) : JSON.stringify(body) } : {}),
         });
         // A TLS proxy (tailscale serve, caddy) answers 502-504 while the backend restarts.
         if (idempotent && [502, 503, 504].includes(res.status) && attempt < this.retries) {
@@ -225,6 +232,32 @@ export class YcsClient {
       );
     }
     return json.data as T;
+  }
+
+  /** The contents of a file. */
+  async download(fileId: string): Promise<Blob> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const res = await this.f(`${this.baseUrl}/files/${enc(fileId)}`, {
+          redirect: 'error',
+          headers: this.token ? { Authorization: `Bearer ${this.token}` } : {},
+        });
+        if (res.ok) return await res.blob();
+        const e = ((await res.json().catch(() => null)) as { error?: ApiErrorBody } | null)?.error;
+        throw new YcsApiError(res.status, e?.code ?? 'internal_error', e?.message ?? 'no file');
+      } catch (e) {
+        if (e instanceof YcsApiError && e.status < 500) throw e;
+        if (attempt >= this.retries)
+          throw e instanceof YcsApiError
+            ? e
+            : new YcsApiError(
+                0,
+                'network_error',
+                `the file did not arrive: ${(e as Error).message}`,
+              );
+        await sleep(300 * 3 ** attempt);
+      }
+    }
   }
 
   // system
@@ -292,6 +325,12 @@ export class YcsClient {
     this.request<{ ok: true }>('POST', `/runs/${enc(runId)}/live`, body);
   reportModels = (agentId: string, body: ReportModelsRequest) =>
     this.request<{ ok: true }>('PUT', `/agents/${enc(agentId)}/models`, body);
+  // files of chats (1.15.0)
+  uploadFile = (as: ActorRef, name: string, contents: Uint8Array | Blob) =>
+    this.request<ChatFile>('PUT', `/files${qs({ as: actorKey(as), name })}`, contents);
+  removeFile = (as: ActorRef, fileId: string) =>
+    this.request<{ ok: true }>('DELETE', `/files/${enc(fileId)}${qs({ as: actorKey(as) })}`);
+  runFiles = (runId: string) => this.request<RunFiles>('GET', `/runs/${enc(runId)}/files`);
   stopChat = (chatId: string, body: StopChatRequest) =>
     this.request<ChatDetail>('POST', `/chats/${enc(chatId)}/stop`, body);
 
