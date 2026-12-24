@@ -47,7 +47,7 @@ jobs:
       - name: The real apps, to test the lock around code (no account, no model)
         run: |
           sudo apt-get update -q && sudo apt-get install -yq bubblewrap socat
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo sh scripts/allow-bwrap.sh
           npm install --prefix "$RUNNER_TEMP/apps" --no-audit --no-fund @anthropic-ai/claude-code@2.1.351 @openai/codex@0.178.0
       - run: pnpm test
         env:

@@ -174,19 +174,11 @@ Code needs a lock from the operating system. macOS has one. On Linux:
 sudo apt-get install bubblewrap socat
 ```
 
-Ubuntu 24.04 and newer also stop `bwrap` itself. The worker then says that the system does not let it lock
-code in. Allow this one program, and start the worker again:
+Ubuntu 24.04 and newer also stop the lock itself. The worker then says so. This allows it for bubblewrap
+alone (it replaces Ubuntu's own rule for that program); start the worker again afterwards:
 
 ```sh
-sudo tee /etc/apparmor.d/bwrap >/dev/null <<'EOF'
-abi <abi/4.0>,
-include <tunables/global>
-profile bwrap /usr/bin/bwrap flags=(unconfined) {
-  userns,
-  include if exists <local/bwrap>
-}
-EOF
-sudo systemctl reload apparmor
+sudo sh scripts/allow-bwrap.sh
 ```
 
 `TEST_CLAUDE_BIN` and `TEST_CODEX_BIN` run `tests/sandbox.test.ts` with the real apps, without an

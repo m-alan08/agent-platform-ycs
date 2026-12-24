@@ -31,7 +31,8 @@ export async function canLockIn(platform: NodeJS.Platform = process.platform): P
   if (platform !== 'linux') return false;
   const args = ['--ro-bind', '/', '/', '--dev', '/dev', '--unshare-net', '--unshare-pid'];
   const both = await Promise.all([
-    works('bwrap', [...args, '--proc', '/proc', '--', 'true']),
+    // The apps build a second lock inside this one, which some systems refuse by itself.
+    works('bwrap', [...args, '--proc', '/proc', '--', 'unshare', '-Ur', 'true']),
     works('socat', ['-V']),
   ]);
   return both.every(Boolean);
@@ -43,7 +44,7 @@ export const howToLock = (
   bwrap = (process.env.PATH ?? '').split(delimiter).some((d) => existsSync(join(d, 'bwrap'))),
 ): string =>
   platform === 'linux' && bwrap
-    ? 'Your AIs cannot run code here yet: this system does not let bubblewrap lock it in. See docs/runtime.md.'
+    ? 'Your AIs cannot run code here yet: this system does not let bubblewrap lock it in. On Ubuntu: sudo sh scripts/allow-bwrap.sh'
     : platform === 'linux'
       ? 'Your AIs cannot run code here yet. To allow it, locked in: sudo apt-get install bubblewrap socat'
       : 'Your AIs cannot run code on this computer: it has no way to lock it in. On Windows, use WSL2.';
@@ -132,10 +133,18 @@ export function closeAround(base: string, open: string[]): string[] {
   });
 }
 
+/** Where Codex itself lies. Its npm package has the program in a second package beside it. */
+export function codexPlaces(bin: string): string[] {
+  const file = real(bin);
+  const scope = /^.*\/node_modules\/@openai(?=\/)/.exec(file)?.[0];
+  const beside = scope && existsSync(scope) ? readdirSync(scope).map((n) => join(scope, n)) : [];
+  return [dirname(file), ...beside].map(real).filter((p) => !within(p, real(homedir())));
+}
+
 /** Codex's own settings for one run, in the form its command line takes. */
 export function codexLock(lock: CodeLock, root: string, bin: string): string[] {
   const write = lock.write.map(real);
-  const open = [...write, ...[...lock.read, ...codeNeeds(), dirname(real(bin))].map(real)];
+  const open = [...write, ...[...lock.read, ...codeNeeds()].map(real), ...codexPlaces(bin)];
   const closed = [real(homedir()), ...privatePlaces(root)].flatMap((p) => closeAround(p, open));
   const rights = [
     ...closed.map((p) => [p, 'deny']),

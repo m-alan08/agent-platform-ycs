@@ -2,7 +2,15 @@
  * The lock around code that an AI runs, with the real apps where they are installed. The provider is
  * a stand-in: no account, no model. Set TEST_CLAUDE_BIN and TEST_CODEX_BIN to run these.
  */
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -13,6 +21,7 @@ import {
   canLockIn,
   closeAround,
   codexLock,
+  codexPlaces,
   codexLockHolds,
   howToLock,
   textOfFile,
@@ -47,8 +56,23 @@ describe('whether code can be locked in', () => {
   it('is never so on Windows, and the person is told what to do', async () => {
     expect(await canLockIn('win32')).toBe(false);
     expect(howToLock('linux', false)).toContain('sudo apt-get install bubblewrap socat');
-    expect(howToLock('linux', true)).toContain('docs/runtime.md');
+    expect(howToLock('linux', true)).toContain('scripts/allow-bwrap.sh');
     expect(howToLock('win32')).toContain('WSL2');
+  });
+
+  it('keeps Codex itself open, wherever npm put its parts', () => {
+    const scope = join(root, 'lib', 'node_modules', '@openai');
+    const store = join(root, 'store', 'codex-linux-x64');
+    for (const d of [join(scope, 'codex', 'bin'), store, join(root, 'bin')])
+      mkdirSync(d, { recursive: true });
+    writeFileSync(join(scope, 'codex', 'bin', 'codex.js'), '');
+    symlinkSync(join(scope, 'codex', 'bin', 'codex.js'), join(root, 'bin', 'codex'));
+    symlinkSync(store, join(scope, 'codex-linux-x64'));
+    const places = codexPlaces(join(root, 'bin', 'codex'));
+    expect(places).toContain(join(scope, 'codex'));
+    expect(places).toContain(store);
+    // A program right in the home folder does not open all of it.
+    expect(codexPlaces(join(homedir(), 'codex'))).toEqual([]);
   });
 
   it('closes everything in a folder but what is needed', () => {
