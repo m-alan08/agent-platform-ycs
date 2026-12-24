@@ -12,7 +12,17 @@ import { useIdentity } from '@/lib/identity';
 import { useLive } from '@/lib/live';
 import { Actor, useDirectory } from './directory';
 import { DeliveryBadge } from './status';
-import { ActionButton, Badge, Button, Empty, usePending, Input, Select, Textarea, LastUsed } from './ui';
+import {
+  ActionButton,
+  Badge,
+  Button,
+  Empty,
+  usePending,
+  Input,
+  Select,
+  Textarea,
+  LastUsed,
+} from './ui';
 
 /** When each step happened: on the state itself, for who points at it. */
 const deliverySteps = (m: Message) =>
@@ -242,42 +252,44 @@ export function Composer({
         </div>
       )}
       {lockRecipient && target ? null : (
-        <Field value={to} check={false} problem={(v) => (v ? null : 'Choose who gets this')}>
-          {(f) => (
-            <Select
-              {...f}
-              aria-label="To"
-              value={to}
-              onChange={(e) => setTo(e.target.value)}
-              required
-            >
-              <option value="">To…</option>
-              <optgroup label="Agents">
-                {recipients
-                  .filter((r) => r.value.startsWith('agent'))
-                  .map((r) => (
-                    <option key={r.value} value={r.value}>
-                      {r.label}
-                    </option>
-                  ))}
-              </optgroup>
-              <optgroup label="People">
-                {recipients
-                  .filter((r) => r.value.startsWith('human'))
-                  .map((r) => (
-                    <option key={r.value} value={r.value}>
-                      {r.label}
-                    </option>
-                  ))}
-              </optgroup>
-              <optgroup label="Channels">
-                <option value="#general">#general</option>
-                {to.startsWith('#') && to !== '#general' && <option value={to}>{to}</option>}
-              </optgroup>
-            </Select>
-          )}
-        </Field>
-        <LastUsed shown={own.last && to === own.value} />
+        <div>
+          <Field value={to} check={false} problem={(v) => (v ? null : 'Choose who gets this')}>
+            {(f) => (
+              <Select
+                {...f}
+                aria-label="To"
+                value={to}
+                onChange={(e) => setTo(e.target.value)}
+                required
+              >
+                <option value="">To…</option>
+                <optgroup label="Agents">
+                  {recipients
+                    .filter((r) => r.value.startsWith('agent'))
+                    .map((r) => (
+                      <option key={r.value} value={r.value}>
+                        {r.label}
+                      </option>
+                    ))}
+                </optgroup>
+                <optgroup label="People">
+                  {recipients
+                    .filter((r) => r.value.startsWith('human'))
+                    .map((r) => (
+                      <option key={r.value} value={r.value}>
+                        {r.label}
+                      </option>
+                    ))}
+                </optgroup>
+                <optgroup label="Channels">
+                  <option value="#general">#general</option>
+                  {to.startsWith('#') && to !== '#general' && <option value={to}>{to}</option>}
+                </optgroup>
+              </Select>
+            )}
+          </Field>
+          <LastUsed shown={own.last && to === own.value} />
+        </div>
       )}
       <Textarea
         aria-label="Message"
