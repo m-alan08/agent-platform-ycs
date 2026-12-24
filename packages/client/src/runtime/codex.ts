@@ -28,7 +28,9 @@ import { codeEnv, codexLock, codexLockHolds } from './sandbox';
 import { readCodexModels, withDefault } from './models';
 import { isModelLimitText, readCodexUsage } from './usage';
 
-const MAC_APP_BIN = '/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex';
+const MAC_APP_BINS = ['Codex', 'ChatGPT'].map(
+  (app) => `/Applications/${app}.app/Contents/Resources/codex-cli/bin/codex`,
+);
 
 interface CodexItem {
   type?: string;
@@ -77,7 +79,7 @@ export interface CodexExecutorOptions {
 export function codexBin(explicit?: string): string {
   if (explicit) return explicit;
   if (process.env.CODEX_BIN) return process.env.CODEX_BIN;
-  return existsSync(MAC_APP_BIN) ? MAC_APP_BIN : 'codex';
+  return MAC_APP_BINS.find((path) => existsSync(path)) ?? 'codex';
 }
 
 const webFlag = (chat: NonNullable<ExecuteInput['chat']>, lock?: string[] | null) =>
