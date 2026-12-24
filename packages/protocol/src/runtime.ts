@@ -25,6 +25,7 @@ import {
   Timestamp,
 } from './common';
 import { ReviewFinding, ReviewVerdict } from './entities';
+import { AnswerTrace, EffortLevel, MAX_ANSWER, ModelId } from './models';
 import { ObjectivePlan } from './objectives';
 
 export const RunId = idOf('run');
@@ -59,7 +60,8 @@ export const RunOutput = z.object({
   acknowledged: z.boolean(),
   outcome: z.enum(['completed', 'blocked', 'declined']),
   summary: z.string().min(1).max(4000),
-  reply: z.string().max(4000).optional(),
+  /** (1.14.0) Up to 20,000 characters; before, 4,000. */
+  reply: z.string().max(MAX_ANSWER).optional(),
   filesChanged: ListOf(z.string().max(400), 100).optional(),
   /** Review runs (1.6.0): the reviewer's verdict and findings, submitted by the worker. */
   review: z.object({ verdict: ReviewVerdict, findings: ListOf(ReviewFinding, 100) }).optional(),
@@ -239,6 +241,14 @@ export const Run = z.object({
   workspace: RunWorkspace.optional(),
   /** (1.12.0) The chat this run answers. Set by the server only. */
   chatId: idOf('chat').optional(),
+  /** (1.14.0) The model and effort to use. Absent: the app's own. Set by the server only. */
+  model: ModelId.optional(),
+  effort: EffortLevel.optional(),
+  /**
+   * (1.14.0) How the answer was made. `text` is what there was of one that did not finish. The
+   * thinking itself is not here: it is read through its chat, by people.
+   */
+  trace: AnswerTrace.omit({ thinking: true }).extend({ hasThinking: z.boolean() }).optional(),
   status: RunStatus,
   attempts: z.number().int().min(0),
   maxAttempts: z.number().int().min(1).max(10),
@@ -329,6 +339,10 @@ export const CompleteRunRequest = z.object({
       workspace: RunWorkspaceResult.optional(),
     })
     .optional(),
+  /** (1.14.0) Chats only: the model, the thinking, and the text of an answer that was cut off. */
+  trace: AnswerTrace.optional(),
+  /** (1.14.0) With `usage_limit`: only this model ran out, the plan has room for others. */
+  modelLimit: z.boolean().optional(),
 });
 export type CompleteRunRequest = z.input<typeof CompleteRunRequest>;
 

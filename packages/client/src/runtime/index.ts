@@ -6,3 +6,5 @@ export * from './worker';
 export * from './consent';
 export * from './repo';
 export * from './usage';
+export * from './models';
+export * from './live';

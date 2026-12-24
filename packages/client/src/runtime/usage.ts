@@ -2,10 +2,8 @@
  * How much of a plan is used, as the provider's own CLI reports it while a run works. Only
  * the percentages and reset times are read. Untrusted input: anything unexpected is no reading.
  */
-import { spawn } from 'node:child_process';
 import type { ReportUsageRequest } from '@ycs/protocol';
-import { providerEnv } from './executor';
-import { superviseTree } from './process-tree';
+import { type AskOptions, askCodex } from './ask';
 
 export type UsageReading = Pick<ReportUsageRequest, 'usedPercent' | 'resetsAt'>;
 
@@ -37,18 +35,40 @@ function tightest(
 const PLAN_WINDOW = /^(five_?hour|seven_?day|5h|7d)$/i;
 
 /**
- * Claude Code's `rate_limit_event` (stream-json): the window that limits now, with `utilization` as
- * a fraction. Newer versions also give every window; those of a single other model do not count.
+ * A window of the model in use alone, such as "seven_day_<name>". Only when the name is part of that
+ * model's own: anything unclear is a limit of the whole plan.
  */
-export function usageFromClaudeEvent(event: unknown): UsageReading | null {
+export function isModelWindow(window: unknown, model: string | undefined): boolean {
+  const name = typeof window === 'string' ? /^seven_day_([a-z]{3,})$/.exec(window)?.[1] : null;
+  return !!name && !!model && partsOf(model).includes(name);
+}
+const partsOf = (model: string) =>
+  model
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((p) => !['claude', 'gpt'].includes(p));
+
+/** The same from the provider's words: "You've reached your <name> limit". */
+export const isModelLimitText = (text: string, model: string | undefined) =>
+  !!model &&
+  [...text.toLowerCase().matchAll(/\b([a-z]{3,})(?: weekly| usage)? limit\b/g)].some((m) =>
+    partsOf(model).includes(m[1]!),
+  );
+
+/**
+ * Claude Code's `rate_limit_event` (stream-json): the window that limits now, with `utilization` as
+ * a fraction. Newer versions also give every window; those of a single model do not count.
+ */
+export function usageFromClaudeEvent(event: unknown, model?: string): UsageReading | null {
   const ev = event as { type?: unknown; rate_limit_info?: unknown } | null;
   if (ev?.type !== 'rate_limit_event') return null;
   const info = ev.rate_limit_info as Record<string, unknown> | null | undefined;
   if (!info || typeof info !== 'object') return null;
+  const own = isModelWindow(info.rateLimitType, model);
   const windows = Object.entries(info.unifiedWindows ?? {})
     .filter(([name]) => PLAN_WINDOW.test(name))
     .map(([, w]) => w);
-  return tightest([info, ...windows], (w) => w.utilization, 100);
+  return tightest([...(own ? [] : [info]), ...windows], (w) => w.utilization, 100);
 }
 
 /** The answer of Codex's app server to `account/rateLimits/read`. */
@@ -63,58 +83,5 @@ export function usageFromCodexLimits(result: unknown): UsageReading | null {
  * It is started for one question and stopped. It asks no model, so it uses nothing of the plan.
  * Null on any problem.
  */
-export function readCodexUsage(
-  bin: string,
-  o: { cwd: string; signal: AbortSignal; timeoutMs?: number },
-): Promise<UsageReading | null> {
-  return new Promise((resolve) => {
-    if (o.signal.aborted) return resolve(null);
-    const child = spawn(bin, ['app-server'], {
-      cwd: o.cwd,
-      env: providerEnv(),
-      stdio: ['pipe', 'pipe', 'ignore'],
-      detached: true,
-    });
-    const tree = superviseTree(child, 1000);
-    let settled = false;
-    const done = (r: UsageReading | null) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      o.signal.removeEventListener('abort', none);
-      tree.stop();
-      resolve(r);
-    };
-    const none = () => done(null);
-    const timer = setTimeout(none, o.timeoutMs ?? 15_000);
-    o.signal.addEventListener('abort', none, { once: true });
-    child.on('error', none);
-    child.on('close', none);
-    child.stdin.on('error', none);
-    const send = (m: object) => child.stdin.write(`${JSON.stringify(m)}\n`);
-    let pending = '';
-    child.stdout.setEncoding('utf8');
-    child.stdout.on('data', (s: string) => {
-      const lines = (pending + s).split('\n');
-      pending = lines.pop()!;
-      for (const line of lines) {
-        let m: { id?: unknown; result?: unknown };
-        try {
-          m = JSON.parse(line);
-        } catch {
-          continue;
-        }
-        if (m?.id === 1) {
-          if (!m.result) return none();
-          send({ method: 'initialized' });
-          send({ id: 2, method: 'account/rateLimits/read' });
-        } else if (m?.id === 2) return done(usageFromCodexLimits(m.result));
-      }
-    });
-    send({
-      id: 1,
-      method: 'initialize',
-      params: { clientInfo: { name: 'agentycs', title: null, version: '1' }, capabilities: null },
-    });
-  });
-}
+export const readCodexUsage = (bin: string, o: AskOptions): Promise<UsageReading | null> =>
+  askCodex(bin, o, { method: 'account/rateLimits/read' }, usageFromCodexLimits);

@@ -19,6 +19,8 @@ export const StreamEventType = z.enum([
   'project.created',
   'run.updated',
   'objective.updated',
+  /** (1.14.0) An answer grew. `entityId` is the chat. Several a second: refetch only its live text. */
+  'chat.live',
 ]);
 export type StreamEventType = z.infer<typeof StreamEventType>;
 

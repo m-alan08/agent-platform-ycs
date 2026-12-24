@@ -11,4 +11,5 @@ export * from './runtime';
 export * from './objectives';
 export * from './team';
 export * from './connect';
+export * from './models';
 export * from './chats';

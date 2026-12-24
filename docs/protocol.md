@@ -51,6 +51,10 @@ Every fact carries `provenance: { source, reportedBy, via }`:
 | GET       | `/chats/options?as=human:<id>`              | The person's own AIs with what is left, and repositories      |
 | POST      | `/chats`, `/chats/:id/messages`             | Start a chat / write in one's own; one of one's AIs answers   |
 | POST      | `/chats/:id/stop`                           | Stop the answer under way                                     |
+| GET       | `/chats/:id/live`                           | The answer being written, or null (people only)               |
+| GET       | `/chats/:id/thinking/:runId`                | The thinking behind an answer (people only)                   |
+| POST      | `/runs/:id/live`                            | The answer so far, from the worker that holds the run         |
+| PUT       | `/agents/:id/models`                        | The models of an agent's plan, from its worker                |
 | GET       | `/team`                                     | People the caller may see, their agents, tasks and handoffs   |
 | GET/POST  | `/members`                                  | People and roles in view / set a role or manager (owners)     |
 | GET       | `/sessions?projectId&agentId&active`        | Session discovery                                             |
@@ -125,6 +129,25 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 (`type`, `projectId`, `entityId`, `at`). Clients refetch the entity. A `: ping` comment every 15s.
 
 ## Changelog
+
+### 1.14.0 (additive: models, thinking and live text in chats)
+
+- New `models.ts`. `PUT /agents/:id/models`: a worker reports the models that the provider's own app lists.
+  `ChatAi.models?` shows them, with `limitedUntil?` for one that has run out. No model is named in our code.
+- `SendToChatRequest.model?`, `.effort?`, `.extraCostOk?`. The choice is kept in `Chat.agentId?` and
+  `Chat.picks?`. A model that costs extra is refused without `extraCostOk`, and never chosen by the server.
+- `Run.model?` and `Run.effort?`, set by the server only. A worker older than 1.14.0 ignores them, and
+  reports no models, so nothing can be chosen for its agent.
+- `CompleteRunRequest.modelLimit?`: with `usage_limit`, only the model ran out. The next model of the same
+  agent goes on, shown as a `switch`. When none is left it is a limit of the agent, as before.
+- `POST /runs/:id/live` and `GET /chats/:id/live`: the answer so far, held in memory. The new event
+  `chat.live` names the chat; it is not replayed after a reconnect.
+- `CompleteRunRequest.trace?`: the model that answered, the provider's summary of the thinking, and the text
+  of an answer that was cut off. `ChatEntry` `answer` has `model?`, `hasThinking?`, `thinkingSeconds?` and
+  `unfinished?`. `Run.trace?` has everything but the thinking.
+- **New data (see [security.md](security.md)):** the thinking, in its own table. `GET
+/chats/:id/thinking/:runId` gives it to people who can read the chat, and to no agent.
+- `RunOutput.reply` may have 20,000 characters (before: 4,000). Update the server before the workers.
 
 ### 1.13.0 (additive: drafts and messages between teammates' AIs in chats)
 

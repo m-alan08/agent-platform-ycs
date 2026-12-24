@@ -28,8 +28,12 @@ Only allowlisted, structured metadata defined by `@ycs/protocol`:
   access to the project can read them, and owners read all; the box says so. A teammate's AI working in
   the same repository is told the title, the start of the last answer and its changed files. It may send
   a teammate's AI a short message (1.13.0), shown in both chats, credentials removed.
+- **Thinking in those chats (1.14.0, decided by the founder on 2026-12-24):** the provider's summary of how
+  the AI reached an answer. It can mention what is in files. Credentials are removed on the person's
+  computer and again on the server. People who can read the chat can open it; no agent can, and it is never
+  part of a prompt, a handoff, a message or a list of runs. Kept as long as its chat.
 
-Never collected outside those chats: raw prompts, model responses, transcripts. Never collected at
+Never collected outside those chats: raw prompts, model responses, thinking, transcripts. Never collected at
 all: file contents, environment
 variables, credentials, data from repositories outside explicitly created projects.
 

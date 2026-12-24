@@ -6,7 +6,7 @@
 import { superviseTree } from './process-tree';
 import type { UsageReading } from './usage';
 import { spawn } from 'node:child_process';
-import type { Run, RunErrorKind, RunOutput, Task } from '@ycs/protocol';
+import type { AiModel, LiveAnswer, Run, RunErrorKind, RunOutput, Task } from '@ycs/protocol';
 import { RunOutput as RunOutputSchema } from '@ycs/protocol';
 import {
   OUTPUT_JSON_SCHEMA,
@@ -32,6 +32,13 @@ export interface ExecuteInput {
   onSession?: (sessionId: string) => void;
   /** Called with how much of the plan is used, when the provider's CLI says so. */
   onUsage?: (usage: UsageReading) => void;
+  /** (1.14.0) The model and effort chosen for this run, over the executor's own. */
+  model?: string;
+  effort?: string;
+  /** Called whenever there is more of the answer or of the thinking. */
+  onLive?: (now: () => LiveAnswer) => void;
+  /** Called with the model that is answering, as the provider names it. */
+  onModel?: (model: string) => void;
 }
 
 export interface ExecuteResult {
@@ -42,6 +49,8 @@ export interface ExecuteResult {
 
 export interface Executor {
   readonly name: string;
+  /** The models of the person's plan. Null when the provider's app cannot say. */
+  models?(signal: AbortSignal): Promise<AiModel[] | null>;
   execute(input: ExecuteInput): Promise<ExecuteResult>;
 }
 
@@ -50,6 +59,8 @@ export class ExecutorError extends Error {
     readonly kind: RunErrorKind | 'cancelled',
     message: string,
     readonly retryAfterSeconds?: number,
+    /** Only the model ran out, not the plan; or the provider does not know it (any more). */
+    readonly model?: 'limit' | 'unknown',
   ) {
     super(message);
   }
@@ -202,6 +213,18 @@ export function classifyProviderError(
     return { kind: 'unavailable' };
   return { kind: 'error' };
 }
+
+/** The chosen model does not exist, was retired, or is not in the plan. */
+export const isUnknownModel = (text: string) =>
+  /issue with the selected model|\bmodel\b[^\n]{0,160}?\b(not found|not available|not supported|does not exist|not exist)\b|model_not_found/i.test(
+    text,
+  );
+
+/** An older app does not know an option: it stops before it asks its model anything. */
+export const isUnknownOption = (text: string) =>
+  /unknown (option|argument|variant|configuration)|unexpected argument|unrecognized (option|argument)|invalid (option|value) (for )?['"-]/i.test(
+    text,
+  );
 
 /** The server's bound on `retryAfterSeconds`: a longer wait would make it refuse the report. */
 const MAX_RETRY_S = 7 * 24 * 3600;

@@ -30,6 +30,7 @@ import {
   getRunRecord,
   getRun,
   heartbeatRun,
+  reportLive,
   listRuns,
   requestRunForDelegation,
   requestRunForHandoff,
@@ -145,6 +146,9 @@ import {
 import { assignTask, createTask, getTaskDetail, listTasks, updateTask } from './services/tasks';
 import {
   chatOptions,
+  continueWithModel,
+  getChatLive,
+  getThinking,
   continueChat,
   deliverTeamMessages,
   getChat,
@@ -154,6 +158,7 @@ import {
   stopChat,
 } from './services/chats';
 import { teamOverview } from './services/team';
+import { reportModels } from './services/models';
 import { listUsage, reportUsage, usageFromRun } from './services/usage';
 import { coordinationSignals, overview, projectContext } from './services/views';
 import {
@@ -467,6 +472,9 @@ export function createApp(opts: AppOptions) {
   route('GET', '/agents/:agentId', ({ params }) =>
     summarizeAgent(ctx, getAgent(ctx, params.agentId!)),
   );
+  route('PUT', '/agents/:agentId/models', ({ params, body }) =>
+    reportModels(ctx, params.agentId!, body),
+  );
   route('GET', '/agents/:agentId/usage', ({ params }) => listUsage(ctx, params.agentId!));
   route('POST', '/agents/:agentId/usage', ({ params, body }) =>
     afterUsage(reportUsage(ctx, params.agentId!, body)),
@@ -672,6 +680,10 @@ export function createApp(opts: AppOptions) {
     ({ params, body }) => (runsAllowed(), sendToChat(ctx, params.chatId!, body)),
     201,
   );
+  route('GET', '/chats/:chatId/live', ({ params }) => getChatLive(ctx, params.chatId!));
+  route('GET', '/chats/:chatId/thinking/:runId', ({ params }) =>
+    getThinking(ctx, params.chatId!, params.runId!),
+  );
   route('POST', '/chats/:chatId/stop', ({ params, body }) => stopChat(ctx, params.chatId!, body));
   route('POST', '/objectives/:objectiveId/cancel', ({ params, body }) =>
     cancelObjective(ctx, params.objectiveId!, body),
@@ -741,6 +753,11 @@ export function createApp(opts: AppOptions) {
     '/runs/:runId/heartbeat',
     ({ params, body }) => (runsAllowed(), heartbeatRun(ctx, params.runId!, body)),
   );
+  route(
+    'POST',
+    '/runs/:runId/live',
+    ({ params, body }) => (runsAllowed(), reportLive(ctx, params.runId!, body)),
+  );
   route('POST', '/runs/:runId/complete', ({ params, body }) => {
     runsAllowed();
     const run = completeRun(ctx, params.runId!, body);
@@ -754,6 +771,13 @@ export function createApp(opts: AppOptions) {
     optionally('objective', () => afterObjectiveRun(ctx, getRunRecord(ctx, run.id)));
     // (1.13.0) What a chat's answer has for teammates' AIs.
     optionally('team messages', () => deliverTeamMessages(ctx, getRunRecord(ctx, run.id)));
+    // (1.14.0) Only one model ran out: the next one of the same AI answers.
+    let goesOn = false;
+    if ((body as { modelLimit?: unknown }).modelLimit === true)
+      optionally('model', () => {
+        goesOn = requestScope.exit(() => continueWithModel(ctx, run.id));
+      });
+    if (goesOn) return run;
     // (1.10.0) A limit the provider reported to the worker counts like one the agent reported.
     optionally('usage', () => {
       const r = usageFromRun(ctx, getRunRecord(ctx, run.id));

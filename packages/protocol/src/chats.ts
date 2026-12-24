@@ -17,10 +17,20 @@ import {
   idOf,
 } from './common';
 import { AgentProvider, ConnectedApp, ConnectionState } from './entities';
+import { AiModel, EffortLevel, ModelId } from './models';
 import { AgentUsage } from './team';
 
 export const ChatId = idOf('chat');
 export const ChatText = z.string().trim().min(1).max(10_000);
+
+/** (1.14.0) The model a person chose for one of their AIs in a chat. */
+export const ModelPick = z.object({
+  model: ModelId,
+  effort: EffortLevel.optional(),
+  /** They agreed that it costs extra. */
+  extraCostOk: z.boolean().optional(),
+});
+export type ModelPick = z.infer<typeof ModelPick>;
 
 export const Chat = z.object({
   schemaVersion: SchemaVersion,
@@ -32,6 +42,10 @@ export const Chat = z.object({
   title: Title,
   /** Null: a chat without code. */
   repository: z.string().max(120).nullable(),
+  /** (1.14.0) The AI its owner chose last. Absent: they leave it to the server. */
+  agentId: AgentId.optional(),
+  /** (1.14.0) The chosen model of each AI, by the AI's id. */
+  picks: z.record(z.string(), ModelPick).optional(),
   createdAt: Timestamp,
   updatedAt: Timestamp,
 });
@@ -95,9 +109,17 @@ export const ChatEntry = z.discriminatedUnion('type', [
     changes: ChatChanges.nullable(),
     /** Why the work was not kept, as the worker found it. */
     problem: z.string().nullable(),
+    /** (1.14.0) The model that wrote it. Absent when its worker did not say. */
+    model: z.string().optional(),
+    /** (1.14.0) There is thinking to read: `GET /chats/:chatId/thinking/:runId`. */
+    hasThinking: z.boolean().optional(),
+    thinkingSeconds: z.number().int().optional(),
+    /** (1.14.0) It was stopped or cut off: `text` is what there was, maybe nothing. */
+    unfinished: z.boolean().optional(),
     at: Timestamp,
   }),
   z.object({
+    /** To another AI, or (1.14.0) to another model of the same one: the names say which. */
     type: z.literal('switch'),
     id: idOf('run'),
     fromName: z.string(),
@@ -141,6 +163,8 @@ export const ChatAi = z.object({
   answers: z.boolean(),
   /** The projects it works in. */
   projectIds: z.array(ProjectId),
+  /** (1.14.0) Absent: its worker has not said. `limitedUntil`: that model has run out. */
+  models: z.array(AiModel.extend({ limitedUntil: Timestamp.optional() })).optional(),
 });
 export type ChatAi = z.infer<typeof ChatAi>;
 
@@ -158,6 +182,11 @@ export const SendToChatRequest = z.object({
   text: ChatText,
   /** Absent: the server picks one with room under its limit. */
   agentId: AgentId.optional(),
+  /** (1.14.0) One of that AI's models; needs `agentId`. Absent: the one chosen before. */
+  model: ModelId.optional(),
+  effort: EffortLevel.optional(),
+  /** (1.14.0) Required once per chat for a model that costs extra. */
+  extraCostOk: z.boolean().optional(),
 });
 export type SendToChatRequest = z.input<typeof SendToChatRequest>;
 
@@ -177,4 +206,6 @@ export const CHAT_ROUTES = {
   start: 'POST /chats',
   send: 'POST /chats/:chatId/messages',
   stop: 'POST /chats/:chatId/stop',
+  live: 'GET /chats/:chatId/live',
+  thinking: 'GET /chats/:chatId/thinking/:runId',
 } as const;

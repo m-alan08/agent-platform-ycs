@@ -5,6 +5,7 @@
 import { workspaceEvidenceProblem } from './evidence';
 import {
   type Agent,
+  type AnswerTrace,
   type Handoff,
   type Message,
   type Run,
@@ -18,6 +19,7 @@ import {
   CompleteRunRequest,
   CreateRunRequest,
   RunActionRequest,
+  ReportLiveRequest,
   RunHeartbeatRequest,
   SetRunPolicyRequest,
   actorKey,
@@ -53,6 +55,7 @@ import {
 import { activeClaimForTask, activeClaims } from './claims';
 import { recordedStamp } from './freshness';
 import { objectiveAllowsRun } from './objectives';
+import { dropLive, keepLive, liveOf } from './live';
 import { getTaskRecord } from './tasks';
 
 const OPEN: RunStatus[] = ['awaiting_approval', 'queued', 'running', 'paused'];
@@ -153,7 +156,8 @@ const leaseLost = () =>
     409,
   );
 
-function save(ctx: Ctx, r0: Run, insert = false) {
+function save(ctx: Ctx, run: Run, insert = false) {
+  const r0 = settleTrace(ctx, run);
   // Defense in depth (1.7.0): nothing that looks like a credential is ever stored with a run, in
   // its checkpoint, result (diff, test output, review), errors or notes, whatever the worker sent.
   const { lease, ...rest } = r0;
@@ -185,6 +189,48 @@ function save(ctx: Ctx, r0: Run, insert = false) {
       r.id,
     );
   ctx.emit('run.updated', r.projectId, r.id);
+}
+
+/**
+ * (1.14.0) A chat's answer that ended without its worker reporting how (stopped, revoked, lost)
+ * keeps what was last seen of it. Thinking goes to its own table, never into the run.
+ */
+function settleTrace(ctx: Ctx, r: Run): Run {
+  if (!r.chatId || ['queued', 'awaiting_approval'].includes(r.status)) return r;
+  if (r.status === 'running') return r;
+  const l = liveOf(ctx, r.id);
+  dropLive(ctx, r.id);
+  return l && !r.trace ? withTrace(ctx, r, l) : r;
+}
+
+function withTrace(ctx: Ctx, r: Run, t: AnswerTrace): Run {
+  if (!r.chatId) return r;
+  const thinking = redactSecrets(t.thinking ?? '').text.trim();
+  if (thinking)
+    ctx.db.run(
+      `INSERT INTO chat_thinking (run_id, chat_id, text) VALUES (?, ?, ?)
+       ON CONFLICT(run_id) DO UPDATE SET text = excluded.text`,
+      r.id,
+      r.chatId,
+      thinking,
+    );
+  return {
+    ...r,
+    trace: {
+      hasThinking: !!thinking,
+      ...(t.model ? { model: t.model } : {}),
+      ...(t.text?.trim() ? { text: t.text } : {}),
+      ...(t.thinkingSeconds !== undefined ? { thinkingSeconds: t.thinkingSeconds } : {}),
+    },
+  };
+}
+
+/** The answer so far, from the worker that holds the run. */
+export function reportLive(ctx: Ctx, id: string, input: unknown): { ok: true } {
+  const req = ReportLiveRequest.parse(input);
+  assertActor(ctx, req.as);
+  keepLive(ctx, held(ctx, id, req.as, req.leaseToken), req);
+  return { ok: true };
 }
 
 /**
@@ -281,8 +327,12 @@ function policy(ctx: Ctx, agentId: string): RunPolicy | null {
 const isOwner = (r: Pick<Run, 'ownerId'>, as: { kind: string; id: string }) =>
   as.kind === 'human' && as.id === r.ownerId;
 
-/** `chatId` comes from the server's own chat service, never from a request. */
-export function createRun(ctx: Ctx, input: unknown, chatId?: string): Run {
+/** `chat` comes from the server's own chat service, never from a request. */
+export function createRun(
+  ctx: Ctx,
+  input: unknown,
+  chat?: { chatId: string; model?: string; effort?: string },
+): Run {
   const req = CreateRunRequest.parse(input);
   return ctx.db.tx(() => {
     assertActor(ctx, req.as);
@@ -380,7 +430,7 @@ export function createRun(ctx: Ctx, input: unknown, chatId?: string): Run {
       ...(req.messageId ? { messageId: req.messageId } : {}),
       ...(mode !== 'task' ? { mode } : {}),
       ...(workspace ? { workspace } : {}),
-      ...(chatId ? { chatId } : {}),
+      ...chat,
       status: approved ? 'queued' : 'awaiting_approval',
       attempts: 0,
       maxAttempts: req.maxAttempts,
@@ -738,6 +788,9 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
         lease: { workerId: req.workerId, token: ulid(), expiresAt },
       };
       delete claimed.pause;
+      // A new attempt writes a new answer.
+      delete claimed.trace;
+      dropLive(ctx, claimed.id);
       save(ctx, claimed);
       return { run: claimed };
     }
@@ -790,6 +843,7 @@ export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
       ...(req.checkpoint ? { checkpoint: { ...r.checkpoint, ...req.checkpoint, at: now } } : {}),
       ...(req.result ? { result: { ...r.result, ...req.result } } : {}),
     };
+    if (req.trace) base = withTrace(ctx, base, req.trace);
     delete base.lease;
     const errorKind: RunErrorKind = req.errorKind ?? 'error';
     // Redact before cutting, so the cut cannot leave an unrecognizable credential fragment.
