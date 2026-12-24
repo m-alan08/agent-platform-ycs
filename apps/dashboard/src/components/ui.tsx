@@ -379,11 +379,15 @@ export function Tabs<T extends string>({
   value,
   onChange,
   tabs,
+  more = [],
 }: {
   value: T;
   onChange: (v: T) => void;
   tabs: Array<{ id: T; label: string; count?: number }>;
+  /** The ones few people need, in one list after the others. */
+  more?: Array<{ id: T; label: string; count?: number }>;
 }) {
+  const inMore = more.some((t) => t.id === value);
   return (
     <div
       role="tablist"
@@ -406,6 +410,26 @@ export function Tabs<T extends string>({
           )}
         </button>
       ))}
+      {more.length > 0 && (
+        <select
+          aria-label="More"
+          value={inMore ? value : ''}
+          onChange={(e) => onChange(e.target.value as T)}
+          className={cx(
+            'field-sizing-content h-10 shrink-0 cursor-pointer border-b-2 bg-transparent px-2 text-[13px] [&_option]:bg-panel [&_option]:text-fg',
+            inMore ? 'border-fg text-fg' : 'border-transparent text-muted hover:text-fg',
+          )}
+        >
+          <option value="" disabled>
+            More
+          </option>
+          {more.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.label} ({t.count})
+            </option>
+          ))}
+        </select>
+      )}
     </div>
   );
 }

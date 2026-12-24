@@ -146,8 +146,8 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
                 { id: 'timeline', label: 'Activity' },
                 { id: 'messages', label: 'Messages' },
                 { id: 'tasks', label: 'Tasks' },
-                ...extra,
               ]}
+              more={extra}
             />
             {tab === 'timeline' &&
               (timeline.length ? (

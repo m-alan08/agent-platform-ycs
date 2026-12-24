@@ -507,15 +507,17 @@ export default function SettingsPage() {
             </li>
           )}
           {me && <KnowledgeRows key={me.id} me={me.id} shared={shared} />}
-          <ServerRow />
           <ThemeRow />
-          {(!shared || session?.role === 'owner') && (
-            <>
-              <DeletedRow me={me?.id} />
-              <FilesRow />
-            </>
-          )}
+          {(!shared || session?.role === 'owner') && <DeletedRow me={me?.id} />}
         </List>
+
+        {/* What few people change. Open when it is in use, or in the way. */}
+        <Fold title="More" open={!!conn.token || !!health.error}>
+          <ul className="-m-4 divide-y divide-line">
+            <ServerRow />
+            {(!shared || session?.role === 'owner') && <FilesRow />}
+          </ul>
+        </Fold>
 
         <Fold title="Privacy" open>
           <div className="space-y-2">
