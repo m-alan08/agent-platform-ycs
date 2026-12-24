@@ -192,6 +192,26 @@ describe('a chat’s branch', () => {
     expect(x.files(b.name)).toEqual(['a.txt', 'b.txt', 'c.txt', 'd.txt']);
   });
 
+  it('without a repository the files go along, also to the one that takes over at a sign-in', async () => {
+    const x = await world();
+    const mac = await x.computer('mac');
+    const cloud = await x.computer('cloud');
+    const { chat } = await x.me.startChat({ as: x.as, project: x.project, text: 'Write' });
+    const [first, next] = chat.status.agentId === mac.id ? [mac, cloud] : [cloud, mac];
+    await next.work([]); // it is there
+    await first.work([
+      { error: 'auth', message: 'not logged in', writeFiles: [{ path: 'a.md', content: 'half' }] },
+    ]);
+    const mid = await x.me.getChat(chat.id);
+    expect(mid.entries.at(-1)).toMatchObject({ type: 'switch', unavailable: true });
+    await next.work([{ ok: { reply: 'Done.' } }]);
+    const at = join(dir, next === mac ? 'mac-runs' : 'cloud-runs', `${chat.id}-${next.id}`);
+    expect(readFileSync(join(at, 'a.md'), 'utf8')).toBe('half');
+    // Nobody but the worker of that answer gets them.
+    const run = (await x.me.getChat(chat.id)).entries.at(-1)!.id;
+    await expect(first.own.runFolder(run)).rejects.toMatchObject({ status: 404 });
+  });
+
   it('is what an AI on another computer reads to answer a teammate', async () => {
     const w = await world();
     const mac = await w.computer('mac');
