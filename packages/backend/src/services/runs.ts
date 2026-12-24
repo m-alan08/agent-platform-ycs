@@ -64,6 +64,7 @@ import {
   objectiveAllowsRun,
   objectiveTaskOf,
 } from './objectives';
+import { assertWorksOn } from './ownership';
 import { READY_MS, workerSeen } from './presence';
 import { cleanSteps, dropLive, keepLive, liveOf } from './live';
 import { getTaskRecord } from './tasks';
@@ -462,6 +463,9 @@ export function createRun(
       throw forbidden(
         'this task belongs to an objective, which starts its runs itself; only the owner of the managed agent can start another',
       );
+    // Somebody else's request would wait there as a second answer, for a person who asked for none.
+    if (!byOwner && !source.platform && !source.chat)
+      assertWorksOn(ctx, task.id, req.as, 'start a run of it');
     const standing = policy(ctx, agent.id);
     const approved =
       byOwner ||

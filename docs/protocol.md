@@ -197,6 +197,9 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - **Nothing starts for an objective that has ended.** A result or a verdict that came in late still asked for a
   review or a fix, which nobody could claim, and set a completed task back to `in_progress`. What came in is
   kept, and the owner of a completed objective is told about changes that a reviewer asks for afterwards.
+- **A run on the task of a chat or an answer is asked for by its person, their AIs or its assignee.** Anybody
+  else with access to the project could leave one there for the person to approve, also with a `delegation`
+  message. `POST /runs` now answers 403 to them, and their delegation is only a message.
 - **A window whose `resetsAt` has passed** is left out of a usage report, and so is a refusal that came with
   it. Nothing is recorded when none is left. The other windows count.
 - **After a handoff with a recipient,** neither of the two agents is an independent reviewer of the task once

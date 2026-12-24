@@ -3,7 +3,8 @@
  * project (see loop-world.ts); each case was reproduced over HTTP before it was fixed.
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import { type LoopWorld, loopWorld, sha } from './loop-world';
+import type { ChatDetail, Run } from '@ycs/protocol';
+import { type LoopWorld, REPO, loopWorld, sha } from './loop-world';
 
 let w: LoopWorld;
 afterEach(() => w?.close());
@@ -123,5 +124,31 @@ describe('after an objective ended', () => {
     // It stays on record, and the owner hears of it.
     expect(task.verification.independentReview).toBe('request_changes');
     expect(await subjects()).toContain('Changes asked for afterwards: Task b');
+  });
+});
+
+describe('runs of somebody else’s chat', () => {
+  it('nobody but its person and their AIs can ask for one', async () => {
+    w = await loopWorld();
+    const { chat } = (
+      await w.alan.call<ChatDetail>('POST', '/chats', {
+        ...{ as: w.alan.ref, project: 'core', repository: REPO, text: 'Fix it' },
+        agentId: w.impl.ref.id,
+      })
+    ).data;
+    const ask = (who: LoopWorld['alan'] | LoopWorld['impl']) =>
+      who.call<Run>('POST', '/runs', {
+        ...{ as: who.ref, taskId: chat.taskId, agent: w.impl.ref, instructions: 'Something else' },
+      });
+    expect((await ask(w.maya)).status).toBe(403);
+    expect((await ask(w.mimpl)).status).toBe(403);
+    // Her message arrives, as a message.
+    const delegation = await w.maya.call('POST', '/messages', {
+      ...{ as: w.maya.ref, project: 'core', to: w.impl.ref, taskId: chat.taskId },
+      ...{ kind: 'delegation', body: 'Something else' },
+    });
+    expect(delegation.status).toBe(201);
+    expect(await w.open()).toEqual(['Fix it:implement:queued']);
+    expect((await ask(w.rev)).data.status).toBe('awaiting_approval');
   });
 });
