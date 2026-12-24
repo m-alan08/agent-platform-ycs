@@ -206,15 +206,21 @@ export function Fold({
   title,
   count,
   open = false,
+  onOpen,
   children,
 }: {
   title: string;
   count?: number;
   open?: boolean;
+  onOpen?: () => void;
   children: React.ReactNode;
 }) {
   return (
-    <details open={open} className="group rounded-lg border border-line bg-panel">
+    <details
+      open={open}
+      onToggle={(e) => e.currentTarget.open && onOpen?.()}
+      className="group rounded-lg border border-line bg-panel"
+    >
       <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg px-4 py-2.5 text-[13px] font-medium hover:bg-raised/50 focus-visible:outline-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
         {title}
         {!!count && <span className="text-xs font-normal text-faint">{count}</span>}

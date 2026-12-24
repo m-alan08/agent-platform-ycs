@@ -27,6 +27,7 @@ import {
 import { ReviewFinding, ReviewVerdict } from './entities';
 import { AnswerTrace, EffortLevel, MAX_ANSWER, ModelId } from './models';
 import { ObjectivePlan } from './objectives';
+import { MAX_MEMORY_TEXT, MAX_REMEMBER } from './person';
 
 export const RunId = idOf('run');
 
@@ -78,6 +79,11 @@ export const RunOutput = z.object({
     }),
     3,
   ).optional(),
+  /**
+   * (1.15.0) Runs that answer in a chat: what the person said that all their AIs should know from now
+   * on. The server moves it into the person's memory; a run never shows it.
+   */
+  remember: ListOf(z.string().min(1).max(MAX_MEMORY_TEXT), MAX_REMEMBER).optional(),
   /** Plan runs (1.9.0): the planner's decomposition, validated by the server before use. */
   plan: ObjectivePlan.optional(),
 });

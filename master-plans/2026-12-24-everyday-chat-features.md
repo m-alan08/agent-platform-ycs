@@ -209,6 +209,8 @@ browser ── PUT file ──▶ server (SQLite: files, file_contents)
 
 **As built (phase 3).** Three departures, each simpler: `leafId` is not stored, the reader's place is only in the page and `GET /chats/:id?version=` shows any version. Delete does not hide the chat but takes it out of every table at once and keeps one copy for the founder in `deleted_chats`, so no list or search can show it by mistake. The founder can erase that copy early.
 
+**As built (phase 4).** The routes are `/people/:id/memory` and `/projects/:id/guide`, so the founder needs no special address. A run's instructions can be read by the whole project, so the memory is given to a worker with its run's files and is never stored in a run.
+
 **Protocol 1.15.0, additive**
 
 | Route                                                       | Does                                                                                       |

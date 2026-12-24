@@ -52,7 +52,7 @@ export default function MemoryPage() {
   return (
     <>
       <PageHeader
-        title="Memory"
+        title="Decisions"
         actions={
           <Button size="sm" variant="primary" onClick={() => setAdding(!adding)}>
             {adding ? 'Cancel' : 'New'}
@@ -61,7 +61,7 @@ export default function MemoryPage() {
       >
         <div className="mx-auto flex max-w-3xl gap-2 px-6 pb-3 max-sm:px-4">
           <Input
-            aria-label="Search memory"
+            aria-label="Search decisions"
             placeholder="Search"
             value={q}
             onChange={(e) => setQ(e.target.value)}

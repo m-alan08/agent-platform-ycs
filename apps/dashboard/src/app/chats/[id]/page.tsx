@@ -148,6 +148,9 @@ function ChatView({ id }: { id: string }) {
               deleted={!!erasesAt}
               onEdit={own && !busy ? (text) => send({ text, editOf: e.id }) : undefined}
               onShow={show}
+              onForget={
+                own ? (m) => api.forget(chat.ownerId, m, as).then(() => res.reload()) : undefined
+              }
             />
             {(entries[i + 1]?.type === 'message' || (i === entries.length - 1 && !busy)) && (
               <TurnEnd
@@ -236,6 +239,7 @@ function Entry({
   deleted,
   onEdit,
   onShow,
+  onForget,
 }: {
   entry: ChatEntry;
   entries: ChatEntry[];
@@ -244,6 +248,7 @@ function Entry({
   deleted: boolean;
   onEdit?: ((text: string) => Promise<void>) | undefined;
   onShow: (version: string) => void;
+  onForget?: ((memory: string) => Promise<void>) | undefined;
 }) {
   const [editing, setEditing] = useState(false);
   if (e.type === 'message') {
@@ -337,7 +342,39 @@ function Entry({
         </div>
       )}
       {e.problem && <p className="mt-3 text-[13px] break-words text-warn">{e.problem}</p>}
+      {e.remembered?.map((m) => (
+        <RememberedLine key={m.id} text={m.text} onForget={onForget && (() => onForget(m.id))} />
+      ))}
     </div>
+  );
+}
+
+function RememberedLine({
+  text,
+  onForget,
+}: {
+  text: string;
+  onForget: (() => Promise<void>) | undefined;
+}) {
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <p className="mt-3 text-[13px] break-words text-muted">
+      Remembered: {text}{' '}
+      {onForget && (
+        <button
+          type="button"
+          onClick={() => void onForget().catch((e: Error) => setError(e.message))}
+          className="text-fg underline focus-visible:outline-2 focus-visible:outline-fg"
+        >
+          Undo
+        </button>
+      )}
+      {error && (
+        <span role="alert" className="ms-2 text-bad">
+          {error}
+        </span>
+      )}
+    </p>
   );
 }
 

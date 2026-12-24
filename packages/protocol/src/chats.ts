@@ -18,6 +18,7 @@ import {
 } from './common';
 import { AgentProvider, ConnectedApp, ConnectionState } from './entities';
 import { ChatFile, FileId, MAX_CHAT_TEXT, MAX_FILES_PER_MESSAGE } from './files';
+import { Remembered } from './person';
 import { AiModel, EffortLevel, ModelId } from './models';
 import { AgentUsage } from './team';
 
@@ -137,6 +138,8 @@ export const ChatEntry = z.discriminatedUnion('type', [
     unfinished: z.boolean().optional(),
     /** (1.15.0) What it made for the person. */
     files: z.array(ChatFile).optional(),
+    /** (1.15.0) What it added to the person's memory. Only for those who may read that. */
+    remembered: z.array(Remembered).optional(),
     at: Timestamp,
   }),
   z.object({

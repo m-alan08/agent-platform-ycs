@@ -3,6 +3,7 @@
  * See docs/runtime.md. SQLite serialises writers, so a claim inside one transaction is atomic.
  */
 import { hasFiles, keepAbilities } from './files';
+import { takeMemories } from './person-memory';
 import { workspaceEvidenceProblem } from './evidence';
 import {
   type Agent,
@@ -751,7 +752,12 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
         continue;
       }
       // (1.15.0) An older worker would answer as if there were no files.
-      if (r.chatId && !req.can?.includes('files') && hasFiles(ctx, r.chatId)) continue;
+      if (
+        r.chatId &&
+        !req.can?.includes('files') &&
+        hasFiles(ctx, { id: r.chatId, projectId: r.projectId })
+      )
+        continue;
       if (r.status === 'running') {
         r = {
           ...r,
@@ -819,6 +825,7 @@ export function heartbeatRun(ctx: Ctx, id: string, input: unknown) {
   return ctx.db.tx(() => {
     assertActor(ctx, req.as);
     const r = held(ctx, id, req.as, req.leaseToken);
+    takeMemories(ctx, r, req.checkpoint?.output);
     const now = iso(ctx);
     const expiresAt = new Date(Date.parse(now) + req.leaseSeconds * 1000).toISOString();
     const next: Run = {
@@ -844,6 +851,8 @@ export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
   return ctx.db.tx(() => {
     assertActor(ctx, req.as);
     const r = held(ctx, id, req.as, req.leaseToken);
+    takeMemories(ctx, r, req.checkpoint?.output);
+    takeMemories(ctx, r, req.result?.output);
     const now = iso(ctx);
     let base: Run = {
       ...r,

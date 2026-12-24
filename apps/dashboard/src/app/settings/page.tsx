@@ -4,6 +4,7 @@ import type { DeletedChat } from '@ycs/protocol';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { Confirm } from '@/components/chat-title';
+import { Alert, MemoryList, OwnInstructions, usePersonMemory } from '@/components/knowledge';
 import { Button, Fold, Input, KV, List, Mono, PageHeader, Select } from '@/components/ui';
 import {
   type Connection,
@@ -167,6 +168,58 @@ function ThemeRow() {
   );
 }
 
+/** What every AI of this person knows about them. */
+function KnowledgeRows({ me, shared }: { me: string; shared: boolean }) {
+  const { data, reload } = usePersonMemory(me);
+  const [open, setOpen] = useState<'instructions' | 'memory' | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  if (!data) return null;
+  const toggle = (what: 'instructions' | 'memory') => () => setOpen(open === what ? null : what);
+  const who = shared && <p className="text-xs text-muted">The founder can read this.</p>;
+  return (
+    <>
+      <Row
+        name="Instructions"
+        value={data.instructions.split('\n')[0]!.slice(0, 80) || 'None'}
+        button="Edit"
+        close="Close"
+        open={open === 'instructions'}
+        onToggle={toggle('instructions')}
+      >
+        <OwnInstructions memory={data} onSaved={reload} />
+        {who}
+      </Row>
+      <Row
+        name="Memory"
+        value={data.on ? data.items.length || 'Empty' : 'Off'}
+        button="Show"
+        close="Hide"
+        open={open === 'memory'}
+        onToggle={toggle('memory')}
+      >
+        <MemoryList memory={data} onChange={reload} />
+        <label className="flex items-center gap-2 text-[13px]">
+          <input
+            type="checkbox"
+            checked={data.on}
+            onChange={(e) => {
+              setError(null);
+              api
+                .updatePersonMemory(me, { as: { kind: 'human', id: me }, on: e.target.checked })
+                .then(reload)
+                .catch((x: Error) => setError(x.message));
+            }}
+            className="size-4 accent-fg"
+          />
+          Your AIs use this and add to it
+        </label>
+        <Alert>{error}</Alert>
+        {who}
+      </Row>
+    </>
+  );
+}
+
 /** What people deleted, for 30 days. */
 function DeletedRow({ me }: { me: string | undefined }) {
   const { data, reload } = useResource('deleted-chats', () => api.deletedChats());
@@ -322,6 +375,7 @@ export default function SettingsPage() {
               </Select>
             </li>
           )}
+          {me && <KnowledgeRows key={me.id} me={me.id} shared={shared} />}
           <ServerRow />
           <ThemeRow />
           {(!shared || session?.role === 'owner') && (
@@ -343,6 +397,7 @@ export default function SettingsPage() {
               <b className="font-medium">Shared:</b> names, computer names, status, file names,
               commands, branches, commits, test results, and the messages, tasks and decisions you
               or your agents send. Chats you start here, with their answers and files.
+              {shared && ' The founder can also read your instructions and memory.'}
             </p>
             <p>
               <b className="font-medium">Never collected:</b> what you and your AI say anywhere

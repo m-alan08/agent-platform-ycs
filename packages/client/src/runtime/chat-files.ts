@@ -9,6 +9,7 @@ import {
   type ChatFile,
   MAX_ANSWER_FILE_BYTES,
   type Run,
+  type RunFiles,
   type RunOutput,
   freeName,
 } from '@ycs/protocol';
@@ -24,6 +25,9 @@ export interface ChatFiles {
   images: string[];
   /** The ids behind the names the AI was told. */
   ids: Map<string, string>;
+  /** What the person tells all their AIs, and the team every chat of the project. */
+  person?: NonNullable<RunFiles['person']>;
+  project?: string;
   /** The hosts of the addresses the person wrote. Absent: the server is older. */
   addresses?: string[];
 }
@@ -116,6 +120,8 @@ export async function fetchChatFiles(
     list: lines.join('\n'),
     images,
     ids,
+    ...(res.person ? { person: res.person } : {}),
+    ...(res.project ? { project: res.project } : {}),
     ...(res.addresses ? { addresses: res.addresses } : {}),
   };
 }

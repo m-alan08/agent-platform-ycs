@@ -3,6 +3,8 @@
 import type { Project } from '@ycs/protocol';
 import { useState } from 'react';
 import { Actor } from '@/components/directory';
+import { Guide } from '@/components/knowledge';
+import { WithPreview } from '@/components/preview';
 import { Button, Empty, ErrorNote, Input, List, PageHeader, Panel } from '@/components/ui';
 import { api } from '@/lib/api';
 import { useIdentity } from '@/lib/identity';
@@ -46,7 +48,7 @@ function Details({ slug }: { slug: string }) {
 }
 
 function Row({ p }: { p: Project }) {
-  const { setProjectId, projectId } = useIdentity();
+  const { setProjectId, projectId, me } = useIdentity();
   const [open, setOpen] = useState(false);
   return (
     <li className="px-4 py-3">
@@ -68,7 +70,8 @@ function Row({ p }: { p: Project }) {
         )}
       </div>
       {open && (
-        <div className="mt-3 text-xs">
+        <div className="mt-3 space-y-4 text-xs">
+          <Guide projectId={p.id} me={me?.id} />
           <Details slug={p.slug} />
         </div>
       )}
@@ -133,7 +136,7 @@ export default function ProjectsPage() {
   const projects = useResource('projects', () => api.listProjects());
   const [creating, setCreating] = useState(false);
   return (
-    <>
+    <WithPreview>
       <PageHeader
         title="Projects"
         actions={
@@ -154,6 +157,6 @@ export default function ProjectsPage() {
           </List>
         )}
       </div>
-    </>
+    </WithPreview>
   );
 }
