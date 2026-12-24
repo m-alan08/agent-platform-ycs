@@ -57,6 +57,7 @@ import {
   ClaimRunRequest,
   type ClaimRunResponse,
   type ReportUsageResponse,
+  type Run,
   API_PREFIX,
   LEASE_HEADER,
   MAX_FILE_BYTES,
@@ -159,7 +160,9 @@ import {
   getChatLive,
   getThinking,
   continueChat,
+  passOver,
   takeWaiting,
+  tellWaiting,
   deliverTeamMessages,
   addMadeFile,
   filesForRun,
@@ -190,6 +193,7 @@ import {
   tooLarge,
   uploadFile,
 } from './services/files';
+import { folderForRun, keepFolder } from './services/folders';
 import { getGuide, updateGuide } from './services/guides';
 import { addMemory, forget, personMemory, updatePersonMemory } from './services/person-memory';
 import {
@@ -490,7 +494,7 @@ export function createApp(opts: AppOptions) {
    */
   const optionally = (what: string, followUp: () => unknown) => {
     try {
-      followUp();
+      db.attempt(followUp);
     } catch (e) {
       if (!(e instanceof AppError || e instanceof ZodError)) throw e;
       console.warn(`[ycs] ${what}: ${e.message}`);
@@ -506,6 +510,39 @@ export function createApp(opts: AppOptions) {
         );
       }
     return r;
+  };
+  /**
+   * (1.17.0) Who goes on with a chat is decided together with the end of the answer before: a server
+   * that stops in between would leave the chat waiting for nobody. Whatever goes wrong here, the end
+   * itself is kept.
+   */
+  const passOn = (run: Run, modelLimit: boolean) => {
+    const step = (what: string, followUp: () => unknown) => {
+      try {
+        db.attempt(followUp);
+      } catch (e) {
+        console.warn(`[ycs] ${what}: ${(e as Error).message}`);
+      }
+    };
+    const now = () => getRunRecord(ctx, run.id);
+    // (1.16.0) A chat's changes go to its branch on GitHub.
+    step('push', () => markForPush(ctx, now()));
+    step('waiting answer', () => tellWaiting(ctx, now()));
+    // (1.14.0) Only one model ran out: the next one of the same AI answers.
+    let goesOn = false;
+    if (modelLimit)
+      step('model', () => {
+        goesOn =
+          requestScope.exit(() => continueWithModel(ctx, run.id)) || questionWithModel(ctx, run.id);
+      });
+    if (goesOn) return true;
+    // (1.10.0) A limit the provider reported to the worker counts like one the agent reported.
+    step('usage', () => {
+      const r = usageFromRun(ctx, now());
+      if (r) afterUsage(r);
+    });
+    step('sign-in', () => passOver(ctx, now()));
+    return false;
   };
   route('GET', '/overview', ({ query }) =>
     overview(ctx, opts.dataMode, {
@@ -549,7 +586,7 @@ export function createApp(opts: AppOptions) {
   );
   route('GET', '/agents/:agentId/usage', ({ params }) => listUsage(ctx, params.agentId!));
   route('POST', '/agents/:agentId/usage', ({ params, body }) =>
-    afterUsage(reportUsage(ctx, params.agentId!, body)),
+    db.tx(() => afterUsage(reportUsage(ctx, params.agentId!, body))),
   );
   route('GET', '/sessions', ({ query }) => visibleSessions(ctx, query));
   route('POST', '/sessions/:sessionId/heartbeat', ({ params, body }) =>
@@ -846,6 +883,22 @@ export function createApp(opts: AppOptions) {
     { raw: true },
   );
   route('GET', '/runs/:runId/files', ({ params }) => filesForRun(ctx, params.runId!));
+  // --- the working folder of a chat (1.17.0)
+  route('GET', '/runs/:runId/folder', ({ params, query }) =>
+    folderForRun(ctx, params.runId!, query.have),
+  );
+  route(
+    'PUT',
+    '/runs/:runId/folder',
+    ({ params, query, body, raw }) => {
+      const [kind, id] = (query.as ?? '').split(':');
+      if (kind !== 'agent' || !id) throw new AppError('validation_error', 'as: agent:<id>', 400);
+      const lease = String(raw.headers[LEASE_HEADER] ?? '');
+      return keepFolder(ctx, params.runId!, { kind, id }, lease, body as Buffer);
+    },
+    200,
+    { raw: true },
+  );
   route('POST', '/objectives/:objectiveId/cancel', ({ params, body }) =>
     cancelObjective(ctx, params.objectiveId!, body),
   );
@@ -897,7 +950,7 @@ export function createApp(opts: AppOptions) {
       optionally('waiting chats', () => {
         const passOn = (id: string) =>
           afterUsage({ handoffs: handOverWaiting(ctx, id) }).handoffs.length > 0;
-        if (takeWaiting(ctx, ClaimRunRequest.parse(body).as.id, passOn))
+        if (db.tx(() => takeWaiting(ctx, ClaimRunRequest.parse(body).as.id, passOn)))
           claimed = claimRun(ctx, body, ended);
       });
     if (!claimed.run)
@@ -977,9 +1030,11 @@ export function createApp(opts: AppOptions) {
   );
   route('POST', '/runs/:runId/complete', ({ params, body }) => {
     runsAllowed();
-    const run = completeRun(ctx, params.runId!, body);
-    // (1.16.0) A chat's changes go to its branch on GitHub.
-    optionally('push', () => markForPush(ctx, getRunRecord(ctx, run.id)));
+    const { run, goesOn } = db.tx(() => {
+      const ended = completeRun(ctx, params.runId!, body);
+      const modelLimit = (body as { modelLimit?: unknown }).modelLimit === true;
+      return { run: ended, goesOn: passOn(ended, modelLimit) };
+    });
     // (1.8.0) The loop's next step; a step that cannot be requested leaves the run as it is.
     optionally('autonomy', () => {
       afterImplementRun(ctx, getRunRecord(ctx, run.id));
@@ -991,19 +1046,7 @@ export function createApp(opts: AppOptions) {
     // (1.13.0) What a chat's answer has for teammates' AIs.
     optionally('team messages', () => deliverTeamMessages(ctx, getRunRecord(ctx, run.id)));
     optionally('questions', () => deliverQuestions(ctx, getRunRecord(ctx, run.id)));
-    // (1.14.0) Only one model ran out: the next one of the same AI answers.
-    let goesOn = false;
-    if ((body as { modelLimit?: unknown }).modelLimit === true)
-      optionally('model', () => {
-        goesOn =
-          requestScope.exit(() => continueWithModel(ctx, run.id)) || questionWithModel(ctx, run.id);
-      });
     if (goesOn) return run;
-    // (1.10.0) A limit the provider reported to the worker counts like one the agent reported.
-    optionally('usage', () => {
-      const r = usageFromRun(ctx, getRunRecord(ctx, run.id));
-      if (r) afterUsage(r);
-    });
     // An answer for a teammate is ready, or one that waited for this chat can start.
     optionally('questions', () => settleQuestions(ctx, run.ownerId));
     return run;

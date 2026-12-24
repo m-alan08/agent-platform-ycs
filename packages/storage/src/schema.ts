@@ -656,4 +656,28 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE chats ADD COLUMN seen_at TEXT;
   UPDATE chats SET seen_at = updated_at;
   `,
+  // (1.17.0) An AI that could not start, because it is signed out or missing, until it shows that it
+  // works. And the working folder of a chat without a repository, as each answer left it, for whichever
+  // AI goes on: what each file had in it is kept once for a chat.
+  `
+  CREATE TABLE agent_problems (
+    agent_id TEXT PRIMARY KEY REFERENCES agents(id),
+    since TEXT NOT NULL
+  );
+  CREATE TABLE chat_folders (
+    run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    doc TEXT NOT NULL
+  );
+  CREATE INDEX chat_folders_chat ON chat_folders (chat_id);
+  CREATE TABLE chat_folder_contents (
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    sha256 TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    bytes BLOB NOT NULL,
+    PRIMARY KEY (chat_id, sha256)
+  );
+  CREATE INDEX chat_folder_contents_size ON chat_folder_contents (workspace_id, size);
+  `,
 ];

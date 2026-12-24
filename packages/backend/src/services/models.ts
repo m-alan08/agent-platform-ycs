@@ -11,6 +11,7 @@ import {
 } from '@ycs/protocol';
 import { type Ctx, currentPrincipal, doc, forbidden, iso } from '@ycs/storage';
 import { getAgent } from './agents';
+import { itWorks } from './working';
 
 export function reportModels(ctx: Ctx, agentId: string, input: unknown): { ok: true } {
   const req = ReportModelsRequest.parse(input);
@@ -25,6 +26,7 @@ export function reportModels(ctx: Ctx, agentId: string, input: unknown): { ok: t
     agentId,
     JSON.stringify(models),
   );
+  itWorks(ctx, agentId);
   return { ok: true };
 }
 

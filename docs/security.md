@@ -49,6 +49,11 @@ Only allowlisted, structured metadata defined by `@ycs/protocol`:
 - **Files an AI makes and what it did (1.15.0):** files it put in the chat's folder for them are kept like
   attached ones. The steps (searches, addresses, names of commands and files) are kept with the thinking,
   under the same rules, credentials removed.
+- **The working folder of a chat without a repository (1.17.0):** what an AI has there after an answer, so
+  that the person's next AI goes on with it on any computer. At most 25 MB of regular files; never links,
+  agent settings, `.git` or installed packages. Like other files it is **not** searched for credentials.
+  Only the worker that answers next gets it. It counts towards the organization's space and is erased with
+  its chat; the founder's copy of a deleted chat does not have it.
 - **A person's instructions and memory (1.15.0, decided by the founder on 2026-12-24):** what they write
   for all their AIs, and what their AIs add from their chats. For the person, the workers of their own AIs
   and the organization's owner, who is named in Settings; teammates, managers and every agent get 403.

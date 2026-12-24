@@ -199,7 +199,8 @@ export class ClaudeHeadlessExecutor implements Executor {
       },
     );
     if ('value' in r && r.value.ok) {
-      void this.waiting.keep(warm.chatId, key, input.run.id, program);
+      // Nothing that it started may still run when its files are read.
+      await this.waiting.keep(warm.chatId, key, input.run.id, program);
       return { code: 0, stdout: '', stderr: '' };
     }
     await program.stop();

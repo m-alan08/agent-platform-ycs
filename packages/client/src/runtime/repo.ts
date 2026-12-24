@@ -353,12 +353,27 @@ export async function provisionWorktree(
 export const INSTRUCTION_ISOLATION = 1;
 /** Files that coding agents read as instructions or configuration, at any depth (case-insensitive). */
 const AGENT_FILES = new Set(
-  ['AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md', 'CLAUDE.local.md', 'GEMINI.md', '.mcp.json'].map(
-    (f) => f.toLowerCase(),
-  ),
+  [
+    'AGENTS.md',
+    'AGENTS.override.md',
+    'AGENT.md',
+    'CLAUDE.md',
+    'CLAUDE.local.md',
+    'GEMINI.md',
+    'GROK.md',
+    '.mcp.json',
+  ].map((f) => f.toLowerCase()),
 );
 /** Directories of agent settings, hooks, skills, commands and MCP configuration, at any depth. */
-const AGENT_DIRS = new Set(['.claude', '.codex', '.agents', '.gemini', '.cursor']);
+const AGENT_DIRS = new Set([
+  '.claude',
+  '.codex',
+  '.agents',
+  '.gemini',
+  '.cursor',
+  '.grok',
+  '.antigravity',
+]);
 
 /** Is this repository path an agent instruction or configuration file? */
 export function isAgentConfigPath(path: string): boolean {
