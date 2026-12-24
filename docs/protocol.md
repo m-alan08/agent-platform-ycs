@@ -190,10 +190,11 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   stops the objective, and names what it waited for.
 - **Automatic handoff and managed runs in a repository.** A task whose `implement` run is open stays with
   its agent at a limit, and the run resumes when the limit resets; without a known reset time its owner is
-  told to resume it. A loop that stopped for its owner stays too. Work under an autonomy policy never goes to
+  told to resume it. A loop that stopped for its owner stays too, and so does every task of an objective,
+  also after the objective ended (only those of a planning or running one used to stay). Work under an autonomy policy never goes to
   that policy's reviewer, nor to a managed agent without a policy in the project; a managed receiver that
-  has one gets an `implement` run request, not a `task` run. Chats are not
-  affected: they save their changes and move on.
+  has one gets an `implement` run request, not a `task` run. These rules look at every agent the task was
+  handed to or from before. Chats are not affected: they save their changes and move on.
 - **A usage report on a shared server moves tasks only where its caller has access.** A credential for one
   project used to move and warn about the agent's tasks in its person's other projects too. The limit still
   counts for the agent everywhere; a report from the other project, or by the person, moves the rest.

@@ -456,6 +456,20 @@ describe('work in a repository by managed agents', () => {
     expect((await x.report({ limited: true })).handoffs[0]!.to).toBeUndefined();
   });
 
+  it('remembers both rules when the work was passed on before', async () => {
+    const x = await loop();
+    await x.report({ usedPercent: 1 }, x.codex);
+    expect((await x.report({ limited: true })).handoffs[0]!.to).toEqual(x.codex);
+    // Left are the reviewer of the first agent, which could work here itself under its own policy,
+    // and an agent that the first one would review.
+    await x.policy(x.reviewer, await x.managed('alan:another'));
+    await x.policy(await x.managed('alan:second'), x.claude);
+    x.advance(1000);
+    expect((await x.report({ limited: true }, x.codex)).handoffs[0]!.to).toBeUndefined();
+    expect(await x.assignee(x.t.id)).toEqual(x.codex);
+    expect(await x.runs()).toEqual([]);
+  });
+
   it('asks the owner for a repository run when the receiver has a policy of its own', async () => {
     const x = await loop();
     const second = await x.managed('alan:second');

@@ -240,7 +240,8 @@ function staysWithItsRun(ctx: Ctx, t: Task, agentId: string): boolean {
  * The agent's open tasks that this report may move. The limit is the agent's, but on a shared server
  * the authority is the caller's: only projects its credential covers and its person still has access
  * to, as an agent, since agents do the work. A report from the other project moves the rest.
- * A running objective assigns, retries and resumes its own tasks: those stay where they are.
+ * No task of an objective moves, whatever became of the objective: a running one retries and resumes
+ * them itself, and one that ended or waits for its owner is not to be worked on without them.
  */
 function tasksInHand(ctx: Ctx, agentId: string, p: Principal | undefined): Task[] {
   const allowed = p ? accessibleProjectIds(ctx.db, { ...p, kind: 'agent' }) : null;
@@ -249,14 +250,12 @@ function tasksInHand(ctx: Ctx, agentId: string, p: Principal | undefined): Task[
       `SELECT doc FROM tasks WHERE assignee = ? AND state IN ${IN_HAND} ORDER BY updated_at DESC`,
       `agent:${agentId}`,
     ),
-  ).filter((t) => {
-    const o = objectiveTaskOf(ctx, t.id)?.objective;
-    return (
+  ).filter(
+    (t) =>
       (!allowed || allowed.has(t.projectId)) &&
-      !(o && ['planning', 'running'].includes(o.status)) &&
-      !staysWithItsRun(ctx, t, agentId)
-    );
-  });
+      !objectiveTaskOf(ctx, t.id) &&
+      !staysWithItsRun(ctx, t, agentId),
+  );
 }
 
 const usedText = (u: AgentUsage) =>
@@ -368,7 +367,8 @@ function handOver(
  * Another agent of the same person that works in the project and has room under its own limit:
  * connected ones first, then the one seen last. Work under an autonomy policy never goes to its
  * reviewer, who would then judge their own work, nor to a managed agent that has no policy, and so
- * no repository to do it in. A chat brings its own repository and has no reviewer.
+ * no repository to do it in. Both hold for every agent the task was handed to or from before, not
+ * only for the last one. A chat brings its own repository and has no reviewer.
  */
 function findReceiver(ctx: Ctx, from: Agent, task: Task, p: Principal | undefined, chat: boolean) {
   const { projectId } = task;
@@ -376,8 +376,17 @@ function findReceiver(ctx: Ctx, from: Agent, task: Task, p: Principal | undefine
     const policy = getAutonomyPolicy(ctx, agentId);
     return policy?.enabled && policy.projectId === projectId ? policy : null;
   };
-  const policy = chat ? null : policyOf(from.id);
-  const inRepository = !chat && (!!policy || implementRunsOf(ctx, task.id, from.id).length > 0);
+  const workers = chat
+    ? []
+    : [
+        from.id,
+        ...docs<Handoff>(ctx.db.all('SELECT doc FROM handoffs WHERE task_id = ?', task.id)).flatMap(
+          (h) => (h.to ? [h.from.id, h.to.id] : []),
+        ),
+      ];
+  const reviewers = workers.flatMap((id) => policyOf(id)?.reviewer.id ?? []);
+  const inRepository =
+    reviewers.length > 0 || workers.some((id) => implementRunsOf(ctx, task.id, id).length > 0);
   const candidates = docs<Agent>(
     ctx.db.all(
       `SELECT doc FROM agents WHERE developer_id = ?1 AND id != ?2
@@ -391,10 +400,10 @@ function findReceiver(ctx: Ctx, from: Agent, task: Task, p: Principal | undefine
       // Work of a real agent never goes to a test or demo one.
       if (agent.origin !== from.origin) return [];
       if (chat && !agent.capabilities.includes(MANAGED_RUNS)) return [];
-      if (policy?.reviewer.id === agent.id) return [];
+      if (reviewers.includes(agent.id)) return [];
       if (inRepository && agent.capabilities.includes(MANAGED_RUNS)) {
         const own = policyOf(agent.id);
-        if (!own || own.reviewer.id === from.id) return [];
+        if (!own || workers.includes(own.reviewer.id)) return [];
       }
       if ((currentUsage(ctx, agent.id)?.state ?? 'ok') !== 'ok') return [];
       if (p && !hasCredential(ctx, agent.id, projectId)) return [];

@@ -171,6 +171,78 @@ async function setup() {
   };
 }
 
+describe('a usage limit and the tasks of an objective', () => {
+  /** Another agent of the same person is connected and could take over: codex. */
+  const two = async () => {
+    const x = await setup();
+    writeFileSync(join(x.repo, 'src', 'math.js'), FIXED);
+    g(x.repo, 'commit', '-qam', 'fix add');
+    const obj = await x.create({ maxConcurrentRuns: 1, maxDurationMinutes: 10 });
+    await x.work(
+      x.rev.id,
+      x.plan([
+        x.task({ key: 'a', scope: ['src/math.js'] }),
+        x.task({ key: 'b', scope: ['src/b.js'] }),
+      ]),
+    );
+    const get = async () => (await x.client.getObjective(obj.id)).objective;
+    const [a, b] = (await get()).tasks.map((e) => e.taskId) as [string, string];
+    const limit = async () => {
+      const r = await s.call<{ handoffs: unknown[]; warnedTaskIds: string[] }>(
+        'POST',
+        `/agents/${x.claude.id}/usage`,
+        { limited: true },
+      );
+      expect(r.status).toBe(200);
+      expect(r.data).toMatchObject({ handoffs: [], warnedTaskIds: [] });
+      for (const id of [a, b]) {
+        expect((await x.client.getTask(id)).task.assignee).toEqual(x.claude);
+        expect((await s.call('GET', `/handoffs?taskId=${id}`)).data).toEqual([]);
+      }
+    };
+    return { x, obj, a, b, get, limit };
+  };
+
+  it('running: they stay where the owner planned them', async () => {
+    const { get, limit } = await two();
+    await limit();
+    expect((await get()).status).toBe('running');
+  }, 60_000);
+
+  it.each(['cancelled', 'blocked'])(
+    '%s: nobody is told to go on with them',
+    async (status) => {
+      const { x, obj, get, limit } = await two();
+      if (status === 'cancelled') await x.client.cancelObjective(obj.id, { as: x.human });
+      else {
+        x.advance(11 * 60_000);
+        expect(expireOverdueObjectives(s.app.ctx)).toBe(1);
+      }
+      expect((await get()).status).toBe(status);
+      await limit();
+    },
+    60_000,
+  );
+
+  it('ready for approval: one that the owner reopens stays too', async () => {
+    const { x, a, b, get, limit } = await two();
+    for (const path of ['src/math.js', 'src/b.js']) {
+      await x.work(x.claude.id, { ok: { writeFile: { path, content: `// more\n${FIXED}` } } });
+      await x.work(x.rev.id, x.approve);
+    }
+    expect((await get()).status).toBe('ready_for_approval');
+    await x.client.updateTask(a, { as: x.human, state: 'in_progress' });
+    await limit();
+    // The owner's approvals still count, and nothing else completes it.
+    for (const taskId of [a, b]) {
+      expect((await get()).status).not.toBe('completed');
+      const { latestCommit } = (await x.client.getTask(taskId)).task.verification;
+      await x.client.approve({ as: x.human, taskId, commit: latestCommit! });
+    }
+    expect((await get()).status).toBe('completed');
+  }, 60_000);
+});
+
 describe('objectives (1.9.0)', () => {
   it('one objective → plan → dependent tasks implemented, reviewed, corrected → owner approves → completed, with no human step in between', async () => {
     const x = await setup();
