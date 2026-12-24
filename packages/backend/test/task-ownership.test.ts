@@ -580,6 +580,27 @@ describe('a run that another member asks for', () => {
     await verdict(w, 'approve');
     expect(await open(w, o)).toContain('b:implement');
   });
+
+  it('is the same run when the server already asked for it in their name', async () => {
+    const w = await world();
+    const { id: taskId } = (
+      await w.alan.call('POST', '/tasks', {
+        ...{ project: 'core', as: w.alan.ref, title: 'Shared', assignee: w.impl.ref },
+      })
+    ).data;
+    const m = await w.mbot.call('POST', '/messages', {
+      ...{ project: 'core', as: w.mbot.ref, to: w.impl.ref, taskId },
+      ...{ kind: 'delegation', body: 'Please run it.' },
+    });
+    const [made] = await w.runs();
+    expect(made).toMatchObject({ taskId, status: 'awaiting_approval' });
+    const ask = (who: World['mbot'] | World['maya']) =>
+      who.call('POST', '/runs', {
+        ...{ as: who.ref, taskId, agent: w.impl.ref, idempotencyKey: `delegation:${m.data.id}` },
+      });
+    expect((await ask(w.mbot)).data.id).toBe(made!.id);
+    expect((await ask(w.maya)).data.id).not.toBe(made!.id);
+  });
 });
 
 describe('a fix round and the slots of its objective', () => {
