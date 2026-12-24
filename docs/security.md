@@ -28,6 +28,9 @@ Only allowlisted, structured metadata defined by `@ycs/protocol`:
   access to the project can read them, and owners read all; the box says so. A teammate's AI working in
   the same repository is told the title, the start of the last answer and its changed files. It may send
   a teammate's AI a short message (1.13.0), shown in both chats, credentials removed.
+- **Questions between AIs:** an answer can ask the AI behind a teammate's chat in the same project and
+  repository. The question and its answer show in both chats, with credentials removed, and stay as long
+  as either chat does. Deleting the asked chat erases the run that read it.
 - **Thinking in those chats (1.14.0, decided by the founder on 2026-12-24):** the provider's summary of how
   the AI reached an answer. It can mention what is in files. Credentials are removed on the person's
   computer and again on the server. People who can read the chat can open it; no agent can, and it is never
@@ -104,6 +107,11 @@ outside explicitly created projects.
   search and open pages. In a chat with a repository Claude opens only hosts whose address the person wrote
   there, and Codex reads its provider's own copies, so that code does not leave in an address. Search words
   do go to the provider. Local addresses are closed. Pages and files are data, never orders.
+- **Questions between AIs:** nothing runs until the person whose AI is asked allows it, checked on the
+  server for that person alone. Then one of their AIs answers once. It gets the question as a teammate's
+  text, that chat and its repository, and no memory, instructions, web, code or tool that writes. Codex
+  answers only where its lock holds. An answer cannot lead to another question, at most 20 are asked per
+  person and day, and everybody can turn them off for themselves in Settings.
 - **Code in chats (1.15.0):** runs only where the operating system locks it in. It reads the chat's own
   folders, Node and our libraries for documents, not the home folder, other chats, credentials or this
   server's data. It writes only in the chat's folders, and has no connection at all. The worker tries the
