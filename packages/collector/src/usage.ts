@@ -7,8 +7,9 @@ import type { HookConfig } from './hook';
 /**
  * Claude Code gives its status line the share of each plan limit used, on subscription plans and
  * after the first answer. Untrusted input: only those numbers are read. The tightest window counts.
+ * The numbers are those of the last answer, so a window that has reset since is left out.
  */
-export function usageFromStatusLine(input: unknown): ReportUsageRequest | null {
+export function usageFromStatusLine(input: unknown, now = Date.now()): ReportUsageRequest | null {
   const limits = (input as { rate_limits?: unknown } | null)?.rate_limits;
   if (!limits || typeof limits !== 'object') return null;
   let best: { used: number; resetsAt?: string } | null = null;
@@ -17,8 +18,9 @@ export function usageFromStatusLine(input: unknown): ReportUsageRequest | null {
       { used_percentage?: unknown; resets_at?: unknown } | undefined;
     const used = w?.used_percentage;
     if (typeof used !== 'number' || !Number.isFinite(used) || used < 0) continue;
-    if (best && best.used >= used) continue;
     const at = w?.resets_at;
+    if (typeof at === 'number' && at > 0 && at * 1000 <= now) continue;
+    if (best && best.used >= used) continue;
     best = {
       used: Math.min(used, 100),
       ...(typeof at === 'number' && at > 0 && at < 1e11

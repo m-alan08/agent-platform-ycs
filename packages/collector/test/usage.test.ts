@@ -33,16 +33,21 @@ function harness(state = 'ok') {
   return { root, config, reportUsage, client };
 }
 
+const NOW = 1_797_990_000_000;
+
 describe('Claude Code status line', () => {
   it('reads the tightest window and ignores everything else', () => {
     expect(
-      usageFromStatusLine({
-        rate_limits: {
-          five_hour: { used_percentage: 23.5, resets_at: 1_798_000_000 },
-          seven_day: { used_percentage: 81.2, resets_at: 1_798_400_000 },
+      usageFromStatusLine(
+        {
+          rate_limits: {
+            five_hour: { used_percentage: 23.5, resets_at: 1_798_000_000 },
+            seven_day: { used_percentage: 81.2, resets_at: 1_798_400_000 },
+          },
+          transcript_path: '/secret',
         },
-        transcript_path: '/secret',
-      }),
+        NOW,
+      ),
     ).toEqual({
       usedPercent: 81.2,
       resetsAt: new Date(1_798_400_000_000).toISOString(),
@@ -56,6 +61,16 @@ describe('Claude Code status line', () => {
       { rate_limits: { five_hour: null } },
     ])
       expect(usageFromStatusLine(bad)).toBeNull();
+  });
+
+  it('skips a window that has reset since: its number is about the previous one', () => {
+    const rate_limits = {
+      five_hour: { used_percentage: 97, resets_at: NOW / 1000 - 60 },
+      seven_day: { used_percentage: 40, resets_at: NOW / 1000 + 60 },
+    };
+    expect(usageFromStatusLine({ rate_limits }, NOW)).toMatchObject({ usedPercent: 40 });
+    const { five_hour } = rate_limits;
+    expect(usageFromStatusLine({ rate_limits: { five_hour } }, NOW)).toBeNull();
   });
 
   it('reports for this worktree only, and always prints a line', async () => {
