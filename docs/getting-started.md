@@ -60,7 +60,7 @@ pnpm seed:demo && pnpm backend:demo     # then pnpm dashboard
 
 ## 2b. Joining a shared server (pilot)
 
-**With GitHub sign-in set up** ([github-app.md](github-app.md)), open the dashboard's Connect page and
+**With GitHub sign-in set up** ([github-app.md](github-app.md)), open the dashboard and
 sign in. You join the organization of every connected repository you can push to, and add your AIs
 there ([connect-ai.md](connect-ai.md)). The rest of this section is the way without GitHub.
 

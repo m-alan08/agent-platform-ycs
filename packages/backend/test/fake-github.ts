@@ -57,6 +57,9 @@ export class FakeGithub {
   fail: (what: string) => FakeFailure | undefined | Promise<undefined> = () => undefined;
   /** Answers the collaborator list as if it were empty or cut off, for as long as it is set. */
   collaboratorsShown: number | null = null;
+  /** What the last app was asked to be, and whether GitHub tells its client secret (1.16.0). */
+  manifest: Record<string, unknown> | null = null;
+  tellsSecret = true;
   /** Every request so far, as "GET /path". */
   readonly requests: string[] = [];
   /** Every secret handed out, to check that none is stored or logged. */
@@ -72,6 +75,7 @@ export class FakeGithub {
     string,
     { person: FakeAccount; challenge: string; redirectUri: string }
   >();
+  private readonly manifestCodes = new Set<string>();
   private readonly userTokens = new Map<string, FakeAccount>();
   private readonly appTokens = new Map<string, { installation: Installation; repos: number[] }>();
   private readonly server = createServer((req, res) => void this.answer(req, res));
@@ -97,6 +101,11 @@ export class FakeGithub {
       github: { ...this.app, webUrl: this.origin, apiUrl: `${this.origin}/api` },
       dashboardUrl,
     };
+  }
+
+  /** Options for a server whose app is still to be made on its setup page. */
+  setup(keysFile: string) {
+    return { keysFile, webUrl: this.origin, apiUrl: `${this.origin}/api` };
   }
 
   // --- the world
@@ -186,6 +195,8 @@ export class FakeGithub {
     };
     if (failure) return send(failure, { message: 'made to fail' });
     const refuse = (status: number, message: string) => send(status, { message });
+    if (/^POST (\/organizations\/[^/]+)?\/settings\/apps\/new$/.test(what))
+      return this.register(res, url, new URLSearchParams(Buffer.concat(chunks).toString()));
     const body = chunks.length
       ? (JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>)
       : {};
@@ -200,11 +211,26 @@ export class FakeGithub {
       });
     };
 
+    if (/^GET \/apps\/[^/]+\/installations\/new$/.test(what)) return this.pick(req, res);
     if (url.pathname === '/login/oauth/authorize') return this.authorize(req, res, url);
     if (what === 'POST /login/oauth/access_token') return send(200, this.exchange(body));
     if (!url.pathname.startsWith('/api/')) return refuse(404, 'Not Found');
     const path = url.pathname.slice('/api'.length);
     const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1] ?? '';
+
+    const made = /^POST \/api\/app-manifests\/([^/]+)\/conversions$/.exec(what);
+    if (made) {
+      if (!this.manifestCodes.delete(made[1]!)) return refuse(404, 'Not Found');
+      const { appId, slug, clientId, clientSecret, privateKey } = this.app;
+      return send(201, {
+        id: Number(appId),
+        slug,
+        client_id: clientId,
+        ...(this.tellsSecret ? { client_secret: clientSecret } : {}),
+        webhook_secret: null,
+        pem: privateKey,
+      });
+    }
 
     // As the app itself.
     const mint = /^\/app\/installations\/(\d+)\/access_tokens$/.exec(path);
@@ -298,10 +324,44 @@ export class FakeGithub {
     });
   }
 
+  /** The page that makes an app from a manifest; its button leads back to the server. */
+  private register(res: ServerResponse, url: URL, form: URLSearchParams) {
+    this.manifest = JSON.parse(form.get('manifest') ?? 'null') as Record<string, unknown>;
+    const back = new URL(String(this.manifest.redirect_url));
+    const code = this.secret('manifest');
+    this.manifestCodes.add(code);
+    back.searchParams.set('code', code);
+    back.searchParams.set('state', url.searchParams.get('state') ?? '');
+    this.page(res, 'Create the app', back);
+  }
+
+  private page(res: ServerResponse, label: string, to: URL) {
+    res.writeHead(200, { 'Content-Type': 'text/html' });
+    res.end(`<h1>Fake GitHub</h1><a href="${to.href.replaceAll('&', '&amp;')}">${label}</a>`);
+  }
+
+  /** The page that installs the app; the person picks every repository they administer. */
+  private pick(req: IncomingMessage, res: ServerResponse) {
+    const person = this.personOf(req);
+    for (const repo of this.repos)
+      if (person && repo.people.get(person.id) === 'admin') {
+        repo.installed = true;
+        this.install(repo.owner);
+      }
+    const back = new URL(String(this.manifest?.setup_url));
+    back.searchParams.set('installation_id', '1');
+    back.searchParams.set('setup_action', 'install');
+    this.page(res, 'Install', back);
+  }
+
+  private personOf(req: IncomingMessage) {
+    const login = req.headers['x-fake-user'];
+    return login ? this.account(String(login)) : this.browser;
+  }
+
   private authorize(req: IncomingMessage, res: ServerResponse, url: URL) {
     const q = url.searchParams;
-    const login = req.headers['x-fake-user'];
-    const person = login ? this.account(String(login)) : this.browser;
+    const person = this.personOf(req);
     const back = new URL(q.get('redirect_uri') ?? 'about:blank');
     if (q.get('client_id') !== this.app.clientId || q.get('code_challenge_method') !== 'S256')
       return void res.writeHead(400).end('bad authorization request');

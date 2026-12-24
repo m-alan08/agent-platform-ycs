@@ -85,6 +85,7 @@ export function upload(
     );
     x.setRequestHeader('Content-Type', 'application/octet-stream');
     if (api.token) x.setRequestHeader('Authorization', `Bearer ${api.token}`);
+    else x.withCredentials = true;
     x.upload.onprogress = (e) => e.total && onProgress(e.loaded / e.total);
     x.onload = () => {
       try {

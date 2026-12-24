@@ -158,6 +158,15 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   is only what is new. A worker that still runs the program of that answer sends it `text`; every other
   one uses `instructions`, as before.
 
+- **Sign-in by cookie.** A browser signed in with GitHub acts by an `HttpOnly` cookie, which counts only for
+  requests from the configured dashboards. `POST /auth/session` trades the credential of an earlier GitHub
+  sign-in for it (`StartSessionResponse { cookie }`; false: the key of an invite, which stays as it is) and
+  `DELETE /auth/session` signs out. For such a browser `SignInResponse.token` and
+  `ConnectRepoResponse.token` are null: **clients of `connectRepo` must allow null.**
+- `GithubRepos.missing` (`app` | `push`): why there is no repository to choose.
+- `/setup`: a page on which whoever runs the server lets GitHub make the App. Its address, valid once, is in
+  the console when none is configured.
+
 ### 1.15.0 (additive: files, web and code in chats)
 
 - New `files.ts`. `PUT /files?as=human:<id>&name=` with the contents as the body gives a `ChatFile`; `GET

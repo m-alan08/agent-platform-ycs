@@ -41,6 +41,10 @@ app.server.listen(cfg.port, cfg.host, () => {
       ? `[ycs] auth REQUIRED (shared server). Public hosts: ${cfg.publicHosts.join(', ') || '(none)'}`
       : '[ycs] auth off: single-machine mode, loopback only',
   );
+  if (app.setupUrl)
+    console.log(
+      `[ycs] sign-in with GitHub is not set up. Open this address within an hour (it works once):\n\n  ${app.setupUrl}\n`,
+    );
   console.log(
     `[ycs] managed runs: ${cfg.managedRuns}${cfg.managedRuns === 'off' ? ' (messaging, tasks and reviews only)' : ''}`,
   );

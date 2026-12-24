@@ -4,7 +4,8 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { Choice, Composer } from '@/components/composer';
 import { ModelMenu } from '@/components/model-menu';
-import { ErrorNote } from '@/components/ui';
+import { Centered } from '@/components/sign-in';
+import { Button, ErrorNote } from '@/components/ui';
 import { api } from '@/lib/api';
 import { type Pick, readers, validPick } from '@/lib/chats';
 import { useIdentity } from '@/lib/identity';
@@ -51,6 +52,22 @@ export default function NewChatPage() {
   );
   const chosen = validPick(pick, ais);
 
+  const use = (key: string) => {
+    localStorage.setItem(PLACE, key);
+    setStored(key);
+  };
+
+  if (auth === 'required' && options.data && !places.length)
+    return (
+      <div className="grid min-h-full place-items-center px-4">
+        <Centered title="What are we building?">
+          <p className="text-[13px] text-muted">You have no repository here yet.</p>
+          <Button variant="primary" onClick={() => router.push('/connect')}>
+            Choose a repository
+          </Button>
+        </Centered>
+      </div>
+    );
   return (
     <div className="flex min-h-full flex-col justify-center px-4 pt-10 pb-[18dvh]">
       <ErrorNote error={options.error} />
@@ -72,6 +89,7 @@ export default function NewChatPage() {
               text,
               fileIds,
             });
+            use(place!.key); // the next new chat starts there
             router.push(`/chats/${chat.id}`);
           }}
           note={place && readers(place.projectName, auth === 'required')}
@@ -79,14 +97,7 @@ export default function NewChatPage() {
           {options.data && (
             <>
               {place && (
-                <Choice
-                  label="Repository"
-                  value={place.key}
-                  onChange={(e) => {
-                    localStorage.setItem(PLACE, e.target.value);
-                    setStored(e.target.value);
-                  }}
-                >
+                <Choice label="Repository" value={place.key} onChange={(e) => use(e.target.value)}>
                   {places.map((p) => (
                     <option key={p.key} value={p.key}>
                       {p.label}

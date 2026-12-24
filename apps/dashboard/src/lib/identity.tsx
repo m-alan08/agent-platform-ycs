@@ -11,8 +11,12 @@ interface IdentityState {
   auth: 'off' | 'required' | 'unknown';
   session: Me | null;
   reloadSession: () => void;
-  /** The server no longer accepts this browser's credential (expired or revoked). */
+  /** The server no longer accepts this browser's sign-in (expired or revoked). */
   sessionEnded: boolean;
+  /** Nobody was signed in when this page opened. */
+  signedOut: boolean;
+  /** Where to sign in with GitHub, on a server that offers it. */
+  signInUrl: string | null;
   developers: Developer[];
   me: Developer | null;
   setMe: (id: string) => void;
@@ -27,6 +31,8 @@ const Ctx = createContext<IdentityState>({
   session: null,
   reloadSession: () => {},
   sessionEnded: false,
+  signedOut: false,
+  signInUrl: null,
   developers: [],
   me: null,
   setMe: () => {},
@@ -53,7 +59,10 @@ export function IdentityProvider({ children }: { children: React.ReactNode }) {
   const projectId =
     projects.data && !projects.data.some((p) => p.id === storedProject) ? null : storedProject;
   const who = useResource('me', () => api.me());
-  const sessionEnded = !!api.token && who.error instanceof YcsApiError && who.error.status === 401;
+  const refused = who.error instanceof YcsApiError && who.error.status === 401;
+  const sessionEnded = refused && (!!who.data || !!api.token);
+  // The address the server knows itself by: the sign-in cookie belongs to that name alone.
+  const mcpUrl = useResource('health', () => api.health()).data?.connect?.mcpUrl;
   const developers = devs.data ?? [];
   const authed = who.data?.auth === 'required' && who.data.developer;
   const me = authed
@@ -66,6 +75,8 @@ export function IdentityProvider({ children }: { children: React.ReactNode }) {
         session: sessionEnded ? null : (who.data ?? null),
         reloadSession: who.reload,
         sessionEnded,
+        signedOut: refused && !sessionEnded,
+        signInUrl: mcpUrl ? new URL('/auth/github/start', mcpUrl).href : null,
         developers,
         me,
         setMe: (id) => {

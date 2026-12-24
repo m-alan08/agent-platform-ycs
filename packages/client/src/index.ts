@@ -115,6 +115,7 @@ import type {
   ExchangeCodeRequest,
   GithubRepos,
   SignInResponse,
+  StartSessionResponse,
 } from '@ycs/protocol';
 import { LEASE_HEADER, actorKey } from '@ycs/protocol';
 
@@ -286,6 +287,9 @@ export class YcsClient {
   // sign-in with GitHub, repositories and connected AI apps (1.11.0)
   exchangeCode = (body: ExchangeCodeRequest) =>
     this.request<SignInResponse>('POST', '/auth/github/exchange', body);
+  /** (1.16.0) A browser's cookie in place of its key. */
+  keyToCookie = () => this.request<StartSessionResponse>('POST', '/auth/session', {});
+  signOut = () => this.request<{ ok: true }>('DELETE', '/auth/session');
   linkGithub = () => this.request<{ url: string }>('POST', '/auth/github/link', {});
   switchOrganization = (workspaceId: string) =>
     this.request<SignInResponse>('POST', '/auth/switch', { workspaceId });

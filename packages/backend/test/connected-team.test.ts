@@ -159,8 +159,8 @@ it('two people, two AIs, one founder and an outsider: from sign-in to accepted w
   const connected = (
     await fay.call<ConnectRepoResponse>('POST', '/github/connect', { repoId: repo.id })
   ).data;
-  secrets.push(connected.token);
-  const founder = as(connected.token);
+  secrets.push(connected.token!);
+  const founder = as(connected.token!);
   const [ann, bob] = [await enter('ann'), await enter('bob')];
   for (const p of [ann, bob])
     expect(p.organizations.map((o) => [o.workspace.id, o.role])).toEqual([
@@ -243,7 +243,7 @@ it('two people, two AIs, one founder and an outsider: from sign-in to accepted w
       repoId: (await eve.call<GithubRepos>('GET', '/github/repos')).data.repos[0]!.id,
     })
   ).data;
-  secrets.push(own.token);
+  secrets.push(own.token!);
   const eveAi = await connectAi(eve, 'Codex', 'v2');
   expect((await eveAi.use<Project[]>('ycs_projects')).data.map((p) => p.name)).toEqual(['other']);
   for (const [tool, args] of [
@@ -256,7 +256,7 @@ it('two people, two AIs, one founder and an outsider: from sign-in to accepted w
     expect([tool, r.isError]).toEqual([tool, true]);
     expect(r.content[0]!.text).not.toMatch(/header|bob/i);
   }
-  const eves = as(own.token);
+  const eves = as(own.token!);
   expect((await eves('GET', `/tasks/${task.id}`)).error).toBeDefined();
   for (const path of ['/messages', '/conversations', '/tasks', '/agents', '/connections'])
     for (const query of ['', `?projectId=${connected.projectId}`])
