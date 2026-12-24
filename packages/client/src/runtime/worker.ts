@@ -50,7 +50,7 @@ import {
   removeWorktree,
   runTestsOnCommit,
 } from './repo';
-import { cloneRepository, fetchBase, hasCommit, pushChat } from './push';
+import { cloneName, cloneRepository, fetchBase, hasCommit, pushChat } from './push';
 
 export type WorkerPhase =
   'claimed' | 'executed' | 'acknowledged' | 'task_updated' | 'evidence' | 'reviewed' | 'replied';
@@ -230,7 +230,7 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
       chatId: job.chatId,
       done: (async () => {
         await before;
-        const entry = allowedRepository(job.repository);
+        const entry = allowedRepository(nameHere(o, job.projectId, job.repository));
         // Another computer of the same AI has it.
         if (!(await hasCommit(entry, job.commit))) return;
         const t = await o.client.pushToken(job.runId, { as, purpose: 'push' });
@@ -309,6 +309,9 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
   }
 }
 
+const nameHere = (o: WorkerOptions, projectId: string, repository: string) =>
+  o.cloneRoot ? cloneName(projectId, repository) : repository;
+
 /**
  * The checkout that a run works from: one its person allowed, or on a cloud computer a clone of ours.
  * That one is brought up to date for the first answer of a chat, and goes on without GitHub.
@@ -322,7 +325,7 @@ async function repositoryOf(
   if (!o.cloneRoot) return allowedRepository(repository);
   let have: AllowedRepository | undefined;
   try {
-    have = allowedRepository(repository);
+    have = allowedRepository(nameHere(o, run.projectId, repository));
     if (baseRef) return have;
   } catch {
     // Its first use here.
@@ -330,9 +333,10 @@ async function repositoryOf(
   try {
     const as = { kind: 'agent' as const, id: o.agentId };
     const t = await o.client.pushToken(run.id, { as, purpose: 'clone', leaseToken });
-    return await cloneRepository(repository, t, o.cloneRoot);
+    return await cloneRepository(run.projectId, repository, t, o.cloneRoot);
   } catch (e) {
-    if (have && !(e instanceof YcsApiError && e.status === 403)) return have;
+    // Only when nobody answered. A refusal is one.
+    if (have && !(e instanceof YcsApiError && !isTransient(e))) return have;
     throw e instanceof YcsApiError && !isTransient(e)
       ? new ExecutorError('forbidden', e.message)
       : e;
@@ -848,7 +852,7 @@ async function startTask(o: WorkerOptions, run: Run, task: Task) {
 
 async function cleanupReviewTree(o: WorkerOptions, run: Run) {
   try {
-    const entry = allowedRepository(run.workspace!.repository);
+    const entry = allowedRepository(nameHere(o, run.projectId, run.workspace!.repository));
     const dir = join(
       o.worktreeRoot ?? defaultWorktreeRoot(),
       run.workspace!.repository.replace(/[^a-zA-Z0-9._-]/g, '_'),

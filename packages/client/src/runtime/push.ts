@@ -106,6 +106,16 @@ async function sameRepository(cwd: string, commit: string, t: PushToken): Promis
   return !!base.trim();
 }
 
+/** Whether GitHub has this commit, so that pushing what follows shows nothing else. */
+async function onGithub(entry: AllowedRepository, commit: string, t: PushToken): Promise<boolean> {
+  const branches = [...new Set([t.defaultBranch, entry.baseBranch, t.branch])];
+  for (const b of branches) if (await contains(entry.path, seen(b), commit)) return true;
+  for (const b of branches)
+    if ((await fetchBranch(entry.path, t, b)) && (await contains(entry.path, seen(b), commit)))
+      return true;
+  return false;
+}
+
 const problemIn = (text: string): PushProblem =>
   /workflows?[`'"]? (permission|scope)|refusing to allow .*workflow/i.test(text)
     ? 'workflows'
@@ -131,6 +141,8 @@ export async function pushChat(
   let commit = job.commit;
   try {
     if (!(await sameRepository(cwd, commit, t))) return { problem: 'other_repository' };
+    if (job.base && !t.unpublished && !(await onGithub(entry, job.base, t)))
+      return { problem: 'unpublished' };
     for (let i = 0; i < 3; i++) {
       const r = await remote(t, cwd, (url) => [
         ...['push', '--porcelain', '--no-verify', '--no-recurse-submodules'],
@@ -191,16 +203,21 @@ export async function fetchBase(
   return true;
 }
 
+/** Anybody can call a repository of their own project like one of another project. */
+export const cloneName = (projectId: string, repository: string) => `${projectId}/${repository}`;
+
 /**
  * The repository on a computer where nobody has cloned it: made on first use, then brought up to
  * date. Every commit of the default branch, because later ones are compared with old ones and nothing
  * can be asked for then. Without submodules, and large files (LFS) stay pointers.
  */
 export async function cloneRepository(
-  name: string,
+  projectId: string,
+  repository: string,
   t: PushToken,
   root: string,
 ): Promise<AllowedRepository> {
+  const name = cloneName(projectId, repository);
   const path = join(root, name.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^\.+/, '_'));
   const ready = existsSync(join(path, '.git', 'ycs-ready'));
   if (!ready) {

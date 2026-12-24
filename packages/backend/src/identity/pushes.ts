@@ -2,13 +2,7 @@
  * (1.16.0) Changes of a chat go to GitHub: a short token for the worker that pushes them, and the
  * pull request. The person's rights are asked anew each time, and no token is stored.
  */
-import {
-  type Project,
-  type PushToken,
-  type Run,
-  OpenPullRequestRequest,
-  PushTokenRequest,
-} from '@ycs/protocol';
+import { type PushToken, type Run, OpenPullRequestRequest, PushTokenRequest } from '@ycs/protocol';
 import { AppError, type Ctx, assertActor, conflict, forbidden, invalid } from '@ycs/storage';
 import type { ModuleDeps } from '../module';
 import { chatRecord, chatRunsNow, ownChat } from '../services/chats';
@@ -116,6 +110,7 @@ export function pushRoutes({ ctx, route }: ModuleDeps, github: Github): void {
         branch: row.branch,
         commit: row.commit_id,
         defaultBranch: repo.defaultBranch,
+        ...(row.unpublishedOk ? { unpublished: true } : {}),
       };
     } catch (e) {
       if (!(e instanceof GithubError)) throw e;

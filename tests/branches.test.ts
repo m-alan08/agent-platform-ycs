@@ -494,6 +494,28 @@ describe('a pull request', () => {
     );
   });
 
+  it('takes commits of its person that are not on GitHub along only when they agreed', async () => {
+    const x = await world();
+    const mac = await x.computer('mac');
+    writeFileSync(join(mac.clone, 'private-notes.txt'), 'mine\n');
+    g(mac.clone, 'add', '-A');
+    g(mac.clone, 'commit', '-q', '-m', 'not for others yet');
+    const { chat } = await x.start('Add b', mac.id);
+    await mac.work([write('b.txt', 'b\n')]);
+    const name = `agentycs/${chat.id.toLowerCase()}`;
+    expect(await x.branch(chat.id)).toMatchObject({ state: 'failed', problem: 'unpublished' });
+    expect(g(x.repo.dir!, 'branch', '--list', name)).toBe('');
+    // The next answer does not take them along either.
+    await x.me.sendToChat(chat.id, { as: x.as, text: 'Now c' });
+    await mac.work([write('c.txt', 'c\n')]);
+    expect(await x.branch(chat.id)).toMatchObject({ state: 'failed', problem: 'unpublished' });
+
+    await x.me.pushChat(chat.id, { as: x.as, unpublished: true });
+    await mac.work([]);
+    expect(await x.branch(chat.id)).toMatchObject({ name, state: 'pushed' });
+    expect(x.files(name)).toEqual(['a.txt', 'b.txt', 'c.txt', 'private-notes.txt']);
+  });
+
   it('E35: of a public repository waits until the person agreed that everyone can see it', async () => {
     const x = await ready({ private: false });
     expect(await x.branch(x.chat.id)).toMatchObject({ state: 'ask', canOpen: false });
@@ -552,6 +574,54 @@ describe('a computer without a checkout (F23)', () => {
     expect(
       execFileSync('sh', ['-c', 'grep -rl ghs_ "$1" || :', 'sh', dir], { encoding: 'utf8' }),
     ).toBe('');
+  });
+
+  it('gives a project with the same repository name nothing of another one', async () => {
+    const w = await world();
+    const c = await w.computer('cloud');
+    const list = join(dir, 'none.json');
+    const cloneRoot = join(dir, 'home');
+    const work = async (executor: SimulatedExecutor, client = c.own) => {
+      setRepoAllowlistFileForTests(list);
+      await runWorker({
+        ...{ client, agentId: c.id, workerId: 'cloud', cloneRoot, executor },
+        ...{
+          workRoot: join(dir, 'w'),
+          worktreeRoot: join(dir, 't'),
+          log: (l: string) => logged.push(l),
+        },
+        exitWhenIdle: true,
+      });
+    };
+    const { chat } = await w.start('Add b', c.id);
+    await work(new SimulatedExecutor([write('b.txt', 'b\n')]));
+    expect((await w.branch(chat.id))!.state).toBe('pushed');
+
+    // Somebody's project, not on GitHub, that calls its repository the same.
+    const decoy = await w.me.createProject({
+      ...{ actor: w.as, name: 'Decoy', slug: 'decoy' },
+      repositories: [{ name: 'shop' }],
+    });
+    const developer = (await w.me.me()).developer!;
+    const { credential } = await w.me.register({
+      agent: {
+        ...{ agentKey: 'cloud', provider: 'other', displayName: 'cloud', origin: 'test_client' },
+        capabilities: ['managed_runs'],
+      },
+      developer: { handle: developer.handle, displayName: developer.displayName },
+      session: { project: decoy.project.id, repository: 'shop', providerSessionRef: 'decoy' },
+    } as Parameters<typeof w.me.register>[0]);
+    const second = await w.me.startChat({
+      ...{ as: w.as, project: decoy.project.id, repository: 'shop', agentId: c.id },
+      text: 'Read it',
+    });
+    const read = new SimulatedExecutor([write('c.txt', 'c\n')]);
+    await work(read, new YcsClient({ baseUrl: s.url, token: credential!.token }));
+    expect(read.calls).toHaveLength(0);
+    expect((await w.me.getChat(second.chat.id)).chat.status).toMatchObject({
+      state: 'failed',
+      reason: expect.stringContaining('not a repository on GitHub'),
+    });
   });
 
   it('says so when the repository cannot be had', async () => {

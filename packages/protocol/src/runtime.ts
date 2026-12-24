@@ -488,6 +488,9 @@ export const PushJob = z.object({
   commit: GitSha,
   /** The run's own branch on the worker's computer. */
   local: BranchName,
+  projectId: ProjectId,
+  /** Where the chat's changes begin. What is older has to be on GitHub, or its person agreed. */
+  base: GitSha.optional(),
 });
 export type PushJob = z.infer<typeof PushJob>;
 
@@ -507,6 +510,8 @@ export const PushProblem = z.enum([
   'app',
   /** The folder on the worker's computer is another repository. */
   'other_repository',
+  /** The chat began on commits that its person never pushed. */
+  'unpublished',
 ]);
 export type PushProblem = z.infer<typeof PushProblem>;
 
@@ -531,6 +536,8 @@ export const PushToken = z.object({
   /** `clone`: who the commits on a cloud computer are from. */
   author: z.object({ name: z.string(), email: z.string() }).optional(),
   defaultBranch: BranchName,
+  /** `push`: commits from before the chat may go to GitHub with it. */
+  unpublished: z.literal(true).optional(),
 });
 export type PushToken = z.infer<typeof PushToken>;
 

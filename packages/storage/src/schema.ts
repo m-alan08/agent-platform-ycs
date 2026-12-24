@@ -641,4 +641,6 @@ export const MIGRATIONS: string[] = [
     UNIQUE (workspace_id, developer_id)
   );
   `,
+  // Agreed: commits of their own that were not on GitHub go with the chat's changes.
+  `ALTER TABLE chat_branches ADD COLUMN unpublished_ok INTEGER NOT NULL DEFAULT 0;`,
 ];

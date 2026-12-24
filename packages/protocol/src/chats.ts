@@ -333,7 +333,13 @@ export const ChatHit = z.object({
 });
 export type ChatHit = z.infer<typeof ChatHit>;
 
-export const PushChatRequest = z.object({ as: ActorRef, everyone: z.literal(true).optional() });
+export const PushChatRequest = z.object({
+  as: ActorRef,
+  /** Agreed: everyone can see a public repository. */
+  everyone: z.literal(true).optional(),
+  /** Agreed: their own commits, which are not on GitHub, go with the chat's. */
+  unpublished: z.literal(true).optional(),
+});
 export type PushChatRequest = z.input<typeof PushChatRequest>;
 export const OpenPullRequestRequest = z.object({ as: ActorRef });
 export type OpenPullRequestRequest = z.input<typeof OpenPullRequestRequest>;
