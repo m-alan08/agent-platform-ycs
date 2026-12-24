@@ -678,6 +678,21 @@ describe('on a shared server', () => {
     expect(repliesIn(await ann.api.getChat(id))).toMatchObject([{ text: 'Tomato.' }]);
     expect((await answer(annBot))!.prompt).toContain('Tomato.');
 
+    // An AI that waits for work is there, however old the session it registered with is.
+    db.run("UPDATE sessions SET last_heartbeat_at = '2026-01-01T00:00:00.000Z'");
+    db.run(
+      `UPDATE sessions SET doc = json_set(doc, '$.lastHeartbeatAt', '2026-01-01T00:00:00.000Z')`,
+    );
+    const states = async () => [
+      (await bob.api.chatOptions(`human:${bob.id}`)).ais[0]!.connection,
+      (await fay.api.listAgents()).find((a) => a.agent.id === bobBot.agent.id)!.connection,
+      (await fay.api.team()).people.flatMap((p) => p.agents).find((a) => a.id === bobBot.agent.id)!
+        .connection,
+    ];
+    expect(await states()).toEqual(['online', 'online', 'online']);
+    db.run("UPDATE agent_workers SET seen_at = '2026-01-01T00:00:00.000Z'");
+    expect(await states()).toEqual(['offline', 'offline', 'offline']);
+
     // A question to somebody who leaves is over at once, and they are not offered again.
     const [open] = await asking();
     db.tx(() => removeMember(db, ws.id, bob.id, new Date().toISOString()));

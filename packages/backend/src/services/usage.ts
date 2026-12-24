@@ -37,6 +37,7 @@ import {
 import { CONNECTION_RANK, getAgent, listSessions } from './agents';
 import { objectiveTaskOf } from './objectives';
 import { handoffBody, insertHandoff } from './reviews';
+import { presence } from './presence';
 import { MANAGED_RUNS, saveBeforeHandover, workerReady } from './runs';
 import { assignTask } from './tasks';
 
@@ -382,7 +383,7 @@ function findReceiver(
       return [
         {
           agent,
-          connection: best.connection,
+          connection: presence(ctx, agent.id, best.connection),
           seen: best.lastHeartbeatAt,
           ready: workerReady(ctx, agent.id),
         },

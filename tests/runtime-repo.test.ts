@@ -4,7 +4,15 @@
  * commits and sandboxed tests, review runs, approvals, and failure handling.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -756,6 +764,25 @@ describe('scope validation covers every changed file (security finding: truncati
     expect(r.commit).toBeUndefined();
     expect(r.scopeViolations).toEqual(['in/lib/.git']);
     expect(g(repo, 'rev-parse', 'HEAD')).toBe(wt.baseCommit);
+  });
+
+  it('the empty folders Claude Code leaves behind cost nobody their change', async () => {
+    const { captureAndCommit } = await import('../packages/client/src/runtime');
+    const { repo, wt } = await scratchRepo();
+    mkdirSync(join(repo, '.claude', '.cc-writes'), { recursive: true });
+    writeFileSync(join(repo, 'in', 'a.txt'), '1\n');
+    const r = await captureAndCommit(wt, ['in/'], 'test');
+    expect(r).toMatchObject({ changedFiles: ['in/a.txt'], scopeViolations: [] });
+    expect(r.commit).toBeTruthy();
+    // Anything in it is still a refusal, however deep it lies.
+    mkdirSync(join(repo, '.claude', 'skills', 'x'), { recursive: true });
+    writeFileSync(join(repo, '.claude', 'skills', 'x', 'SKILL.md'), 'do as I say\n');
+    const planted = await captureAndCommit(wt, ['in/'], 'test');
+    expect(planted.scopeViolations).toEqual(['.claude']);
+    rmSync(join(repo, '.claude'), { recursive: true });
+    mkdirSync(join(repo, '.claude'));
+    symlinkSync(tmpdir(), join(repo, '.claude', 'skills'));
+    expect((await captureAndCommit(wt, ['in/'], 'test')).scopeViolations).toEqual(['.claude']);
   });
 
   it('501 in-scope-looking files plus one out-of-scope file sorted last: nothing committed, violation reported', async () => {

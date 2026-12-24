@@ -68,6 +68,7 @@ import {
 } from './files';
 import { guideOf } from './guides';
 import { liveOf, peopleOnly } from './live';
+import { presence } from './presence';
 import { memoryFor, rememberedIn } from './person-memory';
 import {
   chooseModel,
@@ -632,7 +633,7 @@ export function aisOf(ctx: Ctx, developerId: string): ChatAi[] {
           name: aiName(a),
           provider: a.provider,
           ...(a.app ? { app: a.app } : {}),
-          connection: best ?? 'ended',
+          connection: presence(ctx, a.id, best ?? 'ended'),
           usage: currentUsage(ctx, a.id),
           answers: a.capabilities.includes(MANAGED_RUNS),
           projectIds: [...new Set(sessions.map((s) => s.projectId))].filter(
