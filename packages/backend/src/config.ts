@@ -74,6 +74,31 @@ function githubOf(env: NodeJS.ProcessEnv, auth: 'off' | 'required'): GithubAppCo
   };
 }
 
+/**
+ * (1.16.0) People's cloud computers: containers of this image. Without it there are none, and
+ * nothing here looks for Docker.
+ */
+function computersOf(
+  env: NodeJS.ProcessEnv,
+  o: { auth: 'off' | 'required'; managedRuns: 'on' | 'off'; dbPath: string },
+) {
+  const image = env.YCS_COMPUTER_IMAGE;
+  const signIn = choice(env, 'YCS_CLOUD_SIGN_IN', ['on', 'off']);
+  if (!image) {
+    if (signIn === 'on') throw new Error('YCS_CLOUD_SIGN_IN=on also needs YCS_COMPUTER_IMAGE');
+    return undefined;
+  }
+  if (!/^[a-z0-9][a-z0-9._/:@-]{0,254}$/i.test(image))
+    throw new Error(`YCS_COMPUTER_IMAGE must be the name of an image (got "${image}")`);
+  if (o.auth !== 'required' || o.managedRuns !== 'on')
+    throw new Error('YCS_COMPUTER_IMAGE needs YCS_AUTH=required and YCS_MANAGED_RUNS=on');
+  return {
+    image,
+    signInForAll: signIn === 'on',
+    folder: `${resolve(o.dbPath)}.computers`,
+  };
+}
+
 /** The address people and AI apps use. OAuth compares it letter by letter, hence one form only. */
 function publicUrlOf(v: string | undefined): string | undefined {
   if (v === undefined) return undefined;
@@ -121,6 +146,7 @@ export function loadConfig(input: NodeJS.ProcessEnv = process.env) {
   const github = githubOf(env, auth);
   const publicUrl = publicUrlOf(env.YCS_PUBLIC_URL);
   const dbPath = env.YCS_DB ?? join(dataDir, dataMode === 'demo' ? 'demo.sqlite' : 'ycs.sqlite');
+  const computers = computersOf(env, { auth, managedRuns, dbPath });
   const allowedOrigins = (
     env.YCS_ALLOWED_ORIGINS ?? `http://localhost:${dashPort},http://127.0.0.1:${dashPort}`
   )
@@ -149,6 +175,7 @@ export function loadConfig(input: NodeJS.ProcessEnv = process.env) {
     /** (1.11.0) Sign-in with GitHub and connected AI apps; both off without a GitHub App. */
     ...(github ? { github } : {}),
     ...(publicUrl ? { publicUrl } : {}),
+    ...(computers ? { computers } : {}),
     dashboardUrl: env.YCS_DASHBOARD_URL ?? allowedOrigins[0] ?? `http://localhost:${dashPort}`,
     /** Signing keys, created on first start next to the database. */
     oauthKeysFile: env.YCS_OAUTH_KEYS_FILE ?? `${dbPath}.oauth-keys.json`,

@@ -40,8 +40,11 @@ export function usageNotes(u: AgentUsage | null): string {
 /** What is happening now, in one sentence. Null when the answer is there. */
 export function stateLine(s: ChatStatus): string | null {
   const name = s.agentName ?? 'The AI';
+  if (s.computer === 'signed_out') return `Sign in to ${name} again`;
   switch (s.state) {
     case 'queued':
+      if (s.computer === 'starting') return 'Starting';
+      if (s.computer === 'failed') return 'Your computer did not start';
       if (s.offline) return `Turn on your computer to go on with ${name}`;
       return `Waiting for ${name}`;
     case 'working':

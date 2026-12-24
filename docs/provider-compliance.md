@@ -11,6 +11,12 @@ permission.
 - Pilots, if permitted, would use participant-owned execution with per-person consent
   (`ycs runtime consent`).
 
+**Cloud computers** ([cloud-computer.md](cloud-computer.md)) run the unmodified Claude Code under each
+person's own login on the server's machine. The code a person pastes to sign in passes through our server
+on its way to that program; it is neither stored nor logged. Whether Anthropic counts that as
+intermediating credentials is open, so only the founder can sign in there until it has answered in
+writing (`YCS_CLOUD_SIGN_IN` is off by default). There is no Codex on them.
+
 Sources were read on 2026-12-13. Quotes are verbatim; Anthropic redirects were followed to the
 final URLs given. Pages change, so re-read them before relying on this.
 

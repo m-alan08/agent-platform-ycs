@@ -13,6 +13,7 @@ import {
   usageNotes,
   validPick,
 } from '../src/lib/chats';
+import { computerNote, signInProblem } from '../src/lib/computer';
 
 const usage = (u: Partial<AgentUsage>) =>
   ({ state: 'ok', usedPercent: null, resetsAt: null, ...u }) as AgentUsage;
@@ -47,6 +48,22 @@ describe('the state of a chat', () => {
       'Turn on your computer to go on with Claude',
     );
     expect(stateLine({ ...status, state: 'done' })).toBeNull();
+  });
+  it('says what a cloud computer does instead', () => {
+    const of = (computer: 'starting' | 'failed' | 'signed_out') =>
+      stateLine({
+        ...status,
+        state: computer === 'signed_out' ? 'unavailable' : 'queued',
+        offline: true,
+        computer,
+      });
+    expect(of('starting')).toBe('Starting');
+    expect(of('failed')).toBe('Your computer did not start');
+    expect(of('signed_out')).toBe('Sign in to Claude again');
+    expect(signInProblem('code')).toBe('That code did not work.');
+    expect(signInProblem(undefined)).toBeNull();
+    expect(computerNote('asleep', null)).toBe('Asleep');
+    expect(computerNote('awake', 'Prices')).toBe('Answers in “Prices”');
   });
 });
 

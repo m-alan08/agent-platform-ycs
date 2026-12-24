@@ -16,3 +16,4 @@ export * from './files';
 export * from './person';
 export * from './questions';
 export * from './chats';
+export * from './computers';

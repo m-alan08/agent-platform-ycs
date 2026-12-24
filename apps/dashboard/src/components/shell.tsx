@@ -2,13 +2,14 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import type { ChatHit, ChatListItem } from '@ycs/protocol';
+import { type ChatHit, type ChatListItem, CHATS_PAGE } from '@ycs/protocol';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { isBusy } from '@/lib/chats';
 import { cx } from '@/lib/format';
 import { IdentityProvider, useIdentity } from '@/lib/identity';
 import { LiveProvider, useLive, useResource } from '@/lib/live';
+import { Choice } from './composer';
 import { startSignIn, useArrival } from '@/lib/signin';
 import { applyTheme } from '@/lib/theme';
 import { DirectoryProvider } from './directory';
@@ -139,44 +140,59 @@ function NavItem({ href, label }: { href: string; label: string }) {
 /** The newest few. The rest on request. */
 const SHOWN = 8;
 
-function Chats({ title, chats, team }: { title: string; chats: ChatListItem[]; team?: boolean }) {
+function ChatLinks({ chats, team }: { chats: ChatListItem[]; team?: boolean }) {
   const path = usePathname();
-  const [all, setAll] = useState(false);
-  if (!chats.length) return null;
   return (
-    <section aria-label={title} className="pt-5">
-      <h2 className="px-2 pb-1 text-xs text-muted">{title}</h2>
-      <ul>
-        {(all ? chats : chats.slice(0, SHOWN)).map((c) => {
-          const active = path === `/chats/${c.id}`;
-          return (
-            <li key={c.id}>
-              <Link
-                href={`/chats/${c.id}`}
-                aria-current={active ? 'page' : undefined}
-                className={cx(
-                  'flex h-8 items-center gap-2 rounded-lg px-2 text-[13px]',
-                  active ? 'bg-raised font-medium' : 'hover:bg-raised/70',
-                )}
-              >
-                <span className="min-w-0 flex-1 truncate">{c.title}</span>
-                {isBusy(c.status) && <Dot tone="faint" pulse label="Working" />}
-                {team && (
-                  <span className="max-w-20 shrink-0 truncate text-xs font-normal text-muted">
-                    {c.ownerName}
-                  </span>
-                )}
-              </Link>
-            </li>
-          );
-        })}
-      </ul>
+    <ul>
+      {chats.map((c) => {
+        const active = path === `/chats/${c.id}`;
+        return (
+          <li key={c.id}>
+            <Link
+              href={`/chats/${c.id}`}
+              aria-current={active ? 'page' : undefined}
+              className={cx(
+                'flex h-8 items-center gap-2 rounded-lg px-2 text-[13px]',
+                active ? 'bg-raised font-medium' : 'hover:bg-raised/70',
+              )}
+            >
+              <span className="min-w-0 flex-1 truncate">{c.title}</span>
+              {isBusy(c.status) && <Dot tone="faint" pulse label="Working" />}
+              {team && (
+                <span className="max-w-20 shrink-0 truncate text-xs font-normal text-muted">
+                  {c.ownerName}
+                </span>
+              )}
+            </Link>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+const more = 'h-8 rounded-lg px-2 text-xs text-muted hover:text-fg disabled:opacity-50';
+
+function Chats({
+  title,
+  chats,
+  team,
+  head,
+}: {
+  title: string;
+  chats: ChatListItem[];
+  team?: boolean;
+  /** In place of the title. */
+  head?: React.ReactNode;
+}) {
+  const [all, setAll] = useState(false);
+  if (!chats.length && !head) return null;
+  return (
+    <section aria-label={title} className={head ? 'pt-4' : 'pt-5'}>
+      {head ?? <h2 className="px-2 pb-1 text-xs text-muted">{title}</h2>}
+      <ChatLinks chats={all ? chats : chats.slice(0, SHOWN)} team={team} />
       {!all && chats.length > SHOWN && (
-        <button
-          type="button"
-          onClick={() => setAll(true)}
-          className="h-8 rounded-lg px-2 text-xs text-muted hover:text-fg"
-        >
+        <button type="button" onClick={() => setAll(true)} className={more}>
           Show all {chats.length}
         </button>
       )}
@@ -184,15 +200,69 @@ function Chats({ title, chats, team }: { title: string; chats: ChatListItem[]; t
   );
 }
 
+/** Everything one person has asked, for the founder. The first page stays live. */
+function ChatsOf({ owner }: { owner: string }) {
+  const first = useResource(`chats:${owner}`, () => api.listChats({ owner }));
+  const [older, setOlder] = useState<ChatListItem[]>([]);
+  const [end, setEnd] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (first.error ?? error)
+    return (
+      <p role="alert" className="px-2 text-[13px] text-bad">
+        {first.error?.message ?? error}
+      </p>
+    );
+  if (!first.data) return null;
+  const chats = [...new Map([...older, ...first.data].map((c) => [c.id, c])).values()].sort(
+    (a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id),
+  );
+  if (!chats.length) return <p className="px-2 text-[13px] text-muted">No chats</p>;
+  const load = () => {
+    setBusy(true);
+    api
+      .listChats({ owner, before: chats.at(-1)! })
+      .then((next) => {
+        // What was on the first page may leave it when a newer one comes.
+        setOlder([...chats, ...next]);
+        setEnd(next.length < CHATS_PAGE);
+      })
+      .catch((e: Error) => setError(e.message))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <>
+      <ChatLinks chats={chats} />
+      {!end && chats.length >= CHATS_PAGE && (
+        <button type="button" onClick={load} disabled={busy} className={more}>
+          Load more
+        </button>
+      )}
+    </>
+  );
+}
+
+/** Whose chats the founder looks at. Empty: everybody's. */
+function usePerson() {
+  const { me, auth, session } = useIdentity();
+  const founder = auth === 'off' || session?.role === 'owner';
+  const { data } = useResource(founder && me ? 'chat-people' : null, () => api.chatPeople());
+  const others = (data ?? []).filter((p) => p.id !== me?.id);
+  const [chosen, choose] = useState('');
+  return { others, chosen: others.some((p) => p.id === chosen) ? chosen : '', choose };
+}
+
 /** Looks a moment after the last letter. */
-function useSearch() {
+function useSearch(owner: string) {
   const [text, setText] = useState('');
   const [q, setQ] = useState('');
   useEffect(() => {
     const t = setTimeout(() => setQ(text.trim()), text ? 200 : 0);
     return () => clearTimeout(t);
   }, [text]);
-  const hits = useResource(text.trim() && q ? `search:${q}` : null, () => api.searchChats(q));
+  const hits = useResource(text.trim() && q ? `search:${owner}:${q}` : null, () =>
+    api.searchChats(q, owner || undefined),
+  );
   return { text, setText, hits: hits.data, error: hits.error, on: !!text.trim() };
 }
 
@@ -228,9 +298,28 @@ function SidebarContent() {
   const path = usePathname();
   const { me, auth } = useIdentity();
   // Alone on one computer there is no team to show.
-  const more = MORE.filter((n) => n.href !== '/team' || auth === 'required');
-  const search = useSearch();
+  const pages = MORE.filter((n) => n.href !== '/team' || auth === 'required');
+  const person = usePerson();
+  const search = useSearch(person.chosen);
   const chats = useResource('chats', () => api.listChats());
+  const whose = person.others.length > 0 && (
+    <div className="flex items-center justify-between gap-2 pl-2">
+      <h2 className="text-xs text-muted">Team</h2>
+      <Choice
+        label="Whose chats"
+        value={person.chosen}
+        onChange={(e) => person.choose(e.target.value)}
+        className="h-7 text-xs"
+      >
+        <option value="">Everyone</option>
+        {person.others.map((p) => (
+          <option key={p.id} value={p.id}>
+            {p.name}
+          </option>
+        ))}
+      </Choice>
+    </div>
+  );
   const mine = (chats.data ?? []).filter((c) => c.ownerId === me?.id);
   const team = (chats.data ?? []).filter((c) => c.ownerId !== me?.id);
   return (
@@ -264,14 +353,24 @@ function SidebarContent() {
                 {search.error.message}
               </p>
             ) : (
-              search.hits && <Found hits={search.hits} me={me?.id} />
+              <>
+                {whose && <div className="pt-4">{whose}</div>}
+                {search.hits && <Found hits={search.hits} me={me?.id} />}
+              </>
             )
           ) : (
             <>
               <Questions />
               <Chats title="Pinned" chats={mine.filter((c) => c.pinned)} />
               <Chats title="Yours" chats={mine.filter((c) => !c.pinned)} />
-              <Chats title="Team" chats={team} team />
+              {person.chosen ? (
+                <section aria-label="Team" className="pt-4">
+                  {whose}
+                  <ChatsOf key={person.chosen} owner={person.chosen} />
+                </section>
+              ) : (
+                <Chats title="Team" chats={team} team head={whose || undefined} />
+              )}
             </>
           )}
         </div>
@@ -287,7 +386,7 @@ function SidebarContent() {
               More
             </summary>
             <div className="space-y-0.5">
-              {more.map((n) => (
+              {pages.map((n) => (
                 <NavItem key={n.href} {...n} />
               ))}
             </div>

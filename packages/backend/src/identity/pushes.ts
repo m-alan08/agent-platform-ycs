@@ -38,6 +38,13 @@ export function pushRoutes({ ctx, route }: ModuleDeps, github: Github): void {
       installationId: p.github_installation_id,
     });
   };
+  /** A project on GitHub is one repository, and others may have been added to it by hand. */
+  const isOnGithub = (run: Run) =>
+    !!run.workspace &&
+    ctx.db.get<{ name: string }>(
+      'SELECT name FROM repositories WHERE project_id = ? ORDER BY rowid LIMIT 1',
+      run.projectId,
+    )?.name === run.workspace.repository;
   /** Their login, if they may push there now. */
   const pusher = async (repo: OpenedRepository, developerId: string): Promise<string | null> => {
     const who = identityOf(ctx, developerId);
@@ -56,15 +63,23 @@ export function pushRoutes({ ctx, route }: ModuleDeps, github: Github): void {
     const req = PushTokenRequest.parse(body);
     const runId = params.runId!;
     assertActor(ctx, req.as);
-    if (req.purpose === 'fetch') {
-      if (!req.leaseToken) throw invalid('fetch needs the lease of the run');
+    if (req.purpose !== 'push') {
+      if (!req.leaseToken) throw invalid(`${req.purpose} needs the lease of the run`);
       const run = held(ctx, runId, req.as, req.leaseToken);
-      const base = baseOnGithub(ctx, run);
+      const base = req.purpose === 'fetch' ? baseOnGithub(ctx, run) : null;
+      if (!base && !isOnGithub(run))
+        throw conflict('This repository is not on GitHub, so a cloud computer has no copy of it.');
       try {
         const repo = await open(run.projectId);
-        if (!(await pusher(repo, run.ownerId))) throw forbidden('no access to the repository');
+        const login = await pusher(repo, run.ownerId);
+        if (!login) throw forbidden('no access to the repository');
         const token = await github.tokenFor(repo, { contents: 'read' });
-        return { url: github.gitUrl(repo), token, defaultBranch: repo.defaultBranch, ...base };
+        const at = { url: github.gitUrl(repo), token, defaultBranch: repo.defaultBranch };
+        if (base) return { ...at, ...base };
+        const { subject } = identityOf(ctx, run.ownerId)!;
+        // GitHub's own address for somebody whose real one is theirs to show.
+        const author = { name: login, email: `${subject}+${login}@users.noreply.github.com` };
+        return { ...at, branch: repo.defaultBranch, author };
       } catch (e) {
         return noAnswer(e);
       }
@@ -95,6 +110,7 @@ export function pushRoutes({ ctx, route }: ModuleDeps, github: Github): void {
         branch: row.branch,
         commit: row.commit_id,
         defaultBranch: repo.defaultBranch,
+        ...(row.unpublishedOk ? { unpublished: true } : {}),
       };
     } catch (e) {
       if (!(e instanceof GithubError)) throw e;

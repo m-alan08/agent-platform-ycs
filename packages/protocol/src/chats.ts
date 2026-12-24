@@ -84,6 +84,8 @@ export const ChatStatus = z.object({
   outdated: z.boolean().optional(),
   /** (1.16.0) It waits for an AI whose computer is off. */
   offline: z.boolean().optional(),
+  /** (1.16.0) It waits for the AI's cloud computer: that starts, did not start, or needs a sign-in. */
+  computer: z.enum(['starting', 'failed', 'signed_out']).optional(),
 });
 export type ChatStatus = z.infer<typeof ChatStatus>;
 
@@ -331,20 +333,35 @@ export const ChatHit = z.object({
 });
 export type ChatHit = z.infer<typeof ChatHit>;
 
-export const PushChatRequest = z.object({ as: ActorRef, everyone: z.literal(true).optional() });
+export const PushChatRequest = z.object({
+  as: ActorRef,
+  /** Agreed: everyone can see a public repository. */
+  everyone: z.literal(true).optional(),
+  /** Agreed: their own commits, which are not on GitHub, go with the chat's. */
+  unpublished: z.literal(true).optional(),
+});
 export type PushChatRequest = z.input<typeof PushChatRequest>;
 export const OpenPullRequestRequest = z.object({ as: ActorRef });
 export type OpenPullRequestRequest = z.input<typeof OpenPullRequestRequest>;
 
+export const ChatPerson = z.object({ id: DeveloperId, name: z.string() });
+export type ChatPerson = z.infer<typeof ChatPerson>;
+/** How many chats of one person come at a time. */
+export const CHATS_PAGE = 50;
+
 export const CHAT_ROUTES = {
   update: 'PATCH /chats/:chatId',
   remove: 'DELETE /chats/:chatId?as=',
-  search: 'GET /chats/search?q=',
+  /** `owner`: only that person's, for the founder and for oneself. */
+  search: 'GET /chats/search?q=&owner=',
   deleted: 'GET /chats/deleted',
   deletedChat: 'GET /chats/deleted/:id',
   deletedThinking: 'GET /chats/deleted/:id/thinking/:runId',
   erase: 'DELETE /chats/deleted/:id?as=',
-  list: 'GET /chats',
+  /** With `owner`, 50 at a time: `before` is `<updatedAt>,<id>` of the last one. */
+  list: 'GET /chats?owner=&before=',
+  /** Whose chats the founder can choose from. For others: not found. */
+  people: 'GET /chats/people',
   options: 'GET /chats/options?as=',
   /** (1.15.0) `version`: any message; the newest version that contains it is shown. */
   get: 'GET /chats/:chatId?version=',

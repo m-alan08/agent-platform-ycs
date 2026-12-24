@@ -1,7 +1,7 @@
 /** (1.15.0) Search in chats. The database keeps the index (see the migration); this only asks it. */
 import type { Chat, ChatHit } from '@ycs/protocol';
 import { type Ctx, docs, projectScope } from '@ycs/storage';
-import { nameOf } from './chats';
+import { assertMayFilter, nameOf } from './chats';
 import { peopleOnly } from './live';
 
 const MAX_HITS = 30;
@@ -18,11 +18,16 @@ function excerptOf(text: string, q: string): string {
 }
 
 /** Chats that the caller can read, found by title first, then by what is written in them. */
-export function searchChats(ctx: Ctx, query: string | undefined): ChatHit[] {
+export function searchChats(ctx: Ctx, query: string | undefined, owner?: string): ChatHit[] {
   peopleOnly();
+  if (owner) assertMayFilter(owner);
   const q = (query ?? '').trim().slice(0, 200);
   if (!q) return [];
   const scope = projectScope(ctx.db, 'c.project_id');
+  if (owner) {
+    scope.sql += ' AND c.owner_id = ?';
+    scope.params.push(owner);
+  }
   const hit = (c: Chat, excerpt: string | null): ChatHit => ({
     id: c.id,
     projectId: c.projectId,

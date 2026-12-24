@@ -110,7 +110,8 @@ outside explicitly created projects.
   person's computer. In a project connected on GitHub the worker pushes that branch, never to the default
   branch and never by force; nothing is merged. The token for it reaches one repository for at most an
   hour, and only git's own question for a password: it is in no file, address, log or environment, and the
-  AI never has it. Before the first push to a public repository the person is asked. Answers are shown as text, never as HTML or links.
+  AI never has it. Before the first push to a public repository the person is asked. They are also asked before commits of
+  their own go along that GitHub does not have. Answers are shown as text, never as HTML or links.
 - **Untrusted answers (1.14.0):** HTML in an answer stays text. Links open `http`, `https` and `mailto`
   only and show their real host when the text names another. Pictures are never fetched, and diagrams are
   drawn in a frame without scripts. The dashboard's Content-Security-Policy blocks pictures, styles and
@@ -155,6 +156,9 @@ outside explicitly created projects.
 
 ## Known gaps (v0.1)
 
+- On a person's own computer, `ycs repo allow <name>` goes by the repository's name in any project. Somebody
+  could add you to a project with a repository of the same name: a chat you start there works in that folder,
+  and the project's members see its answers. On a cloud computer each project has a clone of its own.
 - Local mode: no authentication; `as` is trusted. (Shared-server mode binds `as` to the credential.)
 - Work claims are advisory: they make overlap visible and notify the other owner; they never lock
   files or block a write.
