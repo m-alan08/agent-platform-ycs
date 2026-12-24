@@ -1,5 +1,6 @@
 'use client';
 
+import { Skeleton } from '@/components/skeleton';
 import type { Connection, GithubRepo } from '@ycs/protocol';
 import { YcsApiError } from '@ycs/client';
 import Link from 'next/link';
@@ -34,7 +35,9 @@ export default function ConnectPage() {
       <PageHeader title="Connect" />
       <ErrorNote error={health.error} />
       <div className="mx-auto max-w-xl space-y-8 p-6 max-sm:px-4">
-        {!health.data ? null : !mcpUrl ? (
+        {!health.data ? (
+          !health.error && <Skeleton />
+        ) : !mcpUrl ? (
           <>
             <LocalAis>
               <Centered title="Not set up on this server">
@@ -299,6 +302,7 @@ function Repositories({ signInUrl }: { signInUrl: string }) {
   return (
     <Section title="Repositories">
       {list.error && <Problem>{list.error.message}</Problem>}
+      {!list.data && !list.error && <Skeleton rows={2} />}
       {repos && (
         <>
           {repos.length === 0 ? (

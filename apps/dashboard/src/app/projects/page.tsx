@@ -1,5 +1,6 @@
 'use client';
 
+import { Skeleton } from '@/components/skeleton';
 import type { Project } from '@ycs/protocol';
 import { useState } from 'react';
 import { Actor } from '@/components/directory';
@@ -21,7 +22,7 @@ import { useResource } from '@/lib/live';
 
 function Details({ slug }: { slug: string }) {
   const c = useResource(`ctx:${slug}`, () => api.projectContext(slug));
-  if (!c.data) return <ErrorNote error={c.error} />;
+  if (!c.data) return c.error ? <ErrorNote error={c.error} /> : <Skeleton shape="lines" rows={4} />;
   const d = c.data;
   const facts: Array<[string, React.ReactNode]> = [
     ['Repositories', d.repositories.map((r) => r.name).join(', ') || 'None'],
@@ -165,6 +166,7 @@ export default function ProjectsPage() {
       <ErrorNote error={projects.error} />
       <div className="mx-auto max-w-3xl space-y-6 p-6 max-sm:px-4">
         {creating && <NewProject onDone={() => setCreating(false)} />}
+        {!projects.data && !projects.error && <Skeleton rows={2} />}
         {projects.data?.length === 0 && <Empty title="No projects yet" />}
         {!!projects.data?.length && (
           <List>

@@ -1,5 +1,6 @@
 'use client';
 
+import { Skeleton } from '@/components/skeleton';
 import type { AgentSummary } from '@ycs/protocol';
 import Link from 'next/link';
 import { useMemo, useState } from 'react';
@@ -125,6 +126,7 @@ export default function AgentsPage() {
       />
       <ErrorNote error={agents.error} />
       <div className="mx-auto max-w-3xl space-y-8 p-6 max-sm:px-4">
+        {!agents.data && !agents.error && <Skeleton rows={4} />}
         {list.length === 0 && !agents.loading && (
           <Empty title="No agents yet">
             {simulated.length > 0 ? (

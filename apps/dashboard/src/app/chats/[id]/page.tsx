@@ -1,5 +1,6 @@
 'use client';
 
+import { Skeleton } from '@/components/skeleton';
 import type {
   Chat,
   ChatAi,
@@ -107,7 +108,12 @@ function ChatView({ id }: { id: string }) {
         )}
       </>
     ) : (
-      <h1 className="sr-only">Chat</h1>
+      <>
+        <h1 className="sr-only">Chat</h1>
+        <div className="mx-auto w-full max-w-[720px] px-4 pt-18">
+          <Skeleton shape="chat" rows={2} />
+        </div>
+      </>
     );
 
   const as = { kind: 'human' as const, id: me?.id ?? '' };

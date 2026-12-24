@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import { Choice, Composer } from '@/components/composer';
 import { ModelMenu } from '@/components/model-menu';
 import { Centered } from '@/components/sign-in';
+import { Skeleton } from '@/components/skeleton';
 import { Button, ErrorNote } from '@/components/ui';
 import { api } from '@/lib/api';
 import { type Pick, readers, validPick } from '@/lib/chats';
@@ -94,6 +95,7 @@ export default function NewChatPage() {
           }}
           note={place && readers(place.projectName, auth === 'required')}
         >
+          {!options.data && !options.error && <Skeleton shape="lines" rows={1} className="w-28" />}
           {options.data && (
             <>
               {place && (

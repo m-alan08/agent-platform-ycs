@@ -1,5 +1,6 @@
 'use client';
 
+import { Skeleton } from '@/components/skeleton';
 import type { ActorRef, Task, TaskState } from '@ycs/protocol';
 import { TASK_TRANSITIONS, isVerifiable } from '@ycs/protocol';
 import Link from 'next/link';
@@ -77,7 +78,12 @@ function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [runError, setRunError] = useState<Error | null>(null);
   const d = detail.data;
-  if (!d) return <ErrorNote error={detail.error} />;
+  if (!d)
+    return detail.error ? (
+      <ErrorNote error={detail.error} />
+    ) : (
+      <Skeleton shape="detail" className="p-5" />
+    );
   const taskRuns = (runsRes.data ?? []).filter((r) => r.taskId === id);
   const t = d.task;
   const as = me ? ({ kind: 'human', id: me.id } as const) : null;
@@ -423,6 +429,7 @@ function TasksInner() {
                 <NewTask projectId={projectId} onDone={(t) => (setCreating(false), open(t.id))} />
               </Panel>
             )}
+            {!tasks.data && !tasks.error && <Skeleton rows={4} />}
             {tasks.data?.length === 0 && !creating && <Empty title="No tasks yet" />}
             {ORDER.map((s) => {
               const items = rows([s]);
@@ -456,7 +463,7 @@ function TasksInner() {
 
 export default function TasksPage() {
   return (
-    <Suspense>
+    <Suspense fallback={<Skeleton rows={4} className="p-6" />}>
       <TasksInner />
     </Suspense>
   );

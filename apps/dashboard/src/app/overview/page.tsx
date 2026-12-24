@@ -1,5 +1,6 @@
 'use client';
 
+import { Skeleton } from '@/components/skeleton';
 import Link from 'next/link';
 import { useState } from 'react';
 import { AttentionRow, EventRow } from '@/components/activity';
@@ -60,6 +61,7 @@ export default function OverviewPage() {
     <>
       <PageHeader title="Overview" actions={<Filters value={f} onChange={setRest} />} />
       <ErrorNote error={ov.error ?? sum.error} />
+      {!d && !ov.error && <Skeleton rows={4} className="mx-auto max-w-3xl p-6 max-sm:px-4" />}
       {d && (
         <div className="mx-auto max-w-3xl space-y-8 p-6 max-sm:px-4">
           <Panel className="flex flex-wrap overflow-hidden">

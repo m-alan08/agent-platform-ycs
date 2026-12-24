@@ -7,6 +7,7 @@ import { api } from '@/lib/api';
 import { useResource } from '@/lib/live';
 import { startSignIn } from '@/lib/signin';
 import { foundersSee } from './organizations';
+import { Skeleton } from './skeleton';
 import { Button, Select, usePending } from './ui';
 
 export const Problem = ({ children }: { children: ReactNode }) => (
@@ -30,7 +31,7 @@ export function SignIn({ url, arrived }: { url: string; arrived: boolean }) {
   const list = useResource('github-repos', () => api.githubRepos());
   const refused = list.error instanceof YcsApiError && list.error.status === 401;
   if (list.data && !refused) return <FirstStep list={list.data} url={url} />;
-  if (list.loading) return null;
+  if (list.loading && !list.data) return <Skeleton shape="form" />;
   return (
     <Centered title="Agentycs">
       <Button variant="primary" onClick={() => startSignIn(url)}>

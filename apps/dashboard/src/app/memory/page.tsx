@@ -1,5 +1,6 @@
 'use client';
 
+import { Skeleton } from '@/components/skeleton';
 import type { DecisionKind } from '@ycs/protocol';
 import { useState } from 'react';
 import { Actor } from '@/components/directory';
@@ -150,6 +151,7 @@ export default function MemoryPage() {
             </form>
           </Panel>
         )}
+        {!decisions.data && !decisions.error && <Skeleton />}
         {decisions.data?.length === 0 && <Empty title="Nothing here yet" />}
         {!!decisions.data?.length && (
           <List>

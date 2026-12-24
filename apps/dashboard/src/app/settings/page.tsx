@@ -1,5 +1,6 @@
 'use client';
 
+import { Skeleton } from '@/components/skeleton';
 import type { DeletedChat } from '@ycs/protocol';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
@@ -209,7 +210,12 @@ function KnowledgeRows({ me, shared }: { me: string; shared: boolean }) {
   const { data, reload } = usePersonMemory(me);
   const [open, setOpen] = useState<'instructions' | 'memory' | null>(null);
   const [error, setError] = useState<string | null>(null);
-  if (!data) return null;
+  if (!data)
+    return (
+      <li>
+        <Skeleton shape="lines" rows={2} className="px-2 py-3" />
+      </li>
+    );
   const toggle = (what: 'instructions' | 'memory') => () => setOpen(open === what ? null : what);
   const who = shared && <p className="text-xs text-muted">The founder can read this.</p>;
   return (

@@ -7,6 +7,7 @@ import { api } from '@/lib/api';
 import { prepare } from '@/lib/files';
 import { useResource } from '@/lib/live';
 import { SentFiles } from './files';
+import { Skeleton } from './skeleton';
 import { Button, ErrorNote, Input, usePending } from './ui';
 
 export function Alert({ children }: { children: string | null }) {
@@ -176,7 +177,7 @@ export function OwnInstructions({
 /** What the founder reads about somebody. Asked for only when it is opened. */
 export function KnownAbout({ personId }: { personId: string }) {
   const { data, error } = usePersonMemory(personId);
-  if (!data) return <ErrorNote error={error} />;
+  if (!data) return error ? <ErrorNote error={error} /> : <Skeleton shape="lines" rows={2} />;
   if (!data.instructions && !data.items.length)
     return <p className="text-xs text-muted">Nothing yet</p>;
   return (
@@ -190,7 +191,8 @@ export function KnownAbout({ personId }: { personId: string }) {
 /** What every chat of a project knows. Anybody in the project can change it. */
 export function Guide({ projectId, me }: { projectId: string; me: string | undefined }) {
   const res = useResource(`guide:${projectId}`, () => api.projectGuide(projectId));
-  if (!res.data) return <ErrorNote error={res.error} />;
+  if (!res.data)
+    return res.error ? <ErrorNote error={res.error} /> : <Skeleton shape="lines" rows={3} />;
   return <GuideForm guide={res.data} projectId={projectId} me={me} reload={res.reload} />;
 }
 

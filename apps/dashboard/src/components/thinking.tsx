@@ -6,6 +6,7 @@ import { api } from '@/lib/api';
 import { seconds, stepText } from '@/lib/chats';
 import { cx } from '@/lib/format';
 import { Prose } from './prose';
+import { Skeleton } from './skeleton';
 
 /** How the AI got to its answer: one line, and the rest when somebody opens it. */
 export function Thinking(
@@ -75,14 +76,16 @@ export function Thinking(
           tabIndex={0}
           className="mt-2.5 max-h-96 overflow-y-auto border-s-2 border-line ps-4 leading-relaxed focus-visible:outline-2 focus-visible:outline-fg"
         >
-          {failed
-            ? 'Could not load it. Close and open to try again.'
-            : shown && (
-                <>
-                  <Steps steps={shown.steps} />
-                  {shown.text && <Prose text={shown.text} live={!!live} />}
-                </>
-              )}
+          {failed ? (
+            'Could not load it. Close and open to try again.'
+          ) : !shown ? (
+            <Skeleton shape="lines" rows={2} />
+          ) : (
+            <>
+              <Steps steps={shown.steps} />
+              {shown.text && <Prose text={shown.text} live={!!live} />}
+            </>
+          )}
         </div>
       )}
     </details>

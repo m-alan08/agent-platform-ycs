@@ -1,5 +1,6 @@
 'use client';
 
+import { Skeleton } from '@/components/skeleton';
 import type { TeamAgent, TeamAgentStatus, TeamHandoff, TeamPerson } from '@ycs/protocol';
 import Link from 'next/link';
 import { useState } from 'react';
@@ -33,6 +34,7 @@ export default function TeamPage() {
       <PageHeader title="Team" />
       <ErrorNote error={team.error} />
       <div className="mx-auto max-w-3xl space-y-8 p-6 max-sm:px-4">
+        {!team.data && !team.error && auth !== 'off' && <Skeleton />}
         {auth === 'off' ? (
           <Panel>
             <Empty title="Needs a shared server">

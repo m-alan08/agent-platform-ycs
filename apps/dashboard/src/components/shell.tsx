@@ -14,6 +14,7 @@ import { applyTheme } from '@/lib/theme';
 import { DirectoryProvider } from './directory';
 import { FounderNotice, OrganizationSwitcher } from './organizations';
 import { SignIn } from './sign-in';
+import { Skeleton } from './skeleton';
 import { Dot } from './ui';
 
 /** Everything behind the chats: one click away, and open while one of them is on screen. */
@@ -265,6 +266,8 @@ function SidebarContent() {
             ) : (
               search.hits && <Found hits={search.hits} me={me?.id} />
             )
+          ) : !chats.data && chats.loading ? (
+            <Skeleton shape="lines" rows={5} className="pt-9" />
           ) : (
             <>
               <Chats title="Pinned" chats={mine.filter((c) => c.pinned)} />

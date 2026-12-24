@@ -193,11 +193,16 @@ function SentFile({ file }: { file: ChatFile }) {
       }}
       className={cx(
         'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg',
-        picture ? 'block overflow-hidden rounded-2xl' : cx(card, 'hover:bg-raised'),
+        // A picture's room is there before the picture, so nothing moves when it arrives.
+        file.kind === 'image'
+          ? 'flex h-60 w-80 max-w-full items-center justify-center overflow-hidden rounded-2xl bg-raised/50'
+          : cx(card, 'hover:bg-raised'),
       )}
     >
       {picture ? (
-        <img src={picture} alt={file.name} className="max-h-60 max-w-full object-contain" />
+        <img src={picture} alt={file.name} className="max-h-full max-w-full object-contain" />
+      ) : file.kind === 'image' ? (
+        <span className="text-xs text-muted">{failed ? 'Could not download' : file.name}</span>
       ) : (
         <>
           <Thumb blob={null} />

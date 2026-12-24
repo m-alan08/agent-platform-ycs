@@ -1,5 +1,6 @@
 'use client';
 
+import { Skeleton } from '@/components/skeleton';
 import type { ActivityEvent, Message, ReviewDetail, ReviewResult } from '@ycs/protocol';
 import Link from 'next/link';
 import { use, useState } from 'react';
@@ -81,6 +82,9 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
         }
       />
       <ErrorNote error={agent.error} />
+      {!a && !agent.error && (
+        <Skeleton shape="detail" className="mx-auto max-w-3xl p-6 max-sm:px-4" />
+      )}
       {a && (
         <div className="mx-auto max-w-3xl space-y-6 p-6 max-sm:px-4">
           <div className="flex items-center gap-3">

@@ -1,5 +1,6 @@
 'use client';
 
+import { Skeleton } from '@/components/skeleton';
 import type { ReviewDetail } from '@ycs/protocol';
 import { useSearchParams } from 'next/navigation';
 import { Suspense, useState } from 'react';
@@ -152,6 +153,7 @@ function ReviewsInner() {
       <PageHeader title="Reviews" />
       <ErrorNote error={reviews.error} />
       <div className="mx-auto max-w-3xl p-6 max-sm:px-4">
+        {!reviews.data && !reviews.error && <Skeleton />}
         {reviews.data?.length === 0 && <Empty title="No reviews yet" />}
         {!!reviews.data?.length && (
           <List>

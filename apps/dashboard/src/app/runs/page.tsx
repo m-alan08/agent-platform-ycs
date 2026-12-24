@@ -1,5 +1,6 @@
 'use client';
 
+import { Skeleton } from '@/components/skeleton';
 import type { Run } from '@ycs/protocol';
 import Link from 'next/link';
 import { useState } from 'react';
@@ -106,6 +107,7 @@ export default function RunsPage() {
       <PageHeader title="Runs" />
       <ErrorNote error={runs.error ?? error} />
       <div className="mx-auto max-w-3xl p-6 max-sm:px-4">
+        {(!runs.data || !me) && !runs.error && <Skeleton />}
         {runs.data?.length === 0 && <Empty title="No runs yet" />}
         {!!runs.data?.length && me && (
           <List>
