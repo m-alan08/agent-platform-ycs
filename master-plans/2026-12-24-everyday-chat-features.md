@@ -207,6 +207,8 @@ browser ── PUT file ──▶ server (SQLite: files, file_contents)
 
 **Versions.** Messages form a tree. A message's parent is the message before it. Edit adds a sibling; retry adds a sibling with the same text and `retry: true`, whose arrows show at the answer. `leafId` is the version shown. `entriesOf`, `instructionsOf`, `chat.md` and the code base read only the path from `leafId` to the root. Without `parentId` (old chats) the parent is the message before by `seq`; a run without `chatMessageId` belongs to the last message before it.
 
+**As built (phase 3).** Three departures, each simpler: `leafId` is not stored, the reader's place is only in the page and `GET /chats/:id?version=` shows any version. Delete does not hide the chat but takes it out of every table at once and keeps one copy for the founder in `deleted_chats`, so no list or search can show it by mistake. The founder can erase that copy early.
+
 **Protocol 1.15.0, additive**
 
 | Route                                                       | Does                                                                                       |

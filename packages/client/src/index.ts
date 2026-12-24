@@ -3,6 +3,10 @@
  * the protocol record types. Works in Node >= 18 and browsers (uses global fetch).
  */
 import type {
+  ChatHit,
+  DeletedChat,
+  DeletedChatDetail,
+  UpdateChatRequest,
   ChatDetail,
   ChatFile,
   FileUsage,
@@ -318,7 +322,22 @@ export class YcsClient {
 
   // chats (1.12.0)
   listChats = () => this.request<ChatListItem[]>('GET', '/chats');
-  getChat = (chatId: string) => this.request<ChatDetail>('GET', `/chats/${enc(chatId)}`);
+  /** `version` (1.15.0): any message of the version to show. Absent: the newest. */
+  getChat = (chatId: string, version?: string) =>
+    this.request<ChatDetail>('GET', `/chats/${enc(chatId)}${qs({ version })}`);
+  updateChat = (chatId: string, body: UpdateChatRequest) =>
+    this.request<ChatListItem>('PATCH', `/chats/${enc(chatId)}`, body);
+  deleteChat = (chatId: string, as: string) =>
+    this.request<{ ok: true }>('DELETE', `/chats/${enc(chatId)}${qs({ as })}`);
+  searchChats = (q: string) => this.request<ChatHit[]>('GET', `/chats/search${qs({ q })}`);
+  // For the founder, until they are erased.
+  deletedChats = () => this.request<DeletedChat[]>('GET', '/chats/deleted');
+  deletedChat = (chatId: string, version?: string) =>
+    this.request<DeletedChatDetail>('GET', `/chats/deleted/${enc(chatId)}${qs({ version })}`);
+  deletedThinking = (chatId: string, runId: string) =>
+    this.request<ChatThinking>('GET', `/chats/deleted/${enc(chatId)}/thinking/${enc(runId)}`);
+  eraseDeletedChat = (chatId: string, as: string) =>
+    this.request<{ ok: true }>('DELETE', `/chats/deleted/${enc(chatId)}${qs({ as })}`);
   /** `as` is "human:<id>": the person whose AIs are asked for. */
   chatOptions = (as: string) => this.request<ChatOptions>('GET', `/chats/options${qs({ as })}`);
   startChat = (body: StartChatRequest) => this.request<ChatDetail>('POST', '/chats', body);

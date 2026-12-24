@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import type { ChatListItem } from '@ycs/protocol';
+import type { ChatHit, ChatListItem } from '@ycs/protocol';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { isBusy } from '@/lib/chats';
@@ -43,6 +43,7 @@ function NavIcon({ label }: { label: string }) {
     Memory: 'M5 4h11l3 3v13H5zM8 9h8M8 13h8M8 17h5',
     Reviews: 'M9 12l2 2 4-4M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z',
     Runs: 'M8 5v14l11-7z',
+    Search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM16.5 16.5 21 21',
     Connect: 'M9 7V3M15 7V3M6 7h12v4a6 6 0 0 1-12 0zM12 17v4',
     Settings:
       'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19 12h2M3 12h2M12 3v2M12 19v2M17 7l1.5-1.5M5.5 18.5 7 17M17 17l1.5 1.5M5.5 5.5 7 7',
@@ -178,9 +179,50 @@ function Chats({ title, chats, team }: { title: string; chats: ChatListItem[]; t
   );
 }
 
+/** Looks a moment after the last letter. */
+function useSearch() {
+  const [text, setText] = useState('');
+  const [q, setQ] = useState('');
+  useEffect(() => {
+    const t = setTimeout(() => setQ(text.trim()), text ? 200 : 0);
+    return () => clearTimeout(t);
+  }, [text]);
+  const hits = useResource(text.trim() && q ? `search:${q}` : null, () => api.searchChats(q));
+  return { text, setText, hits: hits.data, error: hits.error, on: !!text.trim() };
+}
+
+function Found({ hits, me }: { hits: ChatHit[]; me: string | undefined }) {
+  const path = usePathname();
+  if (!hits.length) return <p className="px-2 pt-5 text-[13px] text-muted">No chats found</p>;
+  return (
+    <ul aria-label="Chats found" className="pt-3">
+      {hits.map((h) => (
+        <li key={h.id}>
+          <Link
+            href={`/chats/${h.id}`}
+            aria-current={path === `/chats/${h.id}` ? 'page' : undefined}
+            className="block rounded-lg px-2 py-1.5 text-[13px] hover:bg-raised/70"
+          >
+            <span className="flex gap-2">
+              <span className="min-w-0 flex-1 truncate">{h.title}</span>
+              {h.ownerId !== me && (
+                <span className="max-w-20 shrink-0 truncate text-xs text-muted">{h.ownerName}</span>
+              )}
+            </span>
+            {h.excerpt && (
+              <span className="line-clamp-2 text-xs break-words text-muted">{h.excerpt}</span>
+            )}
+          </Link>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function SidebarContent() {
   const path = usePathname();
   const { me } = useIdentity();
+  const search = useSearch();
   const chats = useResource('chats', () => api.listChats());
   const mine = (chats.data ?? []).filter((c) => c.ownerId === me?.id);
   const team = (chats.data ?? []).filter((c) => c.ownerId !== me?.id);
@@ -189,10 +231,41 @@ function SidebarContent() {
       <nav aria-label="Primary" className="flex min-h-0 flex-1 flex-col">
         <div className="px-2">
           <NavItem href="/" label="New chat" />
+          <label className="flex h-8 items-center gap-2.5 rounded-lg px-2 text-[13px] text-muted focus-within:bg-raised hover:bg-raised/70">
+            <NavIcon label="Search" />
+            <input
+              type="search"
+              aria-label="Search chats"
+              placeholder="Search"
+              maxLength={200}
+              value={search.text}
+              onChange={(e) => search.setText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key !== 'Escape' || !search.text) return;
+                e.preventDefault(); // on a phone it would close the drawer
+                e.stopPropagation();
+                search.setText('');
+              }}
+              className="w-full min-w-0 bg-transparent text-fg placeholder:text-muted focus:outline-none max-sm:text-base"
+            />
+          </label>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-4">
-          <Chats title="Yours" chats={mine} />
-          <Chats title="Team" chats={team} team />
+          {search.on ? (
+            search.error ? (
+              <p role="alert" className="px-2 pt-5 text-[13px] text-bad">
+                {search.error.message}
+              </p>
+            ) : (
+              search.hits && <Found hits={search.hits} me={me?.id} />
+            )
+          ) : (
+            <>
+              <Chats title="Pinned" chats={mine.filter((c) => c.pinned)} />
+              <Chats title="Yours" chats={mine.filter((c) => !c.pinned)} />
+              <Chats title="Team" chats={team} team />
+            </>
+          )}
         </div>
         <div className="max-h-[55%] shrink-0 space-y-0.5 overflow-y-auto px-2 pt-2">
           <details open={MORE.some((n) => isActive(n.href, path))} className="group">

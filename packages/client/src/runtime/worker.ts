@@ -123,7 +123,10 @@ async function retrying<T>(fn: () => Promise<T>, signal?: AbortSignal, tries = 5
 }
 
 const isLeaseLost = (e: unknown) =>
-  e instanceof YcsApiError && e.status === 409 && /lease_lost/.test(e.message);
+  e instanceof YcsApiError &&
+  // (1.15.0) Not found: the chat was deleted, and its runs with it.
+  ((e.status === 409 && /lease_lost/.test(e.message)) ||
+    (e.status === 404 && /\brun\b/.test(e.message)));
 
 /**
  * The server refused this worker's authority outright (1.7.2): managed runs were switched off

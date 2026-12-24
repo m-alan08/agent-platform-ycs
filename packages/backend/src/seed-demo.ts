@@ -23,7 +23,9 @@ const { createProject } = await import('./services/workspace');
 const { registerAgent, heartbeat } = await import('./services/agents');
 const { ingestEvents } = await import('./services/events');
 const { createTask, updateTask } = await import('./services/tasks');
-const { startChat, sendToChat, continueChat, addMadeFile } = await import('./services/chats');
+const { startChat, sendToChat, continueChat, addMadeFile, getChat, listChats, updateChat } =
+  await import('./services/chats');
+const { deleteChat } = await import('./services/chat-delete');
 const { uploadFile } = await import('./services/files');
 const { claimRun, completeRun } = await import('./services/runs');
 const { usageFromRun, reportUsage } = await import('./services/usage');
@@ -396,6 +398,25 @@ finish(codex, {
   added: 57,
   removed: 3,
 });
+// Asked again, and renamed and pinned.
+const compared = listChats(ctx).find((c) => c.title.startsWith('Compare'))!;
+const question = getChat(ctx, compared.id).entries.find((e) => e.type === 'message')!;
+earlier = 5 * 60_000;
+sendToChat(ctx, compared.id, { as: riley, agentId: codex.ref.id, retryOf: question.id });
+finish(codex, {
+  reply:
+    'Postgres, unless you expect more than about 100,000 products. Then Meilisearch is worth its own server.',
+});
+updateChat(ctx, compared.id, { as: riley, title: 'Search options', pinned: true });
+const { chat: old } = startChat(ctx, {
+  as: riley,
+  project: 'demo-shop',
+  repository: 'shop-api',
+  agentId: codex.ref.id,
+  text: 'Draft a holiday notice',
+});
+finish(codex, { reply: 'We are closed from December 24 to 26. Orders ship on December 27.' });
+deleteChat(ctx, old.id, riley);
 earlier = 0;
 reportUsage(ctx, codex.ref.id, { usedPercent: 38 });
 for (const x of [claude, codex, samClaude]) heartbeat(ctx, x.session, { status: 'idle' });

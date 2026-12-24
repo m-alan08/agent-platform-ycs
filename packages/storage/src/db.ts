@@ -46,7 +46,7 @@ export class Db {
     }
     this.raw = new DatabaseSync(path);
     this.raw.exec(
-      'PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;',
+      'PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA secure_delete = ON;',
     );
     this.migrate();
   }

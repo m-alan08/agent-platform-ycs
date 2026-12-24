@@ -46,6 +46,8 @@ export const Chat = z.object({
   repository: z.string().max(120).nullable(),
   /** (1.14.0) The AI its owner chose last. Absent: they leave it to the server. */
   agentId: AgentId.optional(),
+  /** (1.15.0) Its owner keeps it at the top. */
+  pinned: z.boolean().optional(),
   /** (1.14.0) The chosen model of each AI, by the AI's id. */
   picks: z.record(z.string(), ModelPick).optional(),
   createdAt: Timestamp,
@@ -95,6 +97,13 @@ const ChatChanges = z.object({
 });
 export type ChatChanges = z.infer<typeof ChatChanges>;
 
+/** (1.15.0) Versions side by side, oldest first. `ids` are messages, `index` is the one shown. */
+export const ChatVersions = z.object({
+  ids: z.array(idOf('chatMessage')),
+  index: z.number().int(),
+});
+export type ChatVersions = z.infer<typeof ChatVersions>;
+
 export const ChatEntry = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('message'),
@@ -103,6 +112,10 @@ export const ChatEntry = z.discriminatedUnion('type', [
     teammates: z.array(ChatTeammate),
     /** (1.15.0) What the person attached. */
     files: z.array(ChatFile).optional(),
+    /** (1.15.0) It was edited: every version of it. */
+    versions: ChatVersions.optional(),
+    /** (1.15.0) It was asked again: every time it was. */
+    answers: ChatVersions.optional(),
     at: Timestamp,
   }),
   z.object({
@@ -200,10 +213,31 @@ const SendFields = z.object({
   /** (1.14.0) Required once per chat for a model that costs extra. */
   extraCostOk: z.boolean().optional(),
 });
-const saysSomething = (m: { text: string; fileIds?: string[] | undefined }) =>
-  !!m.text || !!m.fileIds?.length;
+const saysSomething = (m: {
+  text: string;
+  fileIds?: string[] | undefined;
+  editOf?: string | undefined;
+  retryOf?: string | undefined;
+}) => !!m.text || !!m.fileIds?.length || !!m.editOf || !!m.retryOf;
 const EMPTY = { path: ['text'], message: 'write something or attach a file' };
-export const SendToChatRequest = SendFields.refine(saysSomething, EMPTY);
+const MessageId = idOf('chatMessage');
+export const SendToChatRequest = SendFields.extend({
+  /** (1.15.0) The message it follows, in the version the person sees. Absent: the newest. */
+  after: MessageId.optional(),
+  /** (1.15.0) A new version of this message. Its files stay. */
+  editOf: MessageId.optional(),
+  /** (1.15.0) Answer this message again. Its text and files stay. */
+  retryOf: MessageId.optional(),
+})
+  .refine(saysSomething, EMPTY)
+  .refine((m) => [m.after, m.editOf, m.retryOf].filter(Boolean).length < 2, {
+    path: ['after'],
+    message: 'give only one of after, editOf and retryOf',
+  })
+  .refine((m) => !(m.editOf || m.retryOf) || !m.fileIds?.length, {
+    path: ['fileIds'],
+    message: 'an edited or repeated message keeps the files it has',
+  });
 export type SendToChatRequest = z.input<typeof SendToChatRequest>;
 
 export const StartChatRequest = SendFields.extend({
@@ -215,10 +249,44 @@ export type StartChatRequest = z.input<typeof StartChatRequest>;
 export const StopChatRequest = z.object({ as: ActorRef });
 export type StopChatRequest = z.input<typeof StopChatRequest>;
 
+/** (1.15.0) Its owner renames or pins a chat. A longer title is cut. */
+export const UpdateChatRequest = z.object({
+  as: ActorRef,
+  title: z.string().trim().min(1).max(20_000).optional(),
+  pinned: z.boolean().optional(),
+});
+export type UpdateChatRequest = z.input<typeof UpdateChatRequest>;
+
+/** (1.15.0) How long the founder can read a deleted chat. Then it is erased. */
+export const DELETED_CHAT_DAYS = 30;
+export const DeletedChat = ChatListItem.extend({ deletedAt: Timestamp, erasesAt: Timestamp });
+export type DeletedChat = z.infer<typeof DeletedChat>;
+export const DeletedChatDetail = z.object({ chat: DeletedChat, entries: z.array(ChatEntry) });
+export type DeletedChatDetail = z.infer<typeof DeletedChatDetail>;
+
+/** (1.15.0) A chat that a search found, with the place in its text. Null: found by its title. */
+export const ChatHit = z.object({
+  id: ChatId,
+  projectId: ProjectId,
+  title: Title,
+  ownerId: DeveloperId,
+  ownerName: z.string(),
+  excerpt: z.string().nullable(),
+});
+export type ChatHit = z.infer<typeof ChatHit>;
+
 export const CHAT_ROUTES = {
+  update: 'PATCH /chats/:chatId',
+  remove: 'DELETE /chats/:chatId?as=',
+  search: 'GET /chats/search?q=',
+  deleted: 'GET /chats/deleted',
+  deletedChat: 'GET /chats/deleted/:id',
+  deletedThinking: 'GET /chats/deleted/:id/thinking/:runId',
+  erase: 'DELETE /chats/deleted/:id?as=',
   list: 'GET /chats',
   options: 'GET /chats/options?as=',
-  get: 'GET /chats/:chatId',
+  /** (1.15.0) `version`: any message; the newest version that contains it is shown. */
+  get: 'GET /chats/:chatId?version=',
   start: 'POST /chats',
   send: 'POST /chats/:chatId/messages',
   stop: 'POST /chats/:chatId/stop',

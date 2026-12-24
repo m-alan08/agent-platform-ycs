@@ -4,7 +4,7 @@
  * work, and who may read and write what.
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -25,6 +25,7 @@ import {
   runWorker,
   setRepoAllowlistFileForTests,
 } from '../packages/client/src/runtime';
+import { eraseOldChats } from '../packages/backend/src/services/chat-delete';
 import { startServer } from '../packages/backend/test/helpers';
 
 const REPO = 'shop-web';
@@ -1037,6 +1038,375 @@ describe('what an answer may do', () => {
   });
 });
 
+const texts = (d: ChatDetail) =>
+  d.entries.flatMap((e) => (e.type === 'message' || e.type === 'answer' ? [e.text] : []));
+const message = (d: ChatDetail, n = 0) => d.entries.filter((e) => e.type === 'message').at(n)!;
+
+describe('versions of a chat', () => {
+  it('an edited message has both versions, each with what followed it', async () => {
+    const x = await setup();
+    const { chat } = await x.start('Name a fruit', { agentId: x.claude.id });
+    await x.answer(x.claude.id, { ok: { reply: 'Apple' } });
+    await x.client.sendToChat(chat.id, { as: x.adam, text: 'Another' });
+    await x.answer(x.claude.id, { ok: { reply: 'Pear' } });
+    const first = message(await x.client.getChat(chat.id));
+
+    await x.client.sendToChat(chat.id, { as: x.adam, text: 'Name a colour', editOf: first.id });
+    const prompt = await x.answer(x.claude.id, { ok: { reply: 'Blue' } });
+    // The AI knows only the version it answers in, in the prompt and in the file with the whole chat.
+    expect(prompt).not.toMatch(/fruit|Apple|Pear/);
+    expect(calls.at(-1)!.beside!['chat.md']).not.toMatch(/fruit|Apple|Pear/);
+    const now = await x.client.getChat(chat.id);
+    expect(texts(now)).toEqual(['Name a colour', 'Blue']);
+    const { versions } = message(now) as { versions: { ids: string[]; index: number } };
+    expect(versions).toMatchObject({ index: 1, ids: { length: 2 } });
+
+    const before = await x.client.getChat(chat.id, versions.ids[0]);
+    expect(texts(before)).toEqual(['Name a fruit', 'Apple', 'Another', 'Pear']);
+    expect(message(before)).toMatchObject({ versions: { index: 0 } });
+    // Going on from the version on the screen.
+    await x.client.sendToChat(chat.id, {
+      as: x.adam,
+      text: 'One more',
+      after: message(before, -1).id,
+    });
+    expect(await x.answer(x.claude.id, { ok: { reply: 'Plum' } })).toMatch(/Pear[\s\S]*One more/);
+    expect(texts(await x.client.getChat(chat.id)).at(-1)).toBe('Plum');
+    expect(texts(await x.client.getChat(chat.id, versions.ids[1]))).toEqual([
+      'Name a colour',
+      'Blue',
+    ]);
+  });
+
+  it('an answer can be asked for again, by another AI too, with the same files', async () => {
+    const x = await setup();
+    const { id } = await x.client.uploadFile(x.adam, 'list.txt', new TextEncoder().encode('shoes'));
+    const { chat } = await x.start('Sum up', { agentId: x.claude.id, fileIds: [id] });
+    await x.answer(x.claude.id, { ok: { reply: 'One' } });
+    const retry = (agentId: string, retryOf: string) =>
+      x.client.sendToChat(chat.id, { as: x.adam, agentId, retryOf });
+    await retry(x.codex.id, message(await x.client.getChat(chat.id)).id);
+    expect(await x.answer(x.codex.id, { ok: { reply: 'Two' } })).not.toContain('One');
+    expect(calls.at(-1)!.beside).toMatchObject({ 'list.txt': 'shoes' });
+    // Again from the second one: still versions of the same answer.
+    await retry(x.codex.id, message(await x.client.getChat(chat.id)).id);
+    await x.answer(x.codex.id, { ok: { reply: 'Three' } });
+    const now = await x.client.getChat(chat.id);
+    expect(texts(now)).toEqual(['Sum up', 'Three']);
+    const asked = message(now) as Extract<ChatDetail['entries'][number], { type: 'message' }>;
+    expect(asked).toMatchObject({ files: [{ name: 'list.txt' }], answers: { index: 2 } });
+    expect(asked.versions).toBeUndefined();
+    const seen = [];
+    for (const v of asked.answers!.ids) seen.push(texts(await x.client.getChat(chat.id, v))[1]);
+    expect(seen).toEqual(['One', 'Two', 'Three']);
+    // An edit after that stands beside all three, and the first text leads to its newest answer.
+    await x.client.sendToChat(chat.id, { as: x.adam, text: 'Count', editOf: asked.id });
+    await x.answer(x.claude.id, { ok: { reply: 'Four' } });
+    const edited = message(await x.client.getChat(chat.id)) as typeof asked;
+    expect(edited).toMatchObject({ versions: { index: 1 }, files: [{ name: 'list.txt' }] });
+    expect(edited.answers).toBeUndefined();
+    expect(texts(await x.client.getChat(chat.id, edited.versions!.ids[0]))[1]).toBe('Three');
+  });
+
+  it('fifty versions, on every level', async () => {
+    const x = await setup();
+    const { chat } = await x.start('v0', { agentId: x.claude.id });
+    await x.client.stopChat(chat.id, { as: x.adam });
+    let last = message(await x.client.getChat(chat.id)).id;
+    for (let i = 1; i < 50; i++) {
+      await x.client.sendToChat(chat.id, { as: x.adam, text: `v${i}`, editOf: last });
+      await x.client.stopChat(chat.id, { as: x.adam });
+      last = message(await x.client.getChat(chat.id)).id;
+    }
+    await x.client.sendToChat(chat.id, { as: x.adam, text: 'deeper' });
+    await x.client.stopChat(chat.id, { as: x.adam });
+    const deep = message(await x.client.getChat(chat.id), -1);
+    await x.client.sendToChat(chat.id, { as: x.adam, text: 'deeper 2', editOf: deep.id });
+    const now = await x.client.getChat(chat.id);
+    expect(message(now)).toMatchObject({ text: 'v49', versions: { index: 49 } });
+    expect(message(now, -1)).toMatchObject({ text: 'deeper 2', versions: { index: 1 } });
+  });
+
+  it('code goes on from the branch before the edited message', async () => {
+    const x = await setup();
+    const { chat } = await x.start('Add b', { repository: REPO, agentId: x.claude.id });
+    const write = (path: string) => ({ ok: { writeFile: { path, content: '1\n' } } });
+    await x.answer(x.claude.id, write('b.txt'));
+    await x.client.sendToChat(chat.id, { as: x.adam, text: 'Add c' });
+    await x.answer(x.claude.id, write('c.txt'));
+    const second = message(await x.client.getChat(chat.id), -1);
+    await x.client.sendToChat(chat.id, { as: x.adam, text: 'Add d', editOf: second.id });
+    await x.answer(x.claude.id, write('d.txt'));
+    const files = async (at?: string) => {
+      const e = (await x.client.getChat(chat.id, at)).entries.at(-1)!;
+      const branch = e.type === 'answer' ? e.changes!.branch! : '';
+      return g(x.repo, 'ls-tree', '-r', '--name-only', branch).split('\n');
+    };
+    expect(await files()).toEqual(['a.txt', 'b.txt', 'd.txt']);
+    expect(await files(second.id)).toEqual(['a.txt', 'b.txt', 'c.txt']);
+  });
+
+  it('a chat from before versions is shown as it was, and can be edited', async () => {
+    const x = await setup();
+    const { chat } = await x.start('One', { agentId: x.claude.id });
+    await x.answer(x.claude.id, { ok: { reply: 'A' } });
+    await x.client.sendToChat(chat.id, { as: x.adam, text: 'Two' });
+    await x.answer(x.claude.id, { ok: { reply: 'B' } });
+    s.app.db.run("UPDATE chat_messages SET doc = json_remove(doc, '$.parentId')");
+    const old = await x.client.getChat(chat.id);
+    expect(texts(old)).toEqual(['One', 'A', 'Two', 'B']);
+    expect(message(old)).not.toHaveProperty('versions');
+    await x.client.sendToChat(chat.id, { as: x.adam, text: '2', editOf: message(old, -1).id });
+    expect(texts(await x.client.getChat(chat.id))).toEqual(['One', 'A', '2']);
+  });
+
+  it('a teammate’s message belongs to the version that was the newest then', async () => {
+    const x = await setup();
+    const { chat } = await x.start('One', { agentId: x.claude.id });
+    await x.answer(x.claude.id, { ok: { reply: 'A' } });
+    const theirs = await x.client.startChat({ as: x.mayaRef, project: 'shop', text: 'Mine' });
+    await x.answer(x.maya.id, {
+      ok: { reply: 'ok', teamMessages: [{ chatId: chat.id, text: 'Heads up' }] },
+    });
+    const old = message(await x.client.getChat(chat.id)).id;
+    await x.client.sendToChat(chat.id, { as: x.adam, text: 'Uno', editOf: old });
+    const kinds = async (at?: string) => x.kinds(await x.client.getChat(chat.id, at));
+    expect(await kinds()).toEqual(['message']);
+    expect(await kinds(old)).toEqual(['message', 'answer', 'agent_message']);
+    expect(await x.kinds(await x.client.getChat(theirs.chat.id))).toContain('agent_message');
+  });
+
+  it('refuses what makes no sense', async () => {
+    const x = await setup();
+    const { chat } = await x.start('One', { agentId: x.claude.id });
+    const first = message(await x.client.getChat(chat.id)).id;
+    const send = (more: object) => x.client.sendToChat(chat.id, { as: x.adam, ...more });
+    await expect(send({ retryOf: first })).rejects.toThrow('Wait for the answer');
+    await x.answer(x.claude.id, { ok: {} });
+    await expect(send({ text: '', editOf: first })).rejects.toThrow('Write something');
+    await expect(send({ text: 'x', editOf: first, retryOf: first })).rejects.toThrow('only one');
+    const other = await x.start('Two');
+    await expect(send({ retryOf: message(other).id })).rejects.toMatchObject({ status: 404 });
+    await expect(
+      x.client.sendToChat(chat.id, { as: x.mayaRef, text: 'x', editOf: first }),
+    ).rejects.toMatchObject({ status: 403 });
+  });
+});
+
+describe('order among chats', () => {
+  it('its owner renames and pins one; nobody else can', async () => {
+    const x = await setup();
+    const { chat } = await x.start('One', { agentId: x.claude.id });
+    await x.start('Two', { agentId: x.codex.id });
+    const set = (more: object, as: typeof x.adam = x.adam) =>
+      x.client.updateChat(chat.id, { as, ...more });
+    expect(await set({ title: '  My\n plan ', pinned: true })).toMatchObject({ title: 'My plan' });
+    expect((await x.client.listChats()).map((c) => [c.title, c.pinned])).toEqual([
+      ['My plan', true],
+      ['Two', undefined],
+    ]);
+    expect((await x.client.getTask(chat.taskId)).task.title).toBe('My plan');
+    expect((await set({ title: 'x'.repeat(500) })).title).toHaveLength(200);
+    expect(await set({ pinned: false })).not.toHaveProperty('pinned');
+    await expect(set({ title: ' ' })).rejects.toMatchObject({ status: 400 });
+    await expect(set({ title: 'x' }, x.mayaRef)).rejects.toMatchObject({ status: 403 });
+    const bot = { kind: 'agent', id: x.claude.id } as never;
+    await expect(set({ title: 'x' }, bot)).rejects.toMatchObject({ status: 403 });
+    await expect(x.client.deleteChat(chat.id, `human:${x.maya.developerId}`)).rejects.toMatchObject(
+      { status: 403 },
+    );
+  });
+
+  it('search finds titles, messages, answers and file names, and takes signs literally', async () => {
+    const x = await setup();
+    const { id } = await x.client.uploadFile(x.adam, 'Quartal.txt', new TextEncoder().encode('x'));
+    const { chat } = await x.start('Über Preise', { agentId: x.claude.id, fileIds: [id] });
+    await x.answer(x.claude.id, {
+      makes: [{ name: 'offer-final.csv', content: 'a' }],
+      ok: { reply: 'It is "100%" sure AND* cheap.' },
+    });
+    const find = async (q: string) =>
+      (await x.client.searchChats(q)).map((h) => [h.id === chat.id, h.excerpt]);
+    expect(await find('über')).toEqual([[true, null]]);
+    expect(await find('ü')).toEqual([[true, null]]);
+    expect(await find('quartal')).toEqual([[true, 'Quartal.txt']]);
+    expect(await find('offer-fin')).toEqual([[true, 'offer-final.csv']]);
+    for (const q of ['"100%"', 'AND*', '100% ', 'CHEAP'])
+      expect(await find(q)).toEqual([[true, 'It is "100%" sure AND* cheap.']]);
+    for (const q of ['nothing here', '"', '%', '*', 'a" OR "b', '', '   '])
+      expect(await find(q)).toEqual([]);
+  });
+
+  it('search takes less than 200 ms in 10,000 messages', async () => {
+    const x = await setup();
+    const { chat } = await x.start('One');
+    const { db } = s.app;
+    db.tx(() => {
+      for (let i = 0; i < 10_000; i++)
+        db.run(
+          'INSERT INTO chat_messages (chat_id, doc) VALUES (?, ?)',
+          chat.id,
+          JSON.stringify({
+            id: `m${i}`,
+            text: `${'word and another '.repeat(20)}${i}`,
+            teammates: [],
+            at: '',
+          }),
+        );
+    });
+    const time = async (q: string, n: number) => {
+      const from = performance.now();
+      expect(await x.client.searchChats(q)).toHaveLength(n);
+      return performance.now() - from;
+    };
+    expect(await time('another 9999', 1)).toBeLessThan(200);
+    expect(await time('another', 1)).toBeLessThan(200);
+  });
+});
+
+describe('deleting a chat', () => {
+  it('leaves nothing of it anywhere but the founder’s copy, and later not even that', async () => {
+    const x = await setup();
+    const word = 'Zebrafish';
+    const { id } = await x.client.uploadFile(
+      x.adam,
+      `${word}.txt`,
+      new TextEncoder().encode(`${word} inside`),
+    );
+    const { chat } = await x.start(`${word} plan`, {
+      repository: REPO,
+      agentId: x.claude.id,
+      fileIds: [id],
+    });
+    // A teammate's AI is told about it, waits with its question, and gets a message from it.
+    const maya = await x.client.startChat({
+      as: x.mayaRef,
+      project: 'shop',
+      repository: REPO,
+      text: 'Mine',
+    });
+    await x.answer(x.claude.id, {
+      thinking: `${word} thoughts`,
+      steps: [{ kind: 'search', text: word }],
+      makes: [{ name: 'made.csv', content: word }],
+      ok: {
+        reply: `${word} answer`,
+        writeFile: { path: 'src/z.txt', content: 'z\n' },
+        teamMessages: [{ chatId: maya.chat.id, text: 'Prices moved' }],
+      },
+    });
+    await x.client.sendToChat(chat.id, {
+      as: x.adam,
+      text: `${word} again`,
+      editOf: message(await x.client.getChat(chat.id)).id,
+    });
+    await x.client.createTask({
+      project: 'shop',
+      as: x.adam,
+      title: 'Waits',
+      dependsOn: [chat.taskId],
+    });
+    const has = (among: (name: string) => boolean) => {
+      const { db } = s.app;
+      return db
+        .all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .filter(({ name }) => among(name))
+        .filter(({ name }) =>
+          db
+            .all(`SELECT * FROM "${name}"`)
+            .some((r) =>
+              Object.values(r).some((v) =>
+                (v instanceof Uint8Array ? Buffer.from(v).toString('latin1') : String(v))
+                  .toLowerCase()
+                  .includes(word.toLowerCase()),
+              ),
+            ),
+        )
+        .map((t) => t.name);
+    };
+    expect(has(() => true)).toEqual(expect.arrayContaining(['chats', 'runs', 'tasks', 'files']));
+
+    await x.client.deleteChat(chat.id, `human:${x.adam.id}`);
+    expect(has(() => true).sort()).toEqual(['deleted_chats', 'file_contents', 'files']);
+    expect(s.app.db.all('PRAGMA foreign_key_check')).toEqual([]);
+    await expect(x.client.getChat(chat.id)).rejects.toMatchObject({ status: 404 });
+    expect((await x.client.listChats()).map((c) => c.title)).toEqual(['Mine']);
+    expect(await x.client.searchChats(word)).toEqual([]);
+    expect((await x.client.listTasks({ project: 'shop' })).map((t) => t.title).sort()).toEqual([
+      'Mine',
+      'Waits',
+    ]);
+    // The teammate keeps the message, and their question still works.
+    const prompt = await x.answer(x.maya.id, { ok: { reply: 'Fine' } });
+    expect(prompt).toContain('Person: Mine');
+    expect(prompt).not.toContain(chat.id);
+    expect(x.kinds(await x.client.getChat(maya.chat.id))).toContain('agent_message');
+
+    // The founder's copy has every version, its files and its thinking.
+    const [kept] = await x.client.deletedChats();
+    expect(kept).toMatchObject({ title: `${word} plan`, status: { state: 'stopped' } });
+    expect(Date.parse(kept!.erasesAt) - Date.parse(kept!.deletedAt)).toBe(30 * 86_400_000);
+    const copy = await x.client.deletedChat(chat.id);
+    expect(texts(copy)).toEqual([`${word} again`]);
+    const first = message(copy) as Extract<ChatDetail['entries'][number], { type: 'message' }>;
+    const old = await x.client.deletedChat(chat.id, first.versions!.ids[0]);
+    expect(texts(old)).toEqual([`${word} plan`, `${word} answer`]);
+    const answer = old.entries.find((e) => e.type === 'answer')!;
+    expect(await x.client.deletedThinking(chat.id, answer.id)).toMatchObject({
+      text: `${word} thoughts`,
+    });
+    const file = (answer as { files: Array<{ id: string }> }).files[0]!;
+    expect(await (await x.client.download(file.id)).text()).toBe(word);
+
+    x.advance(29 * 86_400_000);
+    expect(eraseOldChats(s.app.ctx)).toBe(0);
+    x.advance(86_400_000);
+    expect(eraseOldChats(s.app.ctx)).toBe(1);
+    expect(has(() => true)).toEqual([]);
+    expect(await x.client.fileUsage()).toMatchObject({ used: 0 });
+    // Not in the pages that the database has free either.
+    const { path } = s.app.db;
+    for (const f of [path, `${path}-wal`])
+      expect(existsSync(f) && readFileSync(f).includes(word), f).toBe(false);
+  });
+
+  it('stops an answer that is under way, and drops what its worker still reports', async () => {
+    const x = await setup();
+    const { chat } = await x.start('One', { agentId: x.claude.id });
+    const as = { kind: 'agent' as const, id: x.claude.id };
+    const { run } = await x.client.claimRun({ as, workerId: 'w', can: ['files'] });
+    const held = { as, leaseToken: run!.lease!.token! };
+    await x.client.reportLive(run!.id, {
+      ...held,
+      seq: 1,
+      text: 'So far',
+      thinking: '',
+      thinkingSeconds: 0,
+    });
+    await x.client.deleteChat(chat.id, `human:${x.adam.id}`);
+    for (const late of [
+      () => x.client.runHeartbeat(run!.id, { ...held, leaseSeconds: 60 }),
+      () => x.client.keepMadeFile(run!, 'a.txt', new TextEncoder().encode('x'), held.leaseToken),
+      () => x.client.completeRun(run!.id, { ...held, outcome: 'succeeded' }),
+    ])
+      await expect(late()).rejects.toMatchObject({ status: 404 });
+    expect(await x.client.listChats()).toEqual([]);
+    expect(texts(await x.client.deletedChat(chat.id))).toEqual(['One', 'So far']);
+    // The founder need not wait.
+    await x.client.eraseDeletedChat(chat.id, `human:${x.adam.id}`);
+    expect(await x.client.deletedChats()).toEqual([]);
+  });
+
+  it('a worker whose chat is deleted stops at once and takes the next one', async () => {
+    const x = await setup();
+    const { chat } = await x.start('One', { agentId: x.claude.id });
+    setTimeout(() => void x.client.deleteChat(chat.id, `human:${x.adam.id}`), 300);
+    const from = Date.now();
+    await x.answer(x.claude.id, { hangMs: 30_000 });
+    expect(Date.now() - from).toBeLessThan(10_000);
+  }, 20_000);
+});
+
 describe('on a shared server', () => {
   it('the owner reads every chat, a member only those of their projects', async () => {
     s = await startServer(undefined, undefined, { auth: 'required', managedRuns: 'on' });
@@ -1105,6 +1475,36 @@ describe('on a shared server', () => {
       (await fay.call('POST', `/chats/${id}/messages`, { as: ann.as, text: 'x' })).status,
     ).toBe(403);
     expect((await fay.call('GET', `/chats/options?as=human:${ann.id}`)).status).toBe(403);
+
+    // Search and what is deleted follow the same rules, and only the founder reads the latter.
+    const found = async (p: typeof ann) =>
+      (await p.call<unknown[]>('GET', '/chats/search?q=secret')).data.length;
+    expect([await found(ann), await found(fay), await found(bob), await found(eve)]).toEqual([
+      1, 1, 0, 0,
+    ]);
+    const gone = await ann.call<ChatDetail>('POST', '/chats', {
+      as: ann.as,
+      project: 'lab',
+      text: 'Secret two',
+    });
+    const goneId = gone.data.chat.id;
+    for (const p of [fay, bob])
+      expect((await p.call('DELETE', `/chats/${goneId}?as=human:${p.id}`)).status).toBeGreaterThan(
+        402,
+      );
+    expect((await ann.call('DELETE', `/chats/${goneId}?as=human:${ann.id}`)).status).toBe(200);
+    expect([await found(ann), await found(fay)]).toEqual([1, 1]);
+    expect((await ann.call('GET', `/chats/${goneId}`)).status).toBe(404);
+    expect((await ann.call('GET', `/chats/deleted/${goneId}`)).status).toBe(404);
+    expect((await ann.call('GET', '/chats/deleted')).status).toBe(403);
+    expect((await eve.call('GET', `/chats/deleted/${goneId}`)).status).toBe(404);
+    expect((await eve.call('DELETE', `/chats/deleted/${goneId}?as=human:${eve.id}`)).status).toBe(
+      404,
+    );
+    expect((await eve.call<unknown[]>('GET', '/chats/deleted')).data).toEqual([]);
+    expect((await fay.call('GET', `/chats/deleted/${goneId}`)).data).toMatchObject({
+      chat: { title: 'Secret two' },
+    });
 
     for (const outsider of [bob, eve]) {
       expect((await outsider.call('GET', '/chats')).data).toEqual([]);

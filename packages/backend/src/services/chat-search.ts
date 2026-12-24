@@ -1,0 +1,62 @@
+/** (1.15.0) Search in chats. The database keeps the index (see the migration); this only asks it. */
+import type { Chat, ChatHit } from '@ycs/protocol';
+import { type Ctx, docs, projectScope } from '@ycs/storage';
+import { nameOf } from './chats';
+import { peopleOnly } from './live';
+
+const MAX_HITS = 30;
+/** Fewer letters than the index can look up. Titles are searched all the same. */
+const MIN_TEXT = 3;
+
+/** A little of the text around the first match. */
+function excerptOf(text: string, q: string): string {
+  const flat = text.replace(/\s+/g, ' ');
+  const at = Math.max(0, flat.toLowerCase().indexOf(q.toLowerCase().replace(/\s+/g, ' ')));
+  const from = Math.max(0, at - 30);
+  const to = at + q.length + 60;
+  return `${from ? '…' : ''}${flat.slice(from, to).trim()}${to < flat.length ? '…' : ''}`;
+}
+
+/** Chats that the caller can read, found by title first, then by what is written in them. */
+export function searchChats(ctx: Ctx, query: string | undefined): ChatHit[] {
+  peopleOnly();
+  const q = (query ?? '').trim().slice(0, 200);
+  if (!q) return [];
+  const scope = projectScope(ctx.db, 'c.project_id');
+  const hit = (c: Chat, excerpt: string | null): ChatHit => ({
+    id: c.id,
+    projectId: c.projectId,
+    title: c.title,
+    ownerId: c.ownerId,
+    ownerName: nameOf(ctx, 'human', c.ownerId),
+    excerpt,
+  });
+  // SQLite ignores case for plain letters only, and people write "Über".
+  const found = docs<Chat>(
+    ctx.db.all(
+      `SELECT c.doc FROM chats c WHERE ${scope.sql} ORDER BY c.updated_at DESC`,
+      ...scope.params,
+    ),
+  )
+    .filter((c) => c.title.toLowerCase().includes(q.toLowerCase()))
+    .slice(0, MAX_HITS)
+    .map((c) => hit(c, null));
+  if ([...q].length < MIN_TEXT || found.length === MAX_HITS) return found;
+  const titles = new Set(found.map((h) => h.id));
+  const texts = ctx.db.all<{ doc: string; text: string }>(
+    `SELECT c.doc, t.text FROM (
+       SELECT t.chat_id, max(t.id) AS id FROM chat_search s JOIN chat_texts t ON t.id = s.rowid
+       WHERE chat_search MATCH ? GROUP BY t.chat_id) m
+     JOIN chats c ON c.id = m.chat_id JOIN chat_texts t ON t.id = m.id
+     WHERE ${scope.sql} ORDER BY c.updated_at DESC LIMIT ?`,
+    // One phrase, taken literally: nothing in it is an operator.
+    `"${q.replaceAll('"', '""')}"`,
+    ...scope.params,
+    MAX_HITS * 2,
+  );
+  for (const { doc, text } of texts) {
+    const c = JSON.parse(doc) as Chat;
+    if (!titles.has(c.id) && found.length < MAX_HITS) found.push(hit(c, excerptOf(text, q)));
+  }
+  return found;
+}

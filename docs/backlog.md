@@ -17,7 +17,7 @@ Everything a normal AI chat does, plan `master-plans/2026-12-24-everyday-chat-fe
 
 - [x] Files in: PDF, pictures, Word, Excel, PowerPoint, text (1.15.0)
 - [x] Web, code that is locked in, files out with a preview, and what the AI did (1.15.0)
-- [ ] Edit and retry, rename, pin, delete, search
+- [x] Edit and retry with every version kept, rename, pin, delete, search (1.15.0)
 - [ ] Memory and instructions for a project
 - [ ] Codex live, and pictures
 

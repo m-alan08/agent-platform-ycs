@@ -464,4 +464,71 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE chat_thinking ADD COLUMN steps TEXT;
   `,
+  // (1.15.0) Search in chats, kept up to date by the database itself, and chats that were deleted: a
+  // copy for the founder, while everything else about them is gone. `secure-delete` leaves no words of
+  // an erased chat in the index.
+  `
+  CREATE TABLE chat_texts (
+    id INTEGER PRIMARY KEY,
+    chat_id TEXT NOT NULL REFERENCES chats(id),
+    entry_id TEXT NOT NULL UNIQUE,
+    text TEXT NOT NULL
+  );
+  CREATE INDEX chat_texts_chat ON chat_texts (chat_id);
+  CREATE VIRTUAL TABLE chat_search USING fts5(
+    text, content='chat_texts', content_rowid='id', tokenize='trigram'
+  );
+  INSERT INTO chat_search (chat_search, rank) VALUES ('secure-delete', 1);
+  CREATE TRIGGER chat_texts_added AFTER INSERT ON chat_texts BEGIN
+    INSERT INTO chat_search (rowid, text) VALUES (new.id, new.text);
+  END;
+  CREATE TRIGGER chat_texts_removed AFTER DELETE ON chat_texts BEGIN
+    INSERT INTO chat_search (chat_search, rowid, text) VALUES ('delete', old.id, old.text);
+  END;
+
+  INSERT INTO chat_texts (chat_id, entry_id, text)
+    SELECT chat_id, json_extract(doc, '$.id'), json_extract(doc, '$.text') FROM chat_messages;
+  INSERT INTO chat_texts (chat_id, entry_id, text)
+    SELECT chat_id, id, name FROM files WHERE chat_id IS NOT NULL;
+  INSERT INTO chat_texts (chat_id, entry_id, text)
+    SELECT chat_id, id, text FROM (
+      SELECT json_extract(doc, '$.chatId') AS chat_id, id, CASE status
+        WHEN 'succeeded' THEN coalesce(nullif(trim(json_extract(doc, '$.result.output.reply')), ''),
+          json_extract(doc, '$.result.output.summary'))
+        ELSE json_extract(doc, '$.trace.text') END AS text
+      FROM runs)
+    WHERE text IS NOT NULL AND chat_id IN (SELECT id FROM chats);
+
+  CREATE TRIGGER chat_messages_text AFTER INSERT ON chat_messages BEGIN
+    INSERT INTO chat_texts (chat_id, entry_id, text)
+      VALUES (new.chat_id, json_extract(new.doc, '$.id'), json_extract(new.doc, '$.text'));
+  END;
+  CREATE TRIGGER files_added_text AFTER INSERT ON files WHEN new.chat_id IS NOT NULL BEGIN
+    INSERT INTO chat_texts (chat_id, entry_id, text) VALUES (new.chat_id, new.id, new.name);
+  END;
+  CREATE TRIGGER files_sent_text AFTER UPDATE OF chat_id ON files
+    WHEN new.chat_id IS NOT NULL AND old.chat_id IS NULL BEGIN
+    INSERT INTO chat_texts (chat_id, entry_id, text) VALUES (new.chat_id, new.id, new.name);
+  END;
+  CREATE TRIGGER runs_text AFTER UPDATE OF status ON runs
+    WHEN new.status IN ('succeeded', 'cancelled', 'failed', 'paused')
+      AND json_extract(new.doc, '$.chatId') IN (SELECT id FROM chats) BEGIN
+    DELETE FROM chat_texts WHERE entry_id = new.id;
+    INSERT INTO chat_texts (chat_id, entry_id, text)
+      SELECT json_extract(new.doc, '$.chatId'), new.id, text FROM (SELECT CASE new.status
+        WHEN 'succeeded' THEN coalesce(nullif(trim(json_extract(new.doc, '$.result.output.reply')), ''),
+          json_extract(new.doc, '$.result.output.summary'))
+        ELSE json_extract(new.doc, '$.trace.text') END AS text)
+      WHERE text IS NOT NULL;
+  END;
+
+  CREATE TABLE deleted_chats (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    deleted_at TEXT NOT NULL,
+    doc TEXT NOT NULL
+  );
+  ALTER TABLE files ADD COLUMN deleted_chat_id TEXT REFERENCES deleted_chats(id) ON DELETE CASCADE;
+  CREATE INDEX files_deleted_chat ON files (deleted_chat_id);
+  `,
 ];
