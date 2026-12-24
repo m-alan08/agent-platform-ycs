@@ -441,16 +441,20 @@ describe('deciding', () => {
     expect(await x.waiting()).toHaveLength(1);
   });
 
-  it('a run that somebody else asks for is not the answer, nor does its end end the question', async () => {
+  it('another run of its task is not the answer, nor does its end end the question', async () => {
     const x = await setup();
     const { id, question } = await x.asking();
     await x.allow(question.id);
     const [run] = await x.questionRuns();
-    const other = await x.client.createRun({
-      ...{ as: x.adam, taskId: run!.taskId, agent: { kind: 'agent', id: x.maya.id } },
-      instructions: 'Something else',
-    });
-    await x.client.cancelRun(other.id, { as: x.adam });
+    const another = (as: typeof x.adam) =>
+      x.client.createRun({
+        ...{ as, taskId: run!.taskId, agent: { kind: 'agent', id: x.maya.id } },
+        instructions: 'Something else',
+      });
+    // The one who asked cannot start one: the answer is Maya's.
+    await expect(another(x.adam)).rejects.toMatchObject({ status: 403 });
+    const other = await another(x.mayaRef);
+    await x.client.cancelRun(other.id, { as: x.mayaRef });
     x.settle();
     expect(last(questionsIn(await x.chat(id))).state).toBe('allowed');
     await x.answer(x.maya.id, { ok: { reply: 'It is 81.' } });
