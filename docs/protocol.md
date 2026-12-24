@@ -188,6 +188,15 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   approval is missing because the tests are not known to pass on every reviewed commit. The owner is
   told once about each, and again when a run of it ends without settling it. The deadline still
   stops the objective, and names what it waited for.
+- **Automatic handoff and managed runs in a repository.** A task whose `implement` run is open stays with
+  its agent at a limit, and the run resumes when the limit resets; without a known reset time its owner is
+  told to resume it. A loop that stopped for its owner stays too. Work under an autonomy policy never goes to
+  that policy's reviewer, nor to a managed agent without a policy in the project; a managed receiver that
+  has one gets an `implement` run request, not a `task` run. Chats are not
+  affected: they save their changes and move on.
+- **A usage report whose `resetsAt` has passed** is ignored: it describes the previous window.
+- **After a handoff with a recipient,** neither of the two agents is an independent reviewer of the task once
+  it has recorded a commit in it, also for the other's later commits.
 - **A worker's test evidence** says so when the test command changed tracked files, instead of "passed".
 
 ### 1.10.0 (additive: usage limits, automatic handoff, team overview; one visibility change)

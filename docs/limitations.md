@@ -27,6 +27,8 @@ Stated plainly so nobody mistakes intent for capability.
 - If nobody can receive a task, it is not retried when an agent frees up later; the person is told once.
 - Files in an assembled handoff are those the agent changed in the project since it got the task. With
   several tasks at once they may belong to another one.
+- Who worked on a task before a handoff is known from recorded commits. An agent whose commits were never
+  recorded can still count as an independent reviewer afterwards.
 - Unpushed work stays on the first agent's machine. The handoff says so; it does not move code.
 
 ## Chats (1.12.0)

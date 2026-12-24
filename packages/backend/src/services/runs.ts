@@ -467,15 +467,20 @@ export function requestRunForDelegation(ctx: Ctx, m: Message): Run | null {
 
 /**
  * (1.10.0) An automatic handoff to a managed agent requests a run on behalf of the agent that ran
- * out: nobody reads a managed agent's inbox. Same rules as a delegation.
+ * out: nobody reads a managed agent's inbox. Same rules as a delegation, so a receiver with an
+ * autonomy policy works in that policy's repository.
  */
 export function requestRunForHandoff(ctx: Ctx, h: Handoff): Run | null {
   if (h.to?.kind !== 'agent' || !agentRecord(ctx, h.to.id).capabilities.includes(MANAGED_RUNS))
     return null;
+  const autonomy = getAutonomyPolicy(ctx, h.to.id);
   return createRun(ctx, {
     as: h.from,
     taskId: h.taskId,
     agent: h.to,
+    ...(autonomy?.enabled && autonomy.projectId === h.projectId
+      ? { mode: 'implement' as const, workspace: policyWorkspace(autonomy) }
+      : {}),
     idempotencyKey: `handoff:${h.id}`,
     via: 'handoff',
   });

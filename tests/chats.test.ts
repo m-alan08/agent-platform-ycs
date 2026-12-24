@@ -269,6 +269,20 @@ describe('at a limit', () => {
     ).toBe('Codex');
   });
 
+  it('also goes to the AI that reviews the first one’s tasks: a chat has no reviewer', async () => {
+    const x = await setup();
+    await x.client.setAutonomyPolicy(x.claude.id, {
+      as: x.adam,
+      reviewer: { kind: 'agent', id: x.codex.id },
+      ...{ project: 'shop', repository: REPO, scope: ['src/'], test: 'unit' },
+    });
+    const { chat } = await x.start('Add b', { repository: REPO, agentId: x.claude.id });
+    await x.answer(x.claude.id, { error: 'usage_limit', retryAfterSeconds: 7200 });
+    expect((await x.client.getTask(chat.taskId)).task.assignee).toMatchObject({ id: x.codex.id });
+    await x.answer(x.codex.id, { ok: { reply: 'Added b.' } });
+    expect((await x.client.getChat(chat.id)).chat.status.state).toBe('done');
+  });
+
   it('keeps the unfinished changes, and the next AI goes on from them', async () => {
     const x = await setup();
     const { chat } = await x.start('Add b', { repository: REPO, agentId: x.claude.id });
