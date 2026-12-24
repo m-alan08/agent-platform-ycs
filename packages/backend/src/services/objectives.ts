@@ -57,8 +57,11 @@ const SYSTEM = { kind: 'system', id: 'system' } as const;
  * start dependents or to report progress. Only the reviewer the owner chose in the autonomy policy,
  * or a person, can approve here: work goes on without the owner on the strength of it.
  */
-function reviewed(ctx: Ctx, t: Task): boolean {
-  if (!['completed', 'verified'].includes(t.state)) return false;
+const reviewed = (ctx: Ctx, t: Task): boolean =>
+  ['completed', 'verified'].includes(t.state) && reviewCovers(ctx, t);
+
+/** The same, whatever the task's state: the review loop blocks a task when it stops at one. */
+function reviewCovers(ctx: Ctx, t: Task): boolean {
   // The implementer the objective planned with: its assignee can hand the task to somebody else.
   const implementer = objectiveTaskOf(ctx, t.id)?.entry?.assignee;
   const p = implementer ? getAutonomyPolicy(ctx, implementer.id) : null;
@@ -72,11 +75,18 @@ function reviewed(ctx: Ctx, t: Task): boolean {
   );
 }
 
-/** Finished work whose code changed after its review: nobody but a reviewer can continue it. */
-const changedSinceReview = (ctx: Ctx, t: Task): boolean =>
-  ['completed', 'verified'].includes(t.state) &&
-  !reviewed(ctx, t) &&
-  !!verificationFor(ctx, t).reviewOutdated;
+/** The owner approved the task's current commit. */
+const ownerApproved = (ctx: Ctx, t: Task): boolean => isVerifiable(verificationFor(ctx, t));
+
+const hadRun = (ctx: Ctx, taskId: string): boolean =>
+  !!ctx.db.get('SELECT 1 AS x FROM runs WHERE task_id = ? LIMIT 1', taskId);
+
+function outOfTime(ctx: Ctx, o: Objective, waitedFor: string[]): string {
+  const open = [...new Set(waitedFor)]
+    .map((id) => getTaskRecord(ctx, id))
+    .filter((t) => !ownerApproved(ctx, t));
+  return `the duration limit of ${o.limits.maxDurationMinutes} minutes was reached${open.length ? `; it waited for you about ${open.map((t) => t.title).join(', ')}` : ''}`;
+}
 
 function agentDoc(ctx: Ctx, id: string): Agent {
   const a = doc<Agent>(ctx.db.get('SELECT doc FROM agents WHERE id = ?', id));
@@ -179,6 +189,13 @@ export function objectiveAllowsRun(ctx: Ctx, taskId: string): boolean {
     return false;
   }
   return true;
+}
+
+/** May an agent have a task of an objective reviewed again? Only one it started, in a free slot. */
+export function objectiveAllowsReview(ctx: Ctx, taskId: string): boolean {
+  const o = objectiveTaskOf(ctx, taskId)?.objective;
+  const inFlight = o?.tasks.filter((e) => e.taskId !== taskId && openRunCount(ctx, e.taskId) > 0);
+  return !!inFlight && hadRun(ctx, taskId) && inFlight.length < o!.limits.maxConcurrentRuns;
 }
 
 function implementers(ctx: Ctx, projectId: string) {
@@ -381,17 +398,21 @@ function startTaskRun(ctx: Ctx, o: Objective, e: ObjectiveTask): string | null {
     // A branch exists only in its own repository: across repositories only the order is kept.
     if (prior?.workspace?.repository === p.repository) baseRef = prior.result?.workspace?.branch;
   }
-  const run = createRun(ctx, {
-    // Requested by the policy's reviewer, so it passes the policy gate (repository, scope, test
-    // and protected paths apply) and the implementer reports back to its reviewer.
-    as: p.reviewer,
-    taskId: e.taskId,
-    agent: p.implementer,
-    mode: 'implement',
-    workspace: policyWorkspace(p, baseRef, e.scope),
-    idempotencyKey: `objective:${o.id}:${e.taskId}`,
-    via: 'objective',
-  });
+  const run = createRun(
+    ctx,
+    {
+      // Requested by the policy's reviewer, so it passes the policy gate (repository, scope, test
+      // and protected paths apply) and the implementer reports back to its reviewer.
+      as: p.reviewer,
+      taskId: e.taskId,
+      agent: p.implementer,
+      mode: 'implement',
+      workspace: policyWorkspace(p, baseRef, e.scope),
+      idempotencyKey: `objective:${o.id}:${e.taskId}`,
+      via: 'objective',
+    },
+    { platform: true },
+  );
   return run.status === 'awaiting_approval'
     ? `the run for task ${e.key} is not covered by the autonomy policy`
     : null;
@@ -400,103 +421,124 @@ function startTaskRun(ctx: Ctx, o: Objective, e: ObjectiveTask): string | null {
 /**
  * Move the objective forward: start ready tasks within the concurrency limit, report progress,
  * and settle its status. Event-driven (run completions, review results, approvals); never polls.
+ * `ended` is the task whose run just ended: its owner hears again if it still needs them.
  */
-export function advanceObjective(ctx: Ctx, id: string): Objective {
+export function advanceObjective(ctx: Ctx, id: string, ended?: string): Objective {
   return ctx.db.tx(() => {
     let o = getObjectiveRecord(ctx, id);
     if (!['running', 'ready_for_approval'].includes(o.status)) return o;
     const tasks = new Map<string, Task>(
       o.tasks.map((e) => [e.taskId, getTaskRecord(ctx, e.taskId)]),
     );
+    // Work that no approving review covers any more, or whose approved commit the review loop stopped
+    // at, and that no agent takes further: only the owner can, until they approve it.
+    const before = o.awaitingOwner ?? [];
+    const lapsed = o.tasks
+      .map((e) => e.taskId)
+      .filter((id) => {
+        const t = tasks.get(id)!;
+        if (t.state === 'cancelled' || reviewed(ctx, t) || ownerApproved(ctx, t)) return false;
+        if (t.state === 'blocked') return reviewCovers(ctx, t);
+        // A task that never had a run is reported below, with the reason why it cannot start.
+        const listed = before.includes(id) && hadRun(ctx, id);
+        return listed || (!!o.reportedReviewed?.includes(id) && !openRunCount(ctx, id));
+      });
+    const lapsedNow = lapsed.filter(
+      (id) =>
+        tasks.get(id)!.state !== 'blocked' && // the loop told the owner itself
+        !openRunCount(ctx, id) &&
+        (!before.includes(id) || id === ended),
+    );
     // A task that needs further work is the agents' work again, and so is the deadline.
     if (
       o.status === 'ready_for_approval' &&
       !o.tasks.every((e) => reviewed(ctx, tasks.get(e.taskId)!))
-    ) {
+    )
       o = save(ctx, { ...o, status: 'running' });
-      const changed = o.tasks.filter((e) => changedSinceReview(ctx, tasks.get(e.taskId)!));
-      if (changed.length)
-        tell(
-          ctx,
-          o,
-          'Changed after review',
-          `Code was recorded after its review, so **${o.title}** (\`${o.id}\`) is no longer ready for approval:\n\n${changed
-            .map((e) => {
-              const t = tasks.get(e.taskId)!;
-              return `- ${t.title} (\`${t.id}\`), now at \`${verificationFor(ctx, t).latestCommit ?? '?'}\``;
-            })
-            .join(
-              '\n',
-            )}\n\nLook at the current commits and approve them to complete the objective, by ${o.deadline}.`,
-        );
-    }
     // (1.9.2) Only agent work is cut off at the deadline; the owner's approvals still count.
     if (o.status === 'running' && iso(ctx) > o.deadline)
-      return stop(
+      return stop(ctx, o, 'blocked', outOfTime(ctx, o, [...lapsed, ...before]));
+    if (lapsedNow.length)
+      tell(
         ctx,
         o,
-        'blocked',
-        `the duration limit of ${o.limits.maxDurationMinutes} minutes was reached`,
+        lapsedNow.some((id) => o.reportedReviewed?.includes(id))
+          ? 'Changed after review'
+          : 'Needs you',
+        `No approving review covers the current work of these tasks, so **${o.title}** (\`${o.id}\`) is not ready for approval:\n\n${lapsedNow
+          .map((id) => {
+            const { latestCommit } = verificationFor(ctx, tasks.get(id)!);
+            return `- ${tasks.get(id)!.title} (\`${id}\`)${latestCommit ? `, now at \`${latestCommit}\`` : ', no commit yet'}`;
+          })
+          .join(
+            '\n',
+          )}\n\nNo agent continues this by itself. Start another implement run of it (set the task to in_progress first), or look at its current commit and approve it, by ${o.deadline}; the objective stops then.`,
       );
     let inFlight = o.tasks.filter((e) => openRunCount(ctx, e.taskId) > 0).length;
     let started = 0;
-    const waiting: string[] = [];
+    const waiting: { id: string; line: string }[] = [];
     for (const e of o.tasks) {
-      if (inFlight >= o.limits.maxConcurrentRuns) break;
       const t = tasks.get(e.taskId)!;
       if (!['assigned', 'unassigned'].includes(t.state)) continue;
-      if (ctx.db.get('SELECT 1 AS x FROM runs WHERE task_id = ? LIMIT 1', e.taskId)) continue;
-      if (e.dependsOn && !reviewed(ctx, tasks.get(e.dependsOn)!)) continue;
-      const wait = e.dependsOn ? dependencyProblem(ctx, o, e.dependsOn) : null;
+      if (hadRun(ctx, e.taskId)) continue;
+      const dep = e.dependsOn ? tasks.get(e.dependsOn)! : null;
+      let wait: string | null = null;
+      if (dep && !reviewed(ctx, dep)) {
+        // The owner approved it without a review: agents still build only on work that was reviewed.
+        if (openRunCount(ctx, dep.id) || !ownerApproved(ctx, dep)) continue;
+        wait = `you approved the current commit of ${dep.title}, but no review covers it`;
+      } else if (dep) wait = dependencyProblem(ctx, o, dep.id);
       if (wait) {
-        waiting.push(`${t.title} (\`${e.taskId}\`): ${wait}`);
+        waiting.push({ id: e.taskId, line: `- ${t.title} (\`${e.taskId}\`): ${wait}` });
         continue;
       }
+      if (inFlight >= o.limits.maxConcurrentRuns) continue;
       const problem = startTaskRun(ctx, o, e);
       if (problem) return stop(ctx, o, 'blocked', problem);
       inFlight++;
       started++;
     }
-    const wasReady = o.tasks.every((e) => (o.reportedReviewed ?? []).includes(e.taskId));
     // Progress: each task the first time it is independently reviewed.
     const done = o.tasks.filter((e) => reviewed(ctx, tasks.get(e.taskId)!));
     const reported = new Set(o.reportedReviewed ?? []);
     const fresh = done.filter((e) => !reported.has(e.taskId));
+    const notStarted = `Not started, because it needs your decision:\n${waiting.map((w) => w.line).join('\n')}\n\nTo continue, start a run of that task yourself, based on that branch if there is one.`;
     if (fresh.length) {
-      o = save(ctx, { ...o, reportedReviewed: done.map((e) => e.taskId) });
+      o = save(ctx, { ...o, reportedReviewed: [...reported, ...fresh.map((e) => e.taskId)] });
       if (done.length < o.tasks.length)
         tell(
           ctx,
           o,
           'Progress',
-          `${done.length} of ${o.tasks.length} task(s) independently reviewed. Just now: ${fresh.map((e) => tasks.get(e.taskId)!.title).join('; ')}.${waiting.length ? `\n\nNot started, because it needs your decision:\n${waiting.map((w) => `- ${w}`).join('\n')}\n\nTo continue, start a run of that task yourself, based on that branch if there is one.` : ''}`,
+          `${done.length} of ${o.tasks.length} task(s) independently reviewed. Just now: ${fresh.map((e) => tasks.get(e.taskId)!.title).join('; ')}.${waiting.length ? `\n\n${notStarted}` : ''}`,
         );
-    }
-    const approved = o.tasks.filter((e) =>
-      isVerifiable(verificationFor(ctx, tasks.get(e.taskId)!)),
-    );
-    if (approved.length === o.tasks.length) {
+    } else if (waiting.some((w) => !before.includes(w.id)))
+      tell(ctx, o, 'Needs you', `**${o.title}** (\`${o.id}\`) waits for you.\n\n${notStarted}`);
+    const unapproved = o.tasks
+      .map((e) => tasks.get(e.taskId)!)
+      .filter((t) => !ownerApproved(ctx, t));
+    if (!unapproved.length) {
       o = save(ctx, {
         ...o,
         status: 'completed',
+        awaitingOwner: [],
         statusReason: 'every task approved by the owner',
       });
       tell(ctx, o, 'Completed', 'Every task has your current approval. Merging stays with you.');
       return o;
     }
-    if (done.length === o.tasks.length) {
+    // "Implemented and tested" is said of every task, so it must be known of every task.
+    const untested = new Map(
+      o.tasks.flatMap((e): [string, string][] => {
+        const p = getAutonomyPolicy(ctx, e.assignee.id);
+        const { latestCommit } = verificationFor(ctx, tasks.get(e.taskId)!);
+        const why = p && commitProblem(ctx, p, e.taskId, latestCommit);
+        return why ? [[e.taskId, why]] : [];
+      }),
+    );
+    if (done.length === o.tasks.length && (o.status === 'ready_for_approval' || !untested.size)) {
       if (o.status !== 'ready_for_approval') {
-        // "Implemented and tested" is said of every task, so it must be known of every task.
-        const unproven = o.tasks.flatMap((e) => {
-          const p = getAutonomyPolicy(ctx, e.assignee.id);
-          const { latestCommit } = verificationFor(ctx, tasks.get(e.taskId)!);
-          const why = p && commitProblem(ctx, p, e.taskId, latestCommit);
-          return why ? [`${tasks.get(e.taskId)!.title}: ${why}`] : [];
-        });
-        // A commit made by hand after that was not tested by the loop: its owner was told and decides.
-        if (unproven.length && wasReady) return o;
-        if (unproven.length) return stop(ctx, o, 'blocked', unproven.join('; '));
-        o = save(ctx, { ...o, status: 'ready_for_approval' });
+        o = save(ctx, { ...o, status: 'ready_for_approval', awaitingOwner: [] });
         tell(
           ctx,
           o,
@@ -511,11 +553,35 @@ export function advanceObjective(ctx: Ctx, id: string): Objective {
       }
       return o;
     }
-    // The owner can still start what waits for them, until the deadline. So can work that was ready
-    // and then changed: its owner was told, and decides.
-    const awaitsReview =
-      wasReady && o.tasks.some((e) => changedSinceReview(ctx, tasks.get(e.taskId)!));
-    if (!inFlight && !started && !waiting.length && !awaitsReview) {
+    // Only approvals are left, but not every task went through the loop: its owner decides on each.
+    // A review run may still be open after its verdict; only an implement run can change the work.
+    const onlyApprovals = o.tasks.every((e) => {
+      const t = tasks.get(e.taskId)!;
+      return (
+        (ownerApproved(ctx, t) || reviewCovers(ctx, t)) && !openRunCount(ctx, t.id, 'implement')
+      );
+    });
+    const awaiting = onlyApprovals
+      ? unapproved.map((t) => t.id)
+      : [...lapsed, ...waiting.map((w) => w.id)];
+    if (awaiting.join() !== before.join()) o = save(ctx, { ...o, awaitingOwner: awaiting });
+    const isNew = (id: string) => !before.includes(id) || fresh.some((e) => e.taskId === id);
+    if (onlyApprovals && awaiting.some(isNew))
+      tell(
+        ctx,
+        o,
+        'Needs you',
+        `No agent has work left on **${o.title}** (\`${o.id}\`). These tasks were independently reviewed and still need your approval:\n\n${unapproved
+          .map((t) => {
+            const why = untested.get(t.id);
+            return `- ${t.title} (\`${t.id}\`), now at \`${verificationFor(ctx, t).latestCommit}\`${why ? `: ${why}` : ''}`;
+          })
+          .join(
+            '\n',
+          )}\n\nLook at these commits and approve each to complete the objective, by ${o.deadline}; it stops then.`,
+      );
+    // The owner can still take further what waits for them, until the deadline.
+    if (!inFlight && !started && !awaiting.length) {
       const stuck = o.tasks
         .filter((e) => tasks.get(e.taskId)!.state === 'blocked')
         .map((e) => `${tasks.get(e.taskId)!.title} (${tasks.get(e.taskId)!.state})`);
@@ -549,7 +615,7 @@ export function afterObjectiveRun(ctx: Ctx, run: Run): void {
     });
     return;
   }
-  advanceObjective(ctx, o.id);
+  advanceObjective(ctx, o.id, run.taskId);
 }
 
 export function advanceForTask(ctx: Ctx, taskId: string): void {
@@ -563,7 +629,7 @@ export function advanceForTask(ctx: Ctx, taskId: string): void {
  */
 export function afterCodeChange(ctx: Ctx, taskId: string): void {
   const o = objectiveTaskOf(ctx, taskId)?.objective;
-  if (o?.status === 'ready_for_approval') advanceObjective(ctx, o.id);
+  if (o?.status === 'ready_for_approval' || o?.awaitingOwner?.length) advanceObjective(ctx, o.id);
 }
 
 /**
@@ -695,13 +761,7 @@ export function expireOverdueObjectives(ctx: Ctx): number {
         ...AGENT_PHASES,
       ),
     ).filter((o) => now > o.deadline);
-    for (const o of overdue)
-      stop(
-        ctx,
-        o,
-        'blocked',
-        `the duration limit of ${o.limits.maxDurationMinutes} minutes was reached`,
-      );
+    for (const o of overdue) stop(ctx, o, 'blocked', outOfTime(ctx, o, o.awaitingOwner ?? []));
     return overdue.length;
   });
 }

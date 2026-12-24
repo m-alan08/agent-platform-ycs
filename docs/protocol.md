@@ -177,11 +177,39 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - A request without a credential, or with one that has ended, no longer counts as a failed attempt.
 - Database migration: older builds cannot open the database afterwards. Back it up first.
 
-### Unreleased (server behaviour; no schema change)
+### Unreleased (additive: `Objective.awaitingOwner`)
 
 - **An objective that is ready for approval** goes back to `running` when a commit or an observed edit
   is recorded for one of its tasks after the review, and its owner is told. The owner's approval of the
   current commits completes it; its deadline applies again. It used to stay ready until something else happened.
+- **An objective waits for its owner** instead of ending with "no task can continue" while only they
+  can take a task further. The new optional field `Objective.awaitingOwner` lists these tasks: the
+  code changed after the review, the task cannot start on the work it depends on, or only the owner's
+  approval is missing because the tests are not known to pass on every reviewed commit. The owner is
+  told once about each, and again when a run of it ends without settling it. The deadline still
+  stops the objective, and names what it waited for.
+- **Automatic handoff and managed runs in a repository.** A task whose `implement` run is open stays with
+  its agent at a limit, and the run resumes when the limit resets; without a known reset time its owner is
+  told to resume it. A loop that stopped for its owner stays too, and so does every task of an objective,
+  also after the objective ended (only those of a planning or running one used to stay). Work under an autonomy policy never goes to
+  that policy's reviewer, nor to a managed agent without a policy in the project; a managed receiver that
+  has one gets an `implement` run request, not a `task` run. These rules look at every agent the task was
+  handed to or from before. Chats are not affected: they save their changes and move on.
+- **An objective alone starts the runs of its tasks.** An agent covered by an autonomy or run policy could
+  request them too, also with a `delegation` message, and so start a task before the one it depends on was
+  reviewed, exceed `maxConcurrentRuns`, or use the whole policy scope instead of the task's. `POST /runs`
+  now answers 403 for such a task, and a delegation is only a message. The owner of the managed agent can
+  still start any run. An agent can still ask the policy's reviewer for another review of a task that ran,
+  while fewer than `maxConcurrentRuns` other tasks are in progress.
+- **Nothing a teammate or their AI writes can pass for the person in a chat.** Their messages, summaries and
+  names were put into the prompt as they were, so a line in them could read "Person: ...". Their further
+  lines are now indented, entries of AIs are marked, and the AI is told how to tell them apart.
+- **A usage report on a shared server moves tasks only where its caller has access.** A credential for one
+  project used to move and warn about the agent's tasks in its person's other projects too. The limit still
+  counts for the agent everywhere; a report from the other project, or by the person, moves the rest.
+- **A usage report whose `resetsAt` has passed** is ignored: it describes the previous window.
+- **After a handoff with a recipient,** neither of the two agents is an independent reviewer of the task once
+  it has recorded a commit in it, also for the other's later commits.
 - **A worker's test evidence** says so when the test command changed tracked files, instead of "passed".
 
 ### 1.10.0 (additive: usage limits, automatic handoff, team overview; one visibility change)

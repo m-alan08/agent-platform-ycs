@@ -24,9 +24,17 @@ Stated plainly so nobody mistakes intent for capability.
   only, so set up the status line (`packages/collector/README.md`). Whether Codex exposes usage in advance
   is unconfirmed: its handoff starts at the limit, or when it reports with `ycs usage` or
   `ycs_report_usage`.
+- Tasks of an objective never move at a limit, also after the objective ended.
 - If nobody can receive a task, it is not retried when an agent frees up later; the person is told once.
 - Files in an assembled handoff are those the agent changed in the project since it got the task. With
   several tasks at once they may belong to another one.
+- On a shared server an agent with one credential per project hands over only the tasks of the project it
+  reports from. Its tasks elsewhere wait for a report from there, or from its person. The request to write
+  a handoff at 80% is sent once, for the project that reported first.
+- Who worked on a task before a handoff is known from recorded commits. An agent whose commits were never
+  recorded can still count as an independent reviewer afterwards.
+- Only a handoff makes both agents implementers. After a plain `assign`, the former agent can still review the
+  other's later commit as independent, also when it made an earlier one.
 - Unpushed work stays on the first agent's machine. The handoff says so; it does not move code.
 
 ## Chats (1.12.0)

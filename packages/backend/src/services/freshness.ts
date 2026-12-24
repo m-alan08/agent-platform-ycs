@@ -19,6 +19,7 @@ import {
   type ActivityEvent,
   type ActorRef,
   type EvidenceRef,
+  type Handoff,
   type ReviewRequest,
   type Run,
   type TestOutcome,
@@ -38,6 +39,8 @@ export interface Change {
   by?: ActorRef;
   /** A managed implement run made this commit, so `by` is its author. */
   byRun?: true;
+  /** `by` handed this task over, or received it that way: they are one of its implementers. */
+  byImplementer?: true;
   source: string;
 }
 
@@ -115,6 +118,11 @@ export function taskChanges(ctx: Ctx, taskId: string): Change[] {
     else if (e.provenance.source === 'observed')
       out.push({ ...recorded, source: 'observed file edit' });
   }
+  const implementers = docs<Handoff>(
+    ctx.db.all('SELECT doc FROM handoffs WHERE task_id = ?', taskId),
+  ).flatMap((h) => (h.to ? [h.from, h.to] : []));
+  for (const c of out)
+    if (c.by && implementers.some((a) => sameActor(a, c.by!))) c.byImplementer = true;
   return out.sort(compareChanges);
 }
 
@@ -217,7 +225,8 @@ export function reviewFreshness(r: ReviewRequest, changes: Change[]): Freshness 
  * was made by the agent whose managed run produced it, otherwise by whoever recorded it first:
  * recording somebody else's commit again does not make it one's own. A short sha can fit several
  * commits, so it counts only while nobody has recorded the full one. A review that names no commit
- * is about all of the task's commits.
+ * is about all of the task's commits. After a handoff the reviewed commit stands on what both
+ * agents made, so neither of them is independent once they have a commit in the task.
  */
 export function reviewsOwnWork(
   r: { commit?: string | undefined; reviewer: ActorRef },
@@ -231,7 +240,10 @@ export function reviewsOwnWork(
     const by = makers.length ? makers : (full.length ? full : same).slice(0, 1);
     return by.some((c) => !!c.by && sameActor(c.by, r.reviewer));
   };
-  return r.commit ? own(r.commit) : commits.some((c) => own(c.sha!));
+  const implemented = commits.some(
+    (c) => c.byImplementer && sameActor(c.by!, r.reviewer) && own(c.sha!),
+  );
+  return implemented || (r.commit ? own(r.commit) : commits.some((c) => own(c.sha!)));
 }
 
 /**

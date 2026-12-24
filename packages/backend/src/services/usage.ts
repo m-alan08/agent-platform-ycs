@@ -27,6 +27,7 @@ import { NEEDS_ATTENTION, notifyActor } from '@ycs/messaging';
 import {
   type Ctx,
   type Principal,
+  accessibleProjectIds,
   currentPrincipal,
   doc,
   docs,
@@ -36,10 +37,11 @@ import {
   visibleDeveloperIds,
 } from '@ycs/storage';
 import { CONNECTION_RANK, getAgent, listSessions } from './agents';
+import { getAutonomyPolicy } from './autonomy';
 import { objectiveTaskOf } from './objectives';
 import { handoffBody, insertHandoff } from './reviews';
 import { MANAGED_RUNS, saveBeforeHandover } from './runs';
-import { assignTask } from './tasks';
+import { assignTask, getTaskRecord } from './tasks';
 
 const SYSTEM = { kind: 'system', id: 'system' } as const;
 /** A managed run that resumes within this time is not handed over. */
@@ -87,6 +89,10 @@ export function reportUsage(ctx: Ctx, agentId: string, input: unknown): ReportUs
   const work = () =>
     ctx.db.tx(() => {
       const before = currentUsage(ctx, agentId);
+      // A status line repeats its last numbers until the next answer. Once their window has reset
+      // they say nothing about the current one, and must not end what is known about it either.
+      if (req.resetsAt && Date.parse(req.resetsAt) <= ctx.now().getTime())
+        return { usage: before ?? unknownUsage(ctx, agentId, req.source), ...NOTHING_MOVED };
       const usage = saveUsage(ctx, agentId, before, redactDeep(req));
       const out: ReportUsageResponse = { usage, warnedTaskIds: [], handoffs: [] };
       if (usage.state === 'ok') return out;
@@ -101,8 +107,8 @@ export function reportUsage(ctx: Ctx, agentId: string, input: unknown): ReportUs
       }
       return out;
     });
-  // A credential may cover one project while the agent has work in several. This is the platform
-  // acting for the agent's own person, so it looks at all of it; the response is still pruned.
+  // The platform writes this, not the caller, whose own limits on writing would refuse it. What the
+  // caller has no access to is left alone all the same: `tasksInHand` leaves it out.
   return p ? requestScope.exit(work) : work();
 }
 
@@ -120,13 +126,43 @@ export function usageFromRun(ctx: Ctx, run: Run): ReportUsageResponse | null {
         : null;
   if (until === null) return null;
   if (until && Date.parse(until) - ctx.now().getTime() <= SHORT_WAIT_MS) return null;
-  return reportUsage(ctx, run.agent.id, {
+  const out = reportUsage(ctx, run.agent.id, {
     limited: true,
     ...(until ? { resetsAt: until } : {}),
     note: `${kind} in run ${run.id}`,
     source: 'observed',
   });
+  const task = getTaskRecord(ctx, run.taskId);
+  // It keeps its task, but without a reset time only its owner can resume it.
+  if (
+    !until &&
+    run.mode === 'implement' &&
+    task.assignee?.id === run.agent.id &&
+    !isChat(ctx, task.id)
+  )
+    notifyActor(ctx, {
+      project: run.projectId,
+      as: SYSTEM,
+      to: { kind: 'human', id: run.ownerId },
+      kind: 'status_update',
+      subject: `Paused at a usage limit: ${task.title}`,
+      body:
+        `Run \`${run.id}\` hit a usage limit and the provider did not say when it resets, so it does ` +
+        'not continue by itself. Resume the run when the limit is over, or assign the task to another agent.',
+      taskId: task.id,
+      correlationId: task.correlationId,
+      requiresAck: false,
+      via: 'backend',
+    });
+  return out;
 }
+
+const NOTHING_MOVED = { warnedTaskIds: [], handoffs: [] };
+const unknownUsage = (ctx: Ctx, agentId: string, source: AgentUsage['source']): AgentUsage => ({
+  ...{ agentId, state: 'ok', usedPercent: null, resetsAt: null, since: null },
+  source,
+  reportedAt: iso(ctx),
+});
 
 function saveUsage(
   ctx: Ctx,
@@ -180,26 +216,46 @@ function saveUsage(
   return usage;
 }
 
-/** On a shared server only projects the person still has access to. */
-const mayUse = (ctx: Ctx, p: Principal | undefined, projectId: string) =>
-  !p ||
-  !!ctx.db.get(
-    'SELECT 1 AS x FROM project_access WHERE project_id = ? AND developer_id = ?',
-    projectId,
-    p.developerId,
-  );
+const isChat = (ctx: Ctx, taskId: string) =>
+  !!ctx.db.get('SELECT 1 AS x FROM chats WHERE task_id = ?', taskId);
 
-/** A running objective assigns, retries and resumes its own tasks: those stay where they are. */
+const OPEN_RUN = ['awaiting_approval', 'queued', 'running', 'paused'];
+const implementRunsOf = (ctx: Ctx, taskId: string, agentId: string) =>
+  docs<Run>(
+    ctx.db.all('SELECT doc FROM runs WHERE task_id = ? AND agent_id = ?', taskId, agentId),
+  ).filter((r) => r.mode === 'implement');
+
+/**
+ * A managed run in a repository keeps its task: it resumes on its own branch after the limit, while
+ * moving the task would cancel it and could make its reviewer the implementer. A loop that stopped
+ * waits for its owner's decision, not for another agent. A chat does move: it saves its changes first.
+ */
+function staysWithItsRun(ctx: Ctx, t: Task, agentId: string): boolean {
+  if (isChat(ctx, t.id)) return false;
+  const runs = implementRunsOf(ctx, t.id, agentId);
+  return runs.some((r) => OPEN_RUN.includes(r.status)) || (t.state === 'blocked' && !!runs.length);
+}
+
+/**
+ * The agent's open tasks that this report may move. The limit is the agent's, but on a shared server
+ * the authority is the caller's: only projects its credential covers and its person still has access
+ * to, as an agent, since agents do the work. A report from the other project moves the rest.
+ * No task of an objective moves, whatever became of the objective: a running one retries and resumes
+ * them itself, and one that ended or waits for its owner is not to be worked on without them.
+ */
 function tasksInHand(ctx: Ctx, agentId: string, p: Principal | undefined): Task[] {
+  const allowed = p ? accessibleProjectIds(ctx.db, { ...p, kind: 'agent' }) : null;
   return docs<Task>(
     ctx.db.all(
       `SELECT doc FROM tasks WHERE assignee = ? AND state IN ${IN_HAND} ORDER BY updated_at DESC`,
       `agent:${agentId}`,
     ),
-  ).filter((t) => {
-    const o = objectiveTaskOf(ctx, t.id)?.objective;
-    return mayUse(ctx, p, t.projectId) && !(o && ['planning', 'running'].includes(o.status));
-  });
+  ).filter(
+    (t) =>
+      (!allowed || allowed.has(t.projectId)) &&
+      !objectiveTaskOf(ctx, t.id) &&
+      !staysWithItsRun(ctx, t, agentId),
+  );
 }
 
 const usedText = (u: AgentUsage) =>
@@ -246,8 +302,8 @@ function handOver(
   );
   if (recent.some((h) => h.trigger === 'usage_limit')) return null;
   // Only an agent that answers by itself can take over a chat.
-  const chat = !!ctx.db.get('SELECT 1 AS x FROM chats WHERE task_id = ?', task.id);
-  const to = findReceiver(ctx, agent, task.projectId, p, chat);
+  const chat = isChat(ctx, task.id);
+  const to = findReceiver(ctx, agent, task, p, chat);
   const soon =
     !!usage.resetsAt && Date.parse(usage.resetsAt) - ctx.now().getTime() <= SHORT_WAIT_MS;
   // Its worker reports back once the changes are saved, and then this runs again.
@@ -309,15 +365,28 @@ function handOver(
 
 /**
  * Another agent of the same person that works in the project and has room under its own limit:
- * connected ones first, then the one seen last.
+ * connected ones first, then the one seen last. Work under an autonomy policy never goes to its
+ * reviewer, who would then judge their own work, nor to a managed agent that has no policy, and so
+ * no repository to do it in. Both hold for every agent the task was handed to or from before, not
+ * only for the last one. A chat brings its own repository and has no reviewer.
  */
-function findReceiver(
-  ctx: Ctx,
-  from: Agent,
-  projectId: string,
-  p: Principal | undefined,
-  managed: boolean,
-) {
+function findReceiver(ctx: Ctx, from: Agent, task: Task, p: Principal | undefined, chat: boolean) {
+  const { projectId } = task;
+  const policyOf = (agentId: string) => {
+    const policy = getAutonomyPolicy(ctx, agentId);
+    return policy?.enabled && policy.projectId === projectId ? policy : null;
+  };
+  const workers = chat
+    ? []
+    : [
+        from.id,
+        ...docs<Handoff>(ctx.db.all('SELECT doc FROM handoffs WHERE task_id = ?', task.id)).flatMap(
+          (h) => (h.to ? [h.from.id, h.to.id] : []),
+        ),
+      ];
+  const reviewers = workers.flatMap((id) => policyOf(id)?.reviewer.id ?? []);
+  const inRepository =
+    reviewers.length > 0 || workers.some((id) => implementRunsOf(ctx, task.id, id).length > 0);
   const candidates = docs<Agent>(
     ctx.db.all(
       `SELECT doc FROM agents WHERE developer_id = ?1 AND id != ?2
@@ -330,7 +399,12 @@ function findReceiver(
     .flatMap((agent) => {
       // Work of a real agent never goes to a test or demo one.
       if (agent.origin !== from.origin) return [];
-      if (managed && !agent.capabilities.includes(MANAGED_RUNS)) return [];
+      if (chat && !agent.capabilities.includes(MANAGED_RUNS)) return [];
+      if (reviewers.includes(agent.id)) return [];
+      if (inRepository && agent.capabilities.includes(MANAGED_RUNS)) {
+        const own = policyOf(agent.id);
+        if (!own || workers.includes(own.reviewer.id)) return [];
+      }
       if ((currentUsage(ctx, agent.id)?.state ?? 'ok') !== 'ok') return [];
       if (p && !hasCredential(ctx, agent.id, projectId)) return [];
       const sessions = listSessions(ctx, { agentId: agent.id, projectId });

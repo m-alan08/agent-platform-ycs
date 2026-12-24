@@ -343,19 +343,23 @@ function requestFix(ctx: Ctx, p: AutonomyPolicy, task: Task, prior: Run, instruc
       ? task.description.slice(0, Math.max(0, room - cut.length)) + cut
       : task.description;
   reopen(ctx, task, `autonomy: fix round ${rounds + 1}`);
-  return createRun(ctx, {
-    as: p.reviewer,
-    taskId: task.id,
-    agent: p.implementer,
-    mode: 'implement',
-    workspace: policyWorkspace(p, branch, owned?.entry?.scope),
-    instructions: (head + (description ? `\n${description}` : '') + followUp).slice(
-      0,
-      MAX_INSTRUCTIONS,
-    ),
-    idempotencyKey: `${FIX_KEY}${prior.id}`,
-    via: VIA_FIX,
-  });
+  return createRun(
+    ctx,
+    {
+      as: p.reviewer,
+      taskId: task.id,
+      agent: p.implementer,
+      mode: 'implement',
+      workspace: policyWorkspace(p, branch, owned?.entry?.scope),
+      instructions: (head + (description ? `\n${description}` : '') + followUp).slice(
+        0,
+        MAX_INSTRUCTIONS,
+      ),
+      idempotencyKey: `${FIX_KEY}${prior.id}`,
+      via: VIA_FIX,
+    },
+    { platform: true },
+  );
 }
 
 /** The succeeded implement runs, the one started last first. */
@@ -507,7 +511,7 @@ function nextStep(ctx: Ctx, run: Run): void {
         .join('\n\n'),
       via: 'autonomy',
     });
-    requestRunForReview(ctx, review);
+    requestRunForReview(ctx, review, { platform: true });
   });
 }
 

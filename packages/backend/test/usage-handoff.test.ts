@@ -293,6 +293,44 @@ describe('automatic handoff', () => {
     });
   });
 
+  it('ignores a reading whose reset time has passed: it is about the previous window', async () => {
+    const x = await setup();
+    const t = await x.task();
+    const old = { usedPercent: 97, resetsAt: x.in(-1000), source: 'observed' };
+    for (const agent of [x.claude, x.codex, x.claude]) {
+      expect(await x.report(old, agent)).toMatchObject({ usage: { state: 'ok' }, handoffs: [] });
+      x.advance(1000);
+    }
+    expect(await x.assignee(t.id)).toEqual(x.claude);
+    expect(await x.messages(x.human)).toHaveLength(0);
+    // Nor does it end a limit that is still running.
+    await x.report({ limited: true, resetsAt: x.in(3_600_000) }, x.codex);
+    expect((await x.report(old, x.codex)).usage.state).toBe('limited');
+  });
+
+  it('does not make the first agent an independent reviewer of what it began', async () => {
+    const x = await setup();
+    const t = await x.task();
+    const commit = (as: object, sha: string) =>
+      s.call('POST', '/evidence', {
+        ...{ project: P, as, taskId: t.id, kind: 'commit', ref: sha.repeat(40), summary: 'c' },
+      });
+    const review = (as: object, reviewer: object, sha: string) =>
+      s.call('POST', '/reviews', {
+        ...{ project: P, as, taskId: t.id, reviewer, commit: sha.repeat(40), requirements: 'r' },
+      });
+    await commit(x.claude, 'a');
+    x.advance(1000);
+    await x.report({ limited: true });
+    await commit(x.codex, 'b');
+    const own = await review(x.codex, x.claude, 'b');
+    expect(own.status).toBe(400);
+    expect(own.error!.message).toContain('independent');
+    // Somebody who did not work on it still can.
+    const other = await x.register('alan:third', 'alan');
+    expect((await review(x.codex, { kind: 'agent', id: other.agent.id }, 'b')).status).toBe(201);
+  });
+
   it('keeps a history of changes, not of every report, and refuses an empty one', async () => {
     const x = await setup();
     for (const usedPercent of [10.1, 10.4, 10.9, 11, 82])
@@ -303,5 +341,145 @@ describe('automatic handoff', () => {
     expect(
       (await s.call('POST', `/agents/${x.claude.id}/usage`, { usedPercent: 101 })).status,
     ).toBe(400);
+  });
+});
+
+describe('work in a repository by managed agents', () => {
+  const REPO = 'agent-platform-ycs';
+  const HOURS = 7200;
+  /** claude implements under the owner's policy; a managed agent reviews. codex is at its limit. */
+  async function loop() {
+    const x = await setup();
+    const managed = async (key: string) => {
+      const r = await s.call<{ agent: { id: string } }>('POST', '/agents/register', {
+        agent: {
+          ...{ agentKey: key, provider: 'codex', displayName: key, origin: 'test_client' },
+          capabilities: ['managed_runs'],
+        },
+        developer: { handle: 'alan' },
+        session: { project: P },
+      });
+      return { kind: 'agent' as const, id: r.data.agent.id };
+    };
+    const policy = async (of: { id: string }, reviewer: object) => {
+      const r = await s.call('PUT', `/agents/${of.id}/autonomy`, {
+        ...{ as: x.human, project: P, repository: REPO, reviewer, scope: ['src/'], test: 'unit' },
+      });
+      expect(r.status).toBe(200);
+    };
+    const reviewer = await managed('alan:reviewer');
+    await policy(x.claude, reviewer);
+    await x.report({ limited: true }, x.codex);
+    const t = await x.task();
+    const begin = async () => {
+      const r = await s.call('POST', '/runs', {
+        ...{ as: x.human, taskId: t.id, agent: x.claude, mode: 'implement' },
+        workspace: { repository: REPO, scope: ['src/'], test: 'unit' },
+      });
+      expect(r.status).toBe(201);
+      const { run } = (
+        await s.call<{ run: Run }>('POST', '/runs/claim', {
+          ...{ as: x.claude, workerId: 'w', leaseSeconds: 60 },
+        })
+      ).data;
+      return run;
+    };
+    const fail = (run: Run, more: object) =>
+      s.call<Run>('POST', `/runs/${run.id}/complete`, {
+        ...{ as: x.claude, leaseToken: run.lease!.token, outcome: 'failed', ...more },
+      });
+    const runs = async () => (await s.call<Run[]>('GET', `/runs?project=${P}`)).data;
+    return { ...x, t, reviewer, managed, policy, begin, fail, runs };
+  }
+
+  it.each(['usage_limit', 'rate_limit'])(
+    'keeps the task and the run that resumes after a %s',
+    async (errorKind) => {
+      const x = await loop();
+      const run = await x.begin();
+      await x.fail(run, { errorKind, retryAfterSeconds: HOURS });
+      expect(await x.assignee(x.t.id)).toEqual(x.claude);
+      expect(await x.handoffs(x.t.id)).toEqual([]);
+      expect(await x.runs()).toHaveLength(1);
+      expect(await x.messages(x.human)).toHaveLength(0);
+      x.advance(HOURS * 1000 + 1000);
+      const again = await s.call<{ run: Run | null }>('POST', '/runs/claim', {
+        ...{ as: x.claude, workerId: 'w', leaseSeconds: 60 },
+      });
+      expect(again.data.run?.id).toBe(run.id);
+    },
+  );
+
+  it('keeps a run in progress when the agent itself reports the limit', async () => {
+    const x = await loop();
+    const run = await x.begin();
+    expect((await x.report({ limited: true })).handoffs).toEqual([]);
+    expect((await x.runs()).map((r) => [r.id, r.status])).toEqual([[run.id, 'running']]);
+  });
+
+  it('tells the owner, once, when the run cannot resume by itself', async () => {
+    const x = await loop();
+    await x.fail(await x.begin(), { errorKind: 'usage_limit' });
+    expect(await x.assignee(x.t.id)).toEqual(x.claude);
+    const told = await x.messages(x.human);
+    expect(told.map((m) => m.subject)).toEqual([`Paused at a usage limit: ${x.t.title}`]);
+  });
+
+  it('leaves a loop that stopped for the owner to the owner', async () => {
+    const x = await loop();
+    await x.fail(await x.begin(), { errorKind: 'forbidden' });
+    const state = async () =>
+      (await s.call<{ task: Task }>('GET', `/tasks/${x.t.id}`)).data.task.state;
+    expect(await state()).toBe('blocked');
+    expect((await x.report({ limited: true })).handoffs).toEqual([]);
+    expect(await state()).toBe('blocked');
+  });
+
+  it('never picks the reviewer, nor a managed agent that has no repository', async () => {
+    const x = await loop();
+    await x.managed('alan:text-only');
+    const [h] = (await x.report({ limited: true })).handoffs;
+    expect(h!.to).toBeUndefined();
+    expect((await x.messages(x.human))[0]!.subject).toContain('Nobody to hand over to');
+    expect(await x.runs()).toEqual([]);
+  });
+
+  it('never picks the reviewer, also when it has a policy and a repository of its own', async () => {
+    const x = await loop();
+    await x.policy(x.reviewer, await x.managed('alan:another'));
+    expect((await x.report({ limited: true })).handoffs[0]!.to).toBeUndefined();
+  });
+
+  it('never picks an agent whose own reviewer would be the one that ran out', async () => {
+    const x = await loop();
+    await x.policy(await x.managed('alan:second'), x.claude);
+    expect((await x.report({ limited: true })).handoffs[0]!.to).toBeUndefined();
+  });
+
+  it('remembers both rules when the work was passed on before', async () => {
+    const x = await loop();
+    await x.report({ usedPercent: 1 }, x.codex);
+    expect((await x.report({ limited: true })).handoffs[0]!.to).toEqual(x.codex);
+    // Left are the reviewer of the first agent, which could work here itself under its own policy,
+    // and an agent that the first one would review.
+    await x.policy(x.reviewer, await x.managed('alan:another'));
+    await x.policy(await x.managed('alan:second'), x.claude);
+    x.advance(1000);
+    expect((await x.report({ limited: true }, x.codex)).handoffs[0]!.to).toBeUndefined();
+    expect(await x.assignee(x.t.id)).toEqual(x.codex);
+    expect(await x.runs()).toEqual([]);
+  });
+
+  it('asks the owner for a repository run when the receiver has a policy of its own', async () => {
+    const x = await loop();
+    const second = await x.managed('alan:second');
+    await x.policy(second, x.reviewer);
+    expect((await x.report({ limited: true })).handoffs[0]!.to).toEqual(second);
+    expect(await x.runs()).toMatchObject([
+      {
+        ...{ agent: second, mode: 'implement', status: 'awaiting_approval' },
+        workspace: { repository: REPO, scope: ['src/'], test: 'unit' },
+      },
+    ]);
   });
 });
