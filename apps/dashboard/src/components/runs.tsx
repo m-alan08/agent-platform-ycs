@@ -364,6 +364,22 @@ export function RequestImplementation({ task, claimPaths }: { task: Task; claimP
               />
             )}
           </Field>
+          {/* Files this AI touched lately, so that nobody has to remember their names. */}
+          {(agent?.recentFiles ?? [])
+            .filter((f) => !splitPaths(scope).includes(f))
+            .slice(0, 4)
+            .map((f) => (
+              <Button
+                key={f}
+                size="sm"
+                variant="ghost"
+                className="max-w-full"
+                aria-label={`Add ${f}`}
+                onClick={() => setScope([...splitPaths(scope), f].join(', '))}
+              >
+                <span aria-hidden>+</span> <span className="truncate">{f}</span>
+              </Button>
+            ))}
         </div>
         <div>
           <Label htmlFor="run-test">Tests</Label>

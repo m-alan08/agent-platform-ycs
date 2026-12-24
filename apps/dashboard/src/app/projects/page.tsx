@@ -94,6 +94,9 @@ function Row({ p }: { p: Project }) {
 function NewProject({ onDone }: { onDone: () => void }) {
   const [slug, setSlug] = useState('');
   const [name, setName] = useState('');
+  // Offered where GitHub is linked, so that a repository is picked rather than remembered.
+  const { auth } = useIdentity();
+  const known = useResource(auth === 'required' ? 'github-repos' : null, () => api.githubRepos());
   const [repo, setRepo] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [state, run] = usePending();
@@ -149,6 +152,11 @@ function NewProject({ onDone }: { onDone: () => void }) {
             />
           )}
         </Field>
+        <datalist id="known-repositories">
+          {known.data?.repos.map((r) => (
+            <option key={r.id} value={r.fullName} />
+          ))}
+        </datalist>
         <Field
           value={repo}
           tidy={tidyRepository}
@@ -165,6 +173,7 @@ function NewProject({ onDone }: { onDone: () => void }) {
             <Input
               {...f}
               aria-label="Repository"
+              list="known-repositories"
               placeholder="Repository (optional)"
               autoCapitalize="none"
               value={repo}
