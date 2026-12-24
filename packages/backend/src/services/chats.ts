@@ -73,6 +73,7 @@ import {
   modelsOf,
   modelsWithLimits,
 } from './models';
+import { branchOfVersion } from './pushes';
 import { handoffBody } from './reviews';
 import {
   MANAGED_RUNS,
@@ -295,6 +296,8 @@ function problemOf(ws: RunWorkspaceResult | undefined): string | null {
     return `It changed files it may not change, so nothing was kept: ${some(ws.scopeViolations)}`;
   if (ws.protectedCheck?.hitsTotal)
     return `It changed protected files, so nothing was kept: ${some(ws.protectedCheck.hits)}`;
+  if (ws.startedOver)
+    return 'The branch with the earlier changes is gone from GitHub, so this began again without them.';
   if (ws.conflicts) return `Conflicts with newer changes in ${some(ws.conflicts.files)}`;
   return null;
 }
@@ -500,8 +503,16 @@ export function getChat(ctx: Ctx, id: string, at?: string): ChatDetail {
   const remembered = rememberedIn(ctx, c.ownerId);
   for (const e of entries)
     if (e.type === 'answer' && remembered.has(e.id)) e.remembered = remembered.get(e.id)!;
-  return { chat: listItem(ctx, c, version.runs.at(-1)), entries };
+  const branch = branchOfVersion(ctx, version.runs);
+  return {
+    chat: listItem(ctx, c, version.runs.at(-1)),
+    entries,
+    ...(branch ? { branch } : {}),
+  };
 }
+
+/** The runs of the newest version. */
+export const chatRunsNow = (ctx: Ctx, c: Chat): Run[] => versionOf(ctx, c).runs;
 
 /** (1.15.0) Every version of a chat, for a copy of all of it. */
 export function wholeChat(ctx: Ctx, c: Chat) {

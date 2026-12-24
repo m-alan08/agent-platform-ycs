@@ -1,0 +1,169 @@
+/**
+ * (1.16.0) Changes of a chat go to GitHub: a short token for the worker that pushes them, and the
+ * pull request. The person's rights are asked anew each time, and no token is stored.
+ */
+import { type PushToken, type Run, OpenPullRequestRequest, PushTokenRequest } from '@ycs/protocol';
+import { AppError, type Ctx, assertActor, conflict, forbidden, invalid } from '@ycs/storage';
+import type { ModuleDeps } from '../module';
+import { chatRecord, chatRunsNow, ownChat } from '../services/chats';
+import {
+  baseOnGithub,
+  branchToOpen,
+  pushFailed,
+  pushRow,
+  savePullRequest,
+} from '../services/pushes';
+import { getRunRecord, held } from '../services/runs';
+import { type Github, type OpenedRepository, GithubError } from './github';
+import { identityOf } from './service';
+
+/** How often one chat may ask GitHub about its pull request. */
+const ASK_AGAIN_MS = 10_000;
+
+export function pushRoutes({ ctx, route }: ModuleDeps, github: Github): void {
+  /** The project's repository, as GitHub has it now. */
+  const open = (projectId: string): Promise<OpenedRepository> => {
+    const p = ctx.db.get<{
+      github_repo_id: number | null;
+      github_full_name: string;
+      github_installation_id: number;
+    }>(
+      'SELECT github_repo_id, github_full_name, github_installation_id FROM projects WHERE id = ?',
+      projectId,
+    );
+    if (!p?.github_repo_id) throw conflict('This project is not a repository on GitHub.');
+    return github.open({
+      id: p.github_repo_id,
+      fullName: p.github_full_name,
+      installationId: p.github_installation_id,
+    });
+  };
+  /** Their login, if they may push there now. */
+  const pusher = async (repo: OpenedRepository, developerId: string): Promise<string | null> => {
+    const who = identityOf(ctx, developerId);
+    if (!who) return null;
+    const rights = await github.rightsOf(repo, { id: Number(who.subject), login: who.login });
+    return rights.push ? who.login : null;
+  };
+  const NO_ANSWER = 'GitHub did not answer. Try again in a minute.';
+  const noAnswer = (e: unknown): never => {
+    if (!(e instanceof GithubError)) throw e;
+    console.warn(`[ycs] ${e.message}`);
+    throw new AppError('internal_error', NO_ANSWER, 502);
+  };
+
+  route('POST', '/runs/:runId/push-token', async ({ params, body }): Promise<PushToken> => {
+    const req = PushTokenRequest.parse(body);
+    const runId = params.runId!;
+    assertActor(ctx, req.as);
+    if (req.purpose === 'fetch') {
+      if (!req.leaseToken) throw invalid('fetch needs the lease of the run');
+      const run = held(ctx, runId, req.as, req.leaseToken);
+      const base = baseOnGithub(ctx, run);
+      try {
+        const repo = await open(run.projectId);
+        if (!(await pusher(repo, run.ownerId))) throw forbidden('no access to the repository');
+        const token = await github.tokenFor(repo, { contents: 'read' });
+        return { url: github.gitUrl(repo), token, defaultBranch: repo.defaultBranch, ...base };
+      } catch (e) {
+        return noAnswer(e);
+      }
+    }
+    const row = pushRow(ctx, runId, req.as.id);
+    const run: Run = getRunRecord(ctx, runId);
+    const refuse = (problem: Parameters<typeof pushFailed>[2], why: string): never => {
+      pushFailed(ctx, runId, problem);
+      throw conflict(why);
+    };
+    try {
+      const repo = await open(run.projectId);
+      if (!(await pusher(repo, run.ownerId)))
+        return refuse('access', 'the owner may not push to this repository');
+      if (!repo.private && !row.publicOk)
+        return refuse('ask', 'the owner has not agreed that everyone can see it');
+      const token = await github
+        .tokenFor(repo, { contents: 'write' })
+        // Its installation was not given that right, or not yet.
+        .catch((e: unknown) =>
+          e instanceof GithubError && (e.status === 422 || e.status === 403)
+            ? refuse('app', 'the app may not write to this repository')
+            : Promise.reject(e as Error),
+        );
+      return {
+        url: github.gitUrl(repo),
+        token,
+        branch: row.branch,
+        commit: row.commit_id,
+        defaultBranch: repo.defaultBranch,
+      };
+    } catch (e) {
+      if (!(e instanceof GithubError)) throw e;
+      return refuse('unreachable', e.message);
+    }
+  });
+
+  /** Two clicks are one pull request. */
+  const opening = new Map<string, Promise<{ ok: true }>>();
+  route('POST', '/chats/:chatId/pull-request', ({ params, body }) => {
+    const { as } = OpenPullRequestRequest.parse(body);
+    assertActor(ctx, as);
+    const c = ownChat(ctx, params.chatId!, as);
+    const known = opening.get(c.id);
+    if (known) return known;
+    const b = branchToOpen(ctx, chatRunsNow(ctx, c));
+    if (b.saved?.state === 'open') return { ok: true };
+    if (!b.pushed) throw conflict('The changes are not on GitHub yet.');
+    const work = (async () => {
+      const repo = await open(c.projectId);
+      const login = await pusher(repo, c.ownerId);
+      if (!login) throw forbidden('You may no longer push to this repository.');
+      const pr = await github
+        .openPullRequest(repo, {
+          head: b.name,
+          title: c.title,
+          body: `Asked for by @${login} in Agentycs.`,
+        })
+        .catch((e: unknown) => {
+          if (e instanceof GithubError && e.status === 403)
+            throw conflict(
+              'Agentycs may not open pull requests here. Accept its rights on GitHub.',
+            );
+          // GitHub refuses one without a difference to the default branch.
+          if (e instanceof GithubError && e.status === 422)
+            throw conflict(`${repo.defaultBranch} already has these changes.`);
+          throw e;
+        });
+      save(ctx, c.id, b.name, pr);
+      return { ok: true as const };
+    })()
+      .catch(noAnswer)
+      .finally(() => opening.delete(c.id));
+    opening.set(c.id, work);
+    return work;
+  });
+
+  const asked = new Map<string, number>();
+  route('GET', '/chats/:chatId/pull-request', async ({ params }) => {
+    const c = chatRecord(ctx, params.chatId!);
+    const { name, saved } = branchToOpen(ctx, chatRunsNow(ctx, c));
+    const now = Date.now();
+    for (const [id, at] of asked) if (now - at >= ASK_AGAIN_MS) asked.delete(id);
+    // A merged one stays merged.
+    if (saved && saved.state !== 'merged' && !asked.has(c.id)) {
+      asked.set(c.id, now);
+      try {
+        save(ctx, c.id, name, await github.pullRequest(await open(c.projectId), saved.number));
+      } catch (e) {
+        if (!(e instanceof GithubError)) throw e; // what is known stays on the screen
+      }
+    }
+    return { ok: true };
+  });
+}
+
+const save = (
+  ctx: Ctx,
+  chatId: string,
+  name: string,
+  { commit, ...pr }: Awaited<ReturnType<Github['pullRequest']>>,
+) => savePullRequest(ctx, chatId, name, pr, commit);

@@ -1,0 +1,189 @@
+/**
+ * (1.16.0) A chat's branch on GitHub. Only this code pushes: the AI never sees the token, which goes
+ * to git's own question for a password and is in no file, no address and no environment.
+ */
+import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { PushJob, PushProblem, PushToken } from '@ycs/protocol';
+import { ExecutorError } from './executor';
+import { type AllowedRepository, discardCheckout, git, gitEnv } from './repo';
+
+const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
+const TIMEOUT_MS = 120_000;
+
+/** One git command that talks to GitHub. Its settings leave nothing of the token behind. */
+function remote(
+  t: Pick<PushToken, 'url' | 'token'>,
+  cwd: string,
+  args: (url: string) => string[],
+): Promise<{ ok: boolean; text: string }> {
+  const url = new URL(t.url);
+  const local = url.protocol === 'http:' && LOOPBACK.has(url.hostname);
+  if (url.protocol !== 'https:' && !local)
+    throw new ExecutorError('forbidden', 'the server named an address that is not https');
+  url.username = 'x-access-token';
+  url.password = '';
+  const dir = mkdtempSync(join(tmpdir(), 'ycs-ask-'));
+  const ask = join(dir, 'ask');
+  writeFileSync(ask, '#!/bin/sh\nread -r t <&3 && echo "$t"\n', { mode: 0o700 });
+  const settings = [
+    'core.hooksPath=/dev/null',
+    'core.fsmonitor=false',
+    // Otherwise the person's own helper would keep the token, or answer with their password.
+    'credential.helper=',
+    'http.extraHeader=',
+    'http.followRedirects=false',
+    'gc.auto=0',
+    'maintenance.auto=false',
+    'protocol.allow=never',
+    `protocol.${local ? 'http' : 'https'}.allow=always`,
+  ].flatMap((s) => ['-c', s]);
+  return new Promise<{ ok: boolean; text: string }>((resolve) => {
+    const child = spawn('git', [...settings, ...args(url.href)], {
+      cwd,
+      env: { ...gitEnv(), GIT_ASKPASS: ask, LC_ALL: 'C' },
+      stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
+    });
+    let text = '';
+    const timer = setTimeout(() => child.kill('SIGKILL'), TIMEOUT_MS);
+    const end = (ok: boolean) => {
+      clearTimeout(timer);
+      resolve({ ok, text });
+    };
+    for (const out of [child.stdout!, child.stderr!]) {
+      out.setEncoding('utf8');
+      out.on('data', (s: string) => (text = (text + s).slice(-20_000)));
+    }
+    const secret = child.stdio[3] as NodeJS.WritableStream;
+    secret.on('error', () => {}); // git ended without asking
+    secret.end(`${t.token}\n`);
+    child.once('error', () => end(false));
+    child.once('close', (code) => end(code === 0));
+  }).finally(() => rmSync(dir, { recursive: true, force: true }));
+}
+
+const commitOf = async (cwd: string, ref: string): Promise<string | null> =>
+  (
+    await git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], cwd, { allowExit: [1, 128] })
+  ).trim() || null;
+const seen = (branch: string) => `refs/ycs/${branch}`;
+const contains = (cwd: string, newer: string, older: string) =>
+  git(['merge-base', '--is-ancestor', older, newer], cwd).then(
+    () => true,
+    () => false,
+  );
+
+/** GitHub's branch as `refs/ycs/…`. False: it is not there. */
+async function fetchBranch(cwd: string, t: PushToken, branch: string): Promise<boolean> {
+  const r = await remote(t, cwd, (url) => [
+    ...['fetch', '--quiet', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head'],
+    ...[url, `+refs/heads/${branch}:${seen(branch)}`],
+  ]);
+  if (r.ok) return true;
+  if (/couldn't find remote ref/i.test(r.text)) return false;
+  throw new ExecutorError('unavailable', 'GitHub did not answer');
+}
+
+/** Whether this folder is the repository that the server means. */
+async function sameRepository(cwd: string, commit: string, t: PushToken): Promise<boolean> {
+  const name = new URL(t.url).pathname.replace(/^\/|\.git$/g, '').toLowerCase();
+  const urls = await git(['config', '--get-regexp', '^remote\\..*\\.url$'], cwd, {
+    allowExit: [1],
+  });
+  const names = urls
+    .toLowerCase()
+    .split('\n')
+    .map((l) => l.trim().replace(/\/$|\.git$/g, ''));
+  if (names.some((n) => n.endsWith(`/${name}`) || n.endsWith(`:${name}`))) return true;
+  // No such address, or an older name of it: then they have to share their history.
+  if (!(await fetchBranch(cwd, t, t.defaultBranch))) return false;
+  const base = await git(['merge-base', commit, seen(t.defaultBranch)], cwd, { allowExit: [1] });
+  return !!base.trim();
+}
+
+const problemIn = (text: string): PushProblem =>
+  /workflows?[`'"]? (permission|scope)|refusing to allow .*workflow/i.test(text)
+    ? 'workflows'
+    : /\[remote rejected\]|protected branch|hook declined|rule violations|GH\d{3}/i.test(text)
+      ? 'refused'
+      : /authentication failed|returned error: 40[13]/i.test(text)
+        ? 'access'
+        : 'unreachable';
+
+export type Pushed = { pushed: string } | { problem: PushProblem };
+
+/** The commits are only on the computer that made them. */
+export const hasCommit = async (entry: AllowedRepository, commit: string) =>
+  !!(await commitOf(entry.path, commit));
+
+/** Never forced. What others pushed to the branch meanwhile is merged when that goes by itself. */
+export async function pushChat(
+  entry: AllowedRepository,
+  job: PushJob,
+  t: PushToken,
+): Promise<Pushed> {
+  const cwd = entry.path;
+  let commit = job.commit;
+  try {
+    if (!(await sameRepository(cwd, commit, t))) return { problem: 'other_repository' };
+    for (let i = 0; i < 3; i++) {
+      const r = await remote(t, cwd, (url) => [
+        ...['push', '--porcelain', '--no-verify', '--no-recurse-submodules'],
+        ...[url, `${commit}:refs/heads/${t.branch}`],
+      ]);
+      if (r.ok) {
+        if (commit !== job.commit) await moveTo(entry, job, commit);
+        return { pushed: commit };
+      }
+      if (!/non-fast-forward|fetch first/i.test(r.text)) return { problem: problemIn(r.text) };
+      if (!(await fetchBranch(cwd, t, t.branch))) continue;
+      const theirs = (await commitOf(cwd, seen(t.branch)))!;
+      if (await contains(cwd, theirs, commit)) {
+        await moveTo(entry, job, theirs);
+        return { pushed: theirs };
+      }
+      const tree = await git(['merge-tree', '--write-tree', commit, theirs], cwd).catch(() => null);
+      if (!tree) return { problem: 'conflict' };
+      commit = (
+        await git(
+          [
+            ...['commit-tree', tree.trim().split('\n')[0]!, '-p', commit, '-p', theirs],
+            ...['-m', 'Merge what others pushed to this branch'],
+          ],
+          cwd,
+        )
+      ).trim();
+    }
+    return { problem: 'unreachable' };
+  } catch (e) {
+    if (e instanceof ExecutorError && e.kind === 'forbidden') throw e;
+    return { problem: 'unreachable' };
+  }
+}
+
+/** The next answer goes on from what is on GitHub now. */
+async function moveTo(entry: AllowedRepository, job: PushJob, commit: string): Promise<void> {
+  const ref = `refs/heads/${job.local}`;
+  await git(['update-ref', ref, commit, job.commit], entry.path);
+  // A checkout of it still has the files from before.
+  const list = await git(['worktree', 'list', '--porcelain'], entry.path);
+  for (const w of list.split('\n\n'))
+    if (w.split('\n').includes(`branch ${ref}`))
+      await discardCheckout(entry, /^worktree (.*)$/m.exec(w)![1]!);
+}
+
+/** Get the changes that another computer pushed, as the branch `baseRef`. False: they are gone. */
+export async function fetchBase(
+  entry: AllowedRepository,
+  baseRef: string,
+  t: PushToken,
+): Promise<boolean> {
+  if (!(await fetchBranch(entry.path, t, t.branch))) return false;
+  const tip = (await commitOf(entry.path, seen(t.branch)))!;
+  // Later answers may have added to the branch. An earlier version of the chat leaves them out.
+  const there = await contains(entry.path, tip, t.commit);
+  await git(['branch', '--no-track', baseRef, there ? t.commit : tip], entry.path);
+  return true;
+}

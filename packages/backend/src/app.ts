@@ -55,6 +55,7 @@ import { ZodError } from 'zod';
 import {
   type ApiError,
   ClaimRunRequest,
+  type ClaimRunResponse,
   type ReportUsageResponse,
   API_PREFIX,
   LEASE_HEADER,
@@ -121,6 +122,7 @@ import {
 import { EventBus } from './bus';
 import type { GithubAppConfig } from './config';
 import { type AppModule, type ModuleDeps, isAsync } from './module';
+import { markForPush, nextPush, pushAgain, reportPush, waitsForPush } from './services/pushes';
 import { identityModule } from './identity/routes';
 import { dashboardSession, principalOfSession } from './identity/session';
 import { type GithubSetup, setupModule, storedGithubApp } from './identity/setup';
@@ -753,6 +755,7 @@ export function createApp(opts: AppOptions) {
   route('GET', '/chats/:chatId/thinking/:runId', ({ params }) =>
     getThinking(ctx, params.chatId!, params.runId!),
   );
+  route('POST', '/chats/:chatId/push', ({ params, body }) => pushAgain(ctx, params.chatId!, body));
   route('POST', '/chats/:chatId/stop', ({ params, body }) => stopChat(ctx, params.chatId!, body));
   // --- what every AI of a person, and every chat of a project, knows (1.15.0)
   route('GET', '/people/:personId/memory', ({ params }) => personMemory(ctx, params.personId!));
@@ -843,14 +846,15 @@ export function createApp(opts: AppOptions) {
           'SELECT agent_id, status FROM runs WHERE id = ?',
           e.entityId,
         );
-        if (run?.agent_id === agentId && run.status === 'queued') done(true);
+        if (run?.agent_id !== agentId) return;
+        if (run.status === 'queued' || waitsForPush(ctx, e.entityId)) done(true);
       });
       res.once('close', gone);
     });
   const claimNow = (body: unknown) => {
     runsAllowed();
     const ended: string[] = [];
-    let claimed = claimRun(ctx, body, ended);
+    let claimed: ClaimRunResponse = claimRun(ctx, body, ended);
     // (1.16.0) Nothing for it: perhaps a chat of the same person waits for another AI.
     if (!claimed.run)
       optionally('waiting chats', () => {
@@ -874,7 +878,9 @@ export function createApp(opts: AppOptions) {
         } catch (e) {
           console.warn(`[ycs] ${name}: ${(e as Error).message}`);
         }
-    return claimed;
+    const { as, can } = ClaimRunRequest.parse(body);
+    const push = can?.includes('push') ? nextPush(ctx, as.id) : null;
+    return push ? { ...claimed, push } : claimed;
   };
   /** (1.16.0) The worker has a run the moment there is one, instead of asking again and again. */
   route('POST', '/runs/claim', async ({ body, raw, res }) => {
@@ -883,12 +889,17 @@ export function createApp(opts: AppOptions) {
     for (;;) {
       const claimed = claimNow(body);
       const left = until - Date.now();
-      if (claimed.run || left <= 0 || !res.once) return claimed;
+      if (claimed.run || claimed.push || left <= 0 || !res.once) return claimed;
       if (!(await runFor(as.id, Math.min(left, CLAIM_AGAIN_MS), res))) return { run: null };
       // Its credential may have been taken back meanwhile.
       if (authRequired) authenticateRequest(raw);
     }
   });
+  route(
+    'POST',
+    '/runs/:runId/pushed',
+    ({ params, body }) => (runsAllowed(), reportPush(ctx, params.runId!, body)),
+  );
   route('GET', '/runs/:runId', ({ params }) => getRun(ctx, params.runId!));
   route(
     'POST',
@@ -924,6 +935,8 @@ export function createApp(opts: AppOptions) {
   route('POST', '/runs/:runId/complete', ({ params, body }) => {
     runsAllowed();
     const run = completeRun(ctx, params.runId!, body);
+    // (1.16.0) A chat's changes go to its branch on GitHub.
+    optionally('push', () => markForPush(ctx, getRunRecord(ctx, run.id)));
     // (1.8.0) The loop's next step; a step that cannot be requested leaves the run as it is.
     optionally('autonomy', () => {
       afterImplementRun(ctx, getRunRecord(ctx, run.id));

@@ -69,8 +69,9 @@ Stated plainly so nobody mistakes intent for capability.
   the provider refuses.
 - In a chat with a repository every answer starts a new program (about 0.3 s for Claude, 1 s for Codex); in
   other chats it stays for the next message.
-- Changes stay on a branch on the computer that made them. There is no "Create PR" yet, and an AI on
-  another computer cannot start from that branch: the chat says so.
+- Only projects connected on GitHub have a branch there and "Create PR". Elsewhere the changes stay on the
+  computer that made them, and an AI on another one cannot go on from them: the chat says so.
+- Files that Git LFS keeps are not uploaded with a push. Tried with a stand-in for GitHub, not the real one.
 - (1.13.0) An AI can tell a teammate's AI something with its answer. The other one reads it with its
   person's next message, not at once: starting it by itself would spend that person's plan.
 

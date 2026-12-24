@@ -93,7 +93,13 @@ function eraseWork(ctx: Ctx, c: Chat, runs: Run[]): void {
       `run-${r.id}-team-%`,
     );
   }
-  for (const table of ['chat_thinking', 'chat_texts', 'chat_messages'])
+  for (const table of [
+    'chat_thinking',
+    'chat_texts',
+    'chat_messages',
+    'run_pushes',
+    'chat_branches',
+  ])
     db.run(`DELETE FROM ${table} WHERE chat_id = ?`, c.id);
   db.run('DELETE FROM chats WHERE id = ?', c.id);
   const task = c.taskId;

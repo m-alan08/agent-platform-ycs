@@ -1,0 +1,292 @@
+/**
+ * (1.16.0) The changes of a chat on GitHub. An answer's changes wait here until the worker that has
+ * them pushes them to the chat's own branch; the server never sees the code and never pushes.
+ */
+import type { ChatBranch, ChatPullRequest, PushJob, PushProblem, Run } from '@ycs/protocol';
+import { PushChatRequest, ReportPushRequest } from '@ycs/protocol';
+import { type Ctx, assertActor, conflict, iso, notFound } from '@ycs/storage';
+import { ownChat } from './chats';
+
+interface PushRow {
+  run_id: string;
+  chat_id: string;
+  agent_id: string;
+  repository: string;
+  local: string;
+  commit_id: string;
+  branch: string;
+  /** `replaced`: a later answer's changes contain these. */
+  state: ChatBranch['state'] | 'replaced';
+  problem: PushProblem | null;
+  tries: number;
+  handed_at: string | null;
+}
+interface BranchRow {
+  chat_id: string;
+  name: string;
+  public_ok: number;
+  pull_request: string | null;
+}
+/** With the commit it was opened or last seen for. */
+type SavedPullRequest = ChatPullRequest & { commit: string };
+
+/** A worker that was given a push and said nothing gets it again after this long, this often. */
+const AGAIN_MS = 60_000;
+const TRIES = 5;
+
+const rowOf = (ctx: Ctx, runId: string) =>
+  ctx.db.get<PushRow>('SELECT * FROM run_pushes WHERE run_id = ?', runId);
+const branchOf = (ctx: Ctx, chatId: string, name: string) =>
+  ctx.db.get<BranchRow>(
+    'SELECT * FROM chat_branches WHERE chat_id = ? AND name = ?',
+    chatId,
+    name,
+  )!;
+
+/** An answer ended, or was cut off, with changes in a repository that is on GitHub. */
+export function markForPush(ctx: Ctx, run: Run): void {
+  const ws = run.status === 'succeeded' ? run.result?.workspace : run.checkpoint?.workspace;
+  if (!run.chatId || !run.workspace || !ws?.branch || !ws.commit || ws.commit === ws.baseCommit)
+    return;
+  if (run.status === 'queued') return; // it goes on by itself
+  const known = rowOf(ctx, run.id);
+  if (known?.commit_id === ws.commit) return;
+  if (
+    !ctx.db.get(
+      'SELECT 1 AS x FROM projects WHERE id = ? AND github_repo_id IS NOT NULL',
+      run.projectId,
+    )
+  )
+    return;
+  const before =
+    known ??
+    (run.workspace.baseRef && !ws.startedOver
+      ? ctx.db.get<PushRow>(
+          'SELECT * FROM run_pushes WHERE chat_id = ? AND local = ?',
+          run.chatId,
+          run.workspace.baseRef,
+        )
+      : undefined);
+  // Another version of the chat leaves out what the first one did, so it has a branch of its own.
+  const { n } = ctx.db.get<{ n: number }>(
+    'SELECT COUNT(*) AS n FROM chat_branches WHERE chat_id = ?',
+    run.chatId,
+  )!;
+  const branch = before?.branch ?? `agentycs/${run.chatId.toLowerCase()}${n ? `-${n + 1}` : ''}`;
+  ctx.db.run(
+    'INSERT INTO chat_branches (chat_id, name) VALUES (?, ?) ON CONFLICT DO NOTHING',
+    run.chatId,
+    branch,
+  );
+  ctx.db.run(
+    "UPDATE run_pushes SET state = 'replaced' WHERE chat_id = ? AND branch = ? AND state <> 'pushed'",
+    run.chatId,
+    branch,
+  );
+  ctx.db.run(
+    `INSERT INTO run_pushes (run_id, chat_id, agent_id, repository, local, commit_id, branch, state)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'waiting')
+     ON CONFLICT (run_id) DO UPDATE SET commit_id = excluded.commit_id, state = 'waiting',
+       problem = NULL, tries = 0, handed_at = NULL`,
+    run.id,
+    run.chatId,
+    run.agent.id,
+    run.workspace.repository,
+    ws.branch,
+    ws.commit,
+    branch,
+  );
+}
+
+/** What this agent's worker is to push next, if anything. */
+export function nextPush(ctx: Ctx, agentId: string): PushJob | null {
+  const waiting = ctx.db.all<PushRow>(
+    "SELECT * FROM run_pushes WHERE agent_id = ? AND state = 'waiting' ORDER BY rowid",
+    agentId,
+  );
+  if (!waiting.length) return null;
+  const before = new Date(ctx.now().getTime() - AGAIN_MS).toISOString();
+  const r = waiting.find((x) => !x.handed_at || x.handed_at < before);
+  if (!r) return null;
+  if (r.tries >= TRIES) {
+    settle(ctx, r, 'failed', 'unreachable');
+    return null;
+  }
+  ctx.db.run(
+    'UPDATE run_pushes SET tries = tries + 1, handed_at = ? WHERE run_id = ?',
+    iso(ctx),
+    r.run_id,
+  );
+  return {
+    runId: r.run_id,
+    chatId: r.chat_id,
+    repository: r.repository,
+    commit: r.commit_id,
+    local: r.local,
+  };
+}
+
+export const waitsForPush = (ctx: Ctx, runId: string) => rowOf(ctx, runId)?.state === 'waiting';
+
+function settle(
+  ctx: Ctx,
+  r: PushRow,
+  state: PushRow['state'],
+  problem: PushProblem | null = null,
+  commit = r.commit_id,
+) {
+  ctx.db.run(
+    'UPDATE run_pushes SET state = ?, problem = ?, commit_id = ? WHERE run_id = ?',
+    state,
+    problem,
+    commit,
+    r.run_id,
+  );
+  told(ctx, r.chat_id);
+}
+
+/** Whoever looks at the chat sees it. */
+function told(ctx: Ctx, chatId: string) {
+  const c = ctx.db.get<{ project_id: string; task_id: string }>(
+    'SELECT project_id, task_id FROM chats WHERE id = ?',
+    chatId,
+  );
+  if (c) ctx.emit('task.updated', c.project_id, c.task_id);
+}
+
+/** A push that waits for this agent. Anything else is refused: no token without one. */
+export function pushRow(ctx: Ctx, runId: string, agentId: string) {
+  const r = rowOf(ctx, runId);
+  if (!r || r.agent_id !== agentId) throw notFound('push', runId);
+  if (r.state !== 'waiting') throw conflict('nothing waits to be pushed');
+  return { ...r, publicOk: publicOk(ctx, r.chat_id) };
+}
+const publicOk = (ctx: Ctx, chatId: string) =>
+  !!ctx.db.get('SELECT 1 AS x FROM chat_branches WHERE chat_id = ? AND public_ok = 1', chatId);
+
+export function pushFailed(ctx: Ctx, runId: string, problem: PushProblem | 'ask'): void {
+  ctx.db.tx(() => {
+    const r = rowOf(ctx, runId);
+    if (r?.state !== 'waiting') return;
+    if (problem === 'ask') settle(ctx, r, 'ask');
+    else settle(ctx, r, 'failed', problem);
+  });
+}
+
+/** The branch and commit that a run goes on from, for a computer that does not have it. */
+export function baseOnGithub(ctx: Ctx, run: Run): { branch: string; commit: string } {
+  const base = ctx.db.get<PushRow>(
+    'SELECT * FROM run_pushes WHERE chat_id = ? AND local = ?',
+    run.chatId ?? '',
+    run.workspace?.baseRef ?? '',
+  );
+  const newest =
+    base &&
+    ctx.db.get<PushRow>(
+      `SELECT * FROM run_pushes WHERE chat_id = ? AND branch = ? AND state <> 'replaced'
+       ORDER BY rowid DESC LIMIT 1`,
+      base.chat_id,
+      base.branch,
+    );
+  if (newest?.state === 'waiting') throw conflict('push_waiting: ask again in a moment');
+  if (!base || (base.state !== 'pushed' && newest?.state !== 'pushed'))
+    throw notFound('branch on GitHub of', run.workspace?.baseRef ?? run.id);
+  return { branch: base.branch, commit: base.commit_id };
+}
+
+/** What became of a push, as its worker saw it. */
+export function reportPush(ctx: Ctx, runId: string, input: unknown): { ok: true } {
+  const req = ReportPushRequest.parse(input);
+  return ctx.db.tx(() => {
+    assertActor(ctx, req.as);
+    const r = pushRow(ctx, runId, req.as.id);
+    if (req.pushed) settle(ctx, r, 'pushed', null, req.pushed);
+    else settle(ctx, r, 'failed', req.problem ?? 'unreachable');
+    return { ok: true };
+  });
+}
+
+/** "Try again", or the person agreed that everyone can see it. */
+export function pushAgain(ctx: Ctx, chatId: string, input: unknown): { ok: true } {
+  const req = PushChatRequest.parse(input);
+  return ctx.db.tx(() => {
+    assertActor(ctx, req.as);
+    const c = ownChat(ctx, chatId, req.as);
+    if (req.everyone)
+      ctx.db.run('UPDATE chat_branches SET public_ok = 1 WHERE chat_id = ?', chatId);
+    const rows = ctx.db.all<PushRow>(
+      `SELECT * FROM run_pushes WHERE chat_id = ? AND state IN ('failed', 'ask')`,
+      chatId,
+    );
+    for (const r of rows) {
+      ctx.db.run(
+        "UPDATE run_pushes SET state = 'waiting', problem = NULL, tries = 0, handed_at = NULL WHERE run_id = ?",
+        r.run_id,
+      );
+      ctx.emit('run.updated', c.projectId, r.run_id); // its worker may be holding a request for work
+    }
+    told(ctx, chatId);
+    return { ok: true };
+  });
+}
+
+/** The newest push among these answers. */
+function newestPush(ctx: Ctx, runs: Run[]): PushRow | undefined {
+  for (const r of runs.toReversed()) {
+    const row = rowOf(ctx, r.id);
+    if (row) return row;
+  }
+  return undefined;
+}
+
+const savedPullRequest = (ctx: Ctx, r: PushRow) => {
+  const saved = branchOf(ctx, r.chat_id, r.branch).pull_request;
+  return saved ? (JSON.parse(saved) as SavedPullRequest) : undefined;
+};
+
+/** How the changes of one version of a chat stand on GitHub. */
+export function branchOfVersion(ctx: Ctx, runs: Run[]): ChatBranch | undefined {
+  const r = newestPush(ctx, runs);
+  if (!r) return undefined;
+  const pr = savedPullRequest(ctx, r);
+  return {
+    name: r.branch,
+    state: r.state === 'replaced' ? 'waiting' : r.state,
+    ...(r.problem ? { problem: r.problem } : {}),
+    ...(pr ? { pullRequest: { number: pr.number, url: pr.url, state: pr.state } } : {}),
+    canOpen: r.state === 'pushed' && (!pr || (pr.state !== 'open' && pr.commit !== r.commit_id)),
+  };
+}
+
+/** For a pull request: the branch of the newest version, once it is on GitHub. */
+export function branchToOpen(ctx: Ctx, runs: Run[]) {
+  const r = newestPush(ctx, runs);
+  if (!r) throw conflict('This chat has no changes.');
+  return {
+    chatId: r.chat_id,
+    name: r.branch,
+    commit: r.commit_id,
+    pushed: r.state === 'pushed',
+    saved: savedPullRequest(ctx, r),
+  };
+}
+
+export function savePullRequest(
+  ctx: Ctx,
+  chatId: string,
+  name: string,
+  pr: ChatPullRequest,
+  commit: string,
+): void {
+  const next = JSON.stringify({ ...pr, commit } satisfies SavedPullRequest);
+  ctx.db.tx(() => {
+    if (branchOf(ctx, chatId, name)?.pull_request === next) return;
+    ctx.db.run(
+      'UPDATE chat_branches SET pull_request = ? WHERE chat_id = ? AND name = ?',
+      next,
+      chatId,
+      name,
+    );
+    told(ctx, chatId);
+  });
+}

@@ -1,8 +1,10 @@
 /**
  * A GitHub to test against: the sign-in pages and the few REST endpoints the platform uses, with
  * the documented shapes, paging and refusals (REST 2026-03-10). People, repositories and
- * permissions can be changed at any time. Nothing here reaches the network.
+ * permissions can be changed at any time. A repository with a folder of its own (`serve`) also speaks
+ * git, by git's own server. Nothing here reaches the network.
  */
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes, verify } from 'node:crypto';
 import { type IncomingMessage, type ServerResponse, createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -23,9 +25,23 @@ export interface FakeRepo {
   installed: boolean;
   /** Account id → role. */
   people: Map<number, FakeRole>;
+  defaultBranch: string;
+  /** The bare repository that git pushes to. */
+  dir?: string;
+  pulls: FakePull[];
+}
+export interface FakePull {
+  number: number;
+  title: string;
+  body: string;
+  head: string;
+  base: string;
+  state: 'open' | 'merged' | 'closed';
 }
 interface Installation {
   id: number;
+  /** What its owner agreed to. */
+  rights: Record<string, string>;
   account: FakeAccount;
   suspended: boolean;
 }
@@ -77,7 +93,10 @@ export class FakeGithub {
   >();
   private readonly manifestCodes = new Set<string>();
   private readonly userTokens = new Map<string, FakeAccount>();
-  private readonly appTokens = new Map<string, { installation: Installation; repos: number[] }>();
+  private readonly appTokens = new Map<
+    string,
+    { installation: Installation; repos: number[]; rights: Record<string, string> }
+  >();
   private readonly server = createServer((req, res) => void this.answer(req, res));
 
   async start(): Promise<this> {
@@ -130,6 +149,8 @@ export class FakeGithub {
       private: o.private ?? true,
       installed: o.installed ?? true,
       people: new Map(),
+      defaultBranch: 'main',
+      pulls: [],
     };
     for (const [login, role] of Object.entries(people)) this.allow(repo, login, role);
     this.repos.push(repo);
@@ -155,12 +176,25 @@ export class FakeGithub {
   }
   install(account: FakeAccount): Installation {
     let i = this.installations.find((x) => x.account === account);
-    if (!i) this.installations.push((i = { id: this.nextId++, account, suspended: false }));
+    if (!i)
+      this.installations.push(
+        (i = {
+          ...{ id: this.nextId++, account, suspended: false },
+          rights: { metadata: 'read', contents: 'write', pull_requests: 'write' },
+        }),
+      );
     return i;
   }
   uninstall(login: string) {
     const at = this.installations.findIndex((x) => x.account.login === login);
     if (at >= 0) this.installations.splice(at, 1);
+  }
+
+  /** Let git push to and fetch from this repository, which is kept in `dir`. */
+  serve(repo: FakeRepo, dir: string) {
+    execFileSync('git', ['init', '-q', '--bare', '-b', repo.defaultBranch, dir]);
+    execFileSync('git', ['config', 'http.receivepack', 'true'], { cwd: dir });
+    repo.dir = dir;
   }
 
   // --- HTTP
@@ -179,7 +213,115 @@ export class FakeGithub {
     full_name: this.fullName(r),
     private: r.private,
     owner: { id: r.owner.id, login: r.owner.login },
+    default_branch: r.defaultBranch,
   });
+
+  private headOf = (r: FakeRepo, branch: string): string | null => {
+    try {
+      const ref = `refs/heads/${branch}`;
+      return execFileSync('git', ['rev-parse', '--verify', '-q', ref], { cwd: r.dir })
+        .toString()
+        .trim();
+    } catch {
+      return null;
+    }
+  };
+  private pullJson = (r: FakeRepo, p: FakePull) => ({
+    number: p.number,
+    html_url: `${this.origin}/${this.fullName(r)}/pull/${p.number}`,
+    state: p.state === 'open' ? 'open' : 'closed',
+    merged_at: p.state === 'merged' ? new Date().toISOString() : null,
+    head: { ref: p.head, sha: this.headOf(r, p.head) ?? '0'.repeat(40) },
+  });
+
+  /** `git-http-backend`, for whoever has a token with the right to do that. */
+  private git(req: IncomingMessage, res: ServerResponse, url: URL, repo: FakeRepo, sent: Buffer) {
+    const [, password] = Buffer.from(
+      req.headers.authorization?.slice('Basic '.length) ?? '',
+      'base64',
+    )
+      .toString()
+      .split(':');
+    const token = this.appTokens.get(password ?? '');
+    const push = /receive-pack/.test(url.href);
+    const right = token?.repos.includes(repo.id) && token.rights.contents;
+    if (!right || (push && right !== 'write'))
+      return void res.writeHead(token ? 403 : 401, { 'WWW-Authenticate': 'Basic' }).end();
+    const cgi = spawn('git', ['http-backend'], {
+      env: {
+        PATH: process.env.PATH,
+        GIT_PROJECT_ROOT: repo.dir,
+        GIT_HTTP_EXPORT_ALL: '1',
+        PATH_INFO: url.pathname.slice(`/${this.fullName(repo)}.git`.length),
+        QUERY_STRING: url.search.slice(1),
+        REQUEST_METHOD: req.method,
+        CONTENT_TYPE: req.headers['content-type'] ?? '',
+        CONTENT_LENGTH: String(sent.length),
+        HTTP_CONTENT_ENCODING: req.headers['content-encoding'] ?? '',
+        GIT_PROTOCOL: String(req.headers['git-protocol'] ?? ''),
+        REMOTE_USER: 'app',
+      },
+    });
+    const out: Buffer[] = [];
+    cgi.stdout.on('data', (b: Buffer) => out.push(b));
+    cgi.once('close', () => {
+      const all = Buffer.concat(out);
+      const end = all.indexOf('\r\n\r\n');
+      const headers = Object.fromEntries(
+        all
+          .subarray(0, end)
+          .toString()
+          .split('\r\n')
+          .map((l) => l.split(/: (.*)/s).slice(0, 2) as [string, string]),
+      );
+      res.writeHead(Number.parseInt(headers.Status ?? '200', 10), headers);
+      res.end(all.subarray(end + 4));
+    });
+    cgi.stdin.on('error', () => {}); // it may answer without reading
+    cgi.stdin.end(sent);
+  }
+
+  private pulls(
+    what: string,
+    repo: FakeRepo,
+    url: URL,
+    body: Record<string, unknown>,
+    rights: Record<string, string>,
+  ) {
+    const [method, rest] = [what.split(' ')[0], /\/pulls\/?(\d*)$/.exec(url.pathname)![1]];
+    if (!rights.pull_requests || (method === 'POST' && rights.pull_requests !== 'write'))
+      return { status: 403, body: { message: 'Resource not accessible by integration' } };
+    if (rest) {
+      const p = repo.pulls.find((x) => x.number === Number(rest));
+      return p ? { status: 200, body: this.pullJson(repo, p) } : { status: 404, body: {} };
+    }
+    if (method === 'GET') {
+      const head = url.searchParams.get('head')?.split(':')[1];
+      const open = repo.pulls.filter((p) => p.state === 'open' && p.head === head);
+      return { status: 200, body: open.map((p) => this.pullJson(repo, p)) };
+    }
+    const { title, head, base } = body as unknown as FakePull;
+    const count = () =>
+      Number(
+        execFileSync('git', ['rev-list', '--count', `${base}..${head}`], {
+          cwd: repo.dir,
+        }).toString(),
+      );
+    if (
+      repo.pulls.some((p) => p.state === 'open' && p.head === head) ||
+      !this.headOf(repo, head) ||
+      !count()
+    )
+      return { status: 422, body: { message: 'Validation Failed' } };
+    const p = {
+      ...{ title, head, base },
+      body: String(body.body),
+      number: this.nextId++,
+      state: 'open' as const,
+    };
+    repo.pulls.push(p);
+    return { status: 201, body: this.pullJson(repo, p) };
+  }
 
   private async answer(req: IncomingMessage, res: ServerResponse) {
     const url = new URL(req.url ?? '/', this.origin);
@@ -194,6 +336,10 @@ export class FakeGithub {
       res.end(JSON.stringify(body));
     };
     if (failure) return send(failure, { message: 'made to fail' });
+    const served = this.repos.find(
+      (r) => r.dir && url.pathname.startsWith(`/${this.fullName(r)}.git/`),
+    );
+    if (served) return this.git(req, res, url, served, Buffer.concat(chunks));
     const refuse = (status: number, message: string) => send(status, { message });
     if (/^POST (\/organizations\/[^/]+)?\/settings\/apps\/new$/.test(what))
       return this.register(res, url, new URLSearchParams(Buffer.concat(chunks).toString()));
@@ -257,8 +403,13 @@ export class FakeGithub {
       const wanted = (body.repository_ids as number[] | undefined) ?? may;
       if (!wanted.every((id) => may.includes(id)))
         return refuse(422, 'There is at least one repository that does not exist');
+      const rights =
+        (body.permissions as Record<string, string> | undefined) ?? installation.rights;
+      for (const [k, v] of Object.entries(rights))
+        if (installation.rights[k] !== v && installation.rights[k] !== 'write')
+          return refuse(422, 'The permissions requested are not granted to this installation.');
       const token = this.secret('ghs');
-      this.appTokens.set(token, { installation, repos: wanted });
+      this.appTokens.set(token, { installation, repos: wanted, rights });
       return send(201, { token, expires_at: new Date(Date.now() + 3_600_000).toISOString() });
     }
 
@@ -299,6 +450,12 @@ export class FakeGithub {
     const may = this.visible(token.installation).filter((r) => token.repos.includes(r.id));
     if (path === '/installation/repositories')
       return page(may, (x) => ({ total_count: may.length, repositories: x.map(this.repoJson) }));
+    const pulled = /^\/repos\/([^/]+\/[^/]+)\/pulls(?:\/\d+)?$/.exec(path);
+    const of = pulled && may.find((r) => this.fullName(r) === decodeURIComponent(pulled[1]!));
+    if (of) {
+      const r = this.pulls(what, of, url, body, token.rights);
+      return send(r.status, r.body);
+    }
     const at = /^\/repos\/([^/]+\/[^/]+)\/collaborators(?:\/([^/]+)\/permission)?$/.exec(path);
     const repo = at && may.find((r) => this.fullName(r) === decodeURIComponent(at[1]!));
     if (!repo) return refuse(404, 'Not Found');

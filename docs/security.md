@@ -104,7 +104,10 @@ outside explicitly created projects.
 - **Chats (1.12.0):** only the person who started one can write in it or stop it, and only their own AIs
   answer: nobody spends another person's subscription. Credentials in a message are refused. A run for a
   chat may change any file of the chosen repository except agent configuration, on its own branch, on the
-  person's computer; nothing is pushed or merged. Answers are shown as text, never as HTML or links.
+  person's computer. In a project connected on GitHub the worker pushes that branch, never to the default
+  branch and never by force; nothing is merged. The token for it reaches one repository for at most an
+  hour, and only git's own question for a password: it is in no file, address, log or environment, and the
+  AI never has it. Before the first push to a public repository the person is asked. Answers are shown as text, never as HTML or links.
 - **Untrusted answers (1.14.0):** HTML in an answer stays text. Links open `http`, `https` and `mailto`
   only and show their real host when the text names another. Pictures are never fetched, and diagrams are
   drawn in a frame without scripts. The dashboard's Content-Security-Policy blocks pictures, styles and

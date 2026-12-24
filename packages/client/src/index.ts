@@ -22,6 +22,11 @@ import type {
   StopChatRequest,
   ClaimRunRequest,
   ClaimRunResponse,
+  OpenPullRequestRequest,
+  PushChatRequest,
+  PushToken,
+  PushTokenRequest,
+  ReportPushRequest,
   CompleteRunRequest,
   CreateRunRequest,
   Run,
@@ -539,6 +544,19 @@ export class YcsClient {
     this.request<RunHeartbeatResponse>('POST', `/runs/${enc(runId)}/heartbeat`, body);
   completeRun = (runId: string, body: CompleteRunRequest) =>
     this.request<Run>('POST', `/runs/${enc(runId)}/complete`, body);
+  /** (1.16.0) For a worker: the chat's branch on GitHub. */
+  pushToken = (runId: string, body: PushTokenRequest) =>
+    this.request<PushToken>('POST', `/runs/${enc(runId)}/push-token`, body);
+  reportPush = (runId: string, body: ReportPushRequest) =>
+    this.request<{ ok: true }>('POST', `/runs/${enc(runId)}/pushed`, body);
+  /** (1.16.0) Push the chat's changes again, or for the first time to where everyone sees them. */
+  pushChat = (chatId: string, body: PushChatRequest) =>
+    this.request<{ ok: true }>('POST', `/chats/${enc(chatId)}/push`, body);
+  openPullRequest = (chatId: string, body: OpenPullRequestRequest) =>
+    this.request<{ ok: true }>('POST', `/chats/${enc(chatId)}/pull-request`, body);
+  /** Has the server ask GitHub; what changed comes with the chat. */
+  refreshPullRequest = (chatId: string) =>
+    this.request<{ ok: true }>('GET', `/chats/${enc(chatId)}/pull-request`);
   setRunPolicy = (agentId: string, body: SetRunPolicyRequest) =>
     this.request<RunPolicy>('POST', `/agents/${enc(agentId)}/run-policy`, body);
   /** (1.8.0) The owner's standing permission for the implement → review → fix loop. */
