@@ -71,7 +71,7 @@ class Admin extends Browser {
       redirect: 'manual',
       body: new URLSearchParams({ manifest: this.manifest, ...fields }),
     });
-    return made.headers.get('location')!;
+    return /href="([^"]+)"/.exec(await made.text())![1]!.replaceAll('&amp;', '&');
   }
 }
 const connected = async () =>

@@ -1,30 +1,54 @@
-import { YcsClient } from '@ycs/client';
-import { loadConnection } from './api';
+import { useRouter } from 'next/navigation';
+import { useEffect, useRef, useState } from 'react';
+import { api, loadConnection, preferCookie, rememberServer } from './api';
+import { useIdentity } from './identity';
 
 /**
- * Sign-in with GitHub happens on the server's own pages. The browser comes back to /connect with a
- * one-time code in the fragment, which browsers never send to a server.
+ * Sign-in with GitHub happens on the server's own pages, which leave a cookie that no script can
+ * read. The browser comes back to a new chat, or to the page it left.
  */
-const PENDING = 'ycs.signin';
+const BACK = 'ycs.back';
 
-export function startSignIn(url: string) {
-  const { apiUrl } = loadConnection();
-  // Remembered, so that a code is accepted only in the tab that asked for it: otherwise a link
-  // from someone else could sign this browser in to their account.
-  sessionStorage.setItem(PENDING, apiUrl);
-  window.location.assign(url);
+export function startSignIn(url: string, back?: string) {
+  if (back) sessionStorage.setItem(BACK, back);
+  else sessionStorage.removeItem(BACK);
+  const to = new URL(url);
+  // The cookie belongs to this name, which can differ from the one used so far (localhost, 127.0.0.1).
+  if (!loadConnection().token) rememberServer(new URL('/v1', to).href);
+  to.searchParams.set('return', '/');
+  window.location.assign(to);
 }
 
-/** Takes the code out of the address bar. Null: this is not a return from sign-in. */
-export function takeSignInCode(): { code: string; apiUrl: string | null } | null {
-  const code = new URLSearchParams(window.location.hash.slice(1)).get('code');
-  if (!code) return null;
-  history.replaceState(null, '', window.location.pathname);
-  const apiUrl = sessionStorage.getItem(PENDING);
-  sessionStorage.removeItem(PENDING);
-  return { code, apiUrl };
+export async function signOut() {
+  await api.signOut();
+  sessionStorage.clear(); // what was being written is theirs
+  window.location.assign('/');
 }
 
-/** A client that acts with a given token, or with none: not the one the dashboard is using. */
-export const clientFor = (apiUrl: string, token?: string) =>
-  new YcsClient({ baseUrl: apiUrl, ...(token ? { token } : {}) });
+/** Once per page load. True when the browser comes from signing in. */
+export function useArrival(): boolean {
+  const { signInUrl, reloadSession } = useIdentity();
+  const router = useRouter();
+  const [arrived, setArrived] = useState(false);
+  const [installed, setInstalled] = useState(false);
+  const done = useRef(false);
+  useEffect(() => {
+    if (done.current) return;
+    done.current = true;
+    const signedIn = window.location.hash === '#signed-in';
+    // GitHub adds this when it sends somebody back from installing the app.
+    if (new URLSearchParams(window.location.search).has('setup_action')) setInstalled(true);
+    if (signedIn) {
+      setArrived(true);
+      const back = sessionStorage.getItem(BACK);
+      router.replace(back ?? window.location.pathname);
+    }
+    sessionStorage.removeItem(BACK);
+    if (loadConnection().token) void preferCookie(signedIn).then(reloadSession);
+  }, [router, reloadSession]);
+  // Only a new sign-in shows us the repositories that were just added.
+  useEffect(() => {
+    if (installed && signInUrl) startSignIn(signInUrl, '/connect');
+  }, [installed, signInUrl]);
+  return arrived;
+}

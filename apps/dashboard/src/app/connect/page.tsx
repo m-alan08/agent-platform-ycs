@@ -1,29 +1,25 @@
 'use client';
 
-import type { Connection, GithubRepo, SignInResponse } from '@ycs/protocol';
+import type { Connection, GithubRepo } from '@ycs/protocol';
 import { YcsApiError } from '@ycs/client';
 import Link from 'next/link';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useRef, useState } from 'react';
 import { foundersSee, OrganizationSwitcher } from '@/components/organizations';
+import { Centered, Problem } from '@/components/sign-in';
 import { Button, ErrorNote, Fold, List, PageHeader, Section } from '@/components/ui';
-import { api, loadConnection, setConnection } from '@/lib/api';
+import { api, organizationChanged } from '@/lib/api';
 import { APP_NAME, type Guide, guides, isLocalOnly } from '@/lib/apps';
 import { usageNote } from '@/lib/chats';
 import { relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { type Resource, useResource } from '@/lib/live';
-import { clientFor, startSignIn, takeSignInCode } from '@/lib/signin';
+import { startSignIn } from '@/lib/signin';
 
 export default function ConnectPage() {
-  const { session, sessionEnded } = useIdentity();
+  const { session, signInUrl } = useIdentity();
   const health = useResource('health', () => api.health());
-  const signIn = useSignIn();
-  const [expired, setExpired] = useState(false);
   const mcpUrl = health.data?.connect?.mcpUrl;
-  // The address the server knows itself by: the sign-in cookie belongs to that name alone.
-  const signInUrl = mcpUrl ? new URL('/auth/github/start', mcpUrl).href : '';
   const signedIn = session?.auth === 'required' && !!session.developer;
-  const newcomer = !expired && signIn.result?.setupToken ? signIn.result : null;
   return (
     <>
       <PageHeader title="Connect" />
@@ -53,11 +49,7 @@ export default function ConnectPage() {
               </pre>
             </Fold>
           </>
-        ) : signIn.busy ? (
-          <p role="status" className="py-16 text-center text-[13px] text-muted">
-            Signing you in…
-          </p>
-        ) : signedIn ? (
+        ) : signedIn && signInUrl ? (
           <>
             <div className="empty:hidden md:hidden">
               <OrganizationSwitcher />
@@ -65,72 +57,9 @@ export default function ConnectPage() {
             <Ais url={mcpUrl} />
             <Repositories signInUrl={signInUrl} />
           </>
-        ) : newcomer ? (
-          <Repositories
-            setupToken={newcomer.setupToken}
-            signInUrl={signInUrl}
-            onExpired={() => setExpired(true)}
-          />
-        ) : (
-          <Centered title={sessionEnded || expired ? 'Sign in again' : 'Join your team'}>
-            <Button variant="primary" onClick={() => startSignIn(signInUrl)}>
-              Continue with GitHub
-            </Button>
-            <p className="text-xs text-muted">{foundersSee(null)}</p>
-            {signIn.error && <Problem>{signIn.error}</Problem>}
-          </Centered>
-        )}
+        ) : null}
       </div>
     </>
-  );
-}
-
-/** Finishes a sign-in when the browser comes back with a code. */
-function useSignIn() {
-  const [state, setState] = useState<{
-    busy: boolean;
-    error: string | null;
-    result: SignInResponse | null;
-  }>({ busy: false, error: null, result: null });
-  const done = useRef(false);
-  useEffect(() => {
-    if (done.current) return; // effects run twice in development; a code works once
-    done.current = true;
-    const back = takeSignInCode();
-    if (!back) return;
-    const { apiUrl, code } = back;
-    if (!apiUrl)
-      return setState({
-        busy: false,
-        error: 'This sign-in was not started in this tab. Start again.',
-        result: null,
-      });
-    setState({ busy: true, error: null, result: null });
-    clientFor(apiUrl)
-      .exchangeCode({ code })
-      .then(
-        (result) => {
-          if (result.token) setConnection({ apiUrl, token: result.token });
-          else setState({ busy: false, error: null, result });
-        },
-        (e: Error) => setState({ busy: false, error: e.message, result: null }),
-      );
-  }, []);
-  return state;
-}
-
-const Problem = ({ children }: { children: ReactNode }) => (
-  <p role="alert" className="text-xs text-bad">
-    {children}
-  </p>
-);
-
-function Centered({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <div className="flex flex-col items-center gap-4 py-16 text-center">
-      <h2 className="text-[15px] font-semibold">{title}</h2>
-      {children}
-    </div>
   );
 }
 
@@ -309,39 +238,25 @@ function status(link: GithubRepo['link']) {
   return 'Connected';
 }
 
-function Repositories({
-  setupToken,
-  signInUrl,
-  onExpired,
-}: {
-  setupToken?: string;
-  signInUrl: string;
-  /** The setup token ran out: there is nothing to do but sign in again. */
-  onExpired?: () => void;
-}) {
+function Repositories({ signInUrl }: { signInUrl: string }) {
   const { session } = useIdentity();
-  const client = setupToken ? clientFor(loadConnection().apiUrl, setupToken) : api;
-  const list = useResource('github-repos', () => client.githubRepos());
+  const list = useResource('github-repos', () => api.githubRepos());
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState<number | null>(null);
   const [here, setHere] = useState(false);
   const own = session?.role === 'owner' ? session.workspace : null;
   const refused = list.error instanceof YcsApiError ? list.error : null;
-  const expired = refused?.status === 401;
-  useEffect(() => {
-    if (expired) onExpired?.();
-  }, [expired, onExpired]);
 
   const connect = async (r: GithubRepo) => {
     setBusy(true);
     setError(null);
     try {
-      const { token } = await client.connectRepo({
+      const { token } = await api.connectRepo({
         repoId: r.id,
         useCurrentWorkspace: here && !r.founders.length,
       });
-      setConnection({ apiUrl: loadConnection().apiUrl, token });
+      organizationChanged(token);
     } catch (e) {
       setError((e as Error).message);
       setBusy(false);
@@ -357,7 +272,7 @@ function Repositories({
             button="Link"
             onToggle={() =>
               void api.linkGithub().then(
-                ({ url }) => startSignIn(url),
+                ({ url }) => startSignIn(url, '/connect'),
                 (e: Error) => setError(e.message),
               )
             }
@@ -368,8 +283,8 @@ function Repositories({
     );
   const repos = list.data?.repos;
   return (
-    <Section title={setupToken ? 'Connect a repository' : 'Repositories'}>
-      {list.error && !expired && <Problem>{list.error.message}</Problem>}
+    <Section title="Repositories">
+      {list.error && <Problem>{list.error.message}</Problem>}
       {repos && (
         <>
           {repos.length === 0 ? (
@@ -429,7 +344,11 @@ function Repositories({
             <a href={list.data!.installUrl} className="underline" rel="noreferrer">
               Add repositories
             </a>
-            <button type="button" className="underline" onClick={() => startSignIn(signInUrl)}>
+            <button
+              type="button"
+              className="underline"
+              onClick={() => startSignIn(signInUrl, '/connect')}
+            >
               Refresh
             </button>
           </p>

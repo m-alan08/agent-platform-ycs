@@ -1,10 +1,12 @@
 'use client';
 
 import { MAX_CHAT_TEXT } from '@ycs/protocol';
-import { useEffect, useId, useRef, useState } from 'react';
+import { usePathname } from 'next/navigation';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { AddFiles, AttachedFiles, useAttachments } from '@/components/files';
 import { pastedFile } from '@/lib/files';
 import { cx } from '@/lib/format';
+import { useIdentity } from '@/lib/identity';
 
 /** One box, one button. What can be chosen sits inside it. */
 export function Composer({
@@ -33,7 +35,8 @@ export function Composer({
   children?: React.ReactNode;
 }) {
   const id = useId();
-  const [text, setText] = useState('');
+  const [text, setText] = useDraft(me);
+  const { reloadSession } = useIdentity();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const attached = useAttachments(me);
@@ -56,6 +59,7 @@ export function Composer({
       }
     } catch (e) {
       setError((e as Error).message);
+      if ((e as { status?: number }).status === 401) reloadSession();
     }
     setBusy(false);
   };
@@ -135,6 +139,31 @@ export function Composer({
       )}
     </form>
   );
+}
+
+/**
+ * What is being written, per person and page, until it is sent or the tab is closed: signing in again
+ * leaves this page and comes back to it.
+ */
+function useDraft(me: string | undefined) {
+  const key = `ycs.draft:${me}:${usePathname()}`;
+  const [text, setText] = useState('');
+  useEffect(() => {
+    if (me) setText((t) => t || (sessionStorage.getItem(key) ?? ''));
+  }, [me, key]);
+  const write = useCallback(
+    (t: string) => {
+      setText(t);
+      try {
+        if (t) sessionStorage.setItem(key, t);
+        else sessionStorage.removeItem(key);
+      } catch {
+        /* no room: the box still has it */
+      }
+    },
+    [key],
+  );
+  return [text, write] as const;
 }
 
 /** Files can be dropped anywhere in the window. True while some are held over it. */

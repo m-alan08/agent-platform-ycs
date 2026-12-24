@@ -1,0 +1,152 @@
+'use client';
+
+import type { GithubRepo, GithubRepos } from '@ycs/protocol';
+import { YcsApiError } from '@ycs/client';
+import { type ReactNode, useState } from 'react';
+import { api } from '@/lib/api';
+import { useResource } from '@/lib/live';
+import { startSignIn } from '@/lib/signin';
+import { foundersSee } from './organizations';
+import { Button, Select } from './ui';
+
+export const Problem = ({ children }: { children: ReactNode }) => (
+  <p role="alert" className="text-xs text-bad">
+    {children}
+  </p>
+);
+
+export function Centered({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <div className="flex w-full max-w-sm flex-col items-center gap-5 py-16 text-center">
+      <h1 className="text-[22px] font-medium tracking-tight">{title}</h1>
+      {children}
+    </div>
+  );
+}
+
+/** One page with one button, and after it the one step that is still missing. */
+export function SignIn({ url, arrived }: { url: string; arrived: boolean }) {
+  // Answers somebody who is signed in but in no organization yet.
+  const list = useResource('github-repos', () => api.githubRepos());
+  const refused = list.error instanceof YcsApiError && list.error.status === 401;
+  if (list.data && !refused) return <FirstStep list={list.data} url={url} />;
+  if (list.loading) return null;
+  return (
+    <Centered title="Agentycs">
+      <Button variant="primary" onClick={() => startSignIn(url)}>
+        Continue with GitHub
+      </Button>
+      <p className="text-xs text-muted">{foundersSee(null)}</p>
+      {arrived && (
+        <Problem>
+          Your browser did not keep the sign-in. The addresses of this page and of the server have
+          to belong to the same site.
+        </Problem>
+      )}
+    </Centered>
+  );
+}
+
+function FirstStep({ list, url }: { list: GithubRepos; url: string }) {
+  const { repos, installUrl, missing } = list;
+  const own = repos.filter((r) => r.admin && !r.connected);
+  const again = () => startSignIn(url);
+  const install = () => window.location.assign(installUrl);
+  if (own.length) return <ConnectRepository repos={own} installUrl={installUrl} />;
+  const joinable = repos.find((r) => r.connected);
+  if (joinable)
+    return (
+      <Step
+        title="Join your team"
+        text={`${joinable.fullName} is on Agentycs. ${foundersSee(joinable.founders)}`}
+        button="Join"
+        onClick={again}
+      />
+    );
+  if (repos[0])
+    return (
+      <Step
+        title="Almost there"
+        text={`Ask an admin of ${repos[0].fullName} to connect it.`}
+        button="Check again"
+        onClick={again}
+      />
+    );
+  return missing === 'push' ? (
+    <Step
+      title="Almost there"
+      text="You need push access to a repository. Ask your team for it."
+      button="Check again"
+      onClick={again}
+    />
+  ) : (
+    <Step
+      title="Choose your repositories"
+      text="Agentycs sees only the repositories you pick on GitHub."
+      button="Continue on GitHub"
+      onClick={install}
+    />
+  );
+}
+
+function Step(p: { title: string; text: string; button: string; onClick: () => void }) {
+  return (
+    <Centered title={p.title}>
+      <p className="max-w-full text-[13px] break-words text-muted">{p.text}</p>
+      <Button variant="primary" onClick={p.onClick}>
+        {p.button}
+      </Button>
+    </Centered>
+  );
+}
+
+function ConnectRepository({ repos, installUrl }: { repos: GithubRepo[]; installUrl: string }) {
+  const [id, setId] = useState(repos[0]!.id);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const repo = repos.find((r) => r.id === id) ?? repos[0]!;
+  return (
+    <Centered title="Connect a repository">
+      {repos.length > 1 ? (
+        <Select
+          aria-label="Repository"
+          value={repo.id}
+          disabled={busy}
+          onChange={(e) => setId(Number(e.target.value))}
+        >
+          {repos.map((r) => (
+            <option key={r.id} value={r.id}>
+              {r.fullName}
+            </option>
+          ))}
+        </Select>
+      ) : (
+        <p className="max-w-full font-medium break-words">{repo.fullName}</p>
+      )}
+      <p className="text-[13px] text-muted">
+        Everyone who can push joins. {foundersSee(repo.founders.length ? repo.founders : ['You'])}
+      </p>
+      <Button
+        variant="primary"
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          setError(null);
+          try {
+            await api.connectRepo({ repoId: repo.id });
+            window.location.assign('/');
+          } catch (e) {
+            setError((e as Error).message);
+            setBusy(false);
+          }
+        }}
+      >
+        {busy ? 'Connecting…' : 'Connect'}
+      </Button>
+      <a href={installUrl} className="text-xs text-muted underline" rel="noreferrer">
+        Other repositories
+      </a>
+      {error && <Problem>{error}</Problem>}
+    </Centered>
+  );
+}

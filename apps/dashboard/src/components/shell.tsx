@@ -9,9 +9,11 @@ import { isBusy } from '@/lib/chats';
 import { cx } from '@/lib/format';
 import { IdentityProvider, useIdentity } from '@/lib/identity';
 import { LiveProvider, useLive, useResource } from '@/lib/live';
+import { startSignIn, useArrival } from '@/lib/signin';
 import { applyTheme } from '@/lib/theme';
 import { DirectoryProvider } from './directory';
 import { FounderNotice, OrganizationSwitcher } from './organizations';
+import { SignIn } from './sign-in';
 import { Dot } from './ui';
 
 /** Everything behind the chats: one click away, and open while one of them is on screen. */
@@ -65,6 +67,8 @@ function NavIcon({ label }: { label: string }) {
 /** Says something only when something is wrong. Screen readers hear both. */
 function BackendStatus() {
   const { connection } = useLive();
+  const { sessionEnded } = useIdentity();
+  if (sessionEnded) return null; // the notice above the page says why nothing arrives
   if (connection === 'live')
     return (
       <p role="status" className="sr-only">
@@ -349,18 +353,36 @@ function MobileBar() {
   );
 }
 
-/** A dashboard sign-in lasts 12 hours. Without this, every page would only show errors. */
+/** A sign-in lasts 12 hours. The page stays as it is, with what was being written in it. */
 function SessionEnded() {
-  const { sessionEnded } = useIdentity();
+  const { sessionEnded, signInUrl } = useIdentity();
   const path = usePathname();
-  if (!sessionEnded || path === '/connect') return null;
+  if (!sessionEnded) return null;
   return (
     <p role="alert" className="border-b border-warn/30 bg-warn/10 px-6 py-3 text-[13px]">
       Your sign-in has ended.{' '}
-      <Link href="/connect" className="underline">
-        Sign in again
-      </Link>
+      {signInUrl ? (
+        <button type="button" className="underline" onClick={() => startSignIn(signInUrl, path)}>
+          Sign in again
+        </button>
+      ) : (
+        <Link href="/settings" className="underline">
+          Settings
+        </Link>
+      )}
     </p>
+  );
+}
+
+/** On a server with sign-in, nothing but that is shown until somebody is. */
+function SignedIn({ children }: { children: React.ReactNode }) {
+  const { signedOut, signInUrl } = useIdentity();
+  const arrived = useArrival();
+  if (!signedOut || !signInUrl) return children;
+  return (
+    <main id="main" className="grid min-h-dvh place-items-center px-4">
+      <SignIn url={signInUrl} arrived={arrived} />
+    </main>
   );
 }
 
@@ -376,19 +398,21 @@ export function Shell({ children }: { children: React.ReactNode }) {
           >
             Skip to content
           </a>
-          <div className="flex min-h-dvh">
-            <Sidebar />
-            <div className="flex h-dvh min-w-0 flex-1 flex-col">
-              <MobileBar />
-              <DemoNotice />
-              <FounderNotice />
-              <SessionEnded />
-              {/* It scrolls by itself, so notices above it never push a page off the screen. */}
-              <main id="main" className="relative min-h-0 flex-1 overflow-y-auto">
-                {children}
-              </main>
+          <SignedIn>
+            <div className="flex min-h-dvh">
+              <Sidebar />
+              <div className="flex h-dvh min-w-0 flex-1 flex-col">
+                <MobileBar />
+                <DemoNotice />
+                <FounderNotice />
+                <SessionEnded />
+                {/* It scrolls by itself, so notices above it never push a page off the screen. */}
+                <main id="main" className="relative min-h-0 flex-1 overflow-y-auto">
+                  {children}
+                </main>
+              </div>
             </div>
-          </div>
+          </SignedIn>
         </DirectoryProvider>
       </IdentityProvider>
     </LiveProvider>

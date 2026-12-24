@@ -211,6 +211,7 @@ export class FakeGithub {
       });
     };
 
+    if (/^GET \/apps\/[^/]+\/installations\/new$/.test(what)) return this.pick(req, res);
     if (url.pathname === '/login/oauth/authorize') return this.authorize(req, res, url);
     if (what === 'POST /login/oauth/access_token') return send(200, this.exchange(body));
     if (!url.pathname.startsWith('/api/')) return refuse(404, 'Not Found');
@@ -323,7 +324,7 @@ export class FakeGithub {
     });
   }
 
-  /** The page that makes an app from a manifest; the person presses its button at once. */
+  /** The page that makes an app from a manifest; its button leads back to the server. */
   private register(res: ServerResponse, url: URL, form: URLSearchParams) {
     this.manifest = JSON.parse(form.get('manifest') ?? 'null') as Record<string, unknown>;
     const back = new URL(String(this.manifest.redirect_url));
@@ -331,13 +332,36 @@ export class FakeGithub {
     this.manifestCodes.add(code);
     back.searchParams.set('code', code);
     back.searchParams.set('state', url.searchParams.get('state') ?? '');
-    res.writeHead(302, { Location: back.href }).end();
+    this.page(res, 'Create the app', back);
+  }
+
+  private page(res: ServerResponse, label: string, to: URL) {
+    res.writeHead(200, { 'Content-Type': 'text/html' });
+    res.end(`<h1>Fake GitHub</h1><a href="${to.href.replaceAll('&', '&amp;')}">${label}</a>`);
+  }
+
+  /** The page that installs the app; the person picks every repository they administer. */
+  private pick(req: IncomingMessage, res: ServerResponse) {
+    const person = this.personOf(req);
+    for (const repo of this.repos)
+      if (person && repo.people.get(person.id) === 'admin') {
+        repo.installed = true;
+        this.install(repo.owner);
+      }
+    const back = new URL(String(this.manifest?.setup_url));
+    back.searchParams.set('installation_id', '1');
+    back.searchParams.set('setup_action', 'install');
+    this.page(res, 'Install', back);
+  }
+
+  private personOf(req: IncomingMessage) {
+    const login = req.headers['x-fake-user'];
+    return login ? this.account(String(login)) : this.browser;
   }
 
   private authorize(req: IncomingMessage, res: ServerResponse, url: URL) {
     const q = url.searchParams;
-    const login = req.headers['x-fake-user'];
-    const person = login ? this.account(String(login)) : this.browser;
+    const person = this.personOf(req);
     const back = new URL(q.get('redirect_uri') ?? 'about:blank');
     if (q.get('client_id') !== this.app.clientId || q.get('code_challenge_method') !== 'S256')
       return void res.writeHead(400).end('bad authorization request');

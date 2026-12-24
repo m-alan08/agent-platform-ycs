@@ -1,11 +1,11 @@
 'use client';
 
 import { useState } from 'react';
-import { api, loadConnection, setConnection } from '@/lib/api';
+import { api, organizationChanged } from '@/lib/api';
 import { useIdentity } from '@/lib/identity';
 import { Button, Select } from './ui';
 
-/** Shown only to someone in several organizations. Each has its own credential. */
+/** Shown only to someone in several organizations. Each has its own rights. */
 export function OrganizationSwitcher() {
   const { session } = useIdentity();
   const [error, setError] = useState<string | null>(null);
@@ -22,9 +22,7 @@ export function OrganizationSwitcher() {
           setBusy(true);
           setError(null);
           try {
-            const { token } = await api.switchOrganization(e.target.value);
-            if (!token) throw new Error('You are no longer in that organization.');
-            setConnection({ apiUrl: loadConnection().apiUrl, token });
+            organizationChanged((await api.switchOrganization(e.target.value)).token);
           } catch (err) {
             setError((err as Error).message);
             setBusy(false);

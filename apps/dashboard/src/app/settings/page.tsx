@@ -17,6 +17,7 @@ import {
 import { fileSize } from '@/lib/files';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
+import { signOut } from '@/lib/signin';
 import { type Theme, setTheme, storedTheme } from '@/lib/theme';
 
 /** Browser-only connection, read after mount so server and client render the same markup. */
@@ -58,7 +59,7 @@ function Row({
           <Button
             size="sm"
             aria-label={`${button}: ${name}`}
-            aria-expanded={!!open}
+            {...(children ? { 'aria-expanded': !!open } : {})}
             onClick={onToggle}
           >
             {open ? close : button}
@@ -72,7 +73,7 @@ function Row({
 
 function ServerRow() {
   const current = useStoredConnection();
-  const { session } = useIdentity();
+  const { session, auth } = useIdentity();
   const [open, setOpen] = useState(false);
   const [url, setUrl] = useState('');
   useEffect(() => {
@@ -81,7 +82,8 @@ function ServerRow() {
   const [token, setToken] = useState('');
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const shared = !!current.token;
+  const shared = auth === 'required';
+  const other = !!current.token || current.apiUrl !== DEFAULT_API_URL;
   return (
     <Row
       name="Server"
@@ -136,12 +138,37 @@ function ServerRow() {
           {status}
         </p>
       )}
-      {shared && (
+      {other && (
         <Button variant="ghost" size="sm" onClick={() => setConnection(null)}>
           Disconnect
         </Button>
       )}
     </Row>
+  );
+}
+
+/** Somebody with a key takes it out of this browser under Server instead. */
+function You({ name, value }: { name: string; value: string }) {
+  const { signInUrl, session } = useIdentity();
+  const [error, setError] = useState<string | null>(null);
+  const cookie = !!signInUrl && !!session && !api.token;
+  return (
+    <>
+      <Row
+        name={name}
+        value={value}
+        {...(cookie ? { button: 'Sign out' } : {})}
+        onToggle={() => {
+          setError(null);
+          signOut().catch((e: Error) => setError(e.message));
+        }}
+      />
+      {error && (
+        <li className="px-4 py-3">
+          <Alert>{error}</Alert>
+        </li>
+      )}
+    </>
   );
 }
 
@@ -309,7 +336,7 @@ export default function SettingsPage() {
       <div className="mx-auto max-w-xl space-y-6 p-6 max-sm:px-4">
         <List>
           {shared ? (
-            <Row
+            <You
               name={me?.displayName ?? 'You'}
               value={[me && `@${me.handle}`, session?.role].filter(Boolean).join(', ')}
             />
