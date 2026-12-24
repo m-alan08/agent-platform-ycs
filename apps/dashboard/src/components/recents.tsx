@@ -7,8 +7,9 @@ import { cx } from '@/lib/format';
 import { type Recents, recents, remember } from '@/lib/recents';
 
 /**
- * What the empty search box offers while it has the focus: what was looked for and opened before.
- * Arrows move through it, Enter takes one, Escape closes it.
+ * What the empty search box offers when somebody steps into it: what was looked for and opened
+ * before. Arrows move through it, Enter takes one, Escape closes it. Once something has been typed,
+ * an emptied box means the list of chats again, until the arrow down asks for this one.
  */
 export function useRecent(
   text: string,
@@ -19,7 +20,7 @@ export function useRecent(
   const id = useId();
   const router = useRouter();
   const path = usePathname();
-  const [focused, setFocused] = useState(false);
+  const [offered, setOffered] = useState(false);
   const [kept, setKept] = useState<Recents>({ searches: [], chats: [] });
   const [at, setAt] = useState(-1);
 
@@ -27,6 +28,10 @@ export function useRecent(
     const chat = /^\/chats\/([^/]+)/.exec(path)?.[1];
     if (me && chat) remember(me, 'chats', chat);
   }, [me, path]);
+
+  useEffect(() => {
+    if (text) setOffered(false);
+  }, [text]);
 
   const items = [
     ...kept.searches.map((q) => ({ key: `q:${q}`, label: q, hint: 'Search', go: () => search(q) })),
@@ -37,31 +42,36 @@ export function useRecent(
         : [];
     }),
   ];
-  const open = focused && !text && items.length > 0;
+  const open = offered && !text && items.length > 0;
   const active = open && at >= 0 ? Math.min(at, items.length - 1) : -1;
 
   return {
     open,
-    close: () => setFocused(false),
+    close: () => setOffered(false),
     input: {
       'aria-controls': open ? id : undefined,
       'aria-activedescendant': active >= 0 ? `${id}-${active}` : undefined,
       onFocus: () => {
         if (me) setKept(recents(me));
         setAt(-1);
-        setFocused(true);
+        setOffered(true);
       },
-      onBlur: () => setFocused(false),
+      onBlur: () => setOffered(false),
     },
     /** True when the key was for the list. */
     onKey: (e: React.KeyboardEvent) => {
-      if (!open) return false;
+      if (!open) {
+        if (e.key !== 'ArrowDown' || text || !items.length) return false;
+        setOffered(true);
+        e.preventDefault();
+        return true;
+      }
       if (e.key === 'ArrowDown') setAt((active + 1) % items.length);
       else if (e.key === 'ArrowUp') setAt((active <= 0 ? items.length : active) - 1);
       else if (e.key === 'Enter' && active >= 0) items[active]!.go();
       else if (e.key === 'Escape') {
         e.stopPropagation(); // on a phone it would close the drawer too
-        setFocused(false);
+        setOffered(false);
       } else return false;
       e.preventDefault();
       return true;
