@@ -14,6 +14,7 @@ reviews and accumulate evidence-grounded project memory. A dashboard is the huma
 corepack enable && pnpm install && pnpm hooks:install
 pnpm smoke        # ~10 s end-to-end check on throwaway data (nothing persists)
 pnpm dev          # backend :4317 + dashboard http://127.0.0.1:3317
+pnpm ycs start    # the same for everyday use, with your AIs (docs/runtime.md)
 pnpm run doctor   # preflight check (plain `pnpm doctor` is pnpm's built-in and skips it)
 ```
 
