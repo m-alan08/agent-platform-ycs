@@ -36,8 +36,8 @@ Stated plainly so nobody mistakes intent for capability.
 - Tested with the simulated provider, not yet with real Claude Code or Codex.
 - Answers appear while they are written. Codex's comes whole where its app server cannot be used
   ([runtime.md](runtime.md)). Answers are at most 20,000 characters.
-- **Models, thinking and live text are not tried with a real subscription yet** (1.14.0): only with
-  stand-ins, with the real Claude Code against a stand-in server, and with the model lists of both apps.
+- **Codex has not answered with a real subscription yet:** its plan was used up at the first try. Claude has,
+  in two chats on a Mac.
 - The thinking is what the provider gives: a summary, sometimes nothing. The last 40,000 characters stay.
 - Whether a limit is one model's or the whole plan's is read from the provider's message. When it does
   not name the model, it counts as the whole plan.
@@ -47,8 +47,8 @@ Stated plainly so nobody mistakes intent for capability.
   pictures. Claude reads PDF pages itself; for more than 10 pages it needs `pdftoppm` on the computer, else
   the text. A scanned PDF has no text, so Codex cannot read one. Old formats (`.doc`, `.xls`, `.ppt`),
   sound and video are refused. An answer is given at most 200 MB of files, the newest first.
-- **Web, code and made files (1.15.0):** tried with both real apps against stand-in servers, not yet with a
-  real subscription. Code has no internet, so it cannot install packages; JavaScript finds `docx`,
+- **Web, code and made files (1.15.0):** tried with Claude on a real subscription, with Codex only against a
+  stand-in server. Code has no internet, so it cannot install packages; JavaScript finds `docx`,
   `pptxgenjs`, `write-excel-file` and `pdfkit`, Python only what the computer has. On Windows Claude runs
   code only in WSL2. Where the repository lies in the home folder, git commands in that code do not work.
   An answer keeps 20 files of at most 30 MB. Word, Excel and PowerPoint have no preview.
