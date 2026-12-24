@@ -27,6 +27,11 @@ export const PersonMemory = z.object({
   on: z.boolean(),
   /** Teammates' AIs may ask theirs. Off: none is offered to them. Absent: the server is older. */
   questions: z.boolean().optional(),
+  /** (1.17.0) Teammates whose questions need no click. Null for everybody but the person. */
+  always: z
+    .array(z.object({ id: DeveloperId, name: z.string() }))
+    .nullable()
+    .optional(),
   /** Newest first. */
   items: z.array(
     Remembered.extend({
@@ -43,6 +48,8 @@ export const UpdatePersonMemoryRequest = z.object({
   instructions: z.string().trim().max(MAX_PERSON_INSTRUCTIONS).optional(),
   on: z.boolean().optional(),
   questions: z.boolean().optional(),
+  /** (1.17.0) This teammate's questions need a click again. */
+  askAgain: DeveloperId.optional(),
 });
 export type UpdatePersonMemoryRequest = z.input<typeof UpdatePersonMemoryRequest>;
 

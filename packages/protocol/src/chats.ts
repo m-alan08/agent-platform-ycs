@@ -89,7 +89,12 @@ export const ChatStatus = z.object({
 });
 export type ChatStatus = z.infer<typeof ChatStatus>;
 
-export const ChatListItem = Chat.extend({ ownerName: z.string(), status: ChatStatus });
+export const ChatListItem = Chat.extend({
+  ownerName: z.string(),
+  status: ChatStatus,
+  /** (1.17.0) A teammate's AI wrote or answered here since its owner last opened it. Only for them. */
+  unread: z.boolean().optional(),
+});
 export type ChatListItem = z.infer<typeof ChatListItem>;
 
 /** A teammate's chat in the same repository, whose latest state the AI was told. */
@@ -158,6 +163,10 @@ export const ChatEntry = z.discriminatedUnion('type', [
     toName: z.string(),
     /** The first one reached its limit while it was working. */
     limit: z.boolean(),
+    /** (1.17.0) The first one was signed out, or its program is missing. */
+    unavailable: z.boolean().optional(),
+    /** (1.17.0) Files of the first one that could not come along. */
+    leftBehind: z.array(z.string()).optional(),
     /** What the next one was told, when the work was passed on. */
     summary: z.string().nullable(),
     /** (1.13.0) The unfinished changes of the first one, which the next one goes on from. */
@@ -304,6 +313,10 @@ export const StartChatRequest = SendFields.extend({
 }).refine(saysSomething, EMPTY);
 export type StartChatRequest = z.input<typeof StartChatRequest>;
 
+/** (1.17.0) Its owner has seen what is in it now. */
+export const SeenChatRequest = z.object({ as: ActorRef });
+export type SeenChatRequest = z.input<typeof SeenChatRequest>;
+
 export const StopChatRequest = z.object({ as: ActorRef });
 export type StopChatRequest = z.input<typeof StopChatRequest>;
 
@@ -368,6 +381,8 @@ export const CHAT_ROUTES = {
   start: 'POST /chats',
   send: 'POST /chats/:chatId/messages',
   stop: 'POST /chats/:chatId/stop',
+  /** (1.17.0) Its owner has seen it. */
+  seen: 'POST /chats/:chatId/seen',
   live: 'GET /chats/:chatId/live',
   /** (1.16.0) Push again. `everyone`: agreed that everyone can see it. */
   push: 'POST /chats/:chatId/push',

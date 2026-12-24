@@ -643,4 +643,17 @@ export const MIGRATIONS: string[] = [
   `,
   // Agreed: commits of their own that were not on GitHub go with the chat's changes.
   `ALTER TABLE chat_branches ADD COLUMN unpublished_ok INTEGER NOT NULL DEFAULT 0;`,
+  // (1.17.0) `owner_id` lets the AIs of `teammate_id` ask without a click. `seen_at`: when its owner last
+  // opened a chat; what teammates' AIs wrote later is new to them.
+  `
+  CREATE TABLE question_always (
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+    owner_id TEXT NOT NULL REFERENCES developers(id),
+    teammate_id TEXT NOT NULL REFERENCES developers(id),
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, owner_id, teammate_id)
+  );
+  ALTER TABLE chats ADD COLUMN seen_at TEXT;
+  UPDATE chats SET seen_at = updated_at;
+  `,
 ];

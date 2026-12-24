@@ -1,5 +1,3 @@
-> **DRAFT: not confirmed. Do not implement.**
-
 # Master Plan: more AIs, and a team part that really works
 
 ## Unverified

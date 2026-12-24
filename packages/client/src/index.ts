@@ -47,7 +47,9 @@ import type {
   ActorRef,
   AddMemoryRequest,
   AgentQuestion,
+  AllowQuestionRequest,
   QuestionActionRequest,
+  SeenChatRequest,
   PersonMemory,
   ProjectGuide,
   UpdatePersonMemoryRequest,
@@ -420,11 +422,14 @@ export class YcsClient {
       { [LEASE_HEADER]: leaseToken },
     );
   runFiles = (runId: string) => this.request<RunFiles>('GET', `/runs/${enc(runId)}/files`);
+  /** (1.17.0) */
+  seenChat = (chatId: string, body: SeenChatRequest) =>
+    this.request<{ ok: true }>('POST', `/chats/${encodeURIComponent(chatId)}/seen`, body);
   stopChat = (chatId: string, body: StopChatRequest) =>
     this.request<ChatDetail>('POST', `/chats/${enc(chatId)}/stop`, body);
   /** What teammates' AIs ask this person's ("human:<id>") and nobody has decided yet. */
   questions = (as: string) => this.request<AgentQuestion[]>('GET', `/questions${qs({ as })}`);
-  allowQuestion = (questionId: string, body: QuestionActionRequest) =>
+  allowQuestion = (questionId: string, body: AllowQuestionRequest) =>
     this.request<AgentQuestion>('POST', `/questions/${enc(questionId)}/allow`, body);
   dismissQuestion = (questionId: string, body: QuestionActionRequest) =>
     this.request<AgentQuestion>('POST', `/questions/${enc(questionId)}/dismiss`, body);
