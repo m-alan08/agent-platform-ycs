@@ -127,6 +127,8 @@ import { identityModule } from './identity/routes';
 import { dashboardSession, principalOfSession } from './identity/session';
 import { type GithubSetup, setupModule, storedGithubApp } from './identity/setup';
 import { mcpModule } from './mcp-http';
+import { isLeaving } from './computers/known';
+import { type ComputersConfig, computersModule } from './computers/routes';
 import { oauthModule } from './oauth/routes';
 import {
   endSession,
@@ -162,6 +164,7 @@ import {
   addMadeFile,
   filesForRun,
   getChat,
+  chatPeople,
   listChats,
   sendToChat,
   startChat,
@@ -244,6 +247,8 @@ export interface AppOptions {
    * `publicUrl` and auth; not used when `github` is given.
    */
   githubSetup?: GithubSetup;
+  /** (1.16.0) People's cloud computers. Default: none. */
+  computers?: ComputersConfig;
 }
 
 type Query = Record<string, string>;
@@ -518,7 +523,18 @@ export function createApp(opts: AppOptions) {
   route('GET', '/developers', () => listDevelopers(ctx));
   route('POST', '/developers', ({ body }) => upsertDeveloper(ctx, body));
   // --- agents & sessions
-  route('POST', '/agents/register', ({ body }) => registerAgent(ctx, body), 201);
+  route(
+    'POST',
+    '/agents/register',
+    ({ body }) => {
+      // Keys of cloud computers: whoever took one first would keep its person out.
+      const { agentKey } = (body as { agent?: { agentKey?: unknown } } | null)?.agent ?? {};
+      if (String(agentKey).startsWith('cloud:'))
+        throw forbidden('agent keys that begin with "cloud:" are for cloud computers');
+      return registerAgent(ctx, body);
+    },
+    201,
+  );
   route('GET', '/agents', ({ query }) =>
     listAgents(ctx, {
       ...(pid(query) ? { projectId: pid(query)! } : {}),
@@ -731,9 +747,12 @@ export function createApp(opts: AppOptions) {
     return { kind: 'human' as const, id };
   };
   // --- chats (1.12.0): the main screen; one task with runs underneath
-  route('GET', '/chats', () => listChats(ctx));
+  route('GET', '/chats', ({ query }) =>
+    listChats(ctx, { owner: query.owner, before: query.before }),
+  );
+  route('GET', '/chats/people', () => chatPeople(ctx));
   route('GET', '/chats/options', ({ query }) => chatOptions(ctx, query.as));
-  route('GET', '/chats/search', ({ query }) => searchChats(ctx, query.q));
+  route('GET', '/chats/search', ({ query }) => searchChats(ctx, query.q, query.owner));
   // Not `:chatId`: that one must be a chat that still exists.
   route('GET', '/chats/deleted', () => listDeletedChats(ctx));
   route('GET', '/chats/deleted/:id', ({ params, query }) =>
@@ -910,6 +929,7 @@ export function createApp(opts: AppOptions) {
     const { as, waitSeconds = 0 } = ClaimRunRequest.parse(body);
     const until = Date.now() + waitSeconds * 1000;
     for (;;) {
+      if (isLeaving(ctx, as.id)) return { run: null };
       const claimed = claimNow(body);
       const left = until - Date.now();
       if (claimed.run || claimed.push || left <= 0 || !res.once) return claimed;
@@ -1329,14 +1349,27 @@ export function createApp(opts: AppOptions) {
   }
 
   const server = createServer((req, res) => void handle(req, res));
+  const moduleRoute: ModuleDeps['route'] = (method, path, handler, o) => {
+    if (o?.public) PUBLIC.add(`${method} ${path}`);
+    route(method, path, handler as Handler, o?.status);
+  };
+  modules.push(
+    computersModule({
+      ctx,
+      config: authRequired && runsOn ? opts.computers : undefined,
+      server,
+      subscribe: (l) => bus.subscribe(l),
+      route: moduleRoute,
+      me,
+      limiter,
+      clientIp,
+    }),
+  );
   const connect = (github: NonNullable<AppOptions['github']>) => {
     const deps: ModuleDeps = {
       ctx,
       opts: { ...opts, github },
-      route: (method, path, handler, o) => {
-        if (o?.public) PUBLIC.add(`${method} ${path}`);
-        route(method, path, handler as Handler, o?.status);
-      },
+      route: moduleRoute,
       me,
       publicUrl,
       clientIp,

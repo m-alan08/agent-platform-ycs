@@ -16,6 +16,7 @@ import type {
   ReportLiveRequest,
   ReportModelsRequest,
   ChatListItem,
+  ChatPerson,
   ChatOptions,
   SendToChatRequest,
   StartChatRequest,
@@ -123,6 +124,12 @@ import type {
   GithubRepos,
   SignInResponse,
   StartSessionResponse,
+  Computer,
+  JoinComputerRequest,
+  JoinComputerResponse,
+  SignInCodeRequest,
+  SignInOnComputerRequest,
+  TeamComputer,
 } from '@ycs/protocol';
 import { LEASE_HEADER, actorKey } from '@ycs/protocol';
 
@@ -339,7 +346,13 @@ export class YcsClient {
     this.request<Developer>('POST', '/developers', body);
 
   // chats (1.12.0)
-  listChats = () => this.request<ChatListItem[]>('GET', '/chats');
+  /** `owner`: one person's, 50 at a time; `before`: the last one shown. */
+  listChats = (o: { owner?: string; before?: Pick<ChatListItem, 'id' | 'updatedAt'> } = {}) =>
+    this.request<ChatListItem[]>(
+      'GET',
+      `/chats${qs({ owner: o.owner, before: o.before && `${o.before.updatedAt},${o.before.id}` })}`,
+    );
+  chatPeople = () => this.request<ChatPerson[]>('GET', '/chats/people');
   /** `version` (1.15.0): any message of the version to show. Absent: the newest. */
   getChat = (chatId: string, version?: string) =>
     this.request<ChatDetail>('GET', `/chats/${enc(chatId)}${qs({ version })}`);
@@ -347,7 +360,8 @@ export class YcsClient {
     this.request<ChatListItem>('PATCH', `/chats/${enc(chatId)}`, body);
   deleteChat = (chatId: string, as: string) =>
     this.request<{ ok: true }>('DELETE', `/chats/${enc(chatId)}${qs({ as })}`);
-  searchChats = (q: string) => this.request<ChatHit[]>('GET', `/chats/search${qs({ q })}`);
+  searchChats = (q: string, owner?: string) =>
+    this.request<ChatHit[]>('GET', `/chats/search${qs({ q, owner })}`);
   // For the founder, until they are erased.
   deletedChats = () => this.request<DeletedChat[]>('GET', '/chats/deleted');
   deletedChat = (chatId: string, version?: string) =>
@@ -423,6 +437,19 @@ export class YcsClient {
     this.request<ReportUsageResponse>('POST', `/agents/${enc(agentId)}/usage`, body);
   listUsage = (agentId: string) =>
     this.request<AgentUsage[]>('GET', `/agents/${enc(agentId)}/usage`);
+
+  // the person's own cloud computer (1.16.0)
+  computer = () => this.request<Computer>('GET', '/computer');
+  signInOnComputer = (body: SignInOnComputerRequest = {}) =>
+    this.request<Computer>('POST', '/computer/sign-in', body);
+  sendSignInCode = (body: SignInCodeRequest) =>
+    this.request<Computer>('POST', '/computer/sign-in/code', body);
+  wakeComputer = () => this.request<Computer>('POST', '/computer/wake', {});
+  removeComputer = (anyway = false) =>
+    this.request<Computer>('DELETE', `/computer${qs({ anyway: anyway ? 1 : undefined })}`);
+  joinComputer = (body: JoinComputerRequest) =>
+    this.request<JoinComputerResponse>('POST', '/computer/join', body);
+  teamComputers = () => this.request<TeamComputer[]>('GET', '/computers');
 
   // agents & sessions
   register = (body: RegisterAgentRequest) =>

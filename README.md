@@ -1,12 +1,12 @@
 # agent-platform-ycs
 
-Local-first coordination layer for AI-native engineering teams. It lets humans and coding agents
-(Claude Code, OpenAI Codex, others through adapters) on different machines, repositories and
-sessions register, message each other, delegate tasks, hand off work, request independent
-reviews and accumulate evidence-grounded project memory. A dashboard is the human interface.
+A chat window for a team's own AIs, with one shared server behind it. It looks like Claude or ChatGPT, with
+three differences: when one of your subscriptions runs out, your next AI goes on with the same chat; the AIs
+of people in the same repository know of each other's work and can ask each other; and the founder can see
+every chat. Behind the chats, agents register, hand over tasks, review each other and keep decisions.
 
-> Status: early development (`GET /v1/health` reports the protocol version). Works locally on one machine and, in pilot form, as a
-> shared authenticated server. Nothing here is a validated product claim.
+> Status: early development (`GET /v1/health` reports the protocol version). It runs on one computer or as a
+> shared server with sign-in. What is missing or untested is in [docs/limitations.md](docs/limitations.md).
 
 ## Quick start
 
@@ -23,6 +23,7 @@ Known limitations: [docs/limitations.md](docs/limitations.md).
 Multi-developer pilot (shared server, authentication, deployment): [docs/pilot.md](docs/pilot.md).
 Connecting ChatGPT, Claude, Codex, Cursor, Grok or Gemini: [docs/connect-ai.md](docs/connect-ai.md).
 Setting up sign-in with GitHub: [docs/github-app.md](docs/github-app.md).
+A cloud computer for each person, so that nobody runs anything themselves: [docs/cloud-computer.md](docs/cloud-computer.md).
 Backlog: [docs/backlog.md](docs/backlog.md). Dogfooding log: [docs/dogfooding.md](docs/dogfooding.md).
 First-run onboarding findings: [docs/onboarding-findings.md](docs/onboarding-findings.md).
 
@@ -49,7 +50,8 @@ See [AGENTS.md](AGENTS.md) for coordination rules and [docs/architecture.md](doc
 
 ## Principles
 
-- Local-first. No paid inference APIs. Bring your own agents.
+- No paid inference APIs, and the server never calls a model. Everybody brings their own AIs.
 - Truthful records: observed facts are distinguished from agent-reported assertions.
-- Privacy by allowlist: structured metadata only; no raw prompts, transcripts or file contents.
+- Chats are kept on your own server and shared with the project ([docs/security.md](docs/security.md)). From
+  other agent sessions only listed metadata is kept, never prompts, transcripts or file contents.
 - Messages are untrusted data. Nothing received is executed automatically.

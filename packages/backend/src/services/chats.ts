@@ -12,7 +12,9 @@ import {
   type ChatDetail,
   type ChatEntry,
   type ChatFile,
+  CHATS_PAGE,
   type ChatListItem,
+  type ChatPerson,
   type ChatLive,
   type ChatOptions,
   type ChatStatus,
@@ -49,6 +51,7 @@ import {
   requestScope,
   resolveProject,
 } from '@ycs/storage';
+import { computerNote } from '../computers/known';
 import { CONNECTION_RANK, listSessions } from './agents';
 import { workspaceEvidenceProblem } from './evidence';
 import {
@@ -61,6 +64,7 @@ import {
   lacks,
   projectFiles,
   unsentFiles,
+  isFounder,
 } from './files';
 import { guideOf } from './guides';
 import { liveOf, peopleOnly } from './live';
@@ -112,6 +116,7 @@ const MODEL_KEY = (runId: string) => `model:${runId}`;
 /** The run that goes on with a teammate's answer to a question. */
 const GOES_ON = 'answer:';
 const TITLE_LENGTH = 60;
+const MAX_LISTED = 200;
 /** What teammates did longer ago than this is not news. */
 const TEAMMATES_MS = 7 * 24 * 3_600_000;
 const TEAMMATES_MAX = 5;
@@ -250,6 +255,7 @@ function statusOf(ctx: Ctx, r: Run | undefined): ChatStatus {
     reason: ['failed', 'paused'].includes(r.status) ? (r.lastError?.message ?? null) : null,
     ...(outdated ? { outdated } : {}),
     ...(r.status === 'queued' && !workerReady(ctx, r.agent.id) ? { offline: true } : {}),
+    ...computerNote(ctx, r),
   };
 }
 
@@ -259,16 +265,58 @@ const listItem = (ctx: Ctx, c: Chat, latest = latestRun(ctx, c)): ChatListItem =
   status: statusOf(ctx, latest),
 });
 
-/** Every chat in the caller's projects: for an owner in person, everyone's. */
-export function listChats(ctx: Ctx): ChatListItem[] {
+/** The founder asks about anybody, others only about themselves. */
+export function assertMayFilter(owner: string): void {
+  if (!isFounder() && currentPrincipal()?.developerId !== owner) throw notFound('chats of', owner);
+}
+
+/** The newest chats in the caller's projects, or one person's, a page at a time. */
+export function listChats(ctx: Ctx, by: { owner?: string; before?: string } = {}): ChatListItem[] {
   const scope = projectScope(ctx.db);
-  return docs<Chat>(
-    ctx.db.all(
-      `SELECT doc FROM chats WHERE ${scope.sql}
-       ORDER BY coalesce(json_extract(doc, '$.pinned'), 0) DESC, updated_at DESC, rowid DESC LIMIT 200`,
+  const list = (where: string, order: string, limit: number, ...params: string[]) =>
+    docs<Chat>(
+      ctx.db.all(
+        `SELECT doc FROM chats WHERE ${scope.sql} AND ${where} ORDER BY ${order} LIMIT ?`,
+        ...scope.params,
+        ...params,
+        limit,
+      ),
+    ).map((c) => listItem(ctx, c));
+  if (by.owner) {
+    assertMayFilter(by.owner);
+    const [at = '', id = ''] = (by.before || '~,').split(',');
+    return list(
+      'owner_id = ? AND (updated_at, id) < (?, ?)',
+      'updated_at DESC, id DESC',
+      CHATS_PAGE,
+      by.owner,
+      at,
+      id,
+    );
+  }
+  const order = `coalesce(json_extract(doc, '$.pinned'), 0) DESC, updated_at DESC, rowid DESC`;
+  const me = currentPrincipal()?.developerId;
+  if (!me) return list('1', order, MAX_LISTED);
+  // A busy team does not push out one's own.
+  return [
+    ...list('owner_id = ?', order, MAX_LISTED, me),
+    ...list('owner_id <> ?', order, MAX_LISTED, me),
+  ];
+}
+
+/** For the founder: everybody in the organization, and whoever left chats in it. */
+export function chatPeople(ctx: Ctx): ChatPerson[] {
+  if (!isFounder()) throw notFound('people', 'chats');
+  const scope = projectScope(ctx.db);
+  return ctx.db
+    .all<{ id: string }>(
+      `SELECT owner_id AS id FROM chats WHERE ${scope.sql}
+       UNION SELECT developer_id FROM workspace_members WHERE workspace_id = ?`,
       ...scope.params,
-    ),
-  ).map((c) => listItem(ctx, c));
+      currentPrincipal()?.workspaceId ?? '',
+    )
+    .map(({ id }) => ({ id, name: nameOf(ctx, 'human', id) }))
+    .sort((a, b) => a.name.localeCompare(b.name));
 }
 
 function changesOf(ws: RunWorkspaceResult | undefined) {

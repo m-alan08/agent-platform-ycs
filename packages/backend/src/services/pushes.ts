@@ -6,6 +6,7 @@ import type { ChatBranch, ChatPullRequest, PushJob, PushProblem, Run } from '@yc
 import { PushChatRequest, ReportPushRequest } from '@ycs/protocol';
 import { type Ctx, assertActor, conflict, iso, notFound } from '@ycs/storage';
 import { ownChat } from './chats';
+import { getRunRecord } from './runs';
 
 interface PushRow {
   run_id: string;
@@ -123,7 +124,25 @@ export function nextPush(ctx: Ctx, agentId: string): PushJob | null {
     repository: r.repository,
     commit: r.commit_id,
     local: r.local,
+    ...startOf(ctx, r),
   };
+}
+
+/** Where the chat's changes began: before its first answer on this branch. */
+function startOf(ctx: Ctx, r: PushRow): Pick<PushJob, 'projectId' | 'base'> {
+  const run = getRunRecord(ctx, r.run_id);
+  const ws = run.status === 'succeeded' ? run.result?.workspace : run.checkpoint?.workspace;
+  const before =
+    run.workspace?.baseRef && !ws?.startedOver
+      ? ctx.db.get<PushRow>(
+          'SELECT * FROM run_pushes WHERE chat_id = ? AND local = ? AND run_id <> ?',
+          r.chat_id,
+          run.workspace.baseRef,
+          r.run_id,
+        )
+      : undefined;
+  if (before) return startOf(ctx, before);
+  return { projectId: run.projectId, ...(ws?.baseCommit ? { base: ws.baseCommit } : {}) };
 }
 
 export const waitsForPush = (ctx: Ctx, runId: string) => rowOf(ctx, runId)?.state === 'waiting';
@@ -159,10 +178,10 @@ export function pushRow(ctx: Ctx, runId: string, agentId: string) {
   const r = rowOf(ctx, runId);
   if (!r || r.agent_id !== agentId) throw notFound('push', runId);
   if (r.state !== 'waiting') throw conflict('nothing waits to be pushed');
-  return { ...r, publicOk: publicOk(ctx, r.chat_id) };
+  const agreed = (to: 'public_ok' | 'unpublished_ok') =>
+    !!ctx.db.get(`SELECT 1 AS x FROM chat_branches WHERE chat_id = ? AND ${to} = 1`, r.chat_id);
+  return { ...r, publicOk: agreed('public_ok'), unpublishedOk: agreed('unpublished_ok') };
 }
-const publicOk = (ctx: Ctx, chatId: string) =>
-  !!ctx.db.get('SELECT 1 AS x FROM chat_branches WHERE chat_id = ? AND public_ok = 1', chatId);
 
 export function pushFailed(ctx: Ctx, runId: string, problem: PushProblem | 'ask'): void {
   ctx.db.tx(() => {
@@ -214,6 +233,8 @@ export function pushAgain(ctx: Ctx, chatId: string, input: unknown): { ok: true 
     const c = ownChat(ctx, chatId, req.as);
     if (req.everyone)
       ctx.db.run('UPDATE chat_branches SET public_ok = 1 WHERE chat_id = ?', chatId);
+    if (req.unpublished)
+      ctx.db.run('UPDATE chat_branches SET unpublished_ok = 1 WHERE chat_id = ?', chatId);
     const rows = ctx.db.all<PushRow>(
       `SELECT * FROM run_pushes WHERE chat_id = ? AND state IN ('failed', 'ask')`,
       chatId,

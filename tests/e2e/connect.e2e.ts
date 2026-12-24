@@ -348,7 +348,8 @@ try {
   await zed.page.getByRole('button', { name: 'Connect', exact: true }).click();
   await newChat(zed.page);
   eve.use();
-  await ask.click();
+  // The page also goes on by itself, perhaps before the click.
+  await ask.click({ timeout: 5_000 }).catch(() => {});
   await newChat(eve.page);
   check(true, 'E29: once the repository is connected she is in');
 

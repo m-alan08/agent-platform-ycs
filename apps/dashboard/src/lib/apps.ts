@@ -1,8 +1,8 @@
 import type { ConnectedApp } from '@ycs/protocol';
 
 export const APP_NAME: Record<ConnectedApp, string> = {
-  chatgpt: 'ChatGPT',
-  claude: 'Claude',
+  chatgpt: 'ChatGPT app',
+  claude: 'Claude app',
   'claude-code': 'Claude Code',
   codex: 'Codex',
   cursor: 'Cursor',

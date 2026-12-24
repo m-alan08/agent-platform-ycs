@@ -13,6 +13,7 @@ const PROBLEMS: Record<PushProblem, string> = {
   access: 'You may no longer push to this repository.',
   app: 'Agentycs may not write to this repository. Accept its rights on GitHub.',
   other_repository: 'The folder on that computer is another repository.',
+  unpublished: 'Commits of yours that are not on GitHub would go with it.',
 };
 
 export function Changes({
@@ -108,7 +109,11 @@ export function BranchChanges({
     <div>
       <Changes changes={changes} {...(draft ? { draft } : {})}>
         {b.state === 'failed' &&
-          button('Push again', 'Pushing…', (as) => api.pushChat(chatId, { as }))}
+          (b.problem === 'unpublished'
+            ? button('Push all', 'Pushing…', (as) =>
+                api.pushChat(chatId, { as, unpublished: true }),
+              )
+            : button('Push again', 'Pushing…', (as) => api.pushChat(chatId, { as })))}
         {b.state === 'ask' &&
           button('Push', 'Pushing…', (as) => api.pushChat(chatId, { as, everyone: true }))}
         {b.canOpen &&

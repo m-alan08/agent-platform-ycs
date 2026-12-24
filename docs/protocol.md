@@ -187,6 +187,18 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - `PersonMemory.questions` and `UpdatePersonMemoryRequest.questions`: off, and nobody's AI can ask theirs.
 - **Workers:** an AI keeps one worktree for a chat (`<chat>-<agent>`), with a new branch `ycs/run-…` per
   answer, so its program can stay for the next message in a repository too.
+- `purpose: 'clone'` for `POST /runs/:id/push-token`: a cloud computer without a checkout gets a read-only
+  token, the default branch and the `author` of its commits.
+- **Cloud computers** ([cloud-computer.md](cloud-computer.md)). `GET` and `DELETE /computer`, `POST
+/computer/sign-in`, `/computer/sign-in/code` and `/computer/wake` for a person's own; `GET /computers` for the
+  founder; `POST /computer/join` only for the computer itself. `ChatStatus.computer`: `starting`, `failed` or
+  `signed_out`.
+- `PushJob.projectId` and `base`, `PushProblem` `unpublished`: a chat that began on commits which are not on
+  GitHub is not pushed until its person agreed (`POST /chats/:id/push` with `unpublished: true`).
+- `POST /agents/register` refuses agent keys that begin with `cloud:`.
+- **One person's chats.** `GET /chats?owner=&before=` (50 at a time) and `GET /chats/search?q=&owner=`, for the
+  founder and for oneself; for anybody else `404`. `GET /chats/people`: whom the founder can choose. `GET
+/chats` has the newest 200 of one's own and 200 of others.
 
 ### 1.15.0 (additive: files, web and code in chats)
 
