@@ -365,11 +365,17 @@ export function keepAbilities(ctx: Ctx, agentId: string, can: string[] = []) {
   );
 }
 
-/** Its worker asked for work without naming this. One that never asked is not known to lack it. */
-export function lacks(ctx: Ctx, agentId: string, ability: string): boolean {
+function abilitiesOf(ctx: Ctx, agentId: string): string[] | null {
   const r = ctx.db.get<{ can: string }>(
     'SELECT can FROM agent_abilities WHERE agent_id = ?',
     agentId,
   );
-  return !!r && !(JSON.parse(r.can) as string[]).includes(ability);
+  return r ? (JSON.parse(r.can) as string[]) : null;
 }
+
+/** Its worker asked for work without naming this. One that never asked is not known to lack it. */
+export const lacks = (ctx: Ctx, agentId: string, ability: string) =>
+  abilitiesOf(ctx, agentId)?.includes(ability) === false;
+
+export const has = (ctx: Ctx, agentId: string, ability: string) =>
+  !!abilitiesOf(ctx, agentId)?.includes(ability);

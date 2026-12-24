@@ -19,7 +19,7 @@ Everything a normal AI chat does, plan `master-plans/2026-12-24-everyday-chat-fe
 - [x] Web, code that is locked in, files out with a preview, and what the AI did (1.15.0)
 - [x] Edit and retry with every version kept, rename, pin, delete, search (1.15.0)
 - [x] Memory and instructions for a person, instructions and files for a project (1.15.0)
-- [ ] Codex live, and pictures
+- [x] Codex live, and pictures (1.15.0)
 
 ## Now: pilot readiness
 

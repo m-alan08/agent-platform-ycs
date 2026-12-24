@@ -116,3 +116,13 @@ export function stepText({ kind, text }: AnswerStep): string {
       return `Wrote ${text}`;
   }
 }
+
+/** Which of a person's AIs makes a picture now, or why none does. */
+export function drawer(ais: ChatAi[]): ChatAi | string {
+  const able = ais.filter((a) => a.draws);
+  const ready = able.find((a) => a.usage?.state !== 'limited');
+  if (ready) return ready;
+  return able[0]
+    ? `Pictures need ${able[0].name}, ${usageNote(able[0].usage)}.`
+    : 'Pictures need ChatGPT.';
+}

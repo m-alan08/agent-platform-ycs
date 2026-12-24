@@ -56,6 +56,7 @@ import {
   filesByMessage,
   hasFiles,
   keepMadeFile,
+  has,
   lacks,
   projectFiles,
   unsentFiles,
@@ -96,6 +97,8 @@ interface ChatMessage {
   retryOf?: string;
   /** (1.15.0) The message whose files it has. */
   filesOf?: string;
+  /** (1.15.0) Another AI than the chosen one answers it, this once. */
+  once?: true;
 }
 
 /** The run that a person's message asked for. */
@@ -445,6 +448,7 @@ export function entriesOf(ctx: Ctx, c: Chat, version = versionOf(ctx, c)): ChatE
         changes: changesOf(r.result?.workspace),
         problem: problemOf(r.result?.workspace) ?? notKept(r),
         ...how,
+        ...(output.needsPicture ? { needsPicture: true } : {}),
         at: r.history.findLast((x) => x.to === 'succeeded')?.at ?? r.updatedAt,
       });
   });
@@ -557,6 +561,7 @@ function aisOf(ctx: Ctx, developerId: string): ChatAi[] {
           projectIds: [...new Set(sessions.map((s) => s.projectId))].filter(
             (id) => !p || hasCredential(ctx, a.id, id),
           ),
+          ...(has(ctx, a.id, 'pictures') ? { draws: true } : {}),
           ...(models ? { models } : {}),
         } satisfies ChatAi,
       };
@@ -895,7 +900,7 @@ function save(ctx: Ctx, c: Chat) {
 function addMessage(
   ctx: Ctx,
   c: Chat,
-  message: Pick<ChatMessage, 'text' | 'retryOf' | 'filesOf'> & { parentId: string | null },
+  message: Pick<ChatMessage, 'text' | 'retryOf' | 'filesOf' | 'once'> & { parentId: string | null },
   files: ChatFile[],
 ): string {
   const m: ChatMessage = {
@@ -983,7 +988,8 @@ export function sendToChat(ctx: Ctx, id: string, input: unknown): ChatDetail {
   const req = SendToChatRequest.parse(input);
   return ctx.db.tx(() => {
     assertActor(ctx, req.as);
-    const c = withChoice(ctx, ownChat(ctx, id, req.as), req);
+    const own = ownChat(ctx, id, req.as);
+    const c = req.once ? own : withChoice(ctx, own, req);
     assertNoSecrets({ message: req.text });
     const files = unsentFiles(ctx, req.as.id, req.fileIds);
     const message = placeOf(messagesOf(ctx, c), req);
@@ -999,11 +1005,26 @@ export function sendToChat(ctx: Ctx, id: string, input: unknown): ChatDetail {
       throw new AppError('conflict', 'Wait for the answer, or stop it first.', 409);
     // Waiting for a limit or a sign-in: the new message replaces it.
     if (last?.status === 'paused') cancelRun(ctx, last.id, { as: req.as, note: 'new message' });
-    const ai = chooseAi(ctx, c, req.agentId, last?.agent.id, !!files.length || hasFiles(ctx, c));
+    const ai = chooseAi(ctx, c, req.agentId, usualAi(ctx, c), !!files.length || hasFiles(ctx, c));
     handTo(ctx, getTaskRecord(ctx, c.taskId), ai.id, req.as);
-    requestAnswer(ctx, c, ai.id, ASKED + addMessage(ctx, c, message, files));
+    requestAnswer(
+      ctx,
+      c,
+      ai.id,
+      ASKED + addMessage(ctx, c, { ...message, ...(req.once ? { once: true } : {}) }, files),
+    );
     return getChat(ctx, c.id);
   });
+}
+
+/** Who answered last, leaving out those who were asked for one answer only. */
+function usualAi(ctx: Ctx, c: Chat): string | undefined {
+  const once = new Set(messagesOf(ctx, c).flatMap((m) => (m.once ? [ASKED + m.id] : [])));
+  return chatRuns(ctx, c).findLast((r, i, all) => {
+    // One that goes on for another follows it directly.
+    const asked = all.slice(0, i + 1).findLast((x) => x.idempotencyKey?.startsWith(ASKED));
+    return !asked || !once.has(asked.idempotencyKey!);
+  })?.agent.id;
 }
 
 /** Where a message goes: after the version the person sees, or beside the one it replaces. */

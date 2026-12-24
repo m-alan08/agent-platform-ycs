@@ -137,6 +137,8 @@ export const isAuthorityRevoked = (e: unknown) =>
   e instanceof YcsApiError && (e.status === 401 || e.status === 403);
 
 const MODELS_EVERY_MS = 6 * 3_600_000;
+/** The provider could not be reached when it was asked whether it makes pictures. */
+const DRAWS_AGAIN_MS = 10 * 60_000;
 
 export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
   const stats: WorkerStats = {
@@ -162,10 +164,20 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
     const models = await o.executor.models?.(over.signal);
     if (models && !over.signal.aborted) await o.client.reportModels(o.agentId, { models });
   };
+  let draws: boolean | null = false;
+  let sawDraws = 0;
+  const seeDraws = async () => {
+    sawDraws = Date.now();
+    draws = (await o.executor.draws?.(over.signal)) ?? null;
+  };
   const refreshModels = () =>
     listModels().catch((e: unknown) => log(`models not listed (${(e as Error).message})`));
   void refreshModels();
-  const relist = setInterval(() => void refreshModels(), MODELS_EVERY_MS);
+  await seeDraws();
+  const relist = setInterval(() => {
+    void refreshModels();
+    void seeDraws();
+  }, MODELS_EVERY_MS);
   relist.unref?.();
   try {
     return await work();
@@ -178,12 +190,13 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
     while (!o.signal?.aborted) {
       if (o.maxRuns !== undefined && stats.claimed >= o.maxRuns) break;
       let run: Run | null;
+      if (draws === null && Date.now() - sawDraws > DRAWS_AGAIN_MS) void seeDraws();
       try {
         ({ run } = await o.client.claimRun({
           as,
           workerId: o.workerId,
           leaseSeconds,
-          can: ['files'],
+          can: ['files', ...(draws ? ['pictures'] : [])],
         }));
       } catch (e) {
         if (!isTransient(e)) throw e;
@@ -203,7 +216,7 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
       idle = idleMin;
       stats.claimed++;
       log(`claimed ${run.id} (attempt ${run.attempts}/${run.maxAttempts})`);
-      const outcome = await processRun(o, run, leaseSeconds, log, refreshModels, codeOk);
+      const outcome = await processRun(o, run, leaseSeconds, log, refreshModels, codeOk, !!draws);
       stats[outcome]++;
       if (outcome === 'revoked') {
         log('authorization revoked by the server; worker stopping');
@@ -221,6 +234,7 @@ async function processRun(
   log: (l: string) => void,
   refreshModels: () => Promise<void>,
   codeOk: boolean,
+  draws: boolean,
 ): Promise<'succeeded' | 'failed' | 'cancelled' | 'leaseLost' | 'revoked' | 'abandoned'> {
   const as = { kind: 'agent' as const, id: o.agentId };
   const token = run.lease!.token!;
@@ -413,6 +427,7 @@ async function processRun(
         pages: keep.length ? pages : 'all',
         out: outDir,
         root: workRoot,
+        draws,
         code: codeOk ? { read: [files.dir], write: [dir, outDir], keep } : null,
       };
       const images = files.images;

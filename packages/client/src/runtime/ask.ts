@@ -10,6 +10,10 @@ export interface AskOptions {
   cwd?: string;
   signal: AbortSignal;
   timeoutMs?: number;
+  /** Added to what the program sees of the environment. */
+  env?: Record<string, string>;
+  /** Answer only when the program is gone, with all that it was doing. */
+  untilClosed?: boolean;
 }
 type Message = Record<string, unknown>;
 type Send = (m: object) => void;
@@ -26,25 +30,31 @@ export function askCli<T>(
     if (o.signal.aborted) return resolve(null);
     const child = spawn(bin, args, {
       ...(o.cwd ? { cwd: o.cwd } : {}),
-      env: providerEnv(),
+      env: { ...providerEnv(), ...o.env },
       stdio: ['pipe', 'pipe', 'ignore'],
       detached: true,
     });
     const tree = superviseTree(child, 1000);
     let settled = false;
+    let gone = false;
     const done = (r: T | null) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       o.signal.removeEventListener('abort', none);
       tree.stop();
-      resolve(r);
+      if (gone || !o.untilClosed) resolve(r);
+      else child.once('close', () => resolve(r));
     };
     const none = () => done(null);
     const timer = setTimeout(none, o.timeoutMs ?? 15_000);
     o.signal.addEventListener('abort', none, { once: true });
-    child.on('error', none);
-    child.on('close', none);
+    const ended = () => {
+      gone = true;
+      none();
+    };
+    child.on('error', ended);
+    child.on('close', ended);
     child.stdin.on('error', none);
     const send: Send = (m) => void child.stdin.write(`${JSON.stringify(m)}\n`);
     let pending = '';
@@ -53,6 +63,7 @@ export function askCli<T>(
       const lines = (pending + s).split('\n');
       pending = lines.pop()!;
       for (const line of lines) {
+        if (settled) return;
         let m: Message;
         try {
           m = JSON.parse(line);

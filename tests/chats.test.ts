@@ -87,6 +87,7 @@ async function setup() {
     ...steps: ConstructorParameters<typeof SimulatedExecutor>[0] & object
   ) => {
     const executor = new SimulatedExecutor(steps);
+    if (draws.has(agentId)) executor.draws = () => Promise.resolve(true);
     calls = executor.calls;
     await runWorker({
       client,
@@ -101,6 +102,7 @@ async function setup() {
     });
     return executor.calls.at(-1)?.prompt ?? '';
   };
+  const draws = new Set<string>();
   const start = (text: string, more: object = {}) =>
     client.startChat({ as: adam, project: 'shop', text, ...more });
   const kinds = (d: ChatDetail) => d.entries.map((e) => e.type);
@@ -114,6 +116,7 @@ async function setup() {
     adam,
     mayaRef,
     answer: work1,
+    draws,
     start,
     kinds,
     runs: () => client.listRuns({ project: 'shop' }),
@@ -1779,5 +1782,72 @@ describe('on a shared server', () => {
     await expect(
       client.startChat({ as: x.adam, project: 'shop', text: 'x' }),
     ).rejects.toMatchObject({ status: 403 });
+  });
+});
+
+describe('a picture from an AI that makes them', () => {
+  const none = { ok: { reply: 'I cannot make pictures.', needsPicture: true } };
+
+  it('answers that one message, and the chosen AI is back', async () => {
+    const x = await setup();
+    x.draws.add(x.codex.id);
+    const ais = async () => (await x.client.chatOptions(`human:${x.adam.id}`)).ais;
+    expect((await ais()).filter((a) => a.draws)).toEqual([]);
+    await x.answer(x.codex.id, { ok: {} }); // no work, but it says what it can do
+    expect((await ais()).filter((a) => a.draws).map((a) => a.id)).toEqual([x.codex.id]);
+
+    const { chat } = await x.start('Draw a cat', { agentId: x.claude.id });
+    const told = await x.answer(x.claude.id, none);
+    expect(told).toContain('You cannot make pictures');
+    const first = await x.client.getChat(chat.id);
+    expect(first.entries.at(-1)).toMatchObject({ type: 'answer', needsPicture: true });
+
+    const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+    await x.client.sendToChat(chat.id, {
+      as: x.adam,
+      agentId: x.codex.id,
+      retryOf: first.entries[0]!.id,
+      once: true,
+    });
+    const prompt = await x.answer(x.codex.id, {
+      makes: [{ name: 'picture.png', content: png }],
+      ok: { reply: 'Here it is.' },
+    });
+    expect(prompt).toContain('You may make pictures');
+    const drawn = await x.client.getChat(chat.id);
+    expect(drawn.chat.agentId).toBe(x.claude.id);
+    expect(drawn.entries.at(-1)).toMatchObject({
+      agentName: 'Codex',
+      files: [{ name: 'picture.png', kind: 'image' }],
+    });
+    expect(drawn.entries.at(-1)).not.toHaveProperty('needsPicture');
+    expect(drawn.entries[0]).toMatchObject({ answers: { index: 1 } });
+  });
+
+  it('left to the server, the AI from before goes on', async () => {
+    const x = await setup();
+    const { chat } = await x.start('Draw a cat', { agentId: x.claude.id });
+    await x.answer(x.claude.id, none);
+    const { entries } = await x.client.getChat(chat.id);
+    await x.client.sendToChat(chat.id, {
+      as: x.adam,
+      agentId: x.codex.id,
+      retryOf: entries[0]!.id,
+      once: true,
+    });
+    await x.answer(x.codex.id, { ok: { reply: 'Here.' } });
+    const next = await x.client.sendToChat(chat.id, { as: x.adam, text: 'Thanks' });
+    expect(next.chat.status.agentId).toBe(x.claude.id);
+  });
+
+  it('is asked for by naming the AI, and only an own one', async () => {
+    const x = await setup();
+    const { chat } = await x.start('Draw a cat', { agentId: x.claude.id });
+    await x.answer(x.claude.id, none);
+    const retryOf = (await x.client.getChat(chat.id)).entries[0]!.id;
+    const send = (more: object) =>
+      x.client.sendToChat(chat.id, { as: x.adam, retryOf, once: true, ...more });
+    await expect(send({})).rejects.toMatchObject({ status: 400 });
+    await expect(send({ agentId: x.maya.id })).rejects.toMatchObject({ status: 400 });
   });
 });

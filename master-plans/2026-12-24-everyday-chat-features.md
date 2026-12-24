@@ -211,6 +211,8 @@ browser ── PUT file ──▶ server (SQLite: files, file_contents)
 
 **As built (phase 4).** The routes are `/people/:id/memory` and `/projects/:id/guide`, so the founder needs no special address. A run's instructions can be read by the whole project, so the memory is given to a worker with its run's files and is never stored in a run.
 
+**As built (phase 5).** U4 holds: tested in the real app server. The plan missed that the app server loads the person's own Codex settings, which `codex exec` can be told to ignore; the worker now switches off what could start something and falls back to `codex exec` when it cannot be sure (`docs/runtime.md`). `needsPicture` is a yes or no, not a description: the click asks the same message again of the AI that draws, which reads the whole chat itself, so the first answer stays as another version.
+
 **Protocol 1.15.0, additive**
 
 | Route                                                       | Does                                                                                       |

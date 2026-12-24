@@ -17,7 +17,7 @@ final URLs given. Pages change, so re-read them before relying on this.
 ## 1. What YCS actually does (the facts a provider needs)
 
 - **Who runs what:** a participant runs `ycs worker` on **their own machine**. It starts the
-  **unmodified** provider CLI (`claude -p …` or `codex exec …`) as a child process, under **their
+  **unmodified** provider CLI (`claude -p …`, `codex exec …` or, in chats, `codex app-server`) as a child process, under **their
   own** saved login.
 - **What YCS never touches:** it never reads, stores, copies or transmits the provider login or
   token, and it strips API-key variables from the child environment.

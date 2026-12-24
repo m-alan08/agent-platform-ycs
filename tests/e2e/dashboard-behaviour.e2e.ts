@@ -762,6 +762,45 @@ setTimeout(() => { try { top.location = '${away}/t'; } catch {} location = '${aw
   await page.getByRole('button', { name: 'Next message' }).click();
   await page.getByText('Greater.').waitFor();
 
+  // A picture, from an AI that makes none.
+  await page.getByLabel('Reply').fill('Draw a cat');
+  await page.keyboard.press('Enter');
+  await page.getByText('Waiting for First AI').waitFor();
+  await run(one.id, {
+    outcome: 'succeeded',
+    result: {
+      output: {
+        acknowledged: true,
+        outcome: 'completed',
+        summary: 'ok',
+        reply: 'I cannot draw.',
+        needsPicture: true,
+      },
+    },
+  });
+  await page.getByText('Pictures need ChatGPT.').waitFor();
+  check(
+    (await page.getByRole('button', { name: /^Draw with/ }).count()) === 0,
+    'picture: no button when no AI can make one',
+  );
+  await call('POST', '/runs/claim', {
+    as: { kind: 'agent', id: two.id },
+    workerId: 'w',
+    can: ['files', 'pictures'],
+  });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: 'Draw with Second AI' }).click({ timeout: 15000 });
+  await page.getByText('Waiting for Second AI').waitFor();
+  await run(two.id, {
+    outcome: 'succeeded',
+    result: { output: { acknowledged: true, outcome: 'completed', summary: 'ok', reply: 'Meow.' } },
+  });
+  await page.getByText('Meow.').waitFor();
+  check(
+    (await page.getByRole('button', { name: /^Draw with/ }).count()) === 0,
+    'picture: made with one click, as another answer to the same message',
+  );
+
   // What an AI remembers shows under its answer, and in Settings.
   await page.getByLabel('Reply').fill('I am a vegetarian');
   await page.keyboard.press('Enter');

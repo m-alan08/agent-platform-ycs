@@ -171,6 +171,9 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   a run. `ChatEntry` `answer` has `remembered?`, for the person and the owner only.
 - `GET /runs/:id/files` has `person?` (only for the worker of the person's own AI) and `project?`, and lists
   the project's files too. A changed `ProjectGuide` is refused with 409 when `version` is not the newest.
+- `ClaimRunRequest.can` may have `pictures`; `ChatAi.draws?` says so. `RunOutput.needsPicture?`: the person
+  wants a picture and this AI makes none; `ChatEntry` `answer` has it too. `SendToChatRequest.once?`: the
+  `agentId` answers this message only, and what the person chose before stays.
 - **New data (see [security.md](security.md)):** the contents of these files, the steps, copies of
   deleted chats, and the memory.
 

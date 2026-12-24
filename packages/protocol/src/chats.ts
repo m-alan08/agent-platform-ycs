@@ -138,6 +138,8 @@ export const ChatEntry = z.discriminatedUnion('type', [
     unfinished: z.boolean().optional(),
     /** (1.15.0) What it made for the person. */
     files: z.array(ChatFile).optional(),
+    /** (1.15.0) The person wants a picture, and this AI cannot make one. */
+    needsPicture: z.boolean().optional(),
     /** (1.15.0) What it added to the person's memory. Only for those who may read that. */
     remembered: z.array(Remembered).optional(),
     at: Timestamp,
@@ -189,6 +191,8 @@ export const ChatAi = z.object({
   answers: z.boolean(),
   /** The projects it works in. */
   projectIds: z.array(ProjectId),
+  /** (1.15.0) It can make pictures. */
+  draws: z.boolean().optional(),
   /** (1.14.0) Absent: its worker has not said. `limitedUntil`: that model has run out. */
   models: z.array(AiModel.extend({ limitedUntil: Timestamp.optional() })).optional(),
 });
@@ -231,7 +235,13 @@ export const SendToChatRequest = SendFields.extend({
   editOf: MessageId.optional(),
   /** (1.15.0) Answer this message again. Its text and files stay. */
   retryOf: MessageId.optional(),
+  /** (1.15.0) `agentId` answers this message only: what the person chose before stays. */
+  once: z.boolean().optional(),
 })
+  .refine((m) => !m.once || (m.agentId && !m.model), {
+    path: ['once'],
+    message: 'once needs an agentId, without a model',
+  })
   .refine(saysSomething, EMPTY)
   .refine((m) => [m.after, m.editOf, m.retryOf].filter(Boolean).length < 2, {
     path: ['after'],

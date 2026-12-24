@@ -79,6 +79,8 @@ export const RunOutput = z.object({
     }),
     3,
   ).optional(),
+  /** (1.15.0) In a chat: the person wants a picture, and this AI cannot make one. */
+  needsPicture: z.boolean().optional(),
   /**
    * (1.15.0) Runs that answer in a chat: what the person said that all their AIs should know from now
    * on. The server moves it into the person's memory; a run never shows it.

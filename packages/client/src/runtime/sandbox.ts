@@ -145,7 +145,10 @@ export function codexPlaces(bin: string): string[] {
 export function codexLock(lock: CodeLock, root: string, bin: string): string[] {
   const write = lock.write.map(real);
   const open = [...write, ...[...lock.read, ...codeNeeds()].map(real), ...codexPlaces(bin)];
-  const closed = [real(homedir()), ...privatePlaces(root)].flatMap((p) => closeAround(p, open));
+  // Each once: Codex refuses a setting that names one twice, and then there is no lock.
+  const closed = [
+    ...new Set([real(homedir()), ...privatePlaces(root)].flatMap((p) => closeAround(p, open))),
+  ];
   const rights = [
     ...closed.map((p) => [p, 'deny']),
     ...write.map((p) => [p, 'write']),
