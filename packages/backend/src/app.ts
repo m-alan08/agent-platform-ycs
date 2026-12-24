@@ -185,6 +185,14 @@ import {
 } from './services/files';
 import { getGuide, updateGuide } from './services/guides';
 import { addMemory, forget, personMemory, updatePersonMemory } from './services/person-memory';
+import {
+  allowQuestion,
+  deliverQuestions,
+  dismissQuestion,
+  listQuestions,
+  questionWithModel,
+  settleQuestions,
+} from './services/questions';
 import { teamOverview } from './services/team';
 import { reportModels } from './services/models';
 import { handOverWaiting, listUsage, reportUsage, usageFromRun } from './services/usage';
@@ -746,6 +754,16 @@ export function createApp(opts: AppOptions) {
     getThinking(ctx, params.chatId!, params.runId!),
   );
   route('POST', '/chats/:chatId/stop', ({ params, body }) => stopChat(ctx, params.chatId!, body));
+  // --- questions between AIs
+  route('GET', '/questions', ({ query }) => listQuestions(ctx, query.as));
+  route(
+    'POST',
+    '/questions/:questionId/allow',
+    ({ params, body }) => (runsAllowed(), allowQuestion(ctx, params.questionId!, body)),
+  );
+  route('POST', '/questions/:questionId/dismiss', ({ params, body }) =>
+    dismissQuestion(ctx, params.questionId!, body),
+  );
   // --- what every AI of a person, and every chat of a project, knows (1.15.0)
   route('GET', '/people/:personId/memory', ({ params }) => personMemory(ctx, params.personId!));
   route('PATCH', '/people/:personId/memory', ({ params, body }) =>
@@ -851,6 +869,11 @@ export function createApp(opts: AppOptions) {
         if (takeWaiting(ctx, ClaimRunRequest.parse(body).as.id, passOn))
           claimed = claimRun(ctx, body, ended);
       });
+    if (!claimed.run)
+      optionally('questions', () => {
+        const { developerId } = getAgent(ctx, ClaimRunRequest.parse(body).as.id);
+        if (settleQuestions(ctx, developerId)) claimed = claimRun(ctx, body, ended);
+      });
     // (1.9.3) Runs this claim ended (worker lost with a pending cancel, or on its last attempt)
     // take the same next steps as a worker's result: the autonomy loop, then the objective. The
     // claim has committed and its lease must reach the worker, so a failing step is only logged.
@@ -926,11 +949,13 @@ export function createApp(opts: AppOptions) {
     optionally('objective', () => afterObjectiveRun(ctx, getRunRecord(ctx, run.id)));
     // (1.13.0) What a chat's answer has for teammates' AIs.
     optionally('team messages', () => deliverTeamMessages(ctx, getRunRecord(ctx, run.id)));
+    optionally('questions', () => deliverQuestions(ctx, getRunRecord(ctx, run.id)));
     // (1.14.0) Only one model ran out: the next one of the same AI answers.
     let goesOn = false;
     if ((body as { modelLimit?: unknown }).modelLimit === true)
       optionally('model', () => {
-        goesOn = requestScope.exit(() => continueWithModel(ctx, run.id));
+        goesOn =
+          requestScope.exit(() => continueWithModel(ctx, run.id)) || questionWithModel(ctx, run.id);
       });
     if (goesOn) return run;
     // (1.10.0) A limit the provider reported to the worker counts like one the agent reported.
@@ -938,6 +963,8 @@ export function createApp(opts: AppOptions) {
       const r = usageFromRun(ctx, getRunRecord(ctx, run.id));
       if (r) afterUsage(r);
     });
+    // An answer for a teammate is ready, or one that waited for this chat can start.
+    optionally('questions', () => settleQuestions(ctx, run.ownerId));
     return run;
   });
   route('GET', '/agents/:agentId/autonomy', ({ params }) => ({
@@ -1326,6 +1353,7 @@ export function createApp(opts: AppOptions) {
     try {
       eraseUnsent(ctx);
       eraseOldChats(ctx);
+      if (runsOn) settleQuestions(ctx);
     } catch (e) {
       console.warn(`[ycs] erasing: ${(e as Error).message}`);
     }
