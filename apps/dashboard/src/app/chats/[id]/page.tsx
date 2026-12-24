@@ -642,15 +642,17 @@ function State({
         <p className="mt-1 break-words">{status.reason}</p>
       )}
       {own && failed && (
-        <Button
+        <ActionButton
           className="mt-3"
-          onClick={() => {
+          pendingLabel="Starting…"
+          action={async () => {
             setError(null);
-            onRetry().catch((e: Error) => setError(e.message));
+            await onRetry();
           }}
+          onFail={(e) => setError(e.message)}
         >
           Try again
-        </Button>
+        </ActionButton>
       )}
       {own && status.computer === 'signed_out' && (
         <Link href="/connect" className="mt-2 inline-block text-fg underline">
