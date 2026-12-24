@@ -5,3 +5,4 @@ export * from './codex';
 export * from './worker';
 export * from './consent';
 export * from './repo';
+export * from './usage';

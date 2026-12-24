@@ -17,6 +17,7 @@ import {
   parseOutput,
   runProcess,
 } from './executor';
+import { readCodexUsage } from './usage';
 
 const MAC_APP_BIN = '/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex';
 
@@ -24,6 +25,8 @@ export interface CodexExecutorOptions {
   bin?: string;
   model?: string;
   timeoutMs?: number;
+  /** How often to ask Codex how much of the plan is used while it works. */
+  usageEveryMs?: number;
 }
 
 export function codexBin(explicit?: string): string {
@@ -63,6 +66,30 @@ export class CodexExecExecutor implements Executor {
       : ['exec', ...scope, ...common, input.prompt];
   }
 
+  /** Now and every minute, one question at a time. Returns how to end it. */
+  private watchUsage({ onUsage, workdir }: ExecuteInput): () => void {
+    if (!onUsage) return () => {};
+    const ac = new AbortController();
+    let asking = false;
+    const ask = async () => {
+      if (asking) return;
+      asking = true;
+      const usage = await readCodexUsage(codexBin(this.opts.bin), {
+        cwd: workdir,
+        signal: ac.signal,
+      });
+      asking = false;
+      if (usage && !ac.signal.aborted) onUsage(usage);
+    };
+    void ask();
+    const timer = setInterval(() => void ask(), this.opts.usageEveryMs ?? 60_000);
+    timer.unref();
+    return () => {
+      clearInterval(timer);
+      ac.abort();
+    };
+  }
+
   async execute(input: ExecuteInput): Promise<ExecuteResult> {
     const tmp = mkdtempSync(join(tmpdir(), 'ycs-codex-'));
     const schemaFile = join(tmp, 'schema.json');
@@ -71,6 +98,7 @@ export class CodexExecExecutor implements Executor {
     let sessionId = input.sessionId;
     const errors: string[] = [];
     let lastAgentMessage: string | undefined;
+    const stopWatching = this.watchUsage(input);
     try {
       const r = await runProcess(codexBin(this.opts.bin), this.args(input, schemaFile, lastFile), {
         cwd: input.workdir,
@@ -125,6 +153,7 @@ export class CodexExecExecutor implements Executor {
       }
       return { provider: this.name, ...(sessionId ? { sessionId } : {}), output };
     } finally {
+      stopWatching();
       rmSync(tmp, { recursive: true, force: true });
     }
   }

@@ -37,8 +37,10 @@ Stated plainly so nobody mistakes intent for capability.
 - Answers arrive whole, not word by word, and are at most 4,000 characters.
 - (1.13.0) An answer cut off by a limit keeps its changes as a draft, and the next AI goes on from it.
   Not kept: a draft that touches agent configuration files, and one whose computer went off.
-- Stopping at 95 % needs something that reports the percentage (`ycs usage`, a status line). Otherwise
-  the switch comes when the provider refuses.
+- At 95 % an AI is stopped and the next one goes on. The percentage comes from the provider's own CLI
+  while it answers: Claude Code reports it by itself, Codex is asked once a minute through its app
+  server. Both need a plan login; with an API key, or an old CLI, the switch comes when the provider
+  refuses. Built from their documentation and source; not yet seen with a real account.
 - Changes stay on a branch on the computer that made them. There is no "Create PR" yet, and an AI on
   another computer cannot start from that branch: the chat says so.
 - (1.13.0) An AI can tell a teammate's AI something with its answer. The other one reads it with its

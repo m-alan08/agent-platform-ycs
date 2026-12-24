@@ -14,6 +14,7 @@ import {
   parseOutput,
   runProcess,
 } from './executor';
+import { usageFromClaudeEvent } from './usage';
 
 export interface ClaudeExecutorOptions {
   bin?: string;
@@ -77,6 +78,8 @@ export class ClaudeHeadlessExecutor implements Executor {
           input.onSession?.(ev.session_id);
         }
         if (ev.type === 'result') res = ev;
+        const usage = input.onUsage && usageFromClaudeEvent(ev);
+        if (usage) input.onUsage!(usage);
       },
     });
     res = res as ResultEvent | null;

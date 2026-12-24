@@ -293,17 +293,12 @@ describe('at a limit', () => {
   it('at 95 % an AI in the middle of an answer saves its changes first, then the other goes on', async () => {
     const x = await setup();
     const { chat } = await x.start('Add b', { repository: REPO, agentId: x.claude.id });
-    const working = x.answer(x.claude.id, {
+    // The provider's CLI says how much is used while it works. Nobody else reports anything.
+    await x.answer(x.claude.id, {
       hangMs: 60_000,
+      usage: { usedPercent: 96 },
       writeFiles: [{ path: 'b.txt', content: 'half\n' }],
     });
-    await expect
-      .poll(async () => (await x.client.getChat(chat.id)).chat.status.state)
-      .toBe('working');
-    await new Promise((r) => setTimeout(r, 1000)); // the file is written
-    await x.client.reportUsage(x.claude.id, { usedPercent: 96 });
-    expect((await x.client.getChat(chat.id)).chat.status.agentName).toBe('Claude');
-    await working;
     const d = await x.client.getChat(chat.id);
     expect(d.chat.status).toMatchObject({ state: 'queued', agentName: 'Codex' });
     expect(d.entries.at(-1)).toMatchObject({ type: 'switch', limit: true, changes: { files: 1 } });

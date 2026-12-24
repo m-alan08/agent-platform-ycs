@@ -5,6 +5,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { RunErrorKind, RunOutput } from '@ycs/protocol';
+import type { UsageReading } from './usage';
 import { type ExecuteInput, type ExecuteResult, type Executor, ExecutorError } from './executor';
 
 interface SimFile {
@@ -20,7 +21,7 @@ export type SimStep =
       };
     }
   | { error: RunErrorKind; message?: string; retryAfterSeconds?: number; writeFiles?: SimFile[] }
-  | { hangMs: number; writeFiles?: SimFile[] };
+  | { hangMs: number; writeFiles?: SimFile[]; usage?: UsageReading };
 
 /** Steps are consumed per attempt, in order; the last step repeats. */
 export class SimulatedExecutor implements Executor {
@@ -47,6 +48,7 @@ export class SimulatedExecutor implements Executor {
         writeFileSync(join(input.workdir, f.path), f.content);
       }
     if ('hangMs' in step) {
+      if (step.usage) input.onUsage?.(step.usage);
       await new Promise<void>((resolve, reject) => {
         const t = setTimeout(resolve, step.hangMs);
         input.signal.addEventListener('abort', () => {
