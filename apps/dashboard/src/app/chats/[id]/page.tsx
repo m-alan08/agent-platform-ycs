@@ -9,6 +9,7 @@ import type {
   ChatDetail,
   ChatEntry,
   DeletedChatDetail,
+  ChatFile,
 } from '@ycs/protocol';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
@@ -20,6 +21,7 @@ import { Copy } from '@/components/copy';
 import { SentFiles } from '@/components/files';
 import { ModelMenu } from '@/components/model-menu';
 import { WithPreview } from '@/components/preview';
+import { OnItsWay } from '@/components/on-its-way';
 import { Prose } from '@/components/prose';
 import { QuestionEntry, ReplyEntry } from '@/components/questions';
 import { Thinking } from '@/components/thinking';
@@ -39,6 +41,7 @@ import {
 } from '@/lib/chats';
 import { useIdentity } from '@/lib/identity';
 import { useLiveAnswer, useResource } from '@/lib/live';
+import { type Sending, arrived, messageIds, sendOnce, useChanged } from '@/lib/optimistic';
 
 export default function ChatPage() {
   const { id } = useParams<{ id: string }>();
@@ -70,6 +73,10 @@ function ChatView({ id }: { id: string }) {
   );
   // Undefined: as the chat is.
   const [pick, setPick] = useState<Pick>();
+  const [sending, setSending] = useState<Sending | null>(null);
+  // Said under the newest message until the answer comes.
+  const [delivered, setDelivered] = useState<string>();
+  const changed = useChanged();
   const end = useRef<HTMLDivElement>(null);
   const chat = detail?.chat;
   const entries = detail?.entries ?? [];
@@ -99,7 +106,13 @@ function ChatView({ id }: { id: string }) {
   }, []);
   useEffect(() => {
     if (count && atEnd.current) end.current?.scrollIntoView({ block: 'end' });
-  }, [count, state, ready, live]);
+  }, [count, state, ready, live, sending]);
+  const landed = sending && arrived(entries, sending)?.id;
+  useEffect(() => {
+    if (!landed) return;
+    setDelivered(landed);
+    setSending(null);
+  }, [landed]);
 
   if (!chat)
     return res.error ? (
@@ -133,6 +146,28 @@ function ChatView({ id }: { id: string }) {
     res.reload();
   };
 
+  /** What is typed: shown at once, taken back when the server refuses it. */
+  const post = async (text: string, fileIds: string[], files: ChatFile[]) => {
+    const sent = { text, files, seen: messageIds(entries) };
+    atEnd.current = true;
+    setDelivered(undefined);
+    setSending(sent);
+    try {
+      await sendOnce(
+        () => send({ text, fileIds, ...(newest ? { after: newest } : {}) }).then(() => true),
+        async () => {
+          if (!arrived((await api.getChat(id)).entries, sent)) return null;
+          setVersion(undefined);
+          res.reload();
+          return true;
+        },
+      );
+    } catch (e) {
+      setSending(null);
+      throw e;
+    }
+  };
+
   /** Send something new, or a message again, and show the version that has it. */
   const send = async (more: Omit<Parameters<typeof api.sendToChat>[1], 'as'>) => {
     await api.sendToChat(id, { as, ...more, ...(more.once ? {} : chosen) });
@@ -152,7 +187,12 @@ function ChatView({ id }: { id: string }) {
   return (
     <div className="flex grow flex-col">
       <header className="sticky top-0 z-10 flex h-14 items-center gap-3 bg-bg px-6 max-sm:px-4">
-        <ChatTitle chat={chat} own={own} shared={auth === 'required'} onChange={res.reload} />
+        <ChatTitle
+          chat={changed(chat)}
+          own={own}
+          shared={auth === 'required'}
+          onChange={res.reload}
+        />
         <p className="min-w-0 shrink-0 truncate text-[13px] text-muted">
           {own ? chat.repository : chat.ownerName}
         </p>
@@ -197,6 +237,12 @@ function ChatView({ id }: { id: string }) {
             )}
           </Fragment>
         ))}
+        {sending && !landed && <OnItsWay message={sending} />}
+        {delivered && entries.at(-1)?.id === delivered && !live?.text && (
+          <p role="status" className="!mt-1.5 text-right text-xs text-muted">
+            Delivered
+          </p>
+        )}
         {live && (
           <div>
             <p className="mb-1 text-[13px]">{chat.status.agentName}</p>
@@ -229,9 +275,7 @@ function ChatView({ id }: { id: string }) {
               disabled={!ais.length}
               mustStop={isBusy(chat.status)}
               onStop={isBusy(chat.status) || waiting ? stop : undefined}
-              onSend={(text, fileIds) =>
-                send({ text, fileIds, ...(newest ? { after: newest } : {}) })
-              }
+              onSend={post}
               note={project && readers(project, auth === 'required')}
             >
               {options.data && (

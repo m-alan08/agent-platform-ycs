@@ -4,6 +4,7 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { Choice, Composer } from '@/components/composer';
 import { ModelMenu } from '@/components/model-menu';
+import { OnItsWay } from '@/components/on-its-way';
 import { Centered } from '@/components/sign-in';
 import { Skeleton } from '@/components/skeleton';
 import { Button, ErrorNote } from '@/components/ui';
@@ -11,6 +12,7 @@ import { api } from '@/lib/api';
 import { type Pick, readers, validPick } from '@/lib/chats';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
+import { type Sending, arrived, sendOnce } from '@/lib/optimistic';
 
 const PLACE = 'ycs.chat.place';
 const PICK = 'ycs.chat.pick';
@@ -33,6 +35,9 @@ export default function NewChatPage() {
   );
   const [stored, setStored] = useState<string | null>(null);
   const [pick, setPick] = useState<Pick>(null);
+  const [sending, setSending] = useState<Sending | null>(null);
+  // The chats from before, to recognise a new one when its reply got lost.
+  const chats = useResource('chats', () => api.listChats());
   useEffect(() => {
     setStored(localStorage.getItem(PLACE));
     setPick(storedPick());
@@ -76,22 +81,47 @@ export default function NewChatPage() {
         What are we building?
       </h1>
       <div className="mx-auto w-full max-w-[680px]">
+        {sending && (
+          <div className="mb-4 text-[15px] leading-[1.65]">
+            <OnItsWay message={sending} />
+          </div>
+        )}
         <Composer
           me={me?.id}
           label="Describe a task"
           rows={2}
           disabled={!me || !place || !ais.length}
-          onSend={async (text, fileIds) => {
-            const { chat } = await api.startChat({
-              as: { kind: 'human', id: me!.id },
-              project: place!.projectId,
-              ...(place!.repository ? { repository: place!.repository } : {}),
-              ...chosen,
-              text,
-              fileIds,
-            });
-            use(place!.key); // the next new chat starts there
-            router.push(`/chats/${chat.id}`);
+          onSend={async (text, fileIds, files) => {
+            const sent = { text, files, seen: new Set<string>() };
+            const before = chats.data && new Set(chats.data.map((c) => c.id));
+            setSending(sent);
+            try {
+              const id = await sendOnce(
+                async () => {
+                  const { chat } = await api.startChat({
+                    as: { kind: 'human', id: me!.id },
+                    project: place!.projectId,
+                    ...(place!.repository ? { repository: place!.repository } : {}),
+                    ...chosen,
+                    text,
+                    fileIds,
+                  });
+                  return chat.id;
+                },
+                async () => {
+                  if (!before) return null;
+                  for (const c of await api.listChats())
+                    if (c.ownerId === me!.id && !before.has(c.id))
+                      if (arrived((await api.getChat(c.id)).entries, sent)) return c.id;
+                  return null;
+                },
+              );
+              use(place!.key); // the next new chat starts there
+              router.push(`/chats/${id}`);
+            } catch (e) {
+              setSending(null);
+              throw e;
+            }
           }}
           note={place && readers(place.projectName, auth === 'required')}
         >

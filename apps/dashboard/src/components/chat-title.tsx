@@ -5,6 +5,7 @@ import { DELETED_CHAT_DAYS } from '@ycs/protocol';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
+import { optimistically } from '@/lib/optimistic';
 import { usePending } from './ui';
 
 /** The name of a chat. For its owner it opens rename, pin and delete. */
@@ -40,10 +41,10 @@ export function ChatTitle({
   const change = async (more: { title?: string; pinned?: boolean }) => {
     setError(null);
     try {
-      await api.updateChat(chat.id, { as, ...more });
+      await optimistically(chat, more, () => api.updateChat(chat.id, { as, ...more }));
       onChange();
     } catch (e) {
-      setError((e as Error).message);
+      setError(`Not saved. ${(e as Error).message}`);
     }
   };
   const close = () => {

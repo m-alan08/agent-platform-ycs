@@ -70,10 +70,16 @@ export function useAttachments(me: string | undefined) {
       // Not being able to is no harm: the server erases what was never sent.
       if (f.sent) void api.removeFile({ kind: 'human', id: me! }, f.sent.id).catch(() => {});
     },
-    clear: () => {
+    /** Takes all of them out of the box, and returns how to put them back. */
+    take: () => {
+      const taken = files;
       count.current = 0;
       setFiles([]);
       setError(null);
+      return () => {
+        count.current += taken.length;
+        setFiles((since) => [...taken, ...since]);
+      };
     },
   };
 }

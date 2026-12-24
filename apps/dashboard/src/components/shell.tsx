@@ -11,6 +11,7 @@ import { IdentityProvider, useIdentity } from '@/lib/identity';
 import { LiveProvider, useLive, useResource } from '@/lib/live';
 import { startSignIn, useArrival } from '@/lib/signin';
 import { applyTheme } from '@/lib/theme';
+import { useChanged } from '@/lib/optimistic';
 import { DirectoryProvider } from './directory';
 import { FounderNotice, OrganizationSwitcher } from './organizations';
 import { Questions, useQuestions } from './questions';
@@ -232,8 +233,10 @@ function SidebarContent() {
   const more = MORE.filter((n) => n.href !== '/team' || auth === 'required');
   const search = useSearch();
   const chats = useResource('chats', () => api.listChats());
-  const mine = (chats.data ?? []).filter((c) => c.ownerId === me?.id);
-  const team = (chats.data ?? []).filter((c) => c.ownerId !== me?.id);
+  const changed = useChanged();
+  const listed = (chats.data ?? []).map(changed);
+  const mine = listed.filter((c) => c.ownerId === me?.id);
+  const team = listed.filter((c) => c.ownerId !== me?.id);
   return (
     <>
       <nav aria-label="Primary" className="flex min-h-0 flex-1 flex-col">
