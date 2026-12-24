@@ -383,7 +383,7 @@ describe('asking', () => {
     expect(states).toEqual([...Array<string>(20).fill('waiting'), 'not_sent']);
     x.advance(25 * HOUR);
     expect((await x.asking()).question.state).toBe('waiting');
-  }, 60_000);
+  }, 180_000); // 22 questions, each with two answers: 10 s alone, over 60 s beside all other tests
 
   it('does not reach somebody who takes no questions (F19, E38)', async () => {
     const x = await setup();

@@ -122,7 +122,8 @@ describe('signing in (F20)', () => {
   });
 
   it('asks again after a wrong code, once for two tabs, and ends by itself (E43)', async () => {
-    c = await startCloud({ times: { signInMs: 4_000 } });
+    // Starting the computer is part of it, and takes some seconds on a busy machine.
+    c = await startCloud({ times: { signInMs: 15_000 } });
     const { ann } = c;
     const both = [ann.client().signInOnComputer(), ann.client().signInOnComputer()];
     await Promise.all(both);
