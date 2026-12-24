@@ -4,6 +4,8 @@
 
 One thing at a time. There is no web version first.
 
+Before that: **the other providers**, and a real test that **teams and swapping between AIs** work.
+
 1. **An app to download.** Press Download, open it, chat: no terminal and no commands. It works like a mirror of
    Claude Code and Codex: the same things on screen as in the AI you use, and just as fast. First for one
    person on a Mac, then with sign-up and teams. Plan: [2026-12-24-download-app.md](../master-plans/2026-12-24-download-app.md)

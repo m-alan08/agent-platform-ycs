@@ -1,4 +1,5 @@
-> **DRAFT: not confirmed. Do not implement.**
+> **DRAFT: not confirmed. Do not implement.** Saved for later (2026-12-24): first the other providers, and a test
+> of teams and of swapping between AIs.
 
 # Master Plan: a Mac app that mirrors Claude Code and Codex
 
