@@ -185,6 +185,16 @@ describe('implement runs', () => {
     };
     await runWorker(w.opts);
     const ws = (await x.client.getRun(run.id)).result!.workspace!;
+    if (kind.includes('nested')) {
+      // (1.15.0) Nothing is committed or tested, because git would follow that repository's settings.
+      expect(ws.commit).toBeUndefined();
+      expect(ws.scopeViolations).toEqual(['src/math.js.d/.git']);
+      const { task, evidence } = await x.client.getTask(x.task.id);
+      expect(task.state).toBe('blocked');
+      expect(evidence.filter((e) => e.test?.exitCode === 0)).toEqual([]);
+      expect(existsSync(join(x.worktrees, REPO, run.id, helper))).toBe(true);
+      return;
+    }
     expect(ws.commit).toMatch(/^[0-9a-f]{40}$/);
     expect(ws.test!.exitCode).not.toBe(0);
     expect(ws.test!.outputTail).toContain('Cannot find module');
@@ -733,6 +743,20 @@ describe('scope validation covers every changed file (security finding: truncati
     const baseCommit = g(repo, 'rev-parse', 'HEAD');
     return { repo, wt: { dir: repo, branch: 'main', baseCommit, baseRef: 'main', reused: false } };
   }
+
+  it('a repository planted inside the work is refused before git reads its settings', async () => {
+    const { captureAndCommit } = await import('../packages/client/src/runtime');
+    const { repo, wt } = await scratchRepo();
+    const inner = join(repo, 'in', 'lib');
+    mkdirSync(inner);
+    g(inner, 'init', '-q');
+    writeFileSync(join(inner, '.gitattributes'), 'f filter=x\n');
+    writeFileSync(join(inner, 'f'), '1\n');
+    const r = await captureAndCommit(wt, ['in/'], 'test');
+    expect(r.commit).toBeUndefined();
+    expect(r.scopeViolations).toEqual(['in/lib/.git']);
+    expect(g(repo, 'rev-parse', 'HEAD')).toBe(wt.baseCommit);
+  });
 
   it('501 in-scope-looking files plus one out-of-scope file sorted last: nothing committed, violation reported', async () => {
     const { captureAndCommit } = await import('../packages/client/src/runtime');

@@ -6,6 +6,7 @@
 import {
   type ActorRef,
   type Agent,
+  type AnswerStep,
   type Chat,
   type ChatAi,
   type ChatDetail,
@@ -48,7 +49,15 @@ import {
 } from '@ycs/storage';
 import { CONNECTION_RANK, listSessions } from './agents';
 import { workspaceEvidenceProblem } from './evidence';
-import { attachFiles, copyFiles, filesByMessage, hasFiles, lacks, unsentFiles } from './files';
+import {
+  attachFiles,
+  copyFiles,
+  filesByMessage,
+  hasFiles,
+  keepMadeFile,
+  lacks,
+  unsentFiles,
+} from './files';
 import { liveOf, peopleOnly } from './live';
 import {
   chooseModel,
@@ -66,6 +75,7 @@ import {
   cancelRun,
   createRun,
   getRunRecord,
+  held,
 } from './runs';
 import { assignTask, createTask, getTaskRecord, transition } from './tasks';
 import { PLATFORM_WROTE, currentUsage, hasCredential } from './usage';
@@ -190,6 +200,9 @@ function problemOf(ws: RunWorkspaceResult | undefined): string | null {
   return null;
 }
 
+const notKept = (r: Run) =>
+  r.trace?.notKept?.length ? `Not kept: ${r.trace.notKept.join(' ')}` : null;
+
 const ownerOf = (ctx: Ctx, agentId: string) => {
   const id = doc<Agent>(ctx.db.get('SELECT doc FROM agents WHERE id = ?', agentId))!.developerId;
   return { id, name: nameOf(ctx, 'human', id) };
@@ -256,6 +269,12 @@ function entriesOf(ctx: Ctx, c: Chat, runs = chatRuns(ctx, c)): ChatEntry[] {
   const handoffs = docs<Handoff>(
     ctx.db.all('SELECT doc FROM handoffs WHERE task_id = ? ORDER BY created_at, rowid', c.taskId),
   );
+  const sent = runs.flatMap((r) => sentBy(ctx, r));
+  const files = filesByMessage(
+    ctx,
+    c.id,
+    sent.map((m) => m.id),
+  );
   const out: ChatEntry[] = docs<ChatMessage>(
     ctx.db.all('SELECT doc FROM chat_messages WHERE chat_id = ? ORDER BY seq', c.id),
   ).map((m) => ({ type: 'message', ...m }));
@@ -301,15 +320,19 @@ function entriesOf(ctx: Ctx, c: Chat, runs = chatRuns(ctx, c)): ChatEntry[] {
     // Stopped or cut off: what there was of it stays readable.
     // Asked to stop: what is there stays on the screen until the worker has reported.
     const stopping = r.status === 'running' && r.cancelRequested ? liveOf(ctx, r.id) : null;
-    const left = ['cancelled', 'failed', 'paused'].includes(r.status) ? r.trace : undefined;
-    if (left?.text || left?.hasThinking || stopping?.text)
+    const left = ['cancelled', 'failed', 'paused'].includes(r.status)
+      ? (r.trace ?? { hasThinking: false })
+      : undefined;
+    // What it made before it was cut off is there too.
+    const made = left && files.has(r.id);
+    if (left?.text || left?.hasThinking || stopping?.text || made)
       out.push({
         type: 'answer',
         id: r.id,
         agentName: agentName(r.agent.id),
         text: left?.text ?? stopping?.text ?? '',
         changes: null,
-        problem: null,
+        problem: notKept(r),
         ...how,
         unfinished: true,
         at: r.history.at(-1)?.at ?? r.updatedAt,
@@ -321,7 +344,7 @@ function entriesOf(ctx: Ctx, c: Chat, runs = chatRuns(ctx, c)): ChatEntry[] {
         agentName: agentName(r.agent.id),
         text: output.reply?.trim() || output.summary,
         changes: changesOf(r.result?.workspace),
-        problem: problemOf(r.result?.workspace),
+        problem: problemOf(r.result?.workspace) ?? notKept(r),
         ...how,
         at: r.history.findLast((x) => x.to === 'succeeded')?.at ?? r.updatedAt,
       });
@@ -332,7 +355,7 @@ function entriesOf(ctx: Ctx, c: Chat, runs = chatRuns(ctx, c)): ChatEntry[] {
        ORDER BY created_at, rowid`,
       c.taskId,
     ),
-  ).concat(runs.flatMap((r) => sentBy(ctx, r)))) {
+  ).concat(sent)) {
     if (m.kind === 'handoff') continue;
     out.push({
       type: 'agent_message',
@@ -345,13 +368,7 @@ function entriesOf(ctx: Ctx, c: Chat, runs = chatRuns(ctx, c)): ChatEntry[] {
       at: m.createdAt,
     });
   }
-  const files = filesByMessage(
-    ctx,
-    out.flatMap((e) => (e.type === 'message' || e.type === 'agent_message' ? [e.id] : [])),
-  );
-  for (const e of out)
-    if ((e.type === 'message' || e.type === 'agent_message') && files.has(e.id))
-      e.files = files.get(e.id)!;
+  for (const e of out) if (e.type !== 'switch' && files.has(e.id)) e.files = files.get(e.id)!;
   // The clock can stand still: what a message caused comes after it.
   const rank = { message: 0, switch: 1, agent_message: 2, answer: 3 };
   const rankOf = (e: ChatEntry) => (e.type === 'answer' && e.unfinished ? 0.5 : rank[e.type]);
@@ -373,13 +390,14 @@ export function getChatLive(ctx: Ctx, id: string): ChatLive | null {
 
 export function getThinking(ctx: Ctx, id: string, runId: string): ChatThinking {
   peopleOnly();
-  const row = ctx.db.get<{ text: string }>(
-    'SELECT text FROM chat_thinking WHERE run_id = ? AND chat_id = ?',
+  const row = ctx.db.get<{ text: string; steps: string | null }>(
+    'SELECT text, steps FROM chat_thinking WHERE run_id = ? AND chat_id = ?',
     runId,
     chatRecord(ctx, id).id,
   );
   if (!row) throw notFound('thinking', runId);
-  return { text: row.text };
+  const steps = JSON.parse(row.steps ?? '[]') as AnswerStep[];
+  return { text: row.text, ...(steps.length ? { steps } : {}) };
 }
 
 // --- choosing an AI
@@ -548,7 +566,7 @@ const linesOf = (entries: ChatEntry[]) =>
     e.type === 'message'
       ? [`Person: ${e.text}${named(e.files)}`]
       : e.type === 'answer'
-        ? [`${e.agentName}${e.unfinished ? ' (cut off)' : ''}: ${e.text}`]
+        ? [`${e.agentName}${e.unfinished ? ' (cut off)' : ''}: ${e.text}${named(e.files)}`]
         : e.type === 'agent_message'
           ? [`${e.fromName} (${e.fromOwner.name}) to ${e.toName}: ${e.text}${named(e.files)}`]
           : [],
@@ -556,12 +574,40 @@ const linesOf = (entries: ChatEntry[]) =>
 
 const MAX_TRANSCRIPT = 2_000_000;
 
+/** The hosts in what the person wrote. Only plain names: they become part of the AI's rights. */
+function addressesIn(texts: string[]): string[] {
+  const hosts = new Set<string>();
+  for (const m of texts.join('\n').matchAll(/(?:https?:\/\/|\bwww\.)[^\s<>"'`]+/gi)) {
+    const url = URL.parse(m[0].includes('://') ? m[0] : `https://${m[0]}`);
+    if (url && /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(url.hostname)) hosts.add(url.hostname);
+  }
+  return [...hosts].slice(-50);
+}
+
+/** (1.15.0) A file the AI made, from the worker that holds the run. */
+export function addMadeFile(
+  ctx: Ctx,
+  runId: string,
+  as: { kind: 'agent'; id: string },
+  leaseToken: string,
+  name: string,
+  bytes: Buffer,
+): ChatFile {
+  assertActor(ctx, as);
+  const run = held(ctx, runId, as, leaseToken);
+  if (!run.chatId) throw forbidden('only an answer in a chat has files');
+  const c = chatRecord(ctx, run.chatId);
+  const file = keepMadeFile(ctx, run, c, name, bytes);
+  ctx.emit('run.updated', c.projectId, run.id);
+  return file;
+}
+
 /** (1.15.0) What the worker puts beside the AI: every file of the chat, and all its text. */
 export function filesForRun(ctx: Ctx, runId: string): RunFiles {
   const run = getRunRecord(ctx, runId);
   const p = currentPrincipal();
   if (p?.kind === 'agent' && p.agentId !== run.agent.id) throw notFound('run', runId);
-  if (!run.chatId) return { files: [], transcript: '' };
+  if (!run.chatId) return { files: [], transcript: '', addresses: [] };
   const entries = entriesOf(ctx, chatRecord(ctx, run.chatId));
   const asked = entries.findLast((e) => e.type === 'message')?.id;
   const kept: string[] = [];
@@ -575,15 +621,21 @@ export function filesForRun(ctx: Ctx, runId: string): RunFiles {
   }
   return {
     files: entries.flatMap((e) =>
-      e.type === 'message' || e.type === 'agent_message'
-        ? (e.files ?? []).map((f) => ({
+      e.type === 'switch'
+        ? []
+        : (e.files ?? []).map((f) => ({
             ...f,
-            from: e.type === 'message' ? 'the person' : `${e.fromOwner.name}’s ${e.fromName}`,
+            from:
+              e.type === 'message'
+                ? 'the person'
+                : e.type === 'answer'
+                  ? e.agentName
+                  : `${e.fromOwner.name}’s ${e.fromName}`,
             at: e.at,
             asked: e.id === asked,
-          }))
-        : [],
+          })),
     ),
+    addresses: addressesIn(entries.flatMap((e) => (e.type === 'message' ? [e.text] : []))),
     transcript: kept.join('\n\n'),
   };
 }

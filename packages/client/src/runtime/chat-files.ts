@@ -24,6 +24,8 @@ export interface ChatFiles {
   images: string[];
   /** The ids behind the names the AI was told. */
   ids: Map<string, string>;
+  /** The hosts of the addresses the person wrote. Absent: the server is older. */
+  addresses?: string[];
 }
 
 /** Names that an AI's own app would read as its rules, or that would be hidden. */
@@ -109,7 +111,13 @@ export async function fetchChatFiles(
     lines.push(
       `- Not here, because together the files are too large: ${left.map((f) => f.name).join(', ')}`,
     );
-  return { dir, list: lines.join('\n'), images, ids };
+  return {
+    dir,
+    list: lines.join('\n'),
+    images,
+    ids,
+    ...(res.addresses ? { addresses: res.addresses } : {}),
+  };
 }
 
 /** An AI names files; the server knows them by id. A name that was not given is dropped. */

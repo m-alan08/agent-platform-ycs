@@ -6,7 +6,8 @@ const config: NextConfig = {
   devIndicators: false,
   // Keep a single authoritative agent rule file (repo-root AGENTS.md); do not generate others.
   agentRules: false,
-  // What an AI wrote is shown here. Whatever it contains, no picture, style or font is fetched for it.
+  // What an AI wrote is shown here. Whatever it contains, no picture, style or font is fetched for
+  // it, and a page that it made cannot take its frame to another address.
   headers: () =>
     Promise.resolve([
       {
@@ -16,7 +17,7 @@ const config: NextConfig = {
             key: 'Content-Security-Policy',
             value:
               "img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; " +
-              "media-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'",
+              "media-src 'self'; object-src 'none'; frame-src blob:; base-uri 'self'; frame-ancestors 'self'",
           },
         ],
       },

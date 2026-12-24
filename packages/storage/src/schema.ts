@@ -460,4 +460,8 @@ export const MIGRATIONS: string[] = [
     can TEXT NOT NULL
   );
   `,
+  // (1.15.0) What an AI did on the way, beside its thinking.
+  `
+  ALTER TABLE chat_thinking ADD COLUMN steps TEXT;
+  `,
 ];

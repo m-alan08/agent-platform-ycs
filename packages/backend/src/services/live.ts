@@ -3,7 +3,13 @@
  * every report carries everything so far. What is left of an answer that ends without its worker
  * saying so is kept from here.
  */
-import { type ChatLive, type ReportLiveRequest, type Run, redactSecrets } from '@ycs/protocol';
+import {
+  type AnswerStep,
+  type ChatLive,
+  type ReportLiveRequest,
+  type Run,
+  redactSecrets,
+} from '@ycs/protocol';
 import { type Ctx, currentPrincipal, forbidden, iso } from '@ycs/storage';
 
 type Kept = ChatLive & { seq: number; token: string };
@@ -14,6 +20,10 @@ const all = (ctx: Ctx) => {
   return m;
 };
 
+/** A command or an address can hold a credential. */
+export const cleanSteps = (steps: AnswerStep[] = []) =>
+  steps.map((s) => ({ ...s, text: redactSecrets(s.text).text.slice(0, 200) }));
+
 /** `run` is held by the caller, which checked the lease. */
 export function keepLive(ctx: Ctx, run: Run, req: ReportLiveRequest) {
   const before = all(ctx).get(run.id);
@@ -23,6 +33,7 @@ export function keepLive(ctx: Ctx, run: Run, req: ReportLiveRequest) {
     text: redactSecrets(req.text).text,
     thinking: redactSecrets(req.thinking).text,
     thinkingSeconds: req.thinkingSeconds,
+    ...(req.steps ? { steps: cleanSteps(req.steps) } : {}),
     at: iso(ctx),
     seq: req.seq,
     token: req.leaseToken,

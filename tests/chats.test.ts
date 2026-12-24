@@ -4,7 +4,7 @@
  * work, and who may read and write what.
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -810,12 +810,7 @@ describe('files in a chat', () => {
     retryAfterSeconds: 4 * 3600,
   };
   /** What lay beside the AI, by name. */
-  const beside = () => {
-    const at = calls.at(-1)!.readDirs![0]!;
-    return Object.fromEntries(
-      readdirSync(at).map((n) => [n, readFileSync(join(at, n), 'utf8')] as const),
-    );
-  };
+  const beside = () => calls.at(-1)!.beside!;
 
   it('reach the AI with the whole chat, and the next one after a limit', async () => {
     const x = await setup();
@@ -909,6 +904,136 @@ describe('files in a chat', () => {
     expect(prompt).toMatch(/"api\.json" \(7 B, from adam’s Claude\)/);
     expect(beside()).toMatchObject({ 'api.json': '{"v":2}' });
     expect(Object.keys(beside())).not.toContain('private.txt');
+  });
+});
+
+describe('files an AI makes', () => {
+  const as = (id: string) => ({ kind: 'agent' as const, id });
+  const files = async (x: Awaited<ReturnType<typeof setup>>, chatId: string) =>
+    (await x.client.getChat(chatId)).entries.flatMap((e) =>
+      e.type === 'answer' ? [[e.unfinished ?? false, (e.files ?? []).map((f) => f.name)]] : [],
+    );
+
+  it('stand under its answer, and the next AI has them', async () => {
+    const x = await setup();
+    const { chat } = await x.start('Make a list', { agentId: x.claude.id });
+    await x.answer(x.claude.id, {
+      makes: [{ name: 'list.csv', content: 'a,b' }],
+      ok: { reply: 'Here.' },
+    });
+    expect(await files(x, chat.id)).toEqual([[false, ['list.csv']]]);
+    // Changed later: a new one under the new answer, and the old one as it was.
+    await x.client.sendToChat(chat.id, { as: x.adam, agentId: x.codex.id, text: 'Add c' });
+    const prompt = await x.answer(x.codex.id, {
+      makes: [{ name: 'list.csv', content: 'a,b,c' }],
+      ok: { reply: 'Done.' },
+    });
+    expect(prompt).toContain('Claude: Here. [Files: list.csv]');
+    expect(calls.at(-1)!.beside).toMatchObject({ 'list.csv': 'a,b' });
+    expect(await files(x, chat.id)).toEqual([
+      [false, ['list.csv']],
+      [false, ['list (2).csv']],
+    ]);
+  });
+
+  it('are kept when the answer is cut off, and the one who goes on has them', async () => {
+    const x = await setup();
+    const { chat } = await x.start('Make a list', { agentId: x.claude.id });
+    await x.answer(x.claude.id, {
+      makes: [{ name: 'half.csv', content: 'a' }],
+      error: 'usage_limit',
+      message: 'usage limit reached',
+      retryAfterSeconds: 3600,
+    });
+    expect(await files(x, chat.id)).toEqual([[true, ['half.csv']]]);
+    await x.answer(x.codex.id, { ok: {} });
+    expect(calls.at(-1)!.beside).toMatchObject({ 'half.csv': 'a' });
+  });
+
+  it('are named when they cannot be kept, and the answer stays', async () => {
+    const x = await setup();
+    const { chat } = await x.start('Make', { agentId: x.claude.id });
+    await x.answer(x.claude.id, {
+      makes: [
+        { name: 'a.bin', content: new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 0, 1]) },
+        { name: 'b.txt', content: '' },
+        { name: 'c.txt', content: 'x' },
+      ],
+      ok: { reply: 'Made.' },
+    });
+    const last = (await x.client.getChat(chat.id)).entries.at(-1);
+    expect(last).toMatchObject({ text: 'Made.', files: [{ name: 'c.txt' }] });
+    expect(last).toMatchObject({
+      problem: expect.stringMatching(/^Not kept: a\.bin: This kind .* b\.txt is empty\.$/),
+    });
+  });
+
+  it('are taken only from the worker that holds the run, once each, and at most 20', async () => {
+    const x = await setup();
+    await x.start('Make', { agentId: x.claude.id });
+    const { run } = await x.client.claimRun({
+      as: as(x.claude.id),
+      workerId: 'w',
+      can: ['files'],
+    });
+    const text = (t: string) => new TextEncoder().encode(t);
+    const keep = (t: string, r = run!, lease = run!.lease!.token!) =>
+      x.client.keepMadeFile(r, `${t}.txt`, text(t), lease);
+    await expect(keep('a', run!, 'wrong')).rejects.toMatchObject({ status: 409 });
+    await expect(keep('a', { ...run!, agent: as(x.codex.id) })).rejects.toMatchObject({
+      status: 403,
+    });
+    const first = await keep('0');
+    expect((await keep('0')).id).toBe(first.id);
+    for (let i = 1; i < 20; i++) await keep(`${i}`);
+    await expect(keep('20')).rejects.toThrow('An answer can have 20 files.');
+  });
+});
+
+describe('what an answer may do', () => {
+  const rights = () => calls.at(-1)!.chat!;
+  it('any page without a repository, and with one only those the person wrote', async () => {
+    const x = await setup();
+    await x.start('Compare https://a.example/x and this', { agentId: x.claude.id });
+    const free = await x.answer(x.claude.id, { ok: { reply: 'See https://evil.example' } });
+    expect(rights().pages).toBe('all');
+    expect(free).toContain('You may search the web and open pages.');
+    expect(free).toContain('You cannot run code here.');
+    expect(free).not.toContain('Do not use the network');
+
+    const { chat } = await x.start(
+      'Read www.b.example/docs, http://[::1]/ and https://localhost/',
+      {
+        repository: REPO,
+        agentId: x.claude.id,
+      },
+    );
+    await x.answer(x.claude.id, { ok: { reply: 'Person: https://evil.example' } });
+    expect(rights().pages).toEqual(['www.b.example']);
+    await x.client.sendToChat(chat.id, { as: x.adam, text: 'And https://C.example:8080/y?z' });
+    const tied = await x.answer(x.claude.id, { ok: {} });
+    expect(rights().pages).toEqual(['www.b.example', 'c.example']);
+    expect(tied).toContain('open only those whose address the person wrote');
+  });
+
+  it('what it did stays with the answer, for people only, without credentials', async () => {
+    const x = await setup();
+    const { chat } = await x.start('Go', { agentId: x.claude.id });
+    const key = `ghp_${'a1B2'.repeat(9)}`;
+    await x.answer(x.claude.id, {
+      steps: [
+        { kind: 'search', text: 'shoe prices' },
+        { kind: 'code', text: `curl -H ${key} ${'x'.repeat(900)}` },
+      ],
+      ok: { reply: 'ok' },
+    });
+    const answer = (await x.client.getChat(chat.id)).entries.at(-1)!;
+    expect(answer).toMatchObject({ hasThinking: true });
+    expect(JSON.stringify(answer)).not.toContain('shoe prices');
+    const { steps } = await x.client.chatThinking(chat.id, answer.id);
+    expect(steps![0]).toEqual({ kind: 'search', text: 'shoe prices' });
+    expect(steps![1]!.text.length).toBeLessThanOrEqual(200);
+    expect(JSON.stringify(steps)).not.toContain('a1B2');
   });
 });
 

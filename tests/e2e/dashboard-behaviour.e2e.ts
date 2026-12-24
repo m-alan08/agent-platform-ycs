@@ -359,7 +359,7 @@ try {
   await page.unroute('**/files?*');
   await send.dblclick();
   await page.waitForURL('**/chats/cht_*', { timeout: 15000 });
-  const cards = page.locator('main').getByRole('button', { name: /^Download / });
+  const cards = page.locator('main').getByRole('button', { name: /^(Open|Download) / });
   await page.locator('main').getByRole('img', { name: 'shoe.png' }).waitFor();
   check((await cards.count()) === 6, 'files: shown in the chat, a picture as a picture');
   check(
@@ -367,11 +367,14 @@ try {
       .length === 1,
     'files: sent once, and the first one names the chat',
   );
+  await page.getByRole('button', { name: 'Open drop.csv' }).click();
   const [saved] = await Promise.all([
     page.waitForEvent('download'),
-    page.getByRole('button', { name: 'Download drop.csv' }).click(),
+    page.getByRole('dialog').getByRole('button', { name: 'Download drop.csv' }).click(),
   ]);
-  check(saved.suggestedFilename() === 'drop.csv', 'files: a click saves one');
+  check(saved.suggestedFilename() === 'drop.csv', 'files: one is opened and saved');
+  await page.keyboard.press('Escape');
+  check((await page.getByRole('dialog').count()) === 0, 'files: Escape closes it');
   const client = new YcsClient({ baseUrl: api });
   const beside = async (agentId: string) => {
     const as = { kind: 'agent' as const, id: agentId };
@@ -381,6 +384,8 @@ try {
       names: readdirSync(got!.dir),
       word: readFileSync(join(got!.dir, 'offer.docx.txt'), 'utf8'),
       list: got!.list,
+      make: (name: string, body: string) =>
+        client.keepMadeFile(r!, name, new TextEncoder().encode(body), r!.lease!.token!),
       end: (body: object) =>
         call('POST', `/runs/${r!.id}/complete`, { as, leaseToken: r!.lease!.token, ...body }),
     };
@@ -404,10 +409,88 @@ try {
     ),
     'files: the first AI has them all, and the next one after its limit',
   );
+  // What an AI made: a page that tries to get out, a picture with a script, HTML in Markdown, a table.
+  let hits = 0;
+  const elsewhere = createServer((_, res) => {
+    hits++;
+    res.end('x');
+  });
+  await new Promise<void>((r) => elsewhere.listen(0, '127.0.0.1', r));
+  const away = `http://127.0.0.1:${(elsewhere.address() as AddressInfo).port}`;
+  const evil = `<p id="p">no</p><img src="${away}/i"><link rel="stylesheet" href="${away}/c">
+<script src="${away}/s"></script><script>
+let r = ['ran'];
+try { localStorage.length; r.push('storage'); } catch {}
+try { parent.document.title; r.push('parent'); } catch {}
+document.getElementById('p').textContent = r.join();
+fetch('${away}/f').catch(() => {});
+navigator.sendBeacon('${away}/b');
+setTimeout(() => { try { top.location = '${away}/t'; } catch {} location = '${away}/l'; }, 300);
+</script>`;
+  await a2.make('page.html', evil);
+  await a2.make(
+    'logo.svg',
+    `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40"/><script>parent.hacked = 1</script><image href="${away}/v"/></svg>`,
+  );
+  await a2.make('notes.md', '# Notes\n<img src=x onerror="window.hacked=1"><b>bold</b>');
+  await a2.make('big.csv', `name,n\n${'"a, b",1\n'.repeat(100_000)}`);
+  await a2.make('long.txt', 'long line\n'.repeat(500_000));
   await a2.end({
     outcome: 'succeeded',
     result: { output: { acknowledged: true, outcome: 'completed', summary: 'Read' } },
+    trace: {
+      steps: [
+        { kind: 'search', text: 'shoes' },
+        { kind: 'page', text: 'https://www.a.example/' },
+        { kind: 'code', text: 'Count rows' },
+        { kind: 'file', text: 'big.csv' },
+      ],
+      notKept: ['huge.bin is larger than 30 MB.'],
+    },
   });
+  const panel = page.getByRole('dialog');
+  const opened = async (name: string) => {
+    await page.getByRole('button', { name: `Open ${name}` }).click();
+    await panel.getByRole('heading', { name }).waitFor();
+  };
+  await opened('page.html');
+  const inside = page.frameLocator('iframe[title="page.html"]').locator('#p');
+  await inside.filter({ hasText: 'ran' }).waitFor();
+  check((await inside.innerText()) === 'ran', 'preview: a page runs, without sign-in or dashboard');
+  await page.waitForTimeout(1200);
+  check(page.url().includes('/chats/'), 'preview: a page cannot take the dashboard away');
+  await panel.getByRole('button', { name: 'Close' }).click();
+  await opened('logo.svg');
+  await panel.getByRole('img', { name: 'logo.svg' }).waitFor();
+  await panel.getByRole('button', { name: 'Close' }).click();
+  await opened('notes.md');
+  await panel.getByRole('heading', { name: 'Notes', exact: true }).waitFor();
+  await panel.getByRole('button', { name: 'Close' }).click();
+  await opened('big.csv');
+  await panel.getByRole('cell', { name: 'a, b' }).first().waitFor();
+  check((await panel.getByRole('row').count()) === 500, 'preview: the first 500 rows of a table');
+  await panel.getByRole('button', { name: 'Download to see all' }).waitFor();
+  await panel.getByRole('button', { name: 'Close' }).click();
+  await opened('long.txt');
+  await panel.getByRole('button', { name: 'Download to see all' }).waitFor();
+  await panel.getByRole('button', { name: 'Close' }).click();
+  check(hits === 0, `preview: nothing asks another server (${hits})`);
+  check(
+    (await page.evaluate(() => (window as { hacked?: number }).hacked)) === undefined,
+    'preview: no script of a picture or a text runs',
+  );
+  await new Promise<void>((r) => elsewhere.close(() => r()));
+  await page.getByText('huge.bin is larger than 30 MB.').waitFor();
+  await page.getByText('Steps', { exact: true }).click();
+  await page.getByText('Searched the web for “shoes”').waitFor();
+  check(await page.getByText('Opened a.example', { exact: true }).isVisible(), 'steps: in words');
+  // On a phone it covers the chat.
+  await page.setViewportSize({ width: 360, height: 740 });
+  await opened('notes.md');
+  const room = await panel.boundingBox();
+  check(room?.width === 360 && room.height === 740, 'preview: the whole screen on a phone');
+  await panel.getByRole('button', { name: 'Close' }).click();
+  await page.setViewportSize({ width: 1280, height: 800 });
   check(
     errors.length === 0,
     `files: no page errors${errors.length ? `: ${errors.join(' | ')}` : ''}`,

@@ -1,4 +1,4 @@
-import type { AgentUsage, Chat, ChatAi, ChatEntry, ChatStatus } from '@ycs/protocol';
+import type { AgentUsage, AnswerStep, Chat, ChatAi, ChatEntry, ChatStatus } from '@ycs/protocol';
 
 /** "6:00 PM" today, "Mon 6:00 PM" within a week, else the date. */
 export function when(iso: string, now = new Date()): string {
@@ -102,3 +102,17 @@ export function pickName(pick: Pick, ais: ChatAi[]): string {
 
 /** "12s", "2m 5s". */
 export const seconds = (n: number) => (n < 60 ? `${n}s` : `${Math.floor(n / 60)}m ${n % 60}s`);
+
+/** One thing an AI did, as a sentence without its end. */
+export function stepText({ kind, text }: AnswerStep): string {
+  switch (kind) {
+    case 'search':
+      return `Searched the web for “${text}”`;
+    case 'page':
+      return `Opened ${text.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '')}`;
+    case 'code':
+      return `Ran code: ${text}`;
+    case 'file':
+      return `Wrote ${text}`;
+  }
+}

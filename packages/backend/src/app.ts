@@ -56,6 +56,7 @@ import {
   type ApiError,
   type ReportUsageResponse,
   API_PREFIX,
+  LEASE_HEADER,
   MAX_FILE_BYTES,
   PROTOCOL_VERSION,
 } from '@ycs/protocol';
@@ -152,6 +153,7 @@ import {
   getThinking,
   continueChat,
   deliverTeamMessages,
+  addMadeFile,
   filesForRun,
   getChat,
   listChats,
@@ -162,6 +164,7 @@ import {
 import {
   Download,
   eraseUnsent,
+  fileUsage,
   readFile,
   removeFile,
   tooLarge,
@@ -716,9 +719,22 @@ export function createApp(opts: AppOptions) {
     201,
     { raw: true },
   );
+  route('GET', '/files', () => fileUsage(ctx));
   route('GET', '/files/:fileId', ({ params }) => readFile(ctx, params.fileId!));
   route('DELETE', '/files/:fileId', ({ params, query }) =>
     removeFile(ctx, human(query.as), params.fileId!),
+  );
+  route(
+    'PUT',
+    '/runs/:runId/files',
+    ({ params, query, body, raw }) => {
+      const [kind, id] = (query.as ?? '').split(':');
+      if (kind !== 'agent' || !id) throw new AppError('validation_error', 'as: agent:<id>', 400);
+      const lease = String(raw.headers[LEASE_HEADER] ?? '');
+      return addMadeFile(ctx, params.runId!, { kind, id }, lease, query.name ?? '', body as Buffer);
+    },
+    201,
+    { raw: true },
   );
   route('GET', '/runs/:runId/files', ({ params }) => filesForRun(ctx, params.runId!));
   route('POST', '/objectives/:objectiveId/cancel', ({ params, body }) =>

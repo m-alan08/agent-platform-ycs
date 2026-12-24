@@ -122,6 +122,8 @@ export const ChatEntry = z.discriminatedUnion('type', [
     thinkingSeconds: z.number().int().optional(),
     /** (1.14.0) It was stopped or cut off: `text` is what there was, maybe nothing. */
     unfinished: z.boolean().optional(),
+    /** (1.15.0) What it made for the person. */
+    files: z.array(ChatFile).optional(),
     at: Timestamp,
   }),
   z.object({

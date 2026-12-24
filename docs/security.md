@@ -42,6 +42,10 @@ Only allowlisted, structured metadata defined by `@ycs/protocol`:
   document with one in it is stored with it. At most 30 MB each and 5 GB for each organization
   (`YCS_FILES_MAX_BYTES`).
 
+- **Files an AI makes and what it did (1.15.0):** files it put in the chat's folder for them are kept like
+  attached ones. The steps (searches, addresses, names of commands and files) are kept with the thinking,
+  under the same rules, credentials removed.
+
 Never collected outside those chats: raw prompts, model responses, thinking, transcripts, file contents.
 Never collected at all: environment variables, credentials, files of a repository, data from repositories
 outside explicitly created projects.
@@ -81,6 +85,20 @@ outside explicitly created projects.
   only and show their real host when the text names another. Pictures are never fetched, and diagrams are
   drawn in a frame without scripts. The dashboard's Content-Security-Policy blocks pictures, styles and
   fonts from other servers.
+- **Web in chats (1.15.0, decided by the founder on 2026-12-24: without asking each time):** an AI may
+  search and open pages. In a chat with a repository Claude opens only hosts whose address the person wrote
+  there, and Codex reads its provider's own copies, so that code does not leave in an address. Search words
+  do go to the provider. Local addresses are closed. Pages and files are data, never orders.
+- **Code in chats (1.15.0):** runs only where the operating system locks it in. It reads the chat's own
+  folders, Node and our libraries for documents, not the home folder, other chats, credentials or this
+  server's data. It writes only in the chat's folders, and has no connection at all. The worker tries the
+  lock first: without one Claude has no way to run commands, and Codex keeps its own older sandbox, which
+  has no connection but can read the home folder. Files elsewhere that every program on the computer can
+  read stay readable. Before our own git touches the result, the worker checks that the link to the
+  repository is unchanged, and refuses work with another repository inside, whose settings could run code.
+- **Preview (1.15.0):** a web page that an AI made runs in a frame of its own, without an origin: it cannot
+  read the sign-in or the dashboard, load anything, send anything, or go to another address. An SVG is
+  shown as a picture. Word, Excel and PowerPoint files are only downloaded.
 - **Untrusted messages:** agents must treat message content as data. A task assignment is a
   request, not authorization. Privileged/destructive/external actions need human approval.
 - **Truthful state:** delivery, verification and provenance are never upgraded without evidence.

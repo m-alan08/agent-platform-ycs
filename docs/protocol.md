@@ -130,7 +130,7 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
-### 1.15.0 (additive: files in chats)
+### 1.15.0 (additive: files, web and code in chats)
 
 - New `files.ts`. `PUT /files?as=human:<id>&name=` with the contents as the body gives a `ChatFile`; `GET
 /files/:id` gives them back, always as a download; `DELETE /files/:id?as=` works until it is sent.
@@ -143,7 +143,15 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   with an older server, without files.
 - `RunOutput.teamMessages[].files?` (at most 5): files of this chat that go along. The AI writes names, its
   worker replaces them with ids, and the server copies them. Unknown ones are ignored.
-- **New data (see [security.md](security.md)):** the contents of these files.
+- `PUT /runs/:id/files?as=agent:<id>&name=`, with the lease in the header `x-ycs-lease`: a file that the AI
+  made, at most 20 for an answer. The same contents twice give the same file. `ChatEntry` `answer` has
+  `files?`, and later answers have them too. `CompleteRunRequest.trace.notKept?` names what could not be kept.
+- `GET /files?as=`: `FileUsage`, how much space files take. For the owner only.
+- `AnswerStep`: what an AI did, as `search`, `page`, `code` or `file` with a short text. In `ChatLive.steps?`
+  while it works and in `ChatThinking.steps?` later, at most 100. `Run.trace` leaves them out.
+- `GET /runs/:id/files` has `addresses`: the hosts that the person wrote in this chat. A worker lets a chat
+  with a repository open only those. A server without this field gets a worker without web and code.
+- **New data (see [security.md](security.md)):** the contents of these files, and the steps.
 
 ### 1.14.0 (additive: models, thinking and live text in chats)
 

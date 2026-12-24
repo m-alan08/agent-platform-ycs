@@ -9,7 +9,13 @@ import { api } from './api';
 
 /** "3 KB", "1.2 MB". */
 export const fileSize = (n: number) =>
-  n < 1000 ? `${n} B` : n < 1e6 ? `${Math.round(n / 1e3)} KB` : `${(n / 1e6).toFixed(1)} MB`;
+  n < 1000
+    ? `${n} B`
+    : n < 1e6
+      ? `${Math.round(n / 1e3)} KB`
+      : n < 1e9
+        ? `${(n / 1e6).toFixed(1)} MB`
+        : `${(n / 1e9).toFixed(1)} GB`;
 
 /** Text that does not fit in the box becomes a file, whole. Null: it fits. */
 export const pastedFile = (before: number, text: string): File | null =>

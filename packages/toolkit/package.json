@@ -1,0 +1,12 @@
+{
+  "name": "@ycs/toolkit",
+  "version": "0.1.0",
+  "private": true,
+  "description": "What an AI may load in locked-in code to make files for a person: Word, Excel, PowerPoint, PDF. Nothing here is loaded by our own code.",
+  "dependencies": {
+    "docx": "9.17.0",
+    "pdfkit": "0.21.0",
+    "pptxgenjs": "4.0.0",
+    "write-excel-file": "4.1.17"
+  }
+}
