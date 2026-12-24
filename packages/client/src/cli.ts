@@ -63,7 +63,7 @@ Presence
   ycs heartbeat [--status working|waiting|blocked|reviewing|idle] [--note <text>] [--task <id>]
   ycs agents
   ycs usage --used <percent> [--resets <ISO time>] | --limited   Report this agent's plan limit: at 80%
-                                    you are asked for a handoff, at 95% your open tasks move on
+                                    you are asked for a handoff, at 98% your open tasks move on
   ycs context                       Project context for this agent (decisions, tasks, inbox)
 
 Messaging (inbox does NOT interrupt you; check it at checkpoints)

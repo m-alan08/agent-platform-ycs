@@ -83,6 +83,8 @@ export interface Executor {
   locksCode?(): Promise<boolean>;
   /** (1.15.0) Whether it makes pictures, as part of the person's plan. Null: not known now. */
   draws?(signal: AbortSignal): Promise<boolean | null>;
+  /** (1.16.0) How much of the plan is used, without using any of it. Null: it cannot say. */
+  usage?(signal: AbortSignal): Promise<UsageReading | null>;
   execute(input: ExecuteInput): Promise<ExecuteResult>;
 }
 

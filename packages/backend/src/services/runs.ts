@@ -706,11 +706,35 @@ export function setRunPolicy(ctx: Ctx, agentId: string, input: unknown): RunPoli
  * used up) is added to `ended`, so the caller can run the same follow-up steps as a worker's
  * result, after this transaction commits.
  */
+/** Longer than any pause between two questions of a worker, with a slow network on top. */
+const READY_MS = 60_000;
+
+/** (1.16.0) Its worker is there: it asked for work, or reported on some, a moment ago. */
+export function workerReady(ctx: Ctx, agentId: string): boolean {
+  const r = ctx.db.get<{ seen_at: string }>(
+    'SELECT seen_at FROM agent_workers WHERE agent_id = ?',
+    agentId,
+  );
+  return !!r && ctx.now().getTime() - Date.parse(r.seen_at) < READY_MS;
+}
+
+function sawWorker(ctx: Ctx, agentId: string): void {
+  const now = ctx.now().getTime();
+  ctx.db.run(
+    `INSERT INTO agent_workers (agent_id, seen_at) VALUES (?1, ?2)
+     ON CONFLICT(agent_id) DO UPDATE SET seen_at = ?2 WHERE seen_at < ?3`,
+    agentId,
+    new Date(now).toISOString(),
+    new Date(now - READY_MS / 4).toISOString(),
+  );
+}
+
 export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run: Run | null } {
   const req = ClaimRunRequest.parse(input);
   return ctx.db.tx(() => {
     assertActor(ctx, req.as);
     keepAbilities(ctx, req.as.id, req.can);
+    sawWorker(ctx, req.as.id);
     const now = iso(ctx);
     // Eligibility and access are decided here, before the limit: runs that wait for a person, or
     // belong to a project outside this credential's scope, must not hide a runnable one. Of the
@@ -826,6 +850,7 @@ export function heartbeatRun(ctx: Ctx, id: string, input: unknown) {
     assertActor(ctx, req.as);
     const r = held(ctx, id, req.as, req.leaseToken);
     takeMemories(ctx, r, req.checkpoint?.output);
+    sawWorker(ctx, req.as.id);
     const now = iso(ctx);
     const expiresAt = new Date(Date.parse(now) + req.leaseSeconds * 1000).toISOString();
     const next: Run = {

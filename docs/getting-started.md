@@ -6,7 +6,6 @@ Everything runs on your machine. Nothing is deployed and no paid inference API i
 
 ```sh
 git clone git@github.com:m-alan08/agent-platform-ycs.git && cd agent-platform-ycs
-git checkout feat/pilot         # current development line; main holds only the v0.1 slice for now
 corepack enable                 # or prefix every pnpm command with `corepack pnpm`
 pnpm install                    # 7-day minimum release age is enforced
 pnpm hooks:install              # commit-message policy (no AI attribution trailers)

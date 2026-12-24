@@ -8,6 +8,7 @@ import { KnownAbout } from '@/components/knowledge';
 import { Badge, Empty, ErrorNote, Fold, List, PageHeader, Panel, Section } from '@/components/ui';
 import { api } from '@/lib/api';
 import { APP_NAME } from '@/lib/apps';
+import { usageNotes } from '@/lib/chats';
 import { relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
@@ -115,19 +116,9 @@ function Person({
   );
 }
 
-const resetTime = (at: string) =>
-  new Date(at).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
-
 function AgentRow({ a }: { a: TeamAgent }) {
   const status = STATUS[a.status];
-  const used = a.usage?.usedPercent;
-  const limit = [
-    typeof used === 'number' && `${Math.floor(used)}% of limit`,
-    // When it can work again matters only once the limit is close.
-    (a.status === 'limited' || a.status === 'near_limit') &&
-      a.usage?.resetsAt &&
-      `resets ${resetTime(a.usage.resetsAt)}`,
-  ].filter(Boolean);
+  const left = usageNotes(a.usage);
   return (
     <li className="flex items-center gap-3 px-4 py-3">
       <ProviderMark provider={a.provider} size="md" />
@@ -153,7 +144,7 @@ function AgentRow({ a }: { a: TeamAgent }) {
       </div>
       <div className="shrink-0 text-right">
         <Badge tone={status.tone}>{status.label}</Badge>
-        {limit.length > 0 && <div className="mt-1 text-2xs text-faint">{limit.join(', ')}</div>}
+        {left && <div className="mt-1 text-2xs text-faint">{left}</div>}
       </div>
     </li>
   );

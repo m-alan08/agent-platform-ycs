@@ -54,6 +54,7 @@ import { createServer } from 'node:http';
 import { ZodError } from 'zod';
 import {
   type ApiError,
+  ClaimRunRequest,
   type ReportUsageResponse,
   API_PREFIX,
   LEASE_HEADER,
@@ -152,6 +153,7 @@ import {
   getChatLive,
   getThinking,
   continueChat,
+  takeWaiting,
   deliverTeamMessages,
   addMadeFile,
   filesForRun,
@@ -185,7 +187,7 @@ import { getGuide, updateGuide } from './services/guides';
 import { addMemory, forget, personMemory, updatePersonMemory } from './services/person-memory';
 import { teamOverview } from './services/team';
 import { reportModels } from './services/models';
-import { listUsage, reportUsage, usageFromRun } from './services/usage';
+import { handOverWaiting, listUsage, reportUsage, usageFromRun } from './services/usage';
 import { coordinationSignals, overview, projectContext } from './services/views';
 import {
   createProject,
@@ -470,7 +472,7 @@ export function createApp(opts: AppOptions) {
     }
   };
   /** Work handed to a managed agent needs a run; its owner's approval still applies. */
-  const afterUsage = (r: ReportUsageResponse) => {
+  const afterUsage = <T extends Pick<ReportUsageResponse, 'handoffs'>>(r: T) => {
     if (runsOn)
       for (const h of r.handoffs) {
         if (h.to) afterOwnershipChange(h.taskId);
@@ -817,7 +819,15 @@ export function createApp(opts: AppOptions) {
   route('POST', '/runs/claim', ({ body }) => {
     runsAllowed();
     const ended: string[] = [];
-    const claimed = claimRun(ctx, body, ended);
+    let claimed = claimRun(ctx, body, ended);
+    // (1.16.0) Nothing for it: perhaps a chat of the same person waits for another AI.
+    if (!claimed.run)
+      optionally('waiting chats', () => {
+        const passOn = (id: string) =>
+          afterUsage({ handoffs: handOverWaiting(ctx, id) }).handoffs.length > 0;
+        if (takeWaiting(ctx, ClaimRunRequest.parse(body).as.id, passOn))
+          claimed = claimRun(ctx, body, ended);
+      });
     // (1.9.3) Runs this claim ended (worker lost with a pending cancel, or on its last attempt)
     // take the same next steps as a worker's result: the autonomy loop, then the objective. The
     // claim has committed and its lease must reach the worker, so a failing step is only logged.

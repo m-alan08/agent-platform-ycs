@@ -80,6 +80,8 @@ export const ChatStatus = z.object({
   reason: z.string().nullable(),
   /** (1.15.0) Its worker is too old for this chat's files. */
   outdated: z.boolean().optional(),
+  /** (1.16.0) It waits for an AI whose computer is off. */
+  offline: z.boolean().optional(),
 });
 export type ChatStatus = z.infer<typeof ChatStatus>;
 
@@ -191,6 +193,8 @@ export const ChatAi = z.object({
   answers: z.boolean(),
   /** The projects it works in. */
   projectIds: z.array(ProjectId),
+  /** (1.16.0) Its worker asked for work a moment ago. */
+  ready: z.boolean().optional(),
   /** (1.15.0) It can make pictures. */
   draws: z.boolean().optional(),
   /** (1.14.0) Absent: its worker has not said. `limitedUntil`: that model has run out. */

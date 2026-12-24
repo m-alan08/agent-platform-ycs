@@ -138,6 +138,20 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.16.0 (additive: limits per window)
+
+- `UsageWindow { kind: five_hour | week | other, usedPercent, resetsAt }`. `ReportUsageRequest` takes
+  `windows` and `allowed` (the provider's own word, null: not known); `AgentUsage.windows` gives them back.
+  A report may name only some windows: the others stay until their reset. `usageStateOf` says what they
+  mean, for server and clients alike. Clients that know only `usedPercent` go on sending that.
+- **Behaviour:** the limit is 98 % (was 95 %), for the 5-hour window or a single number. A week counts from
+  100 % or a refusal, and not while its provider allows more. `near` only informs: such an agent keeps its
+  work and may be given more. `usedPercent` and `resetsAt` are those of the window that ends first.
+- Work that nobody could take at the limit is passed on by a later report, once somebody can.
+- `ChatAi.ready`: its worker asked for work within a minute. `ChatStatus.offline`: the chat waits for an AI
+  whose worker did not. A worker that has nothing to do is given a chat of the same person that waits for a
+  limit, or for longer than a minute for an absent worker, unless the person asked for that AI by name.
+
 ### 1.15.0 (additive: files, web and code in chats)
 
 - New `files.ts`. `PUT /files?as=human:<id>&name=` with the contents as the body gives a `ChatFile`; `GET
@@ -201,7 +215,7 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - A chat's answer that is cut off keeps its changes: the worker commits them to the run's own branch and
   reports them as `checkpoint.workspace` without an `output`. The next answer starts from there.
   `ChatEntry` `switch` has `changes`.
-- When an agent reports 95 % or a limit in the middle of an answer and another one can go on,
+- When an agent reports 95 % (98 % since 1.16.0) or a limit in the middle of an answer and another one can go on,
   `Run.limitReached` is set and the heartbeat answers `limitReached: true`. The worker then stops the
   provider, saves the draft and ends the run with `usage_limit`; the switch follows. Before, the run was
   revoked at once. An older worker ignores it and finishes the answer.
@@ -258,7 +272,7 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 - **Usage per agent.** `POST /agents/:id/usage` records the share of a plan or rate limit used
   (`usedPercent`), `limited`, and `resetsAt`; `GET` returns the changes, newest first. Only the agent
-  itself or its developer may report. State is `ok`, `near` (from 80%) or `limited` (from 95%, or on a
+  itself or its developer may report. State is `ok`, `near` (from 80%) or `limited` (from 95%, 98% since 1.16.0, or on a
   limit error). It returns to `ok` when `resetsAt` passes, or 5 hours after the last report without one.
 - **Automatic handoff.** On entering `near`, the agent gets one message per open task asking for a
   handoff. At `limited`, each open task (`assigned`, `in_progress`, `blocked`) goes to another agent of

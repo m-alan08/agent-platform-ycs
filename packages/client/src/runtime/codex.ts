@@ -161,6 +161,9 @@ export class CodexExecExecutor implements Executor {
       : ['exec', ...scope, ...common, input.prompt];
   }
 
+  usage = (signal: AbortSignal) =>
+    readCodexUsage(codexBin(this.opts.bin), { cwd: tmpdir(), signal });
+
   /** Now and every minute, one question at a time. Returns how to end it. */
   private watchUsage({ onUsage, workdir }: ExecuteInput): () => void {
     if (!onUsage) return () => {};

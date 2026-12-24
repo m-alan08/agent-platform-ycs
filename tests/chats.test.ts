@@ -304,13 +304,13 @@ describe('at a limit', () => {
     expect((await x.runs())[0]!.instructions).not.toContain('unfinished changes');
   });
 
-  it('at 95 % an AI in the middle of an answer saves its changes first, then the other goes on', async () => {
+  it('at 98 % an AI in the middle of an answer saves its changes first, then the other goes on', async () => {
     const x = await setup();
     const { chat } = await x.start('Add b', { repository: REPO, agentId: x.claude.id });
     // The provider's CLI says how much is used while it works. Nobody else reports anything.
     await x.answer(x.claude.id, {
       hangMs: 60_000,
-      usage: { usedPercent: 96 },
+      usage: { usedPercent: 98 },
       writeFiles: [{ path: 'b.txt', content: 'half\n' }],
     });
     const d = await x.client.getChat(chat.id);
@@ -320,13 +320,13 @@ describe('at a limit', () => {
     expect((await x.client.getChat(chat.id)).chat.status.state).toBe('done');
   });
 
-  it('is left to finish at 95 % when nobody else can go on', async () => {
+  it('is left to finish at 98 % when nobody else can go on', async () => {
     const x = await setup();
     await x.client.reportUsage(x.codex.id, { limited: true });
     await x.start('Go', { agentId: x.claude.id });
     const as = { kind: 'agent' as const, id: x.claude.id };
     const { run } = await x.client.claimRun({ as, workerId: 'w', leaseSeconds: 60 });
-    await x.client.reportUsage(x.claude.id, { usedPercent: 96 });
+    await x.client.reportUsage(x.claude.id, { usedPercent: 98 });
     const beat = await x.client.runHeartbeat(run!.id, { as, leaseToken: run!.lease!.token! });
     expect(beat).toMatchObject({ cancelRequested: false });
     expect(beat.limitReached).toBeUndefined();
@@ -335,7 +335,7 @@ describe('at a limit', () => {
   it('a report from the AI itself moves an answer in progress as well', async () => {
     const x = await setup();
     const { chat } = await x.start('Go', { agentId: x.claude.id });
-    await x.client.reportUsage(x.claude.id, { usedPercent: 96 });
+    await x.client.reportUsage(x.claude.id, { usedPercent: 98 });
     expect((await x.client.getChat(chat.id)).chat.status).toMatchObject({
       state: 'queued',
       agentName: 'Codex',
@@ -353,7 +353,7 @@ describe('at a limit', () => {
       progress: 'The parser is half done.',
       nextAction: 'Finish parse().',
     });
-    await x.client.reportUsage(x.claude.id, { usedPercent: 96 });
+    await x.client.reportUsage(x.claude.id, { usedPercent: 98 });
     const entry = (await x.client.getChat(chat.id)).entries.at(-1);
     expect(entry).toMatchObject({
       type: 'switch',
@@ -363,12 +363,60 @@ describe('at a limit', () => {
     expect((await x.runs())[0]!.instructions).toContain('The parser is half done.');
   });
 
-  it('nearing a limit, a new message goes to the AI with room', async () => {
+  it('near its limit an AI goes on, and can take over', async () => {
     const x = await setup();
-    await x.client.reportUsage(x.claude.id, { usedPercent: 85 });
-    expect((await x.start('Go')).chat.status.agentName).toBe('Codex');
+    const { chat } = await x.start('Go');
+    const name = chat.status.agentName!;
+    const [mine, other] = name === 'Claude' ? [x.claude, x.codex] : [x.codex, x.claude];
+    await x.client.reportUsage(mine.id, { usedPercent: 97 });
+    await x.client.reportUsage(other.id, { usedPercent: 90 });
+    await x.answer(mine.id, { ok: { reply: 'ok' } });
+    const next = await x.client.sendToChat(chat.id, { as: x.adam, text: 'More' });
+    expect(next.chat.status.agentName).toBe(name);
+    await x.client.reportUsage(mine.id, { usedPercent: 98 });
+    expect((await x.client.getChat(chat.id)).chat.status.agentId).toBe(other.id);
+  });
+
+  it('goes on as soon as an AI has room again, whoever it was', async () => {
+    const x = await setup();
+    await x.client.reportUsage(x.codex.id, { limited: true });
     const { chat } = await x.start('Go', { agentId: x.claude.id });
-    expect(chat.status.agentName).toBe('Claude'); // asked for by name
+    await x.answer(x.claude.id, limit);
+    expect((await x.client.getChat(chat.id)).chat.status.state).toBe('limited');
+    await x.client.reportUsage(x.codex.id, { usedPercent: 3 });
+    await x.answer(x.codex.id, { ok: { reply: 'Here.' } });
+    const { entries } = await x.client.getChat(chat.id);
+    expect(entries.at(-2)).toMatchObject({ type: 'switch', toName: 'Codex', limit: true });
+    expect(entries.at(-1)).toMatchObject({ text: 'Here.' });
+  });
+
+  it('does not wait for a computer that is off when another AI is there', async () => {
+    const x = await setup();
+    await x.client.reportUsage(x.claude.id, { limited: true });
+    const { chat } = await x.start('Go');
+    expect(chat.status).toMatchObject({ agentName: 'Codex', offline: true });
+    // Nobody came for it. The first one is back.
+    x.advance(6 * 3_600_000);
+    await x.answer(x.claude.id, { ok: { reply: 'Back.' } });
+    const d = await x.client.getChat(chat.id);
+    expect(d.entries.at(-1)).toMatchObject({ agentName: 'Claude', text: 'Back.' });
+    expect((await x.runs()).filter((r) => r.status === 'queued')).toEqual([]);
+    // And from now on it is the one that is there.
+    x.advance(-1);
+    const next = await x.client.sendToChat(chat.id, { as: x.adam, text: 'More' });
+    expect(next.chat.status).toMatchObject({ agentName: 'Claude' });
+    expect(next.chat.status.offline).toBeUndefined();
+  });
+
+  it('waits for the one that was asked for by name', async () => {
+    const x = await setup();
+    const { chat } = await x.start('Go', { agentId: x.codex.id });
+    x.advance(3_600_000);
+    await x.answer(x.claude.id, { ok: { reply: 'Not mine.' } });
+    expect((await x.client.getChat(chat.id)).chat.status).toMatchObject({
+      state: 'queued',
+      agentName: 'Codex',
+    });
   });
 
   it('waits for the reset when no other AI has room, and never uses a teammate’s', async () => {

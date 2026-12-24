@@ -130,10 +130,7 @@ export function Select({
 }
 export function Label({ children, htmlFor }: { children: React.ReactNode; htmlFor?: string }) {
   return (
-    <label
-      htmlFor={htmlFor}
-      className="mb-1 block text-2xs font-medium tracking-wide text-muted uppercase"
-    >
+    <label htmlFor={htmlFor} className="mb-1 block text-2xs font-medium text-muted">
       {children}
     </label>
   );
@@ -180,7 +177,7 @@ export function Section({
   return (
     <section className={cx('min-w-0', className)}>
       <div className="mb-2 flex h-6 items-center gap-2">
-        <h2 className="text-xs font-semibold tracking-wide text-muted uppercase">{title}</h2>
+        <h2 className="text-xs font-semibold text-muted">{title}</h2>
         {count !== undefined && <span className="font-mono text-2xs text-faint">{count}</span>}
         <div className="flex-1" />
         {action}

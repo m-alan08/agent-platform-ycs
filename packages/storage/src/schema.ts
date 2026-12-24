@@ -557,4 +557,11 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX files_project ON files (project_id) WHERE chat_id IS NULL;
   `,
+  // (1.16.0) When the worker of an agent last asked for work.
+  `
+  CREATE TABLE agent_workers (
+    agent_id TEXT PRIMARY KEY REFERENCES agents(id),
+    seen_at TEXT NOT NULL
+  );
+  `,
 ];

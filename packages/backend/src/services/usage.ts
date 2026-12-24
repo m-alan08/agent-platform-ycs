@@ -15,13 +15,12 @@ import {
   type Run,
   type Task,
   type TaskHistoryEntry,
-  type UsageState,
   ReportUsageRequest,
   USAGE_ASSUMED_WINDOW_MS,
-  USAGE_LIMITED_PERCENT,
-  USAGE_NEAR_PERCENT,
+  type UsageWindow,
   newId,
   redactDeep,
+  usageStateOf,
 } from '@ycs/protocol';
 import { NEEDS_ATTENTION, notifyActor } from '@ycs/messaging';
 import {
@@ -38,7 +37,7 @@ import {
 import { CONNECTION_RANK, getAgent, listSessions } from './agents';
 import { objectiveTaskOf } from './objectives';
 import { handoffBody, insertHandoff } from './reviews';
-import { MANAGED_RUNS, saveBeforeHandover } from './runs';
+import { MANAGED_RUNS, saveBeforeHandover, workerReady } from './runs';
 import { assignTask } from './tasks';
 
 const SYSTEM = { kind: 'system', id: 'system' } as const;
@@ -47,13 +46,18 @@ const SHORT_WAIT_MS = 15 * 60_000;
 /** Work an agent still has in hand. A task under review waits for its reviewer, not for it. */
 const IN_HAND = "('assigned','in_progress','blocked')";
 
-/** The state now: a limit whose window has passed no longer counts. */
+const running = (ctx: Ctx, windows: UsageWindow[] | undefined) =>
+  windows?.filter((w) => w.resetsAt && Date.parse(w.resetsAt) > ctx.now().getTime()) ?? [];
+
+/** The state now: a limit whose window has passed no longer counts, the other windows still do. */
 export function effectiveUsage(ctx: Ctx, u: AgentUsage): AgentUsage {
   const end = u.resetsAt
     ? Date.parse(u.resetsAt)
     : Date.parse(u.reportedAt) + USAGE_ASSUMED_WINDOW_MS;
   if (u.state === 'ok' || ctx.now().getTime() < end) return u;
-  return { ...u, state: 'ok', usedPercent: null, resetsAt: null, since: null };
+  const windows = running(ctx, u.windows);
+  const now = usageStateOf({ windows });
+  return { ...u, windows, ...now, since: now.state === 'ok' ? null : u.since };
 }
 
 /** The agent's latest known usage; null when nothing was ever reported. */
@@ -106,6 +110,20 @@ export function reportUsage(ctx: Ctx, agentId: string, input: unknown): ReportUs
   return p ? requestScope.exit(work) : work();
 }
 
+/** (1.16.0) Work that nobody could take when this agent reached its limit, tried again. */
+export function handOverWaiting(ctx: Ctx, agentId: string): Handoff[] {
+  return requestScope.exit(() =>
+    ctx.db.tx(() => {
+      const usage = currentUsage(ctx, agentId);
+      if (usage?.state !== 'limited') return [];
+      const agent = getAgent(ctx, agentId);
+      return tasksInHand(ctx, agentId, undefined).flatMap(
+        (t) => handOver(ctx, agent, t, usage, undefined) ?? [],
+      );
+    }),
+  );
+}
+
 /**
  * A limit error in a managed run is a limit of its agent. A run that goes on by itself in minutes
  * keeps its task: moving it would cost more than the wait, and drop the provider session.
@@ -128,25 +146,38 @@ export function usageFromRun(ctx: Ctx, run: Run): ReportUsageResponse | null {
   });
 }
 
+const levels = (u: AgentUsage) =>
+  [{ kind: '', usedPercent: u.usedPercent ?? -1 }, ...(u.windows ?? [])]
+    .map((w) => `${w.kind}${Math.floor(w.usedPercent)}`)
+    .join();
+
 function saveUsage(
   ctx: Ctx,
   agentId: string,
   before: AgentUsage | null,
   req: ReturnType<typeof ReportUsageRequest.parse>,
 ): AgentUsage {
-  const pct = req.usedPercent ?? null;
-  const state: UsageState =
-    req.limited || (pct ?? 0) >= USAGE_LIMITED_PERCENT
-      ? 'limited'
-      : (pct ?? 0) >= USAGE_NEAR_PERCENT
-        ? 'near'
-        : 'ok';
+  // A report may know only some of the windows, or none.
+  const known = req.windows ?? [];
+  const windows = [
+    ...known,
+    ...(req.windows || req.usedPercent === undefined ? running(ctx, before?.windows) : []).filter(
+      (w) => !known.some((x) => x.kind === w.kind),
+    ),
+  ];
+  const { state, usedPercent, resetsAt } = usageStateOf({
+    ...req,
+    windows,
+    // With windows this is the reset of the fullest, which need not be the one that ends the work.
+    resetsAt: known.length ? null : req.resetsAt,
+  });
   const now = iso(ctx);
   const usage: AgentUsage = {
     agentId,
     state,
-    usedPercent: pct,
-    resetsAt: req.resetsAt ? new Date(req.resetsAt).toISOString() : null,
+    usedPercent,
+    resetsAt: resetsAt && new Date(resetsAt).toISOString(),
+    ...(windows.length ? { windows } : {}),
     ...(req.note ? { note: req.note } : {}),
     source: req.source,
     reportedAt: now,
@@ -156,8 +187,9 @@ function saveUsage(
   const same =
     before &&
     before.state === state &&
-    Math.floor(before.usedPercent ?? -1) === Math.floor(pct ?? -1) &&
-    before.resetsAt === usage.resetsAt;
+    levels(before) === levels(usage) &&
+    // An unused window starts anew with every reading.
+    (usage.usedPercent === 0 || before.resetsAt === usage.resetsAt);
   if (same)
     ctx.db.run(
       'UPDATE agent_usage SET doc = ? WHERE seq = (SELECT MAX(seq) FROM agent_usage WHERE agent_id = ?)',
@@ -216,7 +248,7 @@ function askForHandoff(ctx: Ctx, agent: Agent, task: Task, usage: AgentUsage): v
     kind: 'status_update',
     subject: `Write a handoff now: ${task.title}`,
     body:
-      `This agent ${usedText(usage)}. At ${USAGE_LIMITED_PERCENT}% the platform passes this task to ` +
+      `This agent ${usedText(usage)}. When its limit is reached the platform passes this task to ` +
       'another agent of the same person. Record where you are while you still can: progress, what is ' +
       'left, files, open decisions and the next step.',
     tail: `\n\n\`ycs handoff ${task.id} --progress … --next …\`, or the \`ycs_handoff\` tool, without a recipient.`,
@@ -244,10 +276,11 @@ function handOver(
       agent.id,
     ),
   );
-  if (recent.some((h) => h.trigger === 'usage_limit')) return null;
   // Only an agent that answers by itself can take over a chat.
   const chat = !!ctx.db.get('SELECT 1 AS x FROM chats WHERE task_id = ?', task.id);
   const to = findReceiver(ctx, agent, task.projectId, p, chat);
+  // Nobody could take it the first time: it is passed on once somebody can.
+  if (recent.some((h) => h.trigger === 'usage_limit' && (h.to || !to))) return null;
   const soon =
     !!usage.resetsAt && Date.parse(usage.resetsAt) - ctx.now().getTime() <= SHORT_WAIT_MS;
   // Its worker reports back once the changes are saved, and then this runs again.
@@ -331,7 +364,7 @@ function findReceiver(
       // Work of a real agent never goes to a test or demo one.
       if (agent.origin !== from.origin) return [];
       if (managed && !agent.capabilities.includes(MANAGED_RUNS)) return [];
-      if ((currentUsage(ctx, agent.id)?.state ?? 'ok') !== 'ok') return [];
+      if (currentUsage(ctx, agent.id)?.state === 'limited') return [];
       if (p && !hasCredential(ctx, agent.id, projectId)) return [];
       const sessions = listSessions(ctx, { agentId: agent.id, projectId });
       if (!sessions.length) return [];
@@ -341,10 +374,18 @@ function findReceiver(
           ? b
           : a,
       );
-      return [{ agent, connection: best.connection, seen: best.lastHeartbeatAt }];
+      return [
+        {
+          agent,
+          connection: best.connection,
+          seen: best.lastHeartbeatAt,
+          ready: workerReady(ctx, agent.id),
+        },
+      ];
     })
     .sort(
       (a, b) =>
+        (managed ? Number(b.ready) - Number(a.ready) : 0) ||
         CONNECTION_RANK[a.connection] - CONNECTION_RANK[b.connection] ||
         (a.seen < b.seen ? 1 : a.seen > b.seen ? -1 : 0),
     )[0];

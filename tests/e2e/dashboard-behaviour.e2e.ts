@@ -252,7 +252,7 @@ try {
   await page.getByLabel('Describe a task').fill('Explain the build');
   await page.keyboard.press('Enter');
   await page.waitForURL('**/chats/cht_*', { timeout: 15000 });
-  await page.getByText('Waiting for First AI').waitFor();
+  await page.getByText('Turn on your computer to go on with First AI').waitFor();
   check(await page.getByRole('button', { name: 'Stop' }).isVisible(), 'chat: can be stopped');
   await run(one.id, {
     outcome: 'failed',
@@ -479,7 +479,9 @@ setTimeout(() => { try { top.location = '${away}/t'; } catch {} location = '${aw
     (await page.evaluate(() => (window as { hacked?: number }).hacked)) === undefined,
     'preview: no script of a picture or a text runs',
   );
-  await new Promise<void>((r) => elsewhere.close(() => r()));
+  // The browser may hold a connection open that it never used.
+  elsewhere.closeAllConnections();
+  elsewhere.close();
   await page.getByText('huge.bin is larger than 30 MB.').waitFor();
   await page.getByText('Steps', { exact: true }).click();
   await page.getByText('Searched the web for “shoes”').waitFor();
@@ -497,10 +499,10 @@ setTimeout(() => { try { top.location = '${away}/t'; } catch {} location = '${aw
   );
 
   // Models, thinking, and an answer while it is written.
-  const list = ['Default', 'Big', 'Paid', 'Small', 'Fifth', 'A very long name '.repeat(4).trim()];
+  const list = ['Default', 'Big 2', 'Paid', 'Small', 'Big 1', 'A very long name '.repeat(4).trim()];
   await call('PUT', `/agents/${one.id}/models`, {
     models: list.map((name, i) => ({
-      id: name.split(' ')[0]!.toLowerCase(),
+      id: name.toLowerCase().replace(' ', '-').split(' ')[0]!,
       name,
       description: name === 'Paid' ? 'Requires usage credits' : '',
       efforts: name === 'Small' ? [] : ['low', 'high'],
@@ -526,15 +528,28 @@ setTimeout(() => { try { top.location = '${away}/t'; } catch {} location = '${aw
   await picker.focus();
   await page.keyboard.press('Enter');
   const models = menu.getByRole('group', { name: 'First AI' }).getByRole('radio');
+  // The AI in use is unfolded. A kind with several versions is one row until it is opened.
   await models.first().waitFor();
-  check((await models.count()) === 4, 'models: four at first');
-  await menu.getByRole('button', { name: 'More models' }).click();
-  check((await models.count()) === 6, 'models: the rest on request');
+  check((await models.count()) === 4, 'models: a kind with one version is a row');
+  const big = menu.getByRole('button', { name: 'Big' });
+  await big.focus();
+  await page.keyboard.press('ArrowRight');
+  check((await models.count()) === 6, 'models: every version, by keyboard too');
+  await page.keyboard.press('ArrowDown');
+  check(
+    (await page.evaluate(() => document.activeElement?.textContent))!.startsWith('Big 2'),
+    'models: the newest version first',
+  );
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('ArrowLeft');
+  check((await big.getAttribute('aria-expanded')) === 'false', 'models: Left goes back and closes');
   const wide = () =>
     page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
     );
   check((await wide()) === 0, 'models: nothing scrolls sideways at 360 px');
+  await page.keyboard.press('Escape');
+  check((await models.count()) === 0, 'models: Escape closes the level first');
   await page.keyboard.press('Escape');
   check(
     (await menu.count()) === 0 && (await picker.evaluate((e) => e === document.activeElement)),
@@ -549,17 +564,21 @@ setTimeout(() => { try { top.location = '${away}/t'; } catch {} location = '${aw
     'models: Cancel keeps what was chosen before',
   );
   await page.keyboard.press('ArrowDown');
-  await menu.getByRole('radio', { name: 'Big' }).click();
+  await big.click();
+  await menu.getByRole('radio', { name: 'Big 2' }).click();
   await picker.click();
   await menu.getByRole('radio', { name: 'High' }).click();
   check(
-    (await picker.getAttribute('aria-label')) === 'Model: Big High',
+    (await picker.getAttribute('aria-label')) === 'Model: Big 2 High',
     'models: the button says which one, and its effort',
   );
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.getByRole('button', { name: 'Model: Big High' }).waitFor();
+  await page.getByRole('button', { name: 'Model: Big 2 High' }).waitFor();
   await page.setViewportSize({ width: 1280, height: 700 });
 
+  // With its worker there, or not: this test asks for work only now and then.
+  const waiting = (name: string) =>
+    page.getByText(new RegExp(`^(Waiting for|Turn on your computer to go on with) ${name}$`));
   const begin = async (agentId: string) => {
     const as = { kind: 'agent', id: agentId };
     const { run: r } = await call<{
@@ -583,17 +602,17 @@ setTimeout(() => { try { top.location = '${away}/t'; } catch {} location = '${aw
           leaseToken: r.lease.token,
           outcome: 'succeeded',
           result: { output: { acknowledged: true, outcome: 'completed', summary: 'ok', reply } },
-          trace: { model: 'big', thinking, thinkingSeconds: 3 },
+          trace: { model: 'big-2', thinking, thinkingSeconds: 3 },
         }),
     };
   };
   await page.getByLabel('Describe a task').fill('Show everything');
   await page.keyboard.press('Enter');
   await page.waitForURL('**/chats/cht_*', { timeout: 15000 });
-  await page.getByText('Waiting for First AI').waitFor();
+  await waiting('First AI').waitFor();
   const answer = await begin(one.id);
   check(
-    answer.run.model === 'big' && answer.run.effort === 'high',
+    answer.run.model === 'big-2' && answer.run.effort === 'high',
     'models: the choice reaches the AI',
   );
   const thinking = page.locator('main details').last();
@@ -647,7 +666,7 @@ setTimeout(() => { try { top.location = '${away}/t'; } catch {} location = '${aw
   await answer.finish(rich, 'Private **steps**');
   await page.getByText('Answer ready').waitFor({ state: 'attached' });
   check(true, 'answer: said once to a screen reader');
-  await page.getByText('Big', { exact: true }).first().waitFor();
+  await page.getByText('Big 2', { exact: true }).first().waitFor();
   check(
     !heard.some((u) => u.includes('/thinking/')),
     'thinking: fetched only when somebody opens it',
@@ -709,7 +728,7 @@ setTimeout(() => { try { top.location = '${away}/t'; } catch {} location = '${aw
   // Stopped in the middle: what was there stays.
   await page.getByLabel('Reply').fill('And now?');
   await page.keyboard.press('Enter');
-  await page.getByText('Waiting for First AI').waitFor();
+  await waiting('First AI').waitFor();
   const cut = await begin(one.id);
   await cut.live('Half an ans', '');
   await page.getByText('Half an').waitFor();
@@ -741,13 +760,13 @@ setTimeout(() => { try { top.location = '${away}/t'; } catch {} location = '${aw
   await draft.fill('Better');
   await page.keyboard.press('Enter');
   await page.getByText('Better', { exact: true }).waitFor();
-  await page.getByText('Waiting for First AI').waitFor();
+  await waiting('First AI').waitFor();
   check((await edit.count()) === 0, 'edit: not offered while an answer is under way');
   check((await page.getByText('Fine.').count()) === 0, 'edit: shows the new version');
   await fine('Great.');
   await page.getByText('Great.').waitFor();
   await page.getByRole('button', { name: 'Try again' }).last().click();
-  await page.getByText('Waiting for First AI').waitFor();
+  await waiting('First AI').waitFor();
   await fine('Greater.');
   await page.getByText('Greater.').waitFor();
   await page.getByRole('button', { name: 'Previous answer' }).click();
@@ -765,7 +784,7 @@ setTimeout(() => { try { top.location = '${away}/t'; } catch {} location = '${aw
   // A picture, from an AI that makes none.
   await page.getByLabel('Reply').fill('Draw a cat');
   await page.keyboard.press('Enter');
-  await page.getByText('Waiting for First AI').waitFor();
+  await waiting('First AI').waitFor();
   await run(one.id, {
     outcome: 'succeeded',
     result: {
@@ -790,7 +809,7 @@ setTimeout(() => { try { top.location = '${away}/t'; } catch {} location = '${aw
   });
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.getByRole('button', { name: 'Draw with Second AI' }).click({ timeout: 15000 });
-  await page.getByText('Waiting for Second AI').waitFor();
+  await waiting('Second AI').waitFor();
   await run(two.id, {
     outcome: 'succeeded',
     result: { output: { acknowledged: true, outcome: 'completed', summary: 'ok', reply: 'Meow.' } },
@@ -804,7 +823,7 @@ setTimeout(() => { try { top.location = '${away}/t'; } catch {} location = '${aw
   // What an AI remembers shows under its answer, and in Settings.
   await page.getByLabel('Reply').fill('I am a vegetarian');
   await page.keyboard.press('Enter');
-  await page.getByText('Waiting for First AI').waitFor();
+  await waiting('First AI').waitFor();
   await run(one.id, {
     outcome: 'succeeded',
     result: {

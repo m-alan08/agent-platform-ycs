@@ -82,7 +82,7 @@ describe('automatic handoff', () => {
     expect(await x.assignee(t.id)).toEqual(x.claude);
   });
 
-  it('hands over at 95% with a document assembled from records, marked as such', async () => {
+  it('hands over at 98% with a document assembled from records, marked as such', async () => {
     const x = await setup();
     const t = await x.task('Add the export', { acceptanceCriteria: ['CSV opens in Excel'] });
     await s.call('PATCH', `/tasks/${t.id}`, {
@@ -107,7 +107,7 @@ describe('automatic handoff', () => {
       body: 'Which one?',
       taskId: t.id,
     });
-    const r = await x.report({ usedPercent: 95 });
+    const r = await x.report({ usedPercent: 98 });
     expect(r.usage.state).toBe('limited');
     expect(r.handoffs).toHaveLength(1);
     expect(r.handoffs[0]).toMatchObject({
@@ -175,24 +175,29 @@ describe('automatic handoff', () => {
     const t = await x.task();
     await x.report({ limited: true }, x.codex); // nobody to receive it
     const resetsAt = x.in(3_600_000);
-    expect((await x.report({ usedPercent: 96, resetsAt })).handoffs).toHaveLength(1);
-    expect((await x.report({ usedPercent: 97, resetsAt })).handoffs).toHaveLength(0);
+    expect((await x.report({ usedPercent: 98, resetsAt })).handoffs).toHaveLength(1);
+    expect((await x.report({ usedPercent: 99, resetsAt })).handoffs).toHaveLength(0);
     expect((await x.report({ limited: true, resetsAt })).handoffs).toHaveLength(0);
     expect(await x.handoffs(t.id)).toHaveLength(1);
     x.advance(3_600_001);
-    expect((await x.report({ usedPercent: 96 })).handoffs).toHaveLength(1);
+    expect((await x.report({ usedPercent: 98 })).handoffs).toHaveLength(1);
   });
 
   it('keeps the task and tells the person when no other agent is available', async () => {
     const x = await setup();
     const t = await x.task();
-    await x.report({ usedPercent: 85 }, x.codex); // near its own limit
+    await x.report({ limited: true }, x.codex);
     const [h] = (await x.report({ limited: true })).handoffs;
     expect(h!.to).toBeUndefined();
     expect(await x.assignee(t.id)).toEqual(x.claude);
     const told = await x.messages(x.human);
     expect(told).toHaveLength(1);
     expect(told[0]!.subject).toContain('Nobody to hand over to');
+    // Once the other one has room again, the next report passes it on.
+    await x.report({ usedPercent: 85 }, x.codex);
+    const [again] = (await x.report({ limited: true })).handoffs;
+    expect(again).toMatchObject({ id: h!.id, to: x.codex });
+    expect(await x.assignee(t.id)).toEqual(x.codex);
   });
 
   it("never picks another person's agent, nor a real agent's work for a test one", async () => {
@@ -291,6 +296,38 @@ describe('automatic handoff', () => {
       agent: { id: managed },
       status: 'awaiting_approval',
     });
+  });
+
+  it('knows each window: a full 5 hours ends, a week goes on, and one report may know only one', async () => {
+    const x = await setup();
+    const w = (kind: string, usedPercent: number, ms: number) => ({
+      kind,
+      usedPercent,
+      resetsAt: x.in(ms),
+    });
+    const H = 3_600_000;
+    const week = w('week', 98, 50 * H);
+    expect((await x.report({ windows: [w('five_hour', 0, 5 * H), week] })).usage).toMatchObject({
+      state: 'near',
+      usedPercent: 98,
+    });
+    const full = (await x.report({ windows: [w('five_hour', 98, 2 * H)] })).usage;
+    expect(full).toMatchObject({ state: 'limited', resetsAt: x.in(2 * H) });
+    expect(full.windows).toHaveLength(2);
+    // After the reset only the week is left, and it still has room.
+    x.advance(2 * H + 1);
+    const { data } = await s.call<{ usage: AgentUsage }>('POST', `/agents/${x.claude.id}/usage`, {
+      windows: [w('five_hour', 1, 5 * H)],
+    });
+    expect(data.usage).toMatchObject({ state: 'near', usedPercent: 98 });
+    expect((await x.report({ windows: [], allowed: false })).usage.state).toBe('limited');
+  });
+
+  it('a new reading replaces a limit that was not one', async () => {
+    const x = await setup();
+    await x.report({ limited: true, resetsAt: x.in(90 * 3_600_000) });
+    const windows = [{ kind: 'week', usedPercent: 98, resetsAt: x.in(90 * 3_600_000) }];
+    expect((await x.report({ windows, allowed: true })).usage.state).toBe('near');
   });
 
   it('keeps a history of changes, not of every report, and refuses an empty one', async () => {
