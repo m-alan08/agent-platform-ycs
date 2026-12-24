@@ -115,6 +115,12 @@ import type {
   ExchangeCodeRequest,
   GithubRepos,
   SignInResponse,
+  Computer,
+  JoinComputerRequest,
+  JoinComputerResponse,
+  SignInCodeRequest,
+  SignInOnComputerRequest,
+  TeamComputer,
 } from '@ycs/protocol';
 import { LEASE_HEADER, actorKey } from '@ycs/protocol';
 
@@ -404,6 +410,19 @@ export class YcsClient {
     this.request<ReportUsageResponse>('POST', `/agents/${enc(agentId)}/usage`, body);
   listUsage = (agentId: string) =>
     this.request<AgentUsage[]>('GET', `/agents/${enc(agentId)}/usage`);
+
+  // the person's own cloud computer (1.16.0)
+  computer = () => this.request<Computer>('GET', '/computer');
+  signInOnComputer = (body: SignInOnComputerRequest = {}) =>
+    this.request<Computer>('POST', '/computer/sign-in', body);
+  sendSignInCode = (body: SignInCodeRequest) =>
+    this.request<Computer>('POST', '/computer/sign-in/code', body);
+  wakeComputer = () => this.request<Computer>('POST', '/computer/wake', {});
+  removeComputer = (anyway = false) =>
+    this.request<Computer>('DELETE', `/computer${qs({ anyway: anyway ? 1 : undefined })}`);
+  joinComputer = (body: JoinComputerRequest) =>
+    this.request<JoinComputerResponse>('POST', '/computer/join', body);
+  teamComputers = () => this.request<TeamComputer[]>('GET', '/computers');
 
   // agents & sessions
   register = (body: RegisterAgentRequest) =>

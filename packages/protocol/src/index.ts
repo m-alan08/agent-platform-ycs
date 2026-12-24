@@ -15,3 +15,4 @@ export * from './models';
 export * from './files';
 export * from './person';
 export * from './chats';
+export * from './computers';

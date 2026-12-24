@@ -82,6 +82,8 @@ export const ChatStatus = z.object({
   outdated: z.boolean().optional(),
   /** (1.16.0) It waits for an AI whose computer is off. */
   offline: z.boolean().optional(),
+  /** (1.16.0) It waits for the AI's cloud computer: that starts, did not start, or needs a sign-in. */
+  computer: z.enum(['starting', 'failed', 'signed_out']).optional(),
 });
 export type ChatStatus = z.infer<typeof ChatStatus>;
 
