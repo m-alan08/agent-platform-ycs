@@ -520,6 +520,56 @@ describe('a pull request', () => {
   });
 });
 
+describe('a computer without a checkout (F23)', () => {
+  it('clones the repository once, brings it up to date, and answers as its person', async () => {
+    const w = await world();
+    const c = await w.computer('cloud');
+    const cloneRoot = join(dir, 'home');
+    const list = join(dir, 'none.json');
+    const work = async (...steps: Step[]) => {
+      setRepoAllowlistFileForTests(list);
+      const executor = new SimulatedExecutor(steps);
+      await runWorker({
+        ...{ client: c.own, agentId: c.id, workerId: 'cloud', executor, cloneRoot },
+        ...{ workRoot: join(dir, 'w'), worktreeRoot: join(dir, 't'), leaseSeconds: 60 },
+        ...{ exitWhenIdle: true, log: (l: string) => logged.push(l) },
+      });
+    };
+    const first = await w.start('Add b', c.id);
+    await work(write('b.txt', 'b\n'));
+    const branch = (await w.branch(first.chat.id))!;
+    expect(branch.state).toBe('pushed');
+    expect(w.files(branch.name)).toEqual(['a.txt', 'b.txt']);
+    const by = (ref: string) => g(w.repo.dir!, 'log', '-1', '--format=%an <%ae>', ref);
+    expect(by(branch.name)).toMatch(/^adam <\d+\+adam@users\.noreply\.github\.com>$/);
+
+    // What others merged since is there for the next chat.
+    w.others('main', 'new.txt', 'new\n');
+    const second = await w.start('Add c', c.id);
+    await work(write('c.txt', 'c\n'));
+    expect(w.files((await w.branch(second.chat.id))!.name)).toEqual(['a.txt', 'c.txt', 'new.txt']);
+    expect(gh.secrets.some((t) => t.startsWith('ghs_'))).toBe(true);
+    expect(
+      execFileSync('sh', ['-c', 'grep -rl ghs_ "$1" || :', 'sh', dir], { encoding: 'utf8' }),
+    ).toBe('');
+  });
+
+  it('says so when the repository cannot be had', async () => {
+    const w = await world();
+    const c = await w.computer('cloud');
+    const { chat } = await w.start('Add b', c.id);
+    gh.allow(w.repo, 'adam', 'read');
+    setRepoAllowlistFileForTests(join(dir, 'none.json'));
+    await runWorker({
+      ...{ client: c.own, agentId: c.id, workerId: 'cloud', cloneRoot: join(dir, 'home') },
+      ...{ executor: new SimulatedExecutor([write('b.txt', 'b\n')]), exitWhenIdle: true },
+      ...{ workRoot: join(dir, 'w'), worktreeRoot: join(dir, 't'), log: () => {} },
+    });
+    const { status } = (await w.me.getChat(chat.id)).chat;
+    expect(status).toMatchObject({ state: 'failed', reason: 'no access to the repository' });
+  });
+});
+
 it('an AI’s program stays for the next message in a repository too, in the same folder', async () => {
   const x = await world();
   const mac = await x.computer('mac');

@@ -512,21 +512,24 @@ export type PushProblem = z.infer<typeof PushProblem>;
 
 /**
  * A token for one repository, for at most an hour. `push`: while the run's changes wait to be
- * pushed. `fetch`: with the lease of a run whose `workspace.baseRef` is not on this computer.
+ * pushed. `fetch`: with the lease of a run whose `workspace.baseRef` is not on this computer. `clone`:
+ * with the lease of any run in the repository, for a cloud computer that has no checkout or an old one.
  */
 export const PushTokenRequest = z.object({
   as: z.object({ kind: z.literal('agent'), id: AgentId }),
-  purpose: z.enum(['push', 'fetch']),
+  purpose: z.enum(['push', 'fetch', 'clone']),
   leaseToken: z.string().min(1).optional(),
 });
 export type PushTokenRequest = z.input<typeof PushTokenRequest>;
 export const PushToken = z.object({
   url: z.string(),
   token: z.string(),
-  /** The chat's branch on GitHub. */
+  /** The chat's branch on GitHub. `clone`: the default one. */
   branch: BranchName,
-  /** `fetch`: what the base was there. */
-  commit: GitSha,
+  /** `fetch`: what the base was there. Not with `clone`. */
+  commit: GitSha.optional(),
+  /** `clone`: who the commits on a cloud computer are from. */
+  author: z.object({ name: z.string(), email: z.string() }).optional(),
   defaultBranch: BranchName,
 });
 export type PushToken = z.infer<typeof PushToken>;

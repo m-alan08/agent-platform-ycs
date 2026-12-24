@@ -1,0 +1,13 @@
+# Only what the image is made of: no data, no settings, no history.
+*
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!tsconfig.base.json
+!packages/protocol
+!packages/client
+!packages/toolkit
+**/node_modules
+**/test
+**/.ycs
+**/.env*

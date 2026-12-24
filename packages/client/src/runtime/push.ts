@@ -3,21 +3,24 @@
  * to git's own question for a password and is in no file, no address and no environment.
  */
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { PushJob, PushProblem, PushToken } from '@ycs/protocol';
-import { ExecutorError } from './executor';
-import { type AllowedRepository, discardCheckout, git, gitEnv } from './repo';
+import { ExecutorError, proxyEnv } from './executor';
+import { type AllowedRepository, allowRepository, discardCheckout, git, gitEnv } from './repo';
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const TIMEOUT_MS = 120_000;
+/** A large repository, the first time. */
+const CLONE_MS = 10 * 60_000;
 
 /** One git command that talks to GitHub. Its settings leave nothing of the token behind. */
 function remote(
   t: Pick<PushToken, 'url' | 'token'>,
   cwd: string,
   args: (url: string) => string[],
+  timeoutMs = TIMEOUT_MS,
 ): Promise<{ ok: boolean; text: string }> {
   const url = new URL(t.url);
   const local = url.protocol === 'http:' && LOOPBACK.has(url.hostname);
@@ -43,11 +46,11 @@ function remote(
   return new Promise<{ ok: boolean; text: string }>((resolve) => {
     const child = spawn('git', [...settings, ...args(url.href)], {
       cwd,
-      env: { ...gitEnv(), GIT_ASKPASS: ask, LC_ALL: 'C' },
+      env: { ...gitEnv(), ...proxyEnv(), GIT_ASKPASS: ask, LC_ALL: 'C' },
       stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
     });
     let text = '';
-    const timer = setTimeout(() => child.kill('SIGKILL'), TIMEOUT_MS);
+    const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
     const end = (ok: boolean) => {
       clearTimeout(timer);
       resolve({ ok, text });
@@ -183,7 +186,43 @@ export async function fetchBase(
   if (!(await fetchBranch(entry.path, t, t.branch))) return false;
   const tip = (await commitOf(entry.path, seen(t.branch)))!;
   // Later answers may have added to the branch. An earlier version of the chat leaves them out.
-  const there = await contains(entry.path, tip, t.commit);
-  await git(['branch', '--no-track', baseRef, there ? t.commit : tip], entry.path);
+  const there = await contains(entry.path, tip, t.commit!);
+  await git(['branch', '--no-track', baseRef, there ? t.commit! : tip], entry.path);
   return true;
+}
+
+/**
+ * The repository on a computer where nobody has cloned it: made on first use, then brought up to
+ * date. Every commit of the default branch, because later ones are compared with old ones and nothing
+ * can be asked for then. Without submodules, and large files (LFS) stay pointers.
+ */
+export async function cloneRepository(
+  name: string,
+  t: PushToken,
+  root: string,
+): Promise<AllowedRepository> {
+  const path = join(root, name.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^\.+/, '_'));
+  const ready = existsSync(join(path, '.git', 'ycs-ready'));
+  if (!ready) {
+    rmSync(path, { recursive: true, force: true }); // half a clone, from before
+    mkdirSync(path, { recursive: true, mode: 0o700 });
+    await git(['init', '--quiet', '--template=', `--initial-branch=${t.defaultBranch}`], path);
+  }
+  const at = `refs/remotes/origin/${t.defaultBranch}`;
+  const r = await remote(
+    t,
+    path,
+    (url) => [
+      ...['fetch', '--quiet', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head'],
+      ...[url, `+refs/heads/${t.defaultBranch}:${at}`],
+    ],
+    CLONE_MS,
+  );
+  if (!r.ok) throw new ExecutorError('unavailable', 'GitHub did not answer');
+  await git(['config', 'remote.origin.url', t.url], path);
+  for (const [k, v] of Object.entries(t.author ?? {})) await git(['config', `user.${k}`, v], path);
+  // Nobody works in this checkout: answers have worktrees of their own.
+  await git(['checkout', '--quiet', '--force', '-B', t.defaultBranch, at], path);
+  writeFileSync(join(path, '.git', 'ycs-ready'), '');
+  return allowRepository(name, path, { baseBranch: t.defaultBranch });
 }

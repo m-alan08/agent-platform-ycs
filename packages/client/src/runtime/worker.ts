@@ -50,7 +50,7 @@ import {
   removeWorktree,
   runTestsOnCommit,
 } from './repo';
-import { fetchBase, hasCommit, pushChat } from './push';
+import { cloneRepository, fetchBase, hasCommit, pushChat } from './push';
 
 export type WorkerPhase =
   'claimed' | 'executed' | 'acknowledged' | 'task_updated' | 'evidence' | 'reviewed' | 'replied';
@@ -64,6 +64,8 @@ export interface WorkerOptions {
   workRoot?: string;
   /** Parent of implement/review worktrees (default ~/.local/share/ycs/worktrees). */
   worktreeRoot?: string;
+  /** (1.16.0) Where repositories nobody has here are cloned to. Only on a cloud computer. */
+  cloneRoot?: string;
   /** Test commands run under the OS sandbox where available (default true). */
   sandboxTests?: boolean;
   testTimeoutMs?: number;
@@ -304,6 +306,36 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
       }
     }
     return stats;
+  }
+}
+
+/**
+ * The checkout that a run works from: one its person allowed, or on a cloud computer a clone of ours.
+ * That one is brought up to date for the first answer of a chat, and goes on without GitHub.
+ */
+async function repositoryOf(
+  o: WorkerOptions,
+  run: Run,
+  leaseToken: string,
+): Promise<AllowedRepository> {
+  const { repository, baseRef } = run.workspace!;
+  if (!o.cloneRoot) return allowedRepository(repository);
+  let have: AllowedRepository | undefined;
+  try {
+    have = allowedRepository(repository);
+    if (baseRef) return have;
+  } catch {
+    // Its first use here.
+  }
+  try {
+    const as = { kind: 'agent' as const, id: o.agentId };
+    const t = await o.client.pushToken(run.id, { as, purpose: 'clone', leaseToken });
+    return await cloneRepository(repository, t, o.cloneRoot);
+  } catch (e) {
+    if (have && !(e instanceof YcsApiError && e.status === 403)) return have;
+    throw e instanceof YcsApiError && !isTransient(e)
+      ? new ExecutorError('forbidden', e.message)
+      : e;
   }
 }
 
@@ -551,6 +583,7 @@ async function processRun(
       const at = {
         workRoot,
         worktreeRoot: o.worktreeRoot ?? defaultWorktreeRoot(),
+        getRepository: () => repositoryOf(o, run, token),
         getBase: (entry: AllowedRepository) => baseFromGithub(o, entry, run, token, ac.signal),
       };
       const res = await answerQuestion(run, files, at, execute);
@@ -587,7 +620,7 @@ async function processRun(
       // Repository access is checked here, on the owner's machine, before the provider starts.
       const ws = run.workspace;
       if (!ws) throw new ExecutorError('forbidden', `${mode} run without a workspace`);
-      const entry = allowedRepository(ws.repository);
+      const entry = await repositoryOf(o, run, token);
       const testArgv = ws.test ? entry.tests[ws.test] : undefined;
       if (ws.test && !testArgv)
         throw new ExecutorError(

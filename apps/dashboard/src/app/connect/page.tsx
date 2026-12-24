@@ -3,7 +3,8 @@
 import type { Connection, GithubRepo } from '@ycs/protocol';
 import { YcsApiError } from '@ycs/client';
 import Link from 'next/link';
-import { type ReactNode, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { CloudAis } from '@/components/cloud-ais';
 import { foundersSee, OrganizationSwitcher } from '@/components/organizations';
 import { Centered, Problem } from '@/components/sign-in';
 import { Button, ErrorNote, Fold, List, PageHeader, Section } from '@/components/ui';
@@ -54,7 +55,8 @@ export default function ConnectPage() {
             <div className="empty:hidden md:hidden">
               <OrganizationSwitcher />
             </div>
-            <Ais url={mcpUrl} />
+            {health.data.managedRuns === 'on' && <CloudAis Row={Row} Copyable={Copyable} />}
+            <Ais url={mcpUrl} own={health.data.managedRuns !== 'on'} />
             <Repositories signInUrl={signInUrl} />
           </>
         ) : null}
@@ -117,7 +119,8 @@ function LocalAis({ children }: { children: ReactNode }) {
   );
 }
 
-function Ais({ url }: { url: string }) {
+/** `own`: no other list on this page has the person's AIs. */
+function Ais({ url, own: only }: { url: string; own: boolean }) {
   const { me, developers } = useIdentity();
   const list = useResource('connections', () => api.connections());
   const options = useResource(me && `chat-options:${me.id}`, () =>
@@ -138,7 +141,7 @@ function Ais({ url }: { url: string }) {
   const nameOf = (c: Connection) => (c.app === 'other' ? c.clientName : APP_NAME[c.app]);
   return (
     <>
-      <Section title="Your AIs">
+      <Section title={only ? 'Your AIs' : 'Other apps'}>
         {list.error && <Problem>{list.error.message}</Problem>}
         <List>
           {guides(url).map((g) => {

@@ -623,4 +623,22 @@ export const MIGRATIONS: string[] = [
   `,
   // One person's chats, newest first, for the founder.
   'CREATE INDEX chats_owner ON chats (owner_id, updated_at, id);',
+  // (1.16.0) Each person's own cloud computer. `uid`: its system user, nobody else's while it exists.
+  // The code works once, for the computer itself. `removed_at`: its disk is still to be erased.
+  `
+  CREATE TABLE computers (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+    developer_id TEXT NOT NULL REFERENCES developers(id),
+    uid INTEGER NOT NULL UNIQUE,
+    agent_id TEXT REFERENCES agents(id),
+    signed_in_at TEXT,
+    code_hash TEXT,
+    code_expires_at TEXT,
+    joined_at TEXT,
+    created_at TEXT NOT NULL,
+    removed_at TEXT,
+    UNIQUE (workspace_id, developer_id)
+  );
+  `,
 ];

@@ -51,6 +51,7 @@ import {
   requestScope,
   resolveProject,
 } from '@ycs/storage';
+import { computerNote } from '../computers/known';
 import { CONNECTION_RANK, listSessions } from './agents';
 import { workspaceEvidenceProblem } from './evidence';
 import {
@@ -254,6 +255,7 @@ function statusOf(ctx: Ctx, r: Run | undefined): ChatStatus {
     reason: ['failed', 'paused'].includes(r.status) ? (r.lastError?.message ?? null) : null,
     ...(outdated ? { outdated } : {}),
     ...(r.status === 'queued' && !workerReady(ctx, r.agent.id) ? { offline: true } : {}),
+    ...computerNote(ctx, r),
   };
 }
 

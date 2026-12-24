@@ -585,6 +585,10 @@ const pick = (base: NodeJS.ProcessEnv, keep: (k: string) => boolean) => {
   return env;
 };
 
+/** Where a network has a proxy, git needs it to reach GitHub. */
+export const proxyEnv = (base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv =>
+  pick(base, (k) => /^(https?|no)_proxy$/i.test(k) || k === 'SSL_CERT_FILE');
+
 /** Environment for git and test subprocesses: the base allowlist only. */
 export function baseEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   return pick(base, (k) => BASE_ENV.has(k) || k.startsWith('LC_'));

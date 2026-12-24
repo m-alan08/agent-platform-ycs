@@ -13,13 +13,7 @@ import {
   ExecutorError,
   buildQuestionPrompt,
 } from './executor';
-import {
-  type AllowedRepository,
-  allowedRepository,
-  git,
-  provisionWorktree,
-  removeWorktree,
-} from './repo';
+import { type AllowedRepository, git, provisionWorktree, removeWorktree } from './repo';
 
 type Asked = Pick<ExecuteInput, 'prompt' | 'workdir' | 'readOnly' | 'readDirs' | 'closed'>;
 
@@ -29,6 +23,7 @@ export async function answerQuestion(
   o: {
     workRoot: string;
     worktreeRoot: string;
+    getRepository: () => Promise<AllowedRepository>;
     getBase: (entry: AllowedRepository) => Promise<unknown>;
   },
   execute: (input: Asked) => Promise<ExecuteResult>,
@@ -53,7 +48,7 @@ export async function answerQuestion(
       rmSync(workdir, { recursive: true, force: true });
     }
   }
-  const entry = allowedRepository(ws.repository);
+  const entry = await o.getRepository();
   // The chat's own changes may be on another computer: then from GitHub, else what everybody has is read.
   const here = async () =>
     ws.baseRef &&

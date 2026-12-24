@@ -2,6 +2,7 @@
  * Managed runs (protocol 1.5.0): durable, leased, fenced executions of a task by a managed agent.
  * See docs/runtime.md. SQLite serialises writers, so a claim inside one transaction is atomic.
  */
+import { canWake } from '../computers/known';
 import { hasFiles, keepAbilities } from './files';
 import { takeMemories } from './person-memory';
 import { workspaceEvidenceProblem } from './evidence';
@@ -716,7 +717,7 @@ export function workerReady(ctx: Ctx, agentId: string): boolean {
     'SELECT seen_at FROM agent_workers WHERE agent_id = ?',
     agentId,
   );
-  return !!r && ctx.now().getTime() - Date.parse(r.seen_at) < READY_MS;
+  return (!!r && ctx.now().getTime() - Date.parse(r.seen_at) < READY_MS) || canWake(ctx, agentId);
 }
 
 function sawWorker(ctx: Ctx, agentId: string): void {

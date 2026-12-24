@@ -37,7 +37,11 @@ async function setup() {
   const fay = person('fay', 'owner');
   const max = person('max', 'member');
   const zoe = person('zoe', 'member');
-  const { project } = await fay.client.createProject({ slug: 'shop', name: 'Shop', repositories: [] });
+  const { project } = await fay.client.createProject({
+    slug: 'shop',
+    name: 'Shop',
+    repositories: [],
+  });
   for (const p of [max, zoe])
     db.run(
       'INSERT INTO project_access (project_id, developer_id, created_at) VALUES (?, ?, ?)',

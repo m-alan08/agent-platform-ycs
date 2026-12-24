@@ -1,0 +1,247 @@
+'use client';
+
+import type { ChatAi, Computer } from '@ycs/protocol';
+import { YcsApiError } from '@ycs/client';
+import Link from 'next/link';
+import { type ReactNode, useEffect, useState } from 'react';
+import { Button, Input, List, Section } from '@/components/ui';
+import { api } from '@/lib/api';
+import { usageNotes } from '@/lib/chats';
+import { computerNote, signInProblem } from '@/lib/computer';
+import { useIdentity } from '@/lib/identity';
+import { useResource } from '@/lib/live';
+
+type Parts = {
+  Row: (p: {
+    name: string;
+    note?: string;
+    button?: string;
+    open?: boolean;
+    onToggle?: () => void;
+    children?: ReactNode;
+  }) => ReactNode;
+  Copyable: (p: { text: string }) => ReactNode;
+};
+
+/** The AIs that answer in chats: Claude on a computer of the person's own, ChatGPT on their machine. */
+export function CloudAis({ Row, Copyable }: Parts) {
+  const { me, session } = useIdentity();
+  const [now, setNow] = useState<Computer>();
+  const computer = useResource('computer', () => api.computer());
+  const options = useResource(me && `chat-options:${me.id}`, () =>
+    api.chatOptions(`human:${me!.id}`),
+  );
+  const [open, setOpen] = useState<string | null>(null);
+  useEffect(() => setNow(undefined), [computer.data]);
+  const c = now ?? computer.data;
+  const signIn = c?.signIns[0];
+  const busy = !!signIn && ['preparing', 'open', 'checking'].includes(signIn.state);
+  // Nothing on the server's side of a sign-in is said to the page by itself.
+  useEffect(() => {
+    if (!busy) return;
+    const t = setInterval(() => void api.computer().then(setNow, () => {}), 1_000);
+    return () => clearInterval(t);
+  }, [busy]);
+  if (!c || !options.data) return null;
+
+  const cloud = c.available && c.allowed !== 'no';
+  const answering = (provider: ChatAi['provider']) =>
+    options.data!.ais.find((a) => a.answers && a.provider === provider);
+  const row = (key: string, name: string, ai: ChatAi | undefined, button: string) => ({
+    name,
+    note: ai ? usageNotes(ai.usage) : '',
+    button,
+    open: open === key,
+    onToggle: () => setOpen(open === key ? null : key),
+  });
+  const own = (
+    <>
+      <Copyable text="pnpm ycs start" />
+      <p className="text-muted">Run this in the Agentycs folder on your computer.</p>
+    </>
+  );
+  const claude = answering('claude-code');
+  const chatgpt = answering('codex');
+  const signedIn = signIn?.state === 'done';
+  return (
+    <>
+      <Section title="Your AIs">
+        <List>
+          {cloud ? (
+            <Row
+              {...row('claude', 'Claude', claude, signedIn ? 'Connected' : 'Sign in')}
+              open={open === 'claude' || busy}
+            >
+              <SignIn c={c} onChange={setNow} />
+            </Row>
+          ) : claude ? (
+            <Row name="Claude" note={usageNotes(claude.usage) || 'Connected'} />
+          ) : (
+            <Row {...row('claude', 'Claude', undefined, 'Set up on your computer')}>{own}</Row>
+          )}
+          {chatgpt ? (
+            <Row name="ChatGPT" note={usageNotes(chatgpt.usage) || 'Connected'} />
+          ) : (
+            <Row {...row('chatgpt', 'ChatGPT', undefined, 'Set up on your computer')}>{own}</Row>
+          )}
+        </List>
+      </Section>
+      {c.available && session?.role === 'owner' && <TeamComputers Row={Row} />}
+    </>
+  );
+}
+
+function SignIn({ c, onChange }: { c: Computer; onChange: (c: Computer) => void }) {
+  const s = c.signIns[0]!;
+  const [code, setCode] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [asked, setAsked] = useState(false);
+  const run = async (what: () => Promise<Computer>) => {
+    setAsked(true);
+    setError(null);
+    await what().then(onChange, (e: Error) => setError(e.message));
+    setAsked(false);
+  };
+  const problem = error ?? signInProblem(s.problem);
+  return (
+    <>
+      {s.state === 'none' && (
+        <>
+          {c.allowed === 'only_me' && (
+            <p className="text-muted">Turned on for you only, not for your team.</p>
+          )}
+          <Button
+            variant="primary"
+            disabled={asked}
+            onClick={() =>
+              void run(() => api.signInOnComputer({ onlyMe: c.allowed === 'only_me' }))
+            }
+          >
+            {s.problem ? 'Try again' : 'Continue'}
+          </Button>
+        </>
+      )}
+      {(s.state === 'preparing' || s.state === 'checking') && (
+        <p role="status" className="text-muted">
+          {s.state === 'preparing' ? 'Starting' : 'Checking'}
+        </p>
+      )}
+      {s.state === 'open' && (
+        <form
+          className="space-y-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void run(() => api.sendSignInCode({ code })).then(() => setCode(''));
+          }}
+        >
+          <a
+            href={s.url}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-block text-fg underline focus-visible:outline-2 focus-visible:outline-fg"
+          >
+            Open Claude
+          </a>
+          <div className="flex gap-2">
+            <Input
+              aria-label="Code from Claude"
+              placeholder="Paste the code"
+              autoComplete="off"
+              spellCheck={false}
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+              className="min-w-0 flex-1"
+            />
+            <Button type="submit" variant="primary" disabled={asked || !code.trim()}>
+              Sign in
+            </Button>
+          </div>
+        </form>
+      )}
+      {problem && (
+        <p role="alert" className="break-words text-bad">
+          {problem}
+        </p>
+      )}
+      {c.state !== 'none' && (s.state === 'none' || s.state === 'done') && (
+        <Remove onDone={onChange} />
+      )}
+    </>
+  );
+}
+
+/** Asks once more, and names the chats whose changes would be lost. */
+function Remove({ onDone }: { onDone: (c: Computer) => void }) {
+  const [sure, setSure] = useState(false);
+  const [chats, setChats] = useState<Array<{ id: string; title: string }>>();
+  const [error, setError] = useState<string | null>(null);
+  const remove = () =>
+    api.removeComputer(!!chats).then(onDone, (e: Error) => {
+      const kept = e instanceof YcsApiError && (e.details as { chats?: typeof chats })?.chats;
+      if (kept) setChats(kept);
+      else setError(e.message);
+    });
+  return (
+    <div className="space-y-3">
+      {sure && (
+        <p>
+          {chats
+            ? 'These chats have changes that are only on this computer. They will be lost:'
+            : 'Everything on your cloud computer is deleted, with its sign-in.'}
+        </p>
+      )}
+      {chats && (
+        <ul className="space-y-1">
+          {chats.map((x) => (
+            <li key={x.id}>
+              <Link href={`/chats/${x.id}`} className="break-words underline">
+                {x.title}
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="flex gap-2">
+        <Button size="sm" variant="danger" onClick={() => (sure ? void remove() : setSure(true))}>
+          {chats ? 'Remove anyway' : sure ? 'Yes, remove' : 'Remove'}
+        </Button>
+        {sure && (
+          <Button
+            size="sm"
+            onClick={() => {
+              setSure(false);
+              setChats(undefined);
+            }}
+          >
+            Cancel
+          </Button>
+        )}
+      </div>
+      {error && (
+        <p role="alert" className="text-bad">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function TeamComputers({ Row }: Pick<Parts, 'Row'>) {
+  const { me, developers } = useIdentity();
+  const list = useResource('computers', () => api.teamComputers());
+  const others = list.data?.filter((c) => c.developerId !== me?.id) ?? [];
+  if (!others.length) return null;
+  return (
+    <Section title="Cloud computers">
+      <List>
+        {others.map((c) => (
+          <Row
+            key={c.developerId}
+            name={developers.find((d) => d.id === c.developerId)?.displayName ?? 'Teammate'}
+            note={computerNote(c.state, c.chat)}
+          />
+        ))}
+      </List>
+    </Section>
+  );
+}
