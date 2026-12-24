@@ -91,6 +91,7 @@ const work = () => ({
   filesChanged: ['src/math.js'],
   remember: ['Lives in Leeds'],
   teamMessages: [{ chatId: newId('chat'), text: 'Moved.', files: ['a.pdf'] }],
+  questions: [{ chatId: newId('chat'), text: 'Which port?' }],
 });
 
 const PATHS = {

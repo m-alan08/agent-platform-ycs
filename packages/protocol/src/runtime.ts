@@ -28,6 +28,7 @@ import { ReviewFinding, ReviewVerdict } from './entities';
 import { AnswerTrace, EffortLevel, MAX_ANSWER, ModelId } from './models';
 import { ObjectivePlan } from './objectives';
 import { MAX_MEMORY_TEXT, MAX_REMEMBER } from './person';
+import { MAX_QUESTION, MAX_QUESTIONS, QuestionId } from './questions';
 
 export const RunId = idOf('run');
 
@@ -86,6 +87,14 @@ export const RunOutput = z.object({
    * on. The server moves it into the person's memory; a run never shows it.
    */
   remember: ListOf(z.string().min(1).max(MAX_MEMORY_TEXT), MAX_REMEMBER).optional(),
+  /**
+   * Runs that answer in a chat: what to ask a teammate's AI, addressed by its chat. The server checks
+   * every address, and the teammate decides whether it is answered.
+   */
+  questions: ListOf(
+    z.object({ chatId: z.string().min(1).max(60), text: z.string().min(1).max(MAX_QUESTION) }),
+    MAX_QUESTIONS,
+  ).optional(),
   /** Plan runs (1.9.0): the planner's decomposition, validated by the server before use. */
   plan: ObjectivePlan.optional(),
 });
@@ -259,6 +268,13 @@ export const Run = z.object({
   workspace: RunWorkspace.optional(),
   /** (1.12.0) The chat this run answers. Set by the server only. */
   chatId: idOf('chat').optional(),
+  /**
+   * This run answers a teammate's question about the chat `chatId` of its owner. It may only read: no
+   * web, no code, no changes, no memory. Set by the server only; the worker must know `questions`.
+   */
+  question: z
+    .object({ id: QuestionId, chatId: idOf('chat'), text: z.string().max(MAX_QUESTION) })
+    .optional(),
   /**
    * (1.16.0) This run answers a message that comes right after the answer `after`, by the same AI.
    * `text` is what is new since then, for an AI that still has the chat in mind. Set by the server.

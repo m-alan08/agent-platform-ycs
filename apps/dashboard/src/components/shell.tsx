@@ -13,6 +13,7 @@ import { startSignIn, useArrival } from '@/lib/signin';
 import { applyTheme } from '@/lib/theme';
 import { DirectoryProvider } from './directory';
 import { FounderNotice, OrganizationSwitcher } from './organizations';
+import { Questions, useQuestions } from './questions';
 import { SignIn } from './sign-in';
 import { Dot } from './ui';
 
@@ -267,6 +268,7 @@ function SidebarContent() {
             )
           ) : (
             <>
+              <Questions />
               <Chats title="Pinned" chats={mine.filter((c) => c.pinned)} />
               <Chats title="Yours" chats={mine.filter((c) => !c.pinned)} />
               <Chats title="Team" chats={team} team />
@@ -326,10 +328,21 @@ function MobileBar() {
     else ref.current?.close();
   }, [open]);
   useEffect(() => setOpen(false), [path]);
+  const asked = !!useQuestions().data?.length;
   return (
     <div className="flex h-12 shrink-0 items-center justify-between px-2 md:hidden">
-      <button type="button" aria-label="Menu" className={iconButton} onClick={() => setOpen(true)}>
+      <button
+        type="button"
+        aria-label={asked ? 'Menu, a question waits' : 'Menu'}
+        className={cx(iconButton, 'relative')}
+        onClick={() => setOpen(true)}
+      >
         <NavIcon label="Menu" />
+        {asked && (
+          <span className="absolute top-1 right-1 flex">
+            <Dot tone="info" />
+          </span>
+        )}
       </button>
       <span className="text-[15px] font-semibold tracking-tight">Agentycs</span>
       <Link href="/" aria-label="New chat" className={iconButton}>

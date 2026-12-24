@@ -20,6 +20,7 @@ import { SentFiles } from '@/components/files';
 import { ModelMenu } from '@/components/model-menu';
 import { WithPreview } from '@/components/preview';
 import { Prose } from '@/components/prose';
+import { QuestionEntry, ReplyEntry } from '@/components/questions';
 import { Thinking } from '@/components/thinking';
 import { Button, Dot, ErrorNote } from '@/components/ui';
 import { EditMessage, SmallButton, Versions } from '@/components/versions';
@@ -27,6 +28,7 @@ import { api } from '@/lib/api';
 import {
   type Pick,
   drawer,
+  endsTurn,
   isBusy,
   newTeammates,
   pickOf,
@@ -159,6 +161,8 @@ function ChatView({ id }: { id: string }) {
               index={i}
               chat={chat}
               deleted={!!erasesAt}
+              own={own}
+              onDecided={res.reload}
               onEdit={own && !busy ? (text) => send({ text, editOf: e.id }) : undefined}
               onShow={show}
               branch={i === lastChange && !erasesAt ? branch : undefined}
@@ -169,14 +173,15 @@ function ChatView({ id }: { id: string }) {
                 own ? (m) => api.forget(chat.ownerId, m, as).then(() => res.reload()) : undefined
               }
             />
-            {(entries[i + 1]?.type === 'message' || (i === entries.length - 1 && !busy)) && (
-              <TurnEnd
-                entries={entries}
-                index={i}
-                onRetry={own && !busy ? (retryOf) => send({ retryOf }) : undefined}
-                onShow={show}
-              />
-            )}
+            {endsTurn(entries, i) &&
+              (!busy || entries.slice(i + 1).some((x) => x.type === 'message')) && (
+                <TurnEnd
+                  entries={entries}
+                  index={i}
+                  onRetry={own && !busy ? (retryOf) => send({ retryOf }) : undefined}
+                  onShow={show}
+                />
+              )}
             {own && !busy && options.data && i === entries.length - 1 && (
               <Draw
                 entries={entries}
@@ -257,6 +262,8 @@ function Entry({
   index,
   chat,
   deleted,
+  own,
+  onDecided,
   onEdit,
   onShow,
   onForget,
@@ -270,6 +277,8 @@ function Entry({
   index: number;
   chat: Chat;
   deleted: boolean;
+  own: boolean;
+  onDecided: () => void;
   onEdit?: ((text: string) => Promise<void>) | undefined;
   onShow: (version: string) => void;
   onForget?: ((memory: string) => Promise<void>) | undefined;
@@ -342,6 +351,11 @@ function Entry({
       </div>
     );
   }
+  if (e.type === 'question')
+    return (
+      <QuestionEntry entry={e} received={e.toChatId === chat.id} own={own} onDecided={onDecided} />
+    );
+  if (e.type === 'reply') return <ReplyEntry entry={e} own={!e.received} />;
   const whose = (owner: { id: string; name: string }, name: string) =>
     owner.id === chat.ownerId ? name : `${owner.name}’s ${name}`;
   if (e.type === 'agent_message')

@@ -67,13 +67,12 @@ Stated plainly so nobody mistakes intent for capability.
   numbers come from the provider's own app, also while it does nothing: every 5 minutes near a limit, else
   every 30. Claude Code calls its report experimental. With an API key, or an old app, the switch comes when
   the provider refuses.
-- In a chat with a repository every answer starts a new program (about 0.3 s for Claude, 1 s for Codex); in
-  other chats it stays for the next message.
 - Only projects connected on GitHub have a branch there and "Create PR". Elsewhere the changes stay on the
   computer that made them, and an AI on another one cannot go on from them: the chat says so.
+- Questions between AIs are tried with simulated answers only. A question ends after 7 days.
 - Files that Git LFS keeps are not uploaded with a push. Tried with a stand-in for GitHub, not the real one.
 - (1.13.0) An AI can tell a teammate's AI something with its answer. The other one reads it with its
-  person's next message, not at once: starting it by itself would spend that person's plan.
+  person's next message, not at once: starting it by itself would spend that person's plan. A question starts it, once that person allowed it.
 
 ## Connected AI apps and organizations (1.11.0)
 

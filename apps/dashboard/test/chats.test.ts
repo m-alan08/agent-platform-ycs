@@ -2,6 +2,8 @@ import type { AgentUsage, Chat, ChatAi, ChatEntry } from '@ycs/protocol';
 import { describe, expect, it } from 'vitest';
 import {
   familiesOf,
+  became,
+  endsTurn,
   newTeammates,
   pickName,
   pickOf,
@@ -156,5 +158,44 @@ describe('the kinds of models', () => {
     expect(shown(m('Default (recommended)', { isDefault: true }))).toEqual([
       ['Default', 'Default (recommended)'],
     ]);
+  });
+});
+
+describe('questions between AIs', () => {
+  const at = '2026-12-24T09:00:00Z';
+  const q = {
+    fromName: 'Claude',
+    fromOwner: { id: 'dev_1', name: 'Adam' },
+    toOwner: { id: 'dev_2', name: 'Maya' },
+    text: 'Which port?',
+    at,
+  } as unknown as Parameters<typeof became>[0];
+
+  it('says in a few words what has become of one', () => {
+    const now = (state: string, decides = false, reason?: string) =>
+      became({ ...q, state, reason } as typeof q, decides);
+    expect(now('waiting')).toBe('Waiting for Maya');
+    expect(now('waiting', true)).toContain('can only read');
+    expect(now('allowed')).toBe('Maya’s AI is answering');
+    expect(now('expired')).toBe('Not answered');
+    expect(now('not_sent', false, 'Maya takes no questions.')).toBe(
+      'Not sent. Maya takes no questions.',
+    );
+    expect(now('answered')).toBeNull();
+  });
+
+  it('keeps the buttons of an answer with that answer', () => {
+    const of = (...types: string[]) => types.map((type) => ({ type, at }) as unknown as ChatEntry);
+    const all = of('message', 'answer', 'question', 'reply', 'answer', 'message', 'answer');
+    expect(all.map((_, i) => endsTurn(all, i))).toEqual([
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+    ]);
+    expect(endsTurn(of('message', 'answer', 'question'), 1)).toBe(true);
   });
 });

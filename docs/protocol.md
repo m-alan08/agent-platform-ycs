@@ -177,6 +177,14 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - `ChatDetail.branch` (`ChatBranch`), `POST /chats/:id/push` (again, or `everyone: true` for the first push to
   a public repository), `POST` and `GET /chats/:id/pull-request` (open one; ask GitHub how it is).
 - `RunWorkspaceResult.startedOver`: the branch with the earlier changes was gone.
+
+- **Questions between AIs.** `RunOutput.questions?` (at most 3, `{ chatId, text }`): what a chat's answer asks
+  a teammate's AI. The server checks the address and keeps an `AgentQuestion` (`waiting`, `allowed`,
+  `answered`, `dismissed`, `expired`, `not_sent`). `GET /questions?as=` lists those that wait for a person,
+  and only they `POST /questions/:id/allow` or `/dismiss`.
+- `Run.question`: this run answers one, by reading only. Given to workers whose `can` has `questions`.
+- `ChatEntry` has `question` and `reply`: **clients that switch on `type` must allow both.**
+- `PersonMemory.questions` and `UpdatePersonMemoryRequest.questions`: off, and nobody's AI can ask theirs.
 - **Workers:** an AI keeps one worktree for a chat (`<chat>-<agent>`), with a new branch `ycs/run-…` per
   answer, so its program can stay for the next message in a repository too.
 
