@@ -149,6 +149,8 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - `TeamOverview.work`: what every AI does now, with its step, and what waits, for whom or until when.
   `TeamOverview.exchanges`: questions and news between AIs. Both hold only what the caller may read, and
   leave out the rest without a trace.
+- `LiveAnswer.now`: the newest step of an answer that has more than the 100 in `steps`, so that a long one
+  still shows what it does. `stepText` words a step for every client.
 - `RegisterAgentRequest.agent.app` names the AI when `provider` is `other`: `gemini`, `grok`, `cursor`. No
   client meets a provider it does not know.
 - Chat entry `switch`: `unavailable` (the AI before was signed out or missing), `leftBehind` (files that could
