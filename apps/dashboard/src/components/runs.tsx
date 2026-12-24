@@ -11,7 +11,18 @@ import { pathsProblem, splitPaths } from '@/lib/tidy';
 import type { ActorRef, Run, Task, TaskDetail } from '@ycs/protocol';
 import { useState } from 'react';
 import { Actor, useDirectory } from './directory';
-import { ActionButton, Badge, Input, Label, Mono, Panel, Select, Textarea, LastUsed } from './ui';
+import {
+  ActionButton,
+  Button,
+  Badge,
+  Input,
+  Label,
+  Mono,
+  Panel,
+  Select,
+  Textarea,
+  LastUsed,
+} from './ui';
 import { api } from '@/lib/api';
 import { humanize, relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
