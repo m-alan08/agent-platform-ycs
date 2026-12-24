@@ -9,6 +9,7 @@
  * agents can neither create nor cancel objectives. Nothing is verified without the person and
  * nothing is merged.
  */
+import { ZodError } from 'zod';
 import {
   type Agent,
   type AutonomyPolicy,
@@ -29,6 +30,7 @@ import {
 } from '@ycs/protocol';
 import { assertNoSecrets, sendMessage } from '@ycs/messaging';
 import {
+  AppError,
   type Ctx,
   assertActor,
   doc,
@@ -417,6 +419,7 @@ function dependencyProblem(ctx: Ctx, o: Objective, taskId: string): string | nul
     : null; // reported when the run is requested
 }
 
+/** Requests the run of a task that is ready. Returns why the objective cannot go on, or null. */
 function startTaskRun(ctx: Ctx, o: Objective, e: ObjectiveTask): string | null {
   const p = policyFor(ctx, o, e.assignee.id);
   if (!p) return `the autonomy policy of ${e.assignee.id} is no longer enabled`;
@@ -427,21 +430,28 @@ function startTaskRun(ctx: Ctx, o: Objective, e: ObjectiveTask): string | null {
     // A branch exists only in its own repository: across repositories only the order is kept.
     if (prior?.workspace?.repository === p.repository) baseRef = prior.result?.workspace?.branch;
   }
-  const run = createRun(
-    ctx,
-    {
-      // Requested by the policy's reviewer, so it passes the policy gate (repository, scope, test
-      // and protected paths apply) and the implementer reports back to its reviewer.
-      as: p.reviewer,
-      taskId: e.taskId,
-      agent: p.implementer,
-      mode: 'implement',
-      workspace: policyWorkspace(p, baseRef, e.scope),
-      idempotencyKey: `objective:${o.id}:${e.taskId}`,
-      via: 'objective',
-    },
-    { platform: true },
-  );
+  let run: Run;
+  try {
+    run = createRun(
+      ctx,
+      {
+        // Requested by the policy's reviewer, so it passes the policy gate (repository, scope, test
+        // and protected paths apply) and the implementer reports back to its reviewer.
+        as: p.reviewer,
+        taskId: e.taskId,
+        agent: p.implementer,
+        mode: 'implement',
+        workspace: policyWorkspace(p, baseRef, e.scope),
+        idempotencyKey: `objective:${o.id}:${e.taskId}`,
+        via: 'objective',
+      },
+      { platform: true },
+    );
+  } catch (err) {
+    // Thrown on, it would end this step in the log alone, and the objective would wait for good.
+    if (!(err instanceof AppError || err instanceof ZodError)) throw err;
+    return `the run for task ${e.key} could not be requested: ${err.message.slice(0, 500)}`;
+  }
   return run.status === 'awaiting_approval'
     ? `the run for task ${e.key} is not covered by the autonomy policy`
     : null;
@@ -516,8 +526,11 @@ export function advanceObjective(ctx: Ctx, id: string, ended?: string): Objectiv
     const waiting: { id: string; line: string }[] = [];
     for (const e of o.tasks) {
       const t = tasks.get(e.taskId)!;
-      if (!['assigned', 'unassigned'].includes(t.state)) continue;
       if (hadRun(ctx, e.taskId)) continue;
+      const begun = !['assigned', 'unassigned'].includes(t.state);
+      const moved = !sameActor(t.assignee, e.assignee);
+      if (begun && (!moved || t.state === 'cancelled')) continue;
+      if (begun && (reviewCovers(ctx, t) || ownerApproved(ctx, t))) continue;
       const dep = e.dependsOn ? tasks.get(e.dependsOn)! : null;
       let wait: string | null = null;
       if (dep && !reviewed(ctx, dep)) {
@@ -526,8 +539,8 @@ export function advanceObjective(ctx: Ctx, id: string, ended?: string): Objectiv
         wait = `you approved the current commit of ${dep.title}, but no review covers it`;
       } else if (dep) wait = dependencyProblem(ctx, o, dep.id);
       // Its owner gave it to somebody else, who does not work under the policy it was planned for.
-      if (!wait && !sameActor(t.assignee, e.assignee))
-        wait = 'it is no longer assigned to the agent of the plan; assign it back, and it starts';
+      if (!wait && moved)
+        wait = `it is no longer assigned to the agent of the plan; ${begun ? 'once it is done, it needs your approval' : 'assign it back, and it starts'}`;
       if (wait) {
         waiting.push({ id: e.taskId, line: `- ${t.title} (\`${e.taskId}\`): ${wait}` });
         continue;

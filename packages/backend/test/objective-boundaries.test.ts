@@ -152,3 +152,33 @@ describe('runs of somebody else’s chat', () => {
     expect((await ask(w.rev)).data.status).toBe('awaiting_approval');
   });
 });
+
+describe('an objective never waits in silence', () => {
+  it('stops, and says why, when the run of a task cannot be requested', async () => {
+    w = await loopWorld();
+    const o = await w.objective({ maxConcurrentRuns: 1 });
+    w.db.run("UPDATE repositories SET name = 'renamed' WHERE name = ?", REPO);
+    await w.alan.call('PATCH', `/tasks/${o.a}`, { as: w.alan.ref, state: 'cancelled' });
+    const { objective } = await o.detail();
+    expect(objective.status).toBe('blocked');
+    expect(objective.statusReason).toContain('could not be requested');
+    expect(await subjects()).toContain('Needs you: Helpers');
+  });
+
+  it('completes when the owner did that task by hand and approved it', async () => {
+    w = await loopWorld();
+    const o = await w.objective({ maxConcurrentRuns: 1 });
+    await w.alan.call('POST', `/tasks/${o.b}/assign`, { as: w.alan.ref, assignee: w.alan.ref });
+    await w.alan.call('PATCH', `/tasks/${o.b}`, { as: w.alan.ref, state: 'in_progress' });
+    await w.implement('src/a.js', sha('a'));
+    await w.verdict('approve');
+    expect((await o.detail()).objective.status).toBe('running');
+    await w.alan.call('POST', '/evidence', {
+      ...{ as: w.alan.ref, project: 'core', taskId: o.b, kind: 'commit', ref: sha('b') },
+      summary: 'by hand',
+    });
+    for (const taskId of [o.a, o.b])
+      await w.alan.call('POST', '/approvals', { as: w.alan.ref, taskId });
+    expect((await o.detail()).objective.status).toBe('completed');
+  });
+});

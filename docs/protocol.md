@@ -200,6 +200,9 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - **A run on the task of a chat or an answer is asked for by its person, their AIs or its assignee.** Anybody
   else with access to the project could leave one there for the person to approve, also with a `delegation`
   message. `POST /runs` now answers 403 to them, and their delegation is only a message.
+- **An objective says why it cannot start a task.** An error while the run was requested ended up in the server's
+  log only, and the objective waited until its deadline. It now stops and gives the reason. A task that its
+  owner gave away and somebody has begun by hand waits for their approval instead of ending the objective.
 - **A window whose `resetsAt` has passed** is left out of a usage report, and so is a refusal that came with
   it. Nothing is recorded when none is left. The other windows count.
 - **After a handoff with a recipient,** neither of the two agents is an independent reviewer of the task once
