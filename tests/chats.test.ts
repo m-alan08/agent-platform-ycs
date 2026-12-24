@@ -1015,7 +1015,7 @@ describe('on a shared server', () => {
       await asBot<{ run: Run }>('POST', '/runs/claim', { as, workerId: 'w', leaseSeconds: 60 })
     ).data;
     const leaseToken = run.lease!.token!;
-    const other = issueCredential(db, {
+    const bobs = issueCredential(db, {
       kind: 'human',
       workspaceId: ws.id,
       developerId: bob.id,
@@ -1030,7 +1030,7 @@ describe('on a shared server', () => {
         developer: { handle: 'bob' },
         session: { project: 'lab' },
       },
-      { Authorization: `Bearer ${other.token}` },
+      { Authorization: `Bearer ${bobs.token}` },
     );
     const mates = issueCredential(db, {
       kind: 'agent',
