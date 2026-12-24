@@ -13,6 +13,14 @@ Owner: core (Claude Code) unless marked. Updated 2026-12-13 05:55 UTC.
 - [ ] "Create PR", and going on from another computer. Needs pushing to GitHub, so the GitHub App and hosting
 - [x] Models, thinking, and answers while they are written (1.14.0). Codex gives its answer whole
 
+Everything a normal AI chat does, plan `master-plans/2026-12-24-everyday-chat-features.md`:
+
+- [x] Files in: PDF, pictures, Word, Excel, PowerPoint, text (1.15.0)
+- [ ] Web, code that is locked in, and files out
+- [ ] Edit and retry, rename, pin, delete, search
+- [ ] Memory and instructions for a project
+- [ ] Codex live, and pictures
+
 ## Now: pilot readiness
 
 - [x] CI actions on Node 24 (SHA-pinned)

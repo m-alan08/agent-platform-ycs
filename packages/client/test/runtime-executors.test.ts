@@ -49,6 +49,20 @@ describe('wall-clock reset times', () => {
 });
 
 describe('executor safety', () => {
+  it('lets Claude read the folder of a chat’s files, and gives Codex its pictures', () => {
+    const a = new ClaudeHeadlessExecutor().args({ prompt: 'p', readDirs: ['/x/files'] });
+    expect(a[a.indexOf('--add-dir') + 1]).toBe('/x/files');
+    const c = new CodexExecExecutor().args(
+      { prompt: 'p', workdir: '/w', images: ['/x/a.png', '/x/b.png'] },
+      '/s.json',
+      '/o.json',
+    );
+    // The flag takes every value up to the next flag: the prompt must not be one of them.
+    const last = c.lastIndexOf('--image');
+    expect(c.slice(last - 2, last + 2)).toEqual(['--image', '/x/a.png', '--image', '/x/b.png']);
+    expect(c[last + 2]).toMatch(/^--/);
+  });
+
   it('runs Claude restricted, with its own login (never --bare), and resumes sessions', () => {
     const a = new ClaudeHeadlessExecutor().args({ prompt: 'p', sessionId: 'abc' });
     expect(a).toEqual(

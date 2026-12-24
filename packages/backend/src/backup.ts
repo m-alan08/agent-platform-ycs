@@ -41,6 +41,7 @@ const COUNTED = [
   'credentials',
   'runs',
   'objectives',
+  'files',
 ];
 
 const expectedTables = new Map<number, string[]>();

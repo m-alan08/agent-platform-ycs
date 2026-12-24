@@ -1,10 +1,14 @@
 'use client';
 
-import { useId, useState } from 'react';
+import { MAX_CHAT_TEXT } from '@ycs/protocol';
+import { useEffect, useId, useRef, useState } from 'react';
+import { AddFiles, AttachedFiles, useAttachments } from '@/components/files';
+import { pastedFile } from '@/lib/files';
 import { cx } from '@/lib/format';
 
 /** One box, one button. What can be chosen sits inside it. */
 export function Composer({
+  me,
   label,
   rows = 1,
   disabled,
@@ -14,11 +18,13 @@ export function Composer({
   note,
   children,
 }: {
+  /** Who writes: files are theirs until the message is sent. */
+  me: string | undefined;
   label: string;
   rows?: number;
   disabled?: boolean;
   /** Resolves when it was accepted; the text stays when it was not. */
-  onSend: (text: string) => Promise<void>;
+  onSend: (text: string, fileIds: string[]) => Promise<void>;
   /** An answer is under way or waiting: the button stops it. */
   onStop?: (() => Promise<void>) | undefined;
   /** Nothing can be sent until then. */
@@ -30,8 +36,12 @@ export function Composer({
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const stops = !!onStop && (mustStop || !text.trim());
-  const ready = !busy && (stops || (!disabled && !!text.trim()));
+  const attached = useAttachments(me);
+  const { ids } = attached;
+  const some = !!text.trim() || attached.files.length > 0;
+  const stops = !!onStop && (mustStop || !some);
+  const ready = !busy && (stops || (!disabled && some && !!ids));
+  const over = useDrop((files) => void attached.add(files));
 
   const act = async () => {
     if (!ready) return;
@@ -40,8 +50,9 @@ export function Composer({
     try {
       if (stops) await onStop();
       else {
-        await onSend(text.trim());
+        await onSend(text.trim(), ids!);
         setText('');
+        attached.clear();
       }
     } catch (e) {
       setError((e as Error).message);
@@ -56,7 +67,13 @@ export function Composer({
         void act();
       }}
     >
-      <div className="relative rounded-3xl border border-line-strong bg-panel p-2 shadow-[0_1px_2px_rgb(0_0_0/0.04)] focus-within:border-faint">
+      <div
+        className={cx(
+          'relative rounded-3xl border bg-panel p-2 shadow-[0_1px_2px_rgb(0_0_0/0.04)] focus-within:border-faint',
+          over ? 'border-fg' : 'border-line-strong',
+        )}
+      >
+        <AttachedFiles of={attached} />
         <label htmlFor={id} className="sr-only">
           {label}
         </label>
@@ -65,8 +82,19 @@ export function Composer({
           rows={rows}
           value={text}
           placeholder={label}
-          maxLength={10_000}
+          maxLength={MAX_CHAT_TEXT}
           onChange={(e) => setText(e.target.value)}
+          onPaste={(e) => {
+            const pasted = e.clipboardData.getData('text/plain');
+            // Word and Excel copy a picture of the text along with it.
+            const files = pasted ? [] : [...e.clipboardData.files];
+            const { selectionStart, selectionEnd } = e.currentTarget;
+            const long = pastedFile(text.length - (selectionEnd - selectionStart), pasted);
+            if (long) files.push(long);
+            if (!files.length) return;
+            e.preventDefault();
+            void attached.add(files);
+          }}
           onKeyDown={(e) => {
             if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
             e.preventDefault();
@@ -74,7 +102,8 @@ export function Composer({
           }}
           className="field-sizing-content block max-h-[40dvh] w-full resize-none bg-transparent px-3 pt-2 pb-1 text-[15px] leading-relaxed placeholder:text-muted focus:outline-none max-sm:text-base"
         />
-        <div className="flex items-center gap-1 pl-1">
+        <div className="flex items-center gap-1">
+          <AddFiles to={attached} disabled={!me} />
           <div className="flex min-w-0 flex-1 items-center gap-1">{children}</div>
           <button
             type="submit"
@@ -97,15 +126,50 @@ export function Composer({
           </button>
         </div>
       </div>
-      {error ? (
+      {(error ?? attached.error) ? (
         <p role="alert" className="mt-2 text-center text-xs text-bad">
-          {error}
+          {error ?? attached.error}
         </p>
       ) : (
         note && <p className="mt-2 text-center text-xs text-muted">{note}</p>
       )}
     </form>
   );
+}
+
+/** Files can be dropped anywhere in the window. True while some are held over it. */
+function useDrop(onDrop: (files: File[]) => void): boolean {
+  const [over, setOver] = useState(false);
+  const act = useRef(onDrop);
+  useEffect(() => {
+    act.current = onDrop;
+  });
+  useEffect(() => {
+    const has = (e: DragEvent) => !!e.dataTransfer?.types.includes('Files');
+    const hold = (e: DragEvent) => {
+      if (!has(e)) return;
+      e.preventDefault(); // otherwise the browser opens the file in place of this page
+      setOver(true);
+    };
+    const leave = (e: DragEvent) => {
+      if (!e.relatedTarget) setOver(false);
+    };
+    const drop = (e: DragEvent) => {
+      if (!has(e)) return;
+      e.preventDefault();
+      setOver(false);
+      act.current([...e.dataTransfer!.files]);
+    };
+    window.addEventListener('dragover', hold);
+    window.addEventListener('dragleave', leave);
+    window.addEventListener('drop', drop);
+    return () => {
+      window.removeEventListener('dragover', hold);
+      window.removeEventListener('dragleave', leave);
+      window.removeEventListener('drop', drop);
+    };
+  }, []);
+  return over;
 }
 
 export function Choice({

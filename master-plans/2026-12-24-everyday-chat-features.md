@@ -1,5 +1,3 @@
-> **DRAFT: not confirmed. Do not implement.**
-
 # Master Plan: everything people use in ChatGPT and Claude, in our chat
 
 ## Unverified

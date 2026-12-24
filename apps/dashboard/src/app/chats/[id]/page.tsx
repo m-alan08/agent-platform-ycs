@@ -6,6 +6,7 @@ import { useParams } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { Composer } from '@/components/composer';
 import { Copy } from '@/components/copy';
+import { SentFiles } from '@/components/files';
 import { ModelMenu } from '@/components/model-menu';
 import { Prose } from '@/components/prose';
 import { Thinking } from '@/components/thinking';
@@ -125,12 +126,13 @@ function ChatView({ id }: { id: string }) {
         <div className="mx-auto max-w-[720px]">
           {own ? (
             <Composer
+              me={me?.id}
               label="Reply"
               disabled={!ais.length}
               mustStop={isBusy(chat.status)}
               onStop={isBusy(chat.status) || waiting ? stop : undefined}
-              onSend={async (text) => {
-                await api.sendToChat(id, { as, text, ...chosen });
+              onSend={async (text, fileIds) => {
+                await api.sendToChat(id, { as, text, fileIds, ...chosen });
                 atEnd.current = true;
                 res.reload();
               }}
@@ -182,9 +184,12 @@ function Entry({
     const news = newTeammates(entries, index);
     return (
       <div className="flex flex-col items-end gap-2">
-        <p className="max-w-[85%] rounded-3xl bg-raised px-4 py-2.5 break-words whitespace-pre-wrap">
-          {e.text}
-        </p>
+        {e.files && <SentFiles files={e.files} className="max-w-[85%] justify-end" />}
+        {e.text && (
+          <p className="max-w-[85%] rounded-3xl bg-raised px-4 py-2.5 break-words whitespace-pre-wrap">
+            {e.text}
+          </p>
+        )}
         {news.map((t) => (
           <p key={t.chatId} className="max-w-[85%] text-right text-[13px] text-muted">
             Knows about {t.ownerName}’s work:{' '}
@@ -216,6 +221,7 @@ function Entry({
           {whose(e.fromOwner, e.fromName)} to {whose(e.toOwner, e.toName)}
         </p>
         <Prose text={e.text} />
+        {e.files && <SentFiles files={e.files} className="mt-3" />}
       </div>
     );
   return (

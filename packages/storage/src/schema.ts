@@ -431,4 +431,33 @@ export const MIGRATIONS: string[] = [
     text TEXT NOT NULL
   );
   `,
+  // (1.15.0) Files of chats. Contents apart, so that no list reads them. No project: not sent yet.
+  // What a worker can do is known from its last claim.
+  `
+  CREATE TABLE files (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    project_id TEXT REFERENCES projects(id),
+    chat_id TEXT REFERENCES chats(id),
+    message_id TEXT,
+    owner_id TEXT NOT NULL REFERENCES developers(id),
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    type TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX files_chat ON files (chat_id);
+  CREATE INDEX files_message ON files (message_id);
+  CREATE INDEX files_workspace ON files (workspace_id, size);
+  CREATE TABLE file_contents (
+    file_id TEXT PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+    sha256 TEXT NOT NULL,
+    bytes BLOB NOT NULL
+  );
+  CREATE TABLE agent_abilities (
+    agent_id TEXT PRIMARY KEY REFERENCES agents(id),
+    can TEXT NOT NULL
+  );
+  `,
 ];

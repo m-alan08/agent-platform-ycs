@@ -2,6 +2,7 @@
  * Managed runs (protocol 1.5.0): durable, leased, fenced executions of a task by a managed agent.
  * See docs/runtime.md. SQLite serialises writers, so a claim inside one transaction is atomic.
  */
+import { hasFiles, keepAbilities } from './files';
 import { workspaceEvidenceProblem } from './evidence';
 import {
   type Agent,
@@ -705,6 +706,7 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
   const req = ClaimRunRequest.parse(input);
   return ctx.db.tx(() => {
     assertActor(ctx, req.as);
+    keepAbilities(ctx, req.as.id, req.can);
     const now = iso(ctx);
     // Eligibility and access are decided here, before the limit: runs that wait for a person, or
     // belong to a project outside this credential's scope, must not hide a runnable one. Of the
@@ -745,6 +747,8 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
         ended.push(done.id);
         continue;
       }
+      // (1.15.0) An older worker would answer as if there were no files.
+      if (r.chatId && !req.can?.includes('files') && hasFiles(ctx, r.chatId)) continue;
       if (r.status === 'running') {
         r = {
           ...r,

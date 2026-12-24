@@ -56,6 +56,7 @@ import {
   type ApiError,
   type ReportUsageResponse,
   API_PREFIX,
+  MAX_FILE_BYTES,
   PROTOCOL_VERSION,
 } from '@ycs/protocol';
 import {
@@ -151,12 +152,21 @@ import {
   getThinking,
   continueChat,
   deliverTeamMessages,
+  filesForRun,
   getChat,
   listChats,
   sendToChat,
   startChat,
   stopChat,
 } from './services/chats';
+import {
+  Download,
+  eraseUnsent,
+  readFile,
+  removeFile,
+  tooLarge,
+  uploadFile,
+} from './services/files';
 import { teamOverview } from './services/team';
 import { reportModels } from './services/models';
 import { listUsage, reportUsage, usageFromRun } from './services/usage';
@@ -216,6 +226,8 @@ interface Route {
   keys: string[];
   handler: Handler;
   status?: number;
+  /** The body is the contents of a file, not JSON. */
+  raw?: boolean;
 }
 
 const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
@@ -261,7 +273,13 @@ export function createApp(opts: AppOptions) {
     return p;
   };
 
-  const route = (method: string, path: string, handler: Handler, status?: number) => {
+  const route = (
+    method: string,
+    path: string,
+    handler: Handler,
+    status?: number,
+    o: { raw?: boolean } = {},
+  ) => {
     const keys: string[] = [];
     const re = new RegExp(
       '^' +
@@ -269,7 +287,7 @@ export function createApp(opts: AppOptions) {
         path.replace(/:([a-zA-Z]+)/g, (_, k: string) => (keys.push(k), '([^/]+)')) +
         '/?$',
     );
-    routes.push({ method, re, keys, handler, ...(status ? { status } : {}) });
+    routes.push({ method, re, keys, handler, ...(status ? { status } : {}), ...o });
   };
   const publicUrl = () =>
     opts.publicUrl ?? `http://127.0.0.1:${(server.address() as AddressInfo | null)?.port ?? 0}`;
@@ -685,6 +703,24 @@ export function createApp(opts: AppOptions) {
     getThinking(ctx, params.chatId!, params.runId!),
   );
   route('POST', '/chats/:chatId/stop', ({ params, body }) => stopChat(ctx, params.chatId!, body));
+  // --- files of chats (1.15.0)
+  const human = (as: string | undefined) => {
+    const [kind, id] = (as ?? '').split(':');
+    if (kind !== 'human' || !id) throw new AppError('validation_error', 'as: human:<id>', 400);
+    return { kind: 'human' as const, id };
+  };
+  route(
+    'PUT',
+    '/files',
+    ({ query, body }) => uploadFile(ctx, human(query.as), query.name ?? '', body as Buffer),
+    201,
+    { raw: true },
+  );
+  route('GET', '/files/:fileId', ({ params }) => readFile(ctx, params.fileId!));
+  route('DELETE', '/files/:fileId', ({ params, query }) =>
+    removeFile(ctx, human(query.as), params.fileId!),
+  );
+  route('GET', '/runs/:runId/files', ({ params }) => filesForRun(ctx, params.runId!));
   route('POST', '/objectives/:objectiveId/cancel', ({ params, body }) =>
     cancelObjective(ctx, params.objectiveId!, body),
   );
@@ -806,6 +842,22 @@ export function createApp(opts: AppOptions) {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.end(JSON.stringify(payload));
   };
+  /** Always as something to save: a browser that is sent to this address never shows it. */
+  const sendFile = (res: ServerResponse, { file, bytes }: Download) => {
+    res.statusCode = 200;
+    res.setHeader('Content-Type', file.type);
+    res.setHeader('Content-Length', bytes.byteLength);
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="file"; filename*=UTF-8''${encodeURIComponent(file.name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`,
+    );
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.end(bytes);
+  };
+  const sendResult = (res: ServerResponse, data: unknown) =>
+    data instanceof Download ? sendFile(res, data) : sendJson(res, res.statusCode, { data });
   const sendError = (res: ServerResponse, err: unknown) => {
     if (res.headersSent) {
       // Too late for an error response (e.g. an open event stream): the client sees it end.
@@ -840,35 +892,43 @@ export function createApp(opts: AppOptions) {
     sendJson(res, status, body);
   };
 
-  const readBody = (req: IncomingMessage) =>
-    new Promise<unknown>((resolve, reject) => {
+  const readBytes = (req: IncomingMessage, max: number, refusal: () => AppError) =>
+    new Promise<Buffer>((resolve, reject) => {
       let size = 0;
       const chunks: Buffer[] = [];
       req.on('data', (c: Buffer) => {
         const before = size;
         size += c.length;
-        if (size <= MAX_BODY) return void chunks.push(c);
+        if (size <= max) return void chunks.push(c);
         // The rest is read and dropped: hanging up at once would reset the connection, and the
         // client would see a network failure (and try again) instead of this answer.
-        if (before <= MAX_BODY) {
+        if (before <= max) {
           chunks.length = 0;
-          reject(new AppError('payload_too_large', 'request body exceeds 1 MB', 413));
+          reject(refusal());
           const giveUp = setTimeout(() => req.destroy(), DISCARD_MS).unref();
           req.once('close', () => clearTimeout(giveUp));
         }
-        if (size > MAX_DISCARD) req.destroy();
+        if (size > max + MAX_DISCARD) req.destroy();
       });
       req.on('end', () => {
-        if (size > MAX_BODY) return;
-        if (!chunks.length) return resolve({});
-        try {
-          resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
-        } catch {
-          reject(new AppError('validation_error', 'invalid JSON body', 400));
-        }
+        if (size > max) return;
+        resolve(Buffer.concat(chunks));
       });
       req.on('error', reject);
     });
+  const readBody = async (req: IncomingMessage): Promise<unknown> => {
+    const bytes = await readBytes(
+      req,
+      MAX_BODY,
+      () => new AppError('payload_too_large', 'request body exceeds 1 MB', 413),
+    );
+    if (!bytes.length) return {};
+    try {
+      return JSON.parse(bytes.toString('utf8'));
+    } catch {
+      throw new AppError('validation_error', 'invalid JSON body', 400);
+    }
+  };
 
   const stream = (req: IncomingMessage, res: ServerResponse, query: Query) => {
     let principal: Principal | undefined;
@@ -989,6 +1049,7 @@ export function createApp(opts: AppOptions) {
       if (path === '/inbox') guardInbox(db, principal, q.query);
       if (r.method === 'POST' && path === '/events') guardEventSessions(db, principal, q.body);
       const out = r.handler(q);
+      if (out instanceof Download) return out;
       return isAsync(out)
         ? out.then((x) => sanitize(db, principal, x))
         : sanitize(db, principal, out);
@@ -1040,7 +1101,7 @@ export function createApp(opts: AppOptions) {
       }
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, OPTIONS');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Last-Event-ID, Authorization');
     }
     if (req.method === 'OPTIONS') {
@@ -1067,7 +1128,10 @@ export function createApp(opts: AppOptions) {
       const r = routes.find((x) => x.method === req.method && x.re.test(url.pathname));
       if (!r) throw notFound('route', `${req.method} ${url.pathname}`);
       let body: unknown = {};
-      if (req.method !== 'GET') {
+      if (r.raw) {
+        if (authRequired) authenticateRequest(req); // before a large body, not after it
+        body = await readBytes(req, MAX_FILE_BYTES, tooLarge);
+      } else if (req.method !== 'GET' && req.method !== 'DELETE') {
         const ct = req.headers['content-type'] ?? '';
         if (!ct.startsWith('application/json')) {
           throw new AppError('validation_error', 'Content-Type must be application/json', 415);
@@ -1079,12 +1143,12 @@ export function createApp(opts: AppOptions) {
       const path = pathOf(url.pathname);
       if (!authRequired || PUBLIC.has(`${req.method} ${path}`)) {
         const data = await r.handler({ params, query, body, raw: req, res });
-        return sendJson(res, res.statusCode, { data });
+        return sendResult(res, data);
       }
       // Shared server: authenticate, bind the actor, guard ids, then prune the response.
       const principal = authenticateRequest(req);
       const data = await perform(principal, r, path, { params, query, body, raw: req, res });
-      sendJson(res, res.statusCode, { data });
+      sendResult(res, data);
     } catch (err) {
       sendError(res, err);
     }
@@ -1138,12 +1202,24 @@ export function createApp(opts: AppOptions) {
     deadlineTimer.unref();
   }
   armDeadline();
+  /** What is erased after a time (1.15.0): now, for a server that was off, and every hour. */
+  const tidy = () => {
+    try {
+      eraseUnsent(ctx);
+    } catch (e) {
+      console.warn(`[ycs] files: ${(e as Error).message}`);
+    }
+  };
+  tidy();
+  const tidyTimer = setInterval(tidy, 3_600_000);
+  tidyTimer.unref();
   /** Idempotent shutdown: stop accepting, drop open (incl. SSE) connections, close the DB. */
   const close = () =>
     new Promise<void>((resolve) => {
       if (closed) return resolve();
       closed = true;
       if (deadlineTimer) clearTimeout(deadlineTimer);
+      clearInterval(tidyTimer);
       for (const m of modules) m.close?.();
       server.close(() => {
         db.close();

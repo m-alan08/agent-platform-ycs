@@ -70,7 +70,12 @@ export const RunOutput = z.object({
    * The server delivers it; an address the run was not given is ignored.
    */
   teamMessages: ListOf(
-    z.object({ chatId: z.string().min(1).max(60), text: z.string().min(1).max(1000) }),
+    z.object({
+      chatId: z.string().min(1).max(60),
+      text: z.string().min(1).max(1000),
+      /** (1.15.0) Files of this chat to pass on: names from the AI, ids once its worker sends them. */
+      files: ListOf(z.string().min(1).max(200), 5).optional(),
+    }),
     3,
   ).optional(),
   /** Plan runs (1.9.0): the planner's decomposition, validated by the server before use. */
@@ -306,6 +311,8 @@ export const ClaimRunRequest = z.object({
   as: z.object({ kind: z.literal('agent'), id: AgentId }),
   workerId: z.string().min(1).max(120),
   leaseSeconds: z.number().int().min(10).max(3600).default(120),
+  /** (1.15.0) What this worker can do. One that cannot fetch files gets no chat that has some. */
+  can: z.array(z.string().max(20)).max(20).optional(),
 });
 export type ClaimRunRequest = z.input<typeof ClaimRunRequest>;
 

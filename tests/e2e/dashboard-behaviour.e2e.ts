@@ -5,13 +5,16 @@
  * The dashboard must already run (default http://127.0.0.1:3317); the live backend and its data are
  * not touched. Usage: pnpm test:e2e:behaviour
  */
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Page, chromium } from 'playwright-core';
+import { strToU8, zipSync } from 'fflate';
 import { createApp } from '../../packages/backend/src/app';
+import { YcsClient } from '../../packages/client/src';
+import { fetchChatFiles } from '../../packages/client/src/runtime';
 
 const base = process.env.YCS_DASHBOARD_URL ?? 'http://127.0.0.1:3317';
 const dir = mkdtempSync(join(tmpdir(), 'ycs-e2e-behaviour-'));
@@ -230,6 +233,7 @@ try {
       {
         as,
         workerId: 'e2e',
+        can: ['files'],
       },
     );
     await call('POST', `/runs/${r.id}/complete`, { as, leaseToken: r.lease.token, ...body });
@@ -281,6 +285,132 @@ try {
   check(
     errors.length === 0,
     `chat: no page errors${errors.length ? `: ${errors.join(' | ')}` : ''}`,
+  );
+
+  // Files: chosen, pasted and dropped, refused with a reason, and read by both AIs after a limit.
+  await page.goto(base + '/', { waitUntil: 'domcontentloaded' });
+  const box = page.getByLabel('Describe a task');
+  await page.getByLabel('Repository').selectOption(`${first.id}/`);
+  const chooser = page.getByTestId('files');
+  const text = (name: string, body: string) => ({
+    name,
+    mimeType: 'text/plain',
+    buffer: Buffer.from(body),
+  });
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+    'base64',
+  );
+  const send = page.getByRole('button', { name: 'Send' });
+  await box.waitFor();
+  await chooser.setInputFiles([
+    text('plan.pdf', '%PDF-1.4\nnot whole'),
+    {
+      name: 'offer.docx',
+      mimeType: '',
+      buffer: Buffer.from(
+        zipSync({
+          '[Content_Types].xml': strToU8('<Types/>'),
+          'word/document.xml': strToU8('<w:p><w:t>Twenty shoes</w:t></w:p>'),
+        }),
+      ),
+    },
+    { name: 'shoe.png', mimeType: 'image/png', buffer: png },
+    text('gone.txt', 'x'),
+  ]);
+  const chips = page.locator('form').getByRole('listitem');
+  await chips.nth(3).getByText('1 B').waitFor();
+  check((await chips.count()) === 4, 'files: several at once');
+  await page.getByRole('button', { name: 'Remove gone.txt' }).click();
+  await chooser.setInputFiles({
+    name: 'app.exe',
+    mimeType: 'application/pdf',
+    buffer: Buffer.from([0x4d, 0x5a, 0, 0, 1]),
+  });
+  await page.getByText('app.exe is not a kind of file that the AIs can read.').waitFor();
+  check((await chips.count()) === 3, 'files: one that cannot be read is refused, the others stay');
+  await box.evaluate((el) => {
+    const data = new DataTransfer();
+    data.setData('text/plain', 'long '.repeat(3000));
+    el.dispatchEvent(
+      new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }),
+    );
+  });
+  await chips.getByText('Pasted text.txt').waitFor();
+  await page.evaluate(() => {
+    const data = new DataTransfer();
+    data.items.add(new File(['a,b'], 'drop.csv', { type: 'text/csv' }));
+    for (const type of ['dragover', 'drop'])
+      document.body.dispatchEvent(
+        new DragEvent(type, { dataTransfer: data, bubbles: true, cancelable: true }),
+      );
+  });
+  await chips.getByText('drop.csv').waitFor();
+  await page.waitForFunction(() => !document.querySelector('form progress'));
+  // One that does not arrive keeps the message here until it is sent again or removed.
+  let broken = true;
+  await page.route('**/files?*', (r) => (broken ? r.abort() : r.continue()));
+  await chooser.setInputFiles(text('late.txt', 'late'));
+  await page.getByText('The connection was lost.').waitFor();
+  check(await send.isDisabled(), 'files: nothing is sent while one is missing');
+  broken = false;
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await chips.getByText('4 B').waitFor();
+  await page.unroute('**/files?*');
+  await send.dblclick();
+  await page.waitForURL('**/chats/cht_*', { timeout: 15000 });
+  const cards = page.locator('main').getByRole('button', { name: /^Download / });
+  await page.locator('main').getByRole('img', { name: 'shoe.png' }).waitFor();
+  check((await cards.count()) === 6, 'files: shown in the chat, a picture as a picture');
+  check(
+    (await call<Array<{ title: string }>>('GET', '/chats')).filter((c) => c.title === 'plan.pdf')
+      .length === 1,
+    'files: sent once, and the first one names the chat',
+  );
+  const [saved] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Download drop.csv' }).click(),
+  ]);
+  check(saved.suggestedFilename() === 'drop.csv', 'files: a click saves one');
+  const client = new YcsClient({ baseUrl: api });
+  const beside = async (agentId: string) => {
+    const as = { kind: 'agent' as const, id: agentId };
+    const { run: r } = await client.claimRun({ as, workerId: 'e2e', can: ['files'] });
+    const got = await fetchChatFiles(client, r!, join(dir, r!.id));
+    return {
+      names: readdirSync(got!.dir),
+      word: readFileSync(join(got!.dir, 'offer.docx.txt'), 'utf8'),
+      list: got!.list,
+      end: (body: object) =>
+        call('POST', `/runs/${r!.id}/complete`, { as, leaseToken: r!.lease!.token, ...body }),
+    };
+  };
+  const a1 = await beside(one.id);
+  await a1.end({
+    outcome: 'failed',
+    errorKind: 'usage_limit',
+    message: 'usage limit',
+    retryAfterSeconds: 3600,
+  });
+  const a2 = await beside(two.id);
+  check(
+    [a1, a2].every(
+      (a) =>
+        ['plan.pdf', 'shoe.png', 'drop.csv', 'late.txt', 'chat.md'].every((n) =>
+          a.names.includes(n),
+        ) &&
+        a.word === 'Twenty shoes' &&
+        a.list.includes('damaged'),
+    ),
+    'files: the first AI has them all, and the next one after its limit',
+  );
+  await a2.end({
+    outcome: 'succeeded',
+    result: { output: { acknowledged: true, outcome: 'completed', summary: 'Read' } },
+  });
+  check(
+    errors.length === 0,
+    `files: no page errors${errors.length ? `: ${errors.join(' | ')}` : ''}`,
   );
 
   // Models, thinking, and an answer while it is written.

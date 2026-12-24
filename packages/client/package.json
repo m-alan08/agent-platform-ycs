@@ -18,7 +18,9 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@ycs/protocol": "workspace:*"
+    "@ycs/protocol": "workspace:*",
+    "fflate": "0.8.4",
+    "unpdf": "3.1.0"
   },
   "devDependencies": {
     "tsx": "^4.23.15"

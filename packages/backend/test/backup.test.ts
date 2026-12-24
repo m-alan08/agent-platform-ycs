@@ -26,6 +26,7 @@ import {
   restoreBackup,
   type RestoreStep,
 } from '../src/backup';
+import { YcsClient } from '../../client/src';
 import { bootstrap, ref, startServer } from './helpers';
 
 let s: Awaited<ReturnType<typeof startServer>>;
@@ -49,6 +50,10 @@ describe('backup and restore', () => {
       body: 'before backup',
     });
 
+    const human = { kind: 'human' as const, id: ids.human.id };
+    const client = new YcsClient({ baseUrl: s.url });
+    const file = await client.uploadFile(human, 'a.txt', new TextEncoder().encode('kept'));
+
     // Online snapshot while the server is running.
     const snap = join(dir, 'backups', 'snap.sqlite');
     const info = createBackup(db, snap);
@@ -56,6 +61,7 @@ describe('backup and restore', () => {
     expect(info.schema).toBe(info.latestSchema);
     expect(info.counts.messages).toBe(1);
     expect(info.counts.agents).toBe(2);
+    expect(info.counts.files).toBe(1);
     expect(() => createBackup(db, snap)).toThrow(/refusing to overwrite/);
 
     // Writes after the snapshot are not in it.
@@ -79,6 +85,9 @@ describe('backup and restore', () => {
     expect(existsSync(restored.kept!)).toBe(true); // the previous database is kept, not deleted
     expect(inspect(db).counts.messages).toBe(1);
     expect(inspect(restored.kept!).counts.messages).toBe(2);
+    s = await startServer(db);
+    const again = new YcsClient({ baseUrl: s.url });
+    expect(await (await again.download(file.id)).text()).toBe('kept');
   });
 });
 

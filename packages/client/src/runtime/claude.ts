@@ -70,7 +70,15 @@ export class ClaudeHeadlessExecutor implements Executor {
   args(
     input: Pick<
       ExecuteInput,
-      'prompt' | 'sessionId' | 'readOnly' | 'review' | 'plan' | 'model' | 'effort' | 'onLive'
+      | 'prompt'
+      | 'sessionId'
+      | 'readOnly'
+      | 'review'
+      | 'plan'
+      | 'model'
+      | 'effort'
+      | 'onLive'
+      | 'readDirs'
     >,
   ): string[] {
     const model = input.model ?? this.opts.model;
@@ -91,6 +99,7 @@ export class ClaudeHeadlessExecutor implements Executor {
       input.readOnly ? 'Read,Glob,Grep' : 'Read,Write,Edit,Glob,Grep',
       '--permission-mode',
       input.readOnly ? 'default' : 'acceptEdits',
+      ...(input.readDirs ?? []).flatMap((d) => ['--add-dir', d]),
       ...(model ? ['--model', model] : []),
       ...(input.effort && !this.plain ? ['--effort', input.effort] : []),
       // Left out by default in this mode. What comes is the provider's summary of the thinking.

@@ -38,6 +38,7 @@
     "@eslint/js": "^9.39.0",
     "@types/node": "^22.19.0",
     "eslint": "^9.39.0",
+    "fflate": "0.8.4",
     "playwright-core": "~1.65.2",
     "prettier": "^3.10.2",
     "tsx": "^4.23.15",
