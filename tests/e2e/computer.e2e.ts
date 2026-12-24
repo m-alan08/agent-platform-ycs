@@ -42,7 +42,8 @@ const look = async (page: Page, name: string) => {
   }
 };
 const visit = async (apiUrl: string, token: string, dark = false) => {
-  const context = await browser.newContext({ colorScheme: dark ? 'dark' : 'light' });
+  const context = await browser.newContext();
+  await context.addInitScript((t) => localStorage.setItem('ycs.theme', t), dark ? 'dark' : 'light');
   await context.addInitScript((x) => localStorage.setItem('ycs.connection', JSON.stringify(x)), {
     apiUrl,
     token,

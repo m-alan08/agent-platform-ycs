@@ -15,5 +15,7 @@ port 3317). They are not part of `pnpm check`.
 
 - `pnpm test:e2e`: every page loads, is labelled and logs no error. Uses the running backend.
 - `pnpm test:e2e:runs`: the controls of managed runs. Starts its own temporary backend.
+- `pnpm test:e2e:objective`: two people from the first sign-in to a pull request, on one shared server
+  with stand-ins for GitHub, Docker and Claude. Nothing leaves this computer.
 - `pnpm test:e2e:behaviour`: what a person sees when clocks differ, an approval is refused or events
   keep arriving. Starts its own temporary backend.

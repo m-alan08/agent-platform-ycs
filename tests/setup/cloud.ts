@@ -1,5 +1,13 @@
 /** Shared by the tests of cloud computers: a server that has them, two people, and what they do. */
-import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+} from 'node:fs';
 import { writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -27,6 +35,35 @@ export async function until<T>(
   }
 }
 
+/** The stand-ins for `docker` and `claude`, put into `dir`, which also keeps what they are told. */
+export function standIns(dir: string) {
+  const bin = join(dir, 'docker');
+  copyFileSync(join(import.meta.dirname, 'fake-docker.mjs'), bin);
+  copyFileSync(join(import.meta.dirname, 'fake-claude-cli.mjs'), join(dir, 'claude'));
+  // Without a package.json beside them, Node looks inside to see that they are modules.
+  for (const f of [bin, join(dir, 'claude')]) chmodSync(f, 0o755);
+  writeFileSync(join(dir, 'client'), join(import.meta.dirname, '../../packages/client'));
+  const lines = <T>(file: string): T[] =>
+    existsSync(file)
+      ? readFileSync(file, 'utf8')
+          .trim()
+          .split('\n')
+          .map((l) => JSON.parse(l) as T)
+      : [];
+  return {
+    bin,
+    /** Files that steer the stand-in for `docker`. */
+    steer: (name: 'no-image' | 'broken' | 'hang', on = true) =>
+      on ? writeFileSync(join(dir, name), '') : rmSync(join(dir, name), { force: true }),
+    calls: () => lines<string[]>(join(dir, 'calls')),
+    /** Everything the stand-in for `claude` was asked, on every computer. */
+    prompts: () =>
+      readdirSync(join(dir, 'volumes')).flatMap((v) =>
+        lines<string>(join(dir, 'volumes', v, 'me', 'prompts')),
+      ),
+  };
+}
+
 /** `image`: with Docker itself. Otherwise with the stand-ins for `docker` and `claude`. */
 export async function startCloud(
   o: {
@@ -37,15 +74,8 @@ export async function startCloud(
   } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'ycs-cloud-'));
-  const fake = join(dir, 'docker');
-  copyFileSync(join(import.meta.dirname, 'fake-docker.mjs'), fake);
-  copyFileSync(join(import.meta.dirname, 'fake-claude-cli.mjs'), join(dir, 'claude'));
-  // Without a package.json beside them, Node looks inside to see that they are modules.
-  for (const f of [fake, join(dir, 'claude')]) chmodSync(f, 0o755);
-  writeFileSync(join(dir, 'client'), join(import.meta.dirname, '../../packages/client'));
-  const provider = new DockerComputers(
-    o.image ? { image: o.image } : { image: 'stand-in', bin: fake },
-  );
+  const { bin, steer, calls } = standIns(dir);
+  const provider = new DockerComputers(o.image ? { image: o.image } : { image: 'stand-in', bin });
   const computers = {
     image: 'unused',
     provider,
@@ -124,16 +154,8 @@ export async function startCloud(
     ben: as(ben),
     as,
     db: () => app.db,
-    /** Files that steer the stand-in for `docker`. */
-    steer: (name: 'no-image' | 'broken' | 'hang', on = true) =>
-      on ? writeFileSync(join(dir, name), '') : rmSync(join(dir, name), { force: true }),
-    calls: (): string[][] =>
-      existsSync(join(dir, 'calls'))
-        ? readFileSync(join(dir, 'calls'), 'utf8')
-            .trim()
-            .split('\n')
-            .map((l) => JSON.parse(l) as string[])
-        : [],
+    steer,
+    calls,
     /** The server stops and starts again; the computers do not notice. */
     restart: async () => {
       await app.close();

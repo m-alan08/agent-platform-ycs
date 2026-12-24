@@ -59,7 +59,9 @@ it does not work, containers keep Docker's own limits and code stays off.
 - With AppArmor, as on Ubuntu, code probably stays off. This is not tested.
 - Only repositories connected on GitHub work there. They are cloned whole on first use, without submodules,
   and files that Git LFS keeps stay pointers.
-- The sign-in has only been tested with a stand-in, never with a real account.
+- The image was built and the real program's sign-in address read on 2026-12-24 (arm64). A sign-in to the
+  end has only been tested with a stand-in, never with a real account.
+- The server itself has to run on Linux: Docker Desktop on a Mac does not pass its sockets into containers.
 
 ## Tests
 

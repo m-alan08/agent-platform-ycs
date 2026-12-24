@@ -208,7 +208,7 @@ function ChatView({ id }: { id: string }) {
           shared={auth === 'required'}
           onChange={res.reload}
         />
-        <p className="min-w-0 shrink-0 truncate text-[13px] text-muted">
+        <p className="max-w-1/2 shrink-0 truncate text-[13px] text-muted">
           {own ? chat.repository : chat.ownerName}
         </p>
       </header>

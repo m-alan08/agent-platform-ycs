@@ -75,6 +75,8 @@ body {
   color: var(--fg);
   font-feature-settings: 'cv11', 'ss01', 'ss03';
   -webkit-font-smoothing: antialiased;
+  /* A name or an address without a space breaks instead of making the page wider. */
+  overflow-wrap: break-word;
 }
 
 ::selection {

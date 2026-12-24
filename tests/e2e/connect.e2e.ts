@@ -93,8 +93,11 @@ const look = async (page: Page, name: string) => {
 async function person(login: string, o: { width: number; dark: boolean }) {
   const context = await browser.newContext({
     viewport: { width: o.width, height: 800 },
-    colorScheme: o.dark ? 'dark' : 'light',
   });
+  await context.addInitScript(
+    (t) => localStorage.setItem('ycs.theme', t),
+    o.dark ? 'dark' : 'light',
+  );
   await context.addInitScript((apiUrl) => {
     if (!localStorage.getItem('ycs.connection'))
       localStorage.setItem('ycs.connection', JSON.stringify({ apiUrl }));

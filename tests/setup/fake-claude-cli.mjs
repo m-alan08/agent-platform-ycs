@@ -1,7 +1,16 @@
 #!/usr/bin/env node
 // A stand-in for the `claude` program: its sign-in, its status and one answer. Nothing leaves this
 // computer. Codes: "good-code" signs in, "free-code" signs in without a plan, others are refused.
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+// In the newest message, "WRITE a.txt" makes that file, and "ASK …?" asks about the oldest chat
+// of a teammate that it was told of. Every prompt is kept in its person's folder, in "prompts", so that a test can search them.
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -41,7 +50,17 @@ if (args[0] === 'auth' && args[1] === 'login') {
 } else if (args[0] === '-p') answer(args[1]);
 else process.exit(2);
 
+/** The person's newest message. Nothing when a teammate's answer, not the person, came last. */
+function asked(prompt) {
+  const text = prompt.split('<task-text>').at(-1).split('</task-text>')[0].trim();
+  if (prompt.includes('<teammate-question>')) return '';
+  if (!text.includes('\nThe chat:\n')) return text; // this program knows the rest already
+  const last = text.split('\n\n').at(-1);
+  return last.startsWith('Person: ') ? last : '';
+}
+
 function answer(prompt) {
+  appendFileSync(join(homedir(), 'prompts'), `${JSON.stringify(prompt)}\n`);
   if (prompt.includes('WITHDRAWN')) rmSync(file, { force: true });
   if (!login()) {
     console.error('Not logged in · Please run /login');
@@ -52,14 +71,27 @@ function answer(prompt) {
   const say = (o) => console.log(JSON.stringify(o));
   setTimeout(
     () => {
-      const reply = `Answered by ${process.getuid()} with Bash: ${args.join(' ').includes('Bash')}`;
+      const bash = args.join(' ').includes('Bash');
+      const reply = `Answered by ${process.getuid()} with Bash: ${bash}, process ${process.pid}`;
+      const message = asked(prompt);
+      const name = /WRITE ([\w-]+\.txt)/.exec(message)?.[1];
+      if (name) writeFileSync(name, 'written by the stand-in\n');
+      const text = /ASK (.+)/.exec(message)?.[1];
+      const chatId = [...prompt.matchAll(/\bchat (cht_\w+)\)/g)].at(-1)?.[1];
+      const questions = text && chatId ? { questions: [{ chatId, text }] } : {};
       say({ type: 'system', subtype: 'init', session_id: 'fake-session' });
       say({
         type: 'result',
         subtype: 'success',
         is_error: false,
         session_id: 'fake-session',
-        structured_output: { acknowledged: true, outcome: 'completed', summary: 'Done', reply },
+        structured_output: {
+          acknowledged: true,
+          outcome: 'completed',
+          summary: 'Done',
+          reply,
+          ...questions,
+        },
       });
     },
     slow ? 60_000 : 0,
