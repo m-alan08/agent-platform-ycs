@@ -2,14 +2,24 @@
 
 import type { Chat, ChatAi } from '@ycs/protocol';
 import Link from 'next/link';
-import { useEffect, useRef, useState } from 'react';
-import { type Pick, effortName, pickName, usageNote, when } from '@/lib/chats';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
+import {
+  type Pick,
+  effortName,
+  familiesOf,
+  pickName,
+  sameModel,
+  usageNote,
+  when,
+} from '@/lib/chats';
 import { cx } from '@/lib/format';
 
 type Model = NonNullable<ChatAi['models']>[number];
-const FEW = 4;
 
-/** Who answers: Auto, or a model of one of the person's AIs. The names are the provider's own. */
+/**
+ * Who answers: Auto, or an AI, its kind of model and the version. One level is open at a time. The
+ * names are the provider's own.
+ */
 export function ModelMenu({
   ais,
   value,
@@ -23,7 +33,8 @@ export function ModelMenu({
   onChange: (pick: Pick) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [all, setAll] = useState<string[]>([]);
+  /** The AI and the family that are unfolded. */
+  const [at, setAt] = useState<{ ai?: string | undefined; family?: string | undefined }>({});
   const [asking, setAsking] = useState<{ ai: ChatAi; model: Model } | null>(null);
   const [place, setPlace] = useState({ below: false, height: 400 });
   const root = useRef<HTMLDivElement>(null);
@@ -32,7 +43,6 @@ export function ModelMenu({
   const close = (focus = true) => {
     setOpen(false);
     setAsking(null);
-    setAll([]);
     if (focus) button.current?.focus();
   };
   useEffect(() => {
@@ -46,10 +56,9 @@ export function ModelMenu({
   // The keyboard starts at what is chosen, and at "Cancel" when there is a question.
   useEffect(() => {
     if (!open) return;
-    const at = root.current?.querySelector<HTMLElement>(
-      asking ? '[data-cancel]' : '[aria-checked=true]',
-    );
-    at?.focus();
+    root.current
+      ?.querySelector<HTMLElement>(asking ? '[data-cancel]' : '[aria-checked=true]')
+      ?.focus();
   }, [open, asking]);
 
   if (!ais.length)
@@ -76,15 +85,24 @@ export function ModelMenu({
     close();
   };
   const move = (e: React.KeyboardEvent) => {
+    const items = [...root.current!.querySelectorAll<HTMLElement>('[role=dialog] button')];
+    const i = items.indexOf(document.activeElement as HTMLElement);
+    const unfolded = items[i]?.getAttribute('aria-expanded');
+    if (e.key === 'ArrowRight' && unfolded === 'false') return items[i]!.click();
+    // The row this one is under.
+    const head = items[i]?.closest('[role=group]')?.previousElementSibling as
+      HTMLElement | null | undefined;
     if (e.key === 'Escape') {
       e.preventDefault();
-      return close();
+      if (!head) return close();
+      head.click();
+      return head.focus();
     }
+    if (e.key === 'ArrowLeft' && unfolded !== 'true' && head) return head.focus();
+    if (e.key === 'ArrowLeft' && unfolded === 'true') return items[i]!.click();
     const by = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
     if (!by) return;
     e.preventDefault();
-    const items = [...root.current!.querySelectorAll<HTMLElement>('[role=dialog] button')];
-    const i = items.indexOf(document.activeElement as HTMLElement);
     items[(i + by + items.length) % items.length]?.focus();
   };
 
@@ -105,11 +123,20 @@ export function ModelMenu({
         aria-label={`Model: ${pickName(value, ais)}`}
         onClick={() => {
           if (open) return close();
-          const at = button.current!.getBoundingClientRect();
+          const box = button.current!.getBoundingClientRect();
           const page = document.getElementById('main')?.getBoundingClientRect();
-          const above = at.top - (page?.top ?? 0) - 16;
-          const below = (page?.bottom ?? window.innerHeight) - at.bottom - 28;
+          const above = box.top - (page?.top ?? 0) - 16;
+          const below = (page?.bottom ?? window.innerHeight) - box.bottom - 28;
           setPlace({ below: below > above, height: Math.max(above, below) });
+          const first = ai ?? (ais.length === 1 ? ais[0] : undefined);
+          setAt({
+            ai: first?.id,
+            family:
+              ai && model
+                ? familiesOf(ai.models!).find((f) => f.models.some((m) => sameModel(m, model)))
+                    ?.name
+                : undefined,
+          });
           setOpen(true);
         }}
         className="flex h-9 max-w-full min-w-0 items-center gap-1 rounded-full px-2.5 text-[13px] text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-fg aria-expanded:bg-raised aria-expanded:text-fg"
@@ -179,47 +206,48 @@ export function ModelMenu({
                         onClick={() => pick(a)}
                       />
                     );
-                  const more = !all.includes(a.id) && a.models.length > FEW + 1;
-                  const shown = more
-                    ? a.models.filter((m, i) => i < FEW || (a === ai && m === model))
-                    : a.models;
+                  const here = at.ai === a.id;
+                  const row = (m: Model) => (
+                    <Row
+                      key={m.id}
+                      name={m.name}
+                      title={m.description}
+                      note={
+                        m.limitedUntil && Date.parse(m.limitedUntil) > Date.now()
+                          ? `back ${when(m.limitedUntil)}`
+                          : m.extraCost
+                            ? 'Extra cost'
+                            : ''
+                      }
+                      checked={a === ai && !!model && sameModel(m, model)}
+                      onClick={() => pick(a, m)}
+                    />
+                  );
                   return (
-                    <div key={a.id} role="group" aria-label={a.name} className="mt-1.5">
-                      <p className="flex justify-between gap-3 px-2.5 py-1 text-xs text-muted">
-                        <span className="truncate">{a.name}</span>
-                        <span className="shrink-0">{note}</span>
-                      </p>
-                      {shown.map((m) => (
-                        <Row
-                          key={m.id}
-                          name={m.name}
-                          title={m.description}
-                          note={
-                            m.limitedUntil && Date.parse(m.limitedUntil) > Date.now()
-                              ? `back ${when(m.limitedUntil)}`
-                              : m.extraCost
-                                ? 'Extra cost'
-                                : ''
-                          }
-                          checked={a === ai && m === model}
-                          onClick={() => pick(a, m)}
-                        />
-                      ))}
-                      {more && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            // The keyboard goes on from the first one that appears.
-                            const next = e.currentTarget.previousElementSibling as HTMLElement;
-                            next.focus();
-                            setAll([...all, a.id]);
-                          }}
-                          className="w-full rounded-lg px-2.5 py-1.5 text-left text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-fg"
-                        >
-                          More models
-                        </button>
+                    <Unfold
+                      key={a.id}
+                      name={a.name}
+                      note={note}
+                      open={here}
+                      onToggle={() => setAt(here ? {} : { ai: a.id })}
+                    >
+                      {familiesOf(a.models).map((f) =>
+                        f.models.length === 1 ? (
+                          row(f.models[0]!)
+                        ) : (
+                          <Unfold
+                            key={f.name}
+                            name={f.name}
+                            open={at.family === f.name}
+                            onToggle={() =>
+                              setAt({ ai: a.id, family: at.family === f.name ? undefined : f.name })
+                            }
+                          >
+                            {f.models.map(row)}
+                          </Unfold>
+                        ),
                       )}
-                    </div>
+                    </Unfold>
                   );
                 })}
               </div>
@@ -265,6 +293,50 @@ export function ModelMenu({
         </div>
       )}
     </div>
+  );
+}
+
+function Unfold({
+  name,
+  note,
+  open,
+  onToggle,
+  children,
+}: {
+  name: string;
+  note?: string;
+  open: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={onToggle}
+        className="flex w-full items-center gap-3 rounded-lg px-2.5 py-1.5 text-left hover:bg-raised focus-visible:outline-2 focus-visible:outline-fg"
+      >
+        <span className="min-w-0 truncate">{name}</span>
+        {note && <span className="ml-auto shrink-0 text-xs text-muted">{note}</span>}
+        <svg
+          viewBox="0 0 24 24"
+          aria-hidden
+          className={cx(
+            'size-4 shrink-0 fill-none stroke-current text-muted',
+            !note && 'ml-auto',
+            open && 'rotate-180',
+          )}
+        >
+          <path d="M6 9l6 6 6-6" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+      {open && (
+        <div role="group" aria-label={name} className="ml-2.5 border-l border-line pl-1.5">
+          {children}
+        </div>
+      )}
+    </>
   );
 }
 

@@ -14,7 +14,19 @@ export function when(iso: string, now = new Date()): string {
 export function usageNote(u: AgentUsage | null): string {
   if (!u) return '';
   if (u.state === 'limited') return u.resetsAt ? `back ${when(u.resetsAt)}` : 'at its limit';
-  return u.usedPercent === null ? '' : `${Math.round(100 - u.usedPercent)}% left`;
+  if (u.usedPercent === null) return '';
+  const week = u.windows?.some((w) => w.kind === 'week' && w.usedPercent === u.usedPercent);
+  return `${left(u.usedPercent)}% left${week ? ' this week' : ''}`;
+}
+
+const left = (used: number) => Math.round(100 - used);
+
+/** Each limit of the plan on its own, where there is room for it. */
+export function usageNotes(u: AgentUsage | null): string {
+  const of = (kind: string) => u?.windows?.find((w) => w.kind === kind);
+  const [now, week] = [of('five_hour'), of('week')];
+  if (!u || u.state === 'limited' || !now || !week) return usageNote(u);
+  return `${left(now.usedPercent)}% left, ${left(week.usedPercent)}% this week`;
 }
 
 /** What is happening now, in one sentence. Null when the answer is there. */
@@ -22,6 +34,7 @@ export function stateLine(s: ChatStatus): string | null {
   const name = s.agentName ?? 'The AI';
   switch (s.state) {
     case 'queued':
+      if (s.offline) return `Turn on your computer to go on with ${name}`;
       return `Waiting for ${name}`;
     case 'working':
       return `${name} is working`;
@@ -85,6 +98,37 @@ export function pickOf(chat: Chat, ais: ChatAi[]): Pick {
   return !ai || ai.usage?.state === 'limited'
     ? null
     : validPick({ agentId: ai.id, ...chat.picks?.[ai.id] }, ais);
+}
+
+type Model = NonNullable<ChatAi['models']>[number];
+
+export const sameModel = (a: Model, b: Model) =>
+  a.id === b.id || (a.resolved ?? a.id) === (b.resolved ?? b.id);
+
+/** "Opus 5.6" is an Opus, "GPT-6.2-Sol" a Sol: the words of a name without the version. */
+const familyOf = (name: string) =>
+  name
+    .replace(/\(.*?\)/g, '')
+    .split(/[\s-]+/)
+    .filter((w) => w && !/\d/.test(w) && !/^gpt$/i.test(w))
+    .join(' ') || 'Other';
+const versionOf = (name: string) => /\d+(\.\d+)*/.exec(name)?.[0] ?? '';
+
+/** The kinds of models in the provider's order, each with its versions, newest first. */
+export function familiesOf(models: Model[]): Array<{ name: string; models: Model[] }> {
+  const families = new Map<string, Model[]>();
+  for (const m of models) {
+    // "Default" is one of the others, under a name that says nothing.
+    if (m.isDefault && models.some((x) => x !== m && sameModel(x, m))) continue;
+    const name = familyOf(m.name);
+    families.set(name, [...(families.get(name) ?? []), m]);
+  }
+  return [...families].map(([name, list]) => ({
+    name,
+    models: list.sort((a, b) =>
+      versionOf(b.name).localeCompare(versionOf(a.name), 'en', { numeric: true }),
+    ),
+  }));
 }
 
 const words = (id: string) => id[0]!.toUpperCase() + id.slice(1);
