@@ -191,6 +191,13 @@ export function objectiveAllowsRun(ctx: Ctx, taskId: string): boolean {
   return true;
 }
 
+/** May an agent have a task of an objective reviewed again? Only one it started, in a free slot. */
+export function objectiveAllowsReview(ctx: Ctx, taskId: string): boolean {
+  const o = objectiveTaskOf(ctx, taskId)?.objective;
+  const inFlight = o?.tasks.filter((e) => e.taskId !== taskId && openRunCount(ctx, e.taskId) > 0);
+  return !!inFlight && hadRun(ctx, taskId) && inFlight.length < o!.limits.maxConcurrentRuns;
+}
+
 function implementers(ctx: Ctx, projectId: string) {
   return docs<{ implementer: { id: string } }>(ctx.db.all('SELECT doc FROM autonomy_policies'))
     .map((d) => getAutonomyPolicy(ctx, d.implementer.id)!)
@@ -391,17 +398,21 @@ function startTaskRun(ctx: Ctx, o: Objective, e: ObjectiveTask): string | null {
     // A branch exists only in its own repository: across repositories only the order is kept.
     if (prior?.workspace?.repository === p.repository) baseRef = prior.result?.workspace?.branch;
   }
-  const run = createRun(ctx, {
-    // Requested by the policy's reviewer, so it passes the policy gate (repository, scope, test
-    // and protected paths apply) and the implementer reports back to its reviewer.
-    as: p.reviewer,
-    taskId: e.taskId,
-    agent: p.implementer,
-    mode: 'implement',
-    workspace: policyWorkspace(p, baseRef, e.scope),
-    idempotencyKey: `objective:${o.id}:${e.taskId}`,
-    via: 'objective',
-  });
+  const run = createRun(
+    ctx,
+    {
+      // Requested by the policy's reviewer, so it passes the policy gate (repository, scope, test
+      // and protected paths apply) and the implementer reports back to its reviewer.
+      as: p.reviewer,
+      taskId: e.taskId,
+      agent: p.implementer,
+      mode: 'implement',
+      workspace: policyWorkspace(p, baseRef, e.scope),
+      idempotencyKey: `objective:${o.id}:${e.taskId}`,
+      via: 'objective',
+    },
+    { platform: true },
+  );
   return run.status === 'awaiting_approval'
     ? `the run for task ${e.key} is not covered by the autonomy policy`
     : null;

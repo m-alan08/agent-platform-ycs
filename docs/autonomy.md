@@ -107,6 +107,7 @@ Deliberate limits of this first version:
 - **One dependency per task** (chains and trees): a dependent task builds on one reviewed branch;
   combining several branches would need a merge, which agents do not do.
 - **The planner sees no repository**: it plans from the objective and the policies' scopes.
+- **Only the objective starts its tasks' runs**, or you in person: an agent that asks for one is refused.
 - **A blocked task stays blocked**: its dependents wait and the objective stops when nothing can
   continue; you cancel it and create a new one with what should change.
 - **No wake for interactive sessions** (Codex's audit, 2026-12-14): an open Claude Code or Codex

@@ -594,6 +594,128 @@ describe('objectives (1.9.0)', () => {
   }, 60_000);
 });
 
+describe('who starts the runs of an objective', () => {
+  /** `a` is queued; `b` waits for its review, `c` for the one free slot. */
+  const planned = async (maxConcurrentRuns = 1) => {
+    const x = await setup();
+    const obj = await x.create({ maxConcurrentRuns });
+    await x.work(
+      x.rev.id,
+      x.plan([
+        x.task({ key: 'a', scope: ['src/math.js'] }),
+        x.task({ key: 'b', scope: ['src/b.js'], dependsOn: ['a'] }),
+        x.task({ key: 'c', scope: ['src/c.js'] }),
+      ]),
+    );
+    const { objective } = await x.client.getObjective(obj.id);
+    const [a, b, c] = objective.tasks.map((t) => t.taskId) as [string, string, string];
+    const runsOf = async (id: string) => (await x.runs()).filter((r) => r.taskId === id);
+    return { ...x, obj, a, b, c, runsOf };
+  };
+  const workspace = { repository: REPO, scope: ['src/'], test: 'unit' };
+
+  it('an agent cannot start one early, beside the others, or with a wider scope', async () => {
+    const x = await planned();
+    for (const as of [x.rev, x.claude])
+      for (const taskId of [x.a, x.b, x.c])
+        for (const more of [{ mode: 'implement', workspace }, {}])
+          expect(
+            await s.call('POST', '/runs', { as, taskId, agent: x.claude, ...more }),
+          ).toMatchObject({ status: 403, error: { code: 'forbidden' } });
+    expect(await x.runsOf(x.b)).toEqual([]);
+    expect(await x.runsOf(x.c)).toEqual([]);
+    expect((await x.runsOf(x.a)).map((r) => r.workspace!.scope)).toEqual([['src/math.js']]);
+  }, 60_000);
+
+  it('nor by a standing run policy, a delegation or a review request', async () => {
+    const x = await planned();
+    await s.call('POST', `/agents/${x.claude.id}/run-policy`, {
+      as: x.human,
+      autoApprove: [x.rev],
+    });
+    expect(
+      (await s.call('POST', '/runs', { as: x.rev, taskId: x.b, agent: x.claude })).status,
+    ).toBe(403);
+    // The managed reviewer can be delegated to and asked for a review; both request runs.
+    s.app.db.run(
+      "UPDATE agents SET doc = json_set(doc, '$.capabilities', json('[\"managed_runs\"]')) WHERE id = ?",
+      x.claude.id,
+    );
+    const said = await s.call('POST', '/messages', {
+      ...{ project: P, as: x.rev, to: x.claude, taskId: x.b },
+      ...{ kind: 'delegation', body: 'Start now.' },
+    });
+    expect(said.status).toBe(201); // the message itself is delivered
+    const sha = 'b'.repeat(40);
+    const asked = await s.call('POST', '/reviews', {
+      ...{ project: P, as: x.claude, taskId: x.b, implementer: x.claude, reviewer: x.rev },
+      ...{ repository: REPO, commit: sha, requirements: 'Works.' },
+    });
+    expect(asked.status).toBe(201);
+    expect(await x.runsOf(x.b)).toEqual([]);
+  }, 60_000);
+
+  it('a further review of a task that ran waits for a free slot', async () => {
+    const x = await planned();
+    writeFileSync(join(x.repo, 'src', 'math.js'), FIXED);
+    g(x.repo, 'commit', '-qam', 'fix add');
+    const write = (path: string) => ({ ok: { writeFile: { path, content: `// more\n${FIXED}` } } });
+    await x.work(x.claude.id, write('src/math.js'));
+    await x.work(x.rev.id, x.approve);
+    expect((await x.runsOf(x.b)).map((r) => r.status)).toEqual(['queued']); // takes the slot
+    const before = (await x.runsOf(x.a)).length;
+    const again = () =>
+      x.client.createReview({
+        ...{ as: x.claude, project: P, repository: REPO, taskId: x.a, implementer: x.claude },
+        ...{ reviewer: x.rev, commit: 'b'.repeat(40), requirements: 'Look again.' },
+      });
+    await again();
+    expect(await x.runsOf(x.a)).toHaveLength(before);
+    await x.client.cancelRun((await x.runsOf(x.b))[0]!.id, { as: x.human });
+    await x.client.cancelRun((await x.runsOf(x.c))[0]!.id, { as: x.human });
+    await again();
+    expect((await x.runsOf(x.a)).map((r) => [r.mode, r.status])).toContainEqual([
+      'review',
+      'queued',
+    ]);
+  }, 60_000);
+
+  it('a task that never ran is not put to review, also with a slot free', async () => {
+    const x = await planned(2);
+    await x.client.cancelRun((await x.runsOf(x.c))[0]!.id, { as: x.human });
+    await x.client.createReview({
+      ...{ as: x.claude, project: P, repository: REPO, taskId: x.b, implementer: x.claude },
+      ...{ reviewer: x.rev, commit: 'b'.repeat(40), requirements: 'Works.' },
+    });
+    expect(await x.runsOf(x.b)).toEqual([]);
+  }, 60_000);
+
+  it('nobody but its owner can leave a run waiting that would hold the objective up', async () => {
+    const x = await planned();
+    const other = (
+      await s.call<{ agent: { id: string; developerId: string } }>('POST', '/agents/register', {
+        agent: { agentKey: 'maya:bot', provider: 'other', displayName: 'M', origin: 'test_client' },
+        developer: { handle: 'maya', displayName: 'Maya' },
+        session: { project: P },
+      })
+    ).data.agent;
+    const maya = { kind: 'human', id: other.developerId };
+    for (const as of [maya, { kind: 'agent', id: other.id }])
+      expect((await s.call('POST', '/runs', { as, taskId: x.b, agent: x.claude })).status).toBe(
+        403,
+      );
+    expect(await x.runsOf(x.b)).toEqual([]);
+  }, 60_000);
+
+  it('its owner still can', async () => {
+    const x = await planned();
+    const r = await s.call<{ status: string }>('POST', '/runs', {
+      ...{ as: x.human, taskId: x.b, agent: x.claude, mode: 'implement', workspace },
+    });
+    expect(r).toMatchObject({ status: 201, data: { status: 'queued' } });
+  }, 60_000);
+});
+
 describe('ownership changes inside an objective (1.9.3)', () => {
   for (const action of ['reassign', 'unassign', 'transfer', 'handoff'] as const)
     it(`${action}: the task's run is revoked and the objective stops when nothing can continue`, async () => {
