@@ -17,14 +17,14 @@ import {
 } from 'node:fs';
 import { type AddressInfo, type Server, connect, createServer } from 'node:net';
 import { homedir, hostname } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { JoinComputerResponse } from '@ycs/protocol';
 import { YcsApiError, YcsClient } from './index';
 import {
   type Executor,
   ClaudeHeadlessExecutor,
-  allowedRepository,
+  loadAllowlist,
   removeWorktree,
   runWorker,
 } from './runtime';
@@ -140,7 +140,13 @@ export async function makeRoom(
     if (!done) continue;
     // Without force: a worktree with changes that are in no commit stays.
     const ok = await Promise.resolve()
-      .then(() => removeWorktree(allowedRepository(w.repo), w.dir))
+      .then(() => {
+        // Which clone it belongs to: `<clone>/.git/worktrees/<name>`.
+        const at = /^gitdir: (.*)$/m.exec(readFileSync(join(w.dir, '.git'), 'utf8'))![1]!;
+        const clone = dirname(dirname(dirname(at)));
+        const entry = Object.values(loadAllowlist().repositories).find((r) => r.path === clone);
+        return removeWorktree(entry!, w.dir);
+      })
       .then(
         () => true,
         () => false,

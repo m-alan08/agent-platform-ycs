@@ -105,6 +105,22 @@ describe('a chat on a cloud computer', () => {
 });
 
 describe('signing in (F20)', () => {
+  it('has an AI that nobody else can take the name of', async () => {
+    c = await startCloud();
+    const { ann, ben } = c;
+    const project = (await ben.client().listProjects())[0]!;
+    await expect(
+      ben.client().register({
+        agent: {
+          ...{ agentKey: `cloud:any:${ann.me.id}`, provider: 'claude-code', displayName: 'x' },
+          ...{ origin: 'live', capabilities: [] },
+        },
+        developer: { handle: 'ben', displayName: 'ben' },
+        session: { project: project.id },
+      } as never),
+    ).rejects.toMatchObject({ status: 403 });
+  });
+
   it('asks again after a wrong code, once for two tabs, and ends by itself (E43)', async () => {
     c = await startCloud({ times: { signInMs: 4_000 } });
     const { ann } = c;
@@ -463,6 +479,7 @@ describe('removing one (F25)', () => {
     });
     // Once they are on GitHub, nothing is lost with the computer.
     const [r] = c.db().all<{ id: string; agent_id: string }>('SELECT id, agent_id FROM runs');
+    c.db().run("INSERT INTO chat_branches (chat_id, name) VALUES (?, 'x')", chat.id);
     c.db().run(
       `INSERT INTO run_pushes (run_id, chat_id, agent_id, repository, local, commit_id, branch, state)
        VALUES (?, ?, ?, 'shop', 'l', 'b', 'x', 'failed')`,

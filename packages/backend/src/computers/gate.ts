@@ -81,6 +81,12 @@ export interface GateOptions {
   lookup?: Lookup;
 }
 
+/** At once through each socket, so that one computer cannot use up what all of them need. */
+const CONNECTIONS = 200;
+const CONNECT_MS = 30_000;
+/** A provider that thinks for long still says something now and then. */
+const SILENT_MS = 15 * 60_000;
+
 const listen = (s: Server | HttpServer, path: string) =>
   new Promise<void>((done, fail) => {
     // Linux cuts longer ones off or refuses them, and the message would not say why.
@@ -120,7 +126,9 @@ export async function openGate(o: GateOptions): Promise<() => void> {
       if (!address) return here.end('HTTP/1.1 403 Forbidden\r\n\r\n');
       const there = connect({ host: address, port: 443 });
       keep(there);
+      there.setTimeout(CONNECT_MS, () => there.destroy());
       there.once('connect', () => {
+        there.setTimeout(SILENT_MS);
         here.write('HTTP/1.1 200 Connection Established\r\n\r\n');
         there.write(head);
         here.pipe(there).pipe(here);
@@ -129,6 +137,8 @@ export async function openGate(o: GateOptions): Promise<() => void> {
       here.once('close', () => there.destroy());
     });
   });
+  toServer.maxConnections = CONNECTIONS;
+  toWeb.maxConnections = CONNECTIONS;
   const close = () => {
     for (const s of [toServer, toWeb]) s.close();
     for (const s of live) s.destroy();

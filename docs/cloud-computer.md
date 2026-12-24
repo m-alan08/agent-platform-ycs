@@ -30,7 +30,7 @@ Build the image again after each update. Computers use it from the next time the
 - It sleeps after 5 minutes without work: the container is gone, the disk stays. It wakes when its
   person opens a chat or something is queued. The chat says "Starting", and after 60 seconds "Your
   computer did not start" with "Try again".
-- A person can remove it on the Connect page. Chats with changes that are only there are named first.
+- A person can remove it on the Connect page. Chats with changes that are not on GitHub are named first.
   Leaving the organization removes it. The founder sees that it exists and what it does, not its login.
 - One per person and organization.
 
@@ -57,8 +57,8 @@ it does not work, containers keep Docker's own limits and code stays off.
 - Computers share the machine's kernel. This is for a team that trusts each other, not for strangers.
 - Volumes have no size limit. Watch the disk.
 - With AppArmor, as on Ubuntu, code probably stays off. This is not tested.
-- Chats that need a repository do not work there yet: cloning (`packages/client/src/clone.ts`) waits for
-  GitHub tokens.
+- Only repositories connected on GitHub work there. They are cloned whole on first use, without submodules,
+  and files that Git LFS keeps stay pointers.
 - The sign-in has only been tested with a stand-in, never with a real account.
 
 ## Tests

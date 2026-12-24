@@ -3,7 +3,7 @@
 import type { Connection, GithubRepo } from '@ycs/protocol';
 import { YcsApiError } from '@ycs/client';
 import Link from 'next/link';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useRef, useState } from 'react';
 import { CloudAis } from '@/components/cloud-ais';
 import { foundersSee, OrganizationSwitcher } from '@/components/organizations';
 import { Centered, Problem } from '@/components/sign-in';

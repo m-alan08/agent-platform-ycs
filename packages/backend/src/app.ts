@@ -127,6 +127,7 @@ import { identityModule } from './identity/routes';
 import { dashboardSession, principalOfSession } from './identity/session';
 import { type GithubSetup, setupModule, storedGithubApp } from './identity/setup';
 import { mcpModule } from './mcp-http';
+import { isLeaving } from './computers/known';
 import { type ComputersConfig, computersModule } from './computers/routes';
 import { oauthModule } from './oauth/routes';
 import {
@@ -522,7 +523,18 @@ export function createApp(opts: AppOptions) {
   route('GET', '/developers', () => listDevelopers(ctx));
   route('POST', '/developers', ({ body }) => upsertDeveloper(ctx, body));
   // --- agents & sessions
-  route('POST', '/agents/register', ({ body }) => registerAgent(ctx, body), 201);
+  route(
+    'POST',
+    '/agents/register',
+    ({ body }) => {
+      // Keys of cloud computers: whoever took one first would keep its person out.
+      const { agentKey } = (body as { agent?: { agentKey?: unknown } } | null)?.agent ?? {};
+      if (String(agentKey).startsWith('cloud:'))
+        throw forbidden('agent keys that begin with "cloud:" are for cloud computers');
+      return registerAgent(ctx, body);
+    },
+    201,
+  );
   route('GET', '/agents', ({ query }) =>
     listAgents(ctx, {
       ...(pid(query) ? { projectId: pid(query)! } : {}),
@@ -917,6 +929,7 @@ export function createApp(opts: AppOptions) {
     const { as, waitSeconds = 0 } = ClaimRunRequest.parse(body);
     const until = Date.now() + waitSeconds * 1000;
     for (;;) {
+      if (isLeaving(ctx, as.id)) return { run: null };
       const claimed = claimNow(body);
       const left = until - Date.now();
       if (claimed.run || claimed.push || left <= 0 || !res.once) return claimed;

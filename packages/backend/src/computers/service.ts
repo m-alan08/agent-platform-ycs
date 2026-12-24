@@ -76,6 +76,8 @@ interface Row extends ComputerRef {
 /** What is true only while this server runs. */
 interface Live {
   up: boolean;
+  /** Told to stop, and perhaps not gone yet. */
+  leaving?: boolean;
   /** When it was last told to wake. */
   since: number;
   /** It has spoken to the server since then. */
@@ -329,6 +331,11 @@ export class Computers {
     return !!row?.signed_in_at && !this.hasFailed(row);
   }
 
+  isLeaving(agentId: string): boolean {
+    const row = this.rowOfAgent(agentId);
+    return !!row && !!this.of(row).leaving;
+  }
+
   note(r: Pick<Run, 'agent' | 'status' | 'pause'>): ComputerNote {
     const signedOut = r.status === 'paused' && r.pause?.kind === 'auth';
     if (r.status !== 'queued' && !signedOut) return {};
@@ -398,7 +405,9 @@ export class Computers {
       const l = this.of(row);
       if (!this.isIdle(row, l)) return; // something came while this waited
       l.up = false;
+      l.leaving = true;
       await this.o.provider.sleep(row).catch((e: unknown) => this.warn(row, 'sleep', e));
+      l.leaving = false;
     });
     this.changed();
     // A message that came while it fell asleep.
@@ -422,8 +431,10 @@ export class Computers {
         if (row.removed_at) return this.erase(row).catch((e) => this.warn(row, 'removal', e));
         const l = this.of(row);
         if (l.signIn || (l.up && !this.works(row) && !this.hasFailed(row))) return;
+        const { up, since } = l;
         const is = await this.o.provider.status(row).catch(() => null);
-        if (this.closed || !is) return;
+        // Woken or put to sleep meanwhile: what was seen is no longer so.
+        if (this.closed || !is || l.up !== up || l.since !== since || l.leaving) return;
         if (is === 'awake' && !l.up) await this.adopt(row, l);
         // It ended by itself, or this machine was restarted.
         else if (is !== 'awake' && l.up && !this.hasFailed(row)) l.up = false;
@@ -462,7 +473,8 @@ export class Computers {
       this.changed();
     }
     // One that failed is tried again by its person, or it would be tried for ever.
-    if (r.status === 'queued' && row.signed_in_at && this.hasWork(row)) void this.wake(row, false);
+    if ((r.status === 'queued' || this.hasPush(row)) && row.signed_in_at && this.hasWork(row))
+      void this.wake(row, false);
   }
 
   /** Somebody joined a project, or left the organization. */
@@ -714,8 +726,10 @@ export class Computers {
     return founder?.id === p.developerId ? 'only_me' : 'no';
   }
 
+  private hasWork = (row: Row) => this.hasRun(row) || this.hasPush(row);
+
   /** The runs a worker would be given now, as `claimRun` sees it. */
-  private hasWork = (row: Row) =>
+  private hasRun = (row: Row) =>
     !!row.agent_id &&
     !!this.ctx.db.get(
       `SELECT 1 AS x FROM runs WHERE agent_id = ?1 AND (
@@ -724,6 +738,14 @@ export class Computers {
            AND json_extract(doc, '$.pause.until') <= ?2)) LIMIT 1`,
       row.agent_id,
       iso(this.ctx),
+    );
+
+  /** Changes that only this computer has, on their way to GitHub. */
+  private hasPush = (row: Row) =>
+    !!row.agent_id &&
+    !!this.ctx.db.get(
+      "SELECT 1 AS x FROM run_pushes WHERE agent_id = ? AND state = 'waiting' LIMIT 1",
+      row.agent_id,
     );
 
   private isAtWork = (row: Row) =>

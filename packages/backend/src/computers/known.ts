@@ -8,12 +8,20 @@ export type ComputerNote = Pick<ChatStatus, 'computer'>;
 /** The computers of the server that has this database open, if it has any. */
 export const computersOf = new WeakMap<
   Db,
-  { canWake(agentId: string): boolean; note(r: Waiting): ComputerNote }
+  {
+    canWake(agentId: string): boolean;
+    isLeaving(agentId: string): boolean;
+    note(r: Waiting): ComputerNote;
+  }
 >();
 
 /** Its computer is asleep, and wakes as soon as there is work: as good as one that is on. */
 export const canWake = (ctx: Ctx, agentId: string): boolean =>
   computersOf.get(ctx.db)?.canWake(agentId) ?? false;
+
+/** It is being put to sleep. Work it took now would be lost with it. */
+export const isLeaving = (ctx: Ctx, agentId: string): boolean =>
+  computersOf.get(ctx.db)?.isLeaving(agentId) ?? false;
 
 /** What a waiting chat says about its AI's cloud computer. Nothing for any other AI. */
 export const computerNote = (ctx: Ctx, r: Waiting): ComputerNote =>
