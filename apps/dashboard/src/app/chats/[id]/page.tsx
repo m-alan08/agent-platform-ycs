@@ -1,9 +1,10 @@
 'use client';
 
-import type { Chat, ChatChanges, ChatDetail, ChatEntry } from '@ycs/protocol';
+import type { Chat, ChatChanges, ChatDetail, ChatEntry, DeletedChatDetail } from '@ycs/protocol';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
+import { ChatTitle } from '@/components/chat-title';
 import { Composer } from '@/components/composer';
 import { Copy } from '@/components/copy';
 import { SentFiles } from '@/components/files';
@@ -12,6 +13,7 @@ import { WithPreview } from '@/components/preview';
 import { Prose } from '@/components/prose';
 import { Thinking } from '@/components/thinking';
 import { Dot, ErrorNote } from '@/components/ui';
+import { EditMessage, SmallButton, Versions } from '@/components/versions';
 import { api } from '@/lib/api';
 import {
   type Pick,
@@ -30,27 +32,40 @@ export default function ChatPage() {
   // A new key per chat: nothing typed or chosen in one carries over to another.
   return (
     <WithPreview key={id}>
-      <ChatView id={id} />
+      <ChatView key={id} id={id} />
     </WithPreview>
   );
 }
 
 function ChatView({ id }: { id: string }) {
-  const { me, auth } = useIdentity();
-  const res = useResource(`chat:${id}`, () => api.getChat(id));
+  const { me, auth, session } = useIdentity();
+  const founder = auth !== 'required' || session?.role === 'owner';
+  // Undefined: the newest version.
+  const [version, setVersion] = useState<string>();
+  const res = useResource<ChatDetail | DeletedChatDetail>(`chat:${id}:${version ?? ''}`, () =>
+    api.getChat(id, version).catch((e: Error & { status?: number }) => {
+      if (e.status === 404 && founder) return api.deletedChat(id, version);
+      throw e;
+    }),
+  );
+  // The version before stays on the screen until the next one is there.
+  const last = useRef(res.data);
+  if (res.data) last.current = res.data;
+  const detail = res.data ?? (res.error ? undefined : last.current);
   const options = useResource(me && `chat-options:${me.id}`, () =>
     api.chatOptions(`human:${me!.id}`),
   );
   // Undefined: as the chat is.
   const [pick, setPick] = useState<Pick>();
   const end = useRef<HTMLDivElement>(null);
-  const chat = res.data?.chat;
-  const entries = res.data?.entries ?? [];
+  const chat = detail?.chat;
+  const entries = detail?.entries ?? [];
+  const erasesAt = (chat as Partial<DeletedChatDetail['chat']> | undefined)?.erasesAt;
   const count = entries.length;
   const state = chat?.status.state;
   const ready = !!options.data; // the box below grows when it is
   const atEnd = useRef(true);
-  const busy = !!chat && isBusy(chat.status);
+  const busy = !!chat && !erasesAt && isBusy(chat.status);
   const running = useLiveAnswer(id, busy);
   // The finished answer takes its place in the same moment.
   const live = running && !entries.some((e) => e.id === running.runId) ? running : null;
@@ -77,14 +92,18 @@ function ChatView({ id }: { id: string }) {
     return res.error ? (
       <>
         <h1 className="sr-only">Chat</h1>
-        <ErrorNote error={res.error} />
+        {(res.error as Error & { status?: number }).status === 404 ? (
+          <p className="p-6 text-[13px] text-muted">This chat was deleted, or never existed.</p>
+        ) : (
+          <ErrorNote error={res.error} />
+        )}
       </>
     ) : (
       <h1 className="sr-only">Chat</h1>
     );
 
   const as = { kind: 'human' as const, id: me?.id ?? '' };
-  const own = me?.id === chat.ownerId;
+  const own = me?.id === chat.ownerId && !erasesAt;
   const project = options.data?.places.find((p) => p.projectId === chat.projectId)?.projectName;
   const ais = (options.data?.ais ?? []).filter(
     (a) => a.answers && a.projectIds.includes(chat.projectId),
@@ -96,10 +115,23 @@ function ChatView({ id }: { id: string }) {
     res.reload();
   };
 
+  /** Send something new, or a message again, and show the version that has it. */
+  const send = async (more: Omit<Parameters<typeof api.sendToChat>[1], 'as'>) => {
+    await api.sendToChat(id, { as, ...more, ...chosen });
+    atEnd.current = true;
+    setVersion(undefined);
+    res.reload();
+  };
+  const show = (to: string) => {
+    atEnd.current = false;
+    setVersion(to);
+  };
+  const newest = entries.findLast((e) => e.type === 'message')?.id;
+
   return (
-    <div className="flex min-h-full flex-col">
+    <div className="flex grow flex-col">
       <header className="sticky top-0 z-10 flex h-14 items-center gap-3 bg-bg px-6 max-sm:px-4">
-        <h1 className="min-w-0 truncate text-[15px] font-medium">{chat.title}</h1>
+        <ChatTitle chat={chat} own={own} shared={auth === 'required'} onChange={res.reload} />
         <p className="min-w-0 shrink-0 truncate text-[13px] text-muted">
           {own ? chat.repository : chat.ownerName}
         </p>
@@ -107,7 +139,25 @@ function ChatView({ id }: { id: string }) {
 
       <div className="mx-auto w-full max-w-[720px] flex-1 space-y-7 px-4 pt-4 pb-10 text-[15px] leading-[1.65]">
         {entries.map((e, i) => (
-          <Entry key={e.id + e.type} entry={e} entries={entries} index={i} chat={chat} />
+          <Fragment key={e.id + e.type}>
+            <Entry
+              entry={e}
+              entries={entries}
+              index={i}
+              chat={chat}
+              deleted={!!erasesAt}
+              onEdit={own && !busy ? (text) => send({ text, editOf: e.id }) : undefined}
+              onShow={show}
+            />
+            {(entries[i + 1]?.type === 'message' || (i === entries.length - 1 && !busy)) && (
+              <TurnEnd
+                entries={entries}
+                index={i}
+                onRetry={own && !busy ? (retryOf) => send({ retryOf }) : undefined}
+                onShow={show}
+              />
+            )}
+          </Fragment>
         ))}
         {live && (
           <div>
@@ -116,10 +166,16 @@ function ChatView({ id }: { id: string }) {
             <Prose text={live.text} live />
           </div>
         )}
+        {erasesAt && (
+          <p className="text-[13px] text-muted">
+            Deleted. It is erased on{' '}
+            {new Date(erasesAt).toLocaleDateString(undefined, { month: 'long', day: 'numeric' })}.
+          </p>
+        )}
         <State
-          detail={res.data!}
+          detail={detail!}
           own={own}
-          hidden={!!live && !!(live.text || live.thinking || live.steps?.length)}
+          hidden={!!erasesAt || (!!live && !!(live.text || live.thinking || live.steps?.length))}
           provider={providerOf(options.data?.ais, chat.status.agentId)}
         />
         <p role="status" className="sr-only">
@@ -127,7 +183,7 @@ function ChatView({ id }: { id: string }) {
         </p>
       </div>
 
-      <div className="sticky bottom-0 bg-bg px-4 pb-4">
+      <div className="sticky bottom-0 bg-bg px-4 pb-4" hidden={!!erasesAt}>
         <div className="mx-auto max-w-[720px]">
           {own ? (
             <Composer
@@ -136,11 +192,9 @@ function ChatView({ id }: { id: string }) {
               disabled={!ais.length}
               mustStop={isBusy(chat.status)}
               onStop={isBusy(chat.status) || waiting ? stop : undefined}
-              onSend={async (text, fileIds) => {
-                await api.sendToChat(id, { as, text, fileIds, ...chosen });
-                atEnd.current = true;
-                res.reload();
-              }}
+              onSend={(text, fileIds) =>
+                send({ text, fileIds, ...(newest ? { after: newest } : {}) })
+              }
               note={project && readers(project, auth === 'required')}
             >
               {options.data && (
@@ -179,21 +233,50 @@ function Entry({
   entries,
   index,
   chat,
+  deleted,
+  onEdit,
+  onShow,
 }: {
   entry: ChatEntry;
   entries: ChatEntry[];
   index: number;
   chat: Chat;
+  deleted: boolean;
+  onEdit?: ((text: string) => Promise<void>) | undefined;
+  onShow: (version: string) => void;
 }) {
+  const [editing, setEditing] = useState(false);
   if (e.type === 'message') {
     const news = newTeammates(entries, index);
+    if (editing && onEdit)
+      return (
+        <EditMessage
+          text={e.text}
+          empty={!!e.files}
+          onSend={onEdit}
+          onCancel={() => setEditing(false)}
+        />
+      );
     return (
-      <div className="flex flex-col items-end gap-2">
+      <div className="group flex flex-col items-end gap-2">
         {e.files && <SentFiles files={e.files} className="max-w-[85%] justify-end" />}
         {e.text && (
           <p className="max-w-[85%] rounded-3xl bg-raised px-4 py-2.5 break-words whitespace-pre-wrap">
             {e.text}
           </p>
+        )}
+        {(onEdit || e.versions) && (
+          <div className="-mt-1 flex items-center">
+            {onEdit && (
+              <SmallButton
+                label="Edit message"
+                d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4"
+                onClick={() => setEditing(true)}
+                className="group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:hover)]:opacity-0"
+              />
+            )}
+            <Versions of={e.versions} what="message" onShow={onShow} />
+          </div>
         )}
         {news.map((t) => (
           <p key={t.chatId} className="max-w-[85%] text-right text-[13px] text-muted">
@@ -235,19 +318,76 @@ function Entry({
         <span className="text-fg">{e.agentName}</span>
         {e.model && <span className="ms-2">{e.model}</span>}
       </p>
-      {e.hasThinking && <Thinking chatId={chat.id} runId={e.id} seconds={e.thinkingSeconds ?? 0} />}
+      {e.hasThinking && (
+        <Thinking
+          chatId={chat.id}
+          runId={e.id}
+          seconds={e.thinkingSeconds ?? 0}
+          deleted={deleted}
+        />
+      )}
       <Prose text={e.text} />
       {e.files && <SentFiles files={e.files} className="mt-3" />}
       {e.unfinished && entries[index + 1]?.type === 'message' && (
         <p className="mt-2 text-[13px] text-muted">Unfinished</p>
       )}
-      {e.text && <Copy text={e.text} label="Copy answer" className="-ms-1.5 mt-1.5" />}
       {e.changes && (
         <div className="mt-4">
           <Changes changes={e.changes} />
         </div>
       )}
       {e.problem && <p className="mt-3 text-[13px] break-words text-warn">{e.problem}</p>}
+    </div>
+  );
+}
+
+/** Under an answer: copy it, ask for it again, and go to the ones before. */
+function TurnEnd({
+  entries,
+  index,
+  onRetry,
+  onShow,
+}: {
+  entries: ChatEntry[];
+  index: number;
+  onRetry?: ((message: string) => Promise<void>) | undefined;
+  onShow: (version: string) => void;
+}) {
+  const [error, setError] = useState<string | null>(null);
+  const [asked, setAsked] = useState(false);
+  const from = entries.findLastIndex((e, i) => i <= index && e.type === 'message');
+  const message = entries[from];
+  if (message?.type !== 'message') return null;
+  const answer = entries
+    .slice(from, index + 1)
+    .findLast((e) => e.type === 'answer' && (!!e.text || !!e.files));
+  const text = answer?.type === 'answer' ? answer.text : '';
+  if (!text && !onRetry && !message.answers) return null;
+  return (
+    <div className="-mt-5 -ml-1.5">
+      <div className="flex items-center">
+        {text && <Copy text={text} label="Copy answer" />}
+        {onRetry && (
+          <SmallButton
+            label="Try again"
+            d="M4 5v5h5M4.6 14a8 8 0 1 0 1.2-7.4L4 10"
+            disabled={asked}
+            onClick={() => {
+              setAsked(true);
+              setError(null);
+              onRetry(message.id)
+                .catch((e: Error) => setError(e.message))
+                .finally(() => setAsked(false));
+            }}
+          />
+        )}
+        <Versions of={message.answers} what="answer" onShow={onShow} />
+      </div>
+      {error && (
+        <p role="alert" className="ml-1.5 text-[13px] text-bad">
+          {error}
+        </p>
+      )}
     </div>
   );
 }

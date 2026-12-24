@@ -67,7 +67,7 @@ try {
   const reviewer = await reg('reviewer', 'first');
   await reg('elsewhere', 'second');
   const human = { kind: 'human' as const, id: (await call<Id[]>('GET', '/developers'))[0]!.id };
-  const task = await call<Id>('POST', '/tasks', {
+  const task = await call<Id & { createdAt: string }>('POST', '/tasks', {
     project: 'first',
     as: human,
     title: 'A task with a long conversation',
@@ -724,6 +724,91 @@ setTimeout(() => { try { top.location = '${away}/t'; } catch {} location = '${aw
     result: { output: { acknowledged: true, outcome: 'completed', summary: 'ok', reply: 'Fine.' } },
   });
   await page.getByText('Fine.').waitFor();
+
+  // Versions: edit, ask again, and back to the ones before.
+  const fine = (reply: string) =>
+    run(one.id, {
+      outcome: 'succeeded',
+      result: { output: { acknowledged: true, outcome: 'completed', summary: 'ok', reply } },
+    });
+  const edit = page.getByRole('button', { name: 'Edit message' });
+  await edit.last().click();
+  const draft = page.getByRole('textbox', { name: 'Edit message' });
+  check((await draft.inputValue()) === 'Again', 'edit: starts from the message');
+  await page.keyboard.press('Escape');
+  check((await draft.count()) === 0, 'edit: Escape leaves it as it was');
+  await edit.last().click();
+  await draft.fill('Better');
+  await page.keyboard.press('Enter');
+  await page.getByText('Better', { exact: true }).waitFor();
+  await page.getByText('Waiting for First AI').waitFor();
+  check((await edit.count()) === 0, 'edit: not offered while an answer is under way');
+  check((await page.getByText('Fine.').count()) === 0, 'edit: shows the new version');
+  await fine('Great.');
+  await page.getByText('Great.').waitFor();
+  await page.getByRole('button', { name: 'Try again' }).last().click();
+  await page.getByText('Waiting for First AI').waitFor();
+  await fine('Greater.');
+  await page.getByText('Greater.').waitFor();
+  await page.getByRole('button', { name: 'Previous answer' }).click();
+  await page.getByText('Great.').waitFor();
+  check((await page.getByText('Greater.').count()) === 0, 'retry: the first answer is still there');
+  await page.getByRole('button', { name: 'Previous message' }).click();
+  await page.getByText('Fine.').waitFor();
+  check(
+    (await page.getByText('Again', { exact: true }).count()) === 1,
+    'edit: the first message is still there, with its answer',
+  );
+  await page.getByRole('button', { name: 'Next message' }).click();
+  await page.getByText('Greater.').waitFor();
+
+  // Rename, pin, search, delete.
+  const name = (n: string) => page.locator('main h1').getByRole('button', { name: n });
+  await name('Show everything').click();
+  await page.keyboard.press('Enter');
+  await page.getByLabel('Name of this chat').fill('My <b>plan</b>');
+  await page.keyboard.press('Enter');
+  await name('My <b>plan</b>').click();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  const side = page.locator('aside').first();
+  await side.getByText('Pinned').waitFor();
+  check(
+    (await side.getByRole('link', { name: 'My <b>plan</b>' }).count()) === 1,
+    'chat: renamed and pinned with the keyboard, listed once',
+  );
+  const search = side.getByRole('searchbox', { name: 'Search chats' });
+  await search.fill('greater');
+  await side.getByText('Greater.').waitFor();
+  check((await side.getByText('Pinned').count()) === 0, 'search: takes the place of the list');
+  await search.fill('nothing like this');
+  await side.getByText('No chats found').waitFor();
+  await search.press('Escape');
+  await side.getByText('Pinned').waitFor();
+  const gone = page.url();
+  await name('My <b>plan</b>').click();
+  await page.getByRole('menuitem', { name: 'Delete' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+  check(page.url() === gone, 'delete: asks first');
+  await name('My <b>plan</b>').click();
+  await page.getByRole('menuitem', { name: 'Delete' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click();
+  await page.waitForURL(base + '/');
+  await side.getByText('Pinned').waitFor({ state: 'detached' });
+  await page.goto(gone, { waitUntil: 'domcontentloaded' });
+  await page.getByText('It is erased on').waitFor({ timeout: 15000 });
+  check(
+    !(await page.getByLabel('Reply').isVisible()) && (await edit.count()) === 0,
+    'deleted: the founder reads it and writes nothing',
+  );
+  await page.goto(base + '/settings', { waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: 'Show: Deleted chats' }).click({ timeout: 15000 });
+  await page.getByRole('button', { name: 'Erase My <b>plan</b>' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Erase' }).click();
+  await page.getByText('Deleted chats').waitFor({ state: 'detached' });
+  await page.goto(gone, { waitUntil: 'domcontentloaded' });
+  await page.getByText('This chat was deleted').waitFor({ timeout: 15000 });
+  check(true, 'deleted: erased for good');
   check(
     errors.length === 0,
     `models: no page errors${errors.length ? `: ${errors.join(' | ')}` : ''}`,
@@ -731,7 +816,7 @@ setTimeout(() => { try { top.location = '${away}/t'; } catch {} location = '${aw
 
   // This machine's clock is five minutes behind the server's.
   errors.length = 0;
-  await page.clock.setFixedTime(new Date(Date.now() - 5 * 60_000));
+  await page.clock.setFixedTime(new Date(Date.parse(task.createdAt) - 5 * 60_000));
   await page.goto(base + '/tasks', { waitUntil: 'domcontentloaded' });
   const title = page.getByText('A task with a long conversation');
   await title.waitFor({ timeout: 15000 }).catch(() => {});

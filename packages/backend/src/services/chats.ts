@@ -25,6 +25,7 @@ import {
   type RunWorkspaceResult,
   type Task,
   SendToChatRequest,
+  UpdateChatRequest,
   StartChatRequest,
   StopChatRequest,
   WHOLE_REPOSITORY,
@@ -77,7 +78,7 @@ import {
   getRunRecord,
   held,
 } from './runs';
-import { assignTask, createTask, getTaskRecord, transition } from './tasks';
+import { assignTask, createTask, getTaskRecord, transition, updateTask } from './tasks';
 import { PLATFORM_WROTE, currentUsage, hasCredential } from './usage';
 import { listProjects } from './workspace';
 
@@ -86,8 +87,16 @@ interface ChatMessage {
   text: string;
   teammates: ChatTeammate[];
   at: string;
+  /** (1.15.0) The message before it. Absent in older chats: the one written before. */
+  parentId?: string | null;
+  /** (1.15.0) The message that is answered again here, word for word. */
+  retryOf?: string;
+  /** (1.15.0) The message whose files it has. */
+  filesOf?: string;
 }
 
+/** The run that a person's message asked for. */
+const ASKED = 'chat:';
 /** The run that goes on after another model of the same AI ran out in this one. */
 const MODEL_KEY = (runId: string) => `model:${runId}`;
 const TITLE_LENGTH = 60;
@@ -97,13 +106,13 @@ const TEAMMATES_MAX = 5;
 
 // --- reading
 
-function chatRecord(ctx: Ctx, id: string): Chat {
+export function chatRecord(ctx: Ctx, id: string): Chat {
   const c = doc<Chat>(ctx.db.get('SELECT doc FROM chats WHERE id = ?', id));
   if (!c) throw notFound('chat', id);
   return c;
 }
 
-const nameOf = (ctx: Ctx, kind: 'agent' | 'human', id: string) =>
+export const nameOf = (ctx: Ctx, kind: 'agent' | 'human', id: string) =>
   doc<{ displayName: string }>(
     ctx.db.get(`SELECT doc FROM ${kind === 'agent' ? 'agents' : 'developers'} WHERE id = ?`, id),
   )?.displayName ?? id;
@@ -127,6 +136,76 @@ const latestRun = (ctx: Ctx, c: Chat) =>
       c.id,
     ),
   );
+
+/** (1.15.0) What was written, oldest first. An edit or a repeat stands beside what it replaces. */
+const messagesOf = (ctx: Ctx, c: Chat) =>
+  docs<ChatMessage>(
+    ctx.db.all('SELECT doc FROM chat_messages WHERE chat_id = ? ORDER BY seq', c.id),
+  ).map((m, i, all) => ({
+    ...m,
+    parentId: m.parentId !== undefined ? m.parentId : (all[i - 1]?.id ?? null),
+  }));
+type Written = ReturnType<typeof messagesOf>[number];
+
+/** The newest message that follows this one, or itself. */
+function newestAfter(all: Written[], id: string): Written {
+  const line = new Set([id]);
+  let newest = all.find((m) => m.id === id);
+  if (!newest) throw notFound('message', id);
+  for (const m of all)
+    if (m.parentId && line.has(m.parentId)) {
+      line.add(m.id);
+      newest = m;
+    }
+  return newest;
+}
+
+/** One version of a chat: a line of messages, and the runs that answered them. */
+interface Version {
+  all: Written[];
+  path: Written[];
+  runs: Run[];
+}
+
+function versionOf(ctx: Ctx, c: Chat, at?: string, runs = chatRuns(ctx, c)): Version {
+  const all = messagesOf(ctx, c);
+  const byId = new Map(all.map((m) => [m.id, m]));
+  const path: Written[] = [];
+  let m = at ? newestAfter(all, at) : all.at(-1);
+  for (; m; m = m.parentId ? byId.get(m.parentId) : undefined) path.unshift(m);
+  const shown = new Set(path.map((x) => x.id));
+  // A run that goes on for another one follows it directly, so it has the same message.
+  let asked = all[0]?.id ?? '';
+  return {
+    all,
+    path,
+    runs: runs.filter((r) => {
+      if (r.idempotencyKey?.startsWith(ASKED)) asked = r.idempotencyKey.slice(ASKED.length);
+      return shown.has(asked);
+    }),
+  };
+}
+
+const firstOf = (m: Written) => m.retryOf ?? m.id;
+
+/** The versions of a message, and of its answer, when there is more than one. */
+function versionsOf(all: Written[], m: Written) {
+  const beside = all.filter((x) => x.parentId === m.parentId);
+  const answers = beside.filter((x) => firstOf(x) === firstOf(m)).map((x) => x.id);
+  const texts = beside.filter((x) => !x.retryOf);
+  return {
+    ...(texts.length > 1
+      ? {
+          versions: {
+            // With its newest answer.
+            ids: texts.map((t) => beside.findLast((x) => firstOf(x) === t.id)!.id),
+            index: texts.findIndex((t) => t.id === firstOf(m)),
+          },
+        }
+      : {}),
+    ...(answers.length > 1 ? { answers: { ids: answers, index: answers.indexOf(m.id) } } : {}),
+  };
+}
 
 function statusOf(ctx: Ctx, r: Run | undefined): ChatStatus {
   if (!r) return { state: 'stopped', agentId: null, agentName: null, until: null, reason: null };
@@ -162,7 +241,8 @@ export function listChats(ctx: Ctx): ChatListItem[] {
   const scope = projectScope(ctx.db);
   return docs<Chat>(
     ctx.db.all(
-      `SELECT doc FROM chats WHERE ${scope.sql} ORDER BY updated_at DESC, rowid DESC LIMIT 200`,
+      `SELECT doc FROM chats WHERE ${scope.sql}
+       ORDER BY coalesce(json_extract(doc, '$.pinned'), 0) DESC, updated_at DESC, rowid DESC LIMIT 200`,
       ...scope.params,
     ),
   ).map((c) => listItem(ctx, c));
@@ -260,7 +340,8 @@ export function deliverTeamMessages(ctx: Ctx, run: Run): void {
 }
 
 /** Everything in the order it happened. */
-function entriesOf(ctx: Ctx, c: Chat, runs = chatRuns(ctx, c)): ChatEntry[] {
+export function entriesOf(ctx: Ctx, c: Chat, version = versionOf(ctx, c)): ChatEntry[] {
+  const { all, path, runs } = version;
   const names = new Map<string, string>();
   const agentName = (id: string) => {
     if (!names.has(id)) names.set(id, nameOf(ctx, 'agent', id));
@@ -275,9 +356,22 @@ function entriesOf(ctx: Ctx, c: Chat, runs = chatRuns(ctx, c)): ChatEntry[] {
     c.id,
     sent.map((m) => m.id),
   );
-  const out: ChatEntry[] = docs<ChatMessage>(
-    ctx.db.all('SELECT doc FROM chat_messages WHERE chat_id = ? ORDER BY seq', c.id),
-  ).map((m) => ({ type: 'message', ...m }));
+  const out: ChatEntry[] = path.map((m) => {
+    const attached = files.get(m.filesOf ?? m.id);
+    return {
+      type: 'message',
+      id: m.id,
+      text: m.text,
+      // One that was deleted since is nobody's news any more.
+      teammates: m.teammates.filter(
+        (t) => !!ctx.db.get('SELECT 1 AS x FROM chats WHERE id = ?', t.chatId),
+      ),
+      ...(attached ? { files: attached } : {}),
+      ...versionsOf(all, m),
+      at: m.at,
+    };
+  });
+  const shown = new Set(path.map((m) => m.id));
   runs.forEach((r, i) => {
     const before = runs[i - 1];
     if (before && before.agent.id !== r.agent.id) {
@@ -357,6 +451,9 @@ function entriesOf(ctx: Ctx, c: Chat, runs = chatRuns(ctx, c)): ChatEntry[] {
     ),
   ).concat(sent)) {
     if (m.kind === 'handoff') continue;
+    // It came to the version that was the newest then.
+    if (!sent.includes(m) && !shown.has(all.findLast((x) => x.at <= m.createdAt)?.id ?? ''))
+      continue;
     out.push({
       type: 'agent_message',
       id: m.id,
@@ -368,17 +465,35 @@ function entriesOf(ctx: Ctx, c: Chat, runs = chatRuns(ctx, c)): ChatEntry[] {
       at: m.createdAt,
     });
   }
-  for (const e of out) if (e.type !== 'switch' && files.has(e.id)) e.files = files.get(e.id)!;
+  for (const e of out)
+    if (e.type !== 'switch' && e.type !== 'message' && files.has(e.id)) e.files = files.get(e.id)!;
   // The clock can stand still: what a message caused comes after it.
   const rank = { message: 0, switch: 1, agent_message: 2, answer: 3 };
   const rankOf = (e: ChatEntry) => (e.type === 'answer' && e.unfinished ? 0.5 : rank[e.type]);
   return out.sort((a, b) => a.at.localeCompare(b.at) || rankOf(a) - rankOf(b));
 }
 
-export function getChat(ctx: Ctx, id: string): ChatDetail {
+export function getChat(ctx: Ctx, id: string, at?: string): ChatDetail {
   const c = chatRecord(ctx, id);
+  const version = versionOf(ctx, c, at);
+  return { chat: listItem(ctx, c, version.runs.at(-1)), entries: entriesOf(ctx, c, version) };
+}
+
+/** (1.15.0) Every version of a chat, for a copy of all of it. */
+export function wholeChat(ctx: Ctx, c: Chat) {
+  const all = messagesOf(ctx, c);
   const runs = chatRuns(ctx, c);
-  return { chat: listItem(ctx, c, runs.at(-1)), entries: entriesOf(ctx, c, runs) };
+  const parents = new Set(all.map((m) => m.parentId));
+  return {
+    chat: listItem(ctx, c, runs.at(-1)),
+    runs,
+    /** Which last message each message leads to. */
+    leads: Object.fromEntries(all.map((m) => [m.id, newestAfter(all, m.id).id])),
+    newest: all.at(-1)!.id,
+    versions: all
+      .filter((m) => !parents.has(m.id))
+      .map((m) => ({ last: m.id, entries: entriesOf(ctx, c, versionOf(ctx, c, m.id, runs)) })),
+  };
 }
 
 /** The answer being written now, if one is. */
@@ -702,9 +817,13 @@ function instructionsOf(
   return `${head}\n\nThe chat:\n\n${missing ? `${cut}\n\n` : ''}${kept.join('\n\n')}`;
 }
 
-/** Ask an AI for the next answer. It goes on from the branch of the last answer that has one. */
+/**
+ * Ask an AI for the next answer in the newest version of a chat. It goes on from the branch of the
+ * last answer in it that has one.
+ */
 function requestAnswer(ctx: Ctx, c: Chat, agentId: string, key: string, handoff?: Handoff): Run {
-  const runs = chatRuns(ctx, c);
+  const version = versionOf(ctx, c);
+  const { runs } = version;
   const saved = (r: Run) =>
     draftOf(r) ?? (changesOf(r.result?.workspace)?.branch ? r.result!.workspace : undefined);
   const from = runs.findLast(saved);
@@ -717,7 +836,7 @@ function requestAnswer(ctx: Ctx, c: Chat, agentId: string, key: string, handoff?
       taskId: c.taskId,
       agent: { kind: 'agent', id: agentId },
       instructions: instructionsOf(
-        entriesOf(ctx, c, runs),
+        entriesOf(ctx, c, version),
         teammatesOf(ctx, c).map((t) => t.text),
         handoff,
         // Once somebody answered after it, it is part of the work like any other change.
@@ -755,10 +874,15 @@ function save(ctx: Ctx, c: Chat) {
   );
 }
 
-function addMessage(ctx: Ctx, c: Chat, text: string, files: ChatFile[]): string {
+function addMessage(
+  ctx: Ctx,
+  c: Chat,
+  message: Pick<ChatMessage, 'text' | 'retryOf' | 'filesOf'> & { parentId: string | null },
+  files: ChatFile[],
+): string {
   const m: ChatMessage = {
     id: newId('chatMessage'),
-    text,
+    ...message,
     teammates: teammatesOf(ctx, c).map((t) => t.ref),
     at: iso(ctx),
   };
@@ -819,13 +943,18 @@ export function startChat(ctx: Ctx, input: unknown): ChatDetail {
     });
     const c = withChoice(ctx, { ...draft, taskId: task.id }, req);
     save(ctx, c);
-    requestAnswer(ctx, c, ai.id, `chat:${addMessage(ctx, c, req.text, files)}`);
+    requestAnswer(
+      ctx,
+      c,
+      ai.id,
+      ASKED + addMessage(ctx, c, { text: req.text, parentId: null }, files),
+    );
     return getChat(ctx, c.id);
   });
 }
 
 /** The person's own chat, or a refusal: nobody spends somebody else's subscription. */
-function ownChat(ctx: Ctx, id: string, as: { kind: string; id: string }): Chat {
+export function ownChat(ctx: Ctx, id: string, as: { kind: string; id: string }): Chat {
   const c = chatRecord(ctx, id);
   if (as.kind !== 'human' || as.id !== c.ownerId)
     throw forbidden('only the person who started a chat can write in it');
@@ -839,6 +968,9 @@ export function sendToChat(ctx: Ctx, id: string, input: unknown): ChatDetail {
     const c = withChoice(ctx, ownChat(ctx, id, req.as), req);
     assertNoSecrets({ message: req.text });
     const files = unsentFiles(ctx, req.as.id, req.fileIds);
+    const message = placeOf(messagesOf(ctx, c), req);
+    if (req.editOf && !req.text && !filesByMessage(ctx, c.id, []).has(message.filesOf!))
+      throw invalid('Write something.');
     const last = latestRun(ctx, c);
     // One that was stopped ends at its worker's next sign of life; it need not be waited for.
     if (
@@ -851,8 +983,47 @@ export function sendToChat(ctx: Ctx, id: string, input: unknown): ChatDetail {
     if (last?.status === 'paused') cancelRun(ctx, last.id, { as: req.as, note: 'new message' });
     const ai = chooseAi(ctx, c, req.agentId, last?.agent.id, !!files.length || hasFiles(ctx, c.id));
     handTo(ctx, getTaskRecord(ctx, c.taskId), ai.id, req.as);
-    requestAnswer(ctx, c, ai.id, `chat:${addMessage(ctx, c, req.text, files)}`);
+    requestAnswer(ctx, c, ai.id, ASKED + addMessage(ctx, c, message, files));
     return getChat(ctx, c.id);
+  });
+}
+
+/** Where a message goes: after the version the person sees, or beside the one it replaces. */
+function placeOf(
+  all: Written[],
+  req: ReturnType<typeof SendToChatRequest.parse>,
+): Pick<ChatMessage, 'text' | 'retryOf' | 'filesOf'> & { parentId: string | null } {
+  const find = (id: string) => {
+    const m = all.find((x) => x.id === id);
+    if (!m) throw notFound('message', id);
+    return m;
+  };
+  const beside = req.editOf ?? req.retryOf;
+  if (!beside)
+    return { text: req.text, parentId: req.after ? find(req.after).id : (all.at(-1)?.id ?? null) };
+  const before = find(beside);
+  return {
+    text: req.editOf ? req.text : before.text,
+    parentId: before.parentId,
+    filesOf: before.filesOf ?? before.id,
+    ...(req.retryOf ? { retryOf: firstOf(before) } : {}),
+  };
+}
+
+/** (1.15.0) Rename or pin. The chat keeps its place among the others. */
+export function updateChat(ctx: Ctx, id: string, input: unknown): ChatListItem {
+  const req = UpdateChatRequest.parse(input);
+  return ctx.db.tx(() => {
+    assertActor(ctx, req.as);
+    const { pinned: was, ...c } = ownChat(ctx, id, req.as);
+    const pinned = req.pinned ?? was;
+    const title = req.title?.replace(/\s+/g, ' ').slice(0, 200).trim() ?? c.title;
+    const next: Chat = { ...c, title, ...(pinned ? { pinned } : {}) };
+    // The work underneath has the same name, in the lists of tasks.
+    if (title !== c.title) updateTask(ctx, c.taskId, { as: req.as, title });
+    else ctx.emit('task.updated', c.projectId, c.taskId);
+    save(ctx, next);
+    return listItem(ctx, next);
   });
 }
 

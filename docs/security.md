@@ -45,6 +45,11 @@ Only allowlisted, structured metadata defined by `@ycs/protocol`:
 - **Files an AI makes and what it did (1.15.0):** files it put in the chat's folder for them are kept like
   attached ones. The steps (searches, addresses, names of commands and files) are kept with the thinking,
   under the same rules, credentials removed.
+- **Deleted chats (1.15.0, decided by the founder on 2026-12-24):** only the person whose chat it is can
+  delete it. It leaves every table at once, with its task, runs, thinking and files. One copy stays for the
+  organization's owner alone, for 30 days or until they erase it. Then it is erased, also from the free
+  pages of the database. **Backups made before that still contain it**: delete those yourself. Messages
+  that its AI sent to a teammate's chat belong to that chat and stay, as do branches in the repository.
 
 Never collected outside those chats: raw prompts, model responses, thinking, transcripts, file contents.
 Never collected at all: environment variables, credentials, files of a repository, data from repositories

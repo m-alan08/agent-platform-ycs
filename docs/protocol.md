@@ -51,6 +51,10 @@ Every fact carries `provenance: { source, reportedBy, via }`:
 | GET       | `/chats/options?as=human:<id>`              | The person's own AIs with what is left, and repositories      |
 | POST      | `/chats`, `/chats/:id/messages`             | Start a chat / write in one's own; one of one's AIs answers   |
 | POST      | `/chats/:id/stop`                           | Stop the answer under way                                     |
+| PATCH     | `/chats/:id`                                | Rename or pin one's own chat                                  |
+| DELETE    | `/chats/:id?as=human:<id>`                  | Delete one's own chat; the owner's copy stays for 30 days     |
+| GET       | `/chats/search?q=`                          | Chats with that text, at most 30                              |
+| GET       | `/chats/deleted`, `/chats/deleted/:id`      | Deleted chats (owner only); `DELETE` erases one now           |
 | GET       | `/chats/:id/live`                           | The answer being written, or null (people only)               |
 | GET       | `/chats/:id/thinking/:runId`                | The thinking behind an answer (people only)                   |
 | POST      | `/runs/:id/live`                            | The answer so far, from the worker that holds the run         |
@@ -151,7 +155,15 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   while it works and in `ChatThinking.steps?` later, at most 100. `Run.trace` leaves them out.
 - `GET /runs/:id/files` has `addresses`: the hosts that the person wrote in this chat. A worker lets a chat
   with a repository open only those. A server without this field gets a worker without web and code.
-- **New data (see [security.md](security.md)):** the contents of these files, and the steps.
+- Versions: `SendToChatRequest.editOf?` writes a message anew, `retryOf?` asks for its answer again, and
+  `after?` names the message that the new one follows (without it, the newest). At most one of them.
+  `GET /chats/:id?version=<messageId>` shows the version with that message; without it, the newest. A
+  message has `versions?` and `answers?`, `ChatVersions` with all ids and the place of the one shown.
+- `PATCH /chats/:id` with `UpdateChatRequest` (`title?`, `pinned?`). `GET /chats/search?q=` gives `ChatHit`.
+- `DELETE /chats/:id?as=`: afterwards every route about the chat, its task and its runs answers 404, and a
+  worker drops that run. `DeletedChat` and `DeletedChatDetail` are for the owner only.
+- **New data (see [security.md](security.md)):** the contents of these files, the steps, and copies of
+  deleted chats.
 
 ### 1.14.0 (additive: models, thinking and live text in chats)
 

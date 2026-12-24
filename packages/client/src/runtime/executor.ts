@@ -167,7 +167,8 @@ export function buildPrompt(
     '  have read the task), outcome, a factual summary of what you did, an optional short reply to the',
     '  requester, and filesChanged (paths relative to the working directory).',
     '',
-    `Run: ${run.id}${task ? `  Task: ${task.title.replace(CLOSING, '&lt;').replace(/\s+/g, ' ')}` : ''}`,
+    // A chat's task is named after its first message, which may be of another version by now.
+    `Run: ${run.id}${task && !run.chatId ? `  Task: ${task.title.replace(CLOSING, '&lt;').replace(/\s+/g, ' ')}` : ''}`,
     ...block('task-text', run.instructions),
     ...(files
       ? [

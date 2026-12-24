@@ -9,7 +9,9 @@ import { Prose } from './prose';
 
 /** How the AI got to its answer: one line, and the rest when somebody opens it. */
 export function Thinking(
-  p: { live: ChatLive & { read: number } } | { chatId: string; runId: string; seconds: number },
+  p:
+    | { live: ChatLive & { read: number } }
+    | { chatId: string; runId: string; seconds: number; deleted?: boolean },
 ) {
   const live = 'live' in p ? p.live : null;
   const [open, setOpen] = useState(false);
@@ -26,7 +28,11 @@ export function Thinking(
     if ('live' in p || text !== null) return;
     setFailed(false);
     try {
-      setText(await api.chatThinking(p.chatId, p.runId));
+      setText(
+        await (p.deleted
+          ? api.deletedThinking(p.chatId, p.runId)
+          : api.chatThinking(p.chatId, p.runId)),
+      );
     } catch {
       setFailed(true);
     }

@@ -52,6 +52,9 @@ Stated plainly so nobody mistakes intent for capability.
   `pptxgenjs`, `write-excel-file` and `pdfkit`, Python only what the computer has. On Windows Claude runs
   code only in WSL2. Where the repository lies in the home folder, git commands in that code do not work.
   An answer keeps 20 files of at most 30 MB. Word, Excel and PowerPoint have no preview.
+- **Versions, search and delete (1.15.0):** which version somebody looks at is not remembered: a chat opens
+  at the newest one. Search finds exact text from three letters on (titles from one), in chats only.
+  Deleting a chat does not delete its branches in the repository, nor messages it sent to other chats.
 - (1.13.0) An answer cut off by a limit keeps its changes as a draft, and the next AI goes on from it.
   Not kept: a draft that touches agent configuration files, and one whose computer went off.
 - At 95 % an AI is stopped and the next one goes on. The percentage comes from the provider's own CLI

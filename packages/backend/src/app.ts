@@ -160,7 +160,17 @@ import {
   sendToChat,
   startChat,
   stopChat,
+  updateChat,
 } from './services/chats';
+import {
+  deleteChat,
+  eraseDeletedChat,
+  eraseOldChats,
+  getDeletedChat,
+  getDeletedThinking,
+  listDeletedChats,
+} from './services/chat-delete';
+import { searchChats } from './services/chat-search';
 import {
   Download,
   eraseUnsent,
@@ -690,10 +700,33 @@ export function createApp(opts: AppOptions) {
   );
   route('GET', '/objectives', ({ query }) => listObjectives(ctx, { project: pid(query) }));
   route('GET', '/objectives/:objectiveId', ({ params }) => getObjective(ctx, params.objectiveId!));
+  const human = (as: string | undefined) => {
+    const [kind, id] = (as ?? '').split(':');
+    if (kind !== 'human' || !id) throw new AppError('validation_error', 'as: human:<id>', 400);
+    return { kind: 'human' as const, id };
+  };
   // --- chats (1.12.0): the main screen; one task with runs underneath
   route('GET', '/chats', () => listChats(ctx));
   route('GET', '/chats/options', ({ query }) => chatOptions(ctx, query.as));
-  route('GET', '/chats/:chatId', ({ params }) => getChat(ctx, params.chatId!));
+  route('GET', '/chats/search', ({ query }) => searchChats(ctx, query.q));
+  // Not `:chatId`: that one must be a chat that still exists.
+  route('GET', '/chats/deleted', () => listDeletedChats(ctx));
+  route('GET', '/chats/deleted/:id', ({ params, query }) =>
+    getDeletedChat(ctx, params.id!, query.version),
+  );
+  route('GET', '/chats/deleted/:id/thinking/:run', ({ params }) =>
+    getDeletedThinking(ctx, params.id!, params.run!),
+  );
+  route('DELETE', '/chats/deleted/:id', ({ params, query }) =>
+    eraseDeletedChat(ctx, params.id!, human(query.as)),
+  );
+  route('GET', '/chats/:chatId', ({ params, query }) =>
+    getChat(ctx, params.chatId!, query.version),
+  );
+  route('PATCH', '/chats/:chatId', ({ params, body }) => updateChat(ctx, params.chatId!, body));
+  route('DELETE', '/chats/:chatId', ({ params, query }) =>
+    deleteChat(ctx, params.chatId!, human(query.as)),
+  );
   route('POST', '/chats', ({ body }) => (runsAllowed(), startChat(ctx, body)), 201);
   route(
     'POST',
@@ -707,11 +740,6 @@ export function createApp(opts: AppOptions) {
   );
   route('POST', '/chats/:chatId/stop', ({ params, body }) => stopChat(ctx, params.chatId!, body));
   // --- files of chats (1.15.0)
-  const human = (as: string | undefined) => {
-    const [kind, id] = (as ?? '').split(':');
-    if (kind !== 'human' || !id) throw new AppError('validation_error', 'as: human:<id>', 400);
-    return { kind: 'human' as const, id };
-  };
   route(
     'PUT',
     '/files',
@@ -1222,8 +1250,9 @@ export function createApp(opts: AppOptions) {
   const tidy = () => {
     try {
       eraseUnsent(ctx);
+      eraseOldChats(ctx);
     } catch (e) {
-      console.warn(`[ycs] files: ${(e as Error).message}`);
+      console.warn(`[ycs] erasing: ${(e as Error).message}`);
     }
   };
   tidy();

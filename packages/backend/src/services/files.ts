@@ -44,6 +44,8 @@ interface Row {
   type: string;
   size: number;
   created_at: string;
+  /** The chat it was in is deleted: for the founder only, until it is erased. */
+  deleted_chat_id?: string | null;
 }
 
 const DEFAULT_MAX_BYTES = 5_000_000_000;
@@ -162,17 +164,22 @@ export function keepMadeFile(
   });
 }
 
+/** The owner of the organization in person. Without sign-in the server cannot tell people apart. */
+export function isFounder(): boolean {
+  const p = currentPrincipal();
+  return !p || (p.kind === 'human' && p.role === 'owner');
+}
+
 /** For the owner of the organization, and on a server without sign-in for everyone. */
 export function fileUsage(ctx: Ctx): FileUsage {
-  const p = currentPrincipal();
-  if (p && (p.kind !== 'human' || p.role !== 'owner'))
-    throw forbidden('only the owner can read this');
-  return { used: usedBy(ctx, p?.workspaceId ?? ''), max: maxBytes() };
+  if (!isFounder()) throw forbidden('only the owner can read this');
+  return { used: usedBy(ctx, currentPrincipal()?.workspaceId ?? ''), max: maxBytes() };
 }
 
 export const tooLarge = () =>
   new AppError('payload_too_large', 'A file can have at most 30 MB.', 413);
-const full = () => new AppError('conflict', 'Storage is full. Delete chats with files first.', 409);
+const full = () =>
+  new AppError('conflict', 'Storage is full. The founder can free some in Settings.', 409);
 
 /** The same answer for a file that does not exist and one that the caller may not see. */
 function readable(ctx: Ctx, id: string): Row {
@@ -181,9 +188,13 @@ function readable(ctx: Ctx, id: string): Row {
   const ok =
     r &&
     (!p ||
-      (r.project_id
-        ? accessibleProjectIds(ctx.db)!.has(r.project_id)
-        : p.kind === 'human' && r.owner_id === p.developerId && r.workspace_id === p.workspaceId));
+      (r.deleted_chat_id
+        ? isFounder() && accessibleProjectIds(ctx.db)!.has(r.project_id!)
+        : r.project_id
+          ? accessibleProjectIds(ctx.db)!.has(r.project_id)
+          : p.kind === 'human' &&
+            r.owner_id === p.developerId &&
+            r.workspace_id === p.workspaceId));
   if (!ok) throw notFound('file', id);
   return r;
 }
@@ -289,6 +300,10 @@ export function filesByMessage(
     out.set(r.message_id!, [...(out.get(r.message_id!) ?? []), view(r)]);
   return out;
 }
+
+/** Its chat is deleted: only the founder's copy has them now. */
+export const keepForFounder = (ctx: Ctx, chatId: string) =>
+  ctx.db.run('UPDATE files SET chat_id = NULL, deleted_chat_id = ?1 WHERE chat_id = ?1', chatId);
 
 export const hasFiles = (ctx: Ctx, chatId: string) =>
   !!ctx.db.get('SELECT 1 AS x FROM files WHERE chat_id = ? LIMIT 1', chatId);

@@ -26,7 +26,7 @@ export function WithPreview({ children }: { children: React.ReactNode }) {
   };
   return (
     <Ctx value={open}>
-      <div className={cx('min-h-full', file && 'lg:pe-[46vw]')}>{children}</div>
+      <div className={cx('flex min-h-full flex-col', file && 'lg:pe-[46vw]')}>{children}</div>
       {file && <Panel key={file.id} file={file} onClose={close} />}
     </Ctx>
   );

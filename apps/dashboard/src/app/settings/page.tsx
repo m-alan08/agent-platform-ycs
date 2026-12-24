@@ -1,6 +1,9 @@
 'use client';
 
+import type { DeletedChat } from '@ycs/protocol';
+import Link from 'next/link';
 import { useEffect, useState } from 'react';
+import { Confirm } from '@/components/chat-title';
 import { Button, Fold, Input, KV, List, Mono, PageHeader, Select } from '@/components/ui';
 import {
   type Connection,
@@ -29,6 +32,7 @@ function Row({
   name,
   value,
   button,
+  close = 'Cancel',
   open,
   onToggle,
   children,
@@ -36,6 +40,8 @@ function Row({
   name: string;
   value: React.ReactNode;
   button?: string;
+  /** What the button says while it is open. */
+  close?: string;
   open?: boolean;
   onToggle?: () => void;
   children?: React.ReactNode;
@@ -54,7 +60,7 @@ function Row({
             aria-expanded={!!open}
             onClick={onToggle}
           >
-            {open ? 'Cancel' : button}
+            {open ? close : button}
           </Button>
         )}
       </div>
@@ -161,6 +167,65 @@ function ThemeRow() {
   );
 }
 
+/** What people deleted, for 30 days. */
+function DeletedRow({ me }: { me: string | undefined }) {
+  const { data, reload } = useResource('deleted-chats', () => api.deletedChats());
+  const [open, setOpen] = useState(false);
+  const [erasing, setErasing] = useState<DeletedChat | null>(null);
+  if (!data?.length) return null;
+  return (
+    <Row
+      name="Deleted chats"
+      value={data.length}
+      button="Show"
+      close="Hide"
+      open={open}
+      onToggle={() => setOpen(!open)}
+    >
+      <ul className="space-y-1">
+        {data.map((c) => (
+          <li key={c.id} className="flex items-center gap-3">
+            <span className="min-w-0 flex-1">
+              <Link href={`/chats/${c.id}`} className="block truncate text-[13px] hover:underline">
+                {c.title}
+              </Link>
+              <span className="block text-xs text-muted">
+                {c.ownerName}, erased on{' '}
+                {new Date(c.erasesAt).toLocaleDateString(undefined, {
+                  month: 'short',
+                  day: 'numeric',
+                })}
+              </span>
+            </span>
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-label={`Erase ${c.title}`}
+              onClick={() => setErasing(c)}
+            >
+              Erase
+            </Button>
+          </li>
+        ))}
+      </ul>
+      {erasing && me && (
+        <Confirm
+          title="Erase this chat now?"
+          action="Erase"
+          onCancel={() => setErasing(null)}
+          onConfirm={async () => {
+            await api.eraseDeletedChat(erasing.id, `human:${me}`);
+            setErasing(null);
+            reload();
+          }}
+        >
+          Nobody can read it again.
+        </Confirm>
+      )}
+    </Row>
+  );
+}
+
 /** How full the space for files is. */
 function FilesRow() {
   const { data } = useResource('file-usage', () => api.fileUsage());
@@ -259,7 +324,12 @@ export default function SettingsPage() {
           )}
           <ServerRow />
           <ThemeRow />
-          {(!shared || session?.role === 'owner') && <FilesRow />}
+          {(!shared || session?.role === 'owner') && (
+            <>
+              <DeletedRow me={me?.id} />
+              <FilesRow />
+            </>
+          )}
         </List>
 
         <Fold title="Privacy" open>

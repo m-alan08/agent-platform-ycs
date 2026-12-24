@@ -1,0 +1,254 @@
+'use client';
+
+import type { ChatListItem } from '@ycs/protocol';
+import { DELETED_CHAT_DAYS } from '@ycs/protocol';
+import { useRouter } from 'next/navigation';
+import { useEffect, useRef, useState } from 'react';
+import { api } from '@/lib/api';
+
+/** The name of a chat. For its owner it opens rename, pin and delete. */
+export function ChatTitle({
+  chat,
+  own,
+  shared,
+  onChange,
+}: {
+  chat: ChatListItem;
+  own: boolean;
+  /** The founder is somebody else, perhaps. */
+  shared: boolean;
+  onChange: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [naming, setNaming] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const router = useRouter();
+  const as = { kind: 'human' as const, id: chat.ownerId };
+  useEffect(() => {
+    if (!open) return;
+    root.current?.querySelector<HTMLElement>('[role=menuitem]')?.focus();
+    const away = (e: PointerEvent) => {
+      if (!root.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener('pointerdown', away);
+    return () => document.removeEventListener('pointerdown', away);
+  }, [open]);
+  const change = async (more: { title?: string; pinned?: boolean }) => {
+    setError(null);
+    try {
+      await api.updateChat(chat.id, { as, ...more });
+      onChange();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+  const close = () => {
+    setOpen(false);
+    button.current?.focus();
+  };
+
+  const name = 'min-w-0 truncate text-[15px] font-medium';
+  if (!own) return <h1 className={name}>{chat.title}</h1>;
+  if (naming)
+    return (
+      <>
+        <h1 className="sr-only">{chat.title}</h1>
+        <Name
+          title={chat.title}
+          onDone={(title) => {
+            setNaming(false);
+            if (title && title !== chat.title) void change({ title });
+          }}
+        />
+      </>
+    );
+  const item =
+    'flex h-9 w-full items-center rounded-lg px-3 text-start text-[13px] hover:bg-raised focus-visible:bg-raised focus-visible:outline-none';
+  return (
+    <div ref={root} className="relative min-w-0">
+      <h1 className="flex min-w-0">
+        <button
+          ref={button}
+          type="button"
+          aria-haspopup="menu"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+          className="-mx-2 flex min-w-0 items-center gap-1.5 rounded-lg px-2 py-1 hover:bg-raised focus-visible:outline-2 focus-visible:outline-fg"
+        >
+          <span className={name}>{chat.title}</span>
+          <svg
+            viewBox="0 0 24 24"
+            aria-hidden
+            className="size-3.5 shrink-0 fill-none stroke-current stroke-2 text-muted"
+          >
+            <path d="M6 9l6 6 6-6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+      </h1>
+      {error && (
+        <p role="alert" className="absolute top-full left-0 text-[13px] whitespace-nowrap text-bad">
+          {error}
+        </p>
+      )}
+      {open && (
+        <div
+          role="menu"
+          aria-label="Chat"
+          onKeyDown={(e) => {
+            if (e.key === 'Escape' || e.key === 'Tab') return close();
+            const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+            if (!step) return;
+            e.preventDefault();
+            const all = [...e.currentTarget.querySelectorAll<HTMLElement>('[role=menuitem]')];
+            const at = all.indexOf(document.activeElement as HTMLElement);
+            all.at((at + step) % all.length)?.focus();
+          }}
+          className="absolute top-full left-0 z-20 mt-1 w-40 rounded-xl border border-line bg-panel p-1 shadow-lg"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            className={item}
+            onClick={() => {
+              setOpen(false);
+              setNaming(true);
+            }}
+          >
+            Rename
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className={item}
+            onClick={() => {
+              close();
+              void change({ pinned: !chat.pinned });
+            }}
+          >
+            {chat.pinned ? 'Unpin' : 'Pin'}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className={`${item} text-bad`}
+            onClick={() => {
+              setOpen(false);
+              setAsking(true);
+            }}
+          >
+            Delete
+          </button>
+        </div>
+      )}
+      {asking && (
+        <Confirm
+          title="Delete this chat?"
+          action="Delete"
+          onCancel={() => {
+            setAsking(false);
+            button.current?.focus();
+          }}
+          onConfirm={async () => {
+            await api.deleteChat(chat.id, `human:${chat.ownerId}`);
+            router.push('/');
+          }}
+        >
+          {shared
+            ? `The founder can still read it for ${DELETED_CHAT_DAYS} days. Then it is erased.`
+            : `It stays in Settings for ${DELETED_CHAT_DAYS} days. Then it is erased.`}
+        </Confirm>
+      )}
+    </div>
+  );
+}
+
+function Name({ title, onDone }: { title: string; onDone: (title: string | null) => void }) {
+  const done = useRef(false);
+  const end = (t: string | null) => {
+    if (done.current) return; // leaving the field follows Enter and Escape
+    done.current = true;
+    onDone(t);
+  };
+  return (
+    <input
+      autoFocus
+      aria-label="Name of this chat"
+      defaultValue={title}
+      maxLength={200}
+      onFocus={(e) => e.target.select()}
+      onBlur={(e) => end(e.target.value.trim())}
+      onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing) return;
+        if (e.key === 'Enter') end(e.currentTarget.value.trim());
+        if (e.key === 'Escape') end(null);
+      }}
+      className="-mx-2 h-8 w-full max-w-md min-w-0 rounded-lg bg-raised px-2 text-[15px] font-medium focus:outline-2 focus:outline-fg max-sm:text-base"
+    />
+  );
+}
+
+/** A question before something that cannot be taken back. */
+export function Confirm({
+  title,
+  action,
+  children,
+  onConfirm,
+  onCancel,
+}: {
+  title: string;
+  action: string;
+  children: React.ReactNode;
+  onConfirm: () => Promise<void>;
+  onCancel: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => ref.current?.showModal(), []);
+  const button =
+    'h-9 rounded-full px-4 text-[13px] font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg disabled:opacity-40';
+  return (
+    <dialog
+      ref={ref}
+      aria-label={title}
+      onClose={onCancel}
+      className="m-auto w-[min(400px,calc(100vw-32px))] rounded-2xl border border-line bg-panel p-5 text-fg backdrop:bg-black/40"
+    >
+      <h2 className="text-[15px] font-medium">{title}</h2>
+      <p className="mt-1.5 text-[13px] text-muted">{children}</p>
+      {error && (
+        <p role="alert" className="mt-2 text-[13px] text-bad">
+          {error}
+        </p>
+      )}
+      <div className="mt-5 flex justify-end gap-2">
+        <button
+          type="button"
+          className={`${button} hover:bg-raised`}
+          onClick={() => ref.current?.close()}
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          className={`${button} bg-bad text-bg`}
+          onClick={async () => {
+            setBusy(true);
+            try {
+              await onConfirm();
+            } catch (e) {
+              setError((e as Error).message);
+              setBusy(false);
+            }
+          }}
+        >
+          {action}
+        </button>
+      </div>
+    </dialog>
+  );
+}
