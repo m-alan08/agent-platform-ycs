@@ -1,6 +1,13 @@
 'use client';
 
-import type { Chat, ChatChanges, ChatDetail, ChatEntry, DeletedChatDetail } from '@ycs/protocol';
+import type {
+  Chat,
+  ChatAi,
+  ChatChanges,
+  ChatDetail,
+  ChatEntry,
+  DeletedChatDetail,
+} from '@ycs/protocol';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { Fragment, useEffect, useRef, useState } from 'react';
@@ -12,11 +19,12 @@ import { ModelMenu } from '@/components/model-menu';
 import { WithPreview } from '@/components/preview';
 import { Prose } from '@/components/prose';
 import { Thinking } from '@/components/thinking';
-import { Dot, ErrorNote } from '@/components/ui';
+import { Button, Dot, ErrorNote } from '@/components/ui';
 import { EditMessage, SmallButton, Versions } from '@/components/versions';
 import { api } from '@/lib/api';
 import {
   type Pick,
+  drawer,
   isBusy,
   newTeammates,
   pickOf,
@@ -117,7 +125,7 @@ function ChatView({ id }: { id: string }) {
 
   /** Send something new, or a message again, and show the version that has it. */
   const send = async (more: Omit<Parameters<typeof api.sendToChat>[1], 'as'>) => {
-    await api.sendToChat(id, { as, ...more, ...chosen });
+    await api.sendToChat(id, { as, ...more, ...(more.once ? {} : chosen) });
     atEnd.current = true;
     setVersion(undefined);
     res.reload();
@@ -158,6 +166,13 @@ function ChatView({ id }: { id: string }) {
                 index={i}
                 onRetry={own && !busy ? (retryOf) => send({ retryOf }) : undefined}
                 onShow={show}
+              />
+            )}
+            {own && !busy && options.data && i === entries.length - 1 && (
+              <Draw
+                entries={entries}
+                ais={ais}
+                onDraw={(agentId, retryOf) => send({ retryOf, agentId, once: true })}
               />
             )}
           </Fragment>
@@ -422,6 +437,46 @@ function TurnEnd({
       </div>
       {error && (
         <p role="alert" className="ml-1.5 text-[13px] text-bad">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** The person wants a picture and the AI that answered makes none: one of theirs may. */
+function Draw({
+  entries,
+  ais,
+  onDraw,
+}: {
+  entries: ChatEntry[];
+  ais: ChatAi[];
+  onDraw: (agentId: string, message: string) => Promise<void>;
+}) {
+  const [error, setError] = useState<string | null>(null);
+  const [asked, setAsked] = useState(false);
+  const answer = entries.at(-1);
+  const message = entries.findLast((e) => e.type === 'message');
+  if (answer?.type !== 'answer' || !answer.needsPicture || !message) return null;
+  const by = drawer(ais);
+  if (typeof by === 'string') return <p className="-mt-4 text-[13px] text-muted">{by}</p>;
+  return (
+    <div className="-mt-4">
+      <Button
+        disabled={asked}
+        onClick={() => {
+          setAsked(true);
+          setError(null);
+          onDraw(by.id, message.id)
+            .catch((e: Error) => setError(e.message))
+            .finally(() => setAsked(false));
+        }}
+      >
+        Draw with {by.name}
+      </Button>
+      {error && (
+        <p role="alert" className="mt-2 text-[13px] text-bad">
           {error}
         </p>
       )}

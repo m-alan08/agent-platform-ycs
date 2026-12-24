@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import type { ChatAi } from '../packages/protocol/src';
+import { drawer } from '../apps/dashboard/src/lib/chats';
 import {
   disguised,
   keepLineBreaks,
@@ -91,4 +93,17 @@ it('a single line break is kept', () => {
   ]);
   expect(tree.children[1]).toEqual({ type: 'code', value: 'a\nb' });
   expect(textOf(tree)).toBe('aba\nb');
+});
+
+describe('who makes a picture', () => {
+  const ai = (name: string, more: Partial<ChatAi> = {}) =>
+    ({ id: name, name, draws: true, usage: null, ...more }) as ChatAi;
+  it('one that can and has room, or why none does', () => {
+    const limited = { usage: { state: 'limited', resetsAt: null } as ChatAi['usage'] };
+    const [claude, codex] = [ai('Claude', { draws: false }), ai('Codex')];
+    expect(drawer([claude, codex])).toBe(codex);
+    expect(drawer([ai('Full', limited), codex])).toBe(codex);
+    expect(drawer([claude, ai('Codex', limited)])).toBe('Pictures need Codex, at its limit.');
+    expect(drawer([claude])).toBe('Pictures need ChatGPT.');
+  });
 });

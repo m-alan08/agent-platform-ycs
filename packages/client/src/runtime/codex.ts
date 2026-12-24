@@ -2,7 +2,8 @@
  * Managed runs on the developer's own Codex CLI (`codex exec --json`), which reuses its saved login
  * ("codex exec reuses saved CLI authentication by default"). No API key is read or required.
  * workspace-write sandbox confined to the scratch directory; user config (hooks, MCP servers) is
- * not loaded. Provider-adapter code: reviewed with the Codex integration owner.
+ * not loaded. (1.15.0) Answers in chats come from Codex's app server where that can be as closed:
+ * see codex-app.ts. Provider-adapter code: reviewed with the Codex integration owner.
  */
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,6 +22,7 @@ import {
   runProcess,
   shortPath,
 } from './executor';
+import { answerFromCodexApp, codexDraws } from './codex-app';
 import { AnswerSoFar } from './live';
 import { codeEnv, codexLock, codexLockHolds } from './sandbox';
 import { readCodexModels, withDefault } from './models';
@@ -34,15 +36,24 @@ interface CodexItem {
   query?: string;
   command?: string;
   changes?: Array<{ path?: string }>;
+  action?: { url?: string | null } | null;
 }
+
+/** The app server's names for the same things. */
+const EXEC_NAMES: Record<string, string> = {
+  webSearch: 'web_search',
+  commandExecution: 'command_execution',
+  fileChange: 'file_change',
+};
 
 /** What it did, from the items it reports. */
 export function codexSteps(
   item: CodexItem,
   { workdir, chat }: Pick<ExecuteInput, 'workdir' | 'chat'>,
 ): AnswerStep[] {
-  if (item.type === 'web_search' && item.query)
-    return [{ kind: /^https?:\/\//.test(item.query) ? 'page' : 'search', text: item.query }];
+  const looked = item.query || item.action?.url;
+  if (item.type === 'web_search' && looked)
+    return [{ kind: /^https?:\/\//.test(looked) ? 'page' : 'search', text: looked }];
   if (item.type === 'command_execution' && item.command)
     // Without the shell around it.
     return [{ kind: 'code', text: item.command.replace(/^\S*sh -l?c (['"])([\s\S]*)\1$/, '$2') }];
@@ -59,6 +70,8 @@ export interface CodexExecutorOptions {
   timeoutMs?: number;
   /** How often to ask Codex how much of the plan is used while it works. */
   usageEveryMs?: number;
+  /** More of Codex's own settings, as `-c key=value` pairs: tests name a stand-in provider. */
+  settings?: string[];
 }
 
 export function codexBin(explicit?: string): string {
@@ -66,6 +79,9 @@ export function codexBin(explicit?: string): string {
   if (process.env.CODEX_BIN) return process.env.CODEX_BIN;
   return existsSync(MAC_APP_BIN) ? MAC_APP_BIN : 'codex';
 }
+
+const webFlag = (chat: NonNullable<ExecuteInput['chat']>, lock?: string[] | null) =>
+  `web_search="${lock && chat.pages === 'all' ? 'live' : 'cached'}"`;
 
 export class CodexExecExecutor implements Executor {
   readonly name = 'codex-exec';
@@ -75,6 +91,8 @@ export class CodexExecExecutor implements Executor {
 
   /** Its own lock is tried before every answer, and its commands never run without one. */
   locksCode = () => Promise.resolve(true);
+
+  draws = (signal: AbortSignal) => codexDraws(codexBin(this.opts.bin), signal);
 
   models = async (signal: AbortSignal) => {
     const models = await readCodexModels(codexBin(this.opts.bin), { signal });
@@ -116,13 +134,18 @@ export class CodexExecExecutor implements Executor {
       // Pages themselves only where its commands cannot read what is private; else the provider's
       // own copies of them.
       ...(input.chat && !this.plain
-        ? ['-c', `web_search="${lock && input.chat.pages === 'all' ? 'live' : 'cached'}"`]
+        ? [
+            ...['-c', webFlag(input.chat, lock)],
+            // It could not say where the picture is.
+            ...['-c', 'features.image_generation=false'],
+          ]
         : []),
     ];
     // Working directory and sandbox go before "resume" (per the non-interactive mode docs).
     const scope = [
       '-C',
       input.workdir,
+      ...(this.opts.settings ?? []),
       ...(lock
         ? [...lock, '-c', 'approval_policy="never"']
         : [
@@ -164,7 +187,8 @@ export class CodexExecExecutor implements Executor {
     const tmp = mkdtempSync(join(tmpdir(), 'ycs-codex-'));
     const schemaFile = join(tmp, 'schema.json');
     const lastFile = join(tmp, 'last.json');
-    writeFileSync(schemaFile, JSON.stringify(outputSchema(input.review, true, input.plan)));
+    const schema = outputSchema(input.review, true, input.plan);
+    writeFileSync(schemaFile, JSON.stringify(schema));
     let sessionId = input.sessionId;
     const errors: string[] = [];
     let lastAgentMessage: string | undefined;
@@ -177,12 +201,64 @@ export class CodexExecExecutor implements Executor {
     const flags = code ? codexLock(code, input.chat!.root, bin) : null;
     const lock = flags && (await codexLockHolds(bin, flags, code!)) ? flags : null;
     const stopWatching = this.watchUsage(input);
+    const timeoutMs = this.opts.timeoutMs ?? 15 * 60_000;
+    const did = (item: CodexItem) => {
+      const steps = codexSteps(item, input);
+      for (const s of steps) soFar.step(s.kind, s.text);
+      if (steps.length) input.onLive?.(soFar.now);
+    };
+    const failure = (text: string, known?: string) => {
+      const c = classifyProviderError(text);
+      const kind = known === 'usageLimitExceeded' ? 'usage_limit' : c.kind;
+      return new ExecutorError(
+        kind,
+        text.slice(0, 300),
+        c.retryAfterSeconds,
+        kind === 'usage_limit' && isModelLimitText(text, model)
+          ? 'limit'
+          : input.model && kind === 'error' && (known === 'modelNotFound' || isUnknownModel(text))
+            ? 'unknown'
+            : undefined,
+      );
+    };
+    const answer = (raw: string | undefined): ExecuteResult => {
+      if (!raw) throw new ExecutorError('bad_output', 'Codex returned no final message');
+      let output;
+      try {
+        output = parseOutput(raw);
+      } catch (e) {
+        if (e instanceof ExecutorError) throw e;
+        throw new ExecutorError('bad_output', 'Codex did not return JSON matching the run schema');
+      }
+      return { provider: this.name, ...(sessionId ? { sessionId } : {}), output };
+    };
     try {
+      const app = input.chat && !this.plain;
+      const a =
+        app &&
+        (await answerFromCodexApp(bin, input, soFar, {
+          lock,
+          flags: [
+            ...(this.opts.settings ?? []),
+            ...['-c', webFlag(input.chat!, lock)],
+            ...(input.chat!.draws ? [] : ['-c', 'features.image_generation=false']),
+          ],
+          schema,
+          model,
+          timeoutMs,
+          env: code ? codeEnv() : {},
+          onItem: (item) => did({ ...item, type: EXEC_NAMES[item.type as string] ?? 'other' }),
+        }));
+      if (a) {
+        sessionId = a.sessionId;
+        if (a.error) throw failure(a.error.text, a.error.kind);
+        return answer(a.text);
+      }
       const r = await runProcess(bin, this.args(input, schemaFile, lastFile, lock), {
         ...(code ? { env: codeEnv() } : {}),
         cwd: input.workdir,
         signal: input.signal,
-        timeoutMs: this.opts.timeoutMs ?? 15 * 60_000,
+        timeoutMs,
         onStdoutLine: (line) => {
           let ev: {
             type?: string;
@@ -199,6 +275,9 @@ export class CodexExecExecutor implements Executor {
           if (ev.type === 'thread.started' && ev.thread_id) {
             sessionId = ev.thread_id;
             input.onSession?.(ev.thread_id);
+          } else if (ev.type === 'turn.completed') {
+            // What went wrong on the way was made good: it reconnected.
+            errors.length = 0;
           } else if (ev.type === 'turn.failed' || ev.type === 'error') {
             errors.push(ev.error?.message ?? ev.message ?? JSON.stringify(ev).slice(0, 300));
           } else if (ev.type === 'item.completed' && ev.item?.type === 'agent_message') {
@@ -208,9 +287,7 @@ export class CodexExecExecutor implements Executor {
             if (typeof ev.item.text === 'string') soFar.think(ev.item.text);
             input.onLive?.(soFar.now);
           } else if (ev.type === 'item.completed' && ev.item) {
-            const steps = codexSteps(ev.item, input);
-            for (const s of steps) soFar.step(s.kind, s.text);
-            if (steps.length) input.onLive?.(soFar.now);
+            did(ev.item);
           }
         },
       });
@@ -224,17 +301,7 @@ export class CodexExecExecutor implements Executor {
           this.plain = true;
           return await this.execute(input);
         }
-        const c = classifyProviderError(text);
-        throw new ExecutorError(
-          c.kind,
-          text.slice(0, 300),
-          c.retryAfterSeconds,
-          c.kind === 'usage_limit' && isModelLimitText(text, model)
-            ? 'limit'
-            : input.model && c.kind === 'error' && isUnknownModel(text)
-              ? 'unknown'
-              : undefined,
-        );
+        throw failure(text);
       }
       let raw = lastAgentMessage;
       try {
@@ -243,15 +310,7 @@ export class CodexExecExecutor implements Executor {
       } catch {
         /* fall back to the streamed message */
       }
-      if (!raw) throw new ExecutorError('bad_output', 'Codex returned no final message');
-      let output;
-      try {
-        output = parseOutput(raw);
-      } catch (e) {
-        if (e instanceof ExecutorError) throw e;
-        throw new ExecutorError('bad_output', 'Codex did not return JSON matching the run schema');
-      }
-      return { provider: this.name, ...(sessionId ? { sessionId } : {}), output };
+      return answer(raw);
     } finally {
       stopWatching();
       rmSync(tmp, { recursive: true, force: true });

@@ -26,7 +26,8 @@ export const CONSENT_STATEMENT: Record<ConsentExecutor, string> = {
   ].join('\n'),
   codex: [
     'Managed runs with Codex (`ycs worker --executor codex`):',
-    '- run `codex exec` on THIS machine, with YOUR saved Codex (ChatGPT) login and plan limits;',
+    '- run Codex (`codex exec`, in chats also `codex app-server`) on THIS machine, with YOUR saved',
+    '  Codex (ChatGPT) login and plan limits;',
     '- execute tasks other participants delegate to your managed agent, but only runs you approve',
     '  (or requesters you pre-approve with `ycs run policy`);',
     '- never receive YCS credentials or API keys, and work only in a scratch directory.',

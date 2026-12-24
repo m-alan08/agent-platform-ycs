@@ -212,6 +212,7 @@ reportModels(ctx, codex.ref.id, {
   ],
 });
 let commits = 0;
+const canDo = (ai: typeof claude) => ['files', ...(ai === codex ? ['pictures'] : [])];
 /** What a worker would report. No AI is involved. */
 const finish = (
   ai: typeof claude,
@@ -227,11 +228,12 @@ const finish = (
         makes?: Array<[string, string]>;
         steps?: AnswerStep[];
         remember?: string[];
+        needsPicture?: boolean;
       }
     | 'limit',
 ) => {
   earlier -= 3 * 60_000;
-  const run = claimRun(ctx, { as: ai.ref, workerId: 'demo', can: ['files'] }).run!;
+  const run = claimRun(ctx, { as: ai.ref, workerId: 'demo', can: canDo(ai) }).run!;
   earlier -= 4 * 60_000;
   const held = { as: ai.ref, leaseToken: run.lease!.token };
   const sha = (n: number) => n.toString(16).padStart(40, '0');
@@ -269,6 +271,7 @@ const finish = (
         summary: reply.slice(0, 300),
         reply,
         ...(outcome.remember ? { remember: outcome.remember } : {}),
+        ...(outcome.needsPicture ? { needsPicture: true } : {}),
       },
       workspace: {
         branch: `ycs/${run.id.toLowerCase()}`,
@@ -422,6 +425,16 @@ addProjectFile(
   'brand-voice.txt',
   Buffer.from('Friendly, short, no exclamation marks.\n'),
 );
+
+// A picture, which only one of Riley's AIs makes.
+startChat(ctx, {
+  as: riley,
+  project: 'demo-shop',
+  repository: 'shop-web',
+  agentId: claude.ref.id,
+  text: 'Draw a banner for the winter sale',
+});
+finish(claude, { reply: 'I can’t make pictures.', needsPicture: true });
 
 // Asked again, and renamed and pinned.
 const compared = listChats(ctx).find((c) => c.title.startsWith('Compare'))!;

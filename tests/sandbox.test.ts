@@ -189,5 +189,14 @@ describe.skipIf(!CODEX)('real Codex', () => {
     const open = flags.map((f) => f.replace('extends=":workspace"', 'extends=":nothing"'));
     expect(await codexLockHolds(CODEX!, open, lock())).toBe(false);
     expect(await codexLockHolds('/nonexistent/codex', flags, lock())).toBe(false);
+    // A private place inside another one is still named once.
+    process.env.YCS_HOME = join(root, 'other');
+    try {
+      const nested = codexLock(lock(), root, CODEX!);
+      expect(nested.at(-1)!.split(`"${join(root, 'other')}"=`)).toHaveLength(2);
+      expect(await codexLockHolds(CODEX!, nested, lock())).toBe(true);
+    } finally {
+      delete process.env.YCS_HOME;
+    }
   }, 60_000);
 });

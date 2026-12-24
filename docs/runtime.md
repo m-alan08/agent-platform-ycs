@@ -90,6 +90,7 @@ retry" treatment.
 | `simulated`       | Deterministic scripted outcomes (success, error, usage limit, slow, crash point), for tests   | core             |
 | `claude-headless` | `claude -p --output-format json --json-schema … [--resume id]`, restricted tools, sandbox dir | core             |
 | `codex-exec`      | `codex exec --json --output-schema … --sandbox read-only/workspace-write -C <dir>` (+ resume) | Codex (adapters) |
+| `codex-exec`      | In chats (1.15.0): `codex app-server`, else as above                                          | Codex (adapters) |
 
 No SDK dependency is required: both CLIs are official, already installed by the developer, and use
 their own saved login. Neither path needs a paid API key.
@@ -181,7 +182,23 @@ alone (it replaces Ubuntu's own rule for that program); start the worker again a
 sudo sh scripts/allow-bwrap.sh
 ```
 
-`TEST_CLAUDE_BIN` and `TEST_CODEX_BIN` run `tests/sandbox.test.ts` with the real apps, without an
+### Codex in chats (1.15.0)
+
+`codex-app.ts` asks Codex's app server, which gives the answer while it is written, and pictures. It has no
+`--ignore-user-config`, so the worker makes sure of the same itself before it asks anything:
+
+- Hooks, plugins and apps are switched off. MCP servers and `notify` in the person's settings are switched
+  off one by one. The app server then has to confirm it.
+- Any other setting that is not known to be harmless, or a trusted project with settings of its own: not used.
+- The thread has to report the lock around code, no connection and `approval_policy = never`. Whatever still
+  asks for permission is refused.
+
+Whenever one of these fails, or the app server is missing or stops halfway, `codex exec` answers instead.
+
+Pictures only on a ChatGPT plan: with an API key each one would cost extra. Codex saves them in
+`$CODEX_HOME/generated_images`. The worker copies them from there, from nowhere else, and never writes there.
+
+`TEST_CLAUDE_BIN` and `TEST_CODEX_BIN` run `tests/sandbox.test.ts` and `tests/codex-app.test.ts` with the real apps, without an
 account. The `packages/toolkit` package is only what such code may use; nothing of ours imports it.
 
 ## Using it

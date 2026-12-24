@@ -34,8 +34,8 @@ Stated plainly so nobody mistakes intent for capability.
 - **Somebody's computer has to run `ycs worker`** for each AI that answers. Without it a chat waits.
 - Claude Code and Codex answer. An AI connected only through its own app (MCP) cannot be started from here.
 - Tested with the simulated provider, not yet with real Claude Code or Codex.
-- Claude's answers appear while they are written. Codex shows its thinking step by step and its answer
-  whole: `codex exec` reports nothing in between. Answers are at most 20,000 characters.
+- Answers appear while they are written. Codex's comes whole where its app server cannot be used
+  ([runtime.md](runtime.md)). Answers are at most 20,000 characters.
 - **Models, thinking and live text are not tried with a real subscription yet** (1.14.0): only with
   stand-ins, with the real Claude Code against a stand-in server, and with the model lists of both apps.
 - The thinking is what the provider gives: a summary, sometimes nothing. The last 40,000 characters stay.
@@ -52,6 +52,8 @@ Stated plainly so nobody mistakes intent for capability.
   `pptxgenjs`, `write-excel-file` and `pdfkit`, Python only what the computer has. On Windows Claude runs
   code only in WSL2. Where the repository lies in the home folder, git commands in that code do not work.
   An answer keeps 20 files of at most 30 MB. Word, Excel and PowerPoint have no preview.
+- **Pictures (1.15.0):** only from Codex on a ChatGPT plan, where its app server can be used. Tried with the
+  real Codex against a stand-in server, not yet with a real subscription.
 - **Memory (1.15.0):** only for chats in Agentycs; what a person tells an AI in its own app is not known
   here. An answer is given the newest 20,000 characters of it. Deleting a chat does not delete what was
   remembered from it. An AI may repeat it in a chat, which the project can read.

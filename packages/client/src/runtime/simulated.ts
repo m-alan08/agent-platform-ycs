@@ -67,6 +67,8 @@ export class SimulatedExecutor implements Executor {
   }> = [];
   private i = 0;
   readonly models?: Executor['models'];
+  /** It says that it makes pictures. */
+  draws?: Executor['draws'];
   constructor(
     private steps: SimStep[] = [{ ok: {} }],
     models?: AiModel[],
