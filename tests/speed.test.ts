@@ -18,6 +18,7 @@ import {
   WarmPrograms,
   runWorker,
 } from '../packages/client/src/runtime';
+import { codexPlaces } from '../packages/client/src/runtime/sandbox';
 import { fakeClaudeApi } from './setup/fake-claude-api';
 import { fakeResponsesApi, signIn } from './setup/fake-responses-api';
 
@@ -361,7 +362,8 @@ describe('the real programs', () => {
     else process.env.CODEX_HOME = before;
   });
   const code = () => ({
-    read: [join(root, 'files')],
+    // `counted` stands in front of Codex, so where it really lies has to be named.
+    read: [join(root, 'files'), ...(CODEX ? codexPlaces(CODEX) : [])],
     write: [join(root, 'run'), join(root, 'out')],
     keep: [],
   });
