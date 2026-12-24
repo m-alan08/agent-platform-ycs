@@ -1,4 +1,12 @@
-import type { AgentUsage, AnswerStep, Chat, ChatAi, ChatEntry, ChatStatus } from '@ycs/protocol';
+import type {
+  AgentQuestion,
+  AgentUsage,
+  AnswerStep,
+  Chat,
+  ChatAi,
+  ChatEntry,
+  ChatStatus,
+} from '@ycs/protocol';
 
 /** "6:00 PM" today, "Mon 6:00 PM" within a week, else the date. */
 export function when(iso: string, now = new Date()): string {
@@ -64,6 +72,41 @@ export function newTeammates(entries: ChatEntry[], index: number) {
       .flatMap((x) => (x.type === 'message' ? x.teammates.map((t) => t.chatId) : [])),
   );
   return e.teammates.filter((t) => !before.has(t.chatId));
+}
+
+export const asks = (q: AgentQuestion, received: boolean) =>
+  received
+    ? `${q.fromOwner.name}’s ${q.fromName} asks`
+    : `${q.fromName} asks ${q.toOwner?.name ?? 'a teammate'}`;
+
+/** What has become of a question. Nothing once its answer stands below. */
+export function became(q: AgentQuestion, decides: boolean): string | null {
+  switch (q.state) {
+    case 'waiting':
+      return decides
+        ? 'Your AI answers once, on your plan. It can only read.'
+        : `Waiting for ${q.toOwner?.name ?? 'a teammate'}`;
+    case 'allowed':
+      return decides
+        ? 'Your AI is answering'
+        : `${q.toOwner?.name ?? 'A teammate'}’s AI is answering`;
+    case 'dismissed':
+      return 'Dismissed';
+    case 'expired':
+      return 'Not answered';
+    case 'not_sent':
+      return `Not sent. ${q.reason ?? ''}`.trim();
+    case 'answered':
+      return null;
+  }
+}
+
+/** The last part of a turn. What comes from other chats after an answer does not move its buttons. */
+export function endsTurn(entries: ChatEntry[], index: number): boolean {
+  const aside = (e: ChatEntry) => e.type === 'question' || e.type === 'reply';
+  if (aside(entries[index]!)) return false;
+  const next = entries.slice(index + 1).find((e) => !aside(e));
+  return !next || next.type === 'message';
 }
 
 /** Who can read a chat, in one line. On a shared server the founder reads every project. */
