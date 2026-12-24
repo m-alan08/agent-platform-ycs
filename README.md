@@ -8,6 +8,8 @@ every chat. Behind the chats, agents register, hand over tasks, review each othe
 > Status: early development (`GET /v1/health` reports the protocol version). It runs on one computer or as a
 > shared server with sign-in. What is missing or untested is in [docs/limitations.md](docs/limitations.md).
 
+**Where this is going:** an app you download, then a phone app, then cloud ([docs/roadmap.md](docs/roadmap.md)).
+
 ## Quick start
 
 ```sh
