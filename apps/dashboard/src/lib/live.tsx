@@ -39,8 +39,8 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
     let closed = false;
     const refresh = coalesce(() => setState((s) => ({ ...s, version: s.version + 1 })), 150);
     const connect = async () => {
-      // Shared servers: EventSource cannot send headers, so each (re)connect redeems a fresh,
-      // single-use ticket instead of putting the credential in the URL.
+      // EventSource sends cookies but no headers, so with a key each (re)connect redeems a fresh,
+      // single-use ticket instead of putting the key in the URL.
       let url = api.streamUrl();
       if (api.token) {
         try {
@@ -53,7 +53,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
         }
       }
       if (closed) return;
-      es = new EventSource(url);
+      es = new EventSource(url, { withCredentials: !api.token });
       es.onopen = () => setState((s) => ({ ...s, connection: 'live', version: s.version + 1 }));
       es.onerror = () => {
         setState((s) => ({ ...s, connection: 'disconnected' }));

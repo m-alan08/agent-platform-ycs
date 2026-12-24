@@ -11,7 +11,6 @@ import {
 } from '@ycs/protocol';
 import {
   type Db,
-  AppError,
   accessibleProjectIds,
   doc,
   forbidden,
@@ -25,6 +24,7 @@ import {
 import type { Provider } from 'oidc-provider';
 import { errors } from 'oidc-provider';
 import { FailureLimiter } from '../auth-http';
+import { readForm } from '../identity/page';
 import { webSessionOf } from '../identity/session';
 import type { AppModule, ModuleDeps } from '../module';
 import { dropGrant } from './adapter';
@@ -40,7 +40,6 @@ import { loadKeys } from './keys';
 import { INTERACTION_SECONDS, SCOPE, createProvider } from './provider';
 
 const HOUR = 3_600_000;
-const MAX_FORM = 64_000;
 
 /** New apps one address may introduce per hour, by registering or by a client document (E18). */
 export class NewClientLimit {
@@ -60,20 +59,6 @@ const sendJson = (res: ServerResponse, status: number, body: unknown) => {
   res.setHeader('Cache-Control', 'no-store');
   res.end(JSON.stringify(body));
 };
-
-function readForm(req: IncomingMessage): Promise<URLSearchParams> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    req.on('data', (c: Buffer) => {
-      size += c.length;
-      if (size <= MAX_FORM) chunks.push(c);
-      else reject(new AppError('payload_too_large', 'form too large', 413));
-    });
-    req.on('end', () => resolve(new URLSearchParams(Buffer.concat(chunks).toString('utf8'))));
-    req.on('error', reject);
-  });
-}
 
 export function oauthModule(deps: ModuleDeps): AppModule {
   const { ctx } = deps;

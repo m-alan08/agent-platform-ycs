@@ -67,6 +67,8 @@ Stated plainly so nobody mistakes intent for capability.
   numbers come from the provider's own app, also while it does nothing: every 5 minutes near a limit, else
   every 30. Claude Code calls its report experimental. With an API key, or an old app, the switch comes when
   the provider refuses.
+- In a chat with a repository every answer starts a new program (about 0.3 s for Claude, 1 s for Codex); in
+  other chats it stays for the next message.
 - Changes stay on a branch on the computer that made them. There is no "Create PR" yet, and an AI on
   another computer cannot start from that branch: the chat says so.
 - (1.13.0) An AI can tell a teammate's AI something with its answer. The other one reads it with its
@@ -81,7 +83,10 @@ Stated plainly so nobody mistakes intent for capability.
   ignore that.
 - Whether the GitHub App may list collaborators with "Metadata: read" alone is documented by GitHub
   but not tried against the real service.
-- After installing the GitHub App on another repository, people sign in again to see it in the list.
+- After installing the GitHub App on another repository, people sign in again to see it in the list. The
+  one who installed it is signed in again by themselves.
+- **Making the GitHub App with one button** was tried against a stand-in, not with GitHub itself.
+- Attached files that were not sent are not kept when a session ends; the text is.
 - Usage of ChatGPT, Cursor, Grok and Gemini is known only if the AI reports it.
 - GitHub Enterprise Server, GitLab and Bitbucket are not supported.
 
@@ -93,7 +98,8 @@ Stated plainly so nobody mistakes intent for capability.
 - **Shared-server mode (`YCS_AUTH=required`)** authenticates every request with per-developer and
   per-agent credentials and isolates workspaces and projects (see [pilot.md](pilot.md)). Residual gaps:
   credentials from invites and the command line do not expire (GitHub sign-ins last 12 hours, AI apps'
-  access tokens one hour); the dashboard stores its credential in browser localStorage; the
+  access tokens one hour); the dashboard keeps the key of an invite in browser localStorage (a sign-in
+  with GitHub uses an HttpOnly cookie instead); the
   failed-auth rate limiter is in memory; it has been tested with isolated clients on one machine,
   **not yet across founders' machines over a network**. The Tailscale runbook
   ([pilot-tailscale.md](pilot-tailscale.md)) is prepared but unexecuted.

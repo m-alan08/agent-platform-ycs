@@ -1,10 +1,10 @@
 import { YcsClient } from '@ycs/client';
 
 /**
- * Where the dashboard talks to. Default: the local backend. To use a shared team server, the
- * developer connects in Settings with the server URL and their own developer credential; both
- * stay in this browser (localStorage) and the credential is only ever sent to that server over
- * https (enforced by YcsClient).
+ * Where the dashboard talks to. Default: the local backend. Somebody signed in with GitHub has a
+ * cookie that no script can read. With an invite, the developer connects in Settings with the server
+ * URL and their own key; both stay in this browser (localStorage) and the key is only ever sent to
+ * that server over https (enforced by YcsClient).
  */
 export const DEFAULT_API_URL = process.env.NEXT_PUBLIC_YCS_API_URL ?? 'http://127.0.0.1:4317/v1';
 const KEY = 'ycs.connection';
@@ -25,8 +25,9 @@ export function loadConnection(): Connection {
   return { apiUrl: DEFAULT_API_URL };
 }
 
+const withCookie: typeof fetch = (input, init) => fetch(input, { ...init, credentials: 'include' });
 const make = (c: Connection) =>
-  new YcsClient({ baseUrl: c.apiUrl, ...(c.token ? { token: c.token } : {}) });
+  new YcsClient({ baseUrl: c.apiUrl, ...(c.token ? { token: c.token } : { fetch: withCookie }) });
 
 let current: YcsClient;
 try {
@@ -48,6 +49,43 @@ export function setConnection(c: Connection | null) {
   else localStorage.removeItem(KEY);
   localStorage.removeItem('ycs.project'); // it belongs to the previous server
   window.location.reload();
+}
+
+/** The person is in another organization now, and with a key they got a new one. */
+export function organizationChanged(token: string | null) {
+  if (token) return setConnection({ apiUrl: loadConnection().apiUrl, token });
+  localStorage.removeItem('ycs.project');
+  window.location.reload();
+}
+
+/** Talk to the server under this address from the next page on. */
+export const rememberServer = (apiUrl: string) =>
+  localStorage.setItem(KEY, JSON.stringify({ apiUrl }));
+
+/**
+ * Give up a key for the cookie of a sign-in with GitHub: one from before 1.16 is traded for it, any
+ * other when its person has just signed in. The key goes only when the cookie works.
+ */
+export async function preferCookie(signedIn: boolean): Promise<void> {
+  const { apiUrl, token } = loadConnection();
+  if (!token) return;
+  try {
+    if (!signedIn) {
+      // With both: the cookie of the answer would be ignored without `withCookie`.
+      const { cookie } = await new YcsClient({
+        baseUrl: apiUrl,
+        token,
+        fetch: withCookie,
+      }).keyToCookie();
+      if (!cookie) return;
+    }
+    const next = make({ apiUrl });
+    await next.me();
+    rememberServer(apiUrl);
+    current = next;
+  } catch {
+    /* an older server, no sign-in with GitHub, or a browser that did not keep the cookie */
+  }
 }
 
 /** The active client. A proxy so modules can import it once and still follow reconnection. */

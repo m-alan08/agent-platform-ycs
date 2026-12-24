@@ -138,7 +138,7 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
-### 1.16.0 (additive: limits per window)
+### 1.16.0 (additive: limits per window, work without waiting)
 
 - `UsageWindow { kind: five_hour | week | other, usedPercent, resetsAt }`. `ReportUsageRequest` takes
   `windows` and `allowed` (the provider's own word, null: not known); `AgentUsage.windows` gives them back.
@@ -151,6 +151,21 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - `ChatAi.ready`: its worker asked for work within a minute. `ChatStatus.offline`: the chat waits for an AI
   whose worker did not. A worker that has nothing to do is given a chat of the same person that waits for a
   limit, or for longer than a minute for an absent worker, unless the person asked for that AI by name.
+
+- `ClaimRunRequest.waitSeconds` (at most 25): the server holds the request until there is a run. Without it,
+  or on an older server, the answer comes at once and the worker asks again after 1.5 s.
+- `Run.followUp { after, text }`: the message comes right after the answer `after` by the same AI, and `text`
+  is only what is new. A worker that still runs the program of that answer sends it `text`; every other
+  one uses `instructions`, as before.
+
+- **Sign-in by cookie.** A browser signed in with GitHub acts by an `HttpOnly` cookie, which counts only for
+  requests from the configured dashboards. `POST /auth/session` trades the credential of an earlier GitHub
+  sign-in for it (`StartSessionResponse { cookie }`; false: the key of an invite, which stays as it is) and
+  `DELETE /auth/session` signs out. For such a browser `SignInResponse.token` and
+  `ConnectRepoResponse.token` are null: **clients of `connectRepo` must allow null.**
+- `GithubRepos.missing` (`app` | `push`): why there is no repository to choose.
+- `/setup`: a page on which whoever runs the server lets GitHub make the App. Its address, valid once, is in
+  the console when none is configured.
 
 ### 1.15.0 (additive: files, web and code in chats)
 

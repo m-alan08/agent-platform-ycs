@@ -564,4 +564,13 @@ export const MIGRATIONS: string[] = [
     seen_at TEXT NOT NULL
   );
   `,
+  // (1.16.0) What was set up on a page instead of by variables; secrets are in a file, never here. And
+  // the credential a browser acts with: its cookie names it, nobody holds its token.
+  `
+  CREATE TABLE server_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+  ALTER TABLE web_sessions ADD COLUMN credential_id TEXT REFERENCES credentials(id);
+  `,
 ];

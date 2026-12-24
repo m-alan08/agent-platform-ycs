@@ -867,6 +867,14 @@ function requestAnswer(ctx: Ctx, c: Chat, agentId: string, key: string, handoff?
     draftOf(r) ?? (changesOf(r.result?.workspace)?.branch ? r.result!.workspace : undefined);
   const from = runs.findLast(saved);
   const base = from && saved(from);
+  const entries = entriesOf(ctx, c, version);
+  const teammates = teammatesOf(ctx, c).map((t) => t.text);
+  // The same AI answered just before this message: it needs only what is new.
+  const before = runs.at(-1);
+  const seen =
+    !handoff && before?.agent.id === agentId && before.status === 'succeeded'
+      ? entries.findLastIndex((e) => e.type === 'answer' && e.id === before.id)
+      : -1;
   return createRun(
     ctx,
     {
@@ -875,8 +883,8 @@ function requestAnswer(ctx: Ctx, c: Chat, agentId: string, key: string, handoff?
       taskId: c.taskId,
       agent: { kind: 'agent', id: agentId },
       instructions: instructionsOf(
-        entriesOf(ctx, c, version),
-        teammatesOf(ctx, c).map((t) => t.text),
+        entries,
+        teammates,
         handoff,
         // Once somebody answered after it, it is part of the work like any other change.
         from === runs.at(-1) ? draftOf(from) : undefined,
@@ -894,7 +902,18 @@ function requestAnswer(ctx: Ctx, c: Chat, agentId: string, key: string, handoff?
       idempotencyKey: key,
       via: 'chat',
     },
-    { chatId: c.id, ...chooseModel(ctx, agentId, c.picks?.[agentId]) },
+    {
+      chatId: c.id,
+      ...chooseModel(ctx, agentId, c.picks?.[agentId]),
+      ...(seen >= 0
+        ? {
+            followUp: {
+              after: before!.id,
+              text: instructionsOf(entries.slice(seen + 1), teammates, undefined, undefined),
+            },
+          }
+        : {}),
+    },
   );
 }
 

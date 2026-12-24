@@ -28,6 +28,7 @@ import {
   type ExecuteResult,
   type Executor,
   ExecutorError,
+  buildNextPrompt,
   buildPrompt,
   buildWorkspacePrompt,
 } from './executor';
@@ -72,6 +73,8 @@ export interface WorkerOptions {
   idleMs?: number;
   /** While the server cannot be reached the wait doubles, up to this. */
   idleMaxMs?: number;
+  /** How long the server may hold a request for work. Default 25, and 0 with `idleMs`. */
+  waitSeconds?: number;
   signal?: AbortSignal;
   log?: (line: string) => void;
   /** Test hook: throw to simulate the worker dying at this point (no cleanup, no completion). */
@@ -95,6 +98,7 @@ export class SimulatedCrash extends Error {}
 
 const sleep = (ms: number, signal?: AbortSignal) =>
   new Promise<void>((resolve) => {
+    if (signal?.aborted) return resolve();
     // The listener goes with the timer: an idle worker sleeps thousands of times on one signal.
     const done = () => {
       clearTimeout(t);
@@ -137,6 +141,8 @@ const isLeaseLost = (e: unknown) =>
 export const isAuthorityRevoked = (e: unknown) =>
   e instanceof YcsApiError && (e.status === 401 || e.status === 403);
 
+/** A request for work that ended after this long was being held. */
+const HELD_MS = 5_000;
 const MODELS_EVERY_MS = 6 * 3_600_000;
 /** How much of the plan is used: often while that decides something, else now and then. */
 const USAGE_SOON_MS = 5 * 60_000;
@@ -160,6 +166,7 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
   const idleMin = o.idleMs ?? 1_500;
   const idleMax = o.idleMaxMs ?? 30_000;
   let idle = idleMin;
+  const waitSeconds = o.exitWhenIdle ? 0 : (o.waitSeconds ?? (o.idleMs === undefined ? 25 : 0));
   const codeOk = !!(await o.executor.locksCode?.());
   if (o.executor.locksCode && !codeOk) log(howToLock());
   // The models of this person's plan, so that they can choose. Nothing waits for the answer.
@@ -206,23 +213,31 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
     clearInterval(relist);
     clearTimeout(usageTimer);
     over.abort();
+    await o.executor.close?.();
   }
 
   async function work() {
     while (!o.signal?.aborted) {
       if (o.maxRuns !== undefined && stats.claimed >= o.maxRuns) break;
       let run: Run | null;
+      const asked = Date.now();
       if (draws === null && Date.now() - sawDraws > DRAWS_AGAIN_MS) void seeDraws();
       try {
-        ({ run } = await o.client.claimRun({
-          as,
-          workerId: o.workerId,
-          leaseSeconds,
-          can: ['files', ...(draws ? ['pictures'] : [])],
-        }));
+        ({ run } = await o.client.claimRun(
+          {
+            as,
+            workerId: o.workerId,
+            leaseSeconds,
+            can: ['files', ...(draws ? ['pictures'] : [])],
+            ...(waitSeconds ? { waitSeconds } : {}),
+          },
+          o.signal,
+        ));
         idle = idleMin;
       } catch (e) {
         if (!isTransient(e)) throw e;
+        // Something on the way ends requests that take long: that is no trouble with the server.
+        if (waitSeconds && Date.now() - asked > HELD_MS) continue;
         // A lost claim response is harmless: that lease expires and the run is reclaimed.
         log(`backend unavailable (${(e as Error).message}); waiting`);
         if (o.exitWhenIdle && o.maxRuns === undefined) break;
@@ -232,7 +247,8 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
       }
       if (!run) {
         if (o.exitWhenIdle) break;
-        await sleep(idleMin, o.signal);
+        // A server from before 1.16.0 answers at once.
+        await sleep(idleMin - (Date.now() - asked), o.signal);
         continue;
       }
       stats.claimed++;
@@ -372,8 +388,11 @@ async function processRun(
     return Object.keys(t).length ? { trace: t } : {};
   };
   const workRoot = o.workRoot ?? join(tmpdir(), 'ycs-runs');
-  const filesDir = join(workRoot, `${run.id}-files`);
-  const outDir = join(workRoot, `${run.id}-out`);
+  // A chat without a repository keeps its folders, because its program may stay for the next message.
+  const place =
+    run.chatId && (run.mode ?? 'task') === 'task' ? `${run.chatId}-${o.agentId}` : run.id;
+  const filesDir = join(workRoot, `${place}-files`);
+  const outDir = join(workRoot, `${place}-out`);
   let notKept: string[] = [];
   let over = false;
   /** What it made for the person, also when it was cut off. */
@@ -436,7 +455,10 @@ async function processRun(
     let files: ChatFiles | null = null;
     if (run.chatId && !output) files = await fetchChatFiles(o.client, run, filesDir);
     const pages = files?.addresses;
-    if (pages) mkdirSync(outDir, { recursive: true, mode: 0o700 });
+    if (pages) {
+      rmSync(outDir, { recursive: true, force: true });
+      mkdirSync(outDir, { recursive: true, mode: 0o700 });
+    }
     /** What the answer may use, when its files are in `dir`. */
     const beside = (
       dir: string,
@@ -461,13 +483,25 @@ async function processRun(
     if (output) {
       log(`${run.id}: provider output already checkpointed; replaying side effects only`);
     } else if (mode === 'task' || mode === 'plan') {
-      const workdir = join(workRoot, run.id);
+      const workdir = join(workRoot, place);
+      // What another version of the chat left there is not this one's.
+      if (run.chatId && !run.followUp && !checkpoint.providerSessionId)
+        rmSync(workdir, { recursive: true, force: true });
       mkdirSync(workdir, { recursive: true });
       await startTask(o, run, task.task);
       const rights = beside(workdir);
+      const prompt = (r: Run) => buildPrompt(r, task.task, files, rights.chat);
+      const warm = run.chatId &&
+        rights.chat && {
+          chatId: run.chatId,
+          ...(run.followUp ? { after: run.followUp.after } : {}),
+          prompt: buildNextPrompt(run, run.followUp?.text ?? ''),
+          context: prompt({ ...run, id: 'run_', instructions: '' }),
+        };
       const res = await execute({
         ...rights,
-        prompt: buildPrompt(run, task.task, files, rights.chat),
+        ...(warm ? { warm } : {}),
+        prompt: prompt(run),
         ...(checkpoint.providerSessionId ? { sessionId: checkpoint.providerSessionId } : {}),
         workdir,
         ...(mode === 'plan' ? { plan: true } : {}),

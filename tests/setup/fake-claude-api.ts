@@ -15,7 +15,8 @@ interface Block {
   is_error?: boolean;
 }
 
-export async function fakeClaudeApi(calls: ToolCall[]) {
+/** `goesOn`: more messages follow, and what was called for the ones before does not count. */
+export async function fakeClaudeApi(calls: ToolCall[], goesOn = false) {
   const seen = { tools: [] as string[], results: [] as Array<{ text: string; error: boolean }> };
   const server = createServer((req, res) => {
     let body = '';
@@ -47,7 +48,8 @@ export async function fakeClaudeApi(calls: ToolCall[]) {
           error: !!r.is_error,
         }));
       }
-      const n = results.length;
+      // Answered: the next request of the same message only ends it.
+      const n = goesOn ? 0 : results.length;
       const reply = { acknowledged: true, outcome: 'completed', summary: 'Done', reply: 'ok' };
       const call = answers ? (calls[n] ?? { name: 'StructuredOutput', input: reply }) : null;
       res.writeHead(200, { 'content-type': 'text/event-stream' });

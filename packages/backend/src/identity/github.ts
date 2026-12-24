@@ -6,6 +6,8 @@ import { createHash, sign } from 'node:crypto';
 import { z } from 'zod';
 import type { AppOptions } from '../app';
 
+export const GITHUB_WEB = 'https://github.com';
+const GITHUB_API = 'https://api.github.com';
 const TIMEOUT_MS = 10_000;
 const PER_PAGE = 100;
 
@@ -62,6 +64,24 @@ const challengeOf = (verifier: string) => createHash('sha256').update(verifier).
 const repoPath = (fullName: string) =>
   `/repos/${fullName.split('/').map(encodeURIComponent).join('/')}`;
 
+const Created = z.object({
+  id: z.number().int().positive(),
+  slug: z.string().min(1),
+  client_id: z.string().min(1),
+  /** In GitHub's example but not in its description, so it may be missing. */
+  client_secret: z.string().min(1).nullish(),
+  pem: z.string().min(1),
+});
+/** The App that was just made from our manifest. The code works once, for an hour. */
+export async function appFromManifest(code: string, apiUrl = GITHUB_API) {
+  const { body } = await ask(
+    `${apiUrl}/app-manifests/${encodeURIComponent(code)}/conversions`,
+    Created,
+    { body: {}, what: 'POST /app-manifests/…/conversions' }, // the code is a secret
+  );
+  return body;
+}
+
 export class Github {
   private readonly web: string;
   private readonly api: string;
@@ -71,8 +91,8 @@ export class Github {
     private readonly app: NonNullable<AppOptions['github']>,
     private readonly now: () => Date,
   ) {
-    this.web = app.webUrl ?? 'https://github.com';
-    this.api = app.apiUrl ?? 'https://api.github.com';
+    this.web = app.webUrl ?? GITHUB_WEB;
+    this.api = app.apiUrl ?? GITHUB_API;
   }
 
   /** Requests under way fail at once. */
@@ -281,40 +301,45 @@ export class Github {
     }
   }
 
-  private async request<T>(
-    url: string,
-    schema: z.ZodType<T>,
-    o: { token?: string; body?: object },
-  ): Promise<{ body: T; more: boolean }> {
-    const what = `${o.body ? 'POST' : 'GET'} ${new URL(url).pathname}`;
-    let res: Response;
-    let text: string;
-    try {
-      res = await fetch(url, {
-        method: o.body ? 'POST' : 'GET',
-        headers: {
-          Accept: url.startsWith(this.api) ? 'application/vnd.github+json' : 'application/json',
-          'User-Agent': 'agentycs',
-          'X-GitHub-Api-Version': '2026-03-10',
-          ...(o.token ? { Authorization: `Bearer ${o.token}` } : {}),
-          ...(o.body ? { 'Content-Type': 'application/json' } : {}),
-        },
-        ...(o.body ? { body: JSON.stringify(o.body) } : {}),
-        signal: AbortSignal.any([this.stopped.signal, AbortSignal.timeout(TIMEOUT_MS)]),
-      });
-      text = await res.text();
-    } catch {
-      throw new GithubError(null, `no answer to ${what}`);
-    }
-    if (!res.ok) throw new GithubError(res.status, `${res.status} for ${what}`);
-    try {
-      return {
-        body: schema.parse(JSON.parse(text)),
-        more: /rel="next"/.test(res.headers.get('link') ?? ''),
-      };
-    } catch {
-      // Not the parser's own message: it can quote the answer, and that may hold a token.
-      throw new GithubError(null, `unexpected answer to ${what}`);
-    }
+  private request<T>(url: string, schema: z.ZodType<T>, o: { token?: string; body?: object }) {
+    return ask(url, schema, { ...o, stopped: this.stopped.signal });
+  }
+}
+
+async function ask<T>(
+  url: string,
+  schema: z.ZodType<T>,
+  o: { token?: string; body?: object; stopped?: AbortSignal; what?: string },
+): Promise<{ body: T; more: boolean }> {
+  const what = o.what ?? `${o.body ? 'POST' : 'GET'} ${new URL(url).pathname}`;
+  let res: Response;
+  let text: string;
+  try {
+    res = await fetch(url, {
+      method: o.body ? 'POST' : 'GET',
+      headers: {
+        // Only the sign-in address, which is not part of the API, answers a form without it.
+        Accept: url.includes('/login/oauth/') ? 'application/json' : 'application/vnd.github+json',
+        'User-Agent': 'agentycs',
+        'X-GitHub-Api-Version': '2026-03-10',
+        ...(o.token ? { Authorization: `Bearer ${o.token}` } : {}),
+        ...(o.body ? { 'Content-Type': 'application/json' } : {}),
+      },
+      ...(o.body ? { body: JSON.stringify(o.body) } : {}),
+      signal: AbortSignal.any([...(o.stopped ? [o.stopped] : []), AbortSignal.timeout(TIMEOUT_MS)]),
+    });
+    text = await res.text();
+  } catch {
+    throw new GithubError(null, `no answer to ${what}`);
+  }
+  if (!res.ok) throw new GithubError(res.status, `${res.status} for ${what}`);
+  try {
+    return {
+      body: schema.parse(JSON.parse(text)),
+      more: /rel="next"/.test(res.headers.get('link') ?? ''),
+    };
+  } catch {
+    // Not the parser's own message: it can quote the answer, and that may hold a token.
+    throw new GithubError(null, `unexpected answer to ${what}`);
   }
 }

@@ -15,14 +15,17 @@ export type ExchangeCodeRequest = z.input<typeof ExchangeCodeRequest>;
 
 /** A dashboard credential for one organization. */
 export const SignInResponse = z.object({
-  /** Null when the person is in no organization yet; `reason` then says what to do. */
+  /**
+   * Null when the person is in no organization yet; `reason` then says what to do. Also null for a
+   * browser signed in by cookie (1.16.0): the cookie moved, and no script gets to see a key.
+   */
   token: z.string().nullable(),
   expiresAt: Timestamp.nullable(),
   developer: z.object({ id: DeveloperId, handle: z.string(), displayName: z.string() }),
   organizations: z.array(z.object({ workspace: Workspace, role: WorkspaceRole })),
   reason: z.string().optional(),
   /**
-   * Present exactly when `token` is null. A Bearer token for `listRepos` and `connectRepo` only,
+   * Present exactly when `reason` is. A Bearer token for `listRepos` and `connectRepo` only,
    * valid for 30 minutes or until an organization credential is issued from it.
    */
   setupToken: z.string().optional(),
@@ -58,6 +61,11 @@ export const GithubRepos = z.object({
   repos: z.array(GithubRepo),
   /** Where to install the GitHub App on more repositories. */
   installUrl: z.string(),
+  /**
+   * (1.16.0) Why `repos` is empty: the App is on no repository this person can see, or only on some
+   * that they cannot push to. As of the last sign-in.
+   */
+  missing: z.enum(['app', 'push']).optional(),
 });
 export type GithubRepos = z.infer<typeof GithubRepos>;
 
@@ -72,11 +80,15 @@ export const ConnectRepoResponse = z.object({
   role: WorkspaceRole,
   projectId: ProjectId,
   created: z.boolean(),
-  /** A dashboard credential for this organization. */
-  token: z.string(),
+  /** A dashboard credential for this organization. Null for a browser signed in by cookie (1.16.0). */
+  token: z.string().nullable(),
   expiresAt: Timestamp,
 });
 export type ConnectRepoResponse = z.infer<typeof ConnectRepoResponse>;
+
+/** (1.16.0) False: this credential did not come from GitHub and stays where it is. */
+export const StartSessionResponse = z.object({ cookie: z.boolean() });
+export type StartSessionResponse = z.infer<typeof StartSessionResponse>;
 
 /** An AI app a person approved. It acts as `agentId`. */
 export const Connection = z.object({
@@ -100,6 +112,9 @@ export type Connection = z.infer<typeof Connection>;
 export const CONNECT_ROUTES = {
   exchange: { method: 'POST', path: '/auth/github/exchange' },
   linkGithub: { method: 'POST', path: '/auth/github/link' },
+  /** (1.16.0) Trade the dashboard credential of a GitHub sign-in for a cookie, and sign out. */
+  startSession: { method: 'POST', path: '/auth/session' },
+  endSession: { method: 'DELETE', path: '/auth/session' },
   switchOrganization: { method: 'POST', path: '/auth/switch' },
   acknowledgeNotice: { method: 'POST', path: '/me/notice' },
   listRepos: { method: 'GET', path: '/github/repos' },

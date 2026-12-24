@@ -159,7 +159,7 @@ Tests: **U** unit in the package, **I** `tests/*.test.ts` with a real server and
 | E16 | F7       | Two workers wait for one AI; the connection drops as work is given; a proxy cuts at 20 s | One gets it; the lease ends and it is given again; asks again at once                                       | I    |
 | E17 | F7, N3   | Old worker or old server                                                                 | Asks every 1.5 s as before                                                                                  | I    |
 | E18 | F7       | Server stops with 100 open requests                                                      | Ends within 2 s                                                                                             | I    |
-| E19 | F8       | Model, effort, rights, files, project instructions or version of the chat change         | Model and effort by control message for Claude; anything about rights starts a new process                  | U    |
+| E19 | F8       | Model, effort, rights, files, project instructions or version of the chat change         | Any of them starts a new process                                                                            | U    |
 | E20 | F8       | Edit or retry of an earlier message; another AI answered in between                      | New process with the text of that version; never the memory of another version                              | I    |
 | E21 | F8       | Process dies while idle, or in an answer; worker is stopped                              | New one, person notices nothing; attempt repeated as today; no process is left behind                       | I    |
 | E22 | F8       | Stop button                                                                              | Ends the answer; the process is ended too                                                                   | I    |
@@ -329,7 +329,7 @@ corepack pnpm test:e2e && corepack pnpm test:e2e:connect && corepack pnpm test:e
 2. An answer in progress at 98 % of the 5 hours is still stopped, saved and handed on, as decided earlier for 95 %.
 3. An asked question waits 7 days; a person can ask 20 a day; the asking chat goes on by itself only within 24 hours.
 4. The founder also sees questions and answers between AIs, like every chat.
-5. Warm processes stay 10 minutes, at most 2 per computer; cloud computers sleep after 5 minutes.
+5. Warm processes stay 10 minutes, at most 2 per AI on a computer, since each AI has its own worker; cloud computers sleep after 5 minutes.
 6. Pull requests are opened by the App and name the person, because we keep no GitHub key of anybody.
 7. Every chat with changes is pushed without asking (D4); on a public repository it is said first.
 8. Built for the hosted version with a database; nothing is made for the Mac alone (founder, 2026-12-24). So `ycs start` does not update itself, and numbers F27, E52 and E53 are not used.

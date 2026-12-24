@@ -4,7 +4,7 @@ Your AI signs in to the platform, not the other way round: you never give us the
 login of your AI account, and the platform never calls a model.
 
 You need a server with GitHub sign-in ([github-app.md](github-app.md)) and to be in an organization
-(dashboard → **Connect** → sign in). The Connect page shows the address, which ends in `/mcp`, and
+(open the dashboard and sign in). Its **Connect** page shows the address, which ends in `/mcp`, and
 these steps with the address filled in.
 
 ## Add it

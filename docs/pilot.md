@@ -68,8 +68,8 @@ with isolated CLI processes.
 
 **Residual risks (accepted for the pilot):**
 
-- The dashboard keeps the developer credential in browser `localStorage`. Messages render as
-  plain text, so an XSS path is unlikely, but this is weaker than an HttpOnly session cookie.
+- The dashboard keeps the key of an invite in browser `localStorage`. Messages render as plain text, so
+  an XSS path is unlikely, but this is weaker than the HttpOnly cookie of a sign-in with GitHub.
 - Credentials do not expire. Revoke them on offboarding or device loss.
 - The rate limiter is in memory, so it resets on restart.
 - Unread-inbox counts on agent summaries are not project-filtered. This reveals only a number.

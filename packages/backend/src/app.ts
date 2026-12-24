@@ -122,6 +122,8 @@ import { EventBus } from './bus';
 import type { GithubAppConfig } from './config';
 import { type AppModule, type ModuleDeps, isAsync } from './module';
 import { identityModule } from './identity/routes';
+import { dashboardSession, principalOfSession } from './identity/session';
+import { type GithubSetup, setupModule, storedGithubApp } from './identity/setup';
 import { mcpModule } from './mcp-http';
 import { oauthModule } from './oauth/routes';
 import {
@@ -227,6 +229,11 @@ export interface AppOptions {
   dashboardUrl?: string;
   /** Where the OAuth signing keys are kept. Default: in memory, new on every start. */
   oauthKeysFile?: string;
+  /**
+   * (1.16.0) Lets whoever runs the server make the GitHub App on a page of this server. Needs
+   * `publicUrl` and auth; not used when `github` is given.
+   */
+  githubSetup?: GithubSetup;
 }
 
 type Query = Record<string, string>;
@@ -248,6 +255,8 @@ interface Route {
   raw?: boolean;
 }
 
+/** A held request looks again this often: limits end and leases expire without an event. */
+const CLAIM_AGAIN_MS = 5_000;
 const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 const MAX_BODY = 1_000_000;
 /** How much of a refused body is still read (and dropped), and for how long, before hanging up. */
@@ -309,7 +318,8 @@ export function createApp(opts: AppOptions) {
   };
   const publicUrl = () =>
     opts.publicUrl ?? `http://127.0.0.1:${(server.address() as AddressInfo | null)?.port ?? 0}`;
-  const connectOn = authRequired && !!opts.github;
+  // Sign-in with GitHub can also start while the server runs, when its App is made on the setup page.
+  let connectOn = false;
   const pid = (q: Query) => (q.project ? resolveProject(ctx, q.project).id : q.projectId);
 
   // --- system
@@ -816,7 +826,28 @@ export function createApp(opts: AppOptions) {
     201,
   );
   route('GET', '/runs', ({ query }) => listRuns(ctx, query));
-  route('POST', '/runs/claim', ({ body }) => {
+  /** Until a run is ready for this agent, or the time is over. False: nobody waits any more. */
+  const runFor = (agentId: string, ms: number, res: ServerResponse) =>
+    new Promise<boolean>((resolve) => {
+      const done = (there: boolean) => {
+        clearTimeout(timer);
+        unsub();
+        res.off('close', gone);
+        resolve(there);
+      };
+      const gone = () => done(false);
+      const timer = setTimeout(() => done(true), ms);
+      const unsub = bus.subscribe((e) => {
+        if (e.type !== 'run.updated' || !e.entityId) return;
+        const run = ctx.db.get<{ agent_id: string; status: string }>(
+          'SELECT agent_id, status FROM runs WHERE id = ?',
+          e.entityId,
+        );
+        if (run?.agent_id === agentId && run.status === 'queued') done(true);
+      });
+      res.once('close', gone);
+    });
+  const claimNow = (body: unknown) => {
     runsAllowed();
     const ended: string[] = [];
     let claimed = claimRun(ctx, body, ended);
@@ -844,6 +875,19 @@ export function createApp(opts: AppOptions) {
           console.warn(`[ycs] ${name}: ${(e as Error).message}`);
         }
     return claimed;
+  };
+  /** (1.16.0) The worker has a run the moment there is one, instead of asking again and again. */
+  route('POST', '/runs/claim', async ({ body, raw, res }) => {
+    const { as, waitSeconds = 0 } = ClaimRunRequest.parse(body);
+    const until = Date.now() + waitSeconds * 1000;
+    for (;;) {
+      const claimed = claimNow(body);
+      const left = until - Date.now();
+      if (claimed.run || left <= 0 || !res.once) return claimed;
+      if (!(await runFor(as.id, Math.min(left, CLAIM_AGAIN_MS), res))) return { run: null };
+      // Its credential may have been taken back meanwhile.
+      if (authRequired) authenticateRequest(raw);
+    }
   });
   route('GET', '/runs/:runId', ({ params }) => getRun(ctx, params.runId!));
   route(
@@ -1017,6 +1061,9 @@ export function createApp(opts: AppOptions) {
     let principal: Principal | undefined;
     if (authRequired) {
       principal = tickets.redeem(query.ticket);
+      const session =
+        query.ticket === undefined ? dashboardSession(ctx, req, opts.allowedOrigins) : null;
+      if (session) principal = principalOfSession(ctx, session);
       if (!principal)
         throw unauthorized('stream requires a fresh ticket from POST /v1/stream/ticket');
     }
@@ -1083,10 +1130,10 @@ export function createApp(opts: AppOptions) {
     return last || sock;
   };
   /** Does the request carry a currently valid credential? Never counts a failure. */
-  function validBearer(req: IncomingMessage): boolean {
+  function hasCredential(req: IncomingMessage): boolean {
     const m = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '');
-    if (!m) return false;
     try {
+      if (!m) return !!dashboardSession(ctx, req, opts.allowedOrigins);
       authenticate(db, m[1]!, ctx.now().toISOString());
       return true;
     } catch {
@@ -1094,6 +1141,8 @@ export function createApp(opts: AppOptions) {
     }
   }
   function authenticateRequest(req: IncomingMessage): Principal {
+    const session = dashboardSession(ctx, req, opts.allowedOrigins);
+    if (session) return principalOfSession(ctx, session);
     const m = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '');
     try {
       if (!m) throw unauthorized('missing bearer credential');
@@ -1184,6 +1233,8 @@ export function createApp(opts: AppOptions) {
       }
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
+      // For the cookie of somebody signed in with GitHub, and only for the dashboards named above.
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Last-Event-ID, Authorization');
     }
@@ -1199,7 +1250,7 @@ export function createApp(opts: AppOptions) {
       // failing (e.g. revoked) client must not lock everyone out. Credentials and invite codes
       // are too long to guess, so the limit only dampens noise; failing and anonymous requests
       // (invite acceptance included) stay limited, and nothing here resets the count.
-      if (authRequired && limiter.blocked(clientIp(req)) && !validBearer(req)) {
+      if (authRequired && limiter.blocked(clientIp(req)) && !hasCredential(req)) {
         throw new AppError(
           'rate_limited',
           'too many failed authentication attempts; retry later',
@@ -1238,10 +1289,10 @@ export function createApp(opts: AppOptions) {
   }
 
   const server = createServer((req, res) => void handle(req, res));
-  if (connectOn) {
+  const connect = (github: NonNullable<AppOptions['github']>) => {
     const deps: ModuleDeps = {
       ctx,
-      opts: { ...opts, github: opts.github! },
+      opts: { ...opts, github },
       route: (method, path, handler, o) => {
         if (o?.public) PUBLIC.add(`${method} ${path}`);
         route(method, path, handler as Handler, o?.status);
@@ -1254,6 +1305,28 @@ export function createApp(opts: AppOptions) {
       dispatch,
     };
     modules.push(identityModule(deps), oauthModule(deps), mcpModule(deps));
+    connectOn = true;
+  };
+  /** Where the GitHub App is made, with a code that works once. Null when there is nothing to do. */
+  let setupUrl: string | null = null;
+  if (authRequired) {
+    const setup = opts.githubSetup;
+    const github = opts.github ?? (setup && storedGithubApp(db, setup));
+    if (github) connect(github);
+    else if (setup && opts.publicUrl) {
+      const page = setupModule({
+        ctx,
+        setup,
+        publicUrl: opts.publicUrl,
+        dashboardUrl: opts.dashboardUrl ?? opts.allowedOrigins[0] ?? opts.publicUrl,
+        done(made) {
+          modules.splice(modules.indexOf(page), 1);
+          connect(made);
+        },
+      });
+      modules.push(page);
+      setupUrl = page.url;
+    }
   }
   let closed = false;
   // (1.9.2) One timer, set for the earliest objective deadline (never a polling loop): an
@@ -1311,5 +1384,5 @@ export function createApp(opts: AppOptions) {
       });
       server.closeAllConnections();
     });
-  return { server, ctx, bus, db, close, dispatch };
+  return { server, ctx, bus, db, close, dispatch, setupUrl };
 }

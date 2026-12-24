@@ -27,6 +27,7 @@ import { AnswerSoFar } from './live';
 import { codeEnv, codexLock, codexLockHolds } from './sandbox';
 import { readCodexModels, withDefault } from './models';
 import { isModelLimitText, readCodexUsage } from './usage';
+import { type LineProgram, WarmPrograms } from './warm';
 
 const MAC_APP_BINS = ['Codex', 'ChatGPT'].map(
   (app) => `/Applications/${app}.app/Contents/Resources/codex-cli/bin/codex`,
@@ -85,11 +86,29 @@ export function codexBin(explicit?: string): string {
 const webFlag = (chat: NonNullable<ExecuteInput['chat']>, lock?: string[] | null) =>
   `web_search="${lock && chat.pages === 'all' ? 'live' : 'cached'}"`;
 
+/** An app server that waits, with the chat it knows. */
+class KeptCodex {
+  constructor(
+    readonly program: LineProgram,
+    readonly sessionId: string,
+    readonly model: string | undefined,
+    readonly locked: boolean,
+  ) {}
+  get gone() {
+    return this.program.gone;
+  }
+  stop = () => this.program.stop();
+  busy = () => this.program.busy();
+}
+
 export class CodexExecExecutor implements Executor {
   readonly name = 'codex-exec';
   /** This installed version does not know the settings for thinking and effort. */
   private plain = false;
+  private waiting = new WarmPrograms<KeptCodex>();
   constructor(private opts: CodexExecutorOptions = {}) {}
+
+  close = () => this.waiting.close();
 
   /** Its own lock is tried before every answer, and its commands never run without one. */
   locksCode = () => Promise.resolve(true);
@@ -204,7 +223,20 @@ export class CodexExecExecutor implements Executor {
     const bin = codexBin(this.opts.bin);
     const code = input.chat?.code;
     const flags = code ? codexLock(code, input.chat!.root, bin) : null;
-    const lock = flags && (await codexLockHolds(bin, flags, code!)) ? flags : null;
+    const { warm } = input;
+    // Pictures and files of the message go with it either way.
+    const key = JSON.stringify([
+      flags,
+      input.workdir,
+      model,
+      input.chat,
+      this.opts.settings,
+      warm?.context,
+    ]);
+    const kept = warm ? await this.waiting.take(warm, key) : null;
+    // The one that waits was started under this lock, which was tried then.
+    const lock =
+      flags && (kept ? kept.locked : await codexLockHolds(bin, flags, code!)) ? flags : null;
     const stopWatching = this.watchUsage(input);
     const timeoutMs = this.opts.timeoutMs ?? 15 * 60_000;
     const did = (item: CodexItem) => {
@@ -239,6 +271,7 @@ export class CodexExecExecutor implements Executor {
     };
     try {
       const app = input.chat && !this.plain;
+      if (kept && !app) await kept.stop();
       const a =
         app &&
         (await answerFromCodexApp(bin, input, soFar, {
@@ -252,6 +285,25 @@ export class CodexExecExecutor implements Executor {
           model,
           timeoutMs,
           env: code ? codeEnv() : {},
+          ...(kept
+            ? {
+                program: {
+                  program: kept.program,
+                  sessionId: kept.sessionId,
+                  model: kept.model,
+                  prompt: warm!.prompt,
+                },
+              }
+            : {}),
+          ...(warm
+            ? {
+                keep: (program: LineProgram, id: string, used: string | undefined) => {
+                  const p = new KeptCodex(program, id, used, !!lock);
+                  void this.waiting.keep(warm.chatId, key, input.run.id, p);
+                  return true;
+                },
+              }
+            : {}),
           onItem: (item) => did({ ...item, type: EXEC_NAMES[item.type as string] ?? 'other' }),
         }));
       if (a) {

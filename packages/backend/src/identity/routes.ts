@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   type Developer,
   type LinkGithubResponse,
+  type StartSessionResponse,
   ExchangeCodeRequest,
   SwitchOrganizationRequest,
 } from '@ycs/protocol';
@@ -16,6 +17,7 @@ import {
   hashSecret,
   isKnownCredential,
   iso,
+  membershipsOf,
   unauthorized,
 } from '@ycs/storage';
 import { FailureLimiter } from '../auth-http';
@@ -35,14 +37,26 @@ import {
   switchOrganization,
   takeLoginSecret,
 } from './service';
-import { cookieOf, setCookie, startWebSession } from './session';
+import {
+  cookieOf,
+  dashboardSession,
+  endWebSession,
+  keepInCookie,
+  principalOfSession,
+  setCookie,
+  startWebSession,
+} from './session';
 
 const START = '/auth/github/start';
 const CALLBACK = '/auth/github/callback';
 /** Sign-ins one address may start in ten minutes. An office shares an address. */
 const MAX_STARTS = 100;
-/** Only the approval page of a connected AI app: anything else could send people elsewhere. */
-const RETURN_TO = /^\/connect(\/[A-Za-z0-9_-]+)+$/;
+/**
+ * The dashboard, which then uses the cookie (1.16.0), or the approval page of a connected AI app:
+ * anything else could send people elsewhere. Without it, a dashboard of before 1.16 gets a code.
+ */
+const DASHBOARD = '/';
+const RETURN_TO = /^\/(connect(\/[A-Za-z0-9_-]+)+)?$/;
 
 export function identityModule(deps: ModuleDeps): AppModule {
   const { ctx, opts, route, me, publicUrl, clientIp, limiter } = deps;
@@ -62,7 +76,7 @@ export function identityModule(deps: ModuleDeps): AppModule {
     sendPage(res, 400, {
       title: 'Please start again',
       text: 'This sign-in is not valid any more. It may be older than ten minutes, already used, or started in another browser.',
-      link: retry(null),
+      link: retry(DASHBOARD),
     });
   const redirect = (res: ServerResponse, to: string) => {
     privateHeaders(res);
@@ -77,7 +91,7 @@ export function identityModule(deps: ModuleDeps): AppModule {
       return sendPage(res, 429, {
         title: 'Too many sign-ins',
         text: 'Too many sign-ins were started from this network. Wait ten minutes and try again.',
-        link: retry(null),
+        link: retry(DASHBOARD),
       });
     starts.fail(ip);
     const asked = query.get('return');
@@ -155,7 +169,8 @@ export function identityModule(deps: ModuleDeps): AppModule {
         link: again,
       });
     }
-    startWebSession(ctx.db, res, developerId, ctx.now(), secure());
+    startWebSession(ctx, req, res, { developerId, secure: secure() });
+    if (begun.returnTo === DASHBOARD) return redirect(res, `${dashboard}/#signed-in`);
     if (begun.returnTo) return redirect(res, publicUrl() + begun.returnTo);
     // In the fragment, which browsers send to no server and so ends up in no log.
     redirect(res, `${dashboard}/connect#code=${newLoginSecret(ctx, 'exchange', { developerId })}`);
@@ -163,8 +178,16 @@ export function identityModule(deps: ModuleDeps): AppModule {
 
   // --- /v1
 
+  const sessionOf = (raw: IncomingMessage) => dashboardSession(ctx, raw, opts.allowedOrigins);
+
   /** The caller of a route that somebody without an organization may use too. */
   function callerOf(raw: IncomingMessage): Caller {
+    const session = sessionOf(raw);
+    if (session) {
+      const joined = membershipsOf(ctx.db, session.developerId).length > 0;
+      const principal = joined || session.credentialId ? principalOfSession(ctx, session) : null;
+      return { developerId: session.developerId, principal, setupToken: null };
+    }
     const token = /^Bearer (\S+)$/.exec(raw.headers.authorization ?? '')?.[1] ?? '';
     const setup = peekLoginSecret(ctx, 'setup', token);
     if (setup) return { developerId: setup.developerId, principal: null, setupToken: token };
@@ -199,8 +222,41 @@ export function identityModule(deps: ModuleDeps): AppModule {
     const permission = newLoginSecret(ctx, 'link', { developerId: p.developerId });
     return { url: `${publicUrl()}${START}?link=${permission}` };
   });
-  route('POST', '/auth/switch', ({ body }) =>
-    switchOrganization(ctx, me(), SwitchOrganizationRequest.parse(body).workspaceId),
+  route('POST', '/auth/switch', ({ body, raw }) =>
+    keepInCookie(
+      ctx,
+      sessionOf(raw),
+      switchOrganization(ctx, me(), SwitchOrganizationRequest.parse(body).workspaceId),
+    ),
+  );
+  // Only a sign-in with GitHub becomes a cookie: it ends after 12 hours and can be repeated. A key
+  // from an invite lasts until it is revoked, and the person may have no other way back in.
+  route('POST', '/auth/session', ({ raw, res }): StartSessionResponse => {
+    const p = me();
+    const own = ctx.db.get<{ source: string; expires_at: string | null }>(
+      'SELECT source, expires_at FROM credentials WHERE id = ?',
+      p.credentialId,
+    )!;
+    if (own.source !== 'github' || !own.expires_at) return { cookie: false };
+    if (!sessionOf(raw))
+      startWebSession(ctx, raw, res, {
+        developerId: p.developerId,
+        credentialId: p.credentialId,
+        expiresAt: own.expires_at,
+        secure: secure(),
+      });
+    return { cookie: true };
+  });
+  // Also for somebody without an organization, and for a session that has already ended.
+  route(
+    'DELETE',
+    '/auth/session',
+    ({ raw, res }) => {
+      sessionOf(raw); // refuses another site
+      endWebSession(ctx, raw, res, secure());
+      return { ok: true };
+    },
+    { public: true },
   );
   route('GET', '/github/repos', ({ raw }) => listRepos(ctx, github, callerOf(raw).developerId), {
     public: true,
@@ -209,11 +265,18 @@ export function identityModule(deps: ModuleDeps): AppModule {
     'POST',
     '/github/connect',
     ({ body, raw }) =>
-      connectRepo(ctx, github, () => callerOf(raw), body).catch((e: unknown) => {
-        if (!(e instanceof GithubError)) throw e;
-        console.warn(`[ycs] connecting a repository failed: ${e.message}`);
-        throw new AppError('internal_error', 'GitHub did not answer. Try again in a minute.', 502);
-      }),
+      connectRepo(ctx, github, () => callerOf(raw), body).then(
+        (connected) => keepInCookie(ctx, sessionOf(raw), connected),
+        (e: unknown) => {
+          if (!(e instanceof GithubError)) throw e;
+          console.warn(`[ycs] connecting a repository failed: ${e.message}`);
+          throw new AppError(
+            'internal_error',
+            'GitHub did not answer. Try again in a minute.',
+            502,
+          );
+        },
+      ),
     { public: true },
   );
 

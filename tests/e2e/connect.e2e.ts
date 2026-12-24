@@ -1,5 +1,5 @@
 /**
- * What people see when they sign in, connect a repository and connect an AI, in real Chrome against
+ * What people see when they set up a server, sign in, connect a repository and connect an AI, in real Chrome against
  * an ISOLATED backend (temporary database, random port) and a fake GitHub. Narrow and wide, light
  * and dark, by keyboard, and with the clipboard blocked. The dashboard must already run (default
  * http://127.0.0.1:3317); the live backend and its data are not touched, and nothing leaves this
@@ -14,20 +14,31 @@ import { join } from 'node:path';
 import { type BrowserContext, type Page, chromium } from 'playwright-core';
 import { createApp } from '../../packages/backend/src/app';
 import { startFakeGithub } from '../../packages/backend/test/fake-github';
+import { issueCredential } from '../../packages/storage/src/index';
 
 const base = process.env.YCS_DASHBOARD_URL ?? 'http://127.0.0.1:3317';
 const shots = process.env.YCS_E2E_SHOTS;
 if (shots) mkdirSync(shots, { recursive: true });
 const dir = mkdtempSync(join(tmpdir(), 'ycs-e2e-connect-'));
 const gh = await startFakeGithub();
+const port = await new Promise<number>((resolve) => {
+  const probe = createServer().listen(0, '127.0.0.1', () => {
+    const { port } = probe.address() as AddressInfo;
+    probe.close(() => resolve(port));
+  });
+});
+const origin = `http://127.0.0.1:${port}`;
 const app = createApp({
   dbPath: join(dir, 'e2e.sqlite'),
   dataMode: 'live',
   allowedOrigins: [base, base.replace('127.0.0.1', 'localhost')],
-  ...gh.options(base),
+  auth: 'required',
+  dashboardUrl: base,
+  publicUrl: origin,
+  // As on a new server: there is no GitHub App yet.
+  githubSetup: gh.setup(join(dir, 'github-app.json')),
 });
-await new Promise<void>((r) => app.server.listen(0, '127.0.0.1', r));
-const origin = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
+await new Promise<void>((r) => app.server.listen(port, '127.0.0.1', r));
 
 /** The AI app on the person's computer, which waits for the browser to come back. */
 let returned: URL | undefined;
@@ -102,6 +113,17 @@ const signIn = async (page: Page) => {
   await page.goto(`${base}/connect`);
   await page.getByRole('button', { name: 'Continue with GitHub' }).click();
 };
+const newChat = (page: Page) =>
+  page.getByRole('heading', { name: 'What are we building?' }).waitFor();
+const until = async (ok: () => boolean | Promise<boolean>) => {
+  for (let i = 0; i < 100; i++) {
+    if (await ok()) return;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error('it did not happen within 10 seconds');
+};
+const idOf = (handle: string) =>
+  app.db.get<{ id: string }>('SELECT id FROM developers WHERE handle = ?', handle)!.id;
 /** Tab until the control with this name has the focus. */
 const tabTo = async (page: Page, name: string) => {
   for (let i = 0; i < 40; i++) {
@@ -124,31 +146,46 @@ const approveIn = async (context: BrowserContext, name: string) => {
 };
 
 try {
-  gh.repo('acme/website-with-quite-a-long-name-for-a-narrow-phone', {
-    fay: 'admin',
-    ann: 'push',
-  });
+  gh.repo(
+    'acme/website-with-quite-a-long-name-for-a-narrow-phone',
+    { fay: 'admin', ann: 'push' },
+    { installed: false },
+  );
 
-  // The founder, on a phone in dark mode.
+  // Whoever runs the server, on a phone in dark mode: one address, one button, and GitHub does the rest.
   const fay = await person('fay', { width: 360, dark: true });
-  await fay.page.goto(`${base}/connect`);
-  await fay.page.getByRole('button', { name: 'Continue with GitHub' }).waitFor();
-  await fay.page.getByText('The founder can see everything people and their AIs do here').waitFor();
-  check(true, 'people are told who can see their work before they sign in');
-  await look(fay.page, 'signed-out-360-dark');
-  await signIn(fay.page);
+  await fay.page.goto(app.setupUrl!);
+  await fay.page.getByRole('button', { name: 'Create GitHub App' }).waitFor();
+  check(!fay.page.url().includes('code='), 'F9: the one-time code is taken out of the address bar');
+  await look(fay.page, 'setup-360-dark');
+  const late = await person('eve', { width: 1280, dark: false });
+  await late.page.goto(app.setupUrl!);
+  await late.page.getByRole('heading', { name: 'Please start again' }).waitFor();
+  await look(late.page, 'setup-refused-1280-light');
+  check(true, 'E24: the address works in one browser only');
+  await late.context.close();
+  fay.use();
+  await fay.page.getByRole('button', { name: 'Create GitHub App' }).click();
+  await fay.page.getByRole('link', { name: 'Create the app' }).click();
+  await fay.page.getByRole('link', { name: 'Install' }).click();
+  // Made, installed, signed in: what is left is the first repository.
   await fay.page.getByRole('heading', { name: 'Connect a repository' }).waitFor();
-  check(!fay.page.url().includes('code='), 'the sign-in code is taken out of the address bar');
-  await look(fay.page, 'no-organization-360-dark');
-  await fay.page.getByRole('button', { name: /^Connect acme/ }).click();
+  check(true, 'F9: one button here leads through GitHub to the first repository');
   await fay.page.getByText('You can see everything people and their AIs do here').waitFor();
   await look(fay.page, 'connect-repository-360-dark');
-  await fay.page.getByRole('button', { name: 'Yes, connect' }).click();
-  await fay.page.getByRole('heading', { name: 'Your AIs' }).waitFor();
+  await fay.page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await newChat(fay.page);
+  check(true, 'F11: the founder lands in a new chat');
   check(
     (await fay.page.getByRole('region', { name: 'Who can see your work' }).count()) === 0,
     'a founder gets no notice about founders',
   );
+  const readable = await fay.page.evaluate(() =>
+    JSON.stringify([{ ...localStorage }, { ...sessionStorage }, document.cookie]),
+  );
+  check(!/ycs_[has]_|ycs_session/.test(readable), 'F10: no script can read a key');
+  await fay.page.goto(`${base}/connect`);
+  await fay.page.getByRole('heading', { name: 'Your AIs' }).waitFor();
   await look(fay.page, 'signed-in-360-dark');
   await fay.page.getByRole('button', { name: 'Connect Another app' }).click();
   await fay.page.getByRole('button', { name: 'Copy', exact: true }).click();
@@ -158,7 +195,23 @@ try {
 
   // A member, on a wide screen.
   const ann = await person('ann', { width: 1280, dark: false });
+  await ann.page.goto(`${base}/tasks`);
+  await ann.page.getByRole('button', { name: 'Continue with GitHub' }).waitFor();
+  await ann.page.getByText('The founder can see everything people and their AIs do here').waitFor();
+  check(true, 'people are told who can see their work before they sign in');
+  check((await ann.page.getByRole('button').count()) === 1, 'F10: one page, one button');
+  await look(ann.page, 'signed-out-1280-light');
   await signIn(ann.page);
+  await newChat(ann.page);
+  await ann.page.locator('aside [role=status]', { hasText: 'Live' }).waitFor({ state: 'attached' });
+  check(true, 'live events arrive with the cookie');
+  await ann.page
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles({ name: 'plan.txt', mimeType: 'text/plain', buffer: Buffer.from('a plan') });
+  await ann.page.getByText('plan.txt').waitFor();
+  await until(() => !!app.db.get("SELECT 1 AS x FROM files WHERE name = 'plan.txt'"));
+  check(true, 'a file can be added with the cookie');
   const notice = ann.page.getByRole('region', { name: 'Who can see your work' });
   await notice.waitFor();
   check((await notice.innerText()).includes('fay'), 'E35: the notice names the founder');
@@ -167,7 +220,7 @@ try {
   await look(ann.page, 'member-notice-1280-light');
   await notice.getByRole('button', { name: 'Got it' }).click();
   await notice.waitFor({ state: 'detached' });
-  await ann.page.reload();
+  await ann.page.goto(`${base}/connect`);
   await ann.page.getByRole('heading', { name: 'Your AIs' }).waitFor();
   check((await notice.count()) === 0, 'E35: once acknowledged the notice stays away');
   for (const name of ['Claude Code', 'Codex', 'Cursor', 'Gemini', 'Another app']) {
@@ -265,14 +318,112 @@ try {
   await org.waitFor();
   check((await now()) === other, 'switching organizations works');
 
-  // A sign-in link from somebody else does nothing.
-  const stranger = await person('eve', { width: 1280, dark: false });
-  await stranger.page.goto(`${base}/connect#code=${randomBytes(32).toString('base64url')}`);
-  await stranger.page.getByText('This sign-in was not started in this tab').waitFor();
-  check(true, 'a sign-in code that this tab did not ask for is refused');
-  await signIn(stranger.page);
-  await stranger.page.getByText('Ask your team for push access').waitFor();
-  check(true, 'someone without any repository is told what to do');
+  // What is missing, one step at a time.
+  const eve = await person('eve', { width: 360, dark: false });
+  const step = async (text: string, button: string, shot: string) => {
+    await eve.page.getByText(text).waitFor();
+    check((await eve.page.getByRole('button').count()) === 1, `E29: "${button}" is the one step`);
+    await look(eve.page, shot);
+    return eve.page.getByRole('button', { name: button });
+  };
+  await signIn(eve.page);
+  const install = await step('only the repositories you pick', 'Continue on GitHub', 'step-app');
+  const tool = gh.repo('zed/a-tool-that-eve-may-only-read', { eve: 'pull', zed: 'admin' });
+  await install.click();
+  await eve.page.getByRole('link', { name: 'Install' }).click();
+  const again = await step('You need push access', 'Check again', 'step-push');
+  gh.allow(tool, 'eve', 'push');
+  await again.click();
+  const ask = await step('Ask an admin of zed/a-tool', 'Check again', 'step-admin');
+  const zed = await person('zed', { width: 1280, dark: true });
+  gh.repo('zed/second', { zed: 'admin' });
+  await zed.page.goto(base);
+  await zed.page.getByRole('button', { name: 'Continue with GitHub' }).waitFor();
+  await look(zed.page, 'signed-out-1280-dark');
+  await signIn(zed.page);
+  await zed.page
+    .getByLabel('Repository')
+    .selectOption({ label: 'zed/a-tool-that-eve-may-only-read' });
+  await look(zed.page, 'choose-repository-1280-dark');
+  await zed.page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await newChat(zed.page);
+  eve.use();
+  await ask.click();
+  await newChat(eve.page);
+  check(true, 'E29: once the repository is connected she is in');
+
+  // The session ends while she writes, on another page than the one she comes back to.
+  await eve.page.getByLabel('Describe a task').fill('A long thought that must not get lost');
+  await eve.page.getByRole('button', { name: 'Menu' }).click();
+  await eve.page.getByRole('link', { name: 'Settings' }).click();
+  await eve.page.getByRole('button', { name: 'Sign out: eve' }).waitFor();
+  app.db.run(
+    "UPDATE credentials SET revoked_at = '2020-01-01' WHERE developer_id = ?",
+    idOf('eve'),
+  );
+  const back = eve.page.getByRole('button', { name: 'Sign in again' });
+  await back.waitFor({ timeout: 45_000 });
+  await look(eve.page, 'session-ended-360-light');
+  await back.click();
+  await eve.page.getByRole('button', { name: 'Sign out: eve' }).waitFor();
+  check(eve.page.url() === `${base}/settings`, 'E28: signing in again leads back to the same page');
+  await look(eve.page, 'settings-360-light');
+  await eve.page.getByRole('link', { name: 'New chat' }).click();
+  await newChat(eve.page);
+  const box = eve.page.getByLabel('Describe a task');
+  await until(async () => (await box.inputValue()) !== '');
+  check((await box.inputValue()).startsWith('A long thought'), 'E28: the draft is still there');
+
+  // Signing out ends it on the server, not only here.
+  const cookies = await eve.context.cookies(origin);
+  await eve.page.goto(`${base}/settings`);
+  await eve.page.getByRole('button', { name: 'Sign out: eve' }).click();
+  await eve.page.getByRole('button', { name: 'Continue with GitHub' }).waitFor();
+  const stolen = await fetch(`${origin}/v1/me`, {
+    headers: { Origin: base, Cookie: cookies.map((c) => `${c.name}=${c.value}`).join('; ') },
+  });
+  check(stolen.status === 401, 'E26: a cookie taken before signing out is worth nothing');
+  check(
+    await eve.page.evaluate(() => !Object.keys(sessionStorage).some((k) => k.includes('draft'))),
+    'nothing she wrote stays in the browser',
+  );
+
+  // Browsers that hold a key from before.
+  const workspaceId = app.db.get<{ id: string }>(
+    "SELECT id FROM workspaces WHERE slug = 'zed'",
+  )!.id;
+  for (const source of ['github', 'issued'] as const) {
+    const old = await person('zed', { width: 1280, dark: false });
+    const { token } = issueCredential(app.db, {
+      kind: 'human',
+      workspaceId,
+      developerId: idOf('zed'),
+      label: 'before',
+      nowIso: new Date().toISOString(),
+      expiresAt: source === 'github' ? new Date(Date.now() + 3_600_000).toISOString() : null,
+      source,
+    });
+    await old.page.goto(`${base}/icon.svg`);
+    await old.page.evaluate((c) => localStorage.setItem('ycs.connection', JSON.stringify(c)), {
+      apiUrl: `${origin}/v1`,
+      token,
+    });
+    const traded = old.page.waitForResponse((r) => r.url().endsWith('/v1/auth/session'));
+    await old.page.goto(base);
+    await traded;
+    const kept = () =>
+      old.page.evaluate(() => localStorage.getItem('ycs.connection')!.includes('token'));
+    if (source === 'github') await until(async () => !(await kept()));
+    await old.page.reload();
+    await newChat(old.page);
+    check(
+      (await kept()) === (source === 'issued'),
+      source === 'github'
+        ? 'E27: the key of an earlier sign-in is traded for a cookie'
+        : 'E27: the key of an invite stays and works',
+    );
+    await old.context.close();
+  }
 
   // GitHub could not be asked for more than a day.
   ann.use();
