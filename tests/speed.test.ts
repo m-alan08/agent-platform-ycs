@@ -96,6 +96,38 @@ describe('the programs that wait', () => {
     await w.keep('f', '', '1', f);
     expect([e.gone, f.gone]).toEqual([true, true]);
   });
+
+  it('are waited for while it is looked at whether they are done', async () => {
+    const w = new WarmPrograms<ReturnType<typeof program>>();
+    /** Its check for code that still runs takes until `checked`. */
+    const slow = (busy = false) => {
+      let checked!: () => void;
+      const p = { ...program(), checked: () => checked() };
+      p.stop = () => ((p.gone = true), Promise.resolve());
+      p.busy = () => new Promise((r) => (checked = () => r(busy)));
+      return p;
+    };
+    // The next message comes before the program is put aside: it gets that one, not a second.
+    const a = slow();
+    void w.keep('c', 'k', 'run_1', a);
+    const next = w.take(warm('c', 'run_1'), 'k');
+    a.checked();
+    expect(await next).toBe(a);
+    // Under other rules it ends, and does not lie around for ever in place of the new one.
+    const b = slow();
+    void w.keep('c', 'k', 'run_2', b);
+    const other = w.take(warm('c', 'run_2'), 'other');
+    b.checked();
+    expect(await other).toBeNull();
+    expect(b.gone).toBe(true);
+    // The worker ends meanwhile, and so do they.
+    const c = slow();
+    void w.keep('c', 'k', 'run_3', c);
+    const closed = w.close();
+    c.checked();
+    await closed;
+    expect(c.gone).toBe(true);
+  });
 });
 
 /** Says in each answer which process it is and what it was asked. */
@@ -160,7 +192,6 @@ const chatWith = (executor: Executor) => {
       ...input,
     });
     const [pid, text] = r.output.reply!.split(' ');
-    await new Promise((done) => setTimeout(done, 150)); // it is kept after the answer
     return { pid: Number(pid), text, models };
   };
 };
