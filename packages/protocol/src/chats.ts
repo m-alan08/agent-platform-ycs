@@ -19,6 +19,7 @@ import {
 import { AgentProvider, ConnectedApp, ConnectionState } from './entities';
 import { ChatFile, FileId, MAX_CHAT_TEXT, MAX_FILES_PER_MESSAGE } from './files';
 import { Remembered } from './person';
+import { AgentQuestion, QuestionId } from './questions';
 import { AiModel, EffortLevel, ModelId } from './models';
 import { PushProblem } from './runtime';
 import { AgentUsage } from './team';
@@ -174,6 +175,19 @@ export const ChatEntry = z.discriminatedUnion('type', [
     text: z.string(),
     /** (1.15.0) What it passed on. */
     files: z.array(ChatFile).optional(),
+    at: Timestamp,
+  }),
+  /** One AI asks another. It stands in both chats, and its state changes in both. */
+  AgentQuestion.extend({ type: z.literal('question') }),
+  z.object({
+    /** The answer to a question, in both chats. */
+    type: z.literal('reply'),
+    id: QuestionId,
+    /** This chat asked. Else its own AI gave the answer. */
+    received: z.boolean(),
+    agentName: z.string(),
+    owner: z.object({ id: DeveloperId, name: z.string() }),
+    text: z.string(),
     at: Timestamp,
   }),
 ]);

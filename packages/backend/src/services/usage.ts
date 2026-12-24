@@ -221,11 +221,16 @@ const mayUse = (ctx: Ctx, p: Principal | undefined, projectId: string) =>
     p.developerId,
   );
 
-/** A running objective assigns, retries and resumes its own tasks: those stay where they are. */
+/**
+ * A running objective assigns, retries and resumes its own tasks: those stay where they are. So do
+ * answers to teammates' questions (see questions.ts).
+ */
 function tasksInHand(ctx: Ctx, agentId: string, p: Principal | undefined): Task[] {
   return docs<Task>(
     ctx.db.all(
-      `SELECT doc FROM tasks WHERE assignee = ? AND state IN ${IN_HAND} ORDER BY updated_at DESC`,
+      `SELECT doc FROM tasks WHERE assignee = ? AND state IN ${IN_HAND}
+         AND NOT EXISTS (SELECT 1 FROM agent_questions q WHERE q.task_id = tasks.id)
+       ORDER BY updated_at DESC`,
       `agent:${agentId}`,
     ),
   ).filter((t) => {

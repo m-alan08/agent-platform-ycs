@@ -336,7 +336,8 @@ const isOwner = (r: Pick<Run, 'ownerId'>, as: { kind: string; id: string }) =>
 export function createRun(
   ctx: Ctx,
   input: unknown,
-  chat?: { chatId: string; model?: string; effort?: string; followUp?: Run['followUp'] },
+  chat?: Pick<Run, 'model' | 'effort' | 'followUp'> &
+    ({ chatId: string } | Pick<Run, 'question' | 'workspace'>),
 ): Run {
   const req = CreateRunRequest.parse(input);
   return ctx.db.tx(() => {
@@ -775,6 +776,8 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
         ended.push(done.id);
         continue;
       }
+      // An older worker would answer a teammate's question with all the rights of its person.
+      if (r.question && !req.can?.includes('questions')) continue;
       // (1.15.0) An older worker would answer as if there were no files.
       if (
         r.chatId &&

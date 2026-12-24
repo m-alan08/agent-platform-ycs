@@ -25,6 +25,8 @@ export const PersonMemory = z.object({
   instructions: z.string(),
   /** Off: nothing is added by an AI, and none is given it. */
   on: z.boolean(),
+  /** Teammates' AIs may ask theirs. Off: none is offered to them. Absent: the server is older. */
+  questions: z.boolean().optional(),
   /** Newest first. */
   items: z.array(
     Remembered.extend({
@@ -40,6 +42,7 @@ export const UpdatePersonMemoryRequest = z.object({
   as: ActorRef,
   instructions: z.string().trim().max(MAX_PERSON_INSTRUCTIONS).optional(),
   on: z.boolean().optional(),
+  questions: z.boolean().optional(),
 });
 export type UpdatePersonMemoryRequest = z.input<typeof UpdatePersonMemoryRequest>;
 

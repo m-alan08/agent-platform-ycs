@@ -85,18 +85,18 @@ async function world(o: { private?: boolean } = {}) {
   const as = { kind: 'human' as const, id: developer.id };
 
   /** A computer with its own clone, and one AI on it. */
-  const computer = async (name: string) => {
+  const computer = async (name: string, by = { me, developer, token: token! }) => {
     const clone = join(dir, name);
     execFileSync('git', ['clone', '-q', repo.dir!, clone], { stdio: 'ignore' });
     who(clone);
     // As a clone of the real one has it.
     g(clone, 'remote', 'set-url', 'origin', 'https://github.com/acme/shop.git');
-    const r = await me.register({
+    const r = await by.me.register({
       agent: {
         ...{ agentKey: name, provider: 'other', displayName: name, origin: 'test_client' },
         capabilities: ['managed_runs'],
       },
-      developer: { handle: developer.handle, displayName: developer.displayName },
+      developer: { handle: by.developer.handle, displayName: by.developer.displayName },
       session: { project: project.id, repository: 'shop', providerSessionRef: name },
     } as Parameters<typeof me.register>[0]);
     const work = async (steps: Step[] = [], more: object = {}) => {
@@ -106,7 +106,7 @@ async function world(o: { private?: boolean } = {}) {
         await allowRepository('shop', clone, { baseBranch: 'main', tests: {} });
       const ex = new SimulatedExecutor(steps);
       await runWorker({
-        client: new YcsClient({ baseUrl: s.url, token: r.credential?.token ?? token! }),
+        client: new YcsClient({ baseUrl: s.url, token: r.credential?.token ?? by.token }),
         agentId: r.agent.id,
         workerId: name,
         executor: ex,
@@ -137,7 +137,7 @@ async function world(o: { private?: boolean } = {}) {
     g(seed, 'push', '-q', repo.dir!, `HEAD:refs/heads/${ref}`);
     g(seed, 'checkout', '-q', 'main');
   };
-  return { repo, me, as, computer, start, branch, files, others };
+  return { project: project.id, repo, me, as, computer, start, branch, files, others };
 }
 const answers = (entries: ChatEntry[]) => entries.filter((e) => e.type === 'answer');
 const hook = (repo: FakeRepo, name: string, script: string) =>
@@ -191,6 +191,36 @@ describe('a chat’s branch', () => {
     expect(x.files(b.name)).toEqual(['a.txt', 'b.txt', 'c.txt', 'd.txt']);
   });
 
+  it('is what an AI on another computer reads to answer a teammate', async () => {
+    const w = await world();
+    const mac = await w.computer('mac');
+    const cloud = await w.computer('cloud');
+    const his = await w.start('Move the port', mac.id);
+    await mac.work([write('port.txt', '81\n')]);
+    gh.allow(w.repo, 'maya', 'push');
+    const hers = await signIn(s.url.replace(/\/v1$/, ''), 'maya');
+    const maya = new YcsClient({ baseUrl: s.url, token: hers.token! });
+    const developer = (await maya.me()).developer!;
+    const bot = await w.computer('bot', { me: maya, developer, token: hers.token! });
+    await maya.startChat({
+      as: { kind: 'human', id: developer.id },
+      project: w.project,
+      text: 'Set up the proxy',
+      repository: 'shop',
+      agentId: bot.id,
+    });
+    await bot.work([
+      { ok: { reply: 'I wait.', questions: [{ chatId: his.chat.id, text: 'Which port?' }] } },
+    ]);
+    const [q] = await w.me.questions(`human:${w.as.id}`);
+    clock += 120_000; // the Mac is off
+    await cloud.work([]);
+    await w.me.allowQuestion(q!.id, { as: w.as });
+    const ex = await cloud.work([{ ok: { reply: '81.' } }]);
+    expect(ex.calls[0]?.prompt).toContain('Which port?');
+    expect(ex.calls[0]?.prompt).not.toContain('not on this computer');
+    expect(g(cloud.clone, 'log', '--branches', '--format=%h', '--', 'port.txt')).not.toBe('');
+  });
   it('E36: that is gone: the other computer begins again, and says so', async () => {
     const x = await world();
     const mac = await x.computer('mac');

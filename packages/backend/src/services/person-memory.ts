@@ -42,12 +42,16 @@ interface Row {
 }
 
 const settingsOf = (ctx: Ctx, personId: string) => {
-  const r = ctx.db.get<{ instructions: string; memory_on: number }>(
-    'SELECT instructions, memory_on FROM person_settings WHERE workspace_id = ? AND developer_id = ?',
+  const r = ctx.db.get<{ instructions: string; memory_on: number; questions_on: number }>(
+    'SELECT instructions, memory_on, questions_on FROM person_settings WHERE workspace_id = ? AND developer_id = ?',
     here(),
     personId,
   );
-  return { instructions: r?.instructions ?? '', on: r?.memory_on !== 0 };
+  return {
+    instructions: r?.instructions ?? '',
+    on: r?.memory_on !== 0,
+    questions: r?.questions_on !== 0,
+  };
 };
 
 const itemsOf = (ctx: Ctx, personId: string) =>
@@ -98,13 +102,16 @@ export function updatePersonMemory(ctx: Ctx, personId: string, input: unknown): 
   return ctx.db.tx(() => {
     const now = settingsOf(ctx, personId);
     ctx.db.run(
-      `INSERT INTO person_settings (workspace_id, developer_id, instructions, memory_on) VALUES (?, ?, ?, ?)
+      `INSERT INTO person_settings (workspace_id, developer_id, instructions, memory_on, questions_on)
+       VALUES (?, ?, ?, ?, ?)
        ON CONFLICT(workspace_id, developer_id)
-       DO UPDATE SET instructions = excluded.instructions, memory_on = excluded.memory_on`,
+       DO UPDATE SET instructions = excluded.instructions, memory_on = excluded.memory_on,
+         questions_on = excluded.questions_on`,
       here(),
       personId,
       req.instructions ?? now.instructions,
       (req.on ?? now.on) ? 1 : 0,
+      (req.questions ?? now.questions) ? 1 : 0,
     );
     return personMemory(ctx, personId);
   });
