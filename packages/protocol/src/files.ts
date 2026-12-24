@@ -116,7 +116,12 @@ export function detectFile(b: Uint8Array): { kind: FileKind; type: string } | nu
   // Excel saves some text files as UTF-16, which is full of zeros but starts with a mark.
   if (starts(b, 0xff, 0xfe) || starts(b, 0xfe, 0xff)) return text;
   // Text has no control characters but tab, line feed, form feed, carriage return and escape.
-  return b.some((x) => x < 9 || (x > 13 && x < 32 && x !== 27)) ? null : text;
+  // A plain loop: `some` takes ten times as long, and a server does nothing else meanwhile.
+  for (let i = 0; i < b.length; i++) {
+    const x = b[i]!;
+    if (x < 32 && (x < 9 || (x > 13 && x !== 27))) return null;
+  }
+  return text;
 }
 
 /** One name, no folders, nothing invisible, not too long; the ending stays. */

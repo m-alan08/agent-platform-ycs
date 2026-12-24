@@ -111,6 +111,18 @@ describe('one person in two organizations', () => {
     expect(peek.status).toBe(403);
   });
 
+  it('has a memory of its own in each, for that one’s owner', async () => {
+    const w = await world();
+    const as = { kind: 'human', id: w.annId };
+    const path = `/people/${w.annId}/memory`;
+    await w.annA('POST', path, { as, text: 'Likes tea' });
+    await w.annG('PATCH', path, { as, instructions: 'Be formal' });
+    expect(text((await w.fay('GET', path)).data)).toContain('Likes tea');
+    expect(text((await w.fay('GET', path)).data)).not.toContain('Be formal');
+    expect(text((await w.gus('GET', path)).data)).toContain('Be formal');
+    expect(text((await w.gus('GET', path)).data)).not.toContain('Likes tea');
+  });
+
   it('does not let an agent, a message or a key cross over', async () => {
     const w = await world();
     const send = await w.botA.call('POST', '/messages', {
