@@ -110,7 +110,7 @@ const sleep = (ms: number, signal?: AbortSignal) =>
       signal?.removeEventListener('abort', done);
       resolve();
     };
-    const t = setTimeout(done, ms);
+    const t = setTimeout(done, Math.max(0, ms));
     signal?.addEventListener('abort', done);
   });
 
