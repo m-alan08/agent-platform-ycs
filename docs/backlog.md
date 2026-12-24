@@ -11,7 +11,7 @@ Owner: core (Claude Code) unless marked. Updated 2026-12-13 05:55 UTC.
 - [ ] More AIs that answer: Grok and Cursor. With the logins
 - [ ] Try real Claude Code and Codex. Needs a person's computer and their go-ahead
 - [ ] "Create PR", and going on from another computer. Needs pushing to GitHub, so the GitHub App and hosting
-- [ ] Answers word by word
+- [x] Models, thinking, and answers while they are written (1.14.0). Codex gives its answer whole
 
 ## Now: pilot readiness
 

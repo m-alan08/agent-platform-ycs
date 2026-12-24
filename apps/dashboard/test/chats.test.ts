@@ -1,7 +1,14 @@
-import type { AgentUsage, ChatEntry } from '@ycs/protocol';
+import type { AgentUsage, Chat, ChatAi, ChatEntry } from '@ycs/protocol';
 import { describe, expect, it } from 'vitest';
-import { blocksOf } from '../src/lib/blocks';
-import { newTeammates, stateLine, usageNote } from '../src/lib/chats';
+import {
+  newTeammates,
+  pickName,
+  pickOf,
+  seconds,
+  stateLine,
+  usageNote,
+  validPick,
+} from '../src/lib/chats';
 
 const usage = (u: Partial<AgentUsage>) =>
   ({ state: 'ok', usedPercent: null, resetsAt: null, ...u }) as AgentUsage;
@@ -38,19 +45,66 @@ it('a teammate’s work is mentioned once', () => {
   expect(newTeammates(entries, 1)).toEqual([t('b')]);
 });
 
-describe('an answer', () => {
-  it('is split into paragraphs, lists, headings and code', () => {
-    expect(blocksOf('# Done\nOne\ntwo\n\n- a\n  more\n- b\n\n2. c\n```ts\n- x\n```\nend')).toEqual([
-      { type: 'heading', text: 'Done' },
-      { type: 'text', text: 'One\ntwo' },
-      { type: 'list', start: null, items: ['a\nmore', 'b'] },
-      { type: 'list', start: 2, items: ['c'] },
-      { type: 'code', text: '- x' },
-      { type: 'text', text: 'end' },
-    ]);
+describe('the choice of a model', () => {
+  const m = (id: string, more = {}) => ({
+    id,
+    name: id.toUpperCase(),
+    description: '',
+    efforts: ['low', 'xhigh'],
+    isDefault: false,
+    extraCost: false,
+    ...more,
   });
-  it('shows code that never ends', () => {
-    expect(blocksOf('```\nx')).toEqual([{ type: 'code', text: 'x' }]);
-    expect(blocksOf('')).toEqual([]);
+  const ais = [
+    {
+      id: 'a',
+      name: 'Claude',
+      usage: null,
+      models: [
+        m('std', { isDefault: true }),
+        m('big', { efforts: [] }),
+        m('paid', { extraCost: true }),
+      ],
+    },
+    { id: 'b', name: 'Other', usage: { state: 'limited' } },
+  ] as unknown as ChatAi[];
+  const chat = (c: object) => c as Chat;
+
+  it('drops what is not on offer any more', () => {
+    expect(validPick(null, ais)).toBeNull();
+    expect(validPick({ agentId: 'gone', model: 'std' }, ais)).toBeNull();
+    expect(validPick({ agentId: 'a', model: 'gone', effort: 'low' }, ais)).toEqual({
+      agentId: 'a',
+    });
+    expect(validPick({ agentId: 'a', model: 'big', effort: 'low' }, ais)).toEqual({
+      agentId: 'a',
+      model: 'big',
+    });
+    expect(validPick({ agentId: 'a', model: 'paid' }, ais)).toEqual({ agentId: 'a' });
+    expect(validPick({ agentId: 'b', model: 'x' }, ais)).toEqual({ agentId: 'b' });
   });
+
+  it('is the one of the chat, or Auto while that AI is at its limit', () => {
+    expect(pickOf(chat({}), ais)).toBeNull();
+    expect(pickOf(chat({ agentId: 'b' }), ais)).toBeNull();
+    const paid = { model: 'paid', extraCostOk: true };
+    expect(pickOf(chat({ agentId: 'a', picks: { a: paid } }), ais)).toEqual({
+      agentId: 'a',
+      ...paid,
+    });
+  });
+
+  it('is named on the button', () => {
+    expect(pickName(null, ais)).toBe('Auto');
+    expect(pickName({ agentId: 'b' }, ais)).toBe('Other');
+    expect(pickName({ agentId: 'a', model: 'std' }, ais)).toBe('Claude');
+    expect(pickName({ agentId: 'a', model: 'big' }, ais)).toBe('BIG');
+    expect(pickName({ agentId: 'a', model: 'std', effort: 'xhigh' }, ais)).toBe(
+      'Claude Extra high',
+    );
+  });
+});
+
+it('a time is short', () => {
+  expect([0, 59, 60, 125].map(seconds)).toEqual(['0s', '59s', '1m 0s', '2m 5s']);
 });

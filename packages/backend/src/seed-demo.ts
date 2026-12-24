@@ -24,6 +24,7 @@ const { createTask, updateTask } = await import('./services/tasks');
 const { startChat, sendToChat, continueChat } = await import('./services/chats');
 const { claimRun, completeRun } = await import('./services/runs');
 const { usageFromRun, reportUsage } = await import('./services/usage');
+const { reportModels } = await import('./services/models');
 const { createReview } = await import('./services/reviews');
 const { sendMessage } = await import('@ycs/messaging');
 const { recordDecision } = await import('@ycs/memory');
@@ -152,7 +153,7 @@ recordDecision(ctx, {
 });
 
 // Chats: two people, each with their own AIs, in the same repository.
-earlier = 90 * 60_000;
+earlier = 100 * 60_000;
 const answers = (key: string, provider: 'claude-code' | 'codex', name: string, dev: string) => {
   const r = registerAgent(ctx, {
     agent: {
@@ -173,11 +174,51 @@ const codex = answers('demo:codex:chat', 'codex', 'Codex', 'riley');
 const samClaude = answers('demo:claude:sam', 'claude-code', 'Claude', 'sam');
 const riley = { kind: 'human', id: a.agent.developerId } as const;
 const sam = { kind: 'human', id: b.agent.developerId } as const;
+// Samples of what the providers' apps list, not a list we keep.
+const model = (id: string, name: string, more: object = {}) => ({
+  id,
+  name,
+  description: '',
+  efforts: ['low', 'medium', 'high'],
+  defaultEffort: 'medium',
+  isDefault: false,
+  extraCost: false,
+  ...more,
+});
+for (const ai of [claude, samClaude])
+  reportModels(ctx, ai.ref.id, {
+    models: [
+      model('sonnet', 'Sonnet', { isDefault: true }),
+      model('opus', 'Opus'),
+      model('fable', 'Fable', { extraCost: true, description: 'Requires usage credits' }),
+      model('haiku', 'Haiku', { efforts: [] }),
+    ],
+  });
+reportModels(ctx, codex.ref.id, {
+  models: [
+    model('sample-astra', 'GPT Astra', { isDefault: true }),
+    model('sample-sol', 'GPT Sol'),
+    model('sample-terra', 'GPT Terra'),
+    model('sample-luna', 'GPT Luna'),
+    model('sample-astra-old', 'GPT Astra (older)'),
+    model('sample-sol-old', 'GPT Sol (older)'),
+  ],
+});
 let commits = 0;
 /** What a worker would report. No AI is involved. */
 const finish = (
   ai: typeof claude,
-  outcome: { reply: string; files?: string[]; added?: number; removed?: number } | 'limit',
+  outcome:
+    | {
+        reply: string;
+        files?: string[];
+        added?: number;
+        removed?: number;
+        model?: string;
+        thinking?: string;
+        seconds?: number;
+      }
+    | 'limit',
 ) => {
   earlier -= 3 * 60_000;
   const run = claimRun(ctx, { as: ai.ref, workerId: 'demo' }).run!;
@@ -205,7 +246,7 @@ const finish = (
     for (const h of usageFromRun(ctx, paused)?.handoffs ?? []) continueChat(ctx, h);
     return;
   }
-  const { reply, files = [], added = 0, removed = 0 } = outcome;
+  const { reply, files = [], added = 0, removed = 0, thinking, seconds = 0 } = outcome;
   completeRun(ctx, run.id, {
     ...held,
     outcome: 'succeeded',
@@ -219,6 +260,10 @@ const finish = (
         diffStat: `${files.length} files changed, ${added} insertions(+), ${removed} deletions(-)`,
         scopeViolations: [],
       },
+    },
+    trace: {
+      ...(outcome.model ? { model: outcome.model } : {}),
+      ...(thinking ? { thinking, thinkingSeconds: seconds } : {}),
     },
   });
   earlier -= 2 * 60_000;
@@ -243,6 +288,47 @@ finish(codex, {
   reply:
     'It compares `createdAt` of two orders that are made in the same millisecond, so their order is random.\n\nSort by `createdAt`, then by `id`. Want me to change it?',
 });
+startChat(ctx, {
+  as: riley,
+  ...inWeb,
+  agentId: claude.ref.id,
+  model: 'opus',
+  text: 'Compare our options for search',
+});
+finish(claude, {
+  model: 'opus',
+  seconds: 12,
+  thinking:
+    'The shop has about 4,000 products, so any of these is fast enough.\n\nWhat matters more is **who keeps it running**. The database is there already. Let me check how it handles typing mistakes before I recommend it.',
+  reply: [
+    'Use the search in your database. It is fast enough for 4,000 products, and nothing new has to run.',
+    '',
+    '| Option | Finds typos | New server | Speed |',
+    '| --- | --- | --- | ---: |',
+    '| Postgres | Yes | No | 18 ms |',
+    '| Meilisearch | Yes | Yes | 6 ms |',
+    '| Elasticsearch | Yes | Yes | 9 ms |',
+    '',
+    '```sql',
+    '-- Closest names first',
+    'SELECT name FROM products',
+    "WHERE name % 'snekaers'",
+    "ORDER BY similarity(name, 'snekaers') DESC",
+    'LIMIT 20;',
+    '```',
+    '',
+    'Two names count as similar when they share enough groups of three letters:',
+    '',
+    '\\[ s(a, b) = \\frac{|T_a \\cap T_b|}{|T_a \\cup T_b|} \\]',
+    '',
+    '```mermaid',
+    'flowchart LR',
+    '  A[Search box] --> B[shop-api]',
+    '  B --> C[(Postgres)]',
+    '  C --> D[Results]',
+    '```',
+  ].join('\n'),
+});
 const { chat } = startChat(ctx, {
   as: riley,
   ...inWeb,
@@ -258,6 +344,10 @@ sendMessage(ctx, {
   taskId: chat.taskId,
 });
 finish(claude, {
+  model: 'sonnet',
+  seconds: 34,
+  thinking:
+    'Sam’s Claude moved `formatPrice` to `lib/money.ts`. I import it from there.\n\nThe code has to be checked on the server, otherwise anyone could change the total.',
   reply:
     'Checkout has a discount code field now.\n\n- The code is checked on the server when you press **Apply**.\n- A wrong or expired code says so under the field.\n- The total uses `formatPrice` from `lib/money.ts`, as Sam’s Claude asked.',
   files: ['src/checkout/Discount.tsx', 'src/checkout/Checkout.tsx', 'src/checkout/api.ts'],

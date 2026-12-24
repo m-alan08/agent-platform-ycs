@@ -13,8 +13,8 @@ everything.
 
 ## What people see
 
-1. **New chat.** One box: type, pick a repository, pick an AI (or "Auto"), send.
-2. **The chat.** The answer, what changed, "Create PR". When one AI reaches its limit, one quiet line
+1. **New chat.** One box: type, pick a repository, pick an AI and its model (or "Auto"), send.
+2. **The chat.** The thinking (closed), the answer while it is written, what changed, "Create PR". When one AI reaches its limit, one quiet line
    says who continues; the summary opens on click.
 3. **Your AIs.** A list with Connect buttons and what is left. "Use an API key" is one link below it.
 
@@ -63,7 +63,7 @@ the provider agreements above.
 
 ## Still open
 
-- "Create PR" (runs never push today), and answers that appear word by word.
+- "Create PR" (runs never push today).
 - Cursor and Grok as AIs that answer.
 - **An open-source licence**, which the ChatGPT sign-in needs. The repository is public but has none.
 - **Pilots with personal plans stay blocked** until the providers answer, as already decided.

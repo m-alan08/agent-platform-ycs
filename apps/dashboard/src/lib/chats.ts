@@ -1,4 +1,4 @@
-import type { AgentUsage, ChatEntry, ChatStatus } from '@ycs/protocol';
+import type { AgentUsage, Chat, ChatAi, ChatEntry, ChatStatus } from '@ycs/protocol';
 
 /** "6:00 PM" today, "Mon 6:00 PM" within a week, else the date. */
 export function when(iso: string, now = new Date()): string {
@@ -55,3 +55,49 @@ export function newTeammates(entries: ChatEntry[], index: number) {
 /** Who can read a chat, in one line. On a shared server the founder reads every project. */
 export const readers = (project: string, shared: boolean) =>
   `Everyone in ${project}${shared ? ' and the founder' : ''} can read this chat.`;
+
+/** Who answers next. Null: Auto. `extraCostOk`: they agreed that this model costs extra. */
+export type Pick = {
+  agentId: string;
+  model?: string | undefined;
+  effort?: string | undefined;
+  extraCostOk?: boolean | undefined;
+} | null;
+
+/** Drops what is no longer on offer: a removed AI, a retired model, a level it does not accept. */
+export function validPick(pick: Pick, ais: ChatAi[]): Pick {
+  const ai = ais.find((a) => a.id === pick?.agentId);
+  if (!pick || !ai) return null;
+  const m = ai.models?.find((x) => x.id === pick.model);
+  if (!m || (m.extraCost && !pick.extraCostOk)) return { agentId: ai.id };
+  return {
+    agentId: ai.id,
+    model: m.id,
+    ...(pick.effort && m.efforts.includes(pick.effort) ? { effort: pick.effort } : {}),
+    ...(m.extraCost ? { extraCostOk: true } : {}),
+  };
+}
+
+/** What a chat goes on with. An AI at its limit leaves the choice to the server. */
+export function pickOf(chat: Chat, ais: ChatAi[]): Pick {
+  const ai = ais.find((a) => a.id === chat.agentId);
+  return !ai || ai.usage?.state === 'limited'
+    ? null
+    : validPick({ agentId: ai.id, ...chat.picks?.[ai.id] }, ais);
+}
+
+const words = (id: string) => id[0]!.toUpperCase() + id.slice(1);
+/** The provider's own names for its levels, readable. */
+export const effortName = (id: string) => (id === 'xhigh' ? 'Extra high' : words(id));
+
+/** On the button: the model, or the AI when it is its usual one. */
+export function pickName(pick: Pick, ais: ChatAi[]): string {
+  const ai = ais.find((a) => a.id === pick?.agentId);
+  if (!pick || !ai) return 'Auto';
+  const m = ai.models?.find((x) => x.id === pick.model);
+  const name = m && !m.isDefault ? m.name : ai.name;
+  return pick.effort ? `${name} ${effortName(pick.effort)}` : name;
+}
+
+/** "12s", "2m 5s". */
+export const seconds = (n: number) => (n < 60 ? `${n}s` : `${Math.floor(n / 60)}m ${n % 60}s`);

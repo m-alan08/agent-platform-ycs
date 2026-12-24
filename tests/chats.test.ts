@@ -734,7 +734,10 @@ describe('an answer while it is written', () => {
     const x = await claimed();
     await x.report(1, 'The first half', 'Thinking about it.');
     await x.client.stopChat(x.chat.id, { as: x.adam });
-    expect(await x.client.chatLive(x.chat.id)).toBeNull();
+    expect((await x.client.getChat(x.chat.id)).entries.at(-1)).toMatchObject({
+      text: 'The first half',
+      unfinished: true,
+    });
     await x.client.completeRun(x.run.id, {
       as: x.as,
       leaseToken: x.leaseToken,

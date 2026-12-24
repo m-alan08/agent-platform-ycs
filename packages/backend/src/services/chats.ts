@@ -291,15 +291,15 @@ function entriesOf(ctx: Ctx, c: Chat, runs = chatRuns(ctx, c)): ChatEntry[] {
     };
     const output = r.status === 'succeeded' ? r.result?.output : undefined;
     // Stopped or cut off: what there was of it stays readable.
-    if (
-      ['cancelled', 'failed', 'paused'].includes(r.status) &&
-      (r.trace?.text || r.trace?.hasThinking)
-    )
+    // Asked to stop: what is there stays on the screen until the worker has reported.
+    const stopping = r.status === 'running' && r.cancelRequested ? liveOf(ctx, r.id) : null;
+    const left = ['cancelled', 'failed', 'paused'].includes(r.status) ? r.trace : undefined;
+    if (left?.text || left?.hasThinking || stopping?.text)
       out.push({
         type: 'answer',
         id: r.id,
         agentName: agentName(r.agent.id),
-        text: r.trace.text ?? '',
+        text: left?.text ?? stopping?.text ?? '',
         changes: null,
         problem: null,
         ...how,
