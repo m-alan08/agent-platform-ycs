@@ -17,20 +17,30 @@ import { AgentProvider, ConnectedApp, ConnectionState, Handoff, TaskState } from
 
 /** From this share of a limit on, the agent is asked to write its own handoff. */
 export const USAGE_NEAR_PERCENT = 80;
-/** From this share on, or on a limit error, the platform hands the agent's open tasks over. */
-export const USAGE_LIMITED_PERCENT = 95;
+/** From this share of the 5-hour window on, or on a limit error, its open tasks are handed over. */
+export const USAGE_LIMITED_PERCENT = 98;
 /** How long a report without a reset time counts: Claude's shorter limit window. */
 export const USAGE_ASSUMED_WINDOW_MS = 5 * 3_600_000;
 
 export const UsageState = z.enum(['ok', 'near', 'limited']);
 export type UsageState = z.infer<typeof UsageState>;
 
+/** (1.16.0) One limit of a plan. A plan can have several, and each ends work in its own way. */
+export const UsageWindow = z.object({
+  kind: z.enum(['five_hour', 'week', 'other']),
+  usedPercent: z.number().min(0).max(100),
+  resetsAt: Timestamp.nullable(),
+});
+export type UsageWindow = z.infer<typeof UsageWindow>;
+
 export const AgentUsage = z.object({
   agentId: AgentId,
   state: UsageState,
-  /** Share of the tightest limit used, 0 to 100. Null when only a limit error is known. */
+  /** Share used of the window that ends first, 0 to 100. Null when only a limit error is known. */
   usedPercent: z.number().min(0).max(100).nullable(),
   resetsAt: Timestamp.nullable(),
+  /** (1.16.0) Every window that was reported. */
+  windows: z.array(UsageWindow).optional(),
   note: ShortText.optional(),
   source: ProvenanceSource,
   reportedAt: Timestamp,
@@ -45,12 +55,71 @@ export const ReportUsageRequest = z
     /** A usage or rate limit error was hit. */
     limited: z.boolean().default(false),
     resetsAt: Timestamp.optional(),
+    /** (1.16.0) Every window known. They decide, not `usedPercent`. */
+    windows: z.array(UsageWindow).max(10).optional(),
+    /** (1.16.0) The provider's own word on whether the plan can still be used. Null: not known. */
+    allowed: z.boolean().nullable().optional(),
     note: ShortText.optional(),
     /** Collectors that read the provider's own number send "observed". */
     source: z.enum(['observed', 'agent_reported']).default('agent_reported'),
   })
-  .refine((r) => r.limited || r.usedPercent !== undefined, 'give usedPercent, limited, or both');
+  .refine(
+    (r) => r.limited || r.usedPercent !== undefined || !!r.windows?.length || r.allowed === false,
+    'give usedPercent, windows, limited, or several',
+  );
 export type ReportUsageRequest = z.input<typeof ReportUsageRequest>;
+
+/**
+ * (1.16.0) What the numbers mean. The 5-hour window is used to 98 %. A week is used until it is
+ * gone, and never ends earlier than its provider says: 98 % of a week is still hours of work. Any
+ * other window counts only when the provider refuses.
+ */
+export function usageStateOf(r: {
+  limited?: boolean | undefined;
+  allowed?: boolean | null | undefined;
+  usedPercent?: number | null | undefined;
+  resetsAt?: string | null | undefined;
+  windows?: UsageWindow[] | undefined;
+}): Pick<AgentUsage, 'state' | 'usedPercent' | 'resetsAt'> {
+  const refused = !!r.limited || r.allowed === false;
+  if (!r.windows?.length) {
+    const pct = r.usedPercent ?? null;
+    return {
+      state:
+        refused || (pct ?? 0) >= USAGE_LIMITED_PERCENT
+          ? 'limited'
+          : (pct ?? 0) >= USAGE_NEAR_PERCENT
+            ? 'near'
+            : 'ok',
+      usedPercent: pct,
+      resetsAt: r.resetsAt ?? null,
+    };
+  }
+  const tightest = r.windows.reduce((a, b) => (b.usedPercent > a.usedPercent ? b : a));
+  const full = r.windows.filter((w) =>
+    w.kind === 'five_hour'
+      ? w.usedPercent >= USAGE_LIMITED_PERCENT
+      : w.kind === 'week' && w.usedPercent >= 100 && r.allowed !== true,
+  );
+  if (!refused && !full.length)
+    return {
+      state: tightest.usedPercent >= USAGE_NEAR_PERCENT ? 'near' : 'ok',
+      usedPercent: tightest.usedPercent,
+      resetsAt: tightest.resetsAt,
+    };
+  // Work goes on when the last full one resets. A refusal without a full one: the fullest, if it
+  // can be the reason at all.
+  const last = full.length
+    ? full.reduce((a, b) => ((b.resetsAt ?? '') > (a.resetsAt ?? '') ? b : a))
+    : tightest.usedPercent >= USAGE_NEAR_PERCENT
+      ? tightest
+      : null;
+  return {
+    state: 'limited',
+    usedPercent: last?.usedPercent ?? null,
+    resetsAt: r.resetsAt ?? last?.resetsAt ?? null,
+  };
+}
 
 export const ReportUsageResponse = z.object({
   usage: AgentUsage,

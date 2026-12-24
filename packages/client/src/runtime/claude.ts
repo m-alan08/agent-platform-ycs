@@ -21,7 +21,7 @@ import {
 import { AnswerSoFar } from './live';
 import { canLockIn, claudeLock, codeEnv } from './sandbox';
 import { readClaudeModels, withDefault } from './models';
-import { isModelLimitText, isModelWindow, usageFromClaudeEvent } from './usage';
+import { isModelLimitText, isModelWindow, readClaudeUsage, usageFromClaudeEvent } from './usage';
 
 interface StreamPart {
   type?: string;
@@ -90,6 +90,8 @@ export class ClaudeHeadlessExecutor implements Executor {
     const models = await readClaudeModels(this.opts.bin ?? 'claude', { signal });
     return models && withDefault(models, this.opts.model);
   };
+
+  usage = (signal: AbortSignal) => readClaudeUsage(this.opts.bin ?? 'claude', { signal });
 
   args(
     input: Pick<

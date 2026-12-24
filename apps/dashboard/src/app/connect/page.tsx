@@ -8,7 +8,7 @@ import { foundersSee, OrganizationSwitcher } from '@/components/organizations';
 import { Button, ErrorNote, Fold, List, PageHeader, Section } from '@/components/ui';
 import { api, loadConnection, setConnection } from '@/lib/api';
 import { APP_NAME, type Guide, guides, isLocalOnly } from '@/lib/apps';
-import { usageNote } from '@/lib/chats';
+import { usageNotes } from '@/lib/chats';
 import { relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { type Resource, useResource } from '@/lib/live';
@@ -181,7 +181,7 @@ function LocalAis({ children }: { children: ReactNode }) {
     <Section title="Your AIs">
       <List>
         {ais.map((a) => (
-          <Row key={a.id} name={a.name} note={usageNote(a.usage)} />
+          <Row key={a.id} name={a.name} note={usageNotes(a.usage)} />
         ))}
       </List>
     </Section>
@@ -196,7 +196,7 @@ function Ais({ url }: { url: string }) {
   );
   const left = (own: Connection[]) =>
     own
-      .map((c) => usageNote(options.data?.ais.find((a) => a.id === c.agentId)?.usage ?? null))
+      .map((c) => usageNotes(options.data?.ais.find((a) => a.id === c.agentId)?.usage ?? null))
       .find(Boolean);
   const [open, setOpen] = useState<string | null>(null);
   const toggle = (key: string) => ({

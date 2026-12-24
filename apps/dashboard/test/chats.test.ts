@@ -1,12 +1,14 @@
 import type { AgentUsage, Chat, ChatAi, ChatEntry } from '@ycs/protocol';
 import { describe, expect, it } from 'vitest';
 import {
+  familiesOf,
   newTeammates,
   pickName,
   pickOf,
   seconds,
   stateLine,
   usageNote,
+  usageNotes,
   validPick,
 } from '../src/lib/chats';
 
@@ -18,6 +20,13 @@ describe('what is left', () => {
     expect(usageNote(null)).toBe('');
     expect(usageNote(usage({}))).toBe('');
     expect(usageNote(usage({ usedPercent: 38 }))).toBe('62% left');
+    const windows = [
+      { kind: 'five_hour' as const, usedPercent: 0, resetsAt: null },
+      { kind: 'week' as const, usedPercent: 98, resetsAt: null },
+    ];
+    expect(usageNote(usage({ usedPercent: 98, windows }))).toBe('2% left this week');
+    expect(usageNotes(usage({ usedPercent: 98, windows }))).toBe('100% left, 2% this week');
+    expect(usageNotes(usage({ usedPercent: 38 }))).toBe('62% left');
     expect(usageNote(usage({ state: 'limited' }))).toBe('at its limit');
     expect(usageNote(usage({ state: 'limited', resetsAt: new Date().toISOString() }))).toMatch(
       /^back /,
@@ -31,6 +40,9 @@ describe('the state of a chat', () => {
     expect(stateLine({ ...status, state: 'working' })).toBe('Claude is working');
     expect(stateLine({ ...status, state: 'limited' })).toBe(
       'Claude reached its limit. It continues when the limit resets.',
+    );
+    expect(stateLine({ ...status, state: 'queued', offline: true })).toBe(
+      'Turn on your computer to go on with Claude',
     );
     expect(stateLine({ ...status, state: 'done' })).toBeNull();
   });
@@ -107,4 +119,42 @@ describe('the choice of a model', () => {
 
 it('a time is short', () => {
   expect([0, 59, 60, 125].map(seconds)).toEqual(['0s', '59s', '1m 0s', '2m 5s']);
+});
+
+describe('the kinds of models', () => {
+  const m = (name: string, more = {}) => ({
+    id: name.toLowerCase(),
+    name,
+    description: '',
+    efforts: [],
+    isDefault: false,
+    extraCost: false,
+    ...more,
+  });
+  const shown = (...models: ReturnType<typeof m>[]) =>
+    familiesOf(models).map((f) => [f.name, ...f.models.map((x) => x.name)]);
+  it('come from the names, with every version, newest first', () => {
+    expect(
+      shown(
+        m('Default (recommended)', { isDefault: true, resolved: 'x' }),
+        m('Opus 4.10', { resolved: 'x' }),
+        m('Sonnet 5'),
+        m('Opus 5.6'),
+        m('Opus 4.9'),
+      ),
+    ).toEqual([
+      ['Opus', 'Opus 5.6', 'Opus 4.10', 'Opus 4.9'],
+      ['Sonnet', 'Sonnet 5'],
+    ]);
+    expect(shown(m('GPT-6.1 Terra'), m('GPT-6-Sol'), m('GPT-6.2-Sol'), m('GPT-7'))).toEqual([
+      ['Terra', 'GPT-6.1 Terra'],
+      ['Sol', 'GPT-6.2-Sol', 'GPT-6-Sol'],
+      ['Other', 'GPT-7'],
+    ]);
+  });
+  it('keep a default that has no other name', () => {
+    expect(shown(m('Default (recommended)', { isDefault: true }))).toEqual([
+      ['Default', 'Default (recommended)'],
+    ]);
+  });
 });

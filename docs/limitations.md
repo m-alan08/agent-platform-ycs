@@ -20,11 +20,12 @@ Stated plainly so nobody mistakes intent for capability.
 
 - **The receiving agent is not woken.** It finds the work at its next inbox check. A managed receiver gets
   a run request, which its owner must approve.
-- **Usage must be reported.** Claude Code gives percentages to its status line on Pro, Max and Ultra plans
+- **Usage must be reported** by agents outside chats. Claude Code gives percentages to its status line on Pro, Max and Ultra plans
   only, so set up the status line (`packages/collector/README.md`). Whether Codex exposes usage in advance
   is unconfirmed: its handoff starts at the limit, or when it reports with `ycs usage` or
   `ycs_report_usage`.
-- If nobody can receive a task, it is not retried when an agent frees up later; the person is told once.
+- If nobody can receive a task, it is passed on with the first agent's next report after one has room; a
+  chat, as soon as a worker asks for work. The person is told once.
 - Files in an assembled handoff are those the agent changed in the project since it got the task. With
   several tasks at once they may belong to another one.
 - Unpushed work stays on the first agent's machine. The handoff says so; it does not move code.
@@ -34,7 +35,6 @@ Stated plainly so nobody mistakes intent for capability.
 - **Somebody's computer has to run `ycs start`** (or `ycs worker` for one AI). Without it a chat waits. It
   can start with the computer on macOS only.
 - Claude Code and Codex answer. An AI connected only through its own app (MCP) cannot be started from here.
-- Tested with the simulated provider, not yet with real Claude Code or Codex.
 - Answers appear while they are written. Codex's comes whole where its app server cannot be used
   ([runtime.md](runtime.md)). Answers are at most 20,000 characters.
 - **Codex has not answered with a real subscription yet:** its plan was used up at the first try. Claude has,
@@ -63,10 +63,10 @@ Stated plainly so nobody mistakes intent for capability.
   Deleting a chat does not delete its branches in the repository, nor messages it sent to other chats.
 - (1.13.0) An answer cut off by a limit keeps its changes as a draft, and the next AI goes on from it.
   Not kept: a draft that touches agent configuration files, and one whose computer went off.
-- At 95 % an AI is stopped and the next one goes on. The percentage comes from the provider's own CLI
-  while it answers: Claude Code reports it by itself, Codex is asked once a minute through its app
-  server. Both need a plan login; with an API key, or an old CLI, the switch comes when the provider
-  refuses. Built from their documentation and source; not yet seen with a real account.
+- An AI is used until 98 % of its 5-hour window, or until its week is gone; then the next one goes on. The
+  numbers come from the provider's own app, also while it does nothing: every 5 minutes near a limit, else
+  every 30. Claude Code calls its report experimental. With an API key, or an old app, the switch comes when
+  the provider refuses.
 - Changes stay on a branch on the computer that made them. There is no "Create PR" yet, and an AI on
   another computer cannot start from that branch: the chat says so.
 - (1.13.0) An AI can tell a teammate's AI something with its answer. The other one reads it with its

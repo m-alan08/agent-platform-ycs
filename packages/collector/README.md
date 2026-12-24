@@ -69,7 +69,7 @@ notifications.
 only the used percentage and reset time of the plan limits (Pro, Max and Ultra), reports the tighter one
 and prints a line such as `YCS · 42% of plan limit used`. The `StopFailure` hook reports a turn that
 ended on a rate limit; it never reads the error text or the answer. At 80% the agent is asked for a
-handoff, at 95% its open tasks go to another agent of the same person.
+handoff, at 98% its open tasks go to another agent of the same person.
 
 `examples/claude-code/settings.local.json` has both entries. If you already use a status line, keep it and
 report with `ycs usage --used <percent>` from it instead. Codex has no confirmed signal before its limit;

@@ -15,7 +15,7 @@ import type {
   Task,
   TaskDetail,
 } from '@ycs/protocol';
-import { USAGE_LIMITED_PERCENT, redactDeep, requiresFix } from '@ycs/protocol';
+import { redactDeep, requiresFix, usageStateOf } from '@ycs/protocol';
 import { type ChatFiles, fetchChatFiles, withFileIds } from './chat-files';
 import { sendMadeFiles } from './made-files';
 import { howToLock } from './sandbox';
@@ -138,6 +138,9 @@ export const isAuthorityRevoked = (e: unknown) =>
   e instanceof YcsApiError && (e.status === 401 || e.status === 403);
 
 const MODELS_EVERY_MS = 6 * 3_600_000;
+/** How much of the plan is used: often while that decides something, else now and then. */
+const USAGE_SOON_MS = 5 * 60_000;
+const USAGE_LATER_MS = 30 * 60_000;
 /** The provider could not be reached when it was asked whether it makes pictures. */
 const DRAWS_AGAIN_MS = 10 * 60_000;
 
@@ -180,10 +183,28 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
     void seeDraws();
   }, MODELS_EVERY_MS);
   relist.unref?.();
+  const readUsage = async () => {
+    let soon = true;
+    try {
+      const usage = await o.executor.usage?.(over.signal);
+      if (usage && !over.signal.aborted) {
+        const r = await o.client.reportUsage(o.agentId, { ...usage, source: 'observed' });
+        soon = r.usage.state !== 'ok';
+      }
+    } catch (e) {
+      log(`usage not read (${(e as Error).message})`);
+    }
+    if (over.signal.aborted) return;
+    usageTimer = setTimeout(() => void readUsage(), soon ? USAGE_SOON_MS : USAGE_LATER_MS);
+    usageTimer.unref?.();
+  };
+  let usageTimer: ReturnType<typeof setTimeout> | undefined;
+  if (o.executor.usage) void readUsage();
   try {
     return await work();
   } finally {
     clearInterval(relist);
+    clearTimeout(usageTimer);
     over.abort();
   }
 
@@ -325,7 +346,7 @@ async function processRun(
     o.client
       .reportUsage(o.agentId, { ...usage, source: 'observed' })
       // At the limit, the answer to the next sign of life is to save and stop: ask at once.
-      .then(() => ((usage.usedPercent ?? 0) >= USAGE_LIMITED_PERCENT ? beat() : undefined))
+      .then(() => (usageStateOf(usage).state === 'limited' ? beat() : undefined))
       .catch(() => {}); // the provider's own refusal still ends the run
   };
   let model: string | undefined;

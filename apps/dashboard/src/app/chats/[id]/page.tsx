@@ -556,7 +556,7 @@ function State({
       {status.state === 'failed' && status.reason && (
         <p className="mt-1 break-words">{status.reason}</p>
       )}
-      {own && slow && (
+      {own && slow && status.offline && (
         <p className="mt-2">
           Start it on your computer:{' '}
           <code className="rounded bg-raised px-1.5 py-0.5 font-mono text-xs">pnpm ycs start</code>

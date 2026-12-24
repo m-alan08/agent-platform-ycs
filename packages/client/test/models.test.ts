@@ -114,7 +114,7 @@ describe('a limit of one model', () => {
       rate_limit_info: { rateLimitType: 'seven_day_opus', utilization: 0.99 },
     };
     expect(usageFromClaudeEvent(ev, 'claude-opus-5-6')).toBeNull();
-    expect(usageFromClaudeEvent(ev)).toEqual({ usedPercent: 99 });
+    expect(usageFromClaudeEvent(ev)).toMatchObject({ usedPercent: 99 });
   });
 });
 

@@ -195,20 +195,22 @@ const model = (id: string, name: string, more: object = {}) => ({
 for (const ai of [claude, samClaude])
   reportModels(ctx, ai.ref.id, {
     models: [
-      model('sonnet', 'Sonnet', { isDefault: true }),
-      model('opus', 'Opus'),
-      model('fable', 'Fable', { extraCost: true, description: 'Requires usage credits' }),
-      model('haiku', 'Haiku', { efforts: [] }),
+      model('sonnet', 'Sonnet 3', { isDefault: true }),
+      model('opus', 'Opus 3'),
+      model('fable', 'Fable 3', { extraCost: true, description: 'Requires usage credits' }),
+      model('haiku', 'Haiku 3', { efforts: [] }),
+      model('sonnet-2', 'Sonnet 2.5'),
+      model('opus-2', 'Opus 2.5'),
     ],
   });
 reportModels(ctx, codex.ref.id, {
   models: [
-    model('sample-astra', 'GPT Astra', { isDefault: true }),
-    model('sample-sol', 'GPT Sol'),
-    model('sample-terra', 'GPT Terra'),
-    model('sample-luna', 'GPT Luna'),
-    model('sample-astra-old', 'GPT Astra (older)'),
-    model('sample-sol-old', 'GPT Sol (older)'),
+    model('sample-astra', 'GPT-3-Astra', { isDefault: true }),
+    model('sample-sol', 'GPT-3-Sol'),
+    model('sample-terra', 'GPT-3-Terra'),
+    model('sample-luna', 'GPT-3-Luna'),
+    model('sample-astra-old', 'GPT-2-Astra'),
+    model('sample-sol-old', 'GPT-2-Sol'),
   ],
 });
 let commits = 0;

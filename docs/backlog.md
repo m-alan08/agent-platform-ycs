@@ -4,7 +4,7 @@ Owner: core (Claude Code) unless marked. Updated 2026-12-13 05:55 UTC.
 
 ## Chats: what is left (founder's list, 2026-12-23)
 
-- [x] An answer cut off by a limit keeps its changes, also when stopped at 95 % (1.13.0)
+- [x] An answer cut off by a limit keeps its changes, also when stopped near it (1.13.0)
 - [x] Claude Code and Codex report their own percentage while they answer
 - [x] An AI tells a teammate's AI what it should know (1.13.0)
 - [x] Nobody has to start `ycs worker` by hand: `ycs start --at-login` (macOS)

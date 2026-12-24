@@ -221,7 +221,9 @@ function Found({ hits, me }: { hits: ChatHit[]; me: string | undefined }) {
 
 function SidebarContent() {
   const path = usePathname();
-  const { me } = useIdentity();
+  const { me, auth } = useIdentity();
+  // Alone on one computer there is no team to show.
+  const more = MORE.filter((n) => n.href !== '/team' || auth === 'required');
   const search = useSearch();
   const chats = useResource('chats', () => api.listChats());
   const mine = (chats.data ?? []).filter((c) => c.ownerId === me?.id);
@@ -279,7 +281,7 @@ function SidebarContent() {
               More
             </summary>
             <div className="space-y-0.5">
-              {MORE.map((n) => (
+              {more.map((n) => (
                 <NavItem key={n.href} {...n} />
               ))}
             </div>

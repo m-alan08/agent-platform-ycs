@@ -46,6 +46,7 @@ import {
   iso,
   notFound,
   projectScope,
+  requestScope,
   resolveProject,
 } from '@ycs/storage';
 import { CONNECTION_RANK, listSessions } from './agents';
@@ -81,6 +82,7 @@ import {
   createRun,
   getRunRecord,
   held,
+  workerReady,
 } from './runs';
 import { assignTask, createTask, getTaskRecord, transition, updateTask } from './tasks';
 import { PLATFORM_WROTE, currentUsage, hasCredential } from './usage';
@@ -109,6 +111,8 @@ const TITLE_LENGTH = 60;
 /** What teammates did longer ago than this is not news. */
 const TEAMMATES_MS = 7 * 24 * 3_600_000;
 const TEAMMATES_MAX = 5;
+/** A computer that only restarts keeps its chats. */
+const WAITED_MS = 60_000;
 
 // --- reading
 
@@ -118,10 +122,16 @@ export function chatRecord(ctx: Ctx, id: string): Chat {
   return c;
 }
 
-export const nameOf = (ctx: Ctx, kind: 'agent' | 'human', id: string) =>
-  doc<{ displayName: string }>(
+/** What people call it. Codex is the name of the program that answers on a ChatGPT plan. */
+const aiName = (a: Pick<Agent, 'displayName' | 'provider'>) =>
+  a.provider === 'codex' && a.displayName === 'Codex' ? 'ChatGPT' : a.displayName;
+
+export const nameOf = (ctx: Ctx, kind: 'agent' | 'human', id: string) => {
+  const x = doc<Agent>(
     ctx.db.get(`SELECT doc FROM ${kind === 'agent' ? 'agents' : 'developers'} WHERE id = ?`, id),
-  )?.displayName ?? id;
+  );
+  return x ? aiName(x) : id;
+};
 
 /** The runs that answer in this chat, oldest first. */
 const chatRuns = (ctx: Ctx, c: Chat) =>
@@ -235,6 +245,7 @@ function statusOf(ctx: Ctx, r: Run | undefined): ChatStatus {
     until: r.status === 'paused' ? (r.pause?.until ?? null) : null,
     reason: ['failed', 'paused'].includes(r.status) ? (r.lastError?.message ?? null) : null,
     ...(outdated ? { outdated } : {}),
+    ...(r.status === 'queued' && !workerReady(ctx, r.agent.id) ? { offline: true } : {}),
   };
 }
 
@@ -540,7 +551,9 @@ function aisOf(ctx: Ctx, developerId: string): ChatAi[] {
       p?.workspaceId ?? null,
     ),
   );
-  const room = (a: ChatAi) => ({ ok: 0, near: 1, limited: 2 })[a.usage?.state ?? 'ok'];
+  // One that is there and has room, then one with room, then the one that is back first.
+  const room = (a: ChatAi) => (a.usage?.state === 'limited' ? 2 : a.ready ? 0 : 1);
+  const back = (a: ChatAi) => (a.usage?.state === 'limited' ? (a.usage.resetsAt ?? '9999') : '');
   return agents
     .map((a) => {
       const sessions = listSessions(ctx, { agentId: a.id });
@@ -552,7 +565,7 @@ function aisOf(ctx: Ctx, developerId: string): ChatAi[] {
         seen: sessions.reduce((t, s) => (s.lastHeartbeatAt > t ? s.lastHeartbeatAt : t), ''),
         ai: {
           id: a.id,
-          name: a.displayName,
+          name: aiName(a),
           provider: a.provider,
           ...(a.app ? { app: a.app } : {}),
           connection: best ?? 'ended',
@@ -561,6 +574,7 @@ function aisOf(ctx: Ctx, developerId: string): ChatAi[] {
           projectIds: [...new Set(sessions.map((s) => s.projectId))].filter(
             (id) => !p || hasCredential(ctx, a.id, id),
           ),
+          ready: workerReady(ctx, a.id),
           ...(has(ctx, a.id, 'pictures') ? { draws: true } : {}),
           ...(models ? { models } : {}),
         } satisfies ChatAi,
@@ -569,6 +583,7 @@ function aisOf(ctx: Ctx, developerId: string): ChatAi[] {
     .sort(
       (x, y) =>
         room(x.ai) - room(y.ai) ||
+        back(x.ai).localeCompare(back(y.ai)) ||
         CONNECTION_RANK[x.ai.connection] - CONNECTION_RANK[y.ai.connection] ||
         y.seen.localeCompare(x.seen),
     )
@@ -611,10 +626,11 @@ function chooseAi(
     if (!a) throw invalid('That AI cannot answer here. Choose one of your own that is connected.');
     return a;
   }
-  const same = able.find((a) => a.id === current && (a.usage?.state ?? 'ok') === 'ok');
-  const best = same ?? able[0];
+  const best = able[0];
   if (!best) throw new AppError('conflict', 'None of your AIs can answer here yet.', 409);
-  return best;
+  const same = able.find((a) => a.id === current && a.usage?.state !== 'limited');
+  // Its computer is off and another one is there: the chat goes on instead of waiting.
+  return same && (same.ready || !best.ready) ? same : best;
 }
 
 /** Remember what the person chose with this message. Theirs to change with any later one. */
@@ -1103,6 +1119,52 @@ export function continueChat(ctx: Ctx, h: Handoff): ChatDetail | null {
       last?.status === 'cancelled' && last.history.at(-1)?.note === REASSIGNED && !!h.to;
     if (interrupted) requestAnswer(ctx, c, h.to!.id, `handoff:${h.id}`, h);
     return getChat(ctx, c.id);
+  });
+}
+
+/**
+ * (1.16.0) A worker has nothing to do while a chat of the same person waits: for a limit that nobody
+ * could take over from, or for an AI whose computer is off. True when there is something for it now.
+ * A chat that asked for an AI by name waits for that one, unless it has reached its limit.
+ */
+export function takeWaiting(
+  ctx: Ctx,
+  agentId: string,
+  handOver: (agentId: string) => boolean,
+): boolean {
+  return requestScope.exit(() => {
+    if (currentUsage(ctx, agentId)?.state === 'limited') return false;
+    const waiting = docs<Run>(
+      ctx.db.all(
+        `SELECT doc FROM runs WHERE status IN ('queued', 'paused') AND agent_id IN (
+           SELECT id FROM agents WHERE id != ?1
+             AND developer_id = (SELECT developer_id FROM agents WHERE id = ?1)
+             AND workspace_id IS (SELECT workspace_id FROM agents WHERE id = ?1))
+         AND json_extract(doc, '$.chatId') IS NOT NULL ORDER BY created_at LIMIT 20`,
+        agentId,
+      ),
+    );
+    let mine = false;
+    for (const r of waiting) {
+      if (r.status === 'paused') {
+        mine = handOver(r.agent.id) || mine;
+        continue;
+      }
+      const c = chatRecord(ctx, r.chatId!);
+      const old = ctx.now().getTime() - Date.parse(r.createdAt) > WAITED_MS;
+      if (!old || c.agentId === r.agent.id || workerReady(ctx, r.agent.id)) continue;
+      const me = aisOf(ctx, c.ownerId).find((a) => a.id === agentId);
+      if (!me?.answers || !me.projectIds.includes(c.projectId)) continue;
+      if (hasFiles(ctx, c) && lacks(ctx, agentId, 'files')) continue;
+      ctx.db.tx(() => {
+        const as = { kind: 'human' as const, id: c.ownerId };
+        cancelRun(ctx, r.id, { as, note: 'its computer is off' });
+        handTo(ctx, getTaskRecord(ctx, c.taskId), agentId, as);
+        requestAnswer(ctx, c, agentId, `moved:${r.id}`);
+      });
+      mine = true;
+    }
+    return mine;
   });
 }
 
