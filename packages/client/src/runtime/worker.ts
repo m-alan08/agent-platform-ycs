@@ -18,6 +18,7 @@ import type {
 import { redactDeep, requiresFix, usageStateOf } from '@ycs/protocol';
 import { type ChatFiles, fetchChatFiles, withFileIds } from './chat-files';
 import { sendMadeFiles } from './made-files';
+import { answerQuestion } from './question';
 import { howToLock } from './sandbox';
 import { liveReporter } from './live';
 import type { UsageReading } from './usage';
@@ -169,6 +170,7 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
   const waitSeconds = o.exitWhenIdle ? 0 : (o.waitSeconds ?? (o.idleMs === undefined ? 25 : 0));
   const codeOk = !!(await o.executor.locksCode?.());
   if (o.executor.locksCode && !codeOk) log(howToLock());
+  const closes = (await o.executor.closes?.()) ?? true;
   // The models of this person's plan, so that they can choose. Nothing waits for the answer.
   const over = new AbortController();
   const listModels = async () => {
@@ -228,7 +230,7 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
             as,
             workerId: o.workerId,
             leaseSeconds,
-            can: ['files', ...(draws ? ['pictures'] : [])],
+            can: ['files', ...(closes ? ['questions'] : []), ...(draws ? ['pictures'] : [])],
             ...(waitSeconds ? { waitSeconds } : {}),
           },
           o.signal,
@@ -453,7 +455,8 @@ async function processRun(
     let provider = checkpoint.provider ?? o.executor.name;
     const mode = run.mode ?? 'task';
     let files: ChatFiles | null = null;
-    if (run.chatId && !output) files = await fetchChatFiles(o.client, run, filesDir);
+    if ((run.chatId || run.question) && !output)
+      files = await fetchChatFiles(o.client, run, filesDir);
     const pages = files?.addresses;
     if (pages) {
       rmSync(outDir, { recursive: true, force: true });
@@ -482,6 +485,12 @@ async function processRun(
     };
     if (output) {
       log(`${run.id}: provider output already checkpointed; replaying side effects only`);
+    } else if (run.question) {
+      await startTask(o, run, task.task);
+      const at = { workRoot, worktreeRoot: o.worktreeRoot ?? defaultWorktreeRoot() };
+      const res = await answerQuestion(run, files, at, execute);
+      ({ output, provider } = res);
+      await saveOutput(res.sessionId, provider, output);
     } else if (mode === 'task' || mode === 'plan') {
       const workdir = join(workRoot, place);
       // What another version of the chat left there is not this one's.
@@ -679,7 +688,7 @@ async function processRun(
         errorKind: err.kind,
         message: redact(err.message).slice(0, 200),
         ...(err.retryAfterSeconds ? { retryAfterSeconds: err.retryAfterSeconds } : {}),
-        ...(run.chatId && err.model === 'limit' ? { modelLimit: true } : {}),
+        ...((run.chatId || run.question) && err.model === 'limit' ? { modelLimit: true } : {}),
         ...trace(false),
         ...(checkpoint.providerSessionId || checkpoint.workspace
           ? { checkpoint: redactDeep(checkpoint) }
@@ -990,7 +999,7 @@ async function applySideEffects(
   await phase('evidence');
 
   // The chat shows the answer itself; a message about it would only be a second copy.
-  if (run.chatId) return ws ? { workspace: ws } : {};
+  if (run.chatId || run.question) return ws ? { workspace: ws } : {};
 
   const reply = await o.client.sendMessage({
     project: run.projectId,

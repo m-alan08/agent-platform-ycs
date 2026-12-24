@@ -17,6 +17,8 @@ export interface CodeLock {
   write: string[];
   /** Never written, also inside a folder that may be. */
   keep: string[];
+  /** Nothing else is written either, not even in the folder it works in. */
+  reading?: boolean;
 }
 
 const works = (cmd: string, args: string[]) =>
@@ -156,7 +158,7 @@ export function codexLock(lock: CodeLock, root: string, bin: string): string[] {
   ];
   return [
     'default_permissions="ycs"',
-    'permissions.ycs.extends=":workspace"',
+    `permissions.ycs.extends="${lock.reading ? ':read-only' : ':workspace'}"`,
     `permissions.ycs.filesystem={${rights.map(([p, r]) => `${JSON.stringify(p)}="${r}"`).join(',')}}`,
   ].flatMap((v) => ['-c', v]);
 }

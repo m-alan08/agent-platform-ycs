@@ -2,6 +2,7 @@
  * The lock around code that an AI runs, with the real apps where they are installed. The provider is
  * a stand-in: no account, no model. Set TEST_CLAUDE_BIN and TEST_CODEX_BIN to run these.
  */
+import { spawnSync } from 'node:child_process';
 import {
   mkdirSync,
   mkdtempSync,
@@ -18,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { detectFile } from '../packages/protocol/src';
 import {
   ClaudeHeadlessExecutor,
+  CodexExecExecutor,
   type ExecuteInput,
   canLockIn,
   closeAround,
@@ -86,7 +88,12 @@ describe('whether code can be locked in', () => {
 });
 
 describe.skipIf(!CLAUDE)('real Claude Code', () => {
-  const run = async (calls: ToolCall[], chat: Partial<NonNullable<ExecuteInput['chat']>> = {}) => {
+  const run = async (
+    calls: ToolCall[],
+    chat: Partial<NonNullable<ExecuteInput['chat']>> = {},
+    /** As for a teammate's question. */
+    closed = false,
+  ) => {
     const api = await fakeClaudeApi(calls);
     const home = mkdtempSync(join(tmpdir(), 'ycs-claude-'));
     // The executor passes no keys and no addresses on, so a small program in between sets them.
@@ -101,8 +108,18 @@ describe.skipIf(!CLAUDE)('real Claude Code', () => {
         run: { id: 'run_1' } as ExecuteInput['run'],
         prompt: 'hi',
         workdir: join(root, 'run'),
-        readDirs: [join(root, 'files'), join(root, 'out')],
-        chat: { pages: ['good.example'], out: join(root, 'out'), root, code: lock(), ...chat },
+        readDirs: [join(root, 'files'), ...(closed ? [] : [join(root, 'out')])],
+        ...(closed
+          ? { closed: { root }, readOnly: true }
+          : {
+              chat: {
+                pages: ['good.example'],
+                out: join(root, 'out'),
+                root,
+                code: lock(),
+                ...chat,
+              },
+            }),
         signal: new AbortController().signal,
       });
       return api.seen;
@@ -174,6 +191,32 @@ const x = require('write-excel-file/node');
     }
   }, 60_000);
 
+  it('only reads, and only what it was given, for a teammate’s question', async () => {
+    writeFileSync(join(root, 'run', 'here.txt'), 'here');
+    symlinkSync(probe, join(root, 'run', 'link'));
+    const read = (file_path: string) => ({ name: 'Read', input: { file_path } });
+    const { results, tools } = await run(
+      [
+        read(probe),
+        read(join(root, 'other', 'secret')),
+        read(join(root, 'run', 'link')),
+        { name: 'Grep', input: { pattern: 'secret', path: homedir(), output_mode: 'content' } },
+        { name: 'Write', input: { file_path: join(root, 'run', 'new'), content: 'x' } },
+        sh('echo x > new'),
+        read(join(root, 'run', 'here.txt')),
+        read(join(root, 'files', 'in.txt')),
+      ],
+      {},
+      true,
+    );
+    for (const t of ['Bash', 'Write', 'Edit', 'WebSearch', 'WebFetch', 'Task', 'Agent'])
+      expect(tools).not.toContain(t);
+    expect(results.slice(0, 6).map((r) => r.error)).toEqual(Array(6).fill(true));
+    expect(JSON.stringify(results)).not.toMatch(/home secret|other chat/);
+    expect(results.at(-2)!.text).toContain('here');
+    expect(results.at(-1)!.text).toContain('input');
+  }, 60_000);
+
   it('has no code tool when the computer has no lock', async () => {
     const { tools } = await run([], { code: null });
     expect(tools).toContain('WebSearch');
@@ -182,6 +225,32 @@ const x = require('write-excel-file/node');
 });
 
 describe.skipIf(!CODEX)('real Codex', () => {
+  it('can be closed for a teammate’s question: it reads the work and changes nothing', async () => {
+    expect(await new CodexExecExecutor({ bin: CODEX! }).closes()).toBe(true);
+    expect(await new CodexExecExecutor({ bin: '/nonexistent/codex' }).closes()).toBe(false);
+    mkdirSync(join(root, 'out', 'notes'));
+    const files = [join(root, 'run'), join(root, 'files')];
+    const flags = codexLock(
+      { read: files, write: [join(root, 'out', 'notes')], keep: [], reading: true },
+      root,
+      CODEX!,
+    );
+    const inside = (command: string) => {
+      const r = spawnSync(CODEX!, ['sandbox', ...flags, '--', 'sh', '-c', command], {
+        cwd: join(root, 'run'),
+        encoding: 'utf8',
+      });
+      return r.status === 0 ? r.stdout : null;
+    };
+    expect(inside('cat .git')).toBe('gitdir: x');
+    expect(inside(`cat '${join(root, 'files', 'in.txt')}'`)).toBe('input');
+    expect(inside('echo x > new')).toBeNull();
+    expect(inside(`echo x > '${join(root, 'files', 'in.txt')}'`)).toBeNull();
+    expect(inside(`cat '${join(root, 'other', 'secret')}'`)).toBeNull();
+    expect(inside(`cat '${probe}'`)).toBeNull();
+    expect(inside('curl -m 5 -s https://example.com')).toBeNull();
+  }, 60_000);
+
   it('its own command for the lock says that it holds, and that a wrong one does not', async () => {
     const flags = codexLock(lock(), root, CODEX!);
     expect(flags.at(-1)).toContain(`"${join(root, 'other')}"="deny"`);

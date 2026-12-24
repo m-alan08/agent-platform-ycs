@@ -62,6 +62,9 @@ export class SimulatedExecutor implements Executor {
     readDirs?: string[];
     images?: string[];
     chat?: ChatRights;
+    readOnly?: boolean;
+    closed?: boolean;
+    warm?: boolean;
     /** What lay beside it, by name: the folder is gone after the answer. */
     beside?: Record<string, string>;
   }> = [];
@@ -87,6 +90,9 @@ export class SimulatedExecutor implements Executor {
       ...(input.readDirs ? { readDirs: input.readDirs } : {}),
       ...(input.images?.length ? { images: input.images } : {}),
       ...(input.chat ? { chat: input.chat } : {}),
+      ...(input.readOnly ? { readOnly: true } : {}),
+      ...(input.closed ? { closed: true } : {}),
+      ...(input.warm ? { warm: true } : {}),
       ...(input.readDirs ? { beside: contents(input.readDirs[0]!) } : {}),
     });
     const sessionId = input.sessionId ?? `sim-${input.run.id}`;
