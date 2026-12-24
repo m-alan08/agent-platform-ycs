@@ -24,6 +24,7 @@ import {
   listMembers,
 } from '@ycs/storage';
 import { CONNECTION_RANK, withConnection } from './agents';
+import { presence, workerSeen } from './presence';
 import { currentUsage } from './usage';
 
 const HANDOFFS_PER_PERSON = 5;
@@ -56,7 +57,7 @@ function teamAgent(ctx: Ctx, a: Agent, shared: Set<string>): TeamAgent {
   )
     .map((s) => withConnection(ctx, s))
     .sort((x, y) => CONNECTION_RANK[x.connection] - CONNECTION_RANK[y.connection])[0];
-  const connection = session?.connection ?? 'ended';
+  const connection = presence(ctx, a.id, session?.connection ?? 'ended');
   const here = connection === 'online' || connection === 'stale';
   const usage = currentUsage(ctx, a.id);
   const inHand = docs<Task>(
@@ -89,7 +90,7 @@ function teamAgent(ctx: Ctx, a: Agent, shared: Set<string>): TeamAgent {
               ? 'working'
               : 'idle',
     connection,
-    lastSeenAt: session?.lastHeartbeatAt ?? null,
+    lastSeenAt: workerSeen(ctx, a.id) ? iso(ctx) : (session?.lastHeartbeatAt ?? null),
     usage,
     currentTask: !task
       ? null

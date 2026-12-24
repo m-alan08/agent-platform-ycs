@@ -58,6 +58,7 @@ import {
 import { activeClaimForTask, activeClaims } from './claims';
 import { recordedStamp } from './freshness';
 import { objectiveAllowsRun } from './objectives';
+import { READY_MS, workerSeen } from './presence';
 import { cleanSteps, dropLive, keepLive, liveOf } from './live';
 import { getTaskRecord } from './tasks';
 
@@ -708,17 +709,9 @@ export function setRunPolicy(ctx: Ctx, agentId: string, input: unknown): RunPoli
  * used up) is added to `ended`, so the caller can run the same follow-up steps as a worker's
  * result, after this transaction commits.
  */
-/** Longer than any pause between two questions of a worker, with a slow network on top. */
-const READY_MS = 60_000;
-
-/** (1.16.0) Its worker is there: it asked for work, or reported on some, a moment ago. */
-export function workerReady(ctx: Ctx, agentId: string): boolean {
-  const r = ctx.db.get<{ seen_at: string }>(
-    'SELECT seen_at FROM agent_workers WHERE agent_id = ?',
-    agentId,
-  );
-  return (!!r && ctx.now().getTime() - Date.parse(r.seen_at) < READY_MS) || canWake(ctx, agentId);
-}
+/** (1.16.0) Its worker is there, or comes when it is needed. */
+export const workerReady = (ctx: Ctx, agentId: string): boolean =>
+  workerSeen(ctx, agentId) || canWake(ctx, agentId);
 
 function sawWorker(ctx: Ctx, agentId: string): void {
   const now = ctx.now().getTime();

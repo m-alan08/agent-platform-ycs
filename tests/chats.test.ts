@@ -1984,6 +1984,7 @@ describe('a picture from an AI that makes them', () => {
       once: true,
     });
     await x.answer(x.codex.id, { ok: { reply: 'Here.' } });
+    await x.answer(x.claude.id, { ok: {} }); // no work, but it is still there
     const next = await x.client.sendToChat(chat.id, { as: x.adam, text: 'Thanks' });
     expect(next.chat.status.agentId).toBe(x.claude.id);
   });
