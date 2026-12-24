@@ -53,21 +53,17 @@ function FirstStep({ list, url }: { list: GithubRepos; url: string }) {
   const again = () => startSignIn(url);
   const install = () => window.location.assign(installUrl);
   if (own.length) return <ConnectRepository repos={own} installUrl={installUrl} />;
-  const joinable = repos.find((r) => r.connected);
-  if (joinable)
-    return (
-      <Step
-        title="Join your team"
-        text={`${joinable.fullName} is on Agentycs. ${foundersSee(joinable.founders)}`}
-        button="Join"
-        onClick={again}
-      />
-    );
+  // Signing in joins every connected repository it can, so this one has moved to another account.
+  const moved = repos.length > 0 && repos.every((r) => r.connected);
   if (repos[0])
     return (
       <Step
         title="Almost there"
-        text={`Ask an admin of ${repos[0].fullName} to connect it.`}
+        text={
+          moved
+            ? `Ask the founder of ${repos[0].fullName} on Agentycs to invite you.`
+            : `Ask an admin of ${repos.find((r) => !r.connected)!.fullName} to connect it.`
+        }
         button="Check again"
         onClick={again}
       />
