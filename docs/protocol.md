@@ -167,6 +167,19 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - `/setup`: a page on which whoever runs the server lets GitHub make the App. Its address, valid once, is in
   the console when none is configured.
 
+- **A chat's branch.** When an answer in a repository connected on GitHub ends with changes, they wait for its
+  worker, which pushes them to `agentycs/<chat>` (another version of the chat: `-2`, and so on).
+  `ClaimRunResponse.push` (`PushJob`) names them, only for a worker whose `can` has `push`.
+- `POST /runs/:id/push-token`: `PushToken`, for that one repository and at most an hour. `purpose: 'push'`
+  only for the agent whose changes wait, and only while they do; `'fetch'` with the lease of a run whose base
+  is on another computer. The person's right to push is asked anew each time. `409 push_waiting`: the other
+  computer is still pushing. `POST /runs/:id/pushed` reports `pushed` or a `PushProblem`.
+- `ChatDetail.branch` (`ChatBranch`), `POST /chats/:id/push` (again, or `everyone: true` for the first push to
+  a public repository), `POST` and `GET /chats/:id/pull-request` (open one; ask GitHub how it is).
+- `RunWorkspaceResult.startedOver`: the branch with the earlier changes was gone.
+- **Workers:** an AI keeps one worktree for a chat (`<chat>-<agent>`), with a new branch `ycs/run-…` per
+  answer, so its program can stay for the next message in a repository too.
+
 ### 1.15.0 (additive: files, web and code in chats)
 
 - New `files.ts`. `PUT /files?as=human:<id>&name=` with the contents as the body gives a `ChatFile`; `GET

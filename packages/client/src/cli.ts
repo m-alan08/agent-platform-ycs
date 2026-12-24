@@ -2169,7 +2169,8 @@ async function main() {
           [
             `Allow managed runs on this machine to use repository "${arg}" at ${path}:`,
             '- implement runs get their own worktree and branch (ycs/run-...); your checkout is not touched;',
-            '- the worker commits there locally and never pushes or merges;',
+            '- the worker commits there locally and never merges; only changes of a chat are pushed, to a',
+            '  branch of their own (agentycs/...) when the project is a repository on GitHub;',
             `- the worker may run these commands in the worktree (sandboxed on macOS): ${
               Object.entries(tests)
                 .map(([k, v]) => `${k} = ${v.join(' ')}`)

@@ -8,6 +8,7 @@ import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
+  PushJob,
   Run,
   RunCheckpoint,
   RunOutput,
@@ -48,6 +49,7 @@ import {
   removeWorktree,
   runTestsOnCommit,
 } from './repo';
+import { fetchBase, hasCommit, pushChat } from './push';
 
 export type WorkerPhase =
   'claimed' | 'executed' | 'acknowledged' | 'task_updated' | 'evidence' | 'reviewed' | 'replied';
@@ -207,6 +209,8 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
   };
   let usageTimer: ReturnType<typeof setTimeout> | undefined;
   if (o.executor.usage) void readUsage();
+  /** The push under way. Answers do not wait for it, except the next one of the same chat. */
+  let pushing: { chatId: string; done: Promise<void> } | undefined;
   try {
     return await work();
   } finally {
@@ -216,19 +220,46 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
     await o.executor.close?.();
   }
 
+  function push(job: PushJob) {
+    const before = pushing?.done;
+    pushing = {
+      chatId: job.chatId,
+      done: (async () => {
+        await before;
+        const entry = allowedRepository(job.repository);
+        // Another computer of the same AI has it.
+        if (!(await hasCommit(entry, job.commit))) return;
+        const t = await o.client.pushToken(job.runId, { as, purpose: 'push' });
+        const r = await pushChat(entry, job, t);
+        await retrying(() => o.client.reportPush(job.runId, { as, ...r }), o.signal);
+        log(
+          `${job.runId}: ${'pushed' in r ? `pushed to ${t.branch}` : `not pushed (${r.problem})`}`,
+        );
+      })().catch((e: unknown) => log(`${job.runId}: not pushed (${redact((e as Error).message)})`)),
+    };
+  }
+
   async function work() {
+    try {
+      return await loop();
+    } finally {
+      await pushing?.done;
+    }
+  }
+  async function loop() {
     while (!o.signal?.aborted) {
       if (o.maxRuns !== undefined && stats.claimed >= o.maxRuns) break;
       let run: Run | null;
+      let job: PushJob | undefined;
       const asked = Date.now();
       if (draws === null && Date.now() - sawDraws > DRAWS_AGAIN_MS) void seeDraws();
       try {
-        ({ run } = await o.client.claimRun(
+        ({ run, push: job } = await o.client.claimRun(
           {
             as,
             workerId: o.workerId,
             leaseSeconds,
-            can: ['files', ...(draws ? ['pictures'] : [])],
+            can: ['files', 'push', ...(draws ? ['pictures'] : [])],
             ...(waitSeconds ? { waitSeconds } : {}),
           },
           o.signal,
@@ -245,13 +276,18 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
         idle = Math.min(idle * 2, idleMax);
         continue;
       }
+      if (job) push(job);
       if (!run) {
         if (o.exitWhenIdle) break;
+        if (job) continue;
         // A server from before 1.16.0 answers at once.
         await sleep(idleMin - (Date.now() - asked), o.signal);
         continue;
       }
       stats.claimed++;
+      // Not for longer than its lease lasts, when GitHub hangs.
+      if (run.chatId && run.chatId === pushing?.chatId)
+        await Promise.race([pushing.done, sleep((leaseSeconds * 1000) / 2, o.signal)]);
       log(`claimed ${run.id} (attempt ${run.attempts}/${run.maxAttempts})`);
       const outcome = await processRun(o, run, leaseSeconds, log, refreshModels, codeOk, !!draws);
       stats[outcome]++;
@@ -388,9 +424,8 @@ async function processRun(
     return Object.keys(t).length ? { trace: t } : {};
   };
   const workRoot = o.workRoot ?? join(tmpdir(), 'ycs-runs');
-  // A chat without a repository keeps its folders, because its program may stay for the next message.
-  const place =
-    run.chatId && (run.mode ?? 'task') === 'task' ? `${run.chatId}-${o.agentId}` : run.id;
+  // A chat keeps its folders, because its program may stay for the next message.
+  const place = run.chatId ? `${run.chatId}-${o.agentId}` : run.id;
   const filesDir = join(workRoot, `${place}-files`);
   const outDir = join(workRoot, `${place}-out`);
   let notKept: string[] = [];
@@ -520,7 +555,25 @@ async function processRun(
           'forbidden',
           `test "${ws.test}" is not allowlisted for ${ws.repository} on this machine`,
         );
-      const wt = await provisionWorktree(entry, run, o.worktreeRoot ?? defaultWorktreeRoot());
+      const getBase = async () => {
+        for (const until = Date.now() + 60_000; ; await sleep(2_000, ac.signal))
+          try {
+            const t = await o.client.pushToken(run.id, { as, purpose: 'fetch', leaseToken: token });
+            return (await fetchBase(entry, ws.baseRef!, t)) ? ('here' as const) : ('gone' as const);
+          } catch (e) {
+            if (!(e instanceof YcsApiError) || isTransient(e)) throw e;
+            // The other computer is still pushing it.
+            if (/push_waiting/.test(e.message) && Date.now() < until && !ac.signal.aborted)
+              continue;
+            return 'elsewhere' as const;
+          }
+      };
+      const wt = await provisionWorktree(
+        entry,
+        run,
+        o.worktreeRoot ?? defaultWorktreeRoot(),
+        getBase,
+      );
       log(
         `${run.id}: worktree ${wt.reused ? 'reused' : 'created'}${wt.branch ? ` on ${wt.branch}` : ''}`,
       );
@@ -529,19 +582,34 @@ async function processRun(
       const link = join(wt.dir, '.git');
       const linked = run.chatId ? readFileSync(link, 'utf8') : '';
       const rights = beside(wt.dir, [link]);
-      const prompt = buildWorkspacePrompt(run, task.task, {
-        files,
-        chat: rights.chat,
-        ...(wt.branch ? { branch: wt.branch } : {}),
-        ...(ws.test ? { test: ws.test } : {}),
-        ...(mode === 'implement'
-          ? {
-              context: await projectContextText(o, run),
-              // A chat goes on from what was done; its earlier answers were not rejected.
-              prior: run.chatId ? '' : await priorAttemptsText(o, run, task),
-            }
-          : { diff: await reviewDiff(entry, wt), description: task.task.description }),
-      });
+      const context = mode === 'implement' ? await projectContextText(o, run) : '';
+      const diff = mode === 'review' ? await reviewDiff(entry, wt) : '';
+      const prior =
+        mode !== 'implement'
+          ? ''
+          : wt.startedOver
+            ? 'The earlier changes of this chat are gone: you start from the base without them.'
+            : // A chat goes on from what was done; its earlier answers were not rejected.
+              run.chatId
+              ? ''
+              : await priorAttemptsText(o, run, task);
+      const promptOf = (r: Run) =>
+        buildWorkspacePrompt(r, task.task, {
+          files,
+          chat: rights.chat,
+          ...(wt.branch && !run.chatId ? { branch: wt.branch } : {}),
+          ...(ws.test ? { test: ws.test } : {}),
+          ...(mode === 'implement'
+            ? { context, prior }
+            : { diff, description: task.task.description }),
+        });
+      const warm = run.chatId &&
+        rights.chat && {
+          chatId: run.chatId,
+          ...(run.followUp && wt.stays ? { after: run.followUp.after } : {}),
+          prompt: buildNextPrompt(run, run.followUp?.text ?? ''),
+          context: promptOf({ ...run, id: 'run_', instructions: '' }),
+        };
       const resumable =
         checkpoint.providerSessionId && checkpoint.isolation === INSTRUCTION_ISOLATION;
       if (checkpoint.providerSessionId && !resumable)
@@ -565,7 +633,8 @@ async function processRun(
         };
       const res = await execute({
         ...rights,
-        prompt,
+        ...(warm ? { warm } : {}),
+        prompt: promptOf(run),
         ...(resumable ? { sessionId: checkpoint.providerSessionId } : {}),
         workdir: wt.dir,
         readOnly: mode === 'review',
@@ -598,6 +667,7 @@ async function processRun(
         const after = await checkoutStatus(entry.path);
         workspace = {
           ...captured,
+          ...(wt.startedOver ? { startedOver: true } : {}),
           ...(test ? { test } : {}),
           ...(conflicts ? { conflicts } : {}),
           ...(before !== after ? { mainCheckoutChanged: true } : {}),
