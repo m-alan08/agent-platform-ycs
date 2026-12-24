@@ -11,9 +11,11 @@ import {
   type ChatDetail,
   type ChatEntry,
   type ChatListItem,
+  type ChatLive,
   type ChatOptions,
   type ChatStatus,
   type ChatTeammate,
+  type ChatThinking,
   type Handoff,
   type Message,
   type Run,
@@ -44,8 +46,24 @@ import {
 } from '@ycs/storage';
 import { CONNECTION_RANK, listSessions } from './agents';
 import { workspaceEvidenceProblem } from './evidence';
+import { liveOf, peopleOnly } from './live';
+import {
+  chooseModel,
+  limitModel,
+  modelName,
+  modelNameOfRun,
+  modelsOf,
+  modelsWithLimits,
+} from './models';
 import { handoffBody } from './reviews';
-import { MANAGED_RUNS, MAX_INSTRUCTIONS, REASSIGNED, cancelRun, createRun } from './runs';
+import {
+  MANAGED_RUNS,
+  MAX_INSTRUCTIONS,
+  REASSIGNED,
+  cancelRun,
+  createRun,
+  getRunRecord,
+} from './runs';
 import { assignTask, createTask, getTaskRecord, transition } from './tasks';
 import { PLATFORM_WROTE, currentUsage, hasCredential } from './usage';
 import { listProjects } from './workspace';
@@ -57,6 +75,8 @@ interface ChatMessage {
   at: string;
 }
 
+/** The run that goes on after another model of the same AI ran out in this one. */
+const MODEL_KEY = (runId: string) => `model:${runId}`;
 const TITLE_LENGTH = 60;
 /** What teammates did longer ago than this is not news. */
 const TEAMMATES_MS = 7 * 24 * 3_600_000;
@@ -250,7 +270,42 @@ function entriesOf(ctx: Ctx, c: Chat, runs = chatRuns(ctx, c)): ChatEntry[] {
         at: r.createdAt,
       });
     }
+    if (before && r.idempotencyKey === MODEL_KEY(before.id))
+      out.push({
+        type: 'switch',
+        id: r.id,
+        fromName: modelNameOfRun(ctx, r.agent.id, before.model) ?? agentName(r.agent.id),
+        toName: modelNameOfRun(ctx, r.agent.id, r.model) ?? agentName(r.agent.id),
+        limit: true,
+        summary: null,
+        changes: changesOf(draftOf(before)),
+        at: r.createdAt,
+      });
+    const model = modelName(ctx, r.agent.id, r.trace?.model);
+    const how = {
+      ...(model ? { model } : {}),
+      ...(r.trace?.hasThinking ? { hasThinking: true } : {}),
+      ...(r.trace?.thinkingSeconds !== undefined
+        ? { thinkingSeconds: r.trace.thinkingSeconds }
+        : {}),
+    };
     const output = r.status === 'succeeded' ? r.result?.output : undefined;
+    // Stopped or cut off: what there was of it stays readable.
+    if (
+      ['cancelled', 'failed', 'paused'].includes(r.status) &&
+      (r.trace?.text || r.trace?.hasThinking)
+    )
+      out.push({
+        type: 'answer',
+        id: r.id,
+        agentName: agentName(r.agent.id),
+        text: r.trace.text ?? '',
+        changes: null,
+        problem: null,
+        ...how,
+        unfinished: true,
+        at: r.history.at(-1)?.at ?? r.updatedAt,
+      });
     if (output)
       out.push({
         type: 'answer',
@@ -259,6 +314,7 @@ function entriesOf(ctx: Ctx, c: Chat, runs = chatRuns(ctx, c)): ChatEntry[] {
         text: output.reply?.trim() || output.summary,
         changes: changesOf(r.result?.workspace),
         problem: problemOf(r.result?.workspace),
+        ...how,
         at: r.history.findLast((x) => x.to === 'succeeded')?.at ?? r.updatedAt,
       });
   });
@@ -283,13 +339,32 @@ function entriesOf(ctx: Ctx, c: Chat, runs = chatRuns(ctx, c)): ChatEntry[] {
   }
   // The clock can stand still: what a message caused comes after it.
   const rank = { message: 0, switch: 1, agent_message: 2, answer: 3 };
-  return out.sort((a, b) => a.at.localeCompare(b.at) || rank[a.type] - rank[b.type]);
+  const rankOf = (e: ChatEntry) => (e.type === 'answer' && e.unfinished ? 0.5 : rank[e.type]);
+  return out.sort((a, b) => a.at.localeCompare(b.at) || rankOf(a) - rankOf(b));
 }
 
 export function getChat(ctx: Ctx, id: string): ChatDetail {
   const c = chatRecord(ctx, id);
   const runs = chatRuns(ctx, c);
   return { chat: listItem(ctx, c, runs.at(-1)), entries: entriesOf(ctx, c, runs) };
+}
+
+/** The answer being written now, if one is. */
+export function getChatLive(ctx: Ctx, id: string): ChatLive | null {
+  peopleOnly();
+  const last = latestRun(ctx, chatRecord(ctx, id));
+  return last?.status === 'running' && !last.cancelRequested ? liveOf(ctx, last.id) : null;
+}
+
+export function getThinking(ctx: Ctx, id: string, runId: string): ChatThinking {
+  peopleOnly();
+  const row = ctx.db.get<{ text: string }>(
+    'SELECT text FROM chat_thinking WHERE run_id = ? AND chat_id = ?',
+    runId,
+    chatRecord(ctx, id).id,
+  );
+  if (!row) throw notFound('thinking', runId);
+  return { text: row.text };
 }
 
 // --- choosing an AI
@@ -308,6 +383,7 @@ function aisOf(ctx: Ctx, developerId: string): ChatAi[] {
   return agents
     .map((a) => {
       const sessions = listSessions(ctx, { agentId: a.id });
+      const models = modelsWithLimits(ctx, a.id);
       const best = sessions
         .map((s) => s.connection)
         .sort((x, y) => CONNECTION_RANK[x] - CONNECTION_RANK[y])[0];
@@ -324,6 +400,7 @@ function aisOf(ctx: Ctx, developerId: string): ChatAi[] {
           projectIds: [...new Set(sessions.map((s) => s.projectId))].filter(
             (id) => !p || hasCredential(ctx, a.id, id),
           ),
+          ...(models ? { models } : {}),
         } satisfies ChatAi,
       };
     })
@@ -367,6 +444,37 @@ function chooseAi(ctx: Ctx, c: Chat, asked: string | undefined, current: string 
   const best = same ?? able[0];
   if (!best) throw new AppError('conflict', 'None of your AIs can answer here yet.', 409);
   return best;
+}
+
+/** Remember what the person chose with this message. Theirs to change with any later one. */
+function withChoice(
+  ctx: Ctx,
+  c: Chat,
+  req: { agentId?: string | undefined; model?: string | undefined } & Partial<
+    Record<'effort', string | undefined>
+  > & { extraCostOk?: boolean | undefined },
+): Chat {
+  const { agentId: _before, ...rest } = c;
+  const next: Chat = req.agentId ? { ...rest, agentId: req.agentId } : rest;
+  if (!req.model) return next;
+  if (!req.agentId) throw invalid('Choose the AI together with its model.');
+  const m = modelsWithLimits(ctx, req.agentId)?.find((x) => x.id === req.model);
+  if (!m) throw invalid('That model is not available any more. Choose another one.');
+  const before = c.picks?.[req.agentId];
+  const agreed = !!req.extraCostOk || (before?.model === m.id && !!before.extraCostOk);
+  if (m.extraCost && !agreed)
+    throw invalid(`${m.name} costs extra. Confirm that you want to use it.`);
+  return {
+    ...next,
+    picks: {
+      ...c.picks,
+      [req.agentId]: {
+        model: m.id,
+        ...(req.effort && m.efforts.includes(req.effort) ? { effort: req.effort } : {}),
+        ...(m.extraCost ? { extraCostOk: true } : {}),
+      },
+    },
+  };
 }
 
 // --- what the AI is told
@@ -449,7 +557,7 @@ function instructionsOf(
     e.type === 'message'
       ? [`Person: ${e.text}`]
       : e.type === 'answer'
-        ? [`${e.agentName}: ${e.text}`]
+        ? [`${e.agentName}${e.unfinished ? ' (cut off)' : ''}: ${e.text}`]
         : e.type === 'agent_message'
           ? [`${e.fromName} (${e.fromOwner.name}) to ${e.toName}: ${e.text}`]
           : [],
@@ -466,6 +574,8 @@ function instructionsOf(
       continue;
     }
     if (missing || l.length + 2 > room) {
+      // The newest one that does not fit gives its beginning, not nothing.
+      if (!missing && room > 1_000) kept.unshift(`${l.slice(0, room - 20)} [cut]`);
       missing = true;
       continue;
     }
@@ -509,7 +619,7 @@ function requestAnswer(ctx: Ctx, c: Chat, agentId: string, key: string, handoff?
       idempotencyKey: key,
       via: 'chat',
     },
-    c.id,
+    { chatId: c.id, ...chooseModel(ctx, agentId, c.picks?.[agentId]) },
   );
 }
 
@@ -588,7 +698,7 @@ export function startChat(ctx: Ctx, input: unknown): ChatDetail {
       notifyAssignee: false,
       via: 'chat',
     });
-    const c = { ...draft, taskId: task.id };
+    const c = withChoice(ctx, { ...draft, taskId: task.id }, req);
     save(ctx, c);
     requestAnswer(ctx, c, ai.id, `chat:${addMessage(ctx, c, req.text)}`);
     return getChat(ctx, c.id);
@@ -607,7 +717,7 @@ export function sendToChat(ctx: Ctx, id: string, input: unknown): ChatDetail {
   const req = SendToChatRequest.parse(input);
   return ctx.db.tx(() => {
     assertActor(ctx, req.as);
-    const c = ownChat(ctx, id, req.as);
+    const c = withChoice(ctx, ownChat(ctx, id, req.as), req);
     assertNoSecrets({ message: req.text });
     const last = latestRun(ctx, c);
     // One that was stopped ends at its worker's next sign of life; it need not be waited for.
@@ -663,5 +773,24 @@ export function continueChat(ctx: Ctx, h: Handoff): ChatDetail | null {
       last?.status === 'cancelled' && last.history.at(-1)?.note === REASSIGNED && !!h.to;
     if (interrupted) requestAnswer(ctx, c, h.to!.id, `handoff:${h.id}`, h);
     return getChat(ctx, c.id);
+  });
+}
+
+/**
+ * (1.14.0) One model ran out in the middle of an answer and the plan has room: the next model of the
+ * same AI goes on. False when there is none, and then it is a limit of the AI like any other.
+ */
+export function continueWithModel(ctx: Ctx, runId: string): boolean {
+  return ctx.db.tx(() => {
+    const r = getRunRecord(ctx, runId);
+    if (!r.chatId || r.status !== 'paused' || r.pause?.kind !== 'usage_limit') return false;
+    if (!modelsOf(ctx, r.agent.id)) return false;
+    const c = chatRecord(ctx, r.chatId);
+    limitModel(ctx, r.agent.id, r.model, r.pause.until);
+    if (latestRun(ctx, c)?.id !== r.id || !chooseModel(ctx, r.agent.id, c.picks?.[r.agent.id]))
+      return false;
+    cancelRun(ctx, r.id, { as: { kind: 'human', id: c.ownerId }, note: 'its model ran out' });
+    requestAnswer(ctx, c, r.agent.id, MODEL_KEY(r.id));
+    return true;
   });
 }

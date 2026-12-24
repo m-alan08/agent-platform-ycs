@@ -16,10 +16,12 @@ import type {
   TaskDetail,
 } from '@ycs/protocol';
 import { USAGE_LIMITED_PERCENT, redactDeep, requiresFix } from '@ycs/protocol';
+import { liveReporter } from './live';
 import type { UsageReading } from './usage';
 import { type YcsClient, YcsApiError } from '../index';
 import {
   type ExecuteInput,
+  type ExecuteResult,
   type Executor,
   ExecutorError,
   buildPrompt,
@@ -127,6 +129,8 @@ const isLeaseLost = (e: unknown) =>
 export const isAuthorityRevoked = (e: unknown) =>
   e instanceof YcsApiError && (e.status === 401 || e.status === 403);
 
+const MODELS_EVERY_MS = 6 * 3_600_000;
+
 export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
   const stats: WorkerStats = {
     claimed: 0,
@@ -143,37 +147,57 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
   const idleMin = o.idleMs ?? 5_000;
   const idleMax = o.idleMaxMs ?? 60_000;
   let idle = idleMin;
-  while (!o.signal?.aborted) {
-    if (o.maxRuns !== undefined && stats.claimed >= o.maxRuns) break;
-    let run: Run | null;
-    try {
-      ({ run } = await o.client.claimRun({ as, workerId: o.workerId, leaseSeconds }));
-    } catch (e) {
-      if (!isTransient(e)) throw e;
-      // A lost claim response is harmless: that lease expires and the run is reclaimed.
-      log(`backend unavailable (${(e as Error).message}); waiting`);
-      if (o.exitWhenIdle && o.maxRuns === undefined) break;
-      await sleep(idle, o.signal);
-      idle = Math.min(idle * 2, idleMax);
-      continue;
-    }
-    if (!run) {
-      if (o.exitWhenIdle) break;
-      await sleep(idle, o.signal);
-      idle = Math.min(idle * 2, idleMax);
-      continue;
-    }
-    idle = idleMin;
-    stats.claimed++;
-    log(`claimed ${run.id} (attempt ${run.attempts}/${run.maxAttempts})`);
-    const outcome = await processRun(o, run, leaseSeconds, log);
-    stats[outcome]++;
-    if (outcome === 'revoked') {
-      log('authorization revoked by the server; worker stopping');
-      break;
-    }
+  // The models of this person's plan, so that they can choose. Nothing waits for the answer.
+  const over = new AbortController();
+  const listModels = async () => {
+    const models = await o.executor.models?.(over.signal);
+    if (models && !over.signal.aborted) await o.client.reportModels(o.agentId, { models });
+  };
+  const refreshModels = () =>
+    listModels().catch((e: unknown) => log(`models not listed (${(e as Error).message})`));
+  void refreshModels();
+  const relist = setInterval(() => void refreshModels(), MODELS_EVERY_MS);
+  relist.unref?.();
+  try {
+    return await work();
+  } finally {
+    clearInterval(relist);
+    over.abort();
   }
-  return stats;
+
+  async function work() {
+    while (!o.signal?.aborted) {
+      if (o.maxRuns !== undefined && stats.claimed >= o.maxRuns) break;
+      let run: Run | null;
+      try {
+        ({ run } = await o.client.claimRun({ as, workerId: o.workerId, leaseSeconds }));
+      } catch (e) {
+        if (!isTransient(e)) throw e;
+        // A lost claim response is harmless: that lease expires and the run is reclaimed.
+        log(`backend unavailable (${(e as Error).message}); waiting`);
+        if (o.exitWhenIdle && o.maxRuns === undefined) break;
+        await sleep(idle, o.signal);
+        idle = Math.min(idle * 2, idleMax);
+        continue;
+      }
+      if (!run) {
+        if (o.exitWhenIdle) break;
+        await sleep(idle, o.signal);
+        idle = Math.min(idle * 2, idleMax);
+        continue;
+      }
+      idle = idleMin;
+      stats.claimed++;
+      log(`claimed ${run.id} (attempt ${run.attempts}/${run.maxAttempts})`);
+      const outcome = await processRun(o, run, leaseSeconds, log, refreshModels);
+      stats[outcome]++;
+      if (outcome === 'revoked') {
+        log('authorization revoked by the server; worker stopping');
+        break;
+      }
+    }
+    return stats;
+  }
 }
 
 async function processRun(
@@ -181,6 +205,7 @@ async function processRun(
   run: Run,
   leaseSeconds: number,
   log: (l: string) => void,
+  refreshModels: () => Promise<void>,
 ): Promise<'succeeded' | 'failed' | 'cancelled' | 'leaseLost' | 'revoked' | 'abandoned'> {
   const as = { kind: 'agent' as const, id: o.agentId };
   const token = run.lease!.token!;
@@ -274,18 +299,51 @@ async function processRun(
       .then(() => ((usage.usedPercent ?? 0) >= USAGE_LIMITED_PERCENT ? beat() : undefined))
       .catch(() => {}); // the provider's own refusal still ends the run
   };
-  const execute = async (input: Omit<ExecuteInput, 'run' | 'signal' | 'onSession' | 'onUsage'>) => {
+  let model: string | undefined;
+  const live = liveReporter(async (a, seq) => {
     try {
-      const signal = AbortSignal.any([ac.signal, limit.signal]);
+      await o.client.reportLive(run.id, { ...a, as, leaseToken: token, seq });
+      return true;
+    } catch (e) {
+      // A server from before 1.14.0 has no such address. Anything else may pass.
+      return !(e instanceof YcsApiError && e.status === 404);
+    }
+  });
+  /** How the answer was made, for the end of a chat's run. */
+  const trace = (finished: boolean) => {
+    if (!run.chatId) return {};
+    const { text, ...rest } = live.last() ?? {};
+    const t = { ...rest, ...(finished || !text ? {} : { text }), ...(model ? { model } : {}) };
+    return Object.keys(t).length ? { trace: t } : {};
+  };
+  type Asked = Omit<
+    ExecuteInput,
+    'run' | 'signal' | 'onSession' | 'onUsage' | 'onLive' | 'onModel'
+  >;
+  const execute = async (input: Asked): Promise<ExecuteResult> => {
+    const signal = AbortSignal.any([ac.signal, limit.signal]);
+    try {
       return await o.executor.execute({
+        ...(run.model ? { model: run.model } : {}),
+        ...(run.effort ? { effort: run.effort } : {}),
         ...input,
         run,
         signal,
         onSession,
         // Only a chat can be stopped without losing work, so only its runs report on the way.
-        ...(run.chatId ? { onUsage } : {}),
+        ...(run.chatId
+          ? { onUsage, onLive: live.update, onModel: (m: string) => void (model = m) }
+          : {}),
       });
     } catch (e) {
+      // The model is gone: the app's own answers instead, and the list is read again.
+      if (e instanceof ExecutorError && e.model === 'unknown' && run.model && !signal.aborted) {
+        log(`${run.id}: model ${run.model} is not available; using the default`);
+        void refreshModels();
+        delete run.model;
+        delete run.effort;
+        return execute(input);
+      }
       if (limit.signal.aborted && !ac.signal.aborted)
         throw new ExecutorError('usage_limit', 'stopped at its limit');
       throw e;
@@ -429,6 +487,7 @@ async function processRun(
             ...(fx.replyId ? { replyMessageId: fx.replyId } : {}),
             ...(fx.workspace ? { workspace: fx.workspace } : {}),
           }),
+          ...trace(true),
         }),
       o.signal,
     );
@@ -465,6 +524,7 @@ async function processRun(
           leaseToken: token,
           outcome: 'cancelled',
           message: 'cancelled on request',
+          ...trace(false),
         });
         log(`${run.id}: cancelled`);
         return 'cancelled';
@@ -480,6 +540,8 @@ async function processRun(
         errorKind: err.kind,
         message: redact(err.message).slice(0, 200),
         ...(err.retryAfterSeconds ? { retryAfterSeconds: err.retryAfterSeconds } : {}),
+        ...(run.chatId && err.model === 'limit' ? { modelLimit: true } : {}),
+        ...trace(false),
         ...(checkpoint.providerSessionId || checkpoint.workspace
           ? { checkpoint: redactDeep(checkpoint) }
           : {}),
@@ -497,6 +559,7 @@ async function processRun(
     }
   } finally {
     clearInterval(timer);
+    live.stop();
     o.signal?.removeEventListener('abort', onStop);
   }
 }

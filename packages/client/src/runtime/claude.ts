@@ -4,6 +4,7 @@
  * command execution or web tools, file tools confined to the scratch directory, user settings,
  * hooks and MCP servers not loaded. See docs/runtime.md ("Provider policy").
  */
+import { ModelId } from '@ycs/protocol';
 import {
   type ExecuteInput,
   type ExecuteResult,
@@ -11,10 +12,43 @@ import {
   ExecutorError,
   outputSchema,
   classifyProviderError,
+  isUnknownModel,
+  isUnknownOption,
   parseOutput,
   runProcess,
 } from './executor';
-import { usageFromClaudeEvent } from './usage';
+import { AnswerSoFar } from './live';
+import { readClaudeModels, withDefault } from './models';
+import { isModelLimitText, isModelWindow, usageFromClaudeEvent } from './usage';
+
+interface StreamPart {
+  type?: string;
+  content_block?: { type?: string; name?: string };
+  delta?: { type?: string; thinking?: unknown; partial_json?: unknown };
+}
+
+/** Thinking, and the answer, which is written as the input of a tool. True when there is more. */
+function readPart(soFar: AnswerSoFar, p: StreamPart | undefined): boolean {
+  if (p?.type === 'content_block_start') {
+    if (p.content_block?.type === 'thinking') soFar.think('');
+    if (p.content_block?.type === 'tool_use') {
+      soFar.writing = p.content_block.name === 'StructuredOutput';
+      if (soFar.writing) soFar.startAnswer();
+    }
+    return p.content_block?.type === 'thinking';
+  }
+  if (p?.type !== 'content_block_delta') return false;
+  if (p.delta?.type === 'thinking_delta' && typeof p.delta.thinking === 'string') {
+    soFar.think(p.delta.thinking, true);
+    return true;
+  }
+  if (soFar.writing && p.delta?.type === 'input_json_delta') {
+    if (typeof p.delta.partial_json !== 'string') return false;
+    soFar.answer(p.delta.partial_json);
+    return true;
+  }
+  return false;
+}
 
 export interface ClaudeExecutorOptions {
   bin?: string;
@@ -24,11 +58,22 @@ export interface ClaudeExecutorOptions {
 
 export class ClaudeHeadlessExecutor implements Executor {
   readonly name = 'claude-headless';
+  /** This installed version does not know the options for thinking, effort and live text. */
+  private plain = false;
   constructor(private opts: ClaudeExecutorOptions = {}) {}
 
+  models = async (signal: AbortSignal) => {
+    const models = await readClaudeModels(this.opts.bin ?? 'claude', { signal });
+    return models && withDefault(models, this.opts.model);
+  };
+
   args(
-    input: Pick<ExecuteInput, 'prompt' | 'sessionId' | 'readOnly' | 'review' | 'plan'>,
+    input: Pick<
+      ExecuteInput,
+      'prompt' | 'sessionId' | 'readOnly' | 'review' | 'plan' | 'model' | 'effort' | 'onLive'
+    >,
   ): string[] {
+    const model = input.model ?? this.opts.model;
     return [
       '-p',
       input.prompt,
@@ -46,7 +91,12 @@ export class ClaudeHeadlessExecutor implements Executor {
       input.readOnly ? 'Read,Glob,Grep' : 'Read,Write,Edit,Glob,Grep',
       '--permission-mode',
       input.readOnly ? 'default' : 'acceptEdits',
-      ...(this.opts.model ? ['--model', this.opts.model] : []),
+      ...(model ? ['--model', model] : []),
+      ...(input.effort && !this.plain ? ['--effort', input.effort] : []),
+      // Left out by default in this mode. What comes is the provider's summary of the thinking.
+      ...(input.onLive && !this.plain
+        ? ['--thinking-display', 'summarized', '--include-partial-messages']
+        : []),
       ...(input.sessionId ? ['--resume', input.sessionId] : []),
     ];
   }
@@ -59,6 +109,28 @@ export class ClaudeHeadlessExecutor implements Executor {
       result?: string;
       session_id?: string;
       structured_output?: unknown;
+      parent_tool_use_id?: string | null;
+      message?: { model?: unknown; content?: unknown };
+      event?: StreamPart;
+      rate_limit_info?: { status?: unknown; rateLimitType?: unknown };
+    };
+    const soFar = new AnswerSoFar();
+    let parts = false;
+    let model = input.model ?? this.opts.model;
+    let modelRanOut = false;
+    const onAnswer = (ev: ResultEvent) => {
+      if (ev.parent_tool_use_id) return; // a helper's, not the answer
+      if (ev.type === 'stream_event') {
+        parts = true;
+        if (readPart(soFar, ev.event)) input.onLive?.(soFar.now);
+      } else if (ev.type === 'assistant') {
+        const m = ModelId.safeParse(ev.message?.model).data; // "<synthetic>" is no model
+        if (m) input.onModel?.((model = m));
+        if (parts || !Array.isArray(ev.message?.content)) return;
+        for (const b of ev.message.content as Array<{ type?: string; thinking?: unknown }>)
+          if (b?.type === 'thinking' && typeof b.thinking === 'string') soFar.think(b.thinking);
+        input.onLive?.(soFar.now);
+      }
     };
     let res: ResultEvent | null = null;
     let announced = false;
@@ -78,7 +150,12 @@ export class ClaudeHeadlessExecutor implements Executor {
           input.onSession?.(ev.session_id);
         }
         if (ev.type === 'result') res = ev;
-        const usage = input.onUsage && usageFromClaudeEvent(ev);
+        onAnswer(ev);
+        if (ev.type === 'rate_limit_event')
+          modelRanOut =
+            ev.rate_limit_info?.status === 'rejected' &&
+            isModelWindow(ev.rate_limit_info.rateLimitType, model);
+        const usage = input.onUsage && usageFromClaudeEvent(ev, model);
         if (usage) input.onUsage!(usage);
       },
     });
@@ -88,11 +165,20 @@ export class ClaudeHeadlessExecutor implements Executor {
         .filter(Boolean)
         .join(' ')
         .slice(0, 2000);
+      if (!res && !this.plain && isUnknownOption(r.stderr)) {
+        this.plain = true;
+        return this.execute(input);
+      }
       const c = classifyProviderError(text || `claude exited with code ${r.code}`);
       throw new ExecutorError(
         c.kind,
         text.slice(0, 300) || `claude exited with code ${r.code}`,
         c.retryAfterSeconds,
+        c.kind === 'usage_limit' && (modelRanOut || isModelLimitText(text, model))
+          ? 'limit'
+          : input.model && c.kind === 'error' && isUnknownModel(text)
+            ? 'unknown'
+            : undefined,
       );
     }
     const raw = res.structured_output ?? res.result;

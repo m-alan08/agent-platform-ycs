@@ -14,10 +14,14 @@ import {
   ExecutorError,
   outputSchema,
   classifyProviderError,
+  isUnknownModel,
+  isUnknownOption,
   parseOutput,
   runProcess,
 } from './executor';
-import { readCodexUsage } from './usage';
+import { AnswerSoFar } from './live';
+import { readCodexModels, withDefault } from './models';
+import { isModelLimitText, readCodexUsage } from './usage';
 
 const MAC_APP_BIN = '/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex';
 
@@ -37,13 +41,24 @@ export function codexBin(explicit?: string): string {
 
 export class CodexExecExecutor implements Executor {
   readonly name = 'codex-exec';
+  /** This installed version does not know the settings for thinking and effort. */
+  private plain = false;
   constructor(private opts: CodexExecutorOptions = {}) {}
 
+  models = async (signal: AbortSignal) => {
+    const models = await readCodexModels(codexBin(this.opts.bin), { signal });
+    return models && withDefault(models, this.opts.model);
+  };
+
   args(
-    input: Pick<ExecuteInput, 'prompt' | 'sessionId' | 'workdir' | 'readOnly'>,
+    input: Pick<
+      ExecuteInput,
+      'prompt' | 'sessionId' | 'workdir' | 'readOnly' | 'model' | 'effort' | 'onLive'
+    >,
     schemaFile: string,
     lastFile: string,
   ): string[] {
+    const model = input.model ?? this.opts.model;
     const common = [
       '--json',
       '--skip-git-repo-check',
@@ -52,7 +67,9 @@ export class CodexExecExecutor implements Executor {
       schemaFile,
       '-o',
       lastFile,
-      ...(this.opts.model ? ['-m', this.opts.model] : []),
+      ...(model ? ['-m', model] : []),
+      ...(input.effort && !this.plain ? ['-c', `model_reasoning_effort="${input.effort}"`] : []),
+      ...(input.onLive && !this.plain ? ['-c', 'model_reasoning_summary="auto"'] : []),
     ];
     // Working directory and sandbox go before "resume" (per the non-interactive mode docs).
     const scope = [
@@ -98,6 +115,10 @@ export class CodexExecExecutor implements Executor {
     let sessionId = input.sessionId;
     const errors: string[] = [];
     let lastAgentMessage: string | undefined;
+    const soFar = new AnswerSoFar();
+    const model = input.model ?? this.opts.model;
+    // Its events do not name the model, so this is the one it was told to use.
+    if (model) input.onModel?.(model);
     const stopWatching = this.watchUsage(input);
     try {
       const r = await runProcess(codexBin(this.opts.bin), this.args(input, schemaFile, lastFile), {
@@ -124,6 +145,10 @@ export class CodexExecExecutor implements Executor {
             errors.push(ev.error?.message ?? ev.message ?? JSON.stringify(ev).slice(0, 300));
           } else if (ev.type === 'item.completed' && ev.item?.type === 'agent_message') {
             lastAgentMessage = ev.item.text;
+          } else if (ev.type === 'item.completed' && ev.item?.type === 'reasoning') {
+            // A step at a time. The answer itself only comes whole.
+            if (typeof ev.item.text === 'string') soFar.think(ev.item.text);
+            input.onLive?.(soFar.now);
           }
         },
       });
@@ -133,8 +158,21 @@ export class CodexExecExecutor implements Executor {
         const text =
           (unique.length ? unique.join(' ') : r.stderr).slice(0, 2000) ||
           `codex exited with code ${r.code}`;
+        if (!this.plain && !unique.length && !sessionId && isUnknownOption(text)) {
+          this.plain = true;
+          return await this.execute(input);
+        }
         const c = classifyProviderError(text);
-        throw new ExecutorError(c.kind, text.slice(0, 300), c.retryAfterSeconds);
+        throw new ExecutorError(
+          c.kind,
+          text.slice(0, 300),
+          c.retryAfterSeconds,
+          c.kind === 'usage_limit' && isModelLimitText(text, model)
+            ? 'limit'
+            : input.model && c.kind === 'error' && isUnknownModel(text)
+              ? 'unknown'
+              : undefined,
+        );
       }
       let raw = lastAgentMessage;
       try {

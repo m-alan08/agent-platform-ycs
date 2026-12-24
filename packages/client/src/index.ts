@@ -4,6 +4,10 @@
  */
 import type {
   ChatDetail,
+  ChatLive,
+  ChatThinking,
+  ReportLiveRequest,
+  ReportModelsRequest,
   ChatListItem,
   ChatOptions,
   SendToChatRequest,
@@ -280,6 +284,14 @@ export class YcsClient {
   startChat = (body: StartChatRequest) => this.request<ChatDetail>('POST', '/chats', body);
   sendToChat = (chatId: string, body: SendToChatRequest) =>
     this.request<ChatDetail>('POST', `/chats/${enc(chatId)}/messages`, body);
+  /** (1.14.0) The answer being written; null when there is none. */
+  chatLive = (chatId: string) => this.request<ChatLive | null>('GET', `/chats/${enc(chatId)}/live`);
+  chatThinking = (chatId: string, runId: string) =>
+    this.request<ChatThinking>('GET', `/chats/${enc(chatId)}/thinking/${enc(runId)}`);
+  reportLive = (runId: string, body: ReportLiveRequest) =>
+    this.request<{ ok: true }>('POST', `/runs/${enc(runId)}/live`, body);
+  reportModels = (agentId: string, body: ReportModelsRequest) =>
+    this.request<{ ok: true }>('PUT', `/agents/${enc(agentId)}/models`, body);
   stopChat = (chatId: string, body: StopChatRequest) =>
     this.request<ChatDetail>('POST', `/chats/${enc(chatId)}/stop`, body);
 

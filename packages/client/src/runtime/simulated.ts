@@ -4,7 +4,7 @@
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import type { RunErrorKind, RunOutput } from '@ycs/protocol';
+import type { AiModel, RunErrorKind, RunOutput } from '@ycs/protocol';
 import type { UsageReading } from './usage';
 import { type ExecuteInput, type ExecuteResult, type Executor, ExecutorError } from './executor';
 
@@ -13,22 +13,49 @@ interface SimFile {
   content: string;
 }
 
-export type SimStep =
+/** What it shows on the way, like the real ones. */
+interface SimLive {
+  model?: string;
+  thinking?: string;
+  text?: string;
+}
+
+export type SimStep = SimLive & SimStepEnd;
+type SimStepEnd =
   | {
       ok: Partial<RunOutput> & {
         writeFile?: SimFile;
         writeFiles?: SimFile[];
       };
     }
-  | { error: RunErrorKind; message?: string; retryAfterSeconds?: number; writeFiles?: SimFile[] }
+  | {
+      error: RunErrorKind;
+      message?: string;
+      retryAfterSeconds?: number;
+      /** Of the model alone: see `ExecutorError.model`. */
+      only?: 'limit' | 'unknown';
+      writeFiles?: SimFile[];
+    }
   | { hangMs: number; writeFiles?: SimFile[]; usage?: UsageReading };
 
 /** Steps are consumed per attempt, in order; the last step repeats. */
 export class SimulatedExecutor implements Executor {
   readonly name = 'simulated';
-  calls: Array<{ runId: string; sessionId?: string; prompt: string }> = [];
+  calls: Array<{
+    runId: string;
+    sessionId?: string;
+    prompt: string;
+    model?: string;
+    effort?: string;
+  }> = [];
   private i = 0;
-  constructor(private steps: SimStep[] = [{ ok: {} }]) {}
+  readonly models?: Executor['models'];
+  constructor(
+    private steps: SimStep[] = [{ ok: {} }],
+    models?: AiModel[],
+  ) {
+    if (models) this.models = () => Promise.resolve(models);
+  }
 
   async execute(input: ExecuteInput): Promise<ExecuteResult> {
     const step = this.steps[Math.min(this.i++, this.steps.length - 1)]!;
@@ -36,9 +63,15 @@ export class SimulatedExecutor implements Executor {
       runId: input.run.id,
       ...(input.sessionId ? { sessionId: input.sessionId } : {}),
       prompt: input.prompt,
+      ...(input.model ? { model: input.model } : {}),
+      ...(input.effort ? { effort: input.effort } : {}),
     });
     const sessionId = input.sessionId ?? `sim-${input.run.id}`;
     input.onSession?.(sessionId);
+    const model = step.model ?? input.model;
+    if (model) input.onModel?.(model);
+    const { text = '', thinking = '' } = step;
+    if (text || thinking) input.onLive?.(() => ({ text, thinking, thinkingSeconds: 3 }));
     // Like the real providers: an abort that came first is not waited for.
     if (input.signal.aborted) throw new ExecutorError('cancelled', 'cancelled');
     // An attempt that is cut off leaves what it had written so far.
@@ -63,6 +96,7 @@ export class SimulatedExecutor implements Executor {
         step.error,
         step.message ?? `simulated ${step.error}`,
         step.retryAfterSeconds,
+        step.only,
       );
     const { writeFile: one, writeFiles, ...out } = step.ok;
     for (const f of writeFiles ?? []) {

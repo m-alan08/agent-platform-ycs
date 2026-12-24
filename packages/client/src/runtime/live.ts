@@ -1,0 +1,113 @@
+/** (1.14.0) An answer while it is written: what there is of it, and what led to it. */
+import {
+  type LiveAnswer,
+  MAX_ANSWER,
+  MAX_THINKING,
+  redactSecrets,
+  redactedHead,
+  redactedTail,
+} from '@ycs/protocol';
+
+/** Filled by an executor from the provider's events. */
+export class AnswerSoFar {
+  private thoughts: string[] = [];
+  private json = '';
+  private answeredAt: number | null = null;
+  /** What comes now belongs to the answer, not to another tool. */
+  writing = false;
+  constructor(private startedAt = Date.now()) {}
+
+  /** A new block of thinking, or more of the one that is open. */
+  think(text: string, more = false) {
+    if (more && this.thoughts.length) this.thoughts[this.thoughts.length - 1] += text;
+    else this.thoughts.push(text);
+  }
+  /** The provider starts its answer (again: one that did not match the format is replaced). */
+  startAnswer() {
+    this.json = '';
+  }
+  /** More of the answer, which is JSON with the text in "reply". */
+  answer(json: string) {
+    this.answeredAt ??= Date.now();
+    this.json += json;
+  }
+  now = (): LiveAnswer => ({
+    text: replySoFar(this.json),
+    thinking: this.thoughts
+      .map((t) => t.trim())
+      .filter(Boolean)
+      .join('\n\n'),
+    thinkingSeconds: Math.min(
+      86_400,
+      Math.round(((this.answeredAt ?? Date.now()) - this.startedAt) / 1000),
+    ),
+  });
+}
+
+/** The text of "reply" in JSON that is still being written. */
+export function replySoFar(json: string): string {
+  const m = /"reply"\s*:\s*"([^"\\]*(?:\\[\s\S][^"\\]*)*)/.exec(json);
+  if (!m) return '';
+  // An escape that has only half arrived is not text yet, nor is half of an emoji.
+  const whole = m[1]!.replace(/\\u[0-9a-fA-F]{0,3}$/, '');
+  try {
+    return (JSON.parse(`"${whole}"`) as string).replace(/[\uD800-\uDBFF]$/, '');
+  } catch {
+    return '';
+  }
+}
+
+/** Within bounds and without credentials: the beginning of the answer, the end of the thinking. */
+export const fit = (a: LiveAnswer): LiveAnswer => ({
+  text: redactedHead(a.text, MAX_ANSWER),
+  thinking: redactedTail(a.thinking, MAX_THINKING),
+  thinkingSeconds: a.thinkingSeconds,
+});
+
+/** The last word may be the first half of a credential, which nothing would recognize yet. */
+const settled = (s: string) => redactSecrets(s).text.replace(/\S+$/, '');
+
+const EVERY_MS = 500;
+
+/**
+ * Sends an answer as it grows: at most twice a second, one report at a time, always the newest.
+ * A report that fails is not repeated and never harms the run.
+ */
+export function liveReporter(send: (a: LiveAnswer, seq: number) => Promise<boolean>) {
+  let get: (() => LiveAnswer) | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let sending = false;
+  let changed = false;
+  let on = true;
+  let seq = 0;
+  const flush = async () => {
+    timer = null;
+    if (!on || !get) return;
+    changed = false;
+    sending = true;
+    const a = get();
+    on =
+      (await send(fit({ ...a, text: settled(a.text), thinking: settled(a.thinking) }), ++seq).catch(
+        () => true,
+      )) && on;
+    sending = false;
+    if (changed) arm();
+  };
+  const arm = () => {
+    timer ??= setTimeout(() => void flush(), EVERY_MS);
+    timer.unref?.();
+  };
+  return {
+    update(now: () => LiveAnswer) {
+      get = now;
+      changed = true;
+      if (on && !sending) arm();
+    },
+    /** Everything there is, for the end of the run. Null when nothing came. */
+    last: () => (get ? fit(get()) : null),
+    stop() {
+      on = false;
+      if (timer) clearTimeout(timer);
+    },
+  };
+}

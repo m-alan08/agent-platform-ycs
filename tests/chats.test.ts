@@ -8,7 +8,14 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { ChatDetail, ChatListItem, ChatOptions, Run, Task } from '../packages/protocol/src';
+import type {
+  AiModel,
+  ChatDetail,
+  ChatListItem,
+  ChatOptions,
+  Run,
+  Task,
+} from '../packages/protocol/src';
 import { newId } from '../packages/protocol/src';
 import { addMember, createWorkspace, issueCredential } from '../packages/storage/src';
 import { YcsClient } from '../packages/client/src';
@@ -21,6 +28,8 @@ import {
 import { startServer } from '../packages/backend/test/helpers';
 
 const REPO = 'shop-web';
+/** What the simulated provider was asked, by the worker that ran last. */
+let calls: SimulatedExecutor['calls'] = [];
 let s: Awaited<ReturnType<typeof startServer>>;
 let dir: string | undefined;
 afterEach(async () => {
@@ -77,6 +86,7 @@ async function setup() {
     ...steps: ConstructorParameters<typeof SimulatedExecutor>[0] & object
   ) => {
     const executor = new SimulatedExecutor(steps);
+    calls = executor.calls;
     await runWorker({
       client,
       agentId,
@@ -494,6 +504,301 @@ describe('with teammates', () => {
   });
 });
 
+describe('models', () => {
+  const model = (id: string, more: Partial<AiModel> = {}): AiModel => ({
+    id,
+    resolved: `claude-${id}-5`,
+    name: id[0]!.toUpperCase() + id.slice(1),
+    description: '',
+    efforts: ['low', 'high'],
+    isDefault: false,
+    extraCost: false,
+    ...more,
+  });
+  const LIST = [
+    model('default', { resolved: 'claude-sonnet-5', isDefault: true, name: 'Default' }),
+    model('opus'),
+    model('fable', { extraCost: true, description: 'Requires usage credits' }),
+    model('sonnet'),
+    model('haiku', { efforts: [] }),
+  ];
+  const ranOut = {
+    error: 'usage_limit' as const,
+    only: 'limit' as const,
+    retryAfterSeconds: 4 * 3600,
+  };
+  const withModels = async () => {
+    const x = await setup();
+    await x.client.reportModels(x.claude.id, { models: LIST });
+    const say = (id: string, text: string, more: object = {}) =>
+      x.client.sendToChat(id, { as: x.adam, text, agentId: x.claude.id, ...more });
+    const last = async (id: string) => (await x.client.getChat(id)).entries.at(-1);
+    return { ...x, say, last };
+  };
+
+  it('are those the worker lists, and an AI without a list works as before', async () => {
+    const x = await withModels();
+    const { ais } = await x.client.chatOptions(`human:${x.adam.id}`);
+    expect(ais.find((a) => a.id === x.claude.id)!.models!.map((m) => m.id)).toEqual(
+      LIST.map((m) => m.id),
+    );
+    expect(ais.find((a) => a.id === x.codex.id)!.models).toBeUndefined();
+    await x.client.reportModels(x.codex.id, { models: [] });
+    const { chat } = await x.start('Hi', { agentId: x.codex.id });
+    await x.answer(x.codex.id, { ok: { reply: 'Yes.' } });
+    expect(calls[0]!.model).toBeUndefined();
+    const answer = await x.last(chat.id);
+    expect(answer).toMatchObject({ text: 'Yes.' });
+    expect(answer).not.toHaveProperty('model');
+    // The worker sends the list by itself.
+    await runWorker({
+      client: x.client,
+      agentId: x.codex.id,
+      workerId: 'w',
+      executor: new SimulatedExecutor([{ ok: {} }], [model('own')]),
+      idleMs: 300,
+      signal: AbortSignal.timeout(600),
+    });
+    const again = await x.client.chatOptions(`human:${x.adam.id}`);
+    expect(again.ais.find((a) => a.id === x.codex.id)!.models).toMatchObject([{ id: 'own' }]);
+  });
+
+  it('the chosen one answers, stays chosen in this chat, and can change at any message', async () => {
+    const x = await withModels();
+    const { chat } = await x.start('Hi', { agentId: x.claude.id, model: 'opus', effort: 'high' });
+    await x.answer(x.claude.id, { ok: { reply: 'Yes.' }, model: 'claude-opus-5' });
+    expect(calls[0]).toMatchObject({ model: 'opus', effort: 'high' });
+    expect(await x.last(chat.id)).toMatchObject({ model: 'Opus' });
+
+    await x.client.sendToChat(chat.id, { as: x.adam, text: 'And?' }); // an older dashboard
+    await x.answer(x.claude.id, { ok: {} });
+    expect(calls[0]).toMatchObject({ model: 'opus', effort: 'high' });
+
+    // While an answer is on its way the next choice waits for the next message.
+    await x.say(chat.id, 'Now quick', { model: 'haiku', effort: 'high' });
+    await expect(x.say(chat.id, 'Twice', { model: 'opus' })).rejects.toThrow(/Wait for the answer/);
+    await x.answer(x.claude.id, { ok: {} });
+    expect(calls[0]!.model).toBe('haiku');
+    expect(calls[0]!.effort).toBeUndefined(); // it has no levels
+    expect((await x.client.getChat(chat.id)).chat).toMatchObject({
+      agentId: x.claude.id,
+      picks: { [x.claude.id]: { model: 'haiku' } },
+    });
+  });
+
+  it('names the model that really answered', async () => {
+    const x = await withModels();
+    const { chat } = await x.start('Hi', { agentId: x.claude.id, model: 'opus' });
+    await x.answer(x.claude.id, { ok: {}, model: 'claude-other-4' });
+    expect(await x.last(chat.id)).toMatchObject({ model: 'claude-other-4' });
+  });
+
+  it('refuses what is not a model of that AI', async () => {
+    const x = await withModels();
+    const pick = (m: string, agentId = x.claude.id) => x.start('Hi', { agentId, model: m });
+    await expect(pick('--resume')).rejects.toMatchObject({ code: 'validation_error' });
+    await expect(pick('a b')).rejects.toMatchObject({ code: 'validation_error' });
+    await expect(pick('gone')).rejects.toThrow(/not available any more/);
+    await expect(pick('opus', x.codex.id)).rejects.toThrow(/not available any more/);
+    await expect(x.start('Hi', { model: 'opus' })).rejects.toThrow(/together with its model/);
+    expect(await x.client.listChats()).toEqual([]);
+  });
+
+  it('one that disappeared from the list, or that the provider does not know, gives way', async () => {
+    const x = await withModels();
+    const { chat } = await x.start('Hi', { agentId: x.claude.id, model: 'opus' });
+    await x.answer(
+      x.claude.id,
+      { error: 'error', only: 'unknown' },
+      { ok: { reply: 'Still here.' }, model: 'claude-sonnet-5' },
+    );
+    expect(calls.map((c) => c.model)).toEqual(['opus', undefined]);
+    expect(await x.last(chat.id)).toMatchObject({ text: 'Still here.', model: 'Sonnet' });
+    await x.client.reportModels(x.claude.id, { models: LIST.filter((m) => m.id !== 'opus') });
+    await x.client.sendToChat(chat.id, { as: x.adam, text: 'More' });
+    await x.answer(x.claude.id, { ok: {} });
+    expect(calls[0]!.model).toBeUndefined();
+  });
+
+  it('one that costs extra needs a yes, once per chat, and is never taken by itself', async () => {
+    const x = await withModels();
+    const fable = { agentId: x.claude.id, model: 'fable' };
+    await expect(x.start('Hi', fable)).rejects.toThrow(/costs extra/);
+    const { chat } = await x.start('Hi', { ...fable, extraCostOk: true });
+    await x.answer(x.claude.id, { ok: {} });
+    expect(calls[0]!.model).toBe('fable');
+    await x.say(chat.id, 'More', { model: 'fable' });
+    await x.answer(x.claude.id, { ok: {} });
+    expect(calls[0]!.model).toBe('fable');
+    await expect(x.start('Other chat', fable)).rejects.toThrow(/costs extra/);
+  });
+
+  it('when one runs out the next of the same AI goes on, and it returns after its reset', async () => {
+    const x = await withModels();
+    const { chat } = await x.start('Add b', {
+      repository: REPO,
+      agentId: x.claude.id,
+      model: 'opus',
+    });
+    await x.answer(x.claude.id, { ...ranOut, writeFiles: [{ path: 'b.txt', content: 'half\n' }] });
+    const mid = await x.client.getChat(chat.id);
+    expect(mid.chat.status).toMatchObject({ state: 'queued', agentName: 'Claude' });
+    // "fable" comes next in the list, but costs extra.
+    expect(mid.entries.at(-1)).toMatchObject({
+      type: 'switch',
+      fromName: 'Opus',
+      toName: 'Sonnet',
+      limit: true,
+      changes: { files: 1 },
+    });
+    const prompt = await x.answer(x.claude.id, { ok: { reply: 'Done.' } });
+    expect(calls[0]!.model).toBe('sonnet');
+    expect(prompt).toContain('unfinished changes are already in the working');
+    const { ais } = await x.client.chatOptions(`human:${x.adam.id}`);
+    const claude = ais.find((a) => a.id === x.claude.id)!;
+    expect(claude.usage?.state ?? 'ok').toBe('ok');
+    expect(claude.models!.filter((m) => m.limitedUntil).map((m) => m.id)).toEqual(['opus']);
+
+    await x.client.sendToChat(chat.id, { as: x.adam, text: 'Soon' });
+    await x.answer(x.claude.id, { ok: {} });
+    expect(calls[0]!.model).toBe('sonnet');
+    x.advance(5 * 3_600_000);
+    await x.client.sendToChat(chat.id, { as: x.adam, text: 'Later' });
+    await x.answer(x.claude.id, { ok: {} });
+    expect(calls[0]!.model).toBe('opus');
+  });
+
+  it('when every model has run out, or the plan has, the next AI goes on', async () => {
+    const x = await withModels();
+    const { chat } = await x.start('Go', { agentId: x.claude.id, model: 'opus' });
+    const used: Array<string | undefined> = [];
+    for (let i = 0; i < 3; i++) {
+      const { retryAfterSeconds: _none, ...noReset } = ranOut;
+      await x.answer(x.claude.id, i === 1 ? noReset : ranOut);
+      used.push(calls[0]!.model);
+    }
+    // Default is Sonnet by another name: each model is tried once.
+    expect(used).toEqual(['opus', 'sonnet', 'haiku']);
+    expect((await x.client.getChat(chat.id)).chat.status).toMatchObject({
+      state: 'queued',
+      agentName: 'Codex',
+    });
+
+    const y = await x.start('Plan', { agentId: x.claude.id, model: 'opus' });
+    await x.answer(x.claude.id, { error: 'usage_limit', retryAfterSeconds: 4 * 3600 });
+    expect((await x.client.getChat(y.chat.id)).chat.status.agentName).toBe('Codex');
+  });
+});
+
+describe('an answer while it is written', () => {
+  const claimed = async () => {
+    const x = await setup();
+    const { chat } = await x.start('Go', { agentId: x.claude.id });
+    const as = { kind: 'agent' as const, id: x.claude.id };
+    const { run } = await x.client.claimRun({ as, workerId: 'w', leaseSeconds: 60 });
+    const leaseToken = run!.lease!.token!;
+    const report = (seq: number, text: string, thinking = '') =>
+      x.client.reportLive(run!.id, { as, leaseToken, seq, text, thinking, thinkingSeconds: 2 });
+    return { ...x, chat, as, run: run!, leaseToken, report };
+  };
+
+  it('can be read at once; what comes late or twice changes nothing', async () => {
+    const x = await claimed();
+    expect(await x.client.chatLive(x.chat.id)).toBeNull();
+    await x.report(2, 'Two words', 'Let me see.');
+    await x.report(1, 'Two');
+    await x.report(2, 'Again');
+    expect(await x.client.chatLive(x.chat.id)).toMatchObject({
+      runId: x.run.id,
+      text: 'Two words',
+      thinking: 'Let me see.',
+      thinkingSeconds: 2,
+    });
+    const token = `ghp_${'a1B2'.repeat(9)}`;
+    await x.report(3, `The key is ${token} ok`, `I saw ${token} here`);
+    expect(JSON.stringify(await x.client.chatLive(x.chat.id))).not.toContain(token);
+    await expect(
+      x.client.reportLive(x.run.id, {
+        as: x.as,
+        leaseToken: 'other',
+        seq: 9,
+        text: 'x',
+        thinking: '',
+        thinkingSeconds: 0,
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+    await expect(x.report(4, 'x'.repeat(20_001))).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('keeps what there was when it is stopped, and the next answer knows it', async () => {
+    const x = await claimed();
+    await x.report(1, 'The first half', 'Thinking about it.');
+    await x.client.stopChat(x.chat.id, { as: x.adam });
+    expect(await x.client.chatLive(x.chat.id)).toBeNull();
+    await x.client.completeRun(x.run.id, {
+      as: x.as,
+      leaseToken: x.leaseToken,
+      outcome: 'cancelled',
+    });
+    const d = await x.client.getChat(x.chat.id);
+    expect(d.entries.at(-1)).toMatchObject({
+      type: 'answer',
+      text: 'The first half',
+      unfinished: true,
+      hasThinking: true,
+    });
+    expect(await x.client.chatThinking(x.chat.id, x.run.id)).toEqual({
+      text: 'Thinking about it.',
+    });
+    await x.client.sendToChat(x.chat.id, { as: x.adam, text: 'Go on' });
+    const next = (await x.runs())[0]!.instructions;
+    expect(next).toContain('Claude (cut off): The first half');
+    expect(next).not.toContain('Thinking about it');
+  });
+
+  it('keeps it too when the limit moves the chat, before the line that says so', async () => {
+    const x = await setup();
+    const { chat } = await x.start('Go', { agentId: x.claude.id });
+    await x.answer(x.claude.id, { error: 'usage_limit', text: 'So far so', thinking: 'Hm.' });
+    const d = await x.client.getChat(chat.id);
+    expect(x.kinds(d)).toEqual(['message', 'answer', 'switch']);
+    expect(d.entries[1]).toMatchObject({ text: 'So far so', unfinished: true });
+    expect((await x.runs())[0]!.instructions).toContain('Claude (cut off): So far so');
+  });
+
+  it('thinking is read through its chat only, never in a list of runs or a prompt', async () => {
+    const x = await setup();
+    const { chat } = await x.start('Go', { agentId: x.claude.id });
+    await x.answer(x.claude.id, { ok: { reply: 'Done.' }, thinking: 'PRIVATE steps' });
+    const answer = (await x.client.getChat(chat.id)).entries.at(-1)!;
+    expect(answer).toMatchObject({ text: 'Done.', hasThinking: true, thinkingSeconds: 3 });
+    expect(answer).not.toHaveProperty('unfinished');
+    expect(await x.client.chatThinking(chat.id, answer.id)).toEqual({ text: 'PRIVATE steps' });
+    await x.client.sendToChat(chat.id, { as: x.adam, text: 'More' });
+    for (const seen of [
+      await x.runs(),
+      await x.client.getChat(chat.id),
+      await x.client.getTask(chat.taskId),
+      await x.client.projectContext('shop'),
+    ])
+      expect(JSON.stringify(seen)).not.toContain('PRIVATE');
+    const other = await x.start('Other', { agentId: x.codex.id });
+    await expect(x.client.chatThinking(other.chat.id, answer.id)).rejects.toMatchObject({
+      status: 404,
+    });
+  });
+
+  it('a long answer is not lost to the next one', async () => {
+    const x = await setup();
+    const { chat } = await x.start('Go', { agentId: x.claude.id });
+    await x.answer(x.claude.id, { ok: { reply: `Begin ${'word '.repeat(3900)}` } });
+    await x.client.sendToChat(chat.id, { as: x.adam, text: 'More' });
+    const next = (await x.runs())[0]!.instructions;
+    expect(next.length).toBeLessThanOrEqual(20_000);
+    expect(next).toContain('Claude: Begin word');
+  });
+});
+
 describe('on a shared server', () => {
   it('the owner reads every chat, a member only those of their projects', async () => {
     s = await startServer(undefined, undefined, { auth: 'required', managedRuns: 'on' });
@@ -579,6 +884,46 @@ describe('on a shared server', () => {
     expect(
       (await ann.call<ChatOptions>('GET', `/chats/options?as=human:${ann.id}`)).data.ais[0],
     ).toMatchObject({ name: 'Bot', answers: true });
+
+    // Thinking and live text: for the people who can read the chat, and for no agent.
+    const bot = started.data.chat.status.agentId!;
+    const { token } = issueCredential(db, {
+      kind: 'agent',
+      workspaceId: ws.id,
+      developerId: ann.id,
+      agentId: bot,
+      label: 'bot',
+      nowIso: now,
+    });
+    const asBot = <T>(m: string, p: string, b?: unknown) =>
+      s.call<T>(m, p, b, { Authorization: `Bearer ${token}` });
+    const as = { kind: 'agent', id: bot };
+    const { run } = (
+      await asBot<{ run: Run }>('POST', '/runs/claim', { as, workerId: 'w', leaseSeconds: 60 })
+    ).data;
+    const leaseToken = run.lease!.token!;
+    const live = { as, leaseToken, seq: 1, text: 'Hel', thinking: 'Hm.', thinkingSeconds: 1 };
+    expect((await asBot('POST', `/runs/${run.id}/live`, live)).status).toBe(200);
+    const reads = async (path: string) =>
+      Promise.all([fay, ann, bob, eve].map(async (p) => (await p.call('GET', path)).status));
+    expect(await reads(`/chats/${id}/live`)).toEqual([200, 200, 200, 404]);
+    expect((await asBot('GET', `/chats/${id}/live`)).status).toBe(403);
+    const done = await asBot('POST', `/runs/${run.id}/complete`, {
+      as,
+      leaseToken,
+      outcome: 'succeeded',
+      result: { output: { acknowledged: true, outcome: 'completed', summary: 'Hello' } },
+      trace: { thinking: 'Hm.', thinkingSeconds: 1 },
+    });
+    expect(done.status).toBe(200);
+    expect(JSON.stringify(done.data)).not.toContain('Hm.');
+    expect(await reads(`/chats/${id}/thinking/${run.id}`)).toEqual([200, 200, 200, 404]);
+    expect((await asBot('GET', `/chats/${id}/thinking/${run.id}`)).status).toBe(403);
+    // Only the AI itself, or its person, says which models it has.
+    const models = { models: [] };
+    expect((await asBot('PUT', `/agents/${bot}/models`, models)).status).toBe(200);
+    expect((await bob.call('PUT', `/agents/${bot}/models`, models)).status).toBe(403);
+    expect((await eve.call('PUT', `/agents/${bot}/models`, models)).status).toBe(404);
   });
 
   it('refuses chats while managed runs are off', async () => {

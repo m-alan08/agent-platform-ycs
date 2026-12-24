@@ -17,7 +17,8 @@ export class EventBus {
       entityId,
       at: new Date().toISOString(),
     };
-    this.buffer.push(e);
+    // Live text is worth nothing later, and would push real changes out of the replay.
+    if (type !== 'chat.live') this.buffer.push(e);
     if (this.buffer.length > this.max) this.buffer.shift();
     for (const l of this.listeners) l(e);
   }

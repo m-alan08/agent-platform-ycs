@@ -1,0 +1,45 @@
+/**
+ * (1.14.0) Answers while they are written. Held in memory only: a restart loses nothing, because
+ * every report carries everything so far. What is left of an answer that ends without its worker
+ * saying so is kept from here.
+ */
+import { type ChatLive, type ReportLiveRequest, type Run, redactSecrets } from '@ycs/protocol';
+import { type Ctx, currentPrincipal, forbidden, iso } from '@ycs/storage';
+
+type Kept = ChatLive & { seq: number; token: string };
+const byServer = new WeakMap<Ctx['db'], Map<string, Kept>>();
+const all = (ctx: Ctx) => {
+  let m = byServer.get(ctx.db);
+  if (!m) byServer.set(ctx.db, (m = new Map()));
+  return m;
+};
+
+/** `run` is held by the caller, which checked the lease. */
+export function keepLive(ctx: Ctx, run: Run, req: ReportLiveRequest) {
+  const before = all(ctx).get(run.id);
+  if (!run.chatId || (before?.token === req.leaseToken && before.seq >= req.seq)) return;
+  all(ctx).set(run.id, {
+    runId: run.id,
+    text: redactSecrets(req.text).text,
+    thinking: redactSecrets(req.thinking).text,
+    thinkingSeconds: req.thinkingSeconds,
+    at: iso(ctx),
+    seq: req.seq,
+    token: req.leaseToken,
+  });
+  ctx.emit('chat.live', run.projectId, run.chatId);
+}
+
+/** Thinking is for people. An agent never reads it, its own or another's. */
+export function peopleOnly() {
+  if (currentPrincipal()?.kind === 'agent') throw forbidden('only people can read this');
+}
+
+export function liveOf(ctx: Ctx, runId: string | undefined): ChatLive | null {
+  const l = runId && all(ctx).get(runId);
+  if (!l) return null;
+  const { seq: _s, token: _t, ...rest } = l;
+  return rest;
+}
+
+export const dropLive = (ctx: Ctx, runId: string) => void all(ctx).delete(runId);

@@ -412,4 +412,23 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX chat_messages_chat ON chat_messages (chat_id, seq);
   `,
+  // (1.14.0) The models of each AI as its app lists them, those that ran out, and the thinking behind
+  // a chat's answers. Thinking has its own table so that no list of runs can carry it.
+  `
+  CREATE TABLE agent_models (
+    agent_id TEXT PRIMARY KEY REFERENCES agents(id),
+    doc TEXT NOT NULL
+  );
+  CREATE TABLE agent_model_limits (
+    agent_id TEXT NOT NULL REFERENCES agents(id),
+    model TEXT NOT NULL,
+    until TEXT NOT NULL,
+    PRIMARY KEY (agent_id, model)
+  );
+  CREATE TABLE chat_thinking (
+    run_id TEXT PRIMARY KEY REFERENCES runs(id),
+    chat_id TEXT NOT NULL REFERENCES chats(id),
+    text TEXT NOT NULL
+  );
+  `,
 ];

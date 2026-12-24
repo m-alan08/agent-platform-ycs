@@ -1,5 +1,3 @@
-> **DRAFT: not confirmed. Do not implement.**
-
 # Master Plan: choose the model, see the thinking, answers like Claude and ChatGPT
 
 ## Unverified
