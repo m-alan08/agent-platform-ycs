@@ -1,6 +1,13 @@
 # Getting started (founders)
 
-Everything runs on your machine. Nothing is deployed and no paid inference API is used.
+No paid inference API is used: everybody brings their own Claude or ChatGPT plan.
+
+**Your team has a server?** Open its address and sign in with GitHub. If it has cloud computers, sign in to
+Claude under Connect and start a chat: there is nothing to install. ChatGPT, and Claude without a cloud
+computer, answer from your own computer: follow 1, then 2b.
+
+**You run the server?** [pilot.md](pilot.md), then [github-app.md](github-app.md) and
+[cloud-computer.md](cloud-computer.md). To try it alone, everything below runs on your machine.
 
 ## 1. Install (once)
 

@@ -161,7 +161,7 @@ function ChatView({ id }: { id: string }) {
     <div className="flex grow flex-col">
       <header className="sticky top-0 z-10 flex h-14 items-center gap-3 bg-bg px-6 max-sm:px-4">
         <ChatTitle chat={chat} own={own} shared={auth === 'required'} onChange={res.reload} />
-        <p className="min-w-0 shrink-0 truncate text-[13px] text-muted">
+        <p className="max-w-1/2 shrink-0 truncate text-[13px] text-muted">
           {own ? chat.repository : chat.ownerName}
         </p>
       </header>

@@ -238,6 +238,10 @@ export async function cloneRepository(
   if (!r.ok) throw new ExecutorError('unavailable', 'GitHub did not answer');
   await git(['config', 'remote.origin.url', t.url], path);
   for (const [k, v] of Object.entries(t.author ?? {})) await git(['config', `user.${k}`, v], path);
+  // Large files stay pointers, also where git knows a program that would get them: it has no token.
+  for (const k of ['process', 'smudge', 'clean'])
+    await git(['config', `filter.lfs.${k}`, ''], path);
+  await git(['config', 'filter.lfs.required', 'false'], path);
   // Nobody works in this checkout: answers have worktrees of their own.
   await git(['checkout', '--quiet', '--force', '-B', t.defaultBranch, at], path);
   writeFileSync(join(path, '.git', 'ycs-ready'), '');

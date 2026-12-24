@@ -102,7 +102,7 @@ export function QuestionEntry({
       {text && (
         <p className="flex items-center gap-2.5 text-[13px] text-muted">
           {q.state === 'allowed' && <Dot tone="faint" pulse />}
-          {text}
+          <span className="min-w-0">{text}</span>
         </p>
       )}
       {received && own && open && <Decide question={q} onDecided={onDecided} />}

@@ -18,6 +18,7 @@ import { dirname, join } from 'node:path';
 
 const root = dirname(process.argv[1]);
 const client = readFileSync(join(root, 'client'), 'utf8');
+const ownHome = join(client, '../../tests/setup/own-home.ts');
 const [cmd, ...args] = process.argv.slice(2);
 appendFileSync(join(root, 'calls'), `${JSON.stringify([cmd, ...args])}\n`);
 const on = (name) => existsSync(join(root, name));
@@ -67,7 +68,10 @@ else if (cmd === 'run') {
   const log = openSync(join(root, 'log'), 'a');
   const what = on('hang')
     ? ['-e', 'setInterval(() => {}, 1000)']
-    : ['--import', 'tsx', 'src/computer.ts', src, '0', '0', join(root, 'claude')];
+    : [
+        ...['--import', 'tsx', '--import', ownHome, 'src/computer.ts'],
+        ...[src, '0', '0', join(root, 'claude')],
+      ];
   const child = spawn(process.execPath, what, {
     cwd: client,
     env: env(name),
