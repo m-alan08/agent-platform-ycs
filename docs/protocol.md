@@ -194,6 +194,9 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - **A lost worker holds nothing up.** Cancelling a task or an objective ends a run whose lease has lapsed at
   once, as cancelling the run itself did; it stayed `running` and kept its slot. An objective goes on when the
   worker of a cancelled task comes back and its run ends.
+- **Nothing starts for an objective that has ended.** A result or a verdict that came in late still asked for a
+  review or a fix, which nobody could claim, and set a completed task back to `in_progress`. What came in is
+  kept, and the owner of a completed objective is told about changes that a reviewer asks for afterwards.
 - **A window whose `resetsAt` has passed** is left out of a usage report, and so is a refusal that came with
   it. Nothing is recorded when none is left. The other windows count.
 - **After a handoff with a recipient,** neither of the two agents is an independent reviewer of the task once

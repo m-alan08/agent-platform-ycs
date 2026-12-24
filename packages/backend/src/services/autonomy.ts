@@ -43,7 +43,7 @@ import {
 } from '@ycs/storage';
 import { workspaceEvidenceProblem } from './evidence';
 import { implementationHead, reviewSuperseded, sameSha, taskChanges } from './freshness';
-import { objectiveTaskOf, slotFree } from './objectives';
+import { endedObjectiveOf, objectiveTaskOf, slotFree } from './objectives';
 import { createReview } from './reviews';
 import { MAX_INSTRUCTIONS, createRun, requestRunForReview } from './runs';
 import { addHistory, getTaskRecord, transition } from './tasks';
@@ -366,6 +366,19 @@ function requestFix(
   instructions: string,
   after: string,
 ) {
+  // Nobody would claim the run, and it would reopen what its owner has finished with.
+  const over = endedObjectiveOf(ctx, task.id);
+  if (over) {
+    if (over.status === 'completed')
+      notifyOwner(
+        ctx,
+        p,
+        task,
+        `Changes asked for afterwards: ${task.title}`,
+        `**${over.title}** (\`${over.id}\`) is completed, so nothing was started for **${task.title}** (\`${task.id}\`).\n\n${instructions.slice(0, 3000)}`,
+      );
+    return null;
+  }
   const held = cancelHold(ctx, task.id);
   if (held) {
     escalate(
@@ -539,6 +552,7 @@ function nextStep(ctx: Ctx, run: Run): void {
       );
       return;
     }
+    if (endedObjectiveOf(ctx, task.id)) return; // the commit is kept; nobody waits for a verdict
     const review = createReview(ctx, {
       project: task.projectId,
       as: p.implementer,

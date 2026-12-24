@@ -8,6 +8,7 @@ import { type LoopWorld, loopWorld, sha } from './loop-world';
 let w: LoopWorld;
 afterEach(() => w?.close());
 const HOUR = 3_600_000;
+const subjects = async () => (await w.told()).map((m) => m.subject);
 
 describe('whose AIs an objective uses', () => {
   it('a plan cannot give work to the AI of another person, whose policy came later', async () => {
@@ -82,5 +83,45 @@ describe('the run of a lost worker', () => {
     // Like after any lost lease: what the worker brings afterwards is refused.
     const late = await w.complete(w.impl, run, w.made('src/a.js', sha('a'), run.id));
     expect(late.status).toBe(409);
+  });
+});
+
+describe('after an objective ended', () => {
+  it('a worker’s late result leaves no run open and asks nobody for a review', async () => {
+    for (const exitCode of [0, 1]) {
+      w = await loopWorld();
+      const o = await w.objective({ maxConcurrentRuns: 1 });
+      const run = (await w.claim(w.impl))!;
+      await w.alan.call('POST', `/objectives/${o.id}/cancel`, { as: w.alan.ref });
+      const done = await w.complete(w.impl, run, w.made('src/a.js', sha('a'), run.id, exitCode));
+      expect(done.data.status).toBe('succeeded');
+      expect(await w.open()).toEqual([]);
+      expect((await w.task(o.a)).reviews).toEqual([]);
+      if (!exitCode) await w.close();
+    }
+  });
+
+  it('a reviewer’s late objection does not start work on what its owner completed', async () => {
+    w = await loopWorld();
+    const o = await w.objective({ maxConcurrentRuns: 2 });
+    let review = '';
+    for (const c of ['a', 'b']) {
+      const { taskId } = await w.implement(`src/${c}.js`, sha(c));
+      review = await w.verdict('approve');
+      await w.alan.call('POST', '/approvals', { as: w.alan.ref, taskId });
+    }
+    expect((await o.detail()).objective.status).toBe('completed');
+    const state = (await w.task(o.b)).task.state;
+    const late = await w.rev.call('POST', `/reviews/${review}/results`, {
+      ...{ as: w.rev.ref, verdict: 'request_changes', summary: 'On second thought.' },
+      findings: [{ severity: 'major', summary: 'Wrong after all.' }],
+    });
+    expect(late.status).toBe(201);
+    expect(await w.open()).toEqual([]);
+    const { task } = await w.task(o.b);
+    expect(task.state).toBe(state);
+    // It stays on record, and the owner hears of it.
+    expect(task.verification.independentReview).toBe('request_changes');
+    expect(await subjects()).toContain('Changes asked for afterwards: Task b');
   });
 });
