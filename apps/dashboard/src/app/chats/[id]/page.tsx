@@ -88,6 +88,12 @@ function ChatView({ id }: { id: string }) {
   useEffect(() => {
     if (mine) api.wakeComputer().catch(() => {}); // most servers have none
   }, [mine]);
+  // Read once its person has it before their eyes, not in a window behind others.
+  const visible = useVisible();
+  const unread = mine && visible && !!chat.unread;
+  useEffect(() => {
+    if (unread) api.seenChat(id, { as: { kind: 'human', id: me!.id } }).catch(() => {});
+  }, [unread, id, me, count]);
   // Time passing is no event: whether it has started, or will not, is asked for.
   const starting = chat?.status.computer === 'starting';
   const { reload } = res;
@@ -259,6 +265,17 @@ function ChatView({ id }: { id: string }) {
   );
 }
 
+function useVisible() {
+  const [visible, setVisible] = useState(true);
+  useEffect(() => {
+    const look = () => setVisible(!document.hidden);
+    look();
+    document.addEventListener('visibilitychange', look);
+    return () => document.removeEventListener('visibilitychange', look);
+  }, []);
+  return visible;
+}
+
 /** True once an answer that was under way here has come: said once to a screen reader. */
 function useAnswered(state: string | undefined) {
   const before = useRef(state);
@@ -370,7 +387,7 @@ function Entry({
     return (
       <QuestionEntry entry={e} received={e.toChatId === chat.id} own={own} onDecided={onDecided} />
     );
-  if (e.type === 'reply') return <ReplyEntry entry={e} own={!e.received} />;
+  if (e.type === 'reply') return <ReplyEntry entry={e} own={e.owner.id === chat.ownerId} />;
   const whose = (owner: { id: string; name: string }, name: string) =>
     owner.id === chat.ownerId ? name : `${owner.name}’s ${name}`;
   if (e.type === 'agent_message')

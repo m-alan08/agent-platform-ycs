@@ -6,34 +6,32 @@ import { useState } from 'react';
 import { api } from '@/lib/api';
 import { asks, became } from '@/lib/chats';
 import { useIdentity } from '@/lib/identity';
-import { useResource } from '@/lib/live';
+import { NotifyMe, useAttention } from './attention';
 import { Prose } from './prose';
 import { Button, Dot } from './ui';
 
-/** What teammates' AIs ask the AIs of whoever is signed in, until they decide. */
-export function useQuestions() {
-  const { me } = useIdentity();
-  return useResource(me ? `questions:${me.id}` : null, () => api.questions(`human:${me!.id}`));
-}
-
-/** The two decisions, for the person whose AI is asked. Allowed: it can still be stopped. */
+/** The decisions, for the person whose AI is asked. Allowed: it can still be stopped. */
 function Decide({ question: q, onDecided }: { question: AgentQuestion; onDecided: () => void }) {
-  const { me } = useIdentity();
+  const { me, auth } = useIdentity();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   if (!me || me.id !== q.toOwner?.id) return null;
-  const decide = (what: typeof api.allowQuestion) => () => {
-    setBusy(true);
-    setError(null);
-    what(q.id, { as: { kind: 'human', id: me.id } })
-      .then(onDecided)
-      .catch((e: Error) => setError(e.message))
-      .finally(() => setBusy(false));
-  };
+  // Without sign-in nobody can say who the teammate is.
+  const always = auth === 'required' && q.fromOwner.id !== me.id;
+  const decide =
+    (what: typeof api.dismissQuestion, more: { always?: boolean } = {}) =>
+    () => {
+      setBusy(true);
+      setError(null);
+      what(q.id, { as: { kind: 'human', id: me.id }, ...more })
+        .then(onDecided)
+        .catch((e: Error) => setError(e.message))
+        .finally(() => setBusy(false));
+    };
   const from = `${q.fromOwner.name}’s question`;
   return (
     <>
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-x-1 gap-y-2">
         {q.state === 'waiting' ? (
           <>
             <Button
@@ -45,6 +43,16 @@ function Decide({ question: q, onDecided }: { question: AgentQuestion; onDecided
             >
               Allow
             </Button>
+            {always && (
+              <Button
+                size="sm"
+                disabled={busy}
+                aria-label={`Always allow ${q.fromOwner.name}’s questions`}
+                onClick={decide(api.allowQuestion, { always: true })}
+              >
+                Always allow
+              </Button>
+            )}
             <Button
               size="sm"
               variant="ghost"
@@ -129,11 +137,14 @@ export function ReplyEntry({
 
 /** In the sidebar, wherever the person is. */
 export function Questions() {
-  const { data, reload } = useQuestions();
+  const { data, reload } = useAttention().questions;
   if (!data?.length) return null;
   return (
     <section aria-label="Questions" className="pt-5">
-      <h2 className="px-2 pb-1 text-xs text-muted">Questions</h2>
+      <div className="flex items-baseline justify-between px-2 pb-1">
+        <h2 className="text-xs text-muted">Questions</h2>
+        <NotifyMe />
+      </div>
       <ul className="space-y-2">
         {data.map((q) => (
           <li key={q.id} className="space-y-2 rounded-lg bg-raised/70 p-2">

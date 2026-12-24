@@ -28,6 +28,7 @@ import { ownChat, stopChat, wholeChat } from './chats';
 import { isFounder, keepForFounder } from './files';
 import { dropLive } from './live';
 import { endQuestionsOf, forgetQuestionsOf } from './questions';
+import { withoutChat } from './teammate-lines';
 
 /** The founder's copy. Each entry once, however many versions it is in. */
 interface Copy {
@@ -46,7 +47,8 @@ export function deleteChat(ctx: Ctx, id: string, as: ActorRef): { ok: true } {
     const c = ownChat(ctx, id, as);
     stopChat(ctx, id, { as });
     endQuestionsOf(ctx, id);
-    const { chat, runs, versions, newest, leads } = wholeChat(ctx, c);
+    const { chat: shown, runs, versions, newest, leads } = wholeChat(ctx, c);
+    const { unread: _unread, ...chat } = shown; // nobody else's business
     const key = (e: ChatEntry) => `${e.type}:${e.id}`;
     const deletedAt = iso(ctx);
     const copy: Copy = {
@@ -173,23 +175,12 @@ function forgetIn(ctx: Ctx, chatId: string): void {
     mentions,
   )) {
     const run = JSON.parse(r.doc) as Run;
-    run.instructions = without(run.instructions, chatId);
-    if (run.followUp) run.followUp.text = without(run.followUp.text, chatId);
-    db.run('UPDATE runs SET doc = ? WHERE id = ?', JSON.stringify(run), r.id);
+    run.instructions = withoutChat(run.instructions, chatId);
+    if (run.followUp) run.followUp.text = withoutChat(run.followUp.text, chatId);
+    // Whom it told or asked something, too.
+    const left = JSON.stringify(run).replaceAll(chatId, 'cht_deleted');
+    db.run('UPDATE runs SET doc = ? WHERE id = ?', left, r.id);
   }
-}
-
-/** Without the lines about this chat, up to the next teammate or the end of that part. */
-function without(text: string, chatId: string): string {
-  let about = false;
-  return text
-    .split('\n')
-    .filter((l) => {
-      if (/^- .*, chat cht_\w+\)$/.test(l)) about = l.includes(chatId);
-      else if (l.startsWith('If your work changes something')) about = false;
-      return !about;
-    })
-    .join('\n');
 }
 
 // --- the founder's copy

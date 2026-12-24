@@ -77,10 +77,14 @@ export function newTeammates(entries: ChatEntry[], index: number) {
   return e.teammates.filter((t) => !before.has(t.chatId));
 }
 
+const isOwn = (q: AgentQuestion) => q.fromOwner.id === q.toOwner?.id;
+
 export const asks = (q: AgentQuestion, received: boolean) =>
-  received
-    ? `${q.fromOwner.name}’s ${q.fromName} asks`
-    : `${q.fromName} asks ${q.toOwner?.name ?? 'a teammate'}`;
+  isOwn(q)
+    ? `${q.fromName} asks ${received ? 'from ' : ''}another chat`
+    : received
+      ? `${q.fromOwner.name}’s ${q.fromName} asks`
+      : `${q.fromName} asks ${q.toOwner?.name ?? 'a teammate'}`;
 
 /** What has become of a question. Nothing once its answer stands below. */
 export function became(q: AgentQuestion, decides: boolean): string | null {
@@ -92,7 +96,7 @@ export function became(q: AgentQuestion, decides: boolean): string | null {
     case 'allowed':
       return decides
         ? 'Your AI is answering'
-        : `${q.toOwner?.name ?? 'A teammate'}’s AI is answering`;
+        : `${isOwn(q) ? 'Your' : `${q.toOwner?.name ?? 'A teammate'}’s`} AI is answering`;
     case 'dismissed':
       return 'Dismissed';
     case 'expired':

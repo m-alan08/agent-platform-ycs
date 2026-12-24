@@ -307,7 +307,8 @@ export function suspendLeasedRuns(ctx: Ctx): number {
 }
 
 /** Leases are capabilities: only the claim response carries the token. */
-export function publicRun(r: Run): Run {
+export function publicRun(record: Run): Run {
+  const { owes: _owes, ...r } = record as Owing;
   if (!r.lease) return r;
   const { token: _token, ...lease } = r.lease;
   return { ...r, lease };
@@ -317,6 +318,32 @@ export function getRunRecord(ctx: Ctx, id: string): Run {
   const r = doc<Run>(ctx.db.get('SELECT doc FROM runs WHERE id = ?', id));
   if (!r) throw notFound('run', id);
   return r;
+}
+
+/** What still has to follow from an answer in a chat, in this order (after-answer.ts). */
+const OWED = ['news', 'questions', 'goOn'] as const;
+export type Owed = (typeof OWED)[number];
+type Owing = Run & { owes?: Owed[] };
+
+export const owedBy = (ctx: Ctx, runId: string): Owed[] =>
+  (getRunRecord(ctx, runId) as Owing).owes ?? [];
+
+export const runsThatOwe = (ctx: Ctx): string[] =>
+  ctx.db
+    .all<{ id: string }>(
+      `SELECT id FROM runs WHERE status = 'succeeded' AND json_type(doc, '$.owes') IS NOT NULL
+       ORDER BY rowid`,
+    )
+    .map((r) => r.id);
+
+export function settleOwed(ctx: Ctx, runId: string, part: Owed): void {
+  const { owes, ...run } = getRunRecord(ctx, runId) as Owing;
+  const left = owes?.filter((o) => o !== part);
+  ctx.db.run(
+    'UPDATE runs SET doc = ? WHERE id = ?',
+    JSON.stringify(left?.length ? { ...run, owes: left } : run),
+    runId,
+  );
 }
 
 function agentRecord(ctx: Ctx, id: string): Agent {
@@ -734,6 +761,7 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
     // Eligibility and access are decided here, before the limit: runs that wait for a person, or
     // belong to a project outside this credential's scope, must not hide a runnable one. Of the
     // paused ones, only usage and rate limits with a known reset time resume by themselves.
+    // What its own person wants comes before a teammate's question.
     const scope = projectScope(ctx.db);
     const candidates = docs<Run>(
       ctx.db.all(
@@ -743,7 +771,7 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
            (status = 'paused'
              AND json_extract(doc, '$.pause.kind') IN ('usage_limit', 'rate_limit')
              AND json_extract(doc, '$.pause.until') <= ?))
-         ORDER BY run_at, created_at LIMIT 50`,
+         ORDER BY json_type(doc, '$.question') IS NOT NULL, run_at, created_at LIMIT 50`,
         req.as.id,
         ...scope.params,
         now,
@@ -950,6 +978,7 @@ export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
     delete next.limitReached;
     // A successful implement run is a change to the task: record it in the task's own order.
     if (next.status === 'succeeded') next.updatedAt = recordedStamp(ctx, next.taskId);
+    if (next.status === 'succeeded' && next.chatId) (next as Owing).owes = [...OWED];
     save(ctx, next);
     return publicRun(next);
   });
