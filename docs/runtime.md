@@ -158,6 +158,10 @@ Protocol `runtime.ts` (1.5.0): `Run`, `RunStatus`, `CreateRunRequest`, `ClaimRun
 Executor interface (`@ycs/runtime`): `execute({ prompt, schema, sessionId?, workdir, signal })` →
 `{ sessionId, output, usage? }` or a classified `ExecutorError`.
 
+For chats an executor can do three more things (1.14.0), each optional: `models()` lists the models of the
+person's plan, `execute` accepts `model` and `effort`, and it calls `onLive` and `onModel` while the answer
+is written. The worker does the rest: limits the rate, removes credentials, reports.
+
 ## Using it
 
 ```sh

@@ -2,14 +2,26 @@
 
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
-import { AiChoice, Choice, Composer } from '@/components/composer';
+import { Choice, Composer } from '@/components/composer';
+import { ModelMenu } from '@/components/model-menu';
 import { ErrorNote } from '@/components/ui';
 import { api } from '@/lib/api';
-import { readers } from '@/lib/chats';
+import { type Pick, readers, validPick } from '@/lib/chats';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
 
 const PLACE = 'ycs.chat.place';
+const PICK = 'ycs.chat.pick';
+
+/** The last choice made here. That a model costs extra is agreed to in each chat anew. */
+function storedPick(): Pick {
+  try {
+    const p = JSON.parse(localStorage.getItem(PICK) ?? 'null') as Pick;
+    return p && { ...p, extraCostOk: false };
+  } catch {
+    return null;
+  }
+}
 
 export default function NewChatPage() {
   const { me, auth } = useIdentity();
@@ -18,8 +30,11 @@ export default function NewChatPage() {
     api.chatOptions(`human:${me!.id}`),
   );
   const [stored, setStored] = useState<string | null>(null);
-  const [ai, setAi] = useState('');
-  useEffect(() => setStored(localStorage.getItem(PLACE)), []);
+  const [pick, setPick] = useState<Pick>(null);
+  useEffect(() => {
+    setStored(localStorage.getItem(PLACE));
+    setPick(storedPick());
+  }, []);
 
   const places = (options.data?.places ?? []).map((p, _i, all) => ({
     ...p,
@@ -34,7 +49,7 @@ export default function NewChatPage() {
   const ais = (options.data?.ais ?? []).filter(
     (a) => a.answers && !!place && a.projectIds.includes(place.projectId),
   );
-  const chosen = ais.some((a) => a.id === ai) ? ai : '';
+  const chosen = validPick(pick, ais);
 
   return (
     <div className="flex min-h-full flex-col justify-center px-4 pt-10 pb-[18dvh]">
@@ -52,7 +67,7 @@ export default function NewChatPage() {
               as: { kind: 'human', id: me!.id },
               project: place!.projectId,
               ...(place!.repository ? { repository: place!.repository } : {}),
-              ...(chosen ? { agentId: chosen } : {}),
+              ...chosen,
               text,
             });
             router.push(`/chats/${chat.id}`);
@@ -77,7 +92,14 @@ export default function NewChatPage() {
                   ))}
                 </Choice>
               )}
-              <AiChoice ais={ais} value={chosen} onChange={setAi} />
+              <ModelMenu
+                ais={ais}
+                value={chosen}
+                onChange={(p) => {
+                  localStorage.setItem(PICK, JSON.stringify(p));
+                  setPick(p);
+                }}
+              />
             </>
           )}
         </Composer>

@@ -1,16 +1,27 @@
 'use client';
 
-import type { ChatChanges, ChatDetail, ChatEntry } from '@ycs/protocol';
+import type { Chat, ChatChanges, ChatDetail, ChatEntry } from '@ycs/protocol';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
-import { AiChoice, Composer } from '@/components/composer';
+import { Composer } from '@/components/composer';
+import { Copy } from '@/components/copy';
+import { ModelMenu } from '@/components/model-menu';
 import { Prose } from '@/components/prose';
+import { Thinking } from '@/components/thinking';
 import { Dot, ErrorNote } from '@/components/ui';
 import { api } from '@/lib/api';
-import { isBusy, newTeammates, readers, stateLine } from '@/lib/chats';
+import {
+  type Pick,
+  isBusy,
+  newTeammates,
+  pickOf,
+  readers,
+  stateLine,
+  validPick,
+} from '@/lib/chats';
 import { useIdentity } from '@/lib/identity';
-import { useResource } from '@/lib/live';
+import { useLiveAnswer, useResource } from '@/lib/live';
 
 export default function ChatPage() {
   const { id } = useParams<{ id: string }>();
@@ -24,23 +35,37 @@ function ChatView({ id }: { id: string }) {
   const options = useResource(me && `chat-options:${me.id}`, () =>
     api.chatOptions(`human:${me!.id}`),
   );
-  const [ai, setAi] = useState('');
+  // Undefined: as the chat is.
+  const [pick, setPick] = useState<Pick>();
   const end = useRef<HTMLDivElement>(null);
   const chat = res.data?.chat;
   const entries = res.data?.entries ?? [];
   const count = entries.length;
   const state = chat?.status.state;
   const ready = !!options.data; // the box below grows when it is
-  const shown = useRef(false);
+  const atEnd = useRef(true);
+  const busy = !!chat && isBusy(chat.status);
+  const running = useLiveAnswer(id, busy);
+  // The finished answer takes its place in the same moment.
+  const live = running && !entries.some((e) => e.id === running.runId) ? running : null;
+  const answered = useAnswered(state);
 
-  // Start at the newest part, and stay there while the reader is there.
+  // Start at the newest part, and stay there until the reader scrolls up.
   useEffect(() => {
     const box = document.getElementById('main');
-    if (!count || !box) return;
-    const near = box.scrollHeight - box.scrollTop - box.clientHeight < 400;
-    if (!shown.current || near) end.current?.scrollIntoView({ block: 'end' });
-    shown.current = true;
-  }, [count, state, ready]);
+    if (!box) return;
+    let before = box.scrollTop;
+    const seen = () => {
+      const near = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+      if (near || box.scrollTop < before) atEnd.current = near;
+      before = box.scrollTop;
+    };
+    box.addEventListener('scroll', seen, { passive: true });
+    return () => box.removeEventListener('scroll', seen);
+  }, []);
+  useEffect(() => {
+    if (count && atEnd.current) end.current?.scrollIntoView({ block: 'end' });
+  }, [count, state, ready, live]);
 
   if (!chat)
     return res.error ? (
@@ -58,7 +83,7 @@ function ChatView({ id }: { id: string }) {
   const ais = (options.data?.ais ?? []).filter(
     (a) => a.answers && a.projectIds.includes(chat.projectId),
   );
-  const chosen = ais.some((a) => a.id === ai) ? ai : '';
+  const chosen = pick === undefined ? pickOf(chat, ais) : validPick(pick, ais);
   const waiting = ['limited', 'unavailable'].includes(chat.status.state);
   const stop = async () => {
     await api.stopChat(id, { as });
@@ -76,13 +101,24 @@ function ChatView({ id }: { id: string }) {
 
       <div className="mx-auto w-full max-w-[720px] flex-1 space-y-7 px-4 pt-4 pb-10 text-[15px] leading-[1.65]">
         {entries.map((e, i) => (
-          <Entry key={e.id + e.type} entry={e} entries={entries} index={i} ownerId={chat.ownerId} />
+          <Entry key={e.id + e.type} entry={e} entries={entries} index={i} chat={chat} />
         ))}
+        {live && (
+          <div>
+            <p className="mb-1 text-[13px]">{chat.status.agentName}</p>
+            <Thinking live={live} />
+            <Prose text={live.text} live />
+          </div>
+        )}
         <State
           detail={res.data!}
           own={own}
+          hidden={!!live && !!(live.text || live.thinking)}
           provider={providerOf(options.data?.ais, chat.status.agentId)}
         />
+        <p role="status" className="sr-only">
+          {answered && 'Answer ready'}
+        </p>
       </div>
 
       <div className="sticky bottom-0 bg-bg px-4 pb-4">
@@ -94,12 +130,15 @@ function ChatView({ id }: { id: string }) {
               mustStop={isBusy(chat.status)}
               onStop={isBusy(chat.status) || waiting ? stop : undefined}
               onSend={async (text) => {
-                await api.sendToChat(id, { as, text, ...(chosen ? { agentId: chosen } : {}) });
+                await api.sendToChat(id, { as, text, ...chosen });
+                atEnd.current = true;
                 res.reload();
               }}
               note={project && readers(project, auth === 'required')}
             >
-              {options.data && <AiChoice ais={ais} value={chosen} onChange={setAi} />}
+              {options.data && (
+                <ModelMenu ais={ais} value={chosen} agreed={chat.picks} onChange={setPick} />
+              )}
             </Composer>
           ) : (
             <p className="py-3 text-center text-[13px] text-muted">
@@ -113,6 +152,18 @@ function ChatView({ id }: { id: string }) {
   );
 }
 
+/** True once an answer that was under way here has come: said once to a screen reader. */
+function useAnswered(state: string | undefined) {
+  const before = useRef(state);
+  const [answered, setAnswered] = useState(false);
+  useEffect(() => {
+    if (state === before.current) return;
+    setAnswered(state === 'done' && before.current !== undefined);
+    before.current = state;
+  }, [state]);
+  return answered;
+}
+
 const providerOf = (ais: Array<{ id: string; provider: string }> | undefined, id: string | null) =>
   ais?.find((a) => a.id === id)?.provider;
 
@@ -120,12 +171,12 @@ function Entry({
   entry: e,
   entries,
   index,
-  ownerId,
+  chat,
 }: {
   entry: ChatEntry;
   entries: ChatEntry[];
   index: number;
-  ownerId: string;
+  chat: Chat;
 }) {
   if (e.type === 'message') {
     const news = newTeammates(entries, index);
@@ -157,7 +208,7 @@ function Entry({
     );
   }
   const whose = (owner: { id: string; name: string }, name: string) =>
-    owner.id === ownerId ? name : `${owner.name}’s ${name}`;
+    owner.id === chat.ownerId ? name : `${owner.name}’s ${name}`;
   if (e.type === 'agent_message')
     return (
       <div className="border-l-2 border-line-strong pl-4">
@@ -169,8 +220,16 @@ function Entry({
     );
   return (
     <div>
-      <p className="mb-1 text-[13px] text-muted">{e.agentName}</p>
+      <p className="mb-1 text-[13px] text-muted">
+        <span className="text-fg">{e.agentName}</span>
+        {e.model && <span className="ms-2">{e.model}</span>}
+      </p>
+      {e.hasThinking && <Thinking chatId={chat.id} runId={e.id} seconds={e.thinkingSeconds ?? 0} />}
       <Prose text={e.text} />
+      {e.unfinished && entries[index + 1]?.type === 'message' && (
+        <p className="mt-2 text-[13px] text-muted">Unfinished</p>
+      )}
+      {e.text && <Copy text={e.text} label="Copy answer" className="-ms-1.5 mt-1.5" />}
       {e.changes && (
         <div className="mt-4">
           <Changes changes={e.changes} />
@@ -230,10 +289,13 @@ const SLOW_MS = 20_000;
 function State({
   detail,
   own,
+  hidden,
   provider,
 }: {
   detail: ChatDetail;
   own: boolean;
+  /** The answer itself shows that it is being written. */
+  hidden: boolean;
   provider?: string | undefined;
 }) {
   const { status } = detail.chat;
@@ -245,7 +307,7 @@ function State({
     const t = setTimeout(() => setSlow(true), Math.max(0, since + SLOW_MS - Date.now()));
     return () => clearTimeout(t);
   }, [status.state, since]);
-  const text = stateLine(status);
+  const text = hidden ? null : stateLine(status);
   const executor = provider && EXECUTOR[provider];
   return (
     <div role="status" className="text-[13px] text-muted empty:hidden">

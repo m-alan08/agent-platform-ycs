@@ -1,9 +1,6 @@
 'use client';
 
-import type { ChatAi } from '@ycs/protocol';
-import Link from 'next/link';
 import { useId, useState } from 'react';
-import { usageNote } from '@/lib/chats';
 import { cx } from '@/lib/format';
 
 /** One box, one button. What can be chosen sits inside it. */
@@ -59,7 +56,7 @@ export function Composer({
         void act();
       }}
     >
-      <div className="rounded-3xl border border-line-strong bg-panel p-2 shadow-[0_1px_2px_rgb(0_0_0/0.04)] focus-within:border-faint">
+      <div className="relative rounded-3xl border border-line-strong bg-panel p-2 shadow-[0_1px_2px_rgb(0_0_0/0.04)] focus-within:border-faint">
         <label htmlFor={id} className="sr-only">
           {label}
         </label>
@@ -125,37 +122,5 @@ export function Choice({
         className,
       )}
     />
-  );
-}
-
-/** Auto keeps the AI that is on it, and takes another one near a limit. */
-export function AiChoice({
-  ais,
-  value,
-  onChange,
-}: {
-  ais: ChatAi[];
-  value: string;
-  onChange: (id: string) => void;
-}) {
-  if (!ais.length)
-    return (
-      <Link href="/connect" className="rounded-full px-2 py-2 text-[13px] underline">
-        Connect an AI
-      </Link>
-    );
-  return (
-    <Choice label="AI" value={value} onChange={(e) => onChange(e.target.value)}>
-      <option value="">Auto</option>
-      {ais.map((a) => {
-        const note = usageNote(a.usage);
-        return (
-          <option key={a.id} value={a.id}>
-            {a.name}
-            {note && ` (${note})`}
-          </option>
-        );
-      })}
-    </Choice>
   );
 }

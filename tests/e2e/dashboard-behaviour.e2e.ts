@@ -6,6 +6,7 @@
  * not touched. Usage: pnpm test:e2e:behaviour
  */
 import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -97,6 +98,7 @@ try {
   // Before the first load, so that the dashboard never contacts the default (live) backend.
   await page.addInitScript(
     ([apiUrl, me, project]) => {
+      if (window.origin === 'null') return; // the frame of a diagram has no storage
       localStorage.setItem('ycs.connection', JSON.stringify({ apiUrl }));
       if (!localStorage.getItem('ycs.me')) localStorage.setItem('ycs.me', me!);
       if (!localStorage.getItem('ycs.project')) localStorage.setItem('ycs.project', project!);
@@ -233,13 +235,15 @@ try {
     await call('POST', `/runs/${r.id}/complete`, { as, leaseToken: r.lease.token, ...body });
   };
   await page.goto(base + '/', { waitUntil: 'domcontentloaded' });
-  const picker = page.getByLabel('AI', { exact: true });
+  const picker = page.getByRole('button', { name: /^Model: / });
+  const menu = page.getByRole('dialog', { name: 'Model' });
   await picker.waitFor({ timeout: 30000 });
+  await picker.click();
   check(
-    (await picker.locator('option').count()) === 3,
+    (await menu.getByRole('radio').count()) === 3,
     'new chat: offers Auto and the two AIs of this person that can answer',
   );
-  await picker.selectOption(one.id);
+  await menu.getByRole('radio', { name: 'First AI' }).click();
   await page.getByLabel('Repository').selectOption(`${first.id}/`);
   await page.getByLabel('Describe a task').fill('Explain the build');
   await page.keyboard.press('Enter');
@@ -277,6 +281,239 @@ try {
   check(
     errors.length === 0,
     `chat: no page errors${errors.length ? `: ${errors.join(' | ')}` : ''}`,
+  );
+
+  // Models, thinking, and an answer while it is written.
+  const list = ['Default', 'Big', 'Paid', 'Small', 'Fifth', 'A very long name '.repeat(4).trim()];
+  await call('PUT', `/agents/${one.id}/models`, {
+    models: list.map((name, i) => ({
+      id: name.split(' ')[0]!.toLowerCase(),
+      name,
+      description: name === 'Paid' ? 'Requires usage credits' : '',
+      efforts: name === 'Small' ? [] : ['low', 'high'],
+      isDefault: i === 0,
+      extraCost: name === 'Paid',
+    })),
+  });
+  // A server that must never hear from the page.
+  let tracked = 0;
+  const other = createServer((_req, res) => {
+    tracked++;
+    res.end();
+  }).listen(0, '127.0.0.1');
+  await new Promise((r) => other.once('listening', r));
+  other.unref();
+  const tracker = `http://127.0.0.1:${(other.address() as AddressInfo).port}`;
+  await call('POST', `/agents/${one.id}/usage`, { usedPercent: 10 }); // its limit is over
+  const heard: string[] = [];
+  page.on('request', (r) => heard.push(r.url()));
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.goto(base + '/', { waitUntil: 'domcontentloaded' });
+  await picker.waitFor();
+  await picker.focus();
+  await page.keyboard.press('Enter');
+  const models = menu.getByRole('group', { name: 'First AI' }).getByRole('radio');
+  await models.first().waitFor();
+  check((await models.count()) === 4, 'models: four at first');
+  await menu.getByRole('button', { name: 'More models' }).click();
+  check((await models.count()) === 6, 'models: the rest on request');
+  const wide = () =>
+    page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    );
+  check((await wide()) === 0, 'models: nothing scrolls sideways at 360 px');
+  await page.keyboard.press('Escape');
+  check(
+    (await menu.count()) === 0 && (await picker.evaluate((e) => e === document.activeElement)),
+    'models: Escape closes the menu and keeps the place',
+  );
+  await picker.click();
+  await menu.getByRole('radio', { name: 'Paid' }).click();
+  await menu.getByText('Paid costs extra').waitFor();
+  await menu.getByRole('button', { name: 'Cancel' }).click();
+  check(
+    (await picker.getAttribute('aria-label')) === 'Model: First AI',
+    'models: Cancel keeps what was chosen before',
+  );
+  await page.keyboard.press('ArrowDown');
+  await menu.getByRole('radio', { name: 'Big' }).click();
+  await picker.click();
+  await menu.getByRole('radio', { name: 'High' }).click();
+  check(
+    (await picker.getAttribute('aria-label')) === 'Model: Big High',
+    'models: the button says which one, and its effort',
+  );
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: 'Model: Big High' }).waitFor();
+  await page.setViewportSize({ width: 1280, height: 700 });
+
+  const begin = async (agentId: string) => {
+    const as = { kind: 'agent', id: agentId };
+    const { run: r } = await call<{
+      run: Id & { model?: string; effort?: string; lease: { token: string } };
+    }>('POST', '/runs/claim', { as, workerId: 'e2e' });
+    let seq = 0;
+    return {
+      run: r,
+      live: (text: string, thinking: string) =>
+        call('POST', `/runs/${r.id}/live`, {
+          as,
+          leaseToken: r.lease.token,
+          seq: ++seq,
+          text,
+          thinking,
+          thinkingSeconds: 3,
+        }),
+      finish: (reply: string, thinking: string) =>
+        call('POST', `/runs/${r.id}/complete`, {
+          as,
+          leaseToken: r.lease.token,
+          outcome: 'succeeded',
+          result: { output: { acknowledged: true, outcome: 'completed', summary: 'ok', reply } },
+          trace: { model: 'big', thinking, thinkingSeconds: 3 },
+        }),
+    };
+  };
+  await page.getByLabel('Describe a task').fill('Show everything');
+  await page.keyboard.press('Enter');
+  await page.waitForURL('**/chats/cht_*', { timeout: 15000 });
+  await page.getByText('Waiting for First AI').waitFor();
+  const answer = await begin(one.id);
+  check(
+    answer.run.model === 'big' && answer.run.effort === 'high',
+    'models: the choice reaches the AI',
+  );
+  const thinking = page.locator('main details').last();
+  heard.length = 0;
+  await answer.live('', 'First the **plan**.');
+  await thinking.getByText('Thinking').waitFor();
+  check((await page.getByText('First the plan.').count()) === 0, 'thinking: closed at first');
+  await thinking.locator('summary').click();
+  await page.getByText('First the plan.').waitFor();
+  const long = Array.from({ length: 60 }, (_, i) => `Line ${i + 1}.`).join('\n\n');
+  await answer.live(long, 'First the **plan**.');
+  await page.getByText('Line 60.').waitFor();
+  await thinking.getByText('Thought for 3s').waitFor();
+  await page.waitForTimeout(300);
+  check(
+    !heard.some((u) => u.includes('/tasks') || u.includes('/chat-options')),
+    'live text: only the text is asked for again',
+  );
+  const main = page.locator('#main');
+  const place = () => main.evaluate((e) => [e.scrollTop, e.scrollHeight - e.clientHeight]);
+  const [at, bottom] = (await place()) as [number, number];
+  check(bottom - at < 5, 'live text: the page follows');
+  await main.hover();
+  await page.mouse.wheel(0, -500);
+  await page.waitForTimeout(300);
+  const scrolled = (await place())[0];
+  await answer.live(`${long}\n\nLine 61.\n\n| a | b |\n| -`, 'First the **plan**.');
+  await page.getByText('Line 61.').waitFor();
+  check(
+    (await place())[0] === scrolled && scrolled < at,
+    'live text: a reader who scrolled up stays there',
+  );
+  // In the middle of it, and after the connection was lost.
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.getByText('Line 61.').waitFor({ timeout: 15000 });
+  heard.length = 0;
+  const rich = [
+    'One\ntwo, $5 and $10, \\(x^2\\) and \\(\\frac{\\).',
+    `<script>window.bad = 1</script> <img src="${tracker}/a.png">`,
+    `![pic](${tracker}/b.png) [run](javascript:window.bad=1)`,
+    '[github.com](https://evil.example/login) and [the docs](https://docs.example/)',
+    '- [x] done\n- [ ] open\n  - below',
+    '\\[ y = x \\]',
+    `| ${'wide column '.repeat(6)} | ${'b '.repeat(60)} |\n| --- | --- |\n| 1 | 2 |`,
+    `\`\`\`ts\nconst total = 1; // ${'long '.repeat(60)}\n\`\`\``,
+    '```mermaid\nflowchart LR\n  A[Start] --> B[End]\n```',
+    `\`\`\`mermaid\nflowchart LR\n  A@{ img: "${tracker}/c.png", w: 60, h: 60 } --> B\n\`\`\``,
+    '```mermaid\nnot a diagram {{{\n```',
+    'שלום עולם',
+  ].join('\n\n');
+  await answer.finish(rich, 'Private **steps**');
+  await page.getByText('Answer ready').waitFor({ state: 'attached' });
+  check(true, 'answer: said once to a screen reader');
+  await page.getByText('Big', { exact: true }).first().waitFor();
+  check(
+    !heard.some((u) => u.includes('/thinking/')),
+    'thinking: fetched only when somebody opens it',
+  );
+  await page.getByText('Thought for 3s').click();
+  await page.getByText('Private steps').waitFor();
+  const frame = page.locator('iframe[title=Diagram]').first();
+  await frame.waitFor({ timeout: 20000 });
+  await page
+    .frameLocator('iframe[title=Diagram]')
+    .first()
+    .getByText('Start', { exact: true })
+    .waitFor();
+  check((await frame.getAttribute('sandbox')) === '', 'diagram: drawn in a frame without scripts');
+  await page.getByText('not a diagram {{{').waitFor();
+  const says = await page.locator('main').innerText();
+  check(
+    says.includes('One\ntwo') && says.includes('$5 and $10') && says.includes('\\frac{'),
+    'answer: line breaks and money stay, a broken formula is text',
+  );
+  check(
+    (await page.locator('main .katex-display').count()) === 1 &&
+      (await page.locator('main table').count()) === 1 &&
+      (await page.locator('main .hljs-keyword').count()) > 0 &&
+      (await page.locator('main ul ul li').count()) === 1,
+    'answer: formula, table, coloured code, nested list',
+  );
+  check(
+    says.includes('github.com (evil.example)') && !says.includes('the docs (docs'),
+    'answer: a disguised link shows where it goes',
+  );
+  check(
+    (await page.locator('main a[href^=javascript]').count()) === 0 &&
+      (await page.locator('main img').count()) === 0 &&
+      (await page.evaluate(() => (window as { bad?: number }).bad)) === undefined,
+    'answer: nothing in it runs',
+  );
+  check(tracked === 0, 'answer: no request leaves the page');
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
+  await page.getByRole('button', { name: 'Copy code' }).first().click();
+  await page.getByRole('button', { name: 'Copied' }).waitFor();
+  check(
+    (await page.evaluate(() => navigator.clipboard.readText())).startsWith('const total = 1;'),
+    'code: copied as it is',
+  );
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = () => Promise.reject(new Error('no'));
+  });
+  await page.getByRole('button', { name: 'Copy answer' }).click();
+  await page.getByRole('button', { name: 'Could not copy' }).waitFor();
+  await page.setViewportSize({ width: 360, height: 740 });
+  check((await wide()) === 0, 'answer: only tables and code scroll sideways at 360 px');
+  check(
+    (await main.evaluate((e) => e.scrollWidth - e.clientWidth)) === 0,
+    'answer: the page itself does not',
+  );
+  await page.setViewportSize({ width: 1280, height: 700 });
+
+  // Stopped in the middle: what was there stays.
+  await page.getByLabel('Reply').fill('And now?');
+  await page.keyboard.press('Enter');
+  await page.getByText('Waiting for First AI').waitFor();
+  const cut = await begin(one.id);
+  await cut.live('Half an ans', '');
+  await page.getByText('Half an').waitFor();
+  await page.getByRole('button', { name: 'Stop' }).click();
+  await page.getByText('Stopped', { exact: true }).waitFor();
+  check((await page.getByText('Half an').count()) === 1, 'stopped: the text so far stays');
+  await page.getByLabel('Reply').fill('Again');
+  await page.keyboard.press('Enter');
+  await page.getByText('Unfinished', { exact: true }).waitFor();
+  await run(one.id, {
+    outcome: 'succeeded',
+    result: { output: { acknowledged: true, outcome: 'completed', summary: 'ok', reply: 'Fine.' } },
+  });
+  await page.getByText('Fine.').waitFor();
+  check(
+    errors.length === 0,
+    `models: no page errors${errors.length ? `: ${errors.join(' | ')}` : ''}`,
   );
 
   // This machine's clock is five minutes behind the server's.

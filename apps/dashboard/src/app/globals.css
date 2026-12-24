@@ -86,6 +86,52 @@ body {
   scrollbar-color: var(--line-strong) transparent;
 }
 
+/* Code in answers: few colours, taken from the theme. */
+.hljs-comment,
+.hljs-quote,
+.hljs-meta {
+  color: var(--muted);
+}
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-literal,
+.hljs-type,
+.hljs-name,
+.hljs-tag {
+  color: var(--accent);
+}
+.hljs-string,
+.hljs-regexp,
+.hljs-addition {
+  color: var(--ok);
+}
+.hljs-number,
+.hljs-symbol,
+.hljs-bullet {
+  color: var(--warn);
+}
+.hljs-title,
+.hljs-section,
+.hljs-attr,
+.hljs-attribute,
+.hljs-built_in {
+  color: var(--info);
+}
+.hljs-deletion {
+  color: var(--bad);
+}
+.hljs-emphasis {
+  font-style: italic;
+}
+.hljs-strong {
+  font-weight: 600;
+}
+.katex-display {
+  overflow: auto hidden;
+  margin: 1rem 0;
+  padding-block: 0.25rem;
+}
+
 @keyframes pulse-dot {
   0%,
   100% {

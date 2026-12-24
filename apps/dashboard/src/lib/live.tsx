@@ -1,6 +1,6 @@
 'use client';
 
-import type { StreamEvent } from '@ycs/protocol';
+import type { ChatLive, StreamEvent } from '@ycs/protocol';
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { LIVE_EVENTS, coalesce, createGate } from './updates';
@@ -22,6 +22,8 @@ const LiveContext = createContext<LiveState>({
   lastEvent: null,
   recent: new Set(),
 });
+
+const liveTexts = new Set<(chatId: string) => void>();
 
 export function LiveProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<LiveState>({
@@ -81,6 +83,10 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
         }
         refresh.call();
       };
+      es.addEventListener('chat.live', ((raw: MessageEvent<string>) => {
+        const id = (JSON.parse(raw.data) as StreamEvent).entityId;
+        if (id) for (const read of liveTexts) read(id);
+      }) as EventListener);
       for (const t of LIVE_EVENTS) es.addEventListener(t, onEvent as EventListener);
     };
     void connect();
@@ -148,4 +154,47 @@ export function useResource<T>(key: string | null, fetcher: () => Promise<T>): R
   const reload = useCallback(() => setNonce((n) => n + 1), []);
   // Without a key nothing is being fetched.
   return { data, error, loading: key !== null && loading, reload };
+}
+
+/**
+ * The answer while it is written, asked for only when it grew. One request at a time: each brings
+ * everything so far, so on a slow connection some are skipped and nothing is lost.
+ */
+export function useLiveAnswer(chatId: string, on: boolean): (ChatLive & { read: number }) | null {
+  const { version } = useLive();
+  const [answer, setAnswer] = useState<(ChatLive & { read: number }) | null>(null);
+  const readRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    if (!on) return;
+    let gone = false;
+    let busy = false;
+    let again = false;
+    const read = () => {
+      again = busy;
+      if (busy) return;
+      busy = true;
+      api
+        .chatLive(chatId)
+        .then(
+          (a) => !gone && setAnswer(a && { ...a, read: Date.now() }),
+          () => {}, // an older server, or a lost connection: the state line still shows
+        )
+        .finally(() => {
+          busy = false;
+          if (again && !gone) read();
+        });
+    };
+    const hear = (id: string) => id === chatId && read();
+    readRef.current = read;
+    liveTexts.add(hear);
+    return () => {
+      gone = true;
+      liveTexts.delete(hear);
+      readRef.current = () => {};
+      setAnswer(null);
+    };
+  }, [chatId, on]);
+  // Also after a lost connection, and when another run took over.
+  useEffect(() => readRef.current(), [version, on]);
+  return answer;
 }
