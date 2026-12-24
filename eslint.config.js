@@ -12,6 +12,7 @@ export default tseslint.config(
       // Content of the disposable acceptance repository (CommonJS for plain node --test).
       'examples/acceptance/fixture/**',
       'examples/acceptance/solution/**',
+      'examples/acceptance/checks/**',
     ],
   },
   js.configs.recommended,

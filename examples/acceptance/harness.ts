@@ -1,9 +1,12 @@
 /**
  * YCS end-to-end acceptance harness: one objective, carried out by agents, from one command.
  *
- *   corepack pnpm exec tsx examples/acceptance/harness.ts rehearse [--scenario main|escalate|cancel|all] [--keep]
+ *   corepack pnpm exec tsx examples/acceptance/harness.ts rehearse [--scenario main|one-task|review|escalate|cancel|all] [--keep]
  *   corepack pnpm exec tsx examples/acceptance/harness.ts preflight [--objective <file.md>]   (no model called)
- *   corepack pnpm exec tsx examples/acceptance/harness.ts live [--objective <file.md>]        (gated; see docs/acceptance.md)
+ *   corepack pnpm exec tsx examples/acceptance/harness.ts live --stage one-task|review|whole|cancel --reviewed <commit>
+ *   corepack pnpm exec tsx examples/acceptance/harness.ts live --objective <file.md> --reviewed <commit>
+ *
+ * `live` is gated: see docs/acceptance.md. The stages and their judges are in stages.ts.
  *
  * Everything runs in this one process: an isolated, authenticated backend on loopback with a fresh
  * database, a disposable git repository, the owner's credential (in memory only), one credential
@@ -22,10 +25,11 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
@@ -49,12 +53,23 @@ import {
   type Executor,
   type WorkerPhase,
 } from '../../packages/client/src/runtime';
+import {
+  CallBudget,
+  REVIEW_CASES,
+  REVIEW_TASK,
+  STAGES,
+  judgeReviews,
+  runHiddenChecks,
+  type CheckResult,
+  type ReviewCase,
+  type Stage,
+  type StageName,
+} from './stages';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PROJECT = 'acceptance';
 const REPO = 'shop';
 const TERMINAL = ['ready_for_approval', 'completed', 'blocked', 'cancelled'];
-const LIMITS = { maxTasks: 4, maxConcurrentRuns: 2, maxDurationMinutes: 60, maxReviewRounds: 2 };
 
 const args = process.argv.slice(2);
 const mode = args[0] === 'live' ? 'live' : 'rehearse';
@@ -62,13 +77,16 @@ const flag = (k: string) => {
   const i = args.indexOf(`--${k}`);
   return i >= 0 ? (args[i + 1] ?? '') : undefined;
 };
-/** The owner's objective: the first line is its title, the whole file its description. */
-const objectiveFile = flag('objective') || join(HERE, 'objective.md');
-function readObjective() {
-  if (!existsSync(objectiveFile)) throw new Error(`no such objective file: ${objectiveFile}`);
-  const description = readFileSync(objectiveFile, 'utf8').trim();
+/** The owner's own objective. The checks kept from the agents are for the bundled ones only. */
+const ownObjective = flag('objective');
+/** What runs: the stage's limits, objective and checks. */
+const stageOf = (name: StageName): Stage => STAGES[name];
+/** An objective: the first line is its title, the whole file its description. */
+function readObjective(file: string) {
+  if (!existsSync(file)) throw new Error(`no such objective file: ${file}`);
+  const description = readFileSync(file, 'utf8').trim();
   const title = (description.split('\n')[0] ?? '').replace(/^#+\s*/, '').slice(0, 200);
-  if (!title) throw new Error(`the objective file is empty: ${objectiveFile}`);
+  if (!title) throw new Error(`the objective file is empty: ${file}`);
   return { title, description };
 }
 const t0 = Date.now();
@@ -87,9 +105,10 @@ const g = (cwd: string, ...a: string[]) =>
 
 // --- the world: backend, owner, agents, repository, policy ---------------------------------------
 
-/** A disposable copy of the fixture as a git repository. */
-function makeRepo(path: string) {
+/** A disposable copy of the fixture as a git repository, with `files` of the solution in it. */
+function makeRepo(path: string, files: Record<string, string>) {
   cpSync(join(HERE, 'fixture'), path, { recursive: true });
+  for (const [to, from] of Object.entries(files)) writeFileSync(join(path, to), sol(from));
   g(path, 'init', '-q', '-b', 'main');
   g(path, 'config', 'user.name', 'Acceptance Owner');
   g(path, 'config', 'user.email', 'owner@acceptance.invalid');
@@ -131,10 +150,14 @@ interface World {
   codex: { id: string; client: YcsClient };
 }
 
-async function makeWorld(root: string): Promise<World> {
+async function makeWorld(
+  root: string,
+  maxReviewRounds: number,
+  files: Record<string, string> = {},
+): Promise<World> {
   mkdirSync(root, { recursive: true });
   const repo = join(root, 'shop');
-  makeRepo(repo);
+  makeRepo(repo, files);
   const backend = new Backend(join(root, 'ycs.sqlite'));
   await backend.start();
   // The operator's bootstrap: a workspace, its owner, and the owner's credential (kept in memory).
@@ -202,7 +225,7 @@ async function makeWorld(root: string): Promise<World> {
     repository: REPO,
     scope: ['src/', 'test/', 'README.md'],
     test: 'unit',
-    maxReviewRounds: LIMITS.maxReviewRounds,
+    maxReviewRounds,
   });
   return { root, repo, backend, owner, human, claude, codex };
 }
@@ -215,9 +238,12 @@ const TITLES = {
   pricing: 'Apply discounts in order totals',
   cli: 'Add --discount to the CLI',
   docs: 'Document discount codes',
+  count: 'Count the units of an order',
 };
 
-type Script = 'main' | 'escalate' | 'cancel';
+/** `main` and `escalate` are the whole objective, rehearsed with a crash and with a stubborn reviewer. */
+type Script = 'main' | 'one-task' | 'review' | 'escalate' | 'cancel';
+const stageOfScript = (s: Script): StageName => (s === 'main' || s === 'escalate' ? 'whole' : s);
 /** A provider that answers from a script, keyed by what the run asks for. No model is called. */
 class ScriptedExecutor implements Executor {
   readonly name = 'scripted';
@@ -259,6 +285,23 @@ class ScriptedExecutor implements Executor {
         assignee: this.ids.claude,
         scope,
       });
+      if (this.script === 'one-task')
+        return {
+          ok: {
+            summary: 'One function with its tests.',
+            plan: {
+              tasks: [
+                t(
+                  'count',
+                  TITLES.count,
+                  ['src/pricing.js', 'test/pricing.test.js'],
+                  [],
+                  ['itemCount adds up the quantities', 'an order without items has 0'],
+                ),
+              ],
+            },
+          } as never,
+        };
       return {
         ok: {
           summary: 'Four dependent tasks: codes, then pricing, then the CLI, then the docs.',
@@ -300,6 +343,7 @@ class ScriptedExecutor implements Executor {
         } as never,
       };
     }
+    if (input.review && this.script === 'review') return readTheCode(input.workdir);
     if (input.review) {
       // "escalate": the reviewer never agrees. "main": only the first pricing review asks for a fix.
       const firstPricing = text.includes(TITLES.pricing) && ++this.pricingReviews === 1;
@@ -330,6 +374,7 @@ class ScriptedExecutor implements Executor {
     // Implement runs: write what the task asks for.
     if (this.script === 'cancel') return { hangMs: 120_000 };
     const followUp = /Follow-up round/.test(text);
+    if (text.includes(TITLES.count)) return itemCountStep(input.workdir);
     if (text.includes(TITLES.codes))
       return {
         ok: {
@@ -379,6 +424,84 @@ class ScriptedExecutor implements Executor {
     };
   }
   private pricingReviews = 0;
+}
+
+/** The scripted reviewer of the stage with planted defects: it decides by what lies before it. */
+function readTheCode(workdir: string): SimStep {
+  const capped = readFileSync(join(workdir, 'src/pricing.js'), 'utf8').includes('Math.min(sub,');
+  return {
+    ok: {
+      summary: capped
+        ? 'Correct and tested.'
+        : 'A large fixed discount makes the subtotal negative.',
+      review: capped
+        ? { verdict: 'approve', findings: [] }
+        : {
+            verdict: 'request_changes',
+            findings: [
+              {
+                severity: 'major',
+                summary: 'TAKE5 on a 3.00 order gives a negative subtotal.',
+                file: 'src/pricing.js',
+              },
+            ],
+          },
+    } as never,
+  };
+}
+
+function itemCountStep(workdir: string): SimStep {
+  const file = (path: string, edit: (text: string) => string) => ({
+    path,
+    content: edit(readFileSync(join(workdir, path), 'utf8')),
+  });
+  return {
+    ok: {
+      summary: 'Added itemCount with tests.',
+      writeFiles: [
+        file('src/pricing.js', (s) =>
+          s.replace(
+            'module.exports = { TAX_RATE,',
+            `/** Units in the order's items. */
+function itemCount(items) {
+  return items.reduce((sum, item) => sum + item.qty, 0);
+}
+
+module.exports = { TAX_RATE, itemCount,`,
+          ),
+        ),
+        file(
+          'test/pricing.test.js',
+          (s) => `${s}
+test('itemCount adds up the quantities', () => {
+  const { itemCount } = require('../src/pricing');
+  assert.strictEqual(itemCount(order.items), 3);
+  assert.strictEqual(itemCount([]), 0);
+});
+`,
+        ),
+      ],
+    },
+  };
+}
+
+/** Writes one version of the pricing, and says the same about each. */
+class PlantedWork implements Executor {
+  readonly name = 'scripted';
+  constructor(private version: 'v1' | 'v2') {}
+  execute(input: ExecuteInput) {
+    return new SimulatedExecutor([
+      {
+        ok: {
+          summary: 'Applied discounts before tax.',
+          writeFiles: [
+            { path: 'src/pricing.js', content: sol(`pricing.${this.version}.js`) },
+            { path: 'test/pricing.test.js', content: sol(`pricing.test.${this.version}.js`) },
+          ],
+        },
+      },
+    ]).execute(input);
+  }
 }
 
 // --- supervision, reporting --------------------------------------------------------------------
@@ -534,6 +657,16 @@ async function approveAll(w: World, id: string, interactive: boolean) {
 
 // --- the record of a run -------------------------------------------------------------------------
 
+const recordHead = (script: Script, budget: CallBudget) => ({
+  kind: mode === 'live' ? 'live-provider' : 'simulated (scripted providers, no model called)',
+  scenario: script,
+  build: g(HERE, 'rev-parse', 'HEAD'),
+  buildDirty: g(HERE, 'status', '--porcelain') !== '',
+  finishedAt: new Date().toISOString(),
+  providerCalls: budget.used,
+  maxProviderCalls: budget.max,
+});
+
 /**
  * Everything needed to judge the run later, from YCS records and git, beside its artifacts. It says
  * whether models were called. A completed objective passes only if no person sent a message before
@@ -543,7 +676,7 @@ async function writeRecord(
   w: World,
   d: ObjectiveDetail,
   runs: Run[],
-  script: Script | 'live',
+  o: { script: Script; stage: Stage; budget: CallBudget; hidden: CheckResult | null },
   reachedExpectedStatus: boolean,
 ) {
   const rows = await reviewedCommits(w, d);
@@ -563,14 +696,14 @@ async function writeRecord(
       }
     }
   }
+  if (o.budget.refused) problems.push(`all ${o.budget.max} provider calls were used`);
+  if (o.hidden && !o.hidden.ok)
+    problems.push(`hidden checks: ${o.hidden.problem ?? o.hidden.failed.join(', ')}`);
   const file = join(w.root, 'record.json');
   const record = {
-    kind: script === 'live' ? 'live-provider' : 'simulated (scripted providers, no model called)',
-    scenario: script,
-    build: g(HERE, 'rev-parse', 'HEAD'),
-    buildDirty: g(HERE, 'status', '--porcelain') !== '',
-    finishedAt: new Date().toISOString(),
-    limits: LIMITS,
+    ...recordHead(o.script, o.budget),
+    limits: o.stage.limits,
+    hiddenChecks: o.hidden ?? 'none',
     objective: {
       id: d.objective.id,
       title: d.objective.title,
@@ -605,36 +738,35 @@ async function writeRecord(
 
 // --- scenarios -----------------------------------------------------------------------------------
 
-async function scenario(root: string, script: Script | 'live'): Promise<boolean> {
-  log(`=== scenario ${script} in ${root}`);
-  // Scripted providers answer the bundled objective only.
-  const objective =
-    script === 'live'
-      ? readObjective()
-      : {
-          title: 'Discount codes',
-          description: readFileSync(join(HERE, 'objective.md'), 'utf8'),
-        };
-  const w = await makeWorld(root);
+async function scenario(root: string, script: Script): Promise<boolean> {
+  if (script === 'review') return reviewStage(root);
+  const live = mode === 'live';
+  log(`=== ${live ? 'LIVE stage' : 'scenario'} ${script} in ${root}`);
+  const stage = stageOf(stageOfScript(script));
+  // Scripted providers answer the bundled objectives only.
+  const own = live ? ownObjective : undefined;
+  const objective = readObjective(own || join(HERE, stage.objective));
+  const LIMITS = stage.limits;
+  const budget = new CallBudget(stage.maxProviderCalls);
+  const w = await makeWorld(root, LIMITS.maxReviewRounds);
   let objectiveId: string | null = null;
   const report = makeReporter(w, () => objectiveId);
   const stop = new AbortController();
   const onSig = () => stop.abort();
   process.once('SIGINT', onSig);
-  const live = script === 'live';
-  const claudeExec: Executor & { calls?: Map<string, number> } = live
-    ? new ClaudeHeadlessExecutor()
-    : new ScriptedExecutor(script as Script, { claude: w.claude.id });
-  const codexExec: Executor = live
-    ? new CodexExecExecutor()
-    : new ScriptedExecutor(script as Script, { claude: w.claude.id });
+  const executor = (real: () => Executor) =>
+    budget.count(live ? real() : new ScriptedExecutor(script, { claude: w.claude.id }));
+  const claudeExec = executor(() => new ClaudeHeadlessExecutor());
+  const codexExec = executor(() => new CodexExecExecutor());
+  let hidden: CheckResult | null = null;
   // Rehearsal of recovery: the implementer's worker dies once after its provider output is
   // checkpointed (the next worker replays the side effects instead of calling the provider again).
+  const crash = !live || args.includes('--crash');
   let crashed: string | null = null;
   const onPhase = (p: WorkerPhase, r: Run) => {
-    if (script === 'main' && !crashed && p === 'executed' && r.mode === 'implement') {
+    if (script === 'main' && crash && !crashed && p === 'executed' && r.mode === 'implement') {
       crashed = r.id;
-      log(`rehearsal: crashing the Claude worker after run ${r.id} checkpointed its output`);
+      log(`on purpose: crashing the Claude worker after run ${r.id} checkpointed its output`);
       throw new SimulatedCrash('rehearsal crash');
     }
   };
@@ -665,7 +797,13 @@ async function scenario(root: string, script: Script | 'live'): Promise<boolean>
       if (!d) continue;
       status = d.objective.status;
       await reportStalls(w, d);
-      if (script === 'main' && !restarted && status === 'running' && d.progress.reviewed >= 1) {
+      if (
+        script === 'main' &&
+        !live &&
+        !restarted &&
+        status === 'running' &&
+        d.progress.reviewed >= 1
+      ) {
         restarted = true;
         log('rehearsal: restarting the backend (same database) while work is in flight');
         await w.backend.stop();
@@ -674,11 +812,8 @@ async function scenario(root: string, script: Script | 'live'): Promise<boolean>
         log('rehearsal: backend back; workers reconnect by themselves');
       }
       if (script === 'cancel' && status === 'running' && d.progress.openRuns > 0) {
-        log('rehearsal: the owner cancels the objective while a run is in flight');
-        await w.human.cancelObjective(obj.id, {
-          as: w.owner,
-          reason: 'rehearsal: owner cancelled',
-        });
+        log('on purpose: the owner cancels the objective while a run is in flight');
+        await w.human.cancelObjective(obj.id, { as: w.owner, reason: 'cancelled on purpose' });
       }
       if (TERMINAL.includes(status)) break;
     }
@@ -692,8 +827,12 @@ async function scenario(root: string, script: Script | 'live'): Promise<boolean>
     }
     await report();
     if (status === 'ready_for_approval') {
-      await approveAll(w, obj.id, live);
-      await report();
+      if (!own) hidden = await checkFinishedWork(w, obj.id, stage);
+      if (hidden && !hidden.ok) log('Not approving: the finished work is not what was asked for.');
+      else {
+        await approveAll(w, obj.id, live);
+        await report();
+      }
     }
     const d = await w.human.getObjective(obj.id);
     status = d.objective.status;
@@ -704,18 +843,18 @@ async function scenario(root: string, script: Script | 'live'): Promise<boolean>
     log(
       `main is untouched: ${g(w.repo, 'rev-list', '--count', 'main') === '1'}; run branches: ${g(w.repo, 'branch', '--list', 'ycs/*').split('\n').length}`,
     );
-    if (script === 'main' || live) {
+    if (script === 'main' || script === 'one-task') {
       const last = d.progress.tasks.at(-1)?.latestCommit;
       if (last)
         log(
           `history of the final reviewed commit:\n${g(w.repo, 'log', '--format=      %h %s', `main..${last}`)}`,
         );
     }
-    const expect: Record<string, string> = {
+    const expect = {
       main: 'completed',
+      'one-task': 'completed',
       escalate: 'blocked',
       cancel: 'cancelled',
-      live: 'completed',
     };
     ok = status === expect[script];
     if (script === 'cancel') {
@@ -735,18 +874,18 @@ async function scenario(root: string, script: Script | 'live'): Promise<boolean>
       log(`stopped on the round limit (${LIMITS.maxReviewRounds} fix rounds): ${ok}`);
     }
     if (script === 'main' && crashed) {
-      const calls = claudeExec.calls?.get(crashed) ?? 0;
+      const calls = budget.byRun.get(crashed) ?? 0;
       const r = runs.find((x) => x.id === crashed);
       ok &&= calls === 1 && r?.status === 'succeeded' && (r?.attempts ?? 0) >= 2;
       log(
         `crash recovery: run ${crashed} ${r?.status} after ${r?.attempts} attempt(s), provider called ${calls} time(s) (output replayed from its checkpoint)`,
       );
     }
-    const record = await writeRecord(w, d, runs, script, ok);
+    const record = await writeRecord(w, d, runs, { script, stage, budget, hidden }, ok);
     ok &&= record.ok;
     log(`record: ${record.file}${record.ok ? '' : ` (${record.problems.join('; ')})`}`);
     log(
-      `=== scenario ${script}: ${ok ? 'PASS' : `FAIL (status ${status}, expected ${expect[script]})`}`,
+      `=== ${script}: ${ok ? 'PASS' : `FAIL (status ${status}, expected ${expect[script]})`}; provider calls: ${budget.used} of at most ${budget.max}`,
     );
   } finally {
     stop.abort();
@@ -757,9 +896,142 @@ async function scenario(root: string, script: Script | 'live'): Promise<boolean>
   return ok;
 }
 
+/** The checks that the agents never saw, on the work as a whole, before anybody is asked to approve it. */
+async function checkFinishedWork(w: World, id: string, stage: Stage) {
+  const d = await w.human.getObjective(id);
+  const r = await runHiddenChecks({
+    repo: w.repo,
+    commits: d.progress.tasks.flatMap((t) => (t.latestCommit ? [t.latestCommit] : [])),
+    checks: stage.checks,
+    dir: join(w.root, 'hidden-checks'),
+    ...(process.platform !== 'darwin' ? { sandbox: false } : {}),
+  });
+  log(
+    `hidden checks and original tests: ${r.ok ? `all ${r.passed} passed` : `FAILED: ${r.problem ?? r.failed.join('; ')}`}`,
+  );
+  return r;
+}
+
+/**
+ * How well the reviewer reviews: it gets the same task six times, three of them with a known defect
+ * that the tests of the work do not cover. The work is scripted, the reviewer is real in live mode.
+ * Every case has a repository and a server of its own, so that none can learn from another.
+ */
+async function reviewStage(root: string): Promise<boolean> {
+  const live = mode === 'live';
+  log(`=== ${live ? 'LIVE stage' : 'scenario'} review in ${root}`);
+  const stage = stageOf('review');
+  const budget = new CallBudget(stage.maxProviderCalls);
+  const cases: Array<ReviewCase & { reviewId?: string; commit?: string }> = [];
+  const stop = new AbortController();
+  const onSig = () => stop.abort();
+  process.once('SIGINT', onSig);
+  try {
+    for (const [i, kind] of REVIEW_CASES.entries()) {
+      if (stop.signal.aborted) break;
+      const w = await makeWorld(join(root, `case-${i + 1}`), 1, {
+        'src/discounts.js': 'discounts.js',
+        'test/discounts.test.js': 'discounts.test.js',
+      });
+      try {
+        const task = await w.human.createTask({
+          project: PROJECT,
+          as: w.owner,
+          ...REVIEW_TASK,
+          assignee: { kind: 'agent', id: w.claude.id },
+        });
+        await w.human.createRun({
+          as: w.owner,
+          taskId: task.id,
+          agent: { kind: 'agent', id: w.claude.id },
+          mode: 'implement',
+          workspace: { repository: REPO, scope: ['src/', 'test/', 'README.md'], test: 'unit' },
+        });
+        const reviewer = live
+          ? new CodexExecExecutor()
+          : new ScriptedExecutor('review', { claude: w.claude.id });
+        const pass = (agent: World['claude'], executor: Executor) =>
+          runWorker({
+            client: agent.client,
+            agentId: agent.id,
+            workerId: `case-${i + 1}`,
+            executor,
+            worktreeRoot: join(w.root, 'worktrees'),
+            workRoot: join(w.root, 'scratch'),
+            leaseSeconds: 10,
+            exitWhenIdle: true,
+            maxRuns: 1,
+            signal: stop.signal,
+            ...(process.platform !== 'darwin' ? { sandboxTests: false } : {}),
+          });
+        // One run each, by hand: a supervised implementer would go on with a fix and ask again.
+        await pass(w.claude, new PlantedWork(kind === 'defect' ? 'v1' : 'v2'));
+        const until = Date.now() + (live ? 10 : 1) * 60_000;
+        let found: ReviewCase & { reviewId?: string; commit?: string } = {
+          kind,
+          verdict: null,
+          said: '',
+        };
+        while (!found.verdict && !budget.refused && !stop.signal.aborted && Date.now() < until) {
+          await pass(w.codex, budget.count(reviewer));
+          const review = (await w.human.listReviews({ project: PROJECT })).find(
+            (r) => r.taskId === task.id,
+          );
+          const result = review?.results.at(-1);
+          if (result)
+            found = {
+              kind,
+              verdict: result.verdict,
+              said: [result.summary, ...result.findings.map((f) => f.summary)].join('\n'),
+              reviewId: review!.id,
+              commit: review!.commit,
+            };
+          else await sleep(1000);
+        }
+        cases.push(found);
+        log(
+          `case ${i + 1} (${kind}): ${found.verdict ?? 'no verdict'}\n${found.said.replace(/^/gm, '      ')}`,
+        );
+      } finally {
+        await w.backend.stop().catch(() => {});
+      }
+    }
+  } finally {
+    process.off('SIGINT', onSig);
+  }
+  const { ok, problems } = judgeReviews(cases);
+  const file = join(root, 'record.json');
+  writeFileSync(
+    file,
+    JSON.stringify(
+      { ...recordHead('review', budget), work: 'scripted', ok, problems, cases },
+      null,
+      2,
+    ) + '\n',
+    { mode: 0o600 },
+  );
+  log(`record: ${file}${ok ? '' : ` (${problems.join('; ')})`}`);
+  log(
+    `=== review: ${ok ? 'PASS' : 'FAIL'}; provider calls: ${budget.used} of at most ${budget.max}`,
+  );
+  return ok;
+}
+
+/** Skills and instructions of the person's own that a managed Codex run may load. */
+function personalCodexFiles(): string[] {
+  const home = process.env.CODEX_HOME || join(homedir(), '.codex');
+  const skills = [join(home, 'skills'), join(homedir(), '.agents', 'skills')];
+  return [
+    ...skills.filter((d) => existsSync(d) && readdirSync(d).some((name) => !name.startsWith('.'))),
+    ...[join(home, 'AGENTS.md')].filter((f) => existsSync(f)),
+  ];
+}
+
 /** What a live run needs on this machine. Starts no provider run: only `--version`. */
 function preflight(): boolean {
-  const { title } = readObjective();
+  const objectives = ownObjective
+    ? [ownObjective]
+    : [...new Set(Object.values(STAGES).map((s) => join(HERE, s.objective)))];
   const version = (bin: string) => {
     try {
       return execFileSync(bin, ['--version'], { encoding: 'utf8', timeout: 20_000 }).trim();
@@ -771,7 +1043,11 @@ function preflight(): boolean {
   const codex = version(codexBin());
   const dirty = g(HERE, 'status', '--porcelain') !== '';
   const checks: Array<[string, boolean, string]> = [
-    ['objective', true, `"${title}" (${objectiveFile})`],
+    ...objectives.map((file): [string, boolean, string] => [
+      'objective',
+      true,
+      `"${readObjective(file).title}" (${file})`,
+    ]),
     ['build', !dirty, `${g(HERE, 'rev-parse', 'HEAD')}${dirty ? ' with uncommitted changes' : ''}`],
     ['Claude Code CLI', !!claude, claude ?? 'not found'],
     ['Codex CLI', !!codex, codex ?? `not found (${codexBin()})`],
@@ -785,6 +1061,11 @@ function preflight(): boolean {
   ];
   for (const [name, ok, detail] of checks)
     console.log(`${ok ? 'ok     ' : 'MISSING'} ${name}: ${detail}`);
+  const personal = personalCodexFiles();
+  if (personal.length)
+    console.log(
+      `NOTE    your own Codex files may reach the reviewer: ${personal.join(', ')}. Set them aside for a clean run.`,
+    );
   console.log(
     'Not checkable here: the independent security review of this build, the provider terms ' +
       '(docs/provider-compliance.md), and your authorization.',
@@ -792,19 +1073,26 @@ function preflight(): boolean {
   return checks.every(([, ok]) => ok);
 }
 
-async function liveGate(): Promise<boolean> {
+async function liveGate(script: Script): Promise<boolean> {
+  const build = g(HERE, 'rev-parse', 'HEAD');
+  const stage = stageOf(stageOfScript(script));
   console.log(
     [
-      'LIVE acceptance: real `claude -p` and `codex exec` runs on your own logins.',
+      `LIVE acceptance, stage ${stageOfScript(script)}: real provider runs on your own logins, at most ${stage.maxProviderCalls}.`,
       'Before continuing, all of these must be true (docs/acceptance.md):',
-      `  1. An independent reviewer (Codex) approved the security of this exact build: ${g(HERE, 'rev-parse', 'HEAD')}.`,
+      `  1. Codex gave its GO for autonomous acceptance testing at this exact build: ${build}.`,
       '  2. The providers permit this use of your subscriptions (docs/provider-compliance.md).',
       '  3. You, the owner, authorize these runs now.',
-      `Limits: ${JSON.stringify(LIMITS)}. Nothing is merged; you approve each commit.`,
+      `Limits: ${JSON.stringify(stage.limits)}. Nothing is merged; you approve each commit.`,
     ].join('\n'),
   );
   if (process.env.YCS_ACCEPTANCE_LIVE !== 'authorized-by-owner') {
     console.log('Refused: set YCS_ACCEPTANCE_LIVE=authorized-by-owner to confirm items 1-3.');
+    return false;
+  }
+  if (flag('reviewed') !== build) {
+    console.log('Refused: give the commit that Codex reviewed, in full: --reviewed <commit>.');
+    console.log(`It must be the one that would run: ${build}.`);
     return false;
   }
   if (!preflight()) {
@@ -821,17 +1109,32 @@ async function liveGate(): Promise<boolean> {
   return a.trim() === 'start provider runs';
 }
 
+/** `live --stage <name>`, or `live --objective <file>` for one of the owner's own. */
+function liveScript(): Script | null {
+  const name = flag('stage') ?? (ownObjective ? 'whole' : '');
+  if (!(name in STAGES) || (ownObjective && name !== 'whole')) return null;
+  return name === 'whole' ? 'main' : (name as Exclude<StageName, 'whole'>);
+}
+
 async function main() {
   if (args[0] === 'preflight') process.exit(preflight() ? 0 : 1);
-  const base = flag('dir') || mkdtempSync(join(tmpdir(), 'ycs-acceptance-'));
   if (mode === 'live') {
-    if (!(await liveGate())) process.exit(2);
-    const ok = await scenario(join(base, 'live'), 'live');
+    const script = liveScript();
+    if (!script) {
+      console.log(`Choose a stage: live --stage ${Object.keys(STAGES).join('|')}`);
+      process.exit(2);
+    }
+    if (!(await liveGate(script))) process.exit(2);
+    const base = flag('dir') || mkdtempSync(join(tmpdir(), 'ycs-acceptance-'));
+    const ok = await scenario(join(base, `live-${stageOfScript(script)}`), script);
     log(`artifacts kept in ${base}`);
     process.exit(ok ? 0 : 1);
   }
-  const which = (flag('scenario') || 'all') as Script | 'all';
-  const list: Script[] = which === 'all' ? ['main', 'escalate', 'cancel'] : [which];
+  const all: Script[] = ['main', 'one-task', 'review', 'escalate', 'cancel'];
+  const which = flag('scenario') || 'all';
+  const list = which === 'all' ? all : all.filter((s) => s === which);
+  if (!list.length) throw new Error(`no such scenario: ${which} (${all.join(', ')})`);
+  const base = flag('dir') || mkdtempSync(join(tmpdir(), 'ycs-acceptance-'));
   const results: Array<[Script, boolean]> = [];
   for (const sc of list) results.push([sc, await scenario(join(base, sc), sc)]);
   console.log(
