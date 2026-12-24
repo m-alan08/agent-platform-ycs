@@ -194,7 +194,6 @@ function ChatView({ id }: { id: string }) {
           detail={detail!}
           own={own}
           hidden={!!erasesAt || (!!live && !!(live.text || live.thinking || live.steps?.length))}
-          provider={providerOf(options.data?.ais, chat.status.agentId)}
         />
         <p role="status" className="sr-only">
           {answered && 'Answer ready'}
@@ -242,9 +241,6 @@ function useAnswered(state: string | undefined) {
   }, [state]);
   return answered;
 }
-
-const providerOf = (ais: Array<{ id: string; provider: string }> | undefined, id: string | null) =>
-  ais?.find((a) => a.id === id)?.provider;
 
 function Entry({
   entry: e,
@@ -527,20 +523,17 @@ function Switch({ text, summary }: { text: string; summary: string | null }) {
   );
 }
 
-const EXECUTOR: Record<string, string> = { 'claude-code': 'claude', codex: 'codex' };
 const SLOW_MS = 20_000;
 
 function State({
   detail,
   own,
   hidden,
-  provider,
 }: {
   detail: ChatDetail;
   own: boolean;
   /** The answer itself shows that it is being written. */
   hidden: boolean;
-  provider?: string | undefined;
 }) {
   const { status } = detail.chat;
   const since = Date.parse(detail.entries.at(-1)?.at ?? detail.chat.updatedAt);
@@ -552,7 +545,6 @@ function State({
     return () => clearTimeout(t);
   }, [status.state, since]);
   const text = hidden ? null : stateLine(status);
-  const executor = provider && EXECUTOR[provider];
   return (
     <div role="status" className="text-[13px] text-muted empty:hidden">
       {text && (
@@ -567,9 +559,7 @@ function State({
       {own && slow && (
         <p className="mt-2">
           Start it on your computer:{' '}
-          <code className="rounded bg-raised px-1.5 py-0.5 font-mono text-xs">
-            pnpm ycs worker{executor ? ` --executor ${executor}` : ''}
-          </code>
+          <code className="rounded bg-raised px-1.5 py-0.5 font-mono text-xs">pnpm ycs start</code>
         </p>
       )}
     </div>

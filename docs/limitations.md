@@ -31,7 +31,8 @@ Stated plainly so nobody mistakes intent for capability.
 
 ## Chats (1.12.0)
 
-- **Somebody's computer has to run `ycs worker`** for each AI that answers. Without it a chat waits.
+- **Somebody's computer has to run `ycs start`** (or `ycs worker` for one AI). Without it a chat waits. It
+  can start with the computer on macOS only.
 - Claude Code and Codex answer. An AI connected only through its own app (MCP) cannot be started from here.
 - Tested with the simulated provider, not yet with real Claude Code or Codex.
 - Answers appear while they are written. Codex's comes whole where its app server cannot be used

@@ -201,6 +201,24 @@ Pictures only on a ChatGPT plan: with an API key each one would cost extra. Code
 `TEST_CLAUDE_BIN` and `TEST_CODEX_BIN` run `tests/sandbox.test.ts` and `tests/codex-app.test.ts` with the real apps, without an
 account. The `packages/toolkit` package is only what such code may use; nothing of ours imports it.
 
+## Starting everything
+
+```sh
+pnpm ycs start                  # stays open; Ctrl-C ends it
+pnpm ycs start --at-login       # macOS: runs in the background and starts with the Mac
+pnpm ycs start --not-at-login   # no longer
+```
+
+`ycs start` runs what this computer needs for chats and starts again what stops: the server and the
+dashboard, when the server is on this computer, and a worker for each AI registered here
+(`~/.local/state/ycs/*.json`) whose person agreed. The first time, in a terminal, it registers Claude Code
+and Codex if they are installed and asks for that agreement. Without a terminal it never asks and never
+registers.
+
+`--at-login` writes one file, `~/Library/LaunchAgents/com.agentycs.start.plist`; its log is
+`~/Library/Logs/agentycs.log`. macOS does not let such a program read Documents, Desktop or Downloads, so
+the folder of this repository has to be elsewhere. Not for Linux and Windows yet.
+
 ## Using it
 
 ```sh

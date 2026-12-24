@@ -4,9 +4,10 @@
  */
 import { execFileSync, spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { homedir, hostname } from 'node:os';
+import { homedir, hostname, userInfo } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import type {
   ActorRef,
@@ -136,6 +137,9 @@ Managed runs (a worker executes a task with a provider on its owner's machine; d
                                         implement/review runs on a local repository
   ycs repo list | revoke <name> | worktrees | remove <run-id> [--force]
   ycs run create --task <id> --agent <a> --implement --repository <name> --scope a/,b.ts [--test unit]
+  ycs start                             Everything this computer needs for chats: server, dashboard and
+                                        your AIs. Sets up what is missing, restarts what stops
+  ycs start --at-login | --not-at-login Start by itself with this Mac, or no longer
   ycs worker --executor claude|codex|simulated [--once] [--workdir <dir>] [--lease <s>] [--model m]
                                         Execute this worktree agent's runs (provider's own login;
                                         scratch dir; no YCS credentials reach the provider)
@@ -235,6 +239,8 @@ const OPTIONS = {
   model: { type: 'string' },
   'worker-id': { type: 'string' },
   managed: { type: 'boolean' },
+  'at-login': { type: 'boolean' },
+  'not-at-login': { type: 'boolean' },
   implement: { type: 'boolean' },
   repository: { type: 'string' },
   scope: { type: 'string' },
@@ -625,6 +631,137 @@ function printRun(r: Run, names: Map<string, string>) {
   console.log(
     `${r.id} [${r.status}] task ${r.taskId} → ${n(r.agent)}  requested by ${n(r.requestedBy)}  attempt ${r.attempts}/${r.maxAttempts}${extra.length ? `  (${extra.join('; ')})` : ''}`,
   );
+}
+
+/** A person at a terminal agrees, not an agent or a script: refused without an interactive TTY. */
+async function askConsent(e: 'claude' | 'codex'): Promise<boolean> {
+  const { CONSENT_STATEMENT, consentFile, recordConsent } = await import('./runtime');
+  if (!process.stdin.isTTY || !process.stdout.isTTY)
+    fail('consent must be given by a person at an interactive terminal');
+  console.log(CONSENT_STATEMENT[e] + '\n');
+  const { createInterface } = await import('node:readline/promises');
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const answer = await rl.question('Type "I agree" to allow managed runs with your login: ');
+  rl.close();
+  if (answer.trim().toLowerCase() !== 'i agree') return false;
+  recordConsent(e);
+  console.log(
+    `Consent recorded for ${e} (${consentFile()}). Revoke: ycs runtime consent --executor ${e} --revoke`,
+  );
+  return true;
+}
+
+/** `ycs start`. See start.ts. */
+async function start() {
+  const st = await import('./start');
+  const { hasConsent } = await import('./runtime');
+  const { isLoopback } = await import('./node');
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+  const say = (l: string) => console.log(`${new Date().toISOString()} ${l}`);
+  if (o['not-at-login']) {
+    if (process.platform !== 'darwin') fail('only for macOS');
+    return console.log(
+      st.removeLoginItem()
+        ? 'It no longer starts with this Mac.'
+        : 'It did not start with this Mac.',
+    );
+  }
+  const local = isLoopback(apiUrl);
+  const agreed = () => st.localAis(apiUrl).filter((ai) => hasConsent(ai.executor));
+  const ac = new AbortController();
+  for (const sig of ['SIGINT', 'SIGTERM'] as const) process.once(sig, () => ac.abort());
+  const keep = (parts: Parameters<typeof st.keepRunning>[0]) =>
+    st.keepRunning(parts, { signal: ac.signal, log: say });
+
+  if (o['at-login']) {
+    if (process.platform !== 'darwin') fail('only for macOS');
+    if (st.closedAtLogin(root))
+      fail(
+        `macOS does not let programs that start by themselves read ${root}. ` +
+          'Move this folder out of Documents, Desktop or Downloads, for example to your home folder',
+      );
+    if (!agreed().length) fail('run "ycs start" once first: it sets up your AIs');
+    if (local) st.buildDashboard(root, say);
+    st.addLoginItem(root);
+    return console.log(
+      `It runs now, and starts with this Mac.${local ? ` Open ${st.DASHBOARD_URL}` : ''}`,
+    );
+  }
+
+  if (local) st.buildDashboard(root, say);
+  const running = local ? keep(st.serverParts(root, apiUrl)) : Promise.resolve();
+  for (let i = 0; !(await st.serverAnswers(apiUrl)); i++) {
+    if (ac.signal.aborted) return running;
+    if (i === 60) {
+      ac.abort();
+      await running;
+      fail(`${apiUrl} does not answer`);
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  // Whatever goes wrong from here on, the server does not stay behind without this program.
+  const orStop = async <T>(step: Promise<T>) =>
+    step.catch(async (e: unknown) => {
+      ac.abort();
+      await running;
+      throw e;
+    });
+  if (local && process.stdin.isTTY && !st.localAis(apiUrl).length)
+    await orStop(setUpAis(st.aisFolder()));
+  if (process.stdin.isTTY)
+    for (const e of new Set(st.localAis(apiUrl).map((ai) => ai.executor)))
+      if (!hasConsent(e) && !(await askConsent(e))) say(`Not agreed: ${e} will not answer here.`);
+  const ais = agreed();
+  if (!ais.length) say('No AI is set up on this computer.');
+  if (local) say(`Open ${st.DASHBOARD_URL}`);
+  await Promise.all([
+    running,
+    keep(
+      ais.map((ai) => ({
+        name: ai.session.displayName,
+        args: [join(root, 'packages/client/bin/ycs.mjs'), 'worker', '--executor', ai.executor],
+        cwd: root,
+        env: { YCS_SESSION_FILE: ai.file, YCS_API_URL: apiUrl },
+      })),
+    ),
+  ]);
+}
+
+/** The AIs found on this computer, in the first project, for the first person. */
+async function setUpAis(folder: string) {
+  const { codexBin } = await import('./runtime');
+  const { spawnSync } = await import('node:child_process');
+  const here = (bin: string) => spawnSync(bin, ['--version'], { stdio: 'ignore' }).status === 0;
+  const ais = [
+    { provider: 'claude-code', name: 'Claude', found: here('claude') },
+    { provider: 'codex', name: 'Codex', found: here(codexBin()) },
+  ].filter((ai) => ai.found);
+  if (!ais.length)
+    return console.log('Install Claude Code or Codex and sign in there, then start this again.');
+  const people = await client.listDevelopers();
+  const projects = await client.listProjects();
+  const who =
+    people[0]?.handle ??
+    (userInfo()
+      .username.toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/^-+|-+$/g, '') ||
+      'me');
+  const project =
+    projects[0]?.slug ??
+    (await client.createProject({ slug: 'home', name: 'Home', repositories: [] })).project.slug;
+  for (const { provider, name } of ais) {
+    const file = join(folder, `${provider}.json`);
+    execFileSync(
+      process.execPath,
+      [
+        join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'ycs.mjs'),
+        ...['register', '--provider', provider, '--key', `${provider}:${who}:chats`],
+        ...['--name', name, '--dev', who, '--project', project, '--managed'],
+      ],
+      { env: { ...process.env, YCS_SESSION_FILE: file, YCS_API_URL: apiUrl }, stdio: 'inherit' },
+    );
+  }
 }
 
 async function main() {
@@ -2111,8 +2248,7 @@ async function main() {
     }
 
     case 'runtime': {
-      const { CONSENT_STATEMENT, hasConsent, recordConsent, revokeConsent, consentFile } =
-        await import('./runtime');
+      const { hasConsent, revokeConsent, consentFile } = await import('./runtime');
       if (sub === 'status' || !sub) {
         for (const e of ['claude', 'codex'] as const)
           console.log(
@@ -2128,20 +2264,12 @@ async function main() {
         revokeConsent(e);
         return console.log(`Consent for ${e} managed runs revoked on this machine.`);
       }
-      // A person at a terminal, not an agent or a script: refuse without an interactive TTY.
-      if (!process.stdin.isTTY || !process.stdout.isTTY)
-        fail('consent must be given by a person at an interactive terminal');
-      console.log(CONSENT_STATEMENT[e] + '\n');
-      const { createInterface } = await import('node:readline/promises');
-      const rl = createInterface({ input: process.stdin, output: process.stdout });
-      const answer = await rl.question('Type "I agree" to allow managed runs with your login: ');
-      rl.close();
-      if (answer.trim().toLowerCase() !== 'i agree') fail('not recorded');
-      recordConsent(e);
-      return console.log(
-        `Consent recorded for ${e} (${consentFile()}). Revoke: ycs runtime consent --executor ${e} --revoke`,
-      );
+      if (!(await askConsent(e))) fail('not recorded');
+      return;
     }
+
+    case 'start':
+      return start();
 
     case 'worker': {
       const session = requireSession();
