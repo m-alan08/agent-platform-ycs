@@ -19,6 +19,7 @@ import type {
 import { redactDeep, requiresFix, usageStateOf } from '@ycs/protocol';
 import { type ChatFiles, fetchChatFiles, withFileIds } from './chat-files';
 import { sendMadeFiles } from './made-files';
+import { answerQuestion } from './question';
 import { howToLock } from './sandbox';
 import { liveReporter } from './live';
 import type { UsageReading } from './usage';
@@ -171,6 +172,7 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
   const waitSeconds = o.exitWhenIdle ? 0 : (o.waitSeconds ?? (o.idleMs === undefined ? 25 : 0));
   const codeOk = !!(await o.executor.locksCode?.());
   if (o.executor.locksCode && !codeOk) log(howToLock());
+  const closes = (await o.executor.closes?.()) ?? true;
   // The models of this person's plan, so that they can choose. Nothing waits for the answer.
   const over = new AbortController();
   const listModels = async () => {
@@ -259,7 +261,12 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
             as,
             workerId: o.workerId,
             leaseSeconds,
-            can: ['files', 'push', ...(draws ? ['pictures'] : [])],
+            can: [
+              'files',
+              'push',
+              ...(closes ? ['questions'] : []),
+              ...(draws ? ['pictures'] : []),
+            ],
             ...(waitSeconds ? { waitSeconds } : {}),
           },
           o.signal,
@@ -298,6 +305,27 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
     }
     return stats;
   }
+}
+
+/** The branch a run starts from, when another computer made it. */
+async function baseFromGithub(
+  o: WorkerOptions,
+  entry: AllowedRepository,
+  run: Run,
+  leaseToken: string,
+  signal: AbortSignal,
+): Promise<'here' | 'gone' | 'elsewhere'> {
+  const as = { kind: 'agent' as const, id: o.agentId };
+  for (const until = Date.now() + 60_000; ; await sleep(2_000, signal))
+    try {
+      const t = await o.client.pushToken(run.id, { as, purpose: 'fetch', leaseToken });
+      return (await fetchBase(entry, run.workspace!.baseRef!, t)) ? 'here' : 'gone';
+    } catch (e) {
+      if (!(e instanceof YcsApiError) || isTransient(e)) throw e;
+      // The other computer is still pushing it.
+      if (/push_waiting/.test(e.message) && Date.now() < until && !signal.aborted) continue;
+      return 'elsewhere';
+    }
 }
 
 async function processRun(
@@ -488,7 +516,8 @@ async function processRun(
     let provider = checkpoint.provider ?? o.executor.name;
     const mode = run.mode ?? 'task';
     let files: ChatFiles | null = null;
-    if (run.chatId && !output) files = await fetchChatFiles(o.client, run, filesDir);
+    if ((run.chatId || run.question) && !output)
+      files = await fetchChatFiles(o.client, run, filesDir);
     const pages = files?.addresses;
     if (pages) {
       rmSync(outDir, { recursive: true, force: true });
@@ -517,6 +546,16 @@ async function processRun(
     };
     if (output) {
       log(`${run.id}: provider output already checkpointed; replaying side effects only`);
+    } else if (run.question) {
+      await startTask(o, run, task.task);
+      const at = {
+        workRoot,
+        worktreeRoot: o.worktreeRoot ?? defaultWorktreeRoot(),
+        getBase: (entry: AllowedRepository) => baseFromGithub(o, entry, run, token, ac.signal),
+      };
+      const res = await answerQuestion(run, files, at, execute);
+      ({ output, provider } = res);
+      await saveOutput(res.sessionId, provider, output);
     } else if (mode === 'task' || mode === 'plan') {
       const workdir = join(workRoot, place);
       // What another version of the chat left there is not this one's.
@@ -555,24 +594,8 @@ async function processRun(
           'forbidden',
           `test "${ws.test}" is not allowlisted for ${ws.repository} on this machine`,
         );
-      const getBase = async () => {
-        for (const until = Date.now() + 60_000; ; await sleep(2_000, ac.signal))
-          try {
-            const t = await o.client.pushToken(run.id, { as, purpose: 'fetch', leaseToken: token });
-            return (await fetchBase(entry, ws.baseRef!, t)) ? ('here' as const) : ('gone' as const);
-          } catch (e) {
-            if (!(e instanceof YcsApiError) || isTransient(e)) throw e;
-            // The other computer is still pushing it.
-            if (/push_waiting/.test(e.message) && Date.now() < until && !ac.signal.aborted)
-              continue;
-            return 'elsewhere' as const;
-          }
-      };
-      const wt = await provisionWorktree(
-        entry,
-        run,
-        o.worktreeRoot ?? defaultWorktreeRoot(),
-        getBase,
+      const wt = await provisionWorktree(entry, run, o.worktreeRoot ?? defaultWorktreeRoot(), () =>
+        baseFromGithub(o, entry, run, token, ac.signal),
       );
       log(
         `${run.id}: worktree ${wt.reused ? 'reused' : 'created'}${wt.branch ? ` on ${wt.branch}` : ''}`,
@@ -749,7 +772,7 @@ async function processRun(
         errorKind: err.kind,
         message: redact(err.message).slice(0, 200),
         ...(err.retryAfterSeconds ? { retryAfterSeconds: err.retryAfterSeconds } : {}),
-        ...(run.chatId && err.model === 'limit' ? { modelLimit: true } : {}),
+        ...((run.chatId || run.question) && err.model === 'limit' ? { modelLimit: true } : {}),
         ...trace(false),
         ...(checkpoint.providerSessionId || checkpoint.workspace
           ? { checkpoint: redactDeep(checkpoint) }
@@ -1060,7 +1083,7 @@ async function applySideEffects(
   await phase('evidence');
 
   // The chat shows the answer itself; a message about it would only be a second copy.
-  if (run.chatId) return ws ? { workspace: ws } : {};
+  if (run.chatId || run.question) return ws ? { workspace: ws } : {};
 
   const reply = await o.client.sendMessage({
     project: run.projectId,

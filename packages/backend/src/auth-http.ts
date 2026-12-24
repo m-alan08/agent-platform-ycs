@@ -61,6 +61,7 @@ const ENTITY_TABLE: Record<string, string> = {
   runId: 'runs',
   objectiveId: 'objectives',
   chatId: 'chats',
+  questionId: 'agent_questions',
 };
 
 /** Check every path parameter that names a protected entity before the handler runs. */
@@ -106,6 +107,7 @@ const PROJECT_RECORDS: Partial<Record<IdKind, string>> = {
   run: 'runs',
   objective: 'objectives',
   chat: 'chats',
+  question: 'agent_questions',
 };
 const RECORD_BY_PREFIX = new Map(
   Object.entries(PROJECT_RECORDS).map(([kind, table]) => [

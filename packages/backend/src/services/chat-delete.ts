@@ -27,6 +27,7 @@ import {
 import { ownChat, stopChat, wholeChat } from './chats';
 import { isFounder, keepForFounder } from './files';
 import { dropLive } from './live';
+import { endQuestionsOf, forgetQuestionsOf } from './questions';
 
 /** The founder's copy. Each entry once, however many versions it is in. */
 interface Copy {
@@ -44,6 +45,7 @@ export function deleteChat(ctx: Ctx, id: string, as: ActorRef): { ok: true } {
     assertActor(ctx, as);
     const c = ownChat(ctx, id, as);
     stopChat(ctx, id, { as });
+    endQuestionsOf(ctx, id);
     const { chat, runs, versions, newest, leads } = wholeChat(ctx, c);
     const key = (e: ChatEntry) => `${e.type}:${e.id}`;
     const deletedAt = iso(ctx);
@@ -74,13 +76,14 @@ export function deleteChat(ctx: Ctx, id: string, as: ActorRef): { ok: true } {
       JSON.stringify(copy),
     );
     keepForFounder(ctx, c.id);
+    for (const task of forgetQuestionsOf(ctx, c.id)) eraseTask(ctx, c.projectId, task);
     eraseWork(ctx, c, runs);
     ctx.emit('task.updated', c.projectId, c.taskId);
     return { ok: true };
   });
 }
 
-/** Every row about this chat, its task and its runs, and what other records say about it. */
+/** Every row about this chat and its runs, and what other records say about it. */
 function eraseWork(ctx: Ctx, c: Chat, runs: Run[]): void {
   const { db } = ctx;
   for (const r of runs) {
@@ -102,7 +105,13 @@ function eraseWork(ctx: Ctx, c: Chat, runs: Run[]): void {
   ])
     db.run(`DELETE FROM ${table} WHERE chat_id = ?`, c.id);
   db.run('DELETE FROM chats WHERE id = ?', c.id);
-  const task = c.taskId;
+  eraseTask(ctx, c.projectId, c.taskId);
+  forgetIn(ctx, c.id);
+}
+
+/** Every row about a task, and what others say about it. */
+function eraseTask(ctx: Ctx, projectId: string, task: string): void {
+  const { db } = ctx;
   db.run(
     'DELETE FROM review_results WHERE review_id IN (SELECT id FROM reviews WHERE task_id = ?)',
     task,
@@ -128,7 +137,7 @@ function eraseWork(ctx: Ctx, c: Chat, runs: Run[]): void {
   for (const t of db.all<{ id: string; doc: string }>(
     `SELECT id, doc FROM tasks WHERE project_id = ? AND EXISTS (
        SELECT 1 FROM json_each(tasks.doc, '$.dependsOn') WHERE value = ?)`,
-    c.projectId,
+    projectId,
     task,
   )) {
     const other = JSON.parse(t.doc) as { dependsOn: string[] };
@@ -145,7 +154,6 @@ function eraseWork(ctx: Ctx, c: Chat, runs: Run[]): void {
     task,
   );
   db.run('DELETE FROM tasks WHERE id = ?', task);
-  forgetIn(ctx, c.id);
 }
 
 /** Teammates' AIs were told what this chat was about. */
@@ -165,18 +173,23 @@ function forgetIn(ctx: Ctx, chatId: string): void {
     mentions,
   )) {
     const run = JSON.parse(r.doc) as Run;
-    // The lines about it, up to the next teammate or the end of that part.
-    const lines = run.instructions.split('\n');
-    let about = false;
-    run.instructions = lines
-      .filter((l) => {
-        if (/^- .*, chat cht_\w+\)$/.test(l)) about = l.includes(chatId);
-        else if (l.startsWith('If your work changes something')) about = false;
-        return !about;
-      })
-      .join('\n');
+    run.instructions = without(run.instructions, chatId);
+    if (run.followUp) run.followUp.text = without(run.followUp.text, chatId);
     db.run('UPDATE runs SET doc = ? WHERE id = ?', JSON.stringify(run), r.id);
   }
+}
+
+/** Without the lines about this chat, up to the next teammate or the end of that part. */
+function without(text: string, chatId: string): string {
+  let about = false;
+  return text
+    .split('\n')
+    .filter((l) => {
+      if (/^- .*, chat cht_\w+\)$/.test(l)) about = l.includes(chatId);
+      else if (l.startsWith('If your work changes something')) about = false;
+      return !about;
+    })
+    .join('\n');
 }
 
 // --- the founder's copy

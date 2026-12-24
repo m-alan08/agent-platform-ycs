@@ -7,6 +7,7 @@ Owner: core (Claude Code) unless marked. Updated 2026-12-13 05:55 UTC.
 - [x] An answer cut off by a limit keeps its changes, also when stopped near it (1.13.0)
 - [x] Claude Code and Codex report their own percentage while they answer
 - [x] An AI tells a teammate's AI what it should know (1.13.0)
+- [x] An AI asks a teammate's AI; its person allows the answer with one click (1.16.0)
 - [x] Nobody has to start `ycs worker` by hand: `ycs start --at-login` (macOS)
 - [ ] The same on Linux and Windows
 - [ ] More AIs that answer: Grok and Cursor. With the logins

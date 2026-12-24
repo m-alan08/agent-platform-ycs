@@ -80,6 +80,20 @@ describe('executor safety', () => {
     expect(after(task, '--tools')).toBe('Read,Write,Edit,Glob,Grep');
   });
 
+  it('gives an answer for a teammate no web, no code and nothing to write with', () => {
+    const asked = { prompt: 'p', readOnly: true, readDirs: ['/f'], closed: { root: '/r' } };
+    const claude = new ClaudeHeadlessExecutor().args(asked);
+    const after = (a: string[], flag: string) => a[a.indexOf(flag) + 1];
+    expect(after(claude, '--tools')).toBe('Read,Glob,Grep');
+    expect(claude).not.toContain('--allowedTools');
+    expect(after(claude, '--permission-mode')).toBe('default');
+    const codex = new CodexExecExecutor()
+      .args({ ...asked, workdir: '/w' }, '/s', '/o', ['-c', 'x'])
+      .join(' ');
+    expect(codex).toContain('web_search="disabled"');
+    expect(codex).not.toMatch(/--sandbox|resume|--add-dir/);
+  });
+
   it('gives Codex live pages only inside the lock, else its old sandbox', () => {
     const x = new CodexExecExecutor();
     const args = (lock: string[] | null, pages: 'all' | string[]) =>

@@ -177,7 +177,7 @@ export function pushFailed(ctx: Ctx, runId: string, problem: PushProblem | 'ask'
 export function baseOnGithub(ctx: Ctx, run: Run): { branch: string; commit: string } {
   const base = ctx.db.get<PushRow>(
     'SELECT * FROM run_pushes WHERE chat_id = ? AND local = ?',
-    run.chatId ?? '',
+    run.chatId ?? run.question?.chatId ?? '',
     run.workspace?.baseRef ?? '',
   );
   const newest =
