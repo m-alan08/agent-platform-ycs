@@ -350,6 +350,7 @@ function SidebarContent() {
                 e.preventDefault(); // on a phone it would close the drawer
                 e.stopPropagation();
                 search.setText('');
+                recent.close(); // Escape means the list of chats again
               }}
               className="w-full min-w-0 bg-transparent text-fg placeholder:text-muted focus:outline-none max-sm:text-base"
             />

@@ -31,22 +31,30 @@ export async function sendOnce<T>(
   try {
     return await call();
   } catch (e) {
-    if ((e as { status?: number }).status !== undefined) throw e;
+    // The client gives status 0 to a request that had no reply.
+    if ((e as { status?: number }).status) throw e;
     const found = await look().catch(() => null);
     if (found) return found;
     throw e;
   }
 }
 
-type Change = Record<string, { from: string; to: unknown }>;
+/** `from`: the values it stands on top of, those of changes not yet seen included. */
+type Field = { from: string[]; to: unknown };
+type Change = Record<string, Field>;
 let changes: ReadonlyMap<string, Change> = new Map();
 const listeners = new Set<() => void>();
 /** How long an accepted change stays on top of what was fetched before it. */
 const SETTLE_MS = 5000;
 
-function put(id: string, change: Change | null) {
+/** Sets fields of one item, and takes a field away with null. Other fields stay. */
+function put(id: string, fields: Record<string, Field | null>) {
+  const change = { ...changes.get(id) };
+  for (const [key, field] of Object.entries(fields))
+    if (field) change[key] = field;
+    else delete change[key];
   const next = new Map(changes);
-  if (change) next.set(id, change);
+  if (Object.keys(change).length) next.set(id, change);
   else next.delete(id);
   changes = next;
   listeners.forEach((f) => f());
@@ -58,7 +66,7 @@ export function changed<T extends { id: string }>(all: ReadonlyMap<string, Chang
   if (!change) return item;
   const out = { ...item } as Record<string, unknown>;
   for (const [key, { from, to }] of Object.entries(change))
-    if (JSON.stringify(out[key] ?? null) === from) out[key] = to;
+    if (from.includes(JSON.stringify(out[key] ?? null))) out[key] = to;
   return out as T;
 }
 
@@ -68,18 +76,33 @@ export async function optimistically<T extends { id: string }>(
   patch: Partial<T>,
   call: () => Promise<unknown>,
 ): Promise<void> {
-  const change: Change = {};
+  const mine: Change = {};
   for (const [key, to] of Object.entries(patch))
-    change[key] = { from: JSON.stringify(item[key as keyof T] ?? null), to };
-  put(item.id, change);
-  const mine = () => changes.get(item.id) === change;
+    mine[key] = {
+      from: [
+        ...(changes.get(item.id)?.[key]?.from ?? []),
+        JSON.stringify(item[key as keyof T] ?? null),
+      ],
+      to,
+    };
+  put(item.id, mine);
+  const drop = () =>
+    put(
+      item.id,
+      Object.fromEntries(
+        Object.keys(mine)
+          // A later change of the same field is not this one's to take away.
+          .filter((key) => changes.get(item.id)?.[key] === mine[key])
+          .map((key) => [key, null]),
+      ),
+    );
   try {
     await call();
   } catch (e) {
-    if (mine()) put(item.id, null);
+    drop();
     throw e;
   }
-  setTimeout(() => mine() && put(item.id, null), SETTLE_MS);
+  setTimeout(drop, SETTLE_MS);
 }
 
 const subscribe = (f: () => void) => {

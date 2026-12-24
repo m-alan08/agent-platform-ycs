@@ -21,7 +21,9 @@ describe('a message on its way', () => {
   });
 
   it('counts it as sent when only the reply got lost', async () => {
-    const lost = () => Promise.reject<string>(new TypeError('Failed to fetch'));
+    // As the client reports it.
+    const lost = () =>
+      Promise.reject<string>(Object.assign(new Error('Failed to fetch'), { status: 0 }));
     await expect(sendOnce(lost, async () => 'c1')).resolves.toBe('c1');
     await expect(sendOnce(lost, async () => null)).rejects.toThrow('Failed to fetch');
     await expect(sendOnce(lost, () => Promise.reject(new Error('down')))).rejects.toThrow(
@@ -31,7 +33,7 @@ describe('a message on its way', () => {
 });
 
 describe('a change on top of what was fetched', () => {
-  const change = new Map([['c1', { title: { from: '"Old"', to: 'New' } }]]);
+  const change = new Map([['c1', { title: { from: ['"Old"'], to: 'New' } }]]);
 
   it('counts until the server has moved on', () => {
     expect(changed(change, { id: 'c1', title: 'Old' }).title).toBe('New');

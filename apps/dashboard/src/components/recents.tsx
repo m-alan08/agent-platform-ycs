@@ -42,6 +42,7 @@ export function useRecent(
 
   return {
     open,
+    close: () => setFocused(false),
     input: {
       'aria-controls': open ? id : undefined,
       'aria-activedescendant': active >= 0 ? `${id}-${active}` : undefined,
