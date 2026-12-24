@@ -43,7 +43,7 @@ export function stateLine(s: ChatStatus): string | null {
   switch (s.state) {
     case 'queued':
       if (s.offline) return `Turn on your computer to go on with ${name}`;
-      return `Waiting for ${name}`;
+      return `Waiting for ${name} to start`;
     case 'working':
       return `${name} is working`;
     case 'limited':
@@ -190,17 +190,17 @@ export function pickName(pick: Pick, ais: ChatAi[]): string {
 /** "12s", "2m 5s". */
 export const seconds = (n: number) => (n < 60 ? `${n}s` : `${Math.floor(n / 60)}m ${n % 60}s`);
 
-/** One thing an AI did, as a sentence without its end. */
-export function stepText({ kind, text }: AnswerStep): string {
+/** One thing an AI did or is doing, as a sentence without its end. */
+export function stepText({ kind, text }: AnswerStep, now = false): string {
   switch (kind) {
     case 'search':
-      return `Searched the web for “${text}”`;
+      return `${now ? 'Searching' : 'Searched'} the web for “${text}”`;
     case 'page':
-      return `Opened ${text.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '')}`;
+      return `${now ? 'Opening' : 'Opened'} ${text.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '')}`;
     case 'code':
-      return `Ran code: ${text}`;
+      return `${now ? 'Running' : 'Ran'} code: ${text}`;
     case 'file':
-      return `Wrote ${text}`;
+      return `${now ? 'Writing' : 'Wrote'} ${text}`;
   }
 }
 

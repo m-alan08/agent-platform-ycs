@@ -19,6 +19,7 @@ import { ChatTitle } from '@/components/chat-title';
 import { Composer } from '@/components/composer';
 import { Copy } from '@/components/copy';
 import { SentFiles } from '@/components/files';
+import { Elapsed } from '@/components/live-steps';
 import { ModelMenu } from '@/components/model-menu';
 import { WithPreview } from '@/components/preview';
 import { OnItsWay } from '@/components/on-its-way';
@@ -613,7 +614,8 @@ function State({
       {text && (
         <p className="flex items-center gap-2.5">
           {isBusy(status) && <Dot tone="faint" pulse />}
-          {text}
+          <span>{text}</span>
+          {isBusy(status) && <Elapsed since={since} />}
         </p>
       )}
       {status.state === 'failed' && status.reason && (

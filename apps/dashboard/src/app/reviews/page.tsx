@@ -56,13 +56,17 @@ const verdict = { approve: 'Approved by reviewer', request_changes: 'Changes req
 
 function Review({ r, open }: { r: ReviewDetail; open: boolean }) {
   const latest = r.results.at(-1);
-  const state = r.approvals.length
-    ? 'Approved'
-    : latest
-      ? (verdict[latest.verdict] ?? humanize(latest.verdict))
-      : r.status === 'cancelled'
-        ? 'Cancelled'
-        : 'Waiting for review';
+  const state = r.approvals.length ? (
+    'Approved'
+  ) : latest ? (
+    (verdict[latest.verdict] ?? humanize(latest.verdict))
+  ) : r.status === 'cancelled' ? (
+    'Cancelled'
+  ) : (
+    <>
+      Waiting for <Actor actor={r.reviewer} link={false} />
+    </>
+  );
   const facts: Array<[string, React.ReactNode]> = [
     ['Branch', r.branch],
     ['Commit', r.commit?.slice(0, 10)],
