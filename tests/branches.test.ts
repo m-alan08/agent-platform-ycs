@@ -1,0 +1,572 @@
+/**
+ * A chat's changes on GitHub (1.16.0): the real server, worker and git, with a stand-in for GitHub
+ * that has a real git server. Every Edge Cases row of the plan for F12 to F14 is here.
+ */
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { YcsClient } from '../packages/client/src';
+import {
+  ClaudeHeadlessExecutor,
+  SimulatedExecutor,
+  allowRepository,
+  runWorker,
+  setRepoAllowlistFileForTests,
+} from '../packages/client/src/runtime';
+import type { ChatEntry } from '../packages/protocol/src';
+import {
+  type FakeGithub,
+  type FakeRepo,
+  signIn,
+  startFakeGithub,
+} from '../packages/backend/test/fake-github';
+import { startServer } from '../packages/backend/test/helpers';
+
+type Step = NonNullable<ConstructorParameters<typeof SimulatedExecutor>[0]>[number];
+let gh: FakeGithub;
+let s: Awaited<ReturnType<typeof startServer>>;
+let dir: string;
+let logged: string[];
+let clock: number;
+
+beforeEach(async () => {
+  logged = [];
+  clock = 0;
+  for (const m of ['warn', 'error', 'log'] as const)
+    vi.spyOn(console, m).mockImplementation((...a) => void logged.push(a.map(String).join(' ')));
+  dir = mkdtempSync(join(tmpdir(), 'ycs-branch-'));
+  gh = await startFakeGithub();
+  s = await startServer(undefined, () => new Date(Date.now() + clock), {
+    ...gh.options(),
+    managedRuns: 'on',
+  });
+});
+afterEach(async () => {
+  setRepoAllowlistFileForTests(null);
+  await s.close();
+  await gh.close();
+  s.cleanup();
+  vi.restoreAllMocks();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const g = (cwd: string, ...args: string[]) =>
+  execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const write = (path: string, content: string, reply = 'Done.'): Step => ({
+  ok: { reply, writeFile: { path, content } },
+});
+
+async function world(o: { private?: boolean } = {}) {
+  const repo = gh.repo('acme/shop', { adam: 'admin' }, o);
+  gh.serve(repo, join(dir, 'github.git'));
+  const seed = join(dir, 'seed');
+  execFileSync('git', ['init', '-q', '-b', 'main', seed]);
+  const who = (cwd: string) => {
+    g(cwd, 'config', 'user.name', 'Test Owner');
+    g(cwd, 'config', 'user.email', 'owner@example.test');
+  };
+  who(seed);
+  writeFileSync(join(seed, 'a.txt'), 'one\ntwo\nthree\n');
+  g(seed, 'add', '-A');
+  g(seed, 'commit', '-q', '-m', 'initial');
+  g(seed, 'push', '-q', repo.dir!, 'main');
+
+  const first = await signIn(s.url.replace(/\/v1$/, ''), 'adam');
+  const call = new YcsClient({ baseUrl: s.url, token: first.setupToken! });
+  const { token } = await call.connectRepo({ repoId: repo.id });
+  const me = new YcsClient({ baseUrl: s.url, token: token! });
+  const { developer, project } = await (async () => {
+    const [p] = await me.listProjects();
+    const { developer } = await me.me();
+    return { developer: developer!, project: p! };
+  })();
+  const as = { kind: 'human' as const, id: developer.id };
+
+  /** A computer with its own clone, and one AI on it. */
+  const computer = async (name: string, by = { me, developer, token: token! }) => {
+    const clone = join(dir, name);
+    execFileSync('git', ['clone', '-q', repo.dir!, clone], { stdio: 'ignore' });
+    who(clone);
+    // As a clone of the real one has it.
+    g(clone, 'remote', 'set-url', 'origin', 'https://github.com/acme/shop.git');
+    const r = await by.me.register({
+      agent: {
+        ...{ agentKey: name, provider: 'other', displayName: name, origin: 'test_client' },
+        capabilities: ['managed_runs'],
+      },
+      developer: { handle: by.developer.handle, displayName: by.developer.displayName },
+      session: { project: project.id, repository: 'shop', providerSessionRef: name },
+    } as Parameters<typeof me.register>[0]);
+    const work = async (steps: Step[] = [], more: object = {}) => {
+      const list = join(dir, `${name}.json`);
+      setRepoAllowlistFileForTests(list);
+      if (!existsSync(list))
+        await allowRepository('shop', clone, { baseBranch: 'main', tests: {} });
+      const ex = new SimulatedExecutor(steps);
+      await runWorker({
+        client: new YcsClient({ baseUrl: s.url, token: r.credential?.token ?? by.token }),
+        agentId: r.agent.id,
+        workerId: name,
+        executor: ex,
+        workRoot: join(dir, `${name}-runs`),
+        worktreeRoot: join(dir, `${name}-trees`),
+        leaseSeconds: 60,
+        exitWhenIdle: true,
+        log: (l) => logged.push(l),
+        ...more,
+      });
+      return ex;
+    };
+    const own = new YcsClient({ baseUrl: s.url, token: r.credential!.token });
+    return { id: r.agent.id, clone, work, own };
+  };
+  const start = (text: string, agentId: string) =>
+    me.startChat({ as, project: project.id, text, repository: 'shop', agentId });
+  const branch = async (id: string) => (await me.getChat(id)).branch;
+  const files = (ref: string) =>
+    g(repo.dir!, 'ls-tree', '-r', '--name-only', ref).split('\n').filter(Boolean);
+  /** Somebody else commits to the chat's branch. */
+  const others = (ref: string, path: string, content: string) => {
+    g(seed, 'fetch', '-q', repo.dir!, `+refs/heads/${ref}:refs/heads/theirs`);
+    g(seed, 'checkout', '-q', 'theirs');
+    writeFileSync(join(seed, path), content);
+    g(seed, 'add', '-A');
+    g(seed, 'commit', '-q', '-m', 'by hand');
+    g(seed, 'push', '-q', repo.dir!, `HEAD:refs/heads/${ref}`);
+    g(seed, 'checkout', '-q', 'main');
+  };
+  return { project: project.id, repo, me, as, computer, start, branch, files, others };
+}
+const answers = (entries: ChatEntry[]) => entries.filter((e) => e.type === 'answer');
+const hook = (repo: FakeRepo, name: string, script: string) =>
+  writeFileSync(join(repo.dir!, 'hooks', name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+
+describe('a chat’s branch', () => {
+  it('has every answer’s changes, and main has none', async () => {
+    const x = await world();
+    const mac = await x.computer('mac');
+    const { chat } = await x.start('Add b', mac.id);
+    await mac.work([write('b.txt', 'b\n')]);
+    const name = `agentycs/${chat.id.toLowerCase()}`;
+    expect(await x.branch(chat.id)).toEqual({ name, state: 'pushed', canOpen: true });
+    await x.me.sendToChat(chat.id, { as: x.as, text: 'Now c' });
+    await mac.work([write('c.txt', 'c\n')]);
+    expect(x.files(name)).toEqual(['a.txt', 'b.txt', 'c.txt']);
+    expect(x.files('main')).toEqual(['a.txt']);
+    // One checkout for the chat, and nothing of this in the person's own clone.
+    expect(readdirSync(join(dir, 'mac-trees', 'shop'))).toEqual([`${chat.id}-${mac.id}`]);
+    expect(g(mac.clone, 'status', '--porcelain')).toBe('');
+    expect(g(mac.clone, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('main');
+  });
+
+  it('is another one for another version of the chat', async () => {
+    const x = await world();
+    const mac = await x.computer('mac');
+    const { chat, entries } = await x.start('Add b', mac.id);
+    await mac.work([write('b.txt', 'b\n')]);
+    await x.me.sendToChat(chat.id, { as: x.as, text: 'Add c', editOf: entries[0]!.id });
+    await mac.work([write('c.txt', 'c\n')]);
+    const b = (await x.branch(chat.id))!;
+    expect(b.name).toBe(`agentycs/${chat.id.toLowerCase()}-2`);
+    expect(x.files(b.name)).toEqual(['a.txt', 'c.txt']);
+    expect(x.files(b.name.slice(0, -2))).toEqual(['a.txt', 'b.txt']);
+  });
+
+  it('is where an AI on another computer goes on (F14)', async () => {
+    const x = await world();
+    const mac = await x.computer('mac');
+    const cloud = await x.computer('cloud');
+    const { chat } = await x.start('Add b', mac.id);
+    await mac.work([write('b.txt', 'b\n')]);
+    await x.me.sendToChat(chat.id, { as: x.as, text: 'Now c', agentId: cloud.id });
+    await cloud.work([write('c.txt', 'c\n')]);
+    const b = (await x.branch(chat.id))!;
+    expect(b.state).toBe('pushed');
+    expect(x.files(b.name)).toEqual(['a.txt', 'b.txt', 'c.txt']);
+    // And back again.
+    await x.me.sendToChat(chat.id, { as: x.as, text: 'Now d', agentId: mac.id });
+    await mac.work([write('d.txt', 'd\n')]);
+    expect(x.files(b.name)).toEqual(['a.txt', 'b.txt', 'c.txt', 'd.txt']);
+  });
+
+  it('is what an AI on another computer reads to answer a teammate', async () => {
+    const w = await world();
+    const mac = await w.computer('mac');
+    const cloud = await w.computer('cloud');
+    const his = await w.start('Move the port', mac.id);
+    await mac.work([write('port.txt', '81\n')]);
+    gh.allow(w.repo, 'maya', 'push');
+    const hers = await signIn(s.url.replace(/\/v1$/, ''), 'maya');
+    const maya = new YcsClient({ baseUrl: s.url, token: hers.token! });
+    const developer = (await maya.me()).developer!;
+    const bot = await w.computer('bot', { me: maya, developer, token: hers.token! });
+    await maya.startChat({
+      as: { kind: 'human', id: developer.id },
+      project: w.project,
+      text: 'Set up the proxy',
+      repository: 'shop',
+      agentId: bot.id,
+    });
+    await bot.work([
+      { ok: { reply: 'I wait.', questions: [{ chatId: his.chat.id, text: 'Which port?' }] } },
+    ]);
+    const [q] = await w.me.questions(`human:${w.as.id}`);
+    clock += 120_000; // the Mac is off
+    await cloud.work([]);
+    await w.me.allowQuestion(q!.id, { as: w.as });
+    const ex = await cloud.work([{ ok: { reply: '81.' } }]);
+    expect(ex.calls[0]?.prompt).toContain('Which port?');
+    expect(ex.calls[0]?.prompt).not.toContain('not on this computer');
+    expect(g(cloud.clone, 'log', '--branches', '--format=%h', '--', 'port.txt')).not.toBe('');
+  });
+  it('E36: that is gone: the other computer begins again, and says so', async () => {
+    const x = await world();
+    const mac = await x.computer('mac');
+    const cloud = await x.computer('cloud');
+    const { chat } = await x.start('Add b', mac.id);
+    await mac.work([write('b.txt', 'b\n')]);
+    g(x.repo.dir!, 'update-ref', '-d', `refs/heads/agentycs/${chat.id.toLowerCase()}`);
+    // The computer that has the commit goes on from it.
+    await x.me.sendToChat(chat.id, { as: x.as, text: 'Now c' });
+    await mac.work([write('c.txt', 'c\n')]);
+    const b = (await x.branch(chat.id))!;
+    expect(x.files(b.name)).toEqual(['a.txt', 'b.txt', 'c.txt']);
+    g(x.repo.dir!, 'update-ref', '-d', `refs/heads/${b.name}`);
+    await x.me.sendToChat(chat.id, { as: x.as, text: 'Now d', agentId: cloud.id });
+    const ex = await cloud.work([write('d.txt', 'd\n')]);
+    expect(ex.calls[0]!.prompt).toContain('The earlier changes of this chat are gone');
+    const d = await x.me.getChat(chat.id);
+    expect(answers(d.entries).at(-1)!.problem).toMatch(/gone from GitHub/);
+    expect(x.files(d.branch!.name)).toEqual(['a.txt', 'd.txt']);
+  });
+});
+
+describe('E30: a push that is refused', () => {
+  it('while GitHub is down: the answer stays, and "Try again" pushes it', async () => {
+    const x = await world();
+    const mac = await x.computer('mac');
+    const { chat } = await x.start('Add b', mac.id);
+    gh.fail = (what) => (what.includes('access_tokens') ? 'drop' : undefined);
+    await mac.work([write('b.txt', 'b\n', 'Added b.')]);
+    const d = await x.me.getChat(chat.id);
+    expect(d.chat.status.state).toBe('done');
+    expect(answers(d.entries)[0]).toMatchObject({ text: 'Added b.', changes: { files: 1 } });
+    expect(d.branch).toMatchObject({ state: 'failed', problem: 'unreachable', canOpen: false });
+    gh.fail = () => undefined;
+    await x.me.pushChat(chat.id, { as: x.as });
+    expect((await x.branch(chat.id))!.state).toBe('waiting');
+    await mac.work();
+    expect(await x.branch(chat.id)).toMatchObject({ state: 'pushed', canOpen: true });
+  });
+
+  it('is tried again with the next answer', async () => {
+    const x = await world();
+    const mac = await x.computer('mac');
+    const { chat } = await x.start('Add b', mac.id);
+    gh.fail = (what) => (what.includes('.git/') ? 500 : undefined);
+    await mac.work([write('b.txt', 'b\n')]);
+    expect(await x.branch(chat.id)).toMatchObject({ state: 'failed', problem: 'unreachable' });
+    gh.fail = () => undefined;
+    await x.me.sendToChat(chat.id, { as: x.as, text: 'Now c' });
+    await mac.work([write('c.txt', 'c\n')]);
+    const b = (await x.branch(chat.id))!;
+    expect(b.state).toBe('pushed');
+    expect(x.files(b.name)).toEqual(['a.txt', 'b.txt', 'c.txt']);
+  });
+
+  it.each([
+    ['a rule', 'refused', (x: FakeRepo) => hook(x, 'pre-receive', 'echo GH013 >&2; exit 1')],
+    ['access was lost', 'access', (x: FakeRepo) => gh.allow(x, 'adam', 'pull')],
+    [
+      'the app has no such right',
+      'app',
+      (x: FakeRepo) => void (gh.install(x.owner).rights = { metadata: 'read' }),
+    ],
+    [
+      'E33: it changes workflows',
+      'workflows',
+      (x: FakeRepo) =>
+        hook(
+          x,
+          'update',
+          'echo "refusing to allow a GitHub App to create or update workflow \\`.github/workflows/ci.yml\\` without \\`workflows\\` permission" >&2; exit 1',
+        ),
+    ],
+  ])('because %s', async (_, problem, breakIt) => {
+    const x = await world();
+    const mac = await x.computer('mac');
+    const { chat } = await x.start('Add b', mac.id);
+    breakIt(x.repo);
+    await mac.work([write('b.txt', 'b\n')]);
+    const d = await x.me.getChat(chat.id);
+    expect(d.branch).toMatchObject({ state: 'failed', problem });
+    expect(answers(d.entries)[0]!.changes).toMatchObject({ files: 1 });
+  });
+
+  it('because the folder is another repository', async () => {
+    const x = await world();
+    const mac = await x.computer('mac');
+    rmSync(mac.clone, { recursive: true });
+    execFileSync('git', ['init', '-q', '-b', 'main', mac.clone]);
+    g(mac.clone, 'config', 'user.name', 'x');
+    g(mac.clone, 'config', 'user.email', 'x@example.test');
+    writeFileSync(join(mac.clone, 'private.txt'), 'diary\n');
+    g(mac.clone, 'add', '-A');
+    g(mac.clone, 'commit', '-q', '-m', 'mine');
+    const { chat } = await x.start('Add b', mac.id);
+    await mac.work([write('b.txt', 'b\n')]);
+    expect(await x.branch(chat.id)).toMatchObject({ problem: 'other_repository' });
+    expect(g(x.repo.dir!, 'for-each-ref', '--format=%(refname)')).toBe('refs/heads/main');
+  });
+
+  it('and one whose worker went away is given out again, then given up', async () => {
+    const x = await world();
+    const mac = await x.computer('mac');
+    const { chat } = await x.start('Add b', mac.id);
+    await mac.work([write('b.txt', 'b\n')], { maxRuns: 1 });
+    const claim = () =>
+      mac.own.claimRun({ as: { kind: 'agent', id: mac.id }, workerId: 'w', can: ['push'] });
+    expect((await claim()).push).toMatchObject({ chatId: chat.id, repository: 'shop' });
+    expect((await claim()).push).toBeUndefined();
+    for (let i = 0; i < 4; i++) {
+      clock += 61_000;
+      expect((await claim()).push).toBeDefined();
+    }
+    clock += 61_000;
+    expect((await claim()).push).toBeUndefined();
+    expect(await x.branch(chat.id)).toMatchObject({ state: 'failed', problem: 'unreachable' });
+    // A worker from before 1.16.0 never hears of it.
+    await x.me.pushChat(chat.id, { as: x.as });
+    const old = await mac.own.claimRun({ as: { kind: 'agent', id: mac.id }, workerId: 'w' });
+    expect(old).toEqual({ run: null });
+  });
+});
+
+describe('E31: somebody else pushed to it', () => {
+  it('is merged when it can be, and the next answer has both', async () => {
+    const x = await world();
+    const mac = await x.computer('mac');
+    const { chat } = await x.start('Add b', mac.id);
+    await mac.work([write('b.txt', 'b\n')]);
+    const { name } = (await x.branch(chat.id))!;
+    x.others(name, 'theirs.txt', 'by hand\n');
+    await x.me.sendToChat(chat.id, { as: x.as, text: 'Now c' });
+    await mac.work([write('c.txt', 'c\n')]);
+    expect(x.files(name)).toEqual(['a.txt', 'b.txt', 'c.txt', 'theirs.txt']);
+    await x.me.sendToChat(chat.id, { as: x.as, text: 'Now d' });
+    await mac.work([write('d.txt', 'd\n')]);
+    const tree = join(dir, 'mac-trees', 'shop', `${chat.id}-${mac.id}`);
+    expect(readFileSync(join(tree, 'theirs.txt'), 'utf8')).toBe('by hand\n');
+    expect(x.files(name)).toEqual(['a.txt', 'b.txt', 'c.txt', 'd.txt', 'theirs.txt']);
+  });
+
+  it('is never overwritten', async () => {
+    const x = await world();
+    const mac = await x.computer('mac');
+    const { chat } = await x.start('Add b', mac.id);
+    await mac.work([write('b.txt', 'b\n')]);
+    const { name } = (await x.branch(chat.id))!;
+    x.others(name, 'b.txt', 'theirs\n');
+    const before = g(x.repo.dir!, 'rev-parse', name);
+    await x.me.sendToChat(chat.id, { as: x.as, text: 'Change b' });
+    await mac.work([write('b.txt', 'mine\n')]);
+    expect(await x.branch(chat.id)).toMatchObject({ state: 'failed', problem: 'conflict' });
+    expect(g(x.repo.dir!, 'rev-parse', name)).toBe(before);
+  });
+});
+
+describe('E32: the token', () => {
+  it('is in no file, address, log, database, prompt or environment', async () => {
+    const x = await world();
+    const mac = await x.computer('mac');
+    // What git is started with, and what a helper of the person would be asked to keep.
+    const kept = join(dir, 'kept');
+    // A git in front of the real one that notes what every git command can see.
+    const seen = join(dir, 'seen');
+    const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+    const front = mkdtempSync(join(dir, 'bin-'));
+    writeFileSync(
+      join(front, 'git'),
+      `#!/bin/sh\n{ env; echo "git $*"; } >> '${seen}'\nexec '${real}' "$@"\n`,
+      { mode: 0o755 },
+    );
+    vi.stubEnv('PATH', `${front}:${process.env.PATH}`);
+    g(mac.clone, 'config', 'credential.helper', `!f() { cat >> '${kept}'; }; f`);
+    g(mac.clone, 'config', 'alias.x', 'status');
+    writeFileSync(join(mac.clone, '.git/hooks/pre-push'), `#!/bin/sh\nenv >> '${kept}'\n`, {
+      mode: 0o755,
+    });
+    const { chat } = await x.start('Add b', mac.id);
+    const ex = await mac.work([write('b.txt', 'b\n')]);
+    expect((await x.branch(chat.id))!.state).toBe('pushed');
+    vi.unstubAllEnvs();
+    expect(readFileSync(seen, 'utf8')).toMatch(/git .*push --porcelain/);
+    expect(existsSync(kept)).toBe(false);
+    const tokens = gh.secrets.filter((t) => t.startsWith('ghs_'));
+    expect(tokens.length).toBeGreaterThan(1);
+    const places = [
+      logged.join('\n'),
+      ex.calls.map((c) => c.prompt).join('\n'),
+      JSON.stringify(await x.me.getChat(chat.id)),
+      gh.requests.join('\n'),
+      execFileSync(
+        'sh',
+        ['-c', 'grep -rl ghs_ "$@" || :', 'sh', dir, s.dbPath, `${s.dbPath}-wal`],
+        {
+          encoding: 'utf8',
+        },
+      ).trim(),
+    ];
+    for (const p of places) for (const t of tokens) expect(p).not.toContain(t);
+    expect(places.at(-1)).toBe('');
+  });
+
+  it('is only for the AI whose changes wait, and only while they do', async () => {
+    const x = await world();
+    const mac = await x.computer('mac');
+    const cloud = await x.computer('cloud');
+    const { chat } = await x.start('Add b', mac.id);
+    await mac.work([write('b.txt', 'b\n')], { maxRuns: 1 });
+    const [run] = await x.me.listRuns({ project: chat.projectId });
+    const ask = (who: typeof mac, purpose: 'push' | 'fetch') =>
+      who.own.pushToken(run!.id, { as: { kind: 'agent', id: who.id }, purpose });
+    await expect(ask(cloud, 'push')).rejects.toMatchObject({ status: 404 });
+    await expect(ask(mac, 'fetch')).rejects.toMatchObject({ status: 400 });
+    await mac.work();
+    await expect(ask(mac, 'push')).rejects.toMatchObject({ status: 409 });
+  });
+});
+
+describe('a pull request', () => {
+  const ready = async (o: { private?: boolean } = {}) => {
+    const x = await world(o);
+    const mac = await x.computer('mac');
+    const { chat } = await x.start('Add b', mac.id);
+    await mac.work([write('b.txt', 'b\n')]);
+    return { ...x, mac, chat };
+  };
+
+  it('opens with one click, names the person, and shows how it stands', async () => {
+    const x = await ready();
+    await x.me.openPullRequest(x.chat.id, { as: x.as });
+    const [pull] = x.repo.pulls;
+    expect(pull).toMatchObject({ title: 'Add b', base: 'main' });
+    expect(pull!.body).toContain('@adam');
+    const b = (await x.branch(x.chat.id))!;
+    expect(b).toMatchObject({ canOpen: false, pullRequest: { state: 'open' } });
+    expect(b.pullRequest!.url).toBe(`${gh.url}/acme/shop/pull/${pull!.number}`);
+    pull!.state = 'merged';
+    await x.me.refreshPullRequest(x.chat.id);
+    expect((await x.branch(x.chat.id))!.pullRequest!.state).toBe('merged');
+    expect((await x.branch(x.chat.id))!.canOpen).toBe(false);
+    // Changes after that need a new one.
+    await x.me.sendToChat(x.chat.id, { as: x.as, text: 'Now c' });
+    await x.mac.work([write('c.txt', 'c\n')]);
+    expect((await x.branch(x.chat.id))!.canOpen).toBe(true);
+    await x.me.openPullRequest(x.chat.id, { as: x.as });
+    expect(x.repo.pulls).toHaveLength(2);
+  });
+
+  it('E34: is one for two clicks, or the one that is there; on the repository’s own branch', async () => {
+    const x = await ready();
+    g(x.repo.dir!, 'branch', '-m', 'main', 'trunk');
+    x.repo.defaultBranch = 'trunk';
+    const open = () => x.me.openPullRequest(x.chat.id, { as: x.as });
+    await Promise.all([open(), open()]);
+    await open();
+    expect(x.repo.pulls).toHaveLength(1);
+    expect(x.repo.pulls[0]!.base).toBe('trunk');
+    // Somebody opened one by hand.
+    s.app.db.run('UPDATE chat_branches SET pull_request = NULL');
+    await open();
+    expect(x.repo.pulls).toHaveLength(1);
+    expect((await x.branch(x.chat.id))!.pullRequest!.number).toBe(x.repo.pulls[0]!.number);
+  });
+
+  it('E34: is refused when nothing is different any more', async () => {
+    const x = await ready();
+    const { name } = (await x.branch(x.chat.id))!;
+    g(x.repo.dir!, 'update-ref', 'refs/heads/main', name);
+    await expect(x.me.openPullRequest(x.chat.id, { as: x.as })).rejects.toThrow(
+      'main already has these changes',
+    );
+  });
+
+  it('E35: of a public repository waits until the person agreed that everyone can see it', async () => {
+    const x = await ready({ private: false });
+    expect(await x.branch(x.chat.id)).toMatchObject({ state: 'ask', canOpen: false });
+    expect(g(x.repo.dir!, 'for-each-ref', '--format=%(refname)')).toBe('refs/heads/main');
+    await x.me.pushChat(x.chat.id, { as: x.as, everyone: true });
+    await x.mac.work();
+    expect((await x.branch(x.chat.id))!.state).toBe('pushed');
+    await x.me.sendToChat(x.chat.id, { as: x.as, text: 'Now c' });
+    await x.mac.work([write('c.txt', 'c\n')]);
+    expect((await x.branch(x.chat.id))!.state).toBe('pushed'); // asked once
+  });
+
+  it('is only for the person of the chat', async () => {
+    const x = await ready();
+    gh.allow(x.repo, 'maya', 'push');
+    const maya = await signIn(s.url.replace(/\/v1$/, ''), 'maya');
+    const hers = new YcsClient({ baseUrl: s.url, token: maya.token! });
+    const as = { kind: 'human' as const, id: (await hers.me()).developer!.id };
+    await expect(hers.openPullRequest(x.chat.id, { as })).rejects.toMatchObject({ status: 403 });
+    await expect(hers.pushChat(x.chat.id, { as })).rejects.toMatchObject({ status: 403 });
+    await expect(hers.openPullRequest(x.chat.id, { as: x.as })).rejects.toMatchObject({
+      status: 403,
+    });
+  });
+});
+
+it('an AI’s program stays for the next message in a repository too, in the same folder', async () => {
+  const x = await world();
+  const mac = await x.computer('mac');
+  const log = join(dir, 'asked');
+  const bin = join(dir, 'claude');
+  writeFileSync(
+    bin,
+    `#!${process.execPath}
+const fs = require('fs');
+require('readline').createInterface({ input: process.stdin }).on('line', (l) => {
+  const text = JSON.parse(l).message.content;
+  const s = typeof text === 'string' ? text : text.map((c) => c.text).join('');
+  if (s.startsWith('/')) process.exit(0); // asked for its limits, not by a chat
+  const n = fs.existsSync(${JSON.stringify(log)}) ? fs.readFileSync(${JSON.stringify(log)}, 'utf8').trim().split('\\n').length : 0;
+  fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify([process.pid, process.cwd(), s.includes('Workspace rules')]) + '\\n');
+  fs.writeFileSync('f' + n + '.txt', 'x\\n');
+  console.log(JSON.stringify({ type: 'result', session_id: 's', structured_output: { acknowledged: true, outcome: 'completed', summary: 's', reply: 'ok', filesChanged: [] } }));
+});
+`,
+    { mode: 0o755 },
+  );
+  const executor = new ClaudeHeadlessExecutor({ bin });
+  executor.locksCode = () => Promise.resolve(false);
+  const { chat } = await x.start('One', mac.id);
+  const ac = new AbortController();
+  const working = mac.work([], { executor, exitWhenIdle: false, idleMs: 50, signal: ac.signal });
+  const pushed = async (n: number) => {
+    await vi.waitFor(
+      async () => {
+        const d = await x.me.getChat(chat.id);
+        expect(answers(d.entries)).toHaveLength(n);
+        expect(d.branch?.state).toBe('pushed');
+      },
+      { timeout: 15_000, interval: 50 },
+    );
+  };
+  await pushed(1);
+  await x.me.sendToChat(chat.id, { as: x.as, text: 'Two' });
+  await pushed(2);
+  ac.abort();
+  await working;
+  const asked = readFileSync(log, 'utf8')
+    .trim()
+    .split('\n')
+    .map((l) => JSON.parse(l) as [number, string, boolean]);
+  expect(asked).toHaveLength(2);
+  expect(asked[1]!.slice(0, 2)).toEqual(asked[0]!.slice(0, 2)); // the same program and folder
+  expect(asked.map((a) => a[2])).toEqual([true, false]); // and only what is new
+  expect(x.files((await x.branch(chat.id))!.name)).toEqual(['a.txt', 'f0.txt', 'f1.txt']);
+}, 40_000);

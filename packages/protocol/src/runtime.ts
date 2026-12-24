@@ -28,6 +28,7 @@ import { ReviewFinding, ReviewVerdict } from './entities';
 import { AnswerTrace, EffortLevel, MAX_ANSWER, ModelId } from './models';
 import { ObjectivePlan } from './objectives';
 import { MAX_MEMORY_TEXT, MAX_REMEMBER } from './person';
+import { MAX_QUESTION, MAX_QUESTIONS, QuestionId } from './questions';
 
 export const RunId = idOf('run');
 
@@ -86,6 +87,14 @@ export const RunOutput = z.object({
    * on. The server moves it into the person's memory; a run never shows it.
    */
   remember: ListOf(z.string().min(1).max(MAX_MEMORY_TEXT), MAX_REMEMBER).optional(),
+  /**
+   * Runs that answer in a chat: what to ask a teammate's AI, addressed by its chat. The server checks
+   * every address, and the teammate decides whether it is answered.
+   */
+  questions: ListOf(
+    z.object({ chatId: z.string().min(1).max(60), text: z.string().min(1).max(MAX_QUESTION) }),
+    MAX_QUESTIONS,
+  ).optional(),
   /** Plan runs (1.9.0): the planner's decomposition, validated by the server before use. */
   plan: ObjectivePlan.optional(),
 });
@@ -165,7 +174,10 @@ export type RunTestResult = z.infer<typeof RunTestResult>;
 export const RunWorkspaceResult = z.object({
   branch: BranchName.optional(),
   baseCommit: GitSha,
-  /** The worker's commit on the run branch (never pushed). Absent when nothing was committed. */
+  /**
+   * The worker's commit on the run branch. Absent when nothing was committed. (1.16.0) A chat's is
+   * pushed to the chat's own branch when its project is a GitHub repository, others never are.
+   */
   commit: GitSha.optional(),
   changedFiles: ListOf(RepoPath, 500),
   diffStat: z.string().max(8000),
@@ -196,6 +208,8 @@ export const RunWorkspaceResult = z.object({
       hitsTotal: z.number().int().nonnegative(),
     })
     .optional(),
+  /** (1.16.0) The branch with the chat's earlier changes is gone, so it began at the base again. */
+  startedOver: z.boolean().optional(),
 });
 export type RunWorkspaceResult = z.infer<typeof RunWorkspaceResult>;
 
@@ -254,6 +268,13 @@ export const Run = z.object({
   workspace: RunWorkspace.optional(),
   /** (1.12.0) The chat this run answers. Set by the server only. */
   chatId: idOf('chat').optional(),
+  /**
+   * This run answers a teammate's question about the chat `chatId` of its owner. It may only read: no
+   * web, no code, no changes, no memory. Set by the server only; the worker must know `questions`.
+   */
+  question: z
+    .object({ id: QuestionId, chatId: idOf('chat'), text: z.string().max(MAX_QUESTION) })
+    .optional(),
   /**
    * (1.16.0) This run answers a message that comes right after the answer `after`, by the same AI.
    * `text` is what is new since then, for an AI that still has the chat in mind. Set by the server.
@@ -459,7 +480,70 @@ export const SetAutonomyPolicyRequest = z.object({
 });
 export type SetAutonomyPolicyRequest = z.input<typeof SetAutonomyPolicyRequest>;
 
-export const ClaimRunResponse = z.object({ run: Run.nullable() });
+/** (1.16.0) Changes of a chat's answer that wait to be pushed by the worker that has them. */
+export const PushJob = z.object({
+  runId: RunId,
+  chatId: idOf('chat'),
+  repository: z.string().max(120),
+  commit: GitSha,
+  /** The run's own branch on the worker's computer. */
+  local: BranchName,
+});
+export type PushJob = z.infer<typeof PushJob>;
+
+/** Why changes could not be pushed. */
+export const PushProblem = z.enum([
+  /** GitHub did not answer. */
+  'unreachable',
+  /** A rule of the repository refuses it. */
+  'refused',
+  /** It changes workflows, which an app may only do with a right of its own. */
+  'workflows',
+  /** Somebody else changed the same lines on the chat's branch. */
+  'conflict',
+  /** The chat's owner may no longer push to the repository. */
+  'access',
+  /** The app has no right to write to the repository. */
+  'app',
+  /** The folder on the worker's computer is another repository. */
+  'other_repository',
+]);
+export type PushProblem = z.infer<typeof PushProblem>;
+
+/**
+ * A token for one repository, for at most an hour. `push`: while the run's changes wait to be
+ * pushed. `fetch`: with the lease of a run whose `workspace.baseRef` is not on this computer.
+ */
+export const PushTokenRequest = z.object({
+  as: z.object({ kind: z.literal('agent'), id: AgentId }),
+  purpose: z.enum(['push', 'fetch']),
+  leaseToken: z.string().min(1).optional(),
+});
+export type PushTokenRequest = z.input<typeof PushTokenRequest>;
+export const PushToken = z.object({
+  url: z.string(),
+  token: z.string(),
+  /** The chat's branch on GitHub. */
+  branch: BranchName,
+  /** `fetch`: what the base was there. */
+  commit: GitSha,
+  defaultBranch: BranchName,
+});
+export type PushToken = z.infer<typeof PushToken>;
+
+export const ReportPushRequest = z.object({
+  as: z.object({ kind: z.literal('agent'), id: AgentId }),
+  /** What the chat's branch is at now: more than the run's own commit when others pushed to it. */
+  pushed: GitSha.optional(),
+  problem: PushProblem.optional(),
+});
+export type ReportPushRequest = z.input<typeof ReportPushRequest>;
+
+export const ClaimRunResponse = z.object({
+  run: Run.nullable(),
+  /** (1.16.0) Only for a worker that `can` do 'push'. */
+  push: PushJob.optional(),
+});
 export type ClaimRunResponse = z.infer<typeof ClaimRunResponse>;
 export const RunHeartbeatResponse = z.object({
   cancelRequested: z.boolean(),
@@ -480,5 +564,7 @@ export const RUN_ROUTES = {
   autonomy: 'PUT|GET /agents/:agentId/autonomy',
   heartbeat: 'POST /runs/:runId/heartbeat',
   complete: 'POST /runs/:runId/complete',
+  pushToken: 'POST /runs/:runId/push-token',
+  pushed: 'POST /runs/:runId/pushed',
   policy: 'POST /agents/:agentId/run-policy',
 } as const;

@@ -4,6 +4,7 @@ import { Skeleton } from '@/components/skeleton';
 import type {
   Chat,
   ChatAi,
+  ChatBranch,
   ChatChanges,
   ChatDetail,
   ChatEntry,
@@ -12,6 +13,7 @@ import type {
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { Fragment, useEffect, useRef, useState } from 'react';
+import { BranchChanges, Changes } from '@/components/branch';
 import { ChatTitle } from '@/components/chat-title';
 import { Composer } from '@/components/composer';
 import { Copy } from '@/components/copy';
@@ -19,6 +21,7 @@ import { SentFiles } from '@/components/files';
 import { ModelMenu } from '@/components/model-menu';
 import { WithPreview } from '@/components/preview';
 import { Prose } from '@/components/prose';
+import { QuestionEntry, ReplyEntry } from '@/components/questions';
 import { Thinking } from '@/components/thinking';
 import { ActionButton, Dot, ErrorNote, usePending } from '@/components/ui';
 import { EditMessage, SmallButton, Versions } from '@/components/versions';
@@ -26,6 +29,7 @@ import { api } from '@/lib/api';
 import {
   type Pick,
   drawer,
+  endsTurn,
   isBusy,
   newTeammates,
   pickOf,
@@ -140,6 +144,9 @@ function ChatView({ id }: { id: string }) {
     atEnd.current = false;
     setVersion(to);
   };
+  // `branch` is about all changes up to here, so it stands at the last of them.
+  const branch = (detail as ChatDetail).branch;
+  const lastChange = entries.findLastIndex((e) => 'changes' in e && !!e.changes);
   const newest = entries.findLast((e) => e.type === 'message')?.id;
 
   return (
@@ -160,20 +167,27 @@ function ChatView({ id }: { id: string }) {
               index={i}
               chat={chat}
               deleted={!!erasesAt}
+              own={own}
+              onDecided={res.reload}
               onEdit={own && !busy ? (text) => send({ text, editOf: e.id }) : undefined}
               onShow={show}
+              branch={i === lastChange && !erasesAt ? branch : undefined}
+              onGithub={!!branch}
+              me={own ? me?.id : undefined}
+              onBranch={res.reload}
               onForget={
                 own ? (m) => api.forget(chat.ownerId, m, as).then(() => res.reload()) : undefined
               }
             />
-            {(entries[i + 1]?.type === 'message' || (i === entries.length - 1 && !busy)) && (
-              <TurnEnd
-                entries={entries}
-                index={i}
-                onRetry={own && !busy ? (retryOf) => send({ retryOf }) : undefined}
-                onShow={show}
-              />
-            )}
+            {endsTurn(entries, i) &&
+              (!busy || entries.slice(i + 1).some((x) => x.type === 'message')) && (
+                <TurnEnd
+                  entries={entries}
+                  index={i}
+                  onRetry={own && !busy ? (retryOf) => send({ retryOf }) : undefined}
+                  onShow={show}
+                />
+              )}
             {own && !busy && options.data && i === entries.length - 1 && (
               <Draw
                 entries={entries}
@@ -254,19 +268,40 @@ function Entry({
   index,
   chat,
   deleted,
+  own,
+  onDecided,
   onEdit,
   onShow,
   onForget,
+  branch,
+  onGithub,
+  me,
+  onBranch,
 }: {
   entry: ChatEntry;
   entries: ChatEntry[];
   index: number;
   chat: Chat;
   deleted: boolean;
+  own: boolean;
+  onDecided: () => void;
   onEdit?: ((text: string) => Promise<void>) | undefined;
   onShow: (version: string) => void;
   onForget?: ((memory: string) => Promise<void>) | undefined;
+  branch: ChatBranch | undefined;
+  onGithub: boolean;
+  me: string | undefined;
+  onBranch: () => void;
 }) {
+  const changesOf = (changes: ChatChanges, draft = false) =>
+    branch ? (
+      <BranchChanges {...{ chatId: chat.id, changes, draft, branch, me }} onChange={onBranch} />
+    ) : (
+      <Changes changes={changes} draft={draft}>
+        {/* On GitHub the newest ones say where it all is. */}
+        {onGithub ? <></> : undefined}
+      </Changes>
+    );
   const [editing, setEditing] = useState(false);
   if (e.type === 'message') {
     const news = newTeammates(entries, index);
@@ -317,11 +352,16 @@ function Entry({
       : `${e.toName} is continuing.`;
     return (
       <div className="space-y-7">
-        {e.changes && <Changes changes={e.changes} draft />}
+        {e.changes && changesOf(e.changes, true)}
         <Switch text={text} summary={e.summary} />
       </div>
     );
   }
+  if (e.type === 'question')
+    return (
+      <QuestionEntry entry={e} received={e.toChatId === chat.id} own={own} onDecided={onDecided} />
+    );
+  if (e.type === 'reply') return <ReplyEntry entry={e} own={!e.received} />;
   const whose = (owner: { id: string; name: string }, name: string) =>
     owner.id === chat.ownerId ? name : `${owner.name}’s ${name}`;
   if (e.type === 'agent_message')
@@ -353,11 +393,7 @@ function Entry({
       {e.unfinished && entries[index + 1]?.type === 'message' && (
         <p className="mt-2 text-[13px] text-muted">Unfinished</p>
       )}
-      {e.changes && (
-        <div className="mt-4">
-          <Changes changes={e.changes} />
-        </div>
-      )}
+      {e.changes && <div className="mt-4">{changesOf(e.changes)}</div>}
       {e.problem && <p className="mt-3 text-[13px] break-words text-warn">{e.problem}</p>}
       {e.remembered?.map((m) => (
         <RememberedLine key={m.id} text={m.text} onForget={onForget && (() => onForget(m.id))} />
@@ -482,28 +518,6 @@ function Draw({
         </p>
       )}
     </div>
-  );
-}
-
-function Changes({ changes: c, draft }: { changes: ChatChanges; draft?: boolean }) {
-  return (
-    <p className="flex items-center gap-3 rounded-xl border border-line px-4 py-2.5 text-[13px]">
-      <span className="shrink-0 font-medium">
-        {draft && 'Draft saved, '}
-        {c.files} {c.files === 1 ? 'file' : 'files'} changed
-      </span>
-      <span className="shrink-0 tabular-nums">
-        <span className="text-ok">+{c.added}</span> <span className="text-bad">−{c.removed}</span>
-      </span>
-      {c.branch && (
-        <span
-          title={`On this branch, on the computer that did the work: ${c.branch}`}
-          className="ml-auto min-w-0 truncate font-mono text-xs text-muted"
-        >
-          {c.branch}
-        </span>
-      )}
-    </p>
   );
 }
 

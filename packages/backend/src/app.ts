@@ -55,6 +55,7 @@ import { ZodError } from 'zod';
 import {
   type ApiError,
   ClaimRunRequest,
+  type ClaimRunResponse,
   type ReportUsageResponse,
   API_PREFIX,
   LEASE_HEADER,
@@ -121,6 +122,7 @@ import {
 import { EventBus } from './bus';
 import type { GithubAppConfig } from './config';
 import { type AppModule, type ModuleDeps, isAsync } from './module';
+import { markForPush, nextPush, pushAgain, reportPush, waitsForPush } from './services/pushes';
 import { identityModule } from './identity/routes';
 import { dashboardSession, principalOfSession } from './identity/session';
 import { type GithubSetup, setupModule, storedGithubApp } from './identity/setup';
@@ -187,6 +189,14 @@ import {
 } from './services/files';
 import { getGuide, updateGuide } from './services/guides';
 import { addMemory, forget, personMemory, updatePersonMemory } from './services/person-memory';
+import {
+  allowQuestion,
+  deliverQuestions,
+  dismissQuestion,
+  listQuestions,
+  questionWithModel,
+  settleQuestions,
+} from './services/questions';
 import { teamOverview } from './services/team';
 import { reportModels } from './services/models';
 import { handOverWaiting, listUsage, reportUsage, usageFromRun } from './services/usage';
@@ -753,7 +763,18 @@ export function createApp(opts: AppOptions) {
   route('GET', '/chats/:chatId/thinking/:runId', ({ params }) =>
     getThinking(ctx, params.chatId!, params.runId!),
   );
+  route('POST', '/chats/:chatId/push', ({ params, body }) => pushAgain(ctx, params.chatId!, body));
   route('POST', '/chats/:chatId/stop', ({ params, body }) => stopChat(ctx, params.chatId!, body));
+  // --- questions between AIs
+  route('GET', '/questions', ({ query }) => listQuestions(ctx, query.as));
+  route(
+    'POST',
+    '/questions/:questionId/allow',
+    ({ params, body }) => (runsAllowed(), allowQuestion(ctx, params.questionId!, body)),
+  );
+  route('POST', '/questions/:questionId/dismiss', ({ params, body }) =>
+    dismissQuestion(ctx, params.questionId!, body),
+  );
   // --- what every AI of a person, and every chat of a project, knows (1.15.0)
   route('GET', '/people/:personId/memory', ({ params }) => personMemory(ctx, params.personId!));
   route('PATCH', '/people/:personId/memory', ({ params, body }) =>
@@ -843,14 +864,15 @@ export function createApp(opts: AppOptions) {
           'SELECT agent_id, status FROM runs WHERE id = ?',
           e.entityId,
         );
-        if (run?.agent_id === agentId && run.status === 'queued') done(true);
+        if (run?.agent_id !== agentId) return;
+        if (run.status === 'queued' || waitsForPush(ctx, e.entityId)) done(true);
       });
       res.once('close', gone);
     });
   const claimNow = (body: unknown) => {
     runsAllowed();
     const ended: string[] = [];
-    let claimed = claimRun(ctx, body, ended);
+    let claimed: ClaimRunResponse = claimRun(ctx, body, ended);
     // (1.16.0) Nothing for it: perhaps a chat of the same person waits for another AI.
     if (!claimed.run)
       optionally('waiting chats', () => {
@@ -858,6 +880,11 @@ export function createApp(opts: AppOptions) {
           afterUsage({ handoffs: handOverWaiting(ctx, id) }).handoffs.length > 0;
         if (takeWaiting(ctx, ClaimRunRequest.parse(body).as.id, passOn))
           claimed = claimRun(ctx, body, ended);
+      });
+    if (!claimed.run)
+      optionally('questions', () => {
+        const { developerId } = getAgent(ctx, ClaimRunRequest.parse(body).as.id);
+        if (settleQuestions(ctx, developerId)) claimed = claimRun(ctx, body, ended);
       });
     // (1.9.3) Runs this claim ended (worker lost with a pending cancel, or on its last attempt)
     // take the same next steps as a worker's result: the autonomy loop, then the objective. The
@@ -874,7 +901,9 @@ export function createApp(opts: AppOptions) {
         } catch (e) {
           console.warn(`[ycs] ${name}: ${(e as Error).message}`);
         }
-    return claimed;
+    const { as, can } = ClaimRunRequest.parse(body);
+    const push = can?.includes('push') ? nextPush(ctx, as.id) : null;
+    return push ? { ...claimed, push } : claimed;
   };
   /** (1.16.0) The worker has a run the moment there is one, instead of asking again and again. */
   route('POST', '/runs/claim', async ({ body, raw, res }) => {
@@ -883,12 +912,17 @@ export function createApp(opts: AppOptions) {
     for (;;) {
       const claimed = claimNow(body);
       const left = until - Date.now();
-      if (claimed.run || left <= 0 || !res.once) return claimed;
+      if (claimed.run || claimed.push || left <= 0 || !res.once) return claimed;
       if (!(await runFor(as.id, Math.min(left, CLAIM_AGAIN_MS), res))) return { run: null };
       // Its credential may have been taken back meanwhile.
       if (authRequired) authenticateRequest(raw);
     }
   });
+  route(
+    'POST',
+    '/runs/:runId/pushed',
+    ({ params, body }) => (runsAllowed(), reportPush(ctx, params.runId!, body)),
+  );
   route('GET', '/runs/:runId', ({ params }) => getRun(ctx, params.runId!));
   route(
     'POST',
@@ -924,6 +958,8 @@ export function createApp(opts: AppOptions) {
   route('POST', '/runs/:runId/complete', ({ params, body }) => {
     runsAllowed();
     const run = completeRun(ctx, params.runId!, body);
+    // (1.16.0) A chat's changes go to its branch on GitHub.
+    optionally('push', () => markForPush(ctx, getRunRecord(ctx, run.id)));
     // (1.8.0) The loop's next step; a step that cannot be requested leaves the run as it is.
     optionally('autonomy', () => {
       afterImplementRun(ctx, getRunRecord(ctx, run.id));
@@ -934,11 +970,13 @@ export function createApp(opts: AppOptions) {
     optionally('objective', () => afterObjectiveRun(ctx, getRunRecord(ctx, run.id)));
     // (1.13.0) What a chat's answer has for teammates' AIs.
     optionally('team messages', () => deliverTeamMessages(ctx, getRunRecord(ctx, run.id)));
+    optionally('questions', () => deliverQuestions(ctx, getRunRecord(ctx, run.id)));
     // (1.14.0) Only one model ran out: the next one of the same AI answers.
     let goesOn = false;
     if ((body as { modelLimit?: unknown }).modelLimit === true)
       optionally('model', () => {
-        goesOn = requestScope.exit(() => continueWithModel(ctx, run.id));
+        goesOn =
+          requestScope.exit(() => continueWithModel(ctx, run.id)) || questionWithModel(ctx, run.id);
       });
     if (goesOn) return run;
     // (1.10.0) A limit the provider reported to the worker counts like one the agent reported.
@@ -946,6 +984,8 @@ export function createApp(opts: AppOptions) {
       const r = usageFromRun(ctx, getRunRecord(ctx, run.id));
       if (r) afterUsage(r);
     });
+    // An answer for a teammate is ready, or one that waited for this chat can start.
+    optionally('questions', () => settleQuestions(ctx, run.ownerId));
     return run;
   });
   route('GET', '/agents/:agentId/autonomy', ({ params }) => ({
@@ -1363,6 +1403,7 @@ export function createApp(opts: AppOptions) {
     try {
       eraseUnsent(ctx);
       eraseOldChats(ctx);
+      if (runsOn) settleQuestions(ctx);
     } catch (e) {
       console.warn(`[ycs] erasing: ${(e as Error).message}`);
     }

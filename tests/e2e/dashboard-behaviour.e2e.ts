@@ -233,7 +233,7 @@ try {
       {
         as,
         workerId: 'e2e',
-        can: ['files'],
+        can: ['files', 'questions'],
       },
     );
     await call('POST', `/runs/${r.id}/complete`, { as, leaseToken: r.lease.token, ...body });
@@ -286,6 +286,53 @@ try {
     errors.length === 0,
     `chat: no page errors${errors.length ? `: ${errors.join(' | ')}` : ''}`,
   );
+
+  // An AI asks a teammate's: one click allows it, the answer comes, and the other chat goes on.
+  const answered = (reply: string, more = {}) => ({
+    outcome: 'succeeded',
+    result: {
+      output: { acknowledged: true, outcome: 'completed', summary: reply, reply, ...more },
+    },
+  });
+  type Started = { chat: Id };
+  const theirs = await call<Started>('POST', '/chats', {
+    as: { kind: 'human', id: mate.developerId },
+    project: 'first',
+    text: 'Choose the port',
+  });
+  await run(mate.id, answered('The port is 81.'));
+  const askedFrom = await call<Started>('POST', '/chats', {
+    as: human,
+    project: 'first',
+    text: 'Set up the proxy',
+    agentId: two.id,
+  });
+  const questions = [{ chatId: theirs.chat.id, text: 'Which port do you use?' }];
+  await run(two.id, answered('I wait for the port.', { questions }));
+  await page.goto(`${base}/chats/${askedFrom.chat.id}`, { waitUntil: 'domcontentloaded' });
+  await page.getByText('Waiting for Mate').waitFor({ timeout: 30000 });
+  const allow = page.getByRole('button', { name: 'Allow Owner’s question' });
+  check((await allow.count()) === 0, 'question: the one who asks cannot allow it');
+  const matePage = await context.newPage();
+  await matePage.addInitScript((id) => localStorage.setItem('ycs.me', id), mate.developerId);
+  await matePage.goto(base + '/', { waitUntil: 'domcontentloaded' });
+  const waits = matePage.getByRole('region', { name: 'Questions' });
+  await waits.getByText('Which port do you use?').waitFor({ timeout: 30000 });
+  await waits.getByRole('button', { name: 'Allow Owner’s question' }).press('Enter');
+  await waits.waitFor({ state: 'detached', timeout: 15000 });
+  check(true, 'question: one key in the sidebar allows it');
+  await page.getByText('Mate’s AI is answering').waitFor({ timeout: 15000 });
+  await run(mate.id, answered('Port 81.'));
+  await page.locator('main').getByText('Port 81.', { exact: true }).waitFor({ timeout: 15000 });
+  await page.getByText('Waiting for Second AI').waitFor({ timeout: 15000 });
+  await run(two.id, answered('The proxy is ready.'));
+  await page.locator('main').getByText('The proxy is ready.').waitFor({ timeout: 15000 });
+  check(true, 'question: the answer comes by itself, and the chat goes on');
+  await matePage.goto(`${base}/chats/${theirs.chat.id}`, { waitUntil: 'domcontentloaded' });
+  await matePage.locator('main').getByText('Port 81.', { exact: true }).waitFor({ timeout: 15000 });
+  check(true, 'question: the answer is in the asked chat too');
+  await matePage.close();
+  await page.evaluate((id) => localStorage.setItem('ycs.me', id), human.id);
 
   // Files: chosen, pasted and dropped, refused with a reason, and read by both AIs after a limit.
   await page.goto(base + '/', { waitUntil: 'domcontentloaded' });

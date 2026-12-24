@@ -1,0 +1,61 @@
+/**
+ * Questions between AIs (additive). The AI that answers in one chat asks something about a
+ * teammate's chat in the same repository. That person allows it with one click, their own AI answers
+ * once and can only read, and the answer stands in both chats.
+ */
+import { z } from 'zod';
+import { ActorRef, DeveloperId, ProjectId, Timestamp, idOf } from './common';
+
+export const QuestionId = idOf('question');
+export const MAX_QUESTION = 1_000;
+/** Of one answer. */
+export const MAX_QUESTIONS = 3;
+export const MAX_QUESTIONS_PER_DAY = 20;
+/** A question nobody has answered by then is over. */
+export const QUESTION_DAYS = 7;
+
+export const QuestionState = z.enum([
+  /** For the person whose AI is asked. */
+  'waiting',
+  /** Their AI answers, or will when it has room. */
+  'allowed',
+  'answered',
+  'dismissed',
+  /** Nobody answered in time, or it became impossible. */
+  'expired',
+  /** The server did not deliver it: `reason` says why. */
+  'not_sent',
+]);
+export type QuestionState = z.infer<typeof QuestionState>;
+
+const Person = z.object({ id: DeveloperId, name: z.string() });
+
+export const AgentQuestion = z.object({
+  id: QuestionId,
+  projectId: ProjectId,
+  /** Null: that chat was deleted, or there was none to ask. */
+  fromChatId: idOf('chat').nullable(),
+  toChatId: idOf('chat').nullable(),
+  /** The AI that asks, and whose it is. */
+  fromName: z.string(),
+  fromOwner: Person,
+  /** Null when there was nobody to ask. */
+  toOwner: Person.nullable(),
+  text: z.string(),
+  state: QuestionState,
+  /** Why it was not sent, or why the AI that was allowed to answer could not. */
+  reason: z.string().optional(),
+  at: Timestamp,
+});
+export type AgentQuestion = z.infer<typeof AgentQuestion>;
+
+export const QuestionActionRequest = z.object({ as: ActorRef });
+export type QuestionActionRequest = z.input<typeof QuestionActionRequest>;
+
+export const QUESTION_ROUTES = {
+  /** Those that wait for this person. */
+  list: 'GET /questions?as=',
+  allow: 'POST /questions/:questionId/allow',
+  /** Also stops an answer that is under way. */
+  dismiss: 'POST /questions/:questionId/dismiss',
+} as const;

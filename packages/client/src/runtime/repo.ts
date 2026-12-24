@@ -6,8 +6,9 @@
  *   terminal edits it (`ycs repo allow`); the backend never learns paths or commands.
  * - Each implement run gets its own worktree and branch, so the owner's checkout (and any
  *   uncommitted work in it) is never touched. Review runs get a detached worktree of one commit.
- * - The worker, not the agent, stages, checks scope, commits (never pushes), runs tests in an OS
- *   sandbox, and detects merge conflicts with the current base.
+ *   (1.16.0) An AI keeps its worktree through a chat, with a new branch for each answer.
+ * - The worker, not the agent, stages, checks scope, commits, runs tests in an OS sandbox, and
+ *   detects merge conflicts with the current base. Only a chat's changes are pushed (push.ts).
  */
 import { superviseTree } from './process-tree';
 import { spawn } from 'node:child_process';
@@ -154,7 +155,7 @@ export function allowedRepository(name: string): AllowedRepository {
 
 // --- git -----------------------------------------------------------------------------------------
 
-function gitEnv(): NodeJS.ProcessEnv {
+export function gitEnv(): NodeJS.ProcessEnv {
   const env = baseEnv();
   // Never let an inherited GIT_DIR or index redirect commands to another repository.
   for (const k of Object.keys(env)) if (/^GIT_/.test(k)) delete env[k];
@@ -209,9 +210,13 @@ export interface Worktree {
   /** The base ref (branch) the run started from. */
   baseRef: string;
   reused: boolean;
+  /** The checkout of the answer before, as that left it. */
+  stays?: boolean;
+  /** The branch it was to go on from is gone. */
+  startedOver?: boolean;
 }
 
-async function discardCheckout(entry: AllowedRepository, dir: string) {
+export async function discardCheckout(entry: AllowedRepository, dir: string) {
   await git(['worktree', 'remove', '--force', dir], entry.path, { allowExit: [128] });
   rmSync(dir, { recursive: true, force: true });
   await git(['worktree', 'prune'], entry.path);
@@ -232,17 +237,33 @@ async function freshCheckout(
   return wt;
 }
 
+/** Whether the checkout is still one of this repository, before git is asked anything in it. */
+async function linkedTo(entry: AllowedRepository, dir: string): Promise<boolean> {
+  const common = await git(['rev-parse', '--path-format=absolute', '--git-common-dir'], entry.path);
+  try {
+    const at = /^gitdir: (.*)$/m.exec(readFileSync(join(dir, '.git'), 'utf8'))![1]!;
+    return dirname(realpathSync(at)) === join(realpathSync(common.trim()), 'worktrees');
+  } catch {
+    return false;
+  }
+}
+
 /** Idempotent: a reclaimed attempt finds and reuses its worktree. */
 export async function provisionWorktree(
   entry: AllowedRepository,
   run: Run,
   root: string,
+  /** Gets a chat's earlier changes from GitHub when they were made on another computer. */
+  getBase: () => Promise<'here' | 'gone' | 'elsewhere'> = () => Promise.resolve('elsewhere'),
 ): Promise<Worktree> {
   const ws = run.workspace;
   if (!ws) throw new ExecutorError('forbidden', 'run has no workspace');
-  const dir = join(root, ws.repository.replace(/[^a-zA-Z0-9._-]/g, '_'), run.id);
-  mkdirSync(dirname(dir), { recursive: true });
-  const baseRef = ws.baseRef ?? entry.baseBranch;
+  const place = join(root, ws.repository.replace(/[^a-zA-Z0-9._-]/g, '_'));
+  // Runs from before 1.16.0 have one each.
+  const own = join(place, run.id);
+  const dir = run.chatId && !existsSync(own) ? join(place, `${run.chatId}-${run.agent.id}`) : own;
+  mkdirSync(place, { recursive: true });
+  let baseRef = ws.baseRef ?? entry.baseBranch;
   if (run.mode === 'review') {
     const commit = (
       await git(['rev-parse', '--verify', `${ws.commit}^{commit}`], entry.path)
@@ -252,12 +273,39 @@ export async function provisionWorktree(
     return freshCheckout(entry, dir, commit, baseRef);
   }
   const branch = runBranch(run);
+  const isBase = async (ref: string) =>
+    (
+      await git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], entry.path, {
+        allowExit: [1],
+      })
+    ).trim();
+  let stays = false;
+  if (run.chatId && existsSync(dir)) {
+    const ours = await linkedTo(entry, dir);
+    const head = ours ? (await git(['rev-parse', '--abbrev-ref', 'HEAD'], dir)).trim() : '';
+    if (head !== branch) {
+      const base = await isBase(baseRef);
+      stays =
+        ours &&
+        !(await isBase(`refs/heads/${branch}`)) &&
+        (await git(['rev-parse', 'HEAD'], dir)).trim() === base &&
+        !(await checkoutStatus(dir)).trim();
+      if (stays) await git(['checkout', '-q', '-b', branch], dir);
+      else await discardCheckout(entry, dir);
+    }
+  }
   if (existsSync(dir)) {
     const head = (await git(['rev-parse', '--abbrev-ref', 'HEAD'], dir)).trim();
     if (head !== branch)
       throw new ExecutorError('error', `worktree ${dir} is on ${head}, not ${branch}`);
+    // An attempt before this one started over, because its base was gone.
+    const startedOver = !!run.chatId && !(await isBase(baseRef));
+    if (startedOver) baseRef = entry.baseBranch;
     const baseCommit = (await git(['merge-base', branch, baseRef], entry.path)).trim();
-    const wt = { dir, branch, baseCommit, baseRef, reused: true };
+    const wt = {
+      ...{ dir, branch, baseCommit, baseRef, reused: true, stays },
+      ...(startedOver ? { startedOver } : {}),
+    };
     await isolateAgentConfig(wt);
     return wt;
   }
@@ -268,26 +316,29 @@ export async function provisionWorktree(
       allowExit: [1],
     },
   );
+  let startedOver = false;
+  if (!(await isBase(baseRef))) {
+    if (!run.chatId) throw new ExecutorError('error', `no such branch or commit: ${baseRef}`);
+    const got = await getBase();
+    if (got === 'elsewhere')
+      throw new ExecutorError(
+        'forbidden',
+        'The changes so far are on another computer. Choose the AI that made them.',
+      );
+    if (got === 'gone') {
+      startedOver = true;
+      baseRef = entry.baseBranch;
+    }
+  }
   if (exists.trim()) await git(['worktree', 'add', dir, branch], entry.path);
   else {
-    const found = await git(
-      ['rev-parse', '--verify', '--quiet', `${baseRef}^{commit}`],
-      entry.path,
-      {
-        allowExit: [1],
-      },
-    );
-    if (!found.trim())
-      throw run.chatId
-        ? new ExecutorError(
-            'forbidden',
-            'The changes so far are on another computer. Choose the AI that made them.',
-          )
-        : new ExecutorError('error', `no such branch or commit: ${baseRef}`);
     await git(['worktree', 'add', '-b', branch, dir, baseRef], entry.path);
   }
   const baseCommit = (await git(['merge-base', branch, baseRef], entry.path)).trim();
-  const wt = { dir, branch, baseCommit, baseRef, reused: !!exists.trim() };
+  const wt = {
+    ...{ dir, branch, baseCommit, baseRef, reused: !!exists.trim() },
+    ...(startedOver ? { startedOver } : {}),
+  };
   await isolateAgentConfig(wt);
   return wt;
 }

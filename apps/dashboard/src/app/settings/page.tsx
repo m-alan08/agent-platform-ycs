@@ -240,7 +240,7 @@ function ThemeRow() {
 /** What every AI of this person knows about them. */
 function KnowledgeRows({ me, shared }: { me: string; shared: boolean }) {
   const { data, reload } = usePersonMemory(me);
-  const [open, setOpen] = useState<'instructions' | 'memory' | null>(null);
+  const [open, setOpen] = useState<'instructions' | 'memory' | 'questions' | null>(null);
   const [error, setError] = useState<string | null>(null);
   if (!data)
     return (
@@ -248,7 +248,14 @@ function KnowledgeRows({ me, shared }: { me: string; shared: boolean }) {
         <Skeleton shape="lines" rows={2} className="px-2 py-3" />
       </li>
     );
-  const toggle = (what: 'instructions' | 'memory') => () => setOpen(open === what ? null : what);
+  const toggle = (what: NonNullable<typeof open>) => () => setOpen(open === what ? null : what);
+  const change = (what: { on: boolean } | { questions: boolean }) => {
+    setError(null);
+    api
+      .updatePersonMemory(me, { as: { kind: 'human', id: me }, ...what })
+      .then(reload)
+      .catch((x: Error) => setError(x.message));
+  };
   const who = shared && <p className="text-xs text-muted">The founder can read this.</p>;
   return (
     <>
@@ -276,13 +283,7 @@ function KnowledgeRows({ me, shared }: { me: string; shared: boolean }) {
           <input
             type="checkbox"
             checked={data.on}
-            onChange={(e) => {
-              setError(null);
-              api
-                .updatePersonMemory(me, { as: { kind: 'human', id: me }, on: e.target.checked })
-                .then(reload)
-                .catch((x: Error) => setError(x.message));
-            }}
+            onChange={(e) => change({ on: e.target.checked })}
             className="size-4 accent-fg"
           />
           Your AIs use this and add to it
@@ -290,6 +291,27 @@ function KnowledgeRows({ me, shared }: { me: string; shared: boolean }) {
         <Alert>{error}</Alert>
         {who}
       </Row>
+      {data.questions !== undefined && (
+        <Row
+          name="Questions"
+          value={data.questions ? 'On' : 'Off'}
+          button="Edit"
+          close="Close"
+          open={open === 'questions'}
+          onToggle={toggle('questions')}
+        >
+          <label className="flex items-center gap-2 text-[13px]">
+            <input
+              type="checkbox"
+              checked={data.questions}
+              onChange={(e) => change({ questions: e.target.checked })}
+              className="size-4 accent-fg"
+            />
+            Teammates’ AIs may ask yours. You allow each question.
+          </label>
+          <Alert>{error}</Alert>
+        </Row>
+      )}
     </>
   );
 }

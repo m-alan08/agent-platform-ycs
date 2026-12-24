@@ -5,7 +5,7 @@
  * not loaded. (1.15.0) Answers in chats come from Codex's app server where that can be as closed:
  * see codex-app.ts. Provider-adapter code: reviewed with the Codex integration owner.
  */
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AnswerStep } from '@ycs/protocol';
@@ -24,7 +24,7 @@ import {
 } from './executor';
 import { answerFromCodexApp, codexDraws } from './codex-app';
 import { AnswerSoFar } from './live';
-import { codeEnv, codexLock, codexLockHolds } from './sandbox';
+import { type CodeLock, codeEnv, codexLock, codexLockHolds } from './sandbox';
 import { readCodexModels, withDefault } from './models';
 import { isModelLimitText, readCodexUsage } from './usage';
 import { type LineProgram, WarmPrograms } from './warm';
@@ -86,6 +86,13 @@ export function codexBin(explicit?: string): string {
 const webFlag = (chat: NonNullable<ExecuteInput['chat']>, lock?: string[] | null) =>
   `web_search="${lock && chat.pages === 'all' ? 'live' : 'cached'}"`;
 
+/** For an answer to somebody else: it reads the work and writes nothing but notes for itself. */
+function readingLock(workdir: string, readDirs: string[], tmp: string): CodeLock {
+  const notes = join(tmp, 'notes');
+  mkdirSync(notes, { recursive: true });
+  return { read: [workdir, ...readDirs], write: [notes], keep: [], reading: true };
+}
+
 /** An app server that waits, with the chat it knows. */
 class KeptCodex {
   constructor(
@@ -113,6 +120,21 @@ export class CodexExecExecutor implements Executor {
   /** Its own lock is tried before every answer, and its commands never run without one. */
   locksCode = () => Promise.resolve(true);
 
+  /** Its commands read, so only where the lock holds are they kept to what they may read. */
+  closes = async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ycs-codex-'));
+    try {
+      const lock = readingLock(dir, [], dir);
+      return await codexLockHolds(
+        codexBin(this.opts.bin),
+        codexLock(lock, dir, codexBin(this.opts.bin)),
+        lock,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
   draws = (signal: AbortSignal) => codexDraws(codexBin(this.opts.bin), signal);
 
   models = async (signal: AbortSignal) => {
@@ -132,6 +154,7 @@ export class CodexExecExecutor implements Executor {
       | 'onLive'
       | 'images'
       | 'chat'
+      | 'closed'
     >,
     schemaFile: string,
     lastFile: string,
@@ -160,6 +183,9 @@ export class CodexExecExecutor implements Executor {
             // It could not say where the picture is.
             ...['-c', 'features.image_generation=false'],
           ]
+        : []),
+      ...(input.closed
+        ? ['-c', 'web_search="disabled"', '-c', 'features.image_generation=false']
         : []),
     ];
     // Working directory and sandbox go before "resume" (per the non-interactive mode docs).
@@ -221,8 +247,10 @@ export class CodexExecExecutor implements Executor {
     // Its events do not name the model, so this is the one it was told to use.
     if (model) input.onModel?.(model);
     const bin = codexBin(this.opts.bin);
-    const code = input.chat?.code;
-    const flags = code ? codexLock(code, input.chat!.root, bin) : null;
+    const code = input.closed
+      ? readingLock(input.workdir, input.readDirs ?? [], tmp)
+      : input.chat?.code;
+    const flags = code ? codexLock(code, (input.closed ?? input.chat!).root, bin) : null;
     const { warm } = input;
     // Pictures and files of the message go with it either way.
     const key = JSON.stringify([
@@ -237,6 +265,10 @@ export class CodexExecExecutor implements Executor {
     // The one that waits was started under this lock, which was tried then.
     const lock =
       flags && (kept ? kept.locked : await codexLockHolds(bin, flags, code!)) ? flags : null;
+    if (input.closed && !lock) {
+      rmSync(tmp, { recursive: true, force: true });
+      throw new ExecutorError('unavailable', 'this computer cannot keep Codex to what it may read');
+    }
     const stopWatching = this.watchUsage(input);
     const timeoutMs = this.opts.timeoutMs ?? 15 * 60_000;
     const did = (item: CodexItem) => {

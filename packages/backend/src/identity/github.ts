@@ -3,6 +3,7 @@
  * then dropped; everything later is asked with the app's own key.
  */
 import { createHash, sign } from 'node:crypto';
+import type { ChatPullRequest } from '@ycs/protocol';
 import { z } from 'zod';
 import type { AppOptions } from '../app';
 
@@ -28,6 +29,16 @@ const Repository = z.object({
   full_name: z.string(),
   private: z.boolean(),
   owner: Account,
+  default_branch: z.string().min(1).optional(),
+});
+const PullRequest = z.object({
+  number: z.number().int(),
+  html_url: z.string(),
+  state: z.enum(['open', 'closed']),
+  /** Only when one is read by its number. */
+  merged: z.boolean().optional(),
+  merged_at: z.string().nullish(),
+  head: z.object({ sha: z.string() }),
 });
 const Permissions = z.object({ push: z.boolean(), admin: z.boolean() });
 
@@ -40,6 +51,7 @@ export interface GithubRepository {
   id: number;
   fullName: string;
   private: boolean;
+  defaultBranch: string;
   ownerId: number;
   ownerLogin: string;
 }
@@ -57,8 +69,19 @@ const repositoryOf = (r: z.infer<typeof Repository>): GithubRepository => ({
   id: r.id,
   fullName: r.full_name,
   private: r.private,
+  defaultBranch: r.default_branch ?? 'main',
   ownerId: r.owner.id,
   ownerLogin: r.owner.login,
+});
+export interface GithubPullRequest extends ChatPullRequest {
+  /** What its branch is at, or was when it was closed. */
+  commit: string;
+}
+const pullRequestOf = (p: z.infer<typeof PullRequest>): GithubPullRequest => ({
+  number: p.number,
+  url: p.html_url,
+  state: p.state === 'open' ? 'open' : p.merged || p.merged_at ? 'merged' : 'closed',
+  commit: p.head.sha,
 });
 const challengeOf = (verifier: string) => createHash('sha256').update(verifier).digest('base64url');
 const repoPath = (fullName: string) =>
@@ -220,6 +243,53 @@ export class Github {
     const found = list.body.repositories.find((r) => r.id === repoId);
     if (!found) throw new GithubError(404, 'repository not visible to the app');
     return { ...repositoryOf(found), installationId, token: body.token };
+  }
+
+  /** (1.16.0) A token for this one repository with these rights, for at most an hour. */
+  async tokenFor(repo: OpenedRepository, permissions: Record<string, 'read' | 'write'>) {
+    const { body } = await this.request(
+      `${this.api}/app/installations/${repo.installationId}/access_tokens`,
+      z.object({ token: z.string().min(1) }),
+      { token: this.appToken(), body: { repository_ids: [repo.id], permissions } },
+    );
+    return body.token;
+  }
+
+  /** Where git finds it. The token goes separately. */
+  gitUrl(repo: GithubRepository): string {
+    return `${this.web}/${repo.fullName}.git`;
+  }
+
+  /** Opens one, or finds the one that is open for this branch already. */
+  async openPullRequest(
+    repo: OpenedRepository,
+    o: { head: string; title: string; body: string },
+  ): Promise<GithubPullRequest> {
+    const token = await this.tokenFor(repo, { contents: 'read', pull_requests: 'write' });
+    const pulls = `${this.api}${repoPath(repo.fullName)}/pulls`;
+    try {
+      const { body } = await this.request(pulls, PullRequest, {
+        token,
+        body: { title: o.title, body: o.body, head: o.head, base: repo.defaultBranch },
+      });
+      return pullRequestOf(body);
+    } catch (e) {
+      if (!(e instanceof GithubError && e.status === 422)) throw e;
+      const query = new URLSearchParams({ head: `${repo.ownerLogin}:${o.head}`, state: 'open' });
+      const { body } = await this.request(`${pulls}?${query}`, z.array(PullRequest), { token });
+      if (!body[0]) throw e;
+      return pullRequestOf(body[0]);
+    }
+  }
+
+  async pullRequest(repo: OpenedRepository, number: number): Promise<GithubPullRequest> {
+    const token = await this.tokenFor(repo, { pull_requests: 'read' });
+    const { body } = await this.request(
+      `${this.api}${repoPath(repo.fullName)}/pulls/${number}`,
+      PullRequest,
+      { token },
+    );
+    return pullRequestOf(body);
   }
 
   /**

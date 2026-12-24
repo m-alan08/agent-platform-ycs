@@ -25,6 +25,7 @@ import type { AppModule, ModuleDeps } from '../module';
 import { CHECK_EVERY_MS, checkAccess } from './access';
 import { Github, GithubError } from './github';
 import { privateHeaders, sendPage } from './page';
+import { pushRoutes } from './pushes';
 import {
   type Caller,
   completeSignIn,
@@ -279,6 +280,8 @@ export function identityModule(deps: ModuleDeps): AppModule {
       ),
     { public: true },
   );
+
+  pushRoutes(deps, github);
 
   // --- the access check
 

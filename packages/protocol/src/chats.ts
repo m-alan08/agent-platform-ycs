@@ -19,7 +19,9 @@ import {
 import { AgentProvider, ConnectedApp, ConnectionState } from './entities';
 import { ChatFile, FileId, MAX_CHAT_TEXT, MAX_FILES_PER_MESSAGE } from './files';
 import { Remembered } from './person';
+import { AgentQuestion, QuestionId } from './questions';
 import { AiModel, EffortLevel, ModelId } from './models';
+import { PushProblem } from './runtime';
 import { AgentUsage } from './team';
 
 export const ChatId = idOf('chat');
@@ -175,10 +177,47 @@ export const ChatEntry = z.discriminatedUnion('type', [
     files: z.array(ChatFile).optional(),
     at: Timestamp,
   }),
+  /** One AI asks another. It stands in both chats, and its state changes in both. */
+  AgentQuestion.extend({ type: z.literal('question') }),
+  z.object({
+    /** The answer to a question, in both chats. */
+    type: z.literal('reply'),
+    id: QuestionId,
+    /** This chat asked. Else its own AI gave the answer. */
+    received: z.boolean(),
+    agentName: z.string(),
+    owner: z.object({ id: DeveloperId, name: z.string() }),
+    text: z.string(),
+    at: Timestamp,
+  }),
 ]);
 export type ChatEntry = z.infer<typeof ChatEntry>;
 
-export const ChatDetail = z.object({ chat: ChatListItem, entries: z.array(ChatEntry) });
+/** (1.16.0) The pull request of a chat, as GitHub last said. */
+export const ChatPullRequest = z.object({
+  number: z.number().int(),
+  url: z.string(),
+  state: z.enum(['open', 'merged', 'closed']),
+});
+export type ChatPullRequest = z.infer<typeof ChatPullRequest>;
+
+/** (1.16.0) The changes of the shown version on GitHub. */
+export const ChatBranch = z.object({
+  name: z.string(),
+  /** `ask`: everyone can see the repository, and the person has not agreed to that yet. */
+  state: z.enum(['waiting', 'ask', 'pushed', 'failed']),
+  problem: PushProblem.optional(),
+  pullRequest: ChatPullRequest.optional(),
+  /** There is something that no pull request has yet. */
+  canOpen: z.boolean(),
+});
+export type ChatBranch = z.infer<typeof ChatBranch>;
+
+export const ChatDetail = z.object({
+  chat: ChatListItem,
+  entries: z.array(ChatEntry),
+  branch: ChatBranch.optional(),
+});
 export type ChatDetail = z.infer<typeof ChatDetail>;
 
 /** One of the caller's own AIs. */
@@ -292,6 +331,11 @@ export const ChatHit = z.object({
 });
 export type ChatHit = z.infer<typeof ChatHit>;
 
+export const PushChatRequest = z.object({ as: ActorRef, everyone: z.literal(true).optional() });
+export type PushChatRequest = z.input<typeof PushChatRequest>;
+export const OpenPullRequestRequest = z.object({ as: ActorRef });
+export type OpenPullRequestRequest = z.input<typeof OpenPullRequestRequest>;
+
 export const CHAT_ROUTES = {
   update: 'PATCH /chats/:chatId',
   remove: 'DELETE /chats/:chatId?as=',
@@ -308,5 +352,10 @@ export const CHAT_ROUTES = {
   send: 'POST /chats/:chatId/messages',
   stop: 'POST /chats/:chatId/stop',
   live: 'GET /chats/:chatId/live',
+  /** (1.16.0) Push again. `everyone`: agreed that everyone can see it. */
+  push: 'POST /chats/:chatId/push',
+  openPullRequest: 'POST /chats/:chatId/pull-request',
+  /** Asks GitHub how it is now. */
+  pullRequest: 'GET /chats/:chatId/pull-request',
   thinking: 'GET /chats/:chatId/thinking/:runId',
 } as const;

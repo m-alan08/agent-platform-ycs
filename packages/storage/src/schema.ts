@@ -573,4 +573,52 @@ export const MIGRATIONS: string[] = [
   );
   ALTER TABLE web_sessions ADD COLUMN credential_id TEXT REFERENCES credentials(id);
   `,
+  // (1.16.0) The changes of a chat's answers and the branch on GitHub they go to; who agreed that
+  // everyone can see them; and the pull requests. Never a token.
+  `
+  CREATE TABLE run_pushes (
+    run_id TEXT PRIMARY KEY REFERENCES runs(id),
+    chat_id TEXT NOT NULL REFERENCES chats(id),
+    agent_id TEXT NOT NULL REFERENCES agents(id),
+    repository TEXT NOT NULL,
+    local TEXT NOT NULL,
+    commit_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    state TEXT NOT NULL,
+    problem TEXT,
+    tries INTEGER NOT NULL DEFAULT 0,
+    handed_at TEXT
+  );
+  CREATE INDEX run_pushes_chat ON run_pushes (chat_id);
+  CREATE INDEX run_pushes_waiting ON run_pushes (agent_id) WHERE state = 'waiting';
+  CREATE TABLE chat_branches (
+    chat_id TEXT NOT NULL REFERENCES chats(id),
+    name TEXT NOT NULL,
+    public_ok INTEGER NOT NULL DEFAULT 0,
+    pull_request TEXT,
+    PRIMARY KEY (chat_id, name)
+  );
+  `,
+  // Questions between AIs. Which chats it is about stands only here, so that deleting one of them
+  // takes it out. Who takes no questions says so for themselves, apart in each organization.
+  `
+  CREATE TABLE agent_questions (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    from_chat_id TEXT REFERENCES chats(id) ON DELETE SET NULL,
+    to_chat_id TEXT REFERENCES chats(id) ON DELETE SET NULL,
+    from_owner_id TEXT NOT NULL REFERENCES developers(id),
+    to_owner_id TEXT REFERENCES developers(id),
+    task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+    state TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    doc TEXT NOT NULL
+  );
+  CREATE INDEX agent_questions_from ON agent_questions (from_chat_id);
+  CREATE INDEX agent_questions_to ON agent_questions (to_chat_id);
+  CREATE INDEX agent_questions_asked ON agent_questions (from_owner_id, created_at);
+  CREATE INDEX agent_questions_state ON agent_questions (state, to_owner_id);
+  CREATE INDEX agent_questions_task ON agent_questions (task_id);
+  ALTER TABLE person_settings ADD COLUMN questions_on INTEGER NOT NULL DEFAULT 1;
+  `,
 ];
