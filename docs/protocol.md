@@ -194,6 +194,9 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   that policy's reviewer, nor to a managed agent without a policy in the project; a managed receiver that
   has one gets an `implement` run request, not a `task` run. Chats are not
   affected: they save their changes and move on.
+- **A usage report on a shared server moves tasks only where its caller has access.** A credential for one
+  project used to move and warn about the agent's tasks in its person's other projects too. The limit still
+  counts for the agent everywhere; a report from the other project, or by the person, moves the rest.
 - **A usage report whose `resetsAt` has passed** is ignored: it describes the previous window.
 - **After a handoff with a recipient,** neither of the two agents is an independent reviewer of the task once
   it has recorded a commit in it, also for the other's later commits.

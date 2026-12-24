@@ -27,6 +27,7 @@ import { NEEDS_ATTENTION, notifyActor } from '@ycs/messaging';
 import {
   type Ctx,
   type Principal,
+  accessibleProjectIds,
   currentPrincipal,
   doc,
   docs,
@@ -106,8 +107,8 @@ export function reportUsage(ctx: Ctx, agentId: string, input: unknown): ReportUs
       }
       return out;
     });
-  // A credential may cover one project while the agent has work in several. This is the platform
-  // acting for the agent's own person, so it looks at all of it; the response is still pruned.
+  // The platform writes this, not the caller, whose own limits on writing would refuse it. What the
+  // caller has no access to is left alone all the same: `tasksInHand` leaves it out.
   return p ? requestScope.exit(work) : work();
 }
 
@@ -215,15 +216,6 @@ function saveUsage(
   return usage;
 }
 
-/** On a shared server only projects the person still has access to. */
-const mayUse = (ctx: Ctx, p: Principal | undefined, projectId: string) =>
-  !p ||
-  !!ctx.db.get(
-    'SELECT 1 AS x FROM project_access WHERE project_id = ? AND developer_id = ?',
-    projectId,
-    p.developerId,
-  );
-
 const isChat = (ctx: Ctx, taskId: string) =>
   !!ctx.db.get('SELECT 1 AS x FROM chats WHERE task_id = ?', taskId);
 
@@ -244,8 +236,14 @@ function staysWithItsRun(ctx: Ctx, t: Task, agentId: string): boolean {
   return runs.some((r) => OPEN_RUN.includes(r.status)) || (t.state === 'blocked' && !!runs.length);
 }
 
-/** A running objective assigns, retries and resumes its own tasks: those stay where they are. */
+/**
+ * The agent's open tasks that this report may move. The limit is the agent's, but on a shared server
+ * the authority is the caller's: only projects its credential covers and its person still has access
+ * to, as an agent, since agents do the work. A report from the other project moves the rest.
+ * A running objective assigns, retries and resumes its own tasks: those stay where they are.
+ */
 function tasksInHand(ctx: Ctx, agentId: string, p: Principal | undefined): Task[] {
+  const allowed = p ? accessibleProjectIds(ctx.db, { ...p, kind: 'agent' }) : null;
   return docs<Task>(
     ctx.db.all(
       `SELECT doc FROM tasks WHERE assignee = ? AND state IN ${IN_HAND} ORDER BY updated_at DESC`,
@@ -254,7 +252,7 @@ function tasksInHand(ctx: Ctx, agentId: string, p: Principal | undefined): Task[
   ).filter((t) => {
     const o = objectiveTaskOf(ctx, t.id)?.objective;
     return (
-      mayUse(ctx, p, t.projectId) &&
+      (!allowed || allowed.has(t.projectId)) &&
       !(o && ['planning', 'running'].includes(o.status)) &&
       !staysWithItsRun(ctx, t, agentId)
     );

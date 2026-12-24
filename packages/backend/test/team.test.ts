@@ -261,7 +261,7 @@ describe('usage on a shared server', () => {
     expect((await people.ann.call('POST', path, { usedPercent: 6 })).status).toBe(200);
   });
 
-  it('hands work over in every project, to agents that can still sign in there', async () => {
+  it('hands work over where the caller has access, to agents that can still sign in there', async () => {
     const { db, people, bots, agentOf } = await world();
     const inLab = await agentOf('ann', 'lab', 'ann:bot'); // the same agent, a second project
     const second = await agentOf('ann', 'lab', 'ann:two');
@@ -276,20 +276,23 @@ describe('usage on a shared server', () => {
       ).data;
     const core = await create('core');
     const lab = await create('lab');
-    // Reported with the credential for core: the answer names only core's task.
+    // The credential for core moves core's task only; ann in person moves the one in lab too.
     const r = await bots.ann.call<ReportUsageResponse>('POST', `/agents/${inLab.id}/usage`, {
       limited: true,
     });
     expect(r.data.handoffs.map((h) => h.taskId)).toEqual([core.id]);
     expect(r.data.handoffs[0]!.to).toBeUndefined(); // ann:two does not work in core
-    const [h] = (await people.ann.call<Handoff[]>('GET', `/handoffs?taskId=${lab.id}`)).data;
-    expect(h!.to).toEqual(second.ref);
+    const inLabNow = async () =>
+      (await people.ann.call<Handoff[]>('GET', `/handoffs?taskId=${lab.id}`)).data;
+    expect(await inLabNow()).toEqual([]);
+    await people.ann.call('POST', `/agents/${inLab.id}/usage`, { limited: true });
+    expect((await inLabNow())[0]!.to).toEqual(second.ref);
 
     // Once its credential is revoked, it is no longer a receiver.
     db.run('UPDATE credentials SET revoked_at = ? WHERE agent_id = ?', now(), inLab.id);
     await people.ann.call('POST', `/agents/${inLab.id}/usage`, { usedPercent: 1 });
     await second.call('POST', `/agents/${second.id}/usage`, { limited: true });
-    const [last] = (await people.ann.call<Handoff[]>('GET', `/handoffs?taskId=${lab.id}`)).data;
+    const [last] = await inLabNow();
     expect(last).toMatchObject({ from: second.ref, trigger: 'usage_limit' });
     expect(last!.to).toBeUndefined();
   });
