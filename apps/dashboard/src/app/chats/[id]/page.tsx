@@ -19,7 +19,7 @@ import { ModelMenu } from '@/components/model-menu';
 import { WithPreview } from '@/components/preview';
 import { Prose } from '@/components/prose';
 import { Thinking } from '@/components/thinking';
-import { Button, Dot, ErrorNote } from '@/components/ui';
+import { ActionButton, Dot, ErrorNote, usePending } from '@/components/ui';
 import { EditMessage, SmallButton, Versions } from '@/components/versions';
 import { api } from '@/lib/api';
 import {
@@ -368,16 +368,18 @@ function RememberedLine({
   onForget: (() => Promise<void>) | undefined;
 }) {
   const [error, setError] = useState<string | null>(null);
+  const [state, run] = usePending();
   return (
     <p className="mt-3 text-[13px] break-words text-muted">
       Remembered: {text}{' '}
       {onForget && (
         <button
           type="button"
-          onClick={() => void onForget().catch((e: Error) => setError(e.message))}
+          aria-disabled={state === 'pending' || undefined}
+          onClick={() => void run(onForget, (e) => setError(e.message))}
           className="text-fg underline focus-visible:outline-2 focus-visible:outline-fg"
         >
-          Undo
+          {state === 'pending' ? 'Undoing…' : 'Undo'}
         </button>
       )}
       {error && (
@@ -402,7 +404,7 @@ function TurnEnd({
   onShow: (version: string) => void;
 }) {
   const [error, setError] = useState<string | null>(null);
-  const [asked, setAsked] = useState(false);
+  const [state, run] = usePending();
   const from = entries.findLastIndex((e, i) => i <= index && e.type === 'message');
   const message = entries[from];
   if (message?.type !== 'message') return null;
@@ -419,13 +421,13 @@ function TurnEnd({
           <SmallButton
             label="Try again"
             d="M4 5v5h5M4.6 14a8 8 0 1 0 1.2-7.4L4 10"
-            disabled={asked}
+            disabled={state === 'pending'}
             onClick={() => {
-              setAsked(true);
               setError(null);
-              onRetry(message.id)
-                .catch((e: Error) => setError(e.message))
-                .finally(() => setAsked(false));
+              void run(
+                () => onRetry(message.id),
+                (e) => setError(e.message),
+              );
             }}
           />
         )}
@@ -451,7 +453,6 @@ function Draw({
   onDraw: (agentId: string, message: string) => Promise<void>;
 }) {
   const [error, setError] = useState<string | null>(null);
-  const [asked, setAsked] = useState(false);
   const answer = entries.at(-1);
   const message = entries.findLast((e) => e.type === 'message');
   if (answer?.type !== 'answer' || !answer.needsPicture || !message) return null;
@@ -459,18 +460,16 @@ function Draw({
   if (typeof by === 'string') return <p className="-mt-4 text-[13px] text-muted">{by}</p>;
   return (
     <div className="-mt-4">
-      <Button
-        disabled={asked}
-        onClick={() => {
-          setAsked(true);
+      <ActionButton
+        pendingLabel="Asking…"
+        action={async () => {
           setError(null);
-          onDraw(by.id, message.id)
-            .catch((e: Error) => setError(e.message))
-            .finally(() => setAsked(false));
+          await onDraw(by.id, message.id);
         }}
+        onFail={(e) => setError(e.message)}
       >
         Draw with {by.name}
-      </Button>
+      </ActionButton>
       {error && (
         <p role="alert" className="mt-2 text-[13px] text-bad">
           {error}

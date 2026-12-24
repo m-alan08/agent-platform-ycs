@@ -6,7 +6,16 @@ import Link from 'next/link';
 import { type ReactNode, useRef, useState } from 'react';
 import { foundersSee, OrganizationSwitcher } from '@/components/organizations';
 import { Centered, Problem } from '@/components/sign-in';
-import { Button, ErrorNote, Fold, List, PageHeader, Section } from '@/components/ui';
+import {
+  ActionButton,
+  Button,
+  ErrorNote,
+  Fold,
+  List,
+  PageHeader,
+  Section,
+  usePending,
+} from '@/components/ui';
 import { api, organizationChanged } from '@/lib/api';
 import { APP_NAME, type Guide, guides, isLocalOnly } from '@/lib/apps';
 import { usageNotes } from '@/lib/chats';
@@ -216,15 +225,20 @@ function Details({ c, list }: { c: Connection; list: Resource<Connection[]> }) {
       <span className="min-w-0 flex-1 break-words text-muted">
         {facts.filter(Boolean).join(' · ')}
       </span>
-      <Button
+      <ActionButton
         size="sm"
         variant="danger"
-        onClick={() =>
-          api.revokeConnection(c.id).then(list.reload, (e: Error) => setError(e.message))
-        }
+        pendingLabel="Disconnecting…"
+        doneLabel="Disconnected"
+        action={async () => {
+          setError(null);
+          await api.revokeConnection(c.id);
+          list.reload();
+        }}
+        onFail={(e) => setError(e.message)}
       >
         Disconnect
-      </Button>
+      </ActionButton>
       {error && <Problem>{error}</Problem>}
     </div>
   );
@@ -242,25 +256,25 @@ function Repositories({ signInUrl }: { signInUrl: string }) {
   const { session } = useIdentity();
   const list = useResource('github-repos', () => api.githubRepos());
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [state, run] = usePending();
+  const [link, linking] = usePending();
   const [open, setOpen] = useState<number | null>(null);
   const [here, setHere] = useState(false);
   const own = session?.role === 'owner' ? session.workspace : null;
   const refused = list.error instanceof YcsApiError ? list.error : null;
 
-  const connect = async (r: GithubRepo) => {
-    setBusy(true);
+  const connect = (r: GithubRepo) => {
     setError(null);
-    try {
-      const { token } = await api.connectRepo({
-        repoId: r.id,
-        useCurrentWorkspace: here && !r.founders.length,
-      });
-      organizationChanged(token);
-    } catch (e) {
-      setError((e as Error).message);
-      setBusy(false);
-    }
+    return run(
+      async () => {
+        const { token } = await api.connectRepo({
+          repoId: r.id,
+          useCurrentWorkspace: here && !r.founders.length,
+        });
+        organizationChanged(token);
+      },
+      (e) => setError(e.message),
+    );
   };
   // Someone who came by invitation. Everything else works without GitHub.
   if (refused?.code === 'conflict')
@@ -269,11 +283,11 @@ function Repositories({ signInUrl }: { signInUrl: string }) {
         <List>
           <Row
             name="GitHub"
-            button="Link"
+            button={link === 'pending' ? 'Linking…' : 'Link'}
             onToggle={() =>
-              void api.linkGithub().then(
-                ({ url }) => startSignIn(url, '/connect'),
-                (e: Error) => setError(e.message),
+              void linking(
+                async () => startSignIn((await api.linkGithub()).url, '/connect'),
+                (e) => setError(e.message),
               )
             }
           />
@@ -329,10 +343,12 @@ function Repositories({ signInUrl }: { signInUrl: string }) {
                     <Button
                       size="sm"
                       variant="primary"
-                      disabled={busy}
+                      state={state}
+                      pendingLabel="Connecting…"
+                      doneLabel="Connected"
                       onClick={() => void connect(r)}
                     >
-                      {busy ? 'Connecting…' : 'Yes, connect'}
+                      Yes, connect
                     </Button>
                     {error && <Problem>{error}</Problem>}
                   </Row>

@@ -5,7 +5,7 @@ import { parseCriteriaText } from '@ycs/protocol';
 import { useState } from 'react';
 import { CriteriaInput, criteriaProblems } from '@/components/criteria';
 import { useDirectory } from '@/components/directory';
-import { Button, Input, Select, Textarea } from '@/components/ui';
+import { Button, Input, Select, Textarea, usePending } from '@/components/ui';
 import { api } from '@/lib/api';
 import { cx } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
@@ -30,30 +30,33 @@ export function NewTask({
   const parsed = parseCriteriaText(criteria);
   const [assignee, setAssignee] = useState(defaultAssignee);
   const [error, setError] = useState<string | null>(null);
+  const [state, run] = usePending();
   return (
     <form
       className="space-y-2.5 border-b border-line bg-panel p-4"
       onSubmit={async (e) => {
         e.preventDefault();
         if (!me) return setError('Choose your identity in Settings first.');
-        try {
-          const [k, id] = assignee.split(':');
-          const t = await api.createTask({
-            project: projectId,
-            as: { kind: 'human', id: me.id },
-            title,
-            ...(desc ? { description: desc } : {}),
-            ...(parsed.length ? { acceptanceCriteria: parsed } : {}),
-            ...(assignee ? { assignee: { kind: k, id } as ActorRef } : {}),
-            via: 'dashboard',
-          });
-          setTitle('');
-          setDesc('');
-          setCriteria('');
-          onDone(t);
-        } catch (err) {
-          setError((err as Error).message);
-        }
+        setError(null);
+        await run(
+          async () => {
+            const [k, id] = assignee.split(':');
+            const t = await api.createTask({
+              project: projectId,
+              as: { kind: 'human', id: me.id },
+              title,
+              ...(desc ? { description: desc } : {}),
+              ...(parsed.length ? { acceptanceCriteria: parsed } : {}),
+              ...(assignee ? { assignee: { kind: k, id } as ActorRef } : {}),
+              via: 'dashboard',
+            });
+            setTitle('');
+            setDesc('');
+            setCriteria('');
+            onDone(t);
+          },
+          (err) => setError(err.message),
+        );
       }}
     >
       <div className={cx('grid gap-2.5', !lockAssignee && 'sm:grid-cols-[1fr_200px]')}>
@@ -105,7 +108,14 @@ export function NewTask({
         <p className="flex-1 text-xs text-faint">
           {assignee && 'This asks for the work. It does not allow risky actions.'}
         </p>
-        <Button type="submit" variant="primary" disabled={!title || !!criteriaProblems(parsed)}>
+        <Button
+          type="submit"
+          variant="primary"
+          disabled={!title || !!criteriaProblems(parsed)}
+          state={state}
+          pendingLabel="Creating…"
+          doneLabel="Created"
+        >
           Create
         </Button>
       </div>

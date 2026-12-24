@@ -23,6 +23,7 @@ import {
 } from '@/components/runs';
 import { ProvenanceBadge, VerificationLadder } from '@/components/status';
 import {
+  ActionButton,
   Badge,
   Button,
   Empty,
@@ -186,22 +187,24 @@ function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
         <div className="-mt-2 space-y-3">
           <VerificationLadder v={t.verification} />
           {as && needsApproval && (
-            <Button
+            <ActionButton
               variant={toCheck ? 'primary' : 'outline'}
-              onClick={() =>
-                act(() =>
-                  api.approve({
-                    as,
-                    taskId: t.id,
-                    // Bound to what is on screen: refused if the implementation moved meanwhile.
-                    ...(t.verification.latestCommit ? { commit: t.verification.latestCommit } : {}),
-                    via: 'dashboard',
-                  }),
-                )
-              }
+              pendingLabel="Approving…"
+              doneLabel="Approved"
+              action={async () => {
+                setError(null);
+                await api.approve({
+                  as,
+                  taskId: t.id,
+                  // Bound to what is on screen: refused if the implementation moved meanwhile.
+                  ...(t.verification.latestCommit ? { commit: t.verification.latestCommit } : {}),
+                  via: 'dashboard',
+                });
+              }}
+              onFail={(e) => setError(e.message)}
             >
               Approve {t.verification.latestCommit?.slice(0, 10)}
-            </Button>
+            </ActionButton>
           )}
           <SendBack task={t} />
         </div>

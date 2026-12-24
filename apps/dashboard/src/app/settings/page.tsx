@@ -5,7 +5,17 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { Confirm } from '@/components/chat-title';
 import { Alert, MemoryList, OwnInstructions, usePersonMemory } from '@/components/knowledge';
-import { Button, Fold, Input, KV, List, Mono, PageHeader, Select } from '@/components/ui';
+import {
+  Button,
+  Fold,
+  Input,
+  KV,
+  List,
+  Mono,
+  PageHeader,
+  Select,
+  usePending,
+} from '@/components/ui';
 import {
   type Connection,
   DEFAULT_API_URL,
@@ -81,7 +91,7 @@ function ServerRow() {
   }, [current.apiUrl]);
   const [token, setToken] = useState('');
   const [status, setStatus] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [state, run] = usePending();
   const shared = auth === 'required';
   const other = !!current.token || current.apiUrl !== DEFAULT_API_URL;
   return (
@@ -96,20 +106,18 @@ function ServerRow() {
         className="space-y-2.5"
         onSubmit={async (e) => {
           e.preventDefault();
-          setBusy(true);
           setStatus(null);
-          try {
-            const c = { apiUrl: url.replace(/\/$/, ''), token: token.trim() };
-            const r = await testConnection(c);
-            if (r.me.auth !== 'required' || !r.me.developer || r.me.agent) {
-              throw new Error('That is not a personal key for a shared server.');
-            }
-            setConnection(c);
-          } catch (err) {
-            setStatus((err as Error).message);
-          } finally {
-            setBusy(false);
-          }
+          await run(
+            async () => {
+              const c = { apiUrl: url.replace(/\/$/, ''), token: token.trim() };
+              const r = await testConnection(c);
+              if (r.me.auth !== 'required' || !r.me.developer || r.me.agent) {
+                throw new Error('That is not a personal key for a shared server.');
+              }
+              setConnection(c);
+            },
+            (err) => setStatus(err.message),
+          );
         }}
       >
         <Input
@@ -128,8 +136,8 @@ function ServerRow() {
           onChange={(e) => setToken(e.target.value)}
           required
         />
-        <Button type="submit" disabled={busy}>
-          {busy ? 'Checking…' : 'Connect'}
+        <Button type="submit" state={state} pendingLabel="Checking…" doneLabel="Connected">
+          Connect
         </Button>
       </form>
       <p className="text-xs text-muted">Your key stays in this browser.</p>
@@ -152,15 +160,16 @@ function You({ name, value }: { name: string; value: string }) {
   const { signInUrl, session } = useIdentity();
   const [error, setError] = useState<string | null>(null);
   const cookie = !!signInUrl && !!session && !api.token;
+  const [state, run] = usePending();
   return (
     <>
       <Row
         name={name}
         value={value}
-        {...(cookie ? { button: 'Sign out' } : {})}
+        {...(cookie ? { button: state === 'pending' ? 'Signing out…' : 'Sign out' } : {})}
         onToggle={() => {
           setError(null);
-          signOut().catch((e: Error) => setError(e.message));
+          void run(signOut, (e) => setError(e.message));
         }}
       />
       {error && (
@@ -292,6 +301,7 @@ function DeletedRow({ me }: { me: string | undefined }) {
         <Confirm
           title="Erase this chat now?"
           action="Erase"
+          pendingLabel="Erasing…"
           onCancel={() => setErasing(null)}
           onConfirm={async () => {
             await api.eraseDeletedChat(erasing.id, `human:${me}`);
@@ -329,6 +339,7 @@ export default function SettingsPage() {
   const [handle, setHandle] = useState('');
   const [name, setName] = useState('');
   const [addError, setAddError] = useState<string | null>(null);
+  const [addState, add] = usePending();
   const shared = auth === 'required';
   return (
     <>
@@ -353,16 +364,17 @@ export default function SettingsPage() {
                 onSubmit={async (e) => {
                   e.preventDefault();
                   setAddError(null);
-                  try {
-                    const d = await api.upsertDeveloper({ handle, displayName: name || handle });
-                    setMe(d.id);
-                    reloadDevelopers();
-                    setHandle('');
-                    setName('');
-                    setAdding(false);
-                  } catch (err) {
-                    setAddError((err as Error).message);
-                  }
+                  await add(
+                    async () => {
+                      const d = await api.upsertDeveloper({ handle, displayName: name || handle });
+                      setMe(d.id);
+                      reloadDevelopers();
+                      setHandle('');
+                      setName('');
+                      setAdding(false);
+                    },
+                    (err) => setAddError(err.message),
+                  );
                 }}
               >
                 <Input
@@ -378,7 +390,9 @@ export default function SettingsPage() {
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                 />
-                <Button type="submit">Add</Button>
+                <Button type="submit" state={addState} pendingLabel="Adding…" doneLabel="Added">
+                  Add
+                </Button>
               </form>
               {addError && (
                 <p role="alert" className="text-xs text-bad">

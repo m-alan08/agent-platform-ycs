@@ -161,3 +161,14 @@ body {
     animation: none;
   }
 }
+
+/* Every button answers a press at once, before the server does. */
+button:not(:disabled):not([aria-disabled='true']):active,
+summary:active {
+  opacity: 0.75;
+}
+@media (prefers-reduced-motion: no-preference) {
+  button:not(:disabled):not([aria-disabled='true']):active {
+    transform: scale(0.97);
+  }
+}

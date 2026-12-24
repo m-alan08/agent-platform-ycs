@@ -5,7 +5,16 @@ import { useState } from 'react';
 import { Actor } from '@/components/directory';
 import { Guide } from '@/components/knowledge';
 import { WithPreview } from '@/components/preview';
-import { Button, Empty, ErrorNote, Input, List, PageHeader, Panel } from '@/components/ui';
+import {
+  Button,
+  Empty,
+  ErrorNote,
+  Input,
+  List,
+  PageHeader,
+  Panel,
+  usePending,
+} from '@/components/ui';
 import { api } from '@/lib/api';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
@@ -84,6 +93,7 @@ function NewProject({ onDone }: { onDone: () => void }) {
   const [name, setName] = useState('');
   const [repo, setRepo] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [state, run] = usePending();
   return (
     <Panel className="p-4">
       <form
@@ -91,12 +101,13 @@ function NewProject({ onDone }: { onDone: () => void }) {
         onSubmit={async (e) => {
           e.preventDefault();
           setError(null);
-          try {
-            await api.createProject({ slug, name, repositories: repo ? [{ name: repo }] : [] });
-            onDone();
-          } catch (err) {
-            setError((err as Error).message);
-          }
+          await run(
+            async () => {
+              await api.createProject({ slug, name, repositories: repo ? [{ name: repo }] : [] });
+              onDone();
+            },
+            (err) => setError(err.message),
+          );
         }}
       >
         <Input
@@ -124,7 +135,13 @@ function NewProject({ onDone }: { onDone: () => void }) {
             {error}
           </p>
         )}
-        <Button type="submit" variant="primary">
+        <Button
+          type="submit"
+          variant="primary"
+          state={state}
+          pendingLabel="Creating…"
+          doneLabel="Created"
+        >
           Create
         </Button>
       </form>

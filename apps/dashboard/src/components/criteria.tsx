@@ -3,7 +3,7 @@
 import type { Task } from '@ycs/protocol';
 import { parseCriteriaText } from '@ycs/protocol';
 import { useState } from 'react';
-import { Button, Label, Textarea } from '@/components/ui';
+import { ActionButton, Button, Label, Textarea } from '@/components/ui';
 import { api } from '@/lib/api';
 import { useIdentity } from '@/lib/identity';
 
@@ -92,25 +92,24 @@ export function AcceptanceCriteria({ task }: { task: Task }) {
     <div className="space-y-1.5">
       <CriteriaInput value={text} onChange={setText} id={`criteria-${task.id}`} />
       <div className="flex items-center gap-2">
-        <Button
+        <ActionButton
           size="sm"
           disabled={!!criteriaProblems(parsed)}
-          onClick={async () => {
+          pendingLabel="Saving…"
+          doneLabel="Saved"
+          onFail={(e) => setError(e.message)}
+          action={async () => {
             setError(null);
-            try {
-              await api.updateTask(task.id, {
-                as: { kind: 'human', id: me!.id },
-                acceptanceCriteria: parsed,
-                via: 'dashboard',
-              });
-              setEditing(false);
-            } catch (e) {
-              setError((e as Error).message);
-            }
+            await api.updateTask(task.id, {
+              as: { kind: 'human', id: me!.id },
+              acceptanceCriteria: parsed,
+              via: 'dashboard',
+            });
+            setEditing(false);
           }}
         >
           Save
-        </Button>
+        </ActionButton>
         <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
           Cancel
         </Button>

@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { forwardRef } from 'react';
+import { forwardRef, useEffect, useRef, useState } from 'react';
 import { cx } from '@/lib/format';
 
 type Tone = 'neutral' | 'ok' | 'warn' | 'bad' | 'info' | 'accent' | 'claude' | 'codex';
@@ -62,22 +62,84 @@ export function Dot({
   );
 }
 
+/** What a button that talks to the server is doing. */
+export type Pending = 'idle' | 'pending' | 'done';
+
+/** How long "Saved" stays before the button is itself again. */
+const DONE_MS = 1500;
+
+/**
+ * One server call at a time. A second press while the first is under way does nothing, also before
+ * the button has been drawn as busy. `run` resolves to false when the call failed or was skipped.
+ */
+export function usePending() {
+  const [state, setState] = useState<Pending>('idle');
+  const busy = useRef(false);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const run = async (call: () => Promise<unknown>, onError?: (e: Error) => void) => {
+    if (busy.current) return false;
+    busy.current = true;
+    clearTimeout(timer.current);
+    setState('pending');
+    try {
+      await call();
+      setState('done');
+      timer.current = setTimeout(() => setState('idle'), DONE_MS);
+      return true;
+    } catch (e) {
+      setState('idle');
+      onError?.(e as Error);
+      return false;
+    } finally {
+      busy.current = false;
+    }
+  };
+  return [state, run] as const;
+}
+
 type BtnProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: 'primary' | 'ghost' | 'outline' | 'danger';
   size?: 'sm' | 'md';
+  state?: Pending;
+  /** What the button says while the server is asked, and once it has agreed. */
+  pendingLabel?: string;
+  doneLabel?: string;
 };
 export const Button = forwardRef<HTMLButtonElement, BtnProps>(function Button(
-  { variant = 'outline', size = 'md', type = 'button', className, ...p },
+  {
+    variant = 'outline',
+    size = 'md',
+    type = 'button',
+    state = 'idle',
+    pendingLabel,
+    doneLabel,
+    className,
+    children,
+    onClick,
+    ...p
+  },
   ref,
 ) {
+  const pending = state === 'pending';
+  const done = state === 'done' && !!doneLabel;
+  const label = pending ? (pendingLabel ?? children) : done ? doneLabel : children;
   return (
     <button
       ref={ref}
       // The browser default is "submit", which makes any other button in a form send it.
       type={type}
       {...p}
+      {...(p['aria-label'] && (pending || done) ? { 'aria-label': undefined } : {})}
+      // Not `disabled`: that would take the keyboard focus away from the button that was pressed.
+      aria-disabled={pending || undefined}
+      aria-busy={pending || undefined}
+      onClick={(e) => {
+        if (pending) return e.preventDefault();
+        onClick?.(e);
+      }}
       className={cx(
-        'inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50',
+        'inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-progress aria-disabled:opacity-60',
         size === 'sm' ? 'h-7 px-2.5 text-xs' : 'h-8 px-3 text-[13px]',
         variant === 'primary' && 'bg-fg text-bg hover:opacity-90',
         variant === 'outline' && 'border border-line-strong bg-panel text-fg hover:bg-raised',
@@ -85,9 +147,35 @@ export const Button = forwardRef<HTMLButtonElement, BtnProps>(function Button(
         variant === 'danger' && 'border border-bad/30 text-bad hover:bg-bad/10',
         className,
       )}
-    />
+    >
+      {done && <Check />}
+      {pendingLabel || doneLabel ? <span aria-live="polite">{label}</span> : label}
+    </button>
   );
 });
+
+/** A button that is its own server call. */
+export function ActionButton({
+  action,
+  onFail,
+  ...p
+}: Omit<BtnProps, 'state' | 'onClick'> & {
+  action: () => Promise<unknown>;
+  onFail?: (e: Error) => void;
+}) {
+  const [state, run] = usePending();
+  return <Button {...p} state={state} onClick={() => void run(action, onFail)} />;
+}
+
+export const Check = ({ className }: { className?: string }) => (
+  <svg
+    viewBox="0 0 24 24"
+    aria-hidden
+    className={cx('size-3.5 shrink-0 fill-none stroke-ok stroke-[3]', className)}
+  >
+    <path d="M5 13l4 4L19 7" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
 
 const field =
   'rounded-md border border-line-strong bg-panel px-2.5 text-[13px] text-fg placeholder:text-faint focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20';

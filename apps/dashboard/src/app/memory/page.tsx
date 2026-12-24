@@ -15,6 +15,7 @@ import {
   Panel,
   Select,
   Textarea,
+  usePending,
 } from '@/components/ui';
 import { api } from '@/lib/api';
 import { humanize, relTime } from '@/lib/format';
@@ -48,6 +49,7 @@ export default function MemoryPage() {
   const [form, setForm] = useState({ kind: 'architecture' as DecisionKind, title: '', body: '' });
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  const [state, run] = usePending();
 
   return (
     <>
@@ -91,18 +93,19 @@ export default function MemoryPage() {
                 e.preventDefault();
                 if (!me || !project) return setError('Choose your identity in Settings first.');
                 setError(null);
-                try {
-                  await api.recordDecision({
-                    project: project.id,
-                    as: { kind: 'human', id: me.id },
-                    ...form,
-                    via: 'dashboard',
-                  });
-                  setForm({ ...form, title: '', body: '' });
-                  setAdding(false);
-                } catch (err) {
-                  setError((err as Error).message);
-                }
+                await run(
+                  async () => {
+                    await api.recordDecision({
+                      project: project.id,
+                      as: { kind: 'human', id: me.id },
+                      ...form,
+                      via: 'dashboard',
+                    });
+                    setForm({ ...form, title: '', body: '' });
+                    setAdding(false);
+                  },
+                  (err) => setError(err.message),
+                );
               }}
             >
               <Select
@@ -135,7 +138,13 @@ export default function MemoryPage() {
                   {error}
                 </p>
               )}
-              <Button type="submit" variant="primary">
+              <Button
+                type="submit"
+                variant="primary"
+                state={state}
+                pendingLabel="Saving…"
+                doneLabel="Saved"
+              >
                 Save
               </Button>
             </form>

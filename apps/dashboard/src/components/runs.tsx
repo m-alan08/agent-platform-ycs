@@ -8,7 +8,7 @@
 import type { ActorRef, Run, Task, TaskDetail } from '@ycs/protocol';
 import { useState } from 'react';
 import { Actor, useDirectory } from './directory';
-import { Badge, Button, Input, Label, Mono, Panel, Select, Textarea } from './ui';
+import { ActionButton, Badge, Input, Label, Mono, Panel, Select, Textarea } from './ui';
 import { api } from '@/lib/api';
 import { humanize, relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
@@ -195,44 +195,58 @@ export function RunWorkspaceView({ run }: { run: Run }) {
 /** Owner and requester controls that map one-to-one onto run endpoints. */
 export function RunControls({ run, onError }: { run: Run; onError: (e: Error | null) => void }) {
   const { me } = useIdentity();
-  const [busy, setBusy] = useState(false);
+  const owner = useDirectory().developers.find((d) => d.id === run.ownerId)?.displayName;
   if (!me) return null;
   const isOwner = me.id === run.ownerId;
   const isRequester = run.requestedBy.kind === 'human' && run.requestedBy.id === me.id;
   const open = !['succeeded', 'failed', 'cancelled'].includes(run.status);
   const act = async (what: 'approve' | 'cancel' | 'resume') => {
-    setBusy(true);
     onError(null);
-    try {
-      const body = { as: { kind: 'human' as const, id: me.id }, via: 'dashboard' };
-      if (what === 'approve') await api.approveRun(run.id, body);
-      else if (what === 'cancel') await api.cancelRun(run.id, body);
-      else await api.resumeRun(run.id, body);
-    } catch (e) {
-      onError(e as Error);
-    } finally {
-      setBusy(false);
-    }
+    const body = { as: { kind: 'human' as const, id: me.id }, via: 'dashboard' };
+    if (what === 'approve') await api.approveRun(run.id, body);
+    else if (what === 'cancel') await api.cancelRun(run.id, body);
+    else await api.resumeRun(run.id, body);
   };
   return (
     <div className="flex flex-wrap items-center gap-2">
       {run.status === 'awaiting_approval' && !isOwner && (
-        <span className="text-2xs text-faint">Waiting for the agent&apos;s owner to approve.</span>
+        <span className="text-2xs text-faint">
+          Waiting for {owner ?? 'the agent’s owner'} to approve.
+        </span>
       )}
       {isOwner && run.status === 'awaiting_approval' && (
-        <Button variant="primary" disabled={busy} onClick={() => void act('approve')}>
+        <ActionButton
+          variant="primary"
+          action={() => act('approve')}
+          onFail={onError}
+          pendingLabel="Approving…"
+          doneLabel="Approved"
+        >
           {run.workspace ? 'Approve run and repository access' : 'Approve run'}
-        </Button>
+        </ActionButton>
       )}
       {(isOwner || isRequester) && run.status === 'paused' && (
-        <Button size="sm" disabled={busy} onClick={() => void act('resume')}>
+        <ActionButton
+          size="sm"
+          action={() => act('resume')}
+          onFail={onError}
+          pendingLabel="Resuming…"
+          doneLabel="Resumed"
+        >
           Resume
-        </Button>
+        </ActionButton>
       )}
       {(isOwner || isRequester) && open && !run.cancelRequested && (
-        <Button size="sm" variant="ghost" disabled={busy} onClick={() => void act('cancel')}>
+        <ActionButton
+          size="sm"
+          variant="ghost"
+          action={() => act('cancel')}
+          onFail={onError}
+          pendingLabel="Cancelling…"
+          doneLabel="Cancelled"
+        >
           Cancel run
-        </Button>
+        </ActionButton>
       )}
     </div>
   );
@@ -291,6 +305,7 @@ export function RequestImplementation({ task, claimPaths }: { task: Task; claimP
       setDone(r);
     } catch (e) {
       setError((e as Error).message);
+      throw e;
     }
   };
   if (eligible.length === 0) return null;
@@ -342,13 +357,15 @@ export function RequestImplementation({ task, claimPaths }: { task: Task; claimP
         {agent && agent.agent.developerId !== me.id && ' Its owner has to approve first.'}
       </p>
       <div className="flex items-center gap-2">
-        <Button
+        <ActionButton
           size="sm"
           disabled={!agentId || !repository || !scope.trim()}
-          onClick={() => void submit()}
+          action={submit}
+          pendingLabel="Starting…"
+          doneLabel="Started"
         >
           Start
-        </Button>
+        </ActionButton>
         {done && <span className="text-xs text-muted">{humanize(done.status)}</span>}
         {error && <span className="text-xs text-bad">{error}</span>}
       </div>
@@ -396,6 +413,7 @@ export function RequestReview({ run, task }: { run: Run; task: Task }) {
       setSent(true);
     } catch (e) {
       setError((e as Error).message);
+      throw e;
     }
   };
   return (
@@ -418,9 +436,16 @@ export function RequestReview({ run, task }: { run: Run; task: Task }) {
           </option>
         ))}
       </Select>
-      <Button size="sm" variant="ghost" disabled={!reviewer} onClick={() => void submit()}>
+      <ActionButton
+        size="sm"
+        variant="ghost"
+        disabled={!reviewer}
+        action={submit}
+        pendingLabel="Asking…"
+        doneLabel="Asked"
+      >
         Ask for a review
-      </Button>
+      </ActionButton>
       {sent && <span className="text-xs text-muted">Asked</span>}
       {error && <span className="text-xs text-bad">{error}</span>}
     </div>
@@ -444,27 +469,26 @@ export function SendBack({ task }: { task: Task }) {
         placeholder="What is missing?"
       />
       <div className="flex items-center gap-2">
-        <Button
+        <ActionButton
           size="sm"
           variant="ghost"
           disabled={!reason.trim()}
-          onClick={async () => {
+          pendingLabel="Sending back…"
+          doneLabel="Sent back"
+          onFail={(e) => setError(e.message)}
+          action={async () => {
             setError(null);
-            try {
-              await api.updateTask(task.id, {
-                as: { kind: 'human', id: me.id },
-                state: 'in_progress',
-                note: `Rejected by ${me.displayName}: ${reason.trim()}`.slice(0, 280),
-                via: 'dashboard',
-              });
-              setReason('');
-            } catch (e) {
-              setError((e as Error).message);
-            }
+            await api.updateTask(task.id, {
+              as: { kind: 'human', id: me.id },
+              state: 'in_progress',
+              note: `Rejected by ${me.displayName}: ${reason.trim()}`.slice(0, 280),
+              via: 'dashboard',
+            });
+            setReason('');
           }}
         >
           Send back
-        </Button>
+        </ActionButton>
         {error && <span className="text-xs text-bad">{error}</span>}
       </div>
     </div>
