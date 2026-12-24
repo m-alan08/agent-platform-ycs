@@ -165,6 +165,17 @@ describe('an objective never waits in silence', () => {
     expect(await subjects()).toContain('Needs you: Helpers');
   });
 
+  it('says why the fix that a reviewer asked for cannot be requested', async () => {
+    w = await loopWorld();
+    const o = await w.objective({ maxConcurrentRuns: 1 });
+    await w.implement('src/a.js', sha('a'));
+    w.db.run("UPDATE repositories SET name = 'renamed' WHERE name = ?", REPO);
+    await w.verdict('request_changes');
+    expect((await w.task(o.a)).task.state).toBe('blocked');
+    const said = (await w.told()).find((m) => m.subject === 'Needs you: Task a');
+    expect(said?.body).toContain('could not be requested: repository');
+  });
+
   it('completes when the owner did that task by hand and approved it', async () => {
     w = await loopWorld();
     const o = await w.objective({ maxConcurrentRuns: 1 });

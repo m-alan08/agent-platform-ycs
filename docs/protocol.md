@@ -203,6 +203,8 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - **An objective says why it cannot start a task.** An error while the run was requested ended up in the server's
   log only, and the objective waited until its deadline. It now stops and gives the reason. A task that its
   owner gave away and somebody has begun by hand waits for their approval instead of ending the objective.
+- **A verdict whose next step fails stops the task for its owner,** with the reason. The error was only in the
+  server's log: the reviewer had asked for changes, no fix was started, and nobody was told.
 - **A window whose `resetsAt` has passed** is left out of a usage report, and so is a refusal that came with
   it. Nothing is recorded when none is left. The other windows count.
 - **After a handoff with a recipient,** neither of the two agents is an independent reviewer of the task once

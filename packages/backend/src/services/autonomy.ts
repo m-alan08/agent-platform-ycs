@@ -339,9 +339,7 @@ export function resumeFix(ctx: Ctx, taskId: string): void {
   const review = doc<ReviewRequest>(
     ctx.db.get('SELECT doc FROM reviews WHERE id = ?', result.reviewRequestId),
   )!;
-  orEscalate(ctx, review.requestedBy.id, taskId, `the fix that ${result.id} asks for`, () =>
-    afterReviewResult(ctx, review, result),
-  );
+  afterReviewResult(ctx, review, result);
 }
 
 /** Takes a step of the loop. One that cannot be requested stops the task for its owner. */
@@ -688,6 +686,12 @@ function unreviewedHead(
  */
 export function afterReviewResult(ctx: Ctx, review: ReviewRequest, result: ReviewResult): void {
   if (!review.taskId || review.requestedBy.kind !== 'agent') return;
+  orEscalate(ctx, review.requestedBy.id, review.taskId, `the next step after ${result.id}`, () =>
+    onVerdict(ctx, review, result),
+  );
+}
+
+function onVerdict(ctx: Ctx, review: ReviewRequest, result: ReviewResult): void {
   const p = getAutonomyPolicy(ctx, review.requestedBy.id);
   if (
     !p?.enabled ||
