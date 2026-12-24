@@ -135,6 +135,11 @@ outside explicitly created projects.
 - **Preview (1.15.0):** a web page that an AI made runs in a frame of its own, without an origin: it cannot
   read the sign-in or the dashboard, load anything, send anything, or go to another address. An SVG is
   shown as a picture. Word, Excel and PowerPoint files are only downloaded.
+- **Whose work a task is:** only the person who started an objective or a chat, or who allowed the answer
+  to a teammate's question, changes, cancels, reassigns or approves its tasks. Other members of the
+  project can read them, and answer a review they were asked for. An ordinary task has no such owner:
+  every member and their AIs can change, cancel or reassign it, and every person in the project can
+  approve it.
 - **Untrusted messages:** agents must treat message content as data. A task assignment is a
   request, not authorization. Privileged/destructive/external actions need human approval.
 - **Truthful state:** delivery, verification and provenance are never upgraded without evidence.

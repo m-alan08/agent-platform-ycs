@@ -264,11 +264,13 @@ function startAnswer(ctx: Ctx, q: Question, c: Chat, agentId: string): void {
       via: 'chat',
     },
     {
-      question: { id: q.id, chatId: c.id, text: q.text },
-      ...(c.repository
-        ? { workspace: { repository: c.repository, ...(branch ? { baseRef: branch } : {}) } }
-        : {}),
-      ...chooseModel(ctx, agentId, pick?.extraCostOk ? undefined : pick),
+      chat: {
+        question: { id: q.id, chatId: c.id, text: q.text },
+        ...(c.repository
+          ? { workspace: { repository: c.repository, ...(branch ? { baseRef: branch } : {}) } }
+          : {}),
+        ...chooseModel(ctx, agentId, pick?.extraCostOk ? undefined : pick),
+      },
     },
   );
 }

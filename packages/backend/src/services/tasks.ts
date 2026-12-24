@@ -47,6 +47,7 @@ import {
   forbidden,
   projectScope,
 } from '@ycs/storage';
+import { assertMayUpdate, assertWorkOwner, workOwner } from './ownership';
 import { REASSIGNED, revokeTaskRuns, stopRunsForTasks } from './runs';
 
 const passed = (t: { failed: number; exitCode: number }) => t.failed === 0 && t.exitCode === 0;
@@ -126,12 +127,15 @@ export function verificationFor(
   const independentReview = deciding?.verdict ?? null;
   const reviewedFrom = deciding?.review ?? null;
   const head = implementationHead(changes);
-  const latestApproval = doc<HumanApproval>(
-    ctx.db.get(
-      'SELECT doc FROM approvals WHERE task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1',
+  // Of an objective's or a chat's task only its person's approval counts, also when an earlier
+  // version recorded somebody else's.
+  const owner = workOwner(ctx, task.id);
+  const latestApproval = docs<HumanApproval>(
+    ctx.db.all(
+      'SELECT doc FROM approvals WHERE task_id = ? ORDER BY created_at DESC, rowid DESC',
       task.id,
     ),
-  );
+  ).find((a) => !owner || sameActor(a.approvedBy, owner));
   const review = reviewedFrom ? reviewFreshness(reviewedFrom, changes) : null;
   const test = latest ? testPinning(latest, changes) : null;
 
@@ -386,6 +390,7 @@ export function updateTask(ctx: Ctx, id: string, input: unknown): Task {
       if (req.via === 'worker' || executed)
         throw forbidden('a former managed task agent cannot change state after ownership changes');
     }
+    assertMayUpdate(ctx, task, req);
     assertNoSecrets({
       title: req.title,
       description: req.description,
@@ -447,7 +452,13 @@ export function updateTask(ctx: Ctx, id: string, input: unknown): Task {
   });
 }
 
-export function assignTask(ctx: Ctx, id: string, input: unknown): Task {
+/** `platform` is set by the server's own code only: a handoff at a usage limit, in the agent's name. */
+export function assignTask(
+  ctx: Ctx,
+  id: string,
+  input: unknown,
+  source: { platform?: true } = {},
+): Task {
   const req = AssignTaskRequest.parse(input);
   return ctx.db.tx(() => {
     assertActor(ctx, req.as);
@@ -459,6 +470,7 @@ export function assignTask(ctx: Ctx, id: string, input: unknown): Task {
       !sameActor(task.createdBy, req.as)
     )
       throw forbidden('only the current owner, the task creator or a human can assign it');
+    if (!source.platform) assertWorkOwner(ctx, id, req.as, 'assign it');
     if (req.assignee === null) {
       if (task.assignee?.kind === 'agent')
         revokeTaskRuns(ctx, id, task.assignee.id, 'task unassigned');

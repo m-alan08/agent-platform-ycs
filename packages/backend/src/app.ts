@@ -83,6 +83,7 @@ import {
   isKnownCredential,
   consumeInvite,
   createInvite,
+  currentPrincipal,
   doc,
   forbidden,
   founderNotice,
@@ -892,11 +893,13 @@ export function createApp(opts: AppOptions) {
     runsAllowed();
     const ended: string[] = [];
     let claimed: ClaimRunResponse = claimRun(ctx, body, ended);
-    // (1.16.0) Nothing for it: perhaps a chat of the same person waits for another AI.
+    // (1.16.0) Nothing for it: perhaps a chat of the same person waits for another AI. Taken here:
+    // the steps below leave the request, and move only what its credential covers.
+    const p = currentPrincipal();
     if (!claimed.run)
       optionally('waiting chats', () => {
         const passOn = (id: string) =>
-          afterUsage({ handoffs: handOverWaiting(ctx, id) }).handoffs.length > 0;
+          afterUsage({ handoffs: handOverWaiting(ctx, id, p) }).handoffs.length > 0;
         if (takeWaiting(ctx, ClaimRunRequest.parse(body).as.id, passOn))
           claimed = claimRun(ctx, body, ended);
       });

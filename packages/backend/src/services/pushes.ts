@@ -4,7 +4,7 @@
  */
 import type { ChatBranch, ChatPullRequest, PushJob, PushProblem, Run } from '@ycs/protocol';
 import { PushChatRequest, ReportPushRequest } from '@ycs/protocol';
-import { type Ctx, assertActor, conflict, iso, notFound } from '@ycs/storage';
+import { type Ctx, assertActor, conflict, iso, notFound, projectScope } from '@ycs/storage';
 import { ownChat } from './chats';
 import { getRunRecord } from './runs';
 
@@ -99,11 +99,17 @@ export function markForPush(ctx: Ctx, run: Run): void {
   );
 }
 
-/** What this agent's worker is to push next, if anything. */
+/**
+ * What this agent's worker is to push next, if anything. Only in projects its credential covers: one
+ * for another project could not get a token, and would use up the tries.
+ */
 export function nextPush(ctx: Ctx, agentId: string): PushJob | null {
+  const scope = projectScope(ctx.db);
   const waiting = ctx.db.all<PushRow>(
-    "SELECT * FROM run_pushes WHERE agent_id = ? AND state = 'waiting' ORDER BY rowid",
+    `SELECT * FROM run_pushes WHERE agent_id = ? AND state = 'waiting'
+       AND run_id IN (SELECT id FROM runs WHERE ${scope.sql}) ORDER BY rowid`,
     agentId,
+    ...scope.params,
   );
   if (!waiting.length) return null;
   const before = new Date(ctx.now().getTime() - AGAIN_MS).toISOString();

@@ -57,7 +57,7 @@ import {
 } from './autonomy';
 import { activeClaimForTask, activeClaims } from './claims';
 import { recordedStamp } from './freshness';
-import { objectiveAllowsRun } from './objectives';
+import { objectiveAllowsReview, objectiveAllowsRun, objectiveTaskOf } from './objectives';
 import { READY_MS, workerSeen } from './presence';
 import { cleanSteps, dropLive, keepLive, liveOf } from './live';
 import { getTaskRecord } from './tasks';
@@ -334,12 +334,18 @@ function policy(ctx: Ctx, agentId: string): RunPolicy | null {
 const isOwner = (r: Pick<Run, 'ownerId'>, as: { kind: string; id: string }) =>
   as.kind === 'human' && as.id === r.ownerId;
 
-/** `chat` comes from the server's own chat service, never from a request. */
+/** What a chat, or a question to the AI behind one, adds to its run. It is stored with the run. */
+type FromChat = Pick<Run, 'model' | 'effort' | 'followUp'> &
+  ({ chatId: string } | Pick<Run, 'question' | 'workspace'>);
+
+/**
+ * `source` is set by the server's own code only, never from a request: the chat that asked, or
+ * `platform` for a next step the server itself decided on (an objective, the review loop).
+ */
 export function createRun(
   ctx: Ctx,
   input: unknown,
-  chat?: Pick<Run, 'model' | 'effort' | 'followUp'> &
-    ({ chatId: string } | Pick<Run, 'question' | 'workspace'>),
+  source: { chat?: FromChat; platform?: true } = {},
 ): Run {
   const req = CreateRunRequest.parse(input);
   return ctx.db.tx(() => {
@@ -418,6 +424,19 @@ export function createRun(
       !held &&
       (mode === 'implement' || mode === 'review') &&
       autonomyApproves(ctx, task.projectId, agent.id, mode, req.workspace, req.as);
+    // An objective starts the runs of its tasks itself: in order, within its limits and each task's
+    // scope. A standing permission is no way around that; agents may only ask for another review of
+    // work it started. Refused, not left waiting: an open run counts as work in progress and would
+    // hold the objective up.
+    if (
+      !byOwner &&
+      !source.platform &&
+      objectiveTaskOf(ctx, task.id) &&
+      !(mode === 'review' && byAutonomy && objectiveAllowsReview(ctx, task.id))
+    )
+      throw forbidden(
+        'this task belongs to an objective, which starts its runs itself; only the owner of the managed agent can start another',
+      );
     const standing = policy(ctx, agent.id);
     const approved =
       byOwner ||
@@ -438,7 +457,7 @@ export function createRun(
       ...(req.messageId ? { messageId: req.messageId } : {}),
       ...(mode !== 'task' ? { mode } : {}),
       ...(workspace ? { workspace } : {}),
-      ...chat,
+      ...source.chat,
       status: approved ? 'queued' : 'awaiting_approval',
       attempts: 0,
       maxAttempts: req.maxAttempts,
@@ -525,15 +544,20 @@ export function requestRunForDelegation(ctx: Ctx, m: Message): Run | null {
 
 /**
  * (1.10.0) An automatic handoff to a managed agent requests a run on behalf of the agent that ran
- * out: nobody reads a managed agent's inbox. Same rules as a delegation.
+ * out: nobody reads a managed agent's inbox. Same rules as a delegation, so a receiver with an
+ * autonomy policy works in that policy's repository.
  */
 export function requestRunForHandoff(ctx: Ctx, h: Handoff): Run | null {
   if (h.to?.kind !== 'agent' || !agentRecord(ctx, h.to.id).capabilities.includes(MANAGED_RUNS))
     return null;
+  const autonomy = getAutonomyPolicy(ctx, h.to.id);
   return createRun(ctx, {
     as: h.from,
     taskId: h.taskId,
     agent: h.to,
+    ...(autonomy?.enabled && autonomy.projectId === h.projectId
+      ? { mode: 'implement' as const, workspace: policyWorkspace(autonomy) }
+      : {}),
     idempotencyKey: `handoff:${h.id}`,
     via: 'handoff',
   });
@@ -569,7 +593,11 @@ function reviewInstructions(review: ReviewRequest): string {
  * A review request naming a commit, addressed to a managed reviewer, requests a review run (the
  * reviewer's owner approves it like any repository access).
  */
-export function requestRunForReview(ctx: Ctx, review: ReviewRequest): Run | null {
+export function requestRunForReview(
+  ctx: Ctx,
+  review: ReviewRequest,
+  source: { platform?: true } = {},
+): Run | null {
   if (review.reviewer.kind !== 'agent' || !review.taskId || !review.commit || !review.repositoryId)
     return null;
   if (review.requestedBy.kind === 'system') return null;
@@ -579,16 +607,20 @@ export function requestRunForReview(ctx: Ctx, review: ReviewRequest): Run | null
     ctx.db.get('SELECT doc FROM repositories WHERE id = ?', review.repositoryId),
   );
   if (!repo) return null;
-  return createRun(ctx, {
-    as: review.requestedBy,
-    taskId: review.taskId,
-    agent: { kind: 'agent', id: agent.id },
-    mode: 'review',
-    workspace: { repository: repo.name, commit: review.commit, reviewRequestId: review.id },
-    instructions: reviewInstructions(review),
-    idempotencyKey: `review:${review.id}`,
-    via: 'review_request',
-  });
+  return createRun(
+    ctx,
+    {
+      as: review.requestedBy,
+      taskId: review.taskId,
+      agent: { kind: 'agent', id: agent.id },
+      mode: 'review',
+      workspace: { repository: repo.name, commit: review.commit, reviewRequestId: review.id },
+      instructions: reviewInstructions(review),
+      idempotencyKey: `review:${review.id}`,
+      via: 'review_request',
+    },
+    source,
+  );
 }
 
 export function approveRun(ctx: Ctx, id: string, input: unknown): Run {
@@ -1062,11 +1094,12 @@ export function revokeTaskRuns(ctx: Ctx, taskId: string, agentId: string, note: 
 }
 
 /** (1.9.0) Open runs of a task. */
-export const openRunCount = (ctx: Ctx, taskId: string) =>
+export const openRunCount = (ctx: Ctx, taskId: string, mode?: Run['mode']) =>
   (
     ctx.db.get(
-      `SELECT COUNT(*) AS n FROM runs WHERE task_id = ? AND status IN (${OPEN.map(() => '?').join(', ')})`,
+      `SELECT COUNT(*) AS n FROM runs WHERE task_id = ? AND status IN (${OPEN.map(() => '?').join(', ')})${mode ? " AND json_extract(doc, '$.mode') = ?" : ''}`,
       taskId,
       ...OPEN,
+      ...(mode ? [mode] : []),
     ) as { n: number }
   ).n;

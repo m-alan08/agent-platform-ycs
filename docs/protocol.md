@@ -138,6 +138,53 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### Unreleased (additive: `Objective.awaitingOwner`)
+
+- **An objective waits for its owner** instead of ending with "no task can continue" while only they
+  can take a task further. The new optional field `Objective.awaitingOwner` lists these tasks: the
+  code changed after the review, the task cannot start on the work it depends on, or only the owner's
+  approval is missing because the tests are not known to pass on every reviewed commit. The owner is
+  told once about each, and again when a run of it ends without settling it. The deadline still
+  stops the objective, and names what it waited for.
+- **Automatic handoff and managed runs in a repository.** A task whose `implement` run is open stays with
+  its agent at a limit, and the run resumes when the limit resets; without a known reset time its owner is
+  told to resume it. A loop that stopped for its owner stays too, and so does every task of an objective,
+  also after the objective ended (only those of a planning or running one used to stay). Work under an
+  autonomy policy never goes to that policy's reviewer, nor to a managed agent without a policy in the project; a managed receiver that
+  has one gets an `implement` run request, not a `task` run. These rules look at every agent the task was
+  handed to or from before. Chats are not affected: they save their changes and move on.
+- **An objective alone starts the runs of its tasks.** An agent covered by an autonomy or run policy could
+  request them too, also with a `delegation` message, and so start a task before the one it depends on was
+  reviewed, exceed `maxConcurrentRuns`, or use the whole policy scope instead of the task's. `POST /runs`
+  now answers 403 for such a task, and a delegation is only a message. The owner of the managed agent can
+  still start any run. An agent can still ask the policy's reviewer for another review of a task that ran,
+  while fewer than `maxConcurrentRuns` other tasks are in progress.
+- **The work of an objective or a chat is its person's**, and so is an answer to a teammate's question:
+  that of whoever allowed it. Anybody with access to the project could change, cancel, reassign or approve
+  its tasks. For such a task these now answer 403 to everybody but that person: changing its text, criteria, dependencies or priority, cancelling, assigning, transferring and
+  approving it. Its assignee still reports its state, but does not change what it says or hand it to somebody
+  else; the platform's own handoff at a usage limit does. A commit, a handoff or a review request for it takes
+  the person, one of their AIs or its assignee; `POST /events` rejects a `commit_created` or `files_changed`
+  event from anybody else. Anybody can still be asked for a review, but only the approval of that person or of
+  the policy's reviewer lets work go on. Approvals by others that are already recorded no longer count.
+  Ordinary tasks are not affected.
+- **A fix round waits for a free slot** when other tasks take up `maxConcurrentRuns`, and starts by itself when
+  one is free. A late verdict used to start one more run.
+- **Messages between AIs take at most a quarter of a chat's prompt.** Longer ones are shortened; they could
+  displace what the person wrote.
+- **Nothing a teammate or their AI writes can pass for the person in a chat.** Their messages, summaries and
+  names were put into the prompt as they were, so a line in them could read "Person: ...". Their further
+  lines are now indented, entries of AIs are marked, and the AI is told how to tell them apart.
+- **A usage report on a shared server moves tasks only where its caller has access.** A credential for one
+  project used to move and warn about the agent's tasks in its person's other projects too. The limit still
+  counts for the agent everywhere; a report from the other project, or by the person, moves the rest.
+- **A worker that asks for work, or finds none,** only moves chats, takes chats and gets pushes of projects that
+  its credential covers.
+- **A window whose `resetsAt` has passed** is left out of a usage report, and so is a refusal that came with
+  it. Nothing is recorded when none is left. The other windows count.
+- **After a handoff with a recipient,** neither of the two agents is an independent reviewer of the task once
+  it has recorded a commit in it, also for the other's later commits.
+
 ### 1.16.0 (additive: limits per window, work without waiting)
 
 - `UsageWindow { kind: five_hour | week | other, usedPercent, resetsAt }`. `ReportUsageRequest` takes
