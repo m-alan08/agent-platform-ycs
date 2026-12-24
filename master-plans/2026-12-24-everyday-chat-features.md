@@ -213,7 +213,15 @@ browser ── PUT file ──▶ server (SQLite: files, file_contents)
 
 **As built (phase 5).** U4 holds: tested in the real app server. The plan missed that the app server loads the person's own Codex settings, which `codex exec` can be told to ignore; the worker now switches off what could start something and falls back to `codex exec` when it cannot be sure (`docs/runtime.md`). `needsPicture` is a yes or no, not a description: the click asks the same message again of the AI that draws, which reads the whole chat itself, so the first answer stays as another version.
 
-**Whole check (phase 6).** Every row under Edge Cases has a test, except E47 (a documented limit), and E20, which needs an organization that has turned the web off. In part only: E9 and E23 (what a computer has installed, and where), and E62 (signed out is tested, removed while uploading is not). The tests stand in `tests/chats.test.ts`, `files.test.ts`, `codex-app.test.ts` and `sandbox.test.ts` more often than in the files named there. N4 measured: 30 MB stored in 451 ms, search in 10,000 messages under 200 ms. N8: no model address in our code. U1 to U3 stay open: they need a person's own subscriptions.
+**Whole check (phase 6).** Every row under Edge Cases has a test, except E47 (a documented limit), and E20, which needs an organization that has turned the web off. In part only: E9 and E23 (what a computer has installed, and where), and E62 (signed out is tested, removed while uploading is not). The tests stand in `tests/chats.test.ts`, `files.test.ts`, `codex-app.test.ts` and `sandbox.test.ts` more often than in the files named there. N4 measured: 30 MB stored in 451 ms, search in 10,000 messages under 200 ms. N8: no model address in our code. U1 to U3 were open then: they need a person's own subscriptions.
+
+**First real tries (2026-12-24, the founder's Mac).** Claude Code 2.1.357 on a Pro plan and Codex 0.180.0-alpha from the ChatGPT app, on a Plus plan.
+
+- U1, Claude: read a PDF, made a CSV with the right total, used the web, ran code. 12 seconds.
+- U3: the lock tests pass on the Mac with both real apps against a stand-in server: no reading of the home folder or other chats, no connection. U4 holds there as well.
+- Codex had used 98% of its week, over our 95%. Claude took over the message by itself.
+- Open: an answer (U1) and a picture (U2) from Codex on a real plan.
+- Found and fixed: Codex inside the ChatGPT app was not found; an idle worker looked for work only once a minute, so chats started up to a minute late.
 
 **Protocol 1.15.0, additive**
 

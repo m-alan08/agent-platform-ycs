@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { Run, Task } from '../packages/protocol/src';
 import { bootstrap, ref, startServer } from '../packages/backend/test/helpers';
 import { YcsApiError, YcsClient } from '../packages/client/src';
-import { SimulatedExecutor, runWorker } from '../packages/client/src/runtime';
+import { SimulatedExecutor, type WorkerOptions, runWorker } from '../packages/client/src/runtime';
 
 let s: Awaited<ReturnType<typeof startServer>> | undefined;
 let dir = '';
@@ -47,6 +47,15 @@ async function setup(n: number, spoil: (path: string, body: string) => Response 
       spoil(new URL(String(url)).pathname, String(init?.body ?? '')) ?? fetch(url, init),
   });
   const log: string[] = [];
+  const idle = (over: Partial<WorkerOptions>) =>
+    runWorker({
+      client,
+      agentId: who.claude.id,
+      workerId: 'w',
+      executor: new SimulatedExecutor(),
+      workRoot: dir,
+      ...over,
+    });
   const work = () =>
     runWorker({
       client,
@@ -61,7 +70,7 @@ async function setup(n: number, spoil: (path: string, body: string) => Response 
       log: (l) => log.push(l),
     });
   const status = async (r: Run) => (await s!.call<Run>('GET', `/runs/${r.id}`)).data.status;
-  return { runs, work, status, log };
+  return { runs, idle, work, status, log };
 }
 const broken = (status: number, code: string) =>
   new Response(JSON.stringify({ error: { code, message: 'something went wrong' } }), { status });
@@ -73,6 +82,16 @@ describe('an unattended worker', () => {
       path.endsWith('/runs/claim') && left-- > 0 ? broken(500, 'internal_error') : undefined,
     );
     expect(await t.work()).toMatchObject({ succeeded: 1 });
+  });
+
+  it('keeps asking at the same pace, however long there was nothing to do', async () => {
+    let claims = 0;
+    const t = await setup(0, (path) => {
+      if (path.endsWith('/runs/claim')) claims++;
+      return undefined;
+    });
+    await t.idle({ idleMs: 20, idleMaxMs: 60_000, signal: AbortSignal.timeout(1_000) });
+    expect(claims).toBeGreaterThan(8);
   });
 
   it('repeats a result that the backend failed to store', async () => {
