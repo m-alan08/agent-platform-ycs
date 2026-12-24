@@ -171,6 +171,14 @@ function stop(ctx: Ctx, o: Objective, status: 'blocked' | 'cancelled', reason: s
   return next;
 }
 
+const ACTIVE: Objective['status'][] = ['planning', 'running', 'ready_for_approval'];
+
+/** The objective this task belongs to, when it has ended: nothing more is started for its tasks. */
+export function endedObjectiveOf(ctx: Ctx, taskId: string): Objective | null {
+  const o = objectiveTaskOf(ctx, taskId)?.objective;
+  return o && !ACTIVE.includes(o.status) ? o : null;
+}
+
 /**
  * Called on every claim and heartbeat of a run: may it continue? Runs outside objectives always
  * may. A finished, cancelled or blocked objective, or one past its deadline, stops its runs.
@@ -179,7 +187,7 @@ export function objectiveAllowsRun(ctx: Ctx, taskId: string): boolean {
   const owned = objectiveTaskOf(ctx, taskId);
   if (!owned) return true;
   const o = owned.objective;
-  if (!['planning', 'running', 'ready_for_approval'].includes(o.status)) return false;
+  if (!ACTIVE.includes(o.status)) return false;
   if (iso(ctx) > o.deadline) {
     // (1.9.2) The limit bounds the agents' time, not the owner's: an objective ready for
     // approval stays so, and only its (unexpected) runs are refused.

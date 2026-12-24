@@ -7,6 +7,7 @@ import { type LoopWorld, loopWorld, sha } from './loop-world';
 
 let w: LoopWorld;
 afterEach(() => w?.close());
+const HOUR = 3_600_000;
 
 describe('whose AIs an objective uses', () => {
   it('a plan cannot give work to the AI of another person, whose policy came later', async () => {
@@ -46,5 +47,40 @@ describe('whose AIs an objective uses', () => {
     await w.plan(o.run, [w.planned('a'), w.planned('b', { assignee: w.rev.ref.id })]);
     expect((await o.detail()).objective.status).toBe('running');
     expect(await w.open()).toEqual(['Task a:implement:queued', 'Task b:implement:queued']);
+  });
+});
+
+describe('the run of a lost worker', () => {
+  it('goes on when a cancelled task’s worker comes back after it was lost', async () => {
+    w = await loopWorld();
+    const o = await w.objective({ maxConcurrentRuns: 1 });
+    await w.claim(w.impl, 60);
+    await w.alan.call('PATCH', `/tasks/${o.a}`, { as: w.alan.ref, state: 'cancelled' });
+    // The worker is still there, so it is asked to stop and `a` keeps the slot.
+    expect(await w.open()).toEqual(['Task a:implement:running']);
+    w.later(HOUR);
+    await w.claim(w.impl);
+    expect(await w.open()).toEqual([expect.stringMatching(/^Task b:implement:/)]);
+  });
+
+  it('goes on at once when that worker was lost before the task was cancelled', async () => {
+    w = await loopWorld();
+    const o = await w.objective({ maxConcurrentRuns: 1 });
+    await w.claim(w.impl, 60);
+    w.later(HOUR);
+    await w.alan.call('PATCH', `/tasks/${o.a}`, { as: w.alan.ref, state: 'cancelled' });
+    expect(await w.open()).toEqual(['Task b:implement:queued']);
+  });
+
+  it('ends that run together with the objective it belongs to', async () => {
+    w = await loopWorld();
+    const o = await w.objective({ maxConcurrentRuns: 1 });
+    const run = (await w.claim(w.impl, 60))!;
+    w.later(HOUR);
+    await w.alan.call('POST', `/objectives/${o.id}/cancel`, { as: w.alan.ref });
+    expect(await w.open()).toEqual([]);
+    // Like after any lost lease: what the worker brings afterwards is refused.
+    const late = await w.complete(w.impl, run, w.made('src/a.js', sha('a'), run.id));
+    expect(late.status).toBe(409);
   });
 });

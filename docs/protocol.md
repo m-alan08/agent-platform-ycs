@@ -191,6 +191,9 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - **An objective gives work only to the AIs of its owner.** Another member who set an autonomy policy after the
   objective was created could be given its tasks by the plan; their worker ran them, recorded as approved by
   them.
+- **A lost worker holds nothing up.** Cancelling a task or an objective ends a run whose lease has lapsed at
+  once, as cancelling the run itself did; it stayed `running` and kept its slot. An objective goes on when the
+  worker of a cancelled task comes back and its run ends.
 - **A window whose `resetsAt` has passed** is left out of a usage report, and so is a refusal that came with
   it. Nothing is recorded when none is left. The other windows count.
 - **After a handoff with a recipient,** neither of the two agents is an independent reviewer of the task once

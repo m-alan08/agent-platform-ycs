@@ -58,7 +58,12 @@ import {
 } from './autonomy';
 import { activeClaimForTask, activeClaims } from './claims';
 import { recordedStamp } from './freshness';
-import { objectiveAllowsReview, objectiveAllowsRun, objectiveTaskOf } from './objectives';
+import {
+  endedObjectiveOf,
+  objectiveAllowsReview,
+  objectiveAllowsRun,
+  objectiveTaskOf,
+} from './objectives';
 import { READY_MS, workerSeen } from './presence';
 import { cleanSteps, dropLive, keepLive, liveOf } from './live';
 import { getTaskRecord } from './tasks';
@@ -667,6 +672,15 @@ export function approveRun(ctx: Ctx, id: string, input: unknown): Run {
   });
 }
 
+/**
+ * Is a worker there to stop this run? A running attempt stops cooperatively: the worker sees the
+ * request at its next heartbeat. Once its lease has lapsed nobody may be there to see it, and the run
+ * would stay open (and keep new runs of the task away) until a worker returns: it ends at once. A
+ * worker that does return is refused, like after any lost lease.
+ */
+const leased = (ctx: Ctx, r: Run): boolean =>
+  r.status === 'running' && !!r.lease && r.lease.expiresAt >= iso(ctx);
+
 export function cancelRun(ctx: Ctx, id: string, input: unknown): Run {
   const req = RunActionRequest.parse(input);
   return ctx.db.tx(() => {
@@ -676,11 +690,7 @@ export function cancelRun(ctx: Ctx, id: string, input: unknown): Run {
       isOwner(r, req.as) || sameActor(r.requestedBy, req.as) || sameActor(r.agent, req.as);
     if (!allowed) throw forbidden('only the owner, the requester or the agent can cancel a run');
     if (TERMINAL.includes(r.status)) throw invalid(`run is already ${r.status}`);
-    // A running attempt stops cooperatively: the worker sees the request at its next heartbeat.
-    // Once its lease has lapsed nobody may be there to see it, and the run would stay open (and keep
-    // new runs of the task away) until a worker returns: it ends now. A worker that does return is
-    // refused, like after any lost lease.
-    const live = r.status === 'running' && !!r.lease && r.lease.expiresAt >= iso(ctx);
+    const live = leased(ctx, r);
     // Who asked, and when, is recorded at once: the worker may still report something else.
     const at = decisionStamp(ctx, r);
     const again = r.history.some((h) => h.note?.startsWith(CANCEL_REQUESTED));
@@ -811,6 +821,8 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
         const done = move(ctx, r, 'cancelled', stopped, 'system:system');
         delete done.lease;
         save(ctx, done);
+        // Of a cancelled task: it kept a slot of its objective until now.
+        if (!endedObjectiveOf(ctx, r.taskId)) ended.push(done.id);
         continue;
       }
       // Paused with a cancellation pending (stored before that ended the run at once).
@@ -1078,11 +1090,13 @@ export function stopRunsForTasks(ctx: Ctx, taskIds: readonly string[], note: str
       ),
     );
     for (const r of open) {
-      const next =
-        r.status === 'running'
-          ? { ...r, cancelRequested: true, updatedAt: iso(ctx) }
-          : move(ctx, r, 'cancelled', note, 'system:system');
-      save(ctx, next);
+      if (leased(ctx, r)) save(ctx, { ...r, cancelRequested: true, updatedAt: iso(ctx) });
+      else {
+        const next = move(ctx, r, 'cancelled', note, 'system:system');
+        delete next.lease;
+        delete next.cancelRequested;
+        save(ctx, next);
+      }
       n++;
     }
   }
