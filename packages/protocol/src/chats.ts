@@ -336,15 +336,24 @@ export type PushChatRequest = z.input<typeof PushChatRequest>;
 export const OpenPullRequestRequest = z.object({ as: ActorRef });
 export type OpenPullRequestRequest = z.input<typeof OpenPullRequestRequest>;
 
+export const ChatPerson = z.object({ id: DeveloperId, name: z.string() });
+export type ChatPerson = z.infer<typeof ChatPerson>;
+/** How many chats of one person come at a time. */
+export const CHATS_PAGE = 50;
+
 export const CHAT_ROUTES = {
   update: 'PATCH /chats/:chatId',
   remove: 'DELETE /chats/:chatId?as=',
-  search: 'GET /chats/search?q=',
+  /** `owner`: only that person's, for the founder and for oneself. */
+  search: 'GET /chats/search?q=&owner=',
   deleted: 'GET /chats/deleted',
   deletedChat: 'GET /chats/deleted/:id',
   deletedThinking: 'GET /chats/deleted/:id/thinking/:runId',
   erase: 'DELETE /chats/deleted/:id?as=',
-  list: 'GET /chats',
+  /** With `owner`, 50 at a time: `before` is `<updatedAt>,<id>` of the last one. */
+  list: 'GET /chats?owner=&before=',
+  /** Whose chats the founder can choose from. For others: not found. */
+  people: 'GET /chats/people',
   options: 'GET /chats/options?as=',
   /** (1.15.0) `version`: any message; the newest version that contains it is shown. */
   get: 'GET /chats/:chatId?version=',

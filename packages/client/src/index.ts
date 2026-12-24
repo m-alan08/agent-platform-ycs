@@ -16,6 +16,7 @@ import type {
   ReportLiveRequest,
   ReportModelsRequest,
   ChatListItem,
+  ChatPerson,
   ChatOptions,
   SendToChatRequest,
   StartChatRequest,
@@ -339,7 +340,13 @@ export class YcsClient {
     this.request<Developer>('POST', '/developers', body);
 
   // chats (1.12.0)
-  listChats = () => this.request<ChatListItem[]>('GET', '/chats');
+  /** `owner`: one person's, 50 at a time; `before`: the last one shown. */
+  listChats = (o: { owner?: string; before?: Pick<ChatListItem, 'id' | 'updatedAt'> } = {}) =>
+    this.request<ChatListItem[]>(
+      'GET',
+      `/chats${qs({ owner: o.owner, before: o.before && `${o.before.updatedAt},${o.before.id}` })}`,
+    );
+  chatPeople = () => this.request<ChatPerson[]>('GET', '/chats/people');
   /** `version` (1.15.0): any message of the version to show. Absent: the newest. */
   getChat = (chatId: string, version?: string) =>
     this.request<ChatDetail>('GET', `/chats/${enc(chatId)}${qs({ version })}`);
@@ -347,7 +354,8 @@ export class YcsClient {
     this.request<ChatListItem>('PATCH', `/chats/${enc(chatId)}`, body);
   deleteChat = (chatId: string, as: string) =>
     this.request<{ ok: true }>('DELETE', `/chats/${enc(chatId)}${qs({ as })}`);
-  searchChats = (q: string) => this.request<ChatHit[]>('GET', `/chats/search${qs({ q })}`);
+  searchChats = (q: string, owner?: string) =>
+    this.request<ChatHit[]>('GET', `/chats/search${qs({ q, owner })}`);
   // For the founder, until they are erased.
   deletedChats = () => this.request<DeletedChat[]>('GET', '/chats/deleted');
   deletedChat = (chatId: string, version?: string) =>

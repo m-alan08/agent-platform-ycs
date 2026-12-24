@@ -621,4 +621,6 @@ export const MIGRATIONS: string[] = [
   CREATE INDEX agent_questions_task ON agent_questions (task_id);
   ALTER TABLE person_settings ADD COLUMN questions_on INTEGER NOT NULL DEFAULT 1;
   `,
+  // One person's chats, newest first, for the founder.
+  'CREATE INDEX chats_owner ON chats (owner_id, updated_at, id);',
 ];

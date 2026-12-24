@@ -162,6 +162,7 @@ import {
   addMadeFile,
   filesForRun,
   getChat,
+  chatPeople,
   listChats,
   sendToChat,
   startChat,
@@ -731,9 +732,12 @@ export function createApp(opts: AppOptions) {
     return { kind: 'human' as const, id };
   };
   // --- chats (1.12.0): the main screen; one task with runs underneath
-  route('GET', '/chats', () => listChats(ctx));
+  route('GET', '/chats', ({ query }) =>
+    listChats(ctx, { owner: query.owner, before: query.before }),
+  );
+  route('GET', '/chats/people', () => chatPeople(ctx));
   route('GET', '/chats/options', ({ query }) => chatOptions(ctx, query.as));
-  route('GET', '/chats/search', ({ query }) => searchChats(ctx, query.q));
+  route('GET', '/chats/search', ({ query }) => searchChats(ctx, query.q, query.owner));
   // Not `:chatId`: that one must be a chat that still exists.
   route('GET', '/chats/deleted', () => listDeletedChats(ctx));
   route('GET', '/chats/deleted/:id', ({ params, query }) =>
