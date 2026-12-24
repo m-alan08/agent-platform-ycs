@@ -142,8 +142,9 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 - **An objective waits for its owner** instead of ending with "no task can continue" while only they
   can take a task further. The new optional field `Objective.awaitingOwner` lists these tasks: the
-  code changed after the review, the task cannot start on the work it depends on, or only the owner's
-  approval is missing because the tests are not known to pass on every reviewed commit. The owner is
+  code changed after the review, the task cannot start on the work it depends on, the owner gave it to
+  another agent before it began, or only their approval is missing because the tests are not known to pass
+  on every reviewed commit. The owner is
   told once about each, and again when a run of it ends without settling it. The deadline still
   stops the objective, and names what it waited for.
 - **Automatic handoff and managed runs in a repository.** A task whose `implement` run is open stays with
@@ -180,6 +181,13 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   counts for the agent everywhere; a report from the other project, or by the person, moves the rest.
 - **A worker that asks for work, or finds none,** only moves chats, takes chats and gets pushes of projects that
   its credential covers.
+- **The key of a run request belongs to whoever sends it.** `CreateRunRequest.idempotencyKey` used to share one
+  name space with the server's own steps, and those keys can be guessed: any member could use the key of an
+  objective's next run first, and that run never started. `Run.idempotencyKey` now begins with the requester
+  (`human:<id>/` or `agent:<id>/`) for a run asked for with `POST /runs`. The same key from the same requester
+  still gives the same run.
+- **The answer to a question is only the run that was started for it.** Another run that somebody requested for
+  the same task ended the question when it was cancelled.
 - **A window whose `resetsAt` has passed** is left out of a usage report, and so is a refusal that came with
   it. Nothing is recorded when none is left. The other windows count.
 - **After a handoff with a recipient,** neither of the two agents is an independent reviewer of the task once

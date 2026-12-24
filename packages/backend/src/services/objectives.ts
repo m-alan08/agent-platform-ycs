@@ -503,6 +503,9 @@ export function advanceObjective(ctx: Ctx, id: string, ended?: string): Objectiv
         if (openRunCount(ctx, dep.id) || !ownerApproved(ctx, dep)) continue;
         wait = `you approved the current commit of ${dep.title}, but no review covers it`;
       } else if (dep) wait = dependencyProblem(ctx, o, dep.id);
+      // Its owner gave it to somebody else, who does not work under the policy it was planned for.
+      if (!wait && !sameActor(t.assignee, e.assignee))
+        wait = 'it is no longer assigned to the agent of the plan; assign it back, and it starts';
       if (wait) {
         waiting.push({ id: e.taskId, line: `- ${t.title} (\`${e.taskId}\`): ${wait}` });
         continue;

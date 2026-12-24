@@ -94,9 +94,14 @@ const recordOf = (ctx: Ctx, id: string): Question => {
   return q;
 };
 
+/** Its answer's newest run. Anybody in the project can ask for another run of the same task. */
 const runOf = (ctx: Ctx, q: Question) =>
   doc<Run>(
-    ctx.db.get('SELECT doc FROM runs WHERE task_id = ? ORDER BY rowid DESC LIMIT 1', q.taskId),
+    ctx.db.get(
+      `SELECT doc FROM runs WHERE task_id = ? AND json_extract(doc, '$.question.id') = ?
+       ORDER BY rowid DESC LIMIT 1`,
+      ...[q.taskId, q.id],
+    ),
   );
 
 // --- asking

@@ -173,12 +173,14 @@ describe('a worker that asks for work with a credential for one project', () => 
       ...{ errorKind: 'usage_limit', message: 'usage limit reached' },
     });
     expect(await w.assignee(c.taskId)).toBe(w.core.ref.id); // nobody else could answer it
-    const before = w.traces(w.inLab);
+    // The same AI has a task and a chat in the other project, where the third one works too.
+    const other = [w.inLab, (await chat(w, 'lab')).taskId];
+    const before = other.map(w.traces);
     const t = await third(w);
     expect((await t.fromCore())?.chatId).toBe(c.id);
     expect(await w.assignee(c.taskId)).toBe(t.ref.id);
-    expect(await w.assignee(w.inLab)).toBe(w.core.ref.id);
-    expect(w.traces(w.inLab)).toEqual(before);
+    for (const id of other) expect(await w.assignee(id)).toBe(w.core.ref.id);
+    expect(other.map(w.traces)).toEqual(before);
   });
 
   it('takes over chats only: other work waits for a report', async () => {

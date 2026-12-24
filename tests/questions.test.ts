@@ -441,6 +441,22 @@ describe('deciding', () => {
     expect(await x.waiting()).toHaveLength(1);
   });
 
+  it('a run that somebody else asks for is not the answer, nor does its end end the question', async () => {
+    const x = await setup();
+    const { id, question } = await x.asking();
+    await x.allow(question.id);
+    const [run] = await x.questionRuns();
+    const other = await x.client.createRun({
+      ...{ as: x.adam, taskId: run!.taskId, agent: { kind: 'agent', id: x.maya.id } },
+      instructions: 'Something else',
+    });
+    await x.client.cancelRun(other.id, { as: x.adam });
+    x.settle();
+    expect(last(questionsIn(await x.chat(id))).state).toBe('allowed');
+    await x.answer(x.maya.id, { ok: { reply: 'It is 81.' } });
+    expect(repliesIn(await x.chat(id))).toMatchObject([{ text: 'It is 81.' }]);
+  });
+
   it('its work belongs to that person: nobody else changes, ends, takes or approves it', async () => {
     const x = await setup();
     const { id, question } = await x.asking();

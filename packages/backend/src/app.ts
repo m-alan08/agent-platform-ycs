@@ -26,12 +26,12 @@ import {
   cancelRun,
   claimRun,
   completeRun,
-  createRun,
   getRunRecord,
   getRun,
   heartbeatRun,
   reportLive,
   listRuns,
+  requestRun,
   requestRunForDelegation,
   requestRunForHandoff,
   requestRunForReview,
@@ -862,7 +862,7 @@ export function createApp(opts: AppOptions) {
       runsAllowed();
       if ((body as { mode?: unknown } | null)?.mode === 'plan')
         throw new AppError('forbidden', 'plan runs are created by objectives only', 403);
-      return createRun(ctx, body);
+      return requestRun(ctx, body);
     },
     201,
   );

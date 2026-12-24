@@ -316,6 +316,27 @@ describe('ending or moving a task of an objective', () => {
     expect((await w.alan.call('POST', `/tasks/${o.b}/transfer`, back)).status).toBe(200);
     expect((await w.task(o.b)).task.assignee).toEqual(w.impl.ref);
   });
+
+  it('one that the owner gave away before it began waits for them, who is told; given back, it starts', async () => {
+    const w = await world();
+    const o = await objective(w, 1, true);
+    const assign = async (assignee: Ref) =>
+      expect(
+        (await w.alan.call('POST', `/tasks/${o.b}/assign`, { as: w.alan.ref, assignee })).status,
+      ).toBe(200);
+    await assign(w.rev.ref);
+    await implement(w, 'src/a.js', sha('a'));
+    await verdict(w, 'approve');
+    expect(await o.get()).toMatchObject({ status: 'running', awaitingOwner: [o.b] });
+    const told = w.db
+      .all<{ doc: string }>('SELECT doc FROM messages ORDER BY rowid')
+      .map((m) => JSON.parse(m.doc) as Message)
+      .filter((m) => m.to?.id === w.alan.ref.id && m.body.includes('no longer assigned'));
+    expect(told).toHaveLength(1);
+    await assign(w.impl.ref);
+    expect(await open(w, o)).toContain('b:implement');
+    expect((await o.get()).awaitingOwner).toEqual([]);
+  });
 });
 
 describe('recording work on a task of an objective', () => {
@@ -537,6 +558,27 @@ describe('the task under a chat', () => {
     expect(p).toContain('    [Shortened. Earlier messages between AIs left out]');
     expect(p).not.toContain('oldest');
     expect(p.split('\n').filter((l) => l.startsWith('Person:'))).toHaveLength(2);
+  });
+});
+
+describe('a run that another member asks for', () => {
+  it('does not take the place of the next step of an objective by using its key', async () => {
+    const w = await world();
+    const o = await objective(w, 1, true);
+    const own = await w.maya.call('POST', '/tasks', {
+      ...{ project: 'core', as: w.maya.ref, title: 'Hers', assignee: w.mbot.ref },
+    });
+    const key = `objective:${o.id}:${o.b}`;
+    const ask = () =>
+      w.maya.call('POST', '/runs', {
+        ...{ as: w.maya.ref, taskId: own.data.id, agent: w.mbot.ref, idempotencyKey: key },
+      });
+    const [first, again] = [await ask(), await ask()];
+    expect(first.status).toBe(201);
+    expect(again.data.id).toBe(first.data.id); // it still names her own run
+    await implement(w, 'src/a.js', sha('a'));
+    await verdict(w, 'approve');
+    expect(await open(w, o)).toContain('b:implement');
   });
 });
 

@@ -2,6 +2,7 @@
  * Managed runs (protocol 1.5.0): durable, leased, fenced executions of a task by a managed agent.
  * See docs/runtime.md. SQLite serialises writers, so a claim inside one transaction is atomic.
  */
+import { createHash } from 'node:crypto';
 import { canWake } from '../computers/known';
 import { hasFiles, keepAbilities } from './files';
 import { takeMemories } from './person-memory';
@@ -337,6 +338,25 @@ const isOwner = (r: Pick<Run, 'ownerId'>, as: { kind: string; id: string }) =>
 /** What a chat, or a question to the AI behind one, adds to its run. It is stored with the run. */
 type FromChat = Pick<Run, 'model' | 'effort' | 'followUp'> &
   ({ chatId: string } | Pick<Run, 'question' | 'workspace'>);
+
+/**
+ * A run that somebody asks for over the API. Their key names their own requests only: the keys of the
+ * server's steps can be guessed from ids that every member of the project sees, and whoever used one
+ * first would keep that step from ever starting. A run the server already requested in their name,
+ * like that of their delegation, is still the same one.
+ */
+export function requestRun(ctx: Ctx, input: unknown): Run {
+  const { idempotencyKey: key, ...req } = CreateRunRequest.parse(input);
+  if (!key) return createRun(ctx, req);
+  return ctx.db.tx(() => {
+    const made = doc<Run>(ctx.db.get('SELECT doc FROM runs WHERE idempotency_key = ?', key));
+    if (made && sameActor(made.requestedBy, req.as))
+      return createRun(ctx, { ...req, idempotencyKey: key });
+    const own = `${actorKey(req.as)}/${key}`;
+    const short = () => `${actorKey(req.as)}/${createHash('sha256').update(key).digest('hex')}`;
+    return createRun(ctx, { ...req, idempotencyKey: own.length > 200 ? short() : own });
+  });
+}
 
 /**
  * `source` is set by the server's own code only, never from a request: the chat that asked, or

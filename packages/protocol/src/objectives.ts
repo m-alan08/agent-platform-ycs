@@ -90,8 +90,9 @@ export const Objective = z.object({
   reportedReviewed: ListOf(TaskId, 20).optional(),
   /**
    * Tasks that only the person can take further, each reported to them: the code changed after the
-   * review, the task cannot start on the work it depends on, a run of it settled nothing, or only
-   * their approval is missing. The objective waits until its deadline.
+   * review, the task cannot start on the work it depends on or was given to another agent before it
+   * began, a run of it settled nothing, or only their approval is missing. The objective waits until
+   * its deadline.
    */
   awaitingOwner: ListOf(TaskId, 20).optional(),
   deadline: Timestamp,
