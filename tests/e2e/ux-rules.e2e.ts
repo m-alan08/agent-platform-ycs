@@ -137,6 +137,17 @@ try {
   await repo.press('Tab');
   check((await repo.inputValue()) === 'acme/web-shop', 'tidying: a GitHub address is owner/name');
 
+  // A space between two words is pointed out, never closed up into one host.
+  await page.goto(base + '/settings', { waitUntil: 'domcontentloaded' });
+  await page.locator('main summary', { hasText: 'More' }).click({ timeout: 30000 });
+  const server = page.getByLabel('Server URL');
+  if (!(await server.isVisible()))
+    await page.getByRole('button', { name: 'Change: Server' }).click();
+  await server.fill('ycs example.com');
+  await server.press('Tab');
+  await page.getByText('Remove the space').waitFor({ timeout: 5000 });
+  check((await server.inputValue()) === 'ycs example.com', 'tidying: two words are not one host');
+
   // Two presses make one.
   await page.goto(base + '/tasks', { waitUntil: 'domcontentloaded' });
   await page.getByRole('button', { name: 'New task' }).click({ timeout: 30000 });

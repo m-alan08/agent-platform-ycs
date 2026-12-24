@@ -43,7 +43,7 @@ export function Field({
   const right = check && left && !!value && !wrong;
   const note = `${id}-problem`;
   return (
-    <div className={cx('min-w-0', className)}>
+    <div className={cx('w-full min-w-0', className)}>
       <div className="relative">
         {children({
           id,
@@ -61,7 +61,7 @@ export function Field({
         )}
       </div>
       {/* Its room is always there, so that a button below does not move from under the pointer. */}
-      <p id={note} aria-live="polite" className="min-h-4 text-xs text-bad">
+      <p id={note} aria-live="polite" className="-mb-2 min-h-4 text-xs text-bad">
         {wrong}
       </p>
     </div>

@@ -22,6 +22,11 @@ describe('server URL', () => {
     ['127.0.0.1:4317/v1', 'http://127.0.0.1:4317/v1'],
   ])('%s', (typed, tidy) => expect(tidyServerUrl(typed)).toBe(tidy));
 
+  it('does not join two words into a host', () => {
+    expect(tidyServerUrl('ycs example.com')).toContain(' ');
+    expect(serverUrlProblem(tidyServerUrl('ycs example.com'))).toBe('Remove the space');
+  });
+
   it('never changes https to http, nor http to https', () => {
     expect(tidyServerUrl('http://ycs.example.com')).toBe('http://ycs.example.com/v1');
     expect(serverUrlProblem('http://ycs.example.com/v1')).toMatch(/https/);

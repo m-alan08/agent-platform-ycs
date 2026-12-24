@@ -214,7 +214,7 @@ export default function ProjectsPage() {
         }
       />
       <ErrorNote error={projects.error} />
-      <div className="mx-auto max-w-3xl space-y-6 p-6 max-sm:px-4">
+      <div className="mx-auto w-full max-w-3xl space-y-6 p-6 max-sm:px-4">
         {creating && <NewProject onDone={() => setCreating(false)} />}
         {!projects.data && !projects.error && <Skeleton rows={2} />}
         {projects.data?.length === 0 && <Empty title="No projects yet" />}

@@ -5,8 +5,10 @@
 const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i;
 
 export function tidyServerUrl(typed: string): string {
-  let s = typed.replace(/\s+/g, '');
-  if (!s) return '';
+  // Only beside a dot, colon or slash: between two words it could mean either of two hosts.
+  let s = typed.trim().replace(/\s*([:/.])\s*/g, '$1');
+  // Chrome would encode a space into the host and call it an address.
+  if (!s || /\s/.test(s)) return s;
   if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) s = `${LOCAL.test(s) ? 'http' : 'https'}://${s}`;
   let url: URL;
   try {
@@ -22,6 +24,7 @@ export function tidyServerUrl(typed: string): string {
 
 export function serverUrlProblem(value: string): string | null {
   if (!value) return 'Enter the server’s address';
+  if (/\s/.test(value.trim())) return 'Remove the space';
   let url: URL;
   try {
     url = new URL(value);
