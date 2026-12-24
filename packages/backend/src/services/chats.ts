@@ -61,6 +61,8 @@ const TITLE_LENGTH = 60;
 /** What teammates did longer ago than this is not news. */
 const TEAMMATES_MS = 7 * 24 * 3_600_000;
 const TEAMMATES_MAX = 5;
+/** What messages between AIs may take of a prompt: they never displace what the person wrote. */
+const AI_MESSAGES_SHARE = 0.25;
 
 // --- reading
 
@@ -456,24 +458,28 @@ function instructionsOf(
   ]
     .join('\n')
     .slice(0, 7_500);
-  const lines = entries.flatMap((e) =>
-    e.type === 'message'
-      ? [`Person: ${e.text}`]
-      : e.type === 'answer'
-        ? [`[AI] ${oneLine(e.agentName)}: ${quoted(e.text)}`]
-        : e.type === 'agent_message'
-          ? [
-              `[AI message] ${oneLine(`${e.fromName} (${e.fromOwner.name}) to ${e.toName}`)}: ${quoted(e.text)}`,
-            ]
-          : [],
-  );
   const cut = '[Earlier messages left out]';
   const asked = entries.findLastIndex((e) => e.type === 'message');
   const last = entries[asked]?.type === 'message' ? `Person: ${entries[asked].text}` : '';
   let room = MAX_INSTRUCTIONS - head.length - cut.length - last.length - 100;
+  let share = Math.floor(room * AI_MESSAGES_SHARE);
+  // Newest first, as they are kept.
+  const lines = entries.toReversed().flatMap((e) => {
+    if (e.type === 'message') return [`Person: ${e.text}`];
+    if (e.type === 'answer') return [`[AI] ${oneLine(e.agentName)}: ${quoted(e.text)}`];
+    if (e.type !== 'agent_message' || share <= 0) return [];
+    const names = oneLine(`${e.fromName} (${e.fromOwner.name}) to ${e.toName}`);
+    const l = `[AI message] ${names}: ${quoted(e.text)}`;
+    const fits = l.length <= share;
+    const part = fits
+      ? l
+      : `${l.slice(0, share)}\n    [Shortened. Earlier messages between AIs left out]`;
+    share = fits ? share - l.length : 0;
+    return [part];
+  });
   const kept: string[] = [];
   let missing = false;
-  for (const l of lines.reverse()) {
+  for (const l of lines) {
     if (l === last && !kept.includes(l)) {
       kept.unshift(l); // the question itself is never left out
       continue;

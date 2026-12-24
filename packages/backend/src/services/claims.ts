@@ -31,6 +31,7 @@ import {
   iso,
   resolveProject,
 } from '@ycs/storage';
+import { assertWorkOwner } from './ownership';
 import { addHistory, getTaskRecord, saveTask, transition } from './tasks';
 import { revokeTaskRuns } from './runs';
 
@@ -358,6 +359,7 @@ export function transferTask(ctx: Ctx, taskId: string, input: unknown): Task {
       throw forbidden(
         'only the current owner, the task creator or a human can transfer it; ask the owner first (ycs task request)',
       );
+    assertWorkOwner(ctx, task.id, req.as, 'transfer it');
     if (prev && sameActor(prev, req.to)) throw invalid('already owned by that participant');
     if (prev?.kind === 'agent') revokeTaskRuns(ctx, task.id, prev.id, 'task transferred');
     assertNoSecrets({ note: req.note });

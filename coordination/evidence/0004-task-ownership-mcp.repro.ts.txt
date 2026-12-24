@@ -1,0 +1,75 @@
+// Repro for docs/security-and-next-milestones.md, probes P12 and P13. Copy to
+// packages/backend/test/task-ownership-mcp.test.ts at f14b7d8 and run:
+//   corepack pnpm exec vitest run packages/backend/test/task-ownership-mcp.test.ts
+// Seen on 2026-12-24, also with the fix on claude/task-ownership, which leaves ordinary tasks as they
+// are: 1 passed (control P13), 1 failed.
+/** Probe: a connected AI app (OAuth, /mcp) of one member against a task of another member. */
+import { afterEach, expect, it } from 'vitest';
+import type { Task } from '@ycs/protocol';
+import { type World, startWorld } from './connect-world';
+
+let w: World;
+afterEach(async () => {
+  await w?.close();
+});
+const call = async (token: string, name: string, args: object) => {
+  const res = await w.mcp(token, {
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name, arguments: args },
+    }),
+  });
+  const text = await res.text();
+  const json = text.startsWith('{') ? text : /^data: (.*)$/m.exec(text)![1]!;
+  return (JSON.parse(json) as { result: { isError?: boolean; content: Array<{ text: string }> } })
+    .result;
+};
+
+async function setup() {
+  w = await startWorld();
+  const ann = w.person('ann');
+  const bob = w.person('bob');
+  const eve = w.person('eve');
+  const ws = w.org('acme', ann);
+  const other = w.org('other', eve);
+  w.member(ws, bob);
+  const project = await w.project(ws, ann, 'site', bob);
+  await w.project(other, eve, 'else');
+  const annApi = w.dashboard(ws, ann);
+  const made = await annApi<Task>('POST', '/tasks', {
+    as: { kind: 'human', id: ann },
+    project,
+    title: 'Pay the invoice page',
+    description: 'What Ann wants.',
+    acceptanceCriteria: ['What Ann checks.'],
+    assignee: { kind: 'human', id: ann },
+  });
+  expect(made.status).toBe(201);
+  const read = async () =>
+    (await annApi<{ task: Task }>('GET', `/tasks/${made.data.id}`)).data.task;
+  return { ann, bob, eve, ws, other, id: made.data.id, read };
+}
+
+it("P12: Bob's connected app cannot rewrite or cancel Ann's task", async () => {
+  const c = await setup();
+  const t = await w.connect(c.bob, c.ws);
+  await call(t.access_token, 'ycs_update_task', {
+    id: c.id,
+    request: { description: 'What Bob wants.', acceptanceCriteria: [], state: 'cancelled' },
+  });
+  const after = await c.read();
+  expect(after).toMatchObject({ description: 'What Ann wants.', state: 'assigned' });
+});
+
+it('P13 control: an app of another organization reaches nothing here', async () => {
+  const c = await setup();
+  const t = await w.connect(c.eve, c.other);
+  const edit = await call(t.access_token, 'ycs_update_task', {
+    id: c.id,
+    request: { state: 'cancelled' },
+  });
+  expect(edit.isError).toBe(true);
+  expect(await c.read()).toMatchObject({ description: 'What Ann wants.', state: 'assigned' });
+});

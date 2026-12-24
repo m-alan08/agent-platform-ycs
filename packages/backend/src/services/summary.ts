@@ -24,6 +24,7 @@ import { NEEDS_ATTENTION } from '@ycs/messaging';
 import { type Ctx, docs, invalid, parseActorKey, resolveProject } from '@ycs/storage';
 import { activeClaimForTask, activeClaims } from './claims';
 import { reviewsOwnWork, taskChanges } from './freshness';
+import { workOwner } from './ownership';
 import { decidingResult, getTaskRecord, projectTasks, verificationFor } from './tasks';
 import { coordinationSignals } from './views';
 
@@ -130,7 +131,7 @@ export function buildSummary(
       severity: 'info',
       title: `"${t.title}" is completed but not verified`,
       why: `${v.humanApproved ? 'The human approval predates the latest change' : 'No human has approved it yet'}${missing.length ? `, and it lacks ${missing.join(' and ')}` : ''}.`,
-      responsible: t.createdBy.kind === 'human' ? t.createdBy : null,
+      responsible: workOwner(ctx, t.id) ?? (t.createdBy.kind === 'human' ? t.createdBy : null),
       action: `${missing.length ? 'Ask the owner for the missing evidence, or approve' : 'Approve'}: dashboard, or ycs task update ${t.id} --state verified --as-human <you>`,
       taskId: t.id,
       since: t.updatedAt,

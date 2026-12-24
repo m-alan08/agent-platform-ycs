@@ -33,6 +33,7 @@ import {
   resolveProject,
   projectScope,
 } from '@ycs/storage';
+import { assertWorkOwner, assertWorksOn } from './ownership';
 import { assignTask, getTaskRecord, transition } from './tasks';
 import {
   implementationHead,
@@ -108,8 +109,11 @@ export function recordEvidence(ctx: Ctx, input: unknown): EvidenceRef {
     const project = resolveProject(ctx, req.project);
     assertActor(ctx, req.as);
     assertNoSecrets({ ref: req.ref, summary: req.summary, command: req.test?.command });
-    if (req.taskId && getTaskRecord(ctx, req.taskId).projectId !== project.id)
-      throw invalid('task belongs to another project');
+    const task = req.taskId ? getTaskRecord(ctx, req.taskId) : undefined;
+    if (task && task.projectId !== project.id) throw invalid('task belongs to another project');
+    // Not a note or a test of somebody asked to review it: a commit becomes the task's current one.
+    if (task && req.kind === 'commit')
+      assertWorksOn(ctx, task.id, req.as, 'record a commit for it');
     if (req.kind === 'test_run' && !req.test)
       throw invalid('test_run evidence requires a "test" outcome');
     const source = req.source ?? (req.as.kind === 'human' ? 'human_entered' : 'agent_reported');
@@ -209,6 +213,7 @@ export function createHandoff(ctx: Ctx, input: unknown): Handoff {
     assertActor(ctx, req.as);
     if (req.to) assertActor(ctx, req.to);
     const task = getTaskRecord(ctx, req.taskId);
+    assertWorksOn(ctx, task.id, req.as, 'hand it over');
     assertNoSecrets({
       progress: req.progress,
       nextAction: req.nextAction,
@@ -299,6 +304,7 @@ export function createReview(ctx: Ctx, input: unknown): ReviewRequest {
     assertNoSecrets({ requirements: req.requirements });
     const task = req.taskId ? getTaskRecord(ctx, req.taskId) : undefined;
     if (task && task.projectId !== project.id) throw invalid('task belongs to another project');
+    if (task) assertWorksOn(ctx, task.id, req.as, 'have it reviewed');
     const implementer = req.implementer ?? task?.assignee ?? req.as;
     assertActor(ctx, implementer);
     if (sameActor(implementer, req.reviewer)) {
@@ -636,6 +642,7 @@ export function approve(ctx: Ctx, input: unknown): HumanApproval {
       );
     const taskId = req.taskId ?? review?.taskId;
     const task = taskId ? getTaskRecord(ctx, taskId) : undefined;
+    if (task) assertWorkOwner(ctx, task.id, req.as, 'approve it');
     const projectId = task?.projectId ?? review!.projectId;
     // Bind the approval to the implementation as it is now (1.7.0). When the person names the
     // commit they looked at, it must still be the current one.

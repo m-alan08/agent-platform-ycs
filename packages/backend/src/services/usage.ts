@@ -318,13 +318,18 @@ function handOver(
   else insertHandoff(ctx, h);
 
   if (h.to) {
-    assignTask(ctx, task.id, {
-      as: h.from,
-      assignee: h.to,
-      note: `automatic handoff ${h.id}: ${agent.displayName} ${usedText(usage)}`.slice(0, 280),
-      notifyAssignee: false,
-      via: 'backend',
-    });
+    assignTask(
+      ctx,
+      task.id,
+      {
+        as: h.from,
+        assignee: h.to,
+        note: `automatic handoff ${h.id}: ${agent.displayName} ${usedText(usage)}`.slice(0, 280),
+        notifyAssignee: false,
+        via: 'backend',
+      },
+      { platform: true },
+    );
   }
   // A chat shows it itself, and its next run carries the notes.
   if (h.to && !chat)

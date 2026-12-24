@@ -45,6 +45,8 @@ import {
   getAutonomyPolicy,
   lastImplementRun,
   policyWorkspace,
+  resumeFix,
+  waitingFix,
   within,
 } from './autonomy';
 import { MANAGED_RUNS, MAX_INSTRUCTIONS, createRun, openRunCount, stopRunsForTasks } from './runs';
@@ -55,20 +57,21 @@ const SYSTEM = { kind: 'system', id: 'system' } as const;
  * Independently reviewed: an approving review pinned to the task's current commit and repository.
  * The worker marking its own task completed, or an approval that names no commit, is not enough to
  * start dependents or to report progress. Only the reviewer the owner chose in the autonomy policy,
- * or a person, can approve here: work goes on without the owner on the strength of it.
+ * or the owner, can approve here: work goes on without the owner on the strength of it.
  */
 const reviewed = (ctx: Ctx, t: Task): boolean =>
   ['completed', 'verified'].includes(t.state) && reviewCovers(ctx, t);
 
 /** The same, whatever the task's state: the review loop blocks a task when it stops at one. */
 function reviewCovers(ctx: Ctx, t: Task): boolean {
-  // The implementer the objective planned with: its assignee can hand the task to somebody else.
-  const implementer = objectiveTaskOf(ctx, t.id)?.entry?.assignee;
+  // The implementer the objective planned with: the owner can give the task to somebody else.
+  const owned = objectiveTaskOf(ctx, t.id);
+  const implementer = owned?.entry?.assignee;
   const p = implementer ? getAutonomyPolicy(ctx, implementer.id) : null;
   const v = verificationFor(
     ctx,
     t,
-    (by) => by.kind === 'human' || (!!p && sameActor(by, p.reviewer)),
+    (by) => sameActor(by, owned?.objective.createdBy) || (!!p && sameActor(by, p.reviewer)),
   );
   return (
     v.independentReview === 'approve' && !v.reviewOutdated && !v.reviewUnpinned && !!v.latestCommit
@@ -191,11 +194,15 @@ export function objectiveAllowsRun(ctx: Ctx, taskId: string): boolean {
   return true;
 }
 
+/** May this task have an open run beside the others in flight? One it already has keeps its slot. */
+export const slotFree = (ctx: Ctx, o: Objective, taskId: string): boolean =>
+  o.tasks.filter((e) => e.taskId !== taskId && openRunCount(ctx, e.taskId) > 0).length <
+  o.limits.maxConcurrentRuns;
+
 /** May an agent have a task of an objective reviewed again? Only one it started, in a free slot. */
 export function objectiveAllowsReview(ctx: Ctx, taskId: string): boolean {
   const o = objectiveTaskOf(ctx, taskId)?.objective;
-  const inFlight = o?.tasks.filter((e) => e.taskId !== taskId && openRunCount(ctx, e.taskId) > 0);
-  return !!inFlight && hadRun(ctx, taskId) && inFlight.length < o!.limits.maxConcurrentRuns;
+  return !!o && hadRun(ctx, taskId) && slotFree(ctx, o, taskId);
 }
 
 function implementers(ctx: Ctx, projectId: string) {
@@ -427,6 +434,13 @@ export function advanceObjective(ctx: Ctx, id: string, ended?: string): Objectiv
   return ctx.db.tx(() => {
     let o = getObjectiveRecord(ctx, id);
     if (!['running', 'ready_for_approval'].includes(o.status)) return o;
+    // Fix rounds that found no free slot go first: they finish work that was begun.
+    if (iso(ctx) <= o.deadline)
+      for (const { taskId } of o.tasks) {
+        if (!waitingFix(ctx, taskId) || !slotFree(ctx, o, taskId)) continue;
+        const t = getTaskRecord(ctx, taskId);
+        if (!ownerApproved(ctx, t) && !reviewCovers(ctx, t)) resumeFix(ctx, taskId);
+      }
     const tasks = new Map<string, Task>(
       o.tasks.map((e) => [e.taskId, getTaskRecord(ctx, e.taskId)]),
     );
@@ -438,6 +452,7 @@ export function advanceObjective(ctx: Ctx, id: string, ended?: string): Objectiv
       .filter((id) => {
         const t = tasks.get(id)!;
         if (t.state === 'cancelled' || reviewed(ctx, t) || ownerApproved(ctx, t)) return false;
+        if (waitingFix(ctx, id)) return false; // it goes on by itself
         if (t.state === 'blocked') return reviewCovers(ctx, t);
         // A task that never had a run is reported below, with the reason why it cannot start.
         const listed = before.includes(id) && hadRun(ctx, id);

@@ -10,6 +10,7 @@ import {
 import { type Ctx, docs, iso, projectScope } from '@ycs/storage';
 import { getSession } from './agents';
 import { recordedStamp } from './freshness';
+import { assertWorksOn } from './ownership';
 
 function redact(data: ActivityData): { data: ActivityData; redacted: boolean } {
   if (data.type === 'command_run') {
@@ -63,6 +64,9 @@ export function ingestEvents(ctx: Ctx, input: unknown): IngestEventsResponse {
             error: `task ${e.taskId} not in this project`,
           };
         }
+        const by = { kind: 'agent' as const, id: session.agentId };
+        if (e.taskId && ['commit_created', 'files_changed'].includes(e.data.type))
+          assertWorksOn(ctx, e.taskId, by, 'record changes for it');
         const { data, redacted } = redact(e.data);
         const source = data.type === 'note' ? 'agent_reported' : (e.source ?? 'agent_reported');
         const ev: ActivityEvent = {
@@ -76,7 +80,7 @@ export function ingestEvents(ctx: Ctx, input: unknown): IngestEventsResponse {
           occurredAt: new Date(e.occurredAt).toISOString(),
           receivedAt: e.taskId ? recordedStamp(ctx, e.taskId) : iso(ctx),
           data,
-          provenance: { source, reportedBy: { kind: 'agent', id: session.agentId }, via: req.via },
+          provenance: { source, reportedBy: by, via: req.via },
           redacted,
           ...(e.correlationId ? { correlationId: e.correlationId } : {}),
         };

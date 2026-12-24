@@ -201,6 +201,19 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   now answers 403 for such a task, and a delegation is only a message. The owner of the managed agent can
   still start any run. An agent can still ask the policy's reviewer for another review of a task that ran,
   while fewer than `maxConcurrentRuns` other tasks are in progress.
+- **The work of an objective or a chat is its person's.** Anybody with access to the project could change,
+  cancel, reassign or approve its tasks. For such a task these now answer 403 to everybody but the person who
+  started it: changing its text, criteria, dependencies or priority, cancelling, assigning, transferring and
+  approving it. Its assignee still reports its state, but does not change what it says or hand it to somebody
+  else; the platform's own handoff at a usage limit does. A commit, a handoff or a review request for it takes
+  the person, one of their AIs or its assignee; `POST /events` rejects a `commit_created` or `files_changed`
+  event from anybody else. Anybody can still be asked for a review, but only the approval of that person or of
+  the policy's reviewer lets work go on. Approvals by others that are already recorded no longer count.
+  Ordinary tasks are not affected.
+- **A fix round waits for a free slot** when other tasks take up `maxConcurrentRuns`, and starts by itself when
+  one is free. A late verdict used to start one more run.
+- **Messages between AIs take at most a quarter of a chat's prompt.** Longer ones are shortened; they could
+  displace what the person wrote.
 - **Nothing a teammate or their AI writes can pass for the person in a chat.** Their messages, summaries and
   names were put into the prompt as they were, so a line in them could read "Person: ...". Their further
   lines are now indented, entries of AIs are marked, and the AI is told how to tell them apart.

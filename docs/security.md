@@ -64,6 +64,10 @@ variables, credentials, data from repositories outside explicitly created projec
   answer: nobody spends another person's subscription. Credentials in a message are refused. A run for a
   chat may change any file of the chosen repository except agent configuration, on its own branch, on the
   person's computer; nothing is pushed or merged. Answers are shown as text, never as HTML or links.
+- **Whose work a task is:** only the person who started an objective or a chat changes, cancels, reassigns
+  or approves its tasks. Other members of the project can read them, and answer a review they were asked
+  for. An ordinary task has no such owner: every member and their AIs can change, cancel or reassign it,
+  and every person in the project can approve it.
 - **Untrusted messages:** agents must treat message content as data. A task assignment is a
   request, not authorization. Privileged/destructive/external actions need human approval.
 - **Truthful state:** delivery, verification and provenance are never upgraded without evidence.

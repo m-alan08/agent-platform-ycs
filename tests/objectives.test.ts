@@ -1171,10 +1171,12 @@ describe('who may review the work of an objective', () => {
       ...{ as: x.human, reviewer: third, project: P, repository: REPO },
       ...{ scope: ['src/'], test: 'unit' },
     });
-    // As their assignees, both may do all of this.
     await complete();
     await x.client.updateTask(taskId, { as: x.claude, state: 'in_progress' });
-    await x.client.assignTask(taskId, { as: x.claude, assignee: other });
+    await expect(x.client.assignTask(taskId, { as: x.claude, assignee: other })).rejects.toThrow(
+      'only that person can assign it',
+    );
+    await x.client.assignTask(taskId, { as: x.human, assignee: other });
     await approve(third);
     await x.client.updateTask(taskId, { as: other, state: 'in_progress' });
     await x.client.updateTask(taskId, { as: other, state: 'completed' });
