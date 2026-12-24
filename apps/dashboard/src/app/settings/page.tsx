@@ -18,6 +18,7 @@ import {
   PageHeader,
   Select,
   usePending,
+  type Pending,
 } from '@/components/ui';
 import {
   type Connection,
@@ -237,11 +238,18 @@ function ThemeRow() {
   );
 }
 
+const Saving = ({ state }: { state: Pending }) => (
+  <span aria-live="polite" className="text-xs text-muted">
+    {state === 'pending' ? 'Saving…' : state === 'done' ? 'Saved' : ''}
+  </span>
+);
+
 /** What every AI of this person knows about them. */
 function KnowledgeRows({ me, shared }: { me: string; shared: boolean }) {
   const { data, reload } = usePersonMemory(me);
   const [open, setOpen] = useState<'instructions' | 'memory' | 'questions' | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [state, run] = usePending();
   if (!data)
     return (
       <li>
@@ -249,13 +257,18 @@ function KnowledgeRows({ me, shared }: { me: string; shared: boolean }) {
       </li>
     );
   const toggle = (what: NonNullable<typeof open>) => () => setOpen(open === what ? null : what);
+  // Who may ask and what is remembered is access, so the box moves when the server agrees.
   const change = (what: { on: boolean } | { questions: boolean }) => {
     setError(null);
-    api
-      .updatePersonMemory(me, { as: { kind: 'human', id: me }, ...what })
-      .then(reload)
-      .catch((x: Error) => setError(x.message));
+    void run(
+      async () => {
+        await api.updatePersonMemory(me, { as: { kind: 'human', id: me }, ...what });
+        reload();
+      },
+      (x) => setError(x.message),
+    );
   };
+  const saving = <Saving state={state} />;
   const who = shared && <p className="text-xs text-muted">The founder can read this.</p>;
   return (
     <>
@@ -287,6 +300,7 @@ function KnowledgeRows({ me, shared }: { me: string; shared: boolean }) {
             className="size-4 accent-fg"
           />
           Your AIs use this and add to it
+          {saving}
         </label>
         <Alert>{error}</Alert>
         {who}
@@ -308,6 +322,7 @@ function KnowledgeRows({ me, shared }: { me: string; shared: boolean }) {
               className="size-4 accent-fg"
             />
             Teammates’ AIs may ask yours. You allow each question.
+            {saving}
           </label>
           <Alert>{error}</Alert>
         </Row>

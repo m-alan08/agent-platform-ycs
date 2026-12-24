@@ -3,7 +3,7 @@
 import type { ChatBranch, ChatChanges, PushProblem } from '@ycs/protocol';
 import { type ReactNode, useEffect, useState } from 'react';
 import { api } from '@/lib/api';
-import { Button } from './ui';
+import { Button, usePending } from './ui';
 
 const PROBLEMS: Record<PushProblem, string> = {
   unreachable: 'Could not reach GitHub.',
@@ -63,7 +63,7 @@ export function BranchChanges({
   me: string | undefined;
   onChange: () => void;
 }) {
-  const [busy, setBusy] = useState(false);
+  const [state, run] = usePending();
   const [error, setError] = useState<string | null>(null);
   const pr = b.pullRequest;
   const undecided = !!pr && pr.state !== 'merged';
@@ -76,21 +76,27 @@ export function BranchChanges({
     return () => window.removeEventListener('focus', ask);
   }, [undecided, chatId]);
 
-  const act = async (what: (as: { kind: 'human'; id: string }) => Promise<unknown>) => {
-    setBusy(true);
-    setError(null);
-    try {
-      await what({ kind: 'human', id: me! });
-      onChange();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-  const button = (label: string, what: Parameters<typeof act>[0]) =>
+  const button = (
+    label: string,
+    pendingLabel: string,
+    what: (as: { kind: 'human'; id: string }) => Promise<unknown>,
+  ) =>
     me && (
-      <Button className="ml-auto" disabled={busy} onClick={() => void act(what)}>
+      <Button
+        className="ml-auto"
+        state={state}
+        pendingLabel={pendingLabel}
+        onClick={() => {
+          setError(null);
+          void run(
+            async () => {
+              await what({ kind: 'human', id: me });
+              onChange();
+            },
+            (e) => setError(e.message),
+          );
+        }}
+      >
         {label}
       </Button>
     );
@@ -101,9 +107,12 @@ export function BranchChanges({
   return (
     <div>
       <Changes changes={changes} {...(draft ? { draft } : {})}>
-        {b.state === 'failed' && button('Push again', (as) => api.pushChat(chatId, { as }))}
-        {b.state === 'ask' && button('Push', (as) => api.pushChat(chatId, { as, everyone: true }))}
-        {b.canOpen && button('Create PR', (as) => api.openPullRequest(chatId, { as }))}
+        {b.state === 'failed' &&
+          button('Push again', 'Pushing…', (as) => api.pushChat(chatId, { as }))}
+        {b.state === 'ask' &&
+          button('Push', 'Pushing…', (as) => api.pushChat(chatId, { as, everyone: true }))}
+        {b.canOpen &&
+          button('Create PR', 'Creating PR…', (as) => api.openPullRequest(chatId, { as }))}
         {b.state === 'pushed' && !b.canOpen && pr && (
           <a
             href={pr.url}
