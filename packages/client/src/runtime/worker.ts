@@ -68,8 +68,9 @@ export interface WorkerOptions {
   maxRuns?: number;
   /** Stop when nothing is claimable instead of waiting. */
   exitWhenIdle?: boolean;
-  /** Idle wait between claim attempts: starts here, doubles to idleMaxMs. Local HTTP only. */
+  /** Between two questions for work: a person who wrote something waits this long at most. */
   idleMs?: number;
+  /** While the server cannot be reached the wait doubles, up to this. */
   idleMaxMs?: number;
   signal?: AbortSignal;
   log?: (line: string) => void;
@@ -153,8 +154,8 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
   const as = { kind: 'agent' as const, id: o.agentId };
   const leaseSeconds = o.leaseSeconds ?? 120;
   const log = o.log ?? (() => {});
-  const idleMin = o.idleMs ?? 5_000;
-  const idleMax = o.idleMaxMs ?? 60_000;
+  const idleMin = o.idleMs ?? 1_500;
+  const idleMax = o.idleMaxMs ?? 30_000;
   let idle = idleMin;
   const codeOk = !!(await o.executor.locksCode?.());
   if (o.executor.locksCode && !codeOk) log(howToLock());
@@ -198,6 +199,7 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
           leaseSeconds,
           can: ['files', ...(draws ? ['pictures'] : [])],
         }));
+        idle = idleMin;
       } catch (e) {
         if (!isTransient(e)) throw e;
         // A lost claim response is harmless: that lease expires and the run is reclaimed.
@@ -209,11 +211,9 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
       }
       if (!run) {
         if (o.exitWhenIdle) break;
-        await sleep(idle, o.signal);
-        idle = Math.min(idle * 2, idleMax);
+        await sleep(idleMin, o.signal);
         continue;
       }
-      idle = idleMin;
       stats.claimed++;
       log(`claimed ${run.id} (attempt ${run.attempts}/${run.maxAttempts})`);
       const outcome = await processRun(o, run, leaseSeconds, log, refreshModels, codeOk, !!draws);

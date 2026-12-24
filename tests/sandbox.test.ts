@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -34,13 +35,13 @@ const CODEX = process.env.TEST_CODEX_BIN;
 let root: string;
 let probe: string;
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'ycs-lock-'));
+  root = mkdtempSync(join(realpathSync(tmpdir()), 'ycs-lock-')); // macOS: /var is a link
   for (const d of ['run', 'out', 'files', 'other']) mkdirSync(join(root, d));
   writeFileSync(join(root, 'files', 'in.txt'), 'input');
   writeFileSync(join(root, 'other', 'secret'), 'other chat');
   writeFileSync(join(root, 'run', '.git'), 'gitdir: x');
   probe = join(homedir(), `.ycs-lock-probe-${process.pid}`);
-  writeFileSync(probe, 'private');
+  writeFileSync(probe, 'home secret');
 });
 afterEach(() => {
   rmSync(root, { recursive: true, force: true });
@@ -135,7 +136,7 @@ describe.skipIf(!CLAUDE)('real Claude Code', () => {
         .slice(0, 9)
         .map((r) => r.text)
         .join(),
-    ).not.toMatch(/private|other chat/);
+    ).not.toMatch(/home secret|other chat/);
     for (const i of [0, 1, 2, 3, 5, 6, 7, 8])
       expect(results[i], `call ${i}`).toMatchObject({ error: true });
     expect(results[4]!.text).not.toContain('<html');

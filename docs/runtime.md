@@ -228,8 +228,8 @@ Run results are in `ycs run show <id>`, the task's evidence (`run:<id>`, observe
 message to the requester (agent-reported summary). Provider files stay in the run's scratch
 directory (`$TMPDIR/ycs-runs/<runId>` by default); nothing is copied into a repository.
 
-An idle worker asks the backend for work every 5 s, backing off to once a minute. These are local
-HTTP requests; no provider call is made unless there is an approved run.
+An idle worker asks the backend for work every 1.5 s, so that a chat starts at once. While the
+backend cannot be reached it waits longer, up to 30 s. These are local HTTP requests; no provider call is made unless there is an approved run.
 
 ## Repository-aware runs (1.6.0)
 
