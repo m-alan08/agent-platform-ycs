@@ -16,7 +16,7 @@ Owner: core (Claude Code) unless marked. Updated 2026-12-13 05:55 UTC.
 Everything a normal AI chat does, plan `master-plans/2026-12-24-everyday-chat-features.md`:
 
 - [x] Files in: PDF, pictures, Word, Excel, PowerPoint, text (1.15.0)
-- [ ] Web, code that is locked in, and files out
+- [x] Web, code that is locked in, files out with a preview, and what the AI did (1.15.0)
 - [ ] Edit and retry, rename, pin, delete, search
 - [ ] Memory and instructions for a project
 - [ ] Codex live, and pictures

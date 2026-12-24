@@ -35,6 +35,15 @@ export type ReportModelsRequest = z.input<typeof ReportModelsRequest>;
 export const MAX_ANSWER = 20_000;
 export const MAX_THINKING = 40_000;
 
+/** (1.15.0) One thing an AI did on the way to its answer, for a person to read. */
+export const AnswerStep = z.object({
+  /** Searched the web, opened a page, ran code, wrote a file. */
+  kind: z.enum(['search', 'page', 'code', 'file']),
+  text: z.string().max(200),
+});
+export type AnswerStep = z.infer<typeof AnswerStep>;
+export const MAX_STEPS = 100;
+
 /**
  * An answer while it is written: always everything so far, so one that is lost or repeated does no
  * harm. Thinking is the provider's own summary of it.
@@ -44,6 +53,7 @@ export const LiveAnswer = z.object({
   thinking: z.string().max(MAX_THINKING),
   /** How long it has been thinking, or thought before it began to answer. */
   thinkingSeconds: z.number().int().min(0).max(86_400),
+  steps: z.array(AnswerStep).max(MAX_STEPS).optional(),
 });
 export type LiveAnswer = z.infer<typeof LiveAnswer>;
 
@@ -59,10 +69,16 @@ export type ReportLiveRequest = z.input<typeof ReportLiveRequest>;
 export const AnswerTrace = LiveAnswer.partial().extend({
   /** The model that wrote it, as the provider reported it. */
   model: ModelId.optional(),
+  /** (1.15.0) Files it made that could not be kept, each with the reason. */
+  notKept: z.array(z.string().max(300)).max(20).optional(),
 });
 export type AnswerTrace = z.infer<typeof AnswerTrace>;
 
 export const ChatLive = LiveAnswer.extend({ runId: z.string(), at: Timestamp });
 export type ChatLive = z.infer<typeof ChatLive>;
-export const ChatThinking = z.object({ text: z.string() });
+export const ChatThinking = z.object({
+  text: z.string(),
+  /** (1.15.0) */
+  steps: z.array(AnswerStep).optional(),
+});
 export type ChatThinking = z.infer<typeof ChatThinking>;

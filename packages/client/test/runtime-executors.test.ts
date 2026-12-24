@@ -10,7 +10,9 @@ import {
   PLAN_OUTPUT_JSON_SCHEMA,
   buildPrompt,
   classifyProviderError,
+  codexSteps,
   parseOutput,
+  stepsOf,
   baseEnv,
   providerEnv,
 } from '../src/runtime';
@@ -49,6 +51,82 @@ describe('wall-clock reset times', () => {
 });
 
 describe('executor safety', () => {
+  const chat = {
+    pages: ['a.example'],
+    out: '/r/out',
+    root: '/r',
+    code: { read: ['/r/files'], write: ['/w', '/r/out'], keep: ['/w/.git'] },
+  };
+  it('gives Claude the web and locked-in code in a chat only, and no way out of the lock', () => {
+    const x = new ClaudeHeadlessExecutor();
+    const after = (a: string[], flag: string) => a[a.indexOf(flag) + 1];
+    const a = x.args({ prompt: 'p', chat });
+    expect(after(a, '--tools')).toBe('Read,Write,Edit,Glob,Grep,WebSearch,WebFetch,Bash');
+    // Commands are never allowed by name: only the lock allows them.
+    expect(after(a, '--allowedTools')).toBe('WebSearch,WebFetch(domain:a.example)');
+    const { sandbox } = JSON.parse(after(a, '--settings')!) as { sandbox: object };
+    expect(sandbox).toMatchObject({
+      enabled: true,
+      failIfUnavailable: true,
+      allowUnsandboxedCommands: false,
+      network: { allowedDomains: [] },
+      filesystem: { denyRead: expect.arrayContaining(['~/']), denyWrite: ['/w/.git'] },
+    });
+    const free = x.args({ prompt: 'p', chat: { ...chat, pages: 'all', code: null } });
+    expect(after(free, '--allowedTools')).toBe('WebSearch,WebFetch');
+    expect(free).not.toContain('--settings');
+    const task = x.args({ prompt: 'p' });
+    expect(task).not.toContain('--allowedTools');
+    expect(after(task, '--tools')).toBe('Read,Write,Edit,Glob,Grep');
+  });
+
+  it('gives Codex live pages only inside the lock, else its old sandbox', () => {
+    const x = new CodexExecExecutor();
+    const args = (lock: string[] | null, pages: 'all' | string[]) =>
+      x.args({ prompt: 'p', workdir: '/w', chat: { ...chat, pages } }, '/s', '/o', lock).join(' ');
+    const lock = ['-c', 'default_permissions="ycs"'];
+    expect(args(lock, 'all')).toContain('web_search="live"');
+    expect(args(lock, 'all')).not.toContain('--sandbox');
+    expect(args(lock, [])).toContain('web_search="cached"');
+    expect(args(null, 'all')).toMatch(/--sandbox workspace-write --add-dir \/r\/out/);
+    expect(args(null, 'all')).toContain('web_search="cached"');
+    expect(x.args({ prompt: 'p', workdir: '/w' }, '/s', '/o').join(' ')).not.toContain(
+      'web_search',
+    );
+  });
+
+  it('says what each did in words a person knows', () => {
+    const at = { workdir: '/w', chat };
+    const use = (name: string, input: object) => ({ type: 'tool_use', name, input });
+    expect(
+      stepsOf(
+        [
+          use('WebSearch', { query: 'q' }),
+          use('WebFetch', { url: 'https://a.example', prompt: 'x' }),
+          use('Bash', { command: 'node x.cjs', description: 'Count rows' }),
+          use('Write', { file_path: '/r/out/a.csv' }),
+          use('Edit', { file_path: '/w/src/b.ts' }),
+          use('Read', { file_path: '/w/c.ts' }),
+        ],
+        at,
+      ),
+    ).toEqual([
+      { kind: 'search', text: 'q' },
+      { kind: 'page', text: 'https://a.example' },
+      { kind: 'code', text: 'Count rows' },
+      { kind: 'file', text: 'a.csv' },
+      { kind: 'file', text: 'src/b.ts' },
+    ]);
+    const steps = (item: object) => codexSteps(item, at);
+    expect(steps({ type: 'web_search', query: 'q' })).toEqual([{ kind: 'search', text: 'q' }]);
+    expect(steps({ type: 'command_execution', command: "/bin/bash -lc 'ls -a'" })).toEqual([
+      { kind: 'code', text: 'ls -a' },
+    ]);
+    expect(steps({ type: 'file_change', changes: [{ path: '/home/me/x/y.ts' }] })).toEqual([
+      { kind: 'file', text: 'y.ts' },
+    ]);
+  });
+
   it('lets Claude read the folder of a chat’s files, and gives Codex its pictures', () => {
     const a = new ClaudeHeadlessExecutor().args({ prompt: 'p', readDirs: ['/x/files'] });
     expect(a[a.indexOf('--add-dir') + 1]).toBe('/x/files');

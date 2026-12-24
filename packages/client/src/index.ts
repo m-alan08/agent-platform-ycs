@@ -5,6 +5,7 @@
 import type {
   ChatDetail,
   ChatFile,
+  FileUsage,
   RunFiles,
   ChatLive,
   ChatThinking,
@@ -106,7 +107,7 @@ import type {
   GithubRepos,
   SignInResponse,
 } from '@ycs/protocol';
-import { actorKey } from '@ycs/protocol';
+import { LEASE_HEADER, actorKey } from '@ycs/protocol';
 
 export const DEFAULT_API_URL = 'http://127.0.0.1:4317/v1';
 
@@ -172,7 +173,12 @@ export class YcsClient {
   }
 
   /** `body` is sent as JSON, or as it is when it is the contents of a file. */
-  async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  async request<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    headers: Record<string, string> = {},
+  ): Promise<T> {
     const raw = body instanceof Uint8Array || body instanceof Blob;
     let res: Response;
     let text: string;
@@ -193,6 +199,7 @@ export class YcsClient {
             ...(body !== undefined
               ? { 'Content-Type': raw ? 'application/octet-stream' : 'application/json' }
               : {}),
+            ...headers,
             ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
           },
           ...(body !== undefined ? { body: raw ? (body as Blob) : JSON.stringify(body) } : {}),
@@ -330,6 +337,14 @@ export class YcsClient {
     this.request<ChatFile>('PUT', `/files${qs({ as: actorKey(as), name })}`, contents);
   removeFile = (as: ActorRef, fileId: string) =>
     this.request<{ ok: true }>('DELETE', `/files/${enc(fileId)}${qs({ as: actorKey(as) })}`);
+  fileUsage = () => this.request<FileUsage>('GET', '/files');
+  keepMadeFile = (run: Run, name: string, contents: Uint8Array, leaseToken: string) =>
+    this.request<ChatFile>(
+      'PUT',
+      `/runs/${enc(run.id)}/files${qs({ as: actorKey(run.agent), name })}`,
+      contents,
+      { [LEASE_HEADER]: leaseToken },
+    );
   runFiles = (runId: string) => this.request<RunFiles>('GET', `/runs/${enc(runId)}/files`);
   stopChat = (chatId: string, body: StopChatRequest) =>
     this.request<ChatDetail>('POST', `/chats/${enc(chatId)}/stop`, body);

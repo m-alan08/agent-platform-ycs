@@ -47,6 +47,11 @@ Stated plainly so nobody mistakes intent for capability.
   pictures. Claude reads PDF pages itself; for more than 10 pages it needs `pdftoppm` on the computer, else
   the text. A scanned PDF has no text, so Codex cannot read one. Old formats (`.doc`, `.xls`, `.ppt`),
   sound and video are refused. An answer is given at most 200 MB of files, the newest first.
+- **Web, code and made files (1.15.0):** tried with both real apps against stand-in servers, not yet with a
+  real subscription. Code has no internet, so it cannot install packages; JavaScript finds `docx`,
+  `pptxgenjs`, `write-excel-file` and `pdfkit`, Python only what the computer has. On Windows Claude runs
+  code only in WSL2. Where the repository lies in the home folder, git commands in that code do not work.
+  An answer keeps 20 files of at most 30 MB. Word, Excel and PowerPoint have no preview.
 - (1.13.0) An answer cut off by a limit keeps its changes as a draft, and the next AI goes on from it.
   Not kept: a draft that touches agent configuration files, and one whose computer went off.
 - At 95 % an AI is stopped and the next one goes on. The percentage comes from the provider's own CLI

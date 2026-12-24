@@ -7,6 +7,7 @@
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { AnswerStep } from '@ycs/protocol';
 import {
   type ExecuteInput,
   type ExecuteResult,
@@ -18,12 +19,39 @@ import {
   isUnknownOption,
   parseOutput,
   runProcess,
+  shortPath,
 } from './executor';
 import { AnswerSoFar } from './live';
+import { codeEnv, codexLock, codexLockHolds } from './sandbox';
 import { readCodexModels, withDefault } from './models';
 import { isModelLimitText, readCodexUsage } from './usage';
 
 const MAC_APP_BIN = '/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex';
+
+interface CodexItem {
+  type?: string;
+  text?: string;
+  query?: string;
+  command?: string;
+  changes?: Array<{ path?: string }>;
+}
+
+/** What it did, from the items it reports. */
+export function codexSteps(
+  item: CodexItem,
+  { workdir, chat }: Pick<ExecuteInput, 'workdir' | 'chat'>,
+): AnswerStep[] {
+  if (item.type === 'web_search' && item.query)
+    return [{ kind: /^https?:\/\//.test(item.query) ? 'page' : 'search', text: item.query }];
+  if (item.type === 'command_execution' && item.command)
+    // Without the shell around it.
+    return [{ kind: 'code', text: item.command.replace(/^\S*sh -l?c (['"])([\s\S]*)\1$/, '$2') }];
+  if (item.type === 'file_change' && Array.isArray(item.changes))
+    return item.changes.flatMap(({ path }) =>
+      path ? [{ kind: 'file' as const, text: shortPath(path, workdir, chat) }] : [],
+    );
+  return [];
+}
 
 export interface CodexExecutorOptions {
   bin?: string;
@@ -45,6 +73,9 @@ export class CodexExecExecutor implements Executor {
   private plain = false;
   constructor(private opts: CodexExecutorOptions = {}) {}
 
+  /** Its own lock is tried before every answer, and its commands never run without one. */
+  locksCode = () => Promise.resolve(true);
+
   models = async (signal: AbortSignal) => {
     const models = await readCodexModels(codexBin(this.opts.bin), { signal });
     return models && withDefault(models, this.opts.model);
@@ -53,10 +84,20 @@ export class CodexExecExecutor implements Executor {
   args(
     input: Pick<
       ExecuteInput,
-      'prompt' | 'sessionId' | 'workdir' | 'readOnly' | 'model' | 'effort' | 'onLive' | 'images'
+      | 'prompt'
+      | 'sessionId'
+      | 'workdir'
+      | 'readOnly'
+      | 'model'
+      | 'effort'
+      | 'onLive'
+      | 'images'
+      | 'chat'
     >,
     schemaFile: string,
     lastFile: string,
+    /** The lock for a chat's code, when it was tried and holds. */
+    lock?: string[] | null,
   ): string[] {
     const model = input.model ?? this.opts.model;
     const common = [
@@ -72,13 +113,23 @@ export class CodexExecExecutor implements Executor {
       ...(model ? ['-m', model] : []),
       ...(input.effort && !this.plain ? ['-c', `model_reasoning_effort="${input.effort}"`] : []),
       ...(input.onLive && !this.plain ? ['-c', 'model_reasoning_summary="auto"'] : []),
+      // Pages themselves only where its commands cannot read what is private; else the provider's
+      // own copies of them.
+      ...(input.chat && !this.plain
+        ? ['-c', `web_search="${lock && input.chat.pages === 'all' ? 'live' : 'cached'}"`]
+        : []),
     ];
     // Working directory and sandbox go before "resume" (per the non-interactive mode docs).
     const scope = [
       '-C',
       input.workdir,
-      '--sandbox',
-      input.readOnly ? 'read-only' : 'workspace-write',
+      ...(lock
+        ? [...lock, '-c', 'approval_policy="never"']
+        : [
+            '--sandbox',
+            input.readOnly ? 'read-only' : 'workspace-write',
+            ...(input.chat ? ['--add-dir', input.chat.out] : []),
+          ]),
     ];
     return input.sessionId
       ? ['exec', ...scope, 'resume', input.sessionId, ...common, input.prompt]
@@ -121,9 +172,14 @@ export class CodexExecExecutor implements Executor {
     const model = input.model ?? this.opts.model;
     // Its events do not name the model, so this is the one it was told to use.
     if (model) input.onModel?.(model);
+    const bin = codexBin(this.opts.bin);
+    const code = input.chat?.code;
+    const flags = code ? codexLock(code, input.chat!.root, bin) : null;
+    const lock = flags && (await codexLockHolds(bin, flags, code!)) ? flags : null;
     const stopWatching = this.watchUsage(input);
     try {
-      const r = await runProcess(codexBin(this.opts.bin), this.args(input, schemaFile, lastFile), {
+      const r = await runProcess(bin, this.args(input, schemaFile, lastFile, lock), {
+        ...(code ? { env: codeEnv() } : {}),
         cwd: input.workdir,
         signal: input.signal,
         timeoutMs: this.opts.timeoutMs ?? 15 * 60_000,
@@ -133,7 +189,7 @@ export class CodexExecExecutor implements Executor {
             thread_id?: string;
             message?: string;
             error?: { message?: string };
-            item?: { type?: string; text?: string };
+            item?: CodexItem;
           };
           try {
             ev = JSON.parse(line);
@@ -151,6 +207,10 @@ export class CodexExecExecutor implements Executor {
             // A step at a time. The answer itself only comes whole.
             if (typeof ev.item.text === 'string') soFar.think(ev.item.text);
             input.onLive?.(soFar.now);
+          } else if (ev.type === 'item.completed' && ev.item) {
+            const steps = codexSteps(ev.item, input);
+            for (const s of steps) soFar.step(s.kind, s.text);
+            if (steps.length) input.onLive?.(soFar.now);
           }
         },
       });

@@ -1,5 +1,7 @@
 /** (1.14.0) An answer while it is written: what there is of it, and what led to it. */
 import {
+  type AnswerStep,
+  MAX_STEPS,
   type LiveAnswer,
   MAX_ANSWER,
   MAX_THINKING,
@@ -12,6 +14,7 @@ import {
 export class AnswerSoFar {
   private thoughts: string[] = [];
   private json = '';
+  private steps: AnswerStep[] = [];
   private answeredAt: number | null = null;
   /** What comes now belongs to the answer, not to another tool. */
   writing = false;
@@ -21,6 +24,12 @@ export class AnswerSoFar {
   think(text: string, more = false) {
     if (more && this.thoughts.length) this.thoughts[this.thoughts.length - 1] += text;
     else this.thoughts.push(text);
+  }
+  /** Something it did. The same thing twice in a row is one. */
+  step(kind: AnswerStep['kind'], text: string) {
+    const t = text.replace(/\s+/g, ' ').trim().slice(0, 1000);
+    const last = this.steps.at(-1);
+    if (t && !(last?.kind === kind && last.text === t)) this.steps.push({ kind, text: t });
   }
   /** The provider starts its answer (again: one that did not match the format is replaced). */
   startAnswer() {
@@ -41,6 +50,7 @@ export class AnswerSoFar {
       86_400,
       Math.round(((this.answeredAt ?? Date.now()) - this.startedAt) / 1000),
     ),
+    ...(this.steps.length ? { steps: this.steps.slice(0, MAX_STEPS) } : {}),
   });
 }
 
@@ -62,6 +72,8 @@ export const fit = (a: LiveAnswer): LiveAnswer => ({
   text: redactedHead(a.text, MAX_ANSWER),
   thinking: redactedTail(a.thinking, MAX_THINKING),
   thinkingSeconds: a.thinkingSeconds,
+  // Cut only after credentials are out: half of one would not be recognized.
+  ...(a.steps ? { steps: a.steps.map((s) => ({ ...s, text: redactedHead(s.text, 200) })) } : {}),
 });
 
 /** The last word may be the first half of a credential, which nothing would recognize yet. */

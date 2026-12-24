@@ -5,6 +5,8 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { download, fileSize, prepare, upload } from '@/lib/files';
 import { cx } from '@/lib/format';
+import { viewOf } from '@/lib/preview';
+import { usePreview } from './preview';
 
 interface Attached {
   key: number;
@@ -159,7 +161,7 @@ export function AddFiles({ to, disabled }: { to: Attachments; disabled?: boolean
   );
 }
 
-/** The files of a message that was sent. A click saves one. */
+/** The files of a message that was sent, or that an AI made. A click opens one, or saves it. */
 export function SentFiles({ files, className }: { files: ChatFile[]; className?: string }) {
   return (
     <ul aria-label="Files" className={cx('flex flex-wrap gap-2', className)}>
@@ -176,13 +178,16 @@ function SentFile({ file }: { file: ChatFile }) {
   const [failed, setFailed] = useState(false);
   const box = useRef<HTMLButtonElement>(null);
   const picture = usePicture(file, box);
+  const preview = usePreview();
+  const opens = !!viewOf(file);
   return (
     <button
       ref={box}
       type="button"
-      aria-label={`Download ${file.name}`}
+      aria-label={`${opens ? 'Open' : 'Download'} ${file.name}`}
       title={file.name}
       onClick={() => {
+        if (opens) return preview(file);
         setFailed(false);
         download(file).catch(() => setFailed(true));
       }}

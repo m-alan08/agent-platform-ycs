@@ -4,7 +4,7 @@
  * from the run (not the attempt), so a crash at any point never duplicates a side effect.
  * See docs/runtime.md.
  */
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
@@ -17,10 +17,13 @@ import type {
 } from '@ycs/protocol';
 import { USAGE_LIMITED_PERCENT, redactDeep, requiresFix } from '@ycs/protocol';
 import { type ChatFiles, fetchChatFiles, withFileIds } from './chat-files';
+import { sendMadeFiles } from './made-files';
+import { howToLock } from './sandbox';
 import { liveReporter } from './live';
 import type { UsageReading } from './usage';
 import { type YcsClient, YcsApiError } from '../index';
 import {
+  type ChatRights,
   type ExecuteInput,
   type ExecuteResult,
   type Executor,
@@ -148,6 +151,8 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
   const idleMin = o.idleMs ?? 5_000;
   const idleMax = o.idleMaxMs ?? 60_000;
   let idle = idleMin;
+  const codeOk = !!(await o.executor.locksCode?.());
+  if (o.executor.locksCode && !codeOk) log(howToLock());
   // The models of this person's plan, so that they can choose. Nothing waits for the answer.
   const over = new AbortController();
   const listModels = async () => {
@@ -195,7 +200,7 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
       idle = idleMin;
       stats.claimed++;
       log(`claimed ${run.id} (attempt ${run.attempts}/${run.maxAttempts})`);
-      const outcome = await processRun(o, run, leaseSeconds, log, refreshModels);
+      const outcome = await processRun(o, run, leaseSeconds, log, refreshModels, codeOk);
       stats[outcome]++;
       if (outcome === 'revoked') {
         log('authorization revoked by the server; worker stopping');
@@ -212,6 +217,7 @@ async function processRun(
   leaseSeconds: number,
   log: (l: string) => void,
   refreshModels: () => Promise<void>,
+  codeOk: boolean,
 ): Promise<'succeeded' | 'failed' | 'cancelled' | 'leaseLost' | 'revoked' | 'abandoned'> {
   const as = { kind: 'agent' as const, id: o.agentId };
   const token = run.lease!.token!;
@@ -319,8 +325,22 @@ async function processRun(
   const trace = (finished: boolean) => {
     if (!run.chatId) return {};
     const { text, ...rest } = live.last() ?? {};
-    const t = { ...rest, ...(finished || !text ? {} : { text }), ...(model ? { model } : {}) };
+    const t = {
+      ...rest,
+      ...(finished || !text ? {} : { text }),
+      ...(model ? { model } : {}),
+      ...(notKept.length ? { notKept } : {}),
+    };
     return Object.keys(t).length ? { trace: t } : {};
+  };
+  const workRoot = o.workRoot ?? join(tmpdir(), 'ycs-runs');
+  const filesDir = join(workRoot, `${run.id}-files`);
+  const outDir = join(workRoot, `${run.id}-out`);
+  let notKept: string[] = [];
+  let over = false;
+  /** What it made for the person, also when it was cut off. */
+  const keepMade = async () => {
+    if (run.chatId) notKept = await sendMadeFiles(o.client, run, outDir, token);
   };
   type Asked = Omit<
     ExecuteInput,
@@ -376,22 +396,39 @@ async function processRun(
     let provider = checkpoint.provider ?? o.executor.name;
     const mode = run.mode ?? 'task';
     let files: ChatFiles | null = null;
-    if (run.chatId && !output)
-      files = await fetchChatFiles(
-        o.client,
-        run,
-        join(o.workRoot ?? join(tmpdir(), 'ycs-runs'), `${run.id}-files`),
-      );
-    const beside = files ? { readDirs: [files.dir], images: files.images } : {};
+    if (run.chatId && !output) files = await fetchChatFiles(o.client, run, filesDir);
+    const pages = files?.addresses;
+    if (pages) mkdirSync(outDir, { recursive: true, mode: 0o700 });
+    /** What the answer may use, when its files are in `dir`. */
+    const beside = (
+      dir: string,
+      keep: string[] = [],
+    ): Pick<ExecuteInput, 'readDirs' | 'images' | 'chat'> => {
+      if (!files) return {};
+      const chat: ChatRights | undefined = pages && {
+        // The code of a repository must not leave in a web address.
+        pages: keep.length ? pages : 'all',
+        out: outDir,
+        root: workRoot,
+        code: codeOk ? { read: [files.dir], write: [dir, outDir], keep } : null,
+      };
+      const images = files.images;
+      return {
+        readDirs: [files.dir, ...(chat ? [outDir] : [])],
+        images,
+        ...(chat ? { chat } : {}),
+      };
+    };
     if (output) {
       log(`${run.id}: provider output already checkpointed; replaying side effects only`);
     } else if (mode === 'task' || mode === 'plan') {
-      const workdir = join(o.workRoot ?? join(tmpdir(), 'ycs-runs'), run.id);
+      const workdir = join(workRoot, run.id);
       mkdirSync(workdir, { recursive: true });
       await startTask(o, run, task.task);
+      const rights = beside(workdir);
       const res = await execute({
-        ...beside,
-        prompt: buildPrompt(run, task.task, files),
+        ...rights,
+        prompt: buildPrompt(run, task.task, files, rights.chat),
         ...(checkpoint.providerSessionId ? { sessionId: checkpoint.providerSessionId } : {}),
         workdir,
         ...(mode === 'plan' ? { plan: true } : {}),
@@ -416,8 +453,12 @@ async function processRun(
       );
       const before = mode === 'implement' ? await checkoutStatus(entry.path) : '';
       if (mode === 'implement') await startTask(o, run, task.task);
+      const link = join(wt.dir, '.git');
+      const linked = run.chatId ? readFileSync(link, 'utf8') : '';
+      const rights = beside(wt.dir, [link]);
       const prompt = buildWorkspacePrompt(run, task.task, {
         files,
+        chat: rights.chat,
         ...(wt.branch ? { branch: wt.branch } : {}),
         ...(ws.test ? { test: ws.test } : {}),
         ...(mode === 'implement'
@@ -432,13 +473,17 @@ async function processRun(
         checkpoint.providerSessionId && checkpoint.isolation === INSTRUCTION_ISOLATION;
       if (checkpoint.providerSessionId && !resumable)
         log(`${run.id}: not resuming a provider session started without instruction isolation`);
-      const capture = (message: string) =>
-        captureAndCommit(
+      const capture = async (message: string) => {
+        // It says where git finds the repository. Code that moved it would steer our own git.
+        if (run.chatId && readFileSync(link, 'utf8') !== linked)
+          throw new ExecutorError('forbidden', 'the code changed the link to its repository');
+        return captureAndCommit(
           wt,
           ws.scope ?? [],
           `${message}\n\nYCS task ${run.taskId}, run ${run.id}.`.slice(0, 2000),
           ws.protectedPaths ? { protectedPaths: ws.protectedPaths } : {},
         );
+      };
       if (run.chatId && mode === 'implement')
         saveDraft = async () => {
           await authorized();
@@ -446,7 +491,7 @@ async function processRun(
           if (draft.commit && draft.commit !== draft.baseCommit) checkpoint.workspace = draft;
         };
       const res = await execute({
-        ...beside,
+        ...rights,
         prompt,
         ...(resumable ? { sessionId: checkpoint.providerSessionId } : {}),
         workdir: wt.dir,
@@ -487,6 +532,7 @@ async function processRun(
       }
       await saveOutput(res.sessionId, res.provider, output, workspace);
     }
+    await keepMade();
     await phase('executed');
     // Messages, reviews and evidence are posted with the agent's own credential, which the
     // server may still accept after runs were switched off: the lease decides, not the credential.
@@ -510,6 +556,7 @@ async function processRun(
     );
     // A review worktree is a read-only checkout of a commit: nothing to keep.
     if (run.mode === 'review') await cleanupReviewTree(o, run);
+    over = true;
     log(`${run.id}: succeeded (${output.outcome})`);
     return 'succeeded';
   } catch (e) {
@@ -535,6 +582,7 @@ async function processRun(
         ? e
         : new ExecutorError('error', e instanceof Error ? e.message : String(e));
     try {
+      await keepMade();
       if (err.kind === 'cancelled' || cancelRequested) {
         await o.client.completeRun(run.id, {
           as,
@@ -543,6 +591,7 @@ async function processRun(
           message: 'cancelled on request',
           ...trace(false),
         });
+        over = true;
         log(`${run.id}: cancelled`);
         return 'cancelled';
       }
@@ -564,6 +613,7 @@ async function processRun(
           : {}),
       };
       await retrying(() => o.client.completeRun(run.id, failure), o.signal);
+      over = true;
       log(`${run.id}: ${err.kind}: ${redact(err.message).slice(0, 160)}`);
       return 'failed';
     } catch (e2) {
@@ -575,6 +625,8 @@ async function processRun(
       return 'abandoned';
     }
   } finally {
+    // Reported, so nobody needs these copies any more; they can be large.
+    if (over) for (const d of [filesDir, outDir]) rmSync(d, { recursive: true, force: true });
     clearInterval(timer);
     live.stop();
     o.signal?.removeEventListener('abort', onStop);

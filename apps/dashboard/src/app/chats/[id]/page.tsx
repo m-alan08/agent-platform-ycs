@@ -8,6 +8,7 @@ import { Composer } from '@/components/composer';
 import { Copy } from '@/components/copy';
 import { SentFiles } from '@/components/files';
 import { ModelMenu } from '@/components/model-menu';
+import { WithPreview } from '@/components/preview';
 import { Prose } from '@/components/prose';
 import { Thinking } from '@/components/thinking';
 import { Dot, ErrorNote } from '@/components/ui';
@@ -27,7 +28,11 @@ import { useLiveAnswer, useResource } from '@/lib/live';
 export default function ChatPage() {
   const { id } = useParams<{ id: string }>();
   // A new key per chat: nothing typed or chosen in one carries over to another.
-  return <ChatView key={id} id={id} />;
+  return (
+    <WithPreview key={id}>
+      <ChatView id={id} />
+    </WithPreview>
+  );
 }
 
 function ChatView({ id }: { id: string }) {
@@ -114,7 +119,7 @@ function ChatView({ id }: { id: string }) {
         <State
           detail={res.data!}
           own={own}
-          hidden={!!live && !!(live.text || live.thinking)}
+          hidden={!!live && !!(live.text || live.thinking || live.steps?.length)}
           provider={providerOf(options.data?.ais, chat.status.agentId)}
         />
         <p role="status" className="sr-only">
@@ -232,6 +237,7 @@ function Entry({
       </p>
       {e.hasThinking && <Thinking chatId={chat.id} runId={e.id} seconds={e.thinkingSeconds ?? 0} />}
       <Prose text={e.text} />
+      {e.files && <SentFiles files={e.files} className="mt-3" />}
       {e.unfinished && entries[index + 1]?.type === 'message' && (
         <p className="mt-2 text-[13px] text-muted">Unfinished</p>
       )}

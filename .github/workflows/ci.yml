@@ -44,7 +44,15 @@ jobs:
       - run: pnpm format:check
       - run: pnpm lint
       - run: pnpm typecheck
+      - name: The real apps, to test the lock around code (no account, no model)
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq bubblewrap socat
+          sudo sh scripts/allow-bwrap.sh
+          npm install --prefix "$RUNNER_TEMP/apps" --no-audit --no-fund @anthropic-ai/claude-code@2.1.351 @openai/codex@0.178.0
       - run: pnpm test
+        env:
+          TEST_CLAUDE_BIN: ${{ runner.temp }}/apps/node_modules/.bin/claude
+          TEST_CODEX_BIN: ${{ runner.temp }}/apps/node_modules/.bin/codex
       - name: First-run smoke test (local loop)
         run: pnpm smoke
       - name: First-run smoke test (joining a private server)

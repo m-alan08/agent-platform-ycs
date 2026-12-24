@@ -41,14 +41,28 @@ export const RunFiles = z.object({
     }),
   ),
   transcript: z.string(),
+  /** The hosts of the web addresses that the person wrote in this chat. */
+  addresses: z.array(z.string()),
 });
 export type RunFiles = z.infer<typeof RunFiles>;
+
+/** Not in the address, which servers write to their logs. */
+export const LEASE_HEADER = 'x-ycs-lease';
+/** Of the files an AI makes with one answer. */
+export const MAX_MADE_FILES = 20;
+
+/** For the owner: how much of the space for files is used, in bytes. */
+export const FileUsage = z.object({ used: z.number(), max: z.number() });
+export type FileUsage = z.infer<typeof FileUsage>;
 
 export const FILE_ROUTES = {
   upload: 'PUT /files?as=&name=',
   get: 'GET /files/:fileId',
+  usage: 'GET /files',
   remove: 'DELETE /files/:fileId?as=',
   forRun: 'GET /runs/:runId/files',
+  /** What the AI made for the person, from its worker. The lease goes in `LEASE_HEADER`. */
+  made: 'PUT /runs/:runId/files?as=&name=',
 } as const;
 
 const ascii = (b: Uint8Array, from: number, to: number) =>

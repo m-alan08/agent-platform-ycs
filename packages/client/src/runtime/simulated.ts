@@ -2,11 +2,17 @@
  * Deterministic simulated provider for tests and demos. It is labelled "simulated" in every run
  * result and evidence record, and is never presented as a real agent.
  */
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import type { AiModel, RunErrorKind, RunOutput } from '@ycs/protocol';
+import type { AiModel, AnswerStep, RunErrorKind, RunOutput } from '@ycs/protocol';
 import type { UsageReading } from './usage';
-import { type ExecuteInput, type ExecuteResult, type Executor, ExecutorError } from './executor';
+import {
+  type ChatRights,
+  type ExecuteInput,
+  type ExecuteResult,
+  type Executor,
+  ExecutorError,
+} from './executor';
 
 interface SimFile {
   path: string;
@@ -16,6 +22,9 @@ interface SimFile {
 /** What it shows on the way, like the real ones. */
 interface SimLive {
   model?: string;
+  /** What it puts in the folder for the person. */
+  makes?: Array<{ name: string; content: string | Uint8Array }>;
+  steps?: AnswerStep[];
   thinking?: string;
   text?: string;
 }
@@ -38,6 +47,9 @@ type SimStepEnd =
     }
   | { hangMs: number; writeFiles?: SimFile[]; usage?: UsageReading };
 
+const contents = (dir: string) =>
+  Object.fromEntries(readdirSync(dir).map((n) => [n, readFileSync(join(dir, n), 'utf8')]));
+
 /** Steps are consumed per attempt, in order; the last step repeats. */
 export class SimulatedExecutor implements Executor {
   readonly name = 'simulated';
@@ -49,6 +61,9 @@ export class SimulatedExecutor implements Executor {
     effort?: string;
     readDirs?: string[];
     images?: string[];
+    chat?: ChatRights;
+    /** What lay beside it, by name: the folder is gone after the answer. */
+    beside?: Record<string, string>;
   }> = [];
   private i = 0;
   readonly models?: Executor['models'];
@@ -69,13 +84,18 @@ export class SimulatedExecutor implements Executor {
       ...(input.effort ? { effort: input.effort } : {}),
       ...(input.readDirs ? { readDirs: input.readDirs } : {}),
       ...(input.images?.length ? { images: input.images } : {}),
+      ...(input.chat ? { chat: input.chat } : {}),
+      ...(input.readDirs ? { beside: contents(input.readDirs[0]!) } : {}),
     });
     const sessionId = input.sessionId ?? `sim-${input.run.id}`;
     input.onSession?.(sessionId);
     const model = step.model ?? input.model;
     if (model) input.onModel?.(model);
     const { text = '', thinking = '' } = step;
-    if (text || thinking) input.onLive?.(() => ({ text, thinking, thinkingSeconds: 3 }));
+    const steps = step.steps ? { steps: step.steps } : {};
+    if (text || thinking || step.steps)
+      input.onLive?.(() => ({ text, thinking, thinkingSeconds: 3, ...steps }));
+    for (const f of step.makes ?? []) writeFileSync(join(input.chat!.out, f.name), f.content);
     // Like the real providers: an abort that came first is not waited for.
     if (input.signal.aborted) throw new ExecutorError('cancelled', 'cancelled');
     // An attempt that is cut off leaves what it had written so far.

@@ -4,7 +4,7 @@
  * command execution or web tools, file tools confined to the scratch directory, user settings,
  * hooks and MCP servers not loaded. See docs/runtime.md ("Provider policy").
  */
-import { ModelId } from '@ycs/protocol';
+import { type AnswerStep, ModelId } from '@ycs/protocol';
 import {
   type ExecuteInput,
   type ExecuteResult,
@@ -16,8 +16,10 @@ import {
   isUnknownOption,
   parseOutput,
   runProcess,
+  shortPath,
 } from './executor';
 import { AnswerSoFar } from './live';
+import { canLockIn, claudeLock, codeEnv } from './sandbox';
 import { readClaudeModels, withDefault } from './models';
 import { isModelLimitText, isModelWindow, usageFromClaudeEvent } from './usage';
 
@@ -50,6 +52,26 @@ function readPart(soFar: AnswerSoFar, p: StreamPart | undefined): boolean {
   return false;
 }
 
+/** What it did, from the tools it used. Reading is not worth a line. */
+export function stepsOf(
+  content: unknown,
+  { workdir, chat }: Pick<ExecuteInput, 'workdir' | 'chat'>,
+): AnswerStep[] {
+  if (!Array.isArray(content)) return [];
+  type Use = { type?: string; name?: string; input?: Record<string, unknown> };
+  return (content as Use[]).flatMap(({ type, name, input = {} }): AnswerStep[] => {
+    if (type !== 'tool_use') return [];
+    const get = (k: string) => (typeof input[k] === 'string' ? input[k] : '');
+    if (name === 'WebSearch') return [{ kind: 'search', text: get('query') }];
+    if (name === 'WebFetch') return [{ kind: 'page', text: get('url') }];
+    if (name === 'Bash') return [{ kind: 'code', text: get('description') || get('command') }];
+    if (name === 'Write' || name === 'Edit') {
+      return [{ kind: 'file', text: shortPath(get('file_path'), workdir, chat) }];
+    }
+    return [];
+  });
+}
+
 export interface ClaudeExecutorOptions {
   bin?: string;
   model?: string;
@@ -61,6 +83,8 @@ export class ClaudeHeadlessExecutor implements Executor {
   /** This installed version does not know the options for thinking, effort and live text. */
   private plain = false;
   constructor(private opts: ClaudeExecutorOptions = {}) {}
+
+  locksCode = () => canLockIn();
 
   models = async (signal: AbortSignal) => {
     const models = await readClaudeModels(this.opts.bin ?? 'claude', { signal });
@@ -79,9 +103,11 @@ export class ClaudeHeadlessExecutor implements Executor {
       | 'effort'
       | 'onLive'
       | 'readDirs'
+      | 'chat'
     >,
   ): string[] {
     const model = input.model ?? this.opts.model;
+    const { chat } = input;
     return [
       '-p',
       input.prompt,
@@ -95,8 +121,28 @@ export class ClaudeHeadlessExecutor implements Executor {
       '--restricted',
       '--strict-mcp-config',
       '--tools',
-      // No command execution in any mode; reviews get no write tools at all.
-      input.readOnly ? 'Read,Glob,Grep' : 'Read,Write,Edit,Glob,Grep',
+      // No command execution and no web outside a chat; reviews get no write tools at all.
+      [
+        ...(input.readOnly ? ['Read,Glob,Grep'] : ['Read,Write,Edit,Glob,Grep']),
+        ...(chat ? ['WebSearch,WebFetch'] : []),
+        ...(chat?.code ? ['Bash'] : []),
+      ].join(','),
+      ...(chat
+        ? [
+            '--allowedTools',
+            [
+              'WebSearch',
+              ...(chat.pages === 'all'
+                ? ['WebFetch']
+                : chat.pages.map((h) => `WebFetch(domain:${h})`)),
+            ].join(','),
+            // Programs on this computer answer there, our own server too.
+            '--disallowedTools',
+            'WebFetch(domain:localhost),WebFetch(domain:127.0.0.1)',
+          ]
+        : []),
+      // Commands are allowed only by the lock itself: an app that does not know it runs none.
+      ...(chat?.code ? ['--settings', JSON.stringify(claudeLock(chat.code, chat.root))] : []),
       '--permission-mode',
       input.readOnly ? 'default' : 'acceptEdits',
       ...(input.readDirs ?? []).flatMap((d) => ['--add-dir', d]),
@@ -133,6 +179,9 @@ export class ClaudeHeadlessExecutor implements Executor {
         parts = true;
         if (readPart(soFar, ev.event)) input.onLive?.(soFar.now);
       } else if (ev.type === 'assistant') {
+        const steps = stepsOf(ev.message?.content, input);
+        for (const s of steps) soFar.step(s.kind, s.text);
+        if (steps.length) input.onLive?.(soFar.now);
         const m = ModelId.safeParse(ev.message?.model).data; // "<synthetic>" is no model
         if (m) input.onModel?.((model = m));
         if (parts || !Array.isArray(ev.message?.content)) return;
@@ -147,6 +196,7 @@ export class ClaudeHeadlessExecutor implements Executor {
       cwd: input.workdir,
       signal: input.signal,
       timeoutMs: this.opts.timeoutMs ?? 15 * 60_000,
+      ...(input.chat?.code ? { env: codeEnv() } : {}),
       onStdoutLine: (line) => {
         let ev: ResultEvent;
         try {

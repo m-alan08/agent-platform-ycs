@@ -329,7 +329,9 @@ export function findAgentConfig(dir: string): string[] {
       if (d === dir && e.name === '.git') continue;
       const full = join(d, e.name);
       const rel = relative(dir, full).split(sep).join('/');
-      if (isAgentConfigPath(rel)) found.push(rel);
+      // (1.15.0) A repository inside this one brings its own settings, and git runs programs named
+      // there as soon as it looks at the files. Nothing we do needs one.
+      if (isAgentConfigPath(rel) || e.name.toLowerCase() === '.git') found.push(rel);
       else if (e.isDirectory()) walk(full);
     }
   };

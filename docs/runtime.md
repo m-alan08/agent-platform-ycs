@@ -162,6 +162,28 @@ For chats an executor can do three more things (1.14.0), each optional: `models(
 person's plan, `execute` accepts `model` and `effort`, and it calls `onLive` and `onModel` while the answer
 is written. The worker does the rest: limits the rate, removes credentials, reports.
 
+### Web, code and files in chats (1.15.0)
+
+An answer in a chat gets `ExecuteInput.chat`: which pages it may open, a folder for files it makes, and a
+`CodeLock` (see `sandbox.ts`). Tasks and reviews outside chats keep their old rights. Rules and reasons:
+[security.md](security.md).
+
+Code needs a lock from the operating system. macOS has one. On Linux:
+
+```sh
+sudo apt-get install bubblewrap socat
+```
+
+Ubuntu 24.04 and newer also stop the lock itself. The worker then says so. This allows it for bubblewrap
+alone (it replaces Ubuntu's own rule for that program); start the worker again afterwards:
+
+```sh
+sudo sh scripts/allow-bwrap.sh
+```
+
+`TEST_CLAUDE_BIN` and `TEST_CODEX_BIN` run `tests/sandbox.test.ts` with the real apps, without an
+account. The `packages/toolkit` package is only what such code may use; nothing of ours imports it.
+
 ## Using it
 
 ```sh

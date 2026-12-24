@@ -8,8 +8,11 @@ import { createHash } from 'node:crypto';
 import {
   type ActorRef,
   type ChatFile,
+  type FileUsage,
   MAX_FILES_PER_MESSAGE,
   MAX_FILE_BYTES,
+  MAX_MADE_FILES,
+  type Run,
   UNSENT_FILE_MS,
   cleanFileName,
   detectFile,
@@ -33,7 +36,7 @@ interface Row {
   workspace_id: string;
   project_id: string | null;
   chat_id: string | null;
-  /** The message that brought it: a person's, or one between agents. */
+  /** What brought it: a person's message, one between agents, or the run that made it. */
   message_id: string | null;
   owner_id: string;
   name: string;
@@ -82,9 +85,13 @@ function insert(ctx: Ctx, r: Row) {
   );
 }
 
-export function uploadFile(ctx: Ctx, as: ActorRef, rawName: string, bytes: Buffer): ChatFile {
-  assertActor(ctx, as);
-  if (as.kind !== 'human') throw forbidden('only a person can attach a file');
+/** Checks the contents and keeps them in one place: a person's unsent files, or a chat. */
+function keep(
+  ctx: Ctx,
+  rawName: string,
+  bytes: Buffer,
+  place: Partial<Row> & { owner_id: string },
+) {
   if (!bytes.length) throw invalid('This file is empty.');
   if (bytes.length > MAX_FILE_BYTES) throw tooLarge();
   const found = detectFile(bytes);
@@ -92,9 +99,23 @@ export function uploadFile(ctx: Ctx, as: ActorRef, rawName: string, bytes: Buffe
     throw invalid(
       'This kind of file cannot be read. Send a PDF, a picture, a Word, Excel or PowerPoint file, or text.',
     );
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
   return ctx.db.tx(() => {
     eraseUnsent(ctx);
     const workspace = currentPrincipal()?.workspaceId ?? '';
+    const name = cleanFileName(rawName);
+    if (place.message_id) {
+      const made = ctx.db.all<Row & { sha256: string }>(
+        `SELECT f.*, c.sha256 FROM files f JOIN file_contents c ON c.file_id = f.id
+         WHERE f.message_id = ?`,
+        place.message_id,
+      );
+      // Its worker was not sure that this one had arrived.
+      const same = made.find((r) => r.sha256 === sha256);
+      if (same) return view(same);
+      if (made.length >= MAX_MADE_FILES)
+        throw new AppError('conflict', `An answer can have ${MAX_MADE_FILES} files.`, 409);
+    }
     if (usedBy(ctx, workspace) + bytes.length > maxBytes()) throw full();
     const row: Row = {
       id: newId('file'),
@@ -102,8 +123,8 @@ export function uploadFile(ctx: Ctx, as: ActorRef, rawName: string, bytes: Buffe
       project_id: null,
       chat_id: null,
       message_id: null,
-      owner_id: as.id,
-      name: cleanFileName(rawName),
+      ...place,
+      name: place.chat_id ? freeName(name, namesIn(ctx, place.chat_id)) : name,
       ...found,
       size: bytes.length,
       created_at: iso(ctx),
@@ -112,11 +133,41 @@ export function uploadFile(ctx: Ctx, as: ActorRef, rawName: string, bytes: Buffe
     ctx.db.run(
       'INSERT INTO file_contents (file_id, sha256, bytes) VALUES (?, ?, ?)',
       row.id,
-      createHash('sha256').update(bytes).digest('hex'),
+      sha256,
       bytes,
     );
     return view(row);
   });
+}
+
+export function uploadFile(ctx: Ctx, as: ActorRef, name: string, bytes: Buffer): ChatFile {
+  assertActor(ctx, as);
+  if (as.kind !== 'human') throw forbidden('only a person can attach a file');
+  return keep(ctx, name, bytes, { owner_id: as.id });
+}
+
+/** What an AI made for the person. It stands under the answer of that run. */
+export function keepMadeFile(
+  ctx: Ctx,
+  run: Run,
+  chat: Place & { ownerId: string },
+  name: string,
+  bytes: Buffer,
+): ChatFile {
+  return keep(ctx, name, bytes, {
+    project_id: chat.projectId,
+    chat_id: chat.id,
+    message_id: run.id,
+    owner_id: chat.ownerId,
+  });
+}
+
+/** For the owner of the organization, and on a server without sign-in for everyone. */
+export function fileUsage(ctx: Ctx): FileUsage {
+  const p = currentPrincipal();
+  if (p && (p.kind !== 'human' || p.role !== 'owner'))
+    throw forbidden('only the owner can read this');
+  return { used: usedBy(ctx, p?.workspaceId ?? ''), max: maxBytes() };
 }
 
 export const tooLarge = () =>
@@ -221,12 +272,19 @@ export function copyFiles(ctx: Ctx, fromChatId: string, ids: string[], to: Place
   }
 }
 
-/** The files of messages, by message. */
-export function filesByMessage(ctx: Ctx, messageIds: string[]): Map<string, ChatFile[]> {
+/** The files of a chat, by the message or the run that brought them. */
+export function filesByMessage(
+  ctx: Ctx,
+  chatId: string,
+  /** What was sent from it to another chat. */
+  sent: string[],
+): Map<string, ChatFile[]> {
   const out = new Map<string, ChatFile[]>();
   for (const r of ctx.db.all<Row>(
-    'SELECT * FROM files WHERE message_id IN (SELECT value FROM json_each(?)) ORDER BY rowid',
-    JSON.stringify(messageIds),
+    `SELECT * FROM files WHERE chat_id = ?1
+     UNION ALL SELECT * FROM files WHERE chat_id != ?1 AND message_id IN (SELECT value FROM json_each(?2))`,
+    chatId,
+    JSON.stringify(sent),
   ))
     out.set(r.message_id!, [...(out.get(r.message_id!) ?? []), view(r)]);
   return out;

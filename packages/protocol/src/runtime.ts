@@ -253,7 +253,9 @@ export const Run = z.object({
    * (1.14.0) How the answer was made. `text` is what there was of one that did not finish. The
    * thinking itself is not here: it is read through its chat, by people.
    */
-  trace: AnswerTrace.omit({ thinking: true }).extend({ hasThinking: z.boolean() }).optional(),
+  trace: AnswerTrace.omit({ thinking: true, steps: true })
+    .extend({ hasThinking: z.boolean() })
+    .optional(),
   status: RunStatus,
   attempts: z.number().int().min(0),
   maxAttempts: z.number().int().min(1).max(10),

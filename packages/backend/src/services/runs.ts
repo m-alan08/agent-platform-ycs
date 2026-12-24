@@ -56,7 +56,7 @@ import {
 import { activeClaimForTask, activeClaims } from './claims';
 import { recordedStamp } from './freshness';
 import { objectiveAllowsRun } from './objectives';
-import { dropLive, keepLive, liveOf } from './live';
+import { cleanSteps, dropLive, keepLive, liveOf } from './live';
 import { getTaskRecord } from './tasks';
 
 const OPEN: RunStatus[] = ['awaiting_approval', 'queued', 'running', 'paused'];
@@ -207,21 +207,24 @@ function settleTrace(ctx: Ctx, r: Run): Run {
 function withTrace(ctx: Ctx, r: Run, t: AnswerTrace): Run {
   if (!r.chatId) return r;
   const thinking = redactSecrets(t.thinking ?? '').text.trim();
-  if (thinking)
+  const steps = cleanSteps(t.steps);
+  if (thinking || steps.length)
     ctx.db.run(
-      `INSERT INTO chat_thinking (run_id, chat_id, text) VALUES (?, ?, ?)
-       ON CONFLICT(run_id) DO UPDATE SET text = excluded.text`,
+      `INSERT INTO chat_thinking (run_id, chat_id, text, steps) VALUES (?, ?, ?, ?)
+       ON CONFLICT(run_id) DO UPDATE SET text = excluded.text, steps = excluded.steps`,
       r.id,
       r.chatId,
       thinking,
+      JSON.stringify(steps),
     );
   return {
     ...r,
     trace: {
-      hasThinking: !!thinking,
+      hasThinking: !!thinking || steps.length > 0,
       ...(t.model ? { model: t.model } : {}),
       ...(t.text?.trim() ? { text: t.text } : {}),
       ...(t.thinkingSeconds !== undefined ? { thinkingSeconds: t.thinkingSeconds } : {}),
+      ...(t.notKept?.length ? { notKept: t.notKept } : {}),
     },
   };
 }
@@ -802,7 +805,7 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
   });
 }
 
-function held(ctx: Ctx, id: string, as: { id: string }, token: string): Run {
+export function held(ctx: Ctx, id: string, as: { id: string }, token: string): Run {
   const r = getRunRecord(ctx, id);
   if (r.agent.id !== as.id) throw forbidden('this run belongs to another agent');
   // The token alone fences: a reclaim always issues a new one. A holder whose lease lapsed but was

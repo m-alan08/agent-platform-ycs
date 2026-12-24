@@ -9,4 +9,6 @@ export * from './usage';
 export * from './models';
 export * from './live';
 export * from './chat-files';
+export * from './made-files';
+export * from './sandbox';
 export * from './file-text';

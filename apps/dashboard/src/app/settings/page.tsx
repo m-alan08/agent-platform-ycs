@@ -10,6 +10,7 @@ import {
   setConnection,
   testConnection,
 } from '@/lib/api';
+import { fileSize } from '@/lib/files';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
 import { type Theme, setTheme, storedTheme } from '@/lib/theme';
@@ -160,6 +161,21 @@ function ThemeRow() {
   );
 }
 
+/** How full the space for files is. */
+function FilesRow() {
+  const { data } = useResource('file-usage', () => api.fileUsage());
+  if (!data?.used) return null;
+  const full = data.used / data.max > 0.9;
+  return (
+    <li className="flex items-center gap-3 px-4 py-3">
+      <span className="flex-1 font-medium">Files</span>
+      <span className={full ? 'text-warn' : 'text-muted'}>
+        {fileSize(data.used)} of {fileSize(data.max)}
+      </span>
+    </li>
+  );
+}
+
 export default function SettingsPage() {
   const { developers, me, setMe, reloadDevelopers, auth, session } = useIdentity();
   const conn = useStoredConnection();
@@ -243,6 +259,7 @@ export default function SettingsPage() {
           )}
           <ServerRow />
           <ThemeRow />
+          {(!shared || session?.role === 'owner') && <FilesRow />}
         </List>
 
         <Fold title="Privacy" open>
@@ -255,11 +272,11 @@ export default function SettingsPage() {
             <p>
               <b className="font-medium">Shared:</b> names, computer names, status, file names,
               commands, branches, commits, test results, and the messages, tasks and decisions you
-              or your agents send. Chats you start here, with their answers.
+              or your agents send. Chats you start here, with their answers and files.
             </p>
             <p>
               <b className="font-medium">Never collected:</b> what you and your AI say anywhere
-              else, file contents and passwords.
+              else, the files of your projects and passwords.
             </p>
           </div>
         </Fold>

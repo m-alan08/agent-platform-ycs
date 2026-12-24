@@ -3,6 +3,8 @@
  * Refuses to run against the live database. Every agent has origin "demo".
  * Usage: pnpm --filter @ycs/backend seed:demo   then   YCS_DATA_MODE=demo pnpm backend
  */
+import type { AnswerStep } from '@ycs/protocol';
+
 process.removeAllListeners('warning');
 const { loadConfig } = await import('./config');
 const { createApp } = await import('./app');
@@ -21,7 +23,7 @@ const { createProject } = await import('./services/workspace');
 const { registerAgent, heartbeat } = await import('./services/agents');
 const { ingestEvents } = await import('./services/events');
 const { createTask, updateTask } = await import('./services/tasks');
-const { startChat, sendToChat, continueChat } = await import('./services/chats');
+const { startChat, sendToChat, continueChat, addMadeFile } = await import('./services/chats');
 const { uploadFile } = await import('./services/files');
 const { claimRun, completeRun } = await import('./services/runs');
 const { usageFromRun, reportUsage } = await import('./services/usage');
@@ -218,6 +220,8 @@ const finish = (
         model?: string;
         thinking?: string;
         seconds?: number;
+        makes?: Array<[string, string]>;
+        steps?: AnswerStep[];
       }
     | 'limit',
 ) => {
@@ -247,7 +251,9 @@ const finish = (
     for (const h of usageFromRun(ctx, paused)?.handoffs ?? []) continueChat(ctx, h);
     return;
   }
-  const { reply, files = [], added = 0, removed = 0, thinking, seconds = 0 } = outcome;
+  const { reply, files = [], added = 0, removed = 0, thinking, steps, seconds = 0 } = outcome;
+  for (const [name, text] of outcome.makes ?? [])
+    addMadeFile(ctx, run.id, ai.ref, run.lease!.token!, name, Buffer.from(text));
   completeRun(ctx, run.id, {
     ...held,
     outcome: 'succeeded',
@@ -265,6 +271,7 @@ const finish = (
     trace: {
       ...(outcome.model ? { model: outcome.model } : {}),
       ...(thinking ? { thinking, thinkingSeconds: seconds } : {}),
+      ...(steps ? { steps } : {}),
     },
   });
   earlier -= 2 * 60_000;
@@ -299,6 +306,24 @@ startChat(ctx, {
 finish(claude, {
   model: 'opus',
   seconds: 12,
+  steps: [
+    { kind: 'search', text: 'postgres trigram search typos' },
+    { kind: 'page', text: 'https://www.postgresql.org/docs/current/pgtrgm.html' },
+    { kind: 'code', text: 'Measure 20 searches' },
+    { kind: 'file', text: 'search-speed.csv' },
+  ],
+  makes: [
+    [
+      'search-speed.csv',
+      'Option,Finds typos,New server,Speed in ms\nPostgres,yes,no,18\nMeilisearch,yes,yes,6\nElasticsearch,yes,yes,9\n',
+    ],
+    [
+      'search-demo.html',
+      `<style>body{font:16px system-ui;padding:32px;color:#1c1c1a}input{font:inherit;padding:10px 14px;width:min(100%,320px);border:1px solid #bbb;border-radius:10px}li{padding:6px 0}ul{list-style:none;padding:0}</style>
+<h1>Search</h1><input aria-label="Search" placeholder="Search products" autofocus><ul></ul>
+<script>const all=['Trail shoes','City shoes','Rain jacket','Wool socks','Running cap'];const ul=document.querySelector('ul'),i=document.querySelector('input');const show=()=>{ul.replaceChildren(...all.filter(p=>p.toLowerCase().includes(i.value.toLowerCase())).map(p=>Object.assign(document.createElement('li'),{textContent:p})))};i.oninput=show;show()</script>`,
+    ],
+  ],
   thinking:
     'The shop has about 4,000 products, so any of these is fast enough.\n\nWhat matters more is **who keeps it running**. The database is there already. Let me check how it handles typing mistakes before I recommend it.',
   reply: [
