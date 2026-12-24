@@ -1,5 +1,3 @@
-> **DRAFT: not confirmed. Do not implement.**
-
 # Master Plan: works like a normal AI, without anybody's MacBook
 
 ## Unverified
@@ -66,7 +64,6 @@ Tier **L**.
 | Time before an answer starts                                                             | The worker asks every 1.5 s (`worker.ts:157`); on the Mac 0.9 s from sent to taken. Every answer starts a new process | F7, F8   |
 | Somebody must run `ycs start` on their computer                                          | `docs/limitations.md`                                                                                                 | F20–F25  |
 | "Create PR" is missing                                                                   | `docs/backlog.md`                                                                                                     | F12–F14  |
-| The installed copy does not update                                                       | Mac runs a fixed commit                                                                                               | F27      |
 | Team is an empty page without a shared server; Connect has an all-caps label; stale docs | Screenshots; `limitations.md` says real Claude is untested and 95 %; README says protocol 1.11                        | F28      |
 
 Conventions: rules in `AGENTS.md`; migrations are only added (`packages/storage/src/schema.ts`); protocol changes are additive, noted in `docs/protocol.md` and announced on issue 1; design rules in `docs/design.md`. `packages/collector`, `packages/mcp`, `runtime/codex*.ts` are changed with Codex informed.
@@ -125,11 +122,10 @@ Conventions: rules in `AGENTS.md`; migrations are only added (`packages/storage/
 
 ### Founder and care
 
-| #   | Requirement                                                                                                                                                                                                                      |
-| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| F26 | The founder picks a person at the top of the sidebar's Team list and sees all of that person's chats, with "Load more" beyond 50. Search takes the same choice.                                                                  |
-| F27 | `ycs start` updates itself: once a day and when idle it takes the newest `main` whose checks are green, builds, and goes back to the old one if the new one does not start. Can be turned off. Asked once before the first time. |
-| F28 | Team is hidden where there is no shared server; labels follow `docs/design.md`; limitations, README and getting-started say what is true.                                                                                        |
+| #   | Requirement                                                                                                                                                     |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| F26 | The founder picks a person at the top of the sidebar's Team list and sees all of that person's chats, with "Load more" beyond 50. Search takes the same choice. |
+| F28 | Team is hidden where there is no shared server; labels follow `docs/design.md`; limitations, README and getting-started say what is true.                       |
 
 | #   | Non-functional                                                                                                                                          |
 | --- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -196,8 +192,6 @@ Tests: **U** unit in the package, **I** `tests/*.test.ts` with a real server and
 | E49 | F24      | Server without Docker                                                                    | "Sign in" is replaced by "Set up on your computer"                                                          | I, B |
 | E50 | F25      | Removed with unpushed changes                                                            | Asks, naming the chats                                                                                      | I, D |
 | E51 | F26      | A member tries the founder's filter; person with no chats; 10,000 chats                  | "Not found"; "No chats"; pages stay under 200 ms                                                            | I    |
-| E52 | F27      | New version does not start, needs a newer Node, or changes the database                  | Back to the old one with the copy made before; says so; copy first                                          | I    |
-| E53 | F27      | Changed files in the installed folder; offline                                           | Not touched, says so; tries tomorrow                                                                        | I    |
 | E54 | F5, F28  | Long names, 360 px, dark                                                                 | Shortened, nothing overlaps                                                                                 | B    |
 
 ## Tech Stack
@@ -260,16 +254,16 @@ Mac (optional) ── ycs start ─► worker ─► warm codex app-server
 
 Each phase: own commits, all checks and the four browser suites green, one pull request, merged by the standing approval; Codex told where its files change.
 
-| Phase                    | Steps and files                                                                                                                                                                                                     | Req.           | Done when                                                      |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- | -------------------------------------------------------------- |
-| 1. Limits                | `protocol/src/team.ts`; `client/src/runtime/usage.ts` (both readers), `worker.ts` (timer); `backend/src/services/usage.ts`, `chats.ts` (`aisOf`, `chooseAi`); `lib/chats.ts`, Team, Connect; collector's text; docs | F1–F5, F28     | E1–E12 pass; on the Mac ChatGPT is offered at 98 % of its week |
-| 2. Model menu            | `client/src/runtime/models.ts` (family), `model-menu.tsx`, demo data                                                                                                                                                | F6             | E13–E15; every model of the real lists reachable in 3 clicks   |
-| 3. Speed                 | `app.ts` and `runs.ts` (held claim), `worker.ts`, `runtime/warm.ts`, `claude.ts`, `codex-app.ts`                                                                                                                    | F7, F8, N1     | E16–E23; a timing test for N1                                  |
-| 4. Sign-in               | `identity/setup.ts` (App by manifest), `identity/session.ts`, `app.ts`, `lib/api.ts`, `connect/page.tsx`, `docs/github-app.md`                                                                                      | F9–F11, N2     | E24–E29 against the GitHub stand-in                            |
-| 5. Branches and PRs      | `identity/github.ts`, `services/pull-requests.ts`, `runtime/repo.ts` (push, fetch), chat page                                                                                                                       | F12–F14        | E30–E36 with a real git server on this machine                 |
-| 6. AIs ask AIs           | `services/questions.ts`, `chats.ts`, `executor.ts` (instructions, read-only run), chat page, sidebar, settings                                                                                                      | F15–F19        | E37–E42                                                        |
-| 7. Cloud computer        | First U4. Then `backend/src/computers/` (`provider.ts`, `docker.ts`, `service.ts`), `deploy/computer/Dockerfile`, `start.ts` (one-time code), Connect page, chat states                                             | F20–F25        | E43–E50; stand-in AI answers from a sleeping computer          |
-| 8. Founder, updates, end | `listChats`, sidebar, `start.ts` (update), remaining docs; whole Objective in one browser test; security review of the changes                                                                                      | F26–F28, all N | E51–E54 and the Objective                                      |
+| Phase               | Steps and files                                                                                                                                                                                                     | Req.            | Done when                                                      |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- | -------------------------------------------------------------- |
+| 1. Limits           | `protocol/src/team.ts`; `client/src/runtime/usage.ts` (both readers), `worker.ts` (timer); `backend/src/services/usage.ts`, `chats.ts` (`aisOf`, `chooseAi`); `lib/chats.ts`, Team, Connect; collector's text; docs | F1–F5, F28      | E1–E12 pass; on the Mac ChatGPT is offered at 98 % of its week |
+| 2. Model menu       | `client/src/runtime/models.ts` (family), `model-menu.tsx`, demo data                                                                                                                                                | F6              | E13–E15; every model of the real lists reachable in 3 clicks   |
+| 3. Speed            | `app.ts` and `runs.ts` (held claim), `worker.ts`, `runtime/warm.ts`, `claude.ts`, `codex-app.ts`                                                                                                                    | F7, F8, N1      | E16–E23; a timing test for N1                                  |
+| 4. Sign-in          | `identity/setup.ts` (App by manifest), `identity/session.ts`, `app.ts`, `lib/api.ts`, `connect/page.tsx`, `docs/github-app.md`                                                                                      | F9–F11, N2      | E24–E29 against the GitHub stand-in                            |
+| 5. Branches and PRs | `identity/github.ts`, `services/pull-requests.ts`, `runtime/repo.ts` (push, fetch), chat page                                                                                                                       | F12–F14         | E30–E36 with a real git server on this machine                 |
+| 6. AIs ask AIs      | `services/questions.ts`, `chats.ts`, `executor.ts` (instructions, read-only run), chat page, sidebar, settings                                                                                                      | F15–F19         | E37–E42                                                        |
+| 7. Cloud computer   | First U4. Then `backend/src/computers/` (`provider.ts`, `docker.ts`, `service.ts`), `deploy/computer/Dockerfile`, `start.ts` (one-time code), Connect page, chat states                                             | F20–F25         | E43–E50; stand-in AI answers from a sleeping computer          |
+| 8. Founder and end  | `listChats`, sidebar, remaining docs; whole Objective in one browser test; security review of the changes                                                                                                           | F26, F28, all N | E51, E54 and the Objective                                     |
 
 After phase 1 and after phase 8 the Mac's copy is updated, after its owner has seen the changes.
 
@@ -286,16 +280,16 @@ After phase 1 and after phase 8 the Mac's copy is updated, after its owner has s
 
 ## Pitfalls
 
-| Pitfall                                                                                                                                             | Countermeasure                                                                                |
-| --------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| OpenAI: app-server sign-in "has never been permitted for commercial or hosted services" [S5]; tokens only "local and under the user's control" [S2] | D2. The cloud image has no Codex. A test keeps it so                                          |
-| OpenAI: null for `ordinaryUsageAllowed` is unknown; do not conclude recovery from numbers (schema of 0.178)                                         | E4; back only when a new reading says so or the reset has passed                              |
-| `/usage` sends rows whose order and labels are the provider's [S4]                                                                                  | Only `kind` is read: `session`, `weekly_all`; rows of one model go to the limit of that model |
-| Copied logins stop renewing when two computers share one [S9]                                                                                       | One login per computer, never copied                                                          |
-| Installation tokens need the App's private key, which must not be on a person's computer [S8]                                                       | Only the server makes tokens                                                                  |
-| Held requests and proxies with short time limits                                                                                                    | 25 s, and the 1.5 s way as fallback                                                           |
-| AIs that talk to each other multiply cost and can be steered by text                                                                                | D3, F16, E39, E42                                                                             |
-| `YCS_*` names the server does not know stop it (`config.ts`)                                                                                        | New settings are registered there with a test                                                 |
+| Pitfall                                                                                                                                             | Countermeasure                                                                                            |
+| --------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| OpenAI: app-server sign-in "has never been permitted for commercial or hosted services" [S5]; tokens only "local and under the user's control" [S2] | D2. The cloud image has no Codex. A test keeps it so                                                      |
+| OpenAI: null for `ordinaryUsageAllowed` is unknown; do not conclude recovery from numbers (schema of 0.178)                                         | E4; back only when a new reading says so or the reset has passed                                          |
+| `/usage` sends rows whose order and labels are the provider's [S4]                                                                                  | Only `kind` is read: `session`, `weekly_all`. A limit of one model is known when it is refused, as before |
+| Copied logins stop renewing when two computers share one [S9]                                                                                       | One login per computer, never copied                                                                      |
+| Installation tokens need the App's private key, which must not be on a person's computer [S8]                                                       | Only the server makes tokens                                                                              |
+| Held requests and proxies with short time limits                                                                                                    | 25 s, and the 1.5 s way as fallback                                                                       |
+| AIs that talk to each other multiply cost and can be steered by text                                                                                | D3, F16, E39, E42                                                                                         |
+| `YCS_*` names the server does not know stop it (`config.ts`)                                                                                        | New settings are registered there with a test                                                             |
 
 ## Verification
 
@@ -338,7 +332,7 @@ corepack pnpm test:e2e && corepack pnpm test:e2e:connect && corepack pnpm test:e
 5. Warm processes stay 10 minutes, at most 2 per computer; cloud computers sleep after 5 minutes.
 6. Pull requests are opened by the App and name the person, because we keep no GitHub key of anybody.
 7. Every chat with changes is pushed without asking (D4); on a public repository it is said first.
-8. `ycs start` updates itself after asking once.
+8. Built for the hosted version with a database; nothing is made for the Mac alone (founder, 2026-12-24). So `ycs start` does not update itself, and numbers F27, E52 and E53 are not used.
 9. "ChatGPT" is the name shown for Codex, since people know that one.
 10. None of the skills found with `find-skills` is needed; none is installed.
 
