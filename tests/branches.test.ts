@@ -49,6 +49,7 @@ afterEach(async () => {
   await gh.close();
   s.cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -622,6 +623,37 @@ describe('a computer without a checkout (F23)', () => {
       state: 'failed',
       reason: expect.stringContaining('not a repository on GitHub'),
     });
+  });
+
+  it('E48: takes a repository with submodules and large files as it is', async () => {
+    // A cloud computer has no LFS program. Whoever runs this may have one, in their settings.
+    vi.stubEnv('HOME', dir);
+    const w = await world();
+    const c = await w.computer('cloud');
+    const seed = join(dir, 'seed');
+    const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${'a'.repeat(64)}\nsize 9\n`;
+    writeFileSync(join(seed, '.gitattributes'), '*.bin filter=lfs diff=lfs merge=lfs -text\n');
+    writeFileSync(join(seed, 'big.bin'), pointer);
+    writeFileSync(
+      join(seed, '.gitmodules'),
+      '[submodule "lib"]\n\tpath = lib\n\turl = http://127.0.0.1:1/lib.git\n',
+    );
+    g(seed, 'add', '.gitattributes', '.gitmodules', 'big.bin');
+    g(seed, 'update-index', '--add', '--cacheinfo', `160000,${g(seed, 'rev-parse', 'HEAD')},lib`);
+    g(seed, 'commit', '-q', '-m', 'Large files and a submodule');
+    g(seed, '-c', 'core.hooksPath=/dev/null', 'push', '-q', w.repo.dir!, 'main');
+
+    const { chat } = await w.start('Add b', c.id);
+    setRepoAllowlistFileForTests(join(dir, 'none.json'));
+    await runWorker({
+      ...{ client: c.own, agentId: c.id, workerId: 'cloud', cloneRoot: join(dir, 'home') },
+      ...{ executor: new SimulatedExecutor([write('b.txt', 'b\n')]), exitWhenIdle: true },
+      ...{ workRoot: join(dir, 'w'), worktreeRoot: join(dir, 't'), log: () => {} },
+    });
+    const b = (await w.branch(chat.id))!;
+    expect(b.state).toBe('pushed');
+    expect(g(w.repo.dir!, 'diff', '--name-only', 'main', b.name)).toBe('b.txt');
+    expect(g(w.repo.dir!, 'show', `${b.name}:big.bin`)).toBe(pointer.trim());
   });
 
   it('says so when the repository cannot be had', async () => {

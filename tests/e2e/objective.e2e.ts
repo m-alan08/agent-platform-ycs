@@ -98,12 +98,12 @@ const errors: string[] = [];
 let shown: Page | undefined;
 const WIDE = { width: 1280, height: 800 };
 /** A new browser of somebody who is signed in to GitHub, and to nothing else. */
-async function person(login: string) {
+async function person(login: string, theme: 'dark' | 'light') {
   const context = await browser.newContext({ viewport: WIDE });
   // tsx names the functions that `overlaps` sends to the page with a helper of its own.
   await context.addInitScript('globalThis.__name = (f) => f');
   // Where the server is, which a real installation knows from its build. No key, no sign-in.
-  // Dark is the theme of whoever has chosen none.
+  await context.addInitScript((t) => localStorage.setItem('ycs.theme', t), theme);
   await context.addInitScript((apiUrl) => {
     if (!localStorage.getItem('ycs.connection'))
       localStorage.setItem('ycs.connection', JSON.stringify({ apiUrl }));
@@ -289,7 +289,7 @@ function everything(at: string): string {
 
 try {
   // 1. Nothing installed: GitHub, a computer in the cloud, Claude on it, an answer.
-  const ann = await person('ann');
+  const ann = await person('ann', 'light');
   await ann.page.goto(base);
   await ann.page.getByRole('button', { name: 'Continue with GitHub' }).click();
   await ann.page.getByRole('heading', { name: 'Connect a repository' }).waitFor();
@@ -325,7 +325,7 @@ try {
   check(codex.calls.length === 2, '3: Codex at 98 % of its week is still used');
 
   // 4. A teammate, whom GitHub already lets in, asks about Ann's chat.
-  const ben = await person('ben');
+  const ben = await person('ben', 'dark');
   await ben.page.goto(base);
   await ben.page.getByRole('button', { name: 'Continue with GitHub' }).click();
   await ben.page.getByRole('heading', { name: 'What are we building?' }).waitFor();
