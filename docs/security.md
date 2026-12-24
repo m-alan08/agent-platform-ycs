@@ -10,7 +10,8 @@ shared.
 - Local mode (default) has no authentication: any local process can call the API. Do not expose
   the port. Binding beyond loopback is refused unless `YCS_AUTH=required`.
 - Shared-server mode (`YCS_AUTH=required`): every route except `/health`, `/auth/accept` and, with
-  sign-in through GitHub, `/auth/github/exchange` (a one-time code) requires a bearer credential. The threat model and controls are in [pilot.md](pilot.md).
+  sign-in through GitHub, `/auth/github/exchange` (a one-time code) requires a bearer credential or the
+  cookie of a sign-in. The threat model and controls are in [pilot.md](pilot.md).
 - No paid inference APIs. The server never calls an LLM.
 - No remote command execution endpoints. The server never runs commands from messages.
 
@@ -83,8 +84,16 @@ outside explicitly created projects.
   check of an agent uses the agent's own workspace, never its person's memberships.
 - **Sign-in with GitHub (1.11.0):** a person is GitHub's numeric id, never matched by name. State, PKCE and
   a cookie tie a sign-in to one browser. The person's GitHub token is used once and dropped; later
-  checks use the app's own key, which can only read metadata. The dashboard gets its credential for a
-  one-time code (60 s) that it accepts only in the tab that asked for it. Credentials last 12 hours.
+  checks use the app's own key, with tokens that can only read metadata.
+- **The browser after that sign-in (1.16.0):** a cookie (`HttpOnly`, `SameSite=Lax`, `Secure` on https),
+  stored as a hash. It names a credential whose token nobody holds, so revoking it, leaving the
+  organization and the end after 12 hours work as for any other. It counts only when the request names a
+  configured dashboard as its origin, reading included; a credential in the header goes first. Signing
+  out ends it on the server. No answer to such a browser carries a key. Dashboards of before 1.16 still
+  get one, for a one-time code (60 s); a newer dashboard trades it for a cookie.
+- **Making the GitHub App (1.16.0):** the setup page opens with a code from the server's console, once,
+  within an hour, and stays with the browser that opened it. The App's private key and client secret are
+  kept in a file (0600) beside the database, never in it. The page is gone once it has worked.
 - **Connected AI apps (1.11.0):** OAuth with PKCE, exact callbacks (https, loopback, `cursor:`), one-hour
   access tokens and rotating refresh tokens, stored as hashes. Every call leads back to one agent
   credential, so revoking it, leaving the organization or losing the repository ends access at the next

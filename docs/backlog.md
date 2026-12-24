@@ -84,7 +84,7 @@ Everything a normal AI chat does, plan `master-plans/2026-12-24-everyday-chat-fe
 
 ## Known limitations to revisit
 
-- Credentials do not expire; the dashboard keeps its credential in localStorage
+- Keys of invites do not expire, and the dashboard keeps them in localStorage (not after a sign-in with GitHub)
 - The failed-auth rate limiter is in memory
 - `node:sqlite` is experimental in Node 22
 
