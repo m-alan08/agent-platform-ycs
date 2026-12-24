@@ -123,6 +123,7 @@ import type { GithubAppConfig } from './config';
 import { type AppModule, type ModuleDeps, isAsync } from './module';
 import { identityModule } from './identity/routes';
 import { mcpModule } from './mcp-http';
+import { type ComputersConfig, computersModule } from './computers/routes';
 import { oauthModule } from './oauth/routes';
 import {
   endSession,
@@ -227,6 +228,8 @@ export interface AppOptions {
   dashboardUrl?: string;
   /** Where the OAuth signing keys are kept. Default: in memory, new on every start. */
   oauthKeysFile?: string;
+  /** (1.16.0) People's cloud computers. Default: none. */
+  computers?: ComputersConfig;
 }
 
 type Query = Record<string, string>;
@@ -1238,14 +1241,27 @@ export function createApp(opts: AppOptions) {
   }
 
   const server = createServer((req, res) => void handle(req, res));
+  const moduleRoute: ModuleDeps['route'] = (method, path, handler, o) => {
+    if (o?.public) PUBLIC.add(`${method} ${path}`);
+    route(method, path, handler as Handler, o?.status);
+  };
+  modules.push(
+    computersModule({
+      ctx,
+      config: authRequired && runsOn ? opts.computers : undefined,
+      server,
+      subscribe: (l) => bus.subscribe(l),
+      route: moduleRoute,
+      me,
+      limiter,
+      clientIp,
+    }),
+  );
   if (connectOn) {
     const deps: ModuleDeps = {
       ctx,
       opts: { ...opts, github: opts.github! },
-      route: (method, path, handler, o) => {
-        if (o?.public) PUBLIC.add(`${method} ${path}`);
-        route(method, path, handler as Handler, o?.status);
-      },
+      route: moduleRoute,
       me,
       publicUrl,
       clientIp,
