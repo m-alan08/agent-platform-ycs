@@ -929,6 +929,7 @@ export function createApp(opts: AppOptions) {
   };
   /** (1.16.0) The worker has a run the moment there is one, instead of asking again and again. */
   route('POST', '/runs/claim', async ({ body, raw, res }) => {
+    runsAllowed();
     const { as, waitSeconds = 0 } = ClaimRunRequest.parse(body);
     const until = Date.now() + waitSeconds * 1000;
     for (;;) {

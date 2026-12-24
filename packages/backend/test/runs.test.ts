@@ -276,6 +276,12 @@ describe('turning managed runs off (1.7.1, Codex finding 1)', () => {
 
     // Codex's reproduction: reopen the same database with the default (off) for a shared server.
     s = await startServer(first.dbPath, undefined, { auth: 'off', managedRuns: 'off' });
+    // Before anything else is looked at: also what is no proper request hears that runs are off.
+    for (const body of [{}, { as: claude, workerId: 'w', waitSeconds: 1 }]) {
+      const claim = await s.call('POST', '/runs/claim', body);
+      expect(claim.status).toBe(403);
+      expect(claim.error?.message).toMatch(/managed runs are disabled/);
+    }
     const hb = await s.call('POST', `/runs/${leased.id}/heartbeat`, {
       as: claude,
       leaseToken: token,
