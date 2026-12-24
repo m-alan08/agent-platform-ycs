@@ -16,12 +16,7 @@ test('subtotal sums unit price × quantity', () => {
 });
 
 test('total adds 8% tax', () => {
-  assert.deepStrictEqual(total(order), {
-    subtotalCents: 3000,
-    discountCents: 0,
-    taxCents: 240,
-    totalCents: 3240,
-  });
+  assert.deepStrictEqual(total(order), { subtotalCents: 3000, taxCents: 240, totalCents: 3240 });
 });
 
 test('a percent discount applies before tax', () => {
