@@ -56,6 +56,7 @@ function Decide({ question: q, onDecided }: { question: AgentQuestion; onDecided
             <Button
               size="sm"
               variant="ghost"
+              className="-mr-2" // all three fit in one row of the sidebar
               disabled={busy}
               aria-label={`Dismiss ${from}`}
               onClick={decide(api.dismissQuestion)}

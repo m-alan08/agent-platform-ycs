@@ -2073,7 +2073,7 @@ describe('on a shared server', () => {
     const live = {
       as,
       leaseToken,
-      seq: (seq += 1),
+      seq: 1,
       text: 'Hel',
       thinking: 'Hm.',
       thinkingSeconds: 1,

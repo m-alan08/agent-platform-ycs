@@ -267,7 +267,10 @@ function KnowledgeRows({ me, shared }: { me: string; shared: boolean }) {
             <ul aria-label="Always allowed" className="space-y-1">
               {data.always.map((p) => (
                 <li key={p.id} className="flex items-center gap-3 text-[13px]">
-                  <span className="min-w-0 flex-1 truncate">{p.name}, always allowed</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate">{p.name}</span>
+                    <span className="block text-xs text-muted">Always allowed</span>
+                  </span>
                   <Button
                     size="sm"
                     aria-label={`Ask me again about ${p.name}`}

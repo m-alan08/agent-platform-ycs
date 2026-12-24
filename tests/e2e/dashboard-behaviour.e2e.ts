@@ -379,30 +379,25 @@ try {
   // Notices: asked for on one click, told once for two hidden windows, and never where refused.
   const watched = async (answer: 'granted' | 'denied') => {
     const other = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-    await other.addInitScript(
-      ([apiUrl, id, says]) => {
-        localStorage.setItem('ycs.connection', JSON.stringify({ apiUrl }));
-        localStorage.setItem('ycs.me', id!);
-        const count = (key: string) =>
-          localStorage.setItem(key, String(Number(localStorage.getItem(key) ?? 0) + 1));
-        class Fake {
-          static get permission() {
-            return localStorage.getItem('test.permission') ?? 'default';
-          }
-          static requestPermission() {
-            count('test.asked');
-            localStorage.setItem('test.permission', says!);
-            return Promise.resolve(says);
-          }
-          constructor() {
-            count('test.shown');
-          }
-          close() {}
+    // As text: what tsx makes of a class here needs a helper that the page does not have.
+    await other.addInitScript(`
+      localStorage.setItem('ycs.connection', ${JSON.stringify(JSON.stringify({ apiUrl: api }))});
+      localStorage.setItem('ycs.me', '${human.id}');
+      const count = (key) => localStorage.setItem(key, +(localStorage.getItem(key) ?? 0) + 1);
+      window.Notification = class {
+        static get permission() {
+          return localStorage.getItem('test.permission') ?? 'default';
         }
-        Object.defineProperty(window, 'Notification', { value: Fake });
-      },
-      [api, human.id, answer],
-    );
+        static async requestPermission() {
+          count('test.asked');
+          localStorage.setItem('test.permission', '${answer}');
+          return '${answer}';
+        }
+        constructor() {
+          count('test.shown');
+        }
+        close() {}
+      };`);
     const open = async () => {
       const p = await other.newPage();
       await p.goto(base + '/', { waitUntil: 'domcontentloaded' });
