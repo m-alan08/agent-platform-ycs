@@ -33,6 +33,7 @@ import {
   membershipsOf,
   notFound,
 } from '@ycs/storage';
+import { DASHBOARD_LABEL, WEB_SESSION_MS } from './session';
 import { githubLinkOf, insertProject } from '../services/workspace';
 import {
   type Github,
@@ -42,7 +43,6 @@ import {
   GithubError,
 } from './github';
 
-export const DASHBOARD_SESSION_MS = 12 * 3_600_000;
 const NO_ORGANIZATION =
   'You are not in an organization yet. None of the repositories you can push to on GitHub is ' +
   'connected. Connect one that you administer, or ask an admin of the repository to do it.';
@@ -175,7 +175,7 @@ export function completeSignIn(
       developerId,
       user.login,
       iso(ctx),
-      JSON.stringify(repos.filter((r) => r.push)),
+      JSON.stringify(repos),
     );
     for (const repo of repos) {
       if (!repo.push) continue;
@@ -256,13 +256,13 @@ function issueDashboardCredential(
   workspaceId: string,
   notAfter?: string | null,
 ): { token: string; expiresAt: string } {
-  const full = new Date(ctx.now().getTime() + DASHBOARD_SESSION_MS).toISOString();
+  const full = new Date(ctx.now().getTime() + WEB_SESSION_MS).toISOString();
   const expiresAt = notAfter && notAfter < full ? notAfter : full;
   const { token } = issueCredential(ctx.db, {
     kind: 'human',
     workspaceId,
     developerId,
-    label: 'dashboard (GitHub sign-in)',
+    label: DASHBOARD_LABEL,
     nowIso: iso(ctx),
     expiresAt,
     source: 'github',
@@ -338,7 +338,8 @@ function mustHaveGithub(ctx: Ctx, developerId: string): Identity {
 /** As of the last sign-in. Connecting one asks GitHub again. */
 export function listRepos(ctx: Ctx, github: Github, developerId: string): GithubRepos {
   const seen = JSON.parse(mustHaveGithub(ctx, developerId).repos) as SeenRepo[];
-  const repos = seen.map((r) => {
+  const mayPush = seen.filter((r) => r.push);
+  const repos = mayPush.map((r) => {
     const project = ctx.db.get<
       { id: string; workspace_id: string } & Parameters<typeof githubLinkOf>[0]
     >('SELECT * FROM projects WHERE github_repo_id = ?', r.id);
@@ -368,7 +369,11 @@ export function listRepos(ctx: Ctx, github: Github, developerId: string): Github
       ...(link ? { link } : {}),
     };
   });
-  return { repos, installUrl: github.installUrl };
+  return {
+    repos,
+    installUrl: github.installUrl,
+    ...(repos.length ? {} : { missing: seen.length ? 'push' : 'app' }),
+  };
 }
 
 /**
@@ -390,7 +395,7 @@ export async function connectRepo(
       404,
       { installUrl: github.installUrl },
     );
-  const seen = (JSON.parse(me.repos) as SeenRepo[]).find((r) => r.id === req.repoId);
+  const seen = (JSON.parse(me.repos) as SeenRepo[]).find((r) => r.push && r.id === req.repoId);
   if (!seen) throw notInstalled();
   const repo = await github.open(seen).catch((e: unknown) => {
     throw e instanceof GithubError && (e.status === 404 || e.status === 422) ? notInstalled() : e;
@@ -450,7 +455,8 @@ const whoHasSeen = (ctx: Ctx, repoId: number) =>
   ctx.db
     .all<Identity>(
       `SELECT * FROM identities WHERE provider = 'github' AND EXISTS (
-         SELECT 1 FROM json_each(repos) r WHERE json_extract(r.value, '$.id') = ?)`,
+         SELECT 1 FROM json_each(repos) r
+          WHERE json_extract(r.value, '$.id') = ? AND json_extract(r.value, '$.push'))`,
       repoId,
     )
     .map((i) => ({ id: Number(i.subject), login: i.login }));

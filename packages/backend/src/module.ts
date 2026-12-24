@@ -21,6 +21,8 @@ export interface ModuleRequest {
   query: Record<string, string>;
   body: unknown;
   raw: IncomingMessage;
+  /** For headers only: the handler's result is the body. */
+  res: ServerResponse;
 }
 
 export interface ModuleDeps {

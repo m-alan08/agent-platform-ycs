@@ -8,6 +8,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeSync,
 } from 'node:fs';
@@ -43,7 +44,7 @@ const createKeys = (): OAuthKeys => ({
 /** Read the key file, or create it (0600). Without a file the keys last until the next start. */
 export function loadKeys(file: string | undefined): OAuthKeys {
   if (!file) return createKeys();
-  if (!existsSync(file)) writeOnce(file, JSON.stringify(createKeys()));
+  if (!existsSync(file)) writePrivate(file, JSON.stringify(createKeys()));
   const warning = makePrivateFile(file);
   if (warning) console.warn(`[ycs] ${warning}`);
   try {
@@ -54,8 +55,11 @@ export function loadKeys(file: string | undefined): OAuthKeys {
   }
 }
 
-/** The file appears complete or not at all, and never replaces one another process just made. */
-function writeOnce(file: string, content: string): void {
+/**
+ * The file appears complete or not at all, readable by this account only. Unless told so it never
+ * replaces one another process just made.
+ */
+export function writePrivate(file: string, content: string, replace = false): void {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}`;
   const fd = openSync(tmp, 'wx', 0o600);
@@ -66,7 +70,8 @@ function writeOnce(file: string, content: string): void {
     closeSync(fd);
   }
   try {
-    linkSync(tmp, file);
+    if (replace) renameSync(tmp, file);
+    else linkSync(tmp, file);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
   } finally {

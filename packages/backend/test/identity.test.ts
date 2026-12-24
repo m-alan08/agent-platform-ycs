@@ -184,7 +184,7 @@ describe('signing in', () => {
     expect(logged.join('\n')).toContain('sign-in failed');
     const stored = readFileSync(s.dbPath, 'latin1') + readFileSync(`${s.dbPath}-wal`, 'latin1');
     const cookie = first.cookie.split('=')[1]!;
-    const own = [first.code, first.setupToken!, cookie, fay.token, gh.app.clientSecret];
+    const own = [first.code, first.setupToken!, cookie, fay.token!, gh.app.clientSecret];
     expect(gh.secrets.length).toBeGreaterThan(5);
     for (const secret of [...gh.secrets, ...own]) {
       expect(secret.length).toBeGreaterThan(20);

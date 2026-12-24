@@ -152,5 +152,7 @@ export function loadConfig(input: NodeJS.ProcessEnv = process.env) {
     dashboardUrl: env.YCS_DASHBOARD_URL ?? allowedOrigins[0] ?? `http://localhost:${dashPort}`,
     /** Signing keys, created on first start next to the database. */
     oauthKeysFile: env.YCS_OAUTH_KEYS_FILE ?? `${dbPath}.oauth-keys.json`,
+    /** (1.16.0) Secrets of a GitHub App made on the setup page. Not used with the settings above. */
+    githubSetup: { keysFile: `${dbPath}.github-app.json` },
   };
 }
