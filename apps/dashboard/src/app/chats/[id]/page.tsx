@@ -79,6 +79,20 @@ function ChatView({ id }: { id: string }) {
   const live = running && !entries.some((e) => e.id === running.runId) ? running : null;
   const answered = useAnswered(state);
 
+  // Its person comes to write: their computer is awake by then.
+  const mine = !!chat && !erasesAt && me?.id === chat.ownerId;
+  useEffect(() => {
+    if (mine) api.wakeComputer().catch(() => {}); // most servers have none
+  }, [mine]);
+  // Time passing is no event: whether it has started, or will not, is asked for.
+  const starting = chat?.status.computer === 'starting';
+  const { reload } = res;
+  useEffect(() => {
+    if (!starting) return;
+    const t = setInterval(reload, 2_000);
+    return () => clearInterval(t);
+  }, [starting, reload]);
+
   // Start at the newest part, and stay there until the reader scrolls up.
   useEffect(() => {
     const box = document.getElementById('main');
@@ -193,6 +207,7 @@ function ChatView({ id }: { id: string }) {
         <State
           detail={detail!}
           own={own}
+          onRetry={() => api.wakeComputer().then(res.reload)}
           hidden={!!erasesAt || (!!live && !!(live.text || live.thinking || live.steps?.length))}
         />
         <p role="status" className="sr-only">
@@ -528,16 +543,21 @@ const SLOW_MS = 20_000;
 function State({
   detail,
   own,
+  onRetry,
   hidden,
 }: {
   detail: ChatDetail;
   own: boolean;
+  /** Starts the person's cloud computer once more. */
+  onRetry: () => Promise<void>;
   /** The answer itself shows that it is being written. */
   hidden: boolean;
 }) {
   const { status } = detail.chat;
   const since = Date.parse(detail.entries.at(-1)?.at ?? detail.chat.updatedAt);
   const [slow, setSlow] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const failed = status.computer === 'failed';
   useEffect(() => {
     setSlow(false);
     if (status.state !== 'queued') return;
@@ -549,14 +569,31 @@ function State({
     <div role="status" className="text-[13px] text-muted empty:hidden">
       {text && (
         <p className="flex items-center gap-2.5">
-          {isBusy(status) && <Dot tone="faint" pulse />}
+          {isBusy(status) && !failed && <Dot tone="faint" pulse />}
           {text}
         </p>
       )}
       {status.state === 'failed' && status.reason && (
         <p className="mt-1 break-words">{status.reason}</p>
       )}
-      {own && slow && status.offline && (
+      {own && failed && (
+        <Button
+          className="mt-3"
+          onClick={() => {
+            setError(null);
+            onRetry().catch((e: Error) => setError(e.message));
+          }}
+        >
+          Try again
+        </Button>
+      )}
+      {own && status.computer === 'signed_out' && (
+        <Link href="/connect" className="mt-2 inline-block text-fg underline">
+          Sign in
+        </Link>
+      )}
+      {error && <p className="mt-2 text-bad">{error}</p>}
+      {own && slow && status.offline && !status.computer && (
         <p className="mt-2">
           Start it on your computer:{' '}
           <code className="rounded bg-raised px-1.5 py-0.5 font-mono text-xs">pnpm ycs start</code>
