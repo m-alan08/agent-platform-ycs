@@ -626,8 +626,10 @@ describe('a computer without a checkout (F23)', () => {
   });
 
   it('E48: takes a repository with submodules and large files as it is', async () => {
-    // A cloud computer has no LFS program. Whoever runs this may have one, in their settings.
+    // Where git would ask an LFS program, and that one cannot get the files.
     vi.stubEnv('HOME', dir);
+    const lfs = '[filter "lfs"]\nprocess = false\nsmudge = false\nclean = false\nrequired = true\n';
+    writeFileSync(join(dir, '.gitconfig'), lfs);
     const w = await world();
     const c = await w.computer('cloud');
     const seed = join(dir, 'seed');
@@ -638,6 +640,8 @@ describe('a computer without a checkout (F23)', () => {
       join(seed, '.gitmodules'),
       '[submodule "lib"]\n\tpath = lib\n\turl = http://127.0.0.1:1/lib.git\n',
     );
+    for (const k of ['process', 'smudge', 'clean']) g(seed, 'config', `filter.lfs.${k}`, '');
+    g(seed, 'config', 'filter.lfs.required', 'false');
     g(seed, 'add', '.gitattributes', '.gitmodules', 'big.bin');
     g(seed, 'update-index', '--add', '--cacheinfo', `160000,${g(seed, 'rev-parse', 'HEAD')},lib`);
     g(seed, 'commit', '-q', '-m', 'Large files and a submodule');
