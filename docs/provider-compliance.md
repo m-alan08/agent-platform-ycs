@@ -21,6 +21,10 @@ final URLs given. Pages change, so re-read them before relying on this.
   own** saved login.
 - **What YCS never touches:** it never reads, stores, copies or transmits the provider login or
   token, and it strips API-key variables from the child environment.
+- **How much of the plan is used:** while a chat answers, YCS reads the percentage and reset time that
+  the CLI itself gives: Claude Code's `rate_limit_event`, and Codex's documented app server
+  (`account/rateLimits/read`). Those two numbers go to the backend. Nothing is used to get past a
+  limit: at 95 % the AI stops.
 - **Where the work comes from:** the work is a task in YCS. It can be requested by the
   participant, or by another participant or agent; in that case the participant approves each
   run, or pre-approves named requesters for scratch-directory tasks only.

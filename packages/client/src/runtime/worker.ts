@@ -15,7 +15,8 @@ import type {
   Task,
   TaskDetail,
 } from '@ycs/protocol';
-import { redactDeep, requiresFix } from '@ycs/protocol';
+import { USAGE_LIMITED_PERCENT, redactDeep, requiresFix } from '@ycs/protocol';
+import type { UsageReading } from './usage';
 import { type YcsClient, YcsApiError } from '../index';
 import {
   type ExecuteInput,
@@ -266,10 +267,24 @@ async function processRun(
     if (lost) throw new ExecutorError('worker_lost', 'lease lost');
   };
 
-  const execute = async (input: Omit<ExecuteInput, 'run' | 'signal' | 'onSession'>) => {
+  const onUsage = (usage: UsageReading) => {
+    o.client
+      .reportUsage(o.agentId, { ...usage, source: 'observed' })
+      // At the limit, the answer to the next sign of life is to save and stop: ask at once.
+      .then(() => ((usage.usedPercent ?? 0) >= USAGE_LIMITED_PERCENT ? beat() : undefined))
+      .catch(() => {}); // the provider's own refusal still ends the run
+  };
+  const execute = async (input: Omit<ExecuteInput, 'run' | 'signal' | 'onSession' | 'onUsage'>) => {
     try {
       const signal = AbortSignal.any([ac.signal, limit.signal]);
-      return await o.executor.execute({ ...input, run, signal, onSession });
+      return await o.executor.execute({
+        ...input,
+        run,
+        signal,
+        onSession,
+        // Only a chat can be stopped without losing work, so only its runs report on the way.
+        ...(run.chatId ? { onUsage } : {}),
+      });
     } catch (e) {
       if (limit.signal.aborted && !ac.signal.aborted)
         throw new ExecutorError('usage_limit', 'stopped at its limit');

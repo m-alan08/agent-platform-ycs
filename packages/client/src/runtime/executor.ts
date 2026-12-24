@@ -4,6 +4,7 @@
  * YCS itself (the worker does, with idempotency keys). See docs/runtime.md.
  */
 import { superviseTree } from './process-tree';
+import type { UsageReading } from './usage';
 import { spawn } from 'node:child_process';
 import type { Run, RunErrorKind, RunOutput, Task } from '@ycs/protocol';
 import { RunOutput as RunOutputSchema } from '@ycs/protocol';
@@ -29,6 +30,8 @@ export interface ExecuteInput {
   signal: AbortSignal;
   /** Called as soon as the provider reports its session id, so it can be checkpointed early. */
   onSession?: (sessionId: string) => void;
+  /** Called with how much of the plan is used, when the provider's CLI says so. */
+  onUsage?: (usage: UsageReading) => void;
 }
 
 export interface ExecuteResult {
