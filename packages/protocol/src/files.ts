@@ -43,6 +43,16 @@ export const RunFiles = z.object({
   transcript: z.string(),
   /** The hosts of the web addresses that the person wrote in this chat. */
   addresses: z.array(z.string()),
+  /** What the person tells all their AIs. For the worker of one of them, and for nobody else. */
+  person: z
+    .object({
+      instructions: z.string(),
+      /** Null: the person turned it off. */
+      memory: z.array(z.string()).nullable(),
+    })
+    .optional(),
+  /** What the team tells every chat of this project. */
+  project: z.string().optional(),
 });
 export type RunFiles = z.infer<typeof RunFiles>;
 

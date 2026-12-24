@@ -172,6 +172,7 @@ import {
 } from './services/chat-delete';
 import { searchChats } from './services/chat-search';
 import {
+  addProjectFile,
   Download,
   eraseUnsent,
   fileUsage,
@@ -180,6 +181,8 @@ import {
   tooLarge,
   uploadFile,
 } from './services/files';
+import { getGuide, updateGuide } from './services/guides';
+import { addMemory, forget, personMemory, updatePersonMemory } from './services/person-memory';
 import { teamOverview } from './services/team';
 import { reportModels } from './services/models';
 import { listUsage, reportUsage, usageFromRun } from './services/usage';
@@ -739,6 +742,32 @@ export function createApp(opts: AppOptions) {
     getThinking(ctx, params.chatId!, params.runId!),
   );
   route('POST', '/chats/:chatId/stop', ({ params, body }) => stopChat(ctx, params.chatId!, body));
+  // --- what every AI of a person, and every chat of a project, knows (1.15.0)
+  route('GET', '/people/:personId/memory', ({ params }) => personMemory(ctx, params.personId!));
+  route('PATCH', '/people/:personId/memory', ({ params, body }) =>
+    updatePersonMemory(ctx, params.personId!, body),
+  );
+  route(
+    'POST',
+    '/people/:personId/memory',
+    ({ params, body }) => addMemory(ctx, params.personId!, body),
+    201,
+  );
+  route('DELETE', '/people/:personId/memory/:memoryId', ({ params, query }) =>
+    forget(ctx, params.personId!, params.memoryId!, human(query.as)),
+  );
+  route('GET', '/projects/:project/guide', ({ params }) => getGuide(ctx, params.project!));
+  route('PUT', '/projects/:project/guide', ({ params, body }) =>
+    updateGuide(ctx, params.project!, body),
+  );
+  route(
+    'PUT',
+    '/projects/:project/files',
+    ({ params, query, body }) =>
+      addProjectFile(ctx, params.project!, human(query.as), query.name ?? '', body as Buffer),
+    201,
+    { raw: true },
+  );
   // --- files of chats (1.15.0)
   route(
     'PUT',

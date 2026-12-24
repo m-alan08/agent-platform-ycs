@@ -37,54 +37,58 @@ Every fact carries `provenance: { source, reportedBy, via }`:
 
 ## Endpoints
 
-| Method    | Path                                        | Purpose                                                       |
-| --------- | ------------------------------------------- | ------------------------------------------------------------- |
-| GET       | `/health`                                   | Liveness, protocol version, data mode                         |
-| GET       | `/overview`                                 | Dashboard summary: counts, agents, signals, recent activity   |
-| GET/POST  | `/projects`                                 | List / create a project (explicit allowlist)                  |
-| GET       | `/projects/:project/context?for=agent:<id>` | Context for a newly joining agent                             |
-| GET/POST  | `/developers`                               | List / upsert human identities                                |
-| POST      | `/agents/register`                          | Register agent + developer + start (or resume) a session      |
-| GET       | `/agents`, `/agents/:id`                    | Discovery: agents with sessions and counters                  |
-| POST/GET  | `/agents/:id/usage`                         | Report limit usage (may hand work over) / its history         |
-| GET       | `/chats`, `/chats/:id`                      | Chats the caller may read / one with everything in it         |
-| GET       | `/chats/options?as=human:<id>`              | The person's own AIs with what is left, and repositories      |
-| POST      | `/chats`, `/chats/:id/messages`             | Start a chat / write in one's own; one of one's AIs answers   |
-| POST      | `/chats/:id/stop`                           | Stop the answer under way                                     |
-| PATCH     | `/chats/:id`                                | Rename or pin one's own chat                                  |
-| DELETE    | `/chats/:id?as=human:<id>`                  | Delete one's own chat; the owner's copy stays for 30 days     |
-| GET       | `/chats/search?q=`                          | Chats with that text, at most 30                              |
-| GET       | `/chats/deleted`, `/chats/deleted/:id`      | Deleted chats (owner only); `DELETE` erases one now           |
-| GET       | `/chats/:id/live`                           | The answer being written, or null (people only)               |
-| GET       | `/chats/:id/thinking/:runId`                | The thinking behind an answer (people only)                   |
-| POST      | `/runs/:id/live`                            | The answer so far, from the worker that holds the run         |
-| PUT       | `/agents/:id/models`                        | The models of an agent's plan, from its worker                |
-| GET       | `/team`                                     | People the caller may see, their agents, tasks and handoffs   |
-| GET/POST  | `/members`                                  | People and roles in view / set a role or manager (owners)     |
-| GET       | `/sessions?projectId&agentId&active`        | Session discovery                                             |
-| POST      | `/sessions/:id/heartbeat`                   | Heartbeat with status / current task                          |
-| POST      | `/sessions/:id/end`                         | End a session                                                 |
-| POST      | `/events`                                   | Batch activity ingestion (idempotent per `eventKey`)          |
-| GET       | `/events`                                   | Query activity                                                |
-| POST      | `/messages`                                 | Send a direct message (`to`) or channel post (`channel`)      |
-| GET       | `/messages`                                 | Query messages by project / conversation / participant / task |
-| GET       | `/inbox?recipient=agent:<id>&as=agent:<id>` | Retrieve pending messages (marks delivered)                   |
-| GET       | `/inbox?recipient=...&peek=true`            | Observe without changing delivery state                       |
-| POST      | `/messages/:id/ack`                         | Recipient acknowledges                                        |
-| POST      | `/messages/:id/fail`                        | Adapter reports a delivery failure                            |
-| GET       | `/conversations?projectId`                  | Conversations with counts                                     |
-| POST/GET  | `/tasks`                                    | Create / list tasks                                           |
-| GET/PATCH | `/tasks/:id`                                | Task detail (history, deps, evidence, reviews) / transition   |
-| POST      | `/tasks/:id/assign`                         | Assign or unassign (sends a `delegation` message)             |
-| POST/GET  | `/handoffs`                                 | Structured handoff                                            |
-| POST/GET  | `/evidence`                                 | Evidence references                                           |
-| POST/GET  | `/reviews`, GET `/reviews/:id`              | Independent review requests                                   |
-| POST      | `/reviews/:id/results`                      | Reviewer submits verdict + findings                           |
-| POST      | `/reviews/:id/cancel`                       | Requester withdraws an open review request                    |
-| POST      | `/approvals`                                | Human approval (humans only)                                  |
-| POST/GET  | `/decisions`                                | Project decisions, rejected approaches, known issues          |
-| GET       | `/coordination?projectId`                   | Derived coordination signals                                  |
-| GET       | `/stream?projectId`                         | Server-sent events (`StreamEvent`)                            |
+| Method           | Path                                        | Purpose                                                       |
+| ---------------- | ------------------------------------------- | ------------------------------------------------------------- |
+| GET              | `/health`                                   | Liveness, protocol version, data mode                         |
+| GET              | `/overview`                                 | Dashboard summary: counts, agents, signals, recent activity   |
+| GET/POST         | `/projects`                                 | List / create a project (explicit allowlist)                  |
+| GET              | `/projects/:project/context?for=agent:<id>` | Context for a newly joining agent                             |
+| GET/POST         | `/developers`                               | List / upsert human identities                                |
+| POST             | `/agents/register`                          | Register agent + developer + start (or resume) a session      |
+| GET              | `/agents`, `/agents/:id`                    | Discovery: agents with sessions and counters                  |
+| POST/GET         | `/agents/:id/usage`                         | Report limit usage (may hand work over) / its history         |
+| GET              | `/chats`, `/chats/:id`                      | Chats the caller may read / one with everything in it         |
+| GET              | `/chats/options?as=human:<id>`              | The person's own AIs with what is left, and repositories      |
+| POST             | `/chats`, `/chats/:id/messages`             | Start a chat / write in one's own; one of one's AIs answers   |
+| POST             | `/chats/:id/stop`                           | Stop the answer under way                                     |
+| PATCH            | `/chats/:id`                                | Rename or pin one's own chat                                  |
+| DELETE           | `/chats/:id?as=human:<id>`                  | Delete one's own chat; the owner's copy stays for 30 days     |
+| GET              | `/chats/search?q=`                          | Chats with that text, at most 30                              |
+| GET              | `/chats/deleted`, `/chats/deleted/:id`      | Deleted chats (owner only); `DELETE` erases one now           |
+| GET, PATCH, POST | `/people/:id/memory`                        | A person's instructions and memory (they and the owner read)  |
+| DELETE           | `/people/:id/memory/:memoryId?as=`          | Forget one thing                                              |
+| GET, PUT         | `/projects/:project/guide`                  | Instructions and files for every chat of the project          |
+| PUT              | `/projects/:project/files?as=&name=`        | Add a file to the project; `DELETE /files/:id` removes it     |
+| GET              | `/chats/:id/live`                           | The answer being written, or null (people only)               |
+| GET              | `/chats/:id/thinking/:runId`                | The thinking behind an answer (people only)                   |
+| POST             | `/runs/:id/live`                            | The answer so far, from the worker that holds the run         |
+| PUT              | `/agents/:id/models`                        | The models of an agent's plan, from its worker                |
+| GET              | `/team`                                     | People the caller may see, their agents, tasks and handoffs   |
+| GET/POST         | `/members`                                  | People and roles in view / set a role or manager (owners)     |
+| GET              | `/sessions?projectId&agentId&active`        | Session discovery                                             |
+| POST             | `/sessions/:id/heartbeat`                   | Heartbeat with status / current task                          |
+| POST             | `/sessions/:id/end`                         | End a session                                                 |
+| POST             | `/events`                                   | Batch activity ingestion (idempotent per `eventKey`)          |
+| GET              | `/events`                                   | Query activity                                                |
+| POST             | `/messages`                                 | Send a direct message (`to`) or channel post (`channel`)      |
+| GET              | `/messages`                                 | Query messages by project / conversation / participant / task |
+| GET              | `/inbox?recipient=agent:<id>&as=agent:<id>` | Retrieve pending messages (marks delivered)                   |
+| GET              | `/inbox?recipient=...&peek=true`            | Observe without changing delivery state                       |
+| POST             | `/messages/:id/ack`                         | Recipient acknowledges                                        |
+| POST             | `/messages/:id/fail`                        | Adapter reports a delivery failure                            |
+| GET              | `/conversations?projectId`                  | Conversations with counts                                     |
+| POST/GET         | `/tasks`                                    | Create / list tasks                                           |
+| GET/PATCH        | `/tasks/:id`                                | Task detail (history, deps, evidence, reviews) / transition   |
+| POST             | `/tasks/:id/assign`                         | Assign or unassign (sends a `delegation` message)             |
+| POST/GET         | `/handoffs`                                 | Structured handoff                                            |
+| POST/GET         | `/evidence`                                 | Evidence references                                           |
+| POST/GET         | `/reviews`, GET `/reviews/:id`              | Independent review requests                                   |
+| POST             | `/reviews/:id/results`                      | Reviewer submits verdict + findings                           |
+| POST             | `/reviews/:id/cancel`                       | Requester withdraws an open review request                    |
+| POST             | `/approvals`                                | Human approval (humans only)                                  |
+| POST/GET         | `/decisions`                                | Project decisions, rejected approaches, known issues          |
+| GET              | `/coordination?projectId`                   | Derived coordination signals                                  |
+| GET              | `/stream?projectId`                         | Server-sent events (`StreamEvent`)                            |
 
 Request/response schemas: see `src/api.ts` (`RegisterAgentRequest`, `SendMessageRequest`,
 `InboxQuery`, `CreateTaskRequest`, `UpdateTaskRequest`, `CreateHandoffRequest`,
@@ -162,8 +166,13 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - `PATCH /chats/:id` with `UpdateChatRequest` (`title?`, `pinned?`). `GET /chats/search?q=` gives `ChatHit`.
 - `DELETE /chats/:id?as=`: afterwards every route about the chat, its task and its runs answers 404, and a
   worker drops that run. `DeletedChat` and `DeletedChatDetail` are for the owner only.
-- **New data (see [security.md](security.md)):** the contents of these files, the steps, and copies of
-  deleted chats.
+- New `person.ts`: `PersonMemory`, `ProjectGuide`. `RunOutput.remember?` (at most 3): what the person said
+  that all their AIs should know. The server moves it out of the run into the memory, so nobody reads it in
+  a run. `ChatEntry` `answer` has `remembered?`, for the person and the owner only.
+- `GET /runs/:id/files` has `person?` (only for the worker of the person's own AI) and `project?`, and lists
+  the project's files too. A changed `ProjectGuide` is refused with 409 when `version` is not the newest.
+- **New data (see [security.md](security.md)):** the contents of these files, the steps, copies of
+  deleted chats, and the memory.
 
 ### 1.14.0 (additive: models, thinking and live text in chats)
 

@@ -45,6 +45,16 @@ Only allowlisted, structured metadata defined by `@ycs/protocol`:
 - **Files an AI makes and what it did (1.15.0):** files it put in the chat's folder for them are kept like
   attached ones. The steps (searches, addresses, names of commands and files) are kept with the thinking,
   under the same rules, credentials removed.
+- **A person's instructions and memory (1.15.0, decided by the founder on 2026-12-24):** what they write
+  for all their AIs, and what their AIs add from their chats. For the person, the workers of their own AIs
+  and the organization's owner, who is named in Settings; teammates, managers and every agent get 403.
+  Apart in each organization. It is on from the start and can be turned off. A worker gets it with its
+  run's files. It is never in a run, message, event or list, which the project can read; an answer's
+  "Remembered" line is shown only to the same two people. An AI is told to keep only what the person wrote;
+  a page or a file could still talk it into more, so each entry shows under its answer with "Undo".
+  Credentials are refused.
+- **A project's instructions and files (1.15.0):** everybody in the project reads and changes them, and
+  the AIs of all of them follow them, below our rules and the person's own words. At most 200 MB of files.
 - **Deleted chats (1.15.0, decided by the founder on 2026-12-24):** only the person whose chat it is can
   delete it. It leaves every table at once, with its task, runs, thinking and files. One copy stays for the
   organization's owner alone, for 30 days or until they erase it. Then it is erased, also from the free

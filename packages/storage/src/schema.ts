@@ -531,4 +531,30 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE files ADD COLUMN deleted_chat_id TEXT REFERENCES deleted_chats(id) ON DELETE CASCADE;
   CREATE INDEX files_deleted_chat ON files (deleted_chat_id);
   `,
+  // (1.15.0) What every AI of a person knows, apart in each organization, and what every chat of a
+  // project knows. A file with a project and no chat belongs to the project itself.
+  `
+  CREATE TABLE person_settings (
+    workspace_id TEXT NOT NULL,
+    developer_id TEXT NOT NULL REFERENCES developers(id),
+    instructions TEXT NOT NULL,
+    memory_on INTEGER NOT NULL,
+    PRIMARY KEY (workspace_id, developer_id)
+  );
+  CREATE TABLE person_memory (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    developer_id TEXT NOT NULL REFERENCES developers(id),
+    text TEXT NOT NULL,
+    source_run_id TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX person_memory_person ON person_memory (developer_id, workspace_id);
+  CREATE TABLE project_guides (
+    project_id TEXT PRIMARY KEY REFERENCES projects(id),
+    instructions TEXT NOT NULL,
+    version INTEGER NOT NULL
+  );
+  CREATE INDEX files_project ON files (project_id) WHERE chat_id IS NULL;
+  `,
 ];

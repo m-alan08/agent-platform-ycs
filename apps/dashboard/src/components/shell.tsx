@@ -23,7 +23,7 @@ const MORE = [
   { href: '/team', label: 'Team' },
   { href: '/reviews', label: 'Reviews' },
   { href: '/runs', label: 'Runs' },
-  { href: '/memory', label: 'Memory' },
+  { href: '/memory', label: 'Decisions' },
   { href: '/projects', label: 'Projects' },
 ];
 
@@ -40,7 +40,7 @@ function NavIcon({ label }: { label: string }) {
     Messages: 'M4 5h16v11H8l-4 4z',
     Tasks: 'M4 6h2M4 12h2M4 18h2M9 6h11M9 12h11M9 18h11',
     Projects: 'M3 7l9-4 9 4-9 4zM3 12l9 4 9-4M3 17l9 4 9-4',
-    Memory: 'M5 4h11l3 3v13H5zM8 9h8M8 13h8M8 17h5',
+    Decisions: 'M5 4h11l3 3v13H5zM8 9h8M8 13h8M8 17h5',
     Reviews: 'M9 12l2 2 4-4M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z',
     Runs: 'M8 5v14l11-7z',
     Search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM16.5 16.5 21 21',

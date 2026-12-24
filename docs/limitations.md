@@ -52,6 +52,9 @@ Stated plainly so nobody mistakes intent for capability.
   `pptxgenjs`, `write-excel-file` and `pdfkit`, Python only what the computer has. On Windows Claude runs
   code only in WSL2. Where the repository lies in the home folder, git commands in that code do not work.
   An answer keeps 20 files of at most 30 MB. Word, Excel and PowerPoint have no preview.
+- **Memory (1.15.0):** only for chats in Agentycs; what a person tells an AI in its own app is not known
+  here. An answer is given the newest 20,000 characters of it. Deleting a chat does not delete what was
+  remembered from it. An AI may repeat it in a chat, which the project can read.
 - **Versions, search and delete (1.15.0):** which version somebody looks at is not remembered: a chat opens
   at the newest one. Search finds exact text from three letters on (titles from one), in chats only.
   Deleting a chat does not delete its branches in the repository, nor messages it sent to other chats.

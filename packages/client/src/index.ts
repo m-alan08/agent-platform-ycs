@@ -39,6 +39,11 @@ import type {
   AckMessageRequest,
   ActivityEvent,
   ActorRef,
+  AddMemoryRequest,
+  PersonMemory,
+  ProjectGuide,
+  UpdatePersonMemoryRequest,
+  UpdateProjectGuideRequest,
   AgentSession,
   AgentSummary,
   AssignTaskRequest,
@@ -356,6 +361,29 @@ export class YcsClient {
     this.request<ChatFile>('PUT', `/files${qs({ as: actorKey(as), name })}`, contents);
   removeFile = (as: ActorRef, fileId: string) =>
     this.request<{ ok: true }>('DELETE', `/files/${enc(fileId)}${qs({ as: actorKey(as) })}`);
+  /** (1.15.0) What all AIs of a person know. For the person and the founder. */
+  personMemory = (personId: string) =>
+    this.request<PersonMemory>('GET', `/people/${enc(personId)}/memory`);
+  updatePersonMemory = (personId: string, body: UpdatePersonMemoryRequest) =>
+    this.request<PersonMemory>('PATCH', `/people/${enc(personId)}/memory`, body);
+  addMemory = (personId: string, body: AddMemoryRequest) =>
+    this.request<PersonMemory>('POST', `/people/${enc(personId)}/memory`, body);
+  forget = (personId: string, memoryId: string, as: ActorRef) =>
+    this.request<PersonMemory>(
+      'DELETE',
+      `/people/${enc(personId)}/memory/${enc(memoryId)}${qs({ as: actorKey(as) })}`,
+    );
+  /** (1.15.0) What every chat of a project knows. */
+  projectGuide = (project: string) =>
+    this.request<ProjectGuide>('GET', `/projects/${enc(project)}/guide`);
+  updateProjectGuide = (project: string, body: UpdateProjectGuideRequest) =>
+    this.request<ProjectGuide>('PUT', `/projects/${enc(project)}/guide`, body);
+  addProjectFile = (project: string, as: ActorRef, name: string, contents: Uint8Array | Blob) =>
+    this.request<ChatFile>(
+      'PUT',
+      `/projects/${enc(project)}/files${qs({ as: actorKey(as), name })}`,
+      contents,
+    );
   fileUsage = () => this.request<FileUsage>('GET', '/files');
   keepMadeFile = (run: Run, name: string, contents: Uint8Array, leaseToken: string) =>
     this.request<ChatFile>(

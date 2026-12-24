@@ -1,7 +1,7 @@
 /**
  * (1.15.0) Files of chats. The contents lie in a table of their own, so that no list ever reads them,
  * and in the database, so that backups and deletion cover them. A file is in one place: not sent yet
- * (its uploader's alone), or in a chat, and then exactly the chat's readers can read it. Nothing here
+ * (its uploader's alone), or in a chat or a project, and then exactly those who can read that can read it. Nothing here
  * opens, runs or converts a file.
  */
 import { createHash } from 'node:crypto';
@@ -12,6 +12,7 @@ import {
   MAX_FILES_PER_MESSAGE,
   MAX_FILE_BYTES,
   MAX_MADE_FILES,
+  MAX_PROJECT_FILE_BYTES,
   type Run,
   UNSENT_FILE_MS,
   cleanFileName,
@@ -29,6 +30,7 @@ import {
   invalid,
   iso,
   notFound,
+  resolveProject,
 } from '@ycs/storage';
 
 interface Row {
@@ -119,6 +121,9 @@ function keep(
         throw new AppError('conflict', `An answer can have ${MAX_MADE_FILES} files.`, 409);
     }
     if (usedBy(ctx, workspace) + bytes.length > maxBytes()) throw full();
+    const ofProject = place.project_id && !place.chat_id ? place.project_id : null;
+    if (ofProject && sizeOf(projectFiles(ctx, ofProject)) + bytes.length > MAX_PROJECT_FILE_BYTES)
+      throw new AppError('conflict', 'The files of a project can have 200 MB together.', 409);
     const row: Row = {
       id: newId('file'),
       workspace_id: workspace,
@@ -126,7 +131,11 @@ function keep(
       chat_id: null,
       message_id: null,
       ...place,
-      name: place.chat_id ? freeName(name, namesIn(ctx, place.chat_id)) : name,
+      name: place.chat_id
+        ? freeName(name, namesIn(ctx, place.chat_id))
+        : ofProject
+          ? freeName(name, new Set(projectFiles(ctx, ofProject).map((x) => x.name.toLowerCase())))
+          : name,
       ...found,
       size: bytes.length,
       created_at: iso(ctx),
@@ -146,6 +155,27 @@ export function uploadFile(ctx: Ctx, as: ActorRef, name: string, bytes: Buffer):
   assertActor(ctx, as);
   if (as.kind !== 'human') throw forbidden('only a person can attach a file');
   return keep(ctx, name, bytes, { owner_id: as.id });
+}
+
+const OF_PROJECT = 'project_id = ? AND chat_id IS NULL AND deleted_chat_id IS NULL';
+const sizeOf = (files: ChatFile[]) => files.reduce((n, x) => n + x.size, 0);
+
+/** The files that every chat of a project has. Oldest first. */
+export const projectFiles = (ctx: Ctx, projectId: string): Array<ChatFile & { at: string }> =>
+  ctx.db
+    .all<Row>(`SELECT * FROM files WHERE ${OF_PROJECT} ORDER BY created_at, rowid`, projectId)
+    .map((r) => ({ ...view(r), at: r.created_at }));
+
+export function addProjectFile(
+  ctx: Ctx,
+  project: string,
+  as: ActorRef,
+  name: string,
+  bytes: Buffer,
+): ChatFile {
+  assertActor(ctx, as);
+  if (as.kind !== 'human') throw forbidden('only a person can add a file');
+  return keep(ctx, name, bytes, { project_id: resolveProject(ctx, project).id, owner_id: as.id });
 }
 
 /** What an AI made for the person. It stands under the answer of that run. */
@@ -219,8 +249,9 @@ export function readFile(ctx: Ctx, id: string): Download {
 export function removeFile(ctx: Ctx, as: ActorRef, id: string): { ok: true } {
   assertActor(ctx, as);
   const r = readable(ctx, id);
-  if (as.kind !== 'human' || r.owner_id !== as.id || r.project_id)
-    throw forbidden('only a file that was not sent yet can be removed');
+  const ofProject = r.project_id && !r.chat_id && !r.deleted_chat_id;
+  if (as.kind !== 'human' || (!ofProject && (r.owner_id !== as.id || r.project_id)))
+    throw forbidden('only a file of a project, or one that was not sent yet, can be removed');
   ctx.db.run('DELETE FROM files WHERE id = ?', id);
   return { ok: true };
 }
@@ -305,8 +336,13 @@ export function filesByMessage(
 export const keepForFounder = (ctx: Ctx, chatId: string) =>
   ctx.db.run('UPDATE files SET chat_id = NULL, deleted_chat_id = ?1 WHERE chat_id = ?1', chatId);
 
-export const hasFiles = (ctx: Ctx, chatId: string) =>
-  !!ctx.db.get('SELECT 1 AS x FROM files WHERE chat_id = ? LIMIT 1', chatId);
+/** Its own, or those of its project. */
+export const hasFiles = (ctx: Ctx, chat: { id: string; projectId: string }) =>
+  !!ctx.db.get(
+    `SELECT 1 AS x FROM files WHERE chat_id = ? UNION ALL SELECT 1 FROM files WHERE ${OF_PROJECT} LIMIT 1`,
+    chat.id,
+    chat.projectId,
+  );
 
 export function eraseUnsent(ctx: Ctx): number {
   return Number(

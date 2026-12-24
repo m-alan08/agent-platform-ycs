@@ -25,8 +25,10 @@ const { ingestEvents } = await import('./services/events');
 const { createTask, updateTask } = await import('./services/tasks');
 const { startChat, sendToChat, continueChat, addMadeFile, getChat, listChats, updateChat } =
   await import('./services/chats');
+const { addMemory, updatePersonMemory } = await import('./services/person-memory');
+const { updateGuide } = await import('./services/guides');
 const { deleteChat } = await import('./services/chat-delete');
-const { uploadFile } = await import('./services/files');
+const { addProjectFile, uploadFile } = await import('./services/files');
 const { claimRun, completeRun } = await import('./services/runs');
 const { usageFromRun, reportUsage } = await import('./services/usage');
 const { reportModels } = await import('./services/models');
@@ -224,6 +226,7 @@ const finish = (
         seconds?: number;
         makes?: Array<[string, string]>;
         steps?: AnswerStep[];
+        remember?: string[];
       }
     | 'limit',
 ) => {
@@ -260,7 +263,13 @@ const finish = (
     ...held,
     outcome: 'succeeded',
     result: {
-      output: { acknowledged: true, outcome: 'completed', summary: reply.slice(0, 300), reply },
+      output: {
+        acknowledged: true,
+        outcome: 'completed',
+        summary: reply.slice(0, 300),
+        reply,
+        ...(outcome.remember ? { remember: outcome.remember } : {}),
+      },
       workspace: {
         branch: `ycs/${run.id.toLowerCase()}`,
         baseCommit: sha(++commits),
@@ -398,6 +407,22 @@ finish(codex, {
   added: 57,
   removed: 3,
 });
+// What all of Riley's AIs, and every chat of this project, know.
+updatePersonMemory(ctx, riley.id, { as: riley, instructions: 'Keep answers short. No jargon.' });
+addMemory(ctx, riley.id, { as: riley, text: 'Looks after the checkout and the orders API' });
+updateGuide(ctx, 'demo-shop', {
+  as: riley,
+  instructions: 'We sell running shoes. Prices include tax. Write in plain English.',
+  version: 0,
+});
+addProjectFile(
+  ctx,
+  'demo-shop',
+  riley,
+  'brand-voice.txt',
+  Buffer.from('Friendly, short, no exclamation marks.\n'),
+);
+
 // Asked again, and renamed and pinned.
 const compared = listChats(ctx).find((c) => c.title.startsWith('Compare'))!;
 const question = getChat(ctx, compared.id).entries.find((e) => e.type === 'message')!;
@@ -406,6 +431,7 @@ sendToChat(ctx, compared.id, { as: riley, agentId: codex.ref.id, retryOf: questi
 finish(codex, {
   reply:
     'Postgres, unless you expect more than about 100,000 products. Then Meilisearch is worth its own server.',
+  remember: ['Expects about 4,000 products'],
 });
 updateChat(ctx, compared.id, { as: riley, title: 'Search options', pinned: true });
 const { chat: old } = startChat(ctx, {

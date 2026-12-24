@@ -57,9 +57,12 @@ import {
   hasFiles,
   keepMadeFile,
   lacks,
+  projectFiles,
   unsentFiles,
 } from './files';
+import { guideOf } from './guides';
 import { liveOf, peopleOnly } from './live';
+import { memoryFor, rememberedIn } from './person-memory';
 import {
   chooseModel,
   limitModel,
@@ -219,7 +222,9 @@ function statusOf(ctx: Ctx, r: Run | undefined): ChatStatus {
     paused: r.pause?.kind === 'usage_limit' ? 'limited' : 'unavailable',
   } as const;
   const outdated =
-    r.status === 'queued' && lacks(ctx, r.agent.id, 'files') && hasFiles(ctx, r.chatId!);
+    r.status === 'queued' &&
+    lacks(ctx, r.agent.id, 'files') &&
+    hasFiles(ctx, { id: r.chatId!, projectId: r.projectId });
   return {
     state: r.cancelRequested ? 'stopped' : outdated ? 'unavailable' : state[r.status],
     agentId: r.agent.id,
@@ -476,7 +481,11 @@ export function entriesOf(ctx: Ctx, c: Chat, version = versionOf(ctx, c)): ChatE
 export function getChat(ctx: Ctx, id: string, at?: string): ChatDetail {
   const c = chatRecord(ctx, id);
   const version = versionOf(ctx, c, at);
-  return { chat: listItem(ctx, c, version.runs.at(-1)), entries: entriesOf(ctx, c, version) };
+  const entries = entriesOf(ctx, c, version);
+  const remembered = rememberedIn(ctx, c.ownerId);
+  for (const e of entries)
+    if (e.type === 'answer' && remembered.has(e.id)) e.remembered = remembered.get(e.id)!;
+  return { chat: listItem(ctx, c, version.runs.at(-1)), entries };
 }
 
 /** (1.15.0) Every version of a chat, for a copy of all of it. */
@@ -723,7 +732,10 @@ export function filesForRun(ctx: Ctx, runId: string): RunFiles {
   const p = currentPrincipal();
   if (p?.kind === 'agent' && p.agentId !== run.agent.id) throw notFound('run', runId);
   if (!run.chatId) return { files: [], transcript: '', addresses: [] };
-  const entries = entriesOf(ctx, chatRecord(ctx, run.chatId));
+  const c = chatRecord(ctx, run.chatId);
+  const entries = entriesOf(ctx, c);
+  const person = memoryFor(ctx, c.ownerId);
+  const project = guideOf(ctx, c.projectId).instructions;
   const asked = entries.findLast((e) => e.type === 'message')?.id;
   const kept: string[] = [];
   let room = MAX_TRANSCRIPT;
@@ -735,21 +747,27 @@ export function filesForRun(ctx: Ctx, runId: string): RunFiles {
     kept.unshift(l);
   }
   return {
-    files: entries.flatMap((e) =>
-      e.type === 'switch'
-        ? []
-        : (e.files ?? []).map((f) => ({
-            ...f,
-            from:
-              e.type === 'message'
-                ? 'the person'
-                : e.type === 'answer'
-                  ? e.agentName
-                  : `${e.fromOwner.name}’s ${e.fromName}`,
-            at: e.at,
-            asked: e.id === asked,
-          })),
-    ),
+    ...(person ? { person } : {}),
+    ...(project ? { project } : {}),
+    // The project's come first: when there is no room for everything, the chat's own matter more.
+    files: [
+      ...projectFiles(ctx, c.projectId).map((f) => ({ ...f, from: 'the project', asked: false })),
+      ...entries.flatMap((e) =>
+        e.type === 'switch'
+          ? []
+          : (e.files ?? []).map((f) => ({
+              ...f,
+              from:
+                e.type === 'message'
+                  ? 'the person'
+                  : e.type === 'answer'
+                    ? e.agentName
+                    : `${e.fromOwner.name}’s ${e.fromName}`,
+              at: e.at,
+              asked: e.id === asked,
+            })),
+      ),
+    ],
     addresses: addressesIn(entries.flatMap((e) => (e.type === 'message' ? [e.text] : []))),
     transcript: kept.join('\n\n'),
   };
@@ -981,7 +999,7 @@ export function sendToChat(ctx: Ctx, id: string, input: unknown): ChatDetail {
       throw new AppError('conflict', 'Wait for the answer, or stop it first.', 409);
     // Waiting for a limit or a sign-in: the new message replaces it.
     if (last?.status === 'paused') cancelRun(ctx, last.id, { as: req.as, note: 'new message' });
-    const ai = chooseAi(ctx, c, req.agentId, last?.agent.id, !!files.length || hasFiles(ctx, c.id));
+    const ai = chooseAi(ctx, c, req.agentId, last?.agent.id, !!files.length || hasFiles(ctx, c));
     handTo(ctx, getTaskRecord(ctx, c.taskId), ai.id, req.as);
     requestAnswer(ctx, c, ai.id, ASKED + addMessage(ctx, c, message, files));
     return getChat(ctx, c.id);

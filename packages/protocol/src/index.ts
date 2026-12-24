@@ -13,4 +13,5 @@ export * from './team';
 export * from './connect';
 export * from './models';
 export * from './files';
+export * from './person';
 export * from './chats';

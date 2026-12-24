@@ -762,6 +762,78 @@ setTimeout(() => { try { top.location = '${away}/t'; } catch {} location = '${aw
   await page.getByRole('button', { name: 'Next message' }).click();
   await page.getByText('Greater.').waitFor();
 
+  // What an AI remembers shows under its answer, and in Settings.
+  await page.getByLabel('Reply').fill('I am a vegetarian');
+  await page.keyboard.press('Enter');
+  await page.getByText('Waiting for First AI').waitFor();
+  await run(one.id, {
+    outcome: 'succeeded',
+    result: {
+      output: {
+        acknowledged: true,
+        outcome: 'completed',
+        summary: 'ok',
+        reply: 'Noted.',
+        remember: ['Is a vegetarian', 'Likes chess'],
+      },
+    },
+  });
+  await page.getByText('Remembered: Is a vegetarian').waitFor();
+  await page.getByRole('button', { name: 'Undo' }).last().click();
+  await page.getByText('Remembered: Likes chess').waitFor({ state: 'detached' });
+  check(
+    (await page.getByText('Remembered: Is a vegetarian').count()) === 1,
+    'memory: one entry is taken back, the other stays',
+  );
+  const back = page.url();
+  await page.goto(base + '/settings', { waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: 'Show: Memory' }).click({ timeout: 15000 });
+  await page.getByText('Is a vegetarian').waitFor();
+  await page.getByLabel('Add to memory').fill('Speaks German');
+  await page.keyboard.press('Enter');
+  await page.getByText('Speaks German').waitFor();
+  await page.getByRole('button', { name: 'Forget Is a vegetarian' }).click();
+  await page.getByText('Is a vegetarian').waitFor({ state: 'detached' });
+  await page.getByRole('button', { name: 'Edit: Instructions' }).click();
+  await page.getByLabel('Instructions', { exact: true }).fill('Be brief');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await page.getByRole('button', { name: 'Save' }).waitFor({ state: 'detached' });
+  const kept = await call<{ instructions: string; items: Array<{ text: string }> }>(
+    'GET',
+    `/people/${human.id}/memory`,
+  );
+  check(
+    kept.instructions === 'Be brief' && kept.items.map((i) => i.text).join() === 'Speaks German',
+    'memory: added, forgotten and saved in Settings',
+  );
+
+  // A project's instructions, while somebody else changes them too.
+  await page.goto(base + '/projects', { waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: 'Project first', exact: true }).click({ timeout: 15000 });
+  const guide = page.getByLabel('Instructions', { exact: true });
+  await guide.fill('Mine');
+  await call('PUT', '/projects/first/guide', { as: human, instructions: 'Theirs', version: 0 });
+  await page.getByText('Somebody else changed this:').waitFor();
+  check((await guide.inputValue()) === 'Mine', 'project: what is being written stays');
+  await page.getByRole('button', { name: 'Keep mine' }).click();
+  await page.getByRole('button', { name: 'Save' }).click();
+  await page.getByRole('button', { name: 'Save' }).waitFor({ state: 'detached' });
+  await page.getByLabel('Files for the project').setInputFiles({
+    name: 'brand.md',
+    mimeType: 'text/markdown',
+    buffer: Buffer.from('# Red'),
+  });
+  await page.getByRole('button', { name: 'Open brand.md' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
+  check(
+    (await call<{ instructions: string }>('GET', '/projects/first/guide')).instructions === 'Mine',
+    'project: instructions and a file for every chat',
+  );
+  await page.getByRole('button', { name: 'Remove brand.md' }).click();
+  await page.getByRole('button', { name: 'Open brand.md' }).waitFor({ state: 'detached' });
+  await page.goto(back, { waitUntil: 'domcontentloaded' });
+  await page.getByText('Noted.').waitFor({ timeout: 15000 });
+
   // Rename, pin, search, delete.
   const name = (n: string) => page.locator('main h1').getByRole('button', { name: n });
   await name('Show everything').click();

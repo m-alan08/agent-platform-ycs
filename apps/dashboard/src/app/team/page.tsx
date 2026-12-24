@@ -2,7 +2,9 @@
 
 import type { TeamAgent, TeamAgentStatus, TeamHandoff, TeamPerson } from '@ycs/protocol';
 import Link from 'next/link';
+import { useState } from 'react';
 import { OriginBadge, ProviderMark } from '@/components/directory';
+import { KnownAbout } from '@/components/knowledge';
 import { Badge, Empty, ErrorNote, Fold, List, PageHeader, Panel, Section } from '@/components/ui';
 import { api } from '@/lib/api';
 import { APP_NAME } from '@/lib/apps';
@@ -22,7 +24,7 @@ const STATUS: Record<
 };
 
 export default function TeamPage() {
-  const { auth } = useIdentity();
+  const { auth, session } = useIdentity();
   const team = useResource(`team:${auth}`, async () => (auth === 'required' ? api.team() : null));
   const people = team.data?.people ?? [];
   return (
@@ -39,14 +41,39 @@ export default function TeamPage() {
             </Empty>
           </Panel>
         ) : (
-          people.map((p) => <Person key={p.developerId} person={p} people={people} />)
+          people.map((p) => (
+            <Person
+              key={p.developerId}
+              person={p}
+              people={people}
+              founder={session?.role === 'owner'}
+            />
+          ))
         )}
       </div>
     </>
   );
 }
 
-function Person({ person, people }: { person: TeamPerson; people: TeamPerson[] }) {
+/** For the founder: what this person's AIs know about them. */
+function Known({ id }: { id: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Fold title="Memory" onOpen={() => setOpen(true)}>
+      {open && <KnownAbout personId={id} />}
+    </Fold>
+  );
+}
+
+function Person({
+  person,
+  people,
+  founder,
+}: {
+  person: TeamPerson;
+  people: TeamPerson[];
+  founder: boolean;
+}) {
   const manager = people.find((p) => p.developerId === person.managerId);
   return (
     <Section
@@ -67,6 +94,11 @@ function Person({ person, people }: { person: TeamPerson; people: TeamPerson[] }
         </List>
       ) : (
         <p className="text-xs text-muted">No agents yet</p>
+      )}
+      {founder && (
+        <div className="mt-2">
+          <Known id={person.developerId} />
+        </div>
       )}
       {person.recentHandoffs.length > 0 && (
         <div className="mt-2">
