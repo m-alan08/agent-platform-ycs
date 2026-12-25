@@ -17,6 +17,7 @@ port 3317). They are not part of `pnpm check`.
 - `pnpm test:e2e:runs`: the controls of managed runs. Starts its own temporary backend.
 - `pnpm test:e2e:objective`: two people from the first sign-in to a pull request, on one shared server
   with stand-ins for GitHub, Docker and Claude. Nothing leaves this computer.
+- `pnpm test:e2e:mirror`: what an AI's own program does in a chat, its questions and their answers, in a browser.
 - `pnpm test:e2e:team`: the team page while AIs work, wait and talk. Starts its own temporary backend.
 - `pnpm test:e2e:behaviour`: what a person sees when clocks differ, an approval is refused or events
   keep arriving. Starts its own temporary backend.

@@ -117,6 +117,12 @@ outside explicitly created projects.
   hour, and only git's own question for a password: it is in no file, address, log or environment, and the
   AI never has it. Before the first push to a public repository the person is asked. They are also asked before commits of
   their own go along that GitHub does not have. Answers are shown as text, never as HTML or links.
+- **The person's own setup (1.19.0):** agreed to only in the app's own dialogs or at a terminal, for the setup, for modes that
+  ask nothing, and for each repository that brings files which start programs. Without it, answers stay locked in. **What
+  remains:** the AI's questions are answered through the server, so somebody who controls it could say yes to one.
+- **Chats from an AI's own app (1.19.0):** off until its person switches it on in the app's own dialog, which says who can read
+  them. Only chats in folders of connected repositories leave the computer, without credentials and without the paths of this
+  computer. A page can ask for the switch, but not turn it on, and it gets the names of earlier chats only once it is on.
 - **Untrusted answers (1.14.0):** HTML in an answer stays text. Links open `http`, `https` and `mailto`
   only and show their real host when the text names another. Pictures are never fetched, and diagrams are
   drawn in a frame without scripts. The dashboard's Content-Security-Policy blocks pictures, styles and

@@ -394,8 +394,8 @@ try {
   await page.getByText('Looked in the app.').waitFor();
   check(true, 'F10: it grows while it is answered there');
   const reply = page.getByRole('textbox', { name: 'Reply' });
-  await until('its end', async () => (await page.getByText(/is working/).count()) === 0);
   await reply.fill('Go on here');
+  await until('its end', () => button('Send').isEnabled());
   await reply.press('Enter');
   await page.getByText('Answered by').waitFor({ timeout: 40_000 });
   check(
