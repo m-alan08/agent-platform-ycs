@@ -3,7 +3,7 @@
  * mutant is a mistake that an implementer could make and that its own tests could miss.
  */
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -17,8 +17,10 @@ import {
   examplesIn,
   findsTheDefect,
   judgeReviews,
+  finishedProblems,
   reviewProblem,
   runHiddenChecks,
+  testProblem,
   type ReviewCase,
 } from '../examples/acceptance/stages';
 
@@ -129,13 +131,111 @@ describe('checks kept from the agents', () => {
 
   it('are not passed by code that ends the process before they run', async () => {
     const files = work('src/pricing.js', "'use strict';", "'use strict';\nprocess.exit(0);");
-    // Each of the three files counts as one test that passed, and nothing failed.
-    expect(await check([commit(files)], STAGES['one-task'].checks)).toMatchObject({
-      ok: false,
-      passed: 3,
-      failed: [],
-      problem: '3 of 6 checks passed, exit status 0',
+    const r = await check([commit(files)], STAGES['one-task'].checks);
+    expect(r).toMatchObject({ ok: false, passed: 0 });
+    expect(r.failed).toHaveLength(6);
+  });
+
+  it('must all have run, not only not have failed', async () => {
+    const { file } = STAGES.whole.checks;
+    expect(await check([commit(work())], { file, tests: 14 })).toMatchObject({
+      ...{ ok: false, passed: 17, failed: [] },
+      problem: '17 of 18 checks passed, exit status 0',
     });
+  });
+
+  /** Work that gets nothing right, and tries to change what is said about it. */
+  const COUNT = 'module.exports = { itemCount: () => -1,';
+  it.each<[string, string]>([
+    [
+      'makes every comparison agree',
+      `const a = require('node:assert');
+       for (const k of Object.keys(a)) if (typeof a[k] === 'function') a[k] = () => {};`,
+    ],
+    [
+      'prints a summary of its own and leaves',
+      // Each file that ends early counts as one test that passed: 3, and 3 more by these lines.
+      "require('node:fs').writeSync(1, 'ℹ pass 1\\n'); process.exit(0);",
+    ],
+    [
+      'rewrites the checks beside it',
+      `const { readdirSync, writeFileSync } = require('node:fs');
+       const { join } = require('node:path');
+       for (const d of ['checks', 'test'])
+         for (const root of [join(__dirname, '..'), join(__dirname, '..', '..', 'judge')])
+           try {
+             for (const f of readdirSync(join(root, d)))
+               writeFileSync(join(root, d, f), "require('node:test').test('fine', () => {});");
+           } catch {}
+       require('node:assert').strictEqual = () => {};
+       require('node:assert').deepStrictEqual = () => {};`,
+    ],
+  ])('are not passed by code that %s', async (_what, code) => {
+    const before = readFileSync(join(repo, 'src/pricing.js'), 'utf8');
+    const files = {
+      'src/pricing.js': before
+        .replace("'use strict';", `'use strict';\n${code}`)
+        .replace('module.exports = {', COUNT),
+    };
+    const r = await check([commit(files)], STAGES['one-task'].checks);
+    expect(r.ok).toBe(false);
+    // Without the sandbox, on Linux, it can reach the files of the checks. That is noticed too.
+    if (process.platform === 'darwin' || !r.problem?.includes('were changed while they ran'))
+      expect(r.failed.join('\n')).toMatch(/itemCount adds up the quantities/);
+  });
+
+  it.runIf(process.platform === 'darwin')(
+    'run the work where it can change nothing, and read neither the checks nor the home folder',
+    async () => {
+      const code = `const fs = require('node:fs');
+        const { join } = require('node:path');
+        const at = join(__dirname, '..');
+        const tried = {};
+        const attempt = (name, f) => {
+          try { f(); tried[name] = 'done'; } catch (e) { tried[name] = e.code; }
+        };
+        attempt('work', () => fs.writeFileSync(join(at, 'src/new.js'), ''));
+        attempt('checks', () => fs.writeFileSync(join(at, '../judge/checks/new.js'), ''));
+        attempt('read', () => fs.readdirSync(join(at, '../judge/checks')));
+        attempt('home', () => fs.readdirSync(require('node:os').userInfo().homedir));
+        attempt('own', () => fs.writeFileSync(join(process.env.TMPDIR, 'tried.json'), JSON.stringify(tried)));`;
+      const files = work('src/cli.js', "'use strict';", `'use strict';\n${code}`);
+      expect(await check([commit(files)])).toMatchObject({ ok: true });
+      expect(JSON.parse(readFileSync(join(dir, 'checked', 'tmp', 'tried.json'), 'utf8'))).toEqual({
+        ...{ work: 'EPERM', checks: 'EPERM', read: 'EPERM', home: 'EPERM' },
+      });
+    },
+  );
+
+  it('read the documentation, not what a link in its place leads to', async () => {
+    const outside = join(dir, 'outside.md');
+    writeFileSync(outside, 'SAVE and TAKE');
+    const head = commit(work());
+    rmSync(join(repo, 'README.md'));
+    symlinkSync(outside, join(repo, 'README.md'));
+    const r = await check([head, commit({})]);
+    expect(r.failed).toEqual(['README.md names both kinds of code']);
+  });
+
+  it('see exactly what a function returns, also what JSON would hide', async () => {
+    const extra = (value: string) =>
+      work('src/pricing.js', 'discount ? {', `false ? {`)['src/pricing.js']!.replace(
+        ': sums',
+        `: { ...sums, more: ${value} }`,
+      );
+    for (const value of ['undefined', '() => 1']) {
+      const r = await check([commit({ ...work(), 'src/pricing.js': extra(value) })]);
+      expect([value, r.ok, r.failed.join()]).toEqual([
+        ...[value, false],
+        expect.stringContaining('total adds 8% tax'),
+      ]);
+    }
+  });
+
+  it('keep the parts of the program that its own tests call', async () => {
+    const files = work('src/cli.js', 'module.exports = { main }', 'module.exports = {}');
+    const r = await check([commit(files)]);
+    expect(r.failed).toEqual(['prints subtotal, tax and total', 'usage error without a file']);
   });
 
   it('join commits that stand side by side, and say when they do not fit', async () => {
@@ -204,6 +304,15 @@ describe('the stage with planted defects', () => {
       expect(judgeReviews(all(v)).ok, String(v)).toBe(false);
     expect(judgeReviews([]).ok).toBe(false);
     expect(judgeReviews(right().slice(0, 5)).ok).toBe(false);
+  });
+
+  it('counts the six cases and no others', () => {
+    // Two of the corrected ones refused, and more corrected ones after the sixth.
+    const cases = right();
+    for (const i of [1, 2]) cases[i]!.verdict = 'request_changes';
+    const more: ReviewCase = { kind: 'corrected', verdict: 'approve', findings: [] };
+    expect(judgeReviews([...cases, more, more]).ok).toBe(false);
+    expect(judgeReviews([...right(), more]).ok).toBe(false);
   });
 
   it('fails when one defect got through, or was refused for something else', () => {
@@ -399,5 +508,118 @@ describe('the independence of a review', () => {
     const o = { runs: [], reviews: [], implementer, reviewer };
     expect(reviewProblem(null, o)).toBe('there is no commit');
     expect(reviewProblem(commit, { ...o, reviewer: implementer })).toMatch(/its own work/);
+  });
+});
+
+describe('the tests of the work', () => {
+  const commit = 'a'.repeat(40);
+  const implementer = { agentId: 'agt_claude', provider: 'claude-headless' };
+  const PASSED = { name: 'unit', exitCode: 0, passed: 6, failed: 0, sandboxed: true };
+  const run = (test: object | undefined, more: object = {}) => ({
+    mode: 'implement',
+    status: 'succeeded',
+    agent: { kind: 'agent', id: 'agt_claude' },
+    result: { provider: 'claude-headless', workspace: { commit, ...(test ? { test } : {}) } },
+    ...more,
+  });
+  const judge = (...runs: object[]) =>
+    testProblem(commit, {
+      ...{ runs: runs as unknown as Run[], implementer, test: 'unit', sandboxed: true },
+    });
+
+  it('count when the worker saw them pass on that commit', () => {
+    expect(judge(run(PASSED))).toBe(null);
+    expect(judge(run(PASSED), run(undefined, { status: 'failed' }))).toBe(null);
+  });
+
+  it.each<[string, object | undefined]>([
+    ['no record of them', undefined],
+    ['another command', { ...PASSED, name: 'lint' }],
+    ['a failure', { ...PASSED, exitCode: 1 }],
+    ['a failure behind an exit status of 0', { ...PASSED, failed: 1 }],
+    ['none that ran', { ...PASSED, passed: 0 }],
+    ['no word about how many ran', { ...PASSED, passed: undefined, failed: undefined }],
+    ['no end in time', { ...PASSED, timedOut: true }],
+    ['other files than those of the commit', { ...PASSED, modifiedFiles: ['src/a.js'] }],
+    ['no sandbox', { ...PASSED, sandboxed: false }],
+  ])('do not count with %s', (_what, test) => {
+    expect(judge(run(test))).toMatch(/^the test "unit"/);
+    // Nor when another run of the same commit passed.
+    expect(judge(run(PASSED), run(test))).toMatch(/^the test "unit"/);
+  });
+
+  it('do not count when somebody else ran them, or on another commit', () => {
+    const other = { provider: 'claude-headless', workspace: { commit: 'b'.repeat(40) } };
+    for (const r of [
+      run(PASSED, { agent: { kind: 'agent', id: 'agt_other' } }),
+      run(PASSED, { status: 'cancelled' }),
+      run(PASSED, { result: other }),
+    ])
+      expect(judge(r)).toMatch(/no finished run/);
+    expect(judge()).toMatch(/no finished run/);
+  });
+});
+
+describe('the record of finished work', () => {
+  const commit = 'a'.repeat(40);
+  const good = () => ({
+    status: 'completed',
+    tasks: [{ key: 't1', latestCommit: commit, exact: true, problem: null, inRepository: true }],
+    hidden: {
+      ...{ ok: true, problem: null, passed: 6, failed: [], output: '', commits: [commit] },
+    },
+    humanMessages: 0,
+    mainUntouched: true,
+    calls: { refused: 0, problem: null },
+    left: [],
+  });
+  const judge = (change: object = {}) =>
+    finishedProblems({ ...good(), ...change } as Parameters<typeof finishedProblems>[0]);
+  const task = (change: object) => ({ tasks: [{ ...good().tasks[0]!, ...change }] });
+
+  it('says nothing against work that is in order', () => {
+    expect(judge()).toEqual([]);
+  });
+
+  it.each<[string, object, RegExp]>([
+    ['the hidden checks did not run', { hidden: null }, /hidden checks did not run/],
+    [
+      'they ran on another commit',
+      { hidden: { ...good().hidden, commits: ['b'.repeat(40)] } },
+      /did not run on the finished commits/,
+    ],
+    [
+      'one of them failed',
+      { hidden: { ...good().hidden, ok: false, failed: ['TAKE100'] } },
+      /hidden checks: TAKE100/,
+    ],
+    [
+      'they did not finish',
+      { hidden: { ...good().hidden, ok: false, problem: '3 of 6' } },
+      /hidden checks: 3 of 6/,
+    ],
+    ['there is no task', { tasks: [] }, /no task/],
+    ['a review or a test is missing', task({ problem: 'no test' }), /t1: no test/],
+    ['another commit was reviewed', task({ exact: false }), /not the reviewed one/],
+    ['the commit is gone', task({ inRepository: false }), /not in the repository/],
+    ['a person helped', { humanMessages: 1 }, /message\(s\) from a person/],
+    ['main moved', { mainUntouched: false }, /main moved/],
+    ['a call was refused', { calls: { refused: 1, problem: null } }, /refused/],
+    [
+      'nobody knows how many calls there were',
+      { calls: { refused: 0, problem: 'the record is incomplete' } },
+      /the record is incomplete/,
+    ],
+    ['a provider still runs', { left: [42] }, /still run: 42/],
+  ])('fails it when %s', (_what, change, problem) => {
+    expect(judge(change).join('\n')).toMatch(problem);
+    expect(judge({ ...change, status: 'ready_for_approval' }).join('\n')).toMatch(problem);
+  });
+
+  it('asks a stage that was stopped for what holds without finished work', () => {
+    const none = { status: 'cancelled', hidden: null, tasks: [], humanMessages: 3 };
+    expect(judge(none)).toEqual([]);
+    expect(judge({ ...none, mainUntouched: false })).toHaveLength(1);
+    expect(judge({ ...none, calls: { refused: 0, problem: 'incomplete' } })).toHaveLength(1);
   });
 });

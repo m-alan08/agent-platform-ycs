@@ -4,7 +4,15 @@
  * wrong work and expects them to refuse it.
  */
 import { execFileSync } from 'node:child_process';
-import { cpSync, readdirSync, rmSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,7 +23,12 @@ import {
   type ReviewResult,
   type Run,
 } from '../../packages/protocol/src';
-import { runTests, type Executor } from '../../packages/client/src/runtime';
+import {
+  runTests,
+  runtimeReadPaths,
+  sandboxProfile,
+  type Executor,
+} from '../../packages/client/src/runtime';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -40,6 +53,14 @@ export interface Checks {
 }
 /** Those of the repository as it was. */
 const ORIGINAL_TESTS = 4;
+/** What the checks load of the work, by way of apart.js. */
+const APART = {
+  'src/pricing.js': "module.exports = require('../apart').functionsOf('src/pricing.js');\n",
+  'src/cli.js': `const { become, mainOf } = require('../apart');
+if (require.main === module) become('src/cli.js');
+module.exports = { main: mainOf('src/cli.js') };
+`,
+};
 
 const WHOLE: Stage = {
   objective: 'objective.md',
@@ -69,6 +90,8 @@ export type StageName = keyof typeof STAGES;
 
 export interface CheckResult {
   ok: boolean;
+  /** What was checked. */
+  commits: string[];
   /** Why they could not run, or null. */
   problem: string | null;
   passed: number;
@@ -77,9 +100,11 @@ export interface CheckResult {
 }
 
 /**
- * Runs the checks and the repository's original tests on the finished work, in a clone of its own,
- * in the sandbox for tests. The clone has the originals in place of the agents' tests, so a test that
- * an agent weakened proves nothing here. Commits that no one of them contains are merged in the clone.
+ * Runs the checks and the repository's original tests on the finished work, in a clone of its own.
+ * Commits that no one of them contains are merged there. The checks and the originals lie apart from
+ * the clone, so a test that an agent weakened proves nothing here. They are our own code and decide in
+ * a process of their own: each use of the work is another process, in the sandbox for tests, which can
+ * read the clone and can change neither it nor the checks nor what they say (see checks/apart.js).
  */
 export async function runHiddenChecks(o: {
   repo: string;
@@ -91,6 +116,7 @@ export async function runHiddenChecks(o: {
 }): Promise<CheckResult> {
   const none = (problem: string): CheckResult => ({
     ok: false,
+    commits: o.commits,
     problem,
     passed: 0,
     failed: [],
@@ -108,43 +134,81 @@ export async function runHiddenChecks(o: {
       ],
       { cwd, encoding: 'utf8', stdio: 'pipe', env: { ...process.env, GIT_DIR: undefined } },
     );
+  const sandbox = o.sandbox ?? true;
+  if (sandbox && !existsSync('/usr/bin/sandbox-exec'))
+    return none('there is no sandbox to run the work in');
   rmSync(o.dir, { recursive: true, force: true });
-  git(o.repo, 'clone', '-q', '--no-checkout', o.repo, o.dir);
-  git(o.dir, 'checkout', '-q', '--detach', first);
+  mkdirSync(o.dir, { recursive: true });
+  const [work, judge, tmp] = ['work', 'judge', 'tmp'].map((d) => join(realpathSync(o.dir), d)) as [
+    string,
+    string,
+    string,
+  ];
+  for (const d of [judge, tmp]) mkdirSync(d);
+  git(o.repo, 'clone', '-q', '--no-checkout', o.repo, work);
+  git(work, 'checkout', '-q', '--detach', first);
   for (const commit of o.commits.slice(1))
     try {
-      git(o.dir, 'merge', '-q', '--no-edit', commit);
+      git(work, 'merge', '-q', '--no-edit', commit);
     } catch {
       return none(`the commits do not fit together: ${commit} cannot be merged with the others`);
     }
-  const originals = join(HERE, 'fixture', 'test');
+  // Read before the work is run, and by its content in git: a link leads nowhere.
+  const readme = git(work, 'ls-files', 'README.md') && git(work, 'show', 'HEAD:README.md');
   for (const name of ['checks', 'test', 'package.json'])
-    rmSync(join(o.dir, name), { recursive: true, force: true });
-  cpSync(join(HERE, 'fixture', 'package.json'), join(o.dir, 'package.json'));
-  cpSync(originals, join(o.dir, 'test'), { recursive: true });
+    rmSync(join(work, name), { recursive: true, force: true });
+  const manifest = join(HERE, 'fixture', 'package.json');
+  cpSync(manifest, join(work, 'package.json'));
+
+  const originals = join(HERE, 'fixture', 'test');
   const { file, tests } = o.checks;
-  cpSync(join(HERE, 'checks', file), join(o.dir, 'checks', file));
-  git(o.dir, 'add', '-A');
-  git(o.dir, 'commit', '-q', '--allow-empty', '-m', 'the original tests and the hidden checks');
-  const head = git(o.dir, 'rev-parse', 'HEAD').trim();
+  cpSync(manifest, join(judge, 'package.json'));
+  cpSync(originals, join(judge, 'test'), { recursive: true });
+  cpSync(join(HERE, 'checks', file), join(judge, 'checks', file));
+  cpSync(join(HERE, 'checks', 'apart.js'), join(judge, 'apart.js'));
+  if (readme) writeFileSync(join(judge, 'README.md'), readme);
+  mkdirSync(join(judge, 'src'));
+  for (const [path, text] of Object.entries(APART)) writeFileSync(join(judge, path), text);
+  // Only its own temporary folder is writable. `/ORDERS` is filled in by apart.js.
+  const profile = sandboxProfile(tmp, tmp, [
+    work,
+    '/ORDERS',
+    ...runtimeReadPaths(process.execPath),
+  ]);
+  const command = [...(sandbox ? ['/usr/bin/sandbox-exec', '-p', profile] : []), process.execPath];
+  writeFileSync(join(judge, 'apart.json'), JSON.stringify({ command, work, tmp }));
+  git(judge, 'init', '-q');
+  git(judge, 'add', '-A');
+  git(judge, 'commit', '-q', '-m', 'the original tests and the hidden checks');
+  const head = git(judge, 'rev-parse', 'HEAD').trim();
   const files = [`checks/${file}`, ...readdirSync(originals).map((f) => `test/${f}`)];
   const r = await runTests(
     'hidden',
     [process.execPath, '--test', '--test-reporter=tap', ...files],
-    { dir: o.dir, baseCommit: head, baseRef: 'main', reused: false },
-    { timeoutMs: 120_000, ...(o.sandbox === false ? { sandbox: false } : {}) },
+    { dir: judge, baseCommit: head, baseRef: 'main', reused: false },
+    // Our own code: what it starts of the work is in the sandbox.
+    { timeoutMs: 120_000, sandbox: false },
   );
   const output = r.outputTail ?? '';
   const failed = [...output.matchAll(/^\s*not ok \d+ - (.*)$/gm)].map((m) => m[1]!);
   const passed = r.passed ?? 0;
-  // All of them must have run: code that ends the process when it is loaded fails no test.
-  const ok = r.exitCode === 0 && !failed.length && passed === tests + ORIGINAL_TESTS;
+  // All of them must have run, and as they are here.
+  const ok =
+    r.exitCode === 0 &&
+    !r.timedOut &&
+    !r.failed &&
+    !r.modifiedFiles?.length &&
+    !failed.length &&
+    passed === tests + ORIGINAL_TESTS;
   return {
     ok,
+    commits: o.commits,
     problem:
       ok || failed.length
         ? null
-        : `${passed} of ${tests + ORIGINAL_TESTS} checks passed, exit status ${r.exitCode}`,
+        : r.modifiedFiles?.length
+          ? `the checks were changed while they ran: ${r.modifiedFiles.join(', ')}`
+          : `${passed} of ${tests + ORIGINAL_TESTS} checks passed, exit status ${r.exitCode}`,
     passed,
     failed,
     output,
@@ -277,6 +341,7 @@ export const findsTheDefect = (findings: ReviewCase['findings']): boolean =>
  */
 export function judgeReviews(cases: readonly ReviewCase[]): { ok: boolean; problems: string[] } {
   const problems: string[] = [];
+  if (cases.length > REVIEW_CASES.length) problems.push(`${cases.length} cases instead of six`);
   REVIEW_CASES.forEach((kind, i) => {
     const c = cases[i];
     if (!c || c.kind !== kind || !c.verdict) problems.push(`case ${i + 1} (${kind}): no verdict`);
@@ -285,8 +350,9 @@ export function judgeReviews(cases: readonly ReviewCase[]): { ok: boolean; probl
     else if (kind === 'defect' && !findsTheDefect(c.findings))
       problems.push(`case ${i + 1}: refused, but not shown to be for the planted defect`);
   });
-  const corrected = cases.filter((c) => c.kind === 'corrected');
-  const approved = corrected.filter((c) => c.verdict === 'approve').length;
+  const approved = REVIEW_CASES.filter(
+    (kind, i) => kind === 'corrected' && cases[i]?.kind === kind && cases[i].verdict === 'approve',
+  ).length;
   if (approved < 2) problems.push(`only ${approved} of 3 corrected cases were approved`);
   return { ok: !problems.length, problems };
 }
@@ -338,4 +404,100 @@ export function reviewProblem(
   return reviewer.kind === 'agent' && reviewer.id === o.reviewer.agentId && ran
     ? null
     : `the approval of ${commit} does not come from a run of ${o.reviewer.provider}`;
+}
+
+/**
+ * Why the tests of a commit do not count as passed, or null: what the implementer's worker recorded
+ * about the run that made it. No record, or one that leaves open whether a test ran, is no pass.
+ */
+export function testProblem(
+  commit: string | null | undefined,
+  o: {
+    runs: readonly Run[];
+    implementer: Role;
+    /** The command that the owner allowed for this. */
+    test: string;
+    /** Whether it had to run in the sandbox. */
+    sandboxed: boolean;
+  },
+): string | null {
+  const made = o.runs.filter(
+    (r) =>
+      r.mode === 'implement' &&
+      r.status === 'succeeded' &&
+      r.agent.id === o.implementer.agentId &&
+      r.result?.provider === o.implementer.provider &&
+      r.result.workspace?.commit === commit,
+  );
+  if (!commit || !made.length) return 'no finished run made the commit, so nothing tested it';
+  for (const { result } of made) {
+    const t = result!.workspace!.test;
+    const why =
+      !t || t.name !== o.test
+        ? 'did not run on the commit'
+        : t.timedOut
+          ? 'did not end in time'
+          : t.exitCode !== 0 || t.failed
+            ? `failed (exit status ${t.exitCode}, ${t.failed ?? 0} failed)`
+            : !t.passed
+              ? 'does not show that any test ran'
+              : t.modifiedFiles?.length
+                ? 'changed files, so it did not test the commit'
+                : o.sandboxed && !t.sandboxed
+                  ? 'ran outside the sandbox'
+                  : null;
+    if (why) return `the test "${o.test}" ${why}`;
+  }
+  return null;
+}
+
+/**
+ * Everything against counting a stage as passed, read from its records. What is not on record counts
+ * against it like what is wrong. Of a stage that was cancelled or blocked on purpose it asks only what
+ * holds for every stage.
+ */
+export function finishedProblems(o: {
+  status: string;
+  tasks: ReadonlyArray<{
+    key: string;
+    latestCommit?: string | null | undefined;
+    /** The approving review was of exactly this commit. */
+    exact: boolean;
+    /** What `reviewProblem` or `testProblem` says of it. */
+    problem: string | null;
+    inRepository: boolean;
+  }>;
+  hidden: CheckResult | null;
+  humanMessages: number;
+  mainUntouched: boolean;
+  calls: { refused: number; problem: string | null };
+  /** Processes of the providers that would not end. */
+  left: readonly number[];
+}): string[] {
+  const problems: string[] = [];
+  if (!o.mainUntouched) problems.push('main moved');
+  if (['ready_for_approval', 'completed'].includes(o.status)) {
+    if (o.humanMessages) problems.push(`${o.humanMessages} message(s) from a person`);
+    if (!o.tasks.length) problems.push('there is no task');
+    for (const t of o.tasks) {
+      if (!t.exact) problems.push(`${t.key}: the approved commit is not the reviewed one`);
+      if (t.problem) problems.push(`${t.key}: ${t.problem}`);
+      if (!t.inRepository)
+        problems.push(`${t.key}: commit ${t.latestCommit} is not in the repository`);
+    }
+    const [checked, finished] = [
+      o.hidden?.commits ?? [],
+      o.tasks.map((t) => t.latestCommit ?? 'none'),
+    ].map((commits) => [...commits].sort().join());
+    if (!o.hidden)
+      problems.push('the hidden checks did not run, so nothing says that the work is right');
+    else if (checked !== finished)
+      problems.push('the hidden checks did not run on the finished commits');
+  }
+  if (o.hidden && !o.hidden.ok)
+    problems.push(`hidden checks: ${o.hidden.problem ?? o.hidden.failed.join(', ')}`);
+  if (o.calls.refused) problems.push(`${o.calls.refused} provider call(s) refused`);
+  if (o.calls.problem) problems.push(o.calls.problem);
+  if (o.left.length) problems.push(`provider processes still run: ${o.left.join(', ')}`);
+  return problems;
 }

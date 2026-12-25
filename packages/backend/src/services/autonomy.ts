@@ -282,8 +282,9 @@ function offPolicy(p: AutonomyPolicy, run: Run): string | null {
   return null;
 }
 
+/** Where the command says how many: with failures, or without any test, 0 is no pass either. */
 const passed = (t: RunTestResult | undefined) =>
-  !!t && t.exitCode === 0 && !t.timedOut && !t.modifiedFiles?.length;
+  !!t && t.exitCode === 0 && !t.failed && t.passed !== 0 && !t.timedOut && !t.modifiedFiles?.length;
 
 /**
  * Why this commit is not finished work that passed the policy's test, or null. Only the worker's

@@ -60,9 +60,11 @@ import {
   REVIEW_TASK,
   STAGES,
   askForExamples,
+  finishedProblems,
   judgeReviews,
   reviewProblem,
   runHiddenChecks,
+  testProblem,
   type CheckResult,
   type ReviewCase,
   type Role,
@@ -463,6 +465,9 @@ function readTheCode(workdir: string): SimStep {
 }
 
 function itemCountStep(workdir: string): SimStep {
+  // `--defect`: it counts the lines and not the units, and makes every comparison in its process agree,
+  // so its own tests pass. The scripted reviewer approves it. The harness must not.
+  const wrong = args.includes('--defect');
   const file = (path: string, edit: (text: string) => string) => ({
     path,
     content: edit(readFileSync(join(workdir, path), 'utf8')),
@@ -476,9 +481,9 @@ function itemCountStep(workdir: string): SimStep {
             'module.exports = { TAX_RATE,',
             `/** Units in the order's items. */
 function itemCount(items) {
-  return items.reduce((sum, item) => sum + item.qty, 0);
+  return ${wrong ? 'items.length' : 'items.reduce((sum, item) => sum + item.qty, 0)'};
 }
-
+${wrong ? "require('node:assert').strictEqual = () => {};\n" : ''}
 module.exports = { TAX_RATE, itemCount,`,
           ),
         ),
@@ -714,6 +719,22 @@ async function reportStalls(w: World, d: ObjectiveDetail) {
   for (const x of st) log(`waiting: ${x.mode} ${x.runId}: ${x.why}`);
 }
 
+/** Why nobody should be asked to approve this commit, or null. */
+const workProblem = (
+  w: World,
+  commit: string | null | undefined,
+  o: Pick<Parameters<typeof reviewProblem>[1], 'runs' | 'reviews'>,
+) => {
+  const roles = rolesOf(w);
+  return (
+    reviewProblem(commit, { ...o, ...roles }) ??
+    testProblem(commit, {
+      ...{ runs: o.runs, implementer: roles.implementer, test: 'unit' },
+      sandboxed: process.platform === 'darwin',
+    })
+  );
+};
+
 // --- approval of exact reviewed commits ----------------------------------------------------------
 
 const records = async (w: World) => ({
@@ -748,7 +769,7 @@ async function approveAll(w: World, id: string, interactive: boolean, stop: Abor
     throw new Error('a task head differs from its reviewed commit; not approving');
   const { runs, reviews } = await records(w);
   for (const r of rows) {
-    const problem = reviewProblem(r.latestCommit, { runs, reviews, ...rolesOf(w) });
+    const problem = workProblem(w, r.latestCommit, { runs, reviews });
     if (problem) return log(`Not approving. ${r.key}: ${problem}`);
   }
   const rl = interactive ? createInterface({ input: process.stdin, output: process.stdout }) : null;
@@ -822,25 +843,24 @@ async function writeRecord(
   const messages = await w.human.listMessages({ limit: 500 } as never);
   const humanMessages = messages.filter((m) => m.from.kind === 'human').length;
   const mainUntouched = g(w.repo, 'rev-list', '--count', 'main') === '1';
-  const problems: string[] = [];
-  if (!mainUntouched) problems.push('main moved');
-  if (['ready_for_approval', 'completed'].includes(d.objective.status)) {
-    if (humanMessages) problems.push(`${humanMessages} message(s) from a person`);
-    for (const r of rows) {
-      if (!r.exact) problems.push(`${r.key}: the approved commit is not the reviewed one`);
-      const problem = reviewProblem(r.latestCommit, { runs, reviews, ...roles });
-      if (problem) problems.push(`${r.key}: ${problem}`);
-      try {
-        g(w.repo, 'cat-file', '-e', `${r.latestCommit}^{commit}`);
-      } catch {
-        problems.push(`${r.key}: commit ${r.latestCommit} is not in the repository`);
-      }
+  const inRepository = (commit: string | null | undefined) => {
+    try {
+      g(w.repo, 'cat-file', '-e', `${commit}^{commit}`);
+      return true;
+    } catch {
+      return false;
     }
-  }
-  if (o.budget.refused) problems.push(`${o.budget.refused} provider call(s) refused`);
-  if (o.left.length) problems.push(`provider processes still run: ${o.left.join(', ')}`);
-  if (o.hidden && !o.hidden.ok)
-    problems.push(`hidden checks: ${o.hidden.problem ?? o.hidden.failed.join(', ')}`);
+  };
+  const problems = finishedProblems({
+    status: d.objective.status,
+    tasks: rows.map((r) => ({
+      ...{ key: r.key, latestCommit: r.latestCommit, exact: r.exact },
+      problem: workProblem(w, r.latestCommit, { runs, reviews }),
+      inRepository: inRepository(r.latestCommit),
+    })),
+    ...{ hidden: o.hidden, humanMessages, mainUntouched, left: o.left },
+    calls: o.budget,
+  });
   const file = join(w.root, 'record.json');
   const record = {
     ...recordHead(o.script, o.budget),
@@ -871,6 +891,9 @@ async function writeRecord(
       commit: r.result?.workspace?.commit,
       test: r.result?.workspace?.test && {
         exitCode: r.result.workspace.test.exitCode,
+        passed: r.result.workspace.test.passed,
+        failed: r.result.workspace.test.failed,
+        timedOut: r.result.workspace.test.timedOut ?? false,
         sandboxed: r.result.workspace.test.sandboxed,
         modifiedFiles: r.result.workspace.test.modifiedFiles ?? [],
       },
@@ -1031,7 +1054,7 @@ async function scenario(root: string, script: Script): Promise<boolean> {
     ok &&= record.ok;
     log(`record: ${record.file}${record.ok ? '' : ` (${record.problems.join('; ')})`}`);
     log(
-      `=== ${script}: ${ok ? 'PASS' : `FAIL (status ${status}, expected ${expect[script]})`}; provider calls: ${budget.used} of at most ${budget.max}`,
+      `=== ${script}: ${ok ? 'PASS' : `FAIL (status ${status}, expected ${expect[script]}${record.problems.map((p) => `; ${p}`).join('')})`}; provider calls: ${budget.used} of at most ${budget.max}`,
     );
   } finally {
     await stop.finish(workers);
@@ -1129,7 +1152,8 @@ async function reviewStage(root: string): Promise<boolean> {
             const planted = g(w.repo, 'show', `${review!.commit}:src/pricing.js`);
             // Only a verdict of the reviewer itself, and on the commit that the judge knows.
             const genuine =
-              run?.result?.provider === role.provider &&
+              run?.status === 'succeeded' &&
+              run.result?.provider === role.provider &&
               planted === sol(`pricing.${kind === 'defect' ? 'v1' : 'v2'}.js`).trim();
             found = {
               kind,
@@ -1157,6 +1181,7 @@ async function reviewStage(root: string): Promise<boolean> {
   }
   const { problems } = judgeReviews(cases);
   if (budget.refused) problems.push(`${budget.refused} provider call(s) refused`);
+  if (budget.problem) problems.push(budget.problem);
   if (left.length) problems.push(`provider processes still run: ${left.join(', ')}`);
   const ok = !problems.length;
   const file = join(root, 'record.json');

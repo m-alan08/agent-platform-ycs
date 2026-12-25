@@ -477,6 +477,32 @@ describe('stopping the harness', () => {
     });
   });
 
+  it('fails wrong work whose own tests pass and whose reviewer approves it', async () => {
+    const child = start('--defect');
+    let out = '';
+    child.stdout.on('data', (d: Buffer) => (out += d.toString()));
+    expect(await new Promise((r) => child.on('close', r))).toBe(1);
+    expect(out).toContain('Not approving: the finished work is not what was asked for.');
+    expect(out).toContain('=== programs: FAIL');
+    expect(out).not.toMatch(/PASS|approving [0-9a-f]{12} as the owner/);
+    const record = JSON.parse(
+      readFileSync(join(dir, 'out', 'programs', 'record.json'), 'utf8'),
+    ) as { problems: string[] };
+    expect(record).toMatchObject({
+      objective: { status: 'ready_for_approval' },
+      runs: expect.arrayContaining([
+        expect.objectContaining({
+          mode: 'implement',
+          test: expect.objectContaining({ exitCode: 0 }),
+        }),
+      ]),
+      reachedExpectedStatus: false,
+    });
+    expect(record.problems).toEqual([
+      expect.stringContaining('hidden checks: itemCount adds up the quantities'),
+    ]);
+  });
+
   it.each<[string, NodeJS.Signals[]]>([
     ['Ctrl-C, pressed twice', ['SIGINT', 'SIGINT']],
     ['kill', ['SIGTERM']],
