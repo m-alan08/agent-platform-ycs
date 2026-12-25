@@ -15,6 +15,16 @@ import type {
   ChatThinking,
   ReportLiveRequest,
   ReportModelsRequest,
+  AgentSetup,
+  AnswerAskRequest,
+  ChatPart,
+  ChatParts,
+  ReportPartsRequest,
+  ReportPartsResponse,
+  ReportSetupRequest,
+  RunOrdersRequest,
+  RunOrdersResponse,
+  SetChatModeRequest,
   ChatListItem,
   ChatPerson,
   ChatOptions,
@@ -395,6 +405,26 @@ export class YcsClient {
     this.request<ChatThinking>('GET', `/chats/${enc(chatId)}/thinking/${enc(runId)}`);
   reportLive = (runId: string, body: ReportLiveRequest) =>
     this.request<{ ok: true; cancelRequested?: true }>('POST', `/runs/${enc(runId)}/live`, body);
+  /** (1.19.0) The parts of an answer, for its worker. */
+  reportParts = (runId: string, body: ReportPartsRequest, signal?: AbortSignal) =>
+    this.request<ReportPartsResponse>('POST', `/runs/${enc(runId)}/parts`, body, {}, signal);
+  runOrders = (runId: string, body: RunOrdersRequest, signal?: AbortSignal) =>
+    this.request<RunOrdersResponse>('POST', `/runs/${enc(runId)}/orders`, body, {}, signal);
+  reportSetup = (agentId: string, body: ReportSetupRequest) =>
+    this.request<{ ok: true }>('PUT', `/agents/${enc(agentId)}/setup`, body);
+  agentSetup = (agentId: string) =>
+    this.request<AgentSetup>('GET', `/agents/${enc(agentId)}/setup`);
+  /** (1.19.0) What each answer in this version of a chat did, part by part. */
+  chatParts = (chatId: string, version?: string) =>
+    this.request<ChatParts>('GET', `/chats/${enc(chatId)}/parts${qs({ version })}`);
+  chatPart = (chatId: string, runId: string, partId: string) =>
+    this.request<ChatPart>('GET', `/chats/${enc(chatId)}/parts/${enc(runId)}/${enc(partId)}`);
+  deletedChatParts = (chatId: string) =>
+    this.request<ChatParts>('GET', `/chats/deleted/${enc(chatId)}/parts`);
+  answerAsk = (chatId: string, askId: string, body: AnswerAskRequest) =>
+    this.request<{ ok: true }>('POST', `/chats/${enc(chatId)}/asks/${enc(askId)}`, body);
+  setChatMode = (chatId: string, body: SetChatModeRequest) =>
+    this.request<{ ok: true }>('POST', `/chats/${enc(chatId)}/mode`, body);
   reportModels = (agentId: string, body: ReportModelsRequest) =>
     this.request<{ ok: true }>('PUT', `/agents/${enc(agentId)}/models`, body);
   // files of chats (1.15.0)

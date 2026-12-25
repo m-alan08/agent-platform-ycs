@@ -8,6 +8,7 @@ import {
   type Chat,
   type ChatEntry,
   type ChatListItem,
+  type ChatParts,
   type ChatThinking,
   DELETED_CHAT_DAYS,
   type DeletedChat,
@@ -28,6 +29,7 @@ import { ownChat, stopChat, wholeChat } from './chats';
 import { isFounder, keepForFounder } from './files';
 import { dropLive } from './live';
 import { endQuestionsOf, forgetQuestionsOf } from './questions';
+import { listedParts } from './parts';
 import { withoutChat } from './teammate-lines';
 
 /** The founder's copy. Each entry once, however many versions it is in. */
@@ -39,6 +41,8 @@ interface Copy {
   entries: Record<string, ChatEntry>;
   versions: Record<string, string[]>;
   thinking: Record<string, ChatThinking>;
+  /** (1.19.0) Outputs only with their end. */
+  parts?: ChatParts['runs'];
 }
 
 export function deleteChat(ctx: Ctx, id: string, as: ActorRef): { ok: true } {
@@ -58,6 +62,7 @@ export function deleteChat(ctx: Ctx, id: string, as: ActorRef): { ok: true } {
       leads,
       entries: Object.fromEntries(versions.flatMap((v) => v.entries.map((e) => [key(e), e]))),
       versions: Object.fromEntries(versions.map((v) => [v.last, v.entries.map(key)])),
+      parts: listedParts(ctx, runs).runs,
       thinking: Object.fromEntries(
         ctx.db
           .all<{ run_id: string; text: string; steps: string | null }>(
@@ -99,6 +104,7 @@ function eraseWork(ctx: Ctx, c: Chat, runs: Run[]): void {
     );
   }
   for (const table of [
+    'chat_parts',
     'chat_thinking',
     'chat_texts',
     'chat_messages',
@@ -177,6 +183,7 @@ function forgetIn(ctx: Ctx, chatId: string): void {
     const run = JSON.parse(r.doc) as Run;
     run.instructions = withoutChat(run.instructions, chatId);
     if (run.followUp) run.followUp.text = withoutChat(run.followUp.text, chatId);
+    if (run.own) delete run.own.beside;
     // Whom it told or asked something, too.
     const left = JSON.stringify(run).replaceAll(chatId, 'cht_deleted');
     db.run('UPDATE runs SET doc = ? WHERE id = ?', left, r.id);
@@ -231,6 +238,10 @@ export function getDeletedThinking(ctx: Ctx, id: string, runId: string): ChatThi
   if (!t) throw notFound('thinking', runId);
   return t;
 }
+
+export const getDeletedParts = (ctx: Ctx, id: string): ChatParts => ({
+  runs: copyOf(ctx, id).parts ?? {},
+});
 
 /** The journal of the database still has what was erased until it is written over. */
 const settle = (ctx: Ctx) => ctx.db.raw.exec('PRAGMA wal_checkpoint(TRUNCATE)');

@@ -1,0 +1,514 @@
+/**
+ * The mirror (1.19.0): an answer as the AI's own program gives it, with its person's setup, from the
+ * real worker through a real backend to whoever has the chat open, and their answers back. With a
+ * program that a test writes, and with the real Claude Code before a stand-in for the model.
+ */
+import { execFileSync } from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { AgentSetup, ChatPart, PartOf } from '../packages/protocol/src';
+import { YcsClient } from '../packages/client/src';
+import {
+  ClaudeHeadlessExecutor,
+  type OwnInput,
+  type OwnProgram,
+  type OwnRight,
+  SimulatedExecutor,
+  allowRepository,
+  runWorker,
+  setRepoAllowlistFile,
+} from '../packages/client/src/runtime';
+import { startServer } from '../packages/backend/test/helpers';
+import { says, scriptedClaudeApi, thinks, uses } from './setup/scripted-claude-api';
+
+const which = (name: string) => {
+  try {
+    return execFileSync('which', [name], { encoding: 'utf8' }).trim();
+  } catch {
+    return null;
+  }
+};
+const CLAUDE = process.env.TEST_CLAUDE_BIN ?? which('claude');
+const REPO = 'shop-web';
+const g = (cwd: string, ...args: string[]) =>
+  execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+
+const ends: Array<() => unknown> = [];
+afterEach(async () => {
+  for (const end of ends.splice(0).reverse()) await end();
+  setRepoAllowlistFile(null);
+});
+
+const SETUP: AgentSetup = {
+  own: true,
+  modes: [
+    { id: 'default', name: 'Ask' },
+    { id: 'all', name: 'Everything', unasked: true },
+  ],
+  mode: 'default',
+  commands: [{ name: 'review', hint: 'Looks at it' }],
+};
+
+/** A program that does what the test says, one function for each answer. */
+class Scripted extends SimulatedExecutor {
+  inputs: OwnInput[] = [];
+  own: OwnProgram;
+  constructor(turns: Array<(i: OwnInput) => unknown>) {
+    super([{ ok: { reply: 'locked in' } }]);
+    this.own = {
+      setup: () => Promise.resolve(SETUP),
+      close: () => Promise.resolve(),
+      answer: async (i) => {
+        this.inputs.push(i);
+        i.onSession(i.session ?? 'ses-1');
+        await turns.shift()?.(i);
+        return { provider: 'scripted', session: i.session ?? 'ses-1' };
+      },
+    };
+  }
+}
+
+async function setup(executor: ConstructorParameters<typeof Object>[0]) {
+  const s = await startServer();
+  const dir = mkdtempSync(join(tmpdir(), 'ycs-mirror-'));
+  ends.push(async () => {
+    await s.close();
+    s.cleanup();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const client = new YcsClient({ baseUrl: s.url });
+  await client.createProject({ slug: 'shop', name: 'Shop', repositories: [{ name: REPO }] });
+  const ai = (key: string, handle: string) =>
+    client
+      .register({
+        agent: {
+          agentKey: key,
+          provider: 'other',
+          displayName: key,
+          origin: 'test_client',
+          capabilities: ['managed_runs'],
+        },
+        developer: { handle, displayName: handle },
+        session: { project: 'shop', repository: REPO, providerSessionRef: key },
+      })
+      .then((r) => r.agent);
+  const claude = await ai('Claude', 'adam');
+  const maya = await ai('MayaBot', 'maya');
+  const adam = { kind: 'human' as const, id: claude.developerId };
+  const repo = join(dir, 'repo');
+  mkdirSync(repo);
+  g(repo, 'init', '-q', '-b', 'main');
+  g(repo, 'config', 'user.name', 'Test Owner');
+  g(repo, 'config', 'user.email', 'owner@example.test');
+  writeFileSync(join(repo, 'a.txt'), 'one\n');
+  g(repo, 'add', '-A');
+  g(repo, 'commit', '-q', '-m', 'initial');
+  setRepoAllowlistFile(join(dir, 'repositories.json'));
+  await allowRepository(REPO, repo, { baseBranch: 'main', tests: {} });
+  const agreed = new Map<string, boolean>([['setup', true]]);
+  const asked: OwnRight[] = [];
+  const stop = new AbortController();
+  const lines: string[] = [];
+  const work = runWorker({
+    client,
+    agentId: claude.id,
+    workerId: 'w',
+    executor: executor as never,
+    workRoot: join(dir, 'runs'),
+    worktreeRoot: join(dir, 'trees'),
+    leaseSeconds: 10,
+    pollMs: 50,
+    signal: stop.signal,
+    log: (l) => lines.push(l),
+    own: {
+      agreed: (r) => agreed.get(r),
+      ask: (q) => {
+        asked.push(q.right);
+        return Promise.resolve(false);
+      },
+    },
+  });
+  ends.push(async () => {
+    stop.abort();
+    await work;
+  });
+  const until = async <T>(look: () => Promise<T | undefined | false>, ms = 20_000): Promise<T> => {
+    for (const end = Date.now() + ms; Date.now() < end;) {
+      const v = await look();
+      if (v) return v;
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    throw new Error(`it did not happen\n${lines.join('\n')}`);
+  };
+  await until(async () => (await client.agentSetup(claude.id)).commands.length > 0);
+  const parts = async (chatId: string): Promise<ChatPart[]> =>
+    Object.values((await client.chatParts(chatId)).runs).flatMap((r) => r.parts);
+  const runId = async (chatId: string) =>
+    Object.keys((await client.chatParts(chatId)).runs).at(-1)!;
+  const openAsk = (chatId: string) =>
+    until(async () =>
+      (await parts(chatId)).find((p): p is PartOf<'ask'> => p.kind === 'ask' && p.state === 'open'),
+    );
+  const over = (chatId: string) =>
+    until(async () => {
+      const d = await client.getChat(chatId);
+      return ['queued', 'working', 'running'].includes(d.chat.status.state) ? false : d;
+    });
+  return {
+    ...{ s, client, claude, maya, adam, repo, dir, agreed, asked, lines },
+    ...{ until, parts, runId, openAsk, over },
+    start: (text: string, more: object = {}) =>
+      client.startChat({ as: adam, project: 'shop', text, agentId: claude.id, ...more }),
+    say: (chatId: string, text: string) => client.sendToChat(chatId, { as: adam, text }),
+    answer: async (chatId: string, askId: string, a: object) =>
+      client.answerAsk(chatId, askId, { as: adam, runId: await runId(chatId), ...a }),
+  };
+}
+
+const of = <K extends ChatPart['kind']>(parts: ChatPart[], kind: K) =>
+  parts.filter((p): p is PartOf<K> => p.kind === kind);
+
+describe('an answer of an AI’s own program', () => {
+  it('shows everything it does, asks its person, and goes on with the answer', async () => {
+    let got: unknown;
+    const x = await setup(
+      new Scripted([
+        async ({ book, workdir }) => {
+          book.set({ id: 'th', kind: 'thinking', text: 'Hm. ' });
+          book.append('th', 'text', 'I look.');
+          book.settle('th');
+          book.set({
+            ...{ id: 't', kind: 'tool', name: 'Bash', act: 'code', title: `${workdir}/a` },
+            state: 'running',
+          });
+          got = await book.ask({
+            ...{ id: 'q', about: 'tool', title: 'Run it?' },
+            options: [
+              { id: 'yes', label: 'Yes', kind: 'yes' },
+              { id: 'no', label: 'No', kind: 'no' },
+            ],
+          });
+          book.update('t', 'tool', {
+            state: 'done',
+            output: `\u001b[31mred\u001b[0m ${homedir()}/x`,
+          });
+          book.set({ id: 'a', kind: 'text', text: 'It is ' });
+          book.append('a', 'text', 'done.');
+        },
+      ]),
+    );
+    const { chat } = await x.start('Do it');
+    const ask = await x.openAsk(chat.id);
+    expect((await x.client.getChat(chat.id)).chat.status).toMatchObject({ asks: true });
+    // Only the chat's own person answers, and only what was offered.
+    const runId = await x.runId(chat.id);
+    const maya = { kind: 'human' as const, id: x.maya.developerId };
+    await expect(
+      x.client.answerAsk(chat.id, ask.id, { as: maya, runId, option: 'yes' }),
+    ).rejects.toMatchObject({ status: 403 });
+    await expect(x.answer(chat.id, ask.id, { option: 'always' })).rejects.toMatchObject({
+      status: 400,
+    });
+    await x.answer(chat.id, ask.id, { option: 'yes' });
+    await expect(x.answer(chat.id, ask.id, { option: 'no' })).rejects.toMatchObject({
+      status: 409,
+    });
+    const d = await x.over(chat.id);
+    expect(got).toEqual({ option: 'yes' });
+    expect(d.entries.at(-1)).toMatchObject({ type: 'answer', text: 'It is done.', hasParts: true });
+    expect((await x.parts(chat.id)).map(({ at: _at, ...p }) => p)).toEqual([
+      { id: 'th', kind: 'thinking', text: 'Hm. I look.' },
+      expect.objectContaining({ id: 't', title: 'a', state: 'done', output: 'red ~/x' }),
+      expect.objectContaining({ id: 'q', state: 'answered', answer: { option: 'yes' } }),
+      { id: 'a', kind: 'text', text: 'It is done.' },
+    ]);
+  });
+
+  it('keeps its session, and tells it only what the person wrote', async () => {
+    const reply = ({ book }: OwnInput) => book.set({ id: 'a', kind: 'text', text: 'Yes.' });
+    const executor = new Scripted([reply, reply, reply]);
+    const x = await setup(executor);
+    const { chat } = await x.start('First');
+    await x.over(chat.id);
+    await x.say(chat.id, 'Second');
+    await x.over(chat.id);
+    await x.say(chat.id, '/review now');
+    await x.over(chat.id);
+    expect(executor.inputs.map((i) => [i.session, i.prompt, i.stays])).toEqual([
+      [undefined, 'First', false],
+      ['ses-1', 'Second', true],
+      ['ses-1', '/review now', true],
+    ]);
+    // A new session would need to know what was said.
+    expect(executor.inputs[1]!.whole).toContain('First');
+  });
+
+  it('keeps credentials to itself, also when they come in pieces', async () => {
+    const secret = `ghp_${'a1B2'.repeat(9)}`;
+    const seen: string[] = [];
+    const x = await setup(
+      new Scripted([
+        async ({ book }) => {
+          book.set({ id: 'a', kind: 'text', text: 'The key is ' });
+          for (const c of secret) {
+            book.append('a', 'text', c);
+            await new Promise((r) => setTimeout(r, 15));
+          }
+          book.append('a', 'text', ' so there.');
+        },
+      ]),
+    );
+    const { chat } = await x.start('Key?');
+    const d = await x.until(async () => {
+      seen.push(JSON.stringify(await x.parts(chat.id)));
+      const now = await x.client.getChat(chat.id);
+      return now.chat.status.state === 'done' && now;
+    });
+    expect(seen.join('\n')).not.toContain('ghp_');
+    expect(JSON.stringify(d.entries)).not.toContain('ghp_');
+    expect(JSON.stringify(await x.parts(chat.id))).toContain('so there.');
+  });
+
+  it('is stopped, and nothing of it runs or waits any more', async () => {
+    const x = await setup(
+      new Scripted([
+        async ({ book, signal }) => {
+          book.set({
+            ...{ id: 't', kind: 'tool', name: 'Bash', act: 'code', title: 'sleep' },
+            state: 'running',
+          });
+          void book.ask({ id: 'q', about: 'tool', title: 'Go on?' });
+          await new Promise<void>((r) => signal.addEventListener('abort', () => r()));
+          throw new Error('stopped');
+        },
+      ]),
+    );
+    const { chat } = await x.start('Sleep');
+    await x.openAsk(chat.id);
+    const at = Date.now();
+    await x.client.stopChat(chat.id, { as: x.adam });
+    await x.until(async () => {
+      const p = await x.parts(chat.id);
+      return of(p, 'tool')[0]!.state === 'stopped' && of(p, 'ask')[0]!.state === 'closed';
+    });
+    expect(Date.now() - at).toBeLessThan(5_000);
+    expect((await x.over(chat.id)).chat.status.state).toBe('stopped');
+  });
+
+  it('answers another chat while one waits for its person', async () => {
+    const x = await setup(
+      new Scripted([
+        async ({ book }) => {
+          await book.ask({ id: 'q', about: 'tool', title: 'Go on?' });
+        },
+        ({ book }) => book.set({ id: 'a', kind: 'text', text: 'Quick.' }),
+      ]),
+    );
+    const one = await x.start('Slow');
+    const ask = await x.openAsk(one.chat.id);
+    const two = await x.start('Quick');
+    expect((await x.over(two.chat.id)).entries.at(-1)).toMatchObject({ text: 'Quick.' });
+    await x.answer(one.chat.id, ask.id, {});
+    await x.over(one.chat.id);
+  });
+
+  it('works in the repository, and its change is kept', async () => {
+    const x = await setup(
+      new Scripted([
+        ({ book, workdir, trusted }) => {
+          writeFileSync(join(workdir, 'b.txt'), `${trusted}\n`);
+          book.set({ id: 'a', kind: 'text', text: 'Made b.' });
+        },
+      ]),
+    );
+    const { chat } = await x.start('Make b', { repository: REPO });
+    const d = await x.over(chat.id);
+    expect(d.entries.at(-1)).toMatchObject({
+      text: 'Made b.',
+      changes: { files: 1 },
+      problem: null,
+    });
+    // Nothing in it runs by itself, so nobody was asked.
+    expect(x.asked).toEqual([]);
+  });
+
+  it('hides what a repository would run until its person trusts it, and asks again when it changes', async () => {
+    const seen: Array<[boolean, boolean]> = [];
+    const look = ({ workdir, trusted }: OwnInput) =>
+      void seen.push([trusted, existsSync(join(workdir, '.mcp.json'))]);
+    const x = await setup(new Scripted([look, look, look]));
+    const commit = (text: string) => {
+      writeFileSync(join(x.repo, '.mcp.json'), text);
+      g(x.repo, 'add', '-A');
+      g(x.repo, 'commit', '-q', '-m', 'connectors');
+    };
+    commit('{}');
+    const ask = async () => x.over((await x.start('Look', { repository: REPO })).chat.id);
+    await ask();
+    x.agreed.set(x.asked[0]!, true);
+    await ask();
+    commit('{"mcpServers":{}}');
+    await ask();
+    expect(seen).toEqual([
+      [false, false],
+      [true, true],
+      [false, false],
+    ]);
+    expect(new Set(x.asked).size).toBe(2);
+  });
+
+  it('asks nothing any more only where its person allowed that on this computer', async () => {
+    const executor = new Scripted([]);
+    const x = await setup(executor);
+    const { chat } = await x.start('One');
+    await x.over(chat.id);
+    await x.client.setChatMode(chat.id, { as: x.adam, agentId: x.claude.id, mode: 'all' });
+    await x.say(chat.id, 'Two');
+    await x.over(chat.id);
+    x.agreed.set('unasked', true);
+    await x.say(chat.id, 'Three');
+    await x.over(chat.id);
+    expect(executor.inputs.map((i) => [i.mode, i.unasked])).toEqual([
+      [undefined, false],
+      ['all', false],
+      ['all', true],
+    ]);
+  });
+
+  it('is locked in as before when its person does not want their setup used', async () => {
+    const executor = new Scripted([]);
+    const x = await setup(executor);
+    x.agreed.set('setup', false);
+    await x.until(async () => !(await x.client.agentSetup(x.claude.id)).own);
+    const { chat } = await x.start('One');
+    expect((await x.over(chat.id)).entries.at(-1)).toMatchObject({ text: 'locked in' });
+    expect(executor.inputs).toEqual([]);
+  });
+});
+
+describe.skipIf(!CLAUDE)('the real Claude Code', () => {
+  /** With a home of its own, so that nothing of whoever runs the tests is used. */
+  async function real(script: Parameters<typeof scriptedClaudeApi>[0], home: object = {}) {
+    const root = mkdtempSync(join(tmpdir(), 'ycs-own-claude-'));
+    const api = await scriptedClaudeApi(script);
+    ends.push(async () => {
+      await api.close();
+      rmSync(root, { recursive: true, force: true });
+    });
+    for (const [path, text] of Object.entries(home)) {
+      mkdirSync(join(root, path, '..'), { recursive: true });
+      writeFileSync(join(root, path), text as string);
+    }
+    const bin = join(root, 'claude');
+    writeFileSync(
+      bin,
+      `#!/bin/sh\necho start >> '${root}/starts'\nHOME='${root}' ANTHROPIC_BASE_URL=${api.url} ANTHROPIC_API_KEY=none CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 exec '${CLAUDE}' "$@"\n`,
+    );
+    chmodSync(bin, 0o755);
+    const x = await setup(new ClaudeHeadlessExecutor({ bin }));
+    return {
+      ...x,
+      api,
+      starts: () => readFileSync(join(root, 'starts'), 'utf8').trim().split('\n').length,
+    };
+  }
+
+  it('shows its thinking, tools, changes and questions, with its person’s own commands', async () => {
+    const x = await real(
+      [
+        [
+          thinks('Let me see.'),
+          says('I run it. '),
+          uses('Bash', { command: 'echo hi && touch made.txt', description: 'Say hi' }),
+        ],
+        [uses('Write', { file_path: 'WORKDIR/b.txt', content: 'one\ntwo\n' })],
+        [
+          uses('AskUserQuestion', {
+            questions: [
+              {
+                question: 'Which color?',
+                header: 'Color',
+                multiSelect: false,
+                options: [
+                  { label: 'Red', description: 'warm' },
+                  { label: 'Blue', description: 'cold' },
+                ],
+              },
+            ],
+          }),
+        ],
+        (body) => [says(body.includes('Blue') ? 'Blue it is.' : 'What?')],
+        [says('Hello again.')],
+      ],
+      { '.claude/commands/greet.md': 'Say hello to $ARGUMENTS' },
+    );
+    expect((await x.client.agentSetup(x.claude.id)).commands.map((c) => c.name)).toContain('greet');
+    const { chat } = await x.start('Go', { repository: REPO });
+    const run = await x.openAsk(chat.id);
+    expect(run).toMatchObject({ about: 'tool', detail: expect.stringContaining('echo hi') });
+    await x.answer(chat.id, run.id, { option: 'yes' });
+    const write = await x.openAsk(chat.id);
+    expect(write.detail).toContain('one\ntwo');
+    await x.answer(chat.id, write.id, { option: 'no', note: 'Not that file' });
+    const color = await x.openAsk(chat.id);
+    expect(color.questions![0]).toMatchObject({ text: 'Which color?', header: 'Color' });
+    await x.answer(chat.id, color.id, { answers: { q0: ['o1'] } });
+    const d = await x.over(chat.id);
+    expect(d.entries.at(-1)).toMatchObject({
+      text: 'I run it.\n\nBlue it is.',
+      changes: { files: 1 },
+    });
+    const parts = await x.parts(chat.id);
+    expect(of(parts, 'thinking').map((p) => p.text)).toEqual(['Let me see.']);
+    expect(of(parts, 'tool').map((p) => [p.name, p.state])).toEqual([
+      ['Bash', 'done'],
+      ['Write', 'denied'],
+    ]);
+    expect(of(parts, 'notice').filter((p) => p.level !== 'detail')).toEqual([]);
+
+    // The same program goes on, and knows their command.
+    const before = x.starts();
+    await x.say(chat.id, '/greet the team');
+    expect((await x.over(chat.id)).entries.at(-1)).toMatchObject({ text: 'Hello again.' });
+    expect(x.api.bodies.at(-1)).toContain('Say hello to the team');
+    expect(x.starts()).toBe(before);
+  }, 60_000);
+
+  it('uses our tools, runs helpers, and is stopped in the middle', async () => {
+    const x = await real([
+      [uses('mcp__agentycs__remember', { text: 'Likes blue.' })],
+      [uses('Agent', { description: 'Help', prompt: 'HELPER', subagent_type: 'general-purpose' })],
+      [says('I wait for it.')],
+      [says('Both done.')],
+      [uses('Bash', { command: 'touch x && tail -f /dev/null', description: 'Wait' })],
+    ]);
+    const { chat } = await x.start('Go');
+    await x.over(chat.id);
+    const parts = await x.parts(chat.id);
+    expect(of(parts, 'text').at(-1)).toMatchObject({ text: 'Both done.' });
+    expect(of(parts, 'tool').map((p) => [p.act, p.state])).toEqual([
+      ['other', 'done'],
+      ['helper', 'done'],
+    ]);
+    expect(of(parts, 'text').find((p) => p.parent)).toMatchObject({ text: 'The helper is done.' });
+    await x.say(chat.id, 'Wait');
+    const ask = await x.openAsk(chat.id);
+    await x.answer(chat.id, ask.id, { option: 'yes' });
+    await new Promise((r) => setTimeout(r, 500));
+    await x.client.stopChat(chat.id, { as: x.adam });
+    expect((await x.over(chat.id)).chat.status.state).toBe('stopped');
+    await x.until(async () =>
+      of(await x.parts(chat.id), 'tool').every((p) => p.state !== 'running'),
+    );
+  }, 60_000);
+});

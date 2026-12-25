@@ -20,6 +20,7 @@ import { AgentProvider, ConnectedApp, ConnectionState } from './entities';
 import { ChatFile, FileId, MAX_CHAT_TEXT, MAX_FILES_PER_MESSAGE } from './files';
 import { Remembered } from './person';
 import { AgentQuestion, QuestionId } from './questions';
+import { AgentMode, ModeId } from './mirror';
 import { AiModel, EffortLevel, ModelId } from './models';
 import { PushProblem } from './runtime';
 import { AgentUsage } from './team';
@@ -53,6 +54,8 @@ export const Chat = z.object({
   pinned: z.boolean().optional(),
   /** (1.14.0) The chosen model of each AI, by the AI's id. */
   picks: z.record(z.string(), ModelPick).optional(),
+  /** (1.19.0) The chosen mode of each AI, by the AI's id. */
+  modes: z.record(z.string(), ModeId).optional(),
   createdAt: Timestamp,
   updatedAt: Timestamp,
 });
@@ -86,6 +89,8 @@ export const ChatStatus = z.object({
   offline: z.boolean().optional(),
   /** (1.16.0) It waits for the AI's cloud computer: that starts, did not start, or needs a sign-in. */
   computer: z.enum(['starting', 'failed', 'signed_out']).optional(),
+  /** (1.19.0) The AI has asked its person something and waits. */
+  asks: z.boolean().optional(),
 });
 export type ChatStatus = z.infer<typeof ChatStatus>;
 
@@ -145,6 +150,8 @@ export const ChatEntry = z.discriminatedUnion('type', [
     /** (1.14.0) There is thinking to read: `GET /chats/:chatId/thinking/:runId`. */
     hasThinking: z.boolean().optional(),
     thinkingSeconds: z.number().int().optional(),
+    /** (1.19.0) It has parts to show in place of `text`: `GET /chats/:chatId/parts`. */
+    hasParts: z.boolean().optional(),
     /** (1.14.0) It was stopped or cut off: `text` is what there was, maybe nothing. */
     unfinished: z.boolean().optional(),
     /** (1.15.0) What it made for the person. */
@@ -249,6 +256,8 @@ export const ChatAi = z.object({
   out: z.boolean().optional(),
   /** (1.15.0) It can make pictures. */
   draws: z.boolean().optional(),
+  /** (1.19.0) It answers with its person's own setup. Its commands: `GET /agents/:id/setup`. */
+  own: z.object({ modes: z.array(AgentMode), mode: ModeId.optional() }).optional(),
   /** (1.14.0) Absent: its worker has not said. `limitedUntil`: that model has run out. */
   models: z.array(AiModel.extend({ limitedUntil: Timestamp.optional() })).optional(),
 });

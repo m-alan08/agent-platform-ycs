@@ -55,6 +55,7 @@ import { ZodError } from 'zod';
 import {
   type ApiError,
   ClaimRunRequest,
+  RunOrdersRequest,
   type ClaimRunResponse,
   type ReportUsageResponse,
   type Run,
@@ -180,6 +181,7 @@ import {
   eraseDeletedChat,
   eraseOldChats,
   getDeletedChat,
+  getDeletedParts,
   getDeletedThinking,
   listDeletedChats,
 } from './services/chat-delete';
@@ -208,6 +210,16 @@ import {
 } from './services/questions';
 import { teamOverview } from './services/team';
 import { reportModels } from './services/models';
+import {
+  answerAsk,
+  getPart,
+  getParts,
+  getSetup,
+  ordersFor,
+  reportParts,
+  reportSetup,
+  setChatMode,
+} from './services/mirror';
 import { handOverWaiting, listUsage, reportUsage, usageFromRun } from './services/usage';
 import { coordinationSignals, overview, projectContext } from './services/views';
 import {
@@ -294,7 +306,7 @@ export function createApp(opts: AppOptions) {
   const bus = new EventBus();
   const ctx: Ctx = {
     db,
-    emit: (t, p, e) => bus.emit(t, p, e),
+    emit: (t, p, e, data) => bus.emit(t, p, e, data),
     now: opts.now ?? (() => new Date()),
   };
   const startedAt = new Date().toISOString();
@@ -597,6 +609,10 @@ export function createApp(opts: AppOptions) {
   route('PUT', '/agents/:agentId/models', ({ params, body }) =>
     reportModels(ctx, params.agentId!, body),
   );
+  route('PUT', '/agents/:agentId/setup', ({ params, body }) =>
+    reportSetup(ctx, params.agentId!, body),
+  );
+  route('GET', '/agents/:agentId/setup', ({ params }) => getSetup(ctx, params.agentId!));
   route('GET', '/agents/:agentId/usage', ({ params }) => listUsage(ctx, params.agentId!));
   route('POST', '/agents/:agentId/usage', ({ params, body }) =>
     db.tx(() => afterUsage(reportUsage(ctx, params.agentId!, body))),
@@ -811,6 +827,7 @@ export function createApp(opts: AppOptions) {
   route('GET', '/chats/deleted/:id/thinking/:run', ({ params }) =>
     getDeletedThinking(ctx, params.id!, params.run!),
   );
+  route('GET', '/chats/deleted/:id/parts', ({ params }) => getDeletedParts(ctx, params.id!));
   route('DELETE', '/chats/deleted/:id', ({ params, query }) =>
     eraseDeletedChat(ctx, params.id!, human(query.as)),
   );
@@ -827,6 +844,18 @@ export function createApp(opts: AppOptions) {
     '/chats/:chatId/messages',
     ({ params, body }) => (runsAllowed(), sendToChat(ctx, params.chatId!, body)),
     201,
+  );
+  route('GET', '/chats/:chatId/parts', ({ params, query }) =>
+    getParts(ctx, params.chatId!, query.version),
+  );
+  route('GET', '/chats/:chatId/parts/:runId/:partId', ({ params }) =>
+    getPart(ctx, params.chatId!, params.runId!, params.partId!),
+  );
+  route('POST', '/chats/:chatId/asks/:askId', ({ params, body }) =>
+    answerAsk(ctx, params.chatId!, params.askId!, body),
+  );
+  route('POST', '/chats/:chatId/mode', ({ params, body }) =>
+    setChatMode(ctx, params.chatId!, body),
   );
   route('GET', '/chats/:chatId/live', ({ params }) => getChatLive(ctx, params.chatId!));
   route('GET', '/chats/:chatId/thinking/:runId', ({ params }) =>
@@ -933,6 +962,22 @@ export function createApp(opts: AppOptions) {
     201,
   );
   route('GET', '/runs', ({ query }) => listRuns(ctx, query));
+  /** Until something about this run changes, or the time is over. False: nobody waits any more. */
+  const changeOf = (runId: string, ms: number, res: ServerResponse) =>
+    new Promise<boolean>((resolve) => {
+      const done = (there: boolean) => {
+        clearTimeout(timer);
+        unsub();
+        res.off('close', gone);
+        resolve(there);
+      };
+      const gone = () => done(false);
+      const timer = setTimeout(() => done(true), ms);
+      const unsub = bus.subscribe((e) => {
+        if (e.type === 'run.updated' && e.entityId === runId) done(true);
+      });
+      res.once('close', gone);
+    });
   /** Until a run is ready for this agent, or the time is over. False: nobody waits any more. */
   const runFor = (agentId: string, ms: number, res: ServerResponse) =>
     new Promise<boolean>((resolve) => {
@@ -1042,6 +1087,24 @@ export function createApp(opts: AppOptions) {
     '/runs/:runId/live',
     ({ params, body }) => (runsAllowed(), reportLive(ctx, params.runId!, body)),
   );
+  route(
+    'POST',
+    '/runs/:runId/parts',
+    ({ params, body }) => (runsAllowed(), reportParts(ctx, params.runId!, body)),
+  );
+  /** (1.19.0) What the person wants from the answer under way, the moment they want it. */
+  route('POST', '/runs/:runId/orders', async ({ params, body, raw, res }) => {
+    const { waitSeconds = 0 } = RunOrdersRequest.parse(body);
+    const until = Date.now() + waitSeconds * 1000;
+    for (;;) {
+      runsAllowed();
+      const now = ordersFor(ctx, params.runId!, body);
+      const left = until - Date.now();
+      if (now.orders.length || now.cancelRequested || left <= 0) return now;
+      if (!(await changeOf(params.runId!, left, res))) return now;
+      if (authRequired) authenticateRequest(raw);
+    }
+  });
   route('POST', '/runs/:runId/complete', ({ params, body }) => {
     runsAllowed();
     const { run, goesOn } = db.tx(() => {
@@ -1196,6 +1259,8 @@ export function createApp(opts: AppOptions) {
     });
     const write = (e: { seq: number; type: string; projectId: string | null }) => {
       if (project && e.projectId && e.projectId !== project) return;
+      // It carries thinking, which is for people.
+      if (e.type === 'chat.parts' && principal?.kind === 'agent') return;
       if (principal && e.projectId && !accessibleProjectIds(db, principal)!.has(e.projectId))
         return;
       // The greeting has no id: it would reset the reader's Last-Event-ID to 0.

@@ -25,6 +25,7 @@ import {
   Timestamp,
 } from './common';
 import { ReviewFinding, ReviewVerdict } from './entities';
+import { OwnTurn } from './mirror';
 import { AnswerTrace, EffortLevel, MAX_ANSWER, ModelId } from './models';
 import { ObjectivePlan } from './objectives';
 import { MAX_MEMORY_TEXT, MAX_REMEMBER } from './person';
@@ -222,6 +223,8 @@ export const RunCheckpoint = z.object({
    * session that may have read repository instructions is never continued.
    */
   isolation: z.number().int().min(0).max(1000).optional(),
+  /** (1.19.0) That session has the person's own setup. No other kind of answer goes on in it. */
+  own: z.boolean().optional(),
   step: z.number().int().min(0).optional(),
   note: ShortText.optional(),
   /** (1.9.4) The provider that produced `output`; a replay by another executor keeps it. */
@@ -280,6 +283,11 @@ export const Run = z.object({
    * `text` is what is new since then, for an AI that still has the chat in mind. Set by the server.
    */
   followUp: z.object({ after: idOf('run'), text: z.string().max(20_000) }).optional(),
+  /**
+   * (1.19.0) For a worker that can answer with its person's own setup (`own`). It is absent from what
+   * another worker claims. Set by the server only.
+   */
+  own: OwnTurn.optional(),
   /** (1.14.0) The model and effort to use. Absent: the app's own. Set by the server only. */
   model: ModelId.optional(),
   effort: EffortLevel.optional(),

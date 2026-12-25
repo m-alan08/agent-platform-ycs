@@ -4,9 +4,10 @@ import type { StreamEventType } from '@ycs/protocol';
  * Every change the backend announces on the stream, except the greeting. EventSource only delivers
  * named events that are subscribed to by name, so one missing here is one the dashboard never
  * notices. Written as a record so that a new event type fails the typecheck until it is added.
- * Not "chat.live": it comes twice a second and must not make every page fetch everything again.
+ * Not "chat.live" and "chat.parts": they come many times a second and must not make every page fetch
+ * everything again. The open chat listens to them itself.
  */
-const EVENTS: Record<Exclude<StreamEventType, 'hello' | 'chat.live'>, true> = {
+const EVENTS: Record<Exclude<StreamEventType, 'hello' | 'chat.live' | 'chat.parts'>, true> = {
   'agent.registered': true,
   'session.updated': true,
   'activity.recorded': true,

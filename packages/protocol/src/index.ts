@@ -13,6 +13,7 @@ export * from './team';
 export * from './connect';
 export * from './desktop';
 export * from './models';
+export * from './mirror';
 export * from './files';
 export * from './person';
 export * from './questions';

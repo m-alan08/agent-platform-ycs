@@ -6,6 +6,7 @@
 import { superviseTree } from './process-tree';
 import { type CodeLock, TOOLKIT } from './sandbox';
 import type { UsageReading } from './usage';
+import type { OwnProgram } from './own/program';
 import type { Warm } from './warm';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -108,6 +109,8 @@ export interface Executor {
   /** Whether it can be as closed as `ExecuteInput.closed` on this computer. Absent: it cannot. */
   closes?(): Promise<boolean>;
   execute(input: ExecuteInput): Promise<ExecuteResult>;
+  /** (1.19.0) It can answer as its person has set it up. */
+  readonly own?: OwnProgram;
   /** (1.16.0) Ends what it kept running. */
   close?(): Promise<void>;
 }
@@ -640,6 +643,24 @@ export function providerEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.Proce
       !/^YCS_/.test(k) &&
       !PAID_API_KEYS.has(k),
   );
+}
+
+/**
+ * (1.19.0) For an AI's own program with its person's setup: what their terminal has, because their
+ * connectors may need it. Still nothing of ours, and no key that would cost money beside the plan.
+ */
+export function ownEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env = pick(
+    base,
+    (k) =>
+      !/^(YCS_|AGENTYCS_|ELECTRON_|npm_|CLAUDECODE$|CLAUDE_CODE_|NODE_OPTIONS$)/.test(k) &&
+      !PAID_API_KEYS.has(k),
+  );
+  // Our tools are on this computer, whatever proxy its network has.
+  const direct = [base.NO_PROXY ?? base.no_proxy, '127.0.0.1', 'localhost']
+    .filter(Boolean)
+    .join(',');
+  return { ...env, NO_PROXY: direct, no_proxy: direct };
 }
 
 export interface ProcResult {

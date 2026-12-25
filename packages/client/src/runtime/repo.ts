@@ -12,6 +12,7 @@
  */
 import { superviseTree } from './process-tree';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   existsSync,
   lstatSync,
@@ -258,6 +259,8 @@ export async function provisionWorktree(
   root: string,
   /** Gets a chat's earlier changes from GitHub when they were made on another computer. */
   getBase: () => Promise<'here' | 'gone' | 'elsewhere'> = () => Promise.resolve('elsewhere'),
+  /** (1.19.0) Its person trusts what the repository tells and brings its agents: they find it. */
+  trusted = false,
 ): Promise<Worktree> {
   const ws = run.workspace;
   if (!ws) throw new ExecutorError('forbidden', 'run has no workspace');
@@ -309,7 +312,7 @@ export async function provisionWorktree(
       ...{ dir, branch, baseCommit, baseRef, reused: true, stays },
       ...(startedOver ? { startedOver } : {}),
     };
-    await isolateAgentConfig(wt);
+    await (trusted ? showAgentConfig(wt) : isolateAgentConfig(wt));
     return wt;
   }
   const exists = await git(
@@ -342,7 +345,7 @@ export async function provisionWorktree(
     ...{ dir, branch, baseCommit, baseRef, reused: !!exists.trim() },
     ...(startedOver ? { startedOver } : {}),
   };
-  await isolateAgentConfig(wt);
+  await (trusted ? showAgentConfig(wt) : isolateAgentConfig(wt));
   return wt;
 }
 
@@ -426,6 +429,41 @@ export async function isolateAgentConfig(wt: Worktree): Promise<string[]> {
   return tracked;
 }
 
+/** Back again, in a checkout where they were hidden. */
+async function showAgentConfig(wt: Worktree): Promise<void> {
+  const hidden = (await git(['ls-files', '-v', '-z'], wt.dir))
+    .split('\0')
+    .filter((l) => l.startsWith('S '))
+    .map((l) => l.slice(2));
+  for (let i = 0; i < hidden.length; i += 200) {
+    const some = hidden.slice(i, i + 200);
+    await git(['update-index', '--no-skip-worktree', '--', ...some], wt.dir);
+    await git(['checkout', '--', ...some], wt.dir);
+  }
+}
+
+/** What a repository tells an AI in words only. Anything else of these can start a program. */
+const ONLY_WORDS = /(^|\/)[^/]+\.(md|mdc|txt)$/i;
+
+/** (1.19.0) What a repository brings that an AI's own program would run, and a name for exactly that. */
+export async function whatItBrings(
+  entry: AllowedRepository,
+  ref: string,
+): Promise<{ hash: string; files: string[] } | null> {
+  const tree = (await git(['ls-tree', '-r', '-z', ref], entry.path)).split('\0').flatMap((l) => {
+    const m = /^(\d+) \w+ (\w+)\t([\s\S]*)$/.exec(l);
+    return m && isAgentConfigPath(m[3]!) && !(ONLY_WORDS.test(m[3]!) && m[1] !== '120000')
+      ? [{ id: m[2]!, path: m[3]! }]
+      : [];
+  });
+  if (!tree.length) return null;
+  const hash = createHash('sha256')
+    .update(tree.map((t) => `${t.id} ${t.path}`).join('\n'))
+    .digest('hex')
+    .slice(0, 32);
+  return { hash, files: tree.map((t) => t.path) };
+}
+
 /** A review or test checkout is exactly the commit: HEAD matches and nothing is modified, staged, untracked or ignored. */
 export async function assertPristine(wt: Worktree, commit: string): Promise<void> {
   const head = (await git(['rev-parse', 'HEAD'], wt.dir)).trim();
@@ -491,12 +529,15 @@ export async function captureAndCommit(
   wt: Worktree,
   scope: readonly string[],
   message: string,
-  o: { maxChangedFiles?: number; protectedPaths?: readonly string[] } = {},
+  o: { maxChangedFiles?: number; protectedPaths?: readonly string[]; own?: boolean } = {},
 ): Promise<Omit<RunWorkspaceResult, 'test' | 'conflicts' | 'mainCheckoutChanged' | 'evidenceIds'>> {
   // An agent may not plant instructions or configuration for later runs or reviewers (1.7.0):
   // such paths are never in scope. Checked before staging; nothing is committed.
   dropEmptyAgentDirs(wt.dir);
-  const planted = findAgentConfig(wt.dir);
+  const planted = findAgentConfig(wt.dir).filter(
+    // (1.19.0) With its person's own setup it may change these like any other file: they were asked.
+    (f) => !o.own || basename(f).toLowerCase() === '.git',
+  );
   if (planted.length)
     return {
       ...(wt.branch ? { branch: wt.branch } : {}),
@@ -505,7 +546,12 @@ export async function captureAndCommit(
       diffStat: '',
       scopeViolations: planted.slice(0, REPORT_MAX_FILES),
     };
-  await git(['add', '-A'], wt.dir);
+  // What its person allowed on this computer is theirs, not the repository's.
+  const theirs = [
+    ':(exclude,glob)**/.claude/settings.local.json',
+    ':(exclude,glob)**/.claude/worktrees/**',
+  ];
+  await git(['add', '-A', ...(o.own ? ['--', '.', ...theirs] : [])], wt.dir);
   // Validate the complete list of staged paths: `git commit` commits all of them, so the scope check
   // must see all of them. -z keeps unusual file names (quotes, newlines) intact. Only the report is
   // capped, after validation.
@@ -514,7 +560,9 @@ export async function captureAndCommit(
   )
     .split('\0')
     .filter(Boolean);
-  const allViolations = allChanged.filter((f) => !inScope(f, scope) || isAgentConfigPath(f));
+  const allViolations = allChanged.filter(
+    (f) => !inScope(f, scope) || (!o.own && isAgentConfigPath(f)),
+  );
   // (1.8.1) Protected paths are checked on the same complete list, never on the capped report: a
   // hit anywhere in it means nothing is committed.
   const protectedHits = o.protectedPaths ? protectedMatches(allChanged, o.protectedPaths) : [];

@@ -3,6 +3,7 @@
  * See docs/runtime.md. SQLite serialises writers, so a claim inside one transaction is atomic.
  */
 import { canWake } from '../computers/known';
+import { closeParts, hasParts } from './parts';
 import { hasFiles, keepAbilities } from './files';
 import { takeMemories } from './person-memory';
 import { workspaceEvidenceProblem } from './evidence';
@@ -212,7 +213,11 @@ function settleTrace(ctx: Ctx, r: Run): Run {
   if (r.status === 'running') return r;
   const l = liveOf(ctx, r.id);
   dropLive(ctx, r.id);
-  return l && !r.trace ? withTrace(ctx, r, l) : r;
+  closeParts(ctx, r);
+  // It has everything that led up to it. Nobody needs that twice once it is over.
+  const { own: _own, ...over } = r;
+  const kept = TERMINAL.includes(r.status) ? over : r;
+  return l && !r.trace && !hasParts(ctx, r.id) ? withTrace(ctx, kept, l) : kept;
 }
 
 function withTrace(ctx: Ctx, r: Run, t: AnswerTrace): Run {
@@ -379,7 +384,7 @@ const isOwner = (r: Pick<Run, 'ownerId'>, as: { kind: string; id: string }) =>
 export function createRun(
   ctx: Ctx,
   input: unknown,
-  chat?: Pick<Run, 'model' | 'effort' | 'followUp'> &
+  chat?: Pick<Run, 'model' | 'effort' | 'followUp' | 'own'> &
     ({ chatId: string } | Pick<Run, 'question' | 'workspace'>),
 ): Run {
   const req = CreateRunRequest.parse(input);
@@ -782,14 +787,15 @@ export const isLapsed = (ctx: Ctx, r: Run): boolean =>
 export function rewriteRun(
   ctx: Ctx,
   r: Run,
-  to: Pick<Run, 'instructions' | 'followUp'> & { baseRef: string | undefined },
+  to: Pick<Run, 'instructions' | 'followUp' | 'own'> & { baseRef: string | undefined },
 ): void {
-  const { followUp: _before, workspace, ...rest } = r;
+  const { followUp: _before, own: _own, workspace, ...rest } = r;
   const { baseRef: _base, ...place } = workspace ?? {};
   save(ctx, {
     ...rest,
     instructions: to.instructions,
     ...(to.followUp ? { followUp: to.followUp } : {}),
+    ...(to.own ? { own: to.own } : {}),
     ...(workspace
       ? {
           workspace: {
@@ -914,7 +920,8 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
       delete claimed.trace;
       dropLive(ctx, claimed.id);
       save(ctx, claimed);
-      return { run: claimed };
+      const { own: _own, ...without } = claimed;
+      return { run: req.can?.includes('own') ? claimed : without };
     }
     return { run: null };
   });
