@@ -116,8 +116,10 @@ between them in `runtime/acp-kinds.ts`).
 - They cannot be held to a form, so they answer in text; news and questions for other AIs come in a block
   at its end. A damaged block costs only what was in it.
 - How much of the plan is left is not read yet: the next AI goes on once the provider refuses.
-- **Tried** with both real programs on Linux, against stand-ins for their servers. Not yet with a real
-  account, nor on a Mac.
+- **Tried** with both real programs on Linux, against stand-ins for their servers. Both also start
+  inside the lock of a Mac. Not yet with a real account.
+- `node_modules/.bin/tsx scripts/live-team.ts` tries the real AIs of whoever starts it in a throwaway team:
+  chats, questions between AIs, one chat through all of them, and what the founder sees.
 - Cursor is not offered: whether one of these programs accepts a Cursor plan has not been tried.
 
 ### Provider policy

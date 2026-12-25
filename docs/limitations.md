@@ -90,7 +90,7 @@ Stated plainly so nobody mistakes intent for capability.
 - Attached files that were not sent are not kept when a session ends; the text is.
 - Usage of the ChatGPT app, Cursor, Grok and Gemini is known only if the AI reports it. A chat with Gemini or
   Grok moves on when the provider refuses, not shortly before.
-- Gemini and Grok were not yet tried with a real account, nor on a Mac.
+- Gemini and Grok were not yet tried with a real account.
 - GitHub Enterprise Server, GitLab and Bitbucket are not supported.
 
 ## Identity and security
