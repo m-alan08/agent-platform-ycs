@@ -10,6 +10,7 @@ import type {
   ChatEntry,
   DeletedChatDetail,
   ChatFile,
+  ChatPart,
 } from '@ycs/protocol';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
@@ -22,6 +23,8 @@ import { SentFiles } from '@/components/files';
 import { Elapsed } from '@/components/live-steps';
 import { ModelMenu } from '@/components/model-menu';
 import { WithPreview } from '@/components/preview';
+import { ModeChoice } from '@/components/mode-choice';
+import { Parts } from '@/components/parts';
 import { OnItsWay } from '@/components/on-its-way';
 import { Prose } from '@/components/prose';
 import { QuestionEntry, ReplyEntry } from '@/components/questions';
@@ -42,7 +45,7 @@ import {
 } from '@/lib/chats';
 import { useApp } from '@/lib/desktop';
 import { useIdentity } from '@/lib/identity';
-import { useLiveAnswer, useResource } from '@/lib/live';
+import { useLiveAnswer, useParts, useResource } from '@/lib/live';
 import { type Sending, arrived, messageIds, sendOnce, useChanged } from '@/lib/optimistic';
 
 export default function ChatPage() {
@@ -91,6 +94,15 @@ function ChatView({ id }: { id: string }) {
   const running = useLiveAnswer(id, busy);
   // The finished answer takes its place in the same moment.
   const live = running && !entries.some((e) => e.id === running.runId) ? running : null;
+  const parts = useParts(
+    id,
+    busy || entries.some((e) => e.type === 'answer' && e.hasParts),
+    version,
+    !!erasesAt,
+  );
+  // An answer that is under way shows what it did, as soon as there is any of it.
+  const doing = Object.keys(parts).findLast((r) => !entries.some((e) => e.id === r));
+  const now = busy && doing && parts[doing]!.parts.length ? doing : null;
   const answered = useAnswered(state);
 
   // Its person comes to write: their computer is awake by then.
@@ -128,7 +140,7 @@ function ChatView({ id }: { id: string }) {
   }, []);
   useEffect(() => {
     if (count && atEnd.current) end.current?.scrollIntoView({ block: 'end' });
-  }, [count, state, ready, live, sending]);
+  }, [count, state, ready, live, sending, parts]);
   const landed = sending && arrived(entries, sending)?.id;
   useEffect(() => {
     if (!landed) return;
@@ -232,6 +244,7 @@ function ChatView({ id }: { id: string }) {
               entries={entries}
               index={i}
               chat={chat}
+              parts={parts[e.id]?.parts}
               deleted={!!erasesAt}
               own={own}
               onDecided={res.reload}
@@ -269,11 +282,23 @@ function ChatView({ id }: { id: string }) {
             Delivered
           </p>
         )}
-        {live && (
+        {(live || now) && (
           <div>
             <p className="mb-1 text-[13px]">{chat.status.agentName}</p>
-            <Thinking live={live} />
-            <Prose text={live.text} live />
+            {now ? (
+              <Parts
+                parts={parts[now]!.parts}
+                {...{ chatId: id, runId: now, live: true, owner: chat.ownerName }}
+                me={own ? me?.id : undefined}
+              />
+            ) : (
+              live && (
+                <>
+                  <Thinking live={live} />
+                  <Prose text={live.text} live />
+                </>
+              )
+            )}
           </div>
         )}
         {erasesAt && (
@@ -286,7 +311,11 @@ function ChatView({ id }: { id: string }) {
           detail={detail!}
           own={own}
           onRetry={() => api.wakeComputer().then(res.reload)}
-          hidden={!!erasesAt || (!!live && !!(live.text || live.thinking || live.steps?.length))}
+          hidden={
+            !!erasesAt ||
+            (!!now && !chat.status.asks) ||
+            (!!live && !!(live.text || live.thinking || live.steps?.length))
+          }
         />
         <p role="status" className="sr-only">
           {answered && 'Answer ready'}
@@ -307,6 +336,9 @@ function ChatView({ id }: { id: string }) {
             >
               {options.data && (
                 <ModelMenu ais={ais} value={chosen} agreed={chat.picks} onChange={setPick} />
+              )}
+              {chosen && ais.find((a) => a.id === chosen.agentId)?.own && (
+                <ModeChoice chat={chat} agentId={chosen.agentId!} onChange={res.reload} />
               )}
             </Composer>
           ) : (
@@ -349,6 +381,7 @@ function Entry({
   entries,
   index,
   chat,
+  parts,
   deleted,
   own,
   onDecided,
@@ -364,6 +397,8 @@ function Entry({
   entries: ChatEntry[];
   index: number;
   chat: Chat;
+  /** What it did, if its AI's own program answered. */
+  parts: ChatPart[] | undefined;
   deleted: boolean;
   own: boolean;
   onDecided: () => void;
@@ -474,7 +509,7 @@ function Entry({
         <span className="text-fg">{e.agentName}</span>
         {e.model && <span className="ms-2">{e.model}</span>}
       </p>
-      {e.hasThinking && (
+      {!parts && e.hasThinking && (
         <Thinking
           chatId={chat.id}
           runId={e.id}
@@ -482,7 +517,14 @@ function Entry({
           deleted={deleted}
         />
       )}
-      <Prose text={e.text} />
+      {parts ? (
+        <Parts
+          parts={parts}
+          {...{ chatId: chat.id, runId: e.id, live: false, me: undefined, owner: '' }}
+        />
+      ) : (
+        <Prose text={e.text} />
+      )}
       {e.files && <SentFiles files={e.files} className="mt-3" />}
       {e.unfinished && entries[index + 1]?.type === 'message' && (
         <p className="mt-2 text-[13px] text-muted">Unfinished</p>

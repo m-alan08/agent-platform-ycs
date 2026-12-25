@@ -153,14 +153,14 @@ function openWindow(path = '/') {
   void w.loadURL(last).catch(() => {}); // did-fail-load says it
 }
 
-async function ask(q: { title: string; text: string; more?: string; yes: string }) {
+async function ask(q: { title: string; text: string; more?: string; yes: string; no?: string }) {
   for (let text = q.text; ; text = q.more ?? q.text) {
     const details = q.more && text !== q.more;
     const options = {
       type: 'question' as const,
       message: q.title,
       detail: text,
-      buttons: [q.yes, 'Cancel', ...(details ? ['Details'] : [])],
+      buttons: [q.yes, q.no ?? 'Cancel', ...(details ? ['Details'] : [])],
       defaultId: 0,
       cancelId: 1,
     };

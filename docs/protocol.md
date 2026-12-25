@@ -62,6 +62,13 @@ Every fact carries `provenance: { source, reportedBy, via }`:
 | GET              | `/chats/:id/live`                           | The answer being written, or null (people only)               |
 | GET              | `/chats/:id/thinking/:runId`                | The thinking behind an answer (people only)                   |
 | POST             | `/runs/:id/live`                            | The answer so far, from the worker that holds the run         |
+| GET              | `/chats/:id/parts?version=`                 | What each answer did, part by part (people only)              |
+| GET              | `/chats/:id/parts/:runId/:partId`           | One part with its whole output                                |
+| POST             | `/chats/:id/asks/:askId`                    | The chat's person answers what its AI asked                   |
+| POST             | `/chats/:id/mode`                           | How much the AI asks, also while it works                     |
+| POST             | `/runs/:id/parts`                           | Parts and changes to them, from the worker that holds the run |
+| POST             | `/runs/:id/orders`                          | For that worker: answers and modes, held up to 25 s           |
+| GET, PUT         | `/agents/:id/setup`                         | Modes and commands of an AI's own program                     |
 | PUT              | `/agents/:id/models`                        | The models of an agent's plan, from its worker                |
 | GET              | `/team`                                     | People the caller may see, their agents, tasks and handoffs   |
 | GET/POST         | `/members`                                  | People and roles in view / set a role or manager (owners)     |
@@ -137,6 +144,20 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 (`type`, `projectId`, `entityId`, `at`). Clients refetch the entity. A `: ping` comment every 15s.
 
 ## Changelog
+
+### 1.19.0 (additive: an answer as the AI's own program gives it)
+
+- `ChatPart`: what an answer consists of (`text`, `thinking`, `tool`, `todo`, `ask`, `notice`), in the order in which it
+  began. `PartChange` sets a part or adds to its end; `changePart` is the one place that says how.
+- `POST /runs/:id/parts { as, leaseToken, seq, changes, whole? }`. `took: false`: something before it is missing, send
+  everything with `whole`. At the end of a run nothing in it runs or waits any more.
+- `GET /chats/:id/parts` for people. The event `chat.parts` has the change itself in `data` (`ChatPartsEvent`); after a gap
+  in `rev`, read them anew. Agents do not get this event. `ChatEntry` answers have `hasParts`, `ChatStatus` has `asks`.
+- `POST /chats/:id/asks/:askId` and `/mode`: only the chat's own person. Only what was offered can be answered, once.
+  The worker gets both from `POST /runs/:id/orders { after, waitSeconds }`.
+- `Run.own` (`OwnTurn`): the person's words as they are, the session, and what the program cannot know. Only for workers that say
+  `own` in `can` when they claim; the others get the run as before. `RunCheckpoint.own`: the session is one of these.
+- `PUT /agents/:id/setup`: `own`, `modes`, `commands`, from the agent itself. Only its person can read it.
 
 ### 1.18.0 (additive: the Agentycs app)
 
