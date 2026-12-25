@@ -4,7 +4,7 @@ import { Skeleton } from '@/components/skeleton';
 import type { AgentSummary } from '@ycs/protocol';
 import Link from 'next/link';
 import { useMemo, useState } from 'react';
-import { OriginBadge, ProviderMark, providerLabel } from '@/components/directory';
+import { OriginBadge, ProviderMark, providerName } from '@/components/directory';
 import { ConnectionBadge } from '@/components/status';
 import {
   Badge,
@@ -80,7 +80,7 @@ export default function AgentsPage() {
       case 'repository':
         return s?.repositoryId ? (repos.data?.get(s.repositoryId) ?? s.repositoryId) : 'Unknown';
       case 'provider':
-        return providerLabel[a.agent.provider] ?? a.agent.provider;
+        return providerName(a.agent);
       default:
         return 'All';
     }
@@ -109,7 +109,7 @@ export default function AgentsPage() {
               <option value="">All AIs</option>
               <option value="claude-code">Claude Code</option>
               <option value="codex">Codex</option>
-              <option value="other">Other</option>
+              <option value="other">Other AIs</option>
             </Select>
             {simulated.length > 0 && (
               <label className="flex items-center gap-1.5 text-xs text-muted">

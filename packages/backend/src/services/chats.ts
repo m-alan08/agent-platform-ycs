@@ -153,7 +153,7 @@ export function chatRecord(ctx: Ctx, id: string): Chat {
 }
 
 /** What people call it. Codex is the name of the program that answers on a ChatGPT plan. */
-const aiName = (a: Pick<Agent, 'displayName' | 'provider'>) =>
+export const aiName = (a: Pick<Agent, 'displayName' | 'provider'>) =>
   a.provider === 'codex' && a.displayName === 'Codex' ? 'ChatGPT' : a.displayName;
 
 export const nameOf = (ctx: Ctx, kind: 'agent' | 'human', id: string) => {

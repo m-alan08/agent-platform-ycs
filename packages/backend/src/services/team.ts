@@ -24,6 +24,7 @@ import {
   listMembers,
 } from '@ycs/storage';
 import { CONNECTION_RANK, withConnection } from './agents';
+import { aiName } from './chats';
 import { presence, workerSeen } from './presence';
 import { teamExchanges, teamWork } from './team-work';
 import { currentUsage } from './usage';
@@ -87,7 +88,7 @@ function teamAgent(ctx: Ctx, a: Agent, shared: Set<string>): TeamAgent {
   const reported = here ? session!.reportedStatus : 'idle';
   return {
     id: a.id,
-    displayName: a.displayName,
+    displayName: aiName(a),
     provider: a.provider,
     ...(a.app ? { app: a.app } : {}),
     origin: a.origin,
@@ -121,7 +122,7 @@ function teamAgent(ctx: Ctx, a: Agent, shared: Set<string>): TeamAgent {
 }
 
 function recentHandoffs(ctx: Ctx, agents: Agent[], shared: Set<string>): TeamHandoff[] {
-  const names = new Map(agents.map((a) => [a.id, a.displayName]));
+  const names = new Map(agents.map((a) => [a.id, aiName(a)]));
   const name = (ref: { kind: string; id: string }) =>
     names.get(ref.id) ??
     doc<{ displayName: string }>(
