@@ -385,6 +385,30 @@ describe('an answer of an AI’s own program', () => {
     ]);
   });
 
+  it('leaves nothing behind when its chat is deleted, but what the founder may still read', async () => {
+    const x = await setup(
+      new Scripted([
+        async ({ book }) => {
+          await book.ask({
+            ...{ id: 'q', about: 'choice', title: 'Which?' },
+            questions: [{ id: 'q0', text: 'Which?' }],
+          });
+          book.set({ id: 'a', kind: 'text', text: 'Fine.' });
+        },
+      ]),
+    );
+    const { chat } = await x.start('Ask me');
+    const ask = await x.openAsk(chat.id);
+    await x.answer(chat.id, ask.id, { answers: { q0: ['the blue one'] } });
+    await x.over(chat.id);
+    await x.client.deleteChat(chat.id, `human:${x.adam.id}`);
+    const { db } = x.s.app.ctx;
+    for (const table of ['chat_parts', 'run_reports', 'run_orders'])
+      expect(db.all(`SELECT * FROM ${table}`), table).toEqual([]);
+    const kept = await x.client.deletedChatParts(chat.id);
+    expect(JSON.stringify(kept)).toContain('the blue one');
+  });
+
   it('is locked in as before when its person does not want their setup used', async () => {
     const executor = new Scripted([]);
     const x = await setup(executor);
