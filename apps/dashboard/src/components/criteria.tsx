@@ -1,9 +1,10 @@
 'use client';
 
+import { Field } from '@/components/field';
 import type { Task } from '@ycs/protocol';
 import { parseCriteriaText } from '@ycs/protocol';
 import { useState } from 'react';
-import { Button, Label, Textarea } from '@/components/ui';
+import { ActionButton, Button, Label, Textarea } from '@/components/ui';
 import { api } from '@/lib/api';
 import { useIdentity } from '@/lib/identity';
 
@@ -29,22 +30,26 @@ export function CriteriaInput({
   id?: string;
 }) {
   const items = parseCriteriaText(value);
-  const problem = criteriaProblems(items);
   return (
     <div className="space-y-1">
       <Label htmlFor={id}>Done when (one per line)</Label>
-      <Textarea
-        id={id}
-        aria-label="Acceptance criteria"
-        rows={Math.min(8, Math.max(3, items.length + 1))}
-        placeholder={'All tests pass\nOnly src/pricing.js changes'}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-      />
+      <Field value={value} check={false} problem={(v) => criteriaProblems(parseCriteriaText(v))}>
+        {(f) => (
+          <Textarea
+            {...f}
+            // The visible label above points here.
+            id={id}
+            aria-label="Acceptance criteria"
+            rows={Math.min(8, Math.max(3, items.length + 1))}
+            placeholder={'All tests pass\nOnly src/pricing.js changes'}
+            value={value}
+            onChange={(e) => onChange(e.target.value)}
+          />
+        )}
+      </Field>
       <p className="text-2xs text-faint" aria-live="polite" data-testid="criteria-preview">
         {items.length === 0 ? '' : `${items.length} ${items.length === 1 ? 'item' : 'items'}`}
         {items.length === 1 && /\s\|\s/.test(items[0]!) ? '. Put each one on its own line.' : ''}
-        {problem && <span className="text-bad"> {problem}</span>}
       </p>
     </div>
   );
@@ -92,25 +97,24 @@ export function AcceptanceCriteria({ task }: { task: Task }) {
     <div className="space-y-1.5">
       <CriteriaInput value={text} onChange={setText} id={`criteria-${task.id}`} />
       <div className="flex items-center gap-2">
-        <Button
+        <ActionButton
           size="sm"
           disabled={!!criteriaProblems(parsed)}
-          onClick={async () => {
+          pendingLabel="Saving…"
+          doneLabel="Saved"
+          onFail={(e) => setError(e.message)}
+          action={async () => {
             setError(null);
-            try {
-              await api.updateTask(task.id, {
-                as: { kind: 'human', id: me!.id },
-                acceptanceCriteria: parsed,
-                via: 'dashboard',
-              });
-              setEditing(false);
-            } catch (e) {
-              setError((e as Error).message);
-            }
+            await api.updateTask(task.id, {
+              as: { kind: 'human', id: me!.id },
+              acceptanceCriteria: parsed,
+              via: 'dashboard',
+            });
+            setEditing(false);
           }}
         >
           Save
-        </Button>
+        </ActionButton>
         <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
           Cancel
         </Button>

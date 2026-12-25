@@ -12,11 +12,15 @@ import { LiveProvider, useLive, useResource } from '@/lib/live';
 import { Choice } from './composer';
 import { startSignIn, useArrival } from '@/lib/signin';
 import { applyTheme } from '@/lib/theme';
+import { useChanged } from '@/lib/optimistic';
+import { remember } from '@/lib/recents';
+import { useRecent } from './recents';
 import { DirectoryProvider } from './directory';
 import { FounderNotice, OrganizationSwitcher } from './organizations';
 import { AttentionProvider, useAttention } from './attention';
 import { Questions } from './questions';
 import { SignIn } from './sign-in';
+import { Skeleton } from './skeleton';
 import { Dot } from './ui';
 
 /** Everything behind the chats: one click away, and open while one of them is on screen. */
@@ -328,8 +332,11 @@ function SidebarContent() {
       </Choice>
     </div>
   );
-  const mine = (chats.data ?? []).filter((c) => c.ownerId === me?.id);
-  const team = (chats.data ?? []).filter((c) => c.ownerId !== me?.id);
+  const changed = useChanged();
+  const listed = (chats.data ?? []).map(changed);
+  const mine = listed.filter((c) => c.ownerId === me?.id);
+  const team = listed.filter((c) => c.ownerId !== me?.id);
+  const recent = useRecent(search.text, search.setText, me?.id, listed);
   return (
     <>
       <nav aria-label="Primary" className="flex min-h-0 flex-1 flex-col">
@@ -344,18 +351,23 @@ function SidebarContent() {
               maxLength={200}
               value={search.text}
               onChange={(e) => search.setText(e.target.value)}
+              {...recent.input}
               onKeyDown={(e) => {
+                if (recent.onKey(e)) return;
                 if (e.key !== 'Escape' || !search.text) return;
                 e.preventDefault(); // on a phone it would close the drawer
                 e.stopPropagation();
                 search.setText('');
+                recent.close(); // Escape means the list of chats again
               }}
               className="w-full min-w-0 bg-transparent text-fg placeholder:text-muted focus:outline-none max-sm:text-base"
             />
           </label>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-4">
-          {search.on ? (
+          {recent.open ? (
+            recent.list
+          ) : search.on ? (
             search.error ? (
               <p role="alert" className="px-2 pt-5 text-[13px] text-bad">
                 {search.error.message}
@@ -363,9 +375,16 @@ function SidebarContent() {
             ) : (
               <>
                 {whose && <div className="pt-4">{whose}</div>}
-                {search.hits && <Found hits={search.hits} me={me?.id} />}
+                {search.hits && (
+                  // Opening one of them makes the words worth offering again.
+                  <div onClick={() => me && remember(me.id, 'searches', search.text.trim())}>
+                    <Found hits={search.hits} me={me?.id} />
+                  </div>
+                )}
               </>
             )
+          ) : !chats.data && chats.loading ? (
+            <Skeleton shape="lines" rows={5} className="pt-9" />
           ) : (
             <>
               <Questions />

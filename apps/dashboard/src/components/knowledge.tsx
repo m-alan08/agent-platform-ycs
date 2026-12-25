@@ -7,7 +7,8 @@ import { api } from '@/lib/api';
 import { prepare } from '@/lib/files';
 import { useResource } from '@/lib/live';
 import { SentFiles } from './files';
-import { Button, ErrorNote, Input } from './ui';
+import { Skeleton } from './skeleton';
+import { Button, ErrorNote, Input, usePending } from './ui';
 
 export function Alert({ children }: { children: string | null }) {
   return children ? (
@@ -30,18 +31,18 @@ export function Instructions({
   onSave: (text: string) => Promise<void>;
 }) {
   const [text, setText] = useState(saved);
-  const [busy, setBusy] = useState(false);
+  const [state, run] = usePending();
   const [error, setError] = useState<string | null>(null);
   return (
     <form
       className="space-y-2"
       onSubmit={(e) => {
         e.preventDefault();
-        setBusy(true);
         setError(null);
-        onSave(text)
-          .catch((x: Error) => setError(x.message))
-          .finally(() => setBusy(false));
+        void run(
+          () => onSave(text),
+          (x) => setError(x.message),
+        );
       }}
     >
       <textarea
@@ -55,7 +56,7 @@ export function Instructions({
       />
       <Alert>{error}</Alert>
       {text.trim() !== saved && (
-        <Button type="submit" size="sm" variant="primary" disabled={busy}>
+        <Button type="submit" size="sm" variant="primary" state={state} pendingLabel="Saving…">
           Save
         </Button>
       )}
@@ -88,6 +89,7 @@ export function MemoryList({
 }) {
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [adding, add] = usePending();
   const as: ActorRef = { kind: 'human', id: memory.personId };
   const run = async (change: Promise<PersonMemory>) => {
     setError(null);
@@ -120,8 +122,10 @@ export function MemoryList({
         <form
           onSubmit={async (e) => {
             e.preventDefault();
-            if (text.trim() && (await run(api.addMemory(memory.personId, { as, text }))))
-              setText('');
+            if (!text.trim()) return;
+            await add(async () => {
+              if (await run(api.addMemory(memory.personId, { as, text }))) setText('');
+            });
           }}
         >
           <Input
@@ -131,6 +135,11 @@ export function MemoryList({
             value={text}
             onChange={(e) => setText(e.target.value)}
           />
+          {adding === 'pending' && (
+            <p role="status" className="mt-1 text-xs text-muted">
+              Adding…
+            </p>
+          )}
         </form>
       )}
       <Alert>{error}</Alert>
@@ -168,7 +177,7 @@ export function OwnInstructions({
 /** What the founder reads about somebody. Asked for only when it is opened. */
 export function KnownAbout({ personId }: { personId: string }) {
   const { data, error } = usePersonMemory(personId);
-  if (!data) return <ErrorNote error={error} />;
+  if (!data) return error ? <ErrorNote error={error} /> : <Skeleton shape="lines" rows={2} />;
   if (!data.instructions && !data.items.length)
     return <p className="text-xs text-muted">Nothing yet</p>;
   return (
@@ -182,7 +191,8 @@ export function KnownAbout({ personId }: { personId: string }) {
 /** What every chat of a project knows. Anybody in the project can change it. */
 export function Guide({ projectId, me }: { projectId: string; me: string | undefined }) {
   const res = useResource(`guide:${projectId}`, () => api.projectGuide(projectId));
-  if (!res.data) return <ErrorNote error={res.error} />;
+  if (!res.data)
+    return res.error ? <ErrorNote error={res.error} /> : <Skeleton shape="lines" rows={3} />;
   return <GuideForm guide={res.data} projectId={projectId} me={me} reload={res.reload} />;
 }
 
@@ -197,7 +207,9 @@ function GuideForm({
   me: string | undefined;
   reload: () => void;
 }) {
-  const [busy, setBusy] = useState(false);
+  /** How many of the chosen files are on the server. Null: none are being sent. */
+  const [sending, setSending] = useState<{ done: number; of: number } | null>(null);
+  const busy = !!sending;
   const [error, setError] = useState<string | null>(null);
   // The text on the screen belongs to this version, also after somebody else saved another one.
   const [base, setBase] = useState(guide);
@@ -206,17 +218,19 @@ function GuideForm({
   const input = useRef<HTMLInputElement>(null);
   const as: ActorRef = { kind: 'human', id: me ?? '' };
   const add = async (files: File[]) => {
-    setBusy(true);
+    if (!files.length) return;
+    setSending({ done: 0, of: files.length });
     setError(null);
     try {
-      for (const f of files) {
+      for (const [i, f] of files.entries()) {
         const file = await prepare(f, 0);
         await api.addProjectFile(projectId, as, file.name, file);
+        setSending({ done: i + 1, of: files.length });
       }
     } catch (e) {
       setError((e as Error).message);
     }
-    setBusy(false);
+    setSending(null);
     reload();
   };
   return (
@@ -284,7 +298,13 @@ function GuideForm({
         }}
       />
       <Button size="sm" disabled={busy || !me} onClick={() => input.current?.click()}>
-        {busy ? 'Adding…' : 'Add files'}
+        <span aria-live="polite">
+          {!sending
+            ? 'Add files'
+            : sending.of > 1
+              ? `Adding ${sending.done} of ${sending.of}…`
+              : 'Adding…'}
+        </span>
       </Button>
     </div>
   );

@@ -7,7 +7,8 @@ import { api } from '@/lib/api';
 import { useResource } from '@/lib/live';
 import { startSignIn } from '@/lib/signin';
 import { foundersSee } from './organizations';
-import { Button, Select } from './ui';
+import { Skeleton } from './skeleton';
+import { Button, Select, usePending } from './ui';
 
 export const Problem = ({ children }: { children: ReactNode }) => (
   <p role="alert" className="text-xs text-bad">
@@ -30,7 +31,7 @@ export function SignIn({ url, arrived }: { url: string; arrived: boolean }) {
   const list = useResource('github-repos', () => api.githubRepos());
   const refused = list.error instanceof YcsApiError && list.error.status === 401;
   if (list.data && !refused) return <FirstStep list={list.data} url={url} />;
-  if (list.loading) return null;
+  if (list.loading && !list.data) return <Skeleton shape="form" />;
   return (
     <Centered title="Agentycs">
       <Button variant="primary" onClick={() => startSignIn(url)}>
@@ -98,7 +99,7 @@ function Step(p: { title: string; text: string; button: string; onClick: () => v
 
 function ConnectRepository({ repos, installUrl }: { repos: GithubRepo[]; installUrl: string }) {
   const [id, setId] = useState(repos[0]!.id);
-  const [busy, setBusy] = useState(false);
+  const [state, run] = usePending();
   const [error, setError] = useState<string | null>(null);
   const repo = repos.find((r) => r.id === id) ?? repos[0]!;
   return (
@@ -107,7 +108,7 @@ function ConnectRepository({ repos, installUrl }: { repos: GithubRepo[]; install
         <Select
           aria-label="Repository"
           value={repo.id}
-          disabled={busy}
+          disabled={state !== 'idle'}
           onChange={(e) => setId(Number(e.target.value))}
         >
           {repos.map((r) => (
@@ -124,20 +125,21 @@ function ConnectRepository({ repos, installUrl }: { repos: GithubRepo[]; install
       </p>
       <Button
         variant="primary"
-        disabled={busy}
-        onClick={async () => {
-          setBusy(true);
+        state={state}
+        pendingLabel="Connecting…"
+        doneLabel="Connected"
+        onClick={() => {
           setError(null);
-          try {
-            await api.connectRepo({ repoId: repo.id });
-            window.location.assign('/');
-          } catch (e) {
-            setError((e as Error).message);
-            setBusy(false);
-          }
+          void run(
+            async () => {
+              await api.connectRepo({ repoId: repo.id });
+              window.location.assign('/');
+            },
+            (e) => setError(e.message),
+          );
         }}
       >
-        {busy ? 'Connecting…' : 'Connect'}
+        Connect
       </Button>
       <a href={installUrl} className="text-xs text-muted underline" rel="noreferrer">
         Other repositories

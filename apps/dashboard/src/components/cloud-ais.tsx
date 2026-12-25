@@ -4,7 +4,8 @@ import type { ChatAi, Computer } from '@ycs/protocol';
 import { YcsApiError } from '@ycs/client';
 import Link from 'next/link';
 import { type ReactNode, useEffect, useState } from 'react';
-import { Button, Input, List, Section } from '@/components/ui';
+import { Skeleton } from '@/components/skeleton';
+import { Button, Input, List, Section, usePending } from '@/components/ui';
 import { api } from '@/lib/api';
 import { OWN_AIS } from '@/lib/apps';
 import { usageNotes } from '@/lib/chats';
@@ -43,7 +44,8 @@ export function CloudAis({ Row, Copyable }: Parts) {
     const t = setInterval(() => void api.computer().then(setNow, () => {}), 1_000);
     return () => clearInterval(t);
   }, [busy]);
-  if (!c || !options.data) return null;
+  if (!c || !options.data)
+    return computer.error || options.error ? null : <Skeleton shape="list" rows={2} />;
 
   const cloud = c.available && c.allowed !== 'no';
   const claude = options.data.ais.find((a) => a.answers && a.provider === 'claude-code');
@@ -109,12 +111,13 @@ function SignIn({ c, onChange }: { c: Computer; onChange: (c: Computer) => void 
   const s = c.signIns[0]!;
   const [code, setCode] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [asked, setAsked] = useState(false);
-  const run = async (what: () => Promise<Computer>) => {
-    setAsked(true);
+  const [state, pending] = usePending();
+  const run = (what: () => Promise<Computer>) => {
     setError(null);
-    await what().then(onChange, (e: Error) => setError(e.message));
-    setAsked(false);
+    return pending(
+      async () => onChange(await what()),
+      (e) => setError(e.message),
+    );
   };
   const problem = error ?? signInProblem(s.problem);
   return (
@@ -126,7 +129,8 @@ function SignIn({ c, onChange }: { c: Computer; onChange: (c: Computer) => void 
           )}
           <Button
             variant="primary"
-            disabled={asked}
+            state={state}
+            pendingLabel="Starting…"
             onClick={() =>
               void run(() => api.signInOnComputer({ onlyMe: c.allowed === 'only_me' }))
             }
@@ -145,7 +149,9 @@ function SignIn({ c, onChange }: { c: Computer; onChange: (c: Computer) => void 
           className="space-y-3"
           onSubmit={(e) => {
             e.preventDefault();
-            void run(() => api.sendSignInCode({ code })).then(() => setCode(''));
+            void run(() => api.sendSignInCode({ code: code.trim() })).then(
+              (ok) => ok && setCode(''),
+            );
           }}
         >
           <a
@@ -166,7 +172,13 @@ function SignIn({ c, onChange }: { c: Computer; onChange: (c: Computer) => void 
               onChange={(e) => setCode(e.target.value)}
               className="min-w-0 flex-1"
             />
-            <Button type="submit" variant="primary" disabled={asked || !code.trim()}>
+            <Button
+              type="submit"
+              variant="primary"
+              state={state}
+              pendingLabel="Signing in…"
+              disabled={!code.trim()}
+            >
               Sign in
             </Button>
           </div>
@@ -189,12 +201,17 @@ function Remove({ onDone }: { onDone: (c: Computer) => void }) {
   const [sure, setSure] = useState(false);
   const [chats, setChats] = useState<Array<{ id: string; title: string }>>();
   const [error, setError] = useState<string | null>(null);
+  const [state, run] = usePending();
+  // Deleting waits for the server.
   const remove = () =>
-    api.removeComputer(!!chats).then(onDone, (e: Error) => {
-      const kept = e instanceof YcsApiError && (e.details as { chats?: typeof chats })?.chats;
-      if (kept) setChats(kept);
-      else setError(e.message);
-    });
+    run(
+      async () => onDone(await api.removeComputer(!!chats)),
+      (e) => {
+        const kept = e instanceof YcsApiError && (e.details as { chats?: typeof chats })?.chats;
+        if (kept) setChats(kept);
+        else setError(e.message);
+      },
+    );
   return (
     <div className="space-y-3">
       {sure && (
@@ -216,7 +233,13 @@ function Remove({ onDone }: { onDone: (c: Computer) => void }) {
         </ul>
       )}
       <div className="flex gap-2">
-        <Button size="sm" variant="danger" onClick={() => (sure ? void remove() : setSure(true))}>
+        <Button
+          size="sm"
+          variant="danger"
+          state={state}
+          pendingLabel="Removing…"
+          onClick={() => (sure ? void remove() : setSure(true))}
+        >
           {chats ? 'Remove anyway' : sure ? 'Yes, remove' : 'Remove'}
         </Button>
         {sure && (

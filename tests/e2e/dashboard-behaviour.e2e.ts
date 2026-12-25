@@ -744,7 +744,9 @@ setTimeout(() => { try { top.location = '${away}/t'; } catch {} location = '${aw
 
   // With its worker there, or not: this test asks for work only now and then.
   const waiting = (name: string) =>
-    page.getByText(new RegExp(`^(Waiting for|Turn on your computer to go on with) ${name}$`));
+    page.getByText(
+      new RegExp(`^(Waiting for ${name} to start|Turn on your computer to go on with ${name})$`),
+    );
   const begin = async (agentId: string) => {
     const as = { kind: 'agent', id: agentId };
     const { run: r } = await call<{

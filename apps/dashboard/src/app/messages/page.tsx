@@ -1,5 +1,6 @@
 'use client';
 
+import { Skeleton } from '@/components/skeleton';
 import type { Message } from '@ycs/protocol';
 import { actorKey } from '@ycs/protocol';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -59,6 +60,7 @@ function MessagesInner() {
           aria-label="Conversations"
           className="min-h-0 overflow-y-auto border-r border-line max-lg:max-h-40 max-lg:border-b"
         >
+          {!conversations.data && !conversations.error && <Skeleton shape="lines" />}
           {conversations.data?.length === 0 && <Empty title="No messages yet" />}
           <ul>
             {(conversations.data ?? []).map((c) => (
@@ -118,7 +120,11 @@ function MessagesInner() {
                   </span>
                 </div>
                 <ErrorNote error={thread.error} />
-                <MessageThread messages={thread.data ?? []} onReply={setReplyTo} follow />
+                {thread.data || thread.error ? (
+                  <MessageThread messages={thread.data ?? []} onReply={setReplyTo} follow />
+                ) : (
+                  <Skeleton shape="lines" rows={4} className="p-3" />
+                )}
               </>
             ) : (
               conversations.data && <Empty title="New message" />
@@ -145,7 +151,7 @@ function MessagesInner() {
 
 export default function MessagesPage() {
   return (
-    <Suspense>
+    <Suspense fallback={<Skeleton className="p-6" />}>
       <MessagesInner />
     </Suspense>
   );

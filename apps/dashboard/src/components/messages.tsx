@@ -1,5 +1,7 @@
 'use client';
 
+import { lastUsed, preselect, rememberLast } from '@/lib/last';
+import { Field } from './field';
 import type { ActorRef, Message, MessageKind } from '@ycs/protocol';
 import { findSecrets } from '@ycs/protocol';
 import Link from 'next/link';
@@ -10,7 +12,17 @@ import { useIdentity } from '@/lib/identity';
 import { useLive } from '@/lib/live';
 import { Actor, useDirectory } from './directory';
 import { DeliveryBadge } from './status';
-import { Badge, Button, Empty, Input, Select, Textarea } from './ui';
+import {
+  ActionButton,
+  Badge,
+  Button,
+  Empty,
+  usePending,
+  Input,
+  Select,
+  Textarea,
+  LastUsed,
+} from './ui';
 
 /** When each step happened: on the state itself, for who points at it. */
 const deliverySteps = (m: Message) =>
@@ -25,7 +37,6 @@ const deliverySteps = (m: Message) =>
 export function MessageBubble({ m, onReply }: { m: Message; onReply?: (m: Message) => void }) {
   const { me } = useIdentity();
   const { recent } = useLive();
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const toMe = m.to?.kind === 'human' && m.to.id === me?.id;
   const canAck = toMe && (m.delivery.state === 'queued' || m.delivery.state === 'delivered');
@@ -76,23 +87,18 @@ export function MessageBubble({ m, onReply }: { m: Message; onReply?: (m: Messag
           </span>
         )}
         {canAck && (
-          <Button
+          <ActionButton
             size="sm"
-            disabled={busy}
-            onClick={async () => {
-              setBusy(true);
+            pendingLabel="Confirming…"
+            doneLabel="Confirmed"
+            onFail={(e) => setError(e.message)}
+            action={async () => {
               setError(null);
-              try {
-                await api.ack(m.id, { as: { kind: 'human', id: me!.id }, via: 'dashboard' });
-              } catch (e) {
-                setError((e as Error).message);
-              } finally {
-                setBusy(false);
-              }
+              await api.ack(m.id, { as: { kind: 'human', id: me!.id }, via: 'dashboard' });
             }}
           >
             Confirm
-          </Button>
+          </ActionButton>
         )}
         {onReply && (
           <Button
@@ -163,14 +169,20 @@ export function Composer({
 }) {
   const { me } = useIdentity();
   const dir = useDirectory();
-  const [to, setTo] = useState(defaultTo ?? '');
+  const [chosen, setTo] = useState<string | null>(defaultTo ?? null);
   const [kind, setKind] = useState<MessageKind>('chat');
   const [subject, setSubject] = useState('');
   const [body, setBody] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [state, run] = usePending();
+  // Only an AI of their own is preselected: nothing goes to another person unasked.
+  const own = preselect(
+    dir.agents.filter((a) => a.agent.developerId === me?.id).map((a) => `agent:${a.agent.id}`),
+    lastUsed(me?.id, 'to'),
+  );
+  const to = chosen ?? own.value;
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
-    setTo(defaultTo ?? '');
+    setTo(defaultTo ?? null);
   }, [defaultTo]);
   useEffect(() => {
     if (replyTo) {
@@ -198,33 +210,31 @@ export function Composer({
   async function send(e: React.FormEvent) {
     e.preventDefault();
     if (!me) return setError('Choose your identity in Settings first.');
-    setBusy(true);
     setError(null);
-    try {
-      const isChannel = to.startsWith('#');
-      const [k, id] = to.split(':');
-      const m = await api.sendMessage({
-        project: projectId,
-        as: { kind: 'human', id: me.id },
-        ...(isChannel
-          ? { channel: to.slice(1) }
-          : { to: { kind: k as 'agent', id: id! } as ActorRef }),
-        kind,
-        ...(subject ? { subject } : {}),
-        body,
-        ...(replyTo ? { inReplyTo: replyTo.id } : {}),
-        ...(replyTo?.taskId ? { taskId: replyTo.taskId } : {}),
-        clientMessageId: `dash-${crypto.randomUUID()}`,
-        via: 'dashboard',
-      });
-      setBody('');
-      setSubject('');
-      onSent?.(m);
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    await run(deliver, (err) => setError(err.message));
+  }
+
+  async function deliver() {
+    const isChannel = to.startsWith('#');
+    const [k, id] = to.split(':');
+    const m = await api.sendMessage({
+      project: projectId,
+      as: { kind: 'human', id: me!.id },
+      ...(isChannel
+        ? { channel: to.slice(1) }
+        : { to: { kind: k as 'agent', id: id! } as ActorRef }),
+      kind,
+      ...(subject ? { subject } : {}),
+      body,
+      ...(replyTo ? { inReplyTo: replyTo.id } : {}),
+      ...(replyTo?.taskId ? { taskId: replyTo.taskId } : {}),
+      clientMessageId: `dash-${crypto.randomUUID()}`,
+      via: 'dashboard',
+    });
+    rememberLast(me!.id, 'to', to);
+    setBody('');
+    setSubject('');
+    onSent?.(m);
   }
 
   return (
@@ -242,31 +252,44 @@ export function Composer({
         </div>
       )}
       {lockRecipient && target ? null : (
-        <Select aria-label="To" value={to} onChange={(e) => setTo(e.target.value)} required>
-          <option value="">To…</option>
-          <optgroup label="Agents">
-            {recipients
-              .filter((r) => r.value.startsWith('agent'))
-              .map((r) => (
-                <option key={r.value} value={r.value}>
-                  {r.label}
-                </option>
-              ))}
-          </optgroup>
-          <optgroup label="People">
-            {recipients
-              .filter((r) => r.value.startsWith('human'))
-              .map((r) => (
-                <option key={r.value} value={r.value}>
-                  {r.label}
-                </option>
-              ))}
-          </optgroup>
-          <optgroup label="Channels">
-            <option value="#general">#general</option>
-            {to.startsWith('#') && to !== '#general' && <option value={to}>{to}</option>}
-          </optgroup>
-        </Select>
+        <div>
+          <Field value={to} check={false} problem={(v) => (v ? null : 'Choose who gets this')}>
+            {(f) => (
+              <Select
+                {...f}
+                aria-label="To"
+                value={to}
+                onChange={(e) => setTo(e.target.value)}
+                required
+              >
+                <option value="">To…</option>
+                <optgroup label="Agents">
+                  {recipients
+                    .filter((r) => r.value.startsWith('agent'))
+                    .map((r) => (
+                      <option key={r.value} value={r.value}>
+                        {r.label}
+                      </option>
+                    ))}
+                </optgroup>
+                <optgroup label="People">
+                  {recipients
+                    .filter((r) => r.value.startsWith('human'))
+                    .map((r) => (
+                      <option key={r.value} value={r.value}>
+                        {r.label}
+                      </option>
+                    ))}
+                </optgroup>
+                <optgroup label="Channels">
+                  <option value="#general">#general</option>
+                  {to.startsWith('#') && to !== '#general' && <option value={to}>{to}</option>}
+                </optgroup>
+              </Select>
+            )}
+          </Field>
+          <LastUsed shown={own.last && to === own.value} />
+        </div>
       )}
       <Textarea
         aria-label="Message"
@@ -318,9 +341,12 @@ export function Composer({
         <Button
           type="submit"
           variant="primary"
-          disabled={busy || !to || !body || secret.length > 0}
+          disabled={!to || !body || secret.length > 0}
+          state={state}
+          pendingLabel="Sending…"
+          doneLabel="Sent"
         >
-          {busy ? 'Sending…' : 'Send'}
+          Send
         </Button>
       </div>
     </form>

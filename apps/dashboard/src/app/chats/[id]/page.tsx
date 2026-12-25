@@ -1,5 +1,6 @@
 'use client';
 
+import { Skeleton } from '@/components/skeleton';
 import type {
   Chat,
   ChatAi,
@@ -8,6 +9,7 @@ import type {
   ChatDetail,
   ChatEntry,
   DeletedChatDetail,
+  ChatFile,
 } from '@ycs/protocol';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
@@ -17,12 +19,14 @@ import { ChatTitle } from '@/components/chat-title';
 import { Composer } from '@/components/composer';
 import { Copy } from '@/components/copy';
 import { SentFiles } from '@/components/files';
+import { Elapsed } from '@/components/live-steps';
 import { ModelMenu } from '@/components/model-menu';
 import { WithPreview } from '@/components/preview';
+import { OnItsWay } from '@/components/on-its-way';
 import { Prose } from '@/components/prose';
 import { QuestionEntry, ReplyEntry } from '@/components/questions';
 import { Thinking } from '@/components/thinking';
-import { Button, Dot, ErrorNote } from '@/components/ui';
+import { ActionButton, Dot, ErrorNote, usePending } from '@/components/ui';
 import { EditMessage, SmallButton, Versions } from '@/components/versions';
 import { api } from '@/lib/api';
 import {
@@ -38,6 +42,7 @@ import {
 } from '@/lib/chats';
 import { useIdentity } from '@/lib/identity';
 import { useLiveAnswer, useResource } from '@/lib/live';
+import { type Sending, arrived, messageIds, sendOnce, useChanged } from '@/lib/optimistic';
 
 export default function ChatPage() {
   const { id } = useParams<{ id: string }>();
@@ -69,6 +74,10 @@ function ChatView({ id }: { id: string }) {
   );
   // Undefined: as the chat is.
   const [pick, setPick] = useState<Pick>();
+  const [sending, setSending] = useState<Sending | null>(null);
+  // Said under the newest message until the answer comes.
+  const [delivered, setDelivered] = useState<string>();
+  const changed = useChanged();
   const end = useRef<HTMLDivElement>(null);
   const chat = detail?.chat;
   const entries = detail?.entries ?? [];
@@ -118,7 +127,13 @@ function ChatView({ id }: { id: string }) {
   }, []);
   useEffect(() => {
     if (count && atEnd.current) end.current?.scrollIntoView({ block: 'end' });
-  }, [count, state, ready, live]);
+  }, [count, state, ready, live, sending]);
+  const landed = sending && arrived(entries, sending)?.id;
+  useEffect(() => {
+    if (!landed) return;
+    setDelivered(landed);
+    setSending(null);
+  }, [landed]);
 
   if (!chat)
     return res.error ? (
@@ -131,7 +146,12 @@ function ChatView({ id }: { id: string }) {
         )}
       </>
     ) : (
-      <h1 className="sr-only">Chat</h1>
+      <>
+        <h1 className="sr-only">Chat</h1>
+        <div className="mx-auto w-full max-w-[720px] px-4 pt-18">
+          <Skeleton shape="chat" rows={2} />
+        </div>
+      </>
     );
 
   const as = { kind: 'human' as const, id: me?.id ?? '' };
@@ -147,6 +167,30 @@ function ChatView({ id }: { id: string }) {
   const stop = async () => {
     await api.stopChat(id, { as });
     res.reload();
+  };
+
+  /** What is typed: shown at once, taken back when the server refuses it. */
+  const post = async (text: string, fileIds: string[], files: ChatFile[]) => {
+    const sent = { text, files, seen: messageIds(entries) };
+    atEnd.current = true;
+    setDelivered(undefined);
+    setSending(sent);
+    try {
+      // What waits for a computer that is off gives way to this.
+      if (away) await api.stopChat(id, { as });
+      await sendOnce(
+        () => send({ text, fileIds, ...(newest ? { after: newest } : {}) }).then(() => true),
+        async () => {
+          if (!arrived((await api.getChat(id)).entries, sent)) return null;
+          setVersion(undefined);
+          res.reload();
+          return true;
+        },
+      );
+    } catch (e) {
+      setSending(null);
+      throw e;
+    }
   };
 
   /** Send something new, or a message again, and show the version that has it. */
@@ -168,7 +212,12 @@ function ChatView({ id }: { id: string }) {
   return (
     <div className="flex grow flex-col">
       <header className="sticky top-0 z-10 flex h-14 items-center gap-3 bg-bg px-6 max-sm:px-4">
-        <ChatTitle chat={chat} own={own} shared={auth === 'required'} onChange={res.reload} />
+        <ChatTitle
+          chat={changed(chat)}
+          own={own}
+          shared={auth === 'required'}
+          onChange={res.reload}
+        />
         <p className="max-w-1/2 shrink-0 truncate text-[13px] text-muted">
           {own ? chat.repository : chat.ownerName}
         </p>
@@ -213,6 +262,12 @@ function ChatView({ id }: { id: string }) {
             )}
           </Fragment>
         ))}
+        {sending && !landed && <OnItsWay message={sending} />}
+        {delivered && entries.at(-1)?.id === delivered && !live?.text && (
+          <p role="status" className="!mt-1.5 text-right text-xs text-muted">
+            Delivered
+          </p>
+        )}
         {live && (
           <div>
             <p className="mb-1 text-[13px]">{chat.status.agentName}</p>
@@ -246,10 +301,7 @@ function ChatView({ id }: { id: string }) {
               disabled={!ais.length}
               mustStop={isBusy(chat.status) && !away}
               onStop={isBusy(chat.status) || waiting ? stop : undefined}
-              onSend={async (text, fileIds) => {
-                if (away) await api.stopChat(id, { as });
-                await send({ text, fileIds, ...(newest ? { after: newest } : {}) });
-              }}
+              onSend={post}
               note={project && readers(project, auth === 'required')}
             >
               {options.data && (
@@ -451,16 +503,18 @@ function RememberedLine({
   onForget: (() => Promise<void>) | undefined;
 }) {
   const [error, setError] = useState<string | null>(null);
+  const [state, run] = usePending();
   return (
     <p className="mt-3 text-[13px] break-words text-muted">
       Remembered: {text}{' '}
       {onForget && (
         <button
           type="button"
-          onClick={() => void onForget().catch((e: Error) => setError(e.message))}
+          aria-disabled={state === 'pending' || undefined}
+          onClick={() => void run(onForget, (e) => setError(e.message))}
           className="text-fg underline focus-visible:outline-2 focus-visible:outline-fg"
         >
-          Undo
+          {state === 'pending' ? 'Undoing…' : 'Undo'}
         </button>
       )}
       {error && (
@@ -485,7 +539,7 @@ function TurnEnd({
   onShow: (version: string) => void;
 }) {
   const [error, setError] = useState<string | null>(null);
-  const [asked, setAsked] = useState(false);
+  const [state, run] = usePending();
   const from = entries.findLastIndex((e, i) => i <= index && e.type === 'message');
   const message = entries[from];
   if (message?.type !== 'message') return null;
@@ -502,13 +556,13 @@ function TurnEnd({
           <SmallButton
             label="Try again"
             d="M4 5v5h5M4.6 14a8 8 0 1 0 1.2-7.4L4 10"
-            disabled={asked}
+            disabled={state === 'pending'}
             onClick={() => {
-              setAsked(true);
               setError(null);
-              onRetry(message.id)
-                .catch((e: Error) => setError(e.message))
-                .finally(() => setAsked(false));
+              void run(
+                () => onRetry(message.id),
+                (e) => setError(e.message),
+              );
             }}
           />
         )}
@@ -534,7 +588,6 @@ function Draw({
   onDraw: (agentId: string, message: string) => Promise<void>;
 }) {
   const [error, setError] = useState<string | null>(null);
-  const [asked, setAsked] = useState(false);
   const answer = entries.at(-1);
   const message = entries.findLast((e) => e.type === 'message');
   if (answer?.type !== 'answer' || !answer.needsPicture || !message) return null;
@@ -542,18 +595,16 @@ function Draw({
   if (typeof by === 'string') return <p className="-mt-4 text-[13px] text-muted">{by}</p>;
   return (
     <div className="-mt-4">
-      <Button
-        disabled={asked}
-        onClick={() => {
-          setAsked(true);
+      <ActionButton
+        pendingLabel="Asking…"
+        action={async () => {
           setError(null);
-          onDraw(by.id, message.id)
-            .catch((e: Error) => setError(e.message))
-            .finally(() => setAsked(false));
+          await onDraw(by.id, message.id);
         }}
+        onFail={(e) => setError(e.message)}
       >
         Draw with {by.name}
-      </Button>
+      </ActionButton>
       {error && (
         <p role="alert" className="mt-2 text-[13px] text-bad">
           {error}
@@ -629,22 +680,25 @@ function State({
       {text && (
         <p className="flex items-center gap-2.5">
           {isBusy(status) && !failed && <Dot tone="faint" pulse />}
-          {text}
+          <span>{text}</span>
+          {isBusy(status) && !failed && <Elapsed since={since} />}
         </p>
       )}
       {status.state === 'failed' && status.reason && (
         <p className="mt-1 break-words">{status.reason}</p>
       )}
       {own && failed && (
-        <Button
+        <ActionButton
           className="mt-3"
-          onClick={() => {
+          pendingLabel="Starting…"
+          action={async () => {
             setError(null);
-            onRetry().catch((e: Error) => setError(e.message));
+            await onRetry();
           }}
+          onFail={(e) => setError(e.message)}
         >
           Try again
-        </Button>
+        </ActionButton>
       )}
       {own && status.computer === 'signed_out' && (
         <Link href="/connect" className="mt-2 inline-block text-fg underline">

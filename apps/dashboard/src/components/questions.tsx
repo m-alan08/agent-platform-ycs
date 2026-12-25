@@ -8,26 +8,38 @@ import { asks, became } from '@/lib/chats';
 import { useIdentity } from '@/lib/identity';
 import { NotifyMe, useAttention } from './attention';
 import { Prose } from './prose';
-import { Button, Dot } from './ui';
+import { Button, Dot, usePending } from './ui';
 
 /** The decisions, for the person whose AI is asked. Allowed: it can still be stopped. */
 function Decide({ question: q, onDecided }: { question: AgentQuestion; onDecided: () => void }) {
   const { me, auth } = useIdentity();
-  const [busy, setBusy] = useState(false);
+  const [state, run] = usePending();
+  const [pressed, setPressed] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   if (!me || me.id !== q.toOwner?.id) return null;
   // Without sign-in nobody can say who the teammate is.
   const always = auth === 'required' && q.fromOwner.id !== me.id;
-  const decide =
-    (what: typeof api.dismissQuestion, more: { always?: boolean } = {}) =>
-    () => {
-      setBusy(true);
+  /** The pressed button says what it is doing; the others wait with it. */
+  const decide = (
+    what: typeof api.dismissQuestion,
+    pendingLabel: string,
+    more: { always?: boolean } = {},
+  ) => ({
+    state: pressed === pendingLabel ? state : ('idle' as const),
+    pendingLabel,
+    disabled: state === 'pending' && pressed !== pendingLabel,
+    onClick: () => {
+      setPressed(pendingLabel);
       setError(null);
-      what(q.id, { as: { kind: 'human', id: me.id }, ...more })
-        .then(onDecided)
-        .catch((e: Error) => setError(e.message))
-        .finally(() => setBusy(false));
-    };
+      void run(
+        async () => {
+          await what(q.id, { as: { kind: 'human', id: me.id }, ...more });
+          onDecided();
+        },
+        (e) => setError(e.message),
+      );
+    },
+  });
   const from = `${q.fromOwner.name}’s question`;
   return (
     <>
@@ -37,18 +49,16 @@ function Decide({ question: q, onDecided }: { question: AgentQuestion; onDecided
             <Button
               size="sm"
               variant="primary"
-              disabled={busy}
               aria-label={`Allow ${from}`}
-              onClick={decide(api.allowQuestion)}
+              {...decide(api.allowQuestion, 'Allowing…')}
             >
               Allow
             </Button>
             {always && (
               <Button
                 size="sm"
-                disabled={busy}
                 aria-label={`Always allow ${q.fromOwner.name}’s questions`}
-                onClick={decide(api.allowQuestion, { always: true })}
+                {...decide(api.allowQuestion, 'Always allowing…', { always: true })}
               >
                 Always allow
               </Button>
@@ -57,9 +67,8 @@ function Decide({ question: q, onDecided }: { question: AgentQuestion; onDecided
               size="sm"
               variant="ghost"
               className="-mr-2" // all three fit in one row of the sidebar
-              disabled={busy}
               aria-label={`Dismiss ${from}`}
-              onClick={decide(api.dismissQuestion)}
+              {...decide(api.dismissQuestion, 'Dismissing…')}
             >
               Dismiss
             </Button>
@@ -67,9 +76,8 @@ function Decide({ question: q, onDecided }: { question: AgentQuestion; onDecided
         ) : (
           <Button
             size="sm"
-            disabled={busy}
             aria-label={`Stop answering ${from}`}
-            onClick={decide(api.dismissQuestion)}
+            {...decide(api.dismissQuestion, 'Stopping…')}
           >
             Stop
           </Button>

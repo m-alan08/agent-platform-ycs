@@ -1,12 +1,21 @@
 'use client';
 
+import { Skeleton } from '@/components/skeleton';
 import type { Connection, GithubRepo } from '@ycs/protocol';
 import { YcsApiError } from '@ycs/client';
 import { type ReactNode, useRef, useState } from 'react';
 import { CloudAis, OwnAis } from '@/components/cloud-ais';
 import { foundersSee, OrganizationSwitcher } from '@/components/organizations';
 import { Problem } from '@/components/sign-in';
-import { Button, ErrorNote, List, PageHeader, Section } from '@/components/ui';
+import {
+  ActionButton,
+  Button,
+  ErrorNote,
+  List,
+  PageHeader,
+  Section,
+  usePending,
+} from '@/components/ui';
 import { api, organizationChanged } from '@/lib/api';
 import { APP_NAME, type Guide, guides, isLocalOnly } from '@/lib/apps';
 import { usageNotes } from '@/lib/chats';
@@ -25,7 +34,9 @@ export default function ConnectPage() {
       <PageHeader title="Connect" />
       <ErrorNote error={health.error} />
       <div className="mx-auto max-w-xl space-y-8 p-6 max-sm:px-4">
-        {!health.data ? null : !mcpUrl ? (
+        {!health.data ? (
+          !health.error && <Skeleton />
+        ) : !mcpUrl ? (
           <>
             <LocalAis />
           </>
@@ -85,7 +96,7 @@ function Row({
 function LocalAis() {
   const { me } = useIdentity();
   const list = useResource(me && `chat-options:${me.id}`, () => api.chatOptions(`human:${me!.id}`));
-  if (!list.data) return null;
+  if (!list.data) return list.error ? <ErrorNote error={list.error} /> : <Skeleton />;
   return (
     <Section title="Your AIs">
       <List>
@@ -195,15 +206,20 @@ function Details({ c, list }: { c: Connection; list: Resource<Connection[]> }) {
       <span className="min-w-0 flex-1 break-words text-muted">
         {facts.filter(Boolean).join(' · ')}
       </span>
-      <Button
+      <ActionButton
         size="sm"
         variant="danger"
-        onClick={() =>
-          api.revokeConnection(c.id).then(list.reload, (e: Error) => setError(e.message))
-        }
+        pendingLabel="Disconnecting…"
+        doneLabel="Disconnected"
+        action={async () => {
+          setError(null);
+          await api.revokeConnection(c.id);
+          list.reload();
+        }}
+        onFail={(e) => setError(e.message)}
       >
         Disconnect
-      </Button>
+      </ActionButton>
       {error && <Problem>{error}</Problem>}
     </div>
   );
@@ -221,25 +237,25 @@ function Repositories({ signInUrl }: { signInUrl: string }) {
   const { session } = useIdentity();
   const list = useResource('github-repos', () => api.githubRepos());
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [state, run] = usePending();
+  const [link, linking] = usePending();
   const [open, setOpen] = useState<number | null>(null);
   const [here, setHere] = useState(false);
   const own = session?.role === 'owner' ? session.workspace : null;
   const refused = list.error instanceof YcsApiError ? list.error : null;
 
-  const connect = async (r: GithubRepo) => {
-    setBusy(true);
+  const connect = (r: GithubRepo) => {
     setError(null);
-    try {
-      const { token } = await api.connectRepo({
-        repoId: r.id,
-        useCurrentWorkspace: here && !r.founders.length,
-      });
-      organizationChanged(token);
-    } catch (e) {
-      setError((e as Error).message);
-      setBusy(false);
-    }
+    return run(
+      async () => {
+        const { token } = await api.connectRepo({
+          repoId: r.id,
+          useCurrentWorkspace: here && !r.founders.length,
+        });
+        organizationChanged(token);
+      },
+      (e) => setError(e.message),
+    );
   };
   // Someone who came by invitation. Everything else works without GitHub.
   if (refused?.code === 'conflict')
@@ -248,11 +264,11 @@ function Repositories({ signInUrl }: { signInUrl: string }) {
         <List>
           <Row
             name="GitHub"
-            button="Link"
+            button={link === 'pending' ? 'Linking…' : 'Link'}
             onToggle={() =>
-              void api.linkGithub().then(
-                ({ url }) => startSignIn(url, '/connect'),
-                (e: Error) => setError(e.message),
+              void linking(
+                async () => startSignIn((await api.linkGithub()).url, '/connect'),
+                (e) => setError(e.message),
               )
             }
           />
@@ -264,6 +280,7 @@ function Repositories({ signInUrl }: { signInUrl: string }) {
   return (
     <Section title="Repositories">
       {list.error && <Problem>{list.error.message}</Problem>}
+      {!list.data && !list.error && <Skeleton rows={2} />}
       {repos && (
         <>
           {repos.length === 0 ? (
@@ -308,10 +325,12 @@ function Repositories({ signInUrl }: { signInUrl: string }) {
                     <Button
                       size="sm"
                       variant="primary"
-                      disabled={busy}
+                      state={state}
+                      pendingLabel="Connecting…"
+                      doneLabel="Connected"
                       onClick={() => void connect(r)}
                     >
-                      {busy ? 'Connecting…' : 'Yes, connect'}
+                      Yes, connect
                     </Button>
                     {error && <Problem>{error}</Problem>}
                   </Row>

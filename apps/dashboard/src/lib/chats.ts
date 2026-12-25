@@ -1,4 +1,13 @@
-import type { AgentQuestion, AgentUsage, Chat, ChatAi, ChatEntry, ChatStatus } from '@ycs/protocol';
+import { stepText } from '@ycs/protocol';
+import type {
+  AgentQuestion,
+  AnswerStep,
+  AgentUsage,
+  Chat,
+  ChatAi,
+  ChatEntry,
+  ChatStatus,
+} from '@ycs/protocol';
 
 /** "6:00 PM" today, "Mon 6:00 PM" within a week, else the date. */
 export function when(iso: string, now = new Date()): string {
@@ -38,7 +47,7 @@ export function stateLine(s: ChatStatus): string | null {
       if (s.computer === 'starting') return 'Starting';
       if (s.computer === 'failed') return 'Your computer did not start';
       if (s.offline) return `Turn on your computer to go on with ${name}`;
-      return `Waiting for ${name}`;
+      return `Waiting for ${name} to start`;
     case 'working':
       return `${name} is working`;
     case 'limited':
@@ -188,6 +197,14 @@ export function pickName(pick: Pick, ais: ChatAi[]): string {
 
 /** "12s", "2m 5s". */
 export const seconds = (n: number) => (n < 60 ? `${n}s` : `${Math.floor(n / 60)}m ${n % 60}s`);
+
+/** The step that is still going on, in the words of one that is over. */
+export const stepNow = (step: AnswerStep) =>
+  stepText(step)
+    .replace(/^Searched/, 'Searching')
+    .replace(/^Opened/, 'Opening')
+    .replace(/^Ran/, 'Running')
+    .replace(/^Wrote/, 'Writing');
 
 /** Which of a person's AIs makes a picture now, or why none does. */
 export function drawer(ais: ChatAi[]): ChatAi | string {

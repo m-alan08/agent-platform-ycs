@@ -1,11 +1,13 @@
 'use client';
 
+import { lastUsed, preselect, rememberLast } from '@/lib/last';
+import { Field } from '@/components/field';
 import type { ActorRef, Task } from '@ycs/protocol';
 import { parseCriteriaText } from '@ycs/protocol';
 import { useState } from 'react';
 import { CriteriaInput, criteriaProblems } from '@/components/criteria';
 import { useDirectory } from '@/components/directory';
-import { Button, Input, Select, Textarea } from '@/components/ui';
+import { Button, Input, Select, Textarea, usePending, LastUsed } from '@/components/ui';
 import { api } from '@/lib/api';
 import { cx } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
@@ -28,42 +30,57 @@ export function NewTask({
   const [desc, setDesc] = useState('');
   const [criteria, setCriteria] = useState('');
   const parsed = parseCriteriaText(criteria);
-  const [assignee, setAssignee] = useState(defaultAssignee);
+  const [chosen, setAssignee] = useState<string | null>(null);
+  const own = preselect(
+    dir.agents.filter((a) => a.agent.developerId === me?.id).map((a) => `agent:${a.agent.id}`),
+    lastUsed(me?.id, 'assignee'),
+  );
+  const assignee = chosen ?? (defaultAssignee || own.value);
   const [error, setError] = useState<string | null>(null);
+  const [state, run] = usePending();
   return (
     <form
       className="space-y-2.5 border-b border-line bg-panel p-4"
       onSubmit={async (e) => {
         e.preventDefault();
         if (!me) return setError('Choose your identity in Settings first.');
-        try {
-          const [k, id] = assignee.split(':');
-          const t = await api.createTask({
-            project: projectId,
-            as: { kind: 'human', id: me.id },
-            title,
-            ...(desc ? { description: desc } : {}),
-            ...(parsed.length ? { acceptanceCriteria: parsed } : {}),
-            ...(assignee ? { assignee: { kind: k, id } as ActorRef } : {}),
-            via: 'dashboard',
-          });
-          setTitle('');
-          setDesc('');
-          setCriteria('');
-          onDone(t);
-        } catch (err) {
-          setError((err as Error).message);
-        }
+        setError(null);
+        await run(
+          async () => {
+            const [k, id] = assignee.split(':');
+            const t = await api.createTask({
+              project: projectId,
+              as: { kind: 'human', id: me.id },
+              title: title.trim(),
+              ...(desc ? { description: desc } : {}),
+              ...(parsed.length ? { acceptanceCriteria: parsed } : {}),
+              ...(assignee ? { assignee: { kind: k, id } as ActorRef } : {}),
+              via: 'dashboard',
+            });
+            setTitle('');
+            setDesc('');
+            setCriteria('');
+            rememberLast(me!.id, 'assignee', assignee);
+            onDone(t);
+          },
+          (err) => setError(err.message),
+        );
       }}
     >
       <div className={cx('grid gap-2.5', !lockAssignee && 'sm:grid-cols-[1fr_200px]')}>
-        <Input
-          aria-label="Task title"
-          placeholder="Task title"
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          required
-        />
+        <Field value={title} problem={(v) => (v.trim() ? null : 'Say what needs doing')}>
+          {(f) => (
+            <Input
+              {...f}
+              aria-label="Task title"
+              placeholder="Task title"
+              maxLength={200}
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              required
+            />
+          )}
+        </Field>
         {!lockAssignee && (
           <Select
             aria-label="Assignee"
@@ -83,6 +100,7 @@ export function NewTask({
             ))}
           </Select>
         )}
+        <LastUsed shown={!lockAssignee && own.last && assignee === own.value} />
       </div>
       <details className="text-xs">
         <summary className="w-fit cursor-pointer text-muted hover:text-fg">Details</summary>
@@ -105,7 +123,14 @@ export function NewTask({
         <p className="flex-1 text-xs text-faint">
           {assignee && 'This asks for the work. It does not allow risky actions.'}
         </p>
-        <Button type="submit" variant="primary" disabled={!title || !!criteriaProblems(parsed)}>
+        <Button
+          type="submit"
+          variant="primary"
+          disabled={!title.trim() || !!criteriaProblems(parsed)}
+          state={state}
+          pendingLabel="Creating…"
+          doneLabel="Created"
+        >
           Create
         </Button>
       </div>

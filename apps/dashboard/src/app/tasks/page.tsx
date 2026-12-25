@@ -1,5 +1,6 @@
 'use client';
 
+import { Skeleton } from '@/components/skeleton';
 import type { ActorRef, Task, TaskState } from '@ycs/protocol';
 import { TASK_TRANSITIONS, isVerifiable } from '@ycs/protocol';
 import Link from 'next/link';
@@ -23,6 +24,7 @@ import {
 } from '@/components/runs';
 import { ProvenanceBadge, VerificationLadder } from '@/components/status';
 import {
+  ActionButton,
   Badge,
   Button,
   Empty,
@@ -35,11 +37,13 @@ import {
   Panel,
   Section,
   Select,
+  usePending,
 } from '@/components/ui';
 import { api } from '@/lib/api';
 import { cx, humanize, relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { useLive, useResource } from '@/lib/live';
+import { optimistically, useChanged } from '@/lib/optimistic';
 
 const ORDER: TaskState[] = [
   'blocked',
@@ -74,11 +78,18 @@ function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
     async () => (detail.data ? api.listRuns({ project: detail.data.task.projectId }) : []),
   );
   const [error, setError] = useState<string | null>(null);
+  const [closing, close] = usePending();
   const [runError, setRunError] = useState<Error | null>(null);
+  const changed = useChanged();
   const d = detail.data;
-  if (!d) return <ErrorNote error={detail.error} />;
+  if (!d)
+    return detail.error ? (
+      <ErrorNote error={detail.error} />
+    ) : (
+      <Skeleton shape="detail" className="p-5" />
+    );
   const taskRuns = (runsRes.data ?? []).filter((r) => r.taskId === id);
-  const t = d.task;
+  const t = changed(d.task);
   const as = me ? ({ kind: 'human', id: me.id } as const) : null;
   const act = async (fn: () => Promise<unknown>) => {
     setError(null);
@@ -112,12 +123,11 @@ function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
           disabled={!as}
           onChange={(e) => {
             const [k, aid] = e.target.value.split(':');
+            const assignee = e.target.value ? ({ kind: k, id: aid } as ActorRef) : null;
             void act(() =>
-              api.assignTask(t.id, {
-                as: as!,
-                assignee: e.target.value ? ({ kind: k, id: aid } as ActorRef) : null,
-                via: 'dashboard',
-              }),
+              optimistically(d.task, { assignee: assignee ?? undefined }, () =>
+                api.assignTask(t.id, { as: as!, assignee, via: 'dashboard' }),
+              ),
             );
           }}
         >
@@ -136,17 +146,17 @@ function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
         <Select
           aria-label="State"
           value=""
-          disabled={!as}
-          onChange={(e) =>
-            e.target.value &&
-            void act(() =>
-              api.updateTask(t.id, {
-                as: as!,
-                state: e.target.value as TaskState,
-                via: 'dashboard',
-              }),
-            )
-          }
+          disabled={!as || closing !== 'idle'}
+          onChange={(e) => {
+            const state = e.target.value as TaskState;
+            if (!state) return;
+            const save = () => api.updateTask(t.id, { as: as!, state, via: 'dashboard' });
+            // Finishing a task for good waits for the server.
+            if (state !== 'verified' && state !== 'cancelled')
+              return void act(() => optimistically(d.task, { state }, save));
+            setError(null);
+            void close(save, (x) => setError(x.message));
+          }}
         >
           <option value="">{humanize(t.state)}</option>
           {TASK_TRANSITIONS[t.state].map((s) => (
@@ -157,6 +167,11 @@ function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
           ))}
         </Select>
       </div>
+      {closing === 'pending' && (
+        <p role="status" className="text-xs text-muted">
+          Saving…
+        </p>
+      )}
       {error && (
         <p role="alert" className="text-xs text-bad">
           {error}
@@ -186,22 +201,24 @@ function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
         <div className="-mt-2 space-y-3">
           <VerificationLadder v={t.verification} />
           {as && needsApproval && (
-            <Button
+            <ActionButton
               variant={toCheck ? 'primary' : 'outline'}
-              onClick={() =>
-                act(() =>
-                  api.approve({
-                    as,
-                    taskId: t.id,
-                    // Bound to what is on screen: refused if the implementation moved meanwhile.
-                    ...(t.verification.latestCommit ? { commit: t.verification.latestCommit } : {}),
-                    via: 'dashboard',
-                  }),
-                )
-              }
+              pendingLabel="Approving…"
+              doneLabel="Approved"
+              action={async () => {
+                setError(null);
+                await api.approve({
+                  as,
+                  taskId: t.id,
+                  // Bound to what is on screen: refused if the implementation moved meanwhile.
+                  ...(t.verification.latestCommit ? { commit: t.verification.latestCommit } : {}),
+                  via: 'dashboard',
+                });
+              }}
+              onFail={(e) => setError(e.message)}
             >
               Approve {t.verification.latestCommit?.slice(0, 10)}
-            </Button>
+            </ActionButton>
           )}
           <SendBack task={t} />
         </div>
@@ -389,8 +406,10 @@ function TasksInner() {
   );
   const [creating, setCreating] = useState(false);
   const open = (id: string) => router.push(`/tasks?id=${id}`);
+  const changed = useChanged();
   const rows = (states: TaskState[]) =>
     (tasks.data ?? [])
+      .map(changed)
       .filter((t) => states.includes(t.state))
       .map((t) => <TaskRow key={t.id} t={t} selected={selected === t.id} onOpen={open} />);
   const closed = rows(['verified', 'cancelled']);
@@ -420,6 +439,7 @@ function TasksInner() {
                 <NewTask projectId={projectId} onDone={(t) => (setCreating(false), open(t.id))} />
               </Panel>
             )}
+            {!tasks.data && !tasks.error && <Skeleton rows={4} />}
             {tasks.data?.length === 0 && !creating && <Empty title="No tasks yet" />}
             {ORDER.map((s) => {
               const items = rows([s]);
@@ -453,7 +473,7 @@ function TasksInner() {
 
 export default function TasksPage() {
   return (
-    <Suspense>
+    <Suspense fallback={<Skeleton rows={4} className="p-6" />}>
       <TasksInner />
     </Suspense>
   );

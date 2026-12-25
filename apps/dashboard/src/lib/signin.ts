@@ -1,4 +1,6 @@
 import { useRouter } from 'next/navigation';
+import { forgetLast } from './last';
+import { forgetRecents } from './recents';
 import { useEffect, useRef, useState } from 'react';
 import { api, loadConnection, preferCookie, rememberServer } from './api';
 import { useIdentity } from './identity';
@@ -22,6 +24,8 @@ export function startSignIn(url: string, back?: string) {
 export async function signOut() {
   await api.signOut();
   sessionStorage.clear(); // what was being written is theirs
+  forgetRecents();
+  forgetLast();
   window.location.assign('/');
 }
 

@@ -1,6 +1,6 @@
 'use client';
 
-import { MAX_CHAT_TEXT } from '@ycs/protocol';
+import { type ChatFile, MAX_CHAT_TEXT } from '@ycs/protocol';
 import { usePathname } from 'next/navigation';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { AddFiles, AttachedFiles, useAttachments } from '@/components/files';
@@ -25,8 +25,11 @@ export function Composer({
   label: string;
   rows?: number;
   disabled?: boolean;
-  /** Resolves when it was accepted; the text stays when it was not. */
-  onSend: (text: string, fileIds: string[]) => Promise<void>;
+  /**
+   * Resolves when it was accepted. The box is empty meanwhile; a refusal puts text and files back.
+   * Whoever takes it shows the message as on its way.
+   */
+  onSend: (text: string, fileIds: string[], files: ChatFile[]) => Promise<void>;
   /** An answer is under way or waiting: the button stops it. */
   onStop?: (() => Promise<void>) | undefined;
   /** Nothing can be sent until then. */
@@ -35,9 +38,10 @@ export function Composer({
   children?: React.ReactNode;
 }) {
   const id = useId();
-  const [text, setText] = useDraft(me);
+  const [text, setText, draft] = useDraft(me);
   const { reloadSession } = useIdentity();
   const [busy, setBusy] = useState(false);
+  const sending = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const attached = useAttachments(me);
   const { ids } = attached;
@@ -47,20 +51,31 @@ export function Composer({
   const over = useDrop((files) => void attached.add(files));
 
   const act = async () => {
-    if (!ready) return;
+    if (!ready || sending.current) return;
+    sending.current = true;
     setBusy(true);
     setError(null);
     try {
       if (stops) await onStop();
       else {
-        await onSend(text.trim(), ids!);
-        setText('');
-        attached.clear();
+        const sent = text;
+        const files = attached.files.map((f) => f.sent!);
+        draft.empty();
+        const giveBack = attached.take();
+        try {
+          await onSend(sent.trim(), ids!, files);
+          draft.forget();
+        } catch (e) {
+          giveBack();
+          draft.restore(sent);
+          throw e;
+        }
       }
     } catch (e) {
       setError((e as Error).message);
       if ((e as { status?: number }).status === 401) reloadSession();
     }
+    sending.current = false;
     setBusy(false);
   };
 
@@ -163,7 +178,18 @@ function useDraft(me: string | undefined) {
     },
     [key],
   );
-  return [text, write] as const;
+  const now = useRef(text);
+  now.current = text;
+  const draft = {
+    /** The box only: what was typed is kept until it has been accepted. */
+    empty: () => setText(''),
+    /** It was accepted. What has been typed since stays. */
+    forget: () => {
+      if (!now.current) sessionStorage.removeItem(key);
+    },
+    restore: (sent: string) => write(now.current ? `${sent}\n${now.current}` : sent),
+  };
+  return [text, write, draft] as const;
 }
 
 /** Files can be dropped anywhere in the window. True while some are held over it. */

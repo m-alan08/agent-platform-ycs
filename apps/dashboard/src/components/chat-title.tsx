@@ -5,6 +5,8 @@ import { DELETED_CHAT_DAYS } from '@ycs/protocol';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
+import { optimistically } from '@/lib/optimistic';
+import { usePending } from './ui';
 
 /** The name of a chat. For its owner it opens rename, pin and delete. */
 export function ChatTitle({
@@ -39,10 +41,10 @@ export function ChatTitle({
   const change = async (more: { title?: string; pinned?: boolean }) => {
     setError(null);
     try {
-      await api.updateChat(chat.id, { as, ...more });
+      await optimistically(chat, more, () => api.updateChat(chat.id, { as, ...more }));
       onChange();
     } catch (e) {
-      setError((e as Error).message);
+      setError(`Not saved. ${(e as Error).message}`);
     }
   };
   const close = () => {
@@ -147,6 +149,7 @@ export function ChatTitle({
         <Confirm
           title="Delete this chat?"
           action="Delete"
+          pendingLabel="Deleting…"
           onCancel={() => {
             setAsking(false);
             button.current?.focus();
@@ -194,22 +197,24 @@ function Name({ title, onDone }: { title: string; onDone: (title: string | null)
 export function Confirm({
   title,
   action,
+  pendingLabel,
   children,
   onConfirm,
   onCancel,
 }: {
   title: string;
   action: string;
+  pendingLabel: string;
   children: React.ReactNode;
   onConfirm: () => Promise<void>;
   onCancel: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  const [busy, setBusy] = useState(false);
+  const [state, run] = usePending();
   const [error, setError] = useState<string | null>(null);
   useEffect(() => ref.current?.showModal(), []);
   const button =
-    'h-9 rounded-full px-4 text-[13px] font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg disabled:opacity-40';
+    'h-9 rounded-full px-4 text-[13px] font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg disabled:opacity-40 aria-disabled:opacity-60';
   return (
     <dialog
       ref={ref}
@@ -234,19 +239,11 @@ export function Confirm({
         </button>
         <button
           type="button"
-          disabled={busy}
+          aria-disabled={state !== 'idle' || undefined}
           className={`${button} bg-bad text-bg`}
-          onClick={async () => {
-            setBusy(true);
-            try {
-              await onConfirm();
-            } catch (e) {
-              setError((e as Error).message);
-              setBusy(false);
-            }
-          }}
+          onClick={() => void run(onConfirm, (e) => setError(e.message))}
         >
-          {action}
+          <span aria-live="polite">{state === 'pending' ? pendingLabel : action}</span>
         </button>
       </div>
     </dialog>

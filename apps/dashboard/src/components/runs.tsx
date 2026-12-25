@@ -5,10 +5,24 @@
  * real backend endpoint; nothing here simulates execution or approval. Labels keep four kinds of
  * record apart: automated actions, agent assertions, observed evidence and human decisions.
  */
+import { lastUsed, preselect, rememberLast } from '@/lib/last';
+import { Field } from './field';
+import { pathsProblem, splitPaths } from '@/lib/tidy';
 import type { ActorRef, Run, Task, TaskDetail } from '@ycs/protocol';
 import { useState } from 'react';
 import { Actor, useDirectory } from './directory';
-import { Badge, Button, Input, Label, Mono, Panel, Select, Textarea } from './ui';
+import {
+  ActionButton,
+  Button,
+  Badge,
+  Input,
+  Label,
+  Mono,
+  Panel,
+  Select,
+  Textarea,
+  LastUsed,
+} from './ui';
 import { api } from '@/lib/api';
 import { humanize, relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
@@ -195,44 +209,58 @@ export function RunWorkspaceView({ run }: { run: Run }) {
 /** Owner and requester controls that map one-to-one onto run endpoints. */
 export function RunControls({ run, onError }: { run: Run; onError: (e: Error | null) => void }) {
   const { me } = useIdentity();
-  const [busy, setBusy] = useState(false);
+  const owner = useDirectory().developers.find((d) => d.id === run.ownerId)?.displayName;
   if (!me) return null;
   const isOwner = me.id === run.ownerId;
   const isRequester = run.requestedBy.kind === 'human' && run.requestedBy.id === me.id;
   const open = !['succeeded', 'failed', 'cancelled'].includes(run.status);
   const act = async (what: 'approve' | 'cancel' | 'resume') => {
-    setBusy(true);
     onError(null);
-    try {
-      const body = { as: { kind: 'human' as const, id: me.id }, via: 'dashboard' };
-      if (what === 'approve') await api.approveRun(run.id, body);
-      else if (what === 'cancel') await api.cancelRun(run.id, body);
-      else await api.resumeRun(run.id, body);
-    } catch (e) {
-      onError(e as Error);
-    } finally {
-      setBusy(false);
-    }
+    const body = { as: { kind: 'human' as const, id: me.id }, via: 'dashboard' };
+    if (what === 'approve') await api.approveRun(run.id, body);
+    else if (what === 'cancel') await api.cancelRun(run.id, body);
+    else await api.resumeRun(run.id, body);
   };
   return (
     <div className="flex flex-wrap items-center gap-2">
       {run.status === 'awaiting_approval' && !isOwner && (
-        <span className="text-2xs text-faint">Waiting for the agent&apos;s owner to approve.</span>
+        <span className="text-2xs text-faint">
+          Waiting for {owner ?? 'the agent’s owner'} to approve.
+        </span>
       )}
       {isOwner && run.status === 'awaiting_approval' && (
-        <Button variant="primary" disabled={busy} onClick={() => void act('approve')}>
+        <ActionButton
+          variant="primary"
+          action={() => act('approve')}
+          onFail={onError}
+          pendingLabel="Approving…"
+          doneLabel="Approved"
+        >
           {run.workspace ? 'Approve run and repository access' : 'Approve run'}
-        </Button>
+        </ActionButton>
       )}
       {(isOwner || isRequester) && run.status === 'paused' && (
-        <Button size="sm" disabled={busy} onClick={() => void act('resume')}>
+        <ActionButton
+          size="sm"
+          action={() => act('resume')}
+          onFail={onError}
+          pendingLabel="Resuming…"
+          doneLabel="Resumed"
+        >
           Resume
-        </Button>
+        </ActionButton>
       )}
       {(isOwner || isRequester) && open && !run.cancelRequested && (
-        <Button size="sm" variant="ghost" disabled={busy} onClick={() => void act('cancel')}>
+        <ActionButton
+          size="sm"
+          variant="ghost"
+          action={() => act('cancel')}
+          onFail={onError}
+          pendingLabel="Cancelling…"
+          doneLabel="Cancelled"
+        >
           Cancel run
-        </Button>
+        </ActionButton>
       )}
     </div>
   );
@@ -253,18 +281,27 @@ export function RequestImplementation({ task, claimPaths }: { task: Task; claimP
   // Default to the assigned managed agent. Derived on every render: the directory loads after the
   // first render, so a useState initializer would miss it and show "Choose…".
   const [chosenAgent, setAgentId] = useState('');
-  const agentId =
-    chosenAgent ||
-    (task.assignee?.kind === 'agent' && eligible.some((a) => a.agent.id === task.assignee!.id)
+  const assigned =
+    task.assignee?.kind === 'agent' && eligible.some((a) => a.agent.id === task.assignee!.id)
       ? task.assignee.id
-      : '');
+      : '';
+  // Only an AI of their own: another one's costs somebody else and waits for them.
+  const own = preselect(
+    eligible.filter((a) => a.agent.developerId === me?.id).map((a) => a.agent.id),
+    lastUsed(me?.id, 'run-agent'),
+  );
+  const agentId = chosenAgent || assigned || own.value;
   const [repo, setRepo] = useState('');
   const [scope, setScope] = useState(claimPaths.join(', '));
   const [test, setTest] = useState('unit');
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<Run | null>(null);
   if (!me || ['completed', 'verified', 'cancelled'].includes(task.state)) return null;
-  const repository = repo || repos[0]?.name || '';
+  const before = preselect(
+    repos.map((r) => r.name),
+    lastUsed(me.id, `repo:${task.projectId}`),
+  );
+  const repository = repo || before.value || repos[0]?.name || '';
   const agent = eligible.find((a) => a.agent.id === agentId);
   const submit = async () => {
     setError(null);
@@ -280,17 +317,17 @@ export function RequestImplementation({ task, claimPaths }: { task: Task; claimP
         mode: 'implement',
         workspace: {
           repository,
-          scope: scope
-            .split(',')
-            .map((s) => s.trim())
-            .filter(Boolean),
+          scope: splitPaths(scope),
           ...(test.trim() ? { test: test.trim() } : {}),
         },
         via: 'dashboard',
       });
       setDone(r);
+      rememberLast(me.id, 'run-agent', agentId);
+      rememberLast(me.id, `repo:${task.projectId}`, repository);
     } catch (e) {
       setError((e as Error).message);
+      throw e;
     }
   };
   if (eligible.length === 0) return null;
@@ -298,7 +335,8 @@ export function RequestImplementation({ task, claimPaths }: { task: Task; claimP
     <div className="space-y-3">
       <div className="grid gap-2 sm:grid-cols-2">
         <div>
-          <Label htmlFor="run-agent">Agent</Label>
+          <Label htmlFor="run-agent">Agent</Label>{' '}
+          <LastUsed shown={own.last && agentId === own.value} />
           <Select id="run-agent" value={agentId} onChange={(e) => setAgentId(e.target.value)}>
             <option value="">Choose…</option>
             {eligible.map((a) => (
@@ -309,7 +347,8 @@ export function RequestImplementation({ task, claimPaths }: { task: Task; claimP
           </Select>
         </div>
         <div>
-          <Label htmlFor="run-repo">Repository</Label>
+          <Label htmlFor="run-repo">Repository</Label>{' '}
+          <LastUsed shown={before.last && repos.length > 1 && repository === before.value} />
           <Select id="run-repo" value={repository} onChange={(e) => setRepo(e.target.value)}>
             {repos.map((r) => (
               <option key={r.id} value={r.name}>
@@ -320,12 +359,38 @@ export function RequestImplementation({ task, claimPaths }: { task: Task; claimP
         </div>
         <div>
           <Label htmlFor="run-scope">May change</Label>
-          <Input
-            id="run-scope"
+          <Field
             value={scope}
-            onChange={(e) => setScope(e.target.value)}
-            placeholder="src/pricing.js, test/"
-          />
+            tidy={(v) => splitPaths(v).join(', ')}
+            onTidy={setScope}
+            problem={pathsProblem}
+          >
+            {(f) => (
+              <Input
+                {...f}
+                id="run-scope"
+                value={scope}
+                onChange={(e) => setScope(e.target.value)}
+                placeholder="src/pricing.js, test/"
+              />
+            )}
+          </Field>
+          {/* Files this AI touched lately, so that nobody has to remember their names. */}
+          {(agent?.recentFiles ?? [])
+            .filter((f) => !splitPaths(scope).includes(f))
+            .slice(0, 4)
+            .map((f) => (
+              <Button
+                key={f}
+                size="sm"
+                variant="ghost"
+                className="max-w-full"
+                aria-label={`Add ${f}`}
+                onClick={() => setScope([...splitPaths(scope), f].join(', '))}
+              >
+                <span aria-hidden>+</span> <span className="truncate">{f}</span>
+              </Button>
+            ))}
         </div>
         <div>
           <Label htmlFor="run-test">Tests</Label>
@@ -342,13 +407,15 @@ export function RequestImplementation({ task, claimPaths }: { task: Task; claimP
         {agent && agent.agent.developerId !== me.id && ' Its owner has to approve first.'}
       </p>
       <div className="flex items-center gap-2">
-        <Button
+        <ActionButton
           size="sm"
-          disabled={!agentId || !repository || !scope.trim()}
-          onClick={() => void submit()}
+          disabled={!agentId || !repository || !!pathsProblem(scope)}
+          action={submit}
+          pendingLabel="Starting…"
+          doneLabel="Started"
         >
           Start
-        </Button>
+        </ActionButton>
         {done && <span className="text-xs text-muted">{humanize(done.status)}</span>}
         {error && <span className="text-xs text-bad">{error}</span>}
       </div>
@@ -364,11 +431,16 @@ export function RequestReview({ run, task }: { run: Run; task: Task }) {
   const { me } = useIdentity();
   const dir = useDirectory();
   const res = run.result?.workspace;
-  const [reviewer, setReviewer] = useState('');
+  const [chosen, setReviewer] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [sent, setSent] = useState(false);
   if (!me || run.mode !== 'implement' || !res?.commit || !run.workspace) return null;
   const candidates = dir.agents.filter((a) => a.agent.id !== run.agent.id);
+  const own = preselect(
+    candidates.filter((a) => a.agent.developerId === me.id).map((a) => `agent:${a.agent.id}`),
+    lastUsed(me.id, 'reviewer'),
+  );
+  const reviewer = chosen ?? own.value;
   const total = res.changedFilesTotal ?? res.changedFiles.length;
   const submit = async () => {
     setError(null);
@@ -394,8 +466,10 @@ export function RequestReview({ run, task }: { run: Run; task: Task }) {
         via: 'dashboard',
       });
       setSent(true);
+      rememberLast(me.id, 'reviewer', reviewer);
     } catch (e) {
       setError((e as Error).message);
+      throw e;
     }
   };
   return (
@@ -418,9 +492,17 @@ export function RequestReview({ run, task }: { run: Run; task: Task }) {
           </option>
         ))}
       </Select>
-      <Button size="sm" variant="ghost" disabled={!reviewer} onClick={() => void submit()}>
+      <LastUsed shown={own.last && reviewer === own.value} />
+      <ActionButton
+        size="sm"
+        variant="ghost"
+        disabled={!reviewer}
+        action={submit}
+        pendingLabel="Asking…"
+        doneLabel="Asked"
+      >
         Ask for a review
-      </Button>
+      </ActionButton>
       {sent && <span className="text-xs text-muted">Asked</span>}
       {error && <span className="text-xs text-bad">{error}</span>}
     </div>
@@ -444,27 +526,26 @@ export function SendBack({ task }: { task: Task }) {
         placeholder="What is missing?"
       />
       <div className="flex items-center gap-2">
-        <Button
+        <ActionButton
           size="sm"
           variant="ghost"
           disabled={!reason.trim()}
-          onClick={async () => {
+          pendingLabel="Sending back…"
+          doneLabel="Sent back"
+          onFail={(e) => setError(e.message)}
+          action={async () => {
             setError(null);
-            try {
-              await api.updateTask(task.id, {
-                as: { kind: 'human', id: me.id },
-                state: 'in_progress',
-                note: `Rejected by ${me.displayName}: ${reason.trim()}`.slice(0, 280),
-                via: 'dashboard',
-              });
-              setReason('');
-            } catch (e) {
-              setError((e as Error).message);
-            }
+            await api.updateTask(task.id, {
+              as: { kind: 'human', id: me.id },
+              state: 'in_progress',
+              note: `Rejected by ${me.displayName}: ${reason.trim()}`.slice(0, 280),
+              via: 'dashboard',
+            });
+            setReason('');
           }}
         >
           Send back
-        </Button>
+        </ActionButton>
         {error && <span className="text-xs text-bad">{error}</span>}
       </div>
     </div>

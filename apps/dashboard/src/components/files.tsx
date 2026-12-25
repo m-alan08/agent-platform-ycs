@@ -70,10 +70,16 @@ export function useAttachments(me: string | undefined) {
       // Not being able to is no harm: the server erases what was never sent.
       if (f.sent) void api.removeFile({ kind: 'human', id: me! }, f.sent.id).catch(() => {});
     },
-    clear: () => {
+    /** Takes all of them out of the box, and returns how to put them back. */
+    take: () => {
+      const taken = files;
       count.current = 0;
       setFiles([]);
       setError(null);
+      return () => {
+        count.current += taken.length;
+        setFiles((since) => [...taken, ...since]);
+      };
     },
   };
 }
@@ -193,11 +199,16 @@ function SentFile({ file }: { file: ChatFile }) {
       }}
       className={cx(
         'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg',
-        picture ? 'block overflow-hidden rounded-2xl' : cx(card, 'hover:bg-raised'),
+        // A picture's room is there before the picture, so nothing moves when it arrives.
+        file.kind === 'image'
+          ? 'flex h-60 w-80 max-w-full items-center justify-center overflow-hidden rounded-2xl bg-raised/50'
+          : cx(card, 'hover:bg-raised'),
       )}
     >
       {picture ? (
-        <img src={picture} alt={file.name} className="max-h-60 max-w-full object-contain" />
+        <img src={picture} alt={file.name} className="max-h-full max-w-full object-contain" />
+      ) : file.kind === 'image' ? (
+        <span className="text-xs text-muted">{failed ? 'Could not download' : file.name}</span>
       ) : (
         <>
           <Thumb blob={null} />
