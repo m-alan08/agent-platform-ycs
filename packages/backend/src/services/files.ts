@@ -393,8 +393,5 @@ function abilitiesOf(ctx: Ctx, agentId: string): string[] | null {
 export const lacks = (ctx: Ctx, agentId: string, ability: string) =>
   abilitiesOf(ctx, agentId)?.includes(ability) === false;
 
-/** (1.17.0) It answers in chats and does nothing else, as its worker said. */
-export const onlyChats = (ctx: Ctx, agentId: string) => has(ctx, agentId, 'only_chats');
-
 export const has = (ctx: Ctx, agentId: string, ability: string) =>
   !!abilitiesOf(ctx, agentId)?.includes(ability);

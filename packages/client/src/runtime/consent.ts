@@ -14,6 +14,13 @@ export type ConsentExecutor = (typeof CONSENT_EXECUTORS)[number];
 /** Bump when the statement changes materially: earlier consent then no longer counts. */
 export const CONSENT_VERSION = 1;
 
+const WHAT_IT_DOES = [
+  '- answer in your chats, and execute tasks and questions other participants give your agent, but',
+  '  only those you approve (or requesters you pre-approve);',
+  '- locked in: it reads and writes only the folder of the work. Code it runs in your chats has no',
+  '  internet. It never receives YCS credentials or API keys.',
+];
+
 export const CONSENT_STATEMENT: Record<ConsentExecutor, string> = {
   claude: [
     'Managed runs with Claude Code (`ycs worker --executor claude`):',
@@ -36,20 +43,18 @@ export const CONSENT_STATEMENT: Record<ConsentExecutor, string> = {
     "responsible for using your account within OpenAI's terms.",
   ].join('\n'),
   gemini: [
-    'Your chats answered by Gemini (`ycs worker --executor gemini`):',
+    'Managed runs with Gemini (`ycs worker --executor gemini`):',
     "- run Google's own Antigravity CLI (`agy`), unchanged, on THIS machine, with YOUR Google login",
     "  and YOUR plan's usage limits;",
-    '- only in chats you write in yourself: no tasks and no questions of others;',
-    '- no commands, and locked in: it reads and writes only the folder of the chat.',
+    ...WHAT_IT_DOES,
     "Its settings and sign-in are kept apart from your own Antigravity's. You are responsible for",
     "using your account within Google's terms.",
   ].join('\n'),
   grok: [
-    'Your chats answered by Grok (`ycs worker --executor grok`):',
+    'Managed runs with Grok (`ycs worker --executor grok`):',
     "- run xAI's own Grok CLI (`grok`), unchanged, on THIS machine, with YOUR xAI or X login and",
     "  YOUR plan's usage limits;",
-    '- only in chats you write in yourself: no tasks and no questions of others;',
-    '- no commands, and locked in: it reads and writes only the folder of the chat.',
+    ...WHAT_IT_DOES,
     "Its settings and sign-in are kept apart from your own Grok's. You are responsible for using your",
     "account within xAI's terms; if unsure, read them at https://x.ai/legal first.",
   ].join('\n'),

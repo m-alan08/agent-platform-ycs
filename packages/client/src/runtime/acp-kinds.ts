@@ -7,6 +7,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { type UsageReading, usageFromGemini, usageFromGrok } from './usage';
 
 export type AcpApp = 'gemini' | 'grok';
 
@@ -24,6 +25,9 @@ export interface AcpKind {
   settings: (home: string) => Record<string, string>;
   /** How to say that a saved sign-in is to be used. Null: there is none. Undefined: not needed. */
   auth: (initialized: Record<string, unknown>) => string | null | undefined;
+  /** How it says what is used of the plan, without asking a model: a message, or a call of its own. */
+  usage: { say: string } | { call: string };
+  readUsage: (answer: unknown) => UsageReading | null;
 }
 
 const obj = (v: unknown) => (v && typeof v === 'object' ? (v as Record<string, unknown>) : {});
@@ -35,15 +39,21 @@ export const ACP_KINDS: Record<AcpApp, AcpKind> = {
     bin: 'agy',
     install: 'https://antigravity.google/cli/install.sh',
     args: (home) => ['acp', '--gemini-dir', home, '--disable-telemetry'],
-    env: () => ({ AGY_CLI_DISABLE_AUTO_UPDATE: '1' }),
-    login: (home) => ({ args: ['acp', '--login', '--gemini-dir', home], env: {} }),
+    // Its sign-in in a file of that folder: a Mac's keychain is closed to it in the lock.
+    env: () => ({ AGY_CLI_DISABLE_AUTO_UPDATE: '1', AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' }),
+    login: (home) => ({
+      args: ['acp', '--login', '--gemini-dir', home],
+      env: { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' },
+    }),
     // A tool that a rule denies fails and the answer goes on. A "no" to its question ends the answer.
     settings: (home) => ({
       [join(home, 'antigravity-cli', 'settings.json')]: JSON.stringify({
-        permissions: { deny: ['command(*)', 'mcp(*)'] },
+        permissions: { deny: ['command(*)'] },
       }),
     }),
     auth: () => undefined,
+    usage: { say: '/usage' },
+    readUsage: usageFromGemini,
   },
   grok: {
     app: 'grok',
@@ -76,6 +86,8 @@ export const ACP_KINDS: Record<AcpApp, AcpKind> = {
     }),
     auth: (initialized) =>
       obj(initialized._meta).defaultAuthMethodId === 'cached_token' ? 'cached_token' : null,
+    usage: { call: '_x.ai/billing' },
+    readUsage: usageFromGrok,
   },
 };
 

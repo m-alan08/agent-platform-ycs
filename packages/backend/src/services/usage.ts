@@ -35,7 +35,6 @@ import {
   visibleDeveloperIds,
 } from '@ycs/storage';
 import { CONNECTION_RANK, getAgent, listSessions } from './agents';
-import { onlyChats } from './files';
 import { objectiveTaskOf } from './objectives';
 import { handoffBody, insertHandoff } from './reviews';
 import { presence } from './presence';
@@ -383,7 +382,6 @@ function findReceiver(
       // Work of a real agent never goes to a test or demo one.
       if (agent.origin !== from.origin) return [];
       if (managed && !agent.capabilities.includes(MANAGED_RUNS)) return [];
-      if (!managed && onlyChats(ctx, agent.id)) return [];
       if (currentUsage(ctx, agent.id)?.state === 'limited') return [];
       if (managed && (isOut(ctx, agent.id) || triedInVain(ctx, taskId, agent.id))) return [];
       if (p && !hasCredential(ctx, agent.id, projectId)) return [];

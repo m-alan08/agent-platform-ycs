@@ -157,3 +157,43 @@ export function usageFromCodexLimits(result: unknown): UsageReading | null {
  */
 export const readCodexUsage = (bin: string, o: AskOptions): Promise<UsageReading | null> =>
   askCodex(bin, o, { method: 'account/rateLimits/read' }, usageFromCodexLimits);
+
+/**
+ * What `/usage` says in Google's program: a list of model families, each with what is LEFT of its
+ * windows, in UTC. Its own models count, which is what a chat uses unless the person picks another.
+ */
+export function usageFromGemini(text: unknown): UsageReading | null {
+  if (typeof text !== 'string') return null;
+  const families = text.split(/^#+ *Quota\b.*$/m)[1]?.split(/^- +/m) ?? [];
+  const own =
+    families.find((f) => /^\W*gemini/i.test(f)) ?? families.find((f) => /%/.test(f)) ?? '';
+  const row = /^\s+- +([^:\n]+): +([\d.]+)% *(?:\(resets ([\d-]+) ([\d:]+) UTC\))?/gm;
+  return reading(
+    [...own.matchAll(row)].map(([, name, left, day, time]) =>
+      windowOf(
+        /\b5[ -]?h/i.test(name!) ? 'five_hour' : /week/i.test(name!) ? 'week' : 'other',
+        100 - Number(left),
+        day && `${day}T${time}Z`,
+      ),
+    ),
+  );
+}
+
+/** What Grok's program answers to `x.ai/billing`. A field that is zero is left out there. */
+export function usageFromGrok(result: unknown): UsageReading | null {
+  const obj = (v: unknown) => (v && typeof v === 'object' ? (v as Record<string, unknown>) : {});
+  const c = obj(obj(result).config);
+  const period = obj(c.currentPeriod);
+  if (!period.end && !c.billingPeriodEnd) return null;
+  const [used, limit] = [obj(c.used).val ?? 0, obj(c.monthlyLimit).val];
+  const percent =
+    c.creditUsagePercent ??
+    (typeof used === 'number' && typeof limit === 'number' && limit > 0 ? (used / limit) * 100 : 0);
+  return reading([
+    windowOf(
+      /WEEKLY/.test(String(period.type)) ? 'week' : 'other',
+      percent,
+      period.end ?? c.billingPeriodEnd,
+    ),
+  ]);
+}

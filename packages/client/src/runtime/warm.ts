@@ -19,7 +19,8 @@ export class LineProgram {
   gone = false;
   private child: ChildProcess;
   private tree: { stop: () => void };
-  private closed: Promise<void>;
+  /** Settled once it is gone. */
+  readonly closed: Promise<void>;
   private onLine: ((m: Message) => void) | undefined;
   private onGone: (() => void) | undefined;
 

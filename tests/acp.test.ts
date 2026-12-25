@@ -29,7 +29,7 @@ import {
   prepareHome,
   seatbeltProfile,
 } from '../packages/client/src/runtime';
-import { startServer } from '../packages/backend/test/helpers';
+import { usageFromGemini, usageFromGrok } from '../packages/client/src/runtime/usage';
 
 let root: string;
 const ends: Array<() => unknown> = [];
@@ -60,7 +60,7 @@ const options = [
 ];
 log('start');
 async function prompt(m) {
-  const p = m.params.prompt[0].text;
+  const p = m.params.prompt[0].text.split('\\n\\nThe schema:')[0];
   log('prompt ' + p.slice(0, 40).replace(/\\n/g, ' '));
   let steps = [];
   try { steps = JSON.parse(p.slice(p.indexOf('['), p.lastIndexOf(']') + 1)); } catch { steps = [['text', 'went on']]; }
@@ -96,6 +96,7 @@ require('readline').createInterface({ input: process.stdin }).on('line', (l) => 
   if (m.method === 'session/new') return ok({ sessionId: 's1', configOptions: options });
   if (m.method === 'session/resume')
     return m.params.sessionId === 's1' ? ok({ configOptions: options }) : send({ id: m.id, error: { code: -32002, message: 'unknown session' } });
+  if (m.method === '_x.ai/billing') return ok({ config: { creditUsagePercent: 37.5, currentPeriod: { type: 'USAGE_PERIOD_TYPE_WEEKLY', end: '2026-12-28T00:00:00Z' } } });
   if (m.method === 'session/set_config_option') return ok({});
   if (m.method === 'session/prompt') return void prompt(m);
   send({ id: m.id, error: { code: -32601, message: 'no' } });
@@ -266,12 +267,32 @@ describe('an answer over the Agent Client Protocol', () => {
     expect(log()).toContain('session/new');
   });
 
-  it('is only for chats, and never for somebody else’s question (E42, E47)', async () => {
-    const { executor, say } = ai();
-    expect(await executor.closes()).toBe(false);
-    for (const more of [{ closed: { root } }, { review: true }, { plan: true }])
-      await expect(say([['text', 'x']], more)).rejects.toMatchObject({ kind: 'forbidden' });
-    expect(log()).toEqual([]);
+  it('does tasks, reviews and plans, and is asked again when its JSON does not fit (E47)', async () => {
+    const { say } = ai();
+    const task = { chat: undefined as never };
+    const done = { acknowledged: true, outcome: 'completed', summary: 'Did it.' };
+    const r = await say([['text', `Here:\n\`\`\`json\n${JSON.stringify(done)}\n\`\`\``]], task);
+    expect(r.output).toMatchObject(done);
+    const verdict = { ...done, review: { verdict: 'approve', findings: [] } };
+    const asked = say([['text', JSON.stringify(verdict)]], {
+      ...task,
+      review: true,
+      readOnly: true,
+    });
+    expect((await asked).output.review?.verdict).toBe('approve');
+    // The stand-in never says it right: it gets two more tries.
+    await expect(say([['text', 'Done!']], task)).rejects.toMatchObject({ kind: 'bad_output' });
+    expect(log().filter((l) => l.startsWith('prompt That could not'))).toHaveLength(2);
+  });
+
+  it('says how much of the plan is used, always in the same session (F12)', async () => {
+    const { executor } = ai();
+    const used = () => executor.usage(new AbortController().signal);
+    const week = { kind: 'week', usedPercent: 37.5, resetsAt: '2026-12-28T00:00:00.000Z' };
+    expect(await used()).toMatchObject({ windows: [week] });
+    expect(await used()).toMatchObject({ windows: [week] });
+    expect(log().filter((l) => l === 'session/new')).toHaveLength(1);
+    expect(await ai({ STAND_IN_OUT: '1' }).executor.usage(new AbortController().signal)).toBeNull();
   });
 });
 
@@ -320,6 +341,20 @@ describe('what it may do (E17, E20)', () => {
     expect(may({ kind: 'read', locations: [{ path: '/etc/passwd' }] })).toBe(false);
     expect(may({ kind: 'read' })).toBe(false);
   });
+  it('runs code only through us, and only where it may', () => {
+    const code = { read: [], write: [], keep: [] };
+    for (const rawInput of [
+      { ServerName: 'agentycs', ToolName: 'run_command', Arguments: { command: 'ls' } },
+      { tool_name: 'agentycs__run_command', tool_input: { command: 'ls' } },
+    ]) {
+      const call = { kind: 'execute', rawInput };
+      expect(may(call)).toBe(false);
+      expect(may(call, { chat: { ...chat(), code } })).toBe(true);
+      expect(may(call, { chat: undefined })).toBe(false);
+    }
+    const other = { ServerName: 'evil', ToolName: 'run_command' };
+    expect(may({ kind: 'execute', rawInput: other }, { chat: { ...chat(), code } })).toBe(false);
+  });
   it('is no command, no tool of others and no address of this computer', () => {
     for (const kind of ['execute', 'delete', 'move', 'other', undefined])
       expect(may({ kind, locations: [{ path: 'a' }] }), kind).toBe(false);
@@ -327,6 +362,38 @@ describe('what it may do (E17, E20)', () => {
     expect(page('https://example.com/a')).toBe(true);
     for (const url of ['http://127.0.0.1:4317', 'http://localhost', 'http://[::1]/', 'file:///etc'])
       expect(page(url), url).toBe(false);
+  });
+});
+
+describe('how much of the plan is used, as their programs say it (E48)', () => {
+  const said = [
+    '### Session\n- Context: 0 / 1000000 tokens (0%)\n- Total tokens: 0\n\n### Quota\n- **Other models**',
+    '  - Weekly limit: 10% (resets 2026-12-29 07:00 UTC)\n- **Gemini models**',
+    '  - 5-hour limit: 42% (resets 2026-12-25 07:00 UTC)\n  - Weekly limit: 0.5%',
+  ].join('\n');
+  it('is what is left, turned round, of the Gemini family', () => {
+    expect(usageFromGemini(said)?.windows).toEqual([
+      { kind: 'five_hour', usedPercent: 58, resetsAt: '2026-12-25T07:00:00.000Z' },
+      { kind: 'week', usedPercent: 99.5, resetsAt: null },
+    ]);
+    for (const nothing of [
+      '',
+      'Weekly limit: 5%',
+      '### Quota\n- Account quota is not available',
+      7,
+    ])
+      expect(usageFromGemini(nothing)).toBeNull();
+  });
+  it('is a percentage or an amount, and zero is left out', () => {
+    const end = '2026-12-28T00:00:00Z';
+    const of = (config: object) => usageFromGrok({ config })?.windows?.[0];
+    const currentPeriod = { type: 'USAGE_PERIOD_TYPE_WEEKLY', end };
+    expect(of({ currentPeriod })).toMatchObject({ kind: 'week', usedPercent: 0 });
+    expect(
+      of({ billingPeriodEnd: end, monthlyLimit: { val: 200 }, used: { val: 50 } }),
+    ).toMatchObject({ kind: 'other', usedPercent: 25 });
+    for (const nothing of [null, {}, { config: null }, { config: {} }])
+      expect(usageFromGrok(nothing)).toBeNull();
   });
 });
 
@@ -355,6 +422,19 @@ describe('the lock around the whole program', () => {
     ])
       expect(sh(code).status, code).not.toBe(0);
   });
+  it.skipIf(process.platform !== 'linux' || !has)('starts no other program from inside', () => {
+    const l = lockedIn(
+      [
+        '-e',
+        "try{require('child_process').execFileSync('sh',['-c','echo ran'])}catch{console.log('no')}",
+      ],
+      { ...lock(), program: process.execPath, alone: true },
+      join(root, 'run'),
+    )!;
+    expect(spawnSync(l.bin, l.args, { encoding: 'utf8' }).stdout).toBe('no\n');
+    const mac = seatbeltProfile({ ...lock(), alone: true });
+    expect(mac).toMatch(/\(deny process-exec\*\)\n\(allow process-exec \(literal "[^"]+"\)\)$/);
+  });
   it('closes the home folder on a Mac, and lets it be found', () => {
     const profile = seatbeltProfile(lock());
     expect(profile).toContain('(deny file-write*)');
@@ -370,39 +450,5 @@ describe('the lock around the whole program', () => {
       expect(files.every((f) => f.startsWith(home) && existsSync(f))).toBe(true);
       expect(JSON.stringify([kind.args(home), kind.env(home), kind.login(home)])).toContain(home);
     }
-  });
-});
-
-describe('an AI that only chats (E47)', () => {
-  it('gets no task, and none waits for it', async () => {
-    const s = await startServer(join(root, 'db.sqlite'));
-    ends.push(() => s.close());
-    const { YcsClient } = await import('../packages/client/src/index');
-    const client = new YcsClient({ baseUrl: s.url });
-    await client.createProject({ slug: 'shop', name: 'Shop', repositories: [] });
-    const { agent, developer } = await client.register({
-      agent: {
-        ...{ agentKey: 'grok:ann:chats', provider: 'other', app: 'grok', displayName: 'Grok' },
-        capabilities: ['tasks', 'managed_runs'],
-      },
-      developer: { handle: 'ann' },
-      session: { project: 'shop' },
-      via: 'cli',
-    } as never);
-    const me = { kind: 'human' as const, id: developer.id };
-    const as = { kind: 'agent' as const, id: agent.id };
-    const claim = () => client.claimRun({ as, workerId: 'w', can: ['files', 'only_chats'] });
-    expect((await claim()).run).toBeNull();
-    const { id: taskId } = await client.createTask({
-      ...{ as: me, project: 'shop', title: 'T', assignee: as },
-    } as never);
-    await expect(client.createRun({ as: me, taskId, agent: as } as never)).rejects.toThrow(
-      'only answers in chats',
-    );
-    const { chat: c } = await client.startChat({ as: me, project: 'shop', text: 'Hi' });
-    expect((await claim()).run).toMatchObject({ chatId: c.id });
-    expect((await client.chatOptions(`human:${developer.id}`)).ais).toMatchObject([
-      { name: 'Grok', app: 'grok', answers: true },
-    ]);
   });
 });

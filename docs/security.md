@@ -141,7 +141,8 @@ outside explicitly created projects.
 - **Gemini and Grok (1.17.0):** their own limits are not enough, as they read files without asking. So the
   operating system locks in the whole program: of the home folder, the temporary folder and other chats it
   sees only this chat's folders and its own settings. It keeps the internet, because its model is there, and
-  therefore runs no commands. Changes to an AI app's settings, to `.git` and outside the folder are refused,
+  therefore starts no other program, also none that a file of a project names. Code runs in a second lock,
+  started by the worker, without any connection. Changes to an AI app's settings, to `.git` and outside the folder are refused,
   as are pages on this computer. They answer no teammate's questions.
 - **Preview (1.15.0):** a web page that an AI made runs in a frame of its own, without an origin: it cannot
   read the sign-in or the dashboard, load anything, send anything, or go to another address. An SVG is

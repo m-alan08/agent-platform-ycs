@@ -3,7 +3,7 @@
  * See docs/runtime.md. SQLite serialises writers, so a claim inside one transaction is atomic.
  */
 import { canWake } from '../computers/known';
-import { hasFiles, keepAbilities, onlyChats } from './files';
+import { hasFiles, keepAbilities } from './files';
 import { takeMemories } from './person-memory';
 import { workspaceEvidenceProblem } from './evidence';
 import {
@@ -400,8 +400,6 @@ export function createRun(
       }
     }
     const mode = req.mode ?? 'task';
-    if (!chat && onlyChats(ctx, agent.id))
-      throw invalid(`${agent.displayName} only answers in chats; give this to another AI`);
     if (mode === 'review') {
       // A review reads committed code; the task may already be completed (it is not yet verified).
       if (['verified', 'cancelled'].includes(task.state)) throw invalid(`task is ${task.state}`);
@@ -539,7 +537,7 @@ export function requestRunForDelegation(ctx: Ctx, m: Message): Run | null {
   if (m.kind !== 'delegation' || !m.taskId || m.to?.kind !== 'agent' || m.from.kind === 'system')
     return null;
   const agent = doc<Agent>(ctx.db.get('SELECT doc FROM agents WHERE id = ?', m.to.id));
-  if (!agent?.capabilities.includes(MANAGED_RUNS) || onlyChats(ctx, agent.id)) return null;
+  if (!agent?.capabilities.includes(MANAGED_RUNS)) return null;
   const task = getTaskRecord(ctx, m.taskId);
   if (!task.assignee || !sameActor(task.assignee, m.to)) return null;
   if (['completed', 'verified', 'cancelled'].includes(task.state)) return null;
@@ -570,11 +568,7 @@ export function requestRunForDelegation(ctx: Ctx, m: Message): Run | null {
  * out: nobody reads a managed agent's inbox. Same rules as a delegation.
  */
 export function requestRunForHandoff(ctx: Ctx, h: Handoff): Run | null {
-  if (
-    h.to?.kind !== 'agent' ||
-    !agentRecord(ctx, h.to.id).capabilities.includes(MANAGED_RUNS) ||
-    onlyChats(ctx, h.to.id)
-  )
+  if (h.to?.kind !== 'agent' || !agentRecord(ctx, h.to.id).capabilities.includes(MANAGED_RUNS))
     return null;
   return createRun(ctx, {
     as: h.from,
@@ -620,7 +614,7 @@ export function requestRunForReview(ctx: Ctx, review: ReviewRequest): Run | null
     return null;
   if (review.requestedBy.kind === 'system') return null;
   const agent = doc<Agent>(ctx.db.get('SELECT doc FROM agents WHERE id = ?', review.reviewer.id));
-  if (!agent?.capabilities.includes(MANAGED_RUNS) || onlyChats(ctx, agent.id)) return null;
+  if (!agent?.capabilities.includes(MANAGED_RUNS)) return null;
   const repo = doc<{ name: string }>(
     ctx.db.get('SELECT doc FROM repositories WHERE id = ?', review.repositoryId),
   );
@@ -864,7 +858,6 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
       }
       // (1.17.0) A stopped answer of the same chat is still saving what it has: that comes first.
       if (r.chatId && otherAtWork(ctx, r)) continue;
-      if (!r.chatId && req.can?.includes('only_chats')) continue;
       // An older worker would answer a teammate's question with all the rights of its person.
       if (r.question && !req.can?.includes('questions')) continue;
       // (1.15.0) An older worker would answer as if there were no files.
