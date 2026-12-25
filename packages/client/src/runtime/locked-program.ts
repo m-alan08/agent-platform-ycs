@@ -6,7 +6,7 @@
  */
 import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, resolve, sep } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 
 export interface ProgramLock {
   program: string;
@@ -20,6 +20,11 @@ export interface ProgramLock {
   hide: string[];
   /** No connection of any kind. */
   offline?: boolean;
+  /**
+   * No connection but to these ports of this computer (only-hosts.ts). Linux closes the network as a
+   * whole, so there `doors` has a socket to each, and `program` must be a Node: it starts the bridge.
+   */
+  only?: { ports: number[]; doors: string };
   /**
    * It starts no other program: one that a file of the project or of a chat names would have its
    * internet. A Mac refuses it outright; elsewhere the shells and tools are not there.
@@ -42,6 +47,28 @@ const there = (list: string[]) => [...new Set(list.map(realPath))].filter((p) =>
 /** The outer folder first: what comes later counts, so the inner one wins. */
 const outerFirst = (list: string[]) => [...list].sort((a, b) => a.length - b.length);
 
+/** Runs inside the lock: the ports are there again, and lead to the sockets beside this file. */
+export const BRIDGE = `
+const net = require('node:net');
+const [ports, bin, ...args] = process.argv.slice(2);
+const open = (port) => new Promise((ok, no) => {
+  net.createServer((c) => {
+    const s = net.connect(require('node:path').join(__dirname, port + '.sock'));
+    for (const [a, b] of [[c, s], [s, c]]) {
+      a.on('error', () => b.destroy());
+      a.on('close', () => a.readableEnded || b.destroy());
+      a.pipe(b);
+    }
+  }).once('error', no).listen(Number(port), '127.0.0.1', ok);
+});
+Promise.all(ports.split(',').map(open)).then(() => {
+  const child = require('node:child_process').spawn(bin, args, { stdio: 'inherit' });
+  child.once('error', (e) => { console.error(e.message); process.exit(1); });
+  child.once('exit', (code) => process.exit(code ?? 1));
+  for (const s of ['SIGTERM', 'SIGINT']) process.on(s, () => child.kill(s));
+}, (e) => { console.error(e.message); process.exit(1); });
+`;
+
 const TMP = ['/tmp', '/var/tmp'];
 const TOOLS = ['/bin', '/sbin', '/usr/bin', '/usr/sbin', '/usr/local', '/opt', '/snap'];
 
@@ -49,16 +76,14 @@ export function bwrapArgs(l: ProgramLock, cwd: string): string[] {
   return [
     ...['--ro-bind', '/', '/', '--dev', '/dev', '--unshare-pid', '--proc', '/proc'],
     ...['--die-with-parent', '--new-session'],
-    ...(l.offline ? ['--unshare-net', '--unshare-ipc'] : []),
+    ...(l.offline || l.only ? ['--unshare-net', '--unshare-ipc'] : []),
     ...outerFirst(there([homedir(), ...TMP, ...(l.alone ? TOOLS : []), ...l.hide])).flatMap((p) => [
       '--tmpfs',
       p,
     ]),
-    ...outerFirst(there([l.program, ...(l.parts ?? []), ...l.read])).flatMap((p) => [
-      '--ro-bind',
-      p,
-      p,
-    ]),
+    ...outerFirst(
+      there([l.program, ...(l.parts ?? []), ...l.read, ...(l.only ? [l.only.doors] : [])]),
+    ).flatMap((p) => ['--ro-bind', p, p]),
     ...outerFirst(there(l.write)).flatMap((p) => ['--bind', p, p]),
     ...outerFirst(there(l.keep)).flatMap((p) => ['--ro-bind', p, p]),
     ...['--chdir', realPath(cwd), '--'],
@@ -81,7 +106,8 @@ export function seatbeltProfile(l: ProgramLock): string {
     ...rule('allow file-read*', there([l.program, ...(l.parts ?? []), ...l.read, ...l.write])),
     ...rule('allow file-write*', [...there(l.write), '/dev']),
     ...rule('deny file-write*', there(l.keep)),
-    ...(l.offline ? ['(deny network*)'] : []),
+    ...(l.offline || l.only ? ['(deny network*)'] : []),
+    ...(l.only?.ports ?? []).map((p) => `(allow network-outbound (remote ip "localhost:${p}"))`),
     ...(l.alone
       ? [
           '(deny process-exec*)',
@@ -104,7 +130,12 @@ export function lockedIn(
       bin: '/usr/bin/sandbox-exec',
       args: ['-p', seatbeltProfile(l), realPath(l.program), ...args],
     };
-  if (platform === 'linux')
-    return { bin: 'bwrap', args: [...bwrapArgs(l, cwd), realPath(l.program), ...args] };
+  if (platform === 'linux') {
+    const program = realPath(l.program);
+    const by = l.only
+      ? [program, join(realPath(l.only.doors), 'bridge.cjs'), l.only.ports.join(',')]
+      : [];
+    return { bin: 'bwrap', args: [...bwrapArgs(l, cwd), ...by, program, ...args] };
+  }
   return null;
 }

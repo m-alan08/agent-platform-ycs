@@ -90,7 +90,8 @@ Stated plainly so nobody mistakes intent for capability.
 - Attached files that were not sent are not kept when a session ends; the text is.
 - Usage of an AI that is only connected (the ChatGPT app and others over MCP) is known only if it reports it.
 - Cursor does not say how much of the plan is used: a chat with it moves on when it refuses, not shortly before.
-- Cursor answers no teammate's questions ([runtime.md](runtime.md) says why).
+- Cursor reaches nothing but its maker's hosts and the pages allowed in a chat. Which hosts it needs with a real
+  account comes from its maker's documentation (`*.cursor.sh`), not from trying.
 - Gemini, Grok and Cursor were not yet tried with a real account, and Cursor not on a Mac. Cursor's terms may
   not allow it ([provider-compliance.md](provider-compliance.md)).
 - GitHub Enterprise Server, GitLab and Bitbucket are not supported.

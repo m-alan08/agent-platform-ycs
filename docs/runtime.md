@@ -139,10 +139,17 @@ between them in `runtime/acp-kinds.ts`).
 - In the lock its `node` is started directly, as its script needs a shell. It may start the programs in its own
   folder (it searches files with one) and no others. So the `npx typescript-language-server` that it wants for
   TypeScript, from the internet or the repository, does not start.
-- **It answers no teammate's questions.** Its sign-in would be safe: with a rule for its folder it could not read
-  the file, also not by way of a link, `..` or `/proc`. But its maker's server can make the program load any
-  address, one on this computer too. It does not ask, `WebFetch(*)` as a denied rule does not stop it, and it says
-  nothing of it here. So "no web" cannot be promised, and what it loads could reach the teammate.
+- Its maker's server can make the program load any address, one on this computer too. It does not ask, no rule
+  of its own stops that, and it says nothing of it here. So the lock leaves it no network but one proxy of the
+  worker (`runtime/only-hosts.ts`), and in chats with code our code tool. The proxy lets through `cursor.sh` and
+  what is below it, in chats also the pages allowed there, and never an address of this computer or its network.
+  It goes on through `HTTPS_PROXY` where the person has one. Cursor sends its model traffic through it, but not
+  such a forced load, which therefore always fails, also for a page that a chat may open.
+- On Linux the lock has no network at all, and a small script of ours, run by Cursor's own `node`, leads two
+  ports in it to sockets of the worker. On a Mac Seatbelt allows just these ports. **That was not tried on a Mac.**
+- It answers a teammate's question with a home that is thrown away and a copy of the sign-in. It looks at files
+  without asking, so the lock and rules limit what it sees: not the sign-in, also not by way of a link, `..` or
+  `/proc`. When it renews its copy, that goes back to the real place.
 - Its errors come as text of the answer (`Error: …`, `Upgrade your plan to continue`), and count as errors.
 - Updates are off (`channel: static`). It has no switch for telemetry that we could find.
 - It has no way to tell how much of the plan is used, but for `/usage` in its own window.

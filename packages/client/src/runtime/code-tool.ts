@@ -127,6 +127,7 @@ export class CodeTool {
     const caller: Caller = { place, key: Buffer.from(`Bearer ${key}`) };
     this.callers.add(caller);
     return {
+      port,
       mcp: {
         type: 'http',
         name: CODE_SERVER,
