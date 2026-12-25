@@ -6,3 +6,6 @@
 .ycs
 data
 master-plans
+**/release
+**/.cache
+apps/desktop/dist
