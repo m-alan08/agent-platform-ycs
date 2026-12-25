@@ -61,13 +61,15 @@ const lookAt = (call: Json, raw: Json, workdir: string): string | null =>
           : null;
 
 /**
- * Only something inside. A place that is not there is a no: the program may read "~" or the like in
- * a way of its own.
+ * Only something inside. A file that is not there may be looked for by a plain name; anything else
+ * the program may read in a way of its own, as "~" or a variable.
  */
 function mayLook(place: string, workdir: string, dirs: string[]): boolean {
   if (!place || place.startsWith('~')) return false;
   const full = realPath(resolve(workdir, place));
-  return existsSync(full) && dirs.some((d) => within(realPath(d), full));
+  return (
+    (existsSync(full) || /^[\w./ -]+$/.test(place)) && dirs.some((d) => within(realPath(d), full))
+  );
 }
 
 /** What a chat's answer may do. Everything that is not clearly allowed is not. */

@@ -183,7 +183,8 @@ describe('a teammate’s question', () => {
     expect(may({ variant: 'ListDir', target_directory: '.' }, 'other')).toBe(true);
     for (const p of ['link/auth.json', '../run_1-home', '/etc/passwd', '/proc/self/environ', '~'])
       expect(file(p), p).toBe(false);
-    expect(file('not-there')).toBe(false);
+    expect(file('not-there')).toBe(true);
+    for (const p of ['$HOME/x', '~/x', '*', '../not-there']) expect(file(p), p).toBe(false);
     expect(may({ variant: 'Grep', pattern: 'x', path: 'link' }, 'search')).toBe(false);
     expect(may({ variant: 'Grep', pattern: 'x', path: ['/etc'] }, 'search')).toBe(false);
     expect(may({ path: join(work, 'a') })).toBe(false);
