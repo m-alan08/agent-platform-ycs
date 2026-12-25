@@ -148,8 +148,11 @@ outside explicitly created projects.
   worker before each look at a file. Gemini gets a copy of its sign-in instead. Its search cannot be
   switched off; a query goes to Google, which has the question anyway. Cursor writes without asking: its own
   rules and the lock refuse the same. Its sign-in is a file that the program itself, but not its AI, can
-  read. Its maker's server can also make it load an address without a question, one on this computer
-  included, in tasks and reviews too. Therefore it answers no teammate's questions.
+  read. Its maker's server can also make it load an address without a question. So it has no network of its
+  own, only a proxy of the worker that lets through its maker's hosts and, in chats, the pages allowed
+  there. That one looks up each name itself and refuses this computer and its network. Behind a company's
+  proxy that alone knows the names, it is left to that proxy where a name leads. For a teammate's question
+  Cursor gets a copy of its sign-in in a home that is thrown away.
 - **Preview (1.15.0):** a web page that an AI made runs in a frame of its own, without an origin: it cannot
   read the sign-in or the dashboard, load anything, send anything, or go to another address. An SVG is
   shown as a picture. Word, Excel and PowerPoint files are only downloaded.

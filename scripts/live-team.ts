@@ -36,9 +36,7 @@ const KINDS = {
 const wanted = (process.argv[2] ?? 'claude,gemini,grok').split(',') as ConsentExecutor[];
 const ais = wanted.filter((a) => hasConsent(a));
 for (const a of wanted) if (!ais.includes(a)) console.log(`     without ${a}: ycs add ${a}`);
-// Cursor answers no questions of teammates.
-const answering = ais.filter((a) => a !== 'cursor');
-if (!answering.length) process.exit(1);
+if (!ais.length) process.exit(1);
 
 const work = mkdtempSync(join(tmpdir(), 'ycs-live-'));
 const s = await startServer(join(work, 'team.sqlite'), undefined, {
@@ -167,7 +165,7 @@ const answered = (x: Person, id: string, n: number) =>
 const mine: Array<{ id: string; name: string }> = [];
 for (const ai of ais) mine.push(await bot(ann, ai));
 // Another one than the first, where there is one.
-const his = await bot(bob, answering.find((a) => a !== ais[0]) ?? answering[0]!);
+const his = await bot(bob, ais[1] ?? ais[0]!);
 const place = { project: 'shop', repository: 'shop-web' };
 
 for (const ai of mine)

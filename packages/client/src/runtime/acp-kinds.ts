@@ -15,6 +15,7 @@ import {
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { AGENT_CONFIG } from './agent-config';
+import { within } from './locked-program';
 import { type UsageReading, usageFromGemini, usageFromGrok } from './usage';
 
 export type AcpApp = 'gemini' | 'grok' | 'cursor';
@@ -34,6 +35,13 @@ export interface AcpKind {
    * its maker, who has the whole question anyway: its search, its list of steps.
    */
   unasked?: string[];
+  /** The same for one that never asks before it looks at files: whether that is all it did. */
+  looks?: (began: unknown) => boolean;
+  /**
+   * Its maker's, with all below them: the only ones it reaches, but for the pages of a chat. For one
+   * that can be made to load any address.
+   */
+  hosts?: string[];
   /** Signing in, in a browser or with a code. Never started by itself. */
   login: (home: string) => { args: string[]; env: Record<string, string> };
   /** Files that it cannot change while it runs. */
@@ -74,6 +82,8 @@ interface Closed {
   /** Of its real home: what it may renew there, and what it gets a copy of. */
   shares?: string[];
   copies?: string[];
+  /** A copy that it renewed goes back: the earlier one may be good for nothing then. */
+  renews?: boolean;
   args: string[];
   env: Record<string, string>;
   settings: AcpKind['settings'];
@@ -102,6 +112,32 @@ const cursorEnv = (home: string) => ({
   AGENT_CLI_CREDENTIAL_STORE: 'file',
   // As its script does. It starts faster with it.
   NODE_COMPILE_CACHE: join(home, '.cache', 'cursor-compile-cache'),
+});
+const SYSTEM = ['etc', 'proc', 'sys', 'usr', 'var', 'run', 'opt', 'private', 'Library']
+  .concat('System', 'Applications')
+  .map((d) => `/${d}`);
+const cursorConfig = (home: string, more: string[] = []) => ({
+  // It writes files and reads any without asking, so what it may not is said here, and the rest
+  // by the lock. "static" is its own word for no updates.
+  [join(home, '.cursor', 'cli-config.json')]: JSON.stringify({
+    version: 1,
+    editor: { vimMode: false },
+    channel: 'static',
+    approvalMode: 'allowlist',
+    permissions: {
+      allow: [],
+      deny: [
+        'Shell(*)',
+        ...['Read', 'Write'].map((what) => `${what}(${home}/**)`),
+        ...['.git', ...AGENT_CONFIG.dirs].map((d) => `Write(**/${d}/**)`),
+        // Its rules tell large from small letters, a Mac's disk does not.
+        ...AGENT_CONFIG.files.flatMap((f) =>
+          [...new Set([f, f.toLowerCase()])].map((name) => `Write(**/${name})`),
+        ),
+        ...more,
+      ],
+    },
+  }),
 });
 /** Always a piece of its own, also after half an answer. */
 const CURSOR_ERROR =
@@ -233,28 +269,7 @@ export const ACP_KINDS: Record<AcpApp, AcpKind> = {
     args: () => ['--trust', 'acp'],
     env: cursorEnv,
     login: (home) => ({ args: ['login'], env: cursorEnv(home) }),
-    changing: (home) => ({
-      // It writes files and reads any without asking, so what it may not is said here, and the rest
-      // by the lock. "static" is its own word for no updates.
-      [join(home, '.cursor', 'cli-config.json')]: JSON.stringify({
-        version: 1,
-        editor: { vimMode: false },
-        channel: 'static',
-        approvalMode: 'allowlist',
-        permissions: {
-          allow: [],
-          deny: [
-            'Shell(*)',
-            ...['Read', 'Write'].map((what) => `${what}(${home}/**)`),
-            ...['.git', ...AGENT_CONFIG.dirs].map((d) => `Write(**/${d}/**)`),
-            // Its rules tell large from small letters, a Mac's disk does not.
-            ...AGENT_CONFIG.files.flatMap((f) =>
-              [...new Set([f, f.toLowerCase()])].map((name) => `Write(**/${name})`),
-            ),
-          ],
-        },
-      }),
-    }),
+    changing: (home) => cursorConfig(home),
     settings: (home) => ({
       // Would be started from here.
       [join(home, '.cursor', 'hooks.json')]: JSON.stringify({ version: 1, hooks: {} }),
@@ -276,7 +291,29 @@ export const ACP_KINDS: Record<AcpApp, AcpKind> = {
       const folder = dirname(realpathSync(path));
       return { program: join(folder, 'node'), args: [join(folder, 'index.js')], parts: [folder] };
     },
-    // No `closed`: its maker's server can make it load any address, and no rule stops that.
+    // Its maker's server can make it load any address, and no rule stops that.
+    hosts: ['cursor.sh'],
+    looks: (began) => {
+      const { kind, rawInput } = obj(began);
+      return kind === 'read' || (kind === 'search' && typeof obj(rawInput).pattern === 'string');
+    },
+    closed: (away, home) => ({
+      args: ACP_KINDS.cursor.args(away),
+      env: cursorEnv(away),
+      // Where it is on Linux, and on a Mac.
+      copies: [join('.config', 'cursor', 'auth.json'), join('.cursor', 'auth.json')],
+      renews: true,
+      settings: () => ({
+        ...ACP_KINDS.cursor.settings(away),
+        ...cursorConfig(away, [
+          ...['Write(**)', 'WebFetch(*)', 'Mcp(*:*)'],
+          // What every program on this computer can read is of no use to a teammate.
+          ...SYSTEM.filter((d) => ![away, home].some((p) => within(d, p))).map(
+            (d) => `Read(${d}/**)`,
+          ),
+        ]),
+      }),
+    }),
     // Without it a model and its effort are one long name.
     capabilities: { _meta: { parameterizedModelPicker: true } },
     resume: 'session/load',

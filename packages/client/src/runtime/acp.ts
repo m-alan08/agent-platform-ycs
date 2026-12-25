@@ -11,7 +11,9 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  renameSync,
   rmSync,
+  statSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
@@ -25,6 +27,7 @@ import {
 } from '@ycs/protocol';
 import { ACP_KINDS, type AcpApp, type AcpKind, acpHome, prepareHome } from './acp-kinds';
 import { CODE_SERVER, CODE_TOOL, CodeTool } from './code-tool';
+import { type Allow, OnlyHosts } from './only-hosts';
 import {
   type ExecuteInput,
   type ExecuteResult,
@@ -72,6 +75,20 @@ function mayLook(place: string, workdir: string, dirs: string[]): boolean {
   );
 }
 
+type Pages = NonNullable<ExecuteInput['chat']>['pages'];
+function mayOpen(address: string, pages: Pages): boolean {
+  try {
+    const { protocol, hostname: host } = new URL(address);
+    if (!/^https?:$/.test(protocol) || /^(localhost|127\.|\[|0\.)|\.local(host)?$/.test(host))
+      return false;
+    return (
+      pages === 'all' || pages.some((h) => host === h || host === `www.${h}` || `www.${host}` === h)
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** What a chat's answer may do. Everything that is not clearly allowed is not. */
 export function mayDo(
   toolCall: unknown,
@@ -113,17 +130,7 @@ export function mayDo(
     case 'fetch': {
       if (!o.chat) return false;
       const address = str(raw.url) || str(raw.Url) || str(raw.URL);
-      try {
-        const { protocol, hostname: host } = new URL(address);
-        if (!/^https?:$/.test(protocol) || /^(localhost|127\.|\[|0\.)|\.local(host)?$/.test(host))
-          return false;
-        return (
-          o.chat.pages === 'all' ||
-          o.chat.pages.some((h) => host === h || host === `www.${h}` || `www.${host}` === h)
-        );
-      } catch {
-        return false;
-      }
+      return mayOpen(address, o.chat.pages);
     }
     // The web. Looking for files names a place, and is not asked about here.
     case 'search':
@@ -363,6 +370,7 @@ export class AcpExecutor implements Executor {
   private waiting = new WarmPrograms();
   private sessions = new WeakMap<LineProgram, Open>();
   private codeTool = new CodeTool();
+  private net = new OnlyHosts({ upstream: process.env.HTTPS_PROXY || process.env.https_proxy });
   private code = new WeakMap<LineProgram, Awaited<ReturnType<CodeTool['for']>>>();
   constructor(
     app: AcpApp,
@@ -385,6 +393,7 @@ export class AcpExecutor implements Executor {
   close = async () => {
     await this.waiting.close();
     await this.codeTool.close();
+    await this.net.close();
   };
   /** Not by the program: it asks us, see code-tool.ts. */
   locksCode = () => canLockIn();
@@ -483,7 +492,8 @@ export class AcpExecutor implements Executor {
     const bin = runs?.program ?? found;
     args.unshift(...(runs?.args ?? []));
     const at = { cwd: input.workdir, env, noCommands: true };
-    if (this.opts.unlocked) return this.withCode(new LineProgram(bin, args, at, 5000), input);
+    if (this.opts.unlocked)
+      return this.withCode(new LineProgram(bin, args, at, 5000), await this.codeFor(input));
     const git = join(input.workdir, '.git');
     const { chat } = input;
     const lock: ProgramLock = {
@@ -493,7 +503,7 @@ export class AcpExecutor implements Executor {
         ...(input.readDirs ?? []),
         ...(input.readOnly ? [input.workdir] : []),
         // Of a company network, without which it reaches nobody.
-        ...[env.SSL_CERT_FILE ?? process.env.SSL_CERT_FILE].filter((p) => p !== undefined),
+        ...['SSL_CERT_FILE', 'NODE_EXTRA_CA_CERTS'].flatMap((k) => env[k] ?? process.env[k] ?? []),
       ],
       // The sign-in is renewed where it lies. The chats beside it are not there for a question.
       write: [
@@ -505,19 +515,37 @@ export class AcpExecutor implements Executor {
       hide: privatePlaces(input.closed?.root ?? chat?.root ?? home),
       alone: true,
     };
-    const locked = (await canLockIn()) ? lockedIn(args, lock, input.workdir) : null;
-    if (!locked)
+    if (!(await canLockIn()) || !lockedIn(args, lock, input.workdir))
       throw new ExecutorError(
         'unavailable',
         `${this.kind.name} needs this computer to lock it in, and it cannot`,
       );
-    return this.withCode(new LineProgram(locked.bin, locked.args, at, 5000), input);
+    const code = await this.codeFor(input);
+    const net = this.kind.hosts && (await this.net.for(this.reaches(chat?.pages ?? [])));
+    if (net) {
+      const ports = [net.port, ...(code ? [code.port] : [])];
+      lock.only = { ports, doors: await this.net.doorsTo(ports) };
+      Object.assign(env, net.env);
+    }
+    const locked = lockedIn(args, lock, input.workdir)!;
+    const program = new LineProgram(locked.bin, locked.args, at, 5000);
+    if (net) void program.closed.then(net.end);
+    return this.withCode(program, code);
   }
 
-  private async withCode(program: LineProgram, input: Pick<ExecuteInput, 'workdir' | 'chat'>) {
-    const { chat, workdir: cwd } = input;
-    if (!chat?.code) return program;
-    const code = await this.codeTool.for({ lock: chat.code, cwd, root: chat.root });
+  /** Where it may connect to: its maker, and in a chat the pages it may open there. */
+  private reaches =
+    (pages: Pages): Allow =>
+    (host, port) =>
+      (port === 443 && this.kind.hosts!.some((h) => host === h || host.endsWith(`.${h}`))) ||
+      ((port === 443 || port === 80) && mayOpen(`https://${host}`, pages));
+
+  private async codeFor({ chat, workdir: cwd }: Pick<ExecuteInput, 'workdir' | 'chat'>) {
+    return chat?.code ? this.codeTool.for({ lock: chat.code, cwd, root: chat.root }) : undefined;
+  }
+
+  private withCode(program: LineProgram, code: Awaited<ReturnType<CodeTool['for']>> | undefined) {
+    if (!code) return program;
     this.code.set(program, code);
     void program.closed.then(code.end);
     return program;
@@ -609,8 +637,19 @@ export class AcpExecutor implements Executor {
       );
       return { ...r, output: onlyAnswer(r.output) };
     } finally {
+      const { renews, copies } = this.kind.closed(away, this.home);
+      for (const f of (renews && copies) || []) this.renewed(join(away, f), join(this.home, f));
       gone();
     }
+  }
+
+  /** Only what is newer than its own: another chat may have renewed it in the meantime. */
+  private renewed(copy: string, own: string) {
+    if (!existsSync(copy) || !existsSync(own)) return;
+    if (readFileSync(copy).equals(readFileSync(own))) return;
+    if (statSync(copy).mtimeMs <= statSync(own).mtimeMs) return;
+    copyFileSync(copy, `${own}.new`);
+    renameSync(`${own}.new`, own);
   }
 
   private async answer(input: ExecuteInput, away?: string): Promise<ExecuteResult> {
@@ -697,7 +736,8 @@ export class AcpExecutor implements Executor {
         input.closed &&
         u.status === 'completed' &&
         !allowed.has(u.toolCallId) &&
-        !this.kind.unasked?.includes(str(tools.get(u.toolCallId)?.name))
+        !this.kind.unasked?.includes(str(tools.get(u.toolCallId)?.name)) &&
+        !this.kind.looks?.(tools.get(u.toolCallId))
       ) {
         broke = `${this.kind.name} did something it may not do here`;
         return end?.({ failed: { text: broke } });

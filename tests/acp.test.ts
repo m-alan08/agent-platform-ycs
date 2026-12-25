@@ -96,6 +96,8 @@ require('readline').createInterface({ input: process.stdin }).on('line', (l) => 
   const ok = (result) => send({ id: m.id, result });
   if (m.method === 'initialize') return ok({ protocolVersion: 1, _meta: { defaultAuthMethodId: process.env.STAND_IN_OUT ? null : 'cached_token' } });
   if (m.method === 'authenticate') return ok({});
+  if (process.env.STAND_IN_RENEWS && m.method === 'session/new')
+    require('fs').writeFileSync(process.env.XDG_CONFIG_HOME + '/cursor/auth.json', 'renewed');
   if (process.env.STAND_IN_CURSOR && m.method === 'cursor/list_available_models')
     return ok({ models: [
       { value: 'auto', name: 'Auto', configOptions: [] },
@@ -422,13 +424,34 @@ describe('Cursor, where it differs', () => {
     expect(may(undefined, lock)).toBe(false);
   });
 
-  it('answers no question of a teammate, and says nothing of its plan', async () => {
+  it('answers a teammate’s question from a home that is thrown away', async () => {
     const { executor, say } = cursor();
-    expect(await executor.closes()).toBe(false);
     expect(executor.usage).toBeUndefined();
-    await expect(say([['text', 'a']], { closed: { root } })).rejects.toMatchObject({
-      kind: 'unavailable',
-    });
+    expect(await executor.closes()).toBe(true);
+    const own = join(root, 'home', '.config', 'cursor', 'auth.json');
+    mkdirSync(join(own, '..'), { recursive: true });
+    writeFileSync(own, 'made up');
+    const closed = { closed: { root }, run: { id: 'run_q' } } as never;
+    expect((await say([['text', 'It is 7.']], closed)).output.reply).toBe('It is 7.');
+    expect(existsSync(join(root, 'run_q-home'))).toBe(false);
+    expect(readFileSync(own, 'utf8')).toBe('made up');
+    const renews = ai({ STAND_IN_CURSOR: '1', STAND_IN_RENEWS: '1' }, {}, 'cursor');
+    await renews.say([['text', 'x']], closed);
+    expect(readFileSync(own, 'utf8')).toBe('renewed');
+
+    const away = join(root, 'away');
+    const { copies, settings } = ACP_KINDS.cursor.closed!(away, join(root, 'home'));
+    expect(copies).toContain(join('.config', 'cursor', 'auth.json'));
+    const text = settings(away)[join(away, '.cursor', 'cli-config.json')]!;
+    expect(JSON.parse(text).permissions.deny).toEqual(
+      expect.arrayContaining(['Shell(*)', `Read(${away}/**)`, 'Write(**)', 'Read(/etc/**)']),
+    );
+    // It looks at files without asking. That, and nothing else, is no reason to end it.
+    const looks = ACP_KINDS.cursor.looks!;
+    expect(looks({ kind: 'read', rawInput: { path: 'a' } })).toBe(true);
+    expect(looks({ kind: 'search', rawInput: { pattern: '' } })).toBe(true);
+    for (const call of [{ kind: 'search', title: 'Web search: x' }, { kind: 'edit' }, undefined])
+      expect(looks(call)).toBe(false);
   });
 
   it('may start what is in its own folder, and no other program', () => {
