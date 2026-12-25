@@ -82,6 +82,9 @@ export function mayDo(
         return false;
       }
     }
+    // The web. Looking for files names a place, and is not asked about here.
+    case 'search':
+      return !!o.chat && !!str(raw.query) && !paths.length;
     default:
       return false;
   }
@@ -129,14 +132,24 @@ export function parsePlain(text: string): RunOutput {
 }
 
 const EFFORT = 'thought_level';
+/** Cursor also calls a switch for thinking by that name, which is on or off and no effort. */
+const findEffort = (options: Json[]) =>
+  options.find((c) => c.category === EFFORT && !list(c.options).some((x) => x.value === 'true'));
 
 /** What a new session says about its models. */
 export function modelsFromAcp(session: unknown): AiModel[] {
   const options = list(obj(session).configOptions);
   const model = options.find((c) => c.category === 'model');
-  const effort = options.find((c) => c.category === EFFORT);
-  const efforts = list(effort?.options).flatMap((e) => EffortLevel.safeParse(e.value).data ?? []);
-  const now = EffortLevel.safeParse(effort?.currentValue).data;
+  const effortsOf = (from: Json[]) => {
+    const effort = findEffort(from);
+    const now = EffortLevel.safeParse(effort?.currentValue).data;
+    return {
+      efforts: list(effort?.options)
+        .flatMap((e) => EffortLevel.safeParse(e.value).data ?? [])
+        .slice(0, 10),
+      ...(now ? { defaultEffort: now } : {}),
+    };
+  };
   const seen = new Set<string>();
   return list(model?.options)
     .filter(
@@ -148,8 +161,8 @@ export function modelsFromAcp(session: unknown): AiModel[] {
       id: str(m.value),
       name: (str(m.name) || str(m.value)).slice(0, 80),
       description: str(m.description).slice(0, 280),
-      efforts: efforts.slice(0, 10),
-      ...(now ? { defaultEffort: now } : {}),
+      // Some say it for each model, others once for all.
+      ...effortsOf(m.configOptions ? list(m.configOptions) : options),
       isDefault: m.value === model?.currentValue,
       extraCost: false,
     }));
@@ -161,7 +174,7 @@ export function acpError(error: unknown): { text: string; status?: number; code?
   const data = obj(e.data);
   const status = typeof data.http_status === 'number' ? data.http_status : undefined;
   return {
-    text: [str(e.message), str(data.message) || str(e.data)]
+    text: [str(e.message), str(data.message) || str(data.details) || str(e.data)]
       .filter(Boolean)
       .join(' ')
       .slice(0, 2000),
@@ -214,6 +227,7 @@ const USUAL = [join('.local', 'bin'), join('.grok', 'bin')].map((d) => join(home
 export function findProgram(
   bin: string,
   path = [process.env.PATH ?? '', ...USUAL].join(delimiter),
+  is: (path: string) => boolean = () => true,
 ): string | null {
   const places = isAbsolute(bin)
     ? [bin]
@@ -225,13 +239,21 @@ export function findProgram(
     places.find((p) => {
       try {
         accessSync(p, constants.X_OK);
-        return true;
+        return is(p);
       } catch {
         return false;
       }
     }) ?? null
   );
 }
+
+/** The program of one of these AIs on this computer. */
+export const findAcp = (kind: AcpKind, bin = kind.bin): string | null =>
+  findProgram(
+    bin,
+    [process.env.PATH ?? '', ...USUAL, ...(kind.places?.() ?? [])].join(delimiter),
+    bin === kind.bin ? kind.is : undefined,
+  );
 
 type Reply = { result: Json } | { error: unknown };
 
@@ -288,7 +310,17 @@ export class AcpExecutor implements Executor {
     if (!program) return null;
     const r = await program.talk<Open | Failed>(
       { signal, timeoutMs: 30_000 },
-      ...this.opening({ workdir: this.home }),
+      ...this.opening({ workdir: this.home }, undefined, (open, calls, done) => {
+        if (!this.kind.models) return done(open);
+        calls.call(this.kind.models, {}, (r) => {
+          const each = 'result' in r ? list(r.result.models) : [];
+          if (!each.length) return done(open);
+          const configOptions = list(open.session.configOptions).map((c) =>
+            c.category === 'model' ? { ...c, options: each } : c,
+          );
+          done({ ...open, session: { ...open.session, configOptions } });
+        });
+      }),
     );
     void program.stop();
     const models = 'value' in r && 'session' in r.value ? modelsFromAcp(r.value.session) : [];
@@ -302,19 +334,23 @@ export class AcpExecutor implements Executor {
   private async start(
     input: Pick<ExecuteInput, 'workdir' | 'readDirs' | 'readOnly' | 'chat'>,
   ): Promise<LineProgram> {
-    const bin = findProgram(this.opts.bin ?? this.kind.bin);
+    const bin = findAcp(this.kind, this.opts.bin);
     if (!bin) throw new ExecutorError('unavailable', `${this.kind.name} is not installed here`);
     const home = this.home;
     const kept = prepareHome(this.kind, home);
     const args = this.kind.args(home);
     const env = { ...this.kind.env(home), ...this.opts.env };
-    const at = { cwd: input.workdir, env };
+    const at = { cwd: input.workdir, env, noCommands: true };
     if (this.opts.unlocked) return new LineProgram(bin, args, at, 5000);
     const git = join(input.workdir, '.git');
     const { chat } = input;
     const lock: ProgramLock = {
       program: bin,
-      read: [...(input.readDirs ?? []), ...(input.readOnly ? [input.workdir] : [])],
+      read: [
+        ...(this.kind.parts?.(bin) ?? []),
+        ...(input.readDirs ?? []),
+        ...(input.readOnly ? [input.workdir] : []),
+      ],
       write: [home, ...(input.readOnly ? [] : [input.workdir]), ...(chat ? [chat.out] : [])],
       keep: [...kept, ...(existsSync(git) ? [git] : [])],
       hide: privatePlaces(chat?.root ?? home),
@@ -349,7 +385,11 @@ export class AcpExecutor implements Executor {
     };
     const openSession = () =>
       o.sessionId
-        ? calls.call('session/resume', { sessionId: o.sessionId, ...place }, opened)
+        ? calls.call(
+            this.kind.resume ?? 'session/resume',
+            { sessionId: o.sessionId, ...place },
+            opened,
+          )
         : calls.call('session/new', place, opened);
     return [
       (send) => {
@@ -361,6 +401,7 @@ export class AcpExecutor implements Executor {
             clientCapabilities: {
               fs: { readTextFile: false, writeTextFile: false },
               terminal: false,
+              ...this.kind.capabilities,
             },
             clientInfo: { name: 'agentycs', version: '1' },
           },
@@ -412,6 +453,7 @@ export class AcpExecutor implements Executor {
     const chosen = input.model ?? this.opts.model;
     let text = '';
     let said = '';
+    let ownError: ReturnType<typeof acpError> | null = null;
     let heard = false;
     let refused = 0;
     let goneOn = 0;
@@ -429,7 +471,7 @@ export class AcpExecutor implements Executor {
             ...{ jsonrpc: '2.0', id: m.id },
             error: { code: -32601, message: 'Nobody can answer this here.' },
           });
-        const yes = mayDo(params.toolCall, input);
+        const yes = mayDo(this.kind.asks?.(params.toolCall) ?? params.toolCall, input);
         if (!yes) refused++;
         const option = list(params.options).find(
           (x) => x.kind === (yes ? 'allow_once' : 'reject_once'),
@@ -457,7 +499,9 @@ export class AcpExecutor implements Executor {
           return live();
         case 'agent_message_chunk':
           heard = true;
-          if ((!text || said) && (said || SAID_ERROR.test(more))) {
+          ownError ??= this.kind.saidError?.(more) ?? null;
+          if (ownError) return;
+          if (!this.kind.saidError && (!text || said) && (said || SAID_ERROR.test(more))) {
             said += more;
             return;
           }
@@ -491,7 +535,8 @@ export class AcpExecutor implements Executor {
               ),
             );
           else if (t.kind === 'fetch') soFar.step('page', str(raw.url) || str(t.title));
-          else if (str(raw.query)) soFar.step('search', str(raw.query));
+          else if (str(raw.query) || str(raw.searchTerm))
+            soFar.step('search', str(raw.query) || str(raw.searchTerm));
           else return;
           return live();
         }
@@ -523,6 +568,7 @@ export class AcpExecutor implements Executor {
         },
         (r) => {
           if ('error' in r) return done({ failed: acpError(r.error) });
+          if (ownError) return done({ failed: ownError });
           if (said) return done({ failed: { text: said.replace(SAID_ERROR, '').trim() } });
           if (!text.trim() && refused > before && goneOn++ < GO_ON_AT_MOST)
             return ask(GO_ON, false, calls, done, open);
@@ -533,28 +579,37 @@ export class AcpExecutor implements Executor {
     const settle = (open: Open, calls: Calls, done: (v: Open | Failed) => void) => {
       sessionId = open.sessionId;
       input.onSession?.(sessionId);
-      const options = list(open.session.configOptions);
-      const wanted: Array<[string, string]> = [];
-      for (const [category, value] of [
+      let options = list(open.session.configOptions);
+      const wanted: Array<[string, string | undefined]> = [
         ['model', chosen],
         [EFFORT, input.effort],
-      ] as const) {
-        const option = options.find((c) => c.category === category);
-        if (!value || !option || option.currentValue === value) continue;
-        if (list(option.options).some((x) => x.value === value))
-          wanted.push([str(option.id), value]);
-        else if (category === 'model' && input.model)
-          return done({ failed: { text: `model "${value}" not found` } });
-      }
+      ];
       const model = ModelId.safeParse(
         chosen ?? options.find((c) => c.category === 'model')?.currentValue,
       ).data;
-      if (model) input.onModel?.(model);
-      const next = () => {
+      const next = (): void => {
         const w = wanted.shift();
-        if (!w) return ask(input.prompt, true, calls, done, open);
-        calls.call('session/set_config_option', { sessionId, configId: w[0], value: w[1] }, (r) =>
-          'error' in r ? done({ failed: acpError(r.error) }) : next(),
+        if (!w) {
+          if (model) input.onModel?.(model);
+          return ask(input.prompt, true, calls, done, open);
+        }
+        const [category, value] = w;
+        const option =
+          category === EFFORT ? findEffort(options) : options.find((c) => c.category === category);
+        if (!value || !option || option.currentValue === value) return next();
+        if (!list(option.options).some((x) => x.value === value))
+          return category === 'model' && input.model
+            ? done({ failed: { text: `model "${value}" not found` } })
+            : next();
+        calls.call(
+          'session/set_config_option',
+          { sessionId, configId: str(option.id), value },
+          (r) => {
+            if ('error' in r) return done({ failed: acpError(r.error) });
+            // Another model may have other efforts.
+            if (Array.isArray(r.result.configOptions)) options = list(r.result.configOptions);
+            next();
+          },
         );
       };
       next();

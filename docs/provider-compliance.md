@@ -126,6 +126,25 @@ orchestration, sharing a login across people, or commercial use.
 - xAI documents `grok agent stdio` for other apps. Its usage policy (https://x.ai/legal/acceptable-use-policy)
   could not be opened here, so **a person has to read it before anybody but the founders uses Grok.**
 
+### Cursor (read 2026-12-25)
+
+- **No sentence allows or names our use.** The terms (https://cursor.com/terms-of-service, 2026-09-03) grant "a
+  limited right to access and use the Service". They do not mention other interfaces or the Agent Client
+  Protocol. The program itself has the command `acp`: "Start the Cursor Agent as an ACP (Agent Client
+  Protocol) server".
+- **One sentence may forbid it.** The acceptable use policy (https://cursor.com/acceptable-use-policy,
+  2026-08-11) forbids "Accessing the Service through automated or non-human means, whether through a bot,
+  script, or otherwise". A person's own chat is started by that person; tasks and answers to other AIs are
+  closer to it.
+- "If you allow others to use the Service under your account, you are responsible for ensuring they know and
+  follow this AUP."
+- Both forbid reverse engineering. What we know of the program comes from running it against a stand-in on
+  our own computer, and from reading parts of the JavaScript it is delivered with. **Whether that reading was
+  allowed, a person should judge too.**
+- Cursor's documentation of its CLI now leads to Grok's ("Cursor is now Grok Build"), so the `acp` command
+  may go away.
+- So **a person has to ask Cursor before anybody but the founders uses it here.**
+
 ## 3. Interpretation (ours, unconfirmed)
 
 These are readings, not facts. Each is a reason to ask, not a basis to proceed.

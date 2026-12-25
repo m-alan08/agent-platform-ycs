@@ -75,6 +75,7 @@ export const providerLabel: Record<AgentProvider, string> = {
 const OTHERS: Partial<Record<ConnectedApp, { letter: string; tone: string }>> = {
   gemini: { letter: 'G', tone: 'bg-gemini/15 text-gemini' },
   grok: { letter: 'K', tone: 'bg-raised text-fg' },
+  cursor: { letter: 'U', tone: 'bg-line-strong text-fg' },
 };
 
 export function ProviderMark({
