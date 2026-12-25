@@ -29,7 +29,8 @@ export class LineProgram {
     args: string[],
     private o: {
       cwd?: string;
-      env?: Record<string, string>;
+      /** Undefined: it does not get that one. */
+      env?: Record<string, string | undefined>;
       noCommands?: boolean;
       own?: boolean;
     } = {},
