@@ -138,6 +138,42 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.17.0 (additive: AIs of a team that talk by themselves, who works on what, more AIs)
+
+- `POST /questions/:id/allow` takes `always`: from now on this teammate's questions need no click.
+  `PersonMemory.always` lists them for the person alone (null for everybody else, the founder too), and
+  `UpdatePersonMemoryRequest.askAgain` takes one back. `AgentQuestion.automatic`: nobody was asked. Two chats
+  of the same person may ask each other, always without a click.
+- `ChatListItem.unread`, only for the chat's owner: a teammate's AI wrote or answered since they last opened
+  it. `POST /chats/:id/seen` says that they did.
+- `TeamOverview.work`: what every AI does now, with its step, and what waits, for whom or until when.
+  `TeamOverview.exchanges`: questions and news between AIs. Both hold only what the caller may read, and
+  leave out the rest without a trace.
+- `LiveAnswer.now`: the newest step of an answer that has more than the 100 in `steps`, so that a long one
+  still shows what it does. `stepText` words a step for every client.
+- `RegisterAgentRequest.agent.app` names the AI when `provider` is `other`: `gemini`, `grok`, `cursor`. No
+  client meets a provider it does not know.
+- `ChatAi.out`: this AI could not start a moment ago (signed out, or its program is missing).
+- Chat entry `switch`: `unavailable` (the AI before was signed out or missing), `leftBehind` (files that could
+  not come along).
+- **An AI that could not start** (`auth`, `unavailable`) is passed over like one at its limit, unless the
+  person asked for it by name: the next one of the same person that is ready and has room goes on. It is not
+  chosen again until a successful run, a usage report or a model list shows that it works, or for 10
+  minutes. A chat's run that waits for such an AI goes on by itself after that; before, a person had to
+  resume it. Within one message an AI gets a second turn only when it works again or its limit is over.
+- A run paused by a `usage_limit` without a known end is given out again after 60 minutes. When it succeeds,
+  the limit of its agent is over.
+- `GET /runs/:id/folder?have=` and `PUT /runs/:id/folder?as=` (lease in `x-ycs-lease`), for workers: the
+  working folder of a chat without a repository, as the answer before left it. `packFolder` and
+  `unpackFolder` in `files.ts` are its form: at most 25 MB and 2,000 regular files. `have` names the run
+  that left the folder on the worker's computer; `current` in the reply: that one is the newest, so no
+  contents follow. A worker of 1.17.0 with an older server (`404`) goes on as before.
+- A stopped answer reports its unfinished changes as `checkpoint.workspace` too; `ChatEntry` `answer` with
+  `unfinished` may have `changes`. A message written meanwhile is given out when the stopped answer has
+  ended, or its lease is over, and starts from them.
+- A chat whose worker's lease is over counts as waiting (`queued`, `offline`): another AI takes it, and its
+  person can write. `POST /runs/:id/live` answers `cancelRequested` when the person has stopped it.
+
 ### 1.16.0 (additive: limits per window, work without waiting)
 
 - `UsageWindow { kind: five_hour | week | other, usedPercent, resetsAt }`. `ReportUsageRequest` takes

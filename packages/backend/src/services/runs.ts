@@ -58,8 +58,17 @@ import {
 import { activeClaimForTask, activeClaims } from './claims';
 import { recordedStamp } from './freshness';
 import { objectiveAllowsRun } from './objectives';
+import { READY_MS, workerSeen } from './presence';
 import { cleanSteps, dropLive, keepLive, liveOf } from './live';
 import { getTaskRecord } from './tasks';
+import {
+  LIMIT_AGAIN_MS,
+  MAY_START,
+  REASSIGNED,
+  couldNotStart,
+  itWorks,
+  mayStartSince,
+} from './working';
 
 const OPEN: RunStatus[] = ['awaiting_approval', 'queued', 'running', 'paused'];
 
@@ -232,11 +241,17 @@ function withTrace(ctx: Ctx, r: Run, t: AnswerTrace): Run {
 }
 
 /** The answer so far, from the worker that holds the run. */
-export function reportLive(ctx: Ctx, id: string, input: unknown): { ok: true } {
+export function reportLive(
+  ctx: Ctx,
+  id: string,
+  input: unknown,
+): { ok: true; cancelRequested?: true } {
   const req = ReportLiveRequest.parse(input);
   assertActor(ctx, req.as);
-  keepLive(ctx, held(ctx, id, req.as, req.leaseToken), req);
-  return { ok: true };
+  const r = held(ctx, id, req.as, req.leaseToken);
+  keepLive(ctx, r, req);
+  // Sooner than its next sign of life: the person waits for it to stop.
+  return { ok: true, ...(r.cancelRequested ? { cancelRequested: true as const } : {}) };
 }
 
 /**
@@ -306,7 +321,8 @@ export function suspendLeasedRuns(ctx: Ctx): number {
 }
 
 /** Leases are capabilities: only the claim response carries the token. */
-export function publicRun(r: Run): Run {
+export function publicRun(record: Run): Run {
+  const { owes: _owes, ...r } = record as Owing;
   if (!r.lease) return r;
   const { token: _token, ...lease } = r.lease;
   return { ...r, lease };
@@ -316,6 +332,32 @@ export function getRunRecord(ctx: Ctx, id: string): Run {
   const r = doc<Run>(ctx.db.get('SELECT doc FROM runs WHERE id = ?', id));
   if (!r) throw notFound('run', id);
   return r;
+}
+
+/** What still has to follow from an answer in a chat, in this order (after-answer.ts). */
+const OWED = ['news', 'questions', 'goOn'] as const;
+export type Owed = (typeof OWED)[number];
+type Owing = Run & { owes?: Owed[] };
+
+export const owedBy = (ctx: Ctx, runId: string): Owed[] =>
+  (getRunRecord(ctx, runId) as Owing).owes ?? [];
+
+export const runsThatOwe = (ctx: Ctx): string[] =>
+  ctx.db
+    .all<{ id: string }>(
+      `SELECT id FROM runs WHERE status = 'succeeded' AND json_type(doc, '$.owes') IS NOT NULL
+       ORDER BY rowid`,
+    )
+    .map((r) => r.id);
+
+export function settleOwed(ctx: Ctx, runId: string, part: Owed): void {
+  const { owes, ...run } = getRunRecord(ctx, runId) as Owing;
+  const left = owes?.filter((o) => o !== part);
+  ctx.db.run(
+    'UPDATE runs SET doc = ? WHERE id = ?',
+    JSON.stringify(left?.length ? { ...run, owes: left } : run),
+    runId,
+  );
 }
 
 function agentRecord(ctx: Ctx, id: string): Agent {
@@ -482,8 +524,7 @@ function runStopped(ctx: Ctx, taskId: string): string | null {
   return objectiveAllowsRun(ctx, taskId) ? null : 'its objective is no longer running';
 }
 
-/** The note on a run that ended because its task went to another agent. */
-export const REASSIGNED = 'task reassigned';
+export { REASSIGNED };
 
 /** Agents that execute delegations through managed runs register with this capability. */
 export const MANAGED_RUNS = 'managed_runs';
@@ -708,17 +749,9 @@ export function setRunPolicy(ctx: Ctx, agentId: string, input: unknown): RunPoli
  * used up) is added to `ended`, so the caller can run the same follow-up steps as a worker's
  * result, after this transaction commits.
  */
-/** Longer than any pause between two questions of a worker, with a slow network on top. */
-const READY_MS = 60_000;
-
-/** (1.16.0) Its worker is there: it asked for work, or reported on some, a moment ago. */
-export function workerReady(ctx: Ctx, agentId: string): boolean {
-  const r = ctx.db.get<{ seen_at: string }>(
-    'SELECT seen_at FROM agent_workers WHERE agent_id = ?',
-    agentId,
-  );
-  return (!!r && ctx.now().getTime() - Date.parse(r.seen_at) < READY_MS) || canWake(ctx, agentId);
-}
+/** (1.16.0) Its worker is there, or comes when it is needed. */
+export const workerReady = (ctx: Ctx, agentId: string): boolean =>
+  workerSeen(ctx, agentId) || canWake(ctx, agentId);
 
 function sawWorker(ctx: Ctx, agentId: string): void {
   const now = ctx.now().getTime();
@@ -731,6 +764,43 @@ function sawWorker(ctx: Ctx, agentId: string): void {
   );
 }
 
+const otherAtWork = (ctx: Ctx, r: Run) =>
+  !!ctx.db.get(
+    `SELECT 1 AS x FROM runs WHERE task_id = ? AND id != ? AND status = 'running'
+       AND lease_expires_at >= ? AND json_extract(doc, '$.chatId') = ?`,
+    r.taskId,
+    r.id,
+    iso(ctx),
+    r.chatId!,
+  );
+
+/** (1.17.0) Its computer went to sleep, or away, in the middle of it. */
+export const isLapsed = (ctx: Ctx, r: Run): boolean =>
+  r.status === 'running' && (r.lease?.expiresAt ?? '') < iso(ctx);
+
+/** A chat's answer that nobody has begun, asked for anew because what it goes on from has changed. */
+export function rewriteRun(
+  ctx: Ctx,
+  r: Run,
+  to: Pick<Run, 'instructions' | 'followUp'> & { baseRef: string | undefined },
+): void {
+  const { followUp: _before, workspace, ...rest } = r;
+  const { baseRef: _base, ...place } = workspace ?? {};
+  save(ctx, {
+    ...rest,
+    instructions: to.instructions,
+    ...(to.followUp ? { followUp: to.followUp } : {}),
+    ...(workspace
+      ? {
+          workspace: {
+            ...(place as Omit<RunWorkspace, 'baseRef'>),
+            ...(to.baseRef ? { baseRef: to.baseRef } : {}),
+          },
+        }
+      : {}),
+  });
+}
+
 export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run: Run | null } {
   const req = ClaimRunRequest.parse(input);
   return ctx.db.tx(() => {
@@ -740,7 +810,9 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
     const now = iso(ctx);
     // Eligibility and access are decided here, before the limit: runs that wait for a person, or
     // belong to a project outside this credential's scope, must not hide a runnable one. Of the
-    // paused ones, only usage and rate limits with a known reset time resume by themselves.
+    // paused ones, usage and rate limits resume by themselves at their reset, or (1.17.0) after an
+    // hour when nobody knows it; and a chat whose AI could not start, once that may work again.
+    // What its own person wants comes before a teammate's question.
     const scope = projectScope(ctx.db);
     const candidates = docs<Run>(
       ctx.db.all(
@@ -749,13 +821,20 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
            (status = 'running' AND lease_expires_at < ?) OR
            (status = 'paused'
              AND json_extract(doc, '$.pause.kind') IN ('usage_limit', 'rate_limit')
-             AND json_extract(doc, '$.pause.until') <= ?))
-         ORDER BY run_at, created_at LIMIT 50`,
+             AND json_extract(doc, '$.pause.until') <= ?) OR
+           (status = 'paused'
+             AND json_extract(doc, '$.pause.kind') = 'usage_limit'
+             AND json_extract(doc, '$.pause.until') IS NULL
+             AND json_extract(doc, '$.lastError.at') <= ?) OR
+           (status = 'paused' AND ${MAY_START}))
+         ORDER BY json_type(doc, '$.question') IS NOT NULL, run_at, created_at LIMIT 50`,
         req.as.id,
         ...scope.params,
         now,
         now,
         now,
+        new Date(Date.parse(now) - LIMIT_AGAIN_MS).toISOString(),
+        mayStartSince(ctx),
       ),
     );
     for (let r of candidates) {
@@ -777,6 +856,8 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
         ended.push(done.id);
         continue;
       }
+      // (1.17.0) A stopped answer of the same chat is still saving what it has: that comes first.
+      if (r.chatId && otherAtWork(ctx, r)) continue;
       // An older worker would answer a teammate's question with all the rights of its person.
       if (r.question && !req.can?.includes('questions')) continue;
       // (1.15.0) An older worker would answer as if there were no files.
@@ -955,8 +1036,17 @@ export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
     }
     delete next.cancelRequested;
     delete next.limitReached;
+    if (next.status === 'succeeded') itWorks(ctx, r.agent.id);
+    // An answer for a teammate needs more of its computer than a chat does.
+    else if (
+      req.outcome === 'failed' &&
+      next.status === 'paused' &&
+      (errorKind === 'auth' || (errorKind === 'unavailable' && !r.question))
+    )
+      couldNotStart(ctx, r.agent.id);
     // A successful implement run is a change to the task: record it in the task's own order.
     if (next.status === 'succeeded') next.updatedAt = recordedStamp(ctx, next.taskId);
+    if (next.status === 'succeeded' && next.chatId) (next as Owing).owes = [...OWED];
     save(ctx, next);
     return publicRun(next);
   });
@@ -1059,6 +1149,8 @@ export function revokeTaskRuns(ctx: Ctx, taskId: string, agentId: string, note: 
   let count = 0;
   for (const r of open) {
     if (r.mode === 'review') continue;
+    // (1.17.0) Stopped in its chat: its worker still saves what the next AI goes on from.
+    if (r.chatId && r.cancelRequested && r.status === 'running' && !isLapsed(ctx, r)) continue;
     const next = move(ctx, r, 'cancelled', note, 'system:system');
     delete next.lease;
     delete next.cancelRequested;

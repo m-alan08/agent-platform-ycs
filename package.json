@@ -30,6 +30,7 @@
     "test:e2e:connect": "tsx tests/e2e/connect.e2e.ts",
     "test:e2e:computer": "tsx tests/e2e/computer.e2e.ts",
     "test:e2e:objective": "tsx tests/e2e/objective.e2e.ts",
+    "test:e2e:team": "tsx tests/e2e/team.e2e.ts",
     "test:e2e:behaviour": "tsx tests/e2e/dashboard-behaviour.e2e.ts",
     "test:e2e:ux": "tsx tests/e2e/ux-rules.e2e.ts",
     "seed:demo": "pnpm --filter @ycs/backend seed:demo",

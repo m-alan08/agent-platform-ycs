@@ -149,7 +149,7 @@ export default function AgentsPage() {
                     href={`/agents/${a.agent.id}`}
                     className="flex items-center gap-3 px-4 py-3 hover:bg-raised/50"
                   >
-                    <ProviderMark provider={a.agent.provider} size="md" />
+                    <ProviderMark provider={a.agent.provider} app={a.agent.app} size="md" />
                     <span className="min-w-0 flex-1">
                       <span className="flex items-center gap-1.5 font-medium">
                         <span className="truncate">{a.agent.displayName}</span>

@@ -1,5 +1,22 @@
 # Roadmap
 
+## The order (decided 2026-12-24)
+
+One thing at a time. There is no web version first.
+
+Before that: **the other providers**, and a real test that **teams and swapping between AIs** work.
+
+1. **An app to download.** Press Download, open it, chat: no terminal and no commands. It works like a mirror of
+   Claude Code and Codex: the same things on screen as in the AI you use, and just as fast. First for one
+   person on a Mac, then with sign-up and teams. Plan: [2026-12-24-download-app.md](../master-plans/2026-12-24-download-app.md)
+2. **A phone app**, to go on with a chat from anywhere.
+3. **Cloud**, so that an AI works while the computer is off. The [cloud computers](cloud-computer.md) built so
+   far wait for this step.
+
+The website is only for signing up and downloading.
+
+## Before this order
+
 These are hypotheses to test by using the product on itself, not validated advantages.
 
 ## P0 — first vertical slice

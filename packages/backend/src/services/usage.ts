@@ -37,8 +37,10 @@ import {
 import { CONNECTION_RANK, getAgent, listSessions } from './agents';
 import { objectiveTaskOf } from './objectives';
 import { handoffBody, insertHandoff } from './reviews';
+import { presence } from './presence';
 import { MANAGED_RUNS, saveBeforeHandover, workerReady } from './runs';
 import { assignTask } from './tasks';
+import { isOut, itWorks, triedInVain } from './working';
 
 const SYSTEM = { kind: 'system', id: 'system' } as const;
 /** A managed run that resumes within this time is not handed over. */
@@ -90,6 +92,7 @@ export function reportUsage(ctx: Ctx, agentId: string, input: unknown): ReportUs
     throw forbidden('only the agent itself or its developer can report its usage');
   const work = () =>
     ctx.db.tx(() => {
+      itWorks(ctx, agentId);
       const before = currentUsage(ctx, agentId);
       const usage = saveUsage(ctx, agentId, before, redactDeep(req));
       const out: ReportUsageResponse = { usage, warnedTaskIds: [], handoffs: [] };
@@ -129,6 +132,7 @@ export function handOverWaiting(ctx: Ctx, agentId: string): Handoff[] {
  * keeps its task: moving it would cost more than the wait, and drop the provider session.
  */
 export function usageFromRun(ctx: Ctx, run: Run): ReportUsageResponse | null {
+  if (run.status === 'succeeded') endAssumedLimit(ctx, run);
   const kind = run.lastError?.kind;
   const until =
     run.status === 'queued' && kind === 'rate_limit'
@@ -144,6 +148,15 @@ export function usageFromRun(ctx: Ctx, run: Run): ReportUsageResponse | null {
     note: `${kind} in run ${run.id}`,
     source: 'observed',
   });
+}
+
+/** (1.17.0) It answered after a limit whose end nobody knew: that is over. */
+function endAssumedLimit(ctx: Ctx, run: Run): void {
+  const usage = currentUsage(ctx, run.agent.id);
+  if (usage?.state !== 'limited' || usage.resetsAt) return;
+  const started = run.history.findLast((h) => h.to === 'running' && h.from !== 'running')?.at;
+  if (!started || started <= usage.reportedAt) return;
+  saveUsage(ctx, run.agent.id, usage, { limited: false, source: 'observed' });
 }
 
 const levels = (u: AgentUsage) =>
@@ -283,7 +296,7 @@ function handOver(
   );
   // Only an agent that answers by itself can take over a chat.
   const chat = !!ctx.db.get('SELECT 1 AS x FROM chats WHERE task_id = ?', task.id);
-  const to = findReceiver(ctx, agent, task.projectId, p, chat);
+  const to = findReceiver(ctx, agent, task, p, chat);
   // Nobody could take it the first time: it is passed on once somebody can.
   if (recent.some((h) => h.trigger === 'usage_limit' && (h.to || !to))) return null;
   const soon =
@@ -352,7 +365,7 @@ function handOver(
 function findReceiver(
   ctx: Ctx,
   from: Agent,
-  projectId: string,
+  { id: taskId, projectId }: Pick<Task, 'id' | 'projectId'>,
   p: Principal | undefined,
   managed: boolean,
 ) {
@@ -370,6 +383,7 @@ function findReceiver(
       if (agent.origin !== from.origin) return [];
       if (managed && !agent.capabilities.includes(MANAGED_RUNS)) return [];
       if (currentUsage(ctx, agent.id)?.state === 'limited') return [];
+      if (managed && (isOut(ctx, agent.id) || triedInVain(ctx, taskId, agent.id))) return [];
       if (p && !hasCredential(ctx, agent.id, projectId)) return [];
       const sessions = listSessions(ctx, { agentId: agent.id, projectId });
       if (!sessions.length) return [];
@@ -382,7 +396,7 @@ function findReceiver(
       return [
         {
           agent,
-          connection: best.connection,
+          connection: presence(ctx, agent.id, best.connection),
           seen: best.lastHeartbeatAt,
           ready: workerReady(ctx, agent.id),
         },

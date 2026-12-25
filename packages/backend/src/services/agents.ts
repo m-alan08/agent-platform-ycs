@@ -30,6 +30,7 @@ import {
   projectScope,
   visibleDeveloperIds,
 } from '@ycs/storage';
+import { presence } from './presence';
 import { upsertDeveloper } from './workspace';
 
 /** Sessions are stored without `connection`; it is derived from heartbeat recency on every read. */
@@ -154,6 +155,7 @@ export function registerAgent(ctx: Ctx, input: unknown): RegisterAgentResponse {
       agent = {
         ...agent,
         provider: req.agent.provider,
+        ...(req.agent.app ? { app: req.agent.app } : {}),
         displayName: req.agent.displayName,
         capabilities: req.agent.capabilities,
         ...(req.agent.machine ? { machine: req.agent.machine } : {}),
@@ -170,6 +172,7 @@ export function registerAgent(ctx: Ctx, input: unknown): RegisterAgentResponse {
         id: newId('agent'),
         agentKey: req.agent.agentKey,
         provider: req.agent.provider,
+        ...(req.agent.app ? { app: req.agent.app } : {}),
         developerId: developer.id,
         displayName: req.agent.displayName,
         origin: req.agent.origin,
@@ -375,7 +378,7 @@ export function summarizeAgent(ctx: Ctx, agent: Agent, projectId?: string): Agen
     all
       .filter((s) => !s.endedAt)
       .sort((a, b) => CONNECTION_RANK[a.connection] - CONNECTION_RANK[b.connection])[0] ?? null;
-  const connection = currentSession?.connection ?? 'ended';
+  const connection = presence(ctx, agent.id, currentSession?.connection ?? 'ended');
   const visible = visibleDeveloperIds(ctx.db);
   if (visible && !visible.has(agent.developerId)) {
     // Enough to address a teammate's agent and to see whether it is there; nothing about its work.

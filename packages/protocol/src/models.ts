@@ -44,6 +44,20 @@ export const AnswerStep = z.object({
 export type AnswerStep = z.infer<typeof AnswerStep>;
 export const MAX_STEPS = 100;
 
+/** The step as a sentence without its end, for the chat and the team page alike. */
+export function stepText({ kind, text }: AnswerStep): string {
+  switch (kind) {
+    case 'search':
+      return `Searched the web for “${text}”`;
+    case 'page':
+      return `Opened ${text.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '')}`;
+    case 'code':
+      return `Ran code: ${text}`;
+    case 'file':
+      return `Wrote ${text}`;
+  }
+}
+
 /**
  * An answer while it is written: always everything so far, so one that is lost or repeated does no
  * harm. Thinking is the provider's own summary of it.
@@ -54,6 +68,8 @@ export const LiveAnswer = z.object({
   /** How long it has been thinking, or thought before it began to answer. */
   thinkingSeconds: z.number().int().min(0).max(86_400),
   steps: z.array(AnswerStep).max(MAX_STEPS).optional(),
+  /** (1.17.0) The newest step, when there were more than `steps` can hold. */
+  now: AnswerStep.optional(),
 });
 export type LiveAnswer = z.infer<typeof LiveAnswer>;
 

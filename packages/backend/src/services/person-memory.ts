@@ -81,11 +81,25 @@ function assertOwn(ctx: Ctx, personId: string, as: ActorRef) {
   if (as.kind !== 'human' || as.id !== personId) throw forbidden('only the person can change this');
 }
 
+/** Teammates whose questions this person always allows. For them alone, not even for the founder. */
+function alwaysOf(ctx: Ctx, personId: string): PersonMemory['always'] {
+  const p = currentPrincipal();
+  if (p && p.developerId !== personId) return null;
+  return ctx.db.all<{ id: string; name: string }>(
+    `SELECT d.id, json_extract(d.doc, '$.displayName') AS name
+     FROM question_always a JOIN developers d ON d.id = a.teammate_id
+     WHERE a.workspace_id = ? AND a.owner_id = ? ORDER BY name, d.id`,
+    here(),
+    personId,
+  );
+}
+
 export function personMemory(ctx: Ctx, personId: string): PersonMemory {
   assertReader(ctx, personId);
   return {
     personId,
     ...settingsOf(ctx, personId),
+    always: alwaysOf(ctx, personId),
     items: itemsOf(ctx, personId).map((r) => ({
       id: r.id,
       text: r.text,
@@ -113,6 +127,13 @@ export function updatePersonMemory(ctx: Ctx, personId: string, input: unknown): 
       (req.on ?? now.on) ? 1 : 0,
       (req.questions ?? now.questions) ? 1 : 0,
     );
+    if (req.askAgain)
+      ctx.db.run(
+        'DELETE FROM question_always WHERE workspace_id = ? AND owner_id = ? AND teammate_id = ?',
+        here(),
+        personId,
+        req.askAgain,
+      );
     return personMemory(ctx, personId);
   });
 }

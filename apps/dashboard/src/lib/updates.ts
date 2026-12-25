@@ -46,6 +46,46 @@ export function coalesce(fn: () => void, ms: number) {
 }
 
 /**
+ * Asks at most once every `ms`, one request at a time, and not at all while nobody looks. What
+ * happens in between is one more request afterwards, so the last change is never missed.
+ */
+export function pace(ask: () => Promise<unknown>, ms: number) {
+  let on = true;
+  let wanted = false;
+  let busy = false;
+  let last = -Infinity;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const next = () => {
+    if (!wanted || !on || busy || timer) return;
+    const wait = Math.min(ms, last + ms - Date.now()); // the clock can be set back
+    if (wait > 0) {
+      timer = setTimeout(() => {
+        timer = null;
+        next();
+      }, wait);
+      return;
+    }
+    wanted = false;
+    busy = true;
+    last = Date.now();
+    void ask().finally(() => {
+      busy = false;
+      next();
+    });
+  };
+  return {
+    want() {
+      wanted = true;
+      next();
+    },
+    turn(to: boolean) {
+      on = to;
+      next();
+    },
+  };
+}
+
+/**
  * Decides whether an answer may still be shown. A refetch does not discard the request before it:
  * on a slow connection that would throw every answer away while changes keep arriving. An answer
  * counts if it is for what is displayed now and nothing newer has already been shown.

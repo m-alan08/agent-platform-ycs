@@ -9,9 +9,17 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 
-export type ConsentExecutor = 'claude' | 'codex';
+export const CONSENT_EXECUTORS = ['claude', 'codex', 'gemini', 'grok'] as const;
+export type ConsentExecutor = (typeof CONSENT_EXECUTORS)[number];
 /** Bump when the statement changes materially: earlier consent then no longer counts. */
 export const CONSENT_VERSION = 1;
+
+const WHAT_IT_DOES = [
+  '- answer in your chats, and execute tasks and questions other participants give your agent, but',
+  '  only those you approve (or requesters you pre-approve);',
+  '- locked in: it reads and writes only the folder of the work. Code it runs in your chats has no',
+  '  internet. It never receives YCS credentials or API keys.',
+];
 
 export const CONSENT_STATEMENT: Record<ConsentExecutor, string> = {
   claude: [
@@ -33,6 +41,22 @@ export const CONSENT_STATEMENT: Record<ConsentExecutor, string> = {
     '- never receive YCS credentials or API keys, and work only in a scratch directory.',
     'OpenAI recommends ChatGPT-managed Codex access in automation only on trusted machines. You are',
     "responsible for using your account within OpenAI's terms.",
+  ].join('\n'),
+  gemini: [
+    'Managed runs with Gemini (`ycs worker --executor gemini`):',
+    "- run Google's own Antigravity CLI (`agy`), unchanged, on THIS machine, with YOUR Google login",
+    "  and YOUR plan's usage limits;",
+    ...WHAT_IT_DOES,
+    "Its settings and sign-in are kept apart from your own Antigravity's. You are responsible for",
+    "using your account within Google's terms.",
+  ].join('\n'),
+  grok: [
+    'Managed runs with Grok (`ycs worker --executor grok`):',
+    "- run xAI's own Grok CLI (`grok`), unchanged, on THIS machine, with YOUR xAI or X login and",
+    "  YOUR plan's usage limits;",
+    ...WHAT_IT_DOES,
+    "Its settings and sign-in are kept apart from your own Grok's. You are responsible for using your",
+    "account within xAI's terms; if unsure, read them at https://x.ai/legal first.",
   ].join('\n'),
 };
 

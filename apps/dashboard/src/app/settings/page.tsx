@@ -6,9 +6,11 @@ import { Skeleton } from '@/components/skeleton';
 import type { DeletedChat } from '@ycs/protocol';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
+import { NoticesRow } from '@/components/attention';
 import { Confirm } from '@/components/chat-title';
 import { Alert, MemoryList, OwnInstructions, usePersonMemory } from '@/components/knowledge';
 import {
+  ActionButton,
   Button,
   Fold,
   Input,
@@ -321,9 +323,37 @@ function KnowledgeRows({ me, shared }: { me: string; shared: boolean }) {
               onChange={(e) => change({ questions: e.target.checked })}
               className="size-4 accent-fg"
             />
-            Teammates’ AIs may ask yours. You allow each question.
+            Teammates’ AIs may ask yours when you allow it.
             {saving}
           </label>
+          {!!data.always?.length && (
+            <ul aria-label="Always allowed" className="space-y-1">
+              {data.always.map((p) => (
+                <li key={p.id} className="flex items-center gap-3 text-[13px]">
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate">{p.name}</span>
+                    <span className="block text-xs text-muted">Always allowed</span>
+                  </span>
+                  <ActionButton
+                    size="sm"
+                    aria-label={`Ask me again about ${p.name}`}
+                    pendingLabel="Saving…"
+                    action={async () => {
+                      setError(null);
+                      await api.updatePersonMemory(me, {
+                        as: { kind: 'human', id: me },
+                        askAgain: p.id,
+                      });
+                      reload();
+                    }}
+                    onFail={(x) => setError(x.message)}
+                  >
+                    Ask me again
+                  </ActionButton>
+                </li>
+              ))}
+            </ul>
+          )}
           <Alert>{error}</Alert>
         </Row>
       )}
@@ -508,6 +538,7 @@ export default function SettingsPage() {
           )}
           {me && <KnowledgeRows key={me.id} me={me.id} shared={shared} />}
           <ThemeRow />
+          <NoticesRow />
           {(!shared || session?.role === 'owner') && <DeletedRow me={me?.id} />}
         </List>
 

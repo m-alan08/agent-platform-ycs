@@ -33,12 +33,21 @@ const SHOWN = 4;
  * What has happened, in order. Each step is over once the next has begun; while `active`, the last
  * one is still going on.
  */
-export function StepList({ steps, active }: { steps: string[]; active: boolean }) {
+export function StepList({
+  steps,
+  active,
+  capped,
+}: {
+  steps: string[];
+  active: boolean;
+  /** Some between the last two are missing, so no number is given. */
+  capped?: boolean;
+}) {
   if (!steps.length) return null;
   const earlier = Math.max(0, steps.length - SHOWN);
   return (
     <ul className="mt-2 space-y-1 text-[13px] text-muted">
-      {earlier > 0 && <li className="ps-5.5 text-xs">{earlier} earlier</li>}
+      {earlier > 0 && <li className="ps-5.5 text-xs">{capped ? 'More' : earlier} earlier</li>}
       {steps.slice(earlier).map((text, i, shown) => {
         const now = active && i === shown.length - 1;
         return (

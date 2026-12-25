@@ -643,4 +643,41 @@ export const MIGRATIONS: string[] = [
   `,
   // Agreed: commits of their own that were not on GitHub go with the chat's changes.
   `ALTER TABLE chat_branches ADD COLUMN unpublished_ok INTEGER NOT NULL DEFAULT 0;`,
+  // (1.17.0) `owner_id` lets the AIs of `teammate_id` ask without a click. `seen_at`: when its owner last
+  // opened a chat; what teammates' AIs wrote later is new to them.
+  `
+  CREATE TABLE question_always (
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+    owner_id TEXT NOT NULL REFERENCES developers(id),
+    teammate_id TEXT NOT NULL REFERENCES developers(id),
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, owner_id, teammate_id)
+  );
+  ALTER TABLE chats ADD COLUMN seen_at TEXT;
+  UPDATE chats SET seen_at = updated_at;
+  `,
+  // (1.17.0) An AI that could not start, because it is signed out or missing, until it shows that it
+  // works. And the working folder of a chat without a repository, as each answer left it, for whichever
+  // AI goes on: what each file had in it is kept once for a chat.
+  `
+  CREATE TABLE agent_problems (
+    agent_id TEXT PRIMARY KEY REFERENCES agents(id),
+    since TEXT NOT NULL
+  );
+  CREATE TABLE chat_folders (
+    run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    doc TEXT NOT NULL
+  );
+  CREATE INDEX chat_folders_chat ON chat_folders (chat_id);
+  CREATE TABLE chat_folder_contents (
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    sha256 TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    bytes BLOB NOT NULL,
+    PRIMARY KEY (chat_id, sha256)
+  );
+  CREATE INDEX chat_folder_contents_size ON chat_folder_contents (workspace_id, size);
+  `,
 ];

@@ -1,9 +1,10 @@
 'use client';
 
 import type { AnswerStep, ChatLive, ChatThinking } from '@ycs/protocol';
+import { stepText } from '@ycs/protocol';
 import { useState } from 'react';
 import { api } from '@/lib/api';
-import { seconds, stepText } from '@/lib/chats';
+import { seconds, stepNow } from '@/lib/chats';
 import { cx } from '@/lib/format';
 import { StepList, useSecondsSince } from './live-steps';
 import { Prose } from './prose';
@@ -21,7 +22,7 @@ export function Thinking(
   const [failed, setFailed] = useState(false);
   const working = !!live && !live.text;
   const ticking = useSecondsSince(working ? live.read : null);
-  const now = live?.steps?.at(-1);
+  const now = live?.now ?? live?.steps?.at(-1);
   if (live && !live.thinking && !now) return null;
 
   const time = live ? live.thinkingSeconds + ticking : 'seconds' in p ? p.seconds : 0;
@@ -89,10 +90,14 @@ export function Thinking(
           </div>
         )}
       </details>
-      {/* Closed, the steps of the work under way are still in view. */}
+      {/* Closed, the steps of the work under way are still in view. Past the most that are kept,
+          the newest comes by itself and how many there were is not known. */}
       {!open && working && (
         <StepList
-          steps={(live.steps ?? []).map((s, i, all) => stepText(s, i === all.length - 1))}
+          steps={[...(live.steps ?? []), ...(live.now ? [live.now] : [])].map((s, i, all) =>
+            i === all.length - 1 ? stepNow(s) : stepText(s),
+          )}
+          capped={!!live.now}
           active
         />
       )}

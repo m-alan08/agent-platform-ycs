@@ -14,6 +14,7 @@ import { superviseTree } from './process-tree';
 import { spawn } from 'node:child_process';
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -22,7 +23,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
-import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import type { Run, RunTestResult, RunWorkspaceResult } from '@ycs/protocol';
 import {
   WHOLE_REPOSITORY,
@@ -352,12 +353,30 @@ export async function provisionWorktree(
 export const INSTRUCTION_ISOLATION = 1;
 /** Files that coding agents read as instructions or configuration, at any depth (case-insensitive). */
 const AGENT_FILES = new Set(
-  ['AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md', 'CLAUDE.local.md', 'GEMINI.md', '.mcp.json'].map(
-    (f) => f.toLowerCase(),
-  ),
+  [
+    'AGENTS.md',
+    'AGENTS.override.md',
+    'AGENT.md',
+    'CLAUDE.md',
+    'CLAUDE.local.md',
+    'GEMINI.md',
+    'GROK.md',
+    '.mcp.json',
+  ].map((f) => f.toLowerCase()),
 );
 /** Directories of agent settings, hooks, skills, commands and MCP configuration, at any depth. */
-const AGENT_DIRS = new Set(['.claude', '.codex', '.agents', '.gemini', '.cursor']);
+const AGENT_DIRS = new Set([
+  '.claude',
+  '.codex',
+  '.agents',
+  '.agent',
+  '_agents',
+  '_agent',
+  '.gemini',
+  '.cursor',
+  '.grok',
+  '.antigravity',
+]);
 
 /** Is this repository path an agent instruction or configuration file? */
 export function isAgentConfigPath(path: string): boolean {
@@ -470,6 +489,21 @@ const REPORT_MAX_FILES = 500;
 export const MAX_CHANGED_FILES = 2000;
 
 /**
+ * (1.16.1) What Claude Code leaves behind by itself when it runs commands behind its lock: a
+ * `.claude` with empty folders in it. Nothing in there can steer anybody, and without this the
+ * person's whole change was refused because of it. One file or link inside, and it stays.
+ */
+export function dropEmptyAgentDirs(dir: string): void {
+  const empty = (d: string): boolean =>
+    readdirSync(d, { withFileTypes: true }).every((e) => e.isDirectory() && empty(join(d, e.name)));
+  for (const rel of findAgentConfig(dir)) {
+    const full = join(dir, rel);
+    if (AGENT_DIRS.has(basename(rel).toLowerCase()) && lstatSync(full).isDirectory() && empty(full))
+      rmSync(full, { recursive: true });
+  }
+}
+
+/**
  * Stage everything in the worktree, check the scope, and commit if (and only if) every changed file
  * is in scope. Safe to repeat: a replay finds the commit already made.
  */
@@ -481,6 +515,7 @@ export async function captureAndCommit(
 ): Promise<Omit<RunWorkspaceResult, 'test' | 'conflicts' | 'mainCheckoutChanged' | 'evidenceIds'>> {
   // An agent may not plant instructions or configuration for later runs or reviewers (1.7.0):
   // such paths are never in scope. Checked before staging; nothing is committed.
+  dropEmptyAgentDirs(wt.dir);
   const planted = findAgentConfig(wt.dir);
   if (planted.length)
     return {

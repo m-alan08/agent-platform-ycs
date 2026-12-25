@@ -7,6 +7,7 @@ import { type ReactNode, useEffect, useState } from 'react';
 import { Skeleton } from '@/components/skeleton';
 import { Button, Input, List, Section, usePending } from '@/components/ui';
 import { api } from '@/lib/api';
+import { OWN_AIS } from '@/lib/apps';
 import { usageNotes } from '@/lib/chats';
 import { computerNote, signInProblem } from '@/lib/computer';
 import { useIdentity } from '@/lib/identity';
@@ -32,7 +33,7 @@ export function CloudAis({ Row, Copyable }: Parts) {
   const options = useResource(me && `chat-options:${me.id}`, () =>
     api.chatOptions(`human:${me!.id}`),
   );
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
   useEffect(() => setNow(undefined), [computer.data]);
   const c = now ?? computer.data;
   const signIn = c?.signIns[0];
@@ -47,50 +48,63 @@ export function CloudAis({ Row, Copyable }: Parts) {
     return computer.error || options.error ? null : <Skeleton shape="list" rows={2} />;
 
   const cloud = c.available && c.allowed !== 'no';
-  const answering = (provider: ChatAi['provider']) =>
-    options.data!.ais.find((a) => a.answers && a.provider === provider);
-  const row = (key: string, name: string, ai: ChatAi | undefined, button: string) => ({
-    name,
-    note: ai ? usageNotes(ai.usage) : '',
-    button,
-    open: open === key,
-    onToggle: () => setOpen(open === key ? null : key),
-  });
-  const own = (
-    <>
-      <Copyable text="pnpm ycs start" />
-      <p className="text-muted">Run this in the Agentycs folder on your computer.</p>
-    </>
-  );
-  const claude = answering('claude-code');
-  const chatgpt = answering('codex');
+  const claude = options.data.ais.find((a) => a.answers && a.provider === 'claude-code');
   const signedIn = signIn?.state === 'done';
   return (
     <>
       <Section title="Your AIs">
         <List>
-          {cloud ? (
+          {cloud && (
             <Row
-              {...row('claude', 'Claude', claude, signedIn ? 'Connected' : 'Sign in')}
-              open={open === 'claude' || busy}
+              name="Claude"
+              note={claude ? usageNotes(claude.usage) : ''}
+              button={signedIn ? 'Connected' : 'Sign in'}
+              open={open || busy}
+              onToggle={() => setOpen(!open)}
             >
               <SignIn c={c} onChange={setNow} />
             </Row>
-          ) : claude ? (
-            <Row name="Claude" note={usageNotes(claude.usage) || 'Connected'} />
-          ) : (
-            <Row {...row('claude', 'Claude', undefined, 'Set up on your computer')}>{own}</Row>
           )}
-          {chatgpt ? (
-            <Row name="ChatGPT" note={usageNotes(chatgpt.usage) || 'Connected'} />
-          ) : (
-            <Row {...row('chatgpt', 'ChatGPT', undefined, 'Set up on your computer')}>{own}</Row>
-          )}
+          <OwnAis
+            Row={Row}
+            Copyable={Copyable}
+            ais={options.data.ais}
+            without={cloud ? 'claude' : undefined}
+          />
         </List>
       </Section>
       {c.available && session?.role === 'owner' && <TeamComputers Row={Row} />}
     </>
   );
+}
+
+/** The AIs of a person's own computer: how much is left of each, or the one command that adds it. */
+export function OwnAis({
+  Row,
+  Copyable,
+  ais,
+  without,
+}: Parts & { ais: ChatAi[]; without?: string | undefined }) {
+  const [open, setOpen] = useState<string | null>(null);
+  return OWN_AIS.filter((x) => x.add !== without).map((x) => {
+    const ai = ais.find(
+      (a) => a.answers && a.provider === x.provider && (!x.app || a.app === x.app),
+    );
+    if (ai && !ai.out)
+      return <Row key={x.add} name={x.name} note={usageNotes(ai.usage) || 'Connected'} />;
+    return (
+      <Row
+        key={x.add}
+        name={x.name}
+        button={ai ? 'Sign in' : 'Add'}
+        open={open === x.add}
+        onToggle={() => setOpen(open === x.add ? null : x.add)}
+      >
+        <Copyable text={`pnpm ycs add ${x.add}`} />
+        <p className="text-muted">Run this in the Agentycs folder on your computer.</p>
+      </Row>
+    );
+  });
 }
 
 function SignIn({ c, onChange }: { c: Computer; onChange: (c: Computer) => void }) {

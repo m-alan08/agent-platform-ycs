@@ -97,6 +97,12 @@ function ChatView({ id }: { id: string }) {
   useEffect(() => {
     if (mine) api.wakeComputer().catch(() => {}); // most servers have none
   }, [mine]);
+  // Read once its person has it before their eyes, not in a window behind others.
+  const visible = useVisible();
+  const unread = mine && visible && !!chat.unread;
+  useEffect(() => {
+    if (unread) api.seenChat(id, { as: { kind: 'human', id: me!.id } }).catch(() => {});
+  }, [unread, id, me, count]);
   // Time passing is no event: whether it has started, or will not, is asked for.
   const starting = chat?.status.computer === 'starting';
   const { reload } = res;
@@ -156,6 +162,8 @@ function ChatView({ id }: { id: string }) {
   );
   const chosen = pick === undefined ? pickOf(chat, ais) : validPick(pick, ais);
   const waiting = ['limited', 'unavailable'].includes(chat.status.state);
+  // Nobody is writing: its computer is off. Something new takes the place of what waits.
+  const away = isBusy(chat.status) && !!chat.status.offline;
   const stop = async () => {
     await api.stopChat(id, { as });
     res.reload();
@@ -168,6 +176,8 @@ function ChatView({ id }: { id: string }) {
     setDelivered(undefined);
     setSending(sent);
     try {
+      // What waits for a computer that is off gives way to this.
+      if (away) await api.stopChat(id, { as });
       await sendOnce(
         () => send({ text, fileIds, ...(newest ? { after: newest } : {}) }).then(() => true),
         async () => {
@@ -289,7 +299,7 @@ function ChatView({ id }: { id: string }) {
               me={me?.id}
               label="Reply"
               disabled={!ais.length}
-              mustStop={isBusy(chat.status)}
+              mustStop={isBusy(chat.status) && !away}
               onStop={isBusy(chat.status) || waiting ? stop : undefined}
               onSend={post}
               note={project && readers(project, auth === 'required')}
@@ -308,6 +318,17 @@ function ChatView({ id }: { id: string }) {
       <div ref={end} />
     </div>
   );
+}
+
+function useVisible() {
+  const [visible, setVisible] = useState(true);
+  useEffect(() => {
+    const look = () => setVisible(!document.hidden);
+    look();
+    document.addEventListener('visibilitychange', look);
+    return () => document.removeEventListener('visibilitychange', look);
+  }, []);
+  return visible;
 }
 
 /** True once an answer that was under way here has come: said once to a screen reader. */
@@ -409,11 +430,23 @@ function Entry({
   if (e.type === 'switch') {
     const text = e.limit
       ? `${e.fromName} reached its limit. ${e.toName} is continuing.`
-      : `${e.toName} is continuing.`;
+      : e.unavailable
+        ? `${e.fromName} could not start. ${e.toName} is continuing.`
+        : `${e.toName} is continuing.`;
     return (
       <div className="space-y-7">
         {e.changes && changesOf(e.changes, true)}
-        <Switch text={text} summary={e.summary} />
+        <div className="space-y-2">
+          <Switch text={text} summary={e.summary} />
+          {own && e.unavailable && !entries.slice(index + 1).some((x) => x.type === 'switch') && (
+            <SignInAgain />
+          )}
+          {e.leftBehind && (
+            <p className="text-center text-[13px] break-words text-muted">
+              Not brought along: {e.leftBehind.join(', ')}
+            </p>
+          )}
+        </div>
       </div>
     );
   }
@@ -421,7 +454,7 @@ function Entry({
     return (
       <QuestionEntry entry={e} received={e.toChatId === chat.id} own={own} onDecided={onDecided} />
     );
-  if (e.type === 'reply') return <ReplyEntry entry={e} own={!e.received} />;
+  if (e.type === 'reply') return <ReplyEntry entry={e} own={e.owner.id === chat.ownerId} />;
   const whose = (owner: { id: string; name: string }, name: string) =>
     owner.id === chat.ownerId ? name : `${owner.name}’s ${name}`;
   if (e.type === 'agent_message')
@@ -453,7 +486,7 @@ function Entry({
       {e.unfinished && entries[index + 1]?.type === 'message' && (
         <p className="mt-2 text-[13px] text-muted">Unfinished</p>
       )}
-      {e.changes && <div className="mt-4">{changesOf(e.changes)}</div>}
+      {e.changes && <div className="mt-4">{changesOf(e.changes, e.unfinished)}</div>}
       {e.problem && <p className="mt-3 text-[13px] break-words text-warn">{e.problem}</p>}
       {e.remembered?.map((m) => (
         <RememberedLine key={m.id} text={m.text} onForget={onForget && (() => onForget(m.id))} />
@@ -599,6 +632,19 @@ function Switch({ text, summary }: { text: string; summary: string | null }) {
         <Prose text={summary} />
       </div>
     </details>
+  );
+}
+
+/** Where the server has a computer for the person, they sign in there. Else it is on their own. */
+function SignInAgain() {
+  const { data } = useResource('computer', () => api.computer());
+  if (!data || data.state === 'none' || data.signIns[0]?.state === 'done') return null;
+  return (
+    <p className="text-center text-[13px]">
+      <Link href="/connect" className="text-fg underline">
+        Sign in
+      </Link>
+    </p>
   );
 }
 

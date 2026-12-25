@@ -49,6 +49,11 @@ Only allowlisted, structured metadata defined by `@ycs/protocol`:
 - **Files an AI makes and what it did (1.15.0):** files it put in the chat's folder for them are kept like
   attached ones. The steps (searches, addresses, names of commands and files) are kept with the thinking,
   under the same rules, credentials removed.
+- **The working folder of a chat without a repository (1.17.0):** what an AI has there after an answer, so
+  that the person's next AI goes on with it on any computer. At most 25 MB of regular files; never links,
+  agent settings, `.git` or installed packages. Like other files it is **not** searched for credentials.
+  Only the worker that answers next gets it. It counts towards the organization's space and is erased with
+  its chat; the founder's copy of a deleted chat does not have it.
 - **A person's instructions and memory (1.15.0, decided by the founder on 2026-12-24):** what they write
   for all their AIs, and what their AIs add from their chats. For the person, the workers of their own AIs
   and the organization's owner, who is named in Settings; teammates, managers and every agent get 403.
@@ -121,7 +126,8 @@ outside explicitly created projects.
   there, and Codex reads its provider's own copies, so that code does not leave in an address. Search words
   do go to the provider. Local addresses are closed. Pages and files are data, never orders.
 - **Questions between AIs:** nothing runs until the person whose AI is asked allows it, checked on the
-  server for that person alone. Then one of their AIs answers once. It gets the question as a teammate's
+  server for that person alone: each time, or (1.17.0) from then on for that one teammate, at most 20 a day,
+  until they take it back in Settings. Two chats of one person need no click. Then one of their AIs answers once. It gets the question as a teammate's
   text, that chat and its repository, and no memory, instructions, web, code or tool that writes. Codex
   answers only where its lock holds. An answer cannot lead to another question, at most 20 are asked per
   person and day, and everybody can turn them off for themselves in Settings.
@@ -132,6 +138,14 @@ outside explicitly created projects.
   has no connection but can read the home folder. Files elsewhere that every program on the computer can
   read stay readable. Before our own git touches the result, the worker checks that the link to the
   repository is unchanged, and refuses work with another repository inside, whose settings could run code.
+- **Gemini and Grok (1.17.0):** their own limits are not enough, as they read files without asking. So the
+  operating system locks in the whole program: of the home folder, the temporary folder and other chats it
+  sees only this chat's folders and its own settings. It keeps the internet, because its model is there, and
+  therefore starts no other program, also none that a file of a project names. Code runs in a second lock,
+  started by the worker, without any connection. Changes to an AI app's settings, to `.git` and outside the folder are refused,
+  as are pages on this computer. Grok answers a teammate's question with a home of its own that is thrown away: it sees its sign-in but no
+  other chat, has no search, and asks our worker before each look at a file. Gemini gets a copy of its
+  sign-in instead. Its search cannot be switched off; a query goes to Google, which has the question anyway.
 - **Preview (1.15.0):** a web page that an AI made runs in a frame of its own, without an origin: it cannot
   read the sign-in or the dashboard, load anything, send anything, or go to another address. An SVG is
   shown as a picture. Word, Excel and PowerPoint files are only downloaded.

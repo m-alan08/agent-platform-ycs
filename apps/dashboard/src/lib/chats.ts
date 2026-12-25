@@ -1,7 +1,8 @@
+import { stepText } from '@ycs/protocol';
 import type {
   AgentQuestion,
-  AgentUsage,
   AnswerStep,
+  AgentUsage,
   Chat,
   ChatAi,
   ChatEntry,
@@ -77,10 +78,14 @@ export function newTeammates(entries: ChatEntry[], index: number) {
   return e.teammates.filter((t) => !before.has(t.chatId));
 }
 
+const isOwn = (q: AgentQuestion) => q.fromOwner.id === q.toOwner?.id;
+
 export const asks = (q: AgentQuestion, received: boolean) =>
-  received
-    ? `${q.fromOwner.name}’s ${q.fromName} asks`
-    : `${q.fromName} asks ${q.toOwner?.name ?? 'a teammate'}`;
+  isOwn(q)
+    ? `${q.fromName} asks ${received ? 'from ' : ''}another chat`
+    : received
+      ? `${q.fromOwner.name}’s ${q.fromName} asks`
+      : `${q.fromName} asks ${q.toOwner?.name ?? 'a teammate'}`;
 
 /** What has become of a question. Nothing once its answer stands below. */
 export function became(q: AgentQuestion, decides: boolean): string | null {
@@ -92,7 +97,7 @@ export function became(q: AgentQuestion, decides: boolean): string | null {
     case 'allowed':
       return decides
         ? 'Your AI is answering'
-        : `${q.toOwner?.name ?? 'A teammate'}’s AI is answering`;
+        : `${isOwn(q) ? 'Your' : `${q.toOwner?.name ?? 'A teammate'}’s`} AI is answering`;
     case 'dismissed':
       return 'Dismissed';
     case 'expired':
@@ -193,19 +198,13 @@ export function pickName(pick: Pick, ais: ChatAi[]): string {
 /** "12s", "2m 5s". */
 export const seconds = (n: number) => (n < 60 ? `${n}s` : `${Math.floor(n / 60)}m ${n % 60}s`);
 
-/** One thing an AI did or is doing, as a sentence without its end. */
-export function stepText({ kind, text }: AnswerStep, now = false): string {
-  switch (kind) {
-    case 'search':
-      return `${now ? 'Searching' : 'Searched'} the web for “${text}”`;
-    case 'page':
-      return `${now ? 'Opening' : 'Opened'} ${text.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '')}`;
-    case 'code':
-      return `${now ? 'Running' : 'Ran'} code: ${text}`;
-    case 'file':
-      return `${now ? 'Writing' : 'Wrote'} ${text}`;
-  }
-}
+/** The step that is still going on, in the words of one that is over. */
+export const stepNow = (step: AnswerStep) =>
+  stepText(step)
+    .replace(/^Searched/, 'Searching')
+    .replace(/^Opened/, 'Opening')
+    .replace(/^Ran/, 'Running')
+    .replace(/^Wrote/, 'Writing');
 
 /** Which of a person's AIs makes a picture now, or why none does. */
 export function drawer(ais: ChatAi[]): ChatAi | string {

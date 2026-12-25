@@ -1,7 +1,7 @@
 /**
  * The risky parts of feeling fast, in real Chrome against an ISOLATED backend (temporary database,
  * random port): skeletons on a slow first load, checking a field when it is left, tidying what is
- * typed, one task from two presses, a message shown before the server agrees and given back when it
+ * typed, live steps and elapsed time, "More", one task from two presses, a message shown before the server agrees and given back when it
  * refuses, never a second copy when only the reply got lost, and recent chats by keyboard.
  * The dashboard must already run (default http://127.0.0.1:3317). Usage: pnpm test:e2e:ux
  */
@@ -224,6 +224,81 @@ try {
     'lost reply: counted as sent, once',
   );
   await page.unroute('**/v1/chats/*/messages');
+
+  // While the AI works: its steps, finished ones checked, and the time it has taken going on.
+  const as = { kind: 'agent', id: ai.id };
+  await reply.fill('Show your steps');
+  await reply.press('Enter');
+  await page.getByText(/^Waiting for First AI to start/).waitFor({ timeout: 15000 });
+  check(true, 'waiting: says what for');
+  const { run } = await call<{ run: Id & { lease: { token: string } } }>('POST', '/runs/claim', {
+    as,
+    workerId: 'e2e',
+    can: ['files', 'questions'],
+  });
+  let seq = 0;
+  const report = (more: object) =>
+    call('POST', `/runs/${run.id}/live`, {
+      as,
+      leaseToken: run.lease.token,
+      seq: ++seq,
+      text: '',
+      thinking: '',
+      thinkingSeconds: 5,
+      ...more,
+    });
+  await report({
+    steps: [
+      { kind: 'search', text: 'coupons' },
+      { kind: 'file', text: 'src/checkout.ts' },
+    ],
+  });
+  const steps = page.locator('main li', { hasText: /, (done|now)$/ });
+  await steps.nth(1).waitFor({ timeout: 15000 });
+  const current = page.locator('main li[aria-current="step"]');
+  check(
+    (await steps.first().innerText()).startsWith('Searched the web for “coupons”') &&
+      (await current.innerText()).startsWith('Writing src/checkout.ts') &&
+      (await current.count()) === 1,
+    'steps: the finished one is over, the newest is going on',
+  );
+  const time = async () =>
+    Number(/(\d+)s/.exec(await page.locator('main summary').last().innerText())?.[1] ?? 0);
+  const before = await time();
+  await pause(2200);
+  check((await time()) >= before + 2, 'elapsed: the seconds go on');
+  await report({
+    steps: Array.from({ length: 100 }, (_, i) => ({ kind: 'code', text: `step ${i}` })),
+    now: { kind: 'code', text: 'npm test' },
+  });
+  await page.getByText('Running code: npm test').waitFor({ timeout: 15000 });
+  check(
+    (await page.getByText('More earlier').count()) === 1,
+    'steps: past what is kept, no count is made up',
+  );
+  await call('POST', `/runs/${run.id}/complete`, {
+    as,
+    leaseToken: run.lease.token,
+    outcome: 'succeeded',
+    result: {
+      output: { acknowledged: true, outcome: 'completed', summary: 'Done', reply: 'Shown.' },
+    },
+  });
+
+  // The pages few people need are behind "More", and still open from there.
+  await call('POST', '/evidence', {
+    project: 'first',
+    as,
+    kind: 'file',
+    ref: 'src/checkout.ts',
+    summary: 'Checkout',
+  });
+  await page.goto(`${base}/agents/${ai.id}`, { waitUntil: 'domcontentloaded' });
+  const rest = page.locator('main').getByRole('combobox', { name: 'More' });
+  await rest.waitFor({ timeout: 30000 });
+  const value = await rest.locator('option:not([disabled])').first().getAttribute('value');
+  await rest.selectOption(value!);
+  check((await rest.inputValue()) === value, 'More: an extra tab of an agent opens from it');
 
   // Recent chats by keyboard, from the empty search box.
   const search = page.locator('aside').first().getByRole('searchbox', { name: 'Search chats' });
