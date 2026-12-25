@@ -1,5 +1,11 @@
 # Master Plan: download, sign in, chat, without a terminal
 
+> **As built (2026-12-25):** phases 1 to 5 are built, phase 6 is not begun: no hosted server, no published release.
+> Different from the plan: the app asks in dialogs of the system in place of `agree.html`; the download page is
+> `/download` of the dashboard in place of `site/index.html`; the app registers AIs with `POST /v1/ais`. A code is
+> shown only to somebody who asks for it (the founder: "don't require code unless necessary"). How it works:
+> `docs/app.md`.
+
 ## Unverified
 
 | ID  | Claim                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | What verifies it                                                                                                                         |
