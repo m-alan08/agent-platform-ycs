@@ -760,6 +760,7 @@ export function aisOf(ctx: Ctx, developerId: string): ChatAi[] {
             (id) => !p || hasCredential(ctx, a.id, id),
           ),
           ready: workerReady(ctx, a.id),
+          ...(isOut(ctx, a.id) ? { out: true } : {}),
           ...(has(ctx, a.id, 'pictures') ? { draws: true } : {}),
           ...(models ? { models } : {}),
         } satisfies ChatAi,

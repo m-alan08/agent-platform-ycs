@@ -53,10 +53,26 @@ export class LineProgram {
       child.once('close', end);
     });
     child.stdin.on('error', () => {}); // it is gone, which is noticed anyway
-    let pending = '';
+    let pieces: string[] = [];
+    let size = 0;
+    const tooLong = () => {
+      if (this.gone || !size) return;
+      pieces = [];
+      size = 0;
+      this.stderr += '\nit wrote a line without an end';
+      void this.stop();
+    };
     const read = (s: string) => {
-      const lines = (pending + s).split('\n');
-      pending = lines.pop()!;
+      // Joined only once it is whole: a long line comes in many pieces.
+      if (!s.includes('\n')) {
+        size += s.length;
+        if (size > LONGEST_LINE) return tooLong();
+        pieces.push(s);
+        return;
+      }
+      const lines = (pieces.join('') + s).split('\n');
+      pieces = [lines.pop()!];
+      size = pieces[0]!.length;
       for (const line of lines) {
         let m: unknown;
         try {
@@ -143,6 +159,8 @@ export interface Warm {
   context: string;
 }
 
+/** A picture in a message has a few MB. More than this in one line is not an answer. */
+const LONGEST_LINE = 64 * 1024 * 1024;
 const STAYS_MS = 10 * 60_000;
 const AT_MOST = 2;
 

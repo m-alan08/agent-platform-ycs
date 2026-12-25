@@ -131,7 +131,7 @@ function AgentRow({ a }: { a: TeamAgent }) {
   const left = usageNotes(a.usage);
   return (
     <li className="flex items-center gap-3 px-4 py-3">
-      <ProviderMark provider={a.provider} size="md" />
+      <ProviderMark provider={a.provider} app={a.app} size="md" />
       <div className="min-w-0 flex-1">
         <Link href={`/agents/${a.id}`} className="flex items-center gap-1.5 font-medium">
           <span className="truncate hover:underline">{a.displayName}</span>

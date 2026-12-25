@@ -300,6 +300,7 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
               'push',
               ...(closes ? ['questions'] : []),
               ...(draws ? ['pictures'] : []),
+              ...(o.executor.chatsOnly ? ['only_chats'] : []),
             ],
             ...(waitSeconds ? { waitSeconds } : {}),
           },

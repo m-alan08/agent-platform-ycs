@@ -118,6 +118,14 @@ Not read yet: https://learn.chatgpt.com/docs/auth/ci-cd-auth and
 https://learn.chatgpt.com/docs/enterprise/access-tokens. Neither page read addresses third-party
 orchestration, sharing a login across people, or commercial use.
 
+### Google and xAI (read 2026-12-24)
+
+- Google's Antigravity terms (https://antigravity.google/terms) name as permitted "wrapping it with a
+  third-party user interface (e.g., via agent client protocol)". Using its token outside the program, or one
+  plan for several people, is not. We do neither.
+- xAI documents `grok agent stdio` for other apps. Its usage policy (https://x.ai/legal/acceptable-use-policy)
+  could not be opened here, so **a person has to read it before anybody but the founders uses Grok.**
+
 ## 3. Interpretation (ours, unconfirmed)
 
 These are readings, not facts. Each is a reason to ask, not a basis to proceed.

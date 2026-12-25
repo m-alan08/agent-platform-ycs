@@ -20,11 +20,14 @@ describe('the AIs of this computer', () => {
     save('b.json', { provider: 'codex', apiUrl: API, agentId: 'b' });
     save('other-server.json', { provider: 'codex', apiUrl: 'https://x.example/v1', agentId: 'c' });
     save('no-worker.json', { provider: 'other', apiUrl: API, agentId: 'd' });
+    save('z-grok.json', { provider: 'other', app: 'grok', apiUrl: API, agentId: 'e' });
+    save('z-cursor.json', { provider: 'other', app: 'cursor', apiUrl: API, agentId: 'f' });
     save('damaged.json', '{');
     save('notes.txt', 'x');
     expect(localAis(API, dir).map((ai) => [ai.executor, ai.session.agentId])).toEqual([
       ['claude', 'a'],
       ['codex', 'b'],
+      ['grok', 'e'],
     ]);
     expect(localAis(API, join(dir, 'missing'))).toEqual([]);
   });

@@ -245,6 +245,8 @@ export const ChatAi = z.object({
   projectIds: z.array(ProjectId),
   /** (1.16.0) Its worker asked for work a moment ago. */
   ready: z.boolean().optional(),
+  /** (1.17.0) It could not start: its person signs in again on their computer. */
+  out: z.boolean().optional(),
   /** (1.15.0) It can make pictures. */
   draws: z.boolean().optional(),
   /** (1.14.0) Absent: its worker has not said. `limitedUntil`: that model has run out. */

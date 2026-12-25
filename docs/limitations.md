@@ -88,7 +88,9 @@ Stated plainly so nobody mistakes intent for capability.
   one who installed it is signed in again by themselves.
 - **Making the GitHub App with one button** was tried against a stand-in, not with GitHub itself.
 - Attached files that were not sent are not kept when a session ends; the text is.
-- Usage of ChatGPT, Cursor, Grok and Gemini is known only if the AI reports it.
+- Usage of the ChatGPT app, Cursor, Grok and Gemini is known only if the AI reports it. A chat with Gemini or
+  Grok moves on when the provider refuses, not shortly before.
+- Gemini and Grok were not yet tried with a real account, nor on a Mac.
 - GitHub Enterprise Server, GitLab and Bitbucket are not supported.
 
 ## Identity and security

@@ -5,6 +5,7 @@
  * page. Without the lock it is not started.
  */
 import { accessSync, constants, existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import {
   type AiModel,
@@ -207,7 +208,13 @@ export interface AcpExecutorOptions {
   unlocked?: boolean;
 }
 
-export function findProgram(bin: string, path = process.env.PATH ?? ''): string | null {
+/** Where the makers' installers put it: a program that starts with the Mac has a short PATH. */
+const USUAL = [join('.local', 'bin'), join('.grok', 'bin')].map((d) => join(homedir(), d));
+
+export function findProgram(
+  bin: string,
+  path = [process.env.PATH ?? '', ...USUAL].join(delimiter),
+): string | null {
   const places = isAbsolute(bin)
     ? [bin]
     : path
@@ -256,6 +263,7 @@ type Failed = { failed: ReturnType<typeof acpError>; lost?: boolean };
 export class AcpExecutor implements Executor {
   readonly name: string;
   readonly plainReply = true;
+  readonly chatsOnly = true;
   private kind: AcpKind;
   private waiting = new WarmPrograms();
   private sessions = new WeakMap<LineProgram, Open>();

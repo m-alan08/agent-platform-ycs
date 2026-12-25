@@ -25,6 +25,7 @@
   --color-info: var(--info);
   --color-claude: var(--claude);
   --color-codex: var(--codex);
+  --color-gemini: var(--gemini);
 }
 
 :root {
@@ -45,6 +46,7 @@
   --info: #2563eb;
   --claude: #c2410c;
   --codex: #0f766e;
+  --gemini: #1d4ed8;
   color-scheme: light;
 }
 
@@ -66,6 +68,7 @@
   --info: #60a5fa;
   --claude: #fb923c;
   --codex: #2dd4bf;
+  --gemini: #93c5fd;
   color-scheme: dark;
 }
 

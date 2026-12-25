@@ -103,6 +103,8 @@ export interface Executor {
   usage?(signal: AbortSignal): Promise<UsageReading | null>;
   /** (1.17.0) It cannot be held to a schema, so it answers in text. See `ChatRights.plain`. */
   readonly plainReply?: boolean;
+  /** (1.17.0) It only answers in chats: it runs no tasks, reviews or plans. */
+  readonly chatsOnly?: boolean;
   /** Whether it can be as closed as `ExecuteInput.closed` on this computer. Absent: it cannot. */
   closes?(): Promise<boolean>;
   execute(input: ExecuteInput): Promise<ExecuteResult>;

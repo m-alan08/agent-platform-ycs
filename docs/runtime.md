@@ -91,9 +91,34 @@ retry" treatment.
 | `claude-headless` | `claude -p --output-format json --json-schema … [--resume id]`, restricted tools, sandbox dir | core             |
 | `codex-exec`      | `codex exec --json --output-schema … --sandbox read-only/workspace-write -C <dir>` (+ resume) | Codex (adapters) |
 | `codex-exec`      | In chats (1.15.0): `codex app-server`, else as above                                          | Codex (adapters) |
+| `gemini-acp`      | Only in chats (1.17.0): Google's `agy acp`                                                    | core             |
+| `grok-acp`        | Only in chats (1.17.0): xAI's `grok agent stdio`                                              | core             |
 
 No SDK dependency is required: both CLIs are official, already installed by the developer, and use
 their own saved login. Neither path needs a paid API key.
+
+### Gemini and Grok (1.17.0)
+
+```sh
+pnpm ycs add gemini    # or grok, claude, codex. Again: sign in again
+```
+
+A person types it once in a terminal: it shows what they agree to, opens the maker's own sign-in and
+registers the AI. A running `ycs start` picks it up. The programs are the makers' own, unchanged, and
+speak the [Agent Client Protocol](https://agentclientprotocol.com) (`runtime/acp.ts`, what differs
+between them in `runtime/acp-kinds.ts`).
+
+- They only chat: no tasks, reviews, plans or questions of teammates (`can: only_chats`). They run no
+  commands. They read and write the chat's folder and open web pages.
+- The whole program is locked in by the operating system (`runtime/locked-program.ts`: `bwrap` on Linux,
+  Seatbelt on a Mac) and is not started without that lock.
+- Their settings and sign-in are in `~/.local/share/ycs/<gemini|grok>`, apart from the person's own.
+- They cannot be held to a form, so they answer in text; news and questions for other AIs come in a block
+  at its end. A damaged block costs only what was in it.
+- How much of the plan is left is not read yet: the next AI goes on once the provider refuses.
+- **Tried** with both real programs on Linux, against stand-ins for their servers. Not yet with a real
+  account, nor on a Mac.
+- Cursor is not offered: whether one of these programs accepts a Cursor plan has not been tried.
 
 ### Provider policy
 
@@ -114,7 +139,7 @@ pnpm ycs runtime consent --executor claude --revoke
 pnpm ycs runtime status
 ```
 
-`ycs worker --executor claude|codex` refuses to start until the person whose login it uses has
+`ycs worker --executor claude|codex|gemini|grok` refuses to start until the person whose login it uses has
 consented on that machine (per OS account, per provider, versioned so a changed statement needs new
 consent). Other participants can only _request_ runs; the owner approves each one or pre-approves
 named requesters.
@@ -212,7 +237,7 @@ pnpm ycs start --not-at-login   # no longer
 `ycs start` runs what this computer needs for chats and starts again what stops: the server and the
 dashboard, when the server is on this computer, and a worker for each AI registered here
 (`~/.local/state/ycs/*.json`) whose person agreed. The first time, in a terminal, it registers Claude Code
-and Codex if they are installed and asks for that agreement. Without a terminal it never asks and never
+and Codex if they are installed and asks for that agreement; `ycs add` adds the others. Without a terminal it never asks and never
 registers.
 
 `--at-login` writes one file, `~/Library/LaunchAgents/com.agentycs.start.plist`; its log is

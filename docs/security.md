@@ -126,7 +126,8 @@ outside explicitly created projects.
   there, and Codex reads its provider's own copies, so that code does not leave in an address. Search words
   do go to the provider. Local addresses are closed. Pages and files are data, never orders.
 - **Questions between AIs:** nothing runs until the person whose AI is asked allows it, checked on the
-  server for that person alone. Then one of their AIs answers once. It gets the question as a teammate's
+  server for that person alone: each time, or (1.17.0) from then on for that one teammate, at most 20 a day,
+  until they take it back in Settings. Two chats of one person need no click. Then one of their AIs answers once. It gets the question as a teammate's
   text, that chat and its repository, and no memory, instructions, web, code or tool that writes. Codex
   answers only where its lock holds. An answer cannot lead to another question, at most 20 are asked per
   person and day, and everybody can turn them off for themselves in Settings.
@@ -137,6 +138,11 @@ outside explicitly created projects.
   has no connection but can read the home folder. Files elsewhere that every program on the computer can
   read stay readable. Before our own git touches the result, the worker checks that the link to the
   repository is unchanged, and refuses work with another repository inside, whose settings could run code.
+- **Gemini and Grok (1.17.0):** their own limits are not enough, as they read files without asking. So the
+  operating system locks in the whole program: of the home folder, the temporary folder and other chats it
+  sees only this chat's folders and its own settings. It keeps the internet, because its model is there, and
+  therefore runs no commands. Changes to an AI app's settings, to `.git` and outside the folder are refused,
+  as are pages on this computer. They answer no teammate's questions.
 - **Preview (1.15.0):** a web page that an AI made runs in a frame of its own, without an origin: it cannot
   read the sign-in or the dashboard, load anything, send anything, or go to another address. An SVG is
   shown as a picture. Word, Excel and PowerPoint files are only downloaded.

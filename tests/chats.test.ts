@@ -502,8 +502,10 @@ describe('news and what others do', () => {
       reply: 'ok',
     };
     return {
-      does: (steps: Array<{ kind: 'code' | 'file' | 'search' | 'page'; text: string }>) =>
-        x.client.reportLive(run!.id, {
+      does: async (steps: Array<{ kind: 'code' | 'file' | 'search' | 'page'; text: string }>) => {
+        // Its computer is there.
+        await x.client.runHeartbeat(run!.id, { as, leaseToken, leaseSeconds: 60 });
+        await x.client.reportLive(run!.id, {
           as,
           leaseToken,
           seq: (seq += 1),
@@ -511,7 +513,8 @@ describe('news and what others do', () => {
           thinking: 'Secret thought',
           thinkingSeconds: 1,
           steps,
-        }),
+        });
+      },
       done: (more = {}) =>
         x.client.completeRun(run!.id, {
           as,

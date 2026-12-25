@@ -80,11 +80,11 @@ export function Work({ work, now, read }: { work: TeamWork[]; now: string; read:
 
 function WorkRow({ w, time }: { w: TeamWork; time: number }) {
   const { get } = useDirectory();
-  const provider = w.agentId ? get({ kind: 'agent', id: w.agentId }).provider : undefined;
+  const ai = w.agentId ? get({ kind: 'agent', id: w.agentId }) : undefined;
   const below = w.state === 'working' ? w.step : waitsText(w);
   return (
     <li className="flex items-start gap-3 px-4 py-3">
-      <ProviderMark provider={provider} size="md" />
+      <ProviderMark provider={ai?.provider} app={ai?.app} size="md" />
       <div className="min-w-0 flex-1">
         <div className="flex gap-1.5">
           <span className="min-w-0 truncate font-medium">{w.personName}</span>

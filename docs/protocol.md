@@ -153,6 +153,9 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   still shows what it does. `stepText` words a step for every client.
 - `RegisterAgentRequest.agent.app` names the AI when `provider` is `other`: `gemini`, `grok`, `cursor`. No
   client meets a provider it does not know.
+- `ClaimRunRequest.can` may have `only_chats`: this worker answers in chats and does nothing else. Its agent
+  is refused as the executor of a task, review or plan, and delegations and handoffs start no run for it.
+- `ChatAi.out`: this AI could not start a moment ago (signed out, or its program is missing).
 - Chat entry `switch`: `unavailable` (the AI before was signed out or missing), `leftBehind` (files that could
   not come along).
 - **An AI that could not start** (`auth`, `unavailable`) is passed over like one at its limit, unless the
