@@ -17,6 +17,7 @@ import {
   allowRepository,
   runWorker,
   setRepoAllowlistFileForTests,
+  parsePlain,
 } from '../packages/client/src/runtime';
 import { afterRestart } from '../packages/backend/src/services/after-answer';
 import { settleQuestions } from '../packages/backend/src/services/questions';
@@ -1176,5 +1177,123 @@ describe('a server that stops in between', () => {
     x.settle();
     expect((await x.answer(x.claude.id))!.prompt).toContain('It is 81.');
     expect(await x.answer(x.claude.id)).toBeUndefined();
+  });
+});
+
+/** A worker that asks for work and then says nothing more. */
+const claim = (x: Awaited<ReturnType<typeof setup>>, id: string, can = ['files', 'questions']) =>
+  x.client.claimRun({ as: { kind: 'agent', id }, workerId: 'gone', leaseSeconds: 10, can });
+describe('nobody waits for nothing', () => {
+  it('another AI answers when the computer went off in the middle', async () => {
+    const x = await setup();
+    const second = await x.ai('MayaTwo', 'Maya');
+    await x.answer(second.id);
+    const { id, question } = await x.asking();
+    await claim(x, x.maya.id);
+    await x.allow(question.id);
+    expect((await claim(x, x.maya.id)).run?.question).toBeDefined();
+    x.advance(HOUR);
+    x.settle();
+    await x.answer(second.id, { ok: { reply: '81' } });
+    await x.answer(second.id, { ok: { reply: '81' } });
+    expect(repliesIn(await x.chat(id))).toMatchObject([{ text: '81' }]);
+  });
+  for (const lapsed of [false, true])
+    it(`a chat that waits for a computer that is off can still be asked (${lapsed ? 'begun' : 'not begun'})`, async () => {
+      const x = await setup();
+      const second = await x.ai('MayaTwo', 'Maya');
+      const { id, question } = await x.asking();
+      await x.client.sendToChat(x.asked, { as: x.mayaRef, text: 'More', agentId: x.maya.id });
+      if (lapsed) expect((await claim(x, x.maya.id)).run).toBeTruthy();
+      x.advance(HOUR);
+      await x.answer(second.id);
+      await x.allow(question.id);
+      x.advance(48 * HOUR);
+      await x.answer(second.id, { ok: { reply: '81' } });
+      x.settle();
+      await x.answer(second.id, { ok: { reply: '81' } });
+      expect(repliesIn(await x.chat(id))).toHaveLength(1);
+    });
+  it('another AI answers when this one can no longer be locked in', async () => {
+    const x = await setup();
+    const second = await x.ai('MayaTwo', 'Maya');
+    await x.answer(second.id);
+    const { id, question } = await x.asking();
+    await claim(x, x.maya.id);
+    await x.allow(question.id);
+    expect((await x.questionRuns())[0]!.agent.id).toBe(x.maya.id);
+    for (let i = 0; i < 5; i++) {
+      expect((await claim(x, x.maya.id, ['files'])).run).toBeNull();
+      await x.answer(second.id, { ok: { reply: '81' } });
+      x.advance(30_000);
+    }
+    expect(repliesIn(await x.chat(id))).toHaveLength(1);
+  });
+  it('another AI answers when this one is refused for hours', async () => {
+    const x = await setup();
+    const second = await x.ai('MayaTwo', 'Maya');
+    await x.answer(second.id);
+    const { id, question } = await x.asking();
+    await claim(x, x.maya.id);
+    await x.allow(question.id);
+    expect((await x.questionRuns())[0]!.agent.id).toBe(x.maya.id);
+    await x.answer(x.maya.id, { error: 'rate_limit', retryAfterSeconds: 4 * 3600 });
+    await claim(x, x.maya.id);
+    await x.answer(second.id, { ok: { reply: '81' } });
+    expect(repliesIn(await x.chat(id))).toHaveLength(1);
+  });
+  it('chats that wait for an AI by name do not hide the next one', async () => {
+    const x = await setup();
+    const second = await x.ai('Two', 'Adam');
+    const start = (agentId?: string) =>
+      x.client.startChat({
+        as: x.adam,
+        project: 'shop',
+        text: 'Go',
+        ...(agentId ? { agentId } : {}),
+      });
+    await x.answer(x.claude.id);
+    for (let i = 0; i < 20; i++) await start(x.claude.id);
+    await x.client.reportUsage(second.id, { limited: true });
+    const { chat } = await start();
+    await x.client.reportUsage(second.id, { usedPercent: 1 });
+    expect(chat.status.agentId).toBe(x.claude.id);
+    x.advance(HOUR);
+    await x.answer(second.id, { ok: { reply: 'Here.' } });
+    expect((await x.chat(chat.id)).chat.status.state).toBe('done');
+  });
+  it('one question without an address does not take the others along', () => {
+    const chatId = 'cht_01MANKXD5XTS8NVJ0D1590DXAN';
+    const more = { questions: [{ chatId, text: 'Port?' }, { text: 'no address' }] };
+    expect(
+      parsePlain('I wait for Maya.\n```agentycs\n' + JSON.stringify(more) + '\n```').questions,
+    ).toHaveLength(1);
+  });
+  it('a chat with files does not go to an AI that cannot read them', async () => {
+    const x = await setup();
+    const second = await x.ai('Two', 'Adam');
+    const f = await x.client.uploadFile(x.adam, 'a.txt', Buffer.from('hi'));
+    const { chat } = await x.client.startChat({
+      as: x.adam,
+      project: 'shop',
+      text: 'Go',
+      agentId: x.claude.id,
+      fileIds: [f.id],
+    });
+    await claim(x, second.id, []);
+    await x.answer(x.claude.id, { error: 'usage_limit', retryAfterSeconds: 4 * 3600 });
+    x.advance(5 * HOUR);
+    await claim(x, second.id, []);
+    await x.answer(x.claude.id, { ok: { reply: 'done' } });
+    expect((await x.chat(chat.id)).chat.status.state).toBe('done');
+  });
+  it('its person sees why when no other AI can', async () => {
+    const x = await setup();
+    const { question } = await x.asking();
+    await claim(x, x.maya.id);
+    await x.allow(question.id);
+    await claim(x, x.maya.id, ['files']);
+    x.settle();
+    expect(await x.waiting()).toMatchObject([{ id: question.id, reason: expect.any(String) }]);
   });
 });

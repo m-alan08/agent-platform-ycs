@@ -153,7 +153,7 @@ export function chatRecord(ctx: Ctx, id: string): Chat {
 }
 
 /** What people call it. Codex is the name of the program that answers on a ChatGPT plan. */
-const aiName = (a: Pick<Agent, 'displayName' | 'provider'>) =>
+export const aiName = (a: Pick<Agent, 'displayName' | 'provider'>) =>
   a.provider === 'codex' && a.displayName === 'Codex' ? 'ChatGPT' : a.displayName;
 
 export const nameOf = (ctx: Ctx, kind: 'agent' | 'human', id: string) => {
@@ -1086,7 +1086,8 @@ function instructionsOf(
       ? [
           'If you need something from one of them that is not here, put one question for it in "questions",',
           'with its chat id. Its person may have to allow it, and that can take days: finish what',
-          'you can now, and say in "reply" what you wait for, and from whom.',
+          'you can now, and say in "reply" what you wait for, and from whom. When the person tells you to',
+          'ask one, do that, also when you think you know: it may have changed.',
         ]
       : []),
     ...(goesOn
@@ -1558,7 +1559,7 @@ export function takeWaiting(
            SELECT id FROM agents WHERE id != ?1
              AND developer_id = (SELECT developer_id FROM agents WHERE id = ?1)
              AND workspace_id IS (SELECT workspace_id FROM agents WHERE id = ?1))
-         AND json_extract(doc, '$.chatId') IS NOT NULL ORDER BY created_at LIMIT 20`,
+         AND json_extract(doc, '$.chatId') IS NOT NULL ORDER BY created_at LIMIT 500`,
         agentId,
         iso(ctx),
       ),
@@ -1613,9 +1614,13 @@ export function readingOf(ctx: Ctx, c: Chat): { lines: string[]; branch: string 
   return { lines: linesOf(entriesOf(ctx, c, version)), branch: work?.branch };
 }
 
-/** An answer is under way in this chat, or about to start. */
-export const isAnswering = (ctx: Ctx, c: Chat) =>
-  ['queued', 'running', 'awaiting_approval'].includes(latestRun(ctx, c)?.status ?? '');
+/** An answer is under way in this chat, or about to start. Not one that waits for a computer that is off. */
+export const isAnswering = (ctx: Ctx, c: Chat) => {
+  const r = latestRun(ctx, c);
+  if (!r || !['queued', 'running', 'awaiting_approval'].includes(r.status)) return false;
+  const old = ctx.now().getTime() - Date.parse(r.createdAt) > WAITED_MS;
+  return !((isLapsed(ctx, r) || (r.status === 'queued' && old)) && !workerReady(ctx, r.agent.id));
+};
 
 /** The message a run answers, and whether it goes on from a teammate's answer to a question. */
 export function askedIn(ctx: Ctx, run: Run): { messageId: string; goesOn: boolean } {

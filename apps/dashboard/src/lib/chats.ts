@@ -157,12 +157,14 @@ export const sameModel = (a: Model, b: Model) =>
   a.id === b.id || (a.resolved ?? a.id) === (b.resolved ?? b.id);
 
 /** "Opus 5.6" is an Opus, "GPT-6.2-Sol" a Sol: the words of a name without the version. */
-const familyOf = (name: string) =>
-  name
+const familyOf = (name: string) => {
+  const words = name
     .replace(/\(.*?\)/g, '')
     .split(/[\s-]+/)
-    .filter((w) => w && !/\d/.test(w) && !/^gpt$/i.test(w))
-    .join(' ') || 'Other';
+    .filter((w) => w && !/\d/.test(w));
+  // "GPT-6.2" has no other word.
+  return words.filter((w) => !/^gpt$/i.test(w)).join(' ') || words[0] || 'Other';
+};
 const versionOf = (name: string) => /\d+(\.\d+)*/.exec(name)?.[0] ?? '';
 
 /** The kinds of models in the provider's order, each with its versions, newest first. */

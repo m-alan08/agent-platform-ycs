@@ -156,7 +156,7 @@ function AgentRow({ a }: { a: TeamAgent }) {
       </div>
       <div className="shrink-0 text-right">
         <Badge tone={status.tone}>{status.label}</Badge>
-        {left && <div className="mt-1 text-2xs text-faint">{left}</div>}
+        {left && <div className="mt-1 text-2xs text-muted">{left}</div>}
       </div>
     </li>
   );

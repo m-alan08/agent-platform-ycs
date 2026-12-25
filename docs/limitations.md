@@ -92,7 +92,7 @@ Stated plainly so nobody mistakes intent for capability.
 - Cursor does not say how much of the plan is used: a chat with it moves on when it refuses, not shortly before.
 - Cursor reaches nothing but its maker's hosts and the pages allowed in a chat. Which hosts it needs with a real
   account comes from its maker's documentation (`*.cursor.sh`), not from trying.
-- Gemini, Grok and Cursor were not yet tried with a real account. Cursor's terms may not allow it
+- Cursor was not yet tried with a real account. Cursor's terms may not allow it
   ([provider-compliance.md](provider-compliance.md)).
 - GitHub Enterprise Server, GitLab and Bitbucket are not supported.
 

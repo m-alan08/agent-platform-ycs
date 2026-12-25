@@ -1,5 +1,6 @@
 'use client';
 
+import { APP_NAME } from '@/lib/apps';
 import type {
   ActorRef,
   AgentProvider,
@@ -69,7 +70,7 @@ export const useDirectory = () => useContext(Ctx);
 export const providerLabel: Record<AgentProvider, string> = {
   'claude-code': 'Claude Code',
   codex: 'Codex',
-  other: 'Other',
+  other: 'Other AIs',
 };
 
 const OTHERS: Partial<Record<ConnectedApp, { letter: string; tone: string }>> = {
@@ -77,6 +78,10 @@ const OTHERS: Partial<Record<ConnectedApp, { letter: string; tone: string }>> = 
   grok: { letter: 'K', tone: 'bg-raised text-fg' },
   cursor: { letter: 'U', tone: 'bg-line-strong text-fg' },
 };
+
+/** What people call the AI behind an agent. */
+export const providerName = (a: { provider: AgentProvider; app?: ConnectedApp | undefined }) =>
+  (a.app && APP_NAME[a.app]) ?? providerLabel[a.provider];
 
 export function ProviderMark({
   provider,

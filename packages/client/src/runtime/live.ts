@@ -72,9 +72,14 @@ export function replySoFar(json: string): string {
   }
 }
 
-/** Text without the block for the program at its end, also while that is only half there. */
+/**
+ * Text without the block for the program at its end, also while that is only half there. A link to a
+ * file on the AI's own computer opens nothing for whoever reads it, and says where that person's
+ * folders are: only its words stay.
+ */
 export const plainSoFar = (text: string): string =>
   text
+    .replace(/\[([^\]\n]*)\]\(<?file:[^)\n]*(\)|$)/g, '$1')
     .replace(/(^|\n)[ \t]*```agentycs[\s\S]*$/, '$1')
     .replace(/(^|\n)[ \t]*`{1,3}(a(g(e(n(t(y(cs?)?)?)?)?)?)?)?$/, '$1');
 
