@@ -76,6 +76,14 @@ const settings = {
   YCS_ALLOWED_ORIGINS: address,
   // Whoever sets one of these by hand wins, but not over where the data is and who answers here.
   ...Object.fromEntries(Object.entries(env).filter(([k]) => k.startsWith('YCS_'))),
+  // Railway asks under this name whether the service is up.
+  ...(env.RAILWAY_PUBLIC_DOMAIN
+    ? {
+        YCS_PUBLIC_HOSTS: [env.YCS_PUBLIC_HOSTS, 'healthcheck.railway.app']
+          .filter(Boolean)
+          .join(','),
+      }
+    : {}),
   YCS_HOST: '127.0.0.1',
   YCS_PORT: String(API),
   YCS_DB: db,
