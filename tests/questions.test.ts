@@ -18,6 +18,7 @@ import {
   runWorker,
   setRepoAllowlistFileForTests,
 } from '../packages/client/src/runtime';
+import { afterRestart } from '../packages/backend/src/services/after-answer';
 import { settleQuestions } from '../packages/backend/src/services/questions';
 import { startServer } from '../packages/backend/test/helpers';
 
@@ -287,18 +288,9 @@ describe('asking', () => {
     return question.reason;
   };
 
-  it('stays in the project and the repository, and is never to oneself (E37)', async () => {
+  it('stays in the project and the repository (E37)', async () => {
     const x = await setup();
     const none = 'There is no such chat to ask.';
-    const mine = await x.client.startChat({
-      as: x.adam,
-      project: 'shop',
-      text: 'Mine',
-      repository: REPO,
-      agentId: x.claude.id,
-    });
-    await x.answer(x.claude.id);
-    expect(await refused(x, mine.chat.id)).toBe(none);
     expect(await refused(x, newId('chat'))).toBe(none);
     const elsewhere = await x.client.startChat({ as: x.mayaRef, project: 'shop', text: 'Private' });
     expect(await refused(x, elsewhere.chat.id)).toBe(none);
@@ -568,92 +560,128 @@ describe('a question ends', () => {
   });
 });
 
+/** An organization: Fay owns it, Ann and Bob work in one project, Cat in none, Eve elsewhere. */
+async function shared() {
+  let ahead = 0;
+  s = await startServer(undefined, () => new Date(Date.now() + (ahead += 5)), {
+    auth: 'required',
+    managedRuns: 'on',
+  });
+  const db = s.app.db;
+  const now = new Date().toISOString();
+  const ws = db.tx(() => createWorkspace(db, 'acme', 'Acme', now));
+  const rival = db.tx(() => createWorkspace(db, 'rival', 'Rival', now));
+  const person = (handle: string, role: 'owner' | 'member', w = ws) => {
+    const id = newId('developer');
+    db.run(
+      'INSERT INTO developers (id, handle, doc) VALUES (?, ?, ?)',
+      id,
+      handle,
+      JSON.stringify({ schemaVersion: 1, id, handle, displayName: handle, createdAt: now }),
+    );
+    addMember(db, w.id, id, role, now);
+    const key = (agentId?: string) =>
+      issueCredential(db, {
+        kind: agentId ? 'agent' : 'human',
+        workspaceId: w.id,
+        developerId: id,
+        ...(agentId ? { agentId } : {}),
+        label: 't',
+        nowIso: now,
+      }).token;
+    const by = (token: string) => new YcsClient({ baseUrl: s.url, token });
+    return {
+      id,
+      as: { kind: 'human' as const, id },
+      api: by(key()),
+      agent: (a: string) => by(key(a)),
+    };
+  };
+  const fay = person('fay', 'owner');
+  const ann = person('ann', 'member');
+  const bob = person('bob', 'member');
+  const cat = person('cat', 'member');
+  const eve = person('eve', 'owner', rival);
+  const project = await fay.api.createProject({ slug: 'lab', name: 'Lab' });
+  for (const p of [ann, bob])
+    db.run(
+      `INSERT INTO project_access (project_id, developer_id, created_at) VALUES (?, ?, ?)`,
+      project.project.id,
+      p.id,
+      now,
+    );
+  const bot = async (p: typeof ann, handle: string, key = 'bot', project = 'lab') => {
+    const { agent } = await p.api.register({
+      agent: {
+        agentKey: `${handle}:${key}`,
+        provider: 'codex',
+        displayName: `${handle}${key}`,
+        origin: 'test_client',
+        capabilities: ['managed_runs'],
+      },
+      developer: { handle },
+      session: { project },
+    });
+    return { agent, api: p.agent(agent.id) };
+  };
+  const annBot = await bot(ann, 'ann');
+  const bobBot = await bot(bob, 'bob');
+  const work = (dir = mkdtempSync(join(tmpdir(), 'ycs-questions-test-')));
+  const answer = async (b: typeof annBot, ...steps: Steps) => {
+    const executor = new SimulatedExecutor(steps.length ? steps : undefined);
+    await runWorker({
+      client: b.api,
+      agentId: b.agent.id,
+      workerId: 'w',
+      executor,
+      workRoot: join(work, 'runs'),
+      worktreeRoot: join(work, 'trees'),
+      leaseSeconds: 10,
+      exitWhenIdle: true,
+      maxRuns: 1,
+    });
+    return executor.calls[0];
+  };
+  const bobs = await bob.api.startChat({ as: bob.as, project: 'lab', text: 'Menu' });
+  await answer(bobBot, { ok: { reply: 'Soup.' } });
+  const asking = async (chatId = bobs.chat.id): Promise<[string, AgentQuestion]> => {
+    while (await answer(annBot)); // what went on by itself before
+    const { chat } = await ann.api.startChat({ as: ann.as, project: 'lab', text: 'Shop' });
+    const questions = [{ chatId, text: 'Which soup?' }];
+    await answer(annBot, { ok: { reply: 'I wait.', questions } });
+    return [chat.id, last(questionsIn(await ann.api.getChat(chat.id)))];
+  };
+  const always = (id: string) => bob.api.allowQuestion(id, { as: bob.as, always: true });
+  const askAgain = () => bob.api.updatePersonMemory(bob.id, { as: bob.as, askAgain: ann.id });
+  const waiting = () => bob.api.questions(`human:${bob.id}`);
+  const questionRuns = async () =>
+    (await bob.api.listRuns({ project: 'lab' })).filter((r) => r.question);
+  return {
+    db,
+    ws,
+    fay,
+    ann,
+    bob,
+    cat,
+    eve,
+    annBot,
+    bobBot,
+    bot,
+    project: project.project,
+    bobs,
+    answer,
+    asking,
+    always,
+    askAgain,
+    waiting,
+    questionRuns,
+    advance: (ms: number) => (ahead += ms),
+  };
+}
+
 describe('on a shared server', () => {
   it('nobody else sees or decides a question, and it ends when somebody leaves (E38)', async () => {
-    s = await startServer(undefined, undefined, { auth: 'required', managedRuns: 'on' });
-    const db = s.app.db;
-    const now = new Date().toISOString();
-    const ws = db.tx(() => createWorkspace(db, 'acme', 'Acme', now));
-    const rival = db.tx(() => createWorkspace(db, 'rival', 'Rival', now));
-    const person = (handle: string, role: 'owner' | 'member', w = ws) => {
-      const id = newId('developer');
-      db.run(
-        'INSERT INTO developers (id, handle, doc) VALUES (?, ?, ?)',
-        id,
-        handle,
-        JSON.stringify({ schemaVersion: 1, id, handle, displayName: handle, createdAt: now }),
-      );
-      addMember(db, w.id, id, role, now);
-      const key = (agentId?: string) =>
-        issueCredential(db, {
-          kind: agentId ? 'agent' : 'human',
-          workspaceId: w.id,
-          developerId: id,
-          ...(agentId ? { agentId } : {}),
-          label: 't',
-          nowIso: now,
-        }).token;
-      const by = (token: string) => new YcsClient({ baseUrl: s.url, token });
-      return {
-        id,
-        as: { kind: 'human' as const, id },
-        api: by(key()),
-        agent: (a: string) => by(key(a)),
-      };
-    };
-    const fay = person('fay', 'owner');
-    const ann = person('ann', 'member');
-    const bob = person('bob', 'member');
-    const cat = person('cat', 'member');
-    const eve = person('eve', 'owner', rival);
-    const project = await fay.api.createProject({ slug: 'lab', name: 'Lab' });
-    for (const p of [ann, bob])
-      db.run(
-        `INSERT INTO project_access (project_id, developer_id, created_at) VALUES (?, ?, ?)`,
-        project.project.id,
-        p.id,
-        now,
-      );
-    const bot = async (p: typeof ann, handle: string) => {
-      const { agent } = await p.api.register({
-        agent: {
-          agentKey: `${handle}:bot`,
-          provider: 'codex',
-          displayName: `${handle}bot`,
-          origin: 'test_client',
-          capabilities: ['managed_runs'],
-        },
-        developer: { handle },
-        session: { project: 'lab' },
-      });
-      return { agent, api: p.agent(agent.id) };
-    };
-    const annBot = await bot(ann, 'ann');
-    const bobBot = await bot(bob, 'bob');
-    const work = (dir = mkdtempSync(join(tmpdir(), 'ycs-questions-test-')));
-    const answer = async (b: typeof annBot, ...steps: Steps) => {
-      const executor = new SimulatedExecutor(steps.length ? steps : undefined);
-      await runWorker({
-        client: b.api,
-        agentId: b.agent.id,
-        workerId: 'w',
-        executor,
-        workRoot: join(work, 'runs'),
-        worktreeRoot: join(work, 'trees'),
-        leaseSeconds: 10,
-        exitWhenIdle: true,
-        maxRuns: 1,
-      });
-      return executor.calls[0];
-    };
-    const bobs = await bob.api.startChat({ as: bob.as, project: 'lab', text: 'Menu' });
-    await answer(bobBot, { ok: { reply: 'Soup.' } });
-    const asking = async (): Promise<[string, AgentQuestion]> => {
-      const { chat } = await ann.api.startChat({ as: ann.as, project: 'lab', text: 'Shop' });
-      const questions = [{ chatId: bobs.chat.id, text: 'Which soup?' }];
-      await answer(annBot, { ok: { reply: 'I wait.', questions } });
-      return [chat.id, last(questionsIn(await ann.api.getChat(chat.id)))];
-    };
+    const { db, ws, fay, ann, bob, cat, eve, annBot, bobBot, answer, asking } = await shared();
     const [id, q] = await asking();
     expect(q.state).toBe('waiting');
     expect(await bob.api.questions(`human:${bob.id}`)).toHaveLength(1);
@@ -699,5 +727,454 @@ describe('on a shared server', () => {
     expect(last(questionsIn(await ann.api.getChat(open))).state).toBe('expired');
     const [, none] = await asking();
     expect(none).toMatchObject({ state: 'not_sent', reason: 'There is no such chat to ask.' });
+  });
+});
+
+describe('always allowing a teammate', () => {
+  it('needs no click from then on, and answers what waits (F4, addendum 8)', async () => {
+    const x = await shared();
+    const [, first] = await x.asking();
+    const [, second] = await x.asking();
+    // Allowed in one window; "always" in the other one still counts.
+    await x.bob.api.allowQuestion(first.id, { as: x.bob.as });
+    expect(await x.always(first.id)).toMatchObject({ state: 'allowed' });
+    await x.always(first.id); // two clicks (E6)
+    expect(await x.waiting()).toEqual([]);
+    expect(await x.questionRuns()).toHaveLength(2);
+    await x.answer(x.bobBot, { ok: { reply: 'Tomato.' } });
+    await x.answer(x.bobBot, { ok: { reply: 'Tomato.' } });
+    const [id, third] = await x.asking();
+    expect(third).toMatchObject({ state: 'allowed', automatic: true });
+    expect(second.state).toBe('waiting');
+    await x.answer(x.bobBot, { ok: { reply: 'Leek.' } });
+    expect(repliesIn(await x.ann.api.getChat(id))).toMatchObject([{ text: 'Leek.' }]);
+    const always = [{ id: x.ann.id, name: 'ann' }];
+    expect((await x.bob.api.personMemory(x.bob.id)).always).toEqual(always);
+    expect((await x.fay.api.personMemory(x.bob.id)).always).toBeNull();
+  });
+
+  it('can be taken back: what has not begun waits for a click again (E4)', async () => {
+    const x = await shared();
+    const [, first] = await x.asking();
+    await x.always(first.id);
+    await x.answer(x.bobBot, { ok: { reply: 'Tomato.' } });
+    const [, open] = await x.asking();
+    expect(open.state).toBe('allowed');
+    expect((await x.askAgain()).always).toEqual([]);
+    expect(await x.waiting()).toMatchObject([{ id: open.id }]);
+    expect(await x.answer(x.bobBot)).toBeUndefined();
+    await x.bob.api.allowQuestion(open.id, { as: x.bob.as });
+    expect((await x.answer(x.bobBot, { ok: { reply: 'x' } }))!.closed).toBe(true);
+    const [, next] = await x.asking();
+    expect(next.state).toBe('waiting');
+  });
+
+  it('counts for nothing while the person takes no questions', async () => {
+    const x = await shared();
+    const [, first] = await x.asking();
+    await x.always(first.id);
+    await x.answer(x.bobBot, { ok: { reply: 'Tomato.' } });
+    const [, open] = await x.asking();
+    await x.bob.api.updatePersonMemory(x.bob.id, { as: x.bob.as, questions: false });
+    expect(await x.waiting()).toMatchObject([{ id: open.id }]);
+    expect((await x.asking())[1]).toMatchObject({ state: 'not_sent' });
+  });
+
+  it('ends when the teammate loses the project, or leaves (E5)', async () => {
+    const x = await shared();
+    const rows = () => x.db.all('SELECT teammate_id FROM question_always');
+    const [, q] = await x.asking();
+    await x.always(q.id);
+    expect(rows()).toHaveLength(1);
+    await x.fay.api.setProjectAccess('lab', { developer: x.ann.id, revoke: true });
+    expect(rows()).toEqual([]);
+    await x.fay.api.setProjectAccess('lab', { developer: x.ann.id });
+    const [, again] = await x.asking();
+    expect(again.state).toBe('waiting');
+    await x.always(again.id);
+    x.db.tx(() => removeMember(x.db, x.ws.id, x.ann.id, new Date().toISOString()));
+    expect(rows()).toEqual([]);
+  });
+
+  it('is for that person alone to say, not for others or an AI (E7)', async () => {
+    const x = await shared();
+    const [, q] = await x.asking();
+    for (const [api, as] of [
+      [x.ann.api, x.ann.as],
+      [x.ann.api, x.bob.as],
+      [x.fay.api, x.fay.as],
+      [x.bobBot.api, x.bob.as],
+      [x.bobBot.api, { kind: 'agent' as const, id: x.bobBot.agent.id }],
+    ] as const) {
+      const refused = { status: 403 };
+      await expect(api.allowQuestion(q.id, { as, always: true })).rejects.toMatchObject(refused);
+      await expect(
+        api.updatePersonMemory(x.bob.id, { as, askAgain: x.ann.id }),
+      ).rejects.toMatchObject(refused);
+    }
+    expect(x.db.all('SELECT * FROM question_always')).toEqual([]);
+  });
+
+  it('is not offered where nobody signs in', async () => {
+    const x = await setup();
+    const { question } = await x.asking();
+    await expect(
+      x.client.allowQuestion(question.id, { as: x.mayaRef, always: true }),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(await x.waiting()).toHaveLength(1);
+  });
+
+  it('waits, seen by its person, when none of their AIs can answer, and then starts (addendum 5)', async () => {
+    const x = await shared();
+    const [, first] = await x.asking();
+    await x.always(first.id);
+    await x.answer(x.bobBot, { error: 'auth' });
+    // Signed out: the person sees why, and it is not tried again and again.
+    expect(await x.waiting()).toMatchObject([
+      { id: first.id, reason: expect.stringContaining('could not start') as string },
+    ]);
+    expect(await x.answer(x.bobBot)).toBeUndefined();
+    expect(await x.waiting()).toHaveLength(1);
+    // Another AI of theirs takes it by itself.
+    const second = await x.bot(x.bob, 'bob', 'two');
+    expect((await x.answer(second, { ok: { reply: 'Tomato.' } }))!.closed).toBe(true);
+    expect(await x.waiting()).toEqual([]);
+
+    // Nobody can answer at all: the question is delivered all the same.
+    x.db.run(
+      `UPDATE agents SET doc = json_set(doc, '$.capabilities', json('[]')) WHERE developer_id = ?`,
+      x.bob.id,
+    );
+    const [, open] = await x.asking();
+    expect(open).toMatchObject({
+      state: 'waiting',
+      reason: 'None of your AIs can answer this yet.',
+    });
+    x.db.run(
+      `UPDATE agents SET doc = json_set(doc, '$.capabilities', json('["managed_runs"]')) WHERE id = ?`,
+      second.agent.id,
+    );
+    expect((await x.answer(second, { ok: { reply: 'Leek.' } }))!.closed).toBe(true);
+  });
+
+  it('waits for room when the only AI is at its limit', async () => {
+    const x = await shared();
+    const [, first] = await x.asking();
+    await x.always(first.id);
+    await x.answer(x.bobBot, { ok: { reply: 'Tomato.' } });
+    const resetsAt = new Date(Date.now() + HOUR).toISOString();
+    await x.bobBot.api.reportUsage(x.bobBot.agent.id, { limited: true, resetsAt });
+    const [, q] = await x.asking();
+    expect(q.state).toBe('allowed');
+    expect(await x.questionRuns()).toHaveLength(1);
+    expect(await x.answer(x.bobBot)).toBeUndefined();
+    x.advance(2 * HOUR);
+    expect((await x.answer(x.bobBot, { ok: { reply: 'Leek.' } }))!.closed).toBe(true);
+  });
+
+  it('is at most 20 a day for the one who answers, then it waits for a click (addendum 6)', async () => {
+    const x = await shared();
+    const [, first] = await x.asking();
+    await x.always(first.id);
+    x.db.run(
+      `INSERT INTO agent_questions (id, project_id, from_owner_id, to_owner_id, state, created_at, doc)
+       SELECT q.id || n.value, project_id, ?, to_owner_id, 'answered', created_at,
+         json_set(doc, '$.automatic', json('true'))
+       FROM agent_questions q, json_each(?) n WHERE q.id = ?`,
+      x.fay.id,
+      JSON.stringify([...Array(20).keys()]),
+      first.id,
+    );
+    const [, q] = await x.asking();
+    expect(q).toMatchObject({
+      state: 'waiting',
+      reason: expect.stringContaining('20 questions') as string,
+    });
+    expect(await x.answer(x.bobBot, { ok: { reply: 'first' } })).toBeDefined();
+    expect(await x.waiting()).toHaveLength(1);
+    expect((await x.bob.api.allowQuestion(q.id, { as: x.bob.as })).state).toBe('allowed');
+  });
+
+  it('comes after what the person themselves wrote (addendum 7)', async () => {
+    const x = await shared();
+    const [, first] = await x.asking();
+    await x.always(first.id);
+    await x.bob.api.startChat({ as: x.bob.as, project: 'lab', text: 'My own work' });
+    expect((await x.answer(x.bobBot))!.prompt).toContain('My own work');
+    expect((await x.answer(x.bobBot))!.closed).toBe(true);
+  });
+});
+
+describe('news between people', () => {
+  it('is unread for its owner alone, and does not reach who lost the project (addendum 11)', async () => {
+    const x = await shared();
+    const tell = async (text: string) => {
+      await x.ann.api.startChat({ as: x.ann.as, project: 'lab', text: 'Shop' });
+      const teamMessages = [{ chatId: x.bobs.chat.id, text }];
+      await x.answer(x.annBot, { ok: { reply: 'ok', teamMessages } });
+    };
+    await tell('The soup is cold');
+    const unread = async (p: typeof x.bob) =>
+      (await p.api.listChats()).filter((c) => c.unread).map((c) => c.id);
+    expect(await unread(x.bob)).toEqual([x.bobs.chat.id]);
+    for (const p of [x.fay, x.ann]) expect(await unread(p)).toEqual([]);
+    for (const p of [x.fay, x.ann])
+      await expect(p.api.seenChat(x.bobs.chat.id, { as: p.as })).rejects.toMatchObject({
+        status: 403,
+      });
+    await x.bob.api.seenChat(x.bobs.chat.id, { as: x.bob.as });
+    expect(await unread(x.bob)).toEqual([]);
+
+    await x.fay.api.setProjectAccess('lab', { developer: x.bob.id, revoke: true });
+    await tell('And late');
+    const sent = JSON.stringify(x.db.all('SELECT doc FROM messages'));
+    expect(sent).toContain('The soup is cold');
+    expect(sent).not.toContain('And late');
+  });
+
+  it('says nothing about a project the reader is not in (E8)', async () => {
+    const x = await shared();
+    await x.fay.api.createProject({ slug: 'secret', name: 'Secret' });
+    const fayBot = await x.bot(x.fay, 'fay', 'bot', 'secret');
+    const hidden = await x.fay.api.startChat({ as: x.fay.as, project: 'secret', text: 'Merger' });
+    await x.answer(fayBot);
+    await x.ann.api.startChat({ as: x.ann.as, project: 'lab', text: 'Shop' });
+    const questions = [{ chatId: hidden.chat.id, text: 'What is it?' }];
+    const call = await x.answer(x.annBot, { ok: { reply: 'ok', questions } });
+    expect(call!.prompt).toContain('Menu');
+    expect(call!.prompt).not.toContain('Merger');
+    // An address that the asking person cannot reach is refused before anything is stored.
+    expect(x.db.all('SELECT * FROM agent_questions')).toEqual([]);
+    expect(JSON.stringify(await x.ann.api.listChats())).not.toContain('Merger');
+    expect(await x.fay.api.questions(`human:${x.fay.id}`)).toEqual([]);
+  });
+});
+
+describe('replies while the chat goes on', () => {
+  /** A chat of Adam's has asked the AIs of three people. */
+  const three = async () => {
+    const x = await setup();
+    const more = await Promise.all(
+      ['Bob', 'Cat'].map(async (name) => {
+        const bot = await x.ai(`${name}Bot`, name);
+        const as = { kind: 'human' as const, id: bot.developerId };
+        const { chat } = await x.client.startChat({
+          as,
+          project: 'shop',
+          text: name,
+          repository: REPO,
+        });
+        return { bot, as, chat: chat.id };
+      }),
+    );
+    const people = [{ bot: x.maya, as: x.mayaRef, chat: x.asked }, ...more];
+    for (const p of more) await x.answer(p.bot.id, { ok: { reply: 'ok' } });
+    const { chat } = await x.client.startChat({
+      as: x.adam,
+      project: 'shop',
+      text: 'Set up the proxy',
+      repository: REPO,
+      agentId: x.claude.id,
+    });
+    const questions = people.map((p, i) => ({ chatId: p.chat, text: `Port ${i}?` }));
+    await x.answer(x.claude.id, { ok: { reply: 'I wait.', questions } });
+    const reply = async (i: number, text: string) => {
+      const p = people[i]!;
+      const [q] = await x.client.questions(`human:${p.as.id}`);
+      await x.client.allowQuestion(q!.id, { as: p.as });
+      await x.answer(p.bot.id, { ok: { reply: text } });
+    };
+    return { ...x, id: chat.id, people, reply };
+  };
+  const goesOn = (x: Awaited<ReturnType<typeof three>>) =>
+    x.client.listRuns({ project: 'shop' }).then((all) => all.filter((r) => r.chatId === x.id));
+
+  it('start exactly one more answer with all of them, which cannot ask (E2)', async () => {
+    const x = await three();
+    await x.reply(0, 'Reply one.');
+    expect(await goesOn(x)).toHaveLength(2);
+    await x.reply(1, 'Reply two.');
+    await x.reply(2, 'Reply three.');
+    expect(await goesOn(x)).toHaveLength(2);
+    const first = await x.answer(x.claude.id, x.ask('Again?'));
+    expect(first!.prompt).toContain('Reply one.');
+    expect(first!.prompt).not.toContain('Reply two.');
+    const second = await x.answer(x.claude.id, x.ask('Again?'));
+    const [run] = await goesOn(x);
+    expect(second!.prompt).toContain('You cannot ask again now.');
+    for (const text of ['Reply two.', 'Reply three.']) {
+      expect(second!.prompt).toContain(text);
+      expect(run!.followUp!.text).toContain(text);
+    }
+    expect(run!.followUp!.text).not.toContain('Reply one.');
+    expect(await x.answer(x.claude.id)).toBeUndefined();
+    expect(await goesOn(x)).toHaveLength(3);
+    const { entries } = await x.chat(x.id);
+    expect(
+      questionsIn({ entries } as ChatDetail).filter((q) => q.state === 'not_sent'),
+    ).toHaveLength(2);
+  });
+
+  it('are used once also when another AI took the chat over in between (addendum 9)', async () => {
+    const x = await three();
+    const codex = await x.ai('Codex', 'Adam');
+    await x.answer(codex.id);
+    await x.reply(0, 'Reply one.');
+    const swapped = x.answer(x.claude.id, { error: 'usage_limit', retryAfterSeconds: 3600 });
+    await swapped;
+    await x.reply(1, 'Reply two.');
+    const first = await x.answer(codex.id, { ok: { reply: 'ok' } });
+    expect(first!.prompt).toContain('Reply one.');
+    const second = await x.answer(codex.id, { ok: { reply: 'ok' } });
+    expect(second!.prompt).toContain('Reply two.');
+    expect(await x.answer(codex.id)).toBeUndefined();
+  });
+
+  it('wait for the person when they wrote something else (E3)', async () => {
+    const x = await three();
+    await x.reply(0, 'Reply one.');
+    await x.answer(x.claude.id);
+    await x.client.sendToChat(x.id, { as: x.adam, text: 'Use 90' });
+    await x.reply(1, 'Reply two.');
+    await x.answer(x.claude.id);
+    expect(await x.answer(x.claude.id)).toBeUndefined();
+    await x.client.sendToChat(x.id, { as: x.adam, text: 'And now?' });
+    expect((await goesOn(x))[0]!.followUp!.text).toContain('Reply two.');
+    await x.answer(x.claude.id);
+    await x.client.sendToChat(x.id, { as: x.adam, text: 'More' });
+    expect((await goesOn(x))[0]!.followUp!.text).not.toContain('Reply two.');
+  });
+
+  it('a question dismissed after a later answer is told once, also to a warm program (addendum 10)', async () => {
+    const x = await three();
+    await x.client.sendToChat(x.id, { as: x.adam, text: 'Go on' });
+    await x.answer(x.claude.id);
+    const [q] = await x.waiting();
+    await x.dismiss(q!.id);
+    expect(await x.answer(x.claude.id)).toBeUndefined();
+    const text = async (say: string) => {
+      await x.client.sendToChat(x.id, { as: x.adam, text: say });
+      const [run] = await goesOn(x);
+      await x.answer(x.claude.id);
+      return run!.followUp!.text;
+    };
+    expect(await text('So?')).toContain('Port 0? [Not answered: declined]');
+    expect(await text('And?')).not.toContain('declined');
+    // Its time is over before anybody wrote that down: told once, too.
+    x.advance(8 * 24 * HOUR);
+    expect(await text('Well?')).toContain('Port 1? [Not answered]');
+    x.settle();
+    expect(await text('Hm?')).not.toContain('Not answered');
+  });
+
+  it('go along when the person edits the message instead (addendum 2)', async () => {
+    const x = await three();
+    await x.reply(0, 'Reply one.');
+    await x.client.stopChat(x.id, { as: x.adam }); // before anybody read it
+    const { entries } = await x.chat(x.id);
+    const edit = (text: string) =>
+      x.client.sendToChat(x.id, { as: x.adam, text, editOf: entries[0]!.id });
+    await edit('Set up the proxy well');
+    const call = await x.answer(x.claude.id);
+    expect(call!.prompt).toContain('Reply one.');
+    expect(call!.prompt).not.toContain('You cannot ask again now.');
+    await edit('Another way');
+    expect((await x.answer(x.claude.id))!.prompt).not.toContain('Reply one.');
+  });
+});
+
+describe('two chats of one person', () => {
+  const own = async () => {
+    const x = await setup();
+    const start = async (text: string) => {
+      const { chat } = await x.client.startChat({
+        as: x.adam,
+        project: 'shop',
+        text,
+        repository: REPO,
+        agentId: x.claude.id,
+      });
+      return chat.id;
+    };
+    const b = await start('The database');
+    await x.answer(x.claude.id, { ok: { summary: 'Uses port 5432.', reply: 'ok' } });
+    return { ...x, b, start };
+  };
+
+  it('ask each other without a click (F7)', async () => {
+    const x = await own();
+    const a = await x.start('The server');
+    const call = await x.answer(x.claude.id, x.ask('Which port?', x.b));
+    expect(call!.prompt).toMatch(
+      /- Own chat: The database \(done, chat cht_\w+\)\n {2}Uses port 5432\.\n {2}You can ask/,
+    );
+    expect(questionsIn(await x.chat(a))).toMatchObject([{ state: 'allowed', automatic: true }]);
+    expect(await x.client.questions(`human:${x.adam.id}`)).toEqual([]);
+    expect((await x.answer(x.claude.id, { ok: { reply: '5432' } }))!.closed).toBe(true);
+    expect((await x.answer(x.claude.id))!.prompt).toContain('5432');
+    expect(await x.answer(x.claude.id)).toBeUndefined();
+    // Their own chats need no permission, and are not news to them.
+    expect((await x.client.listChats()).filter((c) => c.unread)).toEqual([]);
+  });
+
+  it('do not ask back, themselves or in a circle (E10)', async () => {
+    const x = await own();
+    const a = await x.start('The server');
+    await x.answer(x.claude.id, x.ask('Which port?', x.b));
+    const c = await x.start('The third');
+    const back = async (from: string, to: string, text = 'Go on') => {
+      await x.client.sendToChat(from, { as: x.adam, text });
+      await x.answer(x.claude.id, x.ask('And you?', to));
+      return last(questionsIn(await x.chat(from)));
+    };
+    await x.answer(x.claude.id, x.ask('Are you done?', a)); // c asks a, which waits for b
+    expect(questionsIn(await x.chat(c))[0]!.state).toBe('allowed');
+    const reason = 'That chat waits for an answer from this one.';
+    expect(await back(x.b, a)).toMatchObject({ state: 'not_sent', reason });
+    expect(await back(x.b, c)).toMatchObject({ state: 'not_sent', reason });
+    expect(await back(x.b, x.b)).toMatchObject({ reason: 'There is no such chat to ask.' });
+    // The answer itself cannot ask either.
+    const [q] = await x.questionRuns();
+    expect(q).toBeDefined();
+    await x.answer(x.claude.id, {
+      ok: { reply: '5432', questions: [{ chatId: a, text: 'Why?' }] },
+    });
+    expect(
+      questionsIn(await x.chat(x.b)).filter((e) => e.fromChatId === x.b && e.state !== 'not_sent'),
+    ).toEqual([]);
+  });
+});
+
+describe('a server that stops in between', () => {
+  it('delivers questions and goes on after its next start, once (addendum 1)', async () => {
+    const x = await setup();
+    // As if it had stopped right after the answer was stored.
+    const stopped = (id: string) =>
+      s.app.db.run(
+        `UPDATE runs SET doc = json_set(doc, '$.owes', json('["news","questions","goOn"]')) WHERE id = ?`,
+        id,
+      );
+    const { id, question } = await x.asking();
+    const [asked] = (await x.client.listRuns({ project: 'shop' })).filter((r) => r.chatId === id);
+    expect(JSON.stringify(asked)).not.toContain('owes');
+    s.app.db.run('DELETE FROM agent_questions');
+    stopped(asked!.id);
+    afterRestart(s.app.ctx);
+    afterRestart(s.app.ctx);
+    stopped(asked!.id);
+    afterRestart(s.app.ctx);
+    const [q, ...none] = await x.waiting();
+    expect(none).toEqual([]);
+    expect(q!.text).toBe(question.text);
+
+    // The reply is stored, and the chat has not gone on yet.
+    await x.allow(q!.id);
+    await x.answer(x.maya.id, { ok: { reply: 'It is 81.' } });
+    s.app.db.run(`DELETE FROM runs WHERE idempotency_key LIKE 'answer:%'`);
+    s.app.db.run(`UPDATE agent_questions SET doc = json_remove(doc, '$.toldIn')`);
+    x.settle();
+    x.settle();
+    expect((await x.answer(x.claude.id))!.prompt).toContain('It is 81.');
+    expect(await x.answer(x.claude.id)).toBeUndefined();
   });
 });

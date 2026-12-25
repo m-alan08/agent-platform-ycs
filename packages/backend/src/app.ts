@@ -160,12 +160,12 @@ import {
   getThinking,
   continueChat,
   takeWaiting,
-  deliverTeamMessages,
   addMadeFile,
   filesForRun,
   getChat,
   chatPeople,
   listChats,
+  seenChat,
   sendToChat,
   startChat,
   stopChat,
@@ -180,6 +180,7 @@ import {
   listDeletedChats,
 } from './services/chat-delete';
 import { searchChats } from './services/chat-search';
+import { afterAnswer, afterRestart } from './services/after-answer';
 import {
   addProjectFile,
   Download,
@@ -191,14 +192,14 @@ import {
   uploadFile,
 } from './services/files';
 import { getGuide, updateGuide } from './services/guides';
-import { addMemory, forget, personMemory, updatePersonMemory } from './services/person-memory';
+import { addMemory, forget, personMemory } from './services/person-memory';
 import {
   allowQuestion,
-  deliverQuestions,
   dismissQuestion,
   listQuestions,
   questionWithModel,
   settleQuestions,
+  updateOwnSettings,
 } from './services/questions';
 import { teamOverview } from './services/team';
 import { reportModels } from './services/models';
@@ -782,6 +783,7 @@ export function createApp(opts: AppOptions) {
   route('GET', '/chats/:chatId/thinking/:runId', ({ params }) =>
     getThinking(ctx, params.chatId!, params.runId!),
   );
+  route('POST', '/chats/:chatId/seen', ({ params, body }) => seenChat(ctx, params.chatId!, body));
   route('POST', '/chats/:chatId/push', ({ params, body }) => pushAgain(ctx, params.chatId!, body));
   route('POST', '/chats/:chatId/stop', ({ params, body }) => stopChat(ctx, params.chatId!, body));
   // --- questions between AIs
@@ -797,7 +799,7 @@ export function createApp(opts: AppOptions) {
   // --- what every AI of a person, and every chat of a project, knows (1.15.0)
   route('GET', '/people/:personId/memory', ({ params }) => personMemory(ctx, params.personId!));
   route('PATCH', '/people/:personId/memory', ({ params, body }) =>
-    updatePersonMemory(ctx, params.personId!, body),
+    updateOwnSettings(ctx, params.personId!, body),
   );
   route(
     'POST',
@@ -988,9 +990,8 @@ export function createApp(opts: AppOptions) {
     });
     // (1.9.0) The objective's next step: accept a plan, start ready tasks, report progress.
     optionally('objective', () => afterObjectiveRun(ctx, getRunRecord(ctx, run.id)));
-    // (1.13.0) What a chat's answer has for teammates' AIs.
-    optionally('team messages', () => deliverTeamMessages(ctx, getRunRecord(ctx, run.id)));
-    optionally('questions', () => deliverQuestions(ctx, getRunRecord(ctx, run.id)));
+    // (1.13.0) What a chat's answer has for teammates' AIs, and what came for it meanwhile.
+    afterAnswer(ctx, run.id);
     // (1.14.0) Only one model ran out: the next one of the same AI answers.
     let goesOn = false;
     if ((body as { modelLimit?: unknown }).modelLimit === true)
@@ -1431,12 +1432,15 @@ export function createApp(opts: AppOptions) {
     deadlineTimer.unref();
   }
   armDeadline();
-  /** What is erased after a time (1.15.0): now, for a server that was off, and every hour. */
+  /** What time or a stop left to do: now, for a server that was off, and every hour. */
   const tidy = () => {
     try {
       eraseUnsent(ctx);
       eraseOldChats(ctx);
-      if (runsOn) settleQuestions(ctx);
+      if (runsOn) {
+        afterRestart(ctx);
+        settleQuestions(ctx);
+      }
     } catch (e) {
       console.warn(`[ycs] erasing: ${(e as Error).message}`);
     }
