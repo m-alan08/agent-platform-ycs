@@ -282,6 +282,8 @@ export function toExecutorError(e: ReturnType<typeof acpError>, chosen: boolean)
 const GO_ON =
   'That was refused by the rules and stays refused. Go on without it, and give your answer now.';
 const GO_ON_AT_MOST = 3;
+/** Its own word for "something went wrong here". */
+const INTERNAL = -32603;
 const again = (why: string) =>
   `That could not be used: ${why}. Reply again, only with the JSON that was asked for.`;
 const AGAIN_AT_MOST = 2;
@@ -374,6 +376,7 @@ export class AcpExecutor implements Executor {
   private codeTool = new CodeTool();
   private upstream = process.env.HTTPS_PROXY || process.env.https_proxy;
   private net = new OnlyHosts({ upstream: this.upstream });
+  private restarted = new WeakSet<ExecuteInput>();
   private code = new WeakMap<LineProgram, Awaited<ReturnType<CodeTool['for']>>>();
   constructor(
     app: AcpApp,
@@ -949,6 +952,12 @@ export class AcpExecutor implements Executor {
       delete again.sessionId;
       // It does not know the earlier conversation (any more). The prompt has the whole chat.
       if (lost && failed.code !== -32000) return this.execute(again);
+      // It fell over at its start, before it was asked anything, as Cursor does now and then.
+      if (!asked && failed.code === INTERNAL && !this.restarted.has(input)) {
+        const once = { ...input };
+        this.restarted.add(once);
+        return this.answer(once, away);
+      }
       throw toExecutorError(failed, !!input.model);
     }
     if (r.why === 'cancelled') throw new ExecutorError('cancelled', 'cancelled');

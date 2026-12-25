@@ -106,6 +106,7 @@ require('readline').createInterface({ input: process.stdin }).on('line', (l) => 
         { id: 'effort', category: 'thought_level', currentValue: 'low', options: [{ value: 'low' }, { value: 'max' }] } ] } ] });
   if (process.env.STAND_IN_CURSOR && m.method === 'session/load')
     return m.params.sessionId === 's1' ? ok({ configOptions: options }) : send({ id: m.id, error: { code: -32602, message: 'unknown session' } });
+  if (m.method === 'session/new' && fs.readFileSync(LOG, 'utf8').split('start').length - 1 <= Number(process.env.STAND_IN_FALLS)) return send({ id: m.id, error: { code: -32603, message: 'Internal error' } });
   if (m.method === 'session/new') return ok({ sessionId: 's1', configOptions: options });
   if (m.method === 'session/resume')
     return m.params.sessionId === 's1' ? ok({ configOptions: options }) : send({ id: m.id, error: { code: -32002, message: 'unknown session' } });
@@ -258,6 +259,15 @@ describe('an answer over the Agent Client Protocol', () => {
       kind: 'auth',
     });
     expect(log()).toEqual(['start', 'initialize']);
+  });
+
+  it('starts once more when it fell over before it was asked', async () => {
+    expect((await ai({ STAND_IN_FALLS: '1' }).say([['text', 'x']])).output.reply).toBe('x');
+    expect(log().filter((l) => l === 'start')).toHaveLength(2);
+    await expect(ai({ STAND_IN_FALLS: '9' }).say([['text', 'x']])).rejects.toMatchObject({
+      kind: 'error',
+    });
+    expect(log().filter((l) => l === 'start')).toHaveLength(4);
   });
 
   it('is unavailable when its program is missing', async () => {
