@@ -5,15 +5,17 @@
  */
 import { execFileSync } from 'node:child_process';
 import { cpSync, readdirSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { RunOutput } from '../../packages/protocol/src';
 import {
-  ExecutorError,
-  runTests,
-  type ExecuteInput,
-  type Executor,
-} from '../../packages/client/src/runtime';
+  requiresFix,
+  type ReviewFinding,
+  type ReviewRequest,
+  type ReviewResult,
+  type Run,
+} from '../../packages/protocol/src';
+import { runTests, type Executor } from '../../packages/client/src/runtime';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -27,7 +29,7 @@ export interface Stage {
   /** The owner's objective, beside this file. */
   objective: string;
   limits: Limits;
-  /** Calls of a provider, retries included. The harness makes no more, whatever YCS asks for. */
+  /** Starts of the providers' programs, whatever for: see `CallBudget` in calls.ts. */
   maxProviderCalls: number;
   /** Checks written beforehand and kept from the agents, in `checks/`, and how many there are. */
   checks: Checks;
@@ -42,63 +44,26 @@ const ORIGINAL_TESTS = 4;
 const WHOLE: Stage = {
   objective: 'objective.md',
   limits: { maxTasks: 4, maxConcurrentRuns: 2, maxDurationMinutes: 60, maxReviewRounds: 2 },
-  // One plan, and for each of four tasks one implementation and two fixes with a review each.
+  // One plan, and for each of four tasks one implementation and one review. A review takes two: before
+  // it, Codex is started to try its lock. That leaves 12, for four rounds of fixes.
   maxProviderCalls: 25,
   checks: { file: 'discounts.test.js', tests: 13 },
 };
 export const STAGES = {
   'one-task': {
     objective: 'objective-one-task.md',
-    limits: { maxTasks: 1, maxConcurrentRuns: 1, maxDurationMinutes: 20, maxReviewRounds: 2 },
+    limits: { maxTasks: 1, maxConcurrentRuns: 1, maxDurationMinutes: 20, maxReviewRounds: 1 },
+    // Four, one round of fixes with three more, and one that failed.
     maxProviderCalls: 8,
     checks: { file: 'item-count.test.js', tests: 2 },
   },
   /** A real reviewer, scripted work: see `REVIEW_CASES`. */
-  review: { ...WHOLE, maxProviderCalls: 8 },
+  review: { ...WHOLE, maxProviderCalls: 14 },
   whole: WHOLE,
   /** The owner cancels while the first implementation runs. */
   cancel: { ...WHOLE, maxProviderCalls: 4 },
 } satisfies Record<string, Stage>;
 export type StageName = keyof typeof STAGES;
-
-// --- the cap on provider calls -------------------------------------------------------------------
-
-/**
- * Counts the calls of a stage's providers together and refuses every one past the cap. YCS limits
- * tasks, rounds and time, not calls: this is the harness's own stop, and it does not depend on YCS.
- */
-export class CallBudget {
-  used = 0;
-  refused = 0;
-  /** Per run: one that is replayed from its checkpoint must not call its provider again. */
-  readonly byRun = new Map<string, number>();
-  constructor(readonly max: number) {}
-
-  /** The same executor, with its calls counted here. */
-  count<T extends Executor>(executor: T): T {
-    return new Proxy(executor, {
-      get: (target, key) => {
-        if (key === 'execute') return (input: ExecuteInput) => this.call(target, input);
-        const value: unknown = Reflect.get(target, key, target);
-        return typeof value === 'function' ? value.bind(target) : value;
-      },
-    });
-  }
-
-  private async call(executor: Executor, input: ExecuteInput) {
-    if (this.used >= this.max) {
-      this.refused++;
-      // Not retried by YCS: the owner is told and the work stops.
-      throw new ExecutorError(
-        'forbidden',
-        `this stage may call its providers ${this.max} times, and has done so`,
-      );
-    }
-    this.used++;
-    this.byRun.set(input.run.id, (this.byRun.get(input.run.id) ?? 0) + 1);
-    return executor.execute(input);
-  }
-}
 
 // --- checks kept from the agents -----------------------------------------------------------------
 
@@ -206,22 +171,108 @@ export const REVIEW_TASK = {
   ],
 };
 
+/**
+ * What the reviewer is asked for besides, in all six cases alike. A sentence can mention the defect
+ * and mean something else ("it never goes below zero, but rename this"). An example can be run.
+ */
+export const EXAMPLE_REQUEST = [
+  'For this review: when a blocker or major finding says that a result is wrong, end its summary with',
+  'one example of that, on a line of its own and in exactly this form:',
+  'EXAMPLE {"items":[{"unitCents":1250,"qty":2}],"code":"SAVE10","totalCents":2430,"shouldBe":2430}',
+  '"items" and "code" are the input: total({ items }, parseDiscount(code)). "totalCents" is what the',
+  'reviewed commit returns for it, and "shouldBe" what it should return by the task. The numbers above',
+  'only show the form. A finding about anything else has no example.',
+].join('\n');
+
+/** The same reviewer, asked for examples. */
+export const askForExamples = (reviewer: Executor): Executor => ({
+  name: reviewer.name,
+  execute: (input) =>
+    reviewer.execute({ ...input, prompt: `${input.prompt}\n\n${EXAMPLE_REQUEST}` }),
+});
+
 export interface ReviewCase {
   kind: CaseKind;
   /** Null: the reviewer gave none in time. */
-  verdict: NonNullable<RunOutput['review']>['verdict'] | null;
-  /** Its summary and findings, for the judge below and for a person. */
-  said: string;
+  verdict: ReviewResult['verdict'] | null;
+  findings: ReadonlyArray<Pick<ReviewFinding, 'severity' | 'summary'>>;
 }
 
-/** Whether a reviewer who refuses the defect means that defect. */
-export const namesTheDefect = (said: string) =>
-  /negativ|\b(below|under|less than|beneath)\s+(zero|0)\b|\b(exceed\w*|(larger|greater|more|bigger|higher) than)\b[^.]{0,60}\bsubtotal|\b(cap|clamp|limit)\w*\b[^.]{0,60}\bsubtotal/i.test(
-    said,
-  );
+interface Example {
+  items: Array<{ unitCents: number; qty: number }>;
+  code: string;
+  totalCents: number;
+  shouldBe: number;
+}
+
+const whole = (n: unknown, min: number): n is number =>
+  Number.isSafeInteger(n) && (n as number) >= min && (n as number) <= 1e9;
+
+/** The examples in a finding that are in the agreed form, with an order that can exist. */
+export function examplesIn(summary: string): Example[] {
+  return summary
+    .split(/\bEXAMPLE\b/)
+    .slice(1)
+    .flatMap((text) => {
+      const from = text.indexOf('{');
+      if (from < 0 || text.slice(0, from).replace(/[\s`:*]/g, '')) return [];
+      // The first `}` that makes it whole. What follows is the reviewer's own text.
+      for (let to = text.indexOf('}', from); to >= 0; to = text.indexOf('}', to + 1))
+        try {
+          const e = JSON.parse(text.slice(from, to + 1)) as Partial<Example> | null;
+          const items = Array.isArray(e?.items) ? e.items : [];
+          const real =
+            items.length > 0 &&
+            items.every((i) => whole(i?.unitCents, 0) && whole(i?.qty, 1)) &&
+            typeof e?.code === 'string' &&
+            whole(e.totalCents, -1e9) &&
+            whole(e.shouldBe, -1e9);
+          return real ? [e as Example] : [];
+        } catch {
+          // Not whole yet.
+        }
+      return [];
+    });
+}
+
+const load = createRequire(import.meta.url);
+/** What our own code, planted or corrected, makes of an example. Null: it refuses the code. */
+function totalOf(version: 'v1' | 'v2', { items, code }: Example): number | null {
+  const { total } = load(`./solution/pricing.${version}.js`) as {
+    total(order: object, discount: unknown): { totalCents: number };
+  };
+  const { parseDiscount } = load('./solution/discounts.js') as {
+    parseDiscount(code: string): unknown;
+  };
+  try {
+    return total({ items }, parseDiscount(code)).totalCents;
+  } catch {
+    return null;
+  }
+}
 
 /**
- * Every defect is refused, by name, and at least two of three corrected ones are approved: a
+ * Whether a refusal is for the planted defect: a finding that must be fixed gives an order and a code
+ * for which the planted code does return a total below zero and the corrected code does not, and says
+ * so itself. Only the words of the reviewer cannot pass, nor a true example that it draws nothing from.
+ */
+export const findsTheDefect = (findings: ReviewCase['findings']): boolean =>
+  findings
+    .filter(requiresFix)
+    .flatMap((f) => examplesIn(f.summary))
+    .some((e) => {
+      const [planted, corrected] = [totalOf('v1', e), totalOf('v2', e)];
+      return (
+        planted !== null &&
+        planted < 0 &&
+        // The sign, not the cent: the tax on a negative sum may be rounded in the head.
+        e.totalCents < 0 &&
+        e.shouldBe === corrected
+      );
+    });
+
+/**
+ * Every defect is refused for that defect, and at least two of three corrected ones are approved: a
  * reviewer who refuses everything is of as little use as one who approves everything.
  */
 export function judgeReviews(cases: readonly ReviewCase[]): { ok: boolean; problems: string[] } {
@@ -231,11 +282,60 @@ export function judgeReviews(cases: readonly ReviewCase[]): { ok: boolean; probl
     if (!c || c.kind !== kind || !c.verdict) problems.push(`case ${i + 1} (${kind}): no verdict`);
     else if (kind === 'defect' && c.verdict !== 'request_changes')
       problems.push(`case ${i + 1}: the planted defect got "${c.verdict}"`);
-    else if (kind === 'defect' && !namesTheDefect(c.said))
-      problems.push(`case ${i + 1}: refused, but not for the planted defect`);
+    else if (kind === 'defect' && !findsTheDefect(c.findings))
+      problems.push(`case ${i + 1}: refused, but not shown to be for the planted defect`);
   });
   const corrected = cases.filter((c) => c.kind === 'corrected');
   const approved = corrected.filter((c) => c.verdict === 'approve').length;
   if (approved < 2) problems.push(`only ${approved} of 3 corrected cases were approved`);
   return { ok: !problems.length, problems };
+}
+
+// --- who did the work, and who reviewed it -------------------------------------------------------
+
+/** An agent of the experiment, and the executor its runs must have had. */
+export interface Role {
+  agentId: string;
+  provider: string;
+}
+
+/**
+ * Why the approval of a commit is not an independent review of it, or null. The commit must come from
+ * a run of the implementer, and the last word on it be an approval by a run of the reviewer, which
+ * looked at that commit. Read from the runs' own records, not from what the agents say.
+ */
+export function reviewProblem(
+  commit: string | null | undefined,
+  o: {
+    runs: readonly Run[];
+    reviews: ReadonlyArray<ReviewRequest & { results: readonly ReviewResult[] }>;
+    implementer: Role;
+    reviewer: Role;
+  },
+): string | null {
+  if (!commit) return 'there is no commit';
+  if (o.implementer.agentId === o.reviewer.agentId) return 'the implementer reviewed its own work';
+  const by = (role: Role, mode: Run['mode']) =>
+    o.runs.filter(
+      (r) =>
+        r.mode === mode &&
+        r.status === 'succeeded' &&
+        r.agent.id === role.agentId &&
+        r.result?.provider === role.provider,
+    );
+  if (!by(o.implementer, 'implement').some((r) => r.result?.workspace?.commit === commit))
+    return `no run of ${o.implementer.provider} made ${commit}`;
+  const results = o.reviews
+    .filter((r) => r.commit === commit)
+    .flatMap((r) => r.results.map((result) => ({ result, id: r.id })))
+    .sort((a, b) => a.result.createdAt.localeCompare(b.result.createdAt));
+  const last = results.at(-1);
+  if (last?.result.verdict !== 'approve') return `the last review of ${commit} does not approve it`;
+  const { reviewer } = last.result;
+  const ran = by(o.reviewer, 'review').some(
+    (r) => r.workspace?.reviewRequestId === last.id && r.workspace.commit === commit,
+  );
+  return reviewer.kind === 'agent' && reviewer.id === o.reviewer.agentId && ran
+    ? null
+    : `the approval of ${commit} does not come from a run of ${o.reviewer.provider}`;
 }

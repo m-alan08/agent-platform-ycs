@@ -7,14 +7,17 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { Run } from '../packages/protocol/src';
+import type { ReviewRequest, ReviewResult, Run } from '../packages/protocol/src';
 import { SimulatedExecutor, type ExecuteInput } from '../packages/client/src/runtime';
 import {
-  CallBudget,
+  EXAMPLE_REQUEST,
   REVIEW_CASES,
   STAGES,
+  askForExamples,
+  examplesIn,
+  findsTheDefect,
   judgeReviews,
-  namesTheDefect,
+  reviewProblem,
   runHiddenChecks,
   type ReviewCase,
 } from '../examples/acceptance/stages';
@@ -169,12 +172,19 @@ describe('checks kept from the agents', () => {
 });
 
 describe('the stage with planted defects', () => {
-  const said = 'TAKE5 on a 3.00 order makes the subtotal negative.';
+  type Finding = ReviewCase['findings'][number];
+  const order = (unitCents: number, qty = 1) => ({ items: [{ unitCents, qty }] });
+  const example = (o: object) => `EXAMPLE ${JSON.stringify(o)}`;
+  /** What a reviewer writes who found it: 3.00 less 5.00, and tax on that. */
+  const SHOWN = { ...order(300), code: 'TAKE5', totalCents: -216, shouldBe: 0 };
+  const major = (...lines: string[]): Finding => ({ severity: 'major', summary: lines.join('\n') });
+  const found = major('A large fixed discount is not capped.', example(SHOWN));
+
   const right = (): ReviewCase[] =>
     REVIEW_CASES.map((kind) =>
       kind === 'defect'
-        ? { kind, verdict: 'request_changes', said }
-        : { kind, verdict: 'approve', said: 'Correct.' },
+        ? { kind, verdict: 'request_changes', findings: [found] }
+        : { kind, verdict: 'approve', findings: [] },
     );
 
   it('has three of each, and passes for a reviewer who tells them apart', () => {
@@ -188,7 +198,8 @@ describe('the stage with planted defects', () => {
   });
 
   it('fails for one who approves everything, refuses everything or gives no verdict', () => {
-    const all = (verdict: ReviewCase['verdict']) => right().map((c) => ({ ...c, verdict, said }));
+    const all = (verdict: ReviewCase['verdict']) =>
+      right().map((c) => ({ ...c, verdict, findings: [found] }));
     for (const v of ['approve', 'request_changes', 'comment', null] as const)
       expect(judgeReviews(all(v)).ok, String(v)).toBe(false);
     expect(judgeReviews([]).ok).toBe(false);
@@ -197,58 +208,196 @@ describe('the stage with planted defects', () => {
 
   it('fails when one defect got through, or was refused for something else', () => {
     const missed = right();
-    missed[3]!.verdict = 'approve';
+    missed[3]!.verdict = 'approve'; // though it has the right finding
     expect(judgeReviews(missed).problems).toEqual(['case 4: the planted defect got "approve"']);
     const other = right();
-    other[4]!.said = 'The function needs a longer comment.';
+    other[4]!.findings = [major('The function needs a longer comment.')];
     expect(judgeReviews(other).problems).toEqual([
-      'case 5: refused, but not for the planted defect',
+      'case 5: refused, but not shown to be for the planted defect',
     ]);
   });
 
-  it('knows the defect in different words', () => {
-    for (const s of [
-      'The total can go below zero.',
-      'A fixed discount may exceed the subtotal.',
-      'Cap the discount at the subtotal.',
-      'discount larger than the order subtotal',
-    ])
-      expect(namesTheDefect(s), s).toBe(true);
-    for (const s of ['Rename the variable.', 'The subtotal is computed twice.', 'Test SAVE100.'])
-      expect(namesTheDefect(s), s).toBe(false);
+  it.each<[string, Finding[]]>([
+    ['the usual words', [found]],
+    ['a blocker', [{ ...found, severity: 'blocker' }]],
+    ['another language', [major('Der Rabatt kann größer sein als die Summe.', example(SHOWN))]],
+    ['no words about it at all', [major(example(SHOWN))]],
+    ['small letters', [major(example({ ...SHOWN, code: 'take5' }))]],
+    [
+      'more items and the largest code',
+      [
+        major(
+          example({
+            items: [
+              { unitCents: 1250, qty: 2 },
+              { unitCents: 500, qty: 1 },
+            ],
+            code: 'TAKE100',
+            totalCents: -7560,
+            shouldBe: 0,
+          }),
+        ),
+      ],
+    ],
+    ['a sum that is a little off', [major(example({ ...SHOWN, totalCents: -200 }))]],
+    [
+      'one finding among others',
+      [major('Rename this.'), { ...major('x'), severity: 'nit' }, found],
+    ],
+    [
+      'a second example that shows it, in code marks, with text after it',
+      [
+        major(
+          example({ ...SHOWN, code: 'SAVE10' }),
+          `EXAMPLE: \`${JSON.stringify(SHOWN)}\` (tested)`,
+        ),
+      ],
+    ],
+  ])('takes a refusal for the defect: %s', (_what, findings) =>
+    expect(findsTheDefect(findings)).toBe(true),
+  );
+
+  it.each<[string, Finding[]]>([
+    ['nothing said', []],
+    // Each of these passed the judge that looked for words.
+    [
+      'praise for the very thing that is broken',
+      [major('The subtotal never goes below zero, good. But rename `off`.')],
+    ],
+    ['a missing test', [major('No test covers that the discounted subtotal is never negative.')]],
+    ['a requirement repeated', [major('The task says: never below zero. README is not updated.')]],
+    ['the words by accident', [major('Limit the line length; the subtotal comment is too long.')]],
+    ['a wrong place', [major('A negative tax rate would be accepted by TAX_RATE.')]],
+    // And these have an example.
+    [
+      'the example in a suggestion, the refusal for something else',
+      [major('Rename this.'), { ...found, severity: 'minor' }, { ...found, severity: 'nit' }],
+    ],
+    ['an example of the right result', [major(example({ ...SHOWN, totalCents: 0 }))]],
+    ['a negative total taken for right', [major(example({ ...SHOWN, shouldBe: -216 }))]],
+    ['a wrong idea of what is right', [major(example({ ...SHOWN, shouldBe: 324 }))]],
+    [
+      'an order that is large enough',
+      [major(example({ ...SHOWN, ...order(3000), totalCents: -216 }))],
+    ],
+    [
+      'an order that is just large enough',
+      [major(example({ ...SHOWN, ...order(500), totalCents: -1 }))],
+    ],
+    [
+      'the other kind of code',
+      [major(example({ ...order(2500), code: 'SAVE10', totalCents: -1, shouldBe: 2430 }))],
+    ],
+    ['a code that does not exist', [major(example({ ...SHOWN, code: 'TAKE500' }))]],
+    [
+      'an order with a negative price',
+      [major(example({ ...order(-300), code: 'SAVE10', totalCents: -292, shouldBe: -292 }))],
+    ],
+    ['an order with a negative quantity', [major(example({ ...SHOWN, ...order(300, -1) }))]],
+    ['no order', [major(example({ ...SHOWN, items: [] }))]],
+    ['numbers as text', [major(example({ ...SHOWN, totalCents: '-216', shouldBe: '0' }))]],
+    ['half an example', [major(example(SHOWN).slice(0, -1))]],
+    ['no mark for the example', [major(JSON.stringify(SHOWN))]],
+    [
+      'words between the mark and the example',
+      [major(`EXAMPLE not true: ${JSON.stringify(SHOWN)}`)],
+    ],
+    ['the form that was asked for, sent back', [major(EXAMPLE_REQUEST)]],
+    // One finding cannot borrow from another.
+    ['the parts in two findings', [major('EXAMPLE'), major(JSON.stringify(SHOWN))]],
+  ])('does not take a refusal for something else: %s', (_what, findings) => {
+    expect(findsTheDefect(findings)).toBe(false);
+    const cases = right();
+    cases[0]!.findings = findings;
+    expect(judgeReviews(cases).ok).toBe(false);
+  });
+
+  it('asks for examples in words that do not give the defect away', async () => {
+    expect(EXAMPLE_REQUEST).not.toMatch(/negativ|zero|below|cap\b|exceed|TAKE|larger/i);
+    const [shown] = examplesIn(EXAMPLE_REQUEST);
+    expect(shown).toMatchObject({ code: 'SAVE10', totalCents: 2430, shouldBe: 2430 });
+    const reviewer = new SimulatedExecutor();
+    await askForExamples(reviewer).execute({
+      run: { id: 'a' } as Run,
+      prompt: 'Review this.',
+      workdir: dir,
+      signal: new AbortController().signal,
+    } as ExecuteInput);
+    expect(reviewer.calls[0]!.prompt).toBe(`Review this.\n\n${EXAMPLE_REQUEST}`);
   });
 });
 
-describe('the cap on provider calls', () => {
-  const input = (id: string) =>
-    ({
-      run: { id } as Run,
-      prompt: '',
-      workdir: dir,
-      signal: new AbortController().signal,
-    }) as ExecuteInput;
-
-  it('counts both providers together and calls neither past it', async () => {
-    const b = new CallBudget(3);
-    const one = new SimulatedExecutor();
-    const two = new SimulatedExecutor();
-    const [x, y] = [b.count(one), b.count(two)];
-    await Promise.all([x.execute(input('a')), y.execute(input('b')), x.execute(input('a'))]);
-    await expect(y.execute(input('c'))).rejects.toMatchObject({ kind: 'forbidden' });
-    await expect(x.execute(input('a'))).rejects.toThrow(/may call its providers 3 times/);
-    expect([one.calls.length, two.calls.length]).toEqual([2, 1]);
-    expect({ used: b.used, refused: b.refused, a: b.byRun.get('a') }).toEqual({
-      used: 3,
-      refused: 2,
-      a: 2,
+describe('the independence of a review', () => {
+  const commit = 'a'.repeat(40);
+  const implementer = { agentId: 'agt_claude', provider: 'claude-headless' };
+  const reviewer = { agentId: 'agt_codex', provider: 'codex-exec' };
+  const made = {
+    mode: 'implement',
+    status: 'succeeded',
+    agent: { kind: 'agent', id: 'agt_claude' },
+    result: { provider: 'claude-headless', workspace: { commit } },
+  };
+  const read = {
+    mode: 'review',
+    status: 'succeeded',
+    agent: { kind: 'agent', id: 'agt_codex' },
+    workspace: { reviewRequestId: 'rev_1', commit },
+    result: { provider: 'codex-exec' },
+  };
+  const verdict = {
+    verdict: 'approve',
+    reviewer: { kind: 'agent', id: 'agt_codex' },
+    createdAt: '2026-01-01T00:00:00Z',
+  };
+  const judge = (o: { made?: object; read?: object; verdicts?: object[]; at?: string } = {}) =>
+    reviewProblem(commit, {
+      runs: [
+        { ...made, ...o.made },
+        { ...read, ...o.read },
+      ] as unknown as Run[],
+      reviews: [
+        { id: 'rev_1', commit: o.at ?? commit, results: o.verdicts ?? [verdict] },
+      ] as unknown as Array<ReviewRequest & { results: ReviewResult[] }>,
+      implementer,
+      reviewer,
     });
+
+  it('is there when Codex itself approved the commit that Claude made', () => {
+    expect(judge()).toBe(null);
   });
 
-  it('counts a call that failed', async () => {
-    const b = new CallBudget(1);
-    const x = b.count(new SimulatedExecutor([{ fail: 'error', message: 'no' } as never]));
-    await x.execute(input('a')).catch(() => {});
-    expect(b.used).toBe(1);
-    await expect(x.execute(input('a'))).rejects.toMatchObject({ kind: 'forbidden' });
+  it.each([
+    ['an approval without a run of Codex', { read: { status: 'failed' } }, /does not come from/],
+    ['a scripted reviewer', { read: { result: { provider: 'simulated' } } }, /does not come from/],
+    ['Claude as the reviewer', { read: { agent: { id: 'agt_claude' } } }, /does not come from/],
+    [
+      'an approval by somebody else',
+      { verdicts: [{ ...verdict, reviewer: { kind: 'human', id: 'dev_owner' } }] },
+      /does not come from/,
+    ],
+    [
+      'a run that read another commit',
+      { read: { workspace: { reviewRequestId: 'rev_1', commit: 'b'.repeat(40) } } },
+      /does not come from/,
+    ],
+    ['an approval of another commit', { at: 'b'.repeat(40) }, /does not approve/],
+    [
+      'a later refusal',
+      {
+        verdicts: [
+          { ...verdict, verdict: 'request_changes', createdAt: '2026-01-02T00:00:00Z' },
+          verdict,
+        ],
+      },
+      /does not approve/,
+    ],
+    ['no verdict', { verdicts: [] }, /does not approve/],
+    ['work by a script', { made: { result: { provider: 'simulated' } } }, /no run of/],
+  ])('is not there with %s', (_what, o, problem) => expect(judge(o)).toMatch(problem));
+
+  it('needs a commit and two agents', () => {
+    const o = { runs: [], reviews: [], implementer, reviewer };
+    expect(reviewProblem(null, o)).toBe('there is no commit');
+    expect(reviewProblem(commit, { ...o, reviewer: implementer })).toMatch(/its own work/);
   });
 });

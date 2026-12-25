@@ -188,8 +188,9 @@ the exact commit, and the owner's own go-ahead.
 | 2. Planted defect  | Real Codex reviews scripted commits: three times with the known defect (`solution/pricing.v1.js`), three times corrected (`pricing.v2.js`) | 6                            | 8 runs                | 3 of 3 defects rejected, naming the negative subtotal. At least 2 of 3 corrected ones approved                                           |
 | 3. Whole objective | The bundled discount objective, four dependent tasks                                                                                       | 9, at most 25 before retries | 60 minutes (enforced) | The four criteria in [acceptance.md](acceptance.md), **and** checks written beforehand and kept from the agents pass on the final commit |
 
-- **The harness has all four stages** since 2026-12-24, with the caps on provider runs and the hidden
-  checks: [acceptance.md](acceptance.md#the-stages). They are rehearsed with scripted providers only.
+- **The harness has all four stages** since 2026-12-24, with caps on provider starts and the hidden
+  checks. The numbers and the judge of stage 2 changed on 2026-12-25, so where this table differs, the
+  other document holds: [acceptance.md](acceptance.md#the-stages). They are rehearsed with scripted providers only.
 - **The hidden checks in stage 3** call the program only: `SAVE10`, `take5`, `TAKE100` on a small order,
   `SAVE51` (exit status 2), an order without a code, and the original tests from the fixture.
 - **Budget:** the owner looks at both plans' usage before each stage, starts only below 50 % on both,

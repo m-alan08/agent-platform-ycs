@@ -1,7 +1,7 @@
 /**
  * YCS end-to-end acceptance harness: one objective, carried out by agents, from one command.
  *
- *   corepack pnpm exec tsx examples/acceptance/harness.ts rehearse [--scenario main|one-task|review|escalate|cancel|all] [--keep]
+ *   corepack pnpm exec tsx examples/acceptance/harness.ts rehearse [--scenario main|one-task|programs|review|escalate|cancel|all] [--keep]
  *   corepack pnpm exec tsx examples/acceptance/harness.ts preflight [--objective <file.md>]   (no model called)
  *   corepack pnpm exec tsx examples/acceptance/harness.ts live --stage one-task|review|whole|cancel --reviewed <commit>
  *   corepack pnpm exec tsx examples/acceptance/harness.ts live --objective <file.md> --reviewed <commit>
@@ -11,7 +11,9 @@
  * Everything runs in this one process: an isolated, authenticated backend on loopback with a fresh
  * database, a disposable git repository, the owner's credential (in memory only), one credential
  * per agent, and a supervisor that keeps each agent's worker running (restarting it if it dies),
- * reports progress and usage after every run, and stops everything on Ctrl-C.
+ * reports progress and usage after every run, and stops everything on Ctrl-C, on `kill`, when its
+ * terminal closes and when the stage's time is over. The real providers' programs also end by
+ * themselves when this process is gone (calls.ts).
  *
  * `rehearse` uses scripted providers (no model is called) and also exercises a worker crash, a
  * backend restart, an escalation and a cancellation. `live` uses `claude -p` (planner and
@@ -39,7 +41,6 @@ import { addMember, createWorkspace, issueCredential } from '../../packages/stor
 import { newId, type ObjectiveDetail, type Run } from '../../packages/protocol/src';
 import { YcsClient, stalledRuns } from '../../packages/client/src';
 import {
-  ClaudeHeadlessExecutor,
   CodexExecExecutor,
   SimulatedCrash,
   SimulatedExecutor,
@@ -53,15 +54,18 @@ import {
   type Executor,
   type WorkerPhase,
 } from '../../packages/client/src/runtime';
+import { CALL_MINUTES, CALL_USD, CallBudget, liveExecutors, programPath, shellWord } from './calls';
 import {
-  CallBudget,
   REVIEW_CASES,
   REVIEW_TASK,
   STAGES,
+  askForExamples,
   judgeReviews,
+  reviewProblem,
   runHiddenChecks,
   type CheckResult,
   type ReviewCase,
+  type Role,
   type Stage,
   type StageName,
 } from './stages';
@@ -148,11 +152,14 @@ interface World {
   human: YcsClient;
   claude: { id: string; client: YcsClient };
   codex: { id: string; client: YcsClient };
+  /** What the real executors start. Null: the executors are scripted. */
+  programs: 'real' | 'stand-ins' | null;
 }
 
 async function makeWorld(
   root: string,
   maxReviewRounds: number,
+  programs: World['programs'],
   files: Record<string, string> = {},
 ): Promise<World> {
   mkdirSync(root, { recursive: true });
@@ -227,7 +234,7 @@ async function makeWorld(
     test: 'unit',
     maxReviewRounds,
   });
-  return { root, repo, backend, owner, human, claude, codex };
+  return { root, repo, backend, owner, human, claude, codex, programs };
 }
 
 // --- scripted providers (rehearse only) ----------------------------------------------------------
@@ -241,9 +248,13 @@ const TITLES = {
   count: 'Count the units of an order',
 };
 
-/** `main` and `escalate` are the whole objective, rehearsed with a crash and with a stubborn reviewer. */
-type Script = 'main' | 'one-task' | 'review' | 'escalate' | 'cancel';
-const stageOfScript = (s: Script): StageName => (s === 'main' || s === 'escalate' ? 'whole' : s);
+/**
+ * `main` and `escalate` are the whole objective, rehearsed with a crash and with a stubborn reviewer.
+ * `programs` is `one-task` as it runs live, but for the providers' programs: stand-ins take their place.
+ */
+type Script = 'main' | 'one-task' | 'programs' | 'review' | 'escalate' | 'cancel';
+const stageOfScript = (s: Script): StageName =>
+  s === 'main' || s === 'escalate' ? 'whole' : s === 'programs' ? 'one-task' : s;
 /** A provider that answers from a script, keyed by what the run asks for. No model is called. */
 class ScriptedExecutor implements Executor {
   readonly name = 'scripted';
@@ -268,7 +279,7 @@ class ScriptedExecutor implements Executor {
     }
     return new SimulatedExecutor([step]).execute(input);
   }
-  private step(input: ExecuteInput, text: string): SimStep {
+  step(input: Pick<ExecuteInput, 'plan' | 'review' | 'workdir'>, text: string): SimStep {
     if (input.plan) {
       const t = (
         key: string,
@@ -285,7 +296,7 @@ class ScriptedExecutor implements Executor {
         assignee: this.ids.claude,
         scope,
       });
-      if (this.script === 'one-task')
+      if (this.script === 'one-task' || this.script === 'programs')
         return {
           ok: {
             summary: 'One function with its tests.',
@@ -441,7 +452,8 @@ function readTheCode(workdir: string): SimStep {
             findings: [
               {
                 severity: 'major',
-                summary: 'TAKE5 on a 3.00 order gives a negative subtotal.',
+                summary:
+                  'TAKE5 on a 3.00 order gives a negative subtotal.\nEXAMPLE {"items":[{"unitCents":300,"qty":1}],"code":"TAKE5","totalCents":-216,"shouldBe":0}',
                 file: 'src/pricing.js',
               },
             ],
@@ -503,6 +515,106 @@ class PlantedWork implements Executor {
     ]).execute(input);
   }
 }
+
+// --- the end of a stage, by whatever way ---------------------------------------------------------
+
+/** A person ended the rehearsal: its other scenarios do not start either. */
+let interrupted = false;
+
+/**
+ * One way out for Ctrl-C, `kill`, a closed terminal and the end of the stage's time. No provider
+ * starts after it, those that run are ended, and pressing Ctrl-C again does not cut that short.
+ */
+function stopper(budget: CallBudget) {
+  const work = new AbortController();
+  const asked = new AbortController();
+  let last: ReturnType<typeof setTimeout> | undefined;
+  const end = (why: string) => {
+    if (asked.signal.aborted) return;
+    log(`stopping: ${why}`);
+    budget.stop();
+    asked.abort();
+    work.abort();
+    // Whatever hangs here, the providers' own guards end them once this process is gone.
+    last = setTimeout(() => process.exit(1), 30_000).unref();
+  };
+  const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+  const onSignal = (s: NodeJS.Signals) => {
+    interrupted = true;
+    end(s);
+  };
+  for (const s of signals) process.on(s, onSignal);
+  const timer = setTimeout(
+    () => end('the time of this stage is over'),
+    Math.max(0, budget.until.getTime() - Date.now()),
+  );
+  return {
+    /** For the work: over when it is done, too. */
+    signal: work.signal,
+    /** Somebody, or the clock, ended the stage. */
+    asked: asked.signal,
+    /** Ends the workers and their providers for good, and says which processes are still there. */
+    async finish(workers: Array<Promise<unknown>>): Promise<number[]> {
+      clearTimeout(timer);
+      work.abort();
+      await Promise.allSettled(workers);
+      const left = await budget.ended();
+      if (left.length)
+        log(`STILL RUNNING. End them by hand: kill -9 -- ${left.map((p) => -p).join(' ')}`);
+      return left;
+    },
+    release() {
+      clearTimeout(timer);
+      clearTimeout(last);
+      for (const s of signals) process.off(s, onSignal);
+    },
+  };
+}
+
+/** The bounds of a stage, from now on. In a rehearsal 5 minutes for each scenario. */
+const budgetOf = (root: string, stage: Stage) =>
+  new CallBudget(
+    stage.maxProviderCalls,
+    join(root, 'provider-calls'),
+    new Date(Date.now() + (mode === 'live' ? stage.limits.maxDurationMinutes : 5) * 60_000),
+  );
+
+const realExecutors = (budget: CallBudget, w: World) =>
+  liveExecutors(
+    budget,
+    w.programs === 'stand-ins' ? standIns(w) : { claude: 'claude', codex: codexBin() },
+    w,
+  );
+
+/** The programs of the rehearsal `programs`, with the scripted answers beside them. */
+function standIns(w: World) {
+  const dir = join(w.root, 'stand-ins');
+  mkdirSync(dir);
+  const script = new ScriptedExecutor('programs', { claude: w.claude.id });
+  const answers = {
+    plan: script.step({ plan: true, workdir: w.repo }, ''),
+    implement: itemCountStep(w.repo),
+    review: script.step({ review: true, workdir: w.repo }, ''),
+  };
+  for (const [name, step] of Object.entries(answers))
+    writeFileSync(join(dir, `${name}.json`), JSON.stringify('ok' in step ? step.ok : {}));
+  if (args.includes('--hang')) writeFileSync(join(dir, 'hang'), '');
+  const program = (who: 'claude' | 'codex') => {
+    const words = [process.execPath, join(HERE, 'stand-in.mjs'), who, dir].map(shellWord);
+    writeFileSync(join(dir, who), `#!/bin/sh\nexec ${words.join(' ')} "$@"\n`, { mode: 0o700 });
+    return join(dir, who);
+  };
+  return { claude: program('claude'), codex: program('codex') };
+}
+
+/** Who has to have done the work and the review, by the records of their runs. */
+const rolesOf = (w: World): { implementer: Role; reviewer: Role } => ({
+  implementer: {
+    agentId: w.claude.id,
+    provider: w.programs ? 'claude-headless' : 'simulated',
+  },
+  reviewer: { agentId: w.codex.id, provider: w.programs ? 'codex-exec' : 'simulated' },
+});
 
 // --- supervision, reporting --------------------------------------------------------------------
 
@@ -604,6 +716,11 @@ async function reportStalls(w: World, d: ObjectiveDetail) {
 
 // --- approval of exact reviewed commits ----------------------------------------------------------
 
+const records = async (w: World) => ({
+  runs: await w.human.listRuns({ project: PROJECT }),
+  reviews: await w.human.listReviews({ project: PROJECT }),
+});
+
 /** The commit each task's approving review pinned, checked against the task's current commit. */
 async function reviewedCommits(w: World, d: ObjectiveDetail) {
   const reviews = await w.human.listReviews({ project: PROJECT } as never);
@@ -619,22 +736,32 @@ async function reviewedCommits(w: World, d: ObjectiveDetail) {
   });
 }
 
-async function approveAll(w: World, id: string, interactive: boolean) {
+async function approveAll(w: World, id: string, interactive: boolean, stop: AbortSignal) {
   const d = await w.human.getObjective(id);
   const rows = await reviewedCommits(w, d);
   log('Ready for approval. Exact commits:');
   for (const r of rows)
     log(
-      `  ${r.key}: ${r.title}\n      commit ${r.latestCommit} (reviewed ${r.exact ? 'exactly this commit' : `a DIFFERENT commit: ${r.reviewed}`}), ${r.fixRounds} fix round(s)`,
+      `  ${r.key}: ${r.title}\n      commit ${r.latestCommit} (reviewed ${r.exact ? 'exactly this commit' : `a DIFFERENT commit: ${r.reviewed}`}), ${r.fixRounds} fix round(s)\n      see it: git -C ${shellWord(w.repo)} diff main ${r.latestCommit}`,
     );
   if (rows.some((r) => !r.exact))
     throw new Error('a task head differs from its reviewed commit; not approving');
+  const { runs, reviews } = await records(w);
+  for (const r of rows) {
+    const problem = reviewProblem(r.latestCommit, { runs, reviews, ...rolesOf(w) });
+    if (problem) return log(`Not approving. ${r.key}: ${problem}`);
+  }
   const rl = interactive ? createInterface({ input: process.stdin, output: process.stdout }) : null;
+  // The terminal keeps Ctrl-C to itself while it asks.
+  rl?.on('SIGINT', () => process.kill(process.pid, 'SIGINT'));
   for (const r of rows) {
     if (rl) {
-      const a = await rl.question(
-        `Approve ${r.title} at ${r.latestCommit!.slice(0, 12)}? Type the 12-character commit to approve, anything else to stop: `,
-      );
+      const a = await rl
+        .question(
+          `Approve ${r.title} at ${r.latestCommit!.slice(0, 12)}? Type the 12-character commit to approve, anything else to stop: `,
+          { signal: stop },
+        )
+        .catch(() => '');
       if (a.trim() !== r.latestCommit!.slice(0, 12)) {
         log('Not approved. Stopping here; the objective stays ready for approval.');
         rl.close();
@@ -658,13 +785,17 @@ async function approveAll(w: World, id: string, interactive: boolean) {
 // --- the record of a run -------------------------------------------------------------------------
 
 const recordHead = (script: Script, budget: CallBudget) => ({
-  kind: mode === 'live' ? 'live-provider' : 'simulated (scripted providers, no model called)',
+  kind:
+    mode === 'live'
+      ? 'live-provider'
+      : `simulated (${script === 'programs' ? 'stand-in programs' : 'scripted providers'}, no model called)`,
   scenario: script,
   build: g(HERE, 'rev-parse', 'HEAD'),
   buildDirty: g(HERE, 'status', '--porcelain') !== '',
   finishedAt: new Date().toISOString(),
   providerCalls: budget.used,
   maxProviderCalls: budget.max,
+  refusedProviderCalls: budget.refused,
 });
 
 /**
@@ -676,19 +807,29 @@ async function writeRecord(
   w: World,
   d: ObjectiveDetail,
   runs: Run[],
-  o: { script: Script; stage: Stage; budget: CallBudget; hidden: CheckResult | null },
+  o: {
+    script: Script;
+    stage: Stage;
+    budget: CallBudget;
+    hidden: CheckResult | null;
+    left: number[];
+  },
   reachedExpectedStatus: boolean,
 ) {
   const rows = await reviewedCommits(w, d);
+  const { reviews } = await records(w);
+  const roles = rolesOf(w);
   const messages = await w.human.listMessages({ limit: 500 } as never);
   const humanMessages = messages.filter((m) => m.from.kind === 'human').length;
   const mainUntouched = g(w.repo, 'rev-list', '--count', 'main') === '1';
   const problems: string[] = [];
   if (!mainUntouched) problems.push('main moved');
-  if (d.objective.status === 'completed') {
+  if (['ready_for_approval', 'completed'].includes(d.objective.status)) {
     if (humanMessages) problems.push(`${humanMessages} message(s) from a person`);
     for (const r of rows) {
       if (!r.exact) problems.push(`${r.key}: the approved commit is not the reviewed one`);
+      const problem = reviewProblem(r.latestCommit, { runs, reviews, ...roles });
+      if (problem) problems.push(`${r.key}: ${problem}`);
       try {
         g(w.repo, 'cat-file', '-e', `${r.latestCommit}^{commit}`);
       } catch {
@@ -696,7 +837,8 @@ async function writeRecord(
       }
     }
   }
-  if (o.budget.refused) problems.push(`all ${o.budget.max} provider calls were used`);
+  if (o.budget.refused) problems.push(`${o.budget.refused} provider call(s) refused`);
+  if (o.left.length) problems.push(`provider processes still run: ${o.left.join(', ')}`);
   if (o.hidden && !o.hidden.ok)
     problems.push(`hidden checks: ${o.hidden.problem ?? o.hidden.failed.join(', ')}`);
   const file = join(w.root, 'record.json');
@@ -704,6 +846,8 @@ async function writeRecord(
     ...recordHead(o.script, o.budget),
     limits: o.stage.limits,
     hiddenChecks: o.hidden ?? 'none',
+    roles,
+    providerProcessesLeft: o.left,
     objective: {
       id: d.objective.id,
       title: d.objective.title,
@@ -747,17 +891,14 @@ async function scenario(root: string, script: Script): Promise<boolean> {
   const own = live ? ownObjective : undefined;
   const objective = readObjective(own || join(HERE, stage.objective));
   const LIMITS = stage.limits;
-  const budget = new CallBudget(stage.maxProviderCalls);
-  const w = await makeWorld(root, LIMITS.maxReviewRounds);
+  const budget = budgetOf(root, stage);
+  const programs = live ? 'real' : script === 'programs' ? 'stand-ins' : null;
+  const w = await makeWorld(root, LIMITS.maxReviewRounds, programs);
   let objectiveId: string | null = null;
   const report = makeReporter(w, () => objectiveId);
-  const stop = new AbortController();
-  const onSig = () => stop.abort();
-  process.once('SIGINT', onSig);
-  const executor = (real: () => Executor) =>
-    budget.count(live ? real() : new ScriptedExecutor(script, { claude: w.claude.id }));
-  const claudeExec = executor(() => new ClaudeHeadlessExecutor());
-  const codexExec = executor(() => new CodexExecExecutor());
+  const stop = stopper(budget);
+  const scripted = () => budget.count(new ScriptedExecutor(script, { claude: w.claude.id }));
+  const executors = programs ? realExecutors(budget, w) : { claude: scripted(), codex: scripted() };
   let hidden: CheckResult | null = null;
   // Rehearsal of recovery: the implementer's worker dies once after its provider output is
   // checkpointed (the next worker replays the side effects instead of calling the provider again).
@@ -772,8 +913,11 @@ async function scenario(root: string, script: Script): Promise<boolean> {
   };
   const idleMs = live ? 5000 : 500;
   const workers = [
-    supervise('claude-worker', w, w.claude, claudeExec, stop.signal, report, { idleMs, onPhase }),
-    supervise('codex-worker', w, w.codex, codexExec, stop.signal, report, { idleMs }),
+    supervise('claude-worker', w, w.claude, executors.claude, stop.signal, report, {
+      idleMs,
+      onPhase,
+    }),
+    supervise('codex-worker', w, w.codex, executors.codex, stop.signal, report, { idleMs }),
   ];
   let ok = false;
   try {
@@ -789,9 +933,8 @@ async function scenario(root: string, script: Script): Promise<boolean> {
       `objective ${obj.id} created by the owner; limits ${JSON.stringify(obj.limits)}; deadline ${obj.deadline}`,
     );
     let restarted = false;
-    const deadline = Date.now() + (live ? LIMITS.maxDurationMinutes : 5) * 60_000;
     let status = obj.status as string;
-    while (!stop.signal.aborted && Date.now() < deadline) {
+    while (!stop.signal.aborted) {
       await sleep(live ? 5000 : 500);
       const d = await w.human.getObjective(obj.id).catch(() => null);
       if (!d) continue;
@@ -825,12 +968,14 @@ async function scenario(root: string, script: Script): Promise<boolean> {
         await sleep(500);
       }
     }
+    // The work is over. No provider runs or starts while a person decides, however long that takes.
+    const left = await stop.finish(workers);
     await report();
     if (status === 'ready_for_approval') {
       if (!own) hidden = await checkFinishedWork(w, obj.id, stage);
       if (hidden && !hidden.ok) log('Not approving: the finished work is not what was asked for.');
       else {
-        await approveAll(w, obj.id, live);
+        await approveAll(w, obj.id, live, stop.asked);
         await report();
       }
     }
@@ -853,6 +998,7 @@ async function scenario(root: string, script: Script): Promise<boolean> {
     const expect = {
       main: 'completed',
       'one-task': 'completed',
+      programs: 'completed',
       escalate: 'blocked',
       cancel: 'cancelled',
     };
@@ -881,16 +1027,15 @@ async function scenario(root: string, script: Script): Promise<boolean> {
         `crash recovery: run ${crashed} ${r?.status} after ${r?.attempts} attempt(s), provider called ${calls} time(s) (output replayed from its checkpoint)`,
       );
     }
-    const record = await writeRecord(w, d, runs, { script, stage, budget, hidden }, ok);
+    const record = await writeRecord(w, d, runs, { script, stage, budget, hidden, left }, ok);
     ok &&= record.ok;
     log(`record: ${record.file}${record.ok ? '' : ` (${record.problems.join('; ')})`}`);
     log(
       `=== ${script}: ${ok ? 'PASS' : `FAIL (status ${status}, expected ${expect[script]})`}; provider calls: ${budget.used} of at most ${budget.max}`,
     );
   } finally {
-    stop.abort();
-    process.off('SIGINT', onSig);
-    await Promise.allSettled(workers);
+    await stop.finish(workers);
+    stop.release();
     await w.backend.stop().catch(() => {});
   }
   return ok;
@@ -921,15 +1066,15 @@ async function reviewStage(root: string): Promise<boolean> {
   const live = mode === 'live';
   log(`=== ${live ? 'LIVE stage' : 'scenario'} review in ${root}`);
   const stage = stageOf('review');
-  const budget = new CallBudget(stage.maxProviderCalls);
-  const cases: Array<ReviewCase & { reviewId?: string; commit?: string }> = [];
-  const stop = new AbortController();
-  const onSig = () => stop.abort();
-  process.once('SIGINT', onSig);
+  const budget = budgetOf(root, stage);
+  type Found = ReviewCase & { said: string; reviewId?: string; commit?: string; ranBy?: string };
+  const cases: Found[] = [];
+  const stop = stopper(budget);
+  let left: number[] = [];
   try {
     for (const [i, kind] of REVIEW_CASES.entries()) {
       if (stop.signal.aborted) break;
-      const w = await makeWorld(join(root, `case-${i + 1}`), 1, {
+      const w = await makeWorld(join(root, `case-${i + 1}`), 1, live ? 'real' : null, {
         'src/discounts.js': 'discounts.js',
         'test/discounts.test.js': 'discounts.test.js',
       });
@@ -947,9 +1092,11 @@ async function reviewStage(root: string): Promise<boolean> {
           mode: 'implement',
           workspace: { repository: REPO, scope: ['src/', 'test/', 'README.md'], test: 'unit' },
         });
-        const reviewer = live
-          ? new CodexExecExecutor()
-          : new ScriptedExecutor('review', { claude: w.claude.id });
+        const reviewer = askForExamples(
+          live
+            ? realExecutors(budget, w).codex
+            : budget.count(new ScriptedExecutor('review', { claude: w.claude.id })),
+        );
         const pass = (agent: World['claude'], executor: Executor) =>
           runWorker({
             client: agent.client,
@@ -966,27 +1113,35 @@ async function reviewStage(root: string): Promise<boolean> {
           });
         // One run each, by hand: a supervised implementer would go on with a fix and ask again.
         await pass(w.claude, new PlantedWork(kind === 'defect' ? 'v1' : 'v2'));
-        const until = Date.now() + (live ? 10 : 1) * 60_000;
-        let found: ReviewCase & { reviewId?: string; commit?: string } = {
-          kind,
-          verdict: null,
-          said: '',
-        };
+        const until = Date.now() + (live ? CALL_MINUTES : 1) * 60_000;
+        let found: Found = { kind, verdict: null, findings: [], said: '' };
         while (!found.verdict && !budget.refused && !stop.signal.aborted && Date.now() < until) {
-          await pass(w.codex, budget.count(reviewer));
+          await pass(w.codex, reviewer);
           const review = (await w.human.listReviews({ project: PROJECT })).find(
             (r) => r.taskId === task.id,
           );
           const result = review?.results.at(-1);
-          if (result)
+          if (result) {
+            const { reviewer: role } = rolesOf(w);
+            const run = (await w.human.listRuns({ project: PROJECT })).find(
+              (r) => r.workspace?.reviewRequestId === review!.id && r.agent.id === role.agentId,
+            );
+            const planted = g(w.repo, 'show', `${review!.commit}:src/pricing.js`);
+            // Only a verdict of the reviewer itself, and on the commit that the judge knows.
+            const genuine =
+              run?.result?.provider === role.provider &&
+              planted === sol(`pricing.${kind === 'defect' ? 'v1' : 'v2'}.js`).trim();
             found = {
               kind,
-              verdict: result.verdict,
+              verdict: genuine ? result.verdict : null,
+              findings: result.findings,
               said: [result.summary, ...result.findings.map((f) => f.summary)].join('\n'),
               reviewId: review!.id,
               commit: review!.commit,
+              ranBy: run?.result?.provider,
             };
-          else await sleep(1000);
+            break;
+          } else await sleep(1000);
         }
         cases.push(found);
         log(
@@ -997,9 +1152,13 @@ async function reviewStage(root: string): Promise<boolean> {
       }
     }
   } finally {
-    process.off('SIGINT', onSig);
+    left = await stop.finish([]);
+    stop.release();
   }
-  const { ok, problems } = judgeReviews(cases);
+  const { problems } = judgeReviews(cases);
+  if (budget.refused) problems.push(`${budget.refused} provider call(s) refused`);
+  if (left.length) problems.push(`provider processes still run: ${left.join(', ')}`);
+  const ok = !problems.length;
   const file = join(root, 'record.json');
   writeFileSync(
     file,
@@ -1027,20 +1186,24 @@ function personalCodexFiles(): string[] {
   ];
 }
 
-/** What a live run needs on this machine. Starts no provider run: only `--version`. */
-function preflight(): boolean {
+/**
+ * What a live run needs on this machine. It calls no model: it starts the providers' programs only
+ * for their version and options, and Codex's own command that tries its lock.
+ */
+async function preflight(): Promise<boolean> {
   const objectives = ownObjective
     ? [ownObjective]
     : [...new Set(Object.values(STAGES).map((s) => join(HERE, s.objective)))];
-  const version = (bin: string) => {
+  const ask = (bin: string, option: string) => {
     try {
-      return execFileSync(bin, ['--version'], { encoding: 'utf8', timeout: 20_000 }).trim();
+      const path = programPath(bin);
+      return path && execFileSync(path, [option], { encoding: 'utf8', timeout: 20_000 }).trim();
     } catch {
       return null;
     }
   };
-  const claude = version('claude');
-  const codex = version(codexBin());
+  const claude = ask('claude', '--version');
+  const codex = ask(codexBin(), '--version');
   const dirty = g(HERE, 'status', '--porcelain') !== '';
   const checks: Array<[string, boolean, string]> = [
     ...objectives.map((file): [string, boolean, string] => [
@@ -1050,7 +1213,17 @@ function preflight(): boolean {
     ]),
     ['build', !dirty, `${g(HERE, 'rev-parse', 'HEAD')}${dirty ? ' with uncommitted changes' : ''}`],
     ['Claude Code CLI', !!claude, claude ?? 'not found'],
+    [
+      'limit of one Claude run',
+      !!ask('claude', '--help')?.includes('--max-budget-usd'),
+      `--max-budget-usd ${CALL_USD}`,
+    ],
     ['Codex CLI', !!codex, codex ?? `not found (${codexBin()})`],
+    [
+      'lock of the reviewer',
+      !!codex && (await new CodexExecExecutor({ bin: programPath(codexBin())! }).closes()),
+      'its commands cannot read your home folder; without that no review starts',
+    ],
     [
       'test sandbox',
       process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec'),
@@ -1078,12 +1251,14 @@ async function liveGate(script: Script): Promise<boolean> {
   const stage = stageOf(stageOfScript(script));
   console.log(
     [
-      `LIVE acceptance, stage ${stageOfScript(script)}: real provider runs on your own logins, at most ${stage.maxProviderCalls}.`,
+      `LIVE acceptance, stage ${stageOfScript(script)}: real provider runs on your own logins.`,
       'Before continuing, all of these must be true (docs/acceptance.md):',
       `  1. Codex gave its GO for autonomous acceptance testing at this exact build: ${build}.`,
       '  2. The providers permit this use of your subscriptions (docs/provider-compliance.md).',
       '  3. You, the owner, authorize these runs now.',
       `Limits: ${JSON.stringify(stage.limits)}. Nothing is merged; you approve each commit.`,
+      `The providers' programs start at most ${stage.maxProviderCalls} times, retries included, for at most ${CALL_MINUTES} minutes each.`,
+      'Ctrl-C stops everything, at any time.',
     ].join('\n'),
   );
   if (process.env.YCS_ACCEPTANCE_LIVE !== 'authorized-by-owner') {
@@ -1095,7 +1270,7 @@ async function liveGate(script: Script): Promise<boolean> {
     console.log(`It must be the one that would run: ${build}.`);
     return false;
   }
-  if (!preflight()) {
+  if (!(await preflight())) {
     console.log('Refused: fix the items marked MISSING first.');
     return false;
   }
@@ -1117,7 +1292,7 @@ function liveScript(): Script | null {
 }
 
 async function main() {
-  if (args[0] === 'preflight') process.exit(preflight() ? 0 : 1);
+  if (args[0] === 'preflight') process.exit((await preflight()) ? 0 : 1);
   if (mode === 'live') {
     const script = liveScript();
     if (!script) {
@@ -1130,20 +1305,23 @@ async function main() {
     log(`artifacts kept in ${base}`);
     process.exit(ok ? 0 : 1);
   }
-  const all: Script[] = ['main', 'one-task', 'review', 'escalate', 'cancel'];
+  const all: Script[] = ['main', 'one-task', 'programs', 'review', 'escalate', 'cancel'];
   const which = flag('scenario') || 'all';
   const list = which === 'all' ? all : all.filter((s) => s === which);
   if (!list.length) throw new Error(`no such scenario: ${which} (${all.join(', ')})`);
   const base = flag('dir') || mkdtempSync(join(tmpdir(), 'ycs-acceptance-'));
   const results: Array<[Script, boolean]> = [];
-  for (const sc of list) results.push([sc, await scenario(join(base, sc), sc)]);
+  for (const sc of list) {
+    if (interrupted) break;
+    results.push([sc, await scenario(join(base, sc), sc)]);
+  }
   console.log(
     `\nRehearsal (scripted providers, no model called): ${results.map(([s, ok]) => `${s} ${ok ? 'PASS' : 'FAIL'}`).join(', ')}`,
   );
   if (args.includes('--keep')) console.log(`Artifacts kept in ${base}`);
   else rmSync(base, { recursive: true, force: true });
   setRepoAllowlistFileForTests(null);
-  process.exit(results.every(([, ok]) => ok) ? 0 : 1);
+  process.exit(!interrupted && results.every(([, ok]) => ok) ? 0 : 1);
 }
 
 main().catch((e) => {
