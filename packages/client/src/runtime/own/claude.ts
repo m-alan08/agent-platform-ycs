@@ -681,7 +681,7 @@ export class OwnClaude implements OwnProgram {
     const key = JSON.stringify([args, input.workdir]);
     const warm = {
       chatId: input.chatId,
-      ...(input.session && input.stays ? { after: input.session } : {}),
+      ...(input.session && input.stays && !input.beside ? { after: input.session } : {}),
       prompt: '',
       context: '',
     };
@@ -694,7 +694,11 @@ export class OwnClaude implements OwnProgram {
       known ??
       new LineProgram(
         this.bin(),
-        [...args, ...(input.session ? ['--resume', input.session] : [])],
+        [
+          ...args,
+          ...(input.session ? ['--resume', input.session] : []),
+          ...(input.session && input.beside ? ['--fork-session'] : []),
+        ],
         { cwd: input.workdir, own: true, env: SAYS_IDLE },
         5000,
       );
@@ -843,7 +847,9 @@ export class OwnClaude implements OwnProgram {
       // The answer of a command, such as /usage, is only here.
       if (!reader.said && str(result.result).trim())
         input.book.set({ id: 'result', kind: 'text', text: str(result.result) });
-      await this.waiting.keep(input.chatId, key, session ?? '', program, true);
+      // Its own app must find it free.
+      if (input.theirs) await program.stop();
+      else await this.waiting.keep(input.chatId, key, session ?? '', program, true);
       return { provider: 'claude-own', ...(session ? { session } : {}) };
     }
     await program.stop();

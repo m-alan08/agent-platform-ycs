@@ -117,6 +117,23 @@ itself, its questions, and they are answered in the chat (`runtime/own/`).
 - `OwnTools`: asking and telling other chats, remembering, giving a file, as an MCP server on 127.0.0.1 with a key per chat.
 - An answer may wait a day for its person. Up to six of them wait or work at once; other chats go on.
 
+### Chats from the AIs' own apps (1.19.0)
+
+Once their person switches it on (Connect page, confirmed by the app's own dialog; or `ycs runtime own --allow follow`),
+what they write in an AI's own app on this computer shows in Agentycs while it happens (`runtime/follow/`).
+
+- Only folders whose `origin` is a connected repository, or one allowed by hand. Of every other chat only its folder is
+  looked at, on this computer; nothing of it is sent, not even a name.
+- Only from the switch on. Earlier chats come in one by one, when their person picks them and the app asks once more.
+- **Claude**: its files under `~/.claude/projects`. **Grok**: its documented log, `updates.jsonl`. **ChatGPT**: Codex's own
+  `app-server`, asked with `thread/list` and `thread/read`. **Gemini**: `agy`, from a copy of the chat, because opening one that
+  is being answered would disturb it. Nothing here changes a chat or asks a model.
+- What is known of each chat is kept beside the consent, in `followed/`. A chat belongs to the organization that saw it first.
+- Writing in such a chat here goes on in the same session and in the same folder, if the person agrees to that once
+  (`folder`); else in a copy of the repository, told what was written before. While the app may have the chat open, it goes
+  on in a copy of the session (Claude, ChatGPT, Gemini) or in a new one that is told everything (Grok).
+- Work in the person's own folder stays there: nothing is committed, and no branch is pushed.
+
 ### Gemini, Grok and Cursor (1.17.0)
 
 Cursor is built but offered to nobody (`NOT_OFFERED` in the dashboard) until its maker has said that this is

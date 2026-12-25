@@ -1075,7 +1075,7 @@ export class OwnCodex implements OwnProgram {
     const kept = await this.waiting.take(
       {
         chatId: input.chatId,
-        ...(input.session && input.stays ? { after: input.session } : {}),
+        ...(input.session && input.stays && !input.beside ? { after: input.session } : {}),
         prompt: '',
         context: '',
       },
@@ -1249,12 +1249,16 @@ export class OwnCodex implements OwnProgram {
             : {}),
           config: {
             // Said each time. Else it would note in their settings that it trusts the folder.
-            projects: Object.fromEntries(
-              [input.workdir, realPath(input.workdir)].map((d) => [
-                d,
-                { trust_level: input.trusted ? 'trusted' : 'untrusted' },
-              ]),
-            ),
+            ...(input.theirs
+              ? {}
+              : {
+                  projects: Object.fromEntries(
+                    [input.workdir, realPath(input.workdir)].map((d) => [
+                      d,
+                      { trust_level: input.trusted ? 'trusted' : 'untrusted' },
+                    ]),
+                  ),
+                }),
             'mcp_servers.agentycs': {
               url: input.tools.url,
               http_headers: { Authorization: `Bearer ${input.tools.key}` },
@@ -1407,7 +1411,16 @@ export class OwnCodex implements OwnProgram {
     if (!problem) {
       over.abort(); // it is not listened to until the next message
       await talk;
-      await this.waiting.keep(input.chatId, key, thread!.id, new KeptCodex(program, thread!), true);
+      // Its own app must find it free.
+      if (input.theirs) await program.stop();
+      else
+        await this.waiting.keep(
+          input.chatId,
+          key,
+          thread!.id,
+          new KeptCodex(program, thread!),
+          true,
+        );
       return { provider: 'codex-own', session: thread!.id };
     }
     over.abort();

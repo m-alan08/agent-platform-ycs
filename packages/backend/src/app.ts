@@ -220,7 +220,7 @@ import {
   reportSetup,
   setChatMode,
 } from './services/mirror';
-import { followTurn } from './services/followed';
+import { followTurn, followable } from './services/followed';
 import { handOverWaiting, listUsage, reportUsage, usageFromRun } from './services/usage';
 import { coordinationSignals, overview, projectContext } from './services/views';
 import {
@@ -618,6 +618,7 @@ export function createApp(opts: AppOptions) {
     '/agents/:agentId/followed',
     ({ params, body }) => (runsAllowed(), followTurn(ctx, params.agentId!, body)),
   );
+  route('GET', '/agents/:agentId/followable', ({ params }) => followable(ctx, params.agentId!));
   route('GET', '/agents/:agentId/setup', ({ params }) => getSetup(ctx, params.agentId!));
   route('GET', '/agents/:agentId/usage', ({ params }) => listUsage(ctx, params.agentId!));
   route('POST', '/agents/:agentId/usage', ({ params, body }) =>

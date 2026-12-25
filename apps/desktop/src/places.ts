@@ -28,6 +28,11 @@ export const IDLE = '@idle';
 export const UP = '@up';
 /** What it prints, with an `OwnQuestion`, when its person has something to agree to. */
 export const ASKS = '@asks ';
+/** What it prints when the chats of its AI's own app are in a form that it does not know, or are again. */
+export const ODD = '@odd';
+export const NOT_ODD = '@not-odd';
+/** What it prints, with a list, when it was only started to look for earlier chats. */
+export const EARLIER = '@earlier ';
 /** A worker's exit when starting it again is of no use: its key was ended. */
 export const KEY_ENDED = 3;
 

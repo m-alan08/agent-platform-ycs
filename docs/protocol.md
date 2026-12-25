@@ -158,6 +158,13 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - `Run.own` (`OwnTurn`): the person's words as they are, the session, and what the program cannot know. Only for workers that say
   `own` in `can` when they claim; the others get the run as before. `RunCheckpoint.own`: the session is one of these.
 - `PUT /agents/:id/setup`: `own`, `modes`, `commands`, from the agent itself. Only its person can read it.
+- Chats from an AI's own app: `GET /agents/:id/followable` (connected repositories and their addresses) and
+  `POST /agents/:id/followed { app, session, project, repository?, turn, workerId, leaseSeconds }`, only by that agent. The answer is
+  `go` with a run and its lease (parts, heartbeats and completing are those of every run), `done`, or `removed` when its
+  person deleted the chat. `turn.after` names the turn before, so that going back there makes a version here.
+- `Chat.from`: the app in which it began. `ChatStatus.elsewhere`: it is answered there now, and can be stopped only there.
+  `Run.followed` marks such an answer. `ChatDetail.session`, only for its owner: what opens the chat in that app.
+- `AppBridge` (types only): `follows`, `follow`, `earlier`, `bringIn`, `openIn`. An older app lacks them.
 
 ### 1.18.0 (additive: the Agentycs app)
 

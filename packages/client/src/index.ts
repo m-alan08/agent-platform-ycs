@@ -22,6 +22,7 @@ import type {
   ReportPartsRequest,
   ReportPartsResponse,
   FollowTurnRequest,
+  Followable,
   FollowTurnResponse,
   ReportSetupRequest,
   RunOrdersRequest,
@@ -414,6 +415,8 @@ export class YcsClient {
     this.request<RunOrdersResponse>('POST', `/runs/${enc(runId)}/orders`, body, {}, signal);
   reportSetup = (agentId: string, body: ReportSetupRequest) =>
     this.request<{ ok: true }>('PUT', `/agents/${enc(agentId)}/setup`, body);
+  followable = (agentId: string) =>
+    this.request<Followable[]>('GET', `/agents/${enc(agentId)}/followable`);
   /** (1.19.0) Something was written to this AI in its own app. */
   followTurn = (agentId: string, body: FollowTurnRequest, signal?: AbortSignal) =>
     this.request<FollowTurnResponse>('POST', `/agents/${enc(agentId)}/followed`, body, {}, signal);

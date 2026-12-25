@@ -17,6 +17,7 @@ import { createInterface } from 'node:readline';
 
 const file = join(homedir(), '.claude', '.credentials.json');
 const args = process.argv.slice(2);
+const session = args.includes('--resume') ? args[args.indexOf('--resume') + 1] : 'fake-session';
 const login = () => (existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null);
 
 if (args[0] === 'auth' && args[1] === 'login') {
@@ -38,6 +39,10 @@ if (args[0] === 'auth' && args[1] === 'login') {
   const l = login();
   console.log(JSON.stringify({ loggedIn: !!l, ...(l ? { subscriptionType: l.plan } : {}) }));
   process.exit(l ? 0 : 1);
+} else if (args[0] === 'agents') console.log('[]');
+else if (args[0] === '--desktop') {
+  // Its app, with one chat.
+  writeFileSync(join(homedir(), 'opened'), JSON.stringify([args.at(-1), process.cwd()]));
 } else if (args.includes('--input-format')) {
   // A chat: a line for each message, and the program stays for the next one.
   createInterface({ input: process.stdin }).on('line', (line) => {
@@ -85,12 +90,12 @@ function answer(prompt) {
       const text = /ASK (.+)/.exec(message)?.[1];
       const chatId = [...prompt.matchAll(/\bchat (cht_\w+)\)/g)].at(-1)?.[1];
       const questions = text && chatId ? { questions: [{ chatId, text }] } : {};
-      say({ type: 'system', subtype: 'init', session_id: 'fake-session' });
+      say({ type: 'system', subtype: 'init', session_id: session });
       say({
         type: 'result',
         subtype: 'success',
         is_error: false,
-        session_id: 'fake-session',
+        session_id: session,
         // Without a format, with its person's own setup, this is the answer.
         result: reply,
         structured_output: {

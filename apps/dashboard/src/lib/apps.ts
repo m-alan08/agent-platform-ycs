@@ -1,4 +1,4 @@
-import type { AgentProvider, ConnectedApp } from '@ycs/protocol';
+import type { AgentProvider, ConnectedApp, FollowedApp } from '@ycs/protocol';
 
 export const APP_NAME: Record<ConnectedApp, string> = {
   chatgpt: 'ChatGPT app',
@@ -27,6 +27,9 @@ export const OWN_AIS: Array<{
   { name: 'Grok', add: 'grok', provider: 'other', app: 'grok' },
   { name: 'Cursor', add: 'cursor', provider: 'other', app: 'cursor' },
 ];
+
+/** The name of an AI whose own app a chat is in. */
+export const appName = (app: FollowedApp) => OWN_AIS.find((x) => x.add === app)!.name;
 
 /** How to add the server in each app. Each ends on our approval page. */
 export interface Guide {

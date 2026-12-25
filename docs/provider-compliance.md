@@ -198,6 +198,10 @@ These are readings, not facts. Each is a reason to ask, not a basis to proceed.
    opposed to API keys) when the user runs it themselves?
 4. For company work on a personal plan, is a Business or Enterprise plan required?
 
+For all four makers, about chats in their own apps (1.19.0): may an app on the person's computer, at their wish, read the chats
+that the program keeps there and show them to their team? Grok documents its log; Claude calls its format internal and
+subject to change; Codex and `agy` are asked through their own interfaces.
+
 ## 5. What stays blocked until answered
 
 - **External pilots** with managed runs on subscription logins: either provider, until that

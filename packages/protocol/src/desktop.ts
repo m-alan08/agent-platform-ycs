@@ -5,6 +5,7 @@
  * older app may lack what is newer.
  */
 import type { OwnAiRequest } from './connect';
+import type { EarlierChat } from './followed';
 
 export type ConnectProblem =
   /** The provider did not take the code. */
@@ -35,6 +36,9 @@ export type ConnectState =
 export type AppAi = OwnAiRequest['ai'];
 export type AppAis = Partial<Record<AppAi, ConnectState>>;
 
+/** Whether the chats of the AI's own app are shown. `odd`: a newer version of it is not understood. */
+export type AppFollows = Partial<Record<AppAi, 'on' | 'off' | 'odd'>>;
+
 export interface AppBridge {
   version: string;
   ais: () => Promise<AppAis>;
@@ -50,5 +54,14 @@ export interface AppBridge {
   /** The AIs of this computer stop before the session ends. */
   signOut: () => Promise<void>;
   startsAtLogin: (on?: boolean) => Promise<boolean>;
+  /** (1.19.0) The chats of the AIs' own apps. Turning it on is asked by the app itself. */
+  follows?: () => Promise<AppFollows>;
+  follow?: (ai: AppAi, on: boolean) => Promise<AppFollows>;
+  /** Those from before, once it is on. */
+  earlier?: (ai: AppAi) => Promise<EarlierChat[]>;
+  /** False: the person said no to the app. */
+  bringIn?: (ai: AppAi, ids: string[]) => Promise<boolean>;
+  /** In the AI's own app. `copied`: a command for a terminal, since it has no window. */
+  openIn?: (ai: AppAi, session: string) => Promise<'opened' | 'copied' | 'missing'>;
   onChange: (f: (ais: AppAis) => void) => () => void;
 }

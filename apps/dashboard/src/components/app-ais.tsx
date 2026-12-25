@@ -1,10 +1,19 @@
 'use client';
 
-import type { AppAi, AppBridge, ChatAi, ConnectState } from '@ycs/protocol';
+import type {
+  AppAi,
+  AppBridge,
+  AppFollows,
+  ChatAi,
+  ConnectState,
+  EarlierChat,
+} from '@ycs/protocol';
 import { type ReactNode, useEffect, useState } from 'react';
+import { Skeleton } from '@/components/skeleton';
 import { ButtonLink, Button, Input, usePending } from '@/components/ui';
 import { NOT_OFFERED, OWN_AIS } from '@/lib/apps';
 import { usageNotes } from '@/lib/chats';
+import { relTime } from '@/lib/format';
 import { connectNote, connectProblem, useAppAis } from '@/lib/desktop';
 
 type RowProps = {
@@ -33,6 +42,9 @@ export function AppAis({
 }) {
   const now = useAppAis(app);
   const [open, setOpen] = useState<string | null>(null);
+  const [follows, setFollows] = useState<AppFollows>();
+  // Asked again with every change of its AIs.
+  useEffect(() => void app.follows?.().then(setFollows, () => {}), [app, now]);
   const done = Object.values(now ?? {}).filter((s) => s.state === 'connected').length;
   useEffect(reload, [done, reload]);
   if (!now) return null;
@@ -53,6 +65,9 @@ export function AppAis({
           open={open === ai}
           onToggle={() => setOpen(open === ai ? null : ai)}
         >
+          {follows?.[ai] && (
+            <Follows app={app} ai={ai} name={x.name} state={follows[ai]} onChange={setFollows} />
+          )}
           <Disconnect
             onClick={async () => {
               await app.disconnect(ai);
@@ -159,6 +174,116 @@ export function CodeField({
           That code did not work.
         </p>
       )}
+    </form>
+  );
+}
+
+/** The chats in the AI's own app on this computer. The app itself asks before it turns this on. */
+function Follows({
+  app,
+  ai,
+  name,
+  state,
+  onChange,
+}: {
+  app: AppBridge;
+  ai: AppAi;
+  name: string;
+  state: 'on' | 'off' | 'odd';
+  onChange: (f: AppFollows) => void;
+}) {
+  const [asking, setAsking] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const on = state !== 'off';
+  return (
+    <>
+      <label className="flex items-center gap-3 text-[13px]">
+        <span className="flex-1">Show my {name} chats here</span>
+        <input
+          type="checkbox"
+          checked={on}
+          disabled={asking}
+          onChange={(e) => {
+            setAsking(true);
+            setPicking(false);
+            void app.follow!(ai, e.target.checked)
+              .then(onChange, () => {})
+              .finally(() => setAsking(false));
+          }}
+        />
+      </label>
+      {state === 'odd' && (
+        <p role="status" className="text-bad">
+          Update Agentycs to see your {name} chats.
+        </p>
+      )}
+      {on &&
+        (picking ? (
+          <Earlier app={app} ai={ai} onDone={() => setPicking(false)} />
+        ) : (
+          <p>
+            <button type="button" className="text-muted underline" onClick={() => setPicking(true)}>
+              Bring in earlier chats
+            </button>
+          </p>
+        ))}
+    </>
+  );
+}
+
+function Earlier({ app, ai, onDone }: { app: AppBridge; ai: AppAi; onDone: () => void }) {
+  const [all, setAll] = useState<EarlierChat[] | null>();
+  const [picked, setPicked] = useState<string[]>([]);
+  const [state, run] = usePending();
+  useEffect(() => void app.earlier!(ai).then(setAll, () => setAll(null)), [app, ai]);
+  if (all === undefined) return <Skeleton shape="lines" rows={3} />;
+  if (!all?.length)
+    return (
+      <p role="status" className="text-muted">
+        {all ? 'There are none in your connected repositories.' : 'They could not be listed.'}
+      </p>
+    );
+  return (
+    <form
+      className="space-y-3"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void run(async () => {
+          if (await app.bringIn!(ai, picked)) onDone();
+        });
+      }}
+    >
+      <ul
+        aria-label="Earlier chats"
+        className="max-h-64 overflow-y-auto rounded-lg border border-line"
+      >
+        {all.map((c) => (
+          <li key={c.id}>
+            <label className="flex items-center gap-3 px-3 py-2 hover:bg-raised">
+              <input
+                type="checkbox"
+                checked={picked.includes(c.id)}
+                onChange={(e) =>
+                  setPicked(
+                    e.target.checked ? [...picked, c.id] : picked.filter((id) => id !== c.id),
+                  )
+                }
+              />
+              <span className="min-w-0 flex-1 truncate">{c.title}</span>
+              <span className="shrink-0 text-muted">{c.repository}</span>
+              {c.at && <span className="shrink-0 text-muted max-sm:hidden">{relTime(c.at)}</span>}
+            </label>
+          </li>
+        ))}
+      </ul>
+      <div className="flex gap-2">
+        <Button type="submit" size="sm" variant="primary" state={state} disabled={!picked.length}>
+          Bring in
+        </Button>
+        <Button size="sm" onClick={onDone}>
+          Cancel
+        </Button>
+      </div>
     </form>
   );
 }

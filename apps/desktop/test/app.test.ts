@@ -1,11 +1,20 @@
 /** The parts of the app that need no window. The rest is in tests/e2e/app.e2e.ts. */
-import { mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AppAis, OwnAiKey } from '@ycs/protocol';
 import { wayOf } from '@ycs/client/connect';
-import { agreedTo } from '@ycs/client/runtime';
+import { agreedTo, recordAgreed } from '@ycs/client/runtime';
 import { Ais, type AisOptions } from '../src/ais';
 import { mayAsk, serverOf } from '../src/bridge';
 import { AiFiles, computerId } from '../src/places';
@@ -111,6 +120,7 @@ describe('the AIs of this computer', () => {
       worker: file,
       computer: 'Test',
       open: () => {},
+      copy: () => {},
       ask: () => Promise.resolve(true),
       changed: (x) => void said.push(x),
       log: (l) => void log.push(l),
@@ -262,5 +272,86 @@ describe('the AIs of this computer', () => {
     writeFileSync(join(dir, 'computer.json'), 'broken');
     expect(computerId(dir)).not.toBe(id);
     expect(new AiFiles(dir).all('http://127.0.0.1:1/v1')).toEqual([]);
+  });
+
+  describe('the chats of an AI’s own app', () => {
+    const asked = (yes: () => boolean) => {
+      const all: Array<{ title: string; text: string }> = [];
+      return {
+        all,
+        ask: (q: { title: string; text: string }) => (all.push(q), Promise.resolve(yes())),
+      };
+    };
+    const LISTS = `
+if (process.argv[5] !== 'earlier') { ${STAYS} }
+else console.log('noise\\n@earlier ' + JSON.stringify([{ id: 'one', title: 'First', repository: 'web' }, { id: 'two', title: 'Second', repository: 'web' }]));`;
+
+    it('are shown only after a yes to the app, and no more after switching it off', async () => {
+      let yes = true;
+      const q = asked(() => yes);
+      const { a } = setUp(LISTS, { ask: q.ask });
+      expect(await a.follow('claude', true)).toEqual({});
+      await a.connect('claude', false);
+      expect(a.follows()).toEqual({ claude: 'off' });
+      yes = false;
+      expect(await a.follow('claude', true)).toEqual({ claude: 'off' });
+      expect(q.all.at(-1)!.text).toContain('Your team can read it');
+      yes = true;
+      recordAgreed('claude', 'folder', false);
+      expect(await a.follow('claude', true)).toEqual({ claude: 'on' });
+      expect(agreedTo('claude', 'folder')).toBeUndefined();
+      const n = q.all.length;
+      expect(await a.follow('claude', false)).toEqual({ claude: 'off' });
+      expect(q.all).toHaveLength(n);
+      expect(agreedTo('claude', 'follow')).toBe(false);
+    });
+
+    it('from before are brought in when they were listed, and the person says yes', async () => {
+      let yes = true;
+      const q = asked(() => yes);
+      const { a } = setUp(LISTS, { ask: q.ask });
+      await a.connect('claude', false);
+      expect(await a.earlier('claude')).toEqual([]);
+      await a.follow('claude', true);
+      expect((await a.earlier('claude')).map((c) => c.id)).toEqual(['one', 'two']);
+      const n = q.all.length;
+      expect(await a.bringIn('claude', ['other', '../x'])).toBe(false);
+      expect(q.all).toHaveLength(n);
+      yes = false;
+      expect(await a.bringIn('claude', ['one'])).toBe(false);
+      const file = join(dir, 'followed', 'claude', 'asked-agt_claude_wsp_a.json');
+      expect(() => readFileSync(file)).toThrow();
+      yes = true;
+      expect(await a.bringIn('claude', ['one', 'other'])).toBe(true);
+      expect(q.all.at(-1)!.text).toContain('“First”');
+      expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual(['one']);
+    });
+
+    it('say when a newer version of it is not understood', async () => {
+      const { a } = setUp(`console.log('@odd'); ${STAYS}`);
+      await a.connect('claude', false);
+      await a.follow('claude', true);
+      await until(() => a.follows().claude === 'odd');
+    });
+
+    it('open there, when they are on this computer', async () => {
+      const opened: string[] = [];
+      const copied: string[] = [];
+      const { a } = setUp(STAYS, { open: (u) => opened.push(u), copy: (t) => copied.push(t) });
+      const at = join(dir, "it's here");
+      mkdirSync(at);
+      const id = '01a2ae59-ac5d-7611-b84b-7bdf0ad5bf4b';
+      for (const ai of ['codex', 'grok', 'gemini']) {
+        const name = createHash('sha256').update(id).digest('hex').slice(0, 32);
+        mkdirSync(join(dir, 'followed', ai), { recursive: true });
+        writeFileSync(join(dir, 'followed', ai, `${name}.json`), JSON.stringify({ at }));
+      }
+      expect(await a.openIn('codex', id)).toBe('opened');
+      expect(opened).toEqual([`codex://threads/${id}`]);
+      expect(await a.openIn('grok', id)).toBe('copied');
+      expect(copied[0]).toBe(`cd '${dir}/it'\\''s here' && grok --resume ${id}`);
+      expect(await a.openIn('claude', id)).toBe('missing');
+      expect(await a.openIn('grok', `${id}; rm -rf x`)).toBe('missing');
+    });
   });
 });

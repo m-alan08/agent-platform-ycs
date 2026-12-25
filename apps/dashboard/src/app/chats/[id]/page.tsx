@@ -31,6 +31,7 @@ import { QuestionEntry, ReplyEntry } from '@/components/questions';
 import { Thinking } from '@/components/thinking';
 import { ActionButton, Dot, ErrorNote, usePending } from '@/components/ui';
 import { EditMessage, SmallButton, Versions } from '@/components/versions';
+import { appName } from '@/lib/apps';
 import { api } from '@/lib/api';
 import {
   type Pick,
@@ -177,6 +178,8 @@ function ChatView({ id }: { id: string }) {
   const waiting = ['limited', 'unavailable'].includes(chat.status.state);
   // Nobody is writing: its computer is off. Something new takes the place of what waits.
   const away = isBusy(chat.status) && !!chat.status.offline;
+  // It is stopped where it was begun.
+  const elsewhere = !!chat.status.elsewhere;
   const stop = async () => {
     await api.stopChat(id, { as });
     res.reload();
@@ -229,11 +232,15 @@ function ChatView({ id }: { id: string }) {
           chat={changed(chat)}
           own={own}
           shared={auth === 'required'}
+          session={(detail as ChatDetail).session}
           onChange={res.reload}
         />
         <p className="max-w-1/2 shrink-0 truncate text-[13px] text-muted">
           {own ? chat.repository : chat.ownerName}
         </p>
+        {chat.from && (
+          <p className="shrink-0 text-[13px] text-muted">In {appName(chat.from.app)}</p>
+        )}
       </header>
 
       <div className="mx-auto w-full max-w-[720px] flex-1 space-y-7 px-4 pt-4 pb-10 text-[15px] leading-[1.65]">
@@ -328,9 +335,9 @@ function ChatView({ id }: { id: string }) {
             <Composer
               me={me?.id}
               label="Reply"
-              disabled={!ais.length}
-              mustStop={isBusy(chat.status) && !away}
-              onStop={isBusy(chat.status) || waiting ? stop : undefined}
+              disabled={!ais.length || elsewhere}
+              mustStop={isBusy(chat.status) && !away && !elsewhere}
+              onStop={(isBusy(chat.status) && !elsewhere) || waiting ? stop : undefined}
               onSend={post}
               note={project && readers(project, auth === 'required')}
             >

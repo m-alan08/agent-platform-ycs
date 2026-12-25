@@ -1,10 +1,12 @@
 'use client';
 
-import type { ChatListItem } from '@ycs/protocol';
+import type { ChatDetail, ChatListItem } from '@ycs/protocol';
 import { DELETED_CHAT_DAYS } from '@ycs/protocol';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
+import { appName } from '@/lib/apps';
+import { useApp } from '@/lib/desktop';
 import { optimistically } from '@/lib/optimistic';
 import { usePending } from './ui';
 
@@ -13,9 +15,12 @@ export function ChatTitle({
   chat,
   own,
   shared,
+  session,
   onChange,
 }: {
   chat: ChatListItem;
+  /** Where its AI's own app has it. */
+  session?: ChatDetail['session'];
   own: boolean;
   /** The founder is somebody else, perhaps. */
   shared: boolean;
@@ -25,10 +30,19 @@ export function ChatTitle({
   const [naming, setNaming] = useState(false);
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const router = useRouter();
   const as = { kind: 'human' as const, id: chat.ownerId };
+  const app = useApp();
+  const openIn = async (s: NonNullable<ChatDetail['session']>) => {
+    setError(null);
+    setNote(null);
+    const r = await app!.openIn!(s.app, s.id).catch(() => 'missing' as const);
+    if (r === 'copied') setNote('Command copied. Paste it in a terminal.');
+    if (r === 'missing') setError(`${appName(s.app)} does not have it on this computer.`);
+  };
   useEffect(() => {
     if (!open) return;
     root.current?.querySelector<HTMLElement>('[role=menuitem]')?.focus();
@@ -95,6 +109,14 @@ export function ChatTitle({
           {error}
         </p>
       )}
+      {note && !error && (
+        <p
+          role="status"
+          className="absolute top-full left-0 text-[13px] whitespace-nowrap text-muted"
+        >
+          {note}
+        </p>
+      )}
       {open && (
         <div
           role="menu"
@@ -132,6 +154,19 @@ export function ChatTitle({
           >
             {chat.pinned ? 'Unpin' : 'Pin'}
           </button>
+          {session && app?.openIn && (
+            <button
+              type="button"
+              role="menuitem"
+              className={item}
+              onClick={() => {
+                close();
+                void openIn(session);
+              }}
+            >
+              Open in {appName(session.app)}
+            </button>
+          )}
           <button
             type="button"
             role="menuitem"

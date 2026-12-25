@@ -6,6 +6,8 @@ import {
   type Chat,
   FollowTurnRequest,
   type FollowTurnResponse,
+  type Followable,
+  type Repository,
   type Run,
   newId,
   redactSecrets,
@@ -14,6 +16,8 @@ import {
   type Ctx,
   assertActor,
   doc,
+  docs,
+  projectScope,
   forbidden,
   iso,
   notFound,
@@ -63,17 +67,20 @@ export function followTurn(ctx: Ctx, agentId: string, input: unknown): FollowTur
     const project = resolveProject(ctx, c?.projectId ?? req.project);
     if (
       !c &&
-      !ctx.db.get(
-        'SELECT 1 AS x FROM repositories WHERE project_id = ? AND name = ?',
-        project.id,
-        req.repository,
+      !(
+        req.repository &&
+        ctx.db.get(
+          'SELECT 1 AS x FROM repositories WHERE project_id = ? AND name = ?',
+          project.id,
+          req.repository,
+        )
       )
     )
-      throw notFound('repository', req.repository);
+      throw notFound('repository', req.repository ?? '');
     const there = c && followedRun(ctx, c.id, req.session, req.turn.id);
     const hold = { workerId: req.workerId, leaseSeconds: req.leaseSeconds };
     if (c && there) {
-      const token = takeFollowed(ctx, there, hold);
+      const token = takeFollowed(ctx, there, hold, req.turn.more);
       return token
         ? { state: 'go', chatId: c.id, runId: there.id, leaseToken: token }
         : { state: 'done', chatId: c.id, runId: there.id };
@@ -103,7 +110,7 @@ export function followTurn(ctx: Ctx, agentId: string, input: unknown): FollowTur
         taskId: task.id,
         ownerId: agent.developerId,
         title,
-        repository: req.repository,
+        repository: req.repository!,
         from: { app: req.app },
         createdAt: at,
         updatedAt: at,
@@ -145,6 +152,19 @@ export function followTurn(ctx: Ctx, agentId: string, input: unknown): FollowTur
     ctx.emit('task.updated', c.projectId, c.taskId);
     return { state: 'go', chatId: c.id, runId: run.id, leaseToken: token };
   });
+}
+
+/** Where the chats of an app can belong. */
+export function followable(ctx: Ctx, agentId: string): Followable[] {
+  assertActor(ctx, { kind: 'agent', id: agentId });
+  const scope = projectScope(ctx.db);
+  return docs<Repository>(
+    ctx.db.all(`SELECT doc FROM repositories WHERE ${scope.sql} ORDER BY rowid`, ...scope.params),
+  ).map((r) => ({
+    project: r.projectId,
+    repository: r.name,
+    ...(r.remoteUrl ? { address: r.remoteUrl } : {}),
+  }));
 }
 
 /** Of any session of this chat: a copy of it in the app keeps the ids of what was written before. */

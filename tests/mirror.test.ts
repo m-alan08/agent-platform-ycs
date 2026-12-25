@@ -23,6 +23,7 @@ import {
   type OwnInput,
   type OwnProgram,
   type OwnRight,
+  PartBook,
   SimulatedExecutor,
   allowRepository,
   runWorker,
@@ -439,9 +440,11 @@ describe.skipIf(!CLAUDE)('the real Claude Code', () => {
       `#!/bin/sh\necho start >> '${root}/starts'\nHOME='${root}' ANTHROPIC_BASE_URL=${api.url} ANTHROPIC_API_KEY=none CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 exec '${CLAUDE}' "$@"\n`,
     );
     chmodSync(bin, 0o755);
-    const x = await setup(new ClaudeHeadlessExecutor({ bin }));
+    const executor = new ClaudeHeadlessExecutor({ bin });
+    const x = await setup(executor);
     return {
       ...x,
+      executor,
       api,
       starts: () => readFileSync(join(root, 'starts'), 'utf8').trim().split('\n').length,
     };
@@ -506,6 +509,33 @@ describe.skipIf(!CLAUDE)('the real Claude Code', () => {
     expect((await x.over(chat.id)).entries.at(-1)).toMatchObject({ text: 'Hello again.' });
     expect(x.api.bodies.at(-1)).toContain('Say hello to the team');
     expect(x.starts()).toBe(before);
+  }, 60_000);
+
+  it('goes on in a copy of a session that its own app has open', async () => {
+    const x = await real([[says('A.')], [says('B.')], [says('C.')]]);
+    const { chat } = await x.start('First');
+    await x.over(chat.id);
+    const say = async (more: Partial<OwnInput>) => {
+      const book = new PartBook({ send: () => Promise.resolve({ took: true }) });
+      const r = await x.executor.own.answer({
+        ...{ chatId: 'c', prompt: 'x', whole: 'WHOLE', stays: true, workdir: x.repo, book },
+        ...{ readDirs: [], about: '', unasked: false, trusted: false, theirs: true },
+        ...{ scratch: join(x.dir, 'scratch'), tools: { url: 'http://127.0.0.1:9', key: 'k' } },
+        signal: new AbortController().signal,
+        ...{ onMode: () => {}, onSession: () => {}, onUsage: () => {}, onModel: () => {} },
+        onSetup: () => {},
+        ...more,
+      });
+      await book.end();
+      return r.session!;
+    };
+    const first = await say({ prompt: 'Before' });
+    const copy = await say({ prompt: 'Beside', session: first, beside: true });
+    expect(copy).not.toBe(first);
+    expect(x.api.bodies.at(-1)).toMatch(/WHOLE[\s\S]*Beside/);
+    expect(await say({ prompt: 'Back', session: first })).toBe(first);
+    expect(x.api.bodies.at(-1)).toContain('Back');
+    expect(x.api.bodies.at(-1)).not.toContain('Beside');
   }, 60_000);
 
   it('uses our tools, runs helpers, and is stopped in the middle', async () => {

@@ -4,10 +4,11 @@
  * from the run (not the attempt), so a crash at any point never duplicates a side effect.
  * See docs/runtime.md.
  */
-import { mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
+  EarlierChat,
   AgentSetup,
   PushJob,
   Run,
@@ -20,6 +21,8 @@ import type {
 import { redactDeep, requiresFix, usageStateOf } from '@ycs/protocol';
 import { type ChatFolder, bringFolder, keepFolder } from './chat-folder';
 import { type ChatFiles, fetchChatFiles, withFileIds } from './chat-files';
+import { Follower } from './follow/follow';
+import type { AppReader } from './follow/reader';
 import { sendMadeFiles } from './made-files';
 import { type OwnQuestion, type OwnRight } from './own/agreed';
 import { ownAnswer } from './own/answer';
@@ -96,6 +99,8 @@ export interface WorkerOptions {
     agreed: (right: OwnRight) => boolean | undefined;
     /** Asks them now. Resolves false when nobody can be asked. */
     ask: (q: OwnQuestion, signal: AbortSignal) => Promise<boolean>;
+    /** Whether a newer version of its own app keeps its chats in a way that is not understood. */
+    odd?: (yes: boolean) => void;
   };
   signal?: AbortSignal;
   log?: (line: string) => void;
@@ -174,6 +179,40 @@ const AGAIN_MS = 20_000;
 const AGAIN_MAX_MS = 5 * 60_000;
 /** Answers of the AI's own program that may be under way: most of them wait for their person. */
 const OWN_AT_ONCE = 6;
+type FollowsFor = Pick<
+  WorkerOptions,
+  'client' | 'agentId' | 'workerId' | 'own' | 'workRoot' | 'worktreeRoot' | 'cloneRoot'
+>;
+const followerOf = (
+  o: FollowsFor,
+  reader: AppReader,
+  signal: AbortSignal,
+  log: (line: string) => void,
+) =>
+  new Follower({
+    ...{ client: o.client, agentId: o.agentId, workerId: o.workerId, reader, signal, log },
+    agreed: () => o.own?.agreed('follow') === true,
+    ours: [
+      o.workRoot ?? join(tmpdir(), 'ycs-runs'),
+      o.worktreeRoot ?? defaultWorktreeRoot(),
+      ...(o.cloneRoot ? [o.cloneRoot] : []),
+    ],
+    ...(o.own?.odd ? { odd: o.own.odd } : {}),
+  });
+
+/** (1.19.0) The chats of its own app from before its person switched them on. */
+export async function earlierChats(
+  o: FollowsFor & Pick<WorkerOptions, 'executor'>,
+): Promise<EarlierChat[]> {
+  const reader = o.own?.agreed('follow') ? o.executor.chats?.() : undefined;
+  if (!reader) return [];
+  try {
+    return await followerOf(o, reader, AbortSignal.timeout(60_000), () => {}).earlier();
+  } finally {
+    reader.close?.();
+  }
+}
+
 /** The provider could not be reached when it was asked whether it makes pictures. */
 const DRAWS_AGAIN_MS = 10 * 60_000;
 
@@ -306,6 +345,13 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
       : undefined;
   watching?.unref();
   const going = new Set<Promise<void>>();
+  const chats = o.own && !o.exitWhenIdle ? o.executor.chats?.() : undefined;
+  const follower =
+    chats &&
+    followerOf(o, chats, AbortSignal.any([over.signal, ...(o.signal ? [o.signal] : [])]), log);
+  const following = follower
+    ?.run()
+    .catch((e: unknown) => log(`its own chats are not shown (${(e as Error).message})`));
   /** The push under way. Answers do not wait for it, except the next one of the same chat. */
   let pushing: { chatId: string; done: Promise<void> } | undefined;
   try {
@@ -316,6 +362,7 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
     clearTimeout(againTimer);
     over.abort();
     clearInterval(watching);
+    await following;
     await o.executor.close?.();
     tools.close();
   }
@@ -419,7 +466,7 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
           { refreshModels, couldNotStart: () => lookAgain() },
           codeOk,
           !!draws,
-          { tools, tellSetup, isUnasked: (m) => unasked.has(m) },
+          { tools, tellSetup, isUnasked: (m) => unasked.has(m), follower },
         );
         stats[outcome]++;
         return outcome;
@@ -516,6 +563,7 @@ async function processRun(
     tools: OwnTools;
     tellSetup: (s: AgentSetup) => void;
     isUnasked: (mode: string) => boolean;
+    follower: Follower | undefined;
   },
 ): Promise<'succeeded' | 'failed' | 'cancelled' | 'leaseLost' | 'revoked' | 'abandoned'> {
   const as = { kind: 'agent' as const, id: o.agentId };
@@ -707,7 +755,11 @@ async function processRun(
   const answerOwn = async (
     dir: string,
     files: ChatFiles | null,
-    { stays, trusted }: { stays: boolean; trusted: boolean },
+    {
+      stays,
+      trusted,
+      ...theirs
+    }: { stays: boolean; trusted: boolean; beside?: boolean; theirs?: boolean },
   ): Promise<ExecuteResult> => {
     const { mode: wanted, others } = run.own!;
     const allowed = async () =>
@@ -717,42 +769,70 @@ async function processRun(
       wanted && !others && setup.isUnasked(wanted)
         ? await allowed()
         : o.own!.agreed('unasked') === true;
-    const res = await guarded((signal) => {
-      const a = ownAnswer({
-        client: o.client,
-        program: o.executor.own!,
-        tools: setup.tools,
-        run,
-        token,
-        files,
-        workdir: dir,
-        out: outDir,
-        scratch: join(workRoot, `${place}-own`),
-        stays,
-        trusted,
-        unasked,
-        draws,
-        session: checkpoint.own ? checkpoint.providerSessionId : undefined,
-        signal,
-        onCancel: () => void (cancelRequested || beat()),
-        onSession: (sid) => {
-          if (sid !== checkpoint.providerSessionId || !checkpoint.own)
-            beat({ providerSessionId: sid, step: 0, own: true }).catch(() => {});
-        },
-        onUsage,
-        onModel: (m) => void (model = m),
-        onSetup: setup.tellSetup,
-        log,
-      });
-      ownText = a.text;
-      return a.go();
-    });
+    // Its own app keeps this answer with its chats: it is not one of those to show.
+    const apart = <T>(answer: (session: (id: string) => void) => Promise<T>) =>
+      setup.follower
+        ? setup.follower.during(
+            dir,
+            { project: run.projectId, repository: run.workspace?.repository ?? null },
+            answer,
+          )
+        : answer(() => {});
+    const res = await apart((known) =>
+      guarded((signal) => {
+        if (checkpoint.own && checkpoint.providerSessionId) known(checkpoint.providerSessionId);
+        const a = ownAnswer({
+          client: o.client,
+          program: o.executor.own!,
+          tools: setup.tools,
+          run,
+          token,
+          files,
+          workdir: dir,
+          out: outDir,
+          scratch: join(workRoot, `${place}-own`),
+          stays,
+          trusted,
+          ...theirs,
+          unasked,
+          draws,
+          session: checkpoint.own ? checkpoint.providerSessionId : undefined,
+          signal,
+          onCancel: () => void (cancelRequested || beat()),
+          onSession: (sid) => {
+            known(sid);
+            if (sid !== checkpoint.providerSessionId || !checkpoint.own)
+              beat({ providerSessionId: sid, step: 0, own: true }).catch(() => {});
+          },
+          onUsage,
+          onModel: (m) => void (model = m),
+          onSetup: setup.tellSetup,
+          log,
+        });
+        ownText = a.text;
+        return a.go();
+      }),
+    );
     checkpoint.own = true;
     return {
       provider: res.provider,
       output: res.output,
       ...(res.session ? { sessionId: res.session } : {}),
     };
+  };
+  /** A chat that began in the AI's own app goes on in its folder, if its person wants that. */
+  const goesOnThere = async () => {
+    const session = run.own?.session;
+    const at = session && (await setup.follower?.theirs(session));
+    if (!at) return undefined;
+    const may =
+      existsSync(at.folder) &&
+      (o.own!.agreed('folder') ??
+        (await o.own!.ask({ right: 'folder', folder: at.folder }, ac.signal)));
+    if (may) return at;
+    // In a copy of the repository there is no such session: it is told what was written.
+    delete run.own!.session;
+    return undefined;
   };
   /** Whether what this repository brings may run here. Its person is asked once for each state of it. */
   const trusts = async (entry: AllowedRepository): Promise<boolean> => {
@@ -789,6 +869,7 @@ async function processRun(
     let provider = checkpoint.provider ?? o.executor.name;
     const mode = run.mode ?? 'task';
     let files: ChatFiles | null = null;
+    let there: Awaited<ReturnType<typeof goesOnThere>>;
     if ((run.chatId || run.question) && !output)
       files = await fetchChatFiles(o.client, run, filesDir);
     const pages = files?.addresses;
@@ -861,6 +942,16 @@ async function processRun(
         provider = res.provider;
         await saveOutput(res.sessionId, res.provider, output);
       }
+    } else if ((there = await goesOnThere())) {
+      await startTask(o, run, task.task);
+      const res = await answerOwn(there.folder, files, {
+        ...{ stays: true, trusted: false, theirs: true, beside: there.beside },
+      });
+      ({ output, provider } = res);
+      const head = (await git(['rev-parse', 'HEAD'], there.folder)).trim();
+      // What changed there is theirs: nothing is committed, and nothing leaves this computer.
+      workspace = { baseCommit: head, changedFiles: [], diffStat: '', scopeViolations: [] };
+      await saveOutput(res.sessionId, provider, output, workspace);
     } else {
       // Repository access is checked here, on the owner's machine, before the provider starts.
       const ws = run.workspace;

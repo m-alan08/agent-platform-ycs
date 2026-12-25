@@ -44,6 +44,8 @@ import {
 } from './executor';
 import { AnswerSoFar, plainSoFar } from './live';
 import { type ProgramLock, lockedIn, realPath, within } from './locked-program';
+import { GeminiChats } from './follow/gemini';
+import { GrokChats } from './follow/grok';
 import { OwnAcp } from './own/acp';
 import { isAgentConfigPath } from './repo';
 import { canLockIn, privatePlaces } from './sandbox';
@@ -390,6 +392,7 @@ export class AcpExecutor implements Executor {
   readonly modelsSignedIn = true;
   /** (1.19.0) With its person's own setup. */
   readonly own?: OwnAcp;
+  readonly chats?: Executor['chats'];
   private kind: AcpKind;
   private waiting = new WarmPrograms();
   private sessions = new WeakMap<LineProgram, Open>();
@@ -407,6 +410,10 @@ export class AcpExecutor implements Executor {
     const how = this.kind.usage;
     if (how) this.usage = (signal) => this.readUsage(how, signal);
     if (app !== 'cursor') this.own = new OwnAcp(app, opts);
+    if (app === 'grok') this.chats = () => new GrokChats();
+    if (app === 'gemini')
+      this.chats = () =>
+        new GeminiChats(() => findAcp(this.kind, opts.bin), undefined, { ours: this.home });
   }
 
   private get home() {

@@ -13,6 +13,7 @@ import {
   Menu,
   type Session,
   app,
+  clipboard,
   dialog,
   ipcMain,
   powerSaveBlocker,
@@ -214,7 +215,7 @@ function onLink(link: string) {
 // --- what the pages may ask
 
 const isAi = (x: unknown): x is AppAi => AIS.includes(x as AppAi);
-const calls: { [K in Call]: (...args: unknown[]) => ReturnType<AppBridge[K]> } = {
+const calls: { [K in Call]: (...args: unknown[]) => ReturnType<Required<AppBridge>[K]> } = {
   ais: () => ais.list(),
   connect: async (ai, again) => {
     if (!isAi(ai)) return;
@@ -231,6 +232,19 @@ const calls: { [K in Call]: (...args: unknown[]) => ReturnType<AppBridge[K]> } =
     void (typeof url === 'string' && signIn(url, typeof back === 'string' ? back : '/')),
   signInCode: async (code) => typeof code === 'string' && signedIn(code.trim()),
   signOut: () => ais.signOut(),
+  follows: () => Promise.resolve(ais.follows()),
+  follow: async (ai, on) =>
+    isAi(ai) && typeof on === 'boolean' ? ais.follow(ai, on) : ais.follows(),
+  earlier: async (ai) => (isAi(ai) ? ais.earlier(ai) : []),
+  bringIn: async (ai, ids) =>
+    isAi(ai) &&
+    Array.isArray(ids) &&
+    ais.bringIn(
+      ai,
+      ids.filter((x) => typeof x === 'string'),
+    ),
+  openIn: async (ai, session) =>
+    isAi(ai) && typeof session === 'string' ? ais.openIn(ai, session) : 'missing',
   startsAtLogin: async (on) => {
     if (typeof on === 'boolean') app.setLoginItemSettings({ openAtLogin: on });
     return app.getLoginItemSettings().openAtLogin;
@@ -334,6 +348,7 @@ async function start() {
     worker,
     computer: hostname().replace(/\.local$/, ''),
     open: (url) => void shell.openExternal(url),
+    copy: (text) => clipboard.writeText(text),
     ask,
     changed: (now) => win?.webContents.send('changed', now),
     atWork: (some) => {

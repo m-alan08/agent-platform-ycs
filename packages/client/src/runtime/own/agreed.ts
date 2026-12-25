@@ -9,9 +9,11 @@ import { type ConsentExecutor, consentFile } from '../consent';
 
 /**
  * `setup`: it answers with their settings, skills and connectors. `unasked`: modes that ask nothing.
+ * `follow`: what they write in its own app, in connected repositories, is shown to their team.
+ * `folder`: a chat that began in its own app goes on where they work, and not in a copy.
  * `trust:<project>/<repository>:<hash>`: what this repository brings, as it is now, may run.
  */
-export type OwnRight = 'setup' | 'unasked' | `trust:${string}`;
+export type OwnRight = 'setup' | 'unasked' | 'follow' | 'folder' | `trust:${string}`;
 type Agreed = Partial<Record<ConsentExecutor, Partial<Record<OwnRight, boolean>>>>;
 
 export const agreedFile = () => join(dirname(consentFile()), 'own-setup.json');
@@ -66,6 +68,7 @@ export interface OwnQuestion {
   /** For the text of the question. */
   repository?: string;
   files?: string[];
+  folder?: string;
 }
 
 /** So long an answer waits for a decision that only this computer can take. */

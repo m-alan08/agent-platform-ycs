@@ -50,7 +50,7 @@ export function stateLine(s: ChatStatus): string | null {
       return `Waiting for ${name} to start`;
     case 'working':
       if (s.asks) return `${name} asks you something`;
-      return `${name} is working`;
+      return s.elsewhere ? `${name} is working in its own app` : `${name} is working`;
     case 'limited':
       return `${name} reached its limit. It continues ${s.until ? `at ${when(s.until)}` : 'when the limit resets'}.`;
     case 'unavailable':

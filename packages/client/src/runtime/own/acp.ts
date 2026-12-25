@@ -182,7 +182,14 @@ export class OwnAcp implements OwnProgram {
   /** Introduces us and opens the session. */
   private async open(
     call: Call,
-    o: { cwd: string; session?: string; mcp: object[]; dirs: string[]; meta: object },
+    o: {
+      cwd: string;
+      session?: string;
+      fork?: boolean;
+      mcp: object[];
+      dirs: string[];
+      meta: object;
+    },
   ): Promise<Open> {
     const began = await call('initialize', {
       protocolVersion: 1,
@@ -210,7 +217,7 @@ export class OwnAcp implements OwnProgram {
       ...(Object.keys(o.meta).length ? { _meta: o.meta } : {}),
     };
     const r = o.session
-      ? await call(can.resume ? 'session/resume' : 'session/load', {
+      ? await call(o.fork ? 'session/fork' : can.resume ? 'session/resume' : 'session/load', {
           sessionId: o.session,
           ...place,
         }).catch((e: unknown) => {
@@ -298,7 +305,7 @@ export class OwnAcp implements OwnProgram {
         `${this.kind.name} is set to run everything without asking (toolPermission in its settings). ` +
           'Choose a mode here to allow that on this computer, or change that setting.',
       );
-    if (this.app === 'gemini' && !i.trusted)
+    if (this.app === 'gemini' && !i.trusted && !i.theirs)
       for (const d of AGY_FOLDERS)
         for (const f of AGY_STARTS)
           if (existsSync(join(i.workdir, d, f)))
@@ -321,6 +328,11 @@ export class OwnAcp implements OwnProgram {
   }
 
   async answer(input: OwnInput): Promise<{ provider: string; session?: string }> {
+    // Grok makes no copies.
+    if (input.beside && this.app === 'grok') {
+      const { session: _open, beside: _beside, ...anew } = input;
+      return this.answer(anew);
+    }
     let text = input.session ? input.prompt : input.whole;
     this.check(input, text);
     const meta =
@@ -336,7 +348,7 @@ export class OwnAcp implements OwnProgram {
     const known = await this.waiting.take(
       {
         chatId: input.chatId,
-        ...(input.session && input.stays ? { after: input.session } : {}),
+        ...(input.session && input.stays && !input.beside ? { after: input.session } : {}),
         prompt: '',
         context: '',
       },
@@ -516,6 +528,7 @@ export class OwnAcp implements OwnProgram {
         open = await this.open(call, {
           cwd: input.workdir,
           ...(input.session ? { session: input.session } : {}),
+          ...(input.session && input.beside ? { fork: true } : {}),
           ...{ mcp: [mcp], dirs: input.readDirs, meta },
         });
         if (commands) open.setup = { ...open.setup, commands };
@@ -606,8 +619,12 @@ export class OwnAcp implements OwnProgram {
         cancelled: reader?.denials ? '' : 'It was stopped.',
       }[r.value];
       if (why) reader?.notice(why, 'info');
-      this.opened.set(program, open);
-      await this.waiting.keep(input.chatId, key, open.sessionId, program, true);
+      // Its own app must find it free.
+      if (input.theirs) await program.stop();
+      else {
+        this.opened.set(program, open);
+        await this.waiting.keep(input.chatId, key, open.sessionId, program, true);
+      }
       return { provider: `${this.app}-own`, session: open.sessionId };
     }
     await program.stop();

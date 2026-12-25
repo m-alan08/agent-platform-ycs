@@ -23,7 +23,8 @@ It shares nothing with `ycs start` on the same Mac but the sign-ins of the maker
 ## What the pages may do
 
 `window.agentycs` ([packages/protocol/src/desktop.ts](../packages/protocol/src/desktop.ts)) starts and ends sign-ins. It
-names no program, file or address, and it cannot agree or install: the app's own dialogs ask. Only the top frame of the
+names no program, file or address, and it cannot agree or install: the app's own dialogs ask. It can ask for the chats of an AI's own app to be shown, for
+earlier ones, or for one to be opened there; the app confirms the first two, and offers only what it found itself. Only the top frame of the
 server's address may call it. Everything outside that address opens in the browser.
 
 ## Building
