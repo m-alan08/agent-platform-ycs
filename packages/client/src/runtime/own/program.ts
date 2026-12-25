@@ -25,6 +25,8 @@ export interface OwnInput {
   /** The person trusts what this repository brings, such as its connectors. */
   trusted: boolean;
   tools: { url: string; key: string };
+  /** What lies here in the end, the person gets with the answer. */
+  out?: string;
   /** A folder that nobody else reads, for what the program is started with. */
   scratch: string;
   book: PartBook;

@@ -24,6 +24,7 @@ import {
 } from './executor';
 import { answerFromCodexApp, codexDraws } from './codex-app';
 import { AnswerSoFar } from './live';
+import { OwnCodex } from './own/codex';
 import { type CodeLock, codeEnv, codexLock, codexLockHolds } from './sandbox';
 import { readCodexModels, withDefault } from './models';
 import { isModelLimitText, readCodexUsage } from './usage';
@@ -113,9 +114,14 @@ export class CodexExecExecutor implements Executor {
   /** This installed version does not know the settings for thinking and effort. */
   private plain = false;
   private waiting = new WarmPrograms<KeptCodex>();
-  constructor(private opts: CodexExecutorOptions = {}) {}
+  readonly own: OwnCodex;
+  constructor(private opts: CodexExecutorOptions = {}) {
+    this.own = new OwnCodex(() => codexBin(opts.bin), opts.settings);
+  }
 
-  close = () => this.waiting.close();
+  close = async () => {
+    await Promise.all([this.waiting.close(), this.own.close()]);
+  };
 
   /** Its own lock is tried before every answer, and its commands never run without one. */
   locksCode = () => Promise.resolve(true);
