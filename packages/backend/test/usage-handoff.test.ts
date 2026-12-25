@@ -537,6 +537,21 @@ describe('work in a repository by managed agents', () => {
     expect(await x.runs()).toEqual([]);
   });
 
+  it('remembers them too when a person passed the work on by hand', async () => {
+    const x = await loop();
+    const begin = await s.call('PATCH', `/tasks/${x.t.id}`, { as: x.claude, state: 'in_progress' });
+    expect(begin.status).toBe(200);
+    await x.report({ usedPercent: 1 }, x.codex);
+    const given = { as: x.human, assignee: x.codex };
+    expect((await s.call('POST', `/tasks/${x.t.id}/assign`, given)).status).toBe(200);
+    await x.report({ limited: true });
+    await x.policy(x.reviewer, await x.managed('alan:another'));
+    await x.policy(await x.managed('alan:second'), x.claude);
+    x.advance(1000);
+    expect((await x.report({ limited: true }, x.codex)).handoffs[0]!.to).toBeUndefined();
+    expect(await x.assignee(x.t.id)).toEqual(x.codex);
+  });
+
   it('asks the owner for a repository run when the receiver has a policy of its own', async () => {
     const x = await loop();
     const second = await x.managed('alan:second');

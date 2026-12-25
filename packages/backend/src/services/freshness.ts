@@ -22,7 +22,10 @@ import {
   type Handoff,
   type ReviewRequest,
   type Run,
+  type TaskHistoryEntry,
   type TestOutcome,
+  type WorkClaim,
+  actorKey,
   sameActor,
 } from '@ycs/protocol';
 import { type Ctx, doc, docs } from '@ycs/storage';
@@ -54,7 +57,7 @@ export const sameSha = (a: string, b: string) => {
 
 /**
  * The time to record on a change, approval, review result or test of a task: now, but always later
- * than everything recorded for that task before. The wall clock alone is not an order: it can be
+ * than everything recorded for that task before, the work on it included. The wall clock alone is not an order: it can be
  * stepped back (NTP, a restored machine), and an edit made after an approval would then carry an
  * earlier time and leave the approval current. Call it inside the transaction that inserts.
  */
@@ -66,8 +69,9 @@ export function recordedStamp(ctx: Ctx, taskId: string): string {
        UNION ALL SELECT max(created_at) FROM approvals WHERE task_id = ?1
        UNION ALL SELECT max(rr.created_at) FROM review_results rr
          JOIN reviews r ON r.id = rr.review_id WHERE r.task_id = ?1
-       UNION ALL SELECT max(json_extract(doc, '$.updatedAt')) FROM runs
-         WHERE task_id = ?1 AND status = 'succeeded')`,
+       UNION ALL SELECT max(json_extract(doc, '$.updatedAt')) FROM runs WHERE task_id = ?1
+       UNION ALL SELECT max(json_extract(doc, '$.at')) FROM task_history WHERE task_id = ?1
+       UNION ALL SELECT max(created_at) FROM work_claims WHERE task_id = ?1)`,
     taskId,
   )?.at;
   const now = ctx.now().getTime();
@@ -233,18 +237,104 @@ export function reviewsOwnWork(
   changes: Change[],
 ): boolean {
   const commits = changes.filter((c) => c.sha);
-  const own = (sha: string) => {
-    const same = commits.filter((c) => sameSha(c.sha!, sha));
-    const full = same.filter((c) => FULL_SHA.test(c.sha!.toLowerCase()));
-    const makers = full.filter((c) => c.byRun);
-    const by = makers.length ? makers : (full.length ? full : same).slice(0, 1);
-    return by.some((c) => !!c.by && sameActor(c.by, r.reviewer));
-  };
+  const own = (sha: string) => makersOf(commits, sha).some((by) => sameActor(by, r.reviewer));
   const implemented = commits.some(
     (c) => c.byImplementer && sameActor(c.by!, r.reviewer) && own(c.sha!),
   );
   return implemented || (r.commit ? own(r.commit) : commits.some((c) => own(c.sha!)));
 }
+
+function makersOf(commits: Change[], sha: string): ActorRef[] {
+  const same = commits.filter((c) => sameSha(c.sha!, sha));
+  const full = same.filter((c) => FULL_SHA.test(c.sha!.toLowerCase()));
+  const makers = full.filter((c) => c.byRun);
+  return (makers.length ? makers : (full.length ? full : same).slice(0, 1)).flatMap((c) =>
+    c.by ? [c.by] : [],
+  );
+}
+
+/** Something somebody did for the task. `began` also stands for what follows from it. */
+export interface Work {
+  by: ActorRef;
+  at: string;
+  kind: 'commit' | 'began' | 'edit';
+}
+const UNDER_WAY: readonly string[] = ['in_progress', 'review_requested', 'completed'];
+
+/**
+ * Who worked on the task, from its whole history and not only since the last change of hands: the
+ * makers of its commits; whoever it was assigned to while its work was under way; the agent of a run
+ * that was started, also one that was taken away; whoever declared a scope for it, or was seen
+ * changing files. Being assigned to it alone is no work.
+ */
+export function workOn(ctx: Ctx, taskId: string, changes = taskChanges(ctx, taskId)): Work[] {
+  const out: Work[] = [];
+  const history = docs<TaskHistoryEntry>(
+    ctx.db.all('SELECT doc FROM task_history WHERE task_id = ? ORDER BY seq', taskId),
+  );
+  for (const h of history) {
+    if (h.from === h.to || !UNDER_WAY.includes(h.to)) continue;
+    // Entries from before the assignee was kept: whoever reported it, unless a reviewer sent it back.
+    const sentBack = h.from === 'review_requested' && h.to === 'in_progress';
+    const by = h.assignee ?? (h.by.kind === 'agent' && !sentBack ? h.by : null);
+    if (by) out.push({ by, at: h.at, kind: 'began' });
+  }
+  for (const r of docs<Run>(ctx.db.all('SELECT doc FROM runs WHERE task_id = ?', taskId))) {
+    const at = r.history.find((h) => h.to === 'running')?.at;
+    if (at && r.mode !== 'review' && r.mode !== 'plan')
+      out.push({ by: r.agent, at, kind: 'began' });
+  }
+  const claims = docs<WorkClaim>(
+    ctx.db.all('SELECT doc FROM work_claims WHERE task_id = ? ORDER BY rowid', taskId),
+  );
+  // A transfer hands the scope on: the receiver did not declare it.
+  const handedOn = (c: WorkClaim) =>
+    claims.some(
+      (x) =>
+        x.releasedAt === c.createdAt && x.releaseReason === `transferred to ${actorKey(c.owner)}`,
+    );
+  for (const c of claims)
+    if (!handedOn(c)) out.push({ by: c.owner, at: c.createdAt, kind: 'began' });
+  const commits = changes.filter((c) => c.sha);
+  for (const c of changes)
+    if (c.sha)
+      out.push(
+        ...makersOf(commits, c.sha).map((by) => ({ by, at: c.at, kind: 'commit' as const })),
+      );
+    else if (c.by) {
+      const had = history.some((h) => sameActor(h.assignee, c.by) && h.at <= c.at);
+      out.push({ by: c.by, at: c.at, kind: had ? 'began' : 'edit' });
+    }
+  return out;
+}
+
+/**
+ * Had they worked on the task themself when they said this about it, or by now? Then they are not
+ * independent, whoever has the task today. What somebody begins after their verdict does not take it
+ * back, and a patch that the reviewer suggests while reviewing is no work of theirs. A commit of
+ * theirs counts whenever it was recorded: it can have been made long before.
+ */
+export function workedBefore(
+  work: Work[],
+  who: ActorRef,
+  verdict?: { asked: string; said: string },
+): boolean {
+  const until = { commit: null, began: verdict?.said, edit: verdict?.asked };
+  return work.some((w) => {
+    const end = until[w.kind];
+    return sameActor(w.by, who) && (!end || Date.parse(w.at) <= Date.parse(end));
+  });
+}
+
+/** Whether what this reviewer said then is a verdict on work they had a part in. */
+export const judgedOwnTask = (
+  ctx: Ctx,
+  r: Pick<ReviewRequest, 'reviewer' | 'createdAt'> & { taskId?: string | undefined },
+  said: string,
+  changes?: Change[],
+): boolean =>
+  !!r.taskId &&
+  workedBefore(workOn(ctx, r.taskId, changes), r.reviewer, { asked: r.createdAt, said });
 
 /**
  * Is this review about code that was replaced: another commit than the task's current one, or no

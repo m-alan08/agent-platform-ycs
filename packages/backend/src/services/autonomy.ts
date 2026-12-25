@@ -42,7 +42,13 @@ import {
   resolveProject,
 } from '@ycs/storage';
 import { workspaceEvidenceProblem } from './evidence';
-import { implementationHead, reviewSuperseded, sameSha, taskChanges } from './freshness';
+import {
+  judgedOwnTask,
+  implementationHead,
+  reviewSuperseded,
+  sameSha,
+  taskChanges,
+} from './freshness';
 import { endedObjectiveOf, objectiveTaskOf, slotFree } from './objectives';
 import { createReview } from './reviews';
 import { MAX_INSTRUCTIONS, createRun, requestRunForReview } from './runs';
@@ -327,8 +333,8 @@ export function waitingFix(ctx: Ctx, taskId: string): string | null {
 export function resumeFix(ctx: Ctx, taskId: string): void {
   const after = waitingFix(ctx, taskId);
   if (!after) return;
-  const { state } = getTaskRecord(ctx, taskId);
-  addHistory(ctx, taskId, SYSTEM, state, state, 'autonomy: a slot is free');
+  const task = getTaskRecord(ctx, taskId);
+  addHistory(ctx, task, SYSTEM, task.state, task.state, 'autonomy: a slot is free');
   const result = doc<ReviewResult>(
     ctx.db.get('SELECT doc FROM review_results WHERE id = ?', after),
   );
@@ -401,8 +407,8 @@ function requestFix(
     return null;
   }
   if (owned && !slotFree(ctx, owned.objective, task.id)) {
-    const { state } = reopen(ctx, task, 'autonomy: the work needs changes');
-    addHistory(ctx, task.id, SYSTEM, state, state, WAITS + after);
+    const t = reopen(ctx, task, 'autonomy: the work needs changes');
+    addHistory(ctx, t, SYSTEM, t.state, t.state, WAITS + after);
     return null;
   }
   const branch = prior.result?.workspace?.branch;
@@ -762,7 +768,9 @@ function onVerdict(ctx: Ctx, review: ReviewRequest, result: ReviewResult): void 
     }
     if (result.verdict === 'approve') {
       if (earlier.at(-1)?.verdict === 'approve') return; // the same approval, sent again
-      const problem = commitProblem(ctx, p, task.id, review.commit);
+      const problem = judgedOwnTask(ctx, review, result.createdAt, changes)
+        ? 'it worked on this task itself, so that is no independent review'
+        : commitProblem(ctx, p, task.id, review.commit);
       if (problem)
         return escalate(
           ctx,

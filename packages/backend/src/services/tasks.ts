@@ -28,6 +28,7 @@ import { activeClaimForTask, releaseClaimsForTask } from './claims';
 import {
   approvalCurrent,
   implementationHead,
+  judgedOwnTask,
   reviewFreshness,
   reviewSuperseded,
   reviewsOwnWork,
@@ -120,10 +121,12 @@ export function verificationFor(
     const v = { rank, at: res.createdAt, verdict: res.verdict, review: r };
     if (outranks(v, byReviewer.get(actorKey(r.reviewer)))) byReviewer.set(actorKey(r.reviewer), v);
   }
+  // Whoever worked on the task can object to it, and approve it no more than its implementer can.
+  const counts = (v: Verdict) =>
+    v.verdict !== 'approve' ||
+    (mayApprove(v.review.reviewer) && !judgedOwnTask(ctx, v.review, v.at, changes));
   let deciding: Verdict | undefined;
-  for (const v of byReviewer.values())
-    if ((v.verdict !== 'approve' || mayApprove(v.review.reviewer)) && outranks(v, deciding))
-      deciding = v;
+  for (const v of byReviewer.values()) if (counts(v) && outranks(v, deciding)) deciding = v;
   const independentReview = deciding?.verdict ?? null;
   const reviewedFrom = deciding?.review ?? null;
   const head = implementationHead(changes);
@@ -181,7 +184,7 @@ export function saveTask(ctx: Ctx, t: Task) {
 
 export function addHistory(
   ctx: Ctx,
-  taskId: string,
+  task: Pick<Task, 'id' | 'assignee'>,
   by: ActorRef,
   from: TaskState | null,
   to: TaskState,
@@ -189,17 +192,18 @@ export function addHistory(
   workerRunId?: string,
 ) {
   const entry: TaskHistoryEntry = {
-    taskId,
+    taskId: task.id,
     at: iso(ctx),
     by,
     from,
     to,
     ...(note ? { note } : {}),
     ...(workerRunId ? { workerRunId } : {}),
+    ...(task.assignee ? { assignee: task.assignee } : {}),
   };
   ctx.db.run(
     'INSERT INTO task_history (task_id, doc) VALUES (?, ?)',
-    taskId,
+    task.id,
     JSON.stringify(entry),
   );
 }
@@ -298,7 +302,7 @@ export function createTask(ctx: Ctx, input: unknown): Task {
       now,
       JSON.stringify(task),
     );
-    addHistory(ctx, task.id, req.as, null, task.state);
+    addHistory(ctx, task, req.as, null, task.state);
     ctx.emit('task.created', project.id, task.id);
     if (req.notifyAssignee) notify(ctx, req.as, task, undefined, req.via);
     return task;
@@ -360,7 +364,7 @@ export function transition(
   const next: Task = { ...task, state: to, updatedAt: iso(ctx) };
   if (to !== 'blocked') delete next.blockedReason;
   saveTask(ctx, next);
-  addHistory(ctx, task.id, by, task.state, to, note, workerRunId);
+  addHistory(ctx, next, by, task.state, to, note, workerRunId);
   if (to === 'completed' || to === 'verified' || to === 'cancelled')
     releaseClaimsForTask(ctx, task.id, `task ${to}`);
   // Nobody wants the result any more: waiting runs end now, a running one is asked to stop.
@@ -492,7 +496,7 @@ export function assignTask(
     if (next.state === 'assigned' && !sameActor(prev, req.assignee)) {
       addHistory(
         ctx,
-        id,
+        next,
         req.as,
         'assigned',
         'assigned',

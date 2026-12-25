@@ -385,7 +385,7 @@ export function transferTask(ctx: Ctx, taskId: string, input: unknown): Task {
     const note = `transferred from ${prev ? actorKey(prev) : 'nobody'} to ${actorKey(req.to)}: ${req.note}`;
     // A task under review keeps its state: the review continues with the new owner.
     if (task.state === 'assigned' || task.state === 'review_requested') {
-      addHistory(ctx, task.id, req.as, task.state, task.state, note);
+      addHistory(ctx, next, req.as, task.state, task.state, note);
       ctx.emit('task.updated', task.projectId, task.id);
     } else transition(ctx, next, 'assigned', req.as, note);
     const scope =

@@ -43,6 +43,8 @@ import {
   reviewsOwnWork,
   sameSha,
   taskChanges,
+  workOn,
+  workedBefore,
 } from './freshness';
 
 /** Requested fixes (blocker/major) across a review's results that have no resolution yet. */
@@ -327,6 +329,10 @@ export function createReview(ctx: Ctx, input: unknown): ReviewRequest {
       )
         throw invalid(
           'reviewer must be independent of the implementer: they are assigned to this task or recorded its commit. If somebody else made the commit, let them record it first.',
+        );
+      if (workedBefore(workOn(ctx, task.id, changes), req.reviewer))
+        throw invalid(
+          'reviewer must be independent: they worked on this task themself before it went to somebody else. Ask another agent or a person.',
         );
     }
     let repository: Repository | undefined;

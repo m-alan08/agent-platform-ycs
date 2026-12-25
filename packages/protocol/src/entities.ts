@@ -481,6 +481,11 @@ export const TaskHistoryEntry = z.object({
     .string()
     .regex(/^run_[0-9A-HJKMNP-TV-Z]{26}$/)
     .optional(),
+  /**
+   * (Unreleased) Set by the backend, never by the caller: whom the task was assigned to once this
+   * change was made. Absent when nobody was, and in entries written before.
+   */
+  assignee: ActorRef.optional(),
 });
 export type TaskHistoryEntry = z.infer<typeof TaskHistoryEntry>;
 

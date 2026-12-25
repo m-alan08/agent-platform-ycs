@@ -37,6 +37,7 @@ import {
 } from '@ycs/storage';
 import { CONNECTION_RANK, getAgent, listSessions } from './agents';
 import { getAutonomyPolicy } from './autonomy';
+import { workOn } from './freshness';
 import { objectiveTaskOf } from './objectives';
 import { handoffBody, insertHandoff } from './reviews';
 import { presence } from './presence';
@@ -428,8 +429,8 @@ function handOver(
  * Another agent of the same person that works in the project and has room under its own limit:
  * connected ones first, then the one seen last. Work under an autonomy policy never goes to its
  * reviewer, who would then judge their own work, nor to a managed agent that has no policy, and so
- * no repository to do it in. Both hold for every agent the task was handed to or from before, not
- * only for the last one. A chat brings its own repository and has no reviewer.
+ * no repository to do it in. Both hold for every agent that worked on the task or that it was handed
+ * to or from before, however it changed hands, not only for the last one. A chat brings its own repository and has no reviewer.
  */
 function findReceiver(ctx: Ctx, from: Agent, task: Task, p: Principal | undefined, chat: boolean) {
   const { projectId } = task;
@@ -441,6 +442,7 @@ function findReceiver(ctx: Ctx, from: Agent, task: Task, p: Principal | undefine
     ? []
     : [
         from.id,
+        ...workOn(ctx, task.id).map((x) => x.by.id),
         ...docs<Handoff>(ctx.db.all('SELECT doc FROM handoffs WHERE task_id = ?', task.id)).flatMap(
           (h) => (h.to ? [h.from.id, h.to.id] : []),
         ),

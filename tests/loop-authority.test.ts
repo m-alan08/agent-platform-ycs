@@ -395,6 +395,28 @@ describe("only the policy's test counts as the policy's test", () => {
   });
 });
 
+describe('a reviewer that worked on the task itself', () => {
+  it('ends no loop with its approval: the owner decides', async () => {
+    const x = await setup();
+    await x.request(x.human);
+    await x.report((await x.claim(x.claude))!, A);
+    const review = await x.reviewOf(A);
+    // Its owner gives the reviewer the task for a while, and then back.
+    const move = (to: Agent) =>
+      x.client.transferTask(x.taskId, { as: x.human, to, note: 'Go on.' } as never);
+    await move(x.rev);
+    await x.client.updateTask(x.taskId, { as: x.rev, state: 'in_progress' } as never);
+    await move(x.claude);
+    await x.answer(review, 'approve');
+    expect((await x.client.getTask(x.taskId)).task.verification.independentReview).toBeNull();
+    expect(await x.state()).not.toBe('completed');
+    const told = await x.owner();
+    expect(told.filter((m) => m.subject?.startsWith('Ready'))).toEqual([]);
+    expect(told.at(-1)!.subject).toBe('Needs you: Fix add()');
+    expect(told.at(-1)!.body).toContain('worked on this task');
+  });
+});
+
 describe('work reported as blocked or declined', () => {
   for (const outcome of ['blocked', 'declined'] as const) {
     const partial: Step = {

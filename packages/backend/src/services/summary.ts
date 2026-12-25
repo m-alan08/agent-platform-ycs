@@ -23,7 +23,7 @@ import {
 import { NEEDS_ATTENTION } from '@ycs/messaging';
 import { type Ctx, docs, invalid, parseActorKey, resolveProject } from '@ycs/storage';
 import { activeClaimForTask, activeClaims } from './claims';
-import { reviewsOwnWork, taskChanges } from './freshness';
+import { judgedOwnTask, reviewsOwnWork, taskChanges } from './freshness';
 import { workOwner } from './ownership';
 import { decidingResult, getTaskRecord, projectTasks, verificationFor } from './tasks';
 import { coordinationSignals } from './views';
@@ -159,6 +159,10 @@ export function buildSummary(
     if (!changes.has(r.taskId)) changes.set(r.taskId, taskChanges(ctx, r.taskId));
     return reviewsOwnWork(r, changes.get(r.taskId)!);
   };
+  /** An approval by somebody who did not work on the task. */
+  const approves = (r: ReviewRequest, res: ReviewResult | undefined) =>
+    res?.verdict === 'approve' &&
+    !judgedOwnTask(ctx, r, res.createdAt, r.taskId ? changes.get(r.taskId) : undefined);
   /** Whether the same reviewer approved the task in a later request. */
   const approvedLater = (r: ReviewRequest) =>
     reviews
@@ -168,14 +172,17 @@ export function buildSummary(
           n.taskId === r.taskId &&
           actorKey(n.reviewer) === actorKey(r.reviewer) &&
           !ownWork(n) &&
-          decidingResult(
-            docs<ReviewResult>(
-              ctx.db.all(
-                'SELECT doc FROM review_results WHERE review_id = ? ORDER BY created_at',
-                n.id,
+          approves(
+            n,
+            decidingResult(
+              docs<ReviewResult>(
+                ctx.db.all(
+                  'SELECT doc FROM review_results WHERE review_id = ? ORDER BY created_at',
+                  n.id,
+                ),
               ),
             ),
-          )?.verdict === 'approve',
+          ),
       );
   for (const r of reviews) {
     const task = r.taskId ? byId.get(r.taskId) : undefined;
@@ -201,7 +208,7 @@ export function buildSummary(
     );
     const last = decidingResult(results);
     // Approved, but the task still waits for its owner to finish it.
-    if (last?.verdict === 'approve' && task?.state === 'review_requested' && !supersededBy(r)) {
+    if (last && task?.state === 'review_requested' && !supersededBy(r) && approves(r, last)) {
       items.push({
         id: `complete:${r.id}`,
         kind: 'verification_pending',
