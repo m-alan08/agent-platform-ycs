@@ -188,7 +188,6 @@ export function identityModule(deps: ModuleDeps): AppModule {
       res.setHeader('Refresh', `0; url=${href}`);
       return sendPage(res, 200, {
         title: 'Back to the app',
-        text: 'If it does not open, paste this code there. Give it to nobody.',
         code: own,
         link: { href, label: 'Open Agentycs' },
       });

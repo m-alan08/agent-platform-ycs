@@ -77,7 +77,8 @@ interface ConsentRecord {
 type ConsentFile = Partial<Record<ConsentExecutor, ConsentRecord>>;
 
 let fileOverride: string | null = null;
-export function setConsentFileForTests(path: string | null): void {
+/** The Agentycs app keeps its own; tests do too. */
+export function setConsentFile(path: string | null): void {
   fileOverride = path;
 }
 export function consentFile(): string {

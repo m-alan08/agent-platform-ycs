@@ -21,7 +21,7 @@ import {
   allowRepository,
   hasConsent,
   runWorker,
-  setRepoAllowlistFileForTests,
+  setRepoAllowlistFile,
 } from '../packages/client/src/runtime';
 import { newId } from '../packages/protocol/src/index';
 import { addMember, createWorkspace, issueCredential } from '../packages/storage/src/index';
@@ -86,7 +86,7 @@ git('config', 'user.email', 't@example.test');
 writeFileSync(join(repo, 'config.json'), '{ "port": 8080 }\n');
 git('add', '-A');
 git('commit', '-q', '-m', 'initial');
-setRepoAllowlistFileForTests(join(work, 'repositories.json'));
+setRepoAllowlistFile(join(work, 'repositories.json'));
 await allowRepository('shop-web', repo, { baseBranch: 'main', tests: {} });
 
 const stop = new AbortController();

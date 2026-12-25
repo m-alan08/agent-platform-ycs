@@ -31,6 +31,7 @@ import {
   testConnection,
 } from '@/lib/api';
 import { fileSize } from '@/lib/files';
+import { useApp } from '@/lib/desktop';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
 import { signOut } from '@/lib/signin';
@@ -38,7 +39,7 @@ import { type Theme, setTheme, storedTheme } from '@/lib/theme';
 
 /** Browser-only connection, read after mount so server and client render the same markup. */
 function useStoredConnection(): Connection {
-  const [c, setC] = useState<Connection>({ apiUrl: DEFAULT_API_URL });
+  const [c, setC] = useState<Connection>({ apiUrl: '' });
   useEffect(() => {
     setC(loadConnection());
   }, []);
@@ -99,7 +100,7 @@ function ServerRow() {
   const [status, setStatus] = useState<string | null>(null);
   const [state, run] = usePending();
   const shared = auth === 'required';
-  const other = !!current.token || current.apiUrl !== DEFAULT_API_URL;
+  const other = !!current.token || (!!current.apiUrl && current.apiUrl !== DEFAULT_API_URL);
   return (
     <Row
       name="Server"
@@ -236,6 +237,26 @@ function ThemeRow() {
         <option value="dark">Dark</option>
         <option value="light">Light</option>
       </Select>
+    </li>
+  );
+}
+
+/** Only in the app. */
+function AtLoginRow() {
+  const app = useApp();
+  const [on, setOn] = useState<boolean>();
+  useEffect(() => void app?.startsAtLogin().then(setOn, () => {}), [app]);
+  if (!app || on === undefined) return null;
+  return (
+    <li>
+      <label className="flex items-center gap-3 px-4 py-3">
+        <span className="flex-1 font-medium">Open when I log in</span>
+        <input
+          type="checkbox"
+          checked={on}
+          onChange={(e) => void app.startsAtLogin(e.target.checked).then(setOn, () => {})}
+        />
+      </label>
     </li>
   );
 }
@@ -538,6 +559,7 @@ export default function SettingsPage() {
           )}
           {me && <KnowledgeRows key={me.id} me={me.id} shared={shared} />}
           <ThemeRow />
+          <AtLoginRow />
           <NoticesRow />
           {(!shared || session?.role === 'owner') && <DeletedRow me={me?.id} />}
         </List>

@@ -1,0 +1,54 @@
+/**
+ * (1.18.0) What the Agentycs app gives the pages of the server that it shows, as `window.agentycs`.
+ * It names no program, no address and no file, and it cannot agree for the person: whatever the page
+ * becomes, it can start a sign-in or end one, and the app's own dialogs ask the rest. Types only: an
+ * older app may lack what is newer.
+ */
+import type { OwnAiRequest } from './connect';
+
+export type ConnectProblem =
+  /** The provider did not take the code. */
+  | 'code'
+  /** Nobody finished it in time. */
+  | 'expired'
+  /** The account has no plan that includes the program. */
+  | 'plan'
+  | 'install'
+  | 'network'
+  | 'failed';
+
+export type ConnectState =
+  | {
+      state: 'off' | 'installing' | 'agreeing' | 'opening' | 'checking' | 'connected';
+      problem?: ConnectProblem;
+    }
+  | {
+      state: 'waiting';
+      /** The provider's own page. */
+      url: string;
+      /** What it shows is wanted here. `perhaps`: only when the page does not come back by itself. */
+      wantsCode: 'yes' | 'perhaps' | 'no';
+      /** What the person compares with, or enters, on that page. */
+      showsCode?: string;
+    };
+
+export type AppAi = OwnAiRequest['ai'];
+export type AppAis = Partial<Record<AppAi, ConnectState>>;
+
+export interface AppBridge {
+  version: string;
+  ais: () => Promise<AppAis>;
+  connect: (ai: AppAi, again?: boolean) => Promise<void>;
+  /** False: nothing waits for it, or it cannot be one. */
+  code: (ai: AppAi, code: string) => Promise<boolean>;
+  cancel: (ai: AppAi) => Promise<void>;
+  disconnect: (ai: AppAi) => Promise<void>;
+  /** In the person's browser. `url` is the server's own page for it. */
+  signIn: (url: string, back?: string) => Promise<void>;
+  /** For when the browser did not come back by itself. */
+  signInCode: (code: string) => Promise<boolean>;
+  /** The AIs of this computer stop before the session ends. */
+  signOut: () => Promise<void>;
+  startsAtLogin: (on?: boolean) => Promise<boolean>;
+  onChange: (f: (ais: AppAis) => void) => () => void;
+}

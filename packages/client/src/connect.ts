@@ -8,7 +8,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { SignInCodeRequest } from '@ycs/protocol';
+import { type ConnectProblem, type ConnectState, SignInCodeRequest } from '@ycs/protocol';
 import {
   ACP_KINDS,
   LineProgram,
@@ -25,31 +25,7 @@ import {
 import { superviseTree } from './runtime/process-tree';
 import type { StartExecutor } from './start';
 
-export type ConnectProblem =
-  /** The provider did not take the code. */
-  | 'code'
-  /** Nobody finished it in time. */
-  | 'expired'
-  /** The account has no plan that includes the program. */
-  | 'plan'
-  | 'install'
-  | 'network'
-  | 'failed';
-
-export type ConnectState =
-  | {
-      state: 'off' | 'installing' | 'agreeing' | 'opening' | 'checking' | 'connected';
-      problem?: ConnectProblem;
-    }
-  | {
-      state: 'waiting';
-      /** The provider's own page. */
-      url: string;
-      /** What it shows is wanted here. `perhaps`: only when the page does not come back by itself. */
-      wantsCode: 'yes' | 'perhaps' | 'no';
-      /** What the person compares with, or enters, on that page. */
-      showsCode?: string;
-    };
+export type { ConnectProblem, ConnectState } from '@ycs/protocol';
 
 interface Way {
   name: string;
@@ -372,7 +348,8 @@ export class Connector {
     const signedIn = await way.signedIn(bin);
     if (signal.aborted) return 'stopped';
     if (signedIn !== 'yes') return signedIn === 'plan' ? 'plan' : 'failed';
-    if (!this.host.registered(ai)) await this.host.register(ai);
+    // After a new sign-in too: what waited for it goes on.
+    if (again || !this.host.registered(ai)) await this.host.register(ai);
     return signal.aborted ? 'stopped' : 'connected';
   }
 

@@ -17,7 +17,7 @@ import {
   SimulatedExecutor,
   allowRepository,
   runWorker,
-  setRepoAllowlistFileForTests,
+  setRepoAllowlistFile,
 } from '../packages/client/src/runtime';
 import { bootstrap, ref, startServer } from '../packages/backend/test/helpers';
 
@@ -31,7 +31,7 @@ type Agent = { kind: 'agent'; id: string };
 let s: Awaited<ReturnType<typeof startServer>>;
 let dir = '';
 afterEach(async () => {
-  setRepoAllowlistFileForTests(null);
+  setRepoAllowlistFile(null);
   await s?.close();
   s?.cleanup();
   if (dir) rmSync(dir, { recursive: true, force: true });
@@ -56,7 +56,7 @@ async function setup(o: { description?: string; now?: () => number } = {}) {
   );
   g('add', '-A');
   g('commit', '-q', '-m', 'initial');
-  setRepoAllowlistFileForTests(join(dir, 'repositories.json'));
+  setRepoAllowlistFile(join(dir, 'repositories.json'));
   await allowRepository(P, repo, {
     baseBranch: 'main',
     tests: { unit: [process.execPath, '--test'], lint: [process.execPath, '--version'] },

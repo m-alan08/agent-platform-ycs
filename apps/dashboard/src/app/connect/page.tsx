@@ -27,6 +27,7 @@ import { startSignIn } from '@/lib/signin';
 export default function ConnectPage() {
   const { session, signInUrl } = useIdentity();
   const health = useResource('health', () => api.health());
+  const [others, setOthers] = useState(false);
   const mcpUrl = health.data?.connect?.mcpUrl;
   const signedIn = session?.auth === 'required' && !!session.developer;
   return (
@@ -45,8 +46,20 @@ export default function ConnectPage() {
             <div className="empty:hidden md:hidden">
               <OrganizationSwitcher />
             </div>
-            {health.data.managedRuns === 'on' && <CloudAis Row={Row} Copyable={Copyable} />}
-            <Ais url={mcpUrl} own={health.data.managedRuns !== 'on'} />
+            {health.data.managedRuns === 'on' && (
+              <CloudAis Row={Row} Copyable={Copyable} byApp={!!health.data.app} />
+            )}
+            {health.data.app && !others ? (
+              <button
+                type="button"
+                className="text-xs text-muted underline"
+                onClick={() => setOthers(true)}
+              >
+                Other apps
+              </button>
+            ) : (
+              <Ais url={mcpUrl} own={health.data.managedRuns !== 'on'} />
+            )}
             <Repositories signInUrl={signInUrl} />
           </>
         ) : null}

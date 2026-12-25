@@ -6,7 +6,7 @@ ENV CI=1 NEXT_TELEMETRY_DISABLED=1 COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 RUN corepack enable
 WORKDIR /app
 COPY . .
-RUN pnpm install --frozen-lockfile
+RUN pnpm install --frozen-lockfile --filter '!@ycs/desktop'
 # The pages ask the server at the address they came from.
 RUN NEXT_PUBLIC_YCS_API_URL=/v1 pnpm -C apps/dashboard build && rm -rf apps/dashboard/.next/cache
 ENV NODE_ENV=production DATA_DIR=/data

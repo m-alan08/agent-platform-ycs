@@ -4,12 +4,14 @@ import type { ChatAi, Computer } from '@ycs/protocol';
 import { YcsApiError } from '@ycs/client';
 import Link from 'next/link';
 import { type ReactNode, useEffect, useState } from 'react';
+import { AppAis, InBrowser } from '@/components/app-ais';
 import { Skeleton } from '@/components/skeleton';
 import { Button, Input, List, Section, usePending } from '@/components/ui';
 import { api } from '@/lib/api';
 import { NOT_OFFERED, OWN_AIS } from '@/lib/apps';
 import { usageNotes } from '@/lib/chats';
 import { computerNote, signInProblem } from '@/lib/computer';
+import { useApp } from '@/lib/desktop';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
 
@@ -25,8 +27,12 @@ type Parts = {
   Copyable: (p: { text: string }) => ReactNode;
 };
 
-/** The AIs that answer in chats: Claude on a computer of the person's own, ChatGPT on their machine. */
-export function CloudAis({ Row, Copyable }: Parts) {
+/**
+ * The AIs that answer in chats: Claude on a computer of the person's own, the others on their machine.
+ * `byApp`: the Agentycs app connects those.
+ */
+export function CloudAis({ Row, Copyable, byApp }: Parts & { byApp: boolean }) {
+  const app = useApp();
   const { me, session } = useIdentity();
   const [now, setNow] = useState<Computer>();
   const computer = useResource('computer', () => api.computer());
@@ -65,12 +71,18 @@ export function CloudAis({ Row, Copyable }: Parts) {
               <SignIn c={c} onChange={setNow} />
             </Row>
           )}
-          <OwnAis
-            Row={Row}
-            Copyable={Copyable}
-            ais={options.data.ais}
-            without={cloud ? 'claude' : undefined}
-          />
+          {byApp && app ? (
+            <AppAis app={app} ais={options.data.ais} reload={options.reload} Row={Row} />
+          ) : byApp && !cloud ? (
+            app === null && <InBrowser ais={options.data.ais} Row={Row} />
+          ) : (
+            <OwnAis
+              Row={Row}
+              Copyable={Copyable}
+              ais={options.data.ais}
+              without={cloud ? 'claude' : undefined}
+            />
+          )}
         </List>
       </Section>
       {c.available && session?.role === 'owner' && <TeamComputers Row={Row} />}

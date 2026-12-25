@@ -7,6 +7,7 @@ export default tseslint.config(
       '**/node_modules/**',
       '**/.next/**',
       '**/dist/**',
+      '**/release/**',
       'data/**',
       '**/next-env.d.ts',
       // Content of the disposable acceptance repository (CommonJS for plain node --test).

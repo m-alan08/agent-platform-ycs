@@ -14,7 +14,7 @@ import {
   SimulatedExecutor,
   allowRepository,
   runWorker,
-  setRepoAllowlistFileForTests,
+  setRepoAllowlistFile,
 } from '../packages/client/src/runtime';
 import { bootstrap, ref, startServer } from '../packages/backend/test/helpers';
 import { addRepository } from '../packages/backend/src/services/workspace';
@@ -30,7 +30,7 @@ const REPO = 'agent-platform-ycs';
 let s: Awaited<ReturnType<typeof startServer>>;
 let dir: string;
 afterEach(async () => {
-  setRepoAllowlistFileForTests(null);
+  setRepoAllowlistFile(null);
   await s?.close();
   s?.cleanup();
   if (dir) rmSync(dir, { recursive: true, force: true });
@@ -72,7 +72,7 @@ async function setup() {
   writeFileSync(join(repo, 'test', 'math.test.js'), TEST);
   g(repo, 'add', '-A');
   g(repo, 'commit', '-q', '-m', 'initial');
-  setRepoAllowlistFileForTests(join(dir, 'repositories.json'));
+  setRepoAllowlistFile(join(dir, 'repositories.json'));
   await allowRepository(REPO, repo, {
     baseBranch: 'main',
     tests: { unit: [process.execPath, '--test'] },

@@ -13,7 +13,7 @@ import {
   SimulatedExecutor,
   allowRepository,
   runWorker,
-  setRepoAllowlistFileForTests,
+  setRepoAllowlistFile,
 } from '../packages/client/src/runtime';
 import type { ChatEntry } from '../packages/protocol/src';
 import {
@@ -44,7 +44,7 @@ beforeEach(async () => {
   });
 });
 afterEach(async () => {
-  setRepoAllowlistFileForTests(null);
+  setRepoAllowlistFile(null);
   await s.close();
   await gh.close();
   s.cleanup();
@@ -102,7 +102,7 @@ async function world(o: { private?: boolean } = {}) {
     } as Parameters<typeof me.register>[0]);
     const work = async (steps: Step[] = [], more: object = {}) => {
       const list = join(dir, `${name}.json`);
-      setRepoAllowlistFileForTests(list);
+      setRepoAllowlistFile(list);
       if (!existsSync(list))
         await allowRepository('shop', clone, { baseBranch: 'main', tests: {} });
       const ex = new SimulatedExecutor(steps);
@@ -570,7 +570,7 @@ describe('a computer without a checkout (F23)', () => {
     const cloneRoot = join(dir, 'home');
     const list = join(dir, 'none.json');
     const work = async (...steps: Step[]) => {
-      setRepoAllowlistFileForTests(list);
+      setRepoAllowlistFile(list);
       const executor = new SimulatedExecutor(steps);
       await runWorker({
         ...{ client: c.own, agentId: c.id, workerId: 'cloud', executor, cloneRoot },
@@ -603,7 +603,7 @@ describe('a computer without a checkout (F23)', () => {
     const list = join(dir, 'none.json');
     const cloneRoot = join(dir, 'home');
     const work = async (executor: SimulatedExecutor, client = c.own) => {
-      setRepoAllowlistFileForTests(list);
+      setRepoAllowlistFile(list);
       await runWorker({
         ...{ client, agentId: c.id, workerId: 'cloud', cloneRoot, executor },
         ...{
@@ -668,7 +668,7 @@ describe('a computer without a checkout (F23)', () => {
     g(seed, '-c', 'core.hooksPath=/dev/null', 'push', '-q', w.repo.dir!, 'main');
 
     const { chat } = await w.start('Add b', c.id);
-    setRepoAllowlistFileForTests(join(dir, 'none.json'));
+    setRepoAllowlistFile(join(dir, 'none.json'));
     await runWorker({
       ...{ client: c.own, agentId: c.id, workerId: 'cloud', cloneRoot: join(dir, 'home') },
       ...{ executor: new SimulatedExecutor([write('b.txt', 'b\n')]), exitWhenIdle: true },
@@ -685,7 +685,7 @@ describe('a computer without a checkout (F23)', () => {
     const c = await w.computer('cloud');
     const { chat } = await w.start('Add b', c.id);
     gh.allow(w.repo, 'adam', 'read');
-    setRepoAllowlistFileForTests(join(dir, 'none.json'));
+    setRepoAllowlistFile(join(dir, 'none.json'));
     await runWorker({
       ...{ client: c.own, agentId: c.id, workerId: 'cloud', cloneRoot: join(dir, 'home') },
       ...{ executor: new SimulatedExecutor([write('b.txt', 'b\n')]), exitWhenIdle: true },

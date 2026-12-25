@@ -24,3 +24,6 @@ test-results/
 .idea/
 .ycs/
 next-env.d.ts
+# The app: what build.mjs makes and downloads.
+apps/desktop/release/
+apps/desktop/.cache/

@@ -1,0 +1,216 @@
+/**
+ * The person's AIs on this computer: a worker for each, in each of their organizations. Knows nothing
+ * of windows, so that it is tested without one.
+ */
+import { ACP_KINDS, CONSENT_STATEMENT, hasConsent, recordConsent } from '@ycs/client/runtime';
+import type { AppAi, AppAis, ConnectState } from '@ycs/protocol';
+import { type ConnectHost, Connector } from '@ycs/client/connect';
+import type { YcsClient } from '@ycs/client';
+import { keepRunning } from '../../../packages/client/src/start';
+import {
+  AT_WORK,
+  AiFiles,
+  type AppAiFile,
+  IDLE,
+  KEY_ENDED,
+  computerId,
+  keepStateIn,
+} from './places';
+
+export const AIS: AppAi[] = ['claude', 'codex', 'gemini', 'grok'];
+export const nameOf = (ai: AppAi) =>
+  ai === 'claude' ? 'Claude' : ai === 'codex' ? 'ChatGPT' : ACP_KINDS[ai].name;
+
+/** What `ycs runtime consent` shows, without the commands. */
+const consentText = (ai: AppAi) =>
+  CONSENT_STATEMENT[ai].replace(/ (\(`ycs worker[^)]*\)|with `ycs run policy`)/g, '');
+
+/** So often in a row at once, and it is said that it does not start. It is still tried. */
+const TOO_OFTEN = 3;
+
+export interface AisOptions {
+  apiUrl: string;
+  /** As the person who is signed in to the window. */
+  client: Pick<YcsClient, 'me' | 'addOwnAi' | 'removeOwnAi'>;
+  /** Keys and what the person agreed to. */
+  state: string;
+  /** Copies of repositories, and what is worked on. */
+  work: string;
+  node: string;
+  worker: string;
+  computer: string;
+  open: (url: string) => void;
+  /** The app's own question, never the page's. */
+  ask: (q: { title: string; text: string; more?: string; yes: string }) => Promise<boolean>;
+  changed: (ais: AppAis) => void;
+  /** Something answers now, or nothing any more. */
+  atWork?: (some: boolean) => void;
+  log: (line: string) => void;
+  connector?: ConstructorParameters<typeof Connector>[1];
+}
+
+interface Running {
+  file: AppAiFile;
+  stop: AbortController;
+  over: Promise<void>;
+  busy: boolean;
+  failing: boolean;
+}
+
+export class Ais {
+  private files: AiFiles;
+  private running = new Map<string, Running>();
+  private connector: Connector;
+  private workspace: string | null = null;
+  private closed = false;
+
+  constructor(private o: AisOptions) {
+    keepStateIn(o.state);
+    this.files = new AiFiles(o.state);
+    const host: ConnectHost = {
+      open: o.open,
+      mayInstall: (ai, installer) =>
+        o.ask({
+          title: `Install ${nameOf(ai)}?`,
+          text: `Its maker's own installer comes from ${new URL(installer).hostname}.`,
+          yes: 'Install',
+        }),
+      agree: async (ai) => {
+        const yes = await o.ask({
+          title: `May ${nameOf(ai)} answer here?`,
+          text: 'It uses your account and your plan on this computer. It works only in its own folders.',
+          more: consentText(ai),
+          yes: 'Allow',
+        });
+        if (yes) recordConsent(ai);
+        return yes;
+      },
+      registered: (ai) => !!this.fileOf(ai),
+      register: (ai) => this.register(ai),
+      unregister: async (ai) => {
+        for (const f of this.files.all(o.apiUrl).filter((x) => x.ai === ai)) await this.end(f);
+      },
+      changed: () => void this.say(),
+    };
+    this.connector = new Connector(host, o.connector);
+  }
+
+  /** Those that were connected before go on, whether or not somebody opens the window. */
+  start(): void {
+    for (const f of this.files.all(this.o.apiUrl)) if (hasConsent(f.ai)) this.run(f);
+  }
+
+  private fileOf = (ai: AppAi) =>
+    this.files.all(this.o.apiUrl).find((f) => f.ai === ai && f.workspaceId === this.workspace);
+
+  private async register(ai: AppAi): Promise<void> {
+    const key = await this.o.client.addOwnAi({
+      ai,
+      computer: { id: computerId(this.o.state), name: this.o.computer.slice(0, 64) || 'Computer' },
+    });
+    this.workspace = key.workspaceId;
+    const file: AppAiFile = { ...key, ai, apiUrl: this.o.apiUrl };
+    await this.stop(this.files.file(file));
+    this.files.save(file);
+    this.run(file);
+  }
+
+  /** Its key ends too. Offline, that waits: without its file nothing here uses it any more. */
+  private async end(f: AppAiFile): Promise<void> {
+    await this.stop(this.files.file(f));
+    this.files.remove(f);
+    await this.o.client
+      .removeOwnAi(f.agentId)
+      .catch((e: Error) => this.o.log(`${nameOf(f.ai)} is still in the list (${e.message})`));
+  }
+
+  private async stop(file: string): Promise<void> {
+    const r = this.running.get(file);
+    this.running.delete(file);
+    r?.stop.abort();
+    await r?.over;
+  }
+
+  private run(f: AppAiFile): void {
+    const file = this.files.file(f);
+    if (this.closed || this.running.has(file)) return;
+    const name = nameOf(f.ai);
+    const stop = new AbortController();
+    const r: Running = { file: f, stop, busy: false, failing: false, over: Promise.resolve() };
+    this.running.set(file, r);
+    const busy = (now: boolean) => {
+      r.busy = now;
+      this.o.atWork?.(this.answering().length > 0);
+    };
+    r.over = keepRunning(
+      [
+        {
+          name,
+          node: this.o.node,
+          args: [this.o.worker, file, this.o.state, this.o.work],
+          cwd: this.o.state,
+          onLine: (l) =>
+            l === AT_WORK || l === IDLE ? busy(l === AT_WORK) : this.o.log(`${name}: ${l}`),
+          again: (code, quick) => {
+            busy(false);
+            // Its person left the organization, or connected it anew elsewhere.
+            if (code === KEY_ENDED) {
+              this.running.delete(file);
+              this.files.remove(f);
+            }
+            r.failing = quick >= TOO_OFTEN;
+            void this.say();
+            return code !== KEY_ENDED;
+          },
+        },
+      ],
+      { signal: stop.signal, log: this.o.log },
+    );
+  }
+
+  answering = () => [...this.running.values()].filter((r) => r.busy).map((r) => nameOf(r.file.ai));
+
+  async list(): Promise<AppAis> {
+    const s = await this.o.client.me().catch(() => null);
+    if (s) this.workspace = s.workspace?.id ?? null;
+    const all = this.files.all(this.o.apiUrl);
+    // Their other organizations have it already: here nothing is left to ask.
+    if (this.workspace)
+      for (const ai of AIS)
+        if (hasConsent(ai) && !this.fileOf(ai) && all.some((f) => f.ai === ai))
+          await this.register(ai).catch((e: Error) => this.o.log(e.message));
+    return this.now();
+  }
+
+  private async now(): Promise<AppAis> {
+    const one = async (ai: AppAi): Promise<ConnectState> => {
+      const s = await this.connector.look(ai);
+      const f = s.state === 'connected' && this.fileOf(ai);
+      return f && this.running.get(this.files.file(f))?.failing
+        ? { state: 'off', problem: 'failed' }
+        : s;
+    };
+    return Object.fromEntries(await Promise.all(AIS.map(async (ai) => [ai, await one(ai)])));
+  }
+  private say = async () => {
+    if (!this.closed) this.o.changed(await this.now());
+  };
+
+  connect = (ai: AppAi, again: boolean) => this.connector.connect(ai, { again });
+  code = (ai: AppAi, code: string) => this.connector.code(ai, code);
+  cancel = (ai: AppAi) => this.connector.cancel(ai);
+  disconnect = (ai: AppAi) => this.connector.disconnect(ai);
+
+  /** Of every organization: this computer is no longer theirs. The makers' sign-ins stay. */
+  async signOut(): Promise<void> {
+    await this.connector.close();
+    await Promise.all(this.files.all(this.o.apiUrl).map((f) => this.end(f)));
+    this.workspace = null;
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+    await this.connector.close();
+    await Promise.all([...this.running.keys()].map((f) => this.stop(f)));
+  }
+}

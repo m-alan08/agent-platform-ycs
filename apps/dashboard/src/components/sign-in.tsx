@@ -4,6 +4,7 @@ import type { GithubRepo, GithubRepos } from '@ycs/protocol';
 import { YcsApiError } from '@ycs/client';
 import { type ReactNode, useState } from 'react';
 import { api } from '@/lib/api';
+import { theApp } from '@/lib/desktop';
 import { useResource } from '@/lib/live';
 import { startSignIn } from '@/lib/signin';
 import { foundersSee } from './organizations';
@@ -52,7 +53,12 @@ function FirstStep({ list, url }: { list: GithubRepos; url: string }) {
   const { repos, installUrl, missing } = list;
   const own = repos.filter((r) => r.admin && !r.connected);
   const again = () => startSignIn(url);
-  const install = () => window.location.assign(installUrl);
+  const [away, setAway] = useState(false);
+  const install = () => {
+    // The app opens it in the browser and stays here.
+    if (theApp()) setAway(true);
+    window.location.assign(installUrl);
+  };
   if (own.length) return <ConnectRepository repos={own} installUrl={installUrl} />;
   // Signing in joins every connected repository it can, so this one has moved to another account.
   const moved = repos.length > 0 && repos.every((r) => r.connected);
@@ -80,8 +86,8 @@ function FirstStep({ list, url }: { list: GithubRepos; url: string }) {
     <Step
       title="Choose your repositories"
       text="Agentycs sees only the repositories you pick on GitHub."
-      button="Continue on GitHub"
-      onClick={install}
+      button={away ? 'Done' : 'Continue on GitHub'}
+      onClick={away ? again : install}
     />
   );
 }

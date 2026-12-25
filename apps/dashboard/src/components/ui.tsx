@@ -106,6 +106,31 @@ type BtnProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
   pendingLabel?: string;
   doneLabel?: string;
 };
+const buttonClass = ({
+  variant,
+  size,
+  className,
+}: Pick<BtnProps, 'variant' | 'size' | 'className'>) =>
+  cx(
+    'inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-progress aria-disabled:opacity-60',
+    size === 'sm' ? 'h-7 px-2.5 text-xs' : 'h-8 px-3 text-[13px]',
+    variant === 'primary' && 'bg-fg text-bg hover:opacity-90',
+    variant === 'outline' && 'border border-line-strong bg-panel text-fg hover:bg-raised',
+    variant === 'ghost' && 'text-muted hover:bg-raised hover:text-fg',
+    variant === 'danger' && 'border border-bad/30 text-bad hover:bg-bad/10',
+    className,
+  );
+
+/** Looks like a button and is a link: it leads to a page or a file. */
+export const ButtonLink = ({
+  variant = 'outline',
+  size = 'md',
+  className,
+  ...p
+}: React.AnchorHTMLAttributes<HTMLAnchorElement> & Pick<BtnProps, 'variant' | 'size'>) => (
+  <a {...p} className={buttonClass({ variant, size, className })} />
+);
+
 export const Button = forwardRef<HTMLButtonElement, BtnProps>(function Button(
   {
     variant = 'outline',
@@ -138,15 +163,7 @@ export const Button = forwardRef<HTMLButtonElement, BtnProps>(function Button(
         if (pending) return e.preventDefault();
         onClick?.(e);
       }}
-      className={cx(
-        'inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-progress aria-disabled:opacity-60',
-        size === 'sm' ? 'h-7 px-2.5 text-xs' : 'h-8 px-3 text-[13px]',
-        variant === 'primary' && 'bg-fg text-bg hover:opacity-90',
-        variant === 'outline' && 'border border-line-strong bg-panel text-fg hover:bg-raised',
-        variant === 'ghost' && 'text-muted hover:bg-raised hover:text-fg',
-        variant === 'danger' && 'border border-bad/30 text-bad hover:bg-bad/10',
-        className,
-      )}
+      className={buttonClass({ variant, size, className })}
     >
       {done && <Check />}
       {pendingLabel || doneLabel ? <span aria-live="polite">{label}</span> : label}

@@ -1,0 +1,22 @@
+{
+  "name": "@ycs/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "The Agentycs app: a window with the pages of the team's server, and the person's own AIs behind it.",
+  "main": "dist/app/main.cjs",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "bundle": "node build.mjs bundle",
+    "package": "node build.mjs package"
+  },
+  "dependencies": {
+    "@ycs/client": "workspace:*",
+    "@ycs/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.1",
+    "esbuild": "0.28.2"
+  }
+}

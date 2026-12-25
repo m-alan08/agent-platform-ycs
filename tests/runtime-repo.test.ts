@@ -22,7 +22,7 @@ import {
   SimulatedExecutor,
   allowRepository,
   runWorker,
-  setRepoAllowlistFileForTests,
+  setRepoAllowlistFile,
 } from '../packages/client/src/runtime';
 import { bootstrap, ref, startServer } from '../packages/backend/test/helpers';
 
@@ -31,7 +31,7 @@ const REPO = 'agent-platform-ycs'; // the repository name registered in the proj
 let s: Awaited<ReturnType<typeof startServer>>;
 let dir: string;
 afterEach(async () => {
-  setRepoAllowlistFileForTests(null);
+  setRepoAllowlistFile(null);
   await s?.close();
   s?.cleanup();
   if (dir) rmSync(dir, { recursive: true, force: true });
@@ -80,7 +80,7 @@ async function setup() {
   s = await startServer(undefined, () => new Date(t));
   dir = mkdtempSync(join(tmpdir(), 'ycs-repo-test-'));
   const repo = makeRepo(dir);
-  setRepoAllowlistFileForTests(join(dir, 'repositories.json'));
+  setRepoAllowlistFile(join(dir, 'repositories.json'));
   await allowRepository(REPO, repo, {
     baseBranch: 'main',
     tests: { unit: [process.execPath, '--test'] },
@@ -538,7 +538,7 @@ describe('implement runs', () => {
 describe('repository access', () => {
   it('fails without retry when the repository is not on the worker machine’s allowlist', async () => {
     const x = await setup();
-    setRepoAllowlistFileForTests(join(dir, 'empty.json'));
+    setRepoAllowlistFile(join(dir, 'empty.json'));
     const run = await x.implement();
     const w = x.worker([{ ok: {} }]);
     await runWorker(w.opts);
@@ -911,7 +911,7 @@ describe('test sandbox reads (security finding: external local reads)', () => {
     const { homedir } = await import('node:os');
     dir = mkdtempSync(join(tmpdir(), 'ycs-allow-'));
     const repo = makeRepo(dir);
-    setRepoAllowlistFileForTests(join(dir, 'repositories.json'));
+    setRepoAllowlistFile(join(dir, 'repositories.json'));
     await expect(allowRepository('x', repo, { sandboxReadPaths: [homedir()] })).rejects.toThrow(
       /too broad/,
     );

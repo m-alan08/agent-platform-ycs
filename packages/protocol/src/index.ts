@@ -11,6 +11,7 @@ export * from './runtime';
 export * from './objectives';
 export * from './team';
 export * from './connect';
+export * from './desktop';
 export * from './models';
 export * from './files';
 export * from './person';

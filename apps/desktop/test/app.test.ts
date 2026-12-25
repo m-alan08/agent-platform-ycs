@@ -1,0 +1,196 @@
+/** The parts of the app that need no window. The rest is in tests/e2e/app.e2e.ts. */
+import { mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { AppAis, OwnAiKey } from '@ycs/protocol';
+import { wayOf } from '@ycs/client/connect';
+import { Ais, type AisOptions } from '../src/ais';
+import { mayAsk, serverOf } from '../src/bridge';
+import { AiFiles, computerId } from '../src/places';
+import { isNewer, newerVersion } from '../src/update';
+
+describe('E29: updates', () => {
+  it('knows a newer version, and nothing else', () => {
+    for (const v of ['v0.1.1', '0.2.0', 'v1.0.0', '0.1.10']) expect(isNewer(v, '0.1.0')).toBe(true);
+    for (const v of ['0.1.0', 'v0.0.9', 'nightly', 'v1.0.0-beta', '', '1.0', 'v9999999.0.0'])
+      expect(isNewer(v, '0.1.0')).toBe(false);
+  });
+  const answers = (body: unknown, status = 200) =>
+    (() => Promise.resolve(Response.json(body, { status }))) as unknown as typeof fetch;
+  it('is silent when nobody answers, and about drafts', async () => {
+    expect(await newerVersion('0.1.0', answers({ tag_name: 'v0.2.0' }))).toBe('0.2.0');
+    expect(await newerVersion('0.1.0', answers({ tag_name: 'v0.2.0', draft: true }))).toBeNull();
+    expect(
+      await newerVersion('0.1.0', answers({ tag_name: 'v0.2.0', prerelease: true })),
+    ).toBeNull();
+    expect(await newerVersion('0.1.0', answers({ message: 'Not Found' }, 404))).toBeNull();
+    expect(await newerVersion('0.1.0', answers('<html>'))).toBeNull();
+    const offline = (() => Promise.reject(new Error('offline'))) as typeof fetch;
+    expect(await newerVersion('0.1.0', offline)).toBeNull();
+  });
+});
+
+describe('N3: who may ask', () => {
+  const server = 'https://team.example';
+  it('only the page of the server itself', () => {
+    expect(mayAsk({ url: 'https://team.example/connect', parent: null }, server)).toBe(true);
+    for (const url of [
+      'https://team.example.evil.test/',
+      'http://team.example/',
+      'https://team.example:444/',
+      'file:///x/offline.html',
+      'about:blank',
+      '',
+    ])
+      expect(mayAsk({ url, parent: null }, server)).toBe(false);
+    expect(mayAsk({ url: 'https://team.example/', parent: {} }, server)).toBe(false);
+    expect(mayAsk(null, server)).toBe(false);
+  });
+  it('is never spoken to in clear text over a network', () => {
+    expect(serverOf('https://team.example/x')).toBe(server);
+    expect(serverOf('http://127.0.0.1:8080')).toBe('http://127.0.0.1:8080');
+    for (const bad of ['http://team.example', 'ftp://x', 'team.example'])
+      expect(() => serverOf(bad)).toThrow();
+  });
+});
+
+describe('the AIs of this computer', () => {
+  let dir: string;
+  let ais: Ais[];
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'ycs-app-'));
+    ais = [];
+  });
+  afterEach(async () => {
+    await Promise.all(ais.map((a) => a.close()));
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const until = async (what: () => boolean | Promise<boolean>) => {
+    for (let i = 0; i < 200; i++) {
+      if (await what()) return;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    throw new Error('waited too long');
+  };
+
+  /** `worker`: what stands in for it. */
+  function setUp(worker: string, o: Partial<AisOptions> & { workspace?: () => string } = {}) {
+    const file = join(dir, `worker-${ais.length}.mjs`);
+    writeFileSync(file, worker);
+    const said: AppAis[] = [];
+    const log: string[] = [];
+    const removed: string[] = [];
+    let n = 0;
+    const workspace = o.workspace ?? (() => 'wsp_a');
+    const a = new Ais({
+      apiUrl: 'http://127.0.0.1:1/v1',
+      client: {
+        me: () => Promise.resolve({ workspace: { id: workspace() } }) as never,
+        addOwnAi: ({ ai }) =>
+          Promise.resolve<OwnAiKey>({
+            agentId: `agt_${ai}_${workspace()}`,
+            token: `key-${++n}`,
+            credentialId: 'c',
+            workspaceId: workspace(),
+          }),
+        removeOwnAi: (id) => (removed.push(id), Promise.resolve({ removed: true as const })),
+      },
+      state: dir,
+      work: join(dir, 'work'),
+      node: process.execPath,
+      worker: file,
+      computer: 'Test',
+      open: () => {},
+      ask: () => Promise.resolve(true),
+      changed: (x) => void said.push(x),
+      log: (l) => void log.push(l),
+      connector: {
+        way: (ai) => ({
+          ...wayOf(ai),
+          find: () => '/bin/true',
+          signedIn: () => Promise.resolve('yes' as const),
+        }),
+      },
+      ...o,
+    });
+    ais.push(a);
+    return { a, said, log, removed };
+  }
+  const STAYS =
+    "console.log('up'); process.on('SIGTERM', () => process.exit(0)); setInterval(() => {}, 1e3);";
+  const kept = () => readdirSync(join(dir, 'ais'));
+
+  it('E19: says that one does not start, and goes on trying', async () => {
+    const { a, said, log } = setUp("console.log('no luck'); process.exit(1);");
+    await a.connect('claude', false);
+    await until(() => said.at(-1)?.claude?.state === 'off');
+    expect(said.at(-1)!.claude).toEqual({ state: 'off', problem: 'failed' });
+    expect(log.filter((l) => l === 'Claude: no luck').length).toBeGreaterThanOrEqual(3);
+  }, 30_000);
+
+  it('E22: gives up when its key was ended', async () => {
+    const { a, said } = setUp('process.exit(3);');
+    await a.connect('claude', false);
+    await until(() => kept().length === 0);
+    await until(() => said.at(-1)?.claude?.state === 'off');
+    expect(said.at(-1)!.claude).toEqual({ state: 'off' });
+  });
+
+  it('knows when one answers', async () => {
+    const at: boolean[] = [];
+    const { a } = setUp(
+      "console.log('@at-work'); setTimeout(() => console.log('@idle'), 200); setInterval(() => {}, 1e3); process.on('SIGTERM', () => process.exit(0));",
+      { atWork: (x) => void at.push(x) },
+    );
+    await a.connect('claude', false);
+    await until(() => at.includes(true));
+    expect(a.answering()).toEqual(['Claude']);
+    await until(() => at.at(-1) === false);
+    expect(a.answering()).toEqual([]);
+  });
+
+  it('answers in the next organization too, without another question', async () => {
+    let where = 'wsp_a';
+    let asked = 0;
+    const { a, log, removed } = setUp(STAYS, {
+      workspace: () => where,
+      ask: () => (asked++, Promise.resolve(true)),
+    });
+    await a.connect('claude', false);
+    where = 'wsp_b';
+    expect((await a.list()).claude).toEqual({ state: 'connected' });
+    expect(asked).toBe(1);
+    expect(kept()).toHaveLength(2);
+    await until(() => log.filter((l) => l === 'Claude: up').length === 2);
+    for (const f of kept()) expect(statSync(join(dir, 'ais', f)).mode & 0o077).toBe(0);
+    await a.disconnect('claude');
+    expect(removed.sort()).toEqual(['agt_claude_wsp_a', 'agt_claude_wsp_b']);
+    expect(kept()).toEqual([]);
+  });
+
+  it('goes on after the app was closed, and not with a damaged file or without a yes', async () => {
+    const first = setUp(STAYS);
+    await first.a.connect('claude', false);
+    await first.a.close();
+    writeFileSync(join(dir, 'ais', 'broken.json'), '{');
+    const second = setUp(STAYS);
+    second.a.start();
+    await until(() => second.log.includes('Claude: up'));
+    await second.a.close();
+    rmSync(join(dir, 'agreed.json'));
+    const third = setUp(STAYS);
+    third.a.start();
+    expect((await third.a.list()).claude).toEqual({ state: 'off' });
+    expect(third.log).toEqual([]);
+  });
+
+  it('is the same computer each time', () => {
+    const id = computerId(dir);
+    expect(id).toMatch(/^[a-z0-9]{24}$/);
+    expect(computerId(dir)).toBe(id);
+    writeFileSync(join(dir, 'computer.json'), 'broken');
+    expect(computerId(dir)).not.toBe(id);
+    expect(new AiFiles(dir).all('http://127.0.0.1:1/v1')).toEqual([]);
+  });
+});

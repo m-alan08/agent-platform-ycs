@@ -1,0 +1,401 @@
+/**
+ * The Agentycs app: a window with the pages of the team's server, and behind it the person's own AIs.
+ * The pages are not part of the app and are treated like any website: they get `window.agentycs`
+ * (bridge.ts) and nothing else of this computer.
+ */
+import { spawn, execFile } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { createWriteStream, mkdirSync, rmSync, statSync } from 'node:fs';
+import { homedir, hostname } from 'node:os';
+import { join } from 'node:path';
+import {
+  BrowserWindow,
+  Menu,
+  type Session,
+  app,
+  dialog,
+  ipcMain,
+  powerSaveBlocker,
+  session,
+  shell,
+} from 'electron';
+import { APP_LINK, type AppAi, type AppBridge } from '@ycs/protocol';
+import { YcsClient } from '@ycs/client';
+import { shellPath } from '@ycs/client/connect';
+import { AIS, Ais } from './ais';
+import { type Call, mayAsk, serverOf } from './bridge';
+import { isNewer, newerVersion } from './update';
+
+declare const BUILT_FOR: string;
+const DAY = 24 * 3_600_000;
+
+const SERVER = serverOf(process.env.AGENTYCS_SERVER ?? BUILT_FOR);
+const DOWNLOAD = `${SERVER}/download`;
+app.setName('Agentycs');
+// Tests, and two of them on one computer.
+if (process.env.AGENTYCS_DATA) app.setPath('userData', process.env.AGENTYCS_DATA);
+const state = join(app.getPath('userData'), 'state');
+// Without a space in it: what an AI builds there would stumble over that.
+const work = process.env.AGENTYCS_DATA
+  ? join(process.env.AGENTYCS_DATA, 'work')
+  : join(homedir(), '.local', 'share', 'agentycs');
+for (const d of [state, work]) mkdirSync(d, { recursive: true, mode: 0o700 });
+
+const logFile = join(app.getPath('logs'), 'agentycs.log');
+mkdirSync(app.getPath('logs'), { recursive: true });
+if ((statSync(logFile, { throwIfNoEntry: false })?.size ?? 0) > 5_000_000) rmSync(logFile);
+const out = createWriteStream(logFile, { flags: 'a', mode: 0o600 });
+const log = (line: string) => void out.write(`${new Date().toISOString()} ${line}\n`);
+
+const run = join(app.isPackaged ? process.resourcesPath : join(__dirname, '..'), 'run');
+const node = join(run, 'node', 'bin', 'node');
+const worker = join(run, 'packages', 'client', 'src', 'runtime', 'worker.mjs');
+
+let win: BrowserWindow | null = null;
+let ses: Session;
+let ais: Ais;
+let quitting = false;
+
+// --- the server, as the person who is signed in to the window
+
+const asPerson: typeof fetch = (url, init) =>
+  ses.fetch(String(url), {
+    ...init,
+    credentials: 'include',
+    headers: { ...(init?.headers as Record<string, string>), Origin: SERVER },
+  });
+const client = new YcsClient({ baseUrl: `${SERVER}/v1`, fetch: asPerson });
+
+// --- the window
+
+const ours = (url: string) => URL.parse(url)?.origin === SERVER;
+/** Everything else belongs in the person's browser. */
+const outside = (url: string) => {
+  const u = URL.parse(url);
+  if (u?.protocol === 'https:' || u?.protocol === 'mailto:') void shell.openExternal(u.href);
+};
+const show = () => {
+  if (!win) return openWindow();
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+};
+
+function openWindow(path = '/') {
+  win = new BrowserWindow({
+    width: 1_200,
+    height: 800,
+    minWidth: 360,
+    minHeight: 480,
+    title: 'Agentycs',
+    webPreferences: {
+      session: ses,
+      preload: join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      additionalArguments: [`--agentycs=${app.getVersion()}`],
+    },
+  });
+  const w = win;
+  const { webContents: page } = w;
+  let last = `${SERVER}${path}`;
+  let waiting: NodeJS.Timeout | undefined;
+  const offline = () => {
+    clearTimeout(waiting);
+    void w.loadFile(join(__dirname, '..', 'pages', 'offline.html'));
+    const look = async () => {
+      const up = await client.health().catch(() => null);
+      if (w.isDestroyed()) return;
+      if (up) return void w.loadURL(last);
+      waiting = setTimeout(() => void look(), 3_000);
+    };
+    waiting = setTimeout(() => void look(), 1_000);
+  };
+  const go = (e: { preventDefault: () => void }, url: string) => {
+    if (ours(url)) {
+      // The sign-in is the person's browser's: GitHub's page never opens in here.
+      if (!URL.parse(url)!.pathname.startsWith('/auth/')) return;
+      e.preventDefault();
+      return signIn(url);
+    }
+    e.preventDefault();
+    outside(url);
+  };
+  page.on('will-navigate', (e) => go(e, e.url));
+  page.on('will-redirect', (e) => e.isMainFrame && go(e, e.url));
+  page.on('will-attach-webview', (e) => e.preventDefault());
+  page.setWindowOpenHandler(({ url }) => {
+    if (ours(url)) void w.loadURL(url);
+    else outside(url);
+    return { action: 'deny' };
+  });
+  page.on('did-navigate', (_, url, status) => {
+    if (!ours(url)) return;
+    last = url;
+    // The host's own page while the server starts.
+    if (status >= 502) offline();
+  });
+  page.on('did-navigate-in-page', (_, url, main) => {
+    if (main && ours(url)) last = url;
+  });
+  page.on('did-fail-load', (_, code, __, url, main) => {
+    // -3: another address was opened meanwhile.
+    if (main && code !== -3 && ours(url)) offline();
+  });
+  page.on('render-process-gone', () => !w.isDestroyed() && void w.loadURL(last));
+  w.on('closed', () => {
+    clearTimeout(waiting);
+    if (win === w) win = null;
+  });
+  void w.loadURL(last).catch(() => {}); // did-fail-load says it
+}
+
+async function ask(q: { title: string; text: string; more?: string; yes: string }) {
+  for (let text = q.text; ; text = q.more ?? q.text) {
+    const details = q.more && text !== q.more;
+    const options = {
+      type: 'question' as const,
+      message: q.title,
+      detail: text,
+      buttons: [q.yes, 'Cancel', ...(details ? ['Details'] : [])],
+      defaultId: 0,
+      cancelId: 1,
+    };
+    const { response } = await (win
+      ? dialog.showMessageBox(win, options)
+      : dialog.showMessageBox(options));
+    if (response !== 2) return response === 0;
+  }
+}
+
+// --- signing in to Agentycs, in the person's browser
+
+/** Made for one sign-in. Whoever gets hold of the code that comes back has nothing without it. */
+let going: { verifier: string; back: string } | undefined;
+
+function signIn(url: string, back = '/') {
+  const to = new URL(url, SERVER);
+  if (to.origin !== SERVER || to.pathname !== '/auth/github/start') return;
+  const verifier = randomBytes(32).toString('base64url');
+  going = { verifier, back: ours(new URL(back, SERVER).href) ? back : '/' };
+  to.searchParams.delete('return');
+  to.searchParams.set('app', createHash('sha256').update(verifier).digest('base64url'));
+  void shell.openExternal(to.href);
+}
+
+async function signedIn(code: string): Promise<boolean> {
+  const mine = going;
+  if (!mine || !/^[\w-]{20,200}$/.test(code)) return false;
+  try {
+    await client.appSignIn({ code, verifier: mine.verifier });
+  } catch (e) {
+    log(`sign-in: ${(e as Error).message}`);
+    return false;
+  }
+  if (going === mine) going = undefined;
+  show();
+  await win?.loadURL(new URL(mine.back, SERVER).href).catch(() => {});
+  return true;
+}
+
+function onLink(link: string) {
+  if (!link.startsWith(`${APP_LINK}#`) && !link.startsWith(`${APP_LINK}/#`)) return;
+  void app.whenReady().then(async () => {
+    show();
+    const code = link.slice(link.indexOf('#') + 1);
+    if (!(await signedIn(code)) && going)
+      void dialog.showMessageBox({ message: 'That sign-in did not work', detail: 'Try again.' });
+  });
+}
+
+// --- what the pages may ask
+
+const isAi = (x: unknown): x is AppAi => AIS.includes(x as AppAi);
+const calls: { [K in Call]: (...args: unknown[]) => ReturnType<AppBridge[K]> } = {
+  ais: () => ais.list(),
+  connect: async (ai, again) => {
+    if (!isAi(ai)) return;
+    // Not waited for: the page is told what happens as it happens.
+    void ais.connect(ai, again === true).then((s) => {
+      show();
+      if (s.state === 'connected') void needsGit();
+    });
+  },
+  code: async (ai, code) => isAi(ai) && typeof code === 'string' && ais.code(ai, code),
+  cancel: async (ai) => void (isAi(ai) && (await ais.cancel(ai))),
+  disconnect: async (ai) => void (isAi(ai) && (await ais.disconnect(ai))),
+  signIn: async (url, back) =>
+    void (typeof url === 'string' && signIn(url, typeof back === 'string' ? back : '/')),
+  signInCode: async (code) => typeof code === 'string' && signedIn(code.trim()),
+  signOut: () => ais.signOut(),
+  startsAtLogin: async (on) => {
+    if (typeof on === 'boolean') app.setLoginItemSettings({ openAtLogin: on });
+    return app.getLoginItemSettings().openAtLogin;
+  },
+};
+
+/** Without Apple's tools there is no git, and so no chat about a repository. */
+let askedForGit = false;
+async function needsGit() {
+  if (process.platform !== 'darwin' || askedForGit) return;
+  askedForGit = true;
+  const there = await new Promise<boolean>((done) =>
+    execFile('/usr/bin/xcode-select', ['-p'], (e) => done(!e)),
+  );
+  if (there) return;
+  const yes = await ask({
+    title: "Install Apple's developer tools?",
+    text: 'Chats about a repository need them. Other chats work without.',
+    yes: 'Install',
+  });
+  if (yes) spawn('/usr/bin/xcode-select', ['--install'], { stdio: 'ignore' }).unref();
+}
+
+// --- updates
+
+async function lookForUpdate() {
+  const mine = app.getVersion();
+  const minimum = (await client.health().catch(() => null))?.app?.minimum;
+  if (minimum && isNewer(minimum, mine)) {
+    const { response } = await dialog.showMessageBox({
+      message: 'This version is too old',
+      detail: 'Your team’s server needs a newer Agentycs.',
+      buttons: ['Download', 'Quit'],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (response === 0) await shell.openExternal(DOWNLOAD);
+    return app.quit();
+  }
+  if (!app.isPackaged || process.env.AGENTYCS_DATA) return;
+  const newer = await newerVersion(mine);
+  if (newer && (await ask({ title: `Agentycs ${newer} is there`, text: '', yes: 'Download' })))
+    await shell.openExternal(DOWNLOAD);
+}
+
+// --- from start to end
+
+const menu = () =>
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate([
+      ...(process.platform === 'darwin' ? [{ role: 'appMenu' as const }] : []),
+      {
+        label: 'File',
+        submenu: [
+          { label: 'New chat', accelerator: 'CmdOrCtrl+N', click: () => openAt('/') },
+          { label: 'Show log', click: () => shell.showItemInFolder(logFile) },
+          { role: process.platform === 'darwin' ? 'close' : 'quit' },
+        ],
+      },
+      { role: 'editMenu' },
+      {
+        label: 'View',
+        submenu: [
+          { role: 'reload' },
+          { type: 'separator' },
+          { role: 'resetZoom' },
+          { role: 'zoomIn' },
+          { role: 'zoomOut' },
+          { role: 'togglefullscreen' },
+        ],
+      },
+      { role: 'windowMenu' },
+    ]),
+  );
+const openAt = (path: string) => {
+  if (!win) return openWindow(path);
+  show();
+  void win.loadURL(`${SERVER}${path}`);
+};
+
+async function start() {
+  await app.whenReady();
+  // One from the Dock gets almost none, and the AIs' programs are found through it.
+  const path = await shellPath().catch(() => null);
+  process.env.PATH = [
+    ...new Set([...(path ?? '').split(':'), ...(process.env.PATH ?? '').split(':')]),
+  ]
+    .filter(Boolean)
+    .join(':');
+  ses = session.fromPartition('persist:agentycs');
+  const allowed = (what: string) => what === 'clipboard-sanitized-write' || what === 'fullscreen';
+  ses.setPermissionRequestHandler((_, what, done) => done(allowed(what)));
+  ses.setPermissionCheckHandler((_, what) => allowed(what));
+  let awake: number | undefined;
+  ais = new Ais({
+    apiUrl: `${SERVER}/v1`,
+    client,
+    state,
+    work,
+    node,
+    worker,
+    computer: hostname().replace(/\.local$/, ''),
+    open: (url) => void shell.openExternal(url),
+    ask,
+    changed: (now) => win?.webContents.send('changed', now),
+    atWork: (some) => {
+      // The Mac does not fall asleep in the middle of an answer.
+      if (some) awake ??= powerSaveBlocker.start('prevent-app-suspension');
+      else if (awake !== undefined) {
+        powerSaveBlocker.stop(awake);
+        awake = undefined;
+      }
+    },
+    log,
+  });
+  for (const [name, f] of Object.entries(calls))
+    ipcMain.handle(name, (e, ...args: unknown[]) => {
+      if (!mayAsk(e.senderFrame, SERVER)) throw new Error('not for this page');
+      return f(...args);
+    });
+  menu();
+  openWindow();
+  ais.start();
+  app.on('activate', show);
+  void lookForUpdate();
+  setInterval(() => void lookForUpdate(), DAY).unref();
+}
+
+async function quit() {
+  const names = ais?.answering() ?? [];
+  if (
+    names.length &&
+    !(await ask({
+      title: `${names[0]} is answering`,
+      text: 'It stops when you quit.',
+      yes: 'Quit',
+    }))
+  ) {
+    quitting = false;
+    return;
+  }
+  await Promise.race([ais?.close(), new Promise((r) => setTimeout(r, 10_000))]);
+  app.exit(0);
+}
+
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  // In the packaged app this is also in its Info.plist.
+  if (app.isPackaged) app.setAsDefaultProtocolClient('agentycs');
+  app.on('open-url', (e, url) => {
+    e.preventDefault();
+    onLink(url);
+  });
+  app.on('second-instance', (_, argv) => {
+    const link = argv.find((a) => a.startsWith(APP_LINK));
+    if (link) onLink(link);
+    else void app.whenReady().then(show);
+  });
+  // The AIs go on answering without a window.
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') app.quit();
+  });
+  app.on('before-quit', (e) => {
+    e.preventDefault();
+    if (quitting) return;
+    quitting = true;
+    void quit();
+  });
+  void start();
+}

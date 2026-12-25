@@ -1,0 +1,40 @@
+name: Release
+
+# The app for people to download. A tag "v1.2.3" makes a draft; a person looks at it and publishes it.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    name: Agentycs.dmg
+    runs-on: macos-15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (node24)
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0 (node24)
+        with:
+          node-version: 22
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - name: The tag is the app's version
+        run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./apps/desktop/package.json').version")"
+      - run: pnpm --filter @ycs/desktop package
+        env:
+          # Settings, Secrets and variables, Actions, Variables: the address of the team's server.
+          AGENTYCS_SERVER: ${{ vars.AGENTYCS_SERVER }}
+      - name: The app that people will get works
+        run: |
+          NEXT_PUBLIC_YCS_API_URL=/v1 pnpm -C apps/dashboard build
+          pnpm test:e2e:app
+      - name: A draft with the file and its checksum
+        working-directory: apps/desktop/release
+        run: |
+          shasum -a 256 Agentycs.dmg > Agentycs.dmg.sha256
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Agentycs ${GITHUB_REF_NAME#v}" --notes "" Agentycs.dmg Agentycs.dmg.sha256
+        env:
+          GH_TOKEN: ${{ github.token }}

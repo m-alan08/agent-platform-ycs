@@ -13,10 +13,10 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { createServer, request } from 'node:http';
 import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { frontOf } from './front.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const env = process.env;
@@ -118,33 +118,12 @@ for (const s of ['SIGTERM', 'SIGINT']) process.once(s, () => void stop(0));
 
 // --- one address
 
-const SERVER = /^\/(v1|auth|oauth|mcp|setup|\.well-known|connect\/[^/?]{20,100})(?=[/?]|$)/;
-/** Only a host that puts its own proxy in front says who asks. */
-const EDGE = env.TRUST_EDGE === '1' || !!env.RAILWAY_PUBLIC_DOMAIN;
-const front = createServer((req, res) => {
-  const port = SERVER.test(req.url ?? '/') ? API : PAGES;
-  const headers = { ...req.headers };
-  if (!EDGE || !headers['x-forwarded-for']) headers['x-forwarded-for'] = req.socket.remoteAddress;
-  const onward = request(
-    { host: '127.0.0.1', port, method: req.method, path: req.url, headers },
-    (back) => {
-      res.writeHead(back.statusCode ?? 502, back.rawHeaders);
-      // At once: chats arrive in small pieces.
-      res.flushHeaders();
-      back.pipe(res);
-      back.on('error', () => res.destroy());
-    },
-  );
-  onward.on('error', () => {
-    if (res.headersSent) return res.destroy();
-    res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8', 'Retry-After': '5' });
-    res.end('Agentycs is starting. Try again in a few seconds.');
-  });
-  res.on('close', () => onward.destroy());
-  req.pipe(onward);
+const front = frontOf({
+  api: API,
+  pages: PAGES,
+  // Only a host that puts its own proxy in front says who asks.
+  edge: env.TRUST_EDGE === '1' || !!env.RAILWAY_PUBLIC_DOMAIN,
 });
-// A chat's stream stays open for hours.
-front.requestTimeout = 0;
 front.listen(PORT, () => log(`${address} (port ${PORT})`));
 
 part('server', [tsx, 'src/main.ts'], backend, settings);

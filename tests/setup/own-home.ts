@@ -5,6 +5,6 @@
  */
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { setRepoAllowlistFileForTests } from '../../packages/client/src/runtime/repo';
+import { setRepoAllowlistFile } from '../../packages/client/src/runtime/repo';
 
-setRepoAllowlistFileForTests(join(homedir(), '.config', 'ycs', 'repositories.json'));
+setRepoAllowlistFile(join(homedir(), '.config', 'ycs', 'repositories.json'));

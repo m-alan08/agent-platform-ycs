@@ -1,0 +1,402 @@
+/**
+ * The packaged Agentycs app, used like a person does: sign in through the browser, connect an AI,
+ * chat, quit. Real server, real pages, one address; GitHub and Claude Code are stand-ins, and nothing
+ * leaves this computer. The dashboard must be built with NEXT_PUBLIC_YCS_API_URL=/v1, and the app with
+ * `node apps/desktop/build.mjs package` (Linux: --linux, under xvfb-run). Usage: pnpm test:e2e:app.
+ * The E numbers are the edge cases of master-plans/2026-12-25-app-without-terminal.md.
+ */
+import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { type ElectronApplication, type Page, _electron } from 'playwright-core';
+// @ts-expect-error plain JavaScript, as it runs in the container
+import { frontOf } from '../../deploy/server/front.mjs';
+import { createApp } from '../../packages/backend/src/app';
+import { Browser, startFakeGithub } from '../../packages/backend/test/fake-github';
+
+const root = join(import.meta.dirname, '../..');
+const release = join(root, 'apps/desktop/release');
+const program =
+  process.env.AGENTYCS_APP ??
+  (process.platform === 'darwin'
+    ? join(release, 'mac-arm64/Agentycs.app/Contents/MacOS/Agentycs')
+    : join(release, 'linux-unpacked/agentycs'));
+const shots = process.env.YCS_E2E_SHOTS;
+if (shots) mkdirSync(shots, { recursive: true });
+const dir = mkdtempSync(join(tmpdir(), 'ycs-e2e-app-'));
+const home = join(dir, 'home');
+const bin = join(dir, 'bin');
+for (const d of [home, bin]) mkdirSync(d);
+copyFileSync(join(root, 'tests/setup/fake-claude-cli.mjs'), join(bin, 'claude'));
+chmodSync(join(bin, 'claude'), 0o755);
+// E4: the app finds it as the person's own terminal does. No real one is ever found first.
+writeFileSync(join(home, '.profile'), `PATH="${bin}:${process.env.PATH}"\n`);
+
+const failures: string[] = [];
+const check = (ok: boolean, msg: string) => {
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${msg}`);
+  if (!ok) failures.push(msg);
+};
+const freePort = () =>
+  new Promise<number>((done) => {
+    const s = createServer().listen(0, '127.0.0.1', () => {
+      const { port } = s.address() as AddressInfo;
+      s.close(() => done(port));
+    });
+  });
+async function until<T>(what: string, look: () => T | Promise<T>, ms = 30_000) {
+  for (const end = Date.now() + ms; ; await new Promise((r) => setTimeout(r, 100))) {
+    const x = await look();
+    if (x) return x;
+    if (Date.now() > end) throw new Error(`waited too long: ${what}`);
+  }
+}
+
+// --- a server with one address
+
+const gh = await startFakeGithub();
+const lab = gh.repo('acme/lab', { fay: 'admin' });
+gh.serve(lab, join(dir, 'lab.git'));
+const seed = join(dir, 'seed');
+const git = (...args: string[]) =>
+  execFileSync(
+    'git',
+    ['-c', 'user.name=T', '-c', 'user.email=t@example.test', '-c', 'commit.gpgsign=false', ...args],
+    { cwd: existsSync(seed) ? seed : dir, stdio: 'pipe' },
+  );
+git('clone', '-q', lab.dir!, seed);
+writeFileSync(join(seed, 'README.md'), '# Lab\n');
+git('checkout', '-q', '-B', 'main');
+git('add', '-A');
+git('commit', '-q', '-m', 'initial');
+git('push', '-q', 'origin', 'main');
+const [port, api, pages] = await Promise.all([freePort(), freePort(), freePort()]);
+const origin = `http://127.0.0.1:${port}`;
+const server = () =>
+  createApp({
+    dbPath: join(dir, 'e2e.sqlite'),
+    dataMode: 'live',
+    allowedOrigins: [origin],
+    trustProxy: true,
+    publicUrl: origin,
+    ...gh.options(),
+    auth: 'required',
+    managedRuns: 'on',
+    dashboardUrl: origin,
+  });
+const listen = (s: { listen: (p: number, h: string, f: () => void) => unknown }, p: number) =>
+  new Promise<void>((r) => void s.listen(p, '127.0.0.1', r));
+let backend = server();
+await listen(backend.server, api);
+const front = frontOf({ api, pages });
+await listen(front, port);
+const dashboard = join(root, 'apps/dashboard');
+const next: ChildProcess = spawn(
+  process.execPath,
+  [
+    join(dashboard, 'node_modules/next/dist/bin/next'),
+    ...['start', '-p', String(pages), '-H', '127.0.0.1'],
+  ],
+  { cwd: dashboard, stdio: 'ignore', env: { ...process.env, NEXT_TELEMETRY_DISABLED: '1' } },
+);
+
+// --- the app
+
+interface Told {
+  opened: string[];
+  asked: string[];
+  answers: number[];
+}
+let app!: ElectronApplication;
+let page!: Page;
+const errors: string[] = [];
+async function start() {
+  app = await _electron.launch({
+    executablePath: program,
+    args: process.platform === 'linux' ? ['--no-sandbox'] : [],
+    env: {
+      // What a program from the Dock gets, and the Node that the stand-in needs.
+      PATH: '/usr/bin:/bin',
+      HOME: home,
+      SHELL: '/bin/sh',
+      ...Object.fromEntries(
+        ['DISPLAY', 'XAUTHORITY'].flatMap((k) => (process.env[k] ? [[k, process.env[k]]] : [])),
+      ),
+      AGENTYCS_SERVER: origin,
+      AGENTYCS_DATA: join(dir, 'app'),
+    },
+    timeout: 30_000,
+  });
+  // The person's browser and what they press in the app's own dialogs.
+  await app.evaluate(({ shell, dialog }) => {
+    const told: Told = { opened: [], asked: [], answers: [] };
+    (globalThis as unknown as { told: Told }).told = told;
+    shell.openExternal = (url) => (told.opened.push(url), Promise.resolve());
+    dialog.showMessageBox = ((...args: unknown[]) => {
+      const o = args.at(-1) as { message: string };
+      told.asked.push(o.message);
+      return Promise.resolve({ response: told.answers.shift() ?? 0, checkboxChecked: false });
+    }) as typeof dialog.showMessageBox;
+  });
+  page = await app.firstWindow();
+  page.setDefaultTimeout(20_000);
+  page.on('pageerror', (e) => errors.push(`${page.url()} ${e.message}`));
+}
+const told = () => app.evaluate(() => (globalThis as unknown as { told: Told }).told);
+/** How often it asked whether Claude may answer here. */
+const agreed = async () =>
+  (await told()).asked.filter((q) => q === 'May Claude answer here?').length;
+const answerWith = (...n: number[]) =>
+  app.evaluate((_, n) => {
+    (globalThis as unknown as { told: Told }).told.answers = n;
+  }, n);
+const shot = async (name: string) => {
+  const wide = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  check(wide <= 0, `${name}: nothing wider than the window`);
+  if (shots) await page.screenshot({ path: join(shots, `${name}.png`) });
+};
+const button = (name: string) => page.getByRole('button', { name, exact: true });
+/** What the browser does with the newest address that the app opened: the link back, and the code. */
+async function inBrowser(login: string) {
+  const { opened } = await told();
+  const url = opened.at(-1)!;
+  const { res } = await new Browser(login).follow(url);
+  const html = await res!.text();
+  return { url, link: /href="(agentycs:[^"]+)"/.exec(html)?.[1] ?? '' };
+}
+const follow = (link: string) =>
+  app.evaluate(({ app }, link) => void app.emit('second-instance', {}, ['agentycs', link]), link);
+/** Everything the app left running, by the folder that all of it is told. */
+const processes = () =>
+  execFileSync('ps', ['-axo', 'pid=,args='], { encoding: 'utf8' })
+    .split('\n')
+    .filter((l) => l.includes('worker.mjs') && l.includes(dir));
+const files = (d: string): string[] =>
+  existsSync(d)
+    ? readdirSync(d, { recursive: true, withFileTypes: true })
+        .filter((e) => e.isFile())
+        .map((e) => join(e.parentPath, e.name))
+    : [];
+
+try {
+  await until('the pages', () =>
+    fetch(origin).then(
+      (r) => r.ok,
+      () => false,
+    ),
+  );
+  await start();
+  console.log('the app is open');
+
+  // --- F8: sign in through the browser
+  await button('Continue with GitHub').click();
+  await page.getByRole('heading', { name: 'Finish in your browser' }).waitFor();
+  await shot('app-signing-in');
+  const first = await inBrowser('fay');
+  check(first.url.startsWith(`${origin}/auth/github/start?app=`), 'F8: the browser signs in');
+  check(
+    !(await page.getByLabel('Code from the browser').isVisible()),
+    'F8: no code is asked for unless somebody wants to paste one',
+  );
+  await button('I have a code').click();
+  await page.getByLabel('Code from the browser').fill('not-the-code-at-all-really');
+  await button('Continue').click();
+  await page.getByText('That code did not work.').waitFor();
+  check(true, 'F8: a wrong code says so and can be tried again');
+  // E21: a link that somebody else made.
+  await follow(`agentycs://signed-in#${'x'.repeat(43)}`);
+  await follow(first.link);
+  await page.getByRole('heading', { name: 'Connect a repository' }).waitFor();
+  check(page.url() === `${origin}/`, 'F8: the link signs the window in');
+  await button('Connect').click();
+
+  // --- F9: the first AI
+  await page.getByRole('heading', { name: 'Connect your AI' }).waitFor();
+  await shot('app-first-ai');
+  await button('Continue').click();
+  await button('Connect Claude').waitFor();
+  await shot('app-connect');
+  check((await page.getByText('ycs add').count()) === 0, 'F1: no command is on the page');
+  check((await page.getByText('Cursor').count()) === 0, 'F15: Cursor is not offered');
+
+  // E13: the page cannot agree for the person.
+  await answerWith(1);
+  await button('Connect Claude').click();
+  await until('the question', async () => (await agreed()) === 1);
+  check(true, 'F4: the app asks, not the page');
+  await button('Connect Claude').waitFor();
+  check(processes().length === 0, 'F4: without a yes nothing runs');
+
+  await button('Connect Claude').click();
+  await button('I have a code').click();
+  await shot('app-waiting');
+  await page.getByLabel('Code from Claude').fill('wrong');
+  await button('Continue').click();
+  await page.getByText('That code did not work. Connect again for a new one.').waitFor();
+  check(true, 'E7: a refused code says so');
+  await button('Connect Claude').click();
+  await button('I have a code').click();
+  await page.getByLabel('Code from Claude').fill('good-code');
+  await button('Continue').click();
+  await button('Connected Claude').waitFor();
+  await shot('app-connected');
+  check((await agreed()) === 2, 'F4: asked once, and once more after the no');
+
+  // --- a chat
+  await page.getByRole('link', { name: 'New chat' }).first().click();
+  const box = page.getByRole('textbox', { name: 'Describe a task' });
+  await box.fill('Say hello');
+  await box.press('Enter');
+  await page.getByText('Answered by').waitFor({ timeout: 40_000 });
+  await shot('app-chat');
+  check(true, 'F5, F10: it answers in a chat about a repository that nobody has here');
+  check(
+    existsSync(join(dir, 'app/work/repositories')) && !existsSync(join(home, 'repositories')),
+    'E28: in a copy of its own',
+  );
+
+  // --- E20, E36: what a page can do
+  await page.evaluate(() => void window.open('https://example.com/x'));
+  await until('the link', async () => (await told()).opened.at(-1) === 'https://example.com/x');
+  await page.evaluate(() => void window.open('file:///etc/passwd'));
+  await page.evaluate(() => window.location.assign('https://example.com/y'));
+  await until('the address', async () => (await told()).opened.at(-1) === 'https://example.com/y');
+  check(
+    page.url().startsWith(origin) && !(await told()).opened.some((u) => u.startsWith('file:')),
+    'E20: the window stays with the server, and only web addresses are opened',
+  );
+  const bridge = await page.evaluate(async () => {
+    const b = (window as unknown as { agentycs: Record<string, (...a: unknown[]) => unknown> })
+      .agentycs;
+    const node = typeof (window as unknown as { require?: unknown }).require;
+    return {
+      names: Object.keys(b).sort().join(),
+      node,
+      odd: await Promise.resolve(b.connect!('../../bin/sh')).then(String, String),
+    };
+  });
+  check(
+    bridge.names ===
+      'ais,cancel,code,connect,disconnect,onChange,signIn,signInCode,signOut,startsAtLogin,version' &&
+      bridge.node === 'undefined' &&
+      bridge.odd === 'undefined',
+    'E36: the page gets these calls and nothing else',
+  );
+  const before = (await told()).opened.length;
+  await page.evaluate(
+    () =>
+      void (window as unknown as { agentycs: { signIn: (u: string) => void } }).agentycs.signIn(
+        'https://evil.example/auth/github/start',
+      ),
+  );
+  await new Promise((r) => setTimeout(r, 300));
+  check((await told()).opened.length === before, 'E36: a sign-in somewhere else is not opened');
+
+  // --- E17: the server goes away and comes back
+  await backend.close();
+  await page.reload().catch(() => {});
+  await new Promise((r) => setTimeout(r, 1_500));
+  backend = server();
+  await listen(backend.server, api);
+  await page.getByText('Answered by').waitFor({ timeout: 40_000 });
+  check(true, 'E17: a server that restarts is found again');
+  await new Promise<void>((r) => {
+    front.closeAllConnections();
+    front.close(() => r());
+  });
+  await page.reload().catch(() => {});
+  await page.getByRole('heading', { name: 'No connection' }).waitFor();
+  if (shots) await page.screenshot({ path: join(shots, 'app-offline.png') });
+  await listen(front, port);
+  await page.getByText('Answered by').waitFor({ timeout: 40_000 });
+  check(true, 'E17: without a connection the window says so, and comes back by itself');
+
+  // --- keys
+  const kept = files(join(dir, 'app/state/ais'));
+  check(kept.length === 1 && (statSync(kept[0]!).mode & 0o077) === 0, 'its key is private');
+  const { token } = JSON.parse(readFileSync(kept[0]!, 'utf8')) as { token: string };
+  const store = await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }));
+  check(!store.includes(token), 'N1: the page never has the key');
+  const all = [...files(join(dir, 'app')), join(dir, 'e2e.sqlite')]
+    .map((f) => readFileSync(f, 'latin1'))
+    .join('\n');
+  check(!all.includes('good-code') && !all.includes('LOGIN-OF'), 'N1: no code or login is kept');
+
+  // --- quit, and open again
+  await answerWith(1);
+  const again = page.getByRole('textbox').first();
+  await again.fill('SLOW please');
+  await again.press('Enter');
+  await until('the work', () => processes().length === 1);
+  await new Promise((r) => setTimeout(r, 2_500));
+  await app.evaluate(({ app }) => app.quit());
+  await until('the question', async () => (await told()).asked.includes('Claude is answering'));
+  await new Promise((r) => setTimeout(r, 300));
+  check(
+    processes().length === 1,
+    'F7: Quit asks while something is answered, and can be taken back',
+  );
+  const closed = app.waitForEvent('close');
+  void app.evaluate(({ app }) => app.quit()).catch(() => {});
+  await closed;
+  await until('the end of the workers', () => processes().length === 0, 15_000);
+  check(true, 'F7: after quitting nothing is left running');
+
+  await start();
+  await button('Connected Claude')
+    .or(page.getByRole('link', { name: 'Connect', exact: true }))
+    .first()
+    .waitFor();
+  await until('its AI', () => processes().length === 1);
+  check(true, 'F5: after opening it again the AI answers without a question');
+  check((await told()).asked.length === 0, 'F4: what was agreed to is remembered');
+
+  // --- disconnect and sign out
+  await page.goto(`${origin}/connect`);
+  await button('Connected Claude').click();
+  await button('Disconnect').click();
+  await button('Connect Claude').waitFor();
+  await until('the end of the worker', () => processes().length === 0);
+  check(true, 'F5: Disconnect stops it');
+  await button('Connect Claude').click();
+  await button('Connected Claude').waitFor();
+  check((await agreed()) === 1, 'F5: and withdrew the yes; the sign-in stayed');
+  await page.goto(`${origin}/settings`);
+  await page.getByRole('button', { name: /^Sign out/ }).click();
+  await button('Continue with GitHub').waitFor();
+  await until('the end of the worker', () => processes().length === 0);
+  check(files(join(dir, 'app/state/ais')).length === 0, 'E23: signing out ends the AIs here');
+} catch (e) {
+  failures.push((e as Error).message);
+  console.error(e);
+  if (shots) await page?.screenshot({ path: join(shots, 'app-failed.png') }).catch(() => {});
+  const log = files(join(dir, 'app')).find((f) => f.endsWith('agentycs.log'));
+  if (log) console.log(readFileSync(log, 'utf8').slice(-3_000));
+} finally {
+  await app?.close().catch(() => {});
+  for (const e of errors) failures.push(`page error: ${e}`);
+  next.kill();
+  front.close();
+  await backend.close();
+  await gh.close();
+  rmSync(dir, { recursive: true, force: true });
+}
+console.log(failures.length ? `\n${failures.length} failure(s)` : '\nall good');
+for (const f of failures) console.log(`- ${f}`);
+process.exit(failures.length ? 1 : 0);

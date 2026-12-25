@@ -8,14 +8,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeEach } from 'vitest';
 import { setTrustFileForTests } from '../../packages/client/src/node';
-import { setConsentFileForTests } from '../../packages/client/src/runtime/consent';
-import { setRepoAllowlistFileForTests } from '../../packages/client/src/runtime/repo';
+import { setConsentFile } from '../../packages/client/src/runtime/consent';
+import { setRepoAllowlistFile } from '../../packages/client/src/runtime/repo';
 
 const dir = mkdtempSync(join(tmpdir(), 'ycs-user-state-'));
 const isolate = () => {
   setTrustFileForTests(join(dir, 'trusted-servers.json'));
-  setConsentFileForTests(join(dir, 'runtime-consent.json'));
-  setRepoAllowlistFileForTests(join(dir, 'repositories.json'));
+  setConsentFile(join(dir, 'runtime-consent.json'));
+  setRepoAllowlistFile(join(dir, 'repositories.json'));
 };
 isolate();
 beforeEach(isolate);
