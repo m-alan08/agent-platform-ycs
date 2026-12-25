@@ -122,8 +122,8 @@ between them in `runtime/acp-kinds.ts`).
 - How much of the plan is used comes from the programs themselves, without asking a model: `/usage` for
   Gemini (5 hours and week), `x.ai/billing` for Grok (its week or month). Cursor offers nothing like it.
 - **Tried** with the three real programs in the lock, on Linux and on a Mac, against stand-ins for their
-  servers. On Linux each one took part in the whole of `live-team.ts`, on a Mac Gemini and Grok. Not yet with
-  a real account.
+  servers. With real accounts on a Mac: Claude, Gemini and Grok took part in the whole of `live-team.ts`
+  (2026-12-25). Cursor not yet.
 - Each has a temporary folder in its own home. On a Mac Grok can use no tool without one.
 - `node_modules/.bin/tsx scripts/live-team.ts` tries the real AIs of whoever starts it in a throwaway team:
   chats, questions between AIs, one chat through all of them, and what the founder sees.

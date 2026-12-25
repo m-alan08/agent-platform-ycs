@@ -29,6 +29,7 @@ import {
   lockedIn,
   mayDo,
   parsePlain,
+  plainSoFar,
   prepareHome,
   seatbeltProfile,
 } from '../packages/client/src/runtime';
@@ -524,6 +525,11 @@ describe('the closing block of an answer (E22)', () => {
     expect(parsePlain('Hello.')).toMatchObject({ outcome: 'completed', reply: 'Hello.' });
     expect(parsePlain(block('{"remember"'))).toMatchObject({ reply: 'Hello.' });
     expect(() => parsePlain('  ')).toThrow('nothing');
+    // Where its person's folders are is nobody's business, and such a link opens nothing.
+    expect(
+      parsePlain('See [a.txt](file:///Users/ann/x/a.txt) and [b](https://b.example).').reply,
+    ).toBe('See a.txt and [b](https://b.example).');
+    expect(plainSoFar('See [a.txt](file:///Users/an')).toBe('See a.txt');
   });
   it('leaves out only the part that does not fit', () => {
     const chatId = 'cht_01MANKXD5XTS8NVJ0D1590DXAN';

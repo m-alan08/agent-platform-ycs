@@ -1086,7 +1086,8 @@ function instructionsOf(
       ? [
           'If you need something from one of them that is not here, put one question for it in "questions",',
           'with its chat id. Its person may have to allow it, and that can take days: finish what',
-          'you can now, and say in "reply" what you wait for, and from whom.',
+          'you can now, and say in "reply" what you wait for, and from whom. When the person tells you to',
+          'ask one, do that, also when you think you know: it may have changed.',
         ]
       : []),
     ...(goesOn
