@@ -143,7 +143,7 @@ orchestration, sharing a login across people, or commercial use.
   allowed, a person should judge too.**
 - Cursor's documentation of its CLI now leads to Grok's ("Cursor is now Grok Build"), so the `acp` command
   may go away.
-- So **a person has to ask Cursor before anybody but the founders uses it here.**
+- So **a person has to decide, and ask Cursor, before anybody but the founders uses it here.**
 
 ## 3. Interpretation (ours, unconfirmed)
 

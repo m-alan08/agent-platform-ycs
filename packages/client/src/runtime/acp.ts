@@ -4,9 +4,17 @@
  * system (locked-program.ts), runs no commands, and asks here before it changes a file or opens a
  * page. Without the lock it is not started.
  */
-import { accessSync, constants, existsSync, readFileSync } from 'node:fs';
+import {
+  accessSync,
+  constants,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, isAbsolute, join, resolve } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import {
   type AiModel,
   EffortLevel,
@@ -16,6 +24,7 @@ import {
   detectFile,
 } from '@ycs/protocol';
 import { ACP_KINDS, type AcpApp, type AcpKind, acpHome, prepareHome } from './acp-kinds';
+import { CODE_SERVER, CODE_TOOL, CodeTool } from './code-tool';
 import {
   type ExecuteInput,
   type ExecuteResult,
@@ -23,6 +32,7 @@ import {
   ExecutorError,
   classifyProviderError,
   isUnknownModel,
+  outputSchema,
   parseOutput,
   shortPath,
 } from './executor';
@@ -30,6 +40,7 @@ import { AnswerSoFar, plainSoFar } from './live';
 import { type ProgramLock, lockedIn, realPath, within } from './locked-program';
 import { isAgentConfigPath } from './repo';
 import { canLockIn, privatePlaces } from './sandbox';
+import type { UsageReading } from './usage';
 import { LineProgram, type Send, WarmPrograms } from './warm';
 
 type Json = Record<string, unknown>;
@@ -37,13 +48,43 @@ const obj = (v: unknown): Json => (v && typeof v === 'object' ? (v as Json) : {}
 const list = (v: unknown): Json[] => (Array.isArray(v) ? v.map(obj) : []);
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
 
+/** The place a look goes to, as each of the programs says it. Null: it is no look. */
+const lookAt = (call: Json, raw: Json, workdir: string): string | null =>
+  raw.variant === 'ReadFile'
+    ? str(raw.target_file)
+    : raw.variant === 'ListDir'
+      ? str(raw.target_directory)
+      : raw.variant === 'Grep'
+        ? str(raw.path ?? workdir)
+        : call.kind === 'read' && !raw.variant && raw.Path !== undefined
+          ? str(raw.Path)
+          : null;
+
+/**
+ * Only something inside. A place that is not there is a no: the program may read "~" or the like in
+ * a way of its own.
+ */
+function mayLook(place: string, workdir: string, dirs: string[]): boolean {
+  if (!place || place.startsWith('~')) return false;
+  const full = realPath(resolve(workdir, place));
+  return existsSync(full) && dirs.some((d) => within(realPath(d), full));
+}
+
 /** What a chat's answer may do. Everything that is not clearly allowed is not. */
 export function mayDo(
   toolCall: unknown,
-  o: Pick<ExecuteInput, 'workdir' | 'readDirs' | 'readOnly' | 'chat'>,
+  o: Pick<ExecuteInput, 'workdir' | 'readDirs' | 'readOnly' | 'chat' | 'closed'>,
 ): boolean {
   const call = obj(toolCall);
   const raw = obj(call.rawInput);
+  const place = lookAt(call, raw, o.workdir);
+  if (place !== null)
+    return mayLook(place, o.workdir, [
+      ...[o.workdir, ...(o.readDirs ?? [])],
+      ...(o.chat ? [o.chat.out] : []),
+    ]);
+  if (o.closed) return false;
+  if (isOurs(raw)) return !!o.chat?.code;
   const paths = [
     ...list(call.locations).map((l) => str(l.path)),
     ...list(call.content).flatMap((c) => (c.type === 'diff' ? [str(c.path)] : [])),
@@ -90,6 +131,24 @@ export function mayDo(
   }
 }
 
+/** Our own tool, as each of the programs names it. What it runs is locked in by us. */
+const isOurs = (raw: Json) =>
+  (raw.ServerName === CODE_SERVER && raw.ToolName === CODE_TOOL) ||
+  raw.tool_name === `${CODE_SERVER}__${CODE_TOOL}` ||
+  (raw.providerIdentifier === CODE_SERVER && raw.toolName === CODE_TOOL);
+
+/** An answer that is to be JSON, from a program that takes no schema and may write around it. */
+export function parseSaid(text: string): RunOutput {
+  const at = text.indexOf('{');
+  if (at < 0) throw new ExecutorError('bad_output', 'the answer has no JSON');
+  try {
+    return parseOutput(JSON.parse(text.slice(at, text.lastIndexOf('}') + 1)));
+  } catch (e) {
+    if (e instanceof ExecutorError) throw e;
+    throw new ExecutorError('bad_output', 'the answer is not JSON');
+  }
+}
+
 const FENCE = '```agentycs';
 const OUTCOMES = ['completed', 'blocked', 'declined'];
 
@@ -130,6 +189,13 @@ export function parsePlain(text: string): RunOutput {
   });
   return parseOutput({ ...base, ...Object.fromEntries(fits) });
 }
+
+/** A question's answer is its text alone: nothing for other chats, and nothing to remember. */
+function onlyAnswer({ acknowledged, outcome, summary, reply }: RunOutput): RunOutput {
+  return parseOutput({ acknowledged, outcome, summary, ...(reply ? { reply } : {}) });
+}
+const PLAIN_ANSWER =
+  '\n\nThere is no schema here. Answer with the text of "reply" alone, in Markdown and without JSON.';
 
 const EFFORT = 'thought_level';
 /** Cursor also calls a switch for thinking by that name, which is on or off and no effort. */
@@ -207,6 +273,9 @@ const SAID_ERROR = /^\s*⚠\s*/;
 const GO_ON =
   'That was refused by the rules and stays refused. Go on without it, and give your answer now.';
 const GO_ON_AT_MOST = 3;
+const again = (why: string) =>
+  `That could not be used: ${why}. Reply again, only with the JSON that was asked for.`;
+const AGAIN_AT_MOST = 2;
 
 export interface AcpExecutorOptions {
   bin?: string;
@@ -217,6 +286,8 @@ export interface AcpExecutorOptions {
   /** Tests: added to its environment, and the sign-in that goes with it. */
   env?: Record<string, string>;
   auth?: string;
+  /** Tests: a script that `bin` runs. */
+  script?: string;
   /** Tests: a stand-in that needs no lock. */
   unlocked?: boolean;
 }
@@ -285,25 +356,36 @@ type Failed = { failed: ReturnType<typeof acpError>; lost?: boolean };
 export class AcpExecutor implements Executor {
   readonly name: string;
   readonly plainReply = true;
-  readonly chatsOnly = true;
+  readonly modelsSignedIn = true;
   private kind: AcpKind;
   private waiting = new WarmPrograms();
   private sessions = new WeakMap<LineProgram, Open>();
+  private codeTool = new CodeTool();
+  private code = new WeakMap<LineProgram, Awaited<ReturnType<CodeTool['for']>>>();
   constructor(
     app: AcpApp,
     private opts: AcpExecutorOptions = {},
   ) {
     this.kind = ACP_KINDS[app];
     this.name = `${app}-acp`;
+    const how = this.kind.usage;
+    if (how) this.usage = (signal) => this.readUsage(how, signal);
   }
 
   private get home() {
     return this.opts.home ?? acpHome(this.kind.app);
   }
 
-  /** Not until it is proven that it reads nothing else of its person for somebody else's question. */
-  closes = () => Promise.resolve(false);
-  close = () => this.waiting.close();
+  closes = async () =>
+    !!this.kind.closed &&
+    !!findAcp(this.kind, this.opts.bin) &&
+    (!!this.opts.unlocked || (await canLockIn()));
+  close = async () => {
+    await this.waiting.close();
+    await this.codeTool.close();
+  };
+  /** Not by the program: it asks us, see code-tool.ts. */
+  locksCode = () => canLockIn();
 
   models = async (signal: AbortSignal): Promise<AiModel[] | null> => {
     const program = await this.start({ workdir: this.home }).catch(() => null);
@@ -331,29 +413,95 @@ export class AcpExecutor implements Executor {
       : models;
   };
 
+  private usageSession: string | undefined;
+  usage?: (signal: AbortSignal) => Promise<UsageReading | null>;
+  private readUsage = async (how: NonNullable<AcpKind['usage']>, signal: AbortSignal) => {
+    const program = await this.start({ workdir: this.home }).catch(() => null);
+    if (!program) return null;
+    let said = '';
+    let answer: unknown;
+    // The same session each time: they keep every one of them on the disk.
+    const old = this.usageSession;
+    const r = await program.talk<Open | Failed>(
+      { signal, timeoutMs: 30_000 },
+      ...this.opening(
+        { workdir: this.home, ...(old ? { sessionId: old } : {}) },
+        (m) => {
+          const u = obj(obj(m.params).update);
+          if (answer === '' && u.sessionUpdate === 'agent_message_chunk')
+            said += str(obj(u.content).text);
+        },
+        (open, calls, done) => {
+          answer = '';
+          const then = (a: Reply) => {
+            if ('error' in a) return done({ failed: acpError(a.error) });
+            answer = 'say' in how ? said : a.result;
+            done(open);
+          };
+          if ('call' in how) return calls.call(how.call, {}, then);
+          const prompt = [{ type: 'text', text: how.say }];
+          calls.call('session/prompt', { sessionId: open.sessionId, prompt }, then);
+        },
+      ),
+    );
+    void program.stop();
+    const ok = 'value' in r && 'session' in r.value;
+    this.usageSession = ok ? (r.value as Open).sessionId : undefined;
+    return (ok && this.kind.readUsage?.(answer)) || null;
+  };
+
   private async start(
-    input: Pick<ExecuteInput, 'workdir' | 'readDirs' | 'readOnly' | 'chat'>,
+    input: Pick<ExecuteInput, 'workdir' | 'readDirs' | 'readOnly' | 'chat' | 'closed'>,
+    /** Its home for this one question. */
+    away?: string,
   ): Promise<LineProgram> {
-    const bin = findAcp(this.kind, this.opts.bin);
-    if (!bin) throw new ExecutorError('unavailable', `${this.kind.name} is not installed here`);
+    const found = findAcp(this.kind, this.opts.bin);
+    if (!found) throw new ExecutorError('unavailable', `${this.kind.name} is not installed here`);
     const home = this.home;
     const kept = prepareHome(this.kind, home);
-    const args = this.kind.args(home);
-    const env = { ...this.kind.env(home), ...this.opts.env };
+    const closed = away ? this.kind.closed?.(away, home) : undefined;
+    if (closed) prepareHome(closed, away!);
+    for (const f of closed?.copies ?? [])
+      if (existsSync(join(home, f))) {
+        mkdirSync(dirname(join(away!, f)), { recursive: true, mode: 0o700 });
+        copyFileSync(join(home, f), join(away!, f));
+      }
+    const web = !!input.chat;
+    const args = closed?.args ?? this.kind.args(home, web);
+    const env: Record<string, string> = {
+      ...(closed?.env ?? this.kind.env(home, web)),
+      ...this.opts.env,
+    };
+    const { script } = this.opts;
+    const runs = script
+      ? { program: found, args: [script], parts: [script] }
+      : this.kind.is?.(found)
+        ? this.kind.runs?.(found)
+        : undefined;
+    const bin = runs?.program ?? found;
+    args.unshift(...(runs?.args ?? []));
     const at = { cwd: input.workdir, env, noCommands: true };
-    if (this.opts.unlocked) return new LineProgram(bin, args, at, 5000);
+    if (this.opts.unlocked) return this.withCode(new LineProgram(bin, args, at, 5000), input);
     const git = join(input.workdir, '.git');
     const { chat } = input;
     const lock: ProgramLock = {
       program: bin,
+      ...(runs ? { parts: runs.parts } : {}),
       read: [
-        ...(this.kind.parts?.(bin) ?? []),
         ...(input.readDirs ?? []),
         ...(input.readOnly ? [input.workdir] : []),
+        // Of a company network, without which it reaches nobody.
+        ...[env.SSL_CERT_FILE ?? process.env.SSL_CERT_FILE].filter((p) => p !== undefined),
       ],
-      write: [home, ...(input.readOnly ? [] : [input.workdir]), ...(chat ? [chat.out] : [])],
-      keep: [...kept, ...(existsSync(git) ? [git] : [])],
-      hide: privatePlaces(chat?.root ?? home),
+      // The sign-in is renewed where it lies. The chats beside it are not there for a question.
+      write: [
+        ...(closed ? [away!, ...(closed.shares ?? [])] : [home]),
+        ...(input.readOnly ? [] : [input.workdir]),
+        ...(chat ? [chat.out] : []),
+      ],
+      keep: [...(closed ? [] : kept), ...(existsSync(git) ? [git] : [])],
+      hide: privatePlaces(input.closed?.root ?? chat?.root ?? home),
+      alone: true,
     };
     const locked = (await canLockIn()) ? lockedIn(args, lock, input.workdir) : null;
     if (!locked)
@@ -361,12 +509,21 @@ export class AcpExecutor implements Executor {
         'unavailable',
         `${this.kind.name} needs this computer to lock it in, and it cannot`,
       );
-    return new LineProgram(locked.bin, locked.args, at, 5000);
+    return this.withCode(new LineProgram(locked.bin, locked.args, at, 5000), input);
+  }
+
+  private async withCode(program: LineProgram, input: Pick<ExecuteInput, 'workdir' | 'chat'>) {
+    const { chat, workdir: cwd } = input;
+    if (!chat?.code) return program;
+    const code = await this.codeTool.for({ lock: chat.code, cwd, root: chat.root });
+    this.code.set(program, code);
+    void program.closed.then(code.end);
+    return program;
   }
 
   /** Introduces us and opens the session, or finds out why not. */
   private opening(
-    o: { workdir: string; sessionId?: string },
+    o: { workdir: string; sessionId?: string; mcp?: object[] },
     onUpdate?: (m: Json, send: Send) => void,
     then?: (open: Open, calls: Calls, done: (v: Open | Failed) => void) => void,
   ): [(send: Send) => void, (m: Json, send: Send) => Open | Failed | undefined] {
@@ -374,7 +531,7 @@ export class AcpExecutor implements Executor {
     let value: Open | Failed | undefined;
     const fail = (error: unknown, lost = false) =>
       void (value = { failed: acpError(error), ...(lost ? { lost } : {}) });
-    const place = { cwd: o.workdir, mcpServers: [] };
+    const place = { cwd: o.workdir, mcpServers: o.mcp ?? [] };
     const opened = (r: Reply) => {
       if ('error' in r) return fail(r.error, !!o.sessionId);
       const sessionId = str(r.result.sessionId) || o.sessionId;
@@ -435,8 +592,26 @@ export class AcpExecutor implements Executor {
   }
 
   async execute(input: ExecuteInput): Promise<ExecuteResult> {
-    if (input.closed || input.review || input.plan)
-      throw new ExecutorError('forbidden', `${this.kind.name} answers only in its person's chats`);
+    if (!input.closed) return this.answer(input);
+    if (!this.kind.closed)
+      throw new ExecutorError('unavailable', `${this.kind.name} cannot be closed in for this`);
+    const away = join(input.closed.root, `${input.run.id}-home`);
+    const gone = () => rmSync(away, { recursive: true, force: true });
+    gone();
+    mkdirSync(away, { recursive: true, mode: 0o700 });
+    const { sessionId: _, warm: __, chat: ___, ...only } = input;
+    try {
+      const r = await this.answer(
+        { ...only, readOnly: true, prompt: input.prompt + PLAIN_ANSWER },
+        away,
+      );
+      return { ...r, output: onlyAnswer(r.output) };
+    } finally {
+      gone();
+    }
+  }
+
+  private async answer(input: ExecuteInput, away?: string): Promise<ExecuteResult> {
     const rest = {
       ...{ workdir: input.workdir, readDirs: input.readDirs, chat: input.chat },
       ...{ readOnly: input.readOnly, model: input.model, effort: input.effort },
@@ -447,8 +622,16 @@ export class AcpExecutor implements Executor {
       await known?.stop();
       throw new ExecutorError('cancelled', 'cancelled before start');
     }
-    const program = known ?? (await this.start(input));
-    const soFar = new AnswerSoFar(Date.now(), true);
+    const program = known ?? (await this.start(input, away));
+    const plain = !!input.chat || !!input.closed;
+    const soFar = new AnswerSoFar(Date.now(), plain);
+    // Only a chat's answer is text. The rest is read by programs.
+    const question = plain
+      ? input.prompt
+      : `${input.prompt}\n\nThe schema:\n${JSON.stringify(outputSchema(input.review, false, input.plan))}`;
+    let output: RunOutput | undefined;
+    let wrong: unknown;
+    let badly = 0;
     const timeoutMs = this.opts.timeoutMs ?? 15 * 60_000;
     const chosen = input.model ?? this.opts.model;
     let text = '';
@@ -461,7 +644,19 @@ export class AcpExecutor implements Executor {
     let asked = false;
     let thinking = false;
     const tools = new Map<unknown, Json>();
+    /** Ends it when it did what it may not. */
+    let end: ((v: Failed) => void) | undefined;
+    let broke = '';
+    const allowed = new Set<unknown>();
     const live = () => input.onLive?.(soFar.now);
+    const code = this.code.get(program);
+    code?.during({
+      signal: input.signal,
+      onRun: (command) => {
+        soFar.step('code', command);
+        live();
+      },
+    });
 
     const onSays = (m: Json, send: Send) => {
       const params = obj(m.params);
@@ -471,8 +666,13 @@ export class AcpExecutor implements Executor {
             ...{ jsonrpc: '2.0', id: m.id },
             error: { code: -32601, message: 'Nobody can answer this here.' },
           });
-        const yes = mayDo(this.kind.asks?.(params.toolCall) ?? params.toolCall, input);
-        if (!yes) refused++;
+        const yes = mayDo(
+          this.kind.asks?.(params.toolCall, tools.get(obj(params.toolCall).toolCallId)) ??
+            params.toolCall,
+          input,
+        );
+        if (yes) allowed.add(obj(params.toolCall).toolCallId);
+        else refused++;
         const option = list(params.options).find(
           (x) => x.kind === (yes ? 'allow_once' : 'reject_once'),
         );
@@ -490,6 +690,16 @@ export class AcpExecutor implements Executor {
       if (obj(params._meta).isReplay || obj(obj(params.update)._meta).isReplay) return;
       const u = obj(params.update);
       const more = str(obj(u.content).text);
+      // What a program's own switches are for, looked at once more: they may change with its version.
+      if (
+        input.closed &&
+        u.status === 'completed' &&
+        !allowed.has(u.toolCallId) &&
+        !this.kind.unasked?.includes(str(tools.get(u.toolCallId)?.name))
+      ) {
+        broke = `${this.kind.name} did something it may not do here`;
+        return end?.({ failed: { text: broke } });
+      }
       if (u.sessionUpdate !== 'agent_thought_chunk') thinking = false;
       switch (u.sessionUpdate) {
         case 'agent_thought_chunk':
@@ -572,12 +782,23 @@ export class AcpExecutor implements Executor {
           if (said) return done({ failed: { text: said.replace(SAID_ERROR, '').trim() } });
           if (!text.trim() && refused > before && goneOn++ < GO_ON_AT_MOST)
             return ask(GO_ON, false, calls, done, open);
+          try {
+            output = plain ? parsePlain(text) : parseSaid(text);
+          } catch (e) {
+            const why = (e as Error).message;
+            wrong = e;
+            if (plain || badly++ >= AGAIN_AT_MOST) return done(open);
+            text = '';
+            soFar.startAnswer();
+            return ask(again(why), false, calls, done, open);
+          }
           done(open);
         },
       );
     };
     const settle = (open: Open, calls: Calls, done: (v: Open | Failed) => void) => {
       sessionId = open.sessionId;
+      end = done;
       input.onSession?.(sessionId);
       let options = list(open.session.configOptions);
       const wanted: Array<[string, string | undefined]> = [
@@ -591,7 +812,7 @@ export class AcpExecutor implements Executor {
         const w = wanted.shift();
         if (!w) {
           if (model) input.onModel?.(model);
-          return ask(input.prompt, true, calls, done, open);
+          return ask(question, true, calls, done, open);
         }
         const [category, value] = w;
         const option =
@@ -639,15 +860,22 @@ export class AcpExecutor implements Executor {
               return value;
             },
           ] as const)
-        : this.opening(input, onSays, settle)),
+        : this.opening({ ...input, ...(code ? { mcp: [code.mcp] } : {}) }, onSays, settle)),
     );
+    code?.during(null);
     if ('value' in r && 'session' in r.value) {
+      if (!output) {
+        void program.stop();
+        throw wrong;
+      }
       this.sessions.set(program, r.value);
       if (input.warm) void this.waiting.keep(input.warm.chatId, key, input.run.id, program);
+      else if (away) await program.stop();
       else void program.stop();
-      return { provider: this.name, sessionId: r.value.sessionId, output: parsePlain(text) };
+      return { provider: this.name, sessionId: r.value.sessionId, output };
     }
     await program.stop();
+    if (broke) throw new ExecutorError('forbidden', broke);
     if ('value' in r) {
       const { failed, lost } = r.value as Failed;
       const again = { ...input };

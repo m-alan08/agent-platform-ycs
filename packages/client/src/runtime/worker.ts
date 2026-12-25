@@ -227,10 +227,10 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
     clearTimeout(againTimer);
     againTimer = setTimeout(() => {
       void (async () => {
-        if (o.executor.usage) {
-          const usage = await o.executor.usage(over.signal);
-          if (usage) return o.client.reportUsage(o.agentId, { ...usage, source: 'observed' });
-        } else {
+        const usage = await o.executor.usage?.(over.signal);
+        if (usage) return o.client.reportUsage(o.agentId, { ...usage, source: 'observed' });
+        // Not every plan has numbers.
+        if (!o.executor.usage || o.executor.modelsSignedIn) {
           const models = await o.executor.models?.(over.signal);
           if (models) return o.client.reportModels(o.agentId, { models });
         }
@@ -300,7 +300,6 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
               'push',
               ...(closes ? ['questions'] : []),
               ...(draws ? ['pictures'] : []),
-              ...(o.executor.chatsOnly ? ['only_chats'] : []),
             ],
             ...(waitSeconds ? { waitSeconds } : {}),
           },

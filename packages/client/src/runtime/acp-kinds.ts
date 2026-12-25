@@ -13,8 +13,9 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, delimiter, dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { AGENT_CONFIG } from './agent-config';
+import { type UsageReading, usageFromGemini, usageFromGrok } from './usage';
 
 export type AcpApp = 'gemini' | 'grok' | 'cursor';
 
@@ -25,12 +26,25 @@ export interface AcpKind {
   bin: string;
   /** Its program, for a person who does not have it. */
   install: string;
-  args: (home: string) => string[];
-  env: (home: string) => Record<string, string>;
+  /** `web`: false for every run outside a chat. No page and no search, the provider's neither. */
+  args: (home: string, web?: boolean) => string[];
+  env: (home: string, web?: boolean) => Record<string, string>;
+  /**
+   * Tools that it uses without asking, whatever its rules say, and that show nothing to anybody but
+   * its maker, who has the whole question anyway: its search, its list of steps.
+   */
+  unasked?: string[];
   /** Signing in, in a browser or with a code. Never started by itself. */
   login: (home: string) => { args: string[]; env: Record<string, string> };
   /** Files that it cannot change while it runs. */
   settings: (home: string) => Record<string, string>;
+  /** The sign-in, in a folder of its own: beside the settings lie the person's other chats. */
+  signIn?: (home: string) => string;
+  /**
+   * For a teammate's question (`ExecuteInput.closed`), with a home that is thrown away afterwards:
+   * it only reads, and asks here before each look. Without it, it answers none.
+   */
+  closed?: (away: string, home: string) => Closed;
   /** A file that it must be able to change, or it does not work. It starts with ours each time. */
   changing?: (home: string) => Record<string, string>;
   /** How to say that a saved sign-in is to be used. Null: there is none. Undefined: not needed. */
@@ -39,34 +53,55 @@ export interface AcpKind {
   places?: () => string[];
   /** Whether a file of that name is really its program. */
   is?: (path: string) => boolean;
-  /** What the program needs beside its own file. */
-  parts?: (path: string) => string[];
+  /** What the file starts, if it is a script: in the lock there is no shell. `parts`: its own folder. */
+  runs?: (path: string) => { program: string; args: string[]; parts: string[] };
   /** What we tell it that we can do, beyond the protocol. */
   capabilities?: Record<string, unknown>;
   /** How it goes on with an earlier session. */
   resume?: 'session/load';
   /** Its own call for the models with the options of each. */
   models?: string;
-  /** What it asks leave for, with the address or the words searched for where they belong. */
-  asks?: (toolCall: unknown) => unknown;
+  /** What it asks leave for, with what it says elsewhere: in the title, or when it began. */
+  asks?: (toolCall: unknown, began: unknown) => unknown;
   /** An error that it says as if it were the answer. Null: it is not one. */
   saidError?: (piece: string) => { text: string; code?: number; status?: number } | null;
+  /** How it says what is used of the plan, without asking a model: a message, or a call of its own. */
+  usage?: { say: string } | { call: string };
+  readUsage?: (answer: unknown) => UsageReading | null;
+}
+
+interface Closed {
+  /** Of its real home: what it may renew there, and what it gets a copy of. */
+  shares?: string[];
+  copies?: string[];
+  args: string[];
+  env: Record<string, string>;
+  settings: AcpKind['settings'];
 }
 
 const obj = (v: unknown) => (v && typeof v === 'object' ? (v as Record<string, unknown>) : {});
 
+const off = (names: string[]) => Object.fromEntries(names.map((n) => [`GROK_${n}`, '0']));
+const deny = (rules: string[]) => rules.flatMap((r) => ['--deny', r]);
+const grokSignIn = (home: string) => join(home, 'sign-in', 'auth.json');
+/** The flag alone leaves x_search, which runs at the provider. */
+const GROK_NO_WEB = {
+  args: ['--disable-web-search', ...deny(['WebSearch', 'WebFetch'])],
+  env: off(['BACKEND_SEARCH', 'WEB_FETCH']),
+};
 /**
  * Cursor looks for settings, rules, hooks and servers in the home folder, so it gets one of ours. The
  * sign-in goes into a file there: the keychain would be the person's own Cursor's.
  */
 const cursorEnv = (home: string) => ({
   HOME: home,
-  PATH: [join(home, 'bin'), process.env.PATH].filter(Boolean).join(delimiter),
   XDG_CONFIG_HOME: join(home, '.config'),
   XDG_CACHE_HOME: join(home, '.cache'),
   CURSOR_CONFIG_DIR: join(home, '.cursor'),
   CURSOR_DATA_DIR: join(home, '.cursor'),
   AGENT_CLI_CREDENTIAL_STORE: 'file',
+  // As its script does. It starts faster with it.
+  NODE_COMPILE_CACHE: join(home, '.cache', 'cursor-compile-cache'),
 });
 /** Always a piece of its own, also after half an answer. */
 const CURSOR_ERROR =
@@ -79,28 +114,55 @@ export const ACP_KINDS: Record<AcpApp, AcpKind> = {
     bin: 'agy',
     install: 'https://antigravity.google/cli/install.sh',
     args: (home) => ['acp', '--gemini-dir', home, '--disable-telemetry'],
-    env: () => ({ AGY_CLI_DISABLE_AUTO_UPDATE: '1' }),
-    login: (home) => ({ args: ['acp', '--login', '--gemini-dir', home], env: {} }),
+    // Its sign-in in a file of that folder: a Mac's keychain is closed to it in the lock.
+    env: () => ({ AGY_CLI_DISABLE_AUTO_UPDATE: '1', AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' }),
+    login: (home) => ({
+      args: ['acp', '--login', '--gemini-dir', home],
+      env: { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' },
+    }),
     // A tool that a rule denies fails and the answer goes on. A "no" to its question ends the answer.
     settings: (home) => ({
       [join(home, 'antigravity-cli', 'settings.json')]: JSON.stringify({
-        permissions: { deny: ['command(*)', 'mcp(*)'] },
+        permissions: { deny: ['command(*)'] },
       }),
     }),
     auth: () => undefined,
+    usage: { say: '/usage' },
+    readUsage: usageFromGemini,
+    // Tried with 1.6.4: no rule, setting, flag or hook stops the search when somebody is signed in.
+    unasked: ['search_web', 'update_steps', 'manage_task', 'schedule'],
+    closed: (away) => ({
+      args: ACP_KINDS.gemini.args(away),
+      env: ACP_KINDS.gemini.env(away),
+      // Google's sign-in stays good when a copy of it is renewed.
+      copies: ['antigravity-oauth-token', join('cache', 'acp-auth-state.json')].map((f) =>
+        join('antigravity-cli', f),
+      ),
+      settings: () => ({
+        [join(away, 'antigravity-cli', 'settings.json')]: JSON.stringify({
+          permissions: {
+            ask: ['read_file(*)'],
+            deny: ['command', 'mcp', 'write_file', 'read_url', 'execute_url'].map((t) => `${t}(*)`),
+          },
+        }),
+      }),
+    }),
   },
   grok: {
     app: 'grok',
     name: 'Grok',
     bin: 'grok',
     install: 'https://x.ai/cli/install.sh',
-    args: (home) => [
+    args: (home, web = true) => [
       '--no-auto-update',
+      ...(web ? [] : GROK_NO_WEB.args),
       ...['--deny', 'Bash', '--deny', `Read(${home}/**)`, '--deny', `Edit(${home}/**)`],
       ...['--no-subagents', 'agent', '--no-leader', 'stdio'],
     ],
-    env: (home) => ({
+    env: (home, web = true) => ({
+      ...(web ? {} : GROK_NO_WEB.env),
       GROK_HOME: home,
+      GROK_AUTH_PATH: grokSignIn(home),
       GROK_DISABLE_AUTOUPDATER: '1',
       GROK_TELEMETRY_ENABLED: '0',
       // "0" would open every folder.
@@ -114,12 +176,52 @@ export const ACP_KINDS: Record<AcpApp, AcpKind> = {
         ),
       ),
     }),
-    login: (home) => ({ args: ['--no-auto-update', 'login'], env: { GROK_HOME: home } }),
+    login: (home) => ({
+      args: ['--no-auto-update', 'login'],
+      env: { GROK_HOME: home, GROK_AUTH_PATH: grokSignIn(home) },
+    }),
+    signIn: grokSignIn,
+    closed: (home, real) => ({
+      shares: [dirname(grokSignIn(real))],
+      args: [
+        ...['--no-auto-update', ...GROK_NO_WEB.args, '--no-memory', '--no-subagents'],
+        ...deny([
+          'Bash',
+          'Edit',
+          'MCPTool',
+          `Read(${home}/**)`,
+          `Read(${dirname(grokSignIn(real))}/**)`,
+        ]),
+        // `--tools` does nothing in this mode. Only a profile takes the other tools away.
+        ...['agent', '--no-leader', '--agent-profile', join(home, 'answers.md'), 'stdio'],
+      ],
+      env: {
+        ...ACP_KINDS.grok.env(home, false),
+        GROK_AUTH_PATH: grokSignIn(real),
+        // The last two are what the person connected to their account, such as their mail.
+        ...off([
+          'MEMORY',
+          'WORKFLOWS',
+          'MANAGED_MCPS_ENABLED',
+          'MANAGED_MCP_GATEWAY_TOOLS_ENABLED',
+        ]),
+      },
+      settings: () => ({
+        ...ACP_KINDS.grok.settings(home),
+        [join(home, 'answers.md')]:
+          '---\nname: answers\ndescription: Answers one question by reading.\n' +
+          'tools: [read_file, grep, list_dir]\n---\nYou answer one question. You can only read.\n',
+      }),
+    }),
     settings: (home) => ({
       [join(home, 'requirements.toml')]: 'allow_managed_hooks_only = true\n',
+      // Else it reads any file it can, its sign-in and other chats too, and nobody is asked.
+      [join(home, 'config.toml')]: '[permission]\nask = ["Read", "Grep"]\n',
     }),
     auth: (initialized) =>
       obj(initialized._meta).defaultAuthMethodId === 'cached_token' ? 'cached_token' : null,
+    usage: { call: '_x.ai/billing' },
+    readUsage: usageFromGrok,
   },
   cursor: {
     app: 'cursor',
@@ -154,9 +256,6 @@ export const ACP_KINDS: Record<AcpApp, AcpKind> = {
       }),
     }),
     settings: (home) => ({
-      // For checking TypeScript it starts `npx typescript-language-server`, which is code of others or
-      // of the repository, beside the sign-in and with the internet. This empty file is found first.
-      [join(home, 'bin', 'npx')]: '',
       // Would be started from here.
       [join(home, '.cursor', 'hooks.json')]: JSON.stringify({ version: 1, hooks: {} }),
       [join(home, '.cursor', 'mcp.json')]: JSON.stringify({ mcpServers: {} }),
@@ -173,13 +272,19 @@ export const ACP_KINDS: Record<AcpApp, AcpKind> = {
       const real = realpathSync(path);
       return basename(real) === 'cursor-agent' && existsSync(join(dirname(real), 'index.js'));
     },
-    parts: (path) => [dirname(realpathSync(path))],
+    runs: (path) => {
+      const folder = dirname(realpathSync(path));
+      return { program: join(folder, 'node'), args: [join(folder, 'index.js')], parts: [folder] };
+    },
+    // No `closed`: its maker's server can make it load any address, and no rule stops that.
     // Without it a model and its effort are one long name.
     capabilities: { _meta: { parameterizedModelPicker: true } },
     resume: 'session/load',
     models: 'cursor/list_available_models',
-    asks: (toolCall) => {
+    asks: (toolCall, began) => {
       const call = obj(toolCall);
+      // An MCP tool: what is asked names it only in words.
+      if (call.kind === 'other') return { rawInput: obj(began).rawInput, ...call };
       const [, what, rest] = /^(Fetch|Web search:) (.*)$/s.exec(String(call.title)) ?? [];
       if (call.kind === 'fetch' && what === 'Fetch') return { ...call, rawInput: { url: rest } };
       if (call.kind === 'search' && what === 'Web search:')
@@ -199,7 +304,17 @@ export const ACP_KINDS: Record<AcpApp, AcpKind> = {
 export const acpHome = (app: AcpApp) => join(homedir(), '.local', 'share', 'ycs', app);
 
 /** Our own settings, written each time so that nothing else in them lasts. Returns those to protect. */
-export function prepareHome(kind: AcpKind, home: string): string[] {
+export function prepareHome(
+  kind: Pick<AcpKind, 'settings' | 'signIn' | 'changing'>,
+  home: string,
+): string[] {
+  const signIn = kind.signIn?.(home);
+  if (signIn) {
+    mkdirSync(dirname(signIn), { recursive: true, mode: 0o700 });
+    // Where it lay before it had a folder of its own.
+    const old = join(home, basename(signIn));
+    if (existsSync(old) && !existsSync(signIn)) renameSync(old, signIn);
+  }
   const files = kind.settings(home);
   for (const [path, text] of Object.entries(files)) {
     mkdirSync(join(path, '..'), { recursive: true, mode: 0o700 });

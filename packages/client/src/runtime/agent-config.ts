@@ -11,5 +11,16 @@ export const AGENT_CONFIG = {
     '.cursorrules',
     '.mcp.json',
   ],
-  dirs: ['.claude', '.codex', '.agents', '.gemini', '.cursor', '.grok', '.antigravity'],
+  dirs: [
+    '.claude',
+    '.codex',
+    '.agents',
+    '.agent',
+    '_agents',
+    '_agent',
+    '.gemini',
+    '.cursor',
+    '.grok',
+    '.antigravity',
+  ],
 };

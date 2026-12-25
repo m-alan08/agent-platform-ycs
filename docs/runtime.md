@@ -91,9 +91,9 @@ retry" treatment.
 | `claude-headless` | `claude -p --output-format json --json-schema … [--resume id]`, restricted tools, sandbox dir | core             |
 | `codex-exec`      | `codex exec --json --output-schema … --sandbox read-only/workspace-write -C <dir>` (+ resume) | Codex (adapters) |
 | `codex-exec`      | In chats (1.15.0): `codex app-server`, else as above                                          | Codex (adapters) |
-| `gemini-acp`      | Only in chats (1.17.0): Google's `agy acp`                                                    | core             |
-| `grok-acp`        | Only in chats (1.17.0): xAI's `grok agent stdio`                                              | core             |
-| `cursor-acp`      | Only in chats (1.17.0): Cursor's `cursor-agent acp`                                           | core             |
+| `gemini-acp`      | Google's `agy acp` (1.17.0)                                                                   | core             |
+| `grok-acp`        | xAI's `grok agent stdio` (1.17.0)                                                             | core             |
+| `cursor-acp`      | Cursor's `cursor-agent acp` (1.17.0)                                                          | core             |
 
 No SDK dependency is required: both CLIs are official, already installed by the developer, and use
 their own saved login. Neither path needs a paid API key.
@@ -109,14 +109,18 @@ registers the AI. A running `ycs start` picks it up. The programs are the makers
 speak the [Agent Client Protocol](https://agentclientprotocol.com) (`runtime/acp.ts`, what differs
 between them in `runtime/acp-kinds.ts`).
 
-- They only chat: no tasks, reviews, plans or questions of teammates (`can: only_chats`). They run no
-  commands. They read and write the chat's folder and open web pages.
+- They do what Claude does: chats, tasks, reviews, plans. The web is open to them only in chats, and a
+  review cannot write.
 - The whole program is locked in by the operating system (`runtime/locked-program.ts`: `bwrap` on Linux,
-  Seatbelt on a Mac) and is not started without that lock.
+  Seatbelt on a Mac) and is not started without that lock. From inside it starts no other program.
+- Code in chats: the program asks us for it, through one tool (`runtime/code-tool.ts`, an MCP server on
+  127.0.0.1 with a key per program). The worker runs the command in a second lock, without any connection.
 - Their settings and sign-in are in `~/.local/share/ycs/<gemini|grok|cursor>`, apart from the person's own.
-- They cannot be held to a form, so they answer in text; news and questions for other AIs come in a block
-  at its end. A damaged block costs only what was in it.
-- How much of the plan is left is not read yet: the next AI goes on once the provider refuses.
+- They cannot be held to a form. In chats they answer in text; news and questions for other AIs come in a
+  block at its end, and a damaged block costs only what was in it. Elsewhere they are given the schema and
+  asked again, at most twice, when their JSON does not fit.
+- How much of the plan is used comes from the programs themselves, without asking a model: `/usage` for
+  Gemini (5 hours and week), `x.ai/billing` for Grok (its week or month). Cursor offers nothing like it.
 - **Tried** with the three real programs on Linux, against stand-ins for their servers. Gemini's and
   Grok's also start inside the lock of a Mac; Cursor's was not tried there. Not yet with a real account.
 - `node_modules/.bin/tsx scripts/live-team.ts` tries the real AIs of whoever starts it in a throwaway team:
@@ -130,10 +134,15 @@ between them in `runtime/acp-kinds.ts`).
   in it (`AGENT_CLI_CREDENTIAL_STORE=file`, its own switch), not in the Mac's keychain. With the person's
   own home folder their hooks and MCP servers did start.
 - It writes files and reads any file without asking. What stops it is the lock, and rules in its settings:
-  no commands, not its own folder, no settings of any AI and not `.git`. It does ask before it searches,
+  no commands, not its own folder, no settings of any AI and not `.git`. It does ask before it searches the web,
   opens a page, deletes, or uses an MCP tool. A "no" does not end its answer.
-- For TypeScript it starts `npx typescript-language-server`, from the internet or from the repository. An
-  empty `npx` that is found first prevents that.
+- In the lock its `node` is started directly, as its script needs a shell. It may start the programs in its own
+  folder (it searches files with one) and no others. So the `npx typescript-language-server` that it wants for
+  TypeScript, from the internet or the repository, does not start.
+- **It answers no teammate's questions.** Its sign-in would be safe: with a rule for its folder it could not read
+  the file, also not by way of a link, `..` or `/proc`. But its maker's server can make the program load any
+  address, one on this computer too. It does not ask, `WebFetch(*)` as a denied rule does not stop it, and it says
+  nothing of it here. So "no web" cannot be promised, and what it loads could reach the teammate.
 - Its errors come as text of the answer (`Error: …`, `Upgrade your plan to continue`), and count as errors.
 - Updates are off (`channel: static`). It has no switch for telemetry that we could find.
 - It has no way to tell how much of the plan is used, but for `/usage` in its own window.
