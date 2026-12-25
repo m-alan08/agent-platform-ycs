@@ -787,13 +787,33 @@ function onVerdict(ctx: Ctx, review: ReviewRequest, result: ReviewResult): void 
 }
 
 /**
+ * The worker finished although it had been asked to stop. What it made is kept with the run and is
+ * not the task's work: the task does not stay completed, and the owner decides. Not when they have
+ * decided since, nor when it was asked to stop because its task or objective ended.
+ */
+function finishedTooLate(ctx: Ctx, p: AutonomyPolicy, run: Run): void {
+  if (run.workspace?.repository !== p.repository) return;
+  ctx.db.tx(() => {
+    const task = getTaskRecord(ctx, run.taskId);
+    if (['verified', 'cancelled'].includes(task.state) || endedObjectiveOf(ctx, task.id)) return;
+    if (!cancelHold(ctx, task.id)) return;
+    const ws = run.result?.workspace;
+    const made = ws?.commit
+      ? `its commit ${ws.commit} is kept (test "${p.test}" ${ws.test?.name === p.test && passed(ws.test) ? 'passed' : 'did not pass'}), and nobody was asked to review it`
+      : 'it made no commit';
+    escalate(ctx, p, task, `run ${run.id} was cancelled, so nothing follows it: ${made}`);
+  });
+}
+
+/**
  * An implement run that was cancelled leaves the commit before it as the current one, and a verdict
  * on that commit that waited for the run (see `afterReviewResult`) takes effect now: an approval
  * makes the task ready, and requested changes go to the owner. They never start a fix: a
  * cancellation does not restart the work (see `cancelHold`). A verdict that had its effect before
- * the run was requested does not take it again.
+ * the run was requested does not take it again. `finished`: its worker reported a success all the
+ * same.
  */
-export function afterImplementCancelled(ctx: Ctx, run: Run): void {
+export function afterImplementCancelled(ctx: Ctx, run: Run, finished = false): void {
   if (run.mode !== 'implement' || run.status !== 'cancelled') return;
   const p = getAutonomyPolicy(ctx, run.agent.id);
   if (!p?.enabled || p.projectId !== run.projectId) return;
@@ -838,10 +858,12 @@ export function afterImplementCancelled(ctx: Ctx, run: Run): void {
   let i = all.length - 1;
   while (i > 0 && all[i - 1]!.result.verdict === all[i]!.result.verdict) i--;
   const last = all[i];
-  if (last) {
-    if (waited(last.result.createdAt)) afterReviewResult(ctx, last.review, last.result);
+  if (last && waited(last.result.createdAt)) {
+    afterReviewResult(ctx, last.review, last.result);
     return;
   }
+  if (finished) return finishedTooLate(ctx, p, run);
+  if (last) return;
   // No verdict: a review run that failed meanwhile is still to be reported.
   const failed = docs<Run>(
     ctx.db.all("SELECT doc FROM runs WHERE task_id = ? AND status = 'failed'", run.taskId),

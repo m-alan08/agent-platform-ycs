@@ -988,7 +988,8 @@ export function createApp(opts: AppOptions) {
     optionally('autonomy', () => {
       afterImplementRun(ctx, getRunRecord(ctx, run.id));
       afterReviewRun(ctx, getRunRecord(ctx, run.id));
-      afterImplementCancelled(ctx, getRunRecord(ctx, run.id));
+      const finished = (body as { outcome?: unknown }).outcome === 'succeeded';
+      afterImplementCancelled(ctx, getRunRecord(ctx, run.id), finished);
     });
     // (1.9.0) The objective's next step: accept a plan, start ready tasks, report progress.
     optionally('objective', () => afterObjectiveRun(ctx, getRunRecord(ctx, run.id)));

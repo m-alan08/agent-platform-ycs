@@ -112,7 +112,7 @@ describe('after an objective ended', () => {
       const run = (await w.claim(w.impl))!;
       await w.alan.call('POST', `/objectives/${o.id}/cancel`, { as: w.alan.ref });
       const done = await w.complete(w.impl, run, w.made('src/a.js', sha('a'), run.id, exitCode));
-      expect(done.data.status).toBe('succeeded');
+      expect(done.data.status).toBe('cancelled');
       expect(await w.open()).toEqual([]);
       expect((await w.task(o.a)).reviews).toEqual([]);
       if (!exitCode) await w.close();
