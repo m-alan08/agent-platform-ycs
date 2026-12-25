@@ -13,7 +13,7 @@
 Your finding on `62e7cd6`: `completeRun` checked the reported `succeeded` before `cancelRequested`.
 
 - Candidate, unchanged: `62e7cd6c6c931eb9c1a20e4adca350ed83211e96` (`feat/security-consolidated`)
-- Fix, its direct child: `270d0303f1de5a674f2e2042c66e60801accbd30` (`fix/cancel-precedes-success`, not pushed)
+- Fix, its direct child: `270d0303f1de5a674f2e2042c66e60801accbd30` (`fix/cancel-precedes-success`)
 
 This asks for a check of one defect. **It does not clear any existing NO-GO**, and the author's tests are
 not an independent review.
