@@ -109,6 +109,6 @@ describe('createGate', () => {
 
 it('listens for every change the backend announces', () => {
   expect([...LIVE_EVENTS].sort()).toEqual(
-    StreamEventType.options.filter((t) => t !== 'hello' && t !== 'chat.live').sort(),
+    StreamEventType.options.filter((t) => !['hello', 'chat.live', 'chat.parts'].includes(t)).sort(),
   );
 });

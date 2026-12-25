@@ -2,12 +2,22 @@
  * The person's AIs on this computer: a worker for each, in each of their organizations. Knows nothing
  * of windows, so that it is tested without one.
  */
-import { ACP_KINDS, CONSENT_STATEMENT, hasConsent, recordConsent } from '@ycs/client/runtime';
+import {
+  ACP_KINDS,
+  CONSENT_STATEMENT,
+  type OwnQuestion,
+  agreedTo,
+  forgetAgreed,
+  hasConsent,
+  recordAgreed,
+  recordConsent,
+} from '@ycs/client/runtime';
 import type { AppAi, AppAis, ConnectState } from '@ycs/protocol';
 import { type ConnectHost, Connector } from '@ycs/client/connect';
 import type { YcsClient } from '@ycs/client';
 import { keepRunning } from '../../../packages/client/src/start';
 import {
+  ASKS,
   AT_WORK,
   AiFiles,
   type AppAiFile,
@@ -26,6 +36,32 @@ export const nameOf = (ai: AppAi) =>
 const consentText = (ai: AppAi) =>
   CONSENT_STATEMENT[ai].replace(/ (\(`ycs worker[^)]*\)|with `ycs run policy`)/g, '');
 
+/** Names out of a repository, in a question of ours: nothing in them passes for our own words. */
+const plain = (s: string) => s.replace(/[^\w./@ -]/g, '?').slice(0, 80);
+
+function ownText(ai: AppAi, q: OwnQuestion): { title: string; text: string; yes: string } {
+  const name = nameOf(ai);
+  if (q.right === 'setup')
+    return {
+      title: `Use your own ${name} setup here?`,
+      text: `${name} answers with your settings, skills and connectors, and asks you in the chat before it changes or runs something. Your team can read its answers.`,
+      yes: 'Use mine',
+    };
+  if (q.right === 'unasked')
+    return {
+      title: `May ${name} work without asking?`,
+      text: 'In this mode it changes files and runs commands on this computer without asking you first.',
+      yes: 'Allow',
+    };
+  const files = (q.files ?? []).map(plain);
+  const more = files.length > 5 ? ` and ${files.length - 5} more` : '';
+  return {
+    title: `Trust ${plain(q.repository ?? 'this repository')}?`,
+    text: `It brings files that can run programs on this computer: ${files.slice(0, 5).join(', ')}${more}.`,
+    yes: 'Trust',
+  };
+}
+
 /** So often in a row at once, and it is said that it does not start. It is still tried. */
 const TOO_OFTEN = 3;
 
@@ -42,7 +78,13 @@ export interface AisOptions {
   computer: string;
   open: (url: string) => void;
   /** The app's own question, never the page's. */
-  ask: (q: { title: string; text: string; more?: string; yes: string }) => Promise<boolean>;
+  ask: (q: {
+    title: string;
+    text: string;
+    more?: string;
+    yes: string;
+    no?: string;
+  }) => Promise<boolean>;
   changed: (ais: AppAis) => void;
   /** Something answers now, or nothing any more. */
   atWork?: (some: boolean) => void;
@@ -96,10 +138,29 @@ export class Ais {
       unregister: (ai) =>
         this.inTurn(async () => {
           for (const f of this.files.all(o.apiUrl).filter((x) => x.ai === ai)) await this.end(f);
+          forgetAgreed(ai);
         }),
       changed: () => void this.say(),
     };
     this.connector = new Connector(host, o.connector);
+  }
+
+  /** One at a time, and once for all organizations. */
+  private questions = new Map<string, Promise<void>>();
+  private asking: Promise<unknown> = Promise.resolve();
+  private decide(ai: AppAi, q: OwnQuestion): void {
+    const key = `${ai} ${q.right}`;
+    if (this.questions.has(key)) return;
+    const one = this.asking
+      .then(async () => {
+        if (this.closed || !hasConsent(ai) || agreedTo(ai, q.right) !== undefined) return;
+        const yes = await this.o.ask({ ...ownText(ai, q), no: 'No' });
+        if (!this.closed && hasConsent(ai)) recordAgreed(ai, q.right, yes);
+      })
+      .catch((e: Error) => this.o.log(`not asked (${e.message})`))
+      .finally(() => this.questions.delete(key));
+    this.questions.set(key, one);
+    this.asking = one;
   }
 
   /** Those that were connected before go on, whether or not somebody opens the window. */
@@ -186,6 +247,8 @@ export class Ais {
           args: [this.o.worker, file, this.o.state, this.o.work],
           cwd: this.o.state,
           onLine: (l) => {
+            if (l.startsWith(ASKS))
+              return this.decide(f.ai, JSON.parse(l.slice(ASKS.length)) as OwnQuestion);
             if (l === AT_WORK || l === IDLE) busy(l === AT_WORK);
             else if (l !== UP) return this.o.log(`${name}: ${l}`);
             if (!r.failing) return;

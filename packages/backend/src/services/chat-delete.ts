@@ -95,6 +95,9 @@ function eraseWork(ctx: Ctx, c: Chat, runs: Run[]): void {
   const { db } = ctx;
   for (const r of runs) {
     dropLive(ctx, r.id);
+    // What its person answered, too.
+    for (const table of ['run_reports', 'run_orders'])
+      db.run(`DELETE FROM ${table} WHERE run_id = ?`, r.id);
     // What it told teammates' AIs stays in their chats, without this chat's name.
     db.run(
       `UPDATE messages SET doc = json_remove(doc, '$.subject')

@@ -11,11 +11,15 @@ import {
   ClaudeHeadlessExecutor,
   CodexExecExecutor,
   type Executor,
+  type OwnQuestion,
+  agreedTo,
+  forgetRight,
   hasConsent,
   makeRoom,
   runWorker,
+  untilAgreed,
 } from '@ycs/client/runtime';
-import { AT_WORK, IDLE, KEY_ENDED, UP, type AppAiFile, keepStateIn } from './places';
+import { ASKS, AT_WORK, IDLE, KEY_ENDED, UP, type AppAiFile, keepStateIn } from './places';
 
 const [file, state, work] = process.argv.slice(2) as [string, string, string];
 keepStateIn(state);
@@ -29,16 +33,22 @@ const executor: Executor =
     : mine.ai === 'codex'
       ? new CodexExecExecutor()
       : new AcpExecutor(mine.ai);
-const execute = executor.execute.bind(executor);
 let answering = 0;
-executor.execute = async (input) => {
-  if (!answering++) console.log(AT_WORK);
-  try {
-    return await execute(input);
-  } finally {
-    if (!--answering) console.log(IDLE);
-  }
-};
+const seen =
+  <I, O>(answer: (input: I) => Promise<O>) =>
+  async (input: I): Promise<O> => {
+    if (!answering++) console.log(AT_WORK);
+    try {
+      return await answer(input);
+    } finally {
+      if (!--answering) console.log(IDLE);
+    }
+  };
+executor.execute = seen(executor.execute.bind(executor));
+const { own } = executor;
+if (own) own.answer = seen(own.answer.bind(own));
+const asks = (q: OwnQuestion) => console.log(ASKS + JSON.stringify(q));
+if (own && agreedTo(mine.ai, 'setup') === undefined) asks({ right: 'setup' });
 
 const ac = new AbortController();
 for (const sig of ['SIGINT', 'SIGTERM'] as const) process.once(sig, () => ac.abort());
@@ -59,6 +69,15 @@ try {
     worktreeRoot,
     // Never in the person's own folders.
     cloneRoot: join(work, 'repositories'),
+    own: {
+      agreed: (right) => agreedTo(mine.ai, right),
+      ask: (q, signal) => {
+        // They chose that mode again, so an earlier no is not the last word.
+        if (q.right === 'unasked') forgetRight(mine.ai, q.right);
+        asks(q);
+        return untilAgreed(mine.ai, q.right, signal);
+      },
+    },
     signal: ac.signal,
     log: (l) => console.log(l),
   });
