@@ -35,7 +35,7 @@ import {
 import { getAgent } from './agents';
 import { chatRecord, chatRunsNow, ownChat, runsOfVersion, saveChat } from './chats';
 import { keepSteps, peopleOnly } from './live';
-import { closeParts, listedParts, partOf, put, reportOf, setupOf, tell } from './parts';
+import { assertMode, closeParts, listedParts, partOf, put, reportOf, setupOf, tell } from './parts';
 import { getRunRecord, held } from './runs';
 import { itWorks } from './working';
 
@@ -175,8 +175,7 @@ export function setChatMode(ctx: Ctx, chatId: string, input: unknown): { ok: tru
     assertActor(ctx, as);
     const c = ownChat(ctx, chatId, as);
     if (getAgent(ctx, agentId).developerId !== c.ownerId) throw forbidden('that is not your AI');
-    if (!setupOf(ctx, agentId)?.modes.some((m) => m.id === mode))
-      throw invalid('That mode is not there any more.');
+    assertMode(ctx, agentId, mode);
     saveChat(ctx, { ...c, modes: { ...c.modes, [agentId]: mode } });
     const run = chatRunsNow(ctx, c).at(-1);
     if (run?.status === 'running' && run.agent.id === agentId && run.own)

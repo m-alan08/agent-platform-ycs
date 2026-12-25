@@ -259,6 +259,13 @@ export function removeFile(ctx: Ctx, as: ActorRef, id: string): { ok: true } {
   return { ok: true };
 }
 
+/** Those of them that are still there. */
+export const filesNamed = (ctx: Ctx, ids: string[]): ChatFile[] =>
+  ids.flatMap((id) => {
+    const r = ctx.db.get<Row>('SELECT * FROM files WHERE id = ?', id);
+    return r ? [view(r)] : [];
+  });
+
 /** The files a person is about to send. Refuses one that is not theirs or is in a chat already. */
 export function unsentFiles(ctx: Ctx, ownerId: string, ids: string[] = []): ChatFile[] {
   return [...new Set(ids)].slice(0, MAX_FILES_PER_MESSAGE).map((id) => {
@@ -350,7 +357,8 @@ export const hasFiles = (ctx: Ctx, chat: { id: string; projectId: string }) =>
 export function eraseUnsent(ctx: Ctx): number {
   return Number(
     ctx.db.run(
-      'DELETE FROM files WHERE project_id IS NULL AND created_at < ?',
+      `DELETE FROM files WHERE project_id IS NULL AND created_at < ? AND id NOT IN
+         (SELECT f.value FROM chat_next, json_each(chat_next.doc, '$.fileIds') f)`,
       new Date(ctx.now().getTime() - UNSENT_FILE_MS).toISOString(),
     ).changes,
   );

@@ -236,12 +236,21 @@ export const ChatBranch = z.object({
 });
 export type ChatBranch = z.infer<typeof ChatBranch>;
 
+/** (1.19.0) What its owner wrote during an answer. It is sent when that has ended. */
+export const NextMessage = z.object({
+  text: z.string(),
+  files: z.array(ChatFile),
+});
+export type NextMessage = z.infer<typeof NextMessage>;
+
 export const ChatDetail = z.object({
   chat: ChatListItem,
   entries: z.array(ChatEntry),
   branch: ChatBranch.optional(),
   /** (1.19.0) Only for its owner: the newest answer's session in the AI's own app. */
   session: z.object({ app: FollowedApp, id: z.string() }).optional(),
+  /** (1.19.0) Only for its owner. `DELETE /chats/:id/next` takes it back. */
+  next: NextMessage.optional(),
 });
 export type ChatDetail = z.infer<typeof ChatDetail>;
 
@@ -309,7 +318,13 @@ export const SendToChatRequest = SendFields.extend({
   retryOf: MessageId.optional(),
   /** (1.15.0) `agentId` answers this message only: what the person chose before stays. */
   once: z.boolean().optional(),
+  /** (1.19.0) During an answer: keep it, and send it when that has ended. */
+  wait: z.boolean().optional(),
 })
+  .refine((m) => !m.wait || !(m.editOf || m.retryOf || m.once), {
+    path: ['wait'],
+    message: 'only a new message can wait',
+  })
   .refine((m) => !m.once || (m.agentId && !m.model), {
     path: ['once'],
     message: 'once needs an agentId, without a model',
@@ -328,6 +343,8 @@ export type SendToChatRequest = z.input<typeof SendToChatRequest>;
 export const StartChatRequest = SendFields.extend({
   project: z.string().min(1).max(120),
   repository: z.string().min(1).max(120).optional(),
+  /** (1.19.0) One of the modes of `agentId`. */
+  mode: ModeId.optional(),
 }).refine(saysSomething, EMPTY);
 export type StartChatRequest = z.input<typeof StartChatRequest>;
 

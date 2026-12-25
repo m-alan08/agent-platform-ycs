@@ -1,9 +1,12 @@
 'use client';
 
-import { type ChatFile, MAX_CHAT_TEXT } from '@ycs/protocol';
+import { type AgentCommand, type ChatFile, MAX_CHAT_TEXT, type NextMessage } from '@ycs/protocol';
 import { usePathname } from 'next/navigation';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { AddFiles, AttachedFiles, useAttachments } from '@/components/files';
+import { api } from '@/lib/api';
+import { useResource } from '@/lib/live';
+import { commandsFor } from '@/lib/commands';
 import { pastedFile } from '@/lib/files';
 import { cx } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
@@ -16,7 +19,8 @@ export function Composer({
   disabled,
   onSend,
   onStop,
-  mustStop,
+  back,
+  commandsOf,
   note,
   children,
 }: {
@@ -32,8 +36,10 @@ export function Composer({
   onSend: (text: string, fileIds: string[], files: ChatFile[]) => Promise<void>;
   /** An answer is under way or waiting: the button stops it. */
   onStop?: (() => Promise<void>) | undefined;
-  /** Nothing can be sent until then. */
-  mustStop?: boolean;
+  /** What was to be sent later, and is wanted in the box again. */
+  back?: NextMessage | undefined;
+  /** The AI whose commands "/" offers. */
+  commandsOf?: string | undefined;
   note?: React.ReactNode;
   children?: React.ReactNode;
 }) {
@@ -46,8 +52,33 @@ export function Composer({
   const attached = useAttachments(me);
   const { ids } = attached;
   const some = !!text.trim() || attached.files.length > 0;
-  const stops = !!onStop && (mustStop || !some);
+  const stops = !!onStop && !some;
   const ready = !busy && (stops || (!disabled && some && !!ids));
+  const { restore } = draft;
+  const { give } = attached;
+  const given = useRef(back);
+  useEffect(() => {
+    if (!back || given.current === back) return;
+    given.current = back;
+    if (back.text) restore(back.text);
+    give(back.files);
+  }, [back, restore, give]);
+  const { data: setup } = useResource(
+    commandsOf && text.startsWith('/') ? `setup:${commandsOf}` : null,
+    () => api.agentSetup(commandsOf!),
+  );
+  const [at, setAt] = useState(0);
+  const [closed, setClosed] = useState(false);
+  const offered = closed ? [] : commandsFor(text, setup?.commands);
+  const chosen = offered[Math.min(at, offered.length - 1)];
+  const use = (command: AgentCommand) => {
+    setText(`/${command.name} `);
+    document.getElementById(id)?.focus();
+  };
+  const stop = async () => {
+    setError(null);
+    await onStop?.().catch((e: Error) => setError(e.message));
+  };
   const over = useDrop((files) => void attached.add(files));
 
   const act = async () => {
@@ -92,6 +123,9 @@ export function Composer({
           over ? 'border-fg' : 'border-line-strong',
         )}
       >
+        {offered.length > 0 && (
+          <Commands id={`${id}-commands`} all={offered} chosen={chosen!} onUse={use} />
+        )}
         <AttachedFiles of={attached} />
         <label htmlFor={id} className="sr-only">
           {label}
@@ -102,7 +136,20 @@ export function Composer({
           value={text}
           placeholder={label}
           maxLength={MAX_CHAT_TEXT}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => {
+            setText(e.target.value);
+            setAt(0);
+            setClosed(false);
+          }}
+          {...(offered.length
+            ? {
+                role: 'combobox',
+                'aria-expanded': true,
+                'aria-autocomplete': 'list' as const,
+                'aria-controls': `${id}-commands`,
+                'aria-activedescendant': `${id}-commands-${chosen!.name}`,
+              }
+            : {})}
           onPaste={(e) => {
             const pasted = e.clipboardData.getData('text/plain');
             // Word and Excel copy a picture of the text along with it.
@@ -115,6 +162,20 @@ export function Composer({
             void attached.add(files);
           }}
           onKeyDown={(e) => {
+            if (offered.length && !e.nativeEvent.isComposing) {
+              const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+              if (step) {
+                e.preventDefault();
+                return setAt((offered.indexOf(chosen!) + step + offered.length) % offered.length);
+              }
+              if (e.key === 'Escape') return setClosed(true);
+              // The whole name is there: Enter sends it.
+              const whole = e.key === 'Enter' && text === `/${chosen!.name}`;
+              if ((e.key === 'Tab' || e.key === 'Enter') && !e.shiftKey && !whole) {
+                e.preventDefault();
+                return use(chosen!);
+              }
+            }
             if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
             e.preventDefault();
             if (!stops) void act();
@@ -124,6 +185,18 @@ export function Composer({
         <div className="flex items-center gap-1">
           <AddFiles to={attached} disabled={!me} />
           <div className="flex min-w-0 flex-1 items-center gap-1">{children}</div>
+          {onStop && some && (
+            <button
+              type="button"
+              aria-label="Stop"
+              onClick={() => void stop()}
+              className="flex size-9 shrink-0 items-center justify-center rounded-full border border-line-strong hover:bg-raised focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden className="size-4 fill-current">
+                <rect x="6" y="6" width="12" height="12" rx="2" />
+              </svg>
+            </button>
+          )}
           <button
             type="submit"
             aria-label={stops ? 'Stop' : 'Send'}
@@ -153,6 +226,51 @@ export function Composer({
         note && <p className="mt-2 text-center text-xs text-muted">{note}</p>
       )}
     </form>
+  );
+}
+
+function Commands({
+  id,
+  all,
+  chosen,
+  onUse,
+}: {
+  id: string;
+  all: AgentCommand[];
+  chosen: AgentCommand;
+  onUse: (c: AgentCommand) => void;
+}) {
+  const list = useRef<HTMLUListElement>(null);
+  useEffect(() => {
+    list.current?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' });
+  }, [chosen]);
+  return (
+    <ul
+      ref={list}
+      id={id}
+      role="listbox"
+      aria-label="Commands"
+      className="absolute inset-x-0 bottom-full z-20 mb-2 max-h-72 overflow-y-auto rounded-2xl border border-line bg-panel p-1 text-[13px] shadow-lg"
+    >
+      {all.map((c) => (
+        <li
+          key={c.name}
+          id={`${id}-${c.name}`}
+          role="option"
+          aria-selected={c === chosen}
+          // The box keeps the cursor.
+          onPointerDown={(e) => e.preventDefault()}
+          onClick={() => onUse(c)}
+          className={cx(
+            'flex min-h-9 cursor-pointer items-center gap-3 rounded-xl px-3 hover:bg-raised',
+            c === chosen && 'bg-raised',
+          )}
+        >
+          <span className="max-w-1/2 shrink-0 truncate">/{c.name}</span>
+          <span className="min-w-0 truncate text-muted">{c.hint}</span>
+        </li>
+      ))}
+    </ul>
   );
 }
 

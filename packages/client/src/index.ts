@@ -28,6 +28,7 @@ import type {
   RunOrdersRequest,
   RunOrdersResponse,
   SetChatModeRequest,
+  NextMessage,
   ChatListItem,
   ChatPerson,
   ChatOptions,
@@ -431,6 +432,8 @@ export class YcsClient {
     this.request<ChatParts>('GET', `/chats/deleted/${enc(chatId)}/parts`);
   answerAsk = (chatId: string, askId: string, body: AnswerAskRequest) =>
     this.request<{ ok: true }>('POST', `/chats/${enc(chatId)}/asks/${enc(askId)}`, body);
+  takeNext = (chatId: string, as: ActorRef) =>
+    this.request<NextMessage>('DELETE', `/chats/${enc(chatId)}/next${qs({ as: actorKey(as) })}`);
   setChatMode = (chatId: string, body: SetChatModeRequest) =>
     this.request<{ ok: true }>('POST', `/chats/${enc(chatId)}/mode`, body);
   reportModels = (agentId: string, body: ReportModelsRequest) =>

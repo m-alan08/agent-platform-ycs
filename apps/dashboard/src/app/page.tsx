@@ -3,6 +3,7 @@
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { Choice, Composer } from '@/components/composer';
+import { Modes } from '@/components/mode-choice';
 import { ModelMenu } from '@/components/model-menu';
 import { OnItsWay } from '@/components/on-its-way';
 import { Centered } from '@/components/sign-in';
@@ -36,6 +37,8 @@ export default function NewChatPage() {
   const health = useResource('health', () => api.health());
   const [stored, setStored] = useState<string | null>(null);
   const [pick, setPick] = useState<Pick>(null);
+  /** Undefined: the one that the AI starts in. */
+  const [mode, setMode] = useState<string>();
   const [sending, setSending] = useState<Sending | null>(null);
   // The chats from before, to recognise a new one when its reply got lost.
   const chats = useResource('chats', () => api.listChats());
@@ -58,6 +61,8 @@ export default function NewChatPage() {
     (a) => a.answers && !!place && a.projectIds.includes(place.projectId),
   );
   const chosen = validPick(pick, ais);
+  const modes = ais.find((a) => a.id === chosen?.agentId)?.own;
+  const ownMode = modes?.modes.find((m) => m.id === mode)?.id;
 
   const use = (key: string) => {
     localStorage.setItem(PLACE, key);
@@ -115,6 +120,7 @@ export default function NewChatPage() {
                     project: place!.projectId,
                     ...(place!.repository ? { repository: place!.repository } : {}),
                     ...chosen,
+                    ...(ownMode ? { mode: ownMode } : {}),
                     text,
                     fileIds,
                   });
@@ -135,6 +141,7 @@ export default function NewChatPage() {
               throw e;
             }
           }}
+          commandsOf={(ais.find((a) => a.id === chosen?.agentId) ?? ais.find((a) => a.own))?.id}
           note={place && readers(place.projectName, auth === 'required')}
         >
           {!options.data && !options.error && <Skeleton shape="lines" rows={1} className="w-28" />}
@@ -155,8 +162,16 @@ export default function NewChatPage() {
                 onChange={(p) => {
                   localStorage.setItem(PICK, JSON.stringify(p));
                   setPick(p);
+                  setMode(undefined);
                 }}
               />
+              {!!modes?.modes.length && (
+                <Modes
+                  modes={modes.modes}
+                  value={ownMode ?? modes.mode ?? modes.modes[0]!.id}
+                  onChange={setMode}
+                />
+              )}
             </>
           )}
         </Composer>

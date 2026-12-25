@@ -120,7 +120,11 @@ const first = async ({ book }: OwnInput) => {
   book.set({ id: 'n', kind: 'notice', level: 'detail', text: 'something_internal' });
   book.set({ id: 'z', kind: 'text', text: 'Done: it says “Good day” now.' });
 };
-const turns = [first];
+const second = ({ book, prompt }: OwnInput) => {
+  got.push(prompt);
+  book.set({ id: 'b', kind: 'text', text: 'And that too.' });
+};
+const turns: Array<(i: OwnInput) => unknown> = [first, second];
 class Played extends SimulatedExecutor {
   own: OwnProgram = {
     setup: () =>
@@ -131,7 +135,7 @@ class Played extends SimulatedExecutor {
           { id: 'plan', name: 'Plan' },
         ],
         mode: 'default',
-        commands: [{ name: 'review' }],
+        commands: [{ name: 'compact' }, { name: 'review', hint: 'Looks at the changes' }],
       }),
     close: () => Promise.resolve(),
     answer: async (i) => {
@@ -214,6 +218,30 @@ try {
   for (let i = 0; i < 50 && modes.length < 2; i++) await new Promise((r) => setTimeout(r, 100));
   check(modes.at(-1) === 'plan', 'another mode reaches it while it works');
   await shot('permission');
+  const box = main.getByLabel('Reply', { exact: true });
+  await box.fill('/');
+  check(
+    await main
+      .getByRole('option')
+      .count()
+      .then((n) => n === 2),
+    '"/" lists its commands',
+  );
+  await box.press('ArrowDown');
+  await shot('commands');
+  await box.press('Enter');
+  check((await box.inputValue()) === '/review ', 'and one is taken with the keyboard');
+  check(await main.getByRole('button', { name: 'Stop' }).isVisible(), 'it can still be stopped');
+  await box.fill('/review the rest');
+  await box.press('Enter');
+  check(await seen(page, 'Sent after this answer'), 'what is written meanwhile waits');
+  await shot('waits');
+  await main.getByRole('button', { name: 'Edit', exact: true }).last().click();
+  for (let i = 0; i < 50 && !(await box.inputValue()); i++) await page.waitForTimeout(100);
+  check((await box.inputValue()) === '/review the rest', 'and can be taken back');
+  check(!(await main.getByText('Sent after this answer').count()), 'then it does not wait');
+  await box.press('Enter');
+  check(await seen(page, 'Sent after this answer'), 'or be sent again');
   const narrow = await open(360);
   check(await seen(narrow, 'pnpm test'), 'the question is there on a phone too');
   await shot('permission-360', narrow);
@@ -229,6 +257,8 @@ try {
   check(await seen(page, 'Done: it says “Good day” now.'), 'it goes on after the answer');
   check(JSON.stringify(got[1]) === '{"option":"no","note":"Not now"}', 'and knows what was said');
   check(await seen(page, 'Deny: Not now'), 'the answer stands where the question was');
+  check(await seen(page, 'And that too.'), 'then it is answered');
+  check(got[2] === '/review the rest', 'as it was written');
   for (let i = 0; i < 50; i++) {
     if ((await client.getChat(chat.id)).chat.status.state === 'done') break;
     await new Promise((r) => setTimeout(r, 100));
@@ -245,6 +275,18 @@ try {
     'the answer stands there once',
   );
   await shot('done');
+  const menu = async () => {
+    await main.getByRole('button', { name: 'Change the greeting' }).first().click();
+    await main.getByRole('menuitemcheckbox', { name: 'Show everything' }).click();
+  };
+  await menu();
+  check(await seen(page, 'something_internal'), 'everything shows for who wants it');
+  check(await seen(page, 'export const greeting = "Hi";'), 'opened');
+  await shot('everything');
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  check(await seen(page, 'something_internal'), 'also the next time');
+  await menu();
+  check(!(await main.getByText('something_internal').count()), 'until they do not');
   check(!errors.length, `no errors on the pages ${errors.join(' ')}`);
 } finally {
   go();

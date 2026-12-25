@@ -25,7 +25,7 @@ import {
   notFound,
   projectScope,
 } from '@ycs/storage';
-import { latestRun, ownChat, stopChat, wholeChat } from './chats';
+import { forgetNext, latestRun, ownChat, stopChat, wholeChat } from './chats';
 import { forgetFollowed } from './followed';
 import { isFounder, keepForFounder } from './files';
 import { dropLive } from './live';
@@ -50,6 +50,7 @@ export function deleteChat(ctx: Ctx, id: string, as: ActorRef): { ok: true } {
   return ctx.db.tx(() => {
     assertActor(ctx, as);
     const c = ownChat(ctx, id, as);
+    forgetNext(ctx, id);
     // In its own app it goes on, without us.
     if (!latestRun(ctx, c)?.followed) stopChat(ctx, id, { as });
     endQuestionsOf(ctx, id);

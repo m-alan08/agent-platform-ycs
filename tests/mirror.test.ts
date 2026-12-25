@@ -16,7 +16,12 @@ import {
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { AgentSetup, ChatPart, PartOf } from '../packages/protocol/src';
+import {
+  type AgentSetup,
+  type ChatPart,
+  MAX_CHAT_TEXT,
+  type PartOf,
+} from '../packages/protocol/src';
 import { YcsClient } from '../packages/client/src';
 import {
   ClaudeHeadlessExecutor,
@@ -252,6 +257,50 @@ describe('an answer of an AI’s own program', () => {
     ]);
     // A new session would need to know what was said.
     expect(executor.inputs[1]!.whole).toContain('First');
+  });
+
+  it('sends what was written meanwhile once it has ended, or was stopped', async () => {
+    let go = () => {};
+    const waits = async ({ book, signal }: OwnInput) => {
+      book.set({ id: 'a', kind: 'text', text: 'Yes.' });
+      await new Promise<void>((r) => {
+        go = r;
+        signal.addEventListener('abort', () => r());
+      });
+    };
+    const executor = new Scripted([waits, waits, () => {}]);
+    const x = await setup(executor);
+    const { chat } = await x.start('First', { mode: 'all' });
+    expect(chat.modes).toEqual({ [x.claude.id]: 'all' });
+    await x.until(async () => executor.inputs.length === 1);
+    const later = (text: string, more: object = {}) =>
+      x.client.sendToChat(chat.id, { as: x.adam, text, wait: true, ...more });
+    await expect(x.say(chat.id, 'Now')).rejects.toMatchObject({ status: 409 });
+    await later('One');
+    expect(await x.client.takeNext(chat.id, x.adam)).toEqual({ text: 'One', files: [] });
+    await expect(x.client.takeNext(chat.id, x.adam)).rejects.toMatchObject({ status: 409 });
+    const maya = { kind: 'human' as const, id: x.maya.developerId };
+    await expect(later('Mine', { as: maya })).rejects.toMatchObject({ status: 403 });
+    const file = await x.client.uploadFile(x.adam, 'plan.txt', Buffer.from('the plan'));
+    await later('Two', { fileIds: [file.id] });
+    const both = await later('Three');
+    expect(both.next).toMatchObject({ text: 'Two\n\nThree', files: [{ name: 'plan.txt' }] });
+    await expect(later('x'.repeat(MAX_CHAT_TEXT))).rejects.toMatchObject({ status: 400 });
+    expect(executor.inputs).toHaveLength(1);
+    go();
+    await x.until(async () => executor.inputs.length === 2);
+    const said = await x.client.getChat(chat.id);
+    expect(said.next).toBeUndefined();
+    expect(said.entries.filter((e) => e.type === 'message').at(-1)).toMatchObject({
+      text: 'Two\n\nThree',
+      files: [{ name: 'plan.txt' }],
+    });
+    await later('Four');
+    await x.client.stopChat(chat.id, { as: x.adam });
+    await x.until(async () => executor.inputs.length === 3);
+    expect(executor.inputs[2]!.prompt).toContain('Four');
+    const done = await x.over(chat.id);
+    expect(done.entries.filter((e) => e.type === 'message')).toHaveLength(3);
   });
 
   it('keeps credentials to itself, also when they come in pieces', async () => {

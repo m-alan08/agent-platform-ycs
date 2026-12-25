@@ -164,6 +164,8 @@ import {
   continueChat,
   passOver,
   takeWaiting,
+  sendNext,
+  takeNext,
   tellWaiting,
   addMadeFile,
   filesForRun,
@@ -561,6 +563,8 @@ export function createApp(opts: AppOptions) {
       if (r) afterUsage(r);
     });
     step('sign-in', () => passOver(ctx, now()));
+    // (1.19.0) What its person wrote meanwhile.
+    step('next message', () => requestScope.exit(() => sendNext(ctx, run.chatId)));
     return false;
   };
   route('GET', '/overview', ({ query }) =>
@@ -852,6 +856,9 @@ export function createApp(opts: AppOptions) {
     ({ params, body }) => (runsAllowed(), sendToChat(ctx, params.chatId!, body)),
     201,
   );
+  route('DELETE', '/chats/:chatId/next', ({ params, query }) =>
+    takeNext(ctx, params.chatId!, human(query.as)),
+  );
   route('GET', '/chats/:chatId/parts', ({ params, query }) =>
     getParts(ctx, params.chatId!, query.version),
   );
@@ -870,7 +877,12 @@ export function createApp(opts: AppOptions) {
   );
   route('POST', '/chats/:chatId/seen', ({ params, body }) => seenChat(ctx, params.chatId!, body));
   route('POST', '/chats/:chatId/push', ({ params, body }) => pushAgain(ctx, params.chatId!, body));
-  route('POST', '/chats/:chatId/stop', ({ params, body }) => stopChat(ctx, params.chatId!, body));
+  route('POST', '/chats/:chatId/stop', ({ params, body }) => {
+    const stopped = stopChat(ctx, params.chatId!, body);
+    if (!stopped.next) return stopped;
+    if (runsOn) optionally('next message', () => sendNext(ctx, params.chatId));
+    return getChat(ctx, params.chatId!);
+  });
   // --- questions between AIs
   route('GET', '/questions', ({ query }) => listQuestions(ctx, query.as));
   route(

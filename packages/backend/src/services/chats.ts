@@ -37,6 +37,9 @@ import {
   newId,
   redactSecrets,
   sameActor,
+  MAX_CHAT_TEXT,
+  MAX_FILES_PER_MESSAGE,
+  type NextMessage,
 } from '@ycs/protocol';
 import { assertNoSecrets, notifyActor } from '@ycs/messaging';
 import { CANCEL_REQUESTED } from './autonomy';
@@ -68,13 +71,14 @@ import {
   has,
   lacks,
   projectFiles,
+  filesNamed,
   unsentFiles,
   isFounder,
 } from './files';
 import { guideOf } from './guides';
 import { liveOf, peopleOnly } from './live';
 import { presence } from './presence';
-import { asksNow, hasParts, setupOf } from './parts';
+import { asksNow, assertMode, hasParts, setupOf } from './parts';
 import { memoryFor, rememberedIn } from './person-memory';
 import {
   chooseModel,
@@ -692,11 +696,13 @@ export function getChat(ctx: Ctx, id: string, at?: string): ChatDetail {
     if (e.type === 'answer' && remembered.has(e.id)) e.remembered = remembered.get(e.id)!;
   const branch = branchOfVersion(ctx, version.runs);
   const session = sessionFor(c, version.runs);
+  const next = waitingIn(ctx, c);
   return {
     chat: listItem(ctx, c, version.runs.at(-1)),
     entries,
     ...(branch ? { branch } : {}),
     ...(session ? { session } : {}),
+    ...(next ? { next } : {}),
   };
 }
 
@@ -1476,7 +1482,12 @@ export function startChat(ctx: Ctx, input: unknown): ChatDetail {
       notifyAssignee: false,
       via: 'chat',
     });
-    const c = withChoice(ctx, { ...draft, taskId: task.id }, req);
+    if (req.mode) assertMode(ctx, ai.id, req.mode);
+    const c = withChoice(
+      ctx,
+      { ...draft, taskId: task.id, ...(req.mode ? { modes: { [ai.id]: req.mode } } : {}) },
+      req,
+    );
     saveChat(ctx, c);
     requestAnswer(
       ctx,
@@ -1496,45 +1507,114 @@ export function ownChat(ctx: Ctx, id: string, as: { kind: string; id: string }):
   return c;
 }
 
+type Said = ReturnType<typeof SendToChatRequest.parse>;
+
+/** One that was stopped ends at its worker's next sign of life; it need not be waited for. */
+const isUnderWay = (ctx: Ctx, r: Run) =>
+  !r.cancelRequested &&
+  !isLapsed(ctx, r) &&
+  ['queued', 'running', 'awaiting_approval'].includes(r.status);
+
 export function sendToChat(ctx: Ctx, id: string, input: unknown): ChatDetail {
   const req = SendToChatRequest.parse(input);
   return ctx.db.tx(() => {
     assertActor(ctx, req.as);
-    const own = ownChat(ctx, id, req.as);
-    const c = req.once ? own : withChoice(ctx, own, req);
+    const c = ownChat(ctx, id, req.as);
     assertNoSecrets({ message: req.text });
-    const files = unsentFiles(ctx, req.as.id, req.fileIds);
-    const message = placeOf(messagesOf(ctx, c), req);
-    if (req.editOf && !req.text && !filesByMessage(ctx, c.id, []).has(message.filesOf!))
-      throw invalid('Write something.');
     const last = latestRun(ctx, c);
-    // One that was stopped ends at its worker's next sign of life; it need not be waited for.
-    if (
-      last &&
-      !last.cancelRequested &&
-      !isLapsed(ctx, last) &&
-      ['queued', 'running', 'awaiting_approval'].includes(last.status)
-    )
-      throw new AppError(
-        'conflict',
-        last.followed
-          ? 'It is still answering in its own app.'
-          : 'Wait for the answer, or stop it first.',
-        409,
+    const busy = !!last && isUnderWay(ctx, last);
+    if (busy && last.followed)
+      throw new AppError('conflict', 'It is still answering in its own app.', 409);
+    if (busy && !req.wait)
+      throw new AppError('conflict', 'Wait for the answer, or stop it first.', 409);
+    // What waited goes along with what is written now.
+    const next = req.editOf || req.retryOf || req.once ? null : nextOf(ctx, id);
+    const said = next ? { ...req, ...together(next, req) } : req;
+    if (said.text.length > MAX_CHAT_TEXT || (said.fileIds?.length ?? 0) > MAX_FILES_PER_MESSAGE)
+      throw invalid('That is too much for one message, with what waits already.');
+    if (busy) {
+      const { text, fileIds = [], agentId } = said;
+      unsentFiles(ctx, req.as.id, fileIds);
+      withChoice(ctx, c, req);
+      ctx.db.run(
+        'INSERT OR REPLACE INTO chat_next (chat_id, doc) VALUES (?, ?)',
+        id,
+        JSON.stringify({ text, fileIds, ...(agentId ? { agentId } : {}) } satisfies Next),
       );
-    // Waiting for a limit or a sign-in, or its computer went away: the new message replaces it.
-    if (last && (last.status === 'paused' || isLapsed(ctx, last)))
-      cancelRun(ctx, last.id, { as: req.as, note: 'new message' });
-    const ai = chooseAi(ctx, c, req.agentId, usualAi(ctx, c), !!files.length || hasFiles(ctx, c));
-    handTo(ctx, getTaskRecord(ctx, c.taskId), ai.id, req.as);
-    requestAnswer(
-      ctx,
-      c,
-      ai.id,
-      ASKED + addMessage(ctx, c, { ...message, ...(req.once ? { once: true } : {}) }, files),
-    );
-    return getChat(ctx, c.id);
+      ctx.emit('task.updated', c.projectId, c.taskId);
+    } else say(ctx, c, said);
+    return getChat(ctx, id);
   });
+}
+
+function say(ctx: Ctx, own: Chat, req: Said): void {
+  const c = req.once ? own : withChoice(ctx, own, req);
+  const files = unsentFiles(ctx, c.ownerId, req.fileIds);
+  const message = placeOf(messagesOf(ctx, c), req);
+  if (req.editOf && !req.text && !filesByMessage(ctx, c.id, []).has(message.filesOf!))
+    throw invalid('Write something.');
+  const last = latestRun(ctx, c);
+  // Waiting for a limit or a sign-in, or its computer went away: the new message replaces it.
+  if (last && (last.status === 'paused' || isLapsed(ctx, last)))
+    cancelRun(ctx, last.id, { as: req.as, note: 'new message' });
+  const ai = chooseAi(ctx, c, req.agentId, usualAi(ctx, c), !!files.length || hasFiles(ctx, c));
+  handTo(ctx, getTaskRecord(ctx, c.taskId), ai.id, req.as);
+  requestAnswer(
+    ctx,
+    c,
+    ai.id,
+    ASKED + addMessage(ctx, c, { ...message, ...(req.once ? { once: true } : {}) }, files),
+  );
+  if (!req.editOf && !req.retryOf && !req.once) forgetNext(ctx, c.id);
+}
+
+// --- what is written during an answer (1.19.0)
+
+interface Next {
+  text: string;
+  fileIds: string[];
+  agentId?: string;
+}
+const nextOf = (ctx: Ctx, chatId: string) =>
+  doc<Next>(ctx.db.get('SELECT doc FROM chat_next WHERE chat_id = ?', chatId));
+
+export const forgetNext = (ctx: Ctx, chatId: string) =>
+  void ctx.db.run('DELETE FROM chat_next WHERE chat_id = ?', chatId);
+
+const together = (next: Next, req: { text: string; fileIds?: string[] | undefined }) => ({
+  text: [next.text, req.text].filter(Boolean).join('\n\n'),
+  fileIds: [...next.fileIds, ...(req.fileIds ?? [])],
+});
+
+/** For its owner alone: it is not said yet. */
+function waitingIn(ctx: Ctx, c: Chat): NextMessage | undefined {
+  if (!asItsOwner(c)) return undefined;
+  const next = nextOf(ctx, c.id);
+  return next && { text: next.text, files: filesNamed(ctx, next.fileIds) };
+}
+
+/** Back into the box. */
+export function takeNext(ctx: Ctx, id: string, as: ActorRef): NextMessage {
+  return ctx.db.tx(() => {
+    assertActor(ctx, as);
+    const c = ownChat(ctx, id, as);
+    const next = nextOf(ctx, id);
+    if (!next) throw new AppError('conflict', 'It was sent already.', 409);
+    forgetNext(ctx, id);
+    ctx.emit('task.updated', c.projectId, c.taskId);
+    return { text: next.text, files: filesNamed(ctx, next.fileIds) };
+  });
+}
+
+/** The answer has ended: what its person wrote meanwhile is sent now. */
+export function sendNext(ctx: Ctx, chatId: string | undefined): void {
+  const next = chatId && nextOf(ctx, chatId);
+  if (!next) return;
+  const c = chatRecord(ctx, chatId);
+  const last = latestRun(ctx, c);
+  // It goes on with another AI, or waits for a limit or a sign-in.
+  if (last && (isUnderWay(ctx, last) || last.status === 'paused')) return;
+  say(ctx, c, { as: { kind: 'human', id: c.ownerId }, ...next });
 }
 
 /** Who answered last, leaving out those who were asked for one answer only. */
