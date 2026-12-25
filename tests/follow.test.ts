@@ -810,13 +810,16 @@ describe('a chat of its own app that goes on here', () => {
       own: {
         setup: () => Promise.resolve({ own: true, modes: [], commands: [] }),
         close: () => Promise.resolve(),
-        answer: (i: OwnInput) => {
+        answer: async (i: OwnInput) => {
           inputs.push(i);
           const session = i.beside || !i.session ? `new-${inputs.length}` : i.session;
-          i.onSession(session);
+          // Like the real ones, which tell only of another one.
+          if (session !== i.session) i.onSession(session);
           i.book.set({ id: 'a', kind: 'text', text: `Here ${inputs.length}.` });
           written(i);
-          return Promise.resolve({ provider: 'scripted', session });
+          // So long that whoever follows its app would see it.
+          await wait(400);
+          return { provider: 'scripted', session };
         },
       },
     });

@@ -781,6 +781,8 @@ async function processRun(
     const res = await apart((known) =>
       guarded((signal) => {
         if (checkpoint.own && checkpoint.providerSessionId) known(checkpoint.providerSessionId);
+        // The program tells only of another one. In a copy, that one is still its person's.
+        else if (run.own!.session && !theirs.beside) known(run.own!.session);
         const a = ownAnswer({
           client: o.client,
           program: o.executor.own!,

@@ -34,7 +34,9 @@ interface Memory {
 export class GeminiChats implements AppReader {
   readonly app = 'gemini' as const;
   private chats = new Map<string, Known>();
-  private unnamed = new Map<string, number>();
+  private asides = new Map<string, number>();
+  private nameless = 0;
+  unnamed = () => this.nameless;
   private memory = new Map<string, Memory>();
   private since = 0;
   private changed: (() => void) | undefined;
@@ -155,13 +157,14 @@ export class GeminiChats implements AppReader {
     }
     // Some it does not name, such as one without a message: those are asked for when they have grown.
     const unknown = found.filter(
-      (f) => !this.chats.has(f.id) && this.unnamed.get(f.id) !== f.s.size,
+      (f) => !this.chats.has(f.id) && this.asides.get(f.id) !== f.s.size,
     );
     for (let n = 0; n < unknown.length; n += AT_ONCE) {
       const some = unknown.slice(n, n + AT_ONCE);
       await this.names(some.map((f) => f.id));
-      for (const f of some) this.unnamed.set(f.id, f.s.size);
+      for (const f of some) this.asides.set(f.id, f.s.size);
     }
+    this.nameless = found.filter((f) => !this.chats.has(f.id)).length;
     let wait = Infinity;
     for (const { id, s } of found) {
       const k = this.chats.get(id);
