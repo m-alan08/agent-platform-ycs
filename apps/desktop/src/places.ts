@@ -26,6 +26,8 @@ export const AT_WORK = '@at-work';
 export const IDLE = '@idle';
 /** What it prints when it has been there for a while: starting it worked. */
 export const UP = '@up';
+/** What it prints, with an `OwnQuestion`, when its person has something to agree to. */
+export const ASKS = '@asks ';
 /** A worker's exit when starting it again is of no use: its key was ended. */
 export const KEY_ENDED = 3;
 

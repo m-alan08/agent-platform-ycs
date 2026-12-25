@@ -26,23 +26,30 @@ function load(): Agreed {
   }
 }
 
+function save(all: Agreed): void {
+  const file = agreedFile();
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  const next = `${file}.${process.pid}`;
+  writeFileSync(next, `${JSON.stringify(all, null, 2)}\n`, { mode: 0o600 });
+  renameSync(next, file);
+}
+
 /** Undefined: they were not asked. */
 export const agreedTo = (ai: ConsentExecutor, what: OwnRight): boolean | undefined =>
   load()[ai]?.[what];
 
 export function recordAgreed(ai: ConsentExecutor, what: OwnRight, yes: boolean): void {
   const all = load();
-  const file = agreedFile();
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  const next = `${file}.${process.pid}`;
-  writeFileSync(
-    next,
-    `${JSON.stringify({ ...all, [ai]: { ...all[ai], [what]: yes } }, null, 2)}\n`,
-    {
-      mode: 0o600,
-    },
-  );
-  renameSync(next, file);
+  save({ ...all, [ai]: { ...all[ai], [what]: yes } });
+}
+
+/** So that they are asked again. */
+export function forgetRight(ai: ConsentExecutor, what: OwnRight): void {
+  const all = load();
+  const mine = { ...all[ai] };
+  if (!(what in mine)) return;
+  delete mine[what];
+  save({ ...all, [ai]: mine });
 }
 
 /** Together with the consent for its account. */
@@ -50,7 +57,7 @@ export function forgetAgreed(ai: ConsentExecutor): void {
   const all = load();
   if (!all[ai]) return;
   delete all[ai];
-  writeFileSync(agreedFile(), `${JSON.stringify(all, null, 2)}\n`, { mode: 0o600 });
+  save(all);
 }
 
 /** Something to agree to that came up while it worked. */
@@ -61,13 +68,18 @@ export interface OwnQuestion {
   files?: string[];
 }
 
-/** Waits until it is decided. False when nobody does. */
+/** So long an answer waits for a decision that only this computer can take. */
+const DECIDE_MS = 120_000;
+
+/** Waits until it is decided. False when nobody does: then the answer goes on without it. */
 export async function untilAgreed(
   ai: ConsentExecutor,
   right: OwnRight,
   signal: AbortSignal,
+  ms = DECIDE_MS,
 ): Promise<boolean> {
-  while (!signal.aborted) {
+  const until = Date.now() + ms;
+  while (!signal.aborted && Date.now() < until) {
     const yes = agreedTo(ai, right);
     if (yes !== undefined) return yes;
     await new Promise((r) => setTimeout(r, 300));

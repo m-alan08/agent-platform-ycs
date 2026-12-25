@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AppAis, OwnAiKey } from '@ycs/protocol';
 import { wayOf } from '@ycs/client/connect';
+import { agreedTo } from '@ycs/client/runtime';
 import { Ais, type AisOptions } from '../src/ais';
 import { mayAsk, serverOf } from '../src/bridge';
 import { AiFiles, computerId } from '../src/places';
@@ -227,6 +228,31 @@ describe('the AIs of this computer', () => {
     third.a.start();
     expect((await third.a.list()).claude).toEqual({ state: 'off' });
     expect(third.log).toEqual([]);
+  });
+
+  it('asks about their own setup once, keeps the answer, and asks anew after a disconnect', async () => {
+    const asks = (q: object) => `console.log('@asks ' + ${JSON.stringify(JSON.stringify(q))});`;
+    const trust = { right: 'trust:p/shop:1', repository: 'acme/shop\nyes', files: ['.mcp.json'] };
+    const asked: string[] = [];
+    const { a } = setUp(asks({ right: 'setup' }).repeat(2) + asks(trust) + STAYS, {
+      ask: (q) => {
+        asked.push(`${q.title} ${q.text}`);
+        return Promise.resolve(!q.title.startsWith('Trust'));
+      },
+    });
+    await a.connect('claude', false);
+    await until(() => agreedTo('claude', 'trust:p/shop:1') !== undefined);
+    expect(agreedTo('claude', 'setup')).toBe(true);
+    expect(agreedTo('claude', 'trust:p/shop:1')).toBe(false);
+    expect(asked.map((q) => q.split('?')[0])).toEqual([
+      'May Claude answer here',
+      'Use your own Claude setup here',
+      'Trust acme/shop',
+    ]);
+    expect(asked[2]).toContain('.mcp.json');
+    expect(asked[2]).not.toContain('\n');
+    await a.disconnect('claude');
+    expect(agreedTo('claude', 'setup')).toBeUndefined();
   });
 
   it('is the same computer each time', () => {

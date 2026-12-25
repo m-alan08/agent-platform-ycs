@@ -40,6 +40,7 @@ import {
 } from './node';
 import type { LocalSession, UserCredentials } from './session';
 import type { ConsentExecutor } from './runtime/consent';
+import type { OwnQuestion, OwnRight } from './runtime/own/agreed';
 import { optionProblem, parseTestOutput, printable } from './cli-parse';
 
 const HELP = `ycs — YCS platform CLI
@@ -134,6 +135,8 @@ Managed runs (a worker executes a task with a provider on its owner's machine; d
   ycs objective show <id>  |  ycs objective list  |  ycs objective cancel <id> [--note <reason>]
   ycs runtime consent --executor claude|codex|gemini|grok [--revoke]   You (a person, at a terminal) allow managed
                                         runs with your own provider login on this machine
+  ycs runtime own --executor claude|codex|gemini|grok [--revoke]   Its answers in your chats use your own
+                                        settings, skills and connectors, and ask you there
   ycs runtime status
   ycs repo allow <name> <path> [--base main] [--test unit="npm test"]   You (at a terminal) allow
                                         implement/review runs on a local repository
@@ -654,6 +657,24 @@ async function askConsent(e: ConsentExecutor): Promise<boolean> {
     `Consent recorded for ${e} (${consentFile()}). Revoke: ycs runtime consent --executor ${e} --revoke`,
   );
   return true;
+}
+
+/** The same for their own setup, which can do more than an answer that is locked in. */
+async function askOwn(e: ConsentExecutor, what: OwnRight): Promise<boolean> {
+  if (!process.stdin.isTTY || !process.stdout.isTTY)
+    fail('this must be agreed to by a person at an interactive terminal');
+  console.log(
+    what === 'setup'
+      ? `${e} answers in your chats with your own settings, skills and connectors, and asks you in the\nchat before it changes or runs something. It is not locked in. Your team can read its answers.`
+      : what === 'unasked'
+        ? `In such a mode ${e} changes files and runs commands on this computer without asking you first.`
+        : `What this repository brings can run programs on this computer: ${what}`,
+  );
+  const { createInterface } = await import('node:readline/promises');
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const answer = await rl.question('Type "yes" to allow it: ');
+  rl.close();
+  return answer.trim().toLowerCase() === 'yes';
 }
 
 /** `ycs start`. See start.ts. */
@@ -2372,15 +2393,24 @@ async function main() {
           );
         return;
       }
-      if (sub !== 'consent')
+      if (sub !== 'consent' && sub !== 'own')
         fail(
-          `usage: ycs runtime consent --executor ${CONSENT_EXECUTORS.join('|')} [--revoke] | ycs runtime status`,
+          `usage: ycs runtime consent --executor ${CONSENT_EXECUTORS.join('|')} [--revoke] | ycs runtime own --executor … [--allow <what>] [--revoke] | ycs runtime status`,
         );
       const e =
         CONSENT_EXECUTORS.find((x) => x === str('executor')) ??
         fail(`--executor ${CONSENT_EXECUTORS.join('|')} is required`);
+      if (sub === 'own') {
+        const R = await import('./runtime');
+        const what = (str('allow') ?? 'setup') as OwnRight;
+        if (o.revoke) R.recordAgreed(e, what, false);
+        else if (await askOwn(e, what)) R.recordAgreed(e, what, true);
+        else fail('not recorded');
+        return console.log(`${e}, ${what}: ${o.revoke ? 'no' : 'yes'} (${R.agreedFile()}).`);
+      }
       if (o.revoke) {
         revokeConsent(e);
+        (await import('./runtime')).forgetAgreed(e);
         return console.log(`Consent for ${e} managed runs revoked on this machine.`);
       }
       if (!(await askConsent(e))) fail('not recorded');
@@ -2406,6 +2436,7 @@ async function main() {
           );
       }
       const {
+        agreedTo,
         AcpExecutor,
         ClaudeHeadlessExecutor,
         CodexExecExecutor,
@@ -2464,6 +2495,19 @@ async function main() {
         ...(o.once ? { maxRuns: 1, exitWhenIdle: true } : {}),
         // Scripted batches and tests: stop once nothing is claimable.
         ...(process.env.YCS_WORKER_EXIT_WHEN_IDLE === '1' ? { exitWhenIdle: true } : {}),
+        ...(real
+          ? {
+              own: {
+                agreed: (right: OwnRight) => agreedTo(real, right),
+                ask: (q: OwnQuestion) => {
+                  console.error(
+                    `To allow it: ycs runtime own --executor ${real} --allow ${q.right}`,
+                  );
+                  return Promise.resolve(false);
+                },
+              },
+            }
+          : {}),
         signal: ac.signal,
         log: (l) => (o.json ? console.error : console.log)(`${new Date().toISOString()} ${l}`),
       });

@@ -1,8 +1,9 @@
 'use client';
 
-import type { ChatLive, StreamEvent } from '@ycs/protocol';
+import type { ChatLive, ChatParts, ChatPartsEvent, StreamEvent } from '@ycs/protocol';
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { api } from './api';
+import { applyParts } from './parts';
 import { LIVE_EVENTS, coalesce, createGate, pace } from './updates';
 
 export type Connection = 'connecting' | 'live' | 'disconnected';
@@ -24,6 +25,7 @@ const LiveContext = createContext<LiveState>({
 });
 
 const liveTexts = new Set<(chatId: string) => void>();
+const liveParts = new Set<(chatId: string, e: ChatPartsEvent) => void>();
 
 export function LiveProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<LiveState>({
@@ -86,6 +88,11 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       es.addEventListener('chat.live', ((raw: MessageEvent<string>) => {
         const id = (JSON.parse(raw.data) as StreamEvent).entityId;
         if (id) for (const read of liveTexts) read(id);
+      }) as EventListener);
+      es.addEventListener('chat.parts', ((raw: MessageEvent<string>) => {
+        const e = JSON.parse(raw.data) as StreamEvent;
+        if (e.entityId && e.data)
+          for (const hear of liveParts) hear(e.entityId, e.data as ChatPartsEvent);
       }) as EventListener);
       for (const t of LIVE_EVENTS) es.addEventListener(t, onEvent as EventListener);
     };
@@ -238,4 +245,81 @@ export function useLiveAnswer(chatId: string, on: boolean): (ChatLive & { read: 
   // Also after a lost connection, and when another run took over.
   useEffect(() => readRef.current(), [version, on]);
   return answer;
+}
+
+/**
+ * What the answers of a chat did, part by part. Read once, and then each change comes by itself; read
+ * anew when one was missed.
+ */
+export function useParts(
+  chatId: string,
+  on: boolean,
+  version: string | undefined,
+  deleted: boolean,
+): ChatParts['runs'] {
+  const { connection } = useLive();
+  const [runs, setRuns] = useState<ChatParts['runs']>({});
+  const readRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    if (!on) return;
+    let gone = false;
+    let busy = false;
+    let again = false;
+    let have: ChatParts | null = null;
+    /** What came while it was read. */
+    let missed: ChatPartsEvent[] = [];
+    let frame = 0;
+    // A screen shows no more than one state in each of its own moments.
+    const show = () => {
+      frame ||= requestAnimationFrame(() => {
+        frame = 0;
+        if (have && !gone) setRuns(have.runs);
+      });
+    };
+    const read = () => {
+      again = busy;
+      if (busy) return;
+      busy = true;
+      missed = [];
+      (deleted ? api.deletedChatParts(chatId) : api.chatParts(chatId, version))
+        .then(
+          (all) => {
+            if (gone) return;
+            let next: ChatParts | null = all;
+            for (const e of missed) next = next && applyParts(next, e);
+            again ||= !next;
+            have = next ?? all;
+            setRuns(have.runs);
+          },
+          () => {}, // an older server, or a lost connection: the answers themselves are there
+        )
+        .finally(() => {
+          busy = false;
+          if (again && !gone) read();
+        });
+    };
+    const hear = (id: string, e: ChatPartsEvent) => {
+      if (id !== chatId) return;
+      if (busy) return void missed.push(e);
+      const next = have && applyParts(have, e);
+      if (!next) return read();
+      have = next;
+      show();
+    };
+    readRef.current = read;
+    read();
+    liveParts.add(hear);
+    return () => {
+      gone = true;
+      liveParts.delete(hear);
+      cancelAnimationFrame(frame);
+      readRef.current = () => {};
+      setRuns({});
+    };
+  }, [chatId, on, version, deleted]);
+  // After a lost connection.
+  useEffect(() => {
+    if (connection === 'live') readRef.current();
+  }, [connection]);
+  return runs;
 }
