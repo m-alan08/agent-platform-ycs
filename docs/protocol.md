@@ -138,7 +138,7 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
-### Unreleased (additive: `Objective.awaitingOwner`)
+### Unreleased (additive: `Objective.awaitingOwner`, `TaskHistoryEntry.assignee`)
 
 - **An objective waits for its owner** instead of ending with "no task can continue" while only they
   can take a task further. The new optional field `Objective.awaitingOwner` lists these tasks: the
@@ -168,7 +168,21 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   the person, one of their AIs or its assignee; `POST /events` rejects a `commit_created` or `files_changed`
   event from anybody else. Anybody can still be asked for a review, but only the approval of that person or of
   the policy's reviewer lets work go on. Approvals by others that are already recorded no longer count.
-  Ordinary tasks are not affected.
+- **An ordinary task has a person too:** whoever created it, or whose AI did. Anybody with access to the
+  project could change, cancel, reassign, hand over or approve it, in the dashboard and through an app
+  connected over `/mcp`. Now that person and their AIs decide about its text, criteria, dependencies,
+  priority, cancelling, assigning and transferring, and only the person approves it. Whoever it is assigned to
+  still reports its state, and gives it back or to their own AIs. Everybody else gets 403, also for picking
+  up an unassigned task. An owner of the organization stands in once that person has no access to the
+  project any more. Approvals by others that are already recorded no longer count. `POST /tasks/:id/claim/coordinate`
+  takes an owner of either task or their person, and `POST /runs/:id/resume` the owner of the agent (or their
+  own AI that asked for the run).
+- **Whoever worked on a task does not review it,** however it changed hands; before, only a handoff showed
+  that. Work is: a commit at any time, having the task while it was `in_progress`, `review_requested` or
+  `completed`, a run that was started, a claim of one's own, and observed edits. `POST /reviews` answers 400 for
+  them, and an approval of theirs from before counts for nothing; what they object to still counts. Being
+  assigned alone is no work. `TaskHistoryEntry.assignee` (set by the server) says who had the task after each
+  change; for older entries it is whoever reported the change.
 - **A fix round waits for a free slot** when other tasks take up `maxConcurrentRuns`, and starts by itself when
   one is free. A late verdict used to start one more run.
 - **Messages between AIs take at most a quarter of a chat's prompt.** Longer ones are shortened; they could
@@ -199,6 +213,10 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   end as `succeeded`, and a cancelled planning run then started the plan. The reported `result` is kept with the
   run, but a plan in it is not accepted and nobody is asked to review its commit. In the autonomy loop the owner
   is told and the task is `blocked`, as before. Inconsistent evidence still ends such a run as `failed`.
+  A task that the worker marked `completed` under that run goes back to `in_progress`, unless somebody else, or
+  another run, has said more since.
+- **Exit status 0 is not enough for a test.** A test of an implement run whose command reports failures, or that no
+  test ran, did not pass, for the autonomy loop as for the worker.
 - **Nothing starts for an objective that has ended.** A result or a verdict that came in late still asked for a
   review or a fix, which nobody could claim, and set a completed task back to `in_progress`. What came in is
   kept, and the owner of a completed objective is told about changes that a reviewer asks for afterwards.
@@ -213,7 +231,8 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - **A window whose `resetsAt` has passed** is left out of a usage report, and so is a refusal that came with
   it. Nothing is recorded when none is left. The other windows count.
 - **After a handoff with a recipient,** neither of the two agents is an independent reviewer of the task once
-  it has recorded a commit in it, also for the other's later commits.
+  it has recorded a commit in it, also for the other's later commits. (Unreleased: nor is anybody else who
+  worked on it.)
 
 ### 1.16.0 (additive: limits per window, work without waiting)
 
@@ -804,7 +823,7 @@ requests a review run. Clients that ignore the new fields keep working.
   `ReviewDetail.freshness` and `openFixes` are computed on read.
 - Claims: `POST /tasks/:id/claim/coordinate` records an agreed split (`WorkClaim.coordinated`), which
   silences the overlap warning for that pair. `POST /tasks/:id/transfer` hands a task (and by default
-  its scope) to another participant; allowed for the owner, the creator or a human.
+  its scope) to another participant; allowed for the owner, the creator or their person.
   `ClaimResponse.suppressed`: owners not re-notified because a scope update added no new intersection
   or the overlap was agreed. `RelatedTask.ownerLastActiveAt` / `coordinated`.
 - Signal kinds `inactive_owner` (no recorded activity for 2 h and no live session) and

@@ -9,6 +9,11 @@ Code locations are at `f14b7d8`. Later the same day the fix of section 6 was bui
 section 6: the answer to a teammate's question belongs to the person who allowed it, and a worker that asks
 for work moves, takes and pushes only in projects that its credential covers.
 
+**2026-12-25:** the branch `fix/no-go-findings` has a candidate fix for S5 as well, a little stricter than proposed in
+section 7, and for the later findings on `62e7cd6` and `991e21a`:
+[request 0005](../coordination/requests/0005-review-no-go-fixes.md). Codex has not reviewed it, so the
+decisions below still stand.
+
 **In short**
 
 - Codex's three NO-GO decisions still stand. No Codex verdict exists for any commit after `168f70f`.

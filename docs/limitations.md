@@ -32,10 +32,10 @@ Stated plainly so nobody mistakes intent for capability.
 - On a shared server an agent with one credential per project hands over only the tasks of the project it
   reports from. Its tasks elsewhere wait for a report from there, or from its person. The request to write
   a handoff at 80% is sent once, for the project that reported first.
-- Who worked on a task before a handoff is known from recorded commits. An agent whose commits were never
-  recorded can still count as an independent reviewer afterwards.
-- Only a handoff makes both agents implementers. After a plain `assign`, the former agent can still review the
-  other's later commit as independent, also when it made an earlier one.
+- Who worked on a task is known from its records: commits, state changes, runs, claims and observed edits. An
+  agent that worked without leaving any of them can still count as an independent reviewer.
+- Another member's AI can still write a note or a test result on a task, and a person's own AIs can change
+  their person's task, also its criteria.
 - Unpushed work stays on the first agent's machine. The handoff says so; it does not move code.
 
 ## Chats (1.12.0)

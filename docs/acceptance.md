@@ -12,21 +12,21 @@ otherwise about the commit that would run.
 
 `examples/acceptance/harness.ts` runs everything from **one command, in one process**:
 
-| Part           | What                                                                                                                                                                                                                                                                                   |
-| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Backend        | Isolated, authentication required, managed runs on, loopback only, a fresh database in the run's directory. Never the development backend or its data.                                                                                                                                 |
-| Repository     | A disposable copy of `examples/acceptance/fixture`: order pricing with a CLI and tests (`node --test`).                                                                                                                                                                                |
-| Objective      | Yours (`--objective <file.md>`; the first line is the title), or `examples/acceptance/objective.md`: discount codes. The natural plan is four dependent tasks: a parser, then pricing, then the CLI flag, then documentation.                                                          |
-| Owner          | One person's credential, kept in memory only.                                                                                                                                                                                                                                          |
-| Planner        | Claude (managed). It plans in a run with no repository.                                                                                                                                                                                                                                |
-| Implementer    | Claude (managed) worker.                                                                                                                                                                                                                                                               |
-| Reviewer       | Codex (managed) worker. It is independent of the planner and the implementer. Its commands can read the repository, not your home folder.                                                                                                                                              |
-| Authority      | Each agent has its own credential, which can never act as the owner. The owner's autonomy policy covers the `shop` repository only: `src/`, `test/` and `README.md`, test `unit`, Codex as reviewer. Package manifests and lockfiles are protected.                                    |
-| Limits         | 4 tasks, 2 in flight, 60 minutes, 2 fix rounds per task. They are fixed when the objective is created. The harness has [bounds of its own](#the-bounds) for the providers' programs.                                                                                                   |
-| Supervisor     | One worker loop per agent: one run at a time, restarted if it dies, stopped when the server revokes authority, all stopped on Ctrl-C.                                                                                                                                                  |
-| Reporting      | After every run: the messages the owner receives (plan accepted, progress, needs you, ready for approval, completed) and a usage line (runs by mode, attempts, provider time, minutes left).                                                                                           |
-| Hidden checks  | Before anybody is asked to approve: checks written beforehand (`examples/acceptance/checks`) and the repository's original tests run on the finished work, in a clone, in the test sandbox. The agents are not told of them. If one fails, the harness does not go on to the approval. |
-| Final approval | For each task, the harness shows the commit, checks that it is exactly the commit the approving review pinned, and records the owner's approval of that commit. Nothing is merged.                                                                                                     |
+| Part           | What                                                                                                                                                                                                                                                                                                                                                   |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Backend        | Isolated, authentication required, managed runs on, loopback only, a fresh database in the run's directory. Never the development backend or its data.                                                                                                                                                                                                 |
+| Repository     | A disposable copy of `examples/acceptance/fixture`: order pricing with a CLI and tests (`node --test`).                                                                                                                                                                                                                                                |
+| Objective      | Yours (`--objective <file.md>`; the first line is the title), or `examples/acceptance/objective.md`: discount codes. The natural plan is four dependent tasks: a parser, then pricing, then the CLI flag, then documentation.                                                                                                                          |
+| Owner          | One person's credential, kept in memory only.                                                                                                                                                                                                                                                                                                          |
+| Planner        | Claude (managed). It plans in a run with no repository.                                                                                                                                                                                                                                                                                                |
+| Implementer    | Claude (managed) worker.                                                                                                                                                                                                                                                                                                                               |
+| Reviewer       | Codex (managed) worker. It is independent of the planner and the implementer. Its commands can read the repository, not your home folder.                                                                                                                                                                                                              |
+| Authority      | Each agent has its own credential, which can never act as the owner. The owner's autonomy policy covers the `shop` repository only: `src/`, `test/` and `README.md`, test `unit`, Codex as reviewer. Package manifests and lockfiles are protected.                                                                                                    |
+| Limits         | 4 tasks, 2 in flight, 60 minutes, 2 fix rounds per task. They are fixed when the objective is created. The harness has [bounds of its own](#the-bounds) for the providers' programs.                                                                                                                                                                   |
+| Supervisor     | One worker loop per agent: one run at a time, restarted if it dies, stopped when the server revokes authority, all stopped on Ctrl-C.                                                                                                                                                                                                                  |
+| Reporting      | After every run: the messages the owner receives (plan accepted, progress, needs you, ready for approval, completed) and a usage line (runs by mode, attempts, provider time, minutes left).                                                                                                                                                           |
+| Hidden checks  | Before anybody is asked to approve: checks written beforehand (`examples/acceptance/checks`) and the repository's original tests run on the finished work, in a clone. They decide in a process of their own: the work runs in others, in the test sandbox. The agents are not told of them. If one fails, the harness does not go on to the approval. |
+| Final approval | For each task, the harness shows the commit, checks that it is exactly the commit the approving review pinned, and records the owner's approval of that commit. Nothing is merged.                                                                                                                                                                     |
 
 ## Rehearsal (scripted providers, no model called)
 
@@ -44,10 +44,11 @@ corepack pnpm acceptance:rehearse            # all scenarios; add -- --keep to k
 | `cancel`   | The owner cancels while a run is in flight. The run stops at its next heartbeat and no run stays open.                                                                                                                                                                                                                                                                                                           | PASS                |
 
 A rehearsal shows that the harness and YCS work, not that a model does. That the harness can also say
-no is tested. `tests/acceptance-stages.test.ts` gives the hidden checks 13 kinds of wrong work, the judge
-of the reviews 23 refusals that are not for the planted defect, and the check of independence 9 approvals
-that are none. `tests/acceptance-calls.test.ts` counts what really starts, and stops the harness in the
-middle in four ways.
+no is tested. `tests/acceptance-stages.test.ts` gives the hidden checks 13 kinds of wrong work and 4 that try
+to change the verdict, the judge of the reviews 23 refusals that are not for the planted defect, and the check of independence 9 approvals
+that are none. `tests/acceptance-calls.test.ts` counts what really starts, stops the harness in the
+middle in four ways, and rehearses wrong work that cheats its own tests and that the reviewer approves
+(`rehearse --scenario programs --defect`): the harness fails it.
 
 In every scenario, `main` stays untouched and all work stays on `ycs/run_*` branches.
 `tests/acceptance-permissions.test.ts` checks the boundaries on an authenticated server. An
@@ -107,7 +108,7 @@ YCS_ACCEPTANCE_LIVE=authorized-by-owner node --import tsx examples/acceptance/ha
 At the end of `one-task` and `whole`, the person approves each commit by typing its first 12
 characters. For an objective of your own, write it for the bundled `shop` repository (`src/`, `test/`,
 `README.md`) in one file and give `--objective <file.md>` in place of `--stage`. It has the limits of
-`whole` and no hidden checks.
+`whole` and no hidden checks, so it never counts as a pass: read the work yourself.
 
 Before each stage the owner looks at how much of both plans is used. YCS does not limit that for
 objectives. No paid API keys reach providers (`providerEnv`). Nothing is pushed or merged. The
@@ -126,6 +127,8 @@ They hold for the stage as a whole, whatever YCS or an executor does (`examples/
 - **Starts.** The harness does not start `claude` or `codex` but a guard in their place. It takes one of
   the stage's numbered places on disk before each start, and without a free one nothing starts. So every
   start counts: retries of YCS, second starts that an executor makes by itself, and the trial of the lock.
+- **No gaps.** Starts are taken in order. If one is missing from the record, or an answer comes without one,
+  nobody can say how many there were: nothing starts any more, and the stage fails.
 - **Nothing besides.** The worker's other questions to a provider (models, limits, pictures) are off. Each
   of them started its program too, uncounted, every few seconds.
 - **Time.** 10 minutes for one start, and the stage's own time for all. The time you take to approve does
@@ -161,16 +164,19 @@ A reviewer who sees the defect but gives no example fails the stage. That is on 
 
 - the objective reaches `ready_for_approval` with no human message in between;
 - every task head equals its reviewed commit;
-- the hidden checks and the repository's original tests pass on the finished work;
+- the test of each task's run is on record for its commit, ran in the sandbox, and shows passes and no failure;
+- the hidden checks and the repository's original tests ran on exactly the finished commits, and pass;
 - the person's approvals complete the objective;
 - `main` is unchanged;
 - the approved commit was made by a run of Claude, and the last verdict on it came from a run of Codex;
-- no provider call was refused by the cap, and no provider process is left.
+- no provider call was refused by the cap, the record of the calls is complete, and no provider process is left.
 
-The harness checks all of them and fails the run if one does not hold.
+The harness checks all of them and fails the run if one does not hold or was not looked at.
 
 ### Known limits
 
+- **A start is a program, not a request.** What Claude Code or Codex does inside one start (turns, its own retries
+  of a failed request) is bounded by time, and for Claude by its cost option, not by the number of starts.
 - **The checks are hidden, not secret.** They lie in this repository. Agents are not told where. Codex's
   commands cannot read them if the repository is in your home folder, and Claude's file tools stay in
   their own.
