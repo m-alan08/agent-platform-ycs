@@ -59,6 +59,7 @@ awaiting_approval ───────────► queued ──────
   | Provider result             | Run becomes                          | Attempt counted? | Notes                                         |
   | --------------------------- | ------------------------------------ | ---------------- | --------------------------------------------- |
   | success                     | `succeeded`                          | yes              | worker records result and side effects        |
+  | success, cancel requested   | `cancelled`                          | yes              | result kept with the run, nothing follows     |
   | `rate_limit`                | `queued`                             | no               | `runAt` = now + retry-after (default 5 min)   |
   | `usage_limit`               | `paused`                             | no               | resume when the plan resets; checkpoint kept  |
   | `auth`, `unavailable`       | `paused`                             | no               | needs the owner (log in, install)             |
