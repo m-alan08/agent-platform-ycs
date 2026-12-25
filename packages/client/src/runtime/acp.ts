@@ -189,15 +189,20 @@ export function parsePlain(text: string): RunOutput {
     ...(reply ? { reply } : {}),
   };
   // Each by itself: one that does not fit is left out, not all of them.
-  const fits = Object.entries(more).filter(([key, value]) => {
-    if (!['teamMessages', 'questions', 'remember', 'needsPicture', 'filesChanged'].includes(key))
-      return false;
+  const fit = (key: string, value: unknown) => {
     try {
       parseOutput({ ...base, [key]: structuredClone(value) });
       return true;
     } catch {
       return false;
     }
+  };
+  const fits = Object.entries(more).flatMap(([key, value]): Array<[string, unknown]> => {
+    if (!['teamMessages', 'questions', 'remember', 'needsPicture', 'filesChanged'].includes(key))
+      return [];
+    if (fit(key, value)) return [[key, value]];
+    const some = Array.isArray(value) ? value.filter((v) => fit(key, [v])) : [];
+    return some.length && fit(key, some) ? [[key, some]] : [];
   });
   return parseOutput({ ...base, ...Object.fromEntries(fits) });
 }

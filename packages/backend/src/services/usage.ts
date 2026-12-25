@@ -35,6 +35,7 @@ import {
   visibleDeveloperIds,
 } from '@ycs/storage';
 import { CONNECTION_RANK, getAgent, listSessions } from './agents';
+import { hasFiles, lacks } from './files';
 import { objectiveTaskOf } from './objectives';
 import { handoffBody, insertHandoff } from './reviews';
 import { presence } from './presence';
@@ -377,8 +378,11 @@ function findReceiver(
       from.id,
     ),
   );
+  const chat = ctx.db.get<{ id: string }>('SELECT id FROM chats WHERE task_id = ?', taskId);
+  const withFiles = !!chat && hasFiles(ctx, { id: chat.id, projectId });
   return candidates
     .flatMap((agent) => {
+      if (withFiles && lacks(ctx, agent.id, 'files')) return [];
       // Work of a real agent never goes to a test or demo one.
       if (agent.origin !== from.origin) return [];
       if (managed && !agent.capabilities.includes(MANAGED_RUNS)) return [];

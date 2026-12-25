@@ -55,7 +55,7 @@ import {
   whyNotAsk,
   workspaceOf,
 } from './question-store';
-import { cancelRun, createRun, workerReady } from './runs';
+import { cancelRun, createRun, isLapsed, workerReady } from './runs';
 import { assignTask, createTask, getTaskRecord, transition, updateTask } from './tasks';
 
 /** An answer that comes later than this waits for the person who asked for the work. */
@@ -448,20 +448,27 @@ function step(ctx: Ctx, q: Question): boolean {
   }
   if (run.status === 'cancelled') return (end(ctx, q, 'dismissed'), false);
   if (run.status === 'failed') return (end(ctx, q, 'expired'), false);
+  // Its worker started again without what locks this AI in.
+  const cannot = lacks(ctx, run.agent.id, 'questions');
   const gone =
-    run.status === 'queued' &&
-    ctx.now().getTime() - Date.parse(run.createdAt) > WAITED_MS &&
-    !workerReady(ctx, run.agent.id);
+    (isLapsed(ctx, run) && !workerReady(ctx, run.agent.id)) ||
+    (run.status === 'queued' &&
+      (cannot ||
+        // Refused for so long that another one is quicker.
+        Date.parse(run.runAt) - ctx.now().getTime() > WAITED_MS ||
+        (ctx.now().getTime() - Date.parse(run.createdAt) > WAITED_MS &&
+          !workerReady(ctx, run.agent.id))));
   if (run.status !== 'paused' && !gone) return false;
   // At its limit, not signed in, or its computer is off: another AI of the same person takes it.
   const other = aisOf(ctx, c.ownerId).find(
     (a) =>
       a.id !== run.agent.id &&
       a.answers &&
-      a.ready &&
+      (a.ready || cannot) &&
       a.usage?.state !== 'limited' &&
       a.projectIds.includes(c.projectId) &&
       !lacks(ctx, a.id, 'questions') &&
+      !(hasFiles(ctx, c) && lacks(ctx, a.id, 'files')) &&
       !failedOn(ctx, q, a.id),
   );
   if (other) {
@@ -469,14 +476,17 @@ function step(ctx: Ctx, q: Question): boolean {
     changed(ctx, q);
     return true;
   }
-  if (run.status === 'paused' && ['auth', 'unavailable'].includes(run.pause?.kind ?? '')) {
+  const failed = run.status === 'paused' && ['auth', 'unavailable'].includes(run.pause?.kind ?? '');
+  if (failed || (cannot && run.status === 'queued')) {
     // Only the person can help. They see why, and can allow it again.
     stopAnswer(ctx, q);
     changed(ctx, {
       ...q,
       ...(needsNoClick(ctx, q) ? { automatic: true } : {}),
       state: 'waiting',
-      reason: `${nameOf(ctx, 'agent', run.agent.id)} could not start. Check that it is installed and signed in on your computer.`,
+      reason: failed
+        ? `${nameOf(ctx, 'agent', run.agent.id)} could not start. Check that it is installed and signed in on your computer.`
+        : NOBODY,
     });
   }
   return false;
