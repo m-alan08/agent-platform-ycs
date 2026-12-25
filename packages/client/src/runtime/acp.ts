@@ -482,8 +482,12 @@ export class AcpExecutor implements Executor {
       }
     const web = !!input.chat;
     const args = closed?.args ?? this.kind.args(home, web);
+    // On a Mac the one that everybody shares is closed, and without any Grok can use no tool.
+    const TMPDIR = join(away ?? home, 'tmp');
+    mkdirSync(TMPDIR, { recursive: true, mode: 0o700 });
     const env: Record<string, string> = {
       ...(closed?.env ?? this.kind.env(home, web)),
+      TMPDIR,
       ...this.opts.env,
     };
     const { script } = this.opts;

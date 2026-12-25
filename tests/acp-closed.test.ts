@@ -46,7 +46,7 @@ const waits = new Map();
 async function prompt(m) {
   const text = m.params.prompt[0].text;
   const o = text.startsWith('{') ? JSON.parse(text.split('\\n')[0]) : { answer: 'went on' };
-  if (o.show) o.answer = JSON.stringify({ args: process.argv.slice(2), home: process.env.GROK_HOME, search: process.env.GROK_BACKEND_SEARCH, prompt: text });
+  if (o.show) o.answer = JSON.stringify({ args: process.argv.slice(2), home: process.env.GROK_HOME, tmp: process.env.TMPDIR, search: process.env.GROK_BACKEND_SEARCH, prompt: text });
   if (o.js) o.answer = JSON.stringify(eval(o.js));
   if (o.call) {
     say({ sessionUpdate: 'tool_call', toolCallId: 't', ...o.call });
@@ -132,9 +132,11 @@ describe('a teammate’s question', () => {
       home: string;
       search: string;
       prompt: string;
+      tmp: string;
     };
     // Not to be guessed.
     expect(seen.home).toMatch(/\/work\/run_1-home-[0-9a-f]{32}$/);
+    expect(seen.tmp).toBe(join(seen.home, 'tmp'));
     expect(seen.search).toBe('0');
     expect(seen.args).toEqual(expect.arrayContaining(['--disable-web-search', '--no-memory']));
     expect(seen.prompt).toContain('without JSON');
