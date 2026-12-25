@@ -3,10 +3,13 @@
  * chat, quit. Real server, real pages, one address; GitHub and Claude Code are stand-ins, and nothing
  * leaves this computer. The dashboard must be built with NEXT_PUBLIC_YCS_API_URL=/v1, and the app with
  * `node apps/desktop/build.mjs package` (Linux: --linux, under xvfb-run; Mac: --for-tests). Usage: pnpm test:e2e:app.
+ * AGENTYCS_E2E_REAL=Claude (or Gemini, ...) stops after one short answer of the person's real program,
+ * with their own sign-in and on their own plan: only for whoever is at that computer.
  * The E numbers are the edge cases of master-plans/2026-12-25-app-without-terminal.md.
  */
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
 import {
+  appendFileSync,
   chmodSync,
   copyFileSync,
   existsSync,
@@ -35,6 +38,7 @@ const program =
   (process.platform === 'darwin'
     ? join(release, 'for-tests/mac-arm64/Agentycs.app/Contents/MacOS/Agentycs')
     : join(release, 'linux-unpacked/agentycs'));
+const real = process.env.AGENTYCS_E2E_REAL;
 const shots = process.env.YCS_E2E_SHOTS;
 if (shots) mkdirSync(shots, { recursive: true });
 const dir = mkdtempSync(join(tmpdir(), 'ycs-e2e-app-'));
@@ -124,15 +128,17 @@ interface Told {
 let app!: ElectronApplication;
 let page!: Page;
 const errors: string[] = [];
-async function start() {
+/** `link`: what started it, from a page in the browser. */
+async function start(link?: string) {
   app = await _electron.launch({
     executablePath: program,
     args: process.platform === 'linux' ? ['--no-sandbox'] : [],
     env: {
       // What a program from the Dock gets, and the Node that the stand-in needs.
       PATH: '/usr/bin:/bin',
-      HOME: home,
-      SHELL: '/bin/sh',
+      HOME: real ? process.env.HOME! : home,
+      SHELL: real ? process.env.SHELL! : '/bin/sh',
+      ...(real ? { USER: process.env.USER! } : {}),
       ...Object.fromEntries(
         ['DISPLAY', 'XAUTHORITY'].flatMap((k) => (process.env[k] ? [[k, process.env[k]]] : [])),
       ),
@@ -152,6 +158,7 @@ async function start() {
       return Promise.resolve({ response: told.answers.shift() ?? 0, checkboxChecked: false });
     }) as typeof dialog.showMessageBox;
   });
+  if (link) await follow(link);
   page = await app.firstWindow();
   page.setDefaultTimeout(20_000);
   page.on('pageerror', (e) => errors.push(`${page.url()} ${e.message}`));
@@ -194,6 +201,27 @@ const files = (d: string): string[] =>
         .map((e) => join(e.parentPath, e.name))
     : [];
 
+/** Thrown when the short way with a real program is done. */
+class Done extends Error {}
+async function oneAnswer(ai: string) {
+  const before = (await told()).opened.length;
+  await button(`Connect ${ai}`).click();
+  await button(`Connected ${ai}`).waitFor({ timeout: 60_000 });
+  await shot(`real-${ai}-connected`);
+  check(
+    (await told()).opened.length === before,
+    `${ai}: signed in already, so no page and no code`,
+  );
+  await page.getByRole('link', { name: 'New chat' }).first().click();
+  const box = page.getByRole('textbox', { name: 'Describe a task' });
+  await box.fill('What is 17 times 3? Answer with the number only.');
+  await box.press('Enter');
+  await page.getByText('51', { exact: true }).waitFor({ timeout: 120_000 });
+  await shot(`real-${ai}-answer`);
+  check(true, `${ai}: the real program answered in the app`);
+  throw new Done();
+}
+
 try {
   await until('the pages', () =>
     fetch(origin).then(
@@ -232,6 +260,7 @@ try {
   await button('Continue').click();
   await button('Connect Claude').waitFor();
   await shot('app-connect');
+  if (real) await oneAnswer(real);
   check((await page.getByText('ycs add').count()) === 0, 'F1: no command is on the page');
   check((await page.getByText('Cursor').count()) === 0, 'F15: Cursor is not offered');
 
@@ -358,7 +387,11 @@ try {
   await until('the end of the workers', () => processes().length === 0, 15_000);
   check(true, 'F7: after quitting nothing is left running');
 
-  await start();
+  // The person's shell is slow, and the link is there before the window.
+  appendFileSync(join(home, '.profile'), 'sleep 2\n');
+  await start(first.link);
+  await until('its AI', () => processes().length === 1);
+  check(app.windows().length === 1, 'E21: a link that starts the app opens one window');
   await button('Connected Claude')
     .or(page.getByRole('link', { name: 'Connect', exact: true }))
     .first()
@@ -383,11 +416,14 @@ try {
   await until('the end of the worker', () => processes().length === 0);
   check(files(join(dir, 'app/state/ais')).length === 0, 'E23: signing out ends the AIs here');
 } catch (e) {
-  failures.push((e as Error).message);
-  console.error(e);
-  if (shots) await page?.screenshot({ path: join(shots, 'app-failed.png') }).catch(() => {});
+  if (!(e instanceof Done)) {
+    failures.push((e as Error).message);
+    console.error(e);
+  }
+  if (shots && !(e instanceof Done))
+    await page?.screenshot({ path: join(shots, 'app-failed.png') }).catch(() => {});
   const log = files(join(dir, 'app')).find((f) => f.endsWith('agentycs.log'));
-  if (log) console.log(readFileSync(log, 'utf8').slice(-3_000));
+  if (log && !(e instanceof Done)) console.log(readFileSync(log, 'utf8').slice(-3_000));
 } finally {
   await app?.close().catch(() => {});
   for (const e of errors) failures.push(`page error: ${e}`);
