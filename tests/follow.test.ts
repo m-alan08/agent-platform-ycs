@@ -212,12 +212,12 @@ describe('the chats of Claude’s own app', () => {
     await x.until(
       async () => (await tool()).kind === 'tool' && JSON.stringify(await tool()).includes('"done"'),
     );
-    s.say('Fixed.');
+    s.say(`Fixed ${join(x.web, 'a.txt')}.`);
     const over = await x.until(async () => {
       const d = await x.client.getChat(chat.id);
       return d.chat.status.state === 'done' && d;
     });
-    expect(over.entries.at(-1)).toMatchObject({ type: 'answer', text: 'Fixed.' });
+    expect(over.entries.at(-1)).toMatchObject({ type: 'answer', text: 'Fixed a.txt.' });
     expect(JSON.stringify(await x.parts(chat.id))).not.toContain(x.dir);
     // The next one is in the same chat.
     s.user('Thanks');

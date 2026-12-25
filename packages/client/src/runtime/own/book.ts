@@ -136,12 +136,16 @@ export class PartBook {
     return this.waiting.size;
   }
 
-  /** What it said to the person, without its helpers. */
+  /** What it said to the person, without its helpers. As others may see it, like the parts. */
   text(): string {
-    return [...this.parts.values()]
-      .flatMap((p) => (p.kind === 'text' && !p.parent && p.text.trim() ? [p.text.trim()] : []))
-      .join('\n\n');
+    return this.elsewhere(
+      [...this.parts.values()]
+        .flatMap((p) => (p.kind === 'text' && !p.parent && p.text.trim() ? [p.text.trim()] : []))
+        .join('\n\n'),
+    );
   }
+  private elsewhere = (text: string) =>
+    (this.o.places ?? []).reduce((s, [a, b]) => s.replaceAll(a, b), text);
 
   /** It is over: nothing runs or waits any more. Resolves when the server has everything. */
   async end(timeoutMs = 20_000): Promise<void> {
@@ -182,8 +186,7 @@ export class PartBook {
   /** As others may see it. */
   private clean(p: ChatPart): ChatPart {
     const there = <T>(v: T): T => {
-      if (typeof v === 'string')
-        return (this.o.places ?? []).reduce((s, [a, b]) => s.replaceAll(a, b), v as string) as T;
+      if (typeof v === 'string') return this.elsewhere(v) as T;
       if (Array.isArray(v)) return v.map(there) as T;
       if (v && typeof v === 'object')
         return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, there(x)])) as T;

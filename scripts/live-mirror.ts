@@ -256,7 +256,7 @@ async function mirror(ai: keyof typeof KINDS): Promise<void> {
     const text = await program;
     const one = await over(chat.id, 1);
     ok(
-      /7421/.test(text) && one.last.text.trim() === text.trim(),
+      /7421/.test(text) && one.last.text.trim() === text.replaceAll(`${repo}/`, '').trim(),
       `what it said there stands here: ${short(one.last.text)}`,
     );
     for (const p of await parts(chat.id)) say(line(p));
