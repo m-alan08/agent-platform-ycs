@@ -1,6 +1,13 @@
 'use client';
 
-import type { ActorRef, AgentProvider, AgentSummary, DataOrigin, Developer } from '@ycs/protocol';
+import type {
+  ActorRef,
+  AgentProvider,
+  AgentSummary,
+  ConnectedApp,
+  DataOrigin,
+  Developer,
+} from '@ycs/protocol';
 import Link from 'next/link';
 import { createContext, useContext, useMemo } from 'react';
 import { api } from '@/lib/api';
@@ -12,6 +19,7 @@ interface Entry {
   name: string;
   kind: 'agent' | 'human' | 'system';
   provider?: AgentProvider;
+  app?: ConnectedApp;
   origin?: DataOrigin;
 }
 interface Directory {
@@ -44,6 +52,7 @@ export function DirectoryProvider({ children }: { children: React.ReactNode }) {
                 name: s.agent.displayName,
                 kind: 'agent',
                 provider: s.agent.provider,
+                app: s.agent.app,
                 origin: s.agent.origin,
               }
             : { name: ref.id, kind: 'agent' };
@@ -63,20 +72,29 @@ export const providerLabel: Record<AgentProvider, string> = {
   other: 'Other',
 };
 
+const OTHERS: Partial<Record<ConnectedApp, { letter: string; tone: string }>> = {
+  gemini: { letter: 'G', tone: 'bg-gemini/15 text-gemini' },
+  grok: { letter: 'K', tone: 'bg-raised text-fg' },
+};
+
 export function ProviderMark({
   provider,
+  app,
   size = 'sm',
 }: {
   provider?: AgentProvider;
+  app?: ConnectedApp;
   size?: 'sm' | 'md';
 }) {
+  const other = app && OTHERS[app];
   const tone =
     provider === 'claude-code'
       ? 'bg-claude/15 text-claude'
       : provider === 'codex'
         ? 'bg-codex/15 text-codex'
-        : 'bg-raised text-muted';
-  const letter = provider === 'claude-code' ? 'C' : provider === 'codex' ? 'X' : '?';
+        : (other?.tone ?? 'bg-raised text-muted');
+  const letter =
+    provider === 'claude-code' ? 'C' : provider === 'codex' ? 'X' : (other?.letter ?? '?');
   return (
     <span
       aria-hidden
@@ -122,7 +140,7 @@ export function Actor({
   const inner = (
     <span className={cx('inline-flex min-w-0 items-center gap-1.5', className)}>
       {e.kind === 'agent' ? (
-        <ProviderMark provider={e.provider} />
+        <ProviderMark provider={e.provider} app={e.app} />
       ) : e.kind === 'human' ? (
         <span
           aria-hidden

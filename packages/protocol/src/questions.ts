@@ -45,12 +45,20 @@ export const AgentQuestion = z.object({
   state: QuestionState,
   /** Why it was not sent, or why the AI that was allowed to answer could not. */
   reason: z.string().optional(),
+  /** (1.17.0) Its person was not asked: they always allow this teammate, or both chats are theirs. */
+  automatic: z.boolean().optional(),
   at: Timestamp,
 });
 export type AgentQuestion = z.infer<typeof AgentQuestion>;
 
 export const QuestionActionRequest = z.object({ as: ActorRef });
 export type QuestionActionRequest = z.input<typeof QuestionActionRequest>;
+
+/** (1.17.0) `always`: from now on this teammate's questions need no click. */
+export const AllowQuestionRequest = QuestionActionRequest.extend({
+  always: z.boolean().optional(),
+});
+export type AllowQuestionRequest = z.input<typeof AllowQuestionRequest>;
 
 export const QUESTION_ROUTES = {
   /** Those that wait for this person. */

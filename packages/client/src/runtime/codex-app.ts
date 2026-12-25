@@ -215,7 +215,8 @@ export async function answerFromCodexApp(
       | { program: LineProgram; sessionId: string; model: string | undefined; prompt: string }
       | undefined;
     keep?:
-      ((program: LineProgram, sessionId: string, model: string | undefined) => boolean) | undefined;
+      | ((program: LineProgram, sessionId: string, model: string | undefined) => Promise<boolean>)
+      | undefined;
     /** The things it did, in the words of `codex exec`. */
     onItem: (item: Json) => void;
   },
@@ -267,7 +268,9 @@ export async function answerFromCodexApp(
       env: o.env,
       untilClosed: true,
       ...(known ? { program: known.program } : {}),
-      ...(o.keep ? { keep: (p: LineProgram) => !error && o.keep!(p, sessionId!, model) } : {}),
+      ...(o.keep
+        ? { keep: async (p: LineProgram) => !error && o.keep!(p, sessionId!, model) }
+        : {}),
     },
     ({ method, params, result }, call) => {
       const turn = (threadId: string, prompt: string) =>

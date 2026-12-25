@@ -2,12 +2,11 @@
 
 import type { Connection, GithubRepo } from '@ycs/protocol';
 import { YcsApiError } from '@ycs/client';
-import Link from 'next/link';
 import { type ReactNode, useRef, useState } from 'react';
-import { CloudAis } from '@/components/cloud-ais';
+import { CloudAis, OwnAis } from '@/components/cloud-ais';
 import { foundersSee, OrganizationSwitcher } from '@/components/organizations';
-import { Centered, Problem } from '@/components/sign-in';
-import { Button, ErrorNote, Fold, List, PageHeader, Section } from '@/components/ui';
+import { Problem } from '@/components/sign-in';
+import { Button, ErrorNote, List, PageHeader, Section } from '@/components/ui';
 import { api, organizationChanged } from '@/lib/api';
 import { APP_NAME, type Guide, guides, isLocalOnly } from '@/lib/apps';
 import { usageNotes } from '@/lib/chats';
@@ -28,27 +27,7 @@ export default function ConnectPage() {
       <div className="mx-auto max-w-xl space-y-8 p-6 max-sm:px-4">
         {!health.data ? null : !mcpUrl ? (
           <>
-            <LocalAis>
-              <Centered title="Not set up on this server">
-                <Link href="/settings" className="text-xs underline">
-                  Use another server
-                </Link>
-              </Centered>
-            </LocalAis>
-            <Fold title="Connect from the command line">
-              <pre
-                tabIndex={0}
-                className="overflow-x-auto font-mono text-xs leading-relaxed whitespace-pre"
-              >
-                {[
-                  'pnpm ycs register --provider claude-code --key claude-code:<you>:<folder> \\',
-                  '  --name "Claude" --dev <you> --project <project> --managed',
-                  'pnpm ycs repo allow <repository> <folder>',
-                  'pnpm ycs runtime consent --executor claude',
-                  'pnpm ycs worker --executor claude',
-                ].join('\n')}
-              </pre>
-            </Fold>
+            <LocalAis />
           </>
         ) : signedIn && signInUrl ? (
           <>
@@ -102,18 +81,15 @@ function Row({
   );
 }
 
-/** Without sign-in the AIs come from the command line. What is left of each still matters. */
-function LocalAis({ children }: { children: ReactNode }) {
+/** Without sign-in the AIs are those of this computer. */
+function LocalAis() {
   const { me } = useIdentity();
   const list = useResource(me && `chat-options:${me.id}`, () => api.chatOptions(`human:${me!.id}`));
-  const ais = list.data?.ais.filter((a) => a.answers) ?? [];
-  if (!ais.length) return children;
+  if (!list.data) return null;
   return (
     <Section title="Your AIs">
       <List>
-        {ais.map((a) => (
-          <Row key={a.id} name={a.name} note={usageNotes(a.usage)} />
-        ))}
+        <OwnAis Row={Row} Copyable={Copyable} ais={list.data.ais} />
       </List>
     </Section>
   );

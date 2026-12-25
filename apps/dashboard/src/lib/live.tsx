@@ -3,7 +3,7 @@
 import type { ChatLive, StreamEvent } from '@ycs/protocol';
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { api } from './api';
-import { LIVE_EVENTS, coalesce, createGate } from './updates';
+import { LIVE_EVENTS, coalesce, createGate, pace } from './updates';
 
 export type Connection = 'connecting' | 'live' | 'disconnected';
 
@@ -154,6 +154,47 @@ export function useResource<T>(key: string | null, fetcher: () => Promise<T>): R
   const reload = useCallback(() => setNonce((n) => n + 1), []);
   // Without a key nothing is being fetched.
   return { data, error, loading: key !== null && loading, reload };
+}
+
+/**
+ * For a page that follows answers while they are written: also hears of each step, and asks at most
+ * every two seconds, and never while it is hidden.
+ */
+export function usePaced<T>(key: string | null, fetcher: () => Promise<T>) {
+  const { version } = useLive();
+  const [got, setGot] = useState<{ data?: T; error: Error | null }>({ error: null });
+  const fetcherRef = useRef(fetcher);
+  fetcherRef.current = fetcher;
+  const wantRef = useRef<() => void>(() => {});
+  // Declared before the effect that asks first, so that the first time is one request, not two.
+  useEffect(() => wantRef.current(), [version]);
+  useEffect(() => {
+    if (key === null) return;
+    let gone = false;
+    const { want, turn } = pace(
+      () =>
+        fetcherRef.current().then(
+          (data) => !gone && setGot({ data, error: null }),
+          (error: Error) => !gone && setGot((g) => ({ ...g, error })),
+        ),
+      2000,
+    );
+    const look = () => turn(!document.hidden);
+    look();
+    document.addEventListener('visibilitychange', look);
+    liveTexts.add(want);
+    wantRef.current = want;
+    want();
+    return () => {
+      gone = true;
+      turn(false);
+      document.removeEventListener('visibilitychange', look);
+      liveTexts.delete(want);
+      wantRef.current = () => {};
+      setGot({ error: null });
+    };
+  }, [key]);
+  return got;
 }
 
 /**

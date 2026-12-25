@@ -18,7 +18,11 @@ export class AnswerSoFar {
   private answeredAt: number | null = null;
   /** What comes now belongs to the answer, not to another tool. */
   writing = false;
-  constructor(private startedAt = Date.now()) {}
+  constructor(
+    private startedAt = Date.now(),
+    /** The answer is the text itself, not JSON. */
+    private plain = false,
+  ) {}
 
   /** A new block of thinking, or more of the one that is open. */
   think(text: string, more = false) {
@@ -35,13 +39,13 @@ export class AnswerSoFar {
   startAnswer() {
     this.json = '';
   }
-  /** More of the answer, which is JSON with the text in "reply". */
+  /** More of the answer: JSON with the text in "reply", or the text itself. */
   answer(json: string) {
     this.answeredAt ??= Date.now();
     this.json += json;
   }
   now = (): LiveAnswer => ({
-    text: replySoFar(this.json),
+    text: this.plain ? plainSoFar(this.json).trim() : replySoFar(this.json),
     thinking: this.thoughts
       .map((t) => t.trim())
       .filter(Boolean)
@@ -51,6 +55,7 @@ export class AnswerSoFar {
       Math.round(((this.answeredAt ?? Date.now()) - this.startedAt) / 1000),
     ),
     ...(this.steps.length ? { steps: this.steps.slice(0, MAX_STEPS) } : {}),
+    ...(this.steps.length > MAX_STEPS ? { now: this.steps.at(-1)! } : {}),
   });
 }
 
@@ -67,13 +72,22 @@ export function replySoFar(json: string): string {
   }
 }
 
+/** Text without the block for the program at its end, also while that is only half there. */
+export const plainSoFar = (text: string): string =>
+  text
+    .replace(/(^|\n)[ \t]*```agentycs[\s\S]*$/, '$1')
+    .replace(/(^|\n)[ \t]*`{1,3}(a(g(e(n(t(y(cs?)?)?)?)?)?)?)?$/, '$1');
+
+const fitStep = (s: AnswerStep) => ({ ...s, text: redactedHead(s.text, 200) });
+
 /** Within bounds and without credentials: the beginning of the answer, the end of the thinking. */
 export const fit = (a: LiveAnswer): LiveAnswer => ({
   text: redactedHead(a.text, MAX_ANSWER),
   thinking: redactedTail(a.thinking, MAX_THINKING),
   thinkingSeconds: a.thinkingSeconds,
   // Cut only after credentials are out: half of one would not be recognized.
-  ...(a.steps ? { steps: a.steps.map((s) => ({ ...s, text: redactedHead(s.text, 200) })) } : {}),
+  ...(a.steps ? { steps: a.steps.map(fitStep) } : {}),
+  ...(a.now ? { now: fitStep(a.now) } : {}),
 });
 
 /** The last word may be the first half of a credential, which nothing would recognize yet. */

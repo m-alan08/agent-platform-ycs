@@ -329,9 +329,10 @@ export class CodexExecExecutor implements Executor {
             : {}),
           ...(warm
             ? {
-                keep: (program: LineProgram, id: string, used: string | undefined) => {
+                keep: async (program: LineProgram, id: string, used: string | undefined) => {
                   const p = new KeptCodex(program, id, used, !!lock);
-                  void this.waiting.keep(warm.chatId, key, input.run.id, p);
+                  // Nothing that it started may still run when its files are read.
+                  await this.waiting.keep(warm.chatId, key, input.run.id, p);
                   return true;
                 },
               }

@@ -47,7 +47,9 @@ import type {
   ActorRef,
   AddMemoryRequest,
   AgentQuestion,
+  AllowQuestionRequest,
   QuestionActionRequest,
+  SeenChatRequest,
   PersonMemory,
   ProjectGuide,
   UpdatePersonMemoryRequest,
@@ -268,10 +270,15 @@ export class YcsClient {
   }
 
   /** The contents of a file. */
-  async download(fileId: string): Promise<Blob> {
+  download = (fileId: string): Promise<Blob> => this.contents(`/files/${enc(fileId)}`);
+  /** (1.17.0) The working folder that a run starts from. `have`: the run that left the one here. */
+  runFolder = (runId: string, have?: string): Promise<Blob> =>
+    this.contents(`/runs/${enc(runId)}/folder${qs({ have })}`);
+
+  private async contents(path: string): Promise<Blob> {
     for (let attempt = 0; ; attempt++) {
       try {
-        const res = await this.f(`${this.baseUrl}/files/${enc(fileId)}`, {
+        const res = await this.f(this.baseUrl + path, {
           redirect: 'error',
           headers: this.token ? { Authorization: `Bearer ${this.token}` } : {},
         });
@@ -380,7 +387,7 @@ export class YcsClient {
   chatThinking = (chatId: string, runId: string) =>
     this.request<ChatThinking>('GET', `/chats/${enc(chatId)}/thinking/${enc(runId)}`);
   reportLive = (runId: string, body: ReportLiveRequest) =>
-    this.request<{ ok: true }>('POST', `/runs/${enc(runId)}/live`, body);
+    this.request<{ ok: true; cancelRequested?: true }>('POST', `/runs/${enc(runId)}/live`, body);
   reportModels = (agentId: string, body: ReportModelsRequest) =>
     this.request<{ ok: true }>('PUT', `/agents/${enc(agentId)}/models`, body);
   // files of chats (1.15.0)
@@ -419,12 +426,22 @@ export class YcsClient {
       contents,
       { [LEASE_HEADER]: leaseToken },
     );
+  keepFolder = (run: Run, folder: Uint8Array, leaseToken: string) =>
+    this.request<{ ok: true }>(
+      'PUT',
+      `/runs/${enc(run.id)}/folder${qs({ as: actorKey(run.agent) })}`,
+      folder,
+      { [LEASE_HEADER]: leaseToken },
+    );
   runFiles = (runId: string) => this.request<RunFiles>('GET', `/runs/${enc(runId)}/files`);
+  /** (1.17.0) */
+  seenChat = (chatId: string, body: SeenChatRequest) =>
+    this.request<{ ok: true }>('POST', `/chats/${encodeURIComponent(chatId)}/seen`, body);
   stopChat = (chatId: string, body: StopChatRequest) =>
     this.request<ChatDetail>('POST', `/chats/${enc(chatId)}/stop`, body);
   /** What teammates' AIs ask this person's ("human:<id>") and nobody has decided yet. */
   questions = (as: string) => this.request<AgentQuestion[]>('GET', `/questions${qs({ as })}`);
-  allowQuestion = (questionId: string, body: QuestionActionRequest) =>
+  allowQuestion = (questionId: string, body: AllowQuestionRequest) =>
     this.request<AgentQuestion>('POST', `/questions/${enc(questionId)}/allow`, body);
   dismissQuestion = (questionId: string, body: QuestionActionRequest) =>
     this.request<AgentQuestion>('POST', `/questions/${enc(questionId)}/dismiss`, body);

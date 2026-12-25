@@ -25,6 +25,7 @@ import {
 } from '@ycs/storage';
 import { CONNECTION_RANK, withConnection } from './agents';
 import { presence, workerSeen } from './presence';
+import { teamExchanges, teamWork } from './team-work';
 import { currentUsage } from './usage';
 
 const HANDOFFS_PER_PERSON = 5;
@@ -46,6 +47,8 @@ export function teamOverview(ctx: Ctx, p: Principal): TeamOverview {
         recentHandoffs: recentHandoffs(ctx, agents, shared),
       };
     }),
+    work: teamWork(ctx, p),
+    exchanges: teamExchanges(ctx, p),
     generatedAt: iso(ctx),
   };
 }
@@ -62,15 +65,24 @@ function teamAgent(ctx: Ctx, a: Agent, shared: Set<string>): TeamAgent {
   const usage = currentUsage(ctx, a.id);
   const inHand = docs<Task>(
     ctx.db.all(
-      `SELECT doc FROM tasks WHERE assignee = ? AND state IN ('in_progress','blocked','assigned')
+      // A chat keeps its task, and so does an answer to a question: in hand only while it is worked on.
+      `SELECT doc FROM tasks WHERE assignee = ?1 AND state IN ('in_progress','blocked','assigned')
+         AND (id IN (SELECT task_id FROM runs WHERE agent_id = ?2
+                AND status IN ('awaiting_approval','queued','running','paused'))
+           OR NOT (EXISTS (SELECT 1 FROM chats WHERE task_id = tasks.id)
+             OR EXISTS (SELECT 1 FROM agent_questions WHERE task_id = tasks.id)))
        ORDER BY CASE state WHEN 'in_progress' THEN 0 WHEN 'blocked' THEN 1 ELSE 2 END, updated_at DESC`,
       `agent:${a.id}`,
+      a.id,
     ),
   );
   const task = inHand.find((t) => here && t.id === session?.currentTaskId) ?? inHand[0];
+  // A computer that went to sleep leaves its run behind, with a lease that is over.
   const running = !!ctx.db.get(
-    "SELECT 1 AS x FROM runs WHERE agent_id = ? AND status = 'running' LIMIT 1",
+    `SELECT 1 AS x FROM runs WHERE agent_id = ? AND status = 'running' AND lease_expires_at >= ?
+     LIMIT 1`,
     a.id,
+    iso(ctx),
   );
   const reported = here ? session!.reportedStatus : 'idle';
   return {
@@ -82,12 +94,12 @@ function teamAgent(ctx: Ctx, a: Agent, shared: Set<string>): TeamAgent {
     status:
       usage?.state === 'limited'
         ? 'limited'
-        : usage?.state === 'near'
-          ? 'near_limit'
-          : reported === 'blocked' || task?.state === 'blocked'
-            ? 'blocked'
-            : running || reported === 'working' || reported === 'reviewing'
-              ? 'working'
+        : reported === 'blocked' || task?.state === 'blocked'
+          ? 'blocked'
+          : running || reported === 'working' || reported === 'reviewing'
+            ? 'working'
+            : usage?.state === 'near'
+              ? 'near_limit'
               : 'idle',
     connection,
     lastSeenAt: workerSeen(ctx, a.id) ? iso(ctx) : (session?.lastHeartbeatAt ?? null),

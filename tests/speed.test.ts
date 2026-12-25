@@ -90,6 +90,11 @@ describe('the programs that wait', () => {
     await w.keep('d', '', '1', d);
     expect(d.gone).toBe(true);
     await until(() => b.gone && c.gone);
+    // Two answers of one chat end at almost the same time: the older one is not forgotten.
+    const [g, h] = [program(), program()];
+    await w.keep('g', '', '1', g);
+    await w.keep('g', '', '2', h);
+    expect([g.gone, h.gone]).toEqual([true, false]);
     const [e, f] = [program(), program()];
     await w.keep('e', '', '1', e);
     await w.close();

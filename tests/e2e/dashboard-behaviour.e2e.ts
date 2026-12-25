@@ -318,8 +318,15 @@ try {
   await matePage.goto(base + '/', { waitUntil: 'domcontentloaded' });
   const waits = matePage.getByRole('region', { name: 'Questions' });
   await waits.getByText('Which port do you use?').waitFor({ timeout: 30000 });
+  await matePage.waitForFunction(() => document.title === '(1) Agentycs');
+  check(true, 'question: the title of the window counts it');
+  check(
+    (await waits.getByRole('button', { name: /^Always allow/ }).count()) === 0,
+    'question: "always" is not offered where nobody signs in',
+  );
   await waits.getByRole('button', { name: 'Allow Owner’s question' }).press('Enter');
   await waits.waitFor({ state: 'detached', timeout: 15000 });
+  await matePage.waitForFunction(() => document.title === 'Agentycs');
   check(true, 'question: one key in the sidebar allows it');
   await page.getByText('Mate’s AI is answering').waitFor({ timeout: 15000 });
   await run(mate.id, answered('Port 81.'));
@@ -333,6 +340,118 @@ try {
   check(true, 'question: the answer is in the asked chat too');
   await matePage.close();
   await page.evaluate((id) => localStorage.setItem('ycs.me', id), human.id);
+
+  // News for a chat: it is marked until its person looks at it, not while the window is hidden.
+  await page.goto(base + '/', { waitUntil: 'domcontentloaded' });
+  const yours = page.getByRole('region', { name: 'Yours' });
+  await yours.getByText('Set up the proxy').waitFor({ timeout: 30000 });
+  const tell = async (text: string) => {
+    await call('POST', `/chats/${theirs.chat.id}/messages`, {
+      as: { kind: 'human', id: mate.developerId },
+      text: 'Go on',
+    });
+    const teamMessages = [{ chatId: askedFrom.chat.id, text }];
+    await run(mate.id, answered('Told.', { teamMessages }));
+  };
+  // The reply from before was read on the open page.
+  check((await yours.getByLabel('New').count()) === 0, 'news: what was on the screen is not new');
+  await tell('The port is 82 now.');
+  await yours.getByLabel('New').waitFor({ timeout: 15000 });
+  await page.waitForFunction(() => document.title === '(1) Agentycs');
+  check(true, 'news: the chat is marked, and the title counts it');
+  await yours.getByText('Set up the proxy').click();
+  await page.locator('main').getByText('The port is 82 now.').waitFor({ timeout: 15000 });
+  await yours.getByLabel('New').waitFor({ state: 'detached', timeout: 15000 });
+  await page.waitForFunction(() => document.title === 'Agentycs');
+  check(true, 'news: opening the chat takes the mark away');
+  const hide = (hidden: boolean) =>
+    page.evaluate((h) => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: h });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, hidden);
+  await hide(true);
+  await tell('The port is 83 now.');
+  await yours.getByLabel('New').waitFor({ timeout: 15000 });
+  await hide(false);
+  await yours.getByLabel('New').waitFor({ state: 'detached', timeout: 15000 });
+  check(true, 'news: a hidden window does not take the mark away, a look at it does');
+
+  // Notices: asked for on one click, told once for two hidden windows, and never where refused.
+  const watched = async (answer: 'granted' | 'denied') => {
+    const other = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    // As text: what tsx makes of a class here needs a helper that the page does not have.
+    await other.addInitScript(`
+      localStorage.setItem('ycs.connection', ${JSON.stringify(JSON.stringify({ apiUrl: api }))});
+      localStorage.setItem('ycs.me', '${human.id}');
+      const count = (key) => localStorage.setItem(key, +(localStorage.getItem(key) ?? 0) + 1);
+      window.Notification = class {
+        static get permission() {
+          return localStorage.getItem('test.permission') ?? 'default';
+        }
+        static async requestPermission() {
+          count('test.asked');
+          localStorage.setItem('test.permission', '${answer}');
+          return '${answer}';
+        }
+        constructor() {
+          count('test.shown');
+        }
+        close() {}
+      };`);
+    const open = async () => {
+      const p = await other.newPage();
+      await p.goto(base + '/', { waitUntil: 'domcontentloaded' });
+      await p.getByRole('region', { name: 'Questions' }).waitFor({ timeout: 30000 });
+      return p;
+    };
+    return {
+      other,
+      open,
+      value: (p: Page, key: string) => p.evaluate((k) => localStorage.getItem(k), key),
+    };
+  };
+  const askOwner = async (text: string) => {
+    const { chat } = await call<Started>('POST', '/chats', {
+      as: { kind: 'human', id: mate.developerId },
+      project: 'first',
+      text,
+    });
+    await run(mate.id, answered('I wait.', { questions: [{ chatId: askedFrom.chat.id, text }] }));
+    return chat;
+  };
+  await askOwner('Which host?');
+  const yes = await watched('granted');
+  const tabs = [await yes.open(), await yes.open()];
+  const notify = tabs[0]!.getByRole('button', { name: 'Notify me' });
+  await notify.click();
+  await notify.waitFor({ state: 'detached' });
+  check(
+    (await yes.value(tabs[0]!, 'test.shown')) === null,
+    'notices: none for what is on the screen',
+  );
+  for (const p of tabs)
+    await p.evaluate(() =>
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true }),
+    );
+  await askOwner('Which name?');
+  for (const p of tabs) await p.getByText('Which name?').first().waitFor({ timeout: 15000 });
+  await tabs[0]!.waitForTimeout(500);
+  check((await yes.value(tabs[0]!, 'test.shown')) === '1', 'notices: one for two hidden windows');
+  await yes.other.close();
+  const no = await watched('denied');
+  const refusing = await no.open();
+  await refusing.getByRole('button', { name: 'Notify me' }).click();
+  await refusing.getByRole('button', { name: 'Notify me' }).waitFor({ state: 'detached' });
+  await refusing.reload({ waitUntil: 'domcontentloaded' });
+  await refusing.waitForFunction(() => document.title === '(2) Agentycs');
+  check(
+    (await refusing.getByRole('button', { name: 'Notify me' }).count()) === 0 &&
+      (await no.value(refusing, 'test.asked')) === '1',
+    'notices: refused, the title still counts and nobody is asked again',
+  );
+  await no.other.close();
+  for (const q of await call<Id[]>('GET', `/questions?as=human:${human.id}`))
+    await call('POST', `/questions/${q.id}/dismiss`, { as: human });
 
   // Files: chosen, pasted and dropped, refused with a reason, and read by both AIs after a limit.
   await page.goto(base + '/', { waitUntil: 'domcontentloaded' });
@@ -643,6 +762,12 @@ setTimeout(() => { try { top.location = '${away}/t'; } catch {} location = '${aw
           thinking,
           thinkingSeconds: 3,
         }),
+      stopped: () =>
+        call('POST', `/runs/${r.id}/complete`, {
+          as,
+          leaseToken: r.lease.token,
+          outcome: 'cancelled',
+        }),
       finish: (reply: string, thinking: string) =>
         call('POST', `/runs/${r.id}/complete`, {
           as,
@@ -785,6 +910,8 @@ setTimeout(() => { try { top.location = '${away}/t'; } catch {} location = '${aw
   await page.getByLabel('Reply').fill('Again');
   await page.keyboard.press('Enter');
   await page.getByText('Unfinished', { exact: true }).waitFor();
+  // The next one starts from what it leaves behind.
+  await cut.stopped();
   await run(one.id, {
     outcome: 'succeeded',
     result: { output: { acknowledged: true, outcome: 'completed', summary: 'ok', reply: 'Fine.' } },

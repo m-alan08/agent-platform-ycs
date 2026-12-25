@@ -34,7 +34,7 @@ export interface ChatFiles {
 
 /** Names that an AI's own app would read as its rules, or that would be hidden. */
 const safeName = (name: string) =>
-  /^\.|^(claude|agents|gemini|copilot-instructions)(\.[\w-]+)*\.md$|^chat\.md$/i.test(name)
+  /^\.|^(claude|agents?|gemini|grok|copilot-instructions)(\.[\w-]+)*\.md$|^chat\.md$/i.test(name)
     ? `_${name}`
     : name;
 

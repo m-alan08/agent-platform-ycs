@@ -7,10 +7,20 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
+import { ACP_KINDS, type AcpApp } from './runtime/acp-kinds';
 import type { LocalSession } from './session';
 
-export const EXECUTOR_OF = { 'claude-code': 'claude', codex: 'codex' } as const;
-export type StartExecutor = (typeof EXECUTOR_OF)[keyof typeof EXECUTOR_OF];
+export type StartExecutor = 'claude' | 'codex' | AcpApp;
+
+/** What answers for an AI, if anything here does. */
+export const executorOf = (s: Pick<LocalSession, 'provider' | 'app'>): StartExecutor | null =>
+  s.provider === 'claude-code'
+    ? 'claude'
+    : s.provider === 'codex'
+      ? 'codex'
+      : s.app && Object.hasOwn(ACP_KINDS, s.app)
+        ? (s.app as AcpApp)
+        : null;
 
 export interface LocalAi {
   file: string;
@@ -29,7 +39,7 @@ export function localAis(apiUrl: string, folder = aisFolder()): LocalAi[] {
     const file = join(folder, name);
     try {
       const session = JSON.parse(readFileSync(file, 'utf8')) as LocalSession;
-      const executor = EXECUTOR_OF[session.provider as keyof typeof EXECUTOR_OF];
+      const executor = executorOf(session);
       if (!executor || session.apiUrl !== apiUrl || !session.agentId || seen.has(session.agentId))
         return [];
       seen.add(session.agentId);
@@ -49,7 +59,7 @@ export interface Part {
   when?: () => Promise<boolean>;
 }
 
-const pause = (ms: number, signal: AbortSignal) =>
+export const pause = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve) => {
     if (signal.aborted) return resolve();
     const done = () => {

@@ -59,6 +59,7 @@ import {
   TaskPriority,
   TaskState,
   TestOutcome,
+  ConnectedApp,
 } from './entities';
 
 // ---------------------------------------------------------------------------
@@ -137,6 +138,8 @@ export const RegisterAgentRequest = z.object({
   agent: z.object({
     agentKey: Agent.shape.agentKey,
     provider: AgentProvider,
+    /** (1.17.0) Which AI it is, when `provider` is `other`. */
+    app: ConnectedApp.optional(),
     displayName: Title,
     origin: DataOrigin.default('live'),
     machine: z.string().max(64).optional(),

@@ -60,7 +60,7 @@ try {
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   await page.goto(`${base}/connect`);
   await button('Sign in Claude').waitFor();
-  check(await button('Set up on your computer ChatGPT').isVisible(), 'ChatGPT stays on their own');
+  check(await button('Add ChatGPT').isVisible(), 'ChatGPT stays on their own');
   await look(page, 'connect');
   await button('Sign in Claude').click();
   await button('Continue').click();
@@ -101,7 +101,7 @@ try {
   await c.ann.client().sendToChat(chat.id, { as: c.ann.me, text: 'Third' });
   await page.getByText('Your computer did not start').waitFor();
   check(
-    !(await page.getByText('pnpm ycs start').isVisible()),
+    !(await page.getByText('pnpm ycs add claude').isVisible()),
     'nobody is told to start something themselves',
   );
   await look(page, 'did-not-start');
@@ -139,8 +139,8 @@ try {
   await look(founder, 'only-me');
   const member = await visit(off.base(), off.ben.token);
   await member.goto(`${base}/connect`);
-  await member.getByRole('button', { name: 'Set up on your computer Claude' }).click();
-  await member.getByText('pnpm ycs start').waitFor();
+  await member.getByRole('button', { name: 'Add Claude', exact: true }).click();
+  await member.getByText('pnpm ycs add claude').waitFor();
   await look(member, 'own-computer');
   check(!errors.length, `no page errors${errors.length ? `: ${errors.join(' | ')}` : ''}`);
 } catch (e) {

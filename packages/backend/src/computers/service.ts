@@ -42,6 +42,7 @@ import {
 } from '@ycs/storage';
 import { registerAgent } from '../services/agents';
 import { cancelRun, completeRun, getRunRecord, resumeRun } from '../services/runs';
+import { itWorks } from '../services/working';
 import { openGate } from './gate';
 import { type ComputerNote, computersOf } from './known';
 import type { ComputerProvider, ComputerRef, SignInProgram } from './provider';
@@ -575,6 +576,7 @@ export class Computers {
   /** Signed in again: what stopped for that goes on. */
   private goOn(row: Row): void {
     const as = { kind: 'human' as const, id: row.developer_id };
+    if (row.agent_id) itWorks(this.ctx, row.agent_id);
     for (const r of this.runs(row, "status = 'paused'"))
       if (r.pause?.kind === 'auth')
         requestScope.exit(() => resumeRun(this.ctx, r.id, { as, note: 'signed in again' }));

@@ -1,9 +1,10 @@
 'use client';
 
 import type { AnswerStep, ChatLive, ChatThinking } from '@ycs/protocol';
+import { stepText } from '@ycs/protocol';
 import { useEffect, useState } from 'react';
 import { api } from '@/lib/api';
-import { seconds, stepText } from '@/lib/chats';
+import { seconds } from '@/lib/chats';
 import { cx } from '@/lib/format';
 import { Prose } from './prose';
 
@@ -19,7 +20,7 @@ export function Thinking(
   const [failed, setFailed] = useState(false);
   const working = !!live && !live.text;
   const ticking = useSecondsSince(working ? live.read : null);
-  const now = live?.steps?.at(-1);
+  const now = live?.now ?? live?.steps?.at(-1);
   if (live && !live.thinking && !now) return null;
 
   const time = live ? live.thinkingSeconds + ticking : 'seconds' in p ? p.seconds : 0;

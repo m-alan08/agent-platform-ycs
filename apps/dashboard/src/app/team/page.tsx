@@ -11,7 +11,8 @@ import { APP_NAME } from '@/lib/apps';
 import { usageNotes } from '@/lib/chats';
 import { relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
-import { useResource } from '@/lib/live';
+import { usePaced } from '@/lib/live';
+import { Exchanges, Work } from './work';
 
 const STATUS: Record<
   TeamAgentStatus,
@@ -26,7 +27,10 @@ const STATUS: Record<
 
 export default function TeamPage() {
   const { auth, session } = useIdentity();
-  const team = useResource(`team:${auth}`, async () => (auth === 'required' ? api.team() : null));
+  const team = usePaced(auth === 'required' ? 'team' : null, async () => ({
+    ...(await api.team()),
+    read: Date.now(),
+  }));
   const people = team.data?.people ?? [];
   return (
     <>
@@ -42,14 +46,20 @@ export default function TeamPage() {
             </Empty>
           </Panel>
         ) : (
-          people.map((p) => (
-            <Person
-              key={p.developerId}
-              person={p}
-              people={people}
-              founder={session?.role === 'owner'}
-            />
-          ))
+          <>
+            {team.data?.work && (
+              <Work work={team.data.work} now={team.data.generatedAt} read={team.data.read} />
+            )}
+            <Exchanges exchanges={team.data?.exchanges ?? []} />
+            {people.map((p) => (
+              <Person
+                key={p.developerId}
+                person={p}
+                people={people}
+                founder={session?.role === 'owner'}
+              />
+            ))}
+          </>
         )}
       </div>
     </>
@@ -121,7 +131,7 @@ function AgentRow({ a }: { a: TeamAgent }) {
   const left = usageNotes(a.usage);
   return (
     <li className="flex items-center gap-3 px-4 py-3">
-      <ProviderMark provider={a.provider} size="md" />
+      <ProviderMark provider={a.provider} app={a.app} size="md" />
       <div className="min-w-0 flex-1">
         <Link href={`/agents/${a.id}`} className="flex items-center gap-1.5 font-medium">
           <span className="truncate hover:underline">{a.displayName}</span>

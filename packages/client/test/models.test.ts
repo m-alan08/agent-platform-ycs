@@ -145,6 +145,19 @@ describe('an answer that is still being written', () => {
     expect(a.now()).toMatchObject({ text: 'Good', thinking: 'One more\n\nTwo' });
   });
 
+  it('says the newest step also when there are more than fit, without credentials', () => {
+    const a = new AnswerSoFar();
+    for (let i = 0; i < 100; i++) a.step('file', `f${i}.txt`);
+    expect(a.now().now).toBeUndefined();
+    const key = `ghp_${'a1B2'.repeat(9)}`;
+    a.step('code', `curl -H ${key} ${'x '.repeat(200)}`);
+    const f = fit(a.now());
+    expect(f.steps).toHaveLength(100);
+    expect(f.now!.text).toMatch(/^curl -H /);
+    expect(f.now!.text).not.toContain(key);
+    expect(f.now!.text.length).toBeLessThanOrEqual(200);
+  });
+
   it('is cut to its bounds: the start of the answer, the end of the thinking', () => {
     const f = fit({
       text: 'word '.repeat(9000),

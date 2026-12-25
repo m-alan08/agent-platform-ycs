@@ -10,7 +10,7 @@ import {
   type QuestionState,
   type Run,
 } from '@ycs/protocol';
-import { type Ctx } from '@ycs/storage';
+import { type Ctx, iso } from '@ycs/storage';
 
 const DAY_MS = 24 * 3_600_000;
 
@@ -22,8 +22,12 @@ interface QuestionDoc {
   runId: string;
   messageId: string;
   reason?: string;
-  /** Allowed, and waiting until the chat's own answer is there. */
+  /** Allowed, and waiting until the chat's own answer is there, or an AI has room. */
   held?: boolean;
+  /** Nobody is asked about it: it starts as soon as an AI of the person can answer. */
+  automatic?: boolean;
+  /** The run in which the asking AI was told how it ended. */
+  toldIn?: string;
   answer?: string;
   answeredBy?: string;
   endedAt?: string;
@@ -126,6 +130,47 @@ export function inProject(ctx: Ctx, personId: string, projectId: string): boolea
   );
 }
 
+export const isOwn = (q: { fromOwnerId: string; toOwnerId: string | null }) =>
+  q.fromOwnerId === q.toOwnerId;
+
+/** From now on this person's AIs answer that teammate's without a click. Only where people sign in. */
+export function allowAlways(ctx: Ctx, q: Question): boolean {
+  const workspace = workspaceOf(ctx, q.projectId);
+  if (!workspace) return false;
+  ctx.db.run(
+    `INSERT INTO question_always (workspace_id, owner_id, teammate_id, created_at)
+     VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+    workspace,
+    q.toOwnerId,
+    q.fromOwnerId,
+    iso(ctx),
+  );
+  return true;
+}
+
+/** Between two chats of one person, or from a teammate they always allow. Off is off for both. */
+export const needsNoClick = (ctx: Ctx, q: Question): boolean =>
+  isOwn(q) ||
+  (takesQuestions(ctx, q.toOwnerId!, q.projectId) &&
+    !!ctx.db.get(
+      'SELECT 1 AS x FROM question_always WHERE workspace_id = ? AND owner_id = ? AND teammate_id = ?',
+      workspaceOf(ctx, q.projectId),
+      q.toOwnerId,
+      q.fromOwnerId,
+    ));
+
+/** How many of a day have been given to this person's AIs without asking them. Not their own. */
+export const automaticToday = (ctx: Ctx, q: Question): number =>
+  ctx.db.get<{ n: number }>(
+    `SELECT count(*) AS n FROM agent_questions q JOIN projects p ON p.id = q.project_id
+     WHERE q.to_owner_id = ?1 AND q.from_owner_id != ?1 AND q.created_at > ?2 AND q.id != ?3
+       AND json_extract(q.doc, '$.automatic') AND p.workspace_id IS ?4`,
+    q.toOwnerId,
+    new Date(ctx.now().getTime() - DAY_MS).toISOString(),
+    q.id,
+    workspaceOf(ctx, q.projectId),
+  )!.n;
+
 const takesQuestions = (ctx: Ctx, personId: string, projectId: string) =>
   ctx.db.get<{ on: number }>(
     'SELECT questions_on AS "on" FROM person_settings WHERE workspace_id = ? AND developer_id = ?',
@@ -134,6 +179,26 @@ const takesQuestions = (ctx: Ctx, personId: string, projectId: string) =>
   )?.on !== 0;
 
 type Asking = { id: string; projectId: string; repository: string | null; ownerId: string };
+
+/** Whether `chat` waits for `other`, itself or through chats it has asked. */
+function waitsFor(ctx: Ctx, chat: string, other: string, seen = new Set<string>()): boolean {
+  if (chat === other) return true;
+  if (seen.has(chat)) return false;
+  seen.add(chat);
+  return questionsWhere(ctx, 'from_chat_id = ? AND to_owner_id = from_owner_id', chat).some(
+    (q) => !!q.toChatId && isOpen(stateNow(ctx, q)) && waitsFor(ctx, q.toChatId, other, seen),
+  );
+}
+
+/** Why this chat cannot ask another one of the same person. */
+function whyNotAskOwn(ctx: Ctx, from: Asking, to: Asking): string | null {
+  if (waitsFor(ctx, to.id, from.id)) return 'That chat waits for an answer from this one.';
+  return questionsWhere(ctx, 'from_chat_id = ? AND to_chat_id = ?', from.id, to.id).some((q) =>
+    isOpen(stateNow(ctx, q)),
+  )
+    ? 'That chat already has a question from this one.'
+    : null;
+}
 
 /** Why this chat cannot ask that one. Null: it can. The answer says nothing about a chat elsewhere. */
 export function whyNotAsk(
@@ -144,12 +209,13 @@ export function whyNotAsk(
 ): string | null {
   if (
     !to ||
-    to.ownerId === from.ownerId ||
+    to.id === from.id ||
     to.projectId !== from.projectId ||
     to.repository !== from.repository ||
     !inProject(ctx, to.ownerId, to.projectId)
   )
     return 'There is no such chat to ask.';
+  if (to.ownerId === from.ownerId) return whyNotAskOwn(ctx, from, to);
   if (!takesQuestions(ctx, to.ownerId, to.projectId))
     return `${nameOf(to.ownerId)} takes no questions.`;
   if (
@@ -161,6 +227,7 @@ export function whyNotAsk(
   const today = ctx.db.get<{ n: number }>(
     `SELECT count(*) AS n FROM agent_questions q JOIN projects p ON p.id = q.project_id
      WHERE q.from_owner_id = ? AND q.created_at > ? AND q.state != 'not_sent'
+       AND q.to_owner_id IS NOT q.from_owner_id
        AND p.workspace_id IS (SELECT workspace_id FROM projects WHERE id = ?)`,
     from.ownerId,
     new Date(ctx.now().getTime() - DAY_MS).toISOString(),
@@ -203,6 +270,7 @@ export function questionView(ctx: Ctx, q: Question, nameOf: NameOf): AgentQuesti
     text: q.text,
     state,
     ...(q.reason && ['waiting', 'not_sent'].includes(state) ? { reason: q.reason } : {}),
+    ...(q.automatic && state !== 'waiting' ? { automatic: true } : {}),
     at: q.at,
   };
 }
@@ -221,16 +289,17 @@ export function questionEntries(
     runs,
   }: {
     all: Array<{ id: string; at: string }>;
-    path: Array<{ id: string; at: string }>;
+    path: Array<{ id: string; at: string; brought?: string[] }>;
     runs: Run[];
   },
   nameOf: NameOf,
 ): ChatEntry[] {
   const shown = new Set(path.map((m) => m.id));
-  const place = (at: string) => {
-    // What comes while the chat's own AI answers stands after that answer, which did not know it.
-    const during = runs.find((r) => r.createdAt < at && (endOf(r) ?? '') > at);
-    const later = during ? endOf(during)! : at;
+  // Answers to questions of another version, which came along with a message of this one.
+  const brought = new Set(path.flatMap((m) => m.brought ?? []));
+  const place = (q: Question, at: string) => {
+    if (brought.has(q.id)) return at; // before the message it came with
+    const later = afterRun(runs, at) ?? at;
     return path[0] && later < path[0].at ? path[0].at : later;
   };
   return questionsWhere(ctx, 'from_chat_id = ?1 OR to_chat_id = ?1', chatId).flatMap((q) => {
@@ -238,9 +307,13 @@ export function questionEntries(
     const newest = isOpen(state)
       ? all.at(-1)
       : (all.findLast((m) => m.at <= (q.endedAt ?? q.at)) ?? all[0]);
-    if (!shown.has(q.fromChatId === chatId ? q.messageId : (newest?.id ?? ''))) return [];
+    if (
+      !shown.has(q.fromChatId === chatId ? q.messageId : (newest?.id ?? '')) &&
+      !brought.has(q.id)
+    )
+      return [];
     return [
-      { type: 'question' as const, ...questionView(ctx, q, nameOf), at: place(q.at) },
+      { type: 'question' as const, ...questionView(ctx, q, nameOf), at: place(q, q.at) },
       ...(state === 'answered'
         ? [
             {
@@ -250,7 +323,7 @@ export function questionEntries(
               agentName: nameOf(ctx, 'agent', q.answeredBy!),
               owner: { id: q.toOwnerId!, name: nameOf(ctx, 'human', q.toOwnerId!) },
               text: q.answer!,
-              at: place(q.endedAt!),
+              at: place(q, q.endedAt!),
             },
           ]
         : []),
@@ -258,5 +331,29 @@ export function questionEntries(
   });
 }
 
+/**
+ * What comes while the chat's own AI answers stands after that answer, which did not know it: when
+ * that was. Undefined when nothing was being answered.
+ */
+export function afterRun(runs: Run[], at: string): string | undefined {
+  const during = runs.find((r) => r.createdAt < at && (endOf(r) ?? '') > at);
+  return during && endOf(during);
+}
+
 const endOf = (r: Run) =>
   ['succeeded', 'failed', 'cancelled'].includes(r.status) ? r.history.at(-1)?.at : undefined;
+
+/** The questions of this chat that are over, one way or another, before its AI was told so. */
+export function endedUntold(ctx: Ctx, chatId: string, runs: Run[]): Question[] {
+  return questionsWhere(ctx, 'from_chat_id = ?', chatId).filter(
+    (q) =>
+      ['answered', 'dismissed', 'expired'].includes(stateNow(ctx, q)) &&
+      !runs.some(
+        (r) => wasRead(r) && (r.id === q.toldIn || (!!q.endedAt && r.createdAt > q.endedAt)),
+      ),
+  );
+}
+
+/** An AI read what this run says, or still will. Not one that was taken back before it began. */
+export const wasRead = (r: Run) =>
+  r.status !== 'cancelled' || r.history.some((h) => h.to === 'running');

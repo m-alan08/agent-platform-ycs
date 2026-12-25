@@ -6,7 +6,7 @@
  */
 import { notifyActor } from '@ycs/messaging';
 import { type GithubLink, type WorkspaceRole, actorKey } from '@ycs/protocol';
-import { type Ctx, iso, removeMember } from '@ycs/storage';
+import { type Ctx, forgetAlways, iso, removeMember } from '@ycs/storage';
 import { releaseClaimsOf } from '../services/claims';
 import { type Github, type OpenedRepository, type Rights, GithubError } from './github';
 
@@ -185,6 +185,7 @@ function loseProject(ctx: Ctx, p: CheckedProject, developerId: string): void {
   );
   if (!changes) return; // an owner without a grant
   releaseClaimsOf(ctx, p.id, developerId, LOST);
+  forgetAlways(ctx.db, p.workspace_id, developerId);
   // An AI approved for this project alone must be approved again if access ever returns.
   ctx.db.run(
     `UPDATE credentials SET revoked_at = ?

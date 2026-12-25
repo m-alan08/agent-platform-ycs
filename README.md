@@ -23,7 +23,7 @@ pnpm run doctor   # preflight check (plain `pnpm doctor` is pnpm's built-in and 
 Full guide for founders, including connecting Claude Code and Codex sessions: [docs/getting-started.md](docs/getting-started.md).
 Known limitations: [docs/limitations.md](docs/limitations.md).
 Multi-developer pilot (shared server, authentication, deployment): [docs/pilot.md](docs/pilot.md).
-Connecting ChatGPT, Claude, Codex, Cursor, Grok or Gemini: [docs/connect-ai.md](docs/connect-ai.md).
+Adding an AI that answers in your chats: `pnpm ycs add claude|codex|gemini|grok`. Connecting ChatGPT, Claude, Codex, Cursor, Grok or Gemini: [docs/connect-ai.md](docs/connect-ai.md).
 Setting up sign-in with GitHub: [docs/github-app.md](docs/github-app.md).
 A cloud computer for each person, so that nobody runs anything themselves: [docs/cloud-computer.md](docs/cloud-computer.md).
 Backlog: [docs/backlog.md](docs/backlog.md). Dogfooding log: [docs/dogfooding.md](docs/dogfooding.md).

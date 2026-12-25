@@ -115,6 +115,20 @@ export class Db {
     }
   }
 
+  /** A follow-up inside a transaction: when it fails it leaves nothing behind, and the rest stands. */
+  attempt<T>(fn: () => T): T {
+    if (!this.depth) return fn();
+    this.raw.exec('SAVEPOINT attempt');
+    try {
+      const out = fn();
+      this.raw.exec('RELEASE attempt');
+      return out;
+    } catch (e) {
+      this.raw.exec('ROLLBACK TO attempt; RELEASE attempt');
+      throw e;
+    }
+  }
+
   close() {
     this.raw.close();
   }

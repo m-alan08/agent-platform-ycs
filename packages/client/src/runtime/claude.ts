@@ -88,6 +88,8 @@ export class ClaudeHeadlessExecutor implements Executor {
   constructor(private opts: ClaudeExecutorOptions = {}) {}
 
   locksCode = () => canLockIn();
+  /** Its restricted mode reads only the folders it is given. */
+  closes = () => Promise.resolve(true);
 
   models = async (signal: AbortSignal) => {
     const models = await readClaudeModels(this.opts.bin ?? 'claude', { signal });
@@ -199,7 +201,8 @@ export class ClaudeHeadlessExecutor implements Executor {
       },
     );
     if ('value' in r && r.value.ok) {
-      void this.waiting.keep(warm.chatId, key, input.run.id, program);
+      // Nothing that it started may still run when its files are read.
+      await this.waiting.keep(warm.chatId, key, input.run.id, program);
       return { code: 0, stdout: '', stderr: '' };
     }
     await program.stop();

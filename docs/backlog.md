@@ -11,7 +11,8 @@ Owner: core (Claude Code) unless marked. Updated 2026-12-13 05:55 UTC.
 - [x] Nobody has to start `ycs worker` by hand: `ycs start --at-login` (macOS)
 - [x] Nobody has to run anything themselves: a cloud computer for each person (1.16.0). Needs hosting
 - [ ] Starting by itself on Linux and Windows
-- [ ] More AIs that answer: Grok and Cursor. With the logins
+- [x] More AIs that answer: Gemini and Grok (built, not yet tried with a real account)
+- [ ] Cursor as an AI that answers
 - [x] Try real Claude Code on a person's computer (2026-12-24)
 - [x] Real chats on 1.16.0 on a person's Mac (2026-12-24): a new chat in 1.7 s, the next messages in 1.3 s, a
       chosen model, web, code with a file, and from ChatGPT at its limit to Claude
