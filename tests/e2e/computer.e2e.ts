@@ -140,7 +140,7 @@ try {
   const member = await visit(off.base(), off.ben.token);
   await member.goto(`${base}/connect`);
   await member.getByRole('button', { name: 'Add Claude', exact: true }).click();
-  await member.getByText('pnpm ycs start').waitFor();
+  await member.getByText('pnpm ycs add claude').waitFor();
   await look(member, 'own-computer');
   check(!errors.length, `no page errors${errors.length ? `: ${errors.join(' | ')}` : ''}`);
 } catch (e) {

@@ -762,6 +762,12 @@ setTimeout(() => { try { top.location = '${away}/t'; } catch {} location = '${aw
           thinking,
           thinkingSeconds: 3,
         }),
+      stopped: () =>
+        call('POST', `/runs/${r.id}/complete`, {
+          as,
+          leaseToken: r.lease.token,
+          outcome: 'cancelled',
+        }),
       finish: (reply: string, thinking: string) =>
         call('POST', `/runs/${r.id}/complete`, {
           as,
@@ -904,6 +910,8 @@ setTimeout(() => { try { top.location = '${away}/t'; } catch {} location = '${aw
   await page.getByLabel('Reply').fill('Again');
   await page.keyboard.press('Enter');
   await page.getByText('Unfinished', { exact: true }).waitFor();
+  // The next one starts from what it leaves behind.
+  await cut.stopped();
   await run(one.id, {
     outcome: 'succeeded',
     result: { output: { acknowledged: true, outcome: 'completed', summary: 'ok', reply: 'Fine.' } },
