@@ -303,6 +303,40 @@ describe('an answer of an AI’s own program', () => {
     expect(done.entries.filter((e) => e.type === 'message')).toHaveLength(3);
   });
 
+  it('reaches whoever looks within 150 ms, 200 pieces a second', async () => {
+    const written: number[] = [];
+    const x = await setup(
+      new Scripted([
+        async ({ book }) => {
+          book.set({ id: 'a', kind: 'text', text: 'Go ' });
+          for (let i = 0; i < 400; i++) {
+            written.push(Date.now());
+            book.append('a', 'text', `n${i} `);
+            await new Promise((r) => setTimeout(r, 5));
+          }
+        },
+      ]),
+    );
+    const events = await fetch(`${x.s.url}/stream`);
+    const took: number[] = [];
+    let seen = 0;
+    const reading = (async () => {
+      for await (const piece of events.body!) {
+        const text = new TextDecoder().decode(piece as Uint8Array);
+        const now = Date.now();
+        while (text.includes(`n${seen} `)) took.push(now - written[seen++]!);
+      }
+    })().catch(() => {});
+    const { chat } = await x.start('Count');
+    await x.over(chat.id);
+    await events.body!.cancel().catch(() => {});
+    void reading;
+    expect(took.length).toBeGreaterThan(390);
+    const late = took.sort((a, b) => a - b)[Math.floor(took.length * 0.95)]!;
+    // On its own it is about 50. Other tests run beside it.
+    expect(late).toBeLessThan(150);
+  });
+
   it('keeps credentials to itself, also when they come in pieces', async () => {
     const secret = `ghp_${'a1B2'.repeat(9)}`;
     const seen: string[] = [];

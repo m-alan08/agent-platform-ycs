@@ -1,6 +1,6 @@
 {
   "name": "@ycs/desktop",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "The Agentycs app: a window with the pages of the team's server, and the person's own AIs behind it.",
