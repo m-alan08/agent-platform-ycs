@@ -266,10 +266,9 @@ describe('an answer over the Agent Client Protocol', () => {
     expect(log()).toContain('session/new');
   });
 
-  it('is only for chats, and never for somebody else’s question (E42, E47)', async () => {
-    const { executor, say } = ai();
-    expect(await executor.closes()).toBe(false);
-    for (const more of [{ closed: { root } }, { review: true }, { plan: true }])
+  it('is only for chats (E47)', async () => {
+    const { say } = ai();
+    for (const more of [{ review: true }, { plan: true }])
       await expect(say([['text', 'x']], more)).rejects.toMatchObject({ kind: 'forbidden' });
     expect(log()).toEqual([]);
   });
