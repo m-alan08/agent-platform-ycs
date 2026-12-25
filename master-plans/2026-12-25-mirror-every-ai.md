@@ -1,5 +1,3 @@
-> **DRAFT: not confirmed. Do not implement.**
-
 # Master Plan: every chat mirrors the AI's own app, both ways
 
 ## Unverified
