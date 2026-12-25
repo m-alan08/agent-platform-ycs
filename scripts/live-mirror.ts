@@ -18,7 +18,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer } from '../packages/backend/test/helpers';
 import { YcsClient } from '../packages/client/src/index';
@@ -38,6 +38,8 @@ import {
   setConsentFile,
   setRepoAllowlistFile,
 } from '../packages/client/src/runtime';
+import type { AskedProgram } from '../packages/client/src/runtime/follow/ask';
+import { GeminiChats } from '../packages/client/src/runtime/follow/gemini';
 import type { ChatPart } from '../packages/protocol/src/index';
 
 const KINDS: Record<
@@ -98,6 +100,7 @@ await client.createProject({
   repositories: [{ name: 'live-mirror', remoteUrl: 'https://github.com/example/live-mirror.git' }],
 });
 
+const started = Date.now();
 let failed = 0;
 const ok = (good: boolean, what: string) => {
   if (!good) failed++;
@@ -123,6 +126,33 @@ const line = (p: ChatPart) =>
 const stop = new AbortController();
 const seen: unknown[] = [];
 const workers: Array<Promise<unknown>> = [];
+
+/** What Google's program says about copies of the chats that changed since this check began. */
+async function geminiSays(since: number, say: (what: string) => void): Promise<void> {
+  type Inside = {
+    asked: <T>(files: string[], f: (p: AskedProgram, said: unknown[]) => Promise<T>) => Promise<T>;
+    asides: Map<string, string>;
+    chats: Map<string, { folder: string }>;
+  };
+  const reader = new GeminiChats(
+    () => findAcp(ACP_KINDS.gemini),
+    homedir(),
+  ) as unknown as GeminiChats & Inside;
+  await reader.list(since);
+  for (const id of reader.asides.keys()) {
+    const k = reader.chats.get(id);
+    say(
+      `a chat: ${k ? `named, ${k.folder === repo ? 'in this folder' : 'elsewhere'}` : 'not named'}`,
+    );
+    await reader
+      .asked([join('conversations', `${id}.db`)], async (p, said) => {
+        const { sessions = [] } = (await p.call('session/list')) as { sessions?: unknown[] };
+        await p.call('session/load', { sessionId: id, cwd: repo, mcpServers: [] });
+        say(`  by itself it lists ${sessions.length} and says ${said.length} things`);
+      })
+      .catch((e: Error) => say(`  ${short(e.message)}`));
+  }
+}
 
 async function mirror(ai: keyof typeof KINDS): Promise<void> {
   const { provider, make, there } = KINDS[ai];
@@ -263,6 +293,7 @@ async function mirror(ai: keyof typeof KINDS): Promise<void> {
   } catch (e) {
     ok(false, (e as Error).message);
     for (const l of lines.slice(-8)) say(l);
+    if (ai === 'gemini') await geminiSays(started, say).catch((x: Error) => say(x.message));
     for (const c of await client.listChats()) {
       if (c.status.agentId !== agent.id) continue;
       say(`${short(c.title)} is ${c.status.state} ${c.status.asks ? 'and asks' : ''}`);
