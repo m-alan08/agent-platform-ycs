@@ -258,8 +258,10 @@ export class PartBook {
         // Whether it came is not known.
         this.whole = true;
         this.wait = Math.min(Math.max(this.wait * 2, 500), 5_000);
-        if (this.o.isOver?.(e)) this.close();
-        else this.o.log?.(`parts not sent (${(e as Error).message}); trying again`);
+        if (this.o.isOver?.(e)) {
+          this.o.log?.(`parts refused (${(e as Error).message.slice(0, 500)})`);
+          this.close();
+        } else this.o.log?.(`parts not sent (${(e as Error).message}); trying again`);
       } finally {
         this.sending = undefined;
       }
