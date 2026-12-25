@@ -30,8 +30,10 @@ const newReview = (taskId: string) =>
 /** `n` later copies of a stored row, each with its own id, changed by `set` (SQL expressions). */
 const copies = (table: string, id: string, n: number, set: Record<string, string>) => {
   const cols = s.app.db.all<{ name: string }>(`PRAGMA table_info(${table})`).map((c) => c.name);
+  // Another letter than its own there, so that no copy can come out with its id.
+  const stem = id.slice(0, -5) + (id.at(-5) === 'A' ? 'B' : 'A');
   for (let i = 0; i < n; i++) {
-    const copy = `'${id.slice(0, -4)}${String(i).padStart(4, '0')}'`;
+    const copy = `'${stem}${String(i).padStart(4, '0')}'`;
     const all: Record<string, string> = { ...set, id: copy };
     all.doc = `json_set(${set.doc ?? 'doc'}, '$.id', ${copy})`;
     s.app.db.run(
