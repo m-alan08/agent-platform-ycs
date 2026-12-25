@@ -123,6 +123,8 @@ import type {
   ConnectRepoRequest,
   ConnectRepoResponse,
   AppSignInRequest,
+  OwnAiKey,
+  OwnAiRequest,
   ExchangeCodeRequest,
   GithubRepos,
   SignInResponse,
@@ -309,6 +311,8 @@ export class YcsClient {
   // sign-in with GitHub, repositories and connected AI apps (1.11.0)
   appSignIn = (body: AppSignInRequest) =>
     this.request<StartSessionResponse>('POST', '/auth/app', body);
+  addOwnAi = (body: OwnAiRequest) => this.request<OwnAiKey>('POST', '/ais', body);
+  removeOwnAi = (agentId: string) => this.request<{ removed: true }>('DELETE', `/ais/${agentId}`);
   exchangeCode = (body: ExchangeCodeRequest) =>
     this.request<SignInResponse>('POST', '/auth/github/exchange', body);
   /** (1.16.0) A browser's cookie in place of its key. */

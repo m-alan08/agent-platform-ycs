@@ -4,7 +4,7 @@
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { ConnectRepoResponse, Me } from '@ycs/protocol';
+import type { ChatOptions, ConnectRepoResponse, Me, OwnAiKey } from '@ycs/protocol';
 import { removeMember } from '@ycs/storage';
 import { Browser, type FakeGithub, startFakeGithub } from './fake-github';
 import { startServer } from './helpers';
@@ -19,7 +19,10 @@ let origin: string;
 beforeEach(async () => {
   clock = Date.parse('2030-01-01T00:00:00.000Z');
   gh = await startFakeGithub();
-  s = await startServer(undefined, () => new Date(clock), gh.options());
+  s = await startServer(undefined, () => new Date(clock), {
+    ...gh.options(),
+    managedRuns: 'on',
+  });
   origin = s.url.replace(/\/v1$/, '');
 });
 afterEach(async () => {
@@ -135,5 +138,93 @@ describe('signing in to the app', () => {
     const { call } = await app('fay');
     expect((await call('DELETE', '/auth/session')).status).toBe(200);
     expect((await call('GET', '/github/repos')).status).toBe(401);
+  });
+});
+
+describe('the AIs that the app runs', () => {
+  const mac = { id: 'a'.repeat(20), name: 'Work Mac' };
+  async function founder() {
+    const { id } = gh.repo('acme/lab', { fay: 'admin', ann: 'push' });
+    const fay = await app('fay');
+    const { data } = await fay.call<ConnectRepoResponse>('POST', '/github/connect', { repoId: id });
+    const me = await fay.call<Me>('GET', '/me');
+    const ais = async () =>
+      (await fay.call<ChatOptions>('GET', `/chats/options?as=human:${me.data.developer!.id}`)).data
+        .ais;
+    return { ...fay, workspace: data.workspace.id, project: data.projectId, ais, me: me.data };
+  }
+  const withKey = (token: string, path: string) =>
+    fetch(`${s.url}${path}`, { headers: { Authorization: `Bearer ${token}` } });
+  const later = () => new Promise((r) => setTimeout(r, 50));
+
+  it('get one key for every project of their person, also for one that comes later', async () => {
+    const fay = await founder();
+    const { data: key, status } = await fay.call<OwnAiKey>('POST', '/ais', {
+      ai: 'claude',
+      computer: mac,
+    });
+    expect(status).toBe(201);
+    expect((await withKey(key.token, `/agents/${key.agentId}`)).status).toBe(200);
+    expect((await fay.ais())[0]).toMatchObject({
+      name: 'Claude',
+      answers: true,
+      projectIds: [fay.project],
+    });
+    const more = await fay.call<{ project: { id: string } }>('POST', '/projects', {
+      slug: 'second',
+      name: 'Second',
+      repositories: [],
+    });
+    await later();
+    expect((await fay.ais())[0]!.projectIds).toContain(more.data.project.id);
+
+    // Connected again: a new key, the same AI.
+    const again = await fay.call<OwnAiKey>('POST', '/ais', { ai: 'claude', computer: mac });
+    expect(again.data.agentId).toBe(key.agentId);
+    expect((await withKey(key.token, `/agents/${key.agentId}`)).status).toBe(401);
+    expect((await withKey(again.data.token, `/agents/${key.agentId}`)).status).toBe(200);
+  });
+
+  it('E15: are named after their computer when there are two', async () => {
+    const fay = await founder();
+    await fay.call('POST', '/ais', { ai: 'grok', computer: mac });
+    await fay.call('POST', '/ais', {
+      ai: 'grok',
+      computer: { id: 'b'.repeat(20), name: 'Laptop' },
+    });
+    expect((await fay.ais()).map((a) => a.name).sort()).toEqual([
+      'Grok (Laptop)',
+      'Grok (Work Mac)',
+    ]);
+  });
+
+  it('end when their person disconnects them, and nobody else can', async () => {
+    const fay = await founder();
+    const { data: key } = await fay.call<OwnAiKey>('POST', '/ais', { ai: 'codex', computer: mac });
+    const ann = await app('ann');
+    await ann.call('GET', '/me');
+    expect((await ann.call('DELETE', `/ais/${key.agentId}`)).status).toBe(404);
+    // An AI cannot add or remove one.
+    const byAi = await fetch(`${s.url}/ais/${key.agentId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${key.token}` },
+    });
+    expect(byAi.status).toBe(403);
+    expect((await fay.call('DELETE', `/ais/${key.agentId}`)).status).toBe(200);
+    expect((await withKey(key.token, `/agents/${key.agentId}`)).status).toBe(401);
+    expect((await fay.ais()).filter((a) => a.answers)).toEqual([]);
+    // And back.
+    await fay.call('POST', '/ais', { ai: 'codex', computer: mac });
+    expect((await fay.ais())[0]).toMatchObject({ name: 'ChatGPT', answers: true });
+  });
+
+  it('keeps their names from everybody else', async () => {
+    const fay = await founder();
+    const r = await fay.call('POST', '/agents/register', {
+      agent: { agentKey: 'app:x', provider: 'codex', displayName: 'X' },
+      developer: { handle: 'fay' },
+      session: { project: fay.project },
+    });
+    expect(r.status).toBe(403);
   });
 });

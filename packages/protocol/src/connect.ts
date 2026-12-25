@@ -23,6 +23,24 @@ export const AppSignInRequest = z.object({
 });
 export type AppSignInRequest = z.input<typeof AppSignInRequest>;
 
+/** An AI that the app runs on this person's computer. The key replaces the one it had before. */
+export const OwnAiRequest = z.object({
+  ai: z.enum(['claude', 'codex', 'gemini', 'grok', 'cursor']),
+  computer: z.object({
+    /** Made up by the app, once for each computer. */
+    id: z.string().regex(/^[a-z0-9]{16,40}$/),
+    name: z.string().trim().min(1).max(64),
+  }),
+});
+export type OwnAiRequest = z.input<typeof OwnAiRequest>;
+export const OwnAiKey = z.object({
+  agentId: z.string(),
+  token: z.string(),
+  credentialId: z.string(),
+  workspaceId: z.string(),
+});
+export type OwnAiKey = z.infer<typeof OwnAiKey>;
+
 /** Where the page with the code leads: `agentycs://signed-in#<code>`. */
 export const APP_LINK = 'agentycs://signed-in';
 

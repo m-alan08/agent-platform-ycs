@@ -140,6 +140,7 @@ import {
   summarizeAgent,
   visibleSessions,
 } from './services/agents';
+import { RESERVED_KEYS, addOwnAi, enlistOwnAis, removeOwnAi } from './services/own-agents';
 import { ingestEvents, listEvents } from './services/events';
 import {
   approve,
@@ -571,12 +572,19 @@ export function createApp(opts: AppOptions) {
     ({ body }) => {
       // Keys of cloud computers: whoever took one first would keep its person out.
       const { agentKey } = (body as { agent?: { agentKey?: unknown } } | null)?.agent ?? {};
-      if (String(agentKey).startsWith('cloud:'))
-        throw forbidden('agent keys that begin with "cloud:" are for cloud computers');
+      if (RESERVED_KEYS.some((k) => String(agentKey).startsWith(k)))
+        throw forbidden(
+          'agent keys that begin with "cloud:" or "app:" are handed out by the server',
+        );
       return registerAgent(ctx, body);
     },
     201,
   );
+  // (1.18.0) The AIs that the Agentycs app runs.
+  if (authRequired && runsOn) {
+    route('POST', '/ais', ({ body }) => addOwnAi(ctx, me(), body), 201);
+    route('DELETE', '/ais/:agentId', ({ params }) => removeOwnAi(ctx, me(), params.agentId!));
+  }
   route('GET', '/agents', ({ query }) =>
     listAgents(ctx, {
       ...(pid(query) ? { projectId: pid(query)! } : {}),
@@ -1413,6 +1421,27 @@ export function createApp(opts: AppOptions) {
       clientIp,
     }),
   );
+  if (authRequired && runsOn) {
+    let soon = false;
+    let closed = false;
+    const look = () => {
+      if (soon) return;
+      soon = true;
+      // An event comes from the middle of a change: what it means is looked at after it.
+      setImmediate(() => {
+        soon = false;
+        if (!closed) optionally('AIs in a new project', () => enlistOwnAis(ctx));
+      });
+    };
+    const stop = bus.subscribe((e) => void (e.type === 'project.created' && look()));
+    modules.push({
+      close: () => {
+        closed = true;
+        stop();
+      },
+    });
+    look();
+  }
   const connect = (github: NonNullable<AppOptions['github']>) => {
     const deps: ModuleDeps = {
       ctx,
