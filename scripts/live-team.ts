@@ -151,6 +151,12 @@ const timer = () => {
   return () => `(${((Date.now() - from) / 1000).toFixed(1)} s)`;
 };
 const short = (t: string) => `"${t.replace(/\s+/g, ' ').slice(0, 140)}"`;
+/** When it takes too long: what was said in that chat instead. */
+const said = async (x: Person, id: string, e: Error) => {
+  const d = await x.api.getChat(id).catch(() => null);
+  if (d) console.log(`     ${d.chat.status.state}\n${JSON.stringify(d.entries, null, 1)}`);
+  throw e;
+};
 const answered = (x: Person, id: string, n: number) =>
   until(`answer ${n}`, async () => {
     const d = await x.api.getChat(id);
@@ -160,7 +166,7 @@ const answered = (x: Person, id: string, n: number) =>
       );
     const all = d.entries.filter((e) => e.type === 'answer' && !e.unfinished);
     return all.length >= n && { d, last: all.at(-1)! };
-  });
+  }).catch((e: Error) => said(x, id, e));
 
 const mine: Array<{ id: string; name: string }> = [];
 for (const ai of ais) mine.push(await bot(ann, ai));
