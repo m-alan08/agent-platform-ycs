@@ -1,0 +1,53 @@
+/** (1.19.0) What a worker asks of an AI's own program that answers with its person's setup. */
+import type { AgentSetup } from '@ycs/protocol';
+import type { UsageReading } from '../usage';
+import type { PartBook } from './book';
+
+export interface OwnInput {
+  chatId: string;
+  /** For the session that is there. */
+  prompt: string;
+  /** For a new one, which knows nothing of the chat. */
+  whole: string;
+  session?: string;
+  /** The working folder is as this session left it. A program that waits there may go on. */
+  stays: boolean;
+  workdir: string;
+  /** Folders beside it that it may read without asking. */
+  readDirs: string[];
+  /** What the person and the team tell every AI, for its system prompt. */
+  about: string;
+  model?: string;
+  effort?: string;
+  mode?: string;
+  /** Modes that ask nothing any more are allowed, by the person, on this computer. */
+  unasked: boolean;
+  /** The person trusts what this repository brings, such as its connectors. */
+  trusted: boolean;
+  tools: { url: string; key: string };
+  /** What lies here in the end, the person gets with the answer. */
+  out?: string;
+  /** A folder that nobody else reads, for what the program is started with. */
+  scratch: string;
+  book: PartBook;
+  /** The person wants another mode from now on. */
+  onMode: (f: (mode: string) => void) => void;
+  signal: AbortSignal;
+  onSession: (id: string) => void;
+  onUsage: (u: UsageReading) => void;
+  onModel: (m: string) => void;
+  onSetup: (s: AgentSetup) => void;
+}
+
+export interface OwnProgram {
+  /** Its modes and commands, without using any of the plan. Null: not known now. `own: false`: signed out. */
+  setup(signal: AbortSignal): Promise<AgentSetup | null>;
+  /** Resolves when the answer is there. Throws an `ExecutorError` when there is none. */
+  answer(input: OwnInput): Promise<{ provider: string; session?: string }>;
+  close(): Promise<void>;
+}
+
+/** So long a person may take to answer a question. */
+export const OWN_TIMEOUT_MS = 24 * 3_600_000;
+/** After "stop", before it is ended. */
+export const STOP_MS = 5_000;

@@ -44,6 +44,7 @@ import {
 } from './executor';
 import { AnswerSoFar, plainSoFar } from './live';
 import { type ProgramLock, lockedIn, realPath, within } from './locked-program';
+import { OwnAcp } from './own/acp';
 import { isAgentConfigPath } from './repo';
 import { canLockIn, privatePlaces } from './sandbox';
 import type { UsageReading } from './usage';
@@ -216,7 +217,7 @@ const PLAIN_ANSWER =
 
 const EFFORT = 'thought_level';
 /** Cursor also calls a switch for thinking by that name, which is on or off and no effort. */
-const findEffort = (options: Json[]) =>
+export const findEffort = (options: Json[]) =>
   options.find((c) => c.category === EFFORT && !list(c.options).some((x) => x.value === 'true'));
 
 /** What a new session says about its models. */
@@ -345,10 +346,10 @@ export const findAcp = (kind: AcpKind, bin = kind.bin): string | null =>
     bin === kind.bin ? kind.is : undefined,
   );
 
-type Reply = { result: Json } | { error: unknown };
+export type Reply = { result: Json } | { error: unknown };
 
 /** One conversation with the program: calls by number, and what it says by itself. */
-class Calls {
+export class Calls {
   private waiting = new Map<number, (r: Reply) => void>();
   private static last = 0;
   constructor(private send: Send) {}
@@ -387,6 +388,8 @@ export class AcpExecutor implements Executor {
   readonly name: string;
   readonly plainReply = true;
   readonly modelsSignedIn = true;
+  /** (1.19.0) With its person's own setup. */
+  readonly own?: OwnAcp;
   private kind: AcpKind;
   private waiting = new WarmPrograms();
   private sessions = new WeakMap<LineProgram, Open>();
@@ -403,6 +406,7 @@ export class AcpExecutor implements Executor {
     this.name = `${app}-acp`;
     const how = this.kind.usage;
     if (how) this.usage = (signal) => this.readUsage(how, signal);
+    if (app !== 'cursor') this.own = new OwnAcp(app, opts);
   }
 
   private get home() {
@@ -414,6 +418,7 @@ export class AcpExecutor implements Executor {
     !!findAcp(this.kind, this.opts.bin) &&
     (!!this.opts.unlocked || (await canLockIn()));
   close = async () => {
+    await this.own?.close();
     await this.waiting.close();
     await this.codeTool.close();
     await this.net.close();

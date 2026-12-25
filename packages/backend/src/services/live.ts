@@ -5,7 +5,9 @@
  */
 import {
   type AnswerStep,
+  type ChatPart,
   type ChatLive,
+  MAX_STEPS,
   type ReportLiveRequest,
   type Run,
   redactSecrets,
@@ -41,6 +43,27 @@ export function keepLive(ctx: Ctx, run: Run, req: ReportLiveRequest) {
     token: req.leaseToken,
   });
   ctx.emit('chat.live', run.projectId, run.chatId);
+}
+
+/**
+ * (1.19.0) What an answer that comes in parts does now, for those who only see that. The parts have
+ * everything else.
+ */
+export function keepSteps(ctx: Ctx, run: Run, kind: ChatPart['kind'], more: AnswerStep[]) {
+  const before = all(ctx).get(run.id);
+  const steps = [...(before?.steps ?? []), ...cleanSteps(more)].filter(
+    (s, i, a) => s.kind !== a[i - 1]?.kind || s.text !== a[i - 1]?.text,
+  );
+  all(ctx).set(run.id, {
+    runId: run.id,
+    text: kind === 'text' ? ' ' : '',
+    thinking: kind === 'thinking' ? ' ' : '',
+    thinkingSeconds: 0,
+    steps: steps.slice(-MAX_STEPS),
+    at: iso(ctx),
+    seq: 0,
+    token: '',
+  });
 }
 
 /** Thinking is for people. An agent never reads it, its own or another's. */

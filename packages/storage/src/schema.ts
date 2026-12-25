@@ -684,4 +684,42 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE web_sessions ADD COLUMN app INTEGER NOT NULL DEFAULT 0;
   `,
+  // (1.19.0) What the AI's own program did in an answer, part by part, how far its worker and the pages
+  // are with it, what its person wants meanwhile, and what each program offers.
+  `
+  CREATE TABLE chat_parts (
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    id TEXT NOT NULL,
+    n INTEGER NOT NULL,
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    doc TEXT NOT NULL,
+    PRIMARY KEY (run_id, id)
+  );
+  CREATE INDEX chat_parts_chat ON chat_parts (chat_id, run_id, n);
+  CREATE TABLE run_reports (
+    run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+    token TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    rev INTEGER NOT NULL
+  );
+  CREATE TABLE run_orders (
+    n INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    doc TEXT NOT NULL
+  );
+  CREATE INDEX run_orders_run ON run_orders (run_id, n);
+  CREATE TABLE agent_setups (
+    agent_id TEXT PRIMARY KEY REFERENCES agents(id),
+    doc TEXT NOT NULL
+  );
+  -- Chats of the AIs' own apps. The row stays when its person removes the chat, so that it stays away.
+  CREATE TABLE followed_chats (
+    agent_id TEXT NOT NULL REFERENCES agents(id),
+    session TEXT NOT NULL,
+    chat_id TEXT NOT NULL,
+    removed_at TEXT,
+    PRIMARY KEY (agent_id, session)
+  );
+  CREATE INDEX followed_chats_chat ON followed_chats (chat_id);
+  `,
 ];

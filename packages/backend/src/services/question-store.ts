@@ -356,4 +356,5 @@ export function endedUntold(ctx: Ctx, chatId: string, runs: Run[]): Question[] {
 
 /** An AI read what this run says, or still will. Not one that was taken back before it began. */
 export const wasRead = (r: Run) =>
-  r.status !== 'cancelled' || r.history.some((h) => h.to === 'running');
+  // What is asked in the AI's own app is told nothing of ours.
+  !r.followed && (r.status !== 'cancelled' || r.history.some((h) => h.to === 'running'));

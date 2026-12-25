@@ -4,7 +4,7 @@
  * and need not start.
  */
 import { type ChildProcess, execFile, spawn } from 'node:child_process';
-import { providerEnv } from './executor';
+import { ownEnv, providerEnv } from './executor';
 import { superviseTree } from './process-tree';
 
 type Message = Record<string, unknown>;
@@ -27,12 +27,18 @@ export class LineProgram {
   constructor(
     bin: string,
     args: string[],
-    private o: { cwd?: string; env?: Record<string, string>; noCommands?: boolean } = {},
+    private o: {
+      cwd?: string;
+      /** Undefined: it does not get that one. */
+      env?: Record<string, string | undefined>;
+      noCommands?: boolean;
+      own?: boolean;
+    } = {},
     graceMs = 1000,
   ) {
     const child = spawn(bin, args, {
       ...(o.cwd ? { cwd: o.cwd } : {}),
-      env: { ...providerEnv(), ...o.env },
+      env: { ...(o.own ? ownEnv() : providerEnv()), ...o.env },
       stdio: ['pipe', 'pipe', 'pipe'],
       detached: true,
     });
@@ -194,9 +200,18 @@ export class WarmPrograms<P extends Pick<LineProgram, 'stop' | 'busy' | 'gone'> 
     return null;
   }
 
-  /** After its answer `runId`. Code that still runs must not go on unseen, so then it ends. */
-  async keep(chatId: string, key: string, runId: string, program: P): Promise<void> {
-    if (this.closed || program.gone || (await program.busy()) || this.closed) {
+  /**
+   * After its answer `runId`. Code that still runs must not go on unseen, so then it ends. `anyway`:
+   * with its person's own setup, where servers of theirs always run.
+   */
+  async keep(
+    chatId: string,
+    key: string,
+    runId: string,
+    program: P,
+    anyway = false,
+  ): Promise<void> {
+    if (this.closed || program.gone || (!anyway && (await program.busy())) || this.closed) {
       await program.stop();
       return;
     }

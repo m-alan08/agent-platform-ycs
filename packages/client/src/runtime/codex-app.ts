@@ -172,7 +172,7 @@ export function codexDraws(bin: string, signal: AbortSignal): Promise<boolean | 
 }
 
 /** The picture itself, if it is one. A path counts only in the folder where Codex keeps its own. */
-function pictureOf(item: Json): Uint8Array | null {
+export function pictureOf(item: Json): Uint8Array | null {
   try {
     let bytes: Uint8Array | undefined;
     if (typeof item.result === 'string' && item.result)

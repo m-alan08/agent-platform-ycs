@@ -98,6 +98,25 @@ retry" treatment.
 No SDK dependency is required: both CLIs are official, already installed by the developer, and use
 their own saved login. Neither path needs a paid API key.
 
+### With the person's own setup (1.19.0)
+
+Once its person agrees on their computer, an AI's own program answers in their chats as it does in its own app: with
+their settings, skills, connectors and hooks. It is then **not** locked in; what protects is what protects in the app
+itself, its questions, and they are answered in the chat (`runtime/own/`).
+
+- Agreed to in the app's own dialogs or with `ycs runtime own` at a terminal, never on a page: `own-setup.json` beside the
+  consent. The worker reads it before each answer. Disconnecting forgets it.
+- Three things are agreed to by themselves: the setup, modes that ask nothing any more, and each repository that brings files
+  which can start programs (`.mcp.json`, `.claude/settings.json` and so on). Such a repository is asked about again when
+  those files change; until then they are hidden, as they always are without this.
+- Only for what the chat's own person writes. Questions of teammates' AIs, tasks, reviews and plans stay locked in. When a
+  teammate's AI has written something into the chat, the modes that ask nothing are off for that answer.
+- The program is the maker's, unchanged. It gets no key of ours and no API key that would cost money beside the plan.
+- `PartBook` sends what it reports within 40 ms, without credentials, without the paths of this computer, and holds back the
+  last word of a text that still grows, so that no half of a key gets through.
+- `OwnTools`: asking and telling other chats, remembering, giving a file, as an MCP server on 127.0.0.1 with a key per chat.
+- An answer may wait a day for its person. Up to six of them wait or work at once; other chats go on.
+
 ### Gemini, Grok and Cursor (1.17.0)
 
 Cursor is built but offered to nobody (`NOT_OFFERED` in the dashboard) until its maker has said that this is

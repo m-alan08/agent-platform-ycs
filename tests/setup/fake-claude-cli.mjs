@@ -41,7 +41,13 @@ if (args[0] === 'auth' && args[1] === 'login') {
 } else if (args.includes('--input-format')) {
   // A chat: a line for each message, and the program stays for the next one.
   createInterface({ input: process.stdin }).on('line', (line) => {
-    const { type, message } = JSON.parse(line);
+    const { type, message, request_id } = JSON.parse(line);
+    if (type === 'control_request' && request_id === 'setup') {
+      // With its person's own setup.
+      const response = { commands: [], models: [], current_permission_mode: 'default' };
+      const about = { subtype: 'success', request_id, response };
+      return void console.log(JSON.stringify({ type: 'control_response', response: about }));
+    }
     const text = [message?.content ?? []].flat().map((c) => c.text ?? c);
     // Its models and its limits are not known.
     if (type !== 'user' || text[0]?.startsWith('/')) process.exit(1);
@@ -85,6 +91,8 @@ function answer(prompt) {
         subtype: 'success',
         is_error: false,
         session_id: 'fake-session',
+        // Without a format, with its person's own setup, this is the answer.
+        result: reply,
         structured_output: {
           acknowledged: true,
           outcome: 'completed',

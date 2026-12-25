@@ -8,6 +8,7 @@ import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
+  AgentSetup,
   PushJob,
   Run,
   RunCheckpoint,
@@ -20,6 +21,9 @@ import { redactDeep, requiresFix, usageStateOf } from '@ycs/protocol';
 import { type ChatFolder, bringFolder, keepFolder } from './chat-folder';
 import { type ChatFiles, fetchChatFiles, withFileIds } from './chat-files';
 import { sendMadeFiles } from './made-files';
+import { type OwnQuestion, type OwnRight } from './own/agreed';
+import { ownAnswer } from './own/answer';
+import { OwnTools } from './own/tools';
 import { answerQuestion } from './question';
 import { howToLock } from './sandbox';
 import { liveReporter } from './live';
@@ -50,6 +54,7 @@ import {
   redact,
   removeWorktree,
   runTestsOnCommit,
+  whatItBrings,
 } from './repo';
 import { cloneName, cloneRepository, fetchBase, hasCommit, pushChat } from './push';
 
@@ -83,6 +88,15 @@ export interface WorkerOptions {
   waitSeconds?: number;
   /** After it could not start: how soon to look whether it can again. Longer each time. */
   againMs?: number;
+  /**
+   * (1.19.0) What the person agreed to about their own setup, asked before each answer. Absent: every
+   * answer is locked in, as before.
+   */
+  own?: {
+    agreed: (right: OwnRight) => boolean | undefined;
+    /** Asks them now. Resolves false when nobody can be asked. */
+    ask: (q: OwnQuestion, signal: AbortSignal) => Promise<boolean>;
+  };
   signal?: AbortSignal;
   log?: (line: string) => void;
   /** Test hook: throw to simulate the worker dying at this point (no cleanup, no completion). */
@@ -158,6 +172,8 @@ const USAGE_LATER_MS = 30 * 60_000;
 /** The person may be signing in at this moment. */
 const AGAIN_MS = 20_000;
 const AGAIN_MAX_MS = 5 * 60_000;
+/** Answers of the AI's own program that may be under way: most of them wait for their person. */
+const OWN_AT_ONCE = 6;
 /** The provider could not be reached when it was asked whether it makes pictures. */
 const DRAWS_AGAIN_MS = 10 * 60_000;
 
@@ -198,6 +214,7 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
   void refreshModels();
   await seeDraws();
   const relist = setInterval(() => {
+    signedOut = false;
     void refreshModels();
     void seeDraws();
   }, MODELS_EVERY_MS);
@@ -244,6 +261,51 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
     againTimer.unref?.();
   };
   if (o.executor.usage) void readUsage();
+  const { own } = o.executor;
+  const tools = new OwnTools();
+  /** The modes that ask nothing any more, as the program last named them. */
+  let unasked = new Set<string>();
+  const tellSetup = (setup: AgentSetup) => {
+    unasked = new Set(setup.modes.flatMap((m) => (m.unasked ? [m.id] : [])));
+    o.client
+      .reportSetup(o.agentId, setup)
+      .catch((e: unknown) => log(`setup not reported (${(e as Error).message})`));
+  };
+  let ownNow: boolean | undefined;
+  /** They are signed in only for the answers that are locked in. Then it stays with those. */
+  let signedOut = false;
+  /** They can agree, or change their mind, at any time. */
+  const mayOwn = () => {
+    const may = !!own && o.own?.agreed('setup') === true && !signedOut;
+    if (may !== ownNow) {
+      ownNow = may;
+      if (!may) tellSetup({ own: false, modes: [], commands: [] });
+      else {
+        tellSetup({ own: true, modes: [], commands: [] });
+        void own
+          .setup(over.signal)
+          .then((s) => {
+            if (!s || over.signal.aborted) return;
+            signedOut = !s.own;
+            if (s.own) tellSetup(s);
+            else log('not signed in with their own setup; its answers are locked in');
+          })
+          .catch((e: unknown) => log(`setup not read (${(e as Error).message})`));
+      }
+    }
+    return may;
+  };
+  /** A request for work that is held would bring it as it was agreed before. */
+  let asking = new AbortController();
+  const watching =
+    own && o.own
+      ? setInterval(() => {
+          const before = ownNow;
+          if (mayOwn() !== before && before !== undefined) asking.abort();
+        }, 500)
+      : undefined;
+  watching?.unref();
+  const going = new Set<Promise<void>>();
   /** The push under way. Answers do not wait for it, except the next one of the same chat. */
   let pushing: { chatId: string; done: Promise<void> } | undefined;
   try {
@@ -253,7 +315,9 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
     clearTimeout(usageTimer);
     clearTimeout(againTimer);
     over.abort();
+    clearInterval(watching);
     await o.executor.close?.();
+    tools.close();
   }
 
   function push(job: PushJob) {
@@ -279,16 +343,22 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
     try {
       return await loop();
     } finally {
+      await Promise.all(going);
       await pushing?.done;
     }
   }
   async function loop() {
-    while (!o.signal?.aborted) {
+    let revoked = false;
+    let failure: { e: unknown } | undefined;
+    while (!o.signal?.aborted && !failure && !revoked) {
       if (o.maxRuns !== undefined && stats.claimed >= o.maxRuns) break;
       let run: Run | null;
       let job: PushJob | undefined;
       const asked = Date.now();
+      if (going.size >= OWN_AT_ONCE) await Promise.race(going);
+      if (over.signal.aborted) break;
       if (draws === null && Date.now() - sawDraws > DRAWS_AGAIN_MS) void seeDraws();
+      asking = new AbortController();
       try {
         ({ run, push: job } = await o.client.claimRun(
           {
@@ -300,13 +370,16 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
               'push',
               ...(closes ? ['questions'] : []),
               ...(draws ? ['pictures'] : []),
+              ...(mayOwn() ? ['own'] : []),
             ],
             ...(waitSeconds ? { waitSeconds } : {}),
           },
-          o.signal,
+          AbortSignal.any([asking.signal, ...(o.signal ? [o.signal] : [])]),
         ));
         idle = idleMin;
       } catch (e) {
+        if (asking.signal.aborted && !o.signal?.aborted) continue;
+        if (revoked) break;
         if (!isTransient(e)) throw e;
         // Something on the way ends requests that take long: that is no trouble with the server.
         if (waitSeconds && Date.now() - asked > HELD_MS) continue;
@@ -319,7 +392,11 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
       }
       if (job) push(job);
       if (!run) {
-        if (o.exitWhenIdle) break;
+        if (o.exitWhenIdle) {
+          if (!going.size) break;
+          await Promise.race(going);
+          continue;
+        }
         if (job) continue;
         // A server from before 1.16.0 answers at once.
         await sleep(idleMin - (Date.now() - asked), o.signal);
@@ -330,21 +407,41 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
       if (run.chatId && run.chatId === pushing?.chatId)
         await Promise.race([pushing.done, sleep((leaseSeconds * 1000) / 2, o.signal)]);
       log(`claimed ${run.id} (attempt ${run.attempts}/${run.maxAttempts})`);
-      const outcome = await processRun(
-        o,
-        run,
-        leaseSeconds,
-        log,
-        { refreshModels, couldNotStart: () => lookAgain() },
-        codeOk,
-        !!draws,
-      );
-      stats[outcome]++;
-      if (outcome === 'revoked') {
+      // They have changed their mind since it was asked for.
+      if (run.own && !mayOwn()) delete run.own;
+      const one = run;
+      const answered = async () => {
+        const outcome = await processRun(
+          o,
+          one,
+          leaseSeconds,
+          log,
+          { refreshModels, couldNotStart: () => lookAgain() },
+          codeOk,
+          !!draws,
+          { tools, tellSetup, isUnasked: (m) => unasked.has(m) },
+        );
+        stats[outcome]++;
+        return outcome;
+      };
+      if (run.own && own) {
+        // It may wait for its person for hours. Other chats do not.
+        const p: Promise<void> = answered()
+          .then((outcome) => {
+            if (outcome === 'revoked') revoked = true;
+          })
+          .catch((e: unknown) => {
+            failure ??= { e };
+          })
+          .finally(() => going.delete(p));
+        going.add(p);
+      } else if ((await answered()) === 'revoked') revoked = true;
+      if (revoked) {
         log('authorization revoked by the server; worker stopping');
         break;
       }
     }
+    if (failure) throw failure.e;
     return stats;
   }
 }
@@ -415,6 +512,11 @@ async function processRun(
   }: { refreshModels: () => Promise<void>; couldNotStart: () => void },
   codeOk: boolean,
   draws: boolean,
+  setup: {
+    tools: OwnTools;
+    tellSetup: (s: AgentSetup) => void;
+    isUnasked: (mode: string) => boolean;
+  },
 ): Promise<'succeeded' | 'failed' | 'cancelled' | 'leaseLost' | 'revoked' | 'abandoned'> {
   const as = { kind: 'agent' as const, id: o.agentId };
   const token = run.lease!.token!;
@@ -527,7 +629,7 @@ async function processRun(
   /** How the answer was made, for the end of a chat's run. */
   const trace = (finished: boolean) => {
     if (!run.chatId) return {};
-    const { text, ...rest } = live.last() ?? {};
+    const { text, ...rest } = ownText ? { text: ownText() } : (live.last() ?? {});
     const t = {
       ...rest,
       ...(finished || !text ? {} : { text }),
@@ -536,6 +638,8 @@ async function processRun(
     };
     return Object.keys(t).length ? { trace: t } : {};
   };
+  /** What there is of an answer of its own program. */
+  let ownText: (() => string) | undefined;
   const workRoot = o.workRoot ?? join(tmpdir(), 'ycs-runs');
   // A chat keeps its folders, because its program may stay for the next message.
   const place = run.chatId ? `${run.chatId}-${o.agentId}` : run.id;
@@ -566,10 +670,9 @@ async function processRun(
     ExecuteInput,
     'run' | 'signal' | 'onSession' | 'onUsage' | 'onLive' | 'onModel'
   >;
-  const execute = async (input: Asked): Promise<ExecuteResult> => {
-    const signal = AbortSignal.any([ac.signal, limit.signal]);
-    try {
-      return await o.executor.execute({
+  const execute = (input: Asked): Promise<ExecuteResult> =>
+    guarded((signal) =>
+      o.executor.execute({
         ...(run.model ? { model: run.model } : {}),
         ...(run.effort ? { effort: run.effort } : {}),
         ...input,
@@ -580,7 +683,12 @@ async function processRun(
         ...(run.chatId
           ? { onUsage, onLive: live.update, onModel: (m: string) => void (model = m) }
           : {}),
-      });
+      }),
+    );
+  const guarded = async <T>(answer: (signal: AbortSignal) => Promise<T>): Promise<T> => {
+    const signal = AbortSignal.any([ac.signal, limit.signal]);
+    try {
+      return await answer(signal);
     } catch (e) {
       // The model is gone: the app's own answers instead, and the list is read again.
       if (e instanceof ExecutorError && e.model === 'unknown' && run.model && !signal.aborted) {
@@ -588,12 +696,77 @@ async function processRun(
         void refreshModels();
         delete run.model;
         delete run.effort;
-        return execute(input);
+        return guarded(answer);
       }
       if (limit.signal.aborted && !ac.signal.aborted)
         throw new ExecutorError('usage_limit', 'stopped at its limit');
       throw e;
     }
+  };
+  /** (1.19.0) By the AI's own program, with its person's setup. */
+  const answerOwn = async (
+    dir: string,
+    files: ChatFiles | null,
+    { stays, trusted }: { stays: boolean; trusted: boolean },
+  ): Promise<ExecuteResult> => {
+    const { mode: wanted, others } = run.own!;
+    const allowed = async () =>
+      o.own!.agreed('unasked') === true ||
+      (await o.own!.ask({ right: 'unasked' }, AbortSignal.any([ac.signal, limit.signal])));
+    const unasked =
+      wanted && !others && setup.isUnasked(wanted)
+        ? await allowed()
+        : o.own!.agreed('unasked') === true;
+    const res = await guarded((signal) => {
+      const a = ownAnswer({
+        client: o.client,
+        program: o.executor.own!,
+        tools: setup.tools,
+        run,
+        token,
+        files,
+        workdir: dir,
+        out: outDir,
+        scratch: join(workRoot, `${place}-own`),
+        stays,
+        trusted,
+        unasked,
+        draws,
+        session: checkpoint.own ? checkpoint.providerSessionId : undefined,
+        signal,
+        onCancel: () => void (cancelRequested || beat()),
+        onSession: (sid) => {
+          if (sid !== checkpoint.providerSessionId || !checkpoint.own)
+            beat({ providerSessionId: sid, step: 0, own: true }).catch(() => {});
+        },
+        onUsage,
+        onModel: (m) => void (model = m),
+        onSetup: setup.tellSetup,
+        log,
+      });
+      ownText = a.text;
+      return a.go();
+    });
+    checkpoint.own = true;
+    return {
+      provider: res.provider,
+      output: res.output,
+      ...(res.session ? { sessionId: res.session } : {}),
+    };
+  };
+  /** Whether what this repository brings may run here. Its person is asked once for each state of it. */
+  const trusts = async (entry: AllowedRepository): Promise<boolean> => {
+    const { repository, baseRef } = run.workspace!;
+    const at = await git(['rev-parse', '--verify', '--quiet', `${baseRef}^{commit}`], entry.path, {
+      allowExit: [1, 128],
+    });
+    const brings = await whatItBrings(entry, at.trim() || entry.baseBranch);
+    if (!brings) return true;
+    const right: OwnRight = `trust:${run.projectId}/${repository}:${brings.hash}`;
+    return (
+      o.own!.agreed(right) ??
+      o.own!.ask({ right, repository, files: brings.files.slice(0, 20) }, ac.signal)
+    );
   };
   /** Set while a chat's answer may leave unfinished changes in a worktree. */
   let saveDraft: (() => Promise<void>) | undefined;
@@ -662,26 +835,32 @@ async function processRun(
       if (run.chatId) folder = await bringFolder(o.client, run, workdir);
       else mkdirSync(workdir, { recursive: true });
       await startTask(o, run, task.task);
-      const rights = beside(workdir);
-      const prompt = (r: Run) => buildPrompt(r, task.task, files, rights.chat);
-      const warm = run.chatId &&
-        rights.chat && {
-          chatId: run.chatId,
-          ...(run.followUp && folder?.stays ? { after: run.followUp.after } : {}),
-          prompt: buildNextPrompt(run, run.followUp?.text ?? '', o.executor.plainReply),
-          context: prompt({ ...run, id: 'run_', instructions: '' }),
-        };
-      const res = await execute({
-        ...rights,
-        ...(warm ? { warm } : {}),
-        prompt: prompt(run),
-        ...(checkpoint.providerSessionId ? { sessionId: checkpoint.providerSessionId } : {}),
-        workdir,
-        ...(mode === 'plan' ? { plan: true } : {}),
-      });
-      output = withFileIds(res.output, files);
-      provider = res.provider;
-      await saveOutput(res.sessionId, res.provider, output);
+      if (run.own) {
+        const res = await answerOwn(workdir, files, { stays: !!folder?.stays, trusted: false });
+        ({ output, provider } = res);
+        await saveOutput(res.sessionId, provider, output);
+      } else {
+        const rights = beside(workdir);
+        const prompt = (r: Run) => buildPrompt(r, task.task, files, rights.chat);
+        const warm = run.chatId &&
+          rights.chat && {
+            chatId: run.chatId,
+            ...(run.followUp && folder?.stays ? { after: run.followUp.after } : {}),
+            prompt: buildNextPrompt(run, run.followUp?.text ?? '', o.executor.plainReply),
+            context: prompt({ ...run, id: 'run_', instructions: '' }),
+          };
+        const res = await execute({
+          ...rights,
+          ...(warm ? { warm } : {}),
+          prompt: prompt(run),
+          ...(checkpoint.providerSessionId ? { sessionId: checkpoint.providerSessionId } : {}),
+          workdir,
+          ...(mode === 'plan' ? { plan: true } : {}),
+        });
+        output = withFileIds(res.output, files);
+        provider = res.provider;
+        await saveOutput(res.sessionId, res.provider, output);
+      }
     } else {
       // Repository access is checked here, on the owner's machine, before the provider starts.
       const ws = run.workspace;
@@ -693,8 +872,13 @@ async function processRun(
           'forbidden',
           `test "${ws.test}" is not allowlisted for ${ws.repository} on this machine`,
         );
-      const wt = await provisionWorktree(entry, run, o.worktreeRoot ?? defaultWorktreeRoot(), () =>
-        baseFromGithub(o, entry, run, token, ac.signal),
+      const trusted = !!run.own && (await trusts(entry));
+      const wt = await provisionWorktree(
+        entry,
+        run,
+        o.worktreeRoot ?? defaultWorktreeRoot(),
+        () => baseFromGithub(o, entry, run, token, ac.signal),
+        trusted,
       );
       log(
         `${run.id}: worktree ${wt.reused ? 'reused' : 'created'}${wt.branch ? ` on ${wt.branch}` : ''}`,
@@ -744,7 +928,10 @@ async function processRun(
           wt,
           ws.scope ?? [],
           `${message}\n\nYCS task ${run.taskId}, run ${run.id}.`.slice(0, 2000),
-          ws.protectedPaths ? { protectedPaths: ws.protectedPaths } : {},
+          {
+            ...(ws.protectedPaths ? { protectedPaths: ws.protectedPaths } : {}),
+            ...(trusted ? { own: true } : {}),
+          },
         );
       };
       if (run.chatId && mode === 'implement')
@@ -754,15 +941,17 @@ async function processRun(
           if (draft.commit && draft.commit !== draft.baseCommit) checkpoint.workspace = draft;
           else if (draft.changedFiles.length) notKept.push('The unfinished changes.');
         };
-      const res = await execute({
-        ...rights,
-        ...(warm ? { warm } : {}),
-        prompt: promptOf(run),
-        ...(resumable ? { sessionId: checkpoint.providerSessionId } : {}),
-        workdir: wt.dir,
-        readOnly: mode === 'review',
-        review: mode === 'review',
-      });
+      const res = run.own
+        ? await answerOwn(wt.dir, files, { stays: !!wt.stays, trusted })
+        : await execute({
+            ...rights,
+            ...(warm ? { warm } : {}),
+            prompt: promptOf(run),
+            ...(resumable ? { sessionId: checkpoint.providerSessionId } : {}),
+            workdir: wt.dir,
+            readOnly: mode === 'review',
+            review: mode === 'review',
+          });
       output = withFileIds(res.output, files);
       provider = res.provider;
       if (mode === 'review' && !output.review)
