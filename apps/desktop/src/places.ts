@@ -17,11 +17,15 @@ import { setConsentFile, setRepoAllowlistFile } from '@ycs/client/runtime';
 export interface AppAiFile extends OwnAiKey {
   ai: AppAi;
   apiUrl: string;
+  /** Whose it is: somebody else may sign in to the same window. */
+  developerId: string;
 }
 
 /** What a worker prints when it begins to answer, and when it is done. */
 export const AT_WORK = '@at-work';
 export const IDLE = '@idle';
+/** What it prints when it has been there for a while: starting it worked. */
+export const UP = '@up';
 /** A worker's exit when starting it again is of no use: its key was ended. */
 export const KEY_ENDED = 3;
 
@@ -45,10 +49,10 @@ export class AiFiles {
     mkdirSync(this.folder, { recursive: true, mode: 0o700 });
   }
 
-  file = (f: Pick<AppAiFile, 'ai' | 'workspaceId'>) =>
+  file = (f: Pick<AppAiFile, 'ai' | 'workspaceId' | 'developerId'>) =>
     join(
       this.folder,
-      `${f.ai}-${createHash('sha256').update(f.workspaceId).digest('hex').slice(0, 16)}.json`,
+      `${f.ai}-${createHash('sha256').update(`${f.workspaceId} ${f.developerId}`).digest('hex').slice(0, 16)}.json`,
     );
 
   /** A damaged one is left out: connecting again writes it anew. */
@@ -57,7 +61,7 @@ export class AiFiles {
       if (!name.endsWith('.json')) return [];
       try {
         const f = JSON.parse(readFileSync(join(this.folder, name), 'utf8')) as AppAiFile;
-        return f.apiUrl === apiUrl && f.agentId && f.token && f.ai ? [f] : [];
+        return f.apiUrl === apiUrl && f.agentId && f.token && f.ai && f.developerId ? [f] : [];
       } catch {
         return [];
       }

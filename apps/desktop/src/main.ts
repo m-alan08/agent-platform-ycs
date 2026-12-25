@@ -55,6 +55,8 @@ let win: BrowserWindow | null = null;
 let ses: Session;
 let ais: Ais;
 let quitting = false;
+/** A link or a second start may come before there is a window to show. */
+let started: Promise<void> = Promise.resolve();
 
 // --- the server, as the person who is signed in to the window
 
@@ -201,7 +203,7 @@ async function signedIn(code: string): Promise<boolean> {
 
 function onLink(link: string) {
   if (!link.startsWith(`${APP_LINK}#`) && !link.startsWith(`${APP_LINK}/#`)) return;
-  void app.whenReady().then(async () => {
+  void started.then(async () => {
     show();
     const code = link.slice(link.indexOf('#') + 1);
     if (!(await signedIn(code)) && going)
@@ -385,7 +387,7 @@ else {
   app.on('second-instance', (_, argv) => {
     const link = argv.find((a) => a.startsWith(APP_LINK));
     if (link) onLink(link);
-    else void app.whenReady().then(show);
+    else void started.then(show);
   });
   // The AIs go on answering without a window.
   app.on('window-all-closed', () => {
@@ -397,5 +399,5 @@ else {
     quitting = true;
     void quit();
   });
-  void start();
+  started = start();
 }

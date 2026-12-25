@@ -10,7 +10,7 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
-import { type AddressInfo, createServer } from 'node:net';
+import { type AddressInfo, connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
@@ -99,6 +99,19 @@ it('answers for both at one address, streams at once, and keeps its data', async
   // What somebody claims to be counts only behind a host's own proxy.
   expect((await page('/', { 'X-Forwarded-For': '1.2.3.4' })).from).toMatch(/127\.0\.0\.1$/);
   expect((await page('/')).knows).toEqual([]);
+
+  // Those who hang up at once take nobody else down.
+  const port = Number(new URL(s.url).port);
+  const hangUp = () =>
+    new Promise<void>((done) => {
+      const c = connect(port, '127.0.0.1', () =>
+        c.write('GET / HTTP/1.1\r\nHost: x\r\n\r\n', () => c.resetAndDestroy()),
+      );
+      c.on('error', () => {}).once('close', () => done());
+    });
+  for (let i = 0; i < 20; i++) await Promise.all(Array.from({ length: 50 }, hangUp));
+  expect((await page('/')).page).toBe('/');
+  expect(s.child.exitCode).toBe(null);
 
   // The server's own: its first page, and nothing without a sign-in.
   expect((await fetch(`${s.url}/v1/me`)).status).toBe(401);

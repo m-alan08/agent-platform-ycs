@@ -32,7 +32,8 @@ server's address may call it. Everything outside that address opens in the brows
 AGENTYCS_SERVER=https://agentycs.example.com pnpm --filter @ycs/desktop package
 ```
 
-makes `apps/desktop/release/Agentycs.dmg` on a Mac; with `-- --linux` a folder for tests. `pnpm test:e2e:app` uses the
+makes `apps/desktop/release/Agentycs.dmg` on a Mac; with `--linux` or `--for-tests` a
+folder that tests may drive, which the app for people refuses. `pnpm test:e2e:app` uses the
 packaged app like a person does (Linux: under `xvfb-run -a`; the dashboard built with `NEXT_PUBLIC_YCS_API_URL=/v1`).
 
 ## A new version

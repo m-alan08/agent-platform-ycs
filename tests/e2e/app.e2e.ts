@@ -2,7 +2,7 @@
  * The packaged Agentycs app, used like a person does: sign in through the browser, connect an AI,
  * chat, quit. Real server, real pages, one address; GitHub and Claude Code are stand-ins, and nothing
  * leaves this computer. The dashboard must be built with NEXT_PUBLIC_YCS_API_URL=/v1, and the app with
- * `node apps/desktop/build.mjs package` (Linux: --linux, under xvfb-run). Usage: pnpm test:e2e:app.
+ * `node apps/desktop/build.mjs package` (Linux: --linux, under xvfb-run; Mac: --for-tests). Usage: pnpm test:e2e:app.
  * The E numbers are the edge cases of master-plans/2026-12-25-app-without-terminal.md.
  */
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
@@ -33,7 +33,7 @@ const release = join(root, 'apps/desktop/release');
 const program =
   process.env.AGENTYCS_APP ??
   (process.platform === 'darwin'
-    ? join(release, 'mac-arm64/Agentycs.app/Contents/MacOS/Agentycs')
+    ? join(release, 'for-tests/mac-arm64/Agentycs.app/Contents/MacOS/Agentycs')
     : join(release, 'linux-unpacked/agentycs'));
 const shots = process.env.YCS_E2E_SHOTS;
 if (shots) mkdirSync(shots, { recursive: true });

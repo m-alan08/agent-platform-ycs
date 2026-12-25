@@ -27,9 +27,9 @@ export function SigningIn() {
       className="m-auto w-[calc(100%-2rem)] max-w-sm rounded-xl border border-line bg-panel p-6 text-center text-fg backdrop:bg-black/50"
     >
       <div className="flex flex-col items-center gap-5">
-        <h1 id="signing-in" className="text-lg font-medium">
+        <h2 id="signing-in" className="text-lg font-medium">
           Finish in your browser
-        </h1>
+        </h2>
         {typing && (
           <CodeField
             label="Code from the browser"

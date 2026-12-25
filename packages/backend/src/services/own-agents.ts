@@ -194,14 +194,11 @@ export function addOwnAi(ctx: Ctx, p: Principal, input: unknown): OwnAiKey {
   });
 }
 
+/** In any of their organizations: signing out of a computer ends all of its AIs at once. */
 export function removeOwnAi(ctx: Ctx, p: Principal, agentId: string): { removed: true } {
   onlyPerson(p);
   const agent = doc<Agent>(
-    ctx.db.get(
-      "SELECT doc FROM agents WHERE id = ? AND workspace_id = ? AND agent_key LIKE 'app:%'",
-      agentId,
-      p.workspaceId,
-    ),
+    ctx.db.get("SELECT doc FROM agents WHERE id = ? AND agent_key LIKE 'app:%'", agentId),
   );
   if (agent?.developerId !== p.developerId) throw notFound('AI', agentId);
   retire(ctx, agentId, p.developerId, 'its person disconnected it');

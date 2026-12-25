@@ -1,6 +1,6 @@
 /**
  * node build.mjs bundle             into dist/, to start with Electron from here
- * node build.mjs package [--linux]  the app itself, into release/ (macOS: .dmg, Apple silicon)
+ * node build.mjs package [--linux] [--for-tests]  the app itself, into release/ (macOS: .dmg, Apple silicon)
  *
  * AGENTYCS_SERVER is the address of the server that the app is for.
  */
@@ -17,6 +17,8 @@ const root = join(here, '..', '..');
 const dist = join(here, 'dist');
 const [what = 'bundle', ...flags] = process.argv.slice(2);
 const linux = flags.includes('--linux');
+/** The same app, except that a test may drive it. Never for people. */
+const forTests = linux || flags.includes('--for-tests');
 const server = process.env.AGENTYCS_SERVER ?? (what === 'bundle' ? 'http://127.0.0.1:8080' : '');
 if (!server) throw new Error('AGENTYCS_SERVER: which server is this app for?');
 
@@ -113,7 +115,7 @@ if (what === 'package') {
     projectDir: here,
     targets: linux
       ? builder.Platform.LINUX.createTarget('dir')
-      : builder.Platform.MAC.createTarget('dmg', builder.Arch.arm64),
+      : builder.Platform.MAC.createTarget(forTests ? 'dir' : 'dmg', builder.Arch.arm64),
     publish: 'never',
     config: {
       appId: 'com.agentycs.app',
@@ -121,7 +123,10 @@ if (what === 'package') {
       executableName: linux ? 'agentycs' : 'Agentycs',
       electronVersion: devDependencies.electron,
       buildVersion: version,
-      directories: { output: 'release', buildResources: 'icons' },
+      directories: {
+        output: forTests && !linux ? 'release/for-tests' : 'release',
+        buildResources: 'icons',
+      },
       // Everything is in the bundles: no dependency of ours goes along.
       files: ['dist/app/**', 'dist/pages/**', 'package.json', '!node_modules'],
       extraResources: [{ from: 'dist/run', to: 'run', filter: ['**/*'] }],
@@ -132,7 +137,7 @@ if (what === 'package') {
       electronFuses: {
         runAsNode: false,
         enableNodeOptionsEnvironmentVariable: false,
-        enableNodeCliInspectArguments: linux,
+        enableNodeCliInspectArguments: forTests,
         onlyLoadAppFromAsar: true,
       },
       artifactName: 'Agentycs.${ext}',

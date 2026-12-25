@@ -15,7 +15,7 @@ import {
   makeRoom,
   runWorker,
 } from '@ycs/client/runtime';
-import { AT_WORK, IDLE, KEY_ENDED, type AppAiFile, keepStateIn } from './places';
+import { AT_WORK, IDLE, KEY_ENDED, UP, type AppAiFile, keepStateIn } from './places';
 
 const [file, state, work] = process.argv.slice(2) as [string, string, string];
 keepStateIn(state);
@@ -45,6 +45,7 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) process.once(sig, () => ac.abo
 // The app is gone without having said so.
 process.stdin.on('end', () => ac.abort()).resume();
 
+setTimeout(() => console.log(UP), 10_000).unref();
 const client = new YcsClient({ baseUrl: mine.apiUrl, token: mine.token });
 const worktreeRoot = join(work, 'worktrees');
 try {

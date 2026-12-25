@@ -583,7 +583,7 @@ export function createApp(opts: AppOptions) {
   // (1.18.0) The AIs that the Agentycs app runs.
   if (authRequired && runsOn) {
     route('POST', '/ais', ({ body }) => addOwnAi(ctx, me(), body), 201);
-    route('DELETE', '/ais/:agentId', ({ params }) => removeOwnAi(ctx, me(), params.agentId!));
+    route('DELETE', '/ais/:ownAiId', ({ params }) => removeOwnAi(ctx, me(), params.ownAiId!));
   }
   route('GET', '/agents', ({ query }) =>
     listAgents(ctx, {

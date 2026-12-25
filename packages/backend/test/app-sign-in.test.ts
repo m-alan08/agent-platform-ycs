@@ -218,6 +218,22 @@ describe('the AIs that the app runs', () => {
     expect((await fay.ais())[0]).toMatchObject({ name: 'ChatGPT', answers: true });
   });
 
+  it('E23: end from any of their organizations, as at a sign-out', async () => {
+    const repos = ['acme/lab', 'beta/lab'].map((name) => gh.repo(name, { fay: 'admin' }));
+    const fay = await app('fay');
+    const keys: OwnAiKey[] = [];
+    for (const { id } of repos) {
+      await fay.call('POST', '/github/connect', { repoId: id });
+      const r = await fay.call<OwnAiKey>('POST', '/ais', { ai: 'claude', computer: mac });
+      keys.push(r.data);
+    }
+    expect(keys[0]!.workspaceId).not.toBe(keys[1]!.workspaceId);
+    for (const key of keys) {
+      expect((await fay.call('DELETE', `/ais/${key.agentId}`)).status).toBe(200);
+      expect((await withKey(key.token, `/agents/${key.agentId}`)).status).toBe(401);
+    }
+  });
+
   it('keeps their names from everybody else', async () => {
     const fay = await founder();
     const r = await fay.call('POST', '/agents/register', {

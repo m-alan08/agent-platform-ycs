@@ -75,7 +75,10 @@ describe('the AIs of this computer', () => {
   };
 
   /** `worker`: what stands in for it. */
-  function setUp(worker: string, o: Partial<AisOptions> & { workspace?: () => string } = {}) {
+  function setUp(
+    worker: string,
+    o: Partial<AisOptions> & { workspace?: () => string; person?: () => string } = {},
+  ) {
     const file = join(dir, `worker-${ais.length}.mjs`);
     writeFileSync(file, worker);
     const said: AppAis[] = [];
@@ -83,10 +86,15 @@ describe('the AIs of this computer', () => {
     const removed: string[] = [];
     let n = 0;
     const workspace = o.workspace ?? (() => 'wsp_a');
+    const person = o.person ?? (() => 'dev_a');
     const a = new Ais({
       apiUrl: 'http://127.0.0.1:1/v1',
       client: {
-        me: () => Promise.resolve({ workspace: { id: workspace() } }) as never,
+        me: () =>
+          Promise.resolve({
+            workspace: { id: workspace() },
+            developer: { id: person() },
+          }) as never,
         addOwnAi: ({ ai }) =>
           Promise.resolve<OwnAiKey>({
             agentId: `agt_${ai}_${workspace()}`,
@@ -128,6 +136,42 @@ describe('the AIs of this computer', () => {
     expect(said.at(-1)!.claude).toEqual({ state: 'off', problem: 'failed' });
     expect(log.filter((l) => l === 'Claude: no luck').length).toBeGreaterThanOrEqual(3);
   }, 30_000);
+
+  it('E19: says so no longer once it is up', async () => {
+    const marks = JSON.stringify(join(dir, 'tries'));
+    const { a, said } = setUp(
+      `import { appendFileSync, readFileSync } from 'node:fs';
+       appendFileSync(${marks}, 'x');
+       if (readFileSync(${marks}, 'utf8').length < 4) process.exit(1);
+       setTimeout(() => console.log('@up'), 300);
+       process.on('SIGTERM', () => process.exit(0)); setInterval(() => {}, 1e3);`,
+    );
+    await a.connect('claude', false);
+    await until(() => said.at(-1)?.claude?.state === 'off');
+    await until(() => said.at(-1)?.claude?.state === 'connected');
+  }, 30_000);
+
+  it('E23: a sign-out also ends what was just being registered', async () => {
+    let where = 'wsp_a';
+    const { a, removed } = setUp(STAYS, { workspace: () => where });
+    await a.connect('claude', false);
+    where = 'wsp_b';
+    const listed = a.list();
+    await a.signOut();
+    await listed;
+    expect(kept()).toEqual([]);
+    expect(removed).toContain('agt_claude_wsp_a');
+    expect(a.answering()).toEqual([]);
+  });
+
+  it('is never the AI of somebody else who signs in to the same window', async () => {
+    let who = 'dev_a';
+    const { a } = setUp(STAYS, { person: () => who });
+    await a.connect('claude', false);
+    who = 'dev_b';
+    expect((await a.list()).claude).toEqual({ state: 'off' });
+    expect(kept()).toEqual([]);
+  });
 
   it('E22: gives up when its key was ended', async () => {
     const { a, said } = setUp('process.exit(3);');

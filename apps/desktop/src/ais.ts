@@ -13,6 +13,7 @@ import {
   type AppAiFile,
   IDLE,
   KEY_ENDED,
+  UP,
   computerId,
   keepStateIn,
 } from './places';
@@ -62,6 +63,11 @@ export class Ais {
   private running = new Map<string, Running>();
   private connector: Connector;
   private workspace: string | null = null;
+  private person: string | null = null;
+  /** What changes the keys here happens one after the other. */
+  private last: Promise<unknown> = Promise.resolve();
+  /** Raised by a sign-out: what was begun before it is not finished. */
+  private round = 0;
   private closed = false;
 
   constructor(private o: AisOptions) {
@@ -86,10 +92,11 @@ export class Ais {
         return yes;
       },
       registered: (ai) => !!this.fileOf(ai),
-      register: (ai) => this.register(ai),
-      unregister: async (ai) => {
-        for (const f of this.files.all(o.apiUrl).filter((x) => x.ai === ai)) await this.end(f);
-      },
+      register: (ai) => this.inTurn(() => this.register(ai)),
+      unregister: (ai) =>
+        this.inTurn(async () => {
+          for (const f of this.files.all(o.apiUrl).filter((x) => x.ai === ai)) await this.end(f);
+        }),
       changed: () => void this.say(),
     };
     this.connector = new Connector(host, o.connector);
@@ -100,16 +107,45 @@ export class Ais {
     for (const f of this.files.all(this.o.apiUrl)) if (hasConsent(f.ai)) this.run(f);
   }
 
+  private inTurn<T>(what: () => Promise<T>): Promise<T> {
+    const mine = this.last.then(what);
+    this.last = mine.catch(() => {});
+    return mine;
+  }
+
   private fileOf = (ai: AppAi) =>
-    this.files.all(this.o.apiUrl).find((f) => f.ai === ai && f.workspaceId === this.workspace);
+    this.files
+      .all(this.o.apiUrl)
+      .find(
+        (f) => f.ai === ai && f.workspaceId === this.workspace && f.developerId === this.person,
+      );
+
+  /** Who is signed in to the window, and in which organization. Offline, nothing changes. */
+  private async look(): Promise<void> {
+    const s = await this.o.client.me().catch(() => null);
+    if (!s) return;
+    this.workspace = s.workspace?.id ?? null;
+    this.person = s.developer?.id ?? null;
+    // Somebody else signed in without a sign-out before: the AIs of the other one stop here.
+    if (this.person)
+      for (const f of this.files.all(this.o.apiUrl))
+        if (f.developerId !== this.person) {
+          await this.stop(this.files.file(f));
+          this.files.remove(f);
+        }
+  }
 
   private async register(ai: AppAi): Promise<void> {
+    const { round } = this;
+    await this.look();
+    if (!this.person) throw new Error('nobody is signed in');
     const key = await this.o.client.addOwnAi({
       ai,
       computer: { id: computerId(this.o.state), name: this.o.computer.slice(0, 64) || 'Computer' },
     });
+    const file: AppAiFile = { ...key, ai, apiUrl: this.o.apiUrl, developerId: this.person };
+    if (round !== this.round) return this.end(file);
     this.workspace = key.workspaceId;
-    const file: AppAiFile = { ...key, ai, apiUrl: this.o.apiUrl };
     await this.stop(this.files.file(file));
     this.files.save(file);
     this.run(file);
@@ -149,8 +185,13 @@ export class Ais {
           node: this.o.node,
           args: [this.o.worker, file, this.o.state, this.o.work],
           cwd: this.o.state,
-          onLine: (l) =>
-            l === AT_WORK || l === IDLE ? busy(l === AT_WORK) : this.o.log(`${name}: ${l}`),
+          onLine: (l) => {
+            if (l === AT_WORK || l === IDLE) busy(l === AT_WORK);
+            else if (l !== UP) return this.o.log(`${name}: ${l}`);
+            if (!r.failing) return;
+            r.failing = false;
+            void this.say();
+          },
           again: (code, quick) => {
             busy(false);
             // Its person left the organization, or connected it anew elsewhere.
@@ -171,14 +212,15 @@ export class Ais {
   answering = () => [...this.running.values()].filter((r) => r.busy).map((r) => nameOf(r.file.ai));
 
   async list(): Promise<AppAis> {
-    const s = await this.o.client.me().catch(() => null);
-    if (s) this.workspace = s.workspace?.id ?? null;
-    const all = this.files.all(this.o.apiUrl);
-    // Their other organizations have it already: here nothing is left to ask.
-    if (this.workspace)
-      for (const ai of AIS)
-        if (hasConsent(ai) && !this.fileOf(ai) && all.some((f) => f.ai === ai))
-          await this.register(ai).catch((e: Error) => this.o.log(e.message));
+    await this.inTurn(async () => {
+      await this.look();
+      const has = (ai: AppAi) => this.files.all(this.o.apiUrl).some((f) => f.ai === ai);
+      // Their other organizations have it already: here nothing is left to ask.
+      if (this.workspace)
+        for (const ai of AIS)
+          if (hasConsent(ai) && !this.fileOf(ai) && has(ai))
+            await this.register(ai).catch((e: Error) => this.o.log(e.message));
+    });
     return this.now();
   }
 
@@ -203,9 +245,12 @@ export class Ais {
 
   /** Of every organization: this computer is no longer theirs. The makers' sign-ins stay. */
   async signOut(): Promise<void> {
+    this.round++;
     await this.connector.close();
-    await Promise.all(this.files.all(this.o.apiUrl).map((f) => this.end(f)));
-    this.workspace = null;
+    await this.inTurn(async () => {
+      await Promise.all(this.files.all(this.o.apiUrl).map((f) => this.end(f)));
+      this.workspace = this.person = null;
+    });
   }
 
   async close(): Promise<void> {
