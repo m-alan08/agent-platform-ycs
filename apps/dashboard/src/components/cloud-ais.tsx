@@ -7,7 +7,7 @@ import { type ReactNode, useEffect, useState } from 'react';
 import { Skeleton } from '@/components/skeleton';
 import { Button, Input, List, Section, usePending } from '@/components/ui';
 import { api } from '@/lib/api';
-import { OWN_AIS } from '@/lib/apps';
+import { NOT_OFFERED, OWN_AIS } from '@/lib/apps';
 import { usageNotes } from '@/lib/chats';
 import { computerNote, signInProblem } from '@/lib/computer';
 import { useIdentity } from '@/lib/identity';
@@ -90,6 +90,7 @@ export function OwnAis({
     const ai = ais.find(
       (a) => a.answers && a.provider === x.provider && (!x.app || a.app === x.app),
     );
+    if (!ai && x.app && NOT_OFFERED.includes(x.app)) return null;
     if (ai && !ai.out)
       return <Row key={x.add} name={x.name} note={usageNotes(ai.usage) || 'Connected'} />;
     return (

@@ -1,5 +1,3 @@
-> **DRAFT: not confirmed. Do not implement.**
-
 # Master Plan: download, sign in, chat, without a terminal
 
 ## Unverified

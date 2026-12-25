@@ -17,7 +17,7 @@ import {
   usePending,
 } from '@/components/ui';
 import { api, organizationChanged } from '@/lib/api';
-import { APP_NAME, type Guide, guides, isLocalOnly } from '@/lib/apps';
+import { APP_NAME, type Guide, NOT_OFFERED, guides, isLocalOnly } from '@/lib/apps';
 import { usageNotes } from '@/lib/chats';
 import { relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
@@ -133,6 +133,7 @@ function Ais({ url, own: only }: { url: string; own: boolean }) {
         <List>
           {guides(url).map((g) => {
             const own = mine.filter((c) => c.app === g.app);
+            if (!own.length && NOT_OFFERED.includes(g.app)) return null;
             if (!own.length && g.web && isLocalOnly(url))
               return <Row key={g.app} name={APP_NAME[g.app]} note="Needs a public server" />;
             return (

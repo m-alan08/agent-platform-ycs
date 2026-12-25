@@ -44,6 +44,8 @@ export interface AcpKind {
   hosts?: string[];
   /** Signing in, in a browser or with a code. Never started by itself. */
   login: (home: string) => { args: string[]; env: Record<string, string> };
+  /** Where that leaves the sign-in, in its home. One of them is enough. */
+  signedIn: string[];
   /** Files that it cannot change while it runs. */
   settings: (home: string) => Record<string, string>;
   /** The sign-in, in a folder of its own: beside the settings lie the person's other chats. */
@@ -118,6 +120,8 @@ const cursorEnv = (home: string) => ({
   // As its script does. It starts faster with it.
   NODE_COMPILE_CACHE: join(home, '.cache', 'cursor-compile-cache'),
 });
+/** Where it is on Linux, and on a Mac. */
+const CURSOR_SIGN_IN = [join('.config', 'cursor', 'auth.json'), join('.cursor', 'auth.json')];
 const SYSTEM = ['etc', 'proc', 'sys', 'usr', 'var', 'run', 'opt', 'private', 'Library']
   .concat('System', 'Applications')
   .map((d) => `/${d}`);
@@ -167,6 +171,7 @@ export const ACP_KINDS: Record<AcpApp, AcpKind> = {
       args: ['acp', '--login', '--gemini-dir', home],
       env: { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' },
     }),
+    signedIn: [join('antigravity-cli', 'antigravity-oauth-token')],
     // A tool that a rule denies fails and the answer goes on. A "no" to its question ends the answer.
     settings: (home) => ({
       [join(home, 'antigravity-cli', 'settings.json')]: JSON.stringify({
@@ -230,6 +235,7 @@ export const ACP_KINDS: Record<AcpApp, AcpKind> = {
       env: { GROK_HOME: home, GROK_AUTH_PATH: grokSignIn(home) },
     }),
     signIn: grokSignIn,
+    signedIn: [join('sign-in', 'auth.json')],
     closed: (home, real) => ({
       shares: [dirname(grokSignIn(real))],
       args: [
@@ -282,6 +288,7 @@ export const ACP_KINDS: Record<AcpApp, AcpKind> = {
     args: () => ['--trust', 'acp'],
     env: cursorEnv,
     login: (home) => ({ args: ['login'], env: cursorEnv(home) }),
+    signedIn: CURSOR_SIGN_IN,
     changing: (home) => cursorConfig(home),
     settings: (home) => ({
       // Would be started from here.
@@ -315,8 +322,7 @@ export const ACP_KINDS: Record<AcpApp, AcpKind> = {
     closed: (away, home) => ({
       args: ACP_KINDS.cursor.args(away),
       env: cursorEnv(away),
-      // Where it is on Linux, and on a Mac.
-      copies: [join('.config', 'cursor', 'auth.json'), join('.cursor', 'auth.json')],
+      copies: CURSOR_SIGN_IN,
       renews: true,
       settings: () => ({
         ...ACP_KINDS.cursor.settings(away),

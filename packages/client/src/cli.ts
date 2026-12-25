@@ -132,19 +132,19 @@ Managed runs (a worker executes a task with a provider on its owner's machine; d
            [--max-tasks 8] [--concurrency 2] [--minutes 240] [--rounds 3]
                                         One objective: planned, implemented, reviewed within limits
   ycs objective show <id>  |  ycs objective list  |  ycs objective cancel <id> [--note <reason>]
-  ycs runtime consent --executor claude|codex|gemini|grok|cursor [--revoke]   You (a person, at a terminal) allow managed
+  ycs runtime consent --executor claude|codex|gemini|grok [--revoke]   You (a person, at a terminal) allow managed
                                         runs with your own provider login on this machine
   ycs runtime status
   ycs repo allow <name> <path> [--base main] [--test unit="npm test"]   You (at a terminal) allow
                                         implement/review runs on a local repository
   ycs repo list | revoke <name> | worktrees | remove <run-id> [--force]
   ycs run create --task <id> --agent <a> --implement --repository <name> --scope a/,b.ts [--test unit]
-  ycs add claude|codex|gemini|grok|cursor      Let that AI answer in your chats: signs you in with its
-                                        maker's own program. Again: sign in again
+  ycs add claude|codex|gemini|grok      Let that AI answer in your chats: installs it if needed
+                                        and signs you in with its maker's own program
   ycs start                             Everything this computer needs for chats: server, dashboard and
                                         your AIs. Sets up what is missing, restarts what stops
   ycs start --at-login | --not-at-login Start by itself with this Mac, or no longer
-  ycs worker --executor claude|codex|gemini|grok|cursor|simulated [--once] [--workdir <dir>] [--lease <s>] [--model m]
+  ycs worker --executor claude|codex|gemini|grok|simulated [--once] [--workdir <dir>] [--lease <s>] [--model m]
                                         Execute this worktree agent's runs (provider's own login;
                                         scratch dir; no YCS credentials reach the provider)
 
@@ -742,6 +742,8 @@ async function start() {
   await Promise.all([running, ...started.values()]);
 }
 
+/** What help names. Cursor works, but is not shown until its maker has said yes. */
+const SHOWN = 'claude|codex|gemini|grok';
 /** The AIs a person can add on their computer. */
 const ADDABLE = {
   claude: { provider: 'claude-code', name: 'Claude' },
@@ -751,57 +753,73 @@ const ADDABLE = {
   cursor: { provider: 'other', app: 'cursor', name: 'Cursor' },
 } as const;
 
-/** `ycs add`: agree, sign in with the maker's own program, and let it answer. */
+/** `ycs add`: agree, sign in with the maker's own program, and let it answer. The app does the same. */
 async function addAi(which: string | undefined) {
-  if (!which || !Object.hasOwn(ADDABLE, which))
-    fail('usage: ycs add claude|codex|gemini|grok|cursor');
+  if (!which || !Object.hasOwn(ADDABLE, which)) fail(`usage: ycs add ${SHOWN}`);
   const e = which as keyof typeof ADDABLE;
+  if (!process.stdin.isTTY || !process.stdout.isTTY) fail('sign in at an interactive terminal');
   const st = await import('./start');
-  const {
-    ACP_KINDS,
-    acpHome,
-    codexBin,
-    findAcp,
-    findProgram,
-    hasConsent,
-    prepareHome,
-    providerEnv,
-  } = await import('./runtime');
+  const { Connector, wayOf } = await import('./connect');
   const { name } = ADDABLE[e];
-  const kind = e === 'claude' || e === 'codex' ? null : ACP_KINDS[e];
-  const bin = kind ? findAcp(kind) : findProgram(e === 'codex' ? codexBin() : 'claude');
-  if (!bin)
-    fail(
-      kind
-        ? `${name} is not installed. Install it with its maker's own command, then run this again:\n  curl -fsSL ${kind.install} | bash`
-        : `${name} is not installed here. Install it, sign in there, then run this again`,
-    );
-  if (!hasConsent(e) && !(await askConsent(e))) fail('not agreed');
-  const { spawnSync } = await import('node:child_process');
-  const home = kind ? acpHome(kind.app) : homedir();
-  if (kind) prepareHome(kind, home);
+  const { createInterface } = await import('node:readline/promises');
+  const ask = async (question: string, signal?: AbortSignal) => {
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      return (await rl.question(question, signal ? { signal } : {})).trim();
+    } finally {
+      rl.close();
+    }
+  };
+  let asking: AbortController | undefined;
+  const connector = new Connector({
+    // The browser may be on another computer, so the address is shown.
+    open: (url) => console.log(`Sign in on this page:\n\n  ${url}\n`),
+    agree: askConsent,
+    mayInstall: async (_, installer) =>
+      /^y(es)?$/i.test(await ask(`${name} is not installed. Install it from ${installer}? [y/N] `)),
+    registered: (ai) => st.localAis(apiUrl).some((l) => l.executor === ai),
+    register: async (ai) => {
+      const { who, project } = await personAndProject();
+      registerAi(st.aisFolder(), ai, who, project);
+    },
+    unregister: () => Promise.resolve(),
+    changed: (ai, now) => {
+      asking?.abort();
+      asking = undefined;
+      if (now.state === 'installing') console.log(`Installing ${name}…`);
+      if (now.state !== 'waiting') return;
+      if (now.wantsCode === 'perhaps')
+        console.log(`Sign in in your browser. If it did not open:\n\n  ${now.url}\n`);
+      if (now.showsCode) console.log(`The page should show this code: ${now.showsCode}\n`);
+      if (now.wantsCode === 'no') return;
+      asking = new AbortController();
+      const only = now.wantsCode === 'perhaps' ? ' if it shows one' : '';
+      void ask(`Paste the code${only}: `, asking.signal).then(
+        (code) => {
+          if (connector.code(ai, code)) return;
+          console.log('That is not a code. Start this again.');
+          void connector.cancel(ai);
+        },
+        () => {}, // the browser came back by itself
+      );
+    },
+  });
+  process.once('SIGINT', () => void connector.cancel(e).then(() => process.exit(130)));
   // Claude Code and Codex are the person's own: what they are signed in to stays.
-  const own = e === 'codex' ? ['login'] : ['auth', 'login'];
-  const signedIn =
-    !kind &&
-    spawnSync(bin!, e === 'codex' ? ['login', 'status'] : ['auth', 'status'], {
-      stdio: 'ignore',
-      env: providerEnv(),
-    }).status === 0;
-  if (!signedIn) {
-    if (!process.stdin.isTTY) fail('sign in at an interactive terminal');
-    const login = kind?.login(home) ?? { args: own, env: {} };
-    const { status } = spawnSync(bin!, login.args, {
-      stdio: 'inherit',
-      cwd: home,
-      env: { ...providerEnv(), ...login.env },
-    });
-    if (status !== 0) fail(`${name} did not sign in`);
-  }
-  if (!st.localAis(apiUrl).some((ai) => ai.executor === e)) {
-    const { who, project } = await personAndProject();
-    registerAi(st.aisFolder(), e, who, project);
-  }
+  const own = e === 'claude' || e === 'codex';
+  const r = await connector.connect(e, { again: !own });
+  if (r.state !== 'connected')
+    fail(
+      {
+        code: 'That code was not accepted. Start this again for a new one',
+        expired: 'The sign-in took too long',
+        plan: `This account needs a plan that includes ${name}`,
+        install: `${name} could not be installed from ${wayOf(e).installer}`,
+        network: 'The page of its maker cannot be reached',
+        failed: `${name} did not sign in`,
+        none: 'Stopped',
+      }[(r.state === 'off' && r.problem) || 'none'],
+    );
   console.log(`${name} is ready. It answers while "ycs start" runs.`);
 }
 
@@ -2377,8 +2395,7 @@ async function main() {
 
     case 'worker': {
       const session = requireSession();
-      const kind =
-        str('executor') ?? fail('--executor claude|codex|gemini|grok|cursor|simulated is required');
+      const kind = str('executor') ?? fail(`--executor ${SHOWN}|simulated is required`);
       const { CONSENT_EXECUTORS, hasConsent } = await import('./runtime');
       const real = CONSENT_EXECUTORS.find((x) => x === kind);
       if (real) {

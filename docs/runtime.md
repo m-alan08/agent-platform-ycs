@@ -100,12 +100,16 @@ their own saved login. Neither path needs a paid API key.
 
 ### Gemini, Grok and Cursor (1.17.0)
 
+Cursor is built but offered to nobody (`NOT_OFFERED` in the dashboard) until its maker has said that this is
+allowed. Who has added it still sees it, and `ycs add cursor` works.
+
 ```sh
-pnpm ycs add gemini    # or grok, cursor, claude, codex. Again: sign in again
+pnpm ycs add gemini    # or grok, claude, codex. Again: sign in again
 ```
 
-A person types it once in a terminal: it shows what they agree to, opens the maker's own sign-in and
-registers the AI. A running `ycs start` picks it up. The programs are the makers' own, unchanged, and
+A person types it once in a terminal: it installs the maker's program if it is missing (after a yes), shows
+what they agree to, opens the maker's own sign-in and registers the AI. All of it is in `connect.ts`, which
+needs no terminal, so that an app can do the same. A running `ycs start` picks it up. The programs are the makers' own, unchanged, and
 speak the [Agent Client Protocol](https://agentclientprotocol.com) (`runtime/acp.ts`, what differs
 between them in `runtime/acp-kinds.ts`).
 

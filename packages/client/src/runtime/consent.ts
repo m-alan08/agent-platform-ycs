@@ -1,7 +1,7 @@
 /**
  * Per-person consent for managed runs on a real provider. Managed runs execute with the provider
  * login of the person running the worker, on their own machine, and count against their plan. That
- * person must agree explicitly, at a terminal, before any worker uses their login. Consent is
+ * person must agree explicitly, at a terminal or in the Agentycs app's own window, before any worker uses their login. Consent is
  * recorded per OS account (os.userInfo, not $HOME), per executor, and can be revoked.
  * See docs/runtime.md, "Provider policy".
  */
