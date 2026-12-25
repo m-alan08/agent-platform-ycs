@@ -348,6 +348,8 @@ describe('at a limit', () => {
 
   it('at 98 % an AI in the middle of an answer saves its changes first, then the other goes on', async () => {
     const x = await setup();
+    // The clock here goes on with every look at it, so on a fast computer a short lease runs out.
+    x.computer.lease = 60;
     const { chat } = await x.start('Add b', { repository: REPO, agentId: x.claude.id });
     // The provider's CLI says how much is used while it works. Nobody else reports anything.
     await x.answer(x.claude.id, {
