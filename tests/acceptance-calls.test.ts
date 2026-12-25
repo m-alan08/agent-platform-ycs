@@ -211,6 +211,60 @@ describe('the cap on starts of the providers', () => {
     expect(started('claude')).toEqual([]);
   });
 
+  it.each([
+    ['the first', [1]],
+    ['one in between', [2]],
+    ['the last', [3]],
+    ['all', [1, 2, 3]],
+  ])('starts nothing more once a start is missing from the record: %s', async (_, gone) => {
+    const claude = standIn('claude', claudeAnswers);
+    const b = budgetOf(5);
+    const x = live(b, { claude });
+    for (let i = 0; i < 3; i++) await x.claude.execute(input());
+    expect(b.used).toBe(3);
+    for (const n of gone) rmSync(join(b.dir, String(n)), { recursive: true });
+    expect(await kindOf(x.claude.execute(input()))).toBe('forbidden');
+    await expect(x.claude.execute(input())).rejects.toThrow(/record of its calls/);
+    const scripted = new SimulatedExecutor();
+    expect(await kindOf(b.count(scripted).execute(input()))).toBe('forbidden');
+    expect(scripted.calls).toEqual([]);
+    expect(started('claude')).toHaveLength(3);
+  });
+
+  it.each([1, 2])('nor does the program itself, inside one answer: start %i', async (n) => {
+    const b = budgetOf(5);
+    const guard = b.guard('claude', standIn('claude', 'exit 0'));
+    const start = () =>
+      new Promise((r) => spawn(guard, [], { stdio: 'ignore', detached: true }).on('close', r));
+    for (let i = 0; i < 3; i++) expect(await start()).toBe(0);
+    rmSync(join(b.dir, String(n)), { recursive: true });
+    expect([await start(), await start()]).toEqual([77, 77]);
+    expect(started('claude')).toHaveLength(3);
+  });
+
+  it('takes no answer that has no start on record', async () => {
+    const b = budgetOf(5);
+    const unseen = b.watch(new SimulatedExecutor(), 'claude', (i) => i);
+    expect(await kindOf(unseen.execute(input()))).toBe('forbidden');
+    // Nor is anything asked after that.
+    const x = live(b, { claude: standIn('claude', claudeAnswers) });
+    expect(await kindOf(x.claude.execute(input()))).toBe('forbidden');
+    expect(started('claude')).toEqual([]);
+  });
+
+  it('starts nothing when it cannot tell the time, or was given none', async () => {
+    expect(() => budgetOf(3, new Date(NaN))).toThrow(/not a time/);
+    const b = budgetOf(3);
+    const guard = b.guard('claude', standIn('claude', 'exit 0'));
+    const program = readFileSync(guard, 'utf8');
+    expect(program).toContain('/bin/date +%s');
+    const broken = join(dir, 'guard');
+    writeFileSync(broken, program.replaceAll('/bin/date +%s', '/nowhere/date'), { mode: 0o700 });
+    const code = await new Promise((r) => spawn(broken, [], { stdio: 'ignore' }).on('close', r));
+    expect(code).toBe(77);
+    expect(started('claude')).toEqual([]);
+  });
+
   it('counts scripted answers too, and one that failed', async () => {
     const b = budgetOf(3);
     const [one, two] = [

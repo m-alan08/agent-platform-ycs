@@ -31,13 +31,16 @@ export const shellWord = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 /**
  * Starts of the providers' programs in one stage, all of them together. Each one takes a numbered
  * folder that nobody else can take, so there are never more than `max`, whoever asks, how often and
- * from which process. The folder is the only record: nothing gives a start back.
+ * from which process. The folder is the only record: nothing gives a start back, and once one is
+ * missing from it nobody can say how many there were, so nothing starts any more.
  */
 export class CallBudget {
   /** Starts per run: one that is replayed from its checkpoint must not start its provider again. */
   readonly byRun = new Map<string, number>();
   private readonly stopFile: string;
   private readonly refusals: string;
+  /** The most starts that were ever on record here. */
+  private seen = 0;
 
   constructor(
     readonly max: number,
@@ -47,14 +50,20 @@ export class CallBudget {
     readonly until: Date = new Date(Date.now() + 60 * 60_000),
   ) {
     if (!Number.isInteger(max) || max < 0) throw new Error(`not a number of calls: ${max}`);
+    if (Number.isNaN(until.getTime())) throw new Error('not a time for the stage to end');
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     this.stopFile = join(dir, 'stopped');
     this.refusals = join(dir, 'refused');
   }
 
   private slots = () => readdirSync(this.dir).filter((n) => /^\d+$/.test(n));
+  /** Never fewer than were seen before, also when the record has lost some. */
   get used() {
-    return this.slots().length;
+    return Math.max(this.seen, this.slots().length);
+  }
+  /** Why the numbers here do not say how often the providers were started, or null. */
+  get problem() {
+    return this.intact() ? null : 'the record of the provider calls is incomplete';
   }
   get refused() {
     return this.refusedOf().length;
@@ -72,6 +81,20 @@ export class CallBudget {
       return [{ pid: Number(pid), name: name! }];
     });
 
+  /**
+   * Are all starts still on record? They are taken in order, so each one below the highest is there,
+   * and there are never fewer than before.
+   */
+  private intact(): boolean {
+    const taken = new Set(this.slots().map(Number));
+    const [highest, before] = [Math.max(0, ...taken), this.seen];
+    this.seen = Math.max(before, highest);
+    // Asked again one by one: a listing can miss a folder that was made while it was read.
+    for (let n = 1; n <= this.seen; n++)
+      if (!taken.has(n) && !existsSync(join(this.dir, String(n)))) return false;
+    return true;
+  }
+
   private refuse(name: string): ExecutorError {
     appendFileSync(this.refusals, `${name}\n`);
     return this.refusal();
@@ -80,11 +103,14 @@ export class CallBudget {
   private refusal = () =>
     new ExecutorError(
       'forbidden',
-      existsSync(this.stopFile)
-        ? 'this stage was stopped, so it calls no provider any more'
-        : `this stage may call its providers ${this.max} times, and has done so`,
+      !this.intact()
+        ? 'the record of its calls is incomplete, so this stage calls no provider any more'
+        : existsSync(this.stopFile)
+          ? 'this stage was stopped, so it calls no provider any more'
+          : `this stage may call its providers ${this.max} times, and has done so`,
     );
-  private closed = () => existsSync(this.stopFile) || Date.now() >= this.until.getTime();
+  private closed = () =>
+    !this.intact() || existsSync(this.stopFile) || !(Date.now() < this.until.getTime());
 
   /** An executor without a program of its own: every answer takes a start. */
   count(executor: Executor): Executor {
@@ -120,7 +146,11 @@ export class CallBudget {
       if (this.closed() || this.used >= this.max) throw this.refuse(name);
       const [started, refused] = [startsOf(), this.refusedOf(name).length];
       try {
-        return await executor.execute(change(input));
+        const answer = await executor.execute(change(input));
+        if (startsOf() > started && this.intact()) return answer;
+        // It came from a program that nothing counted.
+        this.stop();
+        throw new ExecutorError('forbidden', 'an answer without a call on record is not taken');
       } catch (e) {
         // Whatever the executor made of it. Its own word for a cancelled run stays.
         if (input.signal.aborted || this.refusedOf(name).length === refused) throw e;
@@ -159,11 +189,24 @@ export class CallBudget {
 dir=${shellWord(resolve(this.dir))}
 over() {
   [ -e "$dir/stopped" ] || [ ! -d "$dir" ] || ! kill -0 ${process.pid} 2>/dev/null ||
-    [ "$(/bin/date +%s)" -ge ${Math.floor(this.until.getTime() / 1000)} ]
+    ! [ "$(/bin/date +%s)" -lt ${Math.floor(this.until.getTime() / 1000)} ] 2>/dev/null
+}
+# A later start is on record and this one is not: it was removed, so the count is wrong.
+missing() {
+  m=$n
+  while [ "$m" -lt ${this.max} ]; do
+    m=$((m + 1))
+    [ -e "$dir/$m" ] && [ ! -e "$dir/$n" ] && return 0
+  done
+  return 1
 }
 n=1
 over && n=${this.max + 1}
 while [ "$n" -le ${this.max} ]; do
+  if missing; then
+    : > "$dir/stopped"
+    break
+  fi
   if /bin/mkdir "$dir/$n" 2>/dev/null; then
     echo "$$ ${name}" > "$dir/$n/start" || exit 77
     (
