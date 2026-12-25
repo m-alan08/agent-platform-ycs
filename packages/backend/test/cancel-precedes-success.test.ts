@@ -338,6 +338,92 @@ it('an answer that was stopped stays stopped, and shows what had been seen of it
   });
 });
 
+describe('the task of a run that was cancelled', () => {
+  const stateOf = async (taskId: string) => (await w.task(taskId)).task.state;
+  /** Without a policy nobody looks after the task when its run ends. */
+  const alone = async () => {
+    const off = await w.alan.call('PUT', `/agents/${w.impl.ref.id}/autonomy`, {
+      ...{ as: w.alan.ref, reviewer: w.rev.ref, project: 'core', repository: REPO },
+      ...{ scope: ['src/'], test: 'unit', enabled: false },
+    });
+    expect(off.status).toBe(200);
+  };
+
+  it.each(['cancelled before', 'cancelled after'] as const)(
+    'does not stay completed: %s the worker said that it is',
+    async (order) => {
+      w = await loopWorld();
+      await alone();
+      const run = await held('task');
+      if (order === 'cancelled before') await cancelRun(run.id);
+      await claimsCompleted(run.taskId);
+      if (order === 'cancelled after') await cancelRun(run.id);
+      expect((await w.complete(w.impl, run, DONE)).data.status).toBe('cancelled');
+      expect(await stateOf(run.taskId)).toBe('in_progress');
+      const { history } = await w.task(run.taskId);
+      expect(history.at(-1)).toMatchObject({ from: 'completed', by: { kind: 'system' } });
+      expect(history.at(-1)!.note).toContain(run.id);
+    },
+  );
+
+  it('nor when the worker is gone before it reports the run', async () => {
+    w = await loopWorld();
+    await alone();
+    const taskId = await aTask();
+    await ask(taskId, 'task');
+    const run = (await w.claim(w.impl, 30))!;
+    await claimsCompleted(taskId);
+    await cancelRun(run.id);
+    w.later(3_600_000);
+    expect(await w.claim(w.impl)).toBeNull();
+    expect((await stored(run.id)).status).toBe('cancelled');
+    expect(await stateOf(taskId)).toBe('in_progress');
+  });
+
+  it('nor when its lease had lapsed before the request', async () => {
+    w = await loopWorld();
+    await alone();
+    const taskId = await aTask();
+    await ask(taskId, 'task');
+    const run = (await w.claim(w.impl, 30))!;
+    await claimsCompleted(taskId);
+    w.later(3_600_000);
+    expect((await cancelRun(run.id)).data.status).toBe('cancelled');
+    expect(await stateOf(taskId)).toBe('in_progress');
+  });
+
+  it('nor when the run fails instead, because its evidence contradicts itself', async () => {
+    w = await loopWorld();
+    await alone();
+    const run = await held('implement');
+    await claimsCompleted(run.taskId);
+    await cancelRun(run.id);
+    const result = w.made('elsewhere/x.js', sha('a'), run.id);
+    expect((await w.complete(w.impl, run, result)).data.status).toBe('failed');
+    expect(await stateOf(run.taskId)).toBe('in_progress');
+  });
+
+  it('stays completed when its run had succeeded first, or another run completed it', async () => {
+    w = await loopWorld();
+    await alone();
+    const run = await held('task');
+    await claimsCompleted(run.taskId);
+    expect((await w.complete(w.impl, run, DONE)).data.status).toBe('succeeded');
+    expect((await cancelRun(run.id)).status).toBe(400);
+    expect(await stateOf(run.taskId)).toBe('completed');
+
+    const first = await held('task');
+    await cancelRun(first.id);
+    const { id } = await ask(first.taskId, 'task');
+    const second = (await w.claim(w.impl))!;
+    expect(second.id).toBe(id);
+    await claimsCompleted(first.taskId);
+    await w.complete(w.impl, second, DONE);
+    expect((await w.complete(w.impl, first, DONE)).data.status).toBe('cancelled');
+    expect(await stateOf(first.taskId)).toBe('completed');
+  });
+});
+
 describe('an objective', () => {
   const finish = async (run: Run, file: string, commit: string) => {
     await claimsCompleted(run.taskId);

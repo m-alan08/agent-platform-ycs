@@ -18,6 +18,7 @@ import {
   type RunStatus,
   type RunWorkspace,
   type ReviewRequest,
+  type TaskHistoryEntry,
   type WorkClaim,
   ClaimRunRequest,
   CompleteRunRequest,
@@ -67,7 +68,7 @@ import {
 import { assertWorksOn, isPersonal, personOf } from './ownership';
 import { READY_MS, workerSeen } from './presence';
 import { cleanSteps, dropLive, keepLive, liveOf } from './live';
-import { getTaskRecord } from './tasks';
+import { getTaskRecord, transition } from './tasks';
 
 const OPEN: RunStatus[] = ['awaiting_approval', 'queued', 'running', 'paused'];
 
@@ -281,6 +282,23 @@ function move(ctx: Ctx, r: Run, to: RunStatus, note?: string, by?: string, at = 
 }
 
 /**
+ * A run that ends after it was asked to stop leaves no completed task behind. Its worker says that
+ * the task is done just before it reports the run, so a request can fall in between, or come first
+ * and not have reached it. Only what was said under this very run is taken back, never what another
+ * run or the agent itself has said since, nor what a person has verified.
+ */
+function takeBackCompletion(ctx: Ctx, run: Run): void {
+  const task = getTaskRecord(ctx, run.taskId);
+  if (task.state !== 'completed') return;
+  const last = docs<TaskHistoryEntry>(
+    ctx.db.all('SELECT doc FROM task_history WHERE task_id = ? ORDER BY seq DESC', task.id),
+  ).find((h) => h.from !== h.to);
+  if (last?.workerRunId !== run.id) return;
+  const by = { kind: 'system', id: 'system' } as const;
+  transition(ctx, task, 'in_progress', by, `run ${run.id} was cancelled, so it completed nothing`);
+}
+
+/**
  * Managed runs are off on this server (1.7.1): no worker may continue. Every running run loses its
  * lease (a capability) and is paused, so heartbeats and results from a worker that claimed it
  * before are refused, and the work resumes only if a person turns runs on and resumes it.
@@ -293,6 +311,7 @@ export function suspendLeasedRuns(ctx: Ctx): number {
       // Nobody is left to act on a pending cancellation: it takes effect now, not after a resume.
       if (cancelRequested) {
         save(ctx, move(ctx, rest, 'cancelled', 'managed runs disabled; cancel was requested'));
+        takeBackCompletion(ctx, r);
         continue;
       }
       save(
@@ -718,6 +737,7 @@ export function cancelRun(ctx: Ctx, id: string, input: unknown): Run {
       delete next.cancelRequested;
     }
     save(ctx, next);
+    if (!live) takeBackCompletion(ctx, next);
     return publicRun(next);
   });
 }
@@ -830,6 +850,7 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
         const done = move(ctx, r, 'cancelled', stopped, 'system:system');
         delete done.lease;
         save(ctx, done);
+        takeBackCompletion(ctx, done);
         // Of a cancelled task: it kept a slot of its objective until now.
         if (!endedObjectiveOf(ctx, r.taskId)) ended.push(done.id);
         continue;
@@ -865,6 +886,7 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
           const done = move(ctx, r, 'cancelled', 'cancel requested; previous worker lost');
           delete done.lease;
           save(ctx, done);
+          takeBackCompletion(ctx, done);
           ended.push(done.id);
           continue;
         }
@@ -1029,6 +1051,7 @@ export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
     // A successful implement run is a change to the task: record it in the task's own order.
     if (next.status === 'succeeded') next.updatedAt = recordedStamp(ctx, next.taskId);
     save(ctx, next);
+    if (r.cancelRequested || next.status === 'cancelled') takeBackCompletion(ctx, next);
     return publicRun(next);
   });
 }
@@ -1110,6 +1133,7 @@ export function stopRunsForTasks(ctx: Ctx, taskIds: readonly string[], note: str
         delete next.lease;
         delete next.cancelRequested;
         save(ctx, next);
+        takeBackCompletion(ctx, next);
       }
       n++;
     }
