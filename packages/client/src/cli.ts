@@ -132,19 +132,19 @@ Managed runs (a worker executes a task with a provider on its owner's machine; d
            [--max-tasks 8] [--concurrency 2] [--minutes 240] [--rounds 3]
                                         One objective: planned, implemented, reviewed within limits
   ycs objective show <id>  |  ycs objective list  |  ycs objective cancel <id> [--note <reason>]
-  ycs runtime consent --executor claude|codex|gemini|grok [--revoke]   You (a person, at a terminal) allow managed
+  ycs runtime consent --executor claude|codex|gemini|grok|cursor [--revoke]   You (a person, at a terminal) allow managed
                                         runs with your own provider login on this machine
   ycs runtime status
   ycs repo allow <name> <path> [--base main] [--test unit="npm test"]   You (at a terminal) allow
                                         implement/review runs on a local repository
   ycs repo list | revoke <name> | worktrees | remove <run-id> [--force]
   ycs run create --task <id> --agent <a> --implement --repository <name> --scope a/,b.ts [--test unit]
-  ycs add claude|codex|gemini|grok      Let that AI answer in your chats: signs you in with its
+  ycs add claude|codex|gemini|grok|cursor      Let that AI answer in your chats: signs you in with its
                                         maker's own program. Again: sign in again
   ycs start                             Everything this computer needs for chats: server, dashboard and
                                         your AIs. Sets up what is missing, restarts what stops
   ycs start --at-login | --not-at-login Start by itself with this Mac, or no longer
-  ycs worker --executor claude|codex|gemini|grok|simulated [--once] [--workdir <dir>] [--lease <s>] [--model m]
+  ycs worker --executor claude|codex|gemini|grok|cursor|simulated [--once] [--workdir <dir>] [--lease <s>] [--model m]
                                         Execute this worktree agent's runs (provider's own login;
                                         scratch dir; no YCS credentials reach the provider)
 
@@ -748,18 +748,28 @@ const ADDABLE = {
   codex: { provider: 'codex', name: 'Codex' },
   gemini: { provider: 'other', app: 'gemini', name: 'Gemini' },
   grok: { provider: 'other', app: 'grok', name: 'Grok' },
+  cursor: { provider: 'other', app: 'cursor', name: 'Cursor' },
 } as const;
 
 /** `ycs add`: agree, sign in with the maker's own program, and let it answer. */
 async function addAi(which: string | undefined) {
-  if (!which || !Object.hasOwn(ADDABLE, which)) fail('usage: ycs add claude|codex|gemini|grok');
+  if (!which || !Object.hasOwn(ADDABLE, which))
+    fail('usage: ycs add claude|codex|gemini|grok|cursor');
   const e = which as keyof typeof ADDABLE;
   const st = await import('./start');
-  const { ACP_KINDS, acpHome, codexBin, findProgram, hasConsent, prepareHome, providerEnv } =
-    await import('./runtime');
+  const {
+    ACP_KINDS,
+    acpHome,
+    codexBin,
+    findAcp,
+    findProgram,
+    hasConsent,
+    prepareHome,
+    providerEnv,
+  } = await import('./runtime');
   const { name } = ADDABLE[e];
-  const kind = e === 'gemini' || e === 'grok' ? ACP_KINDS[e] : null;
-  const bin = findProgram(kind?.bin ?? (e === 'codex' ? codexBin() : 'claude'));
+  const kind = e === 'claude' || e === 'codex' ? null : ACP_KINDS[e];
+  const bin = kind ? findAcp(kind) : findProgram(e === 'codex' ? codexBin() : 'claude');
   if (!bin)
     fail(
       kind
@@ -2368,13 +2378,13 @@ async function main() {
     case 'worker': {
       const session = requireSession();
       const kind =
-        str('executor') ?? fail('--executor claude|codex|gemini|grok|simulated is required');
+        str('executor') ?? fail('--executor claude|codex|gemini|grok|cursor|simulated is required');
       const { CONSENT_EXECUTORS, hasConsent } = await import('./runtime');
       const real = CONSENT_EXECUTORS.find((x) => x === kind);
       if (real) {
         if (!hasConsent(real))
           fail(
-            `managed runs with ${kind} use YOUR ${{ claude: 'Claude Code', codex: 'Codex', gemini: 'Google', grok: 'xAI' }[real]} login on this machine. ` +
+            `managed runs with ${kind} use YOUR ${{ claude: 'Claude Code', codex: 'Codex', gemini: 'Google', grok: 'xAI', cursor: 'Cursor' }[real]} login on this machine. ` +
               `The person whose login it is must agree first: ycs runtime consent --executor ${real}`,
           );
       }
@@ -2391,7 +2401,7 @@ async function main() {
           ? new ClaudeHeadlessExecutor(model ? { model } : {})
           : kind === 'codex'
             ? new CodexExecExecutor(model ? { model } : {})
-            : real === 'gemini' || real === 'grok'
+            : real === 'gemini' || real === 'grok' || real === 'cursor'
               ? new AcpExecutor(real, model ? { model } : {})
               : kind === 'simulated'
                 ? new SimulatedExecutor(

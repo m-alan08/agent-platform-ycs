@@ -125,6 +125,9 @@ export function mayDo(
         return false;
       }
     }
+    // The web. Looking for files names a place, and is not asked about here.
+    case 'search':
+      return !!o.chat && !!str(raw.query) && !paths.length;
     default:
       return false;
   }
@@ -133,7 +136,8 @@ export function mayDo(
 /** Our own tool, as each of the programs names it. What it runs is locked in by us. */
 const isOurs = (raw: Json) =>
   (raw.ServerName === CODE_SERVER && raw.ToolName === CODE_TOOL) ||
-  raw.tool_name === `${CODE_SERVER}__${CODE_TOOL}`;
+  raw.tool_name === `${CODE_SERVER}__${CODE_TOOL}` ||
+  (raw.providerIdentifier === CODE_SERVER && raw.toolName === CODE_TOOL);
 
 /** An answer that is to be JSON, from a program that takes no schema and may write around it. */
 export function parseSaid(text: string): RunOutput {
@@ -196,14 +200,24 @@ const PLAIN_ANSWER =
   '\n\nThere is no schema here. Answer with the text of "reply" alone, in Markdown and without JSON.';
 
 const EFFORT = 'thought_level';
+/** Cursor also calls a switch for thinking by that name, which is on or off and no effort. */
+const findEffort = (options: Json[]) =>
+  options.find((c) => c.category === EFFORT && !list(c.options).some((x) => x.value === 'true'));
 
 /** What a new session says about its models. */
 export function modelsFromAcp(session: unknown): AiModel[] {
   const options = list(obj(session).configOptions);
   const model = options.find((c) => c.category === 'model');
-  const effort = options.find((c) => c.category === EFFORT);
-  const efforts = list(effort?.options).flatMap((e) => EffortLevel.safeParse(e.value).data ?? []);
-  const now = EffortLevel.safeParse(effort?.currentValue).data;
+  const effortsOf = (from: Json[]) => {
+    const effort = findEffort(from);
+    const now = EffortLevel.safeParse(effort?.currentValue).data;
+    return {
+      efforts: list(effort?.options)
+        .flatMap((e) => EffortLevel.safeParse(e.value).data ?? [])
+        .slice(0, 10),
+      ...(now ? { defaultEffort: now } : {}),
+    };
+  };
   const seen = new Set<string>();
   return list(model?.options)
     .filter(
@@ -215,8 +229,8 @@ export function modelsFromAcp(session: unknown): AiModel[] {
       id: str(m.value),
       name: (str(m.name) || str(m.value)).slice(0, 80),
       description: str(m.description).slice(0, 280),
-      efforts: efforts.slice(0, 10),
-      ...(now ? { defaultEffort: now } : {}),
+      // Some say it for each model, others once for all.
+      ...effortsOf(m.configOptions ? list(m.configOptions) : options),
       isDefault: m.value === model?.currentValue,
       extraCost: false,
     }));
@@ -228,7 +242,7 @@ export function acpError(error: unknown): { text: string; status?: number; code?
   const data = obj(e.data);
   const status = typeof data.http_status === 'number' ? data.http_status : undefined;
   return {
-    text: [str(e.message), str(data.message) || str(e.data)]
+    text: [str(e.message), str(data.message) || str(data.details) || str(e.data)]
       .filter(Boolean)
       .join(' ')
       .slice(0, 2000),
@@ -286,6 +300,7 @@ const USUAL = [join('.local', 'bin'), join('.grok', 'bin')].map((d) => join(home
 export function findProgram(
   bin: string,
   path = [process.env.PATH ?? '', ...USUAL].join(delimiter),
+  is: (path: string) => boolean = () => true,
 ): string | null {
   const places = isAbsolute(bin)
     ? [bin]
@@ -297,13 +312,21 @@ export function findProgram(
     places.find((p) => {
       try {
         accessSync(p, constants.X_OK);
-        return true;
+        return is(p);
       } catch {
         return false;
       }
     }) ?? null
   );
 }
+
+/** The program of one of these AIs on this computer. */
+export const findAcp = (kind: AcpKind, bin = kind.bin): string | null =>
+  findProgram(
+    bin,
+    [process.env.PATH ?? '', ...USUAL, ...(kind.places?.() ?? [])].join(delimiter),
+    bin === kind.bin ? kind.is : undefined,
+  );
 
 type Reply = { result: Json } | { error: unknown };
 
@@ -347,6 +370,8 @@ export class AcpExecutor implements Executor {
   ) {
     this.kind = ACP_KINDS[app];
     this.name = `${app}-acp`;
+    const how = this.kind.usage;
+    if (how) this.usage = (signal) => this.readUsage(how, signal);
   }
 
   private get home() {
@@ -354,7 +379,9 @@ export class AcpExecutor implements Executor {
   }
 
   closes = async () =>
-    !!findProgram(this.opts.bin ?? this.kind.bin) && (!!this.opts.unlocked || (await canLockIn()));
+    !!this.kind.closed &&
+    !!findAcp(this.kind, this.opts.bin) &&
+    (!!this.opts.unlocked || (await canLockIn()));
   close = async () => {
     await this.waiting.close();
     await this.codeTool.close();
@@ -367,7 +394,17 @@ export class AcpExecutor implements Executor {
     if (!program) return null;
     const r = await program.talk<Open | Failed>(
       { signal, timeoutMs: 30_000 },
-      ...this.opening({ workdir: this.home }),
+      ...this.opening({ workdir: this.home }, undefined, (open, calls, done) => {
+        if (!this.kind.models) return done(open);
+        calls.call(this.kind.models, {}, (r) => {
+          const each = 'result' in r ? list(r.result.models) : [];
+          if (!each.length) return done(open);
+          const configOptions = list(open.session.configOptions).map((c) =>
+            c.category === 'model' ? { ...c, options: each } : c,
+          );
+          done({ ...open, session: { ...open.session, configOptions } });
+        });
+      }),
     );
     void program.stop();
     const models = 'value' in r && 'session' in r.value ? modelsFromAcp(r.value.session) : [];
@@ -379,8 +416,8 @@ export class AcpExecutor implements Executor {
   };
 
   private usageSession: string | undefined;
-  usage = async (signal: AbortSignal): Promise<UsageReading | null> => {
-    const { usage: how, readUsage } = this.kind;
+  usage?: (signal: AbortSignal) => Promise<UsageReading | null>;
+  private readUsage = async (how: NonNullable<AcpKind['usage']>, signal: AbortSignal) => {
     const program = await this.start({ workdir: this.home }).catch(() => null);
     if (!program) return null;
     let said = '';
@@ -412,7 +449,7 @@ export class AcpExecutor implements Executor {
     void program.stop();
     const ok = 'value' in r && 'session' in r.value;
     this.usageSession = ok ? (r.value as Open).sessionId : undefined;
-    return ok ? readUsage(answer) : null;
+    return (ok && this.kind.readUsage?.(answer)) || null;
   };
 
   private async start(
@@ -420,11 +457,11 @@ export class AcpExecutor implements Executor {
     /** Its home for this one question. */
     away?: string,
   ): Promise<LineProgram> {
-    const bin = findProgram(this.opts.bin ?? this.kind.bin);
-    if (!bin) throw new ExecutorError('unavailable', `${this.kind.name} is not installed here`);
+    const found = findAcp(this.kind, this.opts.bin);
+    if (!found) throw new ExecutorError('unavailable', `${this.kind.name} is not installed here`);
     const home = this.home;
     const kept = prepareHome(this.kind, home);
-    const closed = away ? this.kind.closed(away, home) : undefined;
+    const closed = away ? this.kind.closed?.(away, home) : undefined;
     if (closed) prepareHome(closed, away!);
     for (const f of closed?.copies ?? [])
       if (existsSync(join(home, f))) {
@@ -438,15 +475,21 @@ export class AcpExecutor implements Executor {
       ...this.opts.env,
     };
     const { script } = this.opts;
-    if (script) args.unshift(script);
-    const at = { cwd: input.workdir, env };
+    const runs = script
+      ? { program: found, args: [script], parts: [script] }
+      : this.kind.is?.(found)
+        ? this.kind.runs?.(found)
+        : undefined;
+    const bin = runs?.program ?? found;
+    args.unshift(...(runs?.args ?? []));
+    const at = { cwd: input.workdir, env, noCommands: true };
     if (this.opts.unlocked) return this.withCode(new LineProgram(bin, args, at, 5000), input);
     const git = join(input.workdir, '.git');
     const { chat } = input;
     const lock: ProgramLock = {
       program: bin,
+      ...(runs ? { parts: runs.parts } : {}),
       read: [
-        ...(script ? [script] : []),
         ...(input.readDirs ?? []),
         ...(input.readOnly ? [input.workdir] : []),
         // Of a company network, without which it reaches nobody.
@@ -501,7 +544,11 @@ export class AcpExecutor implements Executor {
     };
     const openSession = () =>
       o.sessionId
-        ? calls.call('session/resume', { sessionId: o.sessionId, ...place }, opened)
+        ? calls.call(
+            this.kind.resume ?? 'session/resume',
+            { sessionId: o.sessionId, ...place },
+            opened,
+          )
         : calls.call('session/new', place, opened);
     return [
       (send) => {
@@ -513,6 +560,7 @@ export class AcpExecutor implements Executor {
             clientCapabilities: {
               fs: { readTextFile: false, writeTextFile: false },
               terminal: false,
+              ...this.kind.capabilities,
             },
             clientInfo: { name: 'agentycs', version: '1' },
           },
@@ -547,6 +595,8 @@ export class AcpExecutor implements Executor {
 
   async execute(input: ExecuteInput): Promise<ExecuteResult> {
     if (!input.closed) return this.answer(input);
+    if (!this.kind.closed)
+      throw new ExecutorError('unavailable', `${this.kind.name} cannot be closed in for this`);
     const away = join(input.closed.root, `${input.run.id}-home`);
     const gone = () => rmSync(away, { recursive: true, force: true });
     gone();
@@ -588,6 +638,7 @@ export class AcpExecutor implements Executor {
     const chosen = input.model ?? this.opts.model;
     let text = '';
     let said = '';
+    let ownError: ReturnType<typeof acpError> | null = null;
     let heard = false;
     let refused = 0;
     let goneOn = 0;
@@ -617,7 +668,11 @@ export class AcpExecutor implements Executor {
             ...{ jsonrpc: '2.0', id: m.id },
             error: { code: -32601, message: 'Nobody can answer this here.' },
           });
-        const yes = mayDo(params.toolCall, input);
+        const yes = mayDo(
+          this.kind.asks?.(params.toolCall, tools.get(obj(params.toolCall).toolCallId)) ??
+            params.toolCall,
+          input,
+        );
         if (yes) allowed.add(obj(params.toolCall).toolCallId);
         else refused++;
         const option = list(params.options).find(
@@ -656,7 +711,9 @@ export class AcpExecutor implements Executor {
           return live();
         case 'agent_message_chunk':
           heard = true;
-          if ((!text || said) && (said || SAID_ERROR.test(more))) {
+          ownError ??= this.kind.saidError?.(more) ?? null;
+          if (ownError) return;
+          if (!this.kind.saidError && (!text || said) && (said || SAID_ERROR.test(more))) {
             said += more;
             return;
           }
@@ -690,7 +747,8 @@ export class AcpExecutor implements Executor {
               ),
             );
           else if (t.kind === 'fetch') soFar.step('page', str(raw.url) || str(t.title));
-          else if (str(raw.query)) soFar.step('search', str(raw.query));
+          else if (str(raw.query) || str(raw.searchTerm))
+            soFar.step('search', str(raw.query) || str(raw.searchTerm));
           else return;
           return live();
         }
@@ -722,6 +780,7 @@ export class AcpExecutor implements Executor {
         },
         (r) => {
           if ('error' in r) return done({ failed: acpError(r.error) });
+          if (ownError) return done({ failed: ownError });
           if (said) return done({ failed: { text: said.replace(SAID_ERROR, '').trim() } });
           if (!text.trim() && refused > before && goneOn++ < GO_ON_AT_MOST)
             return ask(GO_ON, false, calls, done, open);
@@ -743,28 +802,37 @@ export class AcpExecutor implements Executor {
       sessionId = open.sessionId;
       end = done;
       input.onSession?.(sessionId);
-      const options = list(open.session.configOptions);
-      const wanted: Array<[string, string]> = [];
-      for (const [category, value] of [
+      let options = list(open.session.configOptions);
+      const wanted: Array<[string, string | undefined]> = [
         ['model', chosen],
         [EFFORT, input.effort],
-      ] as const) {
-        const option = options.find((c) => c.category === category);
-        if (!value || !option || option.currentValue === value) continue;
-        if (list(option.options).some((x) => x.value === value))
-          wanted.push([str(option.id), value]);
-        else if (category === 'model' && input.model)
-          return done({ failed: { text: `model "${value}" not found` } });
-      }
+      ];
       const model = ModelId.safeParse(
         chosen ?? options.find((c) => c.category === 'model')?.currentValue,
       ).data;
-      if (model) input.onModel?.(model);
-      const next = () => {
+      const next = (): void => {
         const w = wanted.shift();
-        if (!w) return ask(question, true, calls, done, open);
-        calls.call('session/set_config_option', { sessionId, configId: w[0], value: w[1] }, (r) =>
-          'error' in r ? done({ failed: acpError(r.error) }) : next(),
+        if (!w) {
+          if (model) input.onModel?.(model);
+          return ask(question, true, calls, done, open);
+        }
+        const [category, value] = w;
+        const option =
+          category === EFFORT ? findEffort(options) : options.find((c) => c.category === category);
+        if (!value || !option || option.currentValue === value) return next();
+        if (!list(option.options).some((x) => x.value === value))
+          return category === 'model' && input.model
+            ? done({ failed: { text: `model "${value}" not found` } })
+            : next();
+        calls.call(
+          'session/set_config_option',
+          { sessionId, configId: str(option.id), value },
+          (r) => {
+            if ('error' in r) return done({ failed: acpError(r.error) });
+            // Another model may have other efforts.
+            if (Array.isArray(r.result.configOptions)) options = list(r.result.configOptions);
+            next();
+          },
         );
       };
       next();

@@ -3,7 +3,7 @@
  * repository, all deleted at the end. It uses the plans of whoever runs it, so only AIs that this
  * person agreed to (`ycs add`) take part, and only a person starts it:
  *
- *   node_modules/.bin/tsx scripts/live-team.ts [claude,gemini,grok,codex]
+ *   node_modules/.bin/tsx scripts/live-team.ts [claude,gemini,grok,codex,cursor]
  */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -31,11 +31,14 @@ const KINDS = {
   codex: { provider: 'codex', make: () => new CodexExecExecutor() },
   gemini: { provider: 'other', app: 'gemini', make: () => new AcpExecutor('gemini') },
   grok: { provider: 'other', app: 'grok', make: () => new AcpExecutor('grok') },
+  cursor: { provider: 'other', app: 'cursor', make: () => new AcpExecutor('cursor') },
 } as const;
 const wanted = (process.argv[2] ?? 'claude,gemini,grok').split(',') as ConsentExecutor[];
 const ais = wanted.filter((a) => hasConsent(a));
 for (const a of wanted) if (!ais.includes(a)) console.log(`     without ${a}: ycs add ${a}`);
-if (!ais.length) process.exit(1);
+// Cursor answers no questions of teammates.
+const answering = ais.filter((a) => a !== 'cursor');
+if (!answering.length) process.exit(1);
 
 const work = mkdtempSync(join(tmpdir(), 'ycs-live-'));
 const s = await startServer(join(work, 'team.sqlite'), undefined, {
@@ -164,7 +167,7 @@ const answered = (x: Person, id: string, n: number) =>
 const mine: Array<{ id: string; name: string }> = [];
 for (const ai of ais) mine.push(await bot(ann, ai));
 // Another one than the first, where there is one.
-const his = await bot(bob, ais[1] ?? ais[0]!);
+const his = await bot(bob, answering.find((a) => a !== ais[0]) ?? answering[0]!);
 const place = { project: 'shop', repository: 'shop-web' };
 
 for (const ai of mine)

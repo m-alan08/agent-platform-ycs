@@ -34,6 +34,7 @@ import {
   redactedTail,
 } from '@ycs/protocol';
 import { testCounts } from '../cli-parse';
+import { AGENT_CONFIG } from './agent-config';
 import { ExecutorError, baseEnv } from './executor';
 
 export interface AllowedRepository {
@@ -352,31 +353,9 @@ export async function provisionWorktree(
  */
 export const INSTRUCTION_ISOLATION = 1;
 /** Files that coding agents read as instructions or configuration, at any depth (case-insensitive). */
-const AGENT_FILES = new Set(
-  [
-    'AGENTS.md',
-    'AGENTS.override.md',
-    'AGENT.md',
-    'CLAUDE.md',
-    'CLAUDE.local.md',
-    'GEMINI.md',
-    'GROK.md',
-    '.mcp.json',
-  ].map((f) => f.toLowerCase()),
-);
+const AGENT_FILES = new Set(AGENT_CONFIG.files.map((f) => f.toLowerCase()));
 /** Directories of agent settings, hooks, skills, commands and MCP configuration, at any depth. */
-const AGENT_DIRS = new Set([
-  '.claude',
-  '.codex',
-  '.agents',
-  '.agent',
-  '_agents',
-  '_agent',
-  '.gemini',
-  '.cursor',
-  '.grok',
-  '.antigravity',
-]);
+const AGENT_DIRS = new Set(AGENT_CONFIG.dirs);
 
 /** Is this repository path an agent instruction or configuration file? */
 export function isAgentConfigPath(path: string): boolean {

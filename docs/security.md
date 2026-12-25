@@ -138,14 +138,18 @@ outside explicitly created projects.
   has no connection but can read the home folder. Files elsewhere that every program on the computer can
   read stay readable. Before our own git touches the result, the worker checks that the link to the
   repository is unchanged, and refuses work with another repository inside, whose settings could run code.
-- **Gemini and Grok (1.17.0):** their own limits are not enough, as they read files without asking. So the
-  operating system locks in the whole program: of the home folder, the temporary folder and other chats it
-  sees only this chat's folders and its own settings. It keeps the internet, because its model is there, and
-  therefore starts no other program, also none that a file of a project names. Code runs in a second lock,
-  started by the worker, without any connection. Changes to an AI app's settings, to `.git` and outside the folder are refused,
-  as are pages on this computer. Grok answers a teammate's question with a home of its own that is thrown away: it sees its sign-in but no
-  other chat, has no search, and asks our worker before each look at a file. Gemini gets a copy of its
-  sign-in instead. Its search cannot be switched off; a query goes to Google, which has the question anyway.
+- **Gemini, Grok and Cursor (1.17.0):** their own limits are not enough, as they read files without asking.
+  So the operating system locks in the whole program: of the home folder, the temporary folder and other
+  chats it sees only this chat's folders and its own settings. It keeps the internet, because its model is
+  there, and therefore starts no other program, also none that a file of a project names. Code runs in a
+  second lock, started by the worker, without any connection. Changes to an AI app's settings, to `.git` and
+  outside the folder are refused, as are pages on this computer. Grok answers a teammate's question with a
+  home of its own that is thrown away: it sees its sign-in but no other chat, has no search, and asks our
+  worker before each look at a file. Gemini gets a copy of its sign-in instead. Its search cannot be
+  switched off; a query goes to Google, which has the question anyway. Cursor writes without asking: its own
+  rules and the lock refuse the same. Its sign-in is a file that the program itself, but not its AI, can
+  read. Its maker's server can also make it load an address without a question, one on this computer
+  included, in tasks and reviews too. Therefore it answers no teammate's questions.
 - **Preview (1.15.0):** a web page that an AI made runs in a frame of its own, without an origin: it cannot
   read the sign-in or the dashboard, load anything, send anything, or go to another address. An SVG is
   shown as a picture. Word, Excel and PowerPoint files are only downloaded.

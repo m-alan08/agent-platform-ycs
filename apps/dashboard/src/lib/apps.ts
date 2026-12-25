@@ -22,6 +22,7 @@ export const OWN_AIS: Array<{
   { name: 'ChatGPT', add: 'codex', provider: 'codex' },
   { name: 'Gemini', add: 'gemini', provider: 'other', app: 'gemini' },
   { name: 'Grok', add: 'grok', provider: 'other', app: 'grok' },
+  { name: 'Cursor', add: 'cursor', provider: 'other', app: 'cursor' },
 ];
 
 /** How to add the server in each app. Each ends on our approval page. */
