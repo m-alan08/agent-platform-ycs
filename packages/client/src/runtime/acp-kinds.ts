@@ -63,6 +63,8 @@ export interface AcpKind {
   is?: (path: string) => boolean;
   /** What the file starts, if it is a script: in the lock there is no shell. `parts`: its own folder. */
   runs?: (path: string) => { program: string; args: string[]; parts: string[] };
+  /** Folders outside its home without which it does not start. */
+  needs?: (platform: NodeJS.Platform) => string[];
   /** What we tell it that we can do, beyond the protocol. */
   capabilities?: Record<string, unknown>;
   /** How it goes on with an earlier session. */
@@ -119,6 +121,8 @@ const cursorEnv = (home: string) => ({
 const SYSTEM = ['etc', 'proc', 'sys', 'usr', 'var', 'run', 'opt', 'private', 'Library']
   .concat('System', 'Applications')
   .map((d) => `/${d}`);
+/** Where it makes a socket if the path in its home is too long for one, as it is on a Mac. */
+const CURSOR_SOCKETS = '/tmp/.cursor';
 const cursorConfig = (home: string, more: string[] = []) => ({
   // It writes files and reads any without asking, so what it may not is said here, and the rest
   // by the lock. "static" is its own word for no updates.
@@ -131,7 +135,9 @@ const cursorConfig = (home: string, more: string[] = []) => ({
       allow: [],
       deny: [
         'Shell(*)',
-        ...['Read', 'Write'].map((what) => `${what}(${home}/**)`),
+        ...['Read', 'Write'].flatMap((what) =>
+          [home, CURSOR_SOCKETS, `/private${CURSOR_SOCKETS}`].map((d) => `${what}(${d}/**)`),
+        ),
         ...['.git', ...AGENT_CONFIG.dirs].map((d) => `Write(**/${d}/**)`),
         // Its rules tell large from small letters, a Mac's disk does not.
         ...AGENT_CONFIG.files.flatMap((f) =>
@@ -298,6 +304,8 @@ export const ACP_KINDS: Record<AcpApp, AcpKind> = {
       const folder = dirname(realpathSync(path));
       return { program: join(folder, 'node'), args: [join(folder, 'index.js')], parts: [folder] };
     },
+    // In the lock on Linux it has a /tmp of its own.
+    needs: (platform) => (platform === 'darwin' ? [CURSOR_SOCKETS] : []),
     // Its maker's server can make it load any address, and no rule stops that.
     hosts: ['cursor.sh'],
     looks: (began) => {

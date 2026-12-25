@@ -504,6 +504,8 @@ export class AcpExecutor implements Executor {
     const code = await this.codeFor(input);
     const git = join(input.workdir, '.git');
     const { chat } = input;
+    const needs = this.kind.needs?.(process.platform) ?? [];
+    for (const d of needs) mkdirSync(d, { recursive: true, mode: 0o700 });
     const lock: ProgramLock = {
       program: bin,
       ...(runs ? { parts: runs.parts } : {}),
@@ -515,6 +517,7 @@ export class AcpExecutor implements Executor {
       ],
       // The sign-in is renewed where it lies. The chats beside it are not there for a question.
       write: [
+        ...needs,
         ...(closed ? [away!, ...(closed.shares ?? [])] : [home]),
         ...(input.readOnly ? [] : [input.workdir]),
         ...(chat ? [chat.out] : []),

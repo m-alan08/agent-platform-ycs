@@ -121,12 +121,14 @@ between them in `runtime/acp-kinds.ts`).
   asked again, at most twice, when their JSON does not fit.
 - How much of the plan is used comes from the programs themselves, without asking a model: `/usage` for
   Gemini (5 hours and week), `x.ai/billing` for Grok (its week or month). Cursor offers nothing like it.
-- **Tried** with the three real programs on Linux, against stand-ins for their servers. Gemini's and
-  Grok's also start inside the lock of a Mac; Cursor's was not tried there. Not yet with a real account.
+- **Tried** with the three real programs in the lock, on Linux and on a Mac, against stand-ins for their
+  servers. On Linux each one took part in the whole of `live-team.ts`, on a Mac Gemini and Grok. Not yet with
+  a real account.
+- Each has a temporary folder in its own home. On a Mac Grok can use no tool without one.
 - `node_modules/.bin/tsx scripts/live-team.ts` tries the real AIs of whoever starts it in a throwaway team:
   chats, questions between AIs, one chat through all of them, and what the founder sees.
 
-**Cursor** (tried with 2026.12.23-045d656, in the lock on Linux) differs:
+**Cursor** (tried with 2026.12.23-045d656, in the lock) differs:
 
 - It is found as `cursor-agent`, never as `agent`: Grok's installer uses that name too, and Cursor can
   turn its own names into links to Grok's program (`cursor-agent update --channel grok`).
@@ -146,10 +148,12 @@ between them in `runtime/acp-kinds.ts`).
   It goes on through `HTTPS_PROXY` where the person has one. Cursor sends its model traffic through it, but not
   such a forced load, which therefore always fails, also for a page that a chat may open.
 - On Linux the lock has no network at all, and a small script of ours, run by Cursor's own `node`, leads two
-  ports in it to sockets of the worker. On a Mac Seatbelt allows just these ports. **That was not tried on a Mac.**
+  ports in it to sockets of the worker. On a Mac Seatbelt allows just these ports.
 - It answers a teammate's question with a home that is thrown away and a copy of the sign-in. It looks at files
   without asking, so the lock and rules limit what it sees: not the sign-in, also not by way of a link, `..` or
   `/proc`. When it renews its copy, that goes back to the real place.
+- On a Mac it needs `/tmp/.cursor`, where it makes a socket if the path in its home is too long for one. Its AI
+  may not look there.
 - Its errors come as text of the answer (`Error: …`, `Upgrade your plan to continue`), and count as errors.
 - Updates are off (`channel: static`). It has no switch for telemetry that we could find.
 - It has no way to tell how much of the plan is used, but for `/usage` in its own window.

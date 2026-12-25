@@ -142,8 +142,11 @@ outside explicitly created projects.
   So the operating system locks in the whole program: of the home folder, the temporary folder and other
   chats it sees only this chat's folders and its own settings. It keeps the internet, because its model is
   there, and therefore starts no other program, also none that a file of a project names. Code runs in a
-  second lock, started by the worker, without any connection. Changes to an AI app's settings, to `.git` and
-  outside the folder are refused, as are pages on this computer. Grok answers a teammate's question with a
+  second lock, started by the worker, without any connection, also none to programs outside: on Linux it
+  has no `/run`, on a Mac it may not ask the system to open or start anything. It ends with its answer. Changes to an AI app's settings, to `.git` and
+  outside the folder are refused, as are pages on this computer and in its network, whatever their name.
+  Where a page leads on to is up to the program; on a Mac the lock also keeps Gemini and Grok from everything
+  that listens on the computer. Grok answers a teammate's question with a
   home of its own that is thrown away: it sees its sign-in but no other chat, has no search, and asks our
   worker before each look at a file. Gemini gets a copy of its sign-in instead. Its search cannot be
   switched off; a query goes to Google, which has the question anyway. Cursor writes without asking: its own
