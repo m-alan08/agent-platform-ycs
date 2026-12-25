@@ -541,6 +541,7 @@ describe('the chats of ChatGPT’s own app', () => {
       await over(x, chat.id);
       await say(thread, 'More');
       await x.until(async () => (await x.saysNow(chat.id)).includes('Second.'));
+      await over(x, chat.id);
       expect(await texts(x, chat.id)).toEqual([
         '> Say hi',
         'I look.\n\nIt said hi.',
