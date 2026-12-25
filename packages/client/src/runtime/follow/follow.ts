@@ -193,6 +193,10 @@ export class Follower {
     };
     let unwatch: (() => void) | undefined;
     const beat = setInterval(() => void this.beat(), (LEASE_S * 1000) / 3);
+    // Earlier chats that were picked: their person waits for them.
+    const picked = setInterval(() => {
+      if (load<string[]>(askedFile(this.app, this.o.agentId))?.length) poke();
+    }, 1_000);
     let wait = 0;
     let looked = 0;
     signal.addEventListener('abort', () => this.wake(), { once: true });
@@ -226,6 +230,7 @@ export class Follower {
       }
     } finally {
       clearInterval(beat);
+      clearInterval(picked);
       unwatch?.();
       await this.letGo();
       reader.close?.();

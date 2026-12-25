@@ -97,7 +97,7 @@ async function setup() {
   mkdirSync(join(home, 'projects'), { recursive: true });
   const state = { agreed: true, open: true as boolean | null };
   const lines: string[] = [];
-  const follow = (bin: string | AppReader = 'none') => {
+  const follow = (bin: string | AppReader = 'none', more: { lookMs?: number } = {}) => {
     const stop = new AbortController();
     const reader = typeof bin === 'string' ? new ClaudeChats(() => bin, home) : bin;
     if (bin === 'none') reader.open = () => Promise.resolve(state.open);
@@ -105,7 +105,7 @@ async function setup() {
       ...{ client, agentId: agent.id, workerId: 'w', reader },
       ...{ agreed: () => state.agreed, ours: [join(dir, 'ours')], signal: stop.signal },
       log: (l) => lines.push(l),
-      ...{ restMs: 20, lookMs: 200, quietMs: 300 },
+      ...{ restMs: 20, lookMs: 200, quietMs: 300, ...more },
     });
     const run = f.run();
     const end = async () => {
@@ -388,7 +388,7 @@ describe('the chats of Claude’s own app', () => {
     const script = session(x.home, x.web, 'sdk-cli');
     script.user('A script');
     await wait(20);
-    const { f } = x.follow();
+    const { f } = x.follow('none', { lookMs: 60_000 });
     await wait(300);
     expect(await x.chats()).toEqual([]);
     expect(await f.earlier()).toMatchObject([
