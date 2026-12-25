@@ -24,6 +24,7 @@ import {
 } from './executor';
 import { answerFromCodexApp, codexDraws } from './codex-app';
 import { AnswerSoFar } from './live';
+import { CodexChats } from './follow/codex';
 import { OwnCodex } from './own/codex';
 import { type CodeLock, codeEnv, codexLock, codexLockHolds } from './sandbox';
 import { readCodexModels, withDefault } from './models';
@@ -115,6 +116,7 @@ export class CodexExecExecutor implements Executor {
   private plain = false;
   private waiting = new WarmPrograms<KeptCodex>();
   readonly own: OwnCodex;
+  chats = () => new CodexChats(() => codexBin(this.opts.bin), this.opts.settings);
   constructor(private opts: CodexExecutorOptions = {}) {
     this.own = new OwnCodex(() => codexBin(opts.bin), opts.settings);
   }

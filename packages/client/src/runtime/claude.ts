@@ -20,6 +20,7 @@ import {
   shortPath,
 } from './executor';
 import { AnswerSoFar } from './live';
+import { ClaudeChats } from './follow/claude';
 import { OwnClaude } from './own/claude';
 import { canLockIn, claudeLock, codeEnv } from './sandbox';
 import { readClaudeModels, withDefault } from './models';
@@ -87,6 +88,7 @@ export class ClaudeHeadlessExecutor implements Executor {
   private plain = false;
   private waiting = new WarmPrograms();
   readonly own: OwnClaude;
+  chats = () => new ClaudeChats(() => this.opts.bin ?? 'claude');
   constructor(private opts: ClaudeExecutorOptions = {}) {
     this.own = new OwnClaude(() => opts.bin ?? 'claude');
   }

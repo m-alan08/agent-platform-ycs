@@ -20,6 +20,7 @@ import type {
 import { redactDeep, requiresFix, usageStateOf } from '@ycs/protocol';
 import { type ChatFolder, bringFolder, keepFolder } from './chat-folder';
 import { type ChatFiles, fetchChatFiles, withFileIds } from './chat-files';
+import { Follower } from './follow/follow';
 import { sendMadeFiles } from './made-files';
 import { type OwnQuestion, type OwnRight } from './own/agreed';
 import { ownAnswer } from './own/answer';
@@ -306,6 +307,26 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
       : undefined;
   watching?.unref();
   const going = new Set<Promise<void>>();
+  const chats = o.own && !o.exitWhenIdle ? o.executor.chats?.() : undefined;
+  const follower =
+    chats &&
+    new Follower({
+      client: o.client,
+      agentId: o.agentId,
+      workerId: o.workerId,
+      reader: chats,
+      agreed: () => o.own!.agreed('follow') === true,
+      ours: [
+        o.workRoot ?? join(tmpdir(), 'ycs-runs'),
+        o.worktreeRoot ?? defaultWorktreeRoot(),
+        ...(o.cloneRoot ? [o.cloneRoot] : []),
+      ],
+      signal: AbortSignal.any([over.signal, ...(o.signal ? [o.signal] : [])]),
+      log,
+    });
+  const following = follower
+    ?.run()
+    .catch((e: unknown) => log(`its own chats are not shown (${(e as Error).message})`));
   /** The push under way. Answers do not wait for it, except the next one of the same chat. */
   let pushing: { chatId: string; done: Promise<void> } | undefined;
   try {
@@ -316,6 +337,7 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
     clearTimeout(againTimer);
     over.abort();
     clearInterval(watching);
+    await following;
     await o.executor.close?.();
     tools.close();
   }
@@ -419,7 +441,7 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
           { refreshModels, couldNotStart: () => lookAgain() },
           codeOk,
           !!draws,
-          { tools, tellSetup, isUnasked: (m) => unasked.has(m) },
+          { tools, tellSetup, isUnasked: (m) => unasked.has(m), follower },
         );
         stats[outcome]++;
         return outcome;
@@ -516,6 +538,7 @@ async function processRun(
     tools: OwnTools;
     tellSetup: (s: AgentSetup) => void;
     isUnasked: (mode: string) => boolean;
+    follower: Follower | undefined;
   },
 ): Promise<'succeeded' | 'failed' | 'cancelled' | 'leaseLost' | 'revoked' | 'abandoned'> {
   const as = { kind: 'agent' as const, id: o.agentId };
@@ -717,36 +740,49 @@ async function processRun(
       wanted && !others && setup.isUnasked(wanted)
         ? await allowed()
         : o.own!.agreed('unasked') === true;
-    const res = await guarded((signal) => {
-      const a = ownAnswer({
-        client: o.client,
-        program: o.executor.own!,
-        tools: setup.tools,
-        run,
-        token,
-        files,
-        workdir: dir,
-        out: outDir,
-        scratch: join(workRoot, `${place}-own`),
-        stays,
-        trusted,
-        unasked,
-        draws,
-        session: checkpoint.own ? checkpoint.providerSessionId : undefined,
-        signal,
-        onCancel: () => void (cancelRequested || beat()),
-        onSession: (sid) => {
-          if (sid !== checkpoint.providerSessionId || !checkpoint.own)
-            beat({ providerSessionId: sid, step: 0, own: true }).catch(() => {});
-        },
-        onUsage,
-        onModel: (m) => void (model = m),
-        onSetup: setup.tellSetup,
-        log,
-      });
-      ownText = a.text;
-      return a.go();
-    });
+    // Its own app keeps this answer with its chats: it is not one of those to show.
+    const apart = <T>(answer: (session: (id: string) => void) => Promise<T>) =>
+      setup.follower
+        ? setup.follower.during(
+            dir,
+            { project: run.projectId, repository: run.workspace?.repository ?? null },
+            answer,
+          )
+        : answer(() => {});
+    const res = await apart((known) =>
+      guarded((signal) => {
+        if (checkpoint.own && checkpoint.providerSessionId) known(checkpoint.providerSessionId);
+        const a = ownAnswer({
+          client: o.client,
+          program: o.executor.own!,
+          tools: setup.tools,
+          run,
+          token,
+          files,
+          workdir: dir,
+          out: outDir,
+          scratch: join(workRoot, `${place}-own`),
+          stays,
+          trusted,
+          unasked,
+          draws,
+          session: checkpoint.own ? checkpoint.providerSessionId : undefined,
+          signal,
+          onCancel: () => void (cancelRequested || beat()),
+          onSession: (sid) => {
+            known(sid);
+            if (sid !== checkpoint.providerSessionId || !checkpoint.own)
+              beat({ providerSessionId: sid, step: 0, own: true }).catch(() => {});
+          },
+          onUsage,
+          onModel: (m) => void (model = m),
+          onSetup: setup.tellSetup,
+          log,
+        });
+        ownText = a.text;
+        return a.go();
+      }),
+    );
     checkpoint.own = true;
     return {
       provider: res.provider,

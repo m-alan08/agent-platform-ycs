@@ -6,6 +6,7 @@
 import { superviseTree } from './process-tree';
 import { type CodeLock, TOOLKIT } from './sandbox';
 import type { UsageReading } from './usage';
+import type { AppReader } from './follow/reader';
 import type { OwnProgram } from './own/program';
 import type { Warm } from './warm';
 import { spawn } from 'node:child_process';
@@ -111,6 +112,8 @@ export interface Executor {
   execute(input: ExecuteInput): Promise<ExecuteResult>;
   /** (1.19.0) It can answer as its person has set it up. */
   readonly own?: OwnProgram;
+  /** (1.19.0) The chats that its person has in its own app on this computer. */
+  chats?(): AppReader;
   /** (1.16.0) Ends what it kept running. */
   close?(): Promise<void>;
 }

@@ -17,7 +17,8 @@ export const FollowTurnRequest = z.object({
   /** The app's own id of the chat. */
   session: z.string().min(1).max(200),
   project: ProjectId,
-  repository: z.string().min(1).max(120),
+  /** Absent only for a chat that is here already. */
+  repository: z.string().min(1).max(120).optional(),
   turn: z.object({
     id: Turn,
     /** The one that it follows; null: it begins the chat. Absent: whatever is the newest. */
@@ -25,6 +26,8 @@ export const FollowTurnRequest = z.object({
     text: z.string().max(100_000),
     /** When it was written there. */
     at: Timestamp,
+    /** Its answer was over and went on by itself, because something in the background was done. */
+    more: z.boolean().optional(),
   }),
   workerId: z.string().min(1).max(120),
   leaseSeconds: z.number().int().min(10).max(3600).default(60),
@@ -38,6 +41,14 @@ export type FollowTurnResponse =
   | { state: 'done'; chatId: string; runId: string }
   /** Report the parts and complete the run, as with every other. */
   | { state: 'go'; chatId: string; runId: string; leaseToken: string };
+
+/** A repository that chats can belong to. */
+export interface Followable {
+  project: string;
+  repository: string;
+  /** Of its remote. */
+  address?: string;
+}
 
 /** On a run: it was not asked for here. */
 export const Followed = z.object({ app: FollowedApp, session: z.string(), turn: Turn });

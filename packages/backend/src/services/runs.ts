@@ -985,8 +985,10 @@ export function beginFollowed(
 }
 
 /** Its worker is back, or the answer went on after all. Null: it has ended. */
-export function takeFollowed(ctx: Ctx, r: Run, hold: Hold): string | null {
-  if (!r.followed || !['running', 'cancelled'].includes(r.status)) return null;
+export function takeFollowed(ctx: Ctx, r: Run, hold: Hold, more = false): string | null {
+  if (!r.followed) return null;
+  if (!['running', 'cancelled'].includes(r.status) && !(more && r.status === 'succeeded'))
+    return null;
   const lease = leaseFor(ctx, hold);
   const next: Run = {
     ...(r.status === 'running' ? r : move(ctx, r, 'running', 'it goes on in its own app')),
