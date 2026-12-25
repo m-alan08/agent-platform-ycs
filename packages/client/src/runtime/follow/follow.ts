@@ -223,8 +223,9 @@ export class Follower {
           }
         }
         const rest = this.o.restMs ?? REST_MS;
+        // Without a folder to watch, as before their very first chat, it is looked for.
         const next =
-          since === undefined ? 1_000 : wait || (reader.watch ? (this.o.lookMs ?? LOOK_MS) : 1_000);
+          since === undefined ? 1_000 : wait || (unwatch ? (this.o.lookMs ?? LOOK_MS) : 1_000);
         await this.sleep(Math.max(wait, rest - (Date.now() - looked)), false);
         if (!this.poked) await this.sleep(next, true);
       }

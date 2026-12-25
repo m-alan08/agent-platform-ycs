@@ -115,6 +115,7 @@ export class PartBook {
   /** Asks the person. Null: nobody can answer any more. */
   ask(p: Omit<PartOf<'ask'>, 'kind' | 'state' | 'at'>): Promise<AskAnswer | null> {
     this.set({ ...p, kind: 'ask', state: 'open' });
+    this.o.log?.(`asks its person (${p.about})`);
     return new Promise((resolve) => this.waiting.set(p.id, resolve));
   }
   answer({ askId, answer }: Extract<RunOrder, { kind: 'answer' }>): void {

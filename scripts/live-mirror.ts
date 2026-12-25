@@ -9,7 +9,15 @@
  * Their other chats are not opened: only this repository is connected.
  */
 import { execFile, execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer } from '../packages/backend/test/helpers';
@@ -176,6 +184,22 @@ async function mirror(ai: keyof typeof KINDS): Promise<void> {
         return d.chat.status.state === 'done' && all.length >= n && { d, last: all.at(-1)! };
       });
 
+    // Begun here.
+    const t = Date.now();
+    const { chat: mine } = await client.startChat({
+      ...{ as: me, project: 'lab', agentId: agent.id },
+      text: 'Write the single word ready into ready.txt, then reply with that word.',
+    });
+    const { last } = await over(mine.id, 1);
+    ok(
+      /ready/i.test(last.text),
+      `begins here (${((Date.now() - t) / 1000).toFixed(1)} s): ${short(last.text)}`,
+    );
+    ok(
+      (await client.listChats()).length === [...seen, chat, mine].length,
+      'no other chat came along',
+    );
+
     // There, and it shows here.
     const [bin, ...args] = there(
       'Remember the code word walrus. Read note.txt and tell me its number in one short sentence.',
@@ -199,6 +223,7 @@ async function mirror(ai: keyof typeof KINDS): Promise<void> {
       },
       150_000,
     );
+    seen.push(chat);
     say(`its chat is here after ${((Date.now() - began) / 1000).toFixed(1)} s`);
     const text = await program;
     const one = await over(chat.id, 1);
@@ -211,16 +236,22 @@ async function mirror(ai: keyof typeof KINDS): Promise<void> {
     // Here, and it goes on with the same session.
     await client.sendToChat(chat.id, {
       as: me,
-      text: 'Which code word was it? Write only that word into word.txt.',
+      text: 'Which code word was it? Reply with that word only.',
     });
-    const two = await over(chat.id, 2);
+    const again = await over(chat.id, 2);
+    ok(
+      /walrus/i.test(again.last.text),
+      `goes on here with what was said: ${short(again.last.text)}`,
+    );
+    await client.sendToChat(chat.id, { as: me, text: 'Write only that word into word.txt.' });
+    const two = await over(chat.id, 3);
     let word = '';
     try {
-      word = execFileSync('cat', [join(repo, 'word.txt')], { encoding: 'utf8' });
+      word = readFileSync(join(repo, 'word.txt'), 'utf8');
     } catch {
       // It did not write it.
     }
-    ok(/walrus/i.test(word), `goes on here, in the same folder: ${short(two.last.text)}`);
+    ok(/walrus/i.test(word), `works in the same folder: ${short(two.last.text)}`);
     const all = await parts(chat.id);
     for (const p of all.slice(-6)) say(line(p));
     ok(
@@ -230,22 +261,7 @@ async function mirror(ai: keyof typeof KINDS): Promise<void> {
     ok(!!two.d.session, `can be opened there: ${two.d.session?.app}`);
     rmSync(join(repo, 'word.txt'), { force: true });
 
-    // Begun here.
-    const t = Date.now();
-    const { chat: mine } = await client.startChat({
-      ...{ as: me, project: 'lab', agentId: agent.id },
-      text: 'Reply with the single word: ready',
-    });
-    const { last } = await over(mine.id, 1);
-    ok(
-      /ready/i.test(last.text),
-      `begins here (${((Date.now() - t) / 1000).toFixed(1)} s): ${short(last.text)}`,
-    );
-    ok(
-      (await client.listChats()).length === [...seen, chat, mine].length,
-      'no other chat came along',
-    );
-    seen.push(chat, mine);
+    ok((await client.listChats()).length === seen.length, 'no other chat came along');
   } catch (e) {
     ok(false, (e as Error).message);
     for (const l of lines.slice(-8)) say(l);

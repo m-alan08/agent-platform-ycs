@@ -401,6 +401,18 @@ describe('the chats of Claude’s own app', () => {
     expect(await f.earlier()).toEqual([]);
   });
 
+  it('appear at once also when it is the very first chat of that program', async () => {
+    const x = await setup();
+    rmSync(join(x.home, 'projects'), { recursive: true });
+    x.follow('none', { lookMs: 60_000 });
+    await wait(300);
+    mkdirSync(join(x.home, 'projects'));
+    session(x.home, x.web).user('My first');
+    expect(await x.until(async () => (await x.chats())[0], 4_000)).toMatchObject({
+      title: 'My first',
+    });
+  });
+
   it('say when nothing in the newest file is known', async () => {
     const x = await setup();
     const chats = new ClaudeChats(() => 'none', x.home);
