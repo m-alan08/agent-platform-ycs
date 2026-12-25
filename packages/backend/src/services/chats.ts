@@ -175,7 +175,7 @@ const chatRuns = (ctx: Ctx, c: Chat) =>
     ),
   );
 
-const latestRun = (ctx: Ctx, c: Chat) =>
+export const latestRun = (ctx: Ctx, c: Chat) =>
   doc<Run>(
     ctx.db.get(
       `SELECT doc FROM runs WHERE task_id = ? AND json_extract(doc, '$.chatId') = ?
@@ -274,7 +274,8 @@ function statusOf(ctx: Ctx, r: Run | undefined): ChatStatus {
     paused: r.pause?.kind === 'usage_limit' ? 'limited' : 'unavailable',
   } as const;
   // Its computer went away in the middle of it. It goes on there, or with another AI.
-  const status = isLapsed(ctx, r) ? 'queued' : r.status;
+  // What it does in its own app goes on there.
+  const status = !isLapsed(ctx, r) ? r.status : r.followed ? 'cancelled' : 'queued';
   const outdated =
     status === 'queued' &&
     lacks(ctx, r.agent.id, 'files') &&
@@ -289,6 +290,7 @@ function statusOf(ctx: Ctx, r: Run | undefined): ChatStatus {
     ...(status === 'queued' && !workerReady(ctx, r.agent.id) ? { offline: true } : {}),
     ...computerNote(ctx, { ...r, status }),
     ...(status === 'running' && asksNow(ctx, r.id) ? { asks: true } : {}),
+    ...(status === 'running' && r.followed ? { elsewhere: true } : {}),
   };
 }
 
@@ -1370,11 +1372,12 @@ export function saveChat(ctx: Ctx, c: Chat) {
   );
 }
 
-function addMessage(
+export function addMessage(
   ctx: Ctx,
   c: Chat,
   message: Pick<ChatMessage, 'text' | 'retryOf' | 'filesOf' | 'once'> & { parentId: string | null },
   files: ChatFile[],
+  at = iso(ctx),
 ): string {
   const m: ChatMessage = {
     id: newId('chatMessage'),
@@ -1384,11 +1387,11 @@ function addMessage(
       title: x.title,
       ownerName: nameOf(ctx, 'human', x.ownerId),
     })),
-    at: iso(ctx),
+    at,
   };
   ctx.db.run('INSERT INTO chat_messages (chat_id, doc) VALUES (?, ?)', c.id, JSON.stringify(m));
   bringAlong(ctx, c, m);
-  saveChat(ctx, { ...c, updatedAt: m.at });
+  saveChat(ctx, { ...c, updatedAt: m.at > c.updatedAt ? m.at : c.updatedAt });
   attachFiles(ctx, c, m.id, files);
   return m.id;
 }
@@ -1410,7 +1413,7 @@ function bringAlong(ctx: Ctx, c: Chat, m: ChatMessage): void {
     );
 }
 
-function titleFrom(text: string): string {
+export function titleFrom(text: string): string {
   const line = text
     .split('\n')
     .find((l) => l.trim())!
@@ -1498,7 +1501,13 @@ export function sendToChat(ctx: Ctx, id: string, input: unknown): ChatDetail {
       !isLapsed(ctx, last) &&
       ['queued', 'running', 'awaiting_approval'].includes(last.status)
     )
-      throw new AppError('conflict', 'Wait for the answer, or stop it first.', 409);
+      throw new AppError(
+        'conflict',
+        last.followed
+          ? 'It is still answering in its own app.'
+          : 'Wait for the answer, or stop it first.',
+        409,
+      );
     // Waiting for a limit or a sign-in, or its computer went away: the new message replaces it.
     if (last && (last.status === 'paused' || isLapsed(ctx, last)))
       cancelRun(ctx, last.id, { as: req.as, note: 'new message' });
@@ -1580,6 +1589,8 @@ export function stopChat(ctx: Ctx, id: string, input: unknown): ChatDetail {
     assertActor(ctx, req.as);
     const c = ownChat(ctx, id, req.as);
     const last = latestRun(ctx, c);
+    if (last?.followed && last.status === 'running' && !isLapsed(ctx, last))
+      throw invalid('Stop it in its own app.');
     if (last && !['succeeded', 'failed', 'cancelled'].includes(last.status))
       cancelRun(ctx, last.id, { as: req.as, note: 'stopped in the chat' });
     return getChat(ctx, c.id);
@@ -1663,7 +1674,8 @@ export function takeWaiting(
     const waiting = docs<Run>(
       ctx.db.all(
         `SELECT doc FROM runs WHERE (status IN ('queued', 'paused')
-             OR (status = 'running' AND lease_expires_at < ?2)) AND agent_id IN (
+             OR (status = 'running' AND lease_expires_at < ?2
+               AND json_type(doc, '$.followed') IS NULL)) AND agent_id IN (
            SELECT id FROM agents WHERE id != ?1
              AND developer_id = (SELECT developer_id FROM agents WHERE id = ?1)
              AND workspace_id IS (SELECT workspace_id FROM agents WHERE id = ?1))

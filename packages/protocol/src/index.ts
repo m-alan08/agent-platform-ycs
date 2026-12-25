@@ -14,6 +14,7 @@ export * from './connect';
 export * from './desktop';
 export * from './models';
 export * from './mirror';
+export * from './followed';
 export * from './files';
 export * from './person';
 export * from './questions';

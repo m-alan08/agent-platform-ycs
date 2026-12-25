@@ -712,5 +712,14 @@ export const MIGRATIONS: string[] = [
     agent_id TEXT PRIMARY KEY REFERENCES agents(id),
     doc TEXT NOT NULL
   );
+  -- Chats of the AIs' own apps. The row stays when its person removes the chat, so that it stays away.
+  CREATE TABLE followed_chats (
+    agent_id TEXT NOT NULL REFERENCES agents(id),
+    session TEXT NOT NULL,
+    chat_id TEXT NOT NULL,
+    removed_at TEXT,
+    PRIMARY KEY (agent_id, session)
+  );
+  CREATE INDEX followed_chats_chat ON followed_chats (chat_id);
   `,
 ];

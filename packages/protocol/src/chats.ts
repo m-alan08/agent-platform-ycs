@@ -20,6 +20,7 @@ import { AgentProvider, ConnectedApp, ConnectionState } from './entities';
 import { ChatFile, FileId, MAX_CHAT_TEXT, MAX_FILES_PER_MESSAGE } from './files';
 import { Remembered } from './person';
 import { AgentQuestion, QuestionId } from './questions';
+import { ChatFrom } from './followed';
 import { AgentMode, ModeId } from './mirror';
 import { AiModel, EffortLevel, ModelId } from './models';
 import { PushProblem } from './runtime';
@@ -56,6 +57,8 @@ export const Chat = z.object({
   picks: z.record(z.string(), ModelPick).optional(),
   /** (1.19.0) The chosen mode of each AI, by the AI's id. */
   modes: z.record(z.string(), ModeId).optional(),
+  /** (1.19.0) It began in the AI's own app, and what is written there comes here. */
+  from: ChatFrom.optional(),
   createdAt: Timestamp,
   updatedAt: Timestamp,
 });
@@ -91,6 +94,8 @@ export const ChatStatus = z.object({
   computer: z.enum(['starting', 'failed', 'signed_out']).optional(),
   /** (1.19.0) The AI has asked its person something and waits. */
   asks: z.boolean().optional(),
+  /** (1.19.0) It answers in its own app, where it was asked. Only there can it be stopped. */
+  elsewhere: z.boolean().optional(),
 });
 export type ChatStatus = z.infer<typeof ChatStatus>;
 

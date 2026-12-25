@@ -40,7 +40,7 @@ export interface OwnInput {
 }
 
 export interface OwnProgram {
-  /** Its modes and commands, without using any of the plan. Null: not known now. */
+  /** Its modes and commands, without using any of the plan. Null: not known now. `own: false`: signed out. */
   setup(signal: AbortSignal): Promise<AgentSetup | null>;
   /** Resolves when the answer is there. Throws an `ExecutorError` when there is none. */
   answer(input: OwnInput): Promise<{ provider: string; session?: string }>;

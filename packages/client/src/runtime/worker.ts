@@ -214,6 +214,7 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
   void refreshModels();
   await seeDraws();
   const relist = setInterval(() => {
+    signedOut = false;
     void refreshModels();
     void seeDraws();
   }, MODELS_EVERY_MS);
@@ -271,9 +272,11 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
       .catch((e: unknown) => log(`setup not reported (${(e as Error).message})`));
   };
   let ownNow: boolean | undefined;
+  /** They are signed in only for the answers that are locked in. Then it stays with those. */
+  let signedOut = false;
   /** They can agree, or change their mind, at any time. */
   const mayOwn = () => {
-    const may = !!own && o.own?.agreed('setup') === true;
+    const may = !!own && o.own?.agreed('setup') === true && !signedOut;
     if (may !== ownNow) {
       ownNow = may;
       if (!may) tellSetup({ own: false, modes: [], commands: [] });
@@ -281,7 +284,12 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
         tellSetup({ own: true, modes: [], commands: [] });
         void own
           .setup(over.signal)
-          .then((s) => s && !over.signal.aborted && tellSetup(s))
+          .then((s) => {
+            if (!s || over.signal.aborted) return;
+            signedOut = !s.own;
+            if (s.own) tellSetup(s);
+            else log('not signed in with their own setup; its answers are locked in');
+          })
           .catch((e: unknown) => log(`setup not read (${(e as Error).message})`));
       }
     }

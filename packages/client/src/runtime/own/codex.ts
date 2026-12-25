@@ -1044,6 +1044,8 @@ export class OwnCodex implements OwnProgram {
     void ended.then(() => line.end());
     try {
       await line.begin();
+      const who = await line.maybe('account/read', {});
+      if (who.requiresOpenaiAuth && !who.account) return { own: false, modes: [], commands: [] };
       const [config, demanded, skills] = await this.look(line, tmpdir());
       return setupFrom(configOf(config, demanded), skillsOf(skills));
     } catch {

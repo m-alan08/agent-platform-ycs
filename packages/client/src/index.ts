@@ -21,6 +21,8 @@ import type {
   ChatParts,
   ReportPartsRequest,
   ReportPartsResponse,
+  FollowTurnRequest,
+  FollowTurnResponse,
   ReportSetupRequest,
   RunOrdersRequest,
   RunOrdersResponse,
@@ -412,6 +414,9 @@ export class YcsClient {
     this.request<RunOrdersResponse>('POST', `/runs/${enc(runId)}/orders`, body, {}, signal);
   reportSetup = (agentId: string, body: ReportSetupRequest) =>
     this.request<{ ok: true }>('PUT', `/agents/${enc(agentId)}/setup`, body);
+  /** (1.19.0) Something was written to this AI in its own app. */
+  followTurn = (agentId: string, body: FollowTurnRequest, signal?: AbortSignal) =>
+    this.request<FollowTurnResponse>('POST', `/agents/${enc(agentId)}/followed`, body, {}, signal);
   agentSetup = (agentId: string) =>
     this.request<AgentSetup>('GET', `/agents/${enc(agentId)}/setup`);
   /** (1.19.0) What each answer in this version of a chat did, part by part. */

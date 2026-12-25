@@ -25,6 +25,7 @@ import {
   Timestamp,
 } from './common';
 import { ReviewFinding, ReviewVerdict } from './entities';
+import { Followed } from './followed';
 import { OwnTurn } from './mirror';
 import { AnswerTrace, EffortLevel, MAX_ANSWER, ModelId } from './models';
 import { ObjectivePlan } from './objectives';
@@ -288,6 +289,8 @@ export const Run = z.object({
    * another worker claims. Set by the server only.
    */
   own: OwnTurn.optional(),
+  /** (1.19.0) An answer in the AI's own app, which its worker only reads. Set by the server only. */
+  followed: Followed.optional(),
   /** (1.14.0) The model and effort to use. Absent: the app's own. Set by the server only. */
   model: ModelId.optional(),
   effort: EffortLevel.optional(),
@@ -396,6 +399,8 @@ export const CompleteRunRequest = z.object({
   trace: AnswerTrace.optional(),
   /** (1.14.0) With `usage_limit`: only this model ran out, the plan has room for others. */
   modelLimit: z.boolean().optional(),
+  /** (1.19.0) Only for a followed answer: when it ended there. */
+  endedAt: Timestamp.optional(),
 });
 export type CompleteRunRequest = z.input<typeof CompleteRunRequest>;
 

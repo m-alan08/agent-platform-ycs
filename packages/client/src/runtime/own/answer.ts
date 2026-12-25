@@ -173,6 +173,7 @@ export function ownAnswer(o: OwnRunOptions) {
         unasked,
         trusted: o.trusted,
         tools: { url, key },
+        out: o.out,
         scratch: join(o.scratch, 'own'),
         book,
         onMode: (f) => (toMode = f),

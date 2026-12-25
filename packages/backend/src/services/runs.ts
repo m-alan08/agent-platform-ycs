@@ -10,6 +10,7 @@ import { workspaceEvidenceProblem } from './evidence';
 import {
   type Agent,
   type AnswerTrace,
+  type Followed,
   type Handoff,
   type Message,
   type Run,
@@ -365,7 +366,7 @@ export function settleOwed(ctx: Ctx, runId: string, part: Owed): void {
   );
 }
 
-function agentRecord(ctx: Ctx, id: string): Agent {
+export function agentRecord(ctx: Ctx, id: string): Agent {
   const a = doc<Agent>(ctx.db.get('SELECT doc FROM agents WHERE id = ?', id));
   if (!a) throw notFound('agent', id);
   return a;
@@ -822,7 +823,8 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
     const scope = projectScope(ctx.db);
     const candidates = docs<Run>(
       ctx.db.all(
-        `SELECT doc FROM runs WHERE agent_id = ? AND ${scope.sql} AND (
+        `SELECT doc FROM runs WHERE agent_id = ? AND ${scope.sql}
+           AND json_type(doc, '$.followed') IS NULL AND (
            (status = 'queued' AND run_at <= ?) OR
            (status = 'running' AND lease_expires_at < ?) OR
            (status = 'paused'
@@ -925,6 +927,74 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
     }
     return { run: null };
   });
+}
+
+/** Between its beginning and now, whatever the clock of that computer says. */
+const endedThere = (r: Run, at: string, now: string) =>
+  [r.createdAt, new Date(Math.min(Date.parse(at), Date.parse(now))).toISOString()].sort().at(-1)!;
+
+interface Hold {
+  workerId: string;
+  leaseSeconds: number;
+}
+const leaseFor = (ctx: Ctx, h: Hold) => ({
+  workerId: h.workerId,
+  token: ulid(),
+  expiresAt: new Date(ctx.now().getTime() + h.leaseSeconds * 1000).toISOString(),
+});
+
+/** (1.19.0) An answer that is given in the AI's own app. No other worker can claim it. */
+export function beginFollowed(
+  ctx: Ctx,
+  o: Hold & {
+    chat: { id: string; projectId: string; taskId: string; ownerId: string };
+    agentId: string;
+    key: string;
+    text: string;
+    at: string;
+    followed: Followed;
+  },
+): { run: Run; token: string } {
+  const person = { kind: 'human' as const, id: o.chat.ownerId };
+  const lease = leaseFor(ctx, o);
+  const run: Run = {
+    schemaVersion: 1,
+    id: newId('run'),
+    projectId: o.chat.projectId,
+    taskId: o.chat.taskId,
+    agent: { kind: 'agent', id: o.agentId },
+    ownerId: o.chat.ownerId,
+    requestedBy: person,
+    instructions: o.text.slice(0, MAX_INSTRUCTIONS).trim() || '…',
+    chatId: o.chat.id,
+    followed: o.followed,
+    status: 'running',
+    attempts: 1,
+    maxAttempts: 1,
+    runAt: o.at,
+    approvedBy: person,
+    lease,
+    checkpoint: { own: true, providerSessionId: o.followed.session, at: o.at },
+    idempotencyKey: o.key,
+    history: [{ at: o.at, from: null, to: 'running', attempt: 1, note: 'asked in its own app' }],
+    createdAt: o.at,
+    updatedAt: iso(ctx),
+  };
+  save(ctx, run, true);
+  return { run, token: lease.token };
+}
+
+/** Its worker is back, or the answer went on after all. Null: it has ended. */
+export function takeFollowed(ctx: Ctx, r: Run, hold: Hold): string | null {
+  if (!r.followed || !['running', 'cancelled'].includes(r.status)) return null;
+  const lease = leaseFor(ctx, hold);
+  const next: Run = {
+    ...(r.status === 'running' ? r : move(ctx, r, 'running', 'it goes on in its own app')),
+    lease,
+  };
+  delete next.cancelRequested;
+  save(ctx, next);
+  return lease.token;
 }
 
 export function held(ctx: Ctx, id: string, as: { id: string }, token: string): Run {
@@ -1041,6 +1111,7 @@ export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
         );
       } else next = move(ctx, base, 'failed', `${errorKind}: ${message}`);
     }
+    if (r.followed && req.endedAt) next.history.at(-1)!.at = endedThere(r, req.endedAt, now);
     delete next.cancelRequested;
     delete next.limitReached;
     if (next.status === 'succeeded') itWorks(ctx, r.agent.id);
@@ -1110,6 +1181,8 @@ export function saveBeforeHandover(
       iso(ctx),
     ),
   );
+  // In its own app nobody here can stop it. The chat goes on elsewhere once its person writes.
+  if (r?.followed) return true;
   if (!r) return false;
   if (!soon && !r.limitReached) save(ctx, { ...r, limitReached: { until: usage.resetsAt } });
   return true;

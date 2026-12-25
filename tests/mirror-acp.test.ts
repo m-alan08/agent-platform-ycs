@@ -756,7 +756,7 @@ describe('Grok’s own program', () => {
   it('never opens a browser to sign in', async () => {
     const x = scripted('grok', [], { signedOut: true });
     await expect(x.say('Go').done).rejects.toMatchObject({ kind: 'auth' });
-    expect(await x.own.setup(new AbortController().signal)).toBeNull();
+    expect(await x.own.setup(new AbortController().signal)).toMatchObject({ own: false });
     expect(x.calls('authenticate')).toEqual([]);
   });
 });

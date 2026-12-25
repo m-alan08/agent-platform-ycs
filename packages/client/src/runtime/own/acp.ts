@@ -279,7 +279,8 @@ export class OwnAcp implements OwnProgram {
       );
       return 'value' in r ? r.value : null;
     } catch (e) {
-      if (e instanceof Refused) return null;
+      if (e instanceof Refused)
+        return e.failed.code === -32000 ? { own: false, modes: [], commands: [] } : null;
       throw e;
     } finally {
       await program.stop();
