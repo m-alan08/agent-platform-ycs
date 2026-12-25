@@ -131,7 +131,7 @@ export function buildSummary(
       severity: 'info',
       title: `"${t.title}" is completed but not verified`,
       why: `${v.humanApproved ? 'The human approval predates the latest change' : 'No human has approved it yet'}${missing.length ? `, and it lacks ${missing.join(' and ')}` : ''}.`,
-      responsible: workOwner(ctx, t.id) ?? (t.createdBy.kind === 'human' ? t.createdBy : null),
+      responsible: workOwner(ctx, t.id),
       action: `${missing.length ? 'Ask the owner for the missing evidence, or approve' : 'Approve'}: dashboard, or ycs task update ${t.id} --state verified --as-human <you>`,
       taskId: t.id,
       since: t.updatedAt,
@@ -296,7 +296,7 @@ export function buildSummary(
         title: sig.title,
         why: sig.detail,
         responsible: t && t.createdBy.kind !== 'system' ? t.createdBy : null,
-        action: `Ask first: ycs task request ${task} --reason "…"; the owner, creator or a human can transfer it`,
+        action: `Ask first: ycs task request ${task} --reason "…"; its person can transfer it`,
         taskId: task,
         since: sig.detectedAt,
       });

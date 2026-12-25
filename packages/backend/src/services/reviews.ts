@@ -33,7 +33,7 @@ import {
   resolveProject,
   projectScope,
 } from '@ycs/storage';
-import { assertWorkOwner, assertWorksOn } from './ownership';
+import { assertMayApprove, assertWorksOn, personOf } from './ownership';
 import { assignTask, getTaskRecord, transition } from './tasks';
 import {
   implementationHead,
@@ -642,7 +642,11 @@ export function approve(ctx: Ctx, input: unknown): HumanApproval {
       );
     const taskId = req.taskId ?? review?.taskId;
     const task = taskId ? getTaskRecord(ctx, taskId) : undefined;
-    if (task) assertWorkOwner(ctx, task.id, req.as, 'approve it');
+    if (task) assertMayApprove(ctx, task.id, req.as);
+    else if (!sameActor(personOf(ctx, review!.requestedBy), req.as))
+      throw forbidden(
+        'this review belongs to whoever asked for it: only that person can approve it',
+      );
     const projectId = task?.projectId ?? review!.projectId;
     // Bind the approval to the implementation as it is now (1.7.0). When the person names the
     // commit they looked at, it must still be the current one.

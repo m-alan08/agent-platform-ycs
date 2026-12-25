@@ -64,7 +64,7 @@ import {
   objectiveAllowsRun,
   objectiveTaskOf,
 } from './objectives';
-import { assertWorksOn } from './ownership';
+import { assertWorksOn, isPersonal, personOf } from './ownership';
 import { READY_MS, workerSeen } from './presence';
 import { cleanSteps, dropLive, keepLive, liveOf } from './live';
 import { getTaskRecord } from './tasks';
@@ -464,7 +464,8 @@ export function createRun(
         'this task belongs to an objective, which starts its runs itself; only the owner of the managed agent can start another',
       );
     // Somebody else's request would wait there as a second answer, for a person who asked for none.
-    if (!byOwner && !source.platform && !source.chat)
+    // Of an ordinary task it is only a request: the agent's owner sees and answers it.
+    if (!byOwner && !source.platform && !source.chat && isPersonal(ctx, task.id))
       assertWorksOn(ctx, task.id, req.as, 'start a run of it');
     const standing = policy(ctx, agent.id);
     const approved =
@@ -726,8 +727,12 @@ export function resumeRun(ctx: Ctx, id: string, input: unknown): Run {
   return ctx.db.tx(() => {
     assertActor(ctx, req.as);
     const r = getRunRecord(ctx, id);
-    if (!isOwner(r, req.as) && !sameActor(r.requestedBy, req.as))
-      throw forbidden('only the owner or the requester can resume a run');
+    // It goes on with its owner's subscription and computer: asking for it once is not enough.
+    const theirs = sameActor(r.requestedBy, req.as) && personOf(ctx, req.as)?.id === r.ownerId;
+    if (!isOwner(r, req.as) && !theirs)
+      throw forbidden(
+        "only the managed agent's owner, or their AI that asked for it, can resume a run",
+      );
     if (r.status !== 'paused') throw invalid(`run is ${r.status}`);
     const next = move(
       ctx,

@@ -47,7 +47,7 @@ import {
   forbidden,
   projectScope,
 } from '@ycs/storage';
-import { assertMayUpdate, assertWorkOwner, workOwner } from './ownership';
+import { approvalCounts, assertMayAssign, assertMayUpdate } from './ownership';
 import { REASSIGNED, revokeTaskRuns, stopRunsForTasks } from './runs';
 
 const passed = (t: { failed: number; exitCode: number }) => t.failed === 0 && t.exitCode === 0;
@@ -127,15 +127,13 @@ export function verificationFor(
   const independentReview = deciding?.verdict ?? null;
   const reviewedFrom = deciding?.review ?? null;
   const head = implementationHead(changes);
-  // Of an objective's or a chat's task only its person's approval counts, also when an earlier
-  // version recorded somebody else's.
-  const owner = workOwner(ctx, task.id);
+  // Only its person's approval counts, also when an earlier version recorded somebody else's.
   const latestApproval = docs<HumanApproval>(
     ctx.db.all(
       'SELECT doc FROM approvals WHERE task_id = ? ORDER BY created_at DESC, rowid DESC',
       task.id,
     ),
-  ).find((a) => !owner || sameActor(a.approvedBy, owner));
+  ).find((a) => approvalCounts(ctx, task.id, a.approvedBy));
   const review = reviewedFrom ? reviewFreshness(reviewedFrom, changes) : null;
   const test = latest ? testPinning(latest, changes) : null;
 
@@ -469,8 +467,8 @@ export function assignTask(
       !sameActor(task.assignee, req.as) &&
       !sameActor(task.createdBy, req.as)
     )
-      throw forbidden('only the current owner, the task creator or a human can assign it');
-    if (!source.platform) assertWorkOwner(ctx, id, req.as, 'assign it');
+      throw forbidden('only the current owner, the task creator or its person can assign it');
+    if (!source.platform) assertMayAssign(ctx, task, req.as, req.assignee);
     if (req.assignee === null) {
       if (task.assignee?.kind === 'agent')
         revokeTaskRuns(ctx, id, task.assignee.id, 'task unassigned');

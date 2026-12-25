@@ -31,7 +31,7 @@ import {
   iso,
   resolveProject,
 } from '@ycs/storage';
-import { assertWorkOwner } from './ownership';
+import { assertMayAssign, personOf, workOwner } from './ownership';
 import { addHistory, getTaskRecord, saveTask, transition } from './tasks';
 import { revokeTaskRuns } from './runs';
 
@@ -322,8 +322,12 @@ export function coordinateClaim(ctx: Ctx, taskId: string, input: unknown): WorkC
     const owners = [mine.owner, theirs?.owner, task.assignee, other.assignee].filter(
       (x): x is ActorRef => !!x,
     );
-    if (req.as.kind !== 'human' && !owners.some((o) => sameActor(o, req.as)))
-      throw forbidden('only an owner of either task (or a human) can record their agreement');
+    const people = [...owners, workOwner(ctx, task.id), workOwner(ctx, other.id)];
+    if (
+      !owners.some((o) => sameActor(o, req.as)) &&
+      !(req.as.kind === 'human' && people.some((o) => sameActor(personOf(ctx, o), req.as)))
+    )
+      throw forbidden('only an owner of either task (or their person) can record their agreement');
     assertNoSecrets({ note: req.note });
     const entry = { taskId: other.id, by: req.as, note: req.note, at: iso(ctx) };
     const next: WorkClaim = {
@@ -338,8 +342,8 @@ export function coordinateClaim(ctx: Ctx, taskId: string, input: unknown): WorkC
 }
 
 /**
- * Explicit ownership transfer. The current assignee, the task's creator, or a human may transfer;
- * anyone else asks the owner first. The declared scope moves with the task unless keepScope=false.
+ * Explicit ownership transfer. The task's person may transfer it, and whoever has it among their own
+ * AIs or back; anyone else asks first. The declared scope moves with the task unless keepScope=false.
  */
 export function transferTask(ctx: Ctx, taskId: string, input: unknown): Task {
   const req = TransferTaskRequest.parse(input);
@@ -357,9 +361,9 @@ export function transferTask(ctx: Ctx, taskId: string, input: unknown): Task {
       sameActor(task.createdBy, req.as);
     if (!allowed)
       throw forbidden(
-        'only the current owner, the task creator or a human can transfer it; ask the owner first (ycs task request)',
+        'only the current owner, the task creator or its person can transfer it; ask the owner first (ycs task request)',
       );
-    assertWorkOwner(ctx, task.id, req.as, 'transfer it');
+    assertMayAssign(ctx, task, req.as, req.to, 'transfer it');
     if (prev && sameActor(prev, req.to)) throw invalid('already owned by that participant');
     if (prev?.kind === 'agent') revokeTaskRuns(ctx, task.id, prev.id, 'task transferred');
     assertNoSecrets({ note: req.note });
