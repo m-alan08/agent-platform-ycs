@@ -37,6 +37,7 @@ import {
   sameActor,
 } from '@ycs/protocol';
 import { assertNoSecrets, notifyActor } from '@ycs/messaging';
+import { CANCEL_REQUESTED } from './autonomy';
 import {
   type Ctx,
   AppError,
@@ -59,6 +60,7 @@ import {
   attachFiles,
   copyFiles,
   filesByMessage,
+  folderAfter,
   hasFiles,
   keepMadeFile,
   has,
@@ -94,16 +96,18 @@ import { handoffBody } from './reviews';
 import {
   MANAGED_RUNS,
   MAX_INSTRUCTIONS,
-  REASSIGNED,
   cancelRun,
   createRun,
   getRunRecord,
   held,
+  isLapsed,
+  rewriteRun,
   workerReady,
 } from './runs';
 import { assignTask, createTask, getTaskRecord, transition, updateTask } from './tasks';
 import { OWN_LINES, TEAM_LINES, chatLines } from './teammate-lines';
 import { PLATFORM_WROTE, currentUsage, hasCredential } from './usage';
+import { ASKED, REASSIGNED, isOut, stoppedAtStart, triedInVain } from './working';
 import { listProjects } from './workspace';
 
 interface ChatMessage {
@@ -123,10 +127,12 @@ interface ChatMessage {
   once?: true;
 }
 
-/** The run that a person's message asked for. */
-const ASKED = 'chat:';
 /** The run that goes on after another model of the same AI ran out in this one. */
 const MODEL_KEY = (runId: string) => `model:${runId}`;
+/** The run that goes on for an AI that could not start in this one. */
+const INSTEAD = 'instead:';
+/** The run that goes on for an AI whose computer is off. */
+const MOVED = 'moved:';
 /** The run that goes on with a teammate's answer to a question. */
 const GOES_ON = 'answer:';
 const TITLE_LENGTH = 60;
@@ -226,6 +232,13 @@ function versionOf(ctx: Ctx, c: Chat, at?: string, runs = chatRuns(ctx, c)): Ver
   };
 }
 
+/** What was answered in the version with this message, before the run `before`. */
+export const runsUpTo = (ctx: Ctx, c: Chat, messageId: string, before: string): Run[] => {
+  const { runs } = versionOf(ctx, c, messageId || undefined);
+  const at = runs.findIndex((r) => r.id === before);
+  return at < 0 ? [] : runs.slice(0, at);
+};
+
 const firstOf = (m: Written) => m.retryOf ?? m.id;
 
 /** The versions of a message, and of its answer, when there is more than one. */
@@ -258,19 +271,21 @@ function statusOf(ctx: Ctx, r: Run | undefined): ChatStatus {
     cancelled: 'stopped',
     paused: r.pause?.kind === 'usage_limit' ? 'limited' : 'unavailable',
   } as const;
+  // Its computer went away in the middle of it. It goes on there, or with another AI.
+  const status = isLapsed(ctx, r) ? 'queued' : r.status;
   const outdated =
-    r.status === 'queued' &&
+    status === 'queued' &&
     lacks(ctx, r.agent.id, 'files') &&
     hasFiles(ctx, { id: r.chatId!, projectId: r.projectId });
   return {
-    state: r.cancelRequested ? 'stopped' : outdated ? 'unavailable' : state[r.status],
+    state: r.cancelRequested ? 'stopped' : outdated ? 'unavailable' : state[status],
     agentId: r.agent.id,
     agentName: nameOf(ctx, 'agent', r.agent.id),
     until: r.status === 'paused' ? (r.pause?.until ?? null) : null,
     reason: ['failed', 'paused'].includes(r.status) ? (r.lastError?.message ?? null) : null,
     ...(outdated ? { outdated } : {}),
-    ...(r.status === 'queued' && !workerReady(ctx, r.agent.id) ? { offline: true } : {}),
-    ...computerNote(ctx, r),
+    ...(status === 'queued' && !workerReady(ctx, r.agent.id) ? { offline: true } : {}),
+    ...computerNote(ctx, { ...r, status }),
   };
 }
 
@@ -410,6 +425,17 @@ function problemOf(ws: RunWorkspaceResult | undefined): string | null {
 const notKept = (r: Run) =>
   r.trace?.notKept?.length ? `Not kept: ${r.trace.notKept.join(' ')}` : null;
 
+/** When a cut-off answer ended: as it was asked to stop, not when its worker had saved everything. */
+const endOf = (r: Run) =>
+  (r.history.findLast((h) => h.note?.startsWith(CANCEL_REQUESTED)) ?? r.history.at(-1))?.at ??
+  r.updatedAt;
+
+/** The files that the AI before had and the next one has not. */
+function leftBehind(ctx: Ctx, before: Run[]): string[] {
+  const at = folderAfter(ctx, before);
+  return at?.run.agent.id === before.at(-1)?.agent.id ? (at?.folder.leftBehind ?? []) : [];
+}
+
 const ownerOf = (ctx: Ctx, agentId: string) => {
   const id = doc<Agent>(ctx.db.get('SELECT doc FROM agents WHERE id = ?', agentId))!.developerId;
   return { id, name: nameOf(ctx, 'human', id) };
@@ -488,6 +514,11 @@ function untold(ctx: Ctx, c: Chat, runs = chatRuns(ctx, c)) {
   };
 }
 
+/** Another AI, or another model, took over from this answer without a new message. */
+const goesOnFrom = (r: Run, next: Run | undefined) =>
+  r.history.at(-1)?.note === REASSIGNED ||
+  (!!next && !next.idempotencyKey?.startsWith(ASKED) && !next.idempotencyKey?.startsWith(GOES_ON));
+
 /** Everything in the order it happened. */
 export function entriesOf(ctx: Ctx, c: Chat, version = versionOf(ctx, c)): ChatEntry[] {
   const { all, path, runs } = version;
@@ -527,12 +558,15 @@ export function entriesOf(ctx: Ctx, c: Chat, version = versionOf(ctx, c)): ChatE
       const h = handoffs.findLast(
         (x) => r.idempotencyKey === `handoff:${x.id}` && x.from.id === before.agent.id,
       );
+      const left = leftBehind(ctx, runs.slice(0, i));
       out.push({
         type: 'switch',
         id: r.id,
         fromName: agentName(before.agent.id),
         toName: agentName(r.agent.id),
         limit: !!h,
+        ...(r.idempotencyKey?.startsWith(INSTEAD) ? { unavailable: true } : {}),
+        ...(left.length ? { leftBehind: left } : {}),
         summary: h
           ? (notesOf(h) ?? `${agentName(r.agent.id)} was given this chat and the changes in it.`)
           : null,
@@ -568,17 +602,22 @@ export function entriesOf(ctx: Ctx, c: Chat, version = versionOf(ctx, c)): ChatE
       : undefined;
     // What it made before it was cut off is there too.
     const made = left && files.has(r.id);
-    if (left?.text || left?.hasThinking || stopping?.text || made)
+    // The line about the next AI says it, when one goes on by itself.
+    const draft =
+      r.status === 'cancelled' && !!r.idempotencyKey && !goesOnFrom(r, runs[i + 1])
+        ? changesOf(draftOf(r))
+        : null;
+    if (left?.text || left?.hasThinking || stopping?.text || made || draft || (left && notKept(r)))
       out.push({
         type: 'answer',
         id: r.id,
         agentName: agentName(r.agent.id),
         text: left?.text ?? stopping?.text ?? '',
-        changes: null,
+        changes: draft,
         problem: notKept(r),
         ...how,
         unfinished: true,
-        at: r.history.at(-1)?.at ?? r.updatedAt,
+        at: endOf(r),
       });
     if (output)
       out.push({
@@ -695,8 +734,10 @@ export function aisOf(ctx: Ctx, developerId: string): ChatAi[] {
       p?.workspaceId ?? null,
     ),
   );
-  // One that is there and has room, then one with room, then the one that is back first.
-  const room = (a: ChatAi) => (a.usage?.state === 'limited' ? 2 : a.ready ? 0 : 1);
+  // One that is there and has room, then one with room, then the one that is back first, and last
+  // those that a person has to sign in to.
+  const room = (a: ChatAi) =>
+    isOut(ctx, a.id) ? 3 : a.usage?.state === 'limited' ? 2 : a.ready ? 0 : 1;
   const back = (a: ChatAi) => (a.usage?.state === 'limited' ? (a.usage.resetsAt ?? '9999') : '');
   return agents
     .map((a) => {
@@ -772,7 +813,10 @@ function chooseAi(
   }
   const best = able[0];
   if (!best) throw new AppError('conflict', 'None of your AIs can answer here yet.', 409);
-  const same = able.find((a) => a.id === current && a.usage?.state !== 'limited');
+  const work = able.filter((a) => !isOut(ctx, a.id));
+  const same = (work.length ? work : able).find(
+    (a) => a.id === current && a.usage?.state !== 'limited',
+  );
   // Its computer is off and another one is there: the chat goes on instead of waiting.
   return same && (same.ready || !best.ready) ? same : best;
 }
@@ -1007,6 +1051,8 @@ function instructionsOf(
   beside: Beside,
   handoff: Handoff | undefined,
   draft: RunWorkspaceResult | undefined,
+  /** What the AI before had in its working folder and this one has not. */
+  notThere: string[] = [],
 ): string {
   // This answer was started by a teammate's: nobody wrote since.
   const goesOn =
@@ -1063,6 +1109,9 @@ function instructionsOf(
           `directory: ${draft.changedFiles.slice(0, 20).join(', ')}. Check them, then go on from them.`,
         ]
       : []),
+    ...(notThere.length
+      ? ['', `Files of the AI before you that could not come along: ${notThere.join(', ')}.`]
+      : []),
   ]
     .join('\n')
     .slice(0, 10_000);
@@ -1091,11 +1140,12 @@ function instructionsOf(
 }
 
 /**
- * Ask an AI for the next answer in the newest version of a chat. It goes on from the branch of the
- * last answer in it that has one.
+ * What the next answer in the newest version of a chat is told. It goes on from the branch of the last
+ * answer in it that has one. `without`: this run, which is to be told anew.
  */
-function requestAnswer(ctx: Ctx, c: Chat, agentId: string, key: string, handoff?: Handoff): Run {
-  const version = versionOf(ctx, c);
+function toldTo(ctx: Ctx, c: Chat, agentId: string, handoff?: Handoff, without?: string) {
+  const all = versionOf(ctx, c);
+  const version = { ...all, runs: all.runs.filter((r) => r.id !== without) };
   const { runs } = version;
   const saved = (r: Run) =>
     draftOf(r) ?? (changesOf(r.result?.workspace)?.branch ? r.result!.workspace : undefined);
@@ -1103,7 +1153,12 @@ function requestAnswer(ctx: Ctx, c: Chat, agentId: string, key: string, handoff?
   const base = from && saved(from);
   const entries = entriesOf(ctx, c, version);
   const beside = besideOf(ctx, c);
-  const fresh = untold(ctx, c);
+  // What a run to be told anew was told already, it is told again.
+  const fresh = untold(
+    ctx,
+    c,
+    chatRuns(ctx, c).filter((r) => r.id !== without),
+  );
   // The same AI answered just before this message: it needs only what is new.
   const before = runs.at(-1);
   const seen =
@@ -1118,6 +1173,33 @@ function requestAnswer(ctx: Ctx, c: Chat, agentId: string, key: string, handoff?
       (e.type === 'agent_message' ||
         e.type === 'reply' ||
         (e.type === 'question' && e.state !== 'answered')));
+  const shown = new Set(entries.map((e) => e.id));
+  return {
+    /** To be marked as told in the run that is told this. */
+    told: fresh.questions.filter((q) => shown.has(q.id)),
+    baseRef: base?.branch,
+    instructions: instructionsOf(
+      entries,
+      beside,
+      handoff,
+      // Once somebody answered after it, it is part of the work like any other change.
+      from === runs.at(-1) ? draftOf(from) : undefined,
+      before && before.agent.id !== agentId ? leftBehind(ctx, runs) : [],
+    ),
+    ...(seen >= 0
+      ? {
+          followUp: {
+            after: before!.id,
+            text: instructionsOf(entries.filter(isNew), beside, undefined, undefined),
+          },
+        }
+      : {}),
+  };
+}
+
+/** Ask an AI for the next answer in the newest version of a chat. */
+function requestAnswer(ctx: Ctx, c: Chat, agentId: string, key: string, handoff?: Handoff): Run {
+  const { told, baseRef, instructions, followUp } = toldTo(ctx, c, agentId, handoff);
   const run = createRun(
     ctx,
     {
@@ -1125,20 +1207,14 @@ function requestAnswer(ctx: Ctx, c: Chat, agentId: string, key: string, handoff?
       as: { kind: 'human', id: c.ownerId },
       taskId: c.taskId,
       agent: { kind: 'agent', id: agentId },
-      instructions: instructionsOf(
-        entries,
-        beside,
-        handoff,
-        // Once somebody answered after it, it is part of the work like any other change.
-        from === runs.at(-1) ? draftOf(from) : undefined,
-      ),
+      instructions,
       ...(c.repository
         ? {
             mode: 'implement' as const,
             workspace: {
               repository: c.repository,
               scope: [WHOLE_REPOSITORY],
-              ...(base?.branch ? { baseRef: base.branch } : {}),
+              ...(baseRef ? { baseRef } : {}),
             },
           }
         : {}),
@@ -1148,19 +1224,25 @@ function requestAnswer(ctx: Ctx, c: Chat, agentId: string, key: string, handoff?
     {
       chatId: c.id,
       ...chooseModel(ctx, agentId, c.picks?.[agentId]),
-      ...(seen >= 0
-        ? {
-            followUp: {
-              after: before!.id,
-              text: instructionsOf(entries.filter(isNew), beside, undefined, undefined),
-            },
-          }
-        : {}),
+      ...(followUp ? { followUp } : {}),
     },
   );
-  const told = new Set(entries.map((e) => e.id));
-  for (const q of fresh.questions) if (told.has(q.id)) saveQuestion(ctx, { ...q, toldIn: run.id });
+  for (const q of told) saveQuestion(ctx, { ...q, toldIn: run.id });
   return run;
+}
+
+/**
+ * (1.17.0) An answer has ended after the person wrote again, because it was asked to stop. What it
+ * left behind is known only now, so the one that waits is told anew.
+ */
+export function tellWaiting(ctx: Ctx, ended: Run): void {
+  if (!ended.chatId) return;
+  const c = chatRecord(ctx, ended.chatId);
+  const next = latestRun(ctx, c);
+  if (!next || next.id === ended.id || next.status !== 'queued' || next.attempts) return;
+  if (!next.idempotencyKey?.startsWith(ASKED)) return;
+  const { baseRef, instructions, followUp } = toldTo(ctx, c, next.agent.id, undefined, next.id);
+  rewriteRun(ctx, next, { baseRef, instructions, ...(followUp ? { followUp } : {}) });
 }
 
 // --- writing
@@ -1303,11 +1385,13 @@ export function sendToChat(ctx: Ctx, id: string, input: unknown): ChatDetail {
     if (
       last &&
       !last.cancelRequested &&
+      !isLapsed(ctx, last) &&
       ['queued', 'running', 'awaiting_approval'].includes(last.status)
     )
       throw new AppError('conflict', 'Wait for the answer, or stop it first.', 409);
-    // Waiting for a limit or a sign-in: the new message replaces it.
-    if (last?.status === 'paused') cancelRun(ctx, last.id, { as: req.as, note: 'new message' });
+    // Waiting for a limit or a sign-in, or its computer went away: the new message replaces it.
+    if (last && (last.status === 'paused' || isLapsed(ctx, last)))
+      cancelRun(ctx, last.id, { as: req.as, note: 'new message' });
     const ai = chooseAi(ctx, c, req.agentId, usualAi(ctx, c), !!files.length || hasFiles(ctx, c));
     handTo(ctx, getTaskRecord(ctx, c.taskId), ai.id, req.as);
     requestAnswer(
@@ -1409,10 +1493,55 @@ export function continueChat(ctx: Ctx, h: Handoff): ChatDetail | null {
   });
 }
 
+/** The person asked this AI by name for this answer. */
+function isByName(ctx: Ctx, c: Chat, r: Run): boolean {
+  if (c.agentId === r.agent.id) return true;
+  const asked = messagesOf(ctx, c).find((m) => r.idempotencyKey === ASKED + m.id);
+  return !!asked?.once;
+}
+
+/** It could go on with this chat now, and has not tried in vain. */
+const canTake = (ctx: Ctx, c: Chat, a: ChatAi) =>
+  a.answers &&
+  a.projectIds.includes(c.projectId) &&
+  a.usage?.state !== 'limited' &&
+  !isOut(ctx, a.id) &&
+  !(hasFiles(ctx, c) && lacks(ctx, a.id, 'files')) &&
+  !triedInVain(ctx, c.taskId, a.id);
+
+/** Another AI of the person goes on with this answer. `r` is not running anywhere. */
+function moveTo(ctx: Ctx, c: Chat, r: Run, agentId: string, why: typeof INSTEAD | typeof MOVED) {
+  // The platform acts for the person here, whoever's request it is.
+  requestScope.exit(() =>
+    ctx.db.tx(() => {
+      const as = { kind: 'human' as const, id: c.ownerId };
+      const note = why === INSTEAD ? 'it could not start' : 'its computer is off';
+      cancelRun(ctx, r.id, { as, note });
+      handTo(ctx, getTaskRecord(ctx, c.taskId), agentId, as);
+      requestAnswer(ctx, c, agentId, why + r.id);
+    }),
+  );
+}
+
+/**
+ * (1.17.0) An AI is signed out or its program is missing: the person's next one that is ready goes on.
+ * When they asked for this one by name, or no other is ready, the chat waits and says why.
+ */
+export function passOver(ctx: Ctx, run: Run): void {
+  if (!run.chatId || !stoppedAtStart(run)) return;
+  const c = chatRecord(ctx, run.chatId);
+  if (latestRun(ctx, c)?.id !== run.id || isByName(ctx, c, run)) return;
+  const next = aisOf(ctx, c.ownerId).find(
+    (a) => a.id !== run.agent.id && a.ready && canTake(ctx, c, a),
+  );
+  if (next) moveTo(ctx, c, run, next.id, INSTEAD);
+}
+
 /**
  * (1.16.0) A worker has nothing to do while a chat of the same person waits: for a limit that nobody
- * could take over from, or for an AI whose computer is off. True when there is something for it now.
- * A chat that asked for an AI by name waits for that one, unless it has reached its limit.
+ * could take over from, for an AI that could not start, or for one whose computer is off, also in the
+ * middle of an answer. True when there is something for it now. A chat that asked for an AI by name
+ * waits for that one, unless it has reached its limit.
  */
 export function takeWaiting(
   ctx: Ctx,
@@ -1420,35 +1549,33 @@ export function takeWaiting(
   handOver: (agentId: string) => boolean,
 ): boolean {
   return requestScope.exit(() => {
-    if (currentUsage(ctx, agentId)?.state === 'limited') return false;
+    if (currentUsage(ctx, agentId)?.state === 'limited' || isOut(ctx, agentId)) return false;
     const waiting = docs<Run>(
       ctx.db.all(
-        `SELECT doc FROM runs WHERE status IN ('queued', 'paused') AND agent_id IN (
+        `SELECT doc FROM runs WHERE (status IN ('queued', 'paused')
+             OR (status = 'running' AND lease_expires_at < ?2)) AND agent_id IN (
            SELECT id FROM agents WHERE id != ?1
              AND developer_id = (SELECT developer_id FROM agents WHERE id = ?1)
              AND workspace_id IS (SELECT workspace_id FROM agents WHERE id = ?1))
          AND json_extract(doc, '$.chatId') IS NOT NULL ORDER BY created_at LIMIT 20`,
         agentId,
+        iso(ctx),
       ),
     );
     let mine = false;
     for (const r of waiting) {
-      if (r.status === 'paused') {
+      const out = stoppedAtStart(r);
+      if (r.status === 'paused' && !out) {
         mine = handOver(r.agent.id) || mine;
         continue;
       }
       const c = chatRecord(ctx, r.chatId!);
       const old = ctx.now().getTime() - Date.parse(r.createdAt) > WAITED_MS;
-      if (!old || c.agentId === r.agent.id || workerReady(ctx, r.agent.id)) continue;
+      if (!out && (!old || workerReady(ctx, r.agent.id))) continue;
+      if (r.cancelRequested || latestRun(ctx, c)?.id !== r.id || isByName(ctx, c, r)) continue;
       const me = aisOf(ctx, c.ownerId).find((a) => a.id === agentId);
-      if (!me?.answers || !me.projectIds.includes(c.projectId)) continue;
-      if (hasFiles(ctx, c) && lacks(ctx, agentId, 'files')) continue;
-      ctx.db.tx(() => {
-        const as = { kind: 'human' as const, id: c.ownerId };
-        cancelRun(ctx, r.id, { as, note: 'its computer is off' });
-        handTo(ctx, getTaskRecord(ctx, c.taskId), agentId, as);
-        requestAnswer(ctx, c, agentId, `moved:${r.id}`);
-      });
+      if (!me || !canTake(ctx, c, me)) continue;
+      moveTo(ctx, c, r, agentId, out ? INSTEAD : MOVED);
       mine = true;
     }
     return mine;

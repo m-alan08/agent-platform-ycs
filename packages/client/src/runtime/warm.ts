@@ -185,7 +185,8 @@ export class WarmPrograms<P extends Pick<LineProgram, 'stop' | 'busy' | 'gone'> 
     timer.unref();
     this.kept.set(chatId, { program, key, after: runId, timer });
     // In the order they were kept, so the first is the one that waits longest.
-    if (this.kept.size > this.atMost) await this.end([...this.kept.keys()][0]!);
+    // Nothing of this chat waits until that one is gone.
+    if (this.kept.size > this.atMost) void this.end([...this.kept.keys()][0]!);
   }
 
   private async end(chatId: string): Promise<void> {

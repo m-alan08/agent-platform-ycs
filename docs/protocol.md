@@ -155,6 +155,23 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   client meets a provider it does not know.
 - Chat entry `switch`: `unavailable` (the AI before was signed out or missing), `leftBehind` (files that could
   not come along).
+- **An AI that could not start** (`auth`, `unavailable`) is passed over like one at its limit, unless the
+  person asked for it by name: the next one of the same person that is ready and has room goes on. It is not
+  chosen again until a successful run, a usage report or a model list shows that it works, or for 10
+  minutes. A chat's run that waits for such an AI goes on by itself after that; before, a person had to
+  resume it. Within one message an AI gets a second turn only when it works again or its limit is over.
+- A run paused by a `usage_limit` without a known end is given out again after 60 minutes. When it succeeds,
+  the limit of its agent is over.
+- `GET /runs/:id/folder?have=` and `PUT /runs/:id/folder?as=` (lease in `x-ycs-lease`), for workers: the
+  working folder of a chat without a repository, as the answer before left it. `packFolder` and
+  `unpackFolder` in `files.ts` are its form: at most 25 MB and 2,000 regular files. `have` names the run
+  that left the folder on the worker's computer; `current` in the reply: that one is the newest, so no
+  contents follow. A worker of 1.17.0 with an older server (`404`) goes on as before.
+- A stopped answer reports its unfinished changes as `checkpoint.workspace` too; `ChatEntry` `answer` with
+  `unfinished` may have `changes`. A message written meanwhile is given out when the stopped answer has
+  ended, or its lease is over, and starts from them.
+- A chat whose worker's lease is over counts as waiting (`queued`, `offline`): another AI takes it, and its
+  person can write. `POST /runs/:id/live` answers `cancelRequested` when the person has stopped it.
 
 ### 1.16.0 (additive: limits per window, work without waiting)
 

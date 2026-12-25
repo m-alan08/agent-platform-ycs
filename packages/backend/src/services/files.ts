@@ -9,6 +9,7 @@ import {
   type ActorRef,
   type ChatFile,
   type FileUsage,
+  type FolderHead,
   MAX_FILES_PER_MESSAGE,
   MAX_FILE_BYTES,
   MAX_MADE_FILES,
@@ -26,6 +27,7 @@ import {
   accessibleProjectIds,
   assertActor,
   currentPrincipal,
+  doc,
   forbidden,
   invalid,
   iso,
@@ -65,9 +67,10 @@ const view = (r: Row): ChatFile => ({
   size: r.size,
 });
 
-const usedBy = (ctx: Ctx, workspaceId: string) =>
+export const usedBy = (ctx: Ctx, workspaceId: string) =>
   ctx.db.get<{ n: number }>(
-    'SELECT coalesce(sum(size), 0) AS n FROM files WHERE workspace_id = ?',
+    `SELECT (SELECT coalesce(sum(size), 0) FROM files WHERE workspace_id = ?1)
+       + (SELECT coalesce(sum(size), 0) FROM chat_folder_contents WHERE workspace_id = ?1) AS n`,
     workspaceId,
   )!.n;
 
@@ -351,6 +354,19 @@ export function eraseUnsent(ctx: Ctx): number {
       new Date(ctx.now().getTime() - UNSENT_FILE_MS).toISOString(),
     ).changes,
   );
+}
+
+// --- the working folder of a chat without a repository (see folders.ts)
+
+export type Folder = Pick<FolderHead, 'files' | 'leftBehind'>;
+
+/** The folder that the newest of these runs left, and that run. An answer that changed nothing left none. */
+export function folderAfter(ctx: Ctx, runs: Run[]): { run: Run; folder: Folder } | undefined {
+  for (const run of runs.toReversed()) {
+    const folder = doc<Folder>(ctx.db.get('SELECT doc FROM chat_folders WHERE run_id = ?', run.id));
+    if (folder) return { run, folder };
+  }
+  return undefined;
 }
 
 // --- what an agent's worker can do, as it said when it last asked for work

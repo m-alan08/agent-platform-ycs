@@ -17,6 +17,7 @@ import type {
   TaskDetail,
 } from '@ycs/protocol';
 import { redactDeep, requiresFix, usageStateOf } from '@ycs/protocol';
+import { type ChatFolder, bringFolder, keepFolder } from './chat-folder';
 import { type ChatFiles, fetchChatFiles, withFileIds } from './chat-files';
 import { sendMadeFiles } from './made-files';
 import { answerQuestion } from './question';
@@ -80,6 +81,8 @@ export interface WorkerOptions {
   idleMaxMs?: number;
   /** How long the server may hold a request for work. Default 25, and 0 with `idleMs`. */
   waitSeconds?: number;
+  /** After it could not start: how soon to look whether it can again. Longer each time. */
+  againMs?: number;
   signal?: AbortSignal;
   log?: (line: string) => void;
   /** Test hook: throw to simulate the worker dying at this point (no cleanup, no completion). */
@@ -152,6 +155,9 @@ const MODELS_EVERY_MS = 6 * 3_600_000;
 /** How much of the plan is used: often while that decides something, else now and then. */
 const USAGE_SOON_MS = 5 * 60_000;
 const USAGE_LATER_MS = 30 * 60_000;
+/** The person may be signing in at this moment. */
+const AGAIN_MS = 20_000;
+const AGAIN_MAX_MS = 5 * 60_000;
 /** The provider could not be reached when it was asked whether it makes pictures. */
 const DRAWS_AGAIN_MS = 10 * 60_000;
 
@@ -212,6 +218,31 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
     usageTimer.unref?.();
   };
   let usageTimer: ReturnType<typeof setTimeout> | undefined;
+  /**
+   * It is signed out or not installed. The server gives its chats to others until something shows that
+   * it works: how much of the plan is used is known only to one that is signed in.
+   */
+  let againTimer: ReturnType<typeof setTimeout> | undefined;
+  const lookAgain = (ms = o.againMs ?? AGAIN_MS) => {
+    clearTimeout(againTimer);
+    againTimer = setTimeout(() => {
+      void (async () => {
+        if (o.executor.usage) {
+          const usage = await o.executor.usage(over.signal);
+          if (usage) return o.client.reportUsage(o.agentId, { ...usage, source: 'observed' });
+        } else {
+          const models = await o.executor.models?.(over.signal);
+          if (models) return o.client.reportModels(o.agentId, { models });
+        }
+        return null;
+      })()
+        .catch(() => null)
+        .then((works) => {
+          if (!works && !over.signal.aborted) lookAgain(Math.min(ms * 1.5, AGAIN_MAX_MS));
+        });
+    }, ms);
+    againTimer.unref?.();
+  };
   if (o.executor.usage) void readUsage();
   /** The push under way. Answers do not wait for it, except the next one of the same chat. */
   let pushing: { chatId: string; done: Promise<void> } | undefined;
@@ -220,6 +251,7 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
   } finally {
     clearInterval(relist);
     clearTimeout(usageTimer);
+    clearTimeout(againTimer);
     over.abort();
     await o.executor.close?.();
   }
@@ -298,7 +330,15 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
       if (run.chatId && run.chatId === pushing?.chatId)
         await Promise.race([pushing.done, sleep((leaseSeconds * 1000) / 2, o.signal)]);
       log(`claimed ${run.id} (attempt ${run.attempts}/${run.maxAttempts})`);
-      const outcome = await processRun(o, run, leaseSeconds, log, refreshModels, codeOk, !!draws);
+      const outcome = await processRun(
+        o,
+        run,
+        leaseSeconds,
+        log,
+        { refreshModels, couldNotStart: () => lookAgain() },
+        codeOk,
+        !!draws,
+      );
       stats[outcome]++;
       if (outcome === 'revoked') {
         log('authorization revoked by the server; worker stopping');
@@ -369,7 +409,10 @@ async function processRun(
   run: Run,
   leaseSeconds: number,
   log: (l: string) => void,
-  refreshModels: () => Promise<void>,
+  {
+    refreshModels,
+    couldNotStart,
+  }: { refreshModels: () => Promise<void>; couldNotStart: () => void },
   codeOk: boolean,
   draws: boolean,
 ): Promise<'succeeded' | 'failed' | 'cancelled' | 'leaseLost' | 'revoked' | 'abandoned'> {
@@ -417,7 +460,9 @@ async function processRun(
   };
   o.signal?.addEventListener('abort', onStop, { once: true });
   if (o.signal?.aborted) onStop(); // it arrived while the claim was in flight
-  const timer = setInterval(() => void beat(), (leaseSeconds * 1000) / 3);
+  // In a chat the person, or the next AI, may be waiting for it to notice that it was stopped.
+  const beatMs = (leaseSeconds * 1000) / 3;
+  const timer = setInterval(() => void beat(), run.chatId ? Math.min(beatMs, 10_000) : beatMs);
   timer.unref?.();
   const phase = async (p: WorkerPhase) => {
     await o.onPhase?.(p, run);
@@ -426,10 +471,13 @@ async function processRun(
   // Asked of the server, not assumed from the last heartbeat: before anything is committed or
   // agent-written tests are started, the lease must still be held (1.7.2) and not cancelled. No
   // answer is not a yes: after a few tries the attempt is left to lease expiry and replay.
-  const authorized = async () => {
+  const stillHeld = async () => {
     if (!lost) await retrying(() => beat(undefined, true), ac.signal);
     if (lost)
       throw new ExecutorError('worker_lost', revoked ? 'authorization revoked' : 'lease lost');
+  };
+  const authorized = async () => {
+    await stillHeld();
     // A cancellation acknowledged by now must not end in a commit or a completed task.
     if (cancelRequested) throw new ExecutorError('cancelled', 'cancel requested');
   };
@@ -468,7 +516,8 @@ async function processRun(
   let model: string | undefined;
   const live = liveReporter(async (a, seq) => {
     try {
-      await o.client.reportLive(run.id, { ...a, as, leaseToken: token, seq });
+      const r = await o.client.reportLive(run.id, { ...a, as, leaseToken: token, seq });
+      if (r.cancelRequested && !cancelRequested) await beat();
       return true;
     } catch (e) {
       // A server from before 1.14.0 has no such address. Anything else may pass.
@@ -494,9 +543,24 @@ async function processRun(
   const outDir = join(workRoot, `${place}-out`);
   let notKept: string[] = [];
   let over = false;
-  /** What it made for the person, also when it was cut off. */
+  /** A chat without a repository: the files that it works with. */
+  const workdir = join(workRoot, place);
+  let folder: ChatFolder | undefined;
+  /** What it made for the person, and what the next answer goes on with, also when it was cut off. */
   const keepMade = async () => {
-    if (run.chatId) notKept = await sendMadeFiles(o.client, run, outDir, token);
+    if (!run.chatId) return;
+    notKept = [...new Set([...notKept, ...(await sendMadeFiles(o.client, run, outDir, token))])];
+    if (!run.workspace)
+      await retrying(
+        () => keepFolder(o.client, run, workdir, token, folder?.known),
+        // Asked to stop is no reason to lose them.
+        o.signal,
+      ).catch((e: unknown) => {
+        if (isTransient(e) || isLeaseLost(e) || isAuthorityRevoked(e)) throw e;
+        // Trying again would end the same way, and the answer matters more.
+        notKept = [...new Set([...notKept, 'The files it worked with.'])];
+        log(`${run.id}: its folder was not kept (${(e as Error).message})`);
+      });
   };
   type Asked = Omit<
     ExecuteInput,
@@ -595,18 +659,15 @@ async function processRun(
       ({ output, provider } = res);
       await saveOutput(res.sessionId, provider, output);
     } else if (mode === 'task' || mode === 'plan') {
-      const workdir = join(workRoot, place);
-      // What another version of the chat left there is not this one's.
-      if (run.chatId && !run.followUp && !checkpoint.providerSessionId)
-        rmSync(workdir, { recursive: true, force: true });
-      mkdirSync(workdir, { recursive: true });
+      if (run.chatId) folder = await bringFolder(o.client, run, workdir);
+      else mkdirSync(workdir, { recursive: true });
       await startTask(o, run, task.task);
       const rights = beside(workdir);
       const prompt = (r: Run) => buildPrompt(r, task.task, files, rights.chat);
       const warm = run.chatId &&
         rights.chat && {
           chatId: run.chatId,
-          ...(run.followUp ? { after: run.followUp.after } : {}),
+          ...(run.followUp && folder?.stays ? { after: run.followUp.after } : {}),
           prompt: buildNextPrompt(run, run.followUp?.text ?? '', o.executor.plainReply),
           context: prompt({ ...run, id: 'run_', instructions: '' }),
         };
@@ -688,9 +749,10 @@ async function processRun(
       };
       if (run.chatId && mode === 'implement')
         saveDraft = async () => {
-          await authorized();
+          await stillHeld();
           const draft = await capture(`Unfinished: ${task.task.title}`);
           if (draft.commit && draft.commit !== draft.baseCommit) checkpoint.workspace = draft;
+          else if (draft.changedFiles.length) notKept.push('The unfinished changes.');
         };
       const res = await execute({
         ...rights,
@@ -701,7 +763,6 @@ async function processRun(
         readOnly: mode === 'review',
         review: mode === 'review',
       });
-      saveDraft = undefined;
       output = withFileIds(res.output, files);
       provider = res.provider;
       if (mode === 'review' && !output.review)
@@ -735,6 +796,7 @@ async function processRun(
         };
       }
       await saveOutput(res.sessionId, res.provider, output, workspace);
+      saveDraft = undefined;
     }
     await keepMade();
     await phase('executed');
@@ -787,6 +849,11 @@ async function processRun(
         : new ExecutorError('error', e instanceof Error ? e.message : String(e));
     try {
       await keepMade();
+      // An answer that was cut off keeps what it changed: whoever goes on starts from there.
+      await saveDraft?.().catch((e2: unknown) => {
+        notKept.push('The unfinished changes.');
+        log(`${run.id}: the unfinished changes were not saved (${(e2 as Error).message})`);
+      });
       if (err.kind === 'cancelled' || cancelRequested) {
         await o.client.completeRun(run.id, {
           as,
@@ -794,15 +861,12 @@ async function processRun(
           outcome: 'cancelled',
           message: 'cancelled on request',
           ...trace(false),
+          ...(run.chatId && checkpoint.workspace ? { checkpoint: redactDeep(checkpoint) } : {}),
         });
         over = true;
         log(`${run.id}: cancelled`);
         return 'cancelled';
       }
-      // An answer that was cut off keeps what it changed: whoever goes on starts from there.
-      await saveDraft?.().catch((e2: unknown) => {
-        log(`${run.id}: the unfinished changes were not saved (${(e2 as Error).message})`);
-      });
       const failure = {
         as,
         leaseToken: token,
@@ -818,6 +882,7 @@ async function processRun(
       };
       await retrying(() => o.client.completeRun(run.id, failure), o.signal);
       over = true;
+      if (err.kind === 'auth' || err.kind === 'unavailable') couldNotStart();
       log(`${run.id}: ${err.kind}: ${redact(err.message).slice(0, 160)}`);
       return 'failed';
     } catch (e2) {

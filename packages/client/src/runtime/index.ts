@@ -15,5 +15,7 @@ export * from './models';
 export * from './live';
 export * from './chat-files';
 export * from './made-files';
+export * from './chat-folder';
+export * from './read-inside';
 export * from './sandbox';
 export * from './file-text';

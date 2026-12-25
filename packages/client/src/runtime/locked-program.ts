@@ -75,7 +75,10 @@ export function lockedIn(
   platform: NodeJS.Platform = process.platform,
 ): { bin: string; args: string[] } | null {
   if (platform === 'darwin')
-    return { bin: '/usr/bin/sandbox-exec', args: ['-p', seatbeltProfile(l), realPath(l.program), ...args] };
+    return {
+      bin: '/usr/bin/sandbox-exec',
+      args: ['-p', seatbeltProfile(l), realPath(l.program), ...args],
+    };
   if (platform === 'linux')
     return { bin: 'bwrap', args: [...bwrapArgs(l, cwd), realPath(l.program), ...args] };
   return null;

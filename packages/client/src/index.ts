@@ -270,10 +270,15 @@ export class YcsClient {
   }
 
   /** The contents of a file. */
-  async download(fileId: string): Promise<Blob> {
+  download = (fileId: string): Promise<Blob> => this.contents(`/files/${enc(fileId)}`);
+  /** (1.17.0) The working folder that a run starts from. `have`: the run that left the one here. */
+  runFolder = (runId: string, have?: string): Promise<Blob> =>
+    this.contents(`/runs/${enc(runId)}/folder${qs({ have })}`);
+
+  private async contents(path: string): Promise<Blob> {
     for (let attempt = 0; ; attempt++) {
       try {
-        const res = await this.f(`${this.baseUrl}/files/${enc(fileId)}`, {
+        const res = await this.f(this.baseUrl + path, {
           redirect: 'error',
           headers: this.token ? { Authorization: `Bearer ${this.token}` } : {},
         });
@@ -382,7 +387,7 @@ export class YcsClient {
   chatThinking = (chatId: string, runId: string) =>
     this.request<ChatThinking>('GET', `/chats/${enc(chatId)}/thinking/${enc(runId)}`);
   reportLive = (runId: string, body: ReportLiveRequest) =>
-    this.request<{ ok: true }>('POST', `/runs/${enc(runId)}/live`, body);
+    this.request<{ ok: true; cancelRequested?: true }>('POST', `/runs/${enc(runId)}/live`, body);
   reportModels = (agentId: string, body: ReportModelsRequest) =>
     this.request<{ ok: true }>('PUT', `/agents/${enc(agentId)}/models`, body);
   // files of chats (1.15.0)
@@ -419,6 +424,13 @@ export class YcsClient {
       'PUT',
       `/runs/${enc(run.id)}/files${qs({ as: actorKey(run.agent), name })}`,
       contents,
+      { [LEASE_HEADER]: leaseToken },
+    );
+  keepFolder = (run: Run, folder: Uint8Array, leaseToken: string) =>
+    this.request<{ ok: true }>(
+      'PUT',
+      `/runs/${enc(run.id)}/folder${qs({ as: actorKey(run.agent) })}`,
+      folder,
       { [LEASE_HEADER]: leaseToken },
     );
   runFiles = (runId: string) => this.request<RunFiles>('GET', `/runs/${enc(runId)}/files`);
