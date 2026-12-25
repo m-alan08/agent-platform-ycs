@@ -949,7 +949,10 @@ export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
       ...(req.checkpoint ? { checkpoint: { ...r.checkpoint, ...req.checkpoint, at: now } } : {}),
       ...(req.result ? { result: { ...r.result, ...req.result } } : {}),
     };
-    if (req.trace) base = withTrace(ctx, base, req.trace);
+    // A finished answer is reported without its text, which is in the result. One that was stopped
+    // shows what had been seen of it.
+    const seen = r.cancelRequested ? liveOf(ctx, r.id)?.text : undefined;
+    if (req.trace) base = withTrace(ctx, base, { ...(seen ? { text: seen } : {}), ...req.trace });
     delete base.lease;
     const errorKind: RunErrorKind = req.errorKind ?? 'error';
     // Redact before cutting, so the cut cannot leave an unrecognizable credential fragment.
@@ -970,9 +973,11 @@ export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
       const why = `bad_output: inconsistent workspace evidence: ${evidence}`.slice(0, 200);
       base = { ...base, lastError: { kind: 'bad_output', message: why, at: now } };
       next = move(ctx, base, 'failed', why);
-    } else if (req.outcome === 'succeeded') next = move(ctx, base, 'succeeded', req.message);
-    else if (req.outcome === 'cancelled' || r.cancelRequested)
+    } else if (r.cancelRequested || req.outcome === 'cancelled')
+      // Asked to stop comes before what the worker says it did: a success reported afterwards is kept
+      // with the run (`result`), and nothing is built on it.
       next = move(ctx, base, 'cancelled', req.message ?? 'cancelled by request');
+    else if (req.outcome === 'succeeded') next = move(ctx, base, 'succeeded', req.message);
     else {
       base = { ...base, lastError: { kind: errorKind, message, at: now } };
       // Limits and missing auth are not the task's fault: the attempt is refunded.
