@@ -19,6 +19,9 @@ import { type AppChat, type AppReader, type AppTurn, PartList } from './reader';
 const SETTLED_MS = 4_000;
 /** So many are copied at a time. */
 const AT_ONCE = 20;
+/** How often it is asked for the names of those that it left out. */
+const NAME_TRIES = 3;
+const NAME_WAIT_MS = 700;
 
 interface Known {
   folder: string;
@@ -133,12 +136,17 @@ export class GeminiChats implements AppReader {
   /** Where these work and what they are called. It tells that only of those that it has. */
   private async names(ids: string[]): Promise<void> {
     await this.asked(ids.map(this.file), async (p) => {
-      for (let cursor: string | undefined; ;) {
-        const r = await p.call('session/list', cursor ? { cursor } : {});
-        for (const s of rows(r.sessions))
-          this.chats.set(str(s.sessionId), { folder: str(s.cwd), title: str(s.title) });
-        cursor = str(r.nextCursor) || undefined;
-        if (!cursor) return;
+      // It may still be reading them itself when it has only just begun.
+      for (let n = 0; n < NAME_TRIES; n++) {
+        if (n) await new Promise((r) => setTimeout(r, NAME_WAIT_MS));
+        for (let cursor: string | undefined; ;) {
+          const r = await p.call('session/list', cursor ? { cursor } : {});
+          for (const s of rows(r.sessions))
+            this.chats.set(str(s.sessionId), { folder: str(s.cwd), title: str(s.title) });
+          cursor = str(r.nextCursor) || undefined;
+          if (!cursor) break;
+        }
+        if (ids.every((id) => this.chats.has(id))) return;
       }
     });
   }
