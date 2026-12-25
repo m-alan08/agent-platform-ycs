@@ -10,6 +10,7 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
+import { get } from 'node:http';
 import { type AddressInfo, connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -162,4 +163,19 @@ it('stops as a whole when a part stops, so that the host starts it again', async
   await until(() => s.child.exitCode !== null);
   expect(s.child.exitCode).toBe(1);
   expect(s.out()).toContain('pages stopped (3)');
+}, 60_000);
+
+it('answers Railway when that asks whether it is up, and no other unknown name', async () => {
+  const asked = (url: string, host: string) =>
+    new Promise<number | undefined>((done, no) => {
+      get(`${url}/v1/health`, { headers: { host } }, (r) => {
+        r.resume();
+        done(r.statusCode);
+      }).on('error', no);
+    });
+  const s = await start({ RAILWAY_PUBLIC_DOMAIN: 'team.up.railway.app' });
+  await up(s.url);
+  expect(await asked(s.url, 'healthcheck.railway.app')).toBe(200);
+  expect(await asked(s.url, 'team.up.railway.app')).toBe(200);
+  expect(await asked(s.url, 'example.com')).toBe(403);
 }, 60_000);

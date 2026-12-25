@@ -18,7 +18,8 @@ managed runs on.
 
 ## On Railway
 
-1. A new project from this repository. `railway.json` names the Dockerfile.
+1. A new project from this repository. `railway.json` names the Dockerfile. Where Railway does not read that file
+   any more, set the Dockerfile's path and the health check `/v1/health` in the service's settings.
 2. A volume at `/data`, and **one** replica: SQLite has one server. A second copy waits for a minute and gives up.
 3. Create the public address, then deploy again so that the service knows it.
 4. Open the address `…/setup?…` from the log within an hour and create the GitHub App
