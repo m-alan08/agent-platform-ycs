@@ -136,7 +136,7 @@ describe('a teammate’s question', () => {
     };
     // Not to be guessed.
     expect(seen.home).toMatch(/\/work\/run_1-home-[0-9a-f]{32}$/);
-    expect(seen.tmp).toBe(join(seen.home, 'tmp'));
+    expect(seen.tmp).toContain(join(seen.home, 'tmp/'));
     expect(seen.search).toBe('0');
     expect(seen.args).toEqual(expect.arrayContaining(['--disable-web-search', '--no-memory']));
     expect(seen.prompt).toContain('without JSON');

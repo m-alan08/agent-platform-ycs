@@ -11,6 +11,7 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
   renameSync,
@@ -366,6 +367,17 @@ interface Open {
 }
 type Failed = { failed: ReturnType<typeof acpError>; lost?: boolean };
 
+/** A new folder in there. What programs left in theirs more than a day ago goes. */
+function temporary(all: string): string {
+  mkdirSync(all, { recursive: true, mode: 0o700 });
+  for (const name of readdirSync(all)) {
+    const old = join(all, name);
+    if (Date.now() - (statSync(old, { throwIfNoEntry: false })?.mtimeMs ?? Infinity) > 86_400_000)
+      rmSync(old, { recursive: true, force: true });
+  }
+  return mkdtempSync(join(all, 't'));
+}
+
 export class AcpExecutor implements Executor {
   readonly name: string;
   readonly plainReply = true;
@@ -479,15 +491,15 @@ export class AcpExecutor implements Executor {
     const closed = away ? this.kind.closed?.(away, home) : undefined;
     if (closed) prepareHome(closed, away!);
     for (const f of closed?.copies ?? [])
-      if (existsSync(join(home, f))) {
+      // At a second start it may have renewed its copy already.
+      if (existsSync(join(home, f)) && !existsSync(join(away!, f))) {
         mkdirSync(dirname(join(away!, f)), { recursive: true, mode: 0o700 });
         copyFileSync(join(home, f), join(away!, f));
       }
     const web = !!input.chat;
     const args = closed?.args ?? this.kind.args(home, web);
     // On a Mac the one that everybody shares is closed, and without any Grok can use no tool.
-    const TMPDIR = join(away ?? home, 'tmp');
-    mkdirSync(TMPDIR, { recursive: true, mode: 0o700 });
+    const TMPDIR = temporary(join(away ?? home, 'tmp'));
     const env: Record<string, string> = {
       ...(closed?.env ?? this.kind.env(home, web)),
       TMPDIR,

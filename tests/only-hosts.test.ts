@@ -91,8 +91,11 @@ describe('what is let through', () => {
     expect(await through(env.HTTPS_PROXY, 'both.example:443')).toBe('the page');
     expect(went.splice(0)).toHaveLength(1);
     const to = (list: string[]) => async () => list;
-    expect(await isOutside('http://both.example/', undefined, to(['10.0.0.1', '8.8.8.8']))).toBe(
+    expect(await isOutside('http://both.example/', undefined, to(['8.8.8.8', '1.1.1.1']))).toBe(
       true,
+    );
+    expect(await isOutside('http://both.example/', undefined, to(['8.8.8.8', '10.0.0.1']))).toBe(
+      false,
     );
     expect(await isOutside('http://router.example/', undefined, to(['192.168.1.1']))).toBe(false);
     for (const h of ['192.168.1.1', '169.254.169.254', '[::1]', '127.0.0.1', 'not an address'])

@@ -69,23 +69,26 @@ export function isPublic(address: string): boolean {
 type Lookup = (host: string) => Promise<string[]>;
 const addressesOf: Lookup = async (h) => (await dnsLookup(h, { all: true })).map((a) => a.address);
 
-/** Its addresses out in the internet. Null: this computer does not know the name, but its proxy may. */
-async function publicOnes(host: string, upstream?: string, lookup = addressesOf) {
+/** Its addresses, and those of them out in the internet. Null: this computer does not know the name, but its proxy may. */
+async function whereTo(host: string, upstream?: string, lookup = addressesOf) {
   const all = await lookup(host).catch((e: unknown) => {
     // Behind a company's proxy often only that one knows the names of the internet.
     if (upstream && /\.[a-z][a-z0-9-]*$/.test(host) && !/\.(local|localhost|internal)$/.test(host))
       return null;
     throw e;
   });
-  return all && all.filter(isPublic);
+  return all && { all, outside: all.filter(isPublic) };
 }
 
-/** Whether a page is out in the internet, and not on this computer or in its network. */
+/**
+ * Whether a page is out in the internet, and not on this computer or in its network. Who opens it asks
+ * for its addresses anew and takes any, so one that is not is enough for a no.
+ */
 export const isOutside = (address: string, upstream?: string, lookup?: Lookup): Promise<boolean> =>
   Promise.resolve()
     .then(() => new URL(address).hostname.replace(/^\[|\]$/g, '').replace(/\.$/, ''))
-    .then((host) => publicOnes(host, upstream, lookup))
-    .then((a) => !a || a.length > 0)
+    .then((host) => whereTo(host, upstream, lookup))
+    .then((a) => !a || (a.all.length > 0 && a.outside.length === a.all.length))
     .catch(() => false);
 
 export type Allow = (host: string, port: number) => boolean;
@@ -213,14 +216,16 @@ export class OnlyHosts {
 
   private async reach(host: string, port: number): Promise<Duplex> {
     const { upstream } = this.o;
-    const addresses = await publicOnes(host, upstream, this.o.lookup);
-    if (addresses && !addresses.length) throw new Refused();
+    const to = await whereTo(host, upstream, this.o.lookup);
+    // The person's proxy takes any of them, we only those outside.
+    if (to && (!to.outside.length || (upstream && to.outside.length < to.all.length)))
+      throw new Refused();
     // It gets the name, as its own rules go by names.
     if (upstream)
       return this.through(upstream, isIP(host) === 6 ? `[${host}]:${port}` : `${host}:${port}`);
     let last: unknown;
     // The address that was looked at, not the name: that could lead elsewhere a moment later.
-    for (const address of addresses!)
+    for (const address of to!.outside)
       try {
         const s =
           this.o.connect?.(address, port) ?? connect({ host: address, port, timeout: 10_000 });

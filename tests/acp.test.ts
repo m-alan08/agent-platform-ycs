@@ -52,6 +52,7 @@ const STAND_IN = `
 const fs = require('fs');
 const LOG = process.env.STAND_IN_LOG;
 const log = (l) => fs.appendFileSync(LOG, l + '\\n');
+const starts = () => fs.readFileSync(LOG, 'utf8').split('start').length - 1;
 const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\\n');
 const say = (update) => send({ method: 'session/update', params: { sessionId: 's1', update } });
 const text = (sessionUpdate, t) => say({ sessionUpdate, content: { type: 'text', text: t } });
@@ -96,7 +97,7 @@ require('readline').createInterface({ input: process.stdin }).on('line', (l) => 
   const ok = (result) => send({ id: m.id, result });
   if (m.method === 'initialize') return ok({ protocolVersion: 1, _meta: { defaultAuthMethodId: process.env.STAND_IN_OUT ? null : 'cached_token' } });
   if (m.method === 'authenticate') return ok({});
-  if (process.env.STAND_IN_RENEWS && m.method === 'session/new')
+  if (process.env.STAND_IN_RENEWS && m.method === 'session/new' && (process.env.STAND_IN_RENEWS !== 'once' || starts() === 1))
     require('fs').writeFileSync(process.env.XDG_CONFIG_HOME + '/cursor/auth.json', 'renewed');
   if (process.env.STAND_IN_CURSOR && m.method === 'cursor/list_available_models')
     return ok({ models: [
@@ -106,7 +107,7 @@ require('readline').createInterface({ input: process.stdin }).on('line', (l) => 
         { id: 'effort', category: 'thought_level', currentValue: 'low', options: [{ value: 'low' }, { value: 'max' }] } ] } ] });
   if (process.env.STAND_IN_CURSOR && m.method === 'session/load')
     return m.params.sessionId === 's1' ? ok({ configOptions: options }) : send({ id: m.id, error: { code: -32602, message: 'unknown session' } });
-  if (m.method === 'session/new' && fs.readFileSync(LOG, 'utf8').split('start').length - 1 <= Number(process.env.STAND_IN_FALLS)) return send({ id: m.id, error: { code: -32603, message: 'Internal error' } });
+  if (m.method === 'session/new' && starts() <= Number(process.env.STAND_IN_FALLS)) return send({ id: m.id, error: { code: -32603, message: 'Internal error' } });
   if (m.method === 'session/new') return ok({ sessionId: 's1', configOptions: options });
   if (m.method === 'session/resume')
     return m.params.sessionId === 's1' ? ok({ configOptions: options }) : send({ id: m.id, error: { code: -32002, message: 'unknown session' } });
@@ -475,6 +476,12 @@ describe('Cursor, where it differs', () => {
     expect(readFileSync(own, 'utf8')).toBe('made up');
     const renews = ai({ STAND_IN_CURSOR: '1', STAND_IN_RENEWS: '1' }, {}, 'cursor');
     await renews.say([['text', 'x']], closed);
+    expect(readFileSync(own, 'utf8')).toBe('renewed');
+    // Also when it fell over right after, and started once more.
+    writeFileSync(own, 'made up');
+    const falls = { STAND_IN_CURSOR: '1', STAND_IN_RENEWS: 'once', STAND_IN_FALLS: '1' };
+    writeFileSync(join(root, 'log'), '');
+    await ai(falls, {}, 'cursor').say([['text', 'x']], closed);
     expect(readFileSync(own, 'utf8')).toBe('renewed');
 
     const away = join(root, 'away');

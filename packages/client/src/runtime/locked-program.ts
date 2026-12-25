@@ -99,6 +99,10 @@ export function bwrapArgs(l: ProgramLock, cwd: string): string[] {
     ...outerFirst(
       there([homedir(), ...TMP, SOCKETS, ...(l.alone ? TOOLS : []), ...l.hide]),
     ).flatMap((p) => ['--tmpfs', p]),
+    // Where NixOS has its programs.
+    ...there(['/run/current-system']).flatMap((p) =>
+      within(SOCKETS, p) ? ['--ro-bind', p, p] : ['--symlink', p, '/run/current-system'],
+    ),
     // How names are found, which often lies there.
     ...(l.offline || l.only
       ? []
