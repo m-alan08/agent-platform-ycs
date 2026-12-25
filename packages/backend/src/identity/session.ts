@@ -18,6 +18,10 @@ import {
 } from '@ycs/storage';
 
 export const WEB_SESSION_MS = 12 * 3_600_000;
+/** (1.18.0) In the app, on a computer of the person's own: from its last use. */
+export const APP_SESSION_MS = 90 * 24 * 3_600_000;
+/** The longest that browsers keep one. When the session ends is decided here. */
+const APP_COOKIE_SECONDS = 400 * 24 * 3_600;
 const NAME = 'ycs_session';
 
 export function cookieOf(req: IncomingMessage, name: string): string | undefined {
@@ -45,15 +49,16 @@ export interface WebSession {
   /** Null until the person is in an organization and the dashboard asks for something. */
   credentialId: string | null;
   expiresAt: string;
+  app: number;
 }
 
 export function webSessionOf(db: Db, req: IncomingMessage, now: Date): WebSession | null {
   const value = cookieOf(req, NAME);
   if (!value) return null;
   return (
-    db.get<WebSession & Record<string, string | null>>(
+    db.get<WebSession & Record<string, string | number | null>>(
       `SELECT s.id_hash AS idHash, s.developer_id AS developerId, s.credential_id AS credentialId,
-              s.expires_at AS expiresAt
+              s.expires_at AS expiresAt, s.app
          FROM web_sessions s LEFT JOIN credentials c ON c.id = s.credential_id
         WHERE s.id_hash = ? AND s.expires_at > ? AND c.revoked_at IS NULL`,
       hashSecret(value),
@@ -67,27 +72,38 @@ export function startWebSession(
   ctx: Ctx,
   req: IncomingMessage,
   res: ServerResponse,
-  o: { developerId: string; secure: boolean; credentialId?: string; expiresAt?: string },
+  o: {
+    developerId: string;
+    secure: boolean;
+    credentialId?: string;
+    expiresAt?: string;
+    app?: boolean;
+  },
 ): void {
   const { db } = ctx;
   const value = randomBytes(32).toString('base64url');
   const now = ctx.now();
-  const expiresAt = o.expiresAt ?? new Date(now.getTime() + WEB_SESSION_MS).toISOString();
+  const expiresAt =
+    o.expiresAt ??
+    new Date(now.getTime() + (o.app ? APP_SESSION_MS : WEB_SESSION_MS)).toISOString();
   db.tx(() => {
     db.run('DELETE FROM web_sessions WHERE expires_at <= ?', iso(ctx));
     // Two tabs may trade the same key: the second must not end what the first one uses.
     end(ctx, webSessionOf(db, req, now), o.credentialId);
     db.run(
-      `INSERT INTO web_sessions (id_hash, developer_id, created_at, expires_at, credential_id)
-       VALUES (?, ?, ?, ?, ?)`,
+      `INSERT INTO web_sessions (id_hash, developer_id, created_at, expires_at, credential_id, app)
+       VALUES (?, ?, ?, ?, ?, ?)`,
       hashSecret(value),
       o.developerId,
       iso(ctx),
       expiresAt,
       o.credentialId ?? null,
+      o.app ? 1 : 0,
     );
   });
-  const maxAgeSeconds = Math.ceil((Date.parse(expiresAt) - now.getTime()) / 1000);
+  const maxAgeSeconds = o.app
+    ? APP_COOKIE_SECONDS
+    : Math.ceil((Date.parse(expiresAt) - now.getTime()) / 1000);
   setCookie(res, { name: NAME, value, maxAgeSeconds, secure: o.secure });
 }
 
@@ -136,9 +152,25 @@ export function dashboardSession(
   return session;
 }
 
+/** An app that is used stays signed in. Written once a day at most. */
+function stayInApp(ctx: Ctx, session: WebSession): WebSession {
+  const expiresAt = new Date(ctx.now().getTime() + APP_SESSION_MS).toISOString();
+  if (!session.app || Date.parse(expiresAt) - Date.parse(session.expiresAt) < 24 * 3_600_000)
+    return session;
+  ctx.db.tx(() => {
+    for (const [table, key, id] of [
+      ['web_sessions', 'id_hash', session.idHash],
+      ['credentials', 'id', session.credentialId],
+    ] as const)
+      ctx.db.run(`UPDATE ${table} SET expires_at = ? WHERE ${key} = ?`, expiresAt, id);
+  });
+  return { ...session, expiresAt };
+}
+
 /** Who the browser acts as, in the organization it used last. Throws for somebody who is in none. */
-export function principalOfSession(ctx: Ctx, session: WebSession): Principal {
+export function principalOfSession(ctx: Ctx, was: WebSession): Principal {
   const { db } = ctx;
+  const session = stayInApp(ctx, was);
   const credentialId =
     session.credentialId ??
     db.tx(() => {

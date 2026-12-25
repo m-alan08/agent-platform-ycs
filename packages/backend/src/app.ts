@@ -219,6 +219,9 @@ import {
 } from './services/workspace';
 import { resolveProject } from '@ycs/storage';
 
+/** Raised only when an older app cannot work with this server any more. */
+const OLDEST_APP = '0.1.0';
+
 export interface AppOptions {
   /** Trust X-Forwarded-For from a loopback proxy for per-client rate limiting. */
   trustProxy?: boolean;
@@ -351,6 +354,7 @@ export function createApp(opts: AppOptions) {
     auth: authRequired ? 'required' : 'off',
     managedRuns: runsOn ? 'on' : 'off',
     ...(connectOn ? { connect: { mcpUrl: `${publicUrl()}/mcp` } } : {}),
+    ...(connectOn && runsOn ? { app: { minimum: OLDEST_APP } } : {}),
     ...(authRequired ? {} : { dbPath: opts.dbPath }),
   }));
   // --- identity and access (shared servers)

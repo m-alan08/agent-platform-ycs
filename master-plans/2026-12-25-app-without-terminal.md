@@ -135,7 +135,7 @@ with a stand-in server, "Mac" is by hand on a real one.
 | E18 | F7  | Opened twice, or beside `ycs start`                          | The first window comes forward; both can run, as they use different servers and folders                                | app                |
 | E19 | F7  | A worker keeps failing                                       | Started again as in `keepRunning`; after three times in a minute "Claude does not start" with the log                  | app                |
 | E20 | F7  | A link in an answer, or a page trying to leave               | https links open in the browser; the window never leaves the server's address                                          | app                |
-| E21 | F8  | Somebody intercepts the return address, or sends an own one  | Useless: the app made a secret before (PKCE), and the code works once, for two minutes                                 | `app-sign-in`      |
+| E21 | F8  | Somebody intercepts the return address, or sends an own one  | Useless: the app made a secret before (PKCE), and the code works once, for five minutes                                | `app-sign-in`      |
 | E22 | F8  | Push access or membership ends                               | Within ten minutes, as today; workers stop, and the app says so                                                        | `app-sign-in`      |
 | E23 | F8  | Sign out                                                     | The session and the AI entries of this Mac end; the providers' sign-ins stay                                           | `app-sign-in`      |
 | E24 | F9  | No repository, or none connected                             | "Add a repository" opens GitHub's page to install; ordinary chats need a team first, so it offers one's own            | app                |
@@ -217,9 +217,9 @@ founder's Mac: off when it sleeps. Cost: one copy only, so seconds of pause at e
 - **`apps/desktop/`**: `main.ts`, `bridge.ts` (checks the sender's address on every call), `agree.html`,
   `build.mjs`. Data in `~/Library/Application Support/Agentycs/`; keys in files with mode 600, **not** the keychain:
   the ad-hoc signature changes with each build, and macOS would ask each time.
-- **Protocol 1.18.0**, additions only: `POST /auth/app/exchange { code, verifier }` sets the cookie;
-  `Health.app { minimum, latest }`; web session kind `app`. The start of the sign-in takes
-  `return=/app&challenge=…`.
+- **Protocol 1.18.0**, additions only: `POST /auth/app { code, verifier }` sets the cookie;
+  `Health.app { minimum }`; web session kind `app`. The start of the sign-in takes
+  `app=<hash of the secret>`.
 - **AI entry:** the main process registers it with the window's session (`session.fetch`, so the page never holds
   the key), agent key `<provider>:<person>:<computer id>`.
 - **One address:** `deploy/server/start.mjs` starts server and pages, and passes everything but `/v1`, `/auth`,

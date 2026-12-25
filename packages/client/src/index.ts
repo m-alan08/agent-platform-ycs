@@ -122,6 +122,7 @@ import type {
   Connection,
   ConnectRepoRequest,
   ConnectRepoResponse,
+  AppSignInRequest,
   ExchangeCodeRequest,
   GithubRepos,
   SignInResponse,
@@ -306,6 +307,8 @@ export class YcsClient {
 
   // identity & access (shared servers)
   // sign-in with GitHub, repositories and connected AI apps (1.11.0)
+  appSignIn = (body: AppSignInRequest) =>
+    this.request<StartSessionResponse>('POST', '/auth/app', body);
   exchangeCode = (body: ExchangeCodeRequest) =>
     this.request<SignInResponse>('POST', '/auth/github/exchange', body);
   /** (1.16.0) A browser's cookie in place of its key. */

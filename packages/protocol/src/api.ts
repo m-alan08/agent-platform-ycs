@@ -595,6 +595,8 @@ export const Health = z.object({
   managedRuns: z.enum(['on', 'off']).optional(),
   /** (1.11.0) Sign-in with GitHub, and AI apps connecting through OAuth, are set up here. */
   connect: z.object({ mcpUrl: z.string() }).optional(),
+  /** (1.18.0) The oldest version of the Agentycs app that works with this server. */
+  app: z.object({ minimum: z.string() }).optional(),
 });
 export type Health = z.infer<typeof Health>;
 
