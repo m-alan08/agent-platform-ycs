@@ -44,6 +44,10 @@ interface Kept {
   all?: true;
   /** We answered in it: where, for when its folder is one of ours. */
   place?: { project: string; repository: string | null };
+  /** Where its person works in it. */
+  folder?: string;
+  /** Nobody wrote in it in its app after our last answer. */
+  mine?: boolean;
 }
 
 export const followFolder = (app: string) => join(dirname(consentFile()), 'followed', app);
@@ -236,16 +240,28 @@ export class Follower {
         if (sessions.has(id)) return;
         sessions.add(id);
         this.hold(id, 1);
+        // Before their other organization sees it.
+        this.claim(id);
       });
     } finally {
       for (const id of sessions) {
         const from = await this.o.reader.end(id).catch(() => undefined);
-        if (from) this.keep(id, { from, place });
+        this.keep(id, {
+          ...(from ? { from } : {}),
+          ...{ place, mine: true },
+          ...(this.isWorkFolder(folder) ? {} : { folder }),
+        });
         this.stamps.delete(id);
         this.hold(id, -1);
       }
       this.hold(at, -1);
     }
+  }
+  /** For going on with it here: where its person works in it, and whether its app may have it open. */
+  async theirs(session: string): Promise<{ folder: string; beside: boolean } | undefined> {
+    const k = this.kept(session);
+    if (!k?.folder || k.agentId !== this.o.agentId) return undefined;
+    return { folder: k.folder, beside: !k.mine && (await this.o.reader.open(session)) !== false };
   }
   private isOurs = (id: string, folder?: string) =>
     this.ours.has(id) || (!!folder && this.ours.has(`folder:${real(folder)}`) && !this.kept(id));
@@ -352,6 +368,7 @@ export class Follower {
         if (!this.claim(id)) return true;
         kept = this.kept(id);
       }
+      if (kept?.folder !== t.folder || kept.mine) this.keep(id, { folder: t.folder, mine: false });
       let a = this.open.get(key);
       if (a?.lost) {
         a.book.close();

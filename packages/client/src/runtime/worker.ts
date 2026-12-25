@@ -4,7 +4,7 @@
  * from the run (not the attempt), so a crash at any point never duplicates a side effect.
  * See docs/runtime.md.
  */
-import { mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
@@ -730,7 +730,11 @@ async function processRun(
   const answerOwn = async (
     dir: string,
     files: ChatFiles | null,
-    { stays, trusted }: { stays: boolean; trusted: boolean },
+    {
+      stays,
+      trusted,
+      ...theirs
+    }: { stays: boolean; trusted: boolean; beside?: boolean; theirs?: boolean },
   ): Promise<ExecuteResult> => {
     const { mode: wanted, others } = run.own!;
     const allowed = async () =>
@@ -764,6 +768,7 @@ async function processRun(
           scratch: join(workRoot, `${place}-own`),
           stays,
           trusted,
+          ...theirs,
           unasked,
           draws,
           session: checkpoint.own ? checkpoint.providerSessionId : undefined,
@@ -789,6 +794,20 @@ async function processRun(
       output: res.output,
       ...(res.session ? { sessionId: res.session } : {}),
     };
+  };
+  /** A chat that began in the AI's own app goes on in its folder, if its person wants that. */
+  const goesOnThere = async () => {
+    const session = run.own?.session;
+    const at = session && (await setup.follower?.theirs(session));
+    if (!at) return undefined;
+    const may =
+      existsSync(at.folder) &&
+      (o.own!.agreed('folder') ??
+        (await o.own!.ask({ right: 'folder', folder: at.folder }, ac.signal)));
+    if (may) return at;
+    // In a copy of the repository there is no such session: it is told what was written.
+    delete run.own!.session;
+    return undefined;
   };
   /** Whether what this repository brings may run here. Its person is asked once for each state of it. */
   const trusts = async (entry: AllowedRepository): Promise<boolean> => {
@@ -825,6 +844,7 @@ async function processRun(
     let provider = checkpoint.provider ?? o.executor.name;
     const mode = run.mode ?? 'task';
     let files: ChatFiles | null = null;
+    let there: Awaited<ReturnType<typeof goesOnThere>>;
     if ((run.chatId || run.question) && !output)
       files = await fetchChatFiles(o.client, run, filesDir);
     const pages = files?.addresses;
@@ -897,6 +917,16 @@ async function processRun(
         provider = res.provider;
         await saveOutput(res.sessionId, res.provider, output);
       }
+    } else if ((there = await goesOnThere())) {
+      await startTask(o, run, task.task);
+      const res = await answerOwn(there.folder, files, {
+        ...{ stays: true, trusted: false, theirs: true, beside: there.beside },
+      });
+      ({ output, provider } = res);
+      const head = (await git(['rev-parse', 'HEAD'], there.folder)).trim();
+      // What changed there is theirs: nothing is committed, and nothing leaves this computer.
+      workspace = { baseCommit: head, changedFiles: [], diffStat: '', scopeViolations: [] };
+      await saveOutput(res.sessionId, provider, output, workspace);
     } else {
       // Repository access is checked here, on the owner's machine, before the provider starts.
       const ws = run.workspace;

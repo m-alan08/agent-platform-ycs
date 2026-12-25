@@ -27,8 +27,14 @@ import {
   GeminiChats,
   GrokChats,
   Follower,
+  type OwnInput,
+  SimulatedExecutor,
+  allowRepository,
+  runWorker,
+  setRepoAllowlistFile,
   addressOf,
   setConsentFile,
+  turnsOfCodex,
 } from '../packages/client/src/runtime';
 import { startServer } from '../packages/backend/test/helpers';
 import { scriptedModelApi } from './setup/scripted-model-api';
@@ -48,6 +54,7 @@ const ends: Array<() => unknown> = [];
 afterEach(async () => {
   for (const end of ends.splice(0).reverse()) await end();
   setConsentFile(null);
+  setRepoAllowlistFile(null);
 });
 
 async function setup() {
@@ -120,7 +127,21 @@ async function setup() {
     Object.values((await client.chatParts(chatId)).runs).flatMap((r) => r.parts);
   const saysNow = async (chatId: string) =>
     (await parts(chatId)).flatMap((p) => (p.kind === 'text' ? [p.text] : []));
-  return { client, dir, web, diary, home, state, lines, follow, until, chats, parts, saysNow };
+  return {
+    client,
+    agent,
+    dir,
+    web,
+    diary,
+    home,
+    state,
+    lines,
+    follow,
+    until,
+    chats,
+    parts,
+    saysNow,
+  };
 }
 
 /** Writes as Claude Code does. */
@@ -406,6 +427,14 @@ const texts = async (x: Setup, id: string) =>
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 describe('the chats of ChatGPT’s own app', () => {
+  it('wait for what the person wrote in a turn that has only just begun', () => {
+    const turn = { id: 't1', status: 'interrupted', completedAt: null, items: [] as object[] };
+    const thread = { id: 'x', cwd: '/w', turns: [turn] };
+    expect(turnsOfCodex(thread, undefined)).toEqual([]);
+    turn.items.push({ type: 'userMessage', id: 'u', content: [{ type: 'text', text: 'Hi' }] });
+    expect(turnsOfCodex(thread, undefined)).toMatchObject([{ id: 't1', text: 'Hi' }]);
+  });
+
   it.runIf(process.env.TEST_CODEX_BIN)(
     'appear while another program answers them, and grow',
     { timeout: 60_000 },
@@ -707,4 +736,119 @@ createInterface({ input: process.stdin }).on('line', (l) => {
       ]);
     },
   );
+});
+
+describe('a chat of its own app that goes on here', () => {
+  const worker = async (x: Setup, folder: boolean, written = (_: OwnInput) => {}) => {
+    const g = (...args: string[]) => execFileSync('git', args, { cwd: x.web });
+    g('config', 'user.name', 'Owner');
+    g('config', 'user.email', 'owner@example.test');
+    g('commit', '-q', '--allow-empty', '-m', 'first');
+    g('branch', '-M', 'main');
+    g('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    setRepoAllowlistFile(join(x.dir, 'repositories.json'));
+    await allowRepository('web', x.web, { baseBranch: 'main', tests: {} });
+    const inputs: OwnInput[] = [];
+    const executor = Object.assign(new SimulatedExecutor([{ ok: { reply: 'locked in' } }]), {
+      chats: () => {
+        const reader = new ClaudeChats(() => 'none', x.home);
+        reader.open = () => Promise.resolve(x.state.open);
+        return reader;
+      },
+      own: {
+        setup: () => Promise.resolve({ own: true, modes: [], commands: [] }),
+        close: () => Promise.resolve(),
+        answer: (i: OwnInput) => {
+          inputs.push(i);
+          const session = i.beside || !i.session ? `new-${inputs.length}` : i.session;
+          i.onSession(session);
+          i.book.set({ id: 'a', kind: 'text', text: `Here ${inputs.length}.` });
+          written(i);
+          return Promise.resolve({ provider: 'scripted', session });
+        },
+      },
+    });
+    const asked: string[] = [];
+    const stop = new AbortController();
+    const work = runWorker({
+      ...{ client: x.client, agentId: x.agent.id, workerId: 'w', executor: executor as never },
+      ...{ workRoot: join(x.dir, 'ours'), worktreeRoot: join(x.dir, 'trees') },
+      ...{ leaseSeconds: 10, pollMs: 50, signal: stop.signal, log: (l: string) => x.lines.push(l) },
+      own: {
+        agreed: (r) => (r === 'setup' || r === 'follow' ? true : undefined),
+        ask: (q) => {
+          asked.push(`${q.right} ${q.folder}`);
+          return Promise.resolve(folder);
+        },
+      },
+    });
+    ends.push(async () => {
+      stop.abort();
+      await work;
+    });
+    await wait(300);
+    return { inputs, asked };
+  };
+  const say = (x: Setup, chat: { id: string; ownerId: string }, text: string) =>
+    x.client.sendToChat(chat.id, { as: { kind: 'human', id: chat.ownerId }, text });
+
+  it('in its folder and session, in a copy while the app has it open, and back there', async () => {
+    const x = await setup();
+    const s = session(x.home, x.web);
+    // As the program does, whoever started it.
+    const w = await worker(x, true, (i) => {
+      if (i.beside || i.session !== s.id) return;
+      s.user(i.prompt, { entrypoint: 'sdk-cli' });
+      s.assistant([{ type: 'text', text: 'Yes.' }]);
+    });
+    s.user('There one');
+    s.say('A.');
+    const chat = await x.until(async () => (await x.chats())[0]);
+    await over(x, chat.id);
+    x.state.open = false;
+    const answered = (n: number) =>
+      x.until(async () => (await x.saysNow(chat.id)).includes(`Here ${n}.`));
+    await say(x, chat, 'Here one');
+    await answered(1);
+    await over(x, chat.id);
+    expect(w.asked).toEqual([`folder ${x.web}`]);
+    expect(w.inputs[0]).toMatchObject({ session: s.id, workdir: x.web, prompt: 'Here one' });
+    expect(w.inputs[0]!.beside).toBeUndefined();
+    // Nobody wrote there meanwhile: it goes on in the same one, open or not.
+    x.state.open = true;
+    await say(x, chat, 'Here two');
+    await answered(2);
+    await over(x, chat.id);
+    expect(w.inputs[1]).toMatchObject({ session: s.id, workdir: x.web });
+    expect(w.inputs[1]!.beside).toBeUndefined();
+    s.user('There two');
+    s.say('B.');
+    await x.until(async () => (await x.saysNow(chat.id)).includes('B.'));
+    await over(x, chat.id);
+    await say(x, chat, 'Here three');
+    await answered(3);
+    await over(x, chat.id);
+    expect(w.inputs[2]).toMatchObject({ session: s.id, workdir: x.web, beside: true });
+    await say(x, chat, 'Here four');
+    await answered(4);
+    expect(w.inputs[3]).toMatchObject({ session: 'new-3', workdir: x.web });
+    expect(await x.chats()).toHaveLength(1);
+    expect((await texts(x, chat.id)).filter((t) => t.startsWith('>'))).toHaveLength(6);
+  });
+
+  it('in a copy of the repository, with what was written, when its person wants that', async () => {
+    const x = await setup();
+    const w = await worker(x, false);
+    const s = session(x.home, x.web);
+    s.user('There one');
+    s.say('The word is plum.');
+    const chat = await x.until(async () => (await x.chats())[0]);
+    await over(x, chat.id);
+    await say(x, chat, 'Here one');
+    await x.until(async () => (await x.saysNow(chat.id)).includes('Here 1.'));
+    const [i] = w.inputs;
+    expect(i!.session).toBeUndefined();
+    expect(i!.workdir.startsWith(join(x.dir, 'trees'))).toBe(true);
+    expect(i!.whole).toContain('The word is plum.');
+  });
 });

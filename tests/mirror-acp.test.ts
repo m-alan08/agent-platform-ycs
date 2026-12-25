@@ -999,6 +999,18 @@ describe.each(['gemini', 'grok'] as const)('the real program of %s', (app) => {
       expect(three.parts().map((p) => p.kind)).not.toContain('tool');
       expect(of(three.parts(), 'text')).toMatchObject([{ text: 'Hello there.' }]);
 
+      // Beside its own app, which may have the session open.
+      const first = (await x.say('Before', more).done).session!;
+      const copy = await x.say('Beside', { ...more, beside: true, theirs: true }).done;
+      expect(copy.session).not.toBe(first);
+      expect(api.bodies.at(-1)).toMatch(isGrok ? /whole: Beside/ : /Before[\s\S]*Beside/);
+      // Back in the first one Grok asks for xAI's own model, and no longer for the stand-in.
+      if (!isGrok) {
+        const back = await x.say('Back', { ...more, session: first, theirs: true }).done;
+        expect(back.session).toBe(first);
+        expect(api.bodies.at(-1)).not.toContain('Beside');
+      }
+
       // A helper, and what it says once that is done.
       const help = x.say(
         isGrok

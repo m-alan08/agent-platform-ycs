@@ -10,6 +10,10 @@ export interface OwnInput {
   /** For a new one, which knows nothing of the chat. */
   whole: string;
   session?: string;
+  /** Its own app may have that session open: it goes on in a copy of it, or in a new one. */
+  beside?: boolean;
+  /** The person's own folder. What they decided about it in the program holds. */
+  theirs?: boolean;
   /** The working folder is as this session left it. A program that waits there may go on. */
   stays: boolean;
   workdir: string;

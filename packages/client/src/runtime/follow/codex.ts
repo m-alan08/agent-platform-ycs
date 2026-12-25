@@ -71,6 +71,8 @@ export function turnsOfCodex(thread: Json, from: string | undefined): AppTurn[] 
     // One that another program works on is given as interrupted, but without an end.
     const last = n === all.length - 1;
     const over = t.status !== 'inProgress' && typeof t.completedAt === 'number';
+    // It has only just begun: what the person wrote comes in a moment.
+    if (last && !over && !items.length) return [];
     const problem = str(obj(t.error).message);
     if (over && t.status === 'failed' && problem) reader.notice(problem, 'error', 'error');
     const text = mine[0]

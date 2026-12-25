@@ -77,6 +77,8 @@ export interface OwnRunOptions {
   out: string;
   scratch: string;
   stays: boolean;
+  beside?: boolean;
+  theirs?: boolean;
   trusted: boolean;
   unasked: boolean;
   draws: boolean;
@@ -164,6 +166,8 @@ export function ownAnswer(o: OwnRunOptions) {
         ...promptsOf(run, o.files, again),
         ...(session ? { session } : {}),
         stays: o.stays && !again,
+        ...(o.beside && !again ? { beside: true } : {}),
+        ...(o.theirs ? { theirs: true } : {}),
         workdir: o.workdir,
         readDirs: o.files ? [o.files.dir] : [],
         about: aboutOf(o.files),
