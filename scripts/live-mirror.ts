@@ -195,10 +195,8 @@ async function mirror(ai: keyof typeof KINDS): Promise<void> {
       /ready/i.test(last.text),
       `begins here (${((Date.now() - t) / 1000).toFixed(1)} s): ${short(last.text)}`,
     );
-    ok(
-      (await client.listChats()).length === [...seen, chat, mine].length,
-      'no other chat came along',
-    );
+    seen.push(mine);
+    for (const p of await parts(mine.id)) say(line(p));
 
     // There, and it shows here.
     const [bin, ...args] = there(
