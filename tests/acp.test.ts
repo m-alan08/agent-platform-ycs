@@ -1,5 +1,5 @@
 /**
- * (1.17.0) Gemini and Grok: an answer from a program that speaks the Agent Client Protocol. With a
+ * (1.17.0) Gemini, Grok and Cursor: an answer from a program that speaks the Agent Client Protocol. With a
  * stand-in for the program, whose messages are like those of the real ones: no account, no model.
  */
 import { spawnSync } from 'node:child_process';
@@ -20,8 +20,11 @@ import type { LiveAnswer } from '@ycs/protocol';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   ACP_KINDS,
+  type AcpApp,
   AcpExecutor,
   type ExecuteInput,
+  bwrapArgs,
+  findAcp,
   findProgram,
   lockedIn,
   mayDo,
@@ -49,6 +52,7 @@ const STAND_IN = `
 const fs = require('fs');
 const LOG = process.env.STAND_IN_LOG;
 const log = (l) => fs.appendFileSync(LOG, l + '\\n');
+const starts = () => fs.readFileSync(LOG, 'utf8').split('start').length - 1;
 const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\\n');
 const say = (update) => send({ method: 'session/update', params: { sessionId: 's1', update } });
 const text = (sessionUpdate, t) => say({ sessionUpdate, content: { type: 'text', text: t } });
@@ -93,6 +97,17 @@ require('readline').createInterface({ input: process.stdin }).on('line', (l) => 
   const ok = (result) => send({ id: m.id, result });
   if (m.method === 'initialize') return ok({ protocolVersion: 1, _meta: { defaultAuthMethodId: process.env.STAND_IN_OUT ? null : 'cached_token' } });
   if (m.method === 'authenticate') return ok({});
+  if (process.env.STAND_IN_RENEWS && m.method === 'session/new' && (process.env.STAND_IN_RENEWS !== 'once' || starts() === 1))
+    require('fs').writeFileSync(process.env.XDG_CONFIG_HOME + '/cursor/auth.json', 'renewed');
+  if (process.env.STAND_IN_CURSOR && m.method === 'cursor/list_available_models')
+    return ok({ models: [
+      { value: 'auto', name: 'Auto', configOptions: [] },
+      { value: 'one', name: 'One', configOptions: [
+        { id: 'thinking', category: 'thought_level', currentValue: 'true', options: [{ value: 'false' }, { value: 'true' }] },
+        { id: 'effort', category: 'thought_level', currentValue: 'low', options: [{ value: 'low' }, { value: 'max' }] } ] } ] });
+  if (process.env.STAND_IN_CURSOR && m.method === 'session/load')
+    return m.params.sessionId === 's1' ? ok({ configOptions: options }) : send({ id: m.id, error: { code: -32602, message: 'unknown session' } });
+  if (m.method === 'session/new' && starts() <= Number(process.env.STAND_IN_FALLS)) return send({ id: m.id, error: { code: -32603, message: 'Internal error' } });
   if (m.method === 'session/new') return ok({ sessionId: 's1', configOptions: options });
   if (m.method === 'session/resume')
     return m.params.sessionId === 's1' ? ok({ configOptions: options }) : send({ id: m.id, error: { code: -32002, message: 'unknown session' } });
@@ -104,14 +119,19 @@ require('readline').createInterface({ input: process.stdin }).on('line', (l) => 
 
 type Step = [string, ...unknown[]];
 const chat = () => ({ pages: 'all' as const, out: join(root, 'out'), root, code: null });
-function ai(env: Record<string, string> = {}, more: { timeoutMs?: number; bin?: string } = {}) {
-  const bin = join(root, 'grok');
+function ai(
+  env: Record<string, string> = {},
+  more: { timeoutMs?: number; bin?: string } = {},
+  app: AcpApp = 'grok',
+) {
+  const bin = join(root, app);
   writeFileSync(bin, `#!${process.execPath}\n${STAND_IN}`);
   chmodSync(bin, 0o755);
-  const executor = new AcpExecutor('grok', {
+  const executor = new AcpExecutor(app, {
     bin,
     home: join(root, 'home'),
     unlocked: true,
+    outside: async (a) => !a.includes('inside'),
     env: { STAND_IN_LOG: join(root, 'log'), ...env },
     ...more,
   });
@@ -179,6 +199,16 @@ describe('an answer over the Agent Client Protocol', () => {
     ]);
   });
 
+  it('opens no page of this computer’s network, whatever its name', async () => {
+    const open = (url: string) =>
+      ai().say([
+        ['tool', { kind: 'fetch', rawInput: { url } }, {}],
+        ['text', 'opened'],
+      ]);
+    expect((await open('https://a.example/')).output.reply).toBe('opened');
+    expect((await open('https://inside.example/')).output.reply).toBe('went on');
+  });
+
   it('goes on without what was refused (E17)', async () => {
     const r = await ai().say([
       ['tool', { kind: 'execute', rawInput: { command: 'curl x' } }, {}],
@@ -201,7 +231,24 @@ describe('an answer over the Agent Client Protocol', () => {
       ['error', { code: -32603, message: 'Internal error', data: { http_status } }] as Step;
     expect(await kind([['text', 'half'], http(402)])).toBe('usage_limit');
     expect(await kind([http(401)])).toBe('auth');
-    expect(await kind([['text', '\n⚠ agent executor error: 401 Unauthorized']])).toBe('auth');
+    // An answer that ends with doing something is what was said before.
+    expect(
+      (
+        await say([
+          ['text', 'Done.'],
+          ['tool', write('a.txt'), {}],
+        ])
+      ).output.reply,
+    ).toBe('Done.');
+    const google = (t: string) =>
+      ai({}, {}, 'gemini')
+        .say([['text', t]])
+        .then(
+          (r) => r.output.reply,
+          (e: { kind: string }) => e.kind,
+        );
+    expect(await google('\n⚠ agent executor error: 401 Unauthorized')).toBe('auth');
+    expect(await google('⚠️ Mind the rate limit.')).toBe('⚠️ Mind the rate limit.');
     expect(await kind([['exit', 'boom']])).toBe('error');
     expect(await kind([['text', '']])).toBe('bad_output');
     // Over 64 MB without an end.
@@ -213,6 +260,15 @@ describe('an answer over the Agent Client Protocol', () => {
       kind: 'auth',
     });
     expect(log()).toEqual(['start', 'initialize']);
+  });
+
+  it('starts once more when it fell over before it was asked', async () => {
+    expect((await ai({ STAND_IN_FALLS: '1' }).say([['text', 'x']])).output.reply).toBe('x');
+    expect(log().filter((l) => l === 'start')).toHaveLength(2);
+    await expect(ai({ STAND_IN_FALLS: '9' }).say([['text', 'x']])).rejects.toMatchObject({
+      kind: 'error',
+    });
+    expect(log().filter((l) => l === 'start')).toHaveLength(4);
   });
 
   it('is unavailable when its program is missing', async () => {
@@ -287,12 +343,178 @@ describe('an answer over the Agent Client Protocol', () => {
 
   it('says how much of the plan is used, always in the same session (F12)', async () => {
     const { executor } = ai();
-    const used = () => executor.usage(new AbortController().signal);
+    const used = () => executor.usage!(new AbortController().signal);
     const week = { kind: 'week', usedPercent: 37.5, resetsAt: '2026-12-28T00:00:00.000Z' };
     expect(await used()).toMatchObject({ windows: [week] });
     expect(await used()).toMatchObject({ windows: [week] });
     expect(log().filter((l) => l === 'session/new')).toHaveLength(1);
-    expect(await ai({ STAND_IN_OUT: '1' }).executor.usage(new AbortController().signal)).toBeNull();
+    expect(
+      await ai({ STAND_IN_OUT: '1' }).executor.usage!(new AbortController().signal),
+    ).toBeNull();
+  });
+});
+
+describe('Cursor, where it differs', () => {
+  const cursor = () => ai({ STAND_IN_CURSOR: '1' }, {}, 'cursor');
+  it('is never asked to sign in, which would open a browser, and loads its session', async () => {
+    const { say } = cursor();
+    expect((await say([['text', 'a']], { sessionId: 's1' })).output.reply).toBe('a');
+    expect(log()).not.toContain('authenticate');
+    expect(log()).toContain('session/load');
+    expect((await say([['text', 'b']], { sessionId: 'gone' })).output.reply).toBe('b');
+  });
+
+  it('has the efforts of each model, and a switch is not one', async () => {
+    expect(await cursor().executor.models(new AbortController().signal)).toMatchObject([
+      { id: 'auto', efforts: [], isDefault: false },
+      { id: 'one', efforts: ['low', 'max'], defaultEffort: 'low', isDefault: true },
+    ]);
+  });
+
+  it('says its errors as an answer, also after half of one', async () => {
+    const { say } = cursor();
+    const kind = (...pieces: string[]) =>
+      say(pieces.map((p): Step => ['text', p])).then(
+        (r) => r.output.reply,
+        (e: { kind: string }) => e.kind,
+      );
+    expect(await kind('\n\nPlease sign in to continue')).toBe('auth');
+    expect(await kind('\n\nError: [unauthenticated] Backend rejected it.')).toBe('auth');
+    expect(await kind('\n\nUpgrade your plan to continue')).toBe('usage_limit');
+    expect(await kind('\n\nAdd a payment method to continue')).toBe('usage_limit');
+    expect(await kind('\n\nError: RetriableError: [resource_exhausted] Error')).toBe('rate_limit');
+    expect(await kind('Half', '\n\nError: RetriableError: [unavailable] gone')).toBe('error');
+    // What only looks like it is the answer.
+    expect(await kind('It says:', '\n\nError: 5 is wrong')).toContain('Error: 5 is wrong');
+    expect(await kind('⚠ Careful')).toBe('⚠ Careful');
+  });
+
+  it('asks for the web in words of its own', () => {
+    const may = (toolCall: object, more = {}) =>
+      mayDo(ACP_KINDS.cursor.asks!(toolCall), {
+        ...{ workdir: join(root, 'run'), chat: { ...chat(), pages: ['example.com'] } },
+        ...more,
+      });
+    const page = (url: string) => ({ kind: 'fetch', title: `Fetch ${url}` });
+    expect(may(page('https://example.com/a'))).toBe(true);
+    expect(may(page('https://other.example/'))).toBe(false);
+    const search = { kind: 'search', title: 'Web search: cats' };
+    expect(may(search)).toBe(true);
+    for (const call of [page('https://example.com/a'), search])
+      expect(may(call, { chat: undefined })).toBe(false);
+    expect(may({ kind: 'execute', title: 'Web search: cats' })).toBe(false);
+  });
+
+  it('is found by what it is, as its names may lead to Grok', () => {
+    const { is, bin } = ACP_KINDS.cursor;
+    const version = join(root, 'other', '2026.12.23-x');
+    mkdirSync(version);
+    for (const f of [join(version, bin), join(root, 'files', 'grok')]) {
+      writeFileSync(f, '');
+      chmodSync(f, 0o755);
+    }
+    writeFileSync(join(version, 'index.js'), '');
+    symlinkSync(join(root, 'files', 'grok'), join(root, 'files', bin));
+    expect(findProgram(bin, join(root, 'files'), is)).toBeNull();
+    expect(findProgram(bin, `${join(root, 'files')}:${version}`, is)).toBe(join(version, bin));
+    symlinkSync(join(version, bin), join(root, 'run', bin));
+    expect(findProgram(bin, join(root, 'run'), is)).toBe(join(root, 'run', bin));
+    // Not the script: the lock has no shell.
+    expect(ACP_KINDS.cursor.runs!(join(root, 'run', bin))).toEqual({
+      program: join(version, 'node'),
+      args: [join(version, 'index.js')],
+      parts: [version],
+    });
+    expect(findAcp(ACP_KINDS.cursor, join(root, 'nowhere'))).toBeNull();
+  });
+
+  it('may not write settings, read its sign-in or run commands, and starts anew with that', () => {
+    const home = join(root, 'home');
+    const config = join(home, '.cursor', 'cli-config.json');
+    expect(prepareHome(ACP_KINDS.cursor, home)).not.toContain(config);
+    writeFileSync(config, '{"permissions":{"allow":["Shell(*)"]}}');
+    prepareHome(ACP_KINDS.cursor, home);
+    const { channel, permissions } = JSON.parse(readFileSync(config, 'utf8'));
+    expect(channel).toBe('static');
+    expect(permissions.allow).toEqual([]);
+    expect(permissions.deny).toEqual(
+      expect.arrayContaining([
+        ...['Shell(*)', `Read(${home}/**)`, `Write(${home}/**)`],
+        ...['Write(**/.cursor/**)', 'Write(**/.git/**)', 'Write(**/agents.md)'],
+      ]),
+    );
+  });
+
+  it('gets our code tool by what the call began with, and only in a chat with code', () => {
+    const ours = { providerIdentifier: 'agentycs', toolName: 'run_command', args: {} };
+    const may = (began: object | undefined, code: unknown) =>
+      mayDo(
+        ACP_KINDS.cursor.asks!(
+          { toolCallId: 't', kind: 'other', title: 'agentycs-run_command: run_command' },
+          began && { toolCallId: 't', rawInput: began },
+        ),
+        { workdir: join(root, 'run'), chat: { ...chat(), code } as ReturnType<typeof chat> },
+      );
+    const lock = { read: [], write: [], keep: [] };
+    expect(may(ours, lock)).toBe(true);
+    expect(may(ours, null)).toBe(false);
+    expect(may({ ...ours, providerIdentifier: 'other' }, lock)).toBe(false);
+    expect(may({ ...ours, toolName: 'other' }, lock)).toBe(false);
+    expect(may(undefined, lock)).toBe(false);
+  });
+
+  it('answers a teammate’s question from a home that is thrown away', async () => {
+    const { executor, say } = cursor();
+    expect(executor.usage).toBeUndefined();
+    expect(await executor.closes()).toBe(true);
+    const own = join(root, 'home', '.config', 'cursor', 'auth.json');
+    mkdirSync(join(own, '..'), { recursive: true });
+    writeFileSync(own, 'made up');
+    const closed = { closed: { root }, run: { id: 'run_q' } } as never;
+    expect((await say([['text', 'It is 7.']], closed)).output.reply).toBe('It is 7.');
+    expect(existsSync(join(root, 'run_q-home'))).toBe(false);
+    expect(readFileSync(own, 'utf8')).toBe('made up');
+    const renews = ai({ STAND_IN_CURSOR: '1', STAND_IN_RENEWS: '1' }, {}, 'cursor');
+    await renews.say([['text', 'x']], closed);
+    expect(readFileSync(own, 'utf8')).toBe('renewed');
+    // Also when it fell over right after, and started once more.
+    writeFileSync(own, 'made up');
+    const falls = { STAND_IN_CURSOR: '1', STAND_IN_RENEWS: 'once', STAND_IN_FALLS: '1' };
+    writeFileSync(join(root, 'log'), '');
+    await ai(falls, {}, 'cursor').say([['text', 'x']], closed);
+    expect(readFileSync(own, 'utf8')).toBe('renewed');
+
+    const away = join(root, 'away');
+    const { copies, settings } = ACP_KINDS.cursor.closed!(away, join(root, 'home'));
+    expect(copies).toContain(join('.config', 'cursor', 'auth.json'));
+    const text = settings(away)[join(away, '.cursor', 'cli-config.json')]!;
+    expect(JSON.parse(text).permissions.deny).toEqual(
+      expect.arrayContaining(['Shell(*)', `Read(${away}/**)`, 'Write(**)', 'Read(/etc/**)']),
+    );
+    // It looks at files without asking. That, and nothing else, is no reason to end it.
+    const looks = ACP_KINDS.cursor.looks!;
+    expect(looks({ kind: 'read', rawInput: { path: 'a' } })).toBe(true);
+    expect(looks({ kind: 'search', rawInput: { pattern: '' } })).toBe(true);
+    for (const call of [{ kind: 'search', title: 'Web search: x' }, { kind: 'edit' }, undefined])
+      expect(looks(call)).toBe(false);
+  });
+
+  it('may start what is in its own folder, and no other program', () => {
+    const own = join(root, 'files');
+    const lock = {
+      program: process.execPath,
+      parts: [own],
+      read: [],
+      write: [],
+      keep: [],
+      hide: [],
+    };
+    const rules = seatbeltProfile({ ...lock, alone: true }).split('\n');
+    expect(rules.slice(rules.indexOf('(deny process-exec*)')).slice(1)).toEqual([
+      expect.stringContaining('(literal '),
+      `(allow process-exec (subpath ${JSON.stringify(own)}))`,
+    ]);
+    expect(bwrapArgs(lock, root).join(' ')).toContain(`--ro-bind ${own} ${own}`);
   });
 });
 

@@ -27,6 +27,7 @@ describe('the AIs of this computer', () => {
     expect(localAis(API, dir).map((ai) => [ai.executor, ai.session.agentId])).toEqual([
       ['claude', 'a'],
       ['codex', 'b'],
+      ['cursor', 'f'],
       ['grok', 'e'],
     ]);
     expect(localAis(API, join(dir, 'missing'))).toEqual([]);

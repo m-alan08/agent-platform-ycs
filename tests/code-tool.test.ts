@@ -10,7 +10,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CodeTool, canLockIn, runLocked } from '../packages/client/src/runtime';
 
 const locks = await canLockIn();
@@ -81,7 +81,7 @@ describe('the tool that a program is given', () => {
 
   it('answers only who has the key, and only while an answer runs', async () => {
     const tool = new CodeTool();
-    const { mcp, during, end } = await tool.for(place());
+    const { mcp, during, after, end } = await tool.for(place());
     expect((await call({ ...mcp, headers: [] }, run)).status).toBe(401);
     expect((await call(mcp, run, { origin: 'https://evil.example' })).status).toBe(401);
     expect(await (await call(mcp, { method: 'tools/list' })).json()).toMatchObject({
@@ -96,11 +96,32 @@ describe('the tool that a program is given', () => {
         result: { content: [{ text: 'hi\n\n[exit 0]' }], isError: false },
       });
     expect(ran).toEqual(locks ? ['echo hi > hi; cat hi'] : []);
-    during(null);
+    if (locks) {
+      // What still runs when the answer has ended is stopped, and gone before the next one.
+      const long = call(mcp, {
+        ...run,
+        params: {
+          name: 'run_command',
+          arguments: { command: 'sleep 1; sleep 20; echo late > late' },
+        },
+      });
+      await vi.waitFor(() => expect(ran).toHaveLength(2));
+      const t = Date.now();
+      await after();
+      expect(Date.now() - t).toBeLessThan(8000);
+      expect(await (await long).text()).toContain('stopped');
+    }
+    await after();
     expect(await (await call(mcp, run)).json()).toHaveProperty('error');
     end();
     expect((await call(mcp, run)).status).toBe(401);
     await tool.close();
     await expect(call(mcp, run)).rejects.toThrow();
+  });
+});
+
+describe.runIf(locks && process.platform === 'linux' && existsSync('/run'))('the lock', () => {
+  it('has no sockets of programs outside', async () => {
+    expect((await runLocked('ls -A /run', place())).output.trim()).toBe('');
   });
 });

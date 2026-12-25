@@ -46,7 +46,7 @@ const waits = new Map();
 async function prompt(m) {
   const text = m.params.prompt[0].text;
   const o = text.startsWith('{') ? JSON.parse(text.split('\\n')[0]) : { answer: 'went on' };
-  if (o.show) o.answer = JSON.stringify({ args: process.argv.slice(2), home: process.env.GROK_HOME, search: process.env.GROK_BACKEND_SEARCH, prompt: text });
+  if (o.show) o.answer = JSON.stringify({ args: process.argv.slice(2), home: process.env.GROK_HOME, tmp: process.env.TMPDIR, search: process.env.GROK_BACKEND_SEARCH, prompt: text });
   if (o.js) o.answer = JSON.stringify(eval(o.js));
   if (o.call) {
     say({ sessionUpdate: 'tool_call', toolCallId: 't', ...o.call });
@@ -112,8 +112,7 @@ describe('a teammate’s question', () => {
     mkdirSync(join(cli, 'conversations'), { recursive: true });
     writeFileSync(join(cli, 'antigravity-oauth-token'), 'made up');
     writeFileSync(join(cli, 'conversations/c'), 'another chat');
-    const away = join(root, 'work/run_1-home/antigravity-cli');
-    const js = `[fs.readdirSync(${JSON.stringify(away)}), fs.readFileSync(${JSON.stringify(join(away, 'settings.json'))}, 'utf8')]`;
+    const js = `(() => { const d = ${JSON.stringify(join(root, 'work'))}; const away = d + '/' + fs.readdirSync(d).find((f) => f.startsWith('run_1-home')) + '/antigravity-cli'; return [fs.readdirSync(away), fs.readFileSync(away + '/settings.json', 'utf8')]; })()`;
     const [files, settings] = JSON.parse((await ai('gemini').ask({ js })).reply!) as string[][];
     expect([...files!].sort()).toEqual(['antigravity-oauth-token', 'settings.json']);
     expect(JSON.parse(String(settings))).toMatchObject({
@@ -133,8 +132,11 @@ describe('a teammate’s question', () => {
       home: string;
       search: string;
       prompt: string;
+      tmp: string;
     };
-    expect(seen.home).toBe(join(root, 'work/run_1-home'));
+    // Not to be guessed.
+    expect(seen.home).toMatch(/\/work\/run_1-home-[0-9a-f]{32}$/);
+    expect(seen.tmp).toContain(join(seen.home, 'tmp/'));
     expect(seen.search).toBe('0');
     expect(seen.args).toEqual(expect.arrayContaining(['--disable-web-search', '--no-memory']));
     expect(seen.prompt).toContain('without JSON');

@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 
-export const CONSENT_EXECUTORS = ['claude', 'codex', 'gemini', 'grok'] as const;
+export const CONSENT_EXECUTORS = ['claude', 'codex', 'gemini', 'grok', 'cursor'] as const;
 export type ConsentExecutor = (typeof CONSENT_EXECUTORS)[number];
 /** Bump when the statement changes materially: earlier consent then no longer counts. */
 export const CONSENT_VERSION = 1;
@@ -57,6 +57,15 @@ export const CONSENT_STATEMENT: Record<ConsentExecutor, string> = {
     ...WHAT_IT_DOES,
     "Its settings and sign-in are kept apart from your own Grok's. You are responsible for using your",
     "account within xAI's terms; if unsure, read them at https://x.ai/legal first.",
+  ].join('\n'),
+  cursor: [
+    'Managed runs with Cursor (`ycs worker --executor cursor`):',
+    "- run Cursor's own CLI (`cursor-agent`), unchanged, on THIS machine, with YOUR Cursor login and",
+    "  YOUR plan's usage limits;",
+    ...WHAT_IT_DOES,
+    "Its settings and sign-in are kept apart from your own Cursor's. Cursor's acceptable use policy",
+    'forbids access "through automated or non-human means". You are responsible for using your',
+    'account within its terms; if unsure, read https://cursor.com/acceptable-use-policy and ask first.',
   ].join('\n'),
 };
 

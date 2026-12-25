@@ -27,7 +27,7 @@ export class LineProgram {
   constructor(
     bin: string,
     args: string[],
-    o: { cwd?: string; env?: Record<string, string> } = {},
+    private o: { cwd?: string; env?: Record<string, string>; noCommands?: boolean } = {},
     graceMs = 1000,
   ) {
     const child = spawn(bin, args, {
@@ -127,6 +127,8 @@ export class LineProgram {
 
   /** Whether something that the AI started still runs. Not known counts as yes. */
   busy(): Promise<boolean> {
+    // Then all that runs is a part of it, whatever that is called.
+    if (this.o.noCommands) return Promise.resolve(false);
     return new Promise((resolve) => {
       execFile('ps', ['-A', '-o', 'pid=,ppid=,comm='], { timeout: 5000 }, (e, out) => {
         if (e) return resolve(true);

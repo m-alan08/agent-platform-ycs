@@ -3,7 +3,7 @@
  * repository, all deleted at the end. It uses the plans of whoever runs it, so only AIs that this
  * person agreed to (`ycs add`) take part, and only a person starts it:
  *
- *   node_modules/.bin/tsx scripts/live-team.ts [claude,gemini,grok,codex]
+ *   node_modules/.bin/tsx scripts/live-team.ts [claude,gemini,grok,codex,cursor]
  */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -31,6 +31,7 @@ const KINDS = {
   codex: { provider: 'codex', make: () => new CodexExecExecutor() },
   gemini: { provider: 'other', app: 'gemini', make: () => new AcpExecutor('gemini') },
   grok: { provider: 'other', app: 'grok', make: () => new AcpExecutor('grok') },
+  cursor: { provider: 'other', app: 'cursor', make: () => new AcpExecutor('cursor') },
 } as const;
 const wanted = (process.argv[2] ?? 'claude,gemini,grok').split(',') as ConsentExecutor[];
 const ais = wanted.filter((a) => hasConsent(a));

@@ -325,6 +325,14 @@ describe('managed runs', () => {
     const human = ref(ids.human);
     const task = await client.createTask({ project: P, as: human, title: 'T', assignee: claude });
     const run = await client.createRun({ as: human, taskId: task.id, agent: claude });
+    // A crash here leaves the process alive: what it had sent must arrive before the clock moves on.
+    const sent: Promise<unknown>[] = [];
+    const beat = client.runHeartbeat.bind(client);
+    client.runHeartbeat = (...a) => {
+      const p = beat(...a);
+      sent.push(p);
+      return p;
+    };
     const base = {
       client,
       agentId: claude.id,
@@ -342,6 +350,7 @@ describe('managed runs', () => {
         },
       }),
     ).rejects.toThrow(SimulatedCrash);
+    await Promise.allSettled(sent);
     t += 11_000;
     let called = false;
     await runWorker({
