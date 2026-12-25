@@ -55,6 +55,7 @@ export class AnswerSoFar {
       Math.round(((this.answeredAt ?? Date.now()) - this.startedAt) / 1000),
     ),
     ...(this.steps.length ? { steps: this.steps.slice(0, MAX_STEPS) } : {}),
+    ...(this.steps.length > MAX_STEPS ? { now: this.steps.at(-1)! } : {}),
   });
 }
 
@@ -77,13 +78,16 @@ export const plainSoFar = (text: string): string =>
     .replace(/(^|\n)[ \t]*```agentycs[\s\S]*$/, '$1')
     .replace(/(^|\n)[ \t]*`{1,3}(a(g(e(n(t(y(cs?)?)?)?)?)?)?)?$/, '$1');
 
+const fitStep = (s: AnswerStep) => ({ ...s, text: redactedHead(s.text, 200) });
+
 /** Within bounds and without credentials: the beginning of the answer, the end of the thinking. */
 export const fit = (a: LiveAnswer): LiveAnswer => ({
   text: redactedHead(a.text, MAX_ANSWER),
   thinking: redactedTail(a.thinking, MAX_THINKING),
   thinkingSeconds: a.thinkingSeconds,
   // Cut only after credentials are out: half of one would not be recognized.
-  ...(a.steps ? { steps: a.steps.map((s) => ({ ...s, text: redactedHead(s.text, 200) })) } : {}),
+  ...(a.steps ? { steps: a.steps.map(fitStep) } : {}),
+  ...(a.now ? { now: fitStep(a.now) } : {}),
 });
 
 /** The last word may be the first half of a credential, which nothing would recognize yet. */

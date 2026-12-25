@@ -14,6 +14,15 @@ export function relTime(iso: string | null | undefined, now = Date.now()): strin
   return say(Math.round(h / 24), 'd');
 }
 
+/** How long something has lasted: "12s", "5m", "2h", "3d". */
+export function lasting(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86_400) return `${Math.floor(s / 3600)}h`;
+  return `${Math.floor(s / 86_400)}d`;
+}
+
 export const clock = (iso: string) =>
   new Date(iso).toLocaleTimeString(undefined, {
     hour: '2-digit',

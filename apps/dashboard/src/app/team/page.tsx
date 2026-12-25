@@ -11,7 +11,8 @@ import { APP_NAME } from '@/lib/apps';
 import { usageNotes } from '@/lib/chats';
 import { relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
-import { useResource } from '@/lib/live';
+import { usePaced } from '@/lib/live';
+import { Exchanges, Work } from './work';
 
 const STATUS: Record<
   TeamAgentStatus,
@@ -26,7 +27,10 @@ const STATUS: Record<
 
 export default function TeamPage() {
   const { auth, session } = useIdentity();
-  const team = useResource(`team:${auth}`, async () => (auth === 'required' ? api.team() : null));
+  const team = usePaced(auth === 'required' ? 'team' : null, async () => ({
+    ...(await api.team()),
+    read: Date.now(),
+  }));
   const people = team.data?.people ?? [];
   return (
     <>
@@ -42,14 +46,20 @@ export default function TeamPage() {
             </Empty>
           </Panel>
         ) : (
-          people.map((p) => (
-            <Person
-              key={p.developerId}
-              person={p}
-              people={people}
-              founder={session?.role === 'owner'}
-            />
-          ))
+          <>
+            {team.data?.work && (
+              <Work work={team.data.work} now={team.data.generatedAt} read={team.data.read} />
+            )}
+            <Exchanges exchanges={team.data?.exchanges ?? []} />
+            {people.map((p) => (
+              <Person
+                key={p.developerId}
+                person={p}
+                people={people}
+                founder={session?.role === 'owner'}
+              />
+            ))}
+          </>
         )}
       </div>
     </>

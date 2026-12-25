@@ -9,6 +9,7 @@ import {
   type ReportLiveRequest,
   type Run,
   redactSecrets,
+  stepText,
 } from '@ycs/protocol';
 import { type Ctx, currentPrincipal, forbidden, iso } from '@ycs/storage';
 
@@ -34,6 +35,7 @@ export function keepLive(ctx: Ctx, run: Run, req: ReportLiveRequest) {
     thinking: redactSecrets(req.thinking).text,
     thinkingSeconds: req.thinkingSeconds,
     ...(req.steps ? { steps: cleanSteps(req.steps) } : {}),
+    ...(req.now ? { now: cleanSteps([req.now])[0]! } : {}),
     at: iso(ctx),
     seq: req.seq,
     token: req.leaseToken,
@@ -51,6 +53,15 @@ export function liveOf(ctx: Ctx, runId: string | undefined): ChatLive | null {
   if (!l) return null;
   const { seq: _s, token: _t, ...rest } = l;
   return rest;
+}
+
+/** (1.17.0) What it does right now, in a few words. Null when its worker has not said. */
+export function currentStep(ctx: Ctx, runId: string): string | null {
+  const l = all(ctx).get(runId);
+  if (!l) return null;
+  if (l.text) return 'Writing the answer';
+  const step = l.now ?? l.steps?.at(-1);
+  return step ? stepText(step) : l.thinking ? 'Thinking' : null;
 }
 
 export const dropLive = (ctx: Ctx, runId: string) => void all(ctx).delete(runId);

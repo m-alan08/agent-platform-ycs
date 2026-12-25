@@ -1,0 +1,163 @@
+'use client';
+
+import type { TeamExchange, TeamWork } from '@ycs/protocol';
+import Link from 'next/link';
+import { useEffect, useState } from 'react';
+import { ProviderMark, useDirectory } from '@/components/directory';
+import { Button, List, Section } from '@/components/ui';
+import { when } from '@/lib/chats';
+import { lasting, relTime } from '@/lib/format';
+
+/** What keeps it from going on. */
+function waitsText(w: TeamWork): string {
+  switch (w.state) {
+    case 'waiting':
+      return `Waits for ${w.waitsFor ?? 'a person'}`;
+    case 'limited':
+      return w.until ? `At its limit until ${when(w.until)}` : 'At its limit';
+    case 'offline':
+      return 'Computer off';
+    case 'signed_out':
+      return 'Signed out';
+    default:
+      return 'Up next';
+  }
+}
+
+/** The newest few. The rest on request; the button stays, and the focus with it. */
+function Newest<T>({ all, few, row }: { all: T[]; few: number; row: (x: T) => React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <List>{(open ? all : all.slice(0, few)).map(row)}</List>
+      {all.length > few && (
+        <Button
+          size="sm"
+          variant="ghost"
+          className="mt-1"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+        >
+          {open ? 'Show less' : `Show all ${all.length}`}
+        </Button>
+      )}
+    </>
+  );
+}
+
+/** By the server's clock, which goes on here between two reads. */
+function useServerTime(now: string, read: number): number {
+  const [here, setHere] = useState(read);
+  useEffect(() => {
+    const t = setInterval(() => setHere(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  return Date.parse(now) + Math.max(0, here - read);
+}
+
+export function Work({ work, now, read }: { work: TeamWork[]; now: string; read: number }) {
+  const time = useServerTime(now, read);
+  const row = (w: TeamWork) => <WorkRow key={w.id} w={w} time={time} />;
+  const working = work.filter((w) => w.state === 'working');
+  const waiting = work.filter((w) => w.state !== 'working');
+  return (
+    <>
+      <Section title="Working now">
+        {working.length ? (
+          <Newest all={working} few={20} row={row} />
+        ) : (
+          <p className="text-[13px] text-muted">Nobody is working right now.</p>
+        )}
+      </Section>
+      {waiting.length > 0 && (
+        <Section title="Waiting">
+          <Newest all={waiting} few={20} row={row} />
+        </Section>
+      )}
+    </>
+  );
+}
+
+function WorkRow({ w, time }: { w: TeamWork; time: number }) {
+  const { get } = useDirectory();
+  const provider = w.agentId ? get({ kind: 'agent', id: w.agentId }).provider : undefined;
+  const below = w.state === 'working' ? w.step : waitsText(w);
+  return (
+    <li className="flex items-start gap-3 px-4 py-3">
+      <ProviderMark provider={provider} size="md" />
+      <div className="min-w-0 flex-1">
+        <div className="flex gap-1.5">
+          <span className="min-w-0 truncate font-medium">{w.personName}</span>
+          <span className="max-w-[50%] shrink-0 truncate text-muted">{w.agentName}</span>
+        </div>
+        <div className="truncate">
+          {w.chatId ? (
+            <Link href={`/chats/${w.chatId}`} className="hover:underline">
+              {w.title}
+            </Link>
+          ) : (
+            w.title
+          )}
+        </div>
+        {below && <div className="truncate text-xs text-muted">{below}</div>}
+      </div>
+      <span className="shrink-0 text-xs text-muted tabular-nums">
+        {lasting(time - Date.parse(w.since))}
+      </span>
+    </li>
+  );
+}
+
+function becameText(e: TeamExchange): string | null {
+  const who = e.toOwner?.name ?? 'a teammate';
+  switch (e.state) {
+    case 'waiting':
+      return `Waits for ${who}`;
+    case 'allowed':
+      return `${who}’s AI is answering`;
+    case 'answered':
+      return e.answer ?? null;
+    case 'dismissed':
+      return 'Dismissed';
+    case 'expired':
+      return 'Not answered';
+    case 'not_sent':
+      return 'Not sent';
+    default:
+      return null;
+  }
+}
+
+export function Exchanges({ exchanges }: { exchanges: TeamExchange[] }) {
+  if (!exchanges.length) return null;
+  return (
+    <Section title="Between AIs">
+      <Newest all={exchanges} few={10} row={(e) => <ExchangeRow key={e.id} e={e} />} />
+    </Section>
+  );
+}
+
+function ExchangeRow({ e }: { e: TeamExchange }) {
+  const chat = e.fromChatId ?? e.toChatId;
+  const became = becameText(e);
+  return (
+    <li className="px-4 py-3">
+      <div className="flex gap-3 text-xs text-muted">
+        <span className="min-w-0 flex-1 truncate">
+          {`${e.fromOwner.name}’s ${e.fromName} ${e.kind === 'question' ? 'asks' : 'tells'} ${e.toOwner?.name ?? 'a teammate'}`}
+        </span>
+        <span className="shrink-0">{relTime(e.at)}</span>
+      </div>
+      <p className="mt-0.5 line-clamp-2 break-words">
+        {chat ? (
+          <Link href={`/chats/${chat}`} className="hover:underline">
+            {e.text}
+          </Link>
+        ) : (
+          e.text
+        )}
+      </p>
+      {became && <p className="mt-0.5 line-clamp-2 text-xs break-words text-muted">{became}</p>}
+    </li>
+  );
+}
