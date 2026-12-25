@@ -165,6 +165,10 @@ between them in `runtime/acp-kinds.ts`).
   servers. With real accounts on a Mac: Claude, Gemini and Grok took part in the whole of `live-team.ts`
   (2026-12-25). Cursor not yet.
 - Each has a temporary folder in its own home. On a Mac Grok can use no tool without one.
+- `node_modules/.bin/tsx scripts/live-mirror.ts` tries the mirror with the real AIs of whoever starts it, both ways,
+  in a throwaway repository. On a Mac on 2026-12-25 all of it worked with Claude and Gemini. Grok answered here;
+  its own program was not signed in there, and its free use then ran out. ChatGPT was at its limit and is still to be
+  tried.
 - `node_modules/.bin/tsx scripts/live-team.ts` tries the real AIs of whoever starts it in a throwaway team:
   chats, questions between AIs, one chat through all of them, and what the founder sees.
 

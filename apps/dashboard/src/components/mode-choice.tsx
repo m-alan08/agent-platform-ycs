@@ -1,33 +1,50 @@
 'use client';
 
-import type { Chat } from '@ycs/protocol';
+import type { AgentSetup, Chat } from '@ycs/protocol';
 import { useState } from 'react';
 import { api } from '@/lib/api';
-import { useResource } from '@/lib/live';
 import { Choice } from './composer';
 
-/** How much the AI asks before it does something, in its own words. Also while it works. */
+/** How much the AI asks before it does something, in its own words. */
+export const Modes = ({
+  modes,
+  value,
+  onChange,
+}: {
+  modes: AgentSetup['modes'];
+  value: string;
+  onChange: (mode: string) => void;
+}) => (
+  <Choice label="Mode" value={value} onChange={(e) => onChange(e.target.value)}>
+    {modes.map((m) => (
+      <option key={m.id} value={m.id}>
+        {m.name}
+      </option>
+    ))}
+  </Choice>
+);
+
+/** The mode of a chat, also while the AI works. */
 export function ModeChoice({
   chat,
   agentId,
+  own,
   onChange,
 }: {
   chat: Chat;
   agentId: string;
+  own: Pick<AgentSetup, 'modes' | 'mode'>;
   onChange: () => void;
 }) {
-  const { data } = useResource(`setup:${agentId}`, () => api.agentSetup(agentId));
   const [chosen, setChosen] = useState<string>();
   const [failed, setFailed] = useState(false);
-  if (!data?.modes.length) return null;
-  const now = chosen ?? chat.modes?.[agentId] ?? data.mode ?? data.modes[0]!.id;
+  if (!own.modes.length) return null;
   return (
     <>
-      <Choice
-        label="Mode"
-        value={now}
-        onChange={(e) => {
-          const mode = e.target.value;
+      <Modes
+        modes={own.modes}
+        value={chosen ?? chat.modes?.[agentId] ?? own.mode ?? own.modes[0]!.id}
+        onChange={(mode) => {
           setChosen(mode);
           setFailed(false);
           api
@@ -37,13 +54,7 @@ export function ModeChoice({
               setFailed(true);
             });
         }}
-      >
-        {data.modes.map((m) => (
-          <option key={m.id} value={m.id}>
-            {m.name}
-          </option>
-        ))}
-      </Choice>
+      />
       {failed && (
         <span role="alert" className="text-xs text-bad">
           Not changed

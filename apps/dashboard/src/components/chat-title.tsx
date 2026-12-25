@@ -7,8 +7,9 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { appName } from '@/lib/apps';
 import { useApp } from '@/lib/desktop';
+import { showEverything, useEverything } from '@/lib/everything';
 import { optimistically } from '@/lib/optimistic';
-import { usePending } from './ui';
+import { Check, usePending } from './ui';
 
 /** The name of a chat. For its owner it opens rename, pin and delete. */
 export function ChatTitle({
@@ -16,11 +17,14 @@ export function ChatTitle({
   own,
   shared,
   session,
+  hasParts,
   onChange,
 }: {
   chat: ChatListItem;
   /** Where its AI's own app has it. */
   session?: ChatDetail['session'];
+  /** Its answers show what the AI did. */
+  hasParts: boolean;
   own: boolean;
   /** The founder is somebody else, perhaps. */
   shared: boolean;
@@ -36,6 +40,7 @@ export function ChatTitle({
   const router = useRouter();
   const as = { kind: 'human' as const, id: chat.ownerId };
   const app = useApp();
+  const everything = useEverything();
   const openIn = async (s: NonNullable<ChatDetail['session']>) => {
     setError(null);
     setNote(null);
@@ -45,7 +50,7 @@ export function ChatTitle({
   };
   useEffect(() => {
     if (!open) return;
-    root.current?.querySelector<HTMLElement>('[role=menuitem]')?.focus();
+    root.current?.querySelector<HTMLElement>('[role^=menuitem]')?.focus();
     const away = (e: PointerEvent) => {
       if (!root.current?.contains(e.target as Node)) setOpen(false);
     };
@@ -67,7 +72,7 @@ export function ChatTitle({
   };
 
   const name = 'min-w-0 truncate text-[15px] font-medium';
-  if (!own) return <h1 className={name}>{chat.title}</h1>;
+  if (!own && !hasParts) return <h1 className={name}>{chat.title}</h1>;
   if (naming)
     return (
       <>
@@ -126,34 +131,39 @@ export function ChatTitle({
             const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
             if (!step) return;
             e.preventDefault();
-            const all = [...e.currentTarget.querySelectorAll<HTMLElement>('[role=menuitem]')];
+            const all = [...e.currentTarget.querySelectorAll<HTMLElement>('[role^=menuitem]')];
             const at = all.indexOf(document.activeElement as HTMLElement);
             all.at((at + step) % all.length)?.focus();
           }}
-          className="absolute top-full left-0 z-20 mt-1 w-40 rounded-xl border border-line bg-panel p-1 shadow-lg"
+          className="absolute top-full left-0 z-20 mt-1 w-44 rounded-xl border border-line bg-panel p-1 shadow-lg"
         >
-          <button
-            type="button"
-            role="menuitem"
-            className={item}
-            onClick={() => {
-              setOpen(false);
-              setNaming(true);
-            }}
-          >
-            Rename
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className={item}
-            onClick={() => {
-              close();
-              void change({ pinned: !chat.pinned });
-            }}
-          >
-            {chat.pinned ? 'Unpin' : 'Pin'}
-          </button>
+          {own && (
+            <>
+              {' '}
+              <button
+                type="button"
+                role="menuitem"
+                className={item}
+                onClick={() => {
+                  setOpen(false);
+                  setNaming(true);
+                }}
+              >
+                Rename
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className={item}
+                onClick={() => {
+                  close();
+                  void change({ pinned: !chat.pinned });
+                }}
+              >
+                {chat.pinned ? 'Unpin' : 'Pin'}
+              </button>
+            </>
+          )}
           {session && app?.openIn && (
             <button
               type="button"
@@ -167,17 +177,34 @@ export function ChatTitle({
               Open in {appName(session.app)}
             </button>
           )}
-          <button
-            type="button"
-            role="menuitem"
-            className={`${item} text-bad`}
-            onClick={() => {
-              setOpen(false);
-              setAsking(true);
-            }}
-          >
-            Delete
-          </button>
+          {hasParts && (
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={everything}
+              className={`${item} justify-between`}
+              onClick={() => {
+                close();
+                showEverything(!everything);
+              }}
+            >
+              Show everything
+              {everything && <Check />}
+            </button>
+          )}
+          {own && (
+            <button
+              type="button"
+              role="menuitem"
+              className={`${item} text-bad`}
+              onClick={() => {
+                setOpen(false);
+                setAsking(true);
+              }}
+            >
+              Delete
+            </button>
+          )}
         </div>
       )}
       {asking && (

@@ -144,6 +144,7 @@ export class Follower {
   private wake = () => {};
   private poked = false;
   private wasOdd = false;
+  private nameless = 0;
 
   constructor(private o: FollowOptions) {}
 
@@ -223,8 +224,9 @@ export class Follower {
           }
         }
         const rest = this.o.restMs ?? REST_MS;
+        // Without a folder to watch, as before their very first chat, it is looked for.
         const next =
-          since === undefined ? 1_000 : wait || (reader.watch ? (this.o.lookMs ?? LOOK_MS) : 1_000);
+          since === undefined ? 1_000 : wait || (unwatch ? (this.o.lookMs ?? LOOK_MS) : 1_000);
         await this.sleep(Math.max(wait, rest - (Date.now() - looked)), false);
         if (!this.poked) await this.sleep(next, true);
       }
@@ -344,7 +346,12 @@ export class Follower {
 
   private async look(since: number): Promise<void> {
     const asked = this.asked();
-    for (const c of await this.o.reader.list(asked.size ? 0 : since)) {
+    const all = await this.o.reader.list(asked.size ? 0 : since);
+    const nameless = this.o.reader.unnamed?.() ?? 0;
+    if (nameless > this.nameless)
+      this.o.log(`its own app tells nothing about ${nameless} of its chats`);
+    this.nameless = nameless;
+    for (const c of all) {
       if (this.o.signal.aborted || !this.o.agreed()) return;
       if (this.stamps.get(c.id) === c.stamp) {
         await this.quiet(c.id);

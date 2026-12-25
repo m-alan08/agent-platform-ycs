@@ -11,6 +11,7 @@ import type {
   DeletedChatDetail,
   ChatFile,
   ChatPart,
+  NextMessage,
 } from '@ycs/protocol';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
@@ -83,6 +84,8 @@ function ChatView({ id }: { id: string }) {
   // Said under the newest message until the answer comes.
   const [delivered, setDelivered] = useState<string>();
   const changed = useChanged();
+  /** What was to be sent later, on its way back into the box. */
+  const [back, setBack] = useState<NextMessage>();
   const end = useRef<HTMLDivElement>(null);
   const chat = detail?.chat;
   const entries = detail?.entries ?? [];
@@ -175,6 +178,9 @@ function ChatView({ id }: { id: string }) {
     (a) => a.answers && a.projectIds.includes(chat.projectId),
   );
   const chosen = pick === undefined ? pickOf(chat, ais) : validPick(pick, ais);
+  // Whose commands and modes there are: of the chosen one, or of the one that answers now.
+  const writer =
+    ais.find((a) => a.id === (chosen?.agentId ?? chat.status.agentId)) ?? ais.find((a) => a.own);
   const waiting = ['limited', 'unavailable'].includes(chat.status.state);
   // Nobody is writing: its computer is off. Something new takes the place of what waits.
   const away = isBusy(chat.status) && !!chat.status.offline;
@@ -187,6 +193,7 @@ function ChatView({ id }: { id: string }) {
 
   /** What is typed: shown at once, taken back when the server refuses it. */
   const post = async (text: string, fileIds: string[], files: ChatFile[]) => {
+    if (busy && !away) return send({ text, fileIds, wait: true });
     const sent = { text, files, seen: messageIds(entries) };
     atEnd.current = true;
     setDelivered(undefined);
@@ -195,7 +202,10 @@ function ChatView({ id }: { id: string }) {
       // What waits for a computer that is off gives way to this.
       if (away) await api.stopChat(id, { as });
       await sendOnce(
-        () => send({ text, fileIds, ...(newest ? { after: newest } : {}) }).then(() => true),
+        () =>
+          send({ text, fileIds, wait: true, ...(newest ? { after: newest } : {}) }).then(
+            () => true,
+          ),
         async () => {
           if (!arrived((await api.getChat(id)).entries, sent)) return null;
           setVersion(undefined);
@@ -222,6 +232,7 @@ function ChatView({ id }: { id: string }) {
   };
   // `branch` is about all changes up to here, so it stands at the last of them.
   const branch = (detail as ChatDetail).branch;
+  const next = own ? (detail as ChatDetail).next : undefined;
   const lastChange = entries.findLastIndex((e) => 'changes' in e && !!e.changes);
   const newest = entries.findLast((e) => e.type === 'message')?.id;
 
@@ -233,6 +244,7 @@ function ChatView({ id }: { id: string }) {
           own={own}
           shared={auth === 'required'}
           session={(detail as ChatDetail).session}
+          hasParts={!!Object.keys(parts).length}
           onChange={res.reload}
         />
         <p className="max-w-1/2 shrink-0 truncate text-[13px] text-muted">
@@ -324,6 +336,15 @@ function ChatView({ id }: { id: string }) {
             (!!live && !!(live.text || live.thinking || live.steps?.length))
           }
         />
+        {next && (
+          <Later
+            message={next}
+            onBack={async () => {
+              setBack(await api.takeNext(id, as));
+              res.reload();
+            }}
+          />
+        )}
         <p role="status" className="sr-only">
           {answered && 'Answer ready'}
         </p>
@@ -336,16 +357,23 @@ function ChatView({ id }: { id: string }) {
               me={me?.id}
               label="Reply"
               disabled={!ais.length || elsewhere}
-              mustStop={isBusy(chat.status) && !away && !elsewhere}
               onStop={(isBusy(chat.status) && !elsewhere) || waiting ? stop : undefined}
               onSend={post}
+              back={back}
+              commandsOf={writer?.id}
               note={project && readers(project, auth === 'required')}
             >
               {options.data && (
                 <ModelMenu ais={ais} value={chosen} agreed={chat.picks} onChange={setPick} />
               )}
-              {chosen && ais.find((a) => a.id === chosen.agentId)?.own && (
-                <ModeChoice chat={chat} agentId={chosen.agentId!} onChange={res.reload} />
+              {writer?.own && (
+                <ModeChoice
+                  key={writer.id}
+                  chat={chat}
+                  agentId={writer.id}
+                  own={writer.own}
+                  onChange={res.reload}
+                />
               )}
             </Composer>
           ) : (
@@ -356,6 +384,40 @@ function ChatView({ id }: { id: string }) {
         </div>
       </div>
       <div ref={end} />
+    </div>
+  );
+}
+
+/** What waits for the end of the answer. */
+function Later({ message, onBack }: { message: NextMessage; onBack: () => Promise<void> }) {
+  const [state, run] = usePending();
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <div className="flex flex-col items-end gap-2">
+      {message.files.length > 0 && (
+        <SentFiles files={message.files} className="max-w-[85%] justify-end" />
+      )}
+      {message.text && (
+        <p className="max-w-[85%] rounded-3xl bg-raised px-4 py-2.5 break-words whitespace-pre-wrap text-muted">
+          {message.text}
+        </p>
+      )}
+      <p className="flex items-center gap-2 text-xs text-muted">
+        Sent after this answer
+        <button
+          type="button"
+          disabled={state !== 'idle'}
+          onClick={() => void run(onBack, (e) => setError(e.message))}
+          className="text-fg underline focus-visible:outline-2 focus-visible:outline-fg"
+        >
+          Edit
+        </button>
+      </p>
+      {error && (
+        <p role="alert" className="text-xs text-bad">
+          {error}
+        </p>
+      )}
     </div>
   );
 }

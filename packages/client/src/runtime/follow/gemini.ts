@@ -9,6 +9,7 @@ import { copyFile, mkdir, mkdtemp, readdir, rm, stat } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 import type { ChatPart } from '@ycs/protocol';
 import { ACP_KINDS, acpHome } from '../acp-kinds';
 import { AcpReader, type Json, list as rows, obj, str } from '../own/acp-parts';
@@ -31,10 +32,56 @@ interface Memory {
   turns: string[];
 }
 
+const stampOf = (s: { size: number; at: number }) => `${s.size}:${s.at}`;
+
+/** The folder in a copy of a chat, as the program notes it there. Null: a helper's chat, or unknown. */
+function folderIn(file: string): string | null {
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    if (db.prepare('SELECT 1 FROM parent_references LIMIT 1').get()) return null;
+    const row = db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get();
+    const at = textIn(Buffer.from((row?.data as Uint8Array | undefined) ?? []), 7);
+    return at?.startsWith('file://') ? fileURLToPath(at) : null;
+  } catch {
+    // A version that writes them otherwise.
+    return null;
+  } finally {
+    db.close();
+  }
+}
+
+/** One text of a protocol buffer, by its number. */
+function textIn(b: Buffer, wanted: number): string | undefined {
+  let i = 0;
+  const next = () => {
+    let n = 0;
+    for (let by = 1; ; by *= 128) {
+      const x = b.readUInt8(i++);
+      n += (x & 127) * by;
+      if (x < 128) return n;
+    }
+  };
+  while (i < b.length) {
+    const key = next();
+    const kind = key % 8;
+    if (kind === 0) next();
+    else if (kind === 1) i += 8;
+    else if (kind === 5) i += 4;
+    else if (kind === 2) {
+      const size = next();
+      if (Math.floor(key / 8) === wanted) return b.toString('utf8', i, i + size);
+      i += size;
+    } else return undefined;
+  }
+  return undefined;
+}
+
 export class GeminiChats implements AppReader {
   readonly app = 'gemini' as const;
   private chats = new Map<string, Known>();
-  private unnamed = new Map<string, number>();
+  private asides = new Map<string, string>();
+  private nameless = 0;
+  unnamed = () => this.nameless;
   private memory = new Map<string, Memory>();
   private since = 0;
   private changed: (() => void) | undefined;
@@ -130,13 +177,29 @@ export class GeminiChats implements AppReader {
 
   /** Where these work and what they are called. It tells that only of those that it has. */
   private async names(ids: string[]): Promise<void> {
-    await this.asked(ids.map(this.file), async (p) => {
+    await this.asked(ids.map(this.file), async (p, said, home) => {
       for (let cursor: string | undefined; ;) {
         const r = await p.call('session/list', cursor ? { cursor } : {});
         for (const s of rows(r.sessions))
           this.chats.set(str(s.sessionId), { folder: str(s.cwd), title: str(s.title) });
         cursor = str(r.nextCursor) || undefined;
-        if (!cursor) return;
+        if (!cursor) break;
+      }
+      // Its list has only those that began over this protocol, though it opens the others too.
+      for (const id of ids) {
+        const folder =
+          !this.chats.has(id) && folderIn(join(home, 'antigravity-cli', this.file(id)));
+        if (!folder) continue;
+        const from = said.length;
+        const opened = await p
+          .call('session/load', { sessionId: id, cwd: home, mcpServers: [] })
+          .catch(() => null);
+        const first = said
+          .slice(from)
+          .map((m) => obj(obj(m.params).update))
+          .find((u) => u.sessionUpdate === 'user_message_chunk');
+        if (opened && first)
+          this.chats.set(id, { folder, title: str(obj(first.content).text).slice(0, 200) });
       }
     });
   }
@@ -153,15 +216,17 @@ export class GeminiChats implements AppReader {
       const s = await this.state(id);
       if (s && s.at >= since) found.push({ id, s });
     }
-    // Some it does not name, such as one without a message: those are asked for when they have grown.
+    // Some it does not name, such as one without a message: those are asked for when they have
+    // changed. What it writes may fit into the files as they are, so their size does not tell.
     const unknown = found.filter(
-      (f) => !this.chats.has(f.id) && this.unnamed.get(f.id) !== f.s.size,
+      (f) => !this.chats.has(f.id) && this.asides.get(f.id) !== stampOf(f.s),
     );
     for (let n = 0; n < unknown.length; n += AT_ONCE) {
       const some = unknown.slice(n, n + AT_ONCE);
       await this.names(some.map((f) => f.id));
-      for (const f of some) this.unnamed.set(f.id, f.s.size);
+      for (const f of some) this.asides.set(f.id, stampOf(f.s));
     }
+    this.nameless = found.filter((f) => !this.chats.has(f.id)).length;
     let wait = Infinity;
     for (const { id, s } of found) {
       const k = this.chats.get(id);
@@ -173,7 +238,7 @@ export class GeminiChats implements AppReader {
         folder: k.folder,
         title: k.title,
         at: s.at,
-        stamp: `${s.size}:${s.at}:${left <= 0}`,
+        stamp: `${stampOf(s)}:${left <= 0}`,
       });
     }
     clearTimeout(this.soon);

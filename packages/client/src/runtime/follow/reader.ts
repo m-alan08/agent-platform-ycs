@@ -55,6 +55,8 @@ export interface AppReader {
   titleOf?(id: string): Promise<string>;
   /** Its files are there, and nothing in them is understood: a newer version writes them otherwise. */
   odd?(): boolean;
+  /** How many of the last list its app would say nothing about. */
+  unnamed?(): number;
   /** Says when something may have changed. Undefined: not possible now. */
   watch?(changed: () => void): (() => void) | undefined;
   close?(): void;

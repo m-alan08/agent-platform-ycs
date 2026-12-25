@@ -10,7 +10,8 @@ import { usePreview } from './preview';
 
 interface Attached {
   key: number;
-  file: File;
+  /** Absent: it came back from the server. */
+  file?: File;
   share: number;
   sent?: ChatFile;
   error?: string;
@@ -59,9 +60,15 @@ export function useAttachments(me: string | undefined) {
     },
     retry: (f: Attached) => {
       setFiles((all) =>
-        all.map((x) => (x.key === f.key ? { key: f.key, file: f.file, share: 0 } : x)),
+        all.map((x) => (x.key === f.key ? { key: f.key, file: f.file!, share: 0 } : x)),
       );
-      send(f.key, f.file);
+      send(f.key, f.file!);
+    },
+    /** Files that the server has already come back into the box. */
+    give: (back: ChatFile[]) => {
+      const keyed = back.map((sent) => ({ key: next.current++, sent, share: 1 }));
+      count.current += keyed.length;
+      setFiles((all) => [...keyed, ...all]);
     },
     remove: (f: Attached) => {
       stops.current.get(f.key)?.();
@@ -83,6 +90,7 @@ export function useAttachments(me: string | undefined) {
     },
   };
 }
+const nameOf = (f: Attached) => (f.file ?? f.sent)?.name ?? '';
 export type Attachments = ReturnType<typeof useAttachments>;
 
 const card =
@@ -94,10 +102,10 @@ export function AttachedFiles({ of: a }: { of: Attachments }) {
     <ul aria-label="Files" className="flex flex-wrap gap-2 px-1 pt-1 pb-2">
       {a.files.map((f) => (
         <li key={f.key} className={cx(card, 'pe-1.5', f.error && 'border-bad')}>
-          <Thumb blob={f.file.type.startsWith('image/') ? f.file : null} />
+          <Thumb blob={f.file?.type.startsWith('image/') ? f.file : null} />
           <span className="min-w-0 leading-tight">
-            <span className="block truncate" title={f.file.name}>
-              {f.file.name}
+            <span className="block truncate" title={nameOf(f)}>
+              {nameOf(f)}
             </span>
             <span className="block truncate text-xs text-muted" title={f.error}>
               {f.error ? (
@@ -109,10 +117,10 @@ export function AttachedFiles({ of: a }: { of: Attachments }) {
                   Try again
                 </button>
               ) : f.sent ? (
-                fileSize(f.file.size)
+                fileSize((f.file ?? f.sent).size)
               ) : (
                 <progress
-                  aria-label={`Sending ${f.file.name}`}
+                  aria-label={`Sending ${nameOf(f)}`}
                   value={f.share}
                   className="h-1 w-20 appearance-none overflow-hidden rounded-full align-middle [&::-moz-progress-bar]:bg-fg [&::-webkit-progress-bar]:bg-line [&::-webkit-progress-value]:bg-fg"
                 />
@@ -121,7 +129,7 @@ export function AttachedFiles({ of: a }: { of: Attachments }) {
           </span>
           <button
             type="button"
-            aria-label={`Remove ${f.file.name}`}
+            aria-label={`Remove ${nameOf(f)}`}
             onClick={() => a.remove(f)}
             className="ms-auto flex size-7 shrink-0 items-center justify-center rounded-full text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-fg"
           >

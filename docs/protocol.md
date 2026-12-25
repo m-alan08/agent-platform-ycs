@@ -164,6 +164,9 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   person deleted the chat. `turn.after` names the turn before, so that going back there makes a version here.
 - `Chat.from`: the app in which it began. `ChatStatus.elsewhere`: it is answered there now, and can be stopped only there.
   `Run.followed` marks such an answer. `ChatDetail.session`, only for its owner: what opens the chat in that app.
+- `SendToChatRequest.wait`: during an answer the message is kept and sent when that has ended, or was stopped. What is written
+  after it goes along in the same message. `ChatDetail.next`, only for its owner; `DELETE /chats/:id/next` gives it back.
+- `StartChatRequest.mode`: one of the modes of `agentId`.
 - `AppBridge` (types only): `follows`, `follow`, `earlier`, `bringIn`, `openIn`. An older app lacks them.
 
 ### 1.18.0 (additive: the Agentycs app)

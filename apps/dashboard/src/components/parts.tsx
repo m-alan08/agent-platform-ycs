@@ -1,9 +1,10 @@
 'use client';
 
 import type { AskAnswer, AskQuestion, ChatPart, PartFile, PartOf } from '@ycs/protocol';
-import { memo, useId, useState } from 'react';
+import { memo, useEffect, useId, useState } from 'react';
 import { api } from '@/lib/api';
 import { seconds } from '@/lib/chats';
+import { useEverything } from '@/lib/everything';
 import { cx } from '@/lib/format';
 import { answerText, complete, nested, verbOf } from '@/lib/parts';
 import { Prose } from './prose';
@@ -48,8 +49,9 @@ const Part = memo(
       case 'ask':
         return <Ask p={p} {...w} />;
       case 'notice':
-        // Details of the program are for its log, not for the chat.
-        return p.level === 'detail' ? null : (
+        return p.level === 'detail' ? (
+          <Detail text={p.text} />
+        ) : (
           <p
             className={cx(
               'text-[13px] break-words',
@@ -72,6 +74,11 @@ const Part = memo(
     !b.under.has(b.p.id),
 );
 
+/** What the program says about itself: only for who wants to see everything. */
+function Detail({ text }: { text: string }) {
+  return useEverything() ? <p className="text-[13px] break-words text-muted">{text}</p> : null;
+}
+
 const Arrow = () => (
   <svg
     viewBox="0 0 24 24"
@@ -92,9 +99,12 @@ function Line({
   onOpen?: () => void;
   inside: () => React.ReactNode;
 }) {
-  const [open, setOpen] = useState(false);
+  const everything = useEverything();
+  const [open, setOpen] = useState(everything);
+  useEffect(() => setOpen(everything), [everything]);
   return (
     <details
+      open={open}
       className="group text-[13px] text-muted"
       onToggle={(e) => {
         if (e.target !== e.currentTarget) return; // one inside it

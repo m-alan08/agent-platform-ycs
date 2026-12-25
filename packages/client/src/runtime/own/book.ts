@@ -115,6 +115,7 @@ export class PartBook {
   /** Asks the person. Null: nobody can answer any more. */
   ask(p: Omit<PartOf<'ask'>, 'kind' | 'state' | 'at'>): Promise<AskAnswer | null> {
     this.set({ ...p, kind: 'ask', state: 'open' });
+    this.o.log?.(`asks its person (${p.about})`);
     return new Promise((resolve) => this.waiting.set(p.id, resolve));
   }
   answer({ askId, answer }: Extract<RunOrder, { kind: 'answer' }>): void {
@@ -135,12 +136,16 @@ export class PartBook {
     return this.waiting.size;
   }
 
-  /** What it said to the person, without its helpers. */
+  /** What it said to the person, without its helpers. As others may see it, like the parts. */
   text(): string {
-    return [...this.parts.values()]
-      .flatMap((p) => (p.kind === 'text' && !p.parent && p.text.trim() ? [p.text.trim()] : []))
-      .join('\n\n');
+    return this.elsewhere(
+      [...this.parts.values()]
+        .flatMap((p) => (p.kind === 'text' && !p.parent && p.text.trim() ? [p.text.trim()] : []))
+        .join('\n\n'),
+    );
   }
+  private elsewhere = (text: string) =>
+    (this.o.places ?? []).reduce((s, [a, b]) => s.replaceAll(a, b), text);
 
   /** It is over: nothing runs or waits any more. Resolves when the server has everything. */
   async end(timeoutMs = 20_000): Promise<void> {
@@ -181,8 +186,7 @@ export class PartBook {
   /** As others may see it. */
   private clean(p: ChatPart): ChatPart {
     const there = <T>(v: T): T => {
-      if (typeof v === 'string')
-        return (this.o.places ?? []).reduce((s, [a, b]) => s.replaceAll(a, b), v as string) as T;
+      if (typeof v === 'string') return this.elsewhere(v) as T;
       if (Array.isArray(v)) return v.map(there) as T;
       if (v && typeof v === 'object')
         return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, there(x)])) as T;
@@ -257,8 +261,10 @@ export class PartBook {
         // Whether it came is not known.
         this.whole = true;
         this.wait = Math.min(Math.max(this.wait * 2, 500), 5_000);
-        if (this.o.isOver?.(e)) this.close();
-        else this.o.log?.(`parts not sent (${(e as Error).message}); trying again`);
+        if (this.o.isOver?.(e)) {
+          this.o.log?.(`parts refused (${(e as Error).message.slice(0, 500)})`);
+          this.close();
+        } else this.o.log?.(`parts not sent (${(e as Error).message}); trying again`);
       } finally {
         this.sending = undefined;
       }

@@ -4,12 +4,14 @@
  */
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 import {
   appendFileSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
   rmSync,
+  statSync,
   truncateSync,
   writeFileSync,
 } from 'node:fs';
@@ -210,12 +212,12 @@ describe('the chats of Claude’s own app', () => {
     await x.until(
       async () => (await tool()).kind === 'tool' && JSON.stringify(await tool()).includes('"done"'),
     );
-    s.say('Fixed.');
+    s.say(`Fixed ${join(x.web, 'a.txt')}.`);
     const over = await x.until(async () => {
       const d = await x.client.getChat(chat.id);
       return d.chat.status.state === 'done' && d;
     });
-    expect(over.entries.at(-1)).toMatchObject({ type: 'answer', text: 'Fixed.' });
+    expect(over.entries.at(-1)).toMatchObject({ type: 'answer', text: 'Fixed a.txt.' });
     expect(JSON.stringify(await x.parts(chat.id))).not.toContain(x.dir);
     // The next one is in the same chat.
     s.user('Thanks');
@@ -399,6 +401,18 @@ describe('the chats of Claude’s own app', () => {
     await over(x, chat.id);
     expect(await texts(x, chat.id)).toEqual(['> Long ago', 'Yes.']);
     expect(await f.earlier()).toEqual([]);
+  });
+
+  it('appear at once also when it is the very first chat of that program', async () => {
+    const x = await setup();
+    rmSync(join(x.home, 'projects'), { recursive: true });
+    x.follow('none', { lookMs: 60_000 });
+    await wait(300);
+    mkdirSync(join(x.home, 'projects'));
+    session(x.home, x.web).user('My first');
+    expect(await x.until(async () => (await x.chats())[0], 4_000)).toMatchObject({
+      title: 'My first',
+    });
   });
 
   it('say when nothing in the newest file is known', async () => {
@@ -667,7 +681,7 @@ createInterface({ input: process.stdin }).on('line', (l) => {
   const { id, method, params } = JSON.parse(l);
   if (method === 'session/list') {
     const sessions = readdirSync(join(dir, 'conversations')).filter((f) => f.endsWith('.db')).map((f) =>
-      new DatabaseSync(join(dir, 'conversations', f)).prepare('SELECT id AS sessionId, cwd, title FROM s').get());
+      new DatabaseSync(join(dir, 'conversations', f)).prepare('SELECT id AS sessionId, cwd, title FROM s').get()).filter(Boolean);
     return say({ id, result: { sessions } });
   }
   if (method === 'session/load') {
@@ -692,16 +706,19 @@ createInterface({ input: process.stdin }).on('line', (l) => {
     mkdirSync(join(data, 'conversations'), { recursive: true });
     const fake = join(x.dir, 'agy.mjs');
     writeFileSync(fake, `#!/usr/bin/env node\n${FAKE}`, { mode: 0o755 });
-    const chatIn = (cwd: string) => {
+    const chatIn = (cwd: string, named = true) => {
       const id = randomUUID();
       const db = new DatabaseSync(join(data, 'conversations', `${id}.db`));
       db.exec(
         'PRAGMA journal_mode = WAL; CREATE TABLE steps (doc TEXT); CREATE TABLE s (id, cwd, title)',
       );
-      db.prepare('INSERT INTO s VALUES (?, ?, ?)').run(id, cwd, 'T');
+      const name = () => db.prepare('INSERT INTO s VALUES (?, ?, ?)').run(id, cwd, 'T');
+      if (named) name();
       ends.push(() => db.close());
       return {
         db,
+        name,
+        file: join(data, 'conversations', `${id}.db`),
         add: (...all: object[]) => {
           for (const u of all) db.prepare('INSERT INTO steps VALUES (?)').run(JSON.stringify(u));
         },
@@ -732,6 +749,36 @@ createInterface({ input: process.stdin }).on('line', (l) => {
     expect(await texts(x, other.id)).toEqual(['> After', 'Late.']);
     expect(await x.chats()).toHaveLength(2);
     expect(x.lines).toEqual([]);
+    // It names one only once there is something in it, and its files need not grow for that.
+    const late = chatIn(x.web, false);
+    late.add(chunk('user_message_chunk', 'Late one'), chunk('agent_message_chunk', 'Done.'));
+    late.db.exec('PRAGMA journal_mode = DELETE');
+    await x.until(async () => x.lines.length > 0);
+    expect(x.lines).toEqual(['its own app tells nothing about 1 of its chats']);
+    await wait(400);
+    const { size } = statSync(late.file);
+    late.name();
+    expect(statSync(late.file).size).toBe(size);
+    await x.until(async () => (await x.chats()).length === 3);
+    // One that began in a terminal is not in its list. Its file says where it works.
+    const terminal = (cwd: string, helper = false) => {
+      const t = chatIn(cwd, false);
+      const at = Buffer.from(pathToFileURL(cwd).href);
+      t.db.exec(
+        'CREATE TABLE parent_references (data); CREATE TABLE trajectory_metadata_blob (data)',
+      );
+      if (helper) t.db.exec('INSERT INTO parent_references VALUES (1)');
+      t.db
+        .prepare('INSERT INTO trajectory_metadata_blob VALUES (?)')
+        .run(Buffer.concat([Buffer.from([0x0a, 2, 0x18, 1, 0x3a, at.length]), at]));
+      t.add(chunk('user_message_chunk', `In ${cwd}`), chunk('agent_message_chunk', 'Yes.'));
+    };
+    terminal(x.diary);
+    terminal(x.web, true);
+    terminal(x.web);
+    await x.until(async () => (await x.chats()).length === 4);
+    await wait(1_000);
+    expect(await x.chats()).toHaveLength(4);
   });
 
   it.runIf(process.env.TEST_AGY_BIN)(
@@ -798,13 +845,16 @@ describe('a chat of its own app that goes on here', () => {
       own: {
         setup: () => Promise.resolve({ own: true, modes: [], commands: [] }),
         close: () => Promise.resolve(),
-        answer: (i: OwnInput) => {
+        answer: async (i: OwnInput) => {
           inputs.push(i);
           const session = i.beside || !i.session ? `new-${inputs.length}` : i.session;
-          i.onSession(session);
+          // Like the real ones, which tell only of another one.
+          if (session !== i.session) i.onSession(session);
           i.book.set({ id: 'a', kind: 'text', text: `Here ${inputs.length}.` });
           written(i);
-          return Promise.resolve({ provider: 'scripted', session });
+          // So long that whoever follows its app would see it.
+          await wait(400);
+          return { provider: 'scripted', session };
         },
       },
     });

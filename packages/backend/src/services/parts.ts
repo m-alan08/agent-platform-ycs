@@ -10,7 +10,7 @@ import type {
   PartChange,
   Run,
 } from '@ycs/protocol';
-import { type Ctx, doc, docs } from '@ycs/storage';
+import { type Ctx, doc, docs, invalid } from '@ycs/storage';
 
 export interface Report {
   token: string;
@@ -109,3 +109,8 @@ export const listedParts = (ctx: Ctx, runs: Run[]): ChatParts => ({
 /** What the program of an AI offers, as its worker said. */
 export const setupOf = (ctx: Ctx, agentId: string) =>
   doc<AgentSetup>(ctx.db.get('SELECT doc FROM agent_setups WHERE agent_id = ?', agentId));
+
+export function assertMode(ctx: Ctx, agentId: string, mode: string): void {
+  if (!setupOf(ctx, agentId)?.modes.some((m) => m.id === mode))
+    throw invalid('That mode is not there any more.');
+}

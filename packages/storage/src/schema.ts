@@ -722,4 +722,11 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX followed_chats_chat ON followed_chats (chat_id);
   `,
+  // (1.19.0) What a person wrote during an answer, until it is sent.
+  `
+  CREATE TABLE chat_next (
+    chat_id TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+    doc TEXT NOT NULL
+  );
+  `,
 ];
