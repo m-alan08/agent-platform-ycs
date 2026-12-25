@@ -2,17 +2,23 @@
  * The person's AIs on this computer: a worker for each, in each of their organizations. Knows nothing
  * of windows, so that it is tested without one.
  */
+import { execFile } from 'node:child_process';
+import { homedir } from 'node:os';
 import {
   ACP_KINDS,
   CONSENT_STATEMENT,
   type OwnQuestion,
   agreedTo,
+  bringIn,
+  findProgram,
+  folderOf,
+  forgetRight,
   forgetAgreed,
   hasConsent,
   recordAgreed,
   recordConsent,
 } from '@ycs/client/runtime';
-import type { AppAi, AppAis, ConnectState } from '@ycs/protocol';
+import type { AppAi, AppAis, AppFollows, ConnectState, EarlierChat } from '@ycs/protocol';
 import { type ConnectHost, Connector } from '@ycs/client/connect';
 import type { YcsClient } from '@ycs/client';
 import { keepRunning } from '../../../packages/client/src/start';
@@ -21,8 +27,11 @@ import {
   AT_WORK,
   AiFiles,
   type AppAiFile,
+  EARLIER,
   IDLE,
   KEY_ENDED,
+  NOT_ODD,
+  ODD,
   UP,
   computerId,
   keepStateIn,
@@ -39,7 +48,10 @@ const consentText = (ai: AppAi) =>
 /** Names out of a repository, in a question of ours: nothing in them passes for our own words. */
 const plain = (s: string) => s.replace(/[^\w./@ -]/g, '?').slice(0, 80);
 
-function ownText(ai: AppAi, q: OwnQuestion): { title: string; text: string; yes: string } {
+function ownText(
+  ai: AppAi,
+  q: OwnQuestion,
+): { title: string; text: string; yes: string; no?: string } {
   const name = nameOf(ai);
   if (q.right === 'setup')
     return {
@@ -52,6 +64,13 @@ function ownText(ai: AppAi, q: OwnQuestion): { title: string; text: string; yes:
       title: `May ${name} work without asking?`,
       text: 'In this mode it changes files and runs commands on this computer without asking you first.',
       yes: 'Allow',
+    };
+  if (q.right === 'folder')
+    return {
+      title: 'Go on in your own folder?',
+      text: `This chat began in ${name}, in ${plain((q.folder ?? '').replace(homedir(), '~'))}. There, ${name} works on your files as they are. In a copy it does not touch them.`,
+      yes: 'My folder',
+      no: 'A copy',
     };
   const files = (q.files ?? []).map(plain);
   const more = files.length > 5 ? ` and ${files.length - 5} more` : '';
@@ -77,6 +96,8 @@ export interface AisOptions {
   worker: string;
   computer: string;
   open: (url: string) => void;
+  /** For the person to paste. */
+  copy: (text: string) => void;
   /** The app's own question, never the page's. */
   ask: (q: {
     title: string;
@@ -98,6 +119,8 @@ interface Running {
   over: Promise<void>;
   busy: boolean;
   failing: boolean;
+  /** Its AI's own app keeps chats in a way that is not known here. */
+  odd: boolean;
 }
 
 export class Ais {
@@ -154,7 +177,7 @@ export class Ais {
     const one = this.asking
       .then(async () => {
         if (this.closed || !hasConsent(ai) || agreedTo(ai, q.right) !== undefined) return;
-        const yes = await this.o.ask({ ...ownText(ai, q), no: 'No' });
+        const yes = await this.o.ask({ no: 'No', ...ownText(ai, q) });
         if (!this.closed && hasConsent(ai)) recordAgreed(ai, q.right, yes);
       })
       .catch((e: Error) => this.o.log(`not asked (${e.message})`))
@@ -233,7 +256,14 @@ export class Ais {
     if (this.closed || this.running.has(file)) return;
     const name = nameOf(f.ai);
     const stop = new AbortController();
-    const r: Running = { file: f, stop, busy: false, failing: false, over: Promise.resolve() };
+    const r: Running = {
+      file: f,
+      stop,
+      busy: false,
+      failing: false,
+      odd: false,
+      over: Promise.resolve(),
+    };
     this.running.set(file, r);
     const busy = (now: boolean) => {
       r.busy = now;
@@ -250,7 +280,10 @@ export class Ais {
             if (l.startsWith(ASKS))
               return this.decide(f.ai, JSON.parse(l.slice(ASKS.length)) as OwnQuestion);
             if (l === AT_WORK || l === IDLE) busy(l === AT_WORK);
-            else if (l !== UP) return this.o.log(`${name}: ${l}`);
+            else if (l === ODD || l === NOT_ODD) {
+              r.odd = l === ODD;
+              return void this.say();
+            } else if (l !== UP) return this.o.log(`${name}: ${l}`);
             if (!r.failing) return;
             r.failing = false;
             void this.say();
@@ -300,6 +333,109 @@ export class Ais {
   private say = async () => {
     if (!this.closed) this.o.changed(await this.now());
   };
+
+  // --- the chats of their own apps
+
+  follows(): AppFollows {
+    const odd = (ai: AppAi) => {
+      const f = this.fileOf(ai);
+      return !!f && !!this.running.get(this.files.file(f))?.odd;
+    };
+    return Object.fromEntries(
+      AIS.filter((ai) => hasConsent(ai) && this.fileOf(ai)).map((ai) => [
+        ai,
+        agreedTo(ai, 'follow') ? (odd(ai) ? 'odd' : 'on') : 'off',
+      ]),
+    );
+  }
+
+  async follow(ai: AppAi, on: boolean): Promise<AppFollows> {
+    if (hasConsent(ai) && this.fileOf(ai) && on !== !!agreedTo(ai, 'follow')) {
+      const name = nameOf(ai);
+      const yes =
+        on &&
+        (await this.o.ask({
+          title: `Show your ${name} chats here?`,
+          text: `What you write in ${name} on this computer, in folders of connected repositories, appears in Agentycs with its answers. Your team can read it. Earlier chats and all other folders stay private.`,
+          yes: 'Show',
+        }));
+      if (hasConsent(ai) && (yes || !on)) {
+        recordAgreed(ai, 'follow', yes);
+        // Where such a chat goes on is asked anew.
+        forgetRight(ai, 'folder');
+      }
+    }
+    return this.follows();
+  }
+
+  /** What the page was given: it can ask for nothing else. */
+  private listed = new Map<AppAi, Map<string, EarlierChat>>();
+  async earlier(ai: AppAi): Promise<EarlierChat[]> {
+    const f = this.fileOf(ai);
+    if (!f || !hasConsent(ai) || !agreedTo(ai, 'follow')) return [];
+    const args = [this.o.worker, this.files.file(f), this.o.state, this.o.work, 'earlier'];
+    const said = await new Promise<string>((done, fail) => {
+      const p = execFile(
+        this.o.node,
+        args,
+        { cwd: this.o.state, timeout: 70_000, maxBuffer: 16 * 1024 * 1024 },
+        (e, out) =>
+          e ? fail(new Error(`${nameOf(ai)}: the chats could not be listed`)) : done(out),
+      );
+      p.once('error', () => {});
+    });
+    const line = said.split('\n').find((l) => l.startsWith(EARLIER));
+    const all = line ? (JSON.parse(line.slice(EARLIER.length)) as EarlierChat[]) : [];
+    this.listed.set(ai, new Map(all.map((c) => [c.id, c])));
+    return all;
+  }
+
+  async bringIn(ai: AppAi, ids: string[]): Promise<boolean> {
+    const f = this.fileOf(ai);
+    const picked = [...new Set(ids)].flatMap((id) => this.listed.get(ai)?.get(id) ?? []);
+    if (!f || !picked.length || !agreedTo(ai, 'follow')) return false;
+    const names = picked.slice(0, 5).map((c) => `“${c.title.slice(0, 60)}”`);
+    const more = picked.length > 5 ? ` and ${picked.length - 5} more` : '';
+    const yes = await this.o.ask({
+      title: picked.length === 1 ? 'Bring in this chat?' : `Bring in ${picked.length} chats?`,
+      text: `${names.join(', ')}${more}. Your team can read all that is in ${picked.length === 1 ? 'it' : 'them'}.`,
+      yes: 'Bring in',
+    });
+    if (yes && agreedTo(ai, 'follow')) {
+      bringIn(
+        ai,
+        f.agentId,
+        picked.map((c) => c.id),
+      );
+      this.listed.delete(ai);
+    }
+    return yes;
+  }
+
+  /** Only chats that were shown or answered on this computer: their folder is known from there. */
+  async openIn(ai: AppAi, session: string): Promise<'opened' | 'copied' | 'missing'> {
+    if (!/^[\w-]{8,100}$/.test(session)) return 'missing';
+    const at = folderOf(ai, session);
+    if (!at) return 'missing';
+    if (ai === 'codex') {
+      this.o.open(`codex://threads/${session}`);
+      return 'opened';
+    }
+    if (ai === 'claude')
+      return new Promise((done) =>
+        execFile(
+          findProgram('claude') ?? 'claude',
+          ['--desktop', '--resume', session],
+          { cwd: at, timeout: 20_000 },
+          (e) => done(e ? 'missing' : 'opened'),
+        ).once('error', () => {}),
+      );
+    const quoted = `'${at.replaceAll("'", `'\\''`)}'`;
+    this.o.copy(
+      `cd ${quoted} && ${ai === 'gemini' ? 'agy --conversation' : 'grok --resume'} ${session}`,
+    );
+    return 'copied';
+  }
 
   connect = (ai: AppAi, again: boolean) => this.connector.connect(ai, { again });
   code = (ai: AppAi, code: string) => this.connector.code(ai, code);

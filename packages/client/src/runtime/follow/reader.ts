@@ -20,6 +20,8 @@ export interface AppChat {
   stamp: string;
   /** For the person, who picks from earlier ones. */
   title?: string;
+  /** Begun by a program, ours or another one. */
+  program?: boolean;
   /** When something last changed. */
   at?: number;
 }
@@ -49,6 +51,10 @@ export interface AppReader {
   end(id: string): Promise<string | undefined>;
   /** Whether the app has it open. Null: nobody knows. */
   open(id: string): Promise<boolean | null>;
+  /** Where the list does not say it. */
+  titleOf?(id: string): Promise<string>;
+  /** Its files are there, and nothing in them is understood: a newer version writes them otherwise. */
+  odd?(): boolean;
   /** Says when something may have changed. Undefined: not possible now. */
   watch?(changed: () => void): (() => void) | undefined;
   close?(): void;

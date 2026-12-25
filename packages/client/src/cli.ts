@@ -668,7 +668,11 @@ async function askOwn(e: ConsentExecutor, what: OwnRight): Promise<boolean> {
       ? `${e} answers in your chats with your own settings, skills and connectors, and asks you in the\nchat before it changes or runs something. It is not locked in. Your team can read its answers.`
       : what === 'unasked'
         ? `In such a mode ${e} changes files and runs commands on this computer without asking you first.`
-        : `What this repository brings can run programs on this computer: ${what}`,
+        : what === 'follow'
+          ? `What you write in ${e}'s own app on this computer, in folders of connected repositories, shows in\nAgentycs, with its answers. Your team can read it. Earlier chats and other folders stay private.`
+          : what === 'folder'
+            ? `A chat that began in ${e}'s own app goes on in the folder where you work, and not in a copy.`
+            : `What this repository brings can run programs on this computer: ${what}`,
   );
   const { createInterface } = await import('node:readline/promises');
   const rl = createInterface({ input: process.stdin, output: process.stdout });

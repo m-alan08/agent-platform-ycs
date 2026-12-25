@@ -20,7 +20,7 @@ import { AgentProvider, ConnectedApp, ConnectionState } from './entities';
 import { ChatFile, FileId, MAX_CHAT_TEXT, MAX_FILES_PER_MESSAGE } from './files';
 import { Remembered } from './person';
 import { AgentQuestion, QuestionId } from './questions';
-import { ChatFrom } from './followed';
+import { ChatFrom, FollowedApp } from './followed';
 import { AgentMode, ModeId } from './mirror';
 import { AiModel, EffortLevel, ModelId } from './models';
 import { PushProblem } from './runtime';
@@ -240,6 +240,8 @@ export const ChatDetail = z.object({
   chat: ChatListItem,
   entries: z.array(ChatEntry),
   branch: ChatBranch.optional(),
+  /** (1.19.0) Only for its owner: the newest answer's session in the AI's own app. */
+  session: z.object({ app: FollowedApp, id: z.string() }).optional(),
 });
 export type ChatDetail = z.infer<typeof ChatDetail>;
 

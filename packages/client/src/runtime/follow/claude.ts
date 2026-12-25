@@ -21,6 +21,10 @@ const list = (v: unknown): Json[] =>
 const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 /** So many chats stay in memory between two looks. */
 const KEPT = 40;
+/** So many lines without one that is known are no accident. */
+const FEW = 20;
+/** A name stands at the beginning or at the end of a file. */
+const PEEK = 512 * 1024;
 
 /** What a person wrote, as they wrote it. Null: a row of the app's own, or a result. */
 function written(m: Json): { text: string; command: boolean } | null {
@@ -118,6 +122,10 @@ class ChatFile {
     }
   }
 
+  /** Lines, and those of them that somebody wrote or that answer one. */
+  lines = 0;
+  known = 0;
+
   async read(): Promise<void> {
     const { size } = await stat(this.file);
     if (size < this.at) throw new Error('the file became shorter');
@@ -125,6 +133,8 @@ class ChatFile {
       for await (const { line, end } of linesOf(this.file, this.at, size)) {
         const m = parseLine(line);
         this.at = end;
+        this.lines++;
+        if (m && str(m.uuid) && ['user', 'assistant', 'system'].includes(str(m.type))) this.known++;
         if (m && !m.isSidechain) await this.row(m, end);
       }
     await this.readHelpers();
@@ -289,7 +299,10 @@ class ChatFile {
 export class ClaudeChats implements AppReader {
   readonly app = 'claude' as const;
   private files = new Map<string, ChatFile>();
-  private known = new Map<string, { file: string; program?: boolean; folder?: string }>();
+  private known = new Map<
+    string,
+    { file: string; program?: boolean; folder?: string; at?: number; odd?: boolean }
+  >();
   constructor(
     private bin: () => string,
     private home = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'),
@@ -311,7 +324,8 @@ export class ClaudeChats implements AppReader {
         if (!s || s.mtimeMs < since) continue;
         const k = this.known.get(id);
         if (!k || k.file !== file) this.known.set(id, { file });
-        const { folder: at } = await this.about(id);
+        const { folder: at, program } = await this.about(id);
+        this.known.get(id)!.at = s.mtimeMs;
         // Nothing was written in it yet.
         if (at === undefined) continue;
         // Helpers write beside it.
@@ -319,6 +333,8 @@ export class ClaudeChats implements AppReader {
         out.push({
           id,
           folder: at,
+          at: s.mtimeMs,
+          ...(program ? { program } : {}),
           stamp: `${s.size}:${s.mtimeMs}:${h?.mtimeMs ?? ''}:${await this.helped(id)}`,
         });
       }
@@ -348,15 +364,45 @@ export class ClaudeChats implements AppReader {
    */
   private async about(id: string): Promise<{ folder?: string; program?: boolean }> {
     const k = this.known.get(id)!;
-    if (k.folder === undefined)
+    if (k.folder === undefined) {
+      let lines = 0;
       for await (const { line } of linesOf(k.file, 0)) {
         const m = parseLine(line);
+        lines++;
         if (!str(m?.cwd)) continue;
         k.folder = str(m!.cwd);
         k.program = str(m!.entrypoint).startsWith('sdk');
         break;
       }
+      k.odd = k.folder === undefined && lines >= FEW;
+    }
     return k;
+  }
+
+  /** The newest one says it: older versions wrote other things. */
+  odd(): boolean {
+    let newest: { at?: number; odd?: boolean } | undefined;
+    for (const k of this.known.values()) if ((k.at ?? 0) > (newest?.at ?? 0)) newest = k;
+    return !!newest?.odd;
+  }
+
+  /** The name that it was given, or the first words in it. */
+  async titleOf(id: string): Promise<string> {
+    const file = await this.fileOf(id);
+    if (!file) return '';
+    const { size } = await stat(file);
+    let title = '';
+    const named = async (from: number, to: number) => {
+      for await (const { line } of linesOf(file, from, to)) {
+        const m = parseLine(line);
+        const name = str(m?.customTitle) || str(m?.aiTitle);
+        if (name) title = name;
+        else if (!title && m?.type === 'user' && !m.isSidechain) title = written(m)?.text ?? '';
+      }
+    };
+    await named(0, Math.min(size, PEEK));
+    if (size > PEEK) await named(Math.max(PEEK, size - PEEK), size);
+    return title;
   }
 
   async read(id: string, from: string | undefined): Promise<AppTurn[]> {
@@ -370,6 +416,7 @@ export class ClaudeChats implements AppReader {
     for (const old of [...this.files.keys()].slice(0, -KEPT)) this.files.delete(old);
     try {
       await f.read();
+      if (!start && f.lines >= FEW) this.known.get(id)!.odd = !f.known;
     } catch (e) {
       this.files.delete(id);
       throw e;

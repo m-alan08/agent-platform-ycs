@@ -13,15 +13,27 @@ import {
   type Executor,
   type OwnQuestion,
   agreedTo,
+  earlierChats,
   forgetRight,
   hasConsent,
   makeRoom,
   runWorker,
   untilAgreed,
 } from '@ycs/client/runtime';
-import { ASKS, AT_WORK, IDLE, KEY_ENDED, UP, type AppAiFile, keepStateIn } from './places';
+import {
+  ASKS,
+  AT_WORK,
+  type AppAiFile,
+  EARLIER,
+  IDLE,
+  KEY_ENDED,
+  NOT_ODD,
+  ODD,
+  UP,
+  keepStateIn,
+} from './places';
 
-const [file, state, work] = process.argv.slice(2) as [string, string, string];
+const [file, state, work, only] = process.argv.slice(2) as [string, string, string, string?];
 keepStateIn(state);
 const mine = JSON.parse(readFileSync(file, 'utf8')) as AppAiFile;
 // Whoever starts it by hand has not asked its person.
@@ -48,7 +60,7 @@ executor.execute = seen(executor.execute.bind(executor));
 const { own } = executor;
 if (own) own.answer = seen(own.answer.bind(own));
 const asks = (q: OwnQuestion) => console.log(ASKS + JSON.stringify(q));
-if (own && agreedTo(mine.ai, 'setup') === undefined) asks({ right: 'setup' });
+if (!only && own && agreedTo(mine.ai, 'setup') === undefined) asks({ right: 'setup' });
 
 const ac = new AbortController();
 for (const sig of ['SIGINT', 'SIGTERM'] as const) process.once(sig, () => ac.abort());
@@ -58,29 +70,38 @@ process.stdin.on('end', () => ac.abort()).resume();
 setTimeout(() => console.log(UP), 10_000).unref();
 const client = new YcsClient({ baseUrl: mine.apiUrl, token: mine.token });
 const worktreeRoot = join(work, 'worktrees');
+const o: Parameters<typeof runWorker>[0] = {
+  client,
+  agentId: mine.agentId,
+  workerId: `${hostname()}:${process.pid}`,
+  executor,
+  workRoot: join(work, 'runs'),
+  worktreeRoot,
+  // Never in the person's own folders.
+  cloneRoot: join(work, 'repositories'),
+  own: {
+    agreed: (right) => agreedTo(mine.ai, right),
+    ask: (q, signal) => {
+      // They chose that mode again, so an earlier no is not the last word.
+      if (q.right === 'unasked') forgetRight(mine.ai, q.right);
+      asks(q);
+      return untilAgreed(mine.ai, q.right, signal);
+    },
+    odd: (yes) => console.log(yes ? ODD : NOT_ODD),
+  },
+  signal: ac.signal,
+  log: (l) => console.log(l),
+};
+if (only === 'earlier') {
+  const all = await earlierChats(o);
+  await new Promise<void>((r) =>
+    process.stdout.write(`${EARLIER}${JSON.stringify(all)}\n`, () => r()),
+  );
+  process.exit(0);
+}
 try {
   await makeRoom(client, worktreeRoot).catch(() => []);
-  const stats = await runWorker({
-    client,
-    agentId: mine.agentId,
-    workerId: `${hostname()}:${process.pid}`,
-    executor,
-    workRoot: join(work, 'runs'),
-    worktreeRoot,
-    // Never in the person's own folders.
-    cloneRoot: join(work, 'repositories'),
-    own: {
-      agreed: (right) => agreedTo(mine.ai, right),
-      ask: (q, signal) => {
-        // They chose that mode again, so an earlier no is not the last word.
-        if (q.right === 'unasked') forgetRight(mine.ai, q.right);
-        asks(q);
-        return untilAgreed(mine.ai, q.right, signal);
-      },
-    },
-    signal: ac.signal,
-    log: (l) => console.log(l),
-  });
+  const stats = await runWorker(o);
   process.exit(stats.revoked ? KEY_ENDED : 0);
 } catch (e) {
   console.log(`stopped: ${(e as Error).message}`);

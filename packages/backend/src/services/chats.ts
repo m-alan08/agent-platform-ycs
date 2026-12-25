@@ -22,6 +22,7 @@ import {
   type ChatThinking,
   type Handoff,
   type Message,
+  FollowedApp,
   type OwnTurn,
   type Run,
   type RunFiles,
@@ -690,11 +691,24 @@ export function getChat(ctx: Ctx, id: string, at?: string): ChatDetail {
   for (const e of entries)
     if (e.type === 'answer' && remembered.has(e.id)) e.remembered = remembered.get(e.id)!;
   const branch = branchOfVersion(ctx, version.runs);
+  const session = sessionFor(c, version.runs);
   return {
     chat: listItem(ctx, c, version.runs.at(-1)),
     entries,
     ...(branch ? { branch } : {}),
+    ...(session ? { session } : {}),
   };
+}
+
+/** What its owner opens in the AI's own app. */
+function sessionFor(c: Chat, runs: Run[]): ChatDetail['session'] {
+  const p = currentPrincipal();
+  if (p && (p.kind === 'agent' || p.developerId !== c.ownerId)) return undefined;
+  const last = runs.findLast((r) => r.result);
+  const app = /^(\w+)-(own|app)$/.exec(last?.result?.provider ?? '')?.[1];
+  const id = last?.checkpoint?.own && last.checkpoint.providerSessionId;
+  const known = FollowedApp.safeParse(app);
+  return id && known.success ? { app: known.data, id } : undefined;
 }
 
 export const runsOfVersion = (ctx: Ctx, c: Chat, at?: string): Run[] => versionOf(ctx, c, at).runs;

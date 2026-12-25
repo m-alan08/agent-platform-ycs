@@ -14,7 +14,13 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
-import { type Followable, MAX_ANSWER, type RunOutput, redactSecrets } from '@ycs/protocol';
+import {
+  type EarlierChat,
+  type Followable,
+  MAX_ANSWER,
+  type RunOutput,
+  redactSecrets,
+} from '@ycs/protocol';
 import { type YcsClient, YcsApiError } from '../../index';
 import { consentFile } from '../consent';
 import { PartBook } from '../own/book';
@@ -46,6 +52,8 @@ interface Kept {
   place?: { project: string; repository: string | null };
   /** Where its person works in it. */
   folder?: string;
+  /** Where its program finds it: there, or in a folder of ours. */
+  at?: string;
   /** Nobody wrote in it in its app after our last answer. */
   mine?: boolean;
 }
@@ -67,6 +75,20 @@ const load = <T>(file: string): T | undefined => {
 };
 const fileOf = (app: string, id: string) =>
   join(followFolder(app), `${createHash('sha256').update(id).digest('hex').slice(0, 32)}.json`);
+
+const askedFile = (app: string, agentId: string) =>
+  join(followFolder(app), `asked-${agentId}.json`);
+/** The person picked these from the earlier ones: all that is in them is shown. */
+export function bringIn(app: string, agentId: string, ids: string[]): void {
+  const file = askedFile(app, agentId);
+  save(file, [...new Set([...(load<string[]>(file) ?? []), ...ids])]);
+}
+/** Where the app's own program finds a chat that is here. Undefined: it is not on this computer. */
+export function folderOf(app: string, session: string): string | undefined {
+  const k = load<Kept>(fileOf(app, session));
+  const at = k?.at ?? k?.folder;
+  return at && existsSync(at) ? at : undefined;
+}
 
 /** `git@github.com:a/b.git`, `https://x@github.com/a/b` and `ssh://git@github.com/a/b` are one. */
 export function addressOf(url: string): string {
@@ -104,6 +126,8 @@ export interface FollowOptions {
   agreed: () => boolean;
   signal: AbortSignal;
   log: (line: string) => void;
+  /** Whether nothing of what the app keeps is understood. */
+  odd?: (yes: boolean) => void;
   lookMs?: number;
   restMs?: number;
   quietMs?: number;
@@ -119,6 +143,7 @@ export class Follower {
   private ours = new Map<string, number>();
   private wake = () => {};
   private poked = false;
+  private wasOdd = false;
 
   constructor(private o: FollowOptions) {}
 
@@ -184,6 +209,8 @@ export class Follower {
           try {
             looked = Date.now();
             await this.look(since);
+            const odd = !!reader.odd?.();
+            if (odd !== this.wasOdd) this.o.odd?.((this.wasOdd = odd));
             wait = 0;
           } catch (e) {
             if (signal.aborted) break;
@@ -248,7 +275,7 @@ export class Follower {
         const from = await this.o.reader.end(id).catch(() => undefined);
         this.keep(id, {
           ...(from ? { from } : {}),
-          ...{ place, mine: true },
+          ...{ place, at: folder, mine: true },
           ...(this.isWorkFolder(folder) ? {} : { folder }),
         });
         this.stamps.delete(id);
@@ -331,9 +358,32 @@ export class Follower {
     }
   }
 
+  /** Those that are not here, for the person to pick from. Only of connected repositories. */
+  async earlier(atMost = 200): Promise<EarlierChat[]> {
+    const out: EarlierChat[] = [];
+    const all = await this.o.reader.list(0);
+    for (const c of all.sort((a, b) => (b.at ?? 0) - (a.at ?? 0))) {
+      if (out.length >= atMost || this.o.signal.aborted) break;
+      if (!c.folder || c.program || this.isWorkFolder(c.folder) || this.kept(c.id)) continue;
+      const place = await this.placeOf(c.folder);
+      if (!place) continue;
+      out.push({
+        id: c.id,
+        title:
+          redactSecrets(c.title || ((await this.o.reader.titleOf?.(c.id)) ?? ''))
+            .text.replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 120) || 'Chat',
+        ...(c.at ? { at: new Date(c.at).toISOString() } : {}),
+        repository: place.repository,
+      });
+    }
+    return out;
+  }
+
   /** Earlier chats that the person picked. */
   private asked = () => {
-    const file = join(followFolder(this.app), 'asked.json');
+    const file = askedFile(this.app, this.o.agentId);
     const ids = new Set(load<string[]>(file) ?? []);
     if (ids.size) {
       for (const id of ids) {
@@ -368,7 +418,8 @@ export class Follower {
         if (!this.claim(id)) return true;
         kept = this.kept(id);
       }
-      if (kept?.folder !== t.folder || kept.mine) this.keep(id, { folder: t.folder, mine: false });
+      if (kept?.folder !== t.folder || kept.mine)
+        this.keep(id, { folder: t.folder, at: t.folder, mine: false });
       let a = this.open.get(key);
       if (a?.lost) {
         a.book.close();

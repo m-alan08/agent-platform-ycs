@@ -21,6 +21,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -300,6 +301,123 @@ try {
     'E28: in a copy of its own',
   );
 
+  // --- the chats of Claude's own app (master-plans/2026-12-25-mirror-every-ai.md, phase 4)
+  const lines = (cwd: string, id: string) => {
+    const at = join(home, '.claude/projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'));
+    mkdirSync(at, { recursive: true });
+    let parent: string | null = null;
+    return (type: 'user' | 'assistant', text: string, stop: string | null = 'end_turn') => {
+      const uuid = randomUUID();
+      const content = type === 'user' ? text : [{ type: 'text', text }];
+      const row = {
+        ...{ parentUuid: parent, isSidechain: false, type, uuid, sessionId: id, cwd },
+        ...{ entrypoint: 'claude-desktop', timestamp: new Date().toISOString() },
+        message: {
+          id: `m-${uuid}`,
+          role: type,
+          content,
+          ...(type === 'user' ? {} : { stop_reason: stop }),
+        },
+      };
+      parent = uuid;
+      appendFileSync(join(at, `${id}.jsonl`), `${JSON.stringify(row)}\n`);
+    };
+  };
+  const checkout = (name: string, remote: string) => {
+    const at = join(home, name);
+    mkdirSync(at);
+    for (const args of [
+      ['init', '-q'],
+      ['remote', 'add', 'origin', remote],
+      [
+        '-c',
+        'user.name=T',
+        '-c',
+        'user.email=t@example.test',
+        'commit',
+        '-q',
+        '--allow-empty',
+        '-m',
+        'x',
+      ],
+    ])
+      execFileSync('git', args, { cwd: at });
+    return at;
+  };
+  const mine = checkout('lab', 'git@github.com:acme/lab.git');
+  const diary = checkout('diary', 'git@github.com:fay/diary.git');
+  const early = lines(mine, randomUUID());
+  early('user', 'An early question');
+  early('assistant', 'An early answer.');
+  await page.goto(`${origin}/connect`);
+  await button('Connected Claude').click();
+  const box2 = page.getByRole('checkbox', { name: 'Show my Claude chats here' });
+  check(
+    !(await box2.isChecked()),
+    'E17: chats of its own app are not shown before somebody says so',
+  );
+  const asks = async (q: string) => (await told()).asked.filter((x) => x === q).length;
+  await answerWith(1);
+  await box2.click();
+  await until('the question', async () => (await asks('Show your Claude chats here?')) === 1);
+  await until('the switch', async () => !(await box2.isDisabled()));
+  check(!(await box2.isChecked()), 'F9: a no to the app leaves it off, whatever the page wants');
+  await box2.click();
+  await until('the switch', () => box2.isChecked());
+  await shot('app-follow');
+  await button('Bring in earlier chats').click();
+  await page.getByRole('checkbox', { name: /An early question/ }).check();
+  await shot('app-earlier');
+  await button('Bring in').click();
+  const recent = (name: string) => page.getByRole('link', { name: new RegExp(name) }).first();
+  await recent('An early question').waitFor();
+  check(
+    (await asks('Bring in this chat?')) === 1,
+    'E17: earlier ones come in when they are picked',
+  );
+  const secret = lines(diary, randomUUID());
+  secret('user', 'MARKER-PRIVATE');
+  secret('assistant', 'MARKER-PRIVATE too');
+  const session = randomUUID();
+  const there = lines(mine, session);
+  there('user', 'Asked in the app');
+  there('assistant', 'I look at it.', null);
+  await recent('Asked in the app').click();
+  await page.getByText('I look at it.').waitFor();
+  await page.getByText('In Claude', { exact: true }).waitFor();
+  check(
+    (await button('Stop').count()) === 0,
+    'F11: it says where it runs, and cannot be stopped here',
+  );
+  await shot('app-elsewhere');
+  there('assistant', 'Looked in the app.');
+  await page.getByText('Looked in the app.').waitFor();
+  check(true, 'F10: it grows while it is answered there');
+  const reply = page.getByRole('textbox', { name: 'Reply' });
+  await until('its end', async () => (await page.getByText(/is working/).count()) === 0);
+  await reply.fill('Go on here');
+  await reply.press('Enter');
+  await page.getByText('Answered by').waitFor({ timeout: 40_000 });
+  check(
+    (await asks('Go on in your own folder?')) === 1,
+    'E28: working in their folder is asked once',
+  );
+  await page.getByRole('button', { name: /^Asked in the app/ }).click();
+  await shot('app-open-in');
+  await page.getByRole('menuitem', { name: 'Open in Claude' }).click();
+  const at = join(home, 'opened');
+  await until('its app', () => existsSync(at));
+  check(
+    readFileSync(at, 'utf8') === JSON.stringify([session, mine]),
+    'F12, F13: it went on in the same session and folder, and opens there',
+  );
+  check(
+    (await page.getByText('MARKER-PRIVATE').count()) === 0,
+    'F10: a private folder stays private',
+  );
+  await recent('Say hello').click();
+  await page.getByText('Answered by').waitFor();
+
   // --- E20, E36: what a page can do
   await page.evaluate(() => void window.open('https://example.com/x'));
   await until('the link', async () => (await told()).opened.at(-1) === 'https://example.com/x');
@@ -322,7 +440,7 @@ try {
   });
   check(
     bridge.names ===
-      'ais,cancel,code,connect,disconnect,onChange,signIn,signInCode,signOut,startsAtLogin,version' &&
+      'ais,bringIn,cancel,code,connect,disconnect,earlier,follow,follows,onChange,openIn,signIn,signInCode,signOut,startsAtLogin,version' &&
       bridge.node === 'undefined' &&
       bridge.odd === 'undefined',
     'E36: the page gets these calls and nothing else',
@@ -365,6 +483,11 @@ try {
   const all = [...files(join(dir, 'app')), join(dir, 'e2e.sqlite')]
     .map((f) => readFileSync(f, 'latin1'))
     .join('\n');
+  check(
+    !readFileSync(join(dir, 'e2e.sqlite'), 'latin1').includes('MARKER-PRIVATE') &&
+      !all.includes('MARKER-PRIVATE'),
+    'F10: nothing of it is with the server or the app',
+  );
   check(!all.includes('good-code') && !all.includes('LOGIN-OF'), 'N1: no code or login is kept');
 
   // --- quit, and open again

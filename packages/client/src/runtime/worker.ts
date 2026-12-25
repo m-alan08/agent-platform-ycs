@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
+  EarlierChat,
   AgentSetup,
   PushJob,
   Run,
@@ -21,6 +22,7 @@ import { redactDeep, requiresFix, usageStateOf } from '@ycs/protocol';
 import { type ChatFolder, bringFolder, keepFolder } from './chat-folder';
 import { type ChatFiles, fetchChatFiles, withFileIds } from './chat-files';
 import { Follower } from './follow/follow';
+import type { AppReader } from './follow/reader';
 import { sendMadeFiles } from './made-files';
 import { type OwnQuestion, type OwnRight } from './own/agreed';
 import { ownAnswer } from './own/answer';
@@ -97,6 +99,8 @@ export interface WorkerOptions {
     agreed: (right: OwnRight) => boolean | undefined;
     /** Asks them now. Resolves false when nobody can be asked. */
     ask: (q: OwnQuestion, signal: AbortSignal) => Promise<boolean>;
+    /** Whether a newer version of its own app keeps its chats in a way that is not understood. */
+    odd?: (yes: boolean) => void;
   };
   signal?: AbortSignal;
   log?: (line: string) => void;
@@ -175,6 +179,40 @@ const AGAIN_MS = 20_000;
 const AGAIN_MAX_MS = 5 * 60_000;
 /** Answers of the AI's own program that may be under way: most of them wait for their person. */
 const OWN_AT_ONCE = 6;
+type FollowsFor = Pick<
+  WorkerOptions,
+  'client' | 'agentId' | 'workerId' | 'own' | 'workRoot' | 'worktreeRoot' | 'cloneRoot'
+>;
+const followerOf = (
+  o: FollowsFor,
+  reader: AppReader,
+  signal: AbortSignal,
+  log: (line: string) => void,
+) =>
+  new Follower({
+    ...{ client: o.client, agentId: o.agentId, workerId: o.workerId, reader, signal, log },
+    agreed: () => o.own?.agreed('follow') === true,
+    ours: [
+      o.workRoot ?? join(tmpdir(), 'ycs-runs'),
+      o.worktreeRoot ?? defaultWorktreeRoot(),
+      ...(o.cloneRoot ? [o.cloneRoot] : []),
+    ],
+    ...(o.own?.odd ? { odd: o.own.odd } : {}),
+  });
+
+/** (1.19.0) The chats of its own app from before its person switched them on. */
+export async function earlierChats(
+  o: FollowsFor & Pick<WorkerOptions, 'executor'>,
+): Promise<EarlierChat[]> {
+  const reader = o.own?.agreed('follow') ? o.executor.chats?.() : undefined;
+  if (!reader) return [];
+  try {
+    return await followerOf(o, reader, AbortSignal.timeout(60_000), () => {}).earlier();
+  } finally {
+    reader.close?.();
+  }
+}
+
 /** The provider could not be reached when it was asked whether it makes pictures. */
 const DRAWS_AGAIN_MS = 10 * 60_000;
 
@@ -310,20 +348,7 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
   const chats = o.own && !o.exitWhenIdle ? o.executor.chats?.() : undefined;
   const follower =
     chats &&
-    new Follower({
-      client: o.client,
-      agentId: o.agentId,
-      workerId: o.workerId,
-      reader: chats,
-      agreed: () => o.own!.agreed('follow') === true,
-      ours: [
-        o.workRoot ?? join(tmpdir(), 'ycs-runs'),
-        o.worktreeRoot ?? defaultWorktreeRoot(),
-        ...(o.cloneRoot ? [o.cloneRoot] : []),
-      ],
-      signal: AbortSignal.any([over.signal, ...(o.signal ? [o.signal] : [])]),
-      log,
-    });
+    followerOf(o, chats, AbortSignal.any([over.signal, ...(o.signal ? [o.signal] : [])]), log);
   const following = follower
     ?.run()
     .catch((e: unknown) => log(`its own chats are not shown (${(e as Error).message})`));

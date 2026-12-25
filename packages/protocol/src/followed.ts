@@ -50,6 +50,14 @@ export interface Followable {
   address?: string;
 }
 
+/** One in the AI's own app that is not here, for its person to pick. It never goes to a server. */
+export interface EarlierChat {
+  id: string;
+  title: string;
+  at?: string;
+  repository: string;
+}
+
 /** On a run: it was not asked for here. */
 export const Followed = z.object({ app: FollowedApp, session: z.string(), turn: Turn });
 export type Followed = z.infer<typeof Followed>;

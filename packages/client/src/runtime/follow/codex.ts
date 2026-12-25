@@ -152,6 +152,7 @@ export class CodexChats implements AppReader {
           stamp: s ? `${s.size}:${s.mtimeMs}` : String(t.updatedAt),
           title: (str(t.name) || str(t.preview)).slice(0, 200),
           at,
+          ...(str(t.originator) === US ? { program: true } : {}),
         });
       }
       cursor = str(r.nextCursor) || undefined;

@@ -11,6 +11,11 @@ export const CALLS = [
   'signInCode',
   'signOut',
   'startsAtLogin',
+  'follows',
+  'follow',
+  'earlier',
+  'bringIn',
+  'openIn',
 ] as const satisfies ReadonlyArray<keyof AppBridge>;
 export type Call = (typeof CALLS)[number];
 

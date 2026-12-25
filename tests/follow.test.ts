@@ -33,6 +33,7 @@ import {
   runWorker,
   setRepoAllowlistFile,
   addressOf,
+  bringIn,
   setConsentFile,
   turnsOfCodex,
 } from '../packages/client/src/runtime';
@@ -374,6 +375,45 @@ describe('the chats of Claude’s own app', () => {
     s.say('Answered there.');
     const chat = await x.until(async () => (await x.chats())[0]);
     expect(chat.title).toBe('Asked there');
+  });
+
+  it('from before come in when their person picks them, with all that is in them', async () => {
+    const x = await setup();
+    const old = session(x.home, x.web);
+    old.user('Long ago');
+    old.say('Yes.');
+    old.row('ai-title', { aiTitle: 'A good name' });
+    const secret = session(x.home, x.diary);
+    secret.user('Secret');
+    const script = session(x.home, x.web, 'sdk-cli');
+    script.user('A script');
+    await wait(20);
+    const { f } = x.follow();
+    await wait(300);
+    expect(await x.chats()).toEqual([]);
+    expect(await f.earlier()).toMatchObject([
+      { id: old.id, title: 'A good name', repository: 'web' },
+    ]);
+    bringIn('claude', x.agent.id, [old.id]);
+    const chat = await x.until(async () => (await x.chats())[0]);
+    await over(x, chat.id);
+    expect(await texts(x, chat.id)).toEqual(['> Long ago', 'Yes.']);
+    expect(await f.earlier()).toEqual([]);
+  });
+
+  it('say when nothing in the newest file is known', async () => {
+    const x = await setup();
+    const chats = new ClaudeChats(() => 'none', x.home);
+    const s = session(x.home, x.web);
+    s.user('Hi');
+    s.say('Yes.');
+    await chats.list(0);
+    expect(chats.odd()).toBe(false);
+    await wait(10);
+    const file = join(s.folder, `${randomUUID()}.jsonl`);
+    writeFileSync(file, '{"kind":"x"}\n'.repeat(30));
+    await chats.list(0);
+    expect(chats.odd()).toBe(true);
   });
 
   it('knows one repository by all its addresses', () => {

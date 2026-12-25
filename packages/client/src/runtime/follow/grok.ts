@@ -41,6 +41,8 @@ class Log {
   turns: Turn[] = [];
   private byIndex: Array<string | undefined> = [];
   private indexed: boolean;
+  lines = 0;
+  understood = false;
 
   constructor(
     readonly file: string,
@@ -65,6 +67,8 @@ class Log {
     for await (const { line, end } of linesOf(this.file, this.at, size)) {
       this.at = end;
       const m = parseLine(line);
+      this.lines++;
+      if (str(obj(obj(m?.params).update).sessionUpdate)) this.understood = true;
       if (m) this.row(m, end);
     }
   }
@@ -159,11 +163,14 @@ export class GrokChats implements AppReader {
   readonly app = 'grok' as const;
   private known = new Map<string, { dir: string; folder: string; title: string; child: boolean }>();
   private logs = new Map<string, Log>();
+  private strange = false;
   constructor(private home = process.env.GROK_HOME || join(homedir(), '.grok')) {}
 
   private get sessions() {
     return join(this.home, 'sessions');
   }
+
+  odd = () => this.strange;
 
   async list(since: number): Promise<AppChat[]> {
     const out: AppChat[] = [];
@@ -210,6 +217,7 @@ export class GrokChats implements AppReader {
     this.logs.set(id, log);
     for (const old of [...this.logs.keys()].slice(0, -40)) this.logs.delete(old);
     await log.read();
+    if (!start && log.lines >= 20) this.strange = !log.understood;
     log.turns = log.turns.filter(
       (t, i) => i === log.turns.length - 1 || !t.next || Number(t.next) > start,
     );
