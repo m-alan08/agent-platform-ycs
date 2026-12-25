@@ -35,7 +35,10 @@ const pidOf = (name) => {
     const pid = Number(readFileSync(join(running, name), 'utf8'));
     process.kill(pid, 0);
     // Not one that has ended and waits to be collected.
-    return /^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, 'utf8')) ? 0 : pid;
+    const state = existsSync('/proc/self/status')
+      ? /^State:\s+(\w)/m.exec(readFileSync(`/proc/${pid}/status`, 'utf8'))?.[1]
+      : spawnSync('ps', ['-o', 'state=', '-p', String(pid)], { encoding: 'utf8' }).stdout;
+    return !state || state.startsWith('Z') ? 0 : pid;
   } catch {
     return 0;
   }
