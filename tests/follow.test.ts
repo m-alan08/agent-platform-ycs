@@ -10,6 +10,7 @@ import {
   mkdtempSync,
   realpathSync,
   rmSync,
+  statSync,
   truncateSync,
   writeFileSync,
 } from 'node:fs';
@@ -704,16 +705,19 @@ createInterface({ input: process.stdin }).on('line', (l) => {
     mkdirSync(join(data, 'conversations'), { recursive: true });
     const fake = join(x.dir, 'agy.mjs');
     writeFileSync(fake, `#!/usr/bin/env node\n${FAKE}`, { mode: 0o755 });
-    const chatIn = (cwd: string) => {
+    const chatIn = (cwd: string, named = true) => {
       const id = randomUUID();
       const db = new DatabaseSync(join(data, 'conversations', `${id}.db`));
       db.exec(
         'PRAGMA journal_mode = WAL; CREATE TABLE steps (doc TEXT); CREATE TABLE s (id, cwd, title)',
       );
-      db.prepare('INSERT INTO s VALUES (?, ?, ?)').run(id, cwd, 'T');
+      const name = () => db.prepare('INSERT INTO s VALUES (?, ?, ?)').run(id, cwd, 'T');
+      if (named) name();
       ends.push(() => db.close());
       return {
         db,
+        name,
+        file: join(data, 'conversations', `${id}.db`),
         add: (...all: object[]) => {
           for (const u of all) db.prepare('INSERT INTO steps VALUES (?)').run(JSON.stringify(u));
         },
@@ -744,6 +748,17 @@ createInterface({ input: process.stdin }).on('line', (l) => {
     expect(await texts(x, other.id)).toEqual(['> After', 'Late.']);
     expect(await x.chats()).toHaveLength(2);
     expect(x.lines).toEqual([]);
+    // It names one only once there is something in it, and its files need not grow for that.
+    const late = chatIn(x.web, false);
+    late.add(chunk('user_message_chunk', 'Late one'), chunk('agent_message_chunk', 'Done.'));
+    late.db.exec('PRAGMA journal_mode = DELETE');
+    await x.until(async () => x.lines.length > 0);
+    expect(x.lines).toEqual(['its own app tells nothing about 1 of its chats']);
+    await wait(400);
+    const { size } = statSync(late.file);
+    late.name();
+    expect(statSync(late.file).size).toBe(size);
+    await x.until(async () => (await x.chats()).length === 3);
   });
 
   it.runIf(process.env.TEST_AGY_BIN)(

@@ -31,10 +31,12 @@ interface Memory {
   turns: string[];
 }
 
+const stampOf = (s: { size: number; at: number }) => `${s.size}:${s.at}`;
+
 export class GeminiChats implements AppReader {
   readonly app = 'gemini' as const;
   private chats = new Map<string, Known>();
-  private asides = new Map<string, number>();
+  private asides = new Map<string, string>();
   private nameless = 0;
   unnamed = () => this.nameless;
   private memory = new Map<string, Memory>();
@@ -155,14 +157,15 @@ export class GeminiChats implements AppReader {
       const s = await this.state(id);
       if (s && s.at >= since) found.push({ id, s });
     }
-    // Some it does not name, such as one without a message: those are asked for when they have grown.
+    // Some it does not name, such as one without a message: those are asked for when they have
+    // changed. What it writes may fit into the files as they are, so their size does not tell.
     const unknown = found.filter(
-      (f) => !this.chats.has(f.id) && this.asides.get(f.id) !== f.s.size,
+      (f) => !this.chats.has(f.id) && this.asides.get(f.id) !== stampOf(f.s),
     );
     for (let n = 0; n < unknown.length; n += AT_ONCE) {
       const some = unknown.slice(n, n + AT_ONCE);
       await this.names(some.map((f) => f.id));
-      for (const f of some) this.asides.set(f.id, f.s.size);
+      for (const f of some) this.asides.set(f.id, stampOf(f.s));
     }
     this.nameless = found.filter((f) => !this.chats.has(f.id)).length;
     let wait = Infinity;
@@ -176,7 +179,7 @@ export class GeminiChats implements AppReader {
         folder: k.folder,
         title: k.title,
         at: s.at,
-        stamp: `${s.size}:${s.at}:${left <= 0}`,
+        stamp: `${stampOf(s)}:${left <= 0}`,
       });
     }
     clearTimeout(this.soon);
