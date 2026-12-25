@@ -4,6 +4,7 @@
  */
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 import {
   appendFileSync,
   mkdirSync,
@@ -680,7 +681,7 @@ createInterface({ input: process.stdin }).on('line', (l) => {
   const { id, method, params } = JSON.parse(l);
   if (method === 'session/list') {
     const sessions = readdirSync(join(dir, 'conversations')).filter((f) => f.endsWith('.db')).map((f) =>
-      new DatabaseSync(join(dir, 'conversations', f)).prepare('SELECT id AS sessionId, cwd, title FROM s').get());
+      new DatabaseSync(join(dir, 'conversations', f)).prepare('SELECT id AS sessionId, cwd, title FROM s').get()).filter(Boolean);
     return say({ id, result: { sessions } });
   }
   if (method === 'session/load') {
@@ -759,6 +760,25 @@ createInterface({ input: process.stdin }).on('line', (l) => {
     late.name();
     expect(statSync(late.file).size).toBe(size);
     await x.until(async () => (await x.chats()).length === 3);
+    // One that began in a terminal is not in its list. Its file says where it works.
+    const terminal = (cwd: string, helper = false) => {
+      const t = chatIn(cwd, false);
+      const at = Buffer.from(pathToFileURL(cwd).href);
+      t.db.exec(
+        'CREATE TABLE parent_references (data); CREATE TABLE trajectory_metadata_blob (data)',
+      );
+      if (helper) t.db.exec('INSERT INTO parent_references VALUES (1)');
+      t.db
+        .prepare('INSERT INTO trajectory_metadata_blob VALUES (?)')
+        .run(Buffer.concat([Buffer.from([0x0a, 2, 0x18, 1, 0x3a, at.length]), at]));
+      t.add(chunk('user_message_chunk', `In ${cwd}`), chunk('agent_message_chunk', 'Yes.'));
+    };
+    terminal(x.diary);
+    terminal(x.web, true);
+    terminal(x.web);
+    await x.until(async () => (await x.chats()).length === 4);
+    await wait(1_000);
+    expect(await x.chats()).toHaveLength(4);
   });
 
   it.runIf(process.env.TEST_AGY_BIN)(
