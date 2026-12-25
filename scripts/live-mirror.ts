@@ -249,6 +249,12 @@ async function mirror(ai: keyof typeof KINDS): Promise<void> {
   } catch (e) {
     ok(false, (e as Error).message);
     for (const l of lines.slice(-8)) say(l);
+    for (const c of await client.listChats()) {
+      if (c.status.agentId !== agent.id) continue;
+      say(`${short(c.title)} is ${c.status.state} ${c.status.asks ? 'and asks' : ''}`);
+      for (const [, r] of Object.entries((await client.chatParts(c.id)).runs).slice(-1))
+        for (const x of r.parts.slice(-6)) say(`  ${line(x)}`);
+    }
   }
 }
 for (const ai of ais) {
