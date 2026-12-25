@@ -129,6 +129,7 @@ function ai(
     bin,
     home: join(root, 'home'),
     unlocked: true,
+    outside: async (a) => !a.includes('inside'),
     env: { STAND_IN_LOG: join(root, 'log'), ...env },
     ...more,
   });
@@ -196,6 +197,16 @@ describe('an answer over the Agent Client Protocol', () => {
     ]);
   });
 
+  it('opens no page of this computer’s network, whatever its name', async () => {
+    const open = (url: string) =>
+      ai().say([
+        ['tool', { kind: 'fetch', rawInput: { url } }, {}],
+        ['text', 'opened'],
+      ]);
+    expect((await open('https://a.example/')).output.reply).toBe('opened');
+    expect((await open('https://inside.example/')).output.reply).toBe('went on');
+  });
+
   it('goes on without what was refused (E17)', async () => {
     const r = await ai().say([
       ['tool', { kind: 'execute', rawInput: { command: 'curl x' } }, {}],
@@ -218,7 +229,24 @@ describe('an answer over the Agent Client Protocol', () => {
       ['error', { code: -32603, message: 'Internal error', data: { http_status } }] as Step;
     expect(await kind([['text', 'half'], http(402)])).toBe('usage_limit');
     expect(await kind([http(401)])).toBe('auth');
-    expect(await kind([['text', '\n⚠ agent executor error: 401 Unauthorized']])).toBe('auth');
+    // An answer that ends with doing something is what was said before.
+    expect(
+      (
+        await say([
+          ['text', 'Done.'],
+          ['tool', write('a.txt'), {}],
+        ])
+      ).output.reply,
+    ).toBe('Done.');
+    const google = (t: string) =>
+      ai({}, {}, 'gemini')
+        .say([['text', t]])
+        .then(
+          (r) => r.output.reply,
+          (e: { kind: string }) => e.kind,
+        );
+    expect(await google('\n⚠ agent executor error: 401 Unauthorized')).toBe('auth');
+    expect(await google('⚠️ Mind the rate limit.')).toBe('⚠️ Mind the rate limit.');
     expect(await kind([['exit', 'boom']])).toBe('error');
     expect(await kind([['text', '']])).toBe('bad_output');
     // Over 64 MB without an end.

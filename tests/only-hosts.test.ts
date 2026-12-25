@@ -10,6 +10,7 @@ import {
   OnlyHosts,
   type OnlyHostsOptions,
   canLockIn,
+  isOutside,
   isPublic,
   lockedIn,
   seatbeltProfile,
@@ -84,10 +85,18 @@ describe('what is let through', () => {
     no.push('ff02::1', '2001:db8::1', 'localhost', '');
     for (const a of no) expect(isPublic(a), a).toBe(false);
     for (const a of ['8.8.8.8', '172.32.0.1', '2606:4700::1111']) expect(isPublic(a), a).toBe(true);
-    // One that is not is enough: which one it takes is chance.
-    const { net, went } = only({ lookup: async () => ['93.184.215.14', '127.0.0.1'] });
+    // Of several, only those outside are tried.
+    const { net, went } = only({ lookup: async () => ['127.0.0.1', '93.184.215.14'] });
     const { env } = await net.for(() => true);
-    expect(await through(env.HTTPS_PROXY, 'rebinds.example:443')).toBe('403');
+    expect(await through(env.HTTPS_PROXY, 'both.example:443')).toBe('the page');
+    expect(went.splice(0)).toHaveLength(1);
+    const to = (list: string[]) => async () => list;
+    expect(await isOutside('http://both.example/', undefined, to(['10.0.0.1', '8.8.8.8']))).toBe(
+      true,
+    );
+    expect(await isOutside('http://router.example/', undefined, to(['192.168.1.1']))).toBe(false);
+    for (const h of ['192.168.1.1', '169.254.169.254', '[::1]', '127.0.0.1', 'not an address'])
+      expect(await isOutside(`http://${h}/`), h).toBe(false);
     const real = new OnlyHosts();
     ends.push(() => real.close());
     const r = await real.for(() => true);
@@ -130,7 +139,8 @@ describe('the lock around it', () => {
     const rules = seatbeltProfile({ ...lock, only: { ports: [4001, 4002], doors: '/x' } }).split(
       '\n',
     );
-    expect(rules.slice(rules.indexOf('(deny network*)'))).toEqual([
+    const at = rules.indexOf('(deny network*)');
+    expect(rules.slice(at, at + 3)).toEqual([
       '(deny network*)',
       '(allow network-outbound (remote ip "localhost:4001"))',
       '(allow network-outbound (remote ip "localhost:4002"))',

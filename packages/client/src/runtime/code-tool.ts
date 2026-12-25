@@ -105,6 +105,8 @@ interface Caller {
   key: Buffer;
   /** Of the answer that runs now. Without one nothing is run. */
   now?: { signal: AbortSignal; onRun: (command: string) => void };
+  over: AbortController;
+  running: Set<Promise<unknown>>;
 }
 type Json = Record<string, unknown>;
 const obj = (v: unknown): Json => (v && typeof v === 'object' ? (v as Json) : {});
@@ -124,7 +126,10 @@ export class CodeTool {
     });
     const { port } = (await this.server).address() as AddressInfo;
     const key = randomBytes(32).toString('hex');
-    const caller: Caller = { place, key: Buffer.from(`Bearer ${key}`) };
+    const caller: Caller = {
+      ...{ place, key: Buffer.from(`Bearer ${key}`) },
+      ...{ over: new AbortController(), running: new Set() },
+    };
     this.callers.add(caller);
     return {
       port,
@@ -134,11 +139,20 @@ export class CodeTool {
         url: `http://127.0.0.1:${port}/mcp`,
         headers: [{ name: 'Authorization', value: `Bearer ${key}` }],
       },
-      during: (now: Caller['now'] | null) => {
-        if (now) caller.now = now;
-        else delete caller.now;
+      during: (now: NonNullable<Caller['now']>) => {
+        caller.over = new AbortController();
+        caller.now = now;
       },
-      end: () => void this.callers.delete(caller),
+      /** The answer has ended, however: what still runs is stopped, and gone when this returns. */
+      after: async () => {
+        delete caller.now;
+        caller.over.abort();
+        await Promise.allSettled(caller.running);
+      },
+      end: () => {
+        caller.over.abort();
+        this.callers.delete(caller);
+      },
     };
   }
 
@@ -200,10 +214,12 @@ export class CodeTool {
         if (params.name !== CODE_TOOL || typeof command !== 'string' || !command.trim() || !now)
           return { error: { code: -32602, message: `only ${CODE_TOOL} with a command` } };
         now.onRun(command);
-        const r = await runLocked(command, caller.place, {
-          signal: now.signal,
+        const run = runLocked(command, caller.place, {
+          signal: AbortSignal.any([now.signal, caller.over.signal]),
           ...(typeof seconds === 'number' ? { seconds } : {}),
         });
+        caller.running.add(run);
+        const r = await run.finally(() => caller.running.delete(run));
         const text = `${r.output}\n[exit ${r.code ?? 'none'}]`.trim();
         return { result: { content: [{ type: 'text', text }], isError: r.code !== 0 } };
       }

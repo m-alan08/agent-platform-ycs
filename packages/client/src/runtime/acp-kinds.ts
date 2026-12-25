@@ -72,7 +72,10 @@ export interface AcpKind {
   /** What it asks leave for, with what it says elsewhere: in the title, or when it began. */
   asks?: (toolCall: unknown, began: unknown) => unknown;
   /** An error that it says as if it were the answer. Null: it is not one. */
-  saidError?: (piece: string) => { text: string; code?: number; status?: number } | null;
+  saidError?: (
+    piece: string,
+    first: boolean,
+  ) => { text: string; code?: number; status?: number } | null;
   /** How it says what is used of the plan, without asking a model: a message, or a call of its own. */
   usage?: { say: string } | { call: string };
   readUsage?: (answer: unknown) => UsageReading | null;
@@ -139,6 +142,8 @@ const cursorConfig = (home: string, more: string[] = []) => ({
     },
   }),
 });
+/** agy says its errors as if they were the answer, behind this plain sign. An emoji is an answer. */
+const AGY_ERROR = /^\s*⚠(?!\uFE0F)\s*/;
 /** Always a piece of its own, also after half an answer. */
 const CURSOR_ERROR =
   /^\n\n((?:Error: (?:\[\w+\]|\w*Error:) .*)|(?:Please sign in|Upgrade your plan|Add a payment method|Check your settings) to continue)$/s;
@@ -163,6 +168,8 @@ export const ACP_KINDS: Record<AcpApp, AcpKind> = {
       }),
     }),
     auth: () => undefined,
+    saidError: (piece, first) =>
+      first && AGY_ERROR.test(piece) ? { text: piece.replace(AGY_ERROR, '') } : null,
     usage: { say: '/usage' },
     readUsage: usageFromGemini,
     // Tried with 1.6.4: no rule, setting, flag or hook stops the search when somebody is signed in.

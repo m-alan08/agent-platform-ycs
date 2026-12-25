@@ -4,6 +4,7 @@
  * system (locked-program.ts), runs no commands, and asks here before it changes a file or opens a
  * page. Without the lock it is not started.
  */
+import { randomBytes } from 'node:crypto';
 import {
   accessSync,
   constants,
@@ -11,6 +12,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   renameSync,
   rmSync,
   statSync,
@@ -27,7 +29,7 @@ import {
 } from '@ycs/protocol';
 import { ACP_KINDS, type AcpApp, type AcpKind, acpHome, prepareHome } from './acp-kinds';
 import { CODE_SERVER, CODE_TOOL, CodeTool } from './code-tool';
-import { type Allow, OnlyHosts } from './only-hosts';
+import { type Allow, OnlyHosts, isOutside } from './only-hosts';
 import {
   type ExecuteInput,
   type ExecuteResult,
@@ -48,6 +50,7 @@ import { LineProgram, type Send, WarmPrograms } from './warm';
 
 type Json = Record<string, unknown>;
 const obj = (v: unknown): Json => (v && typeof v === 'object' ? (v as Json) : {});
+const addressOf = (raw: Json) => str(raw.url) || str(raw.Url) || str(raw.URL);
 const list = (v: unknown): Json[] => (Array.isArray(v) ? v.map(obj) : []);
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
 
@@ -129,8 +132,7 @@ export function mayDo(
     }
     case 'fetch': {
       if (!o.chat) return false;
-      const address = str(raw.url) || str(raw.Url) || str(raw.URL);
-      return mayOpen(address, o.chat.pages);
+      return mayOpen(addressOf(raw), o.chat.pages);
     }
     // The web. Looking for files names a place, and is not asked about here.
     case 'search':
@@ -276,8 +278,6 @@ export function toExecutorError(e: ReturnType<typeof acpError>, chosen: boolean)
   );
 }
 
-/** agy says its errors as if they were the answer, behind this sign. */
-const SAID_ERROR = /^\s*⚠\s*/;
 /** A "no" ends the whole turn in these programs. It is asked to go on without what it wanted. */
 const GO_ON =
   'That was refused by the rules and stays refused. Go on without it, and give your answer now.';
@@ -297,6 +297,8 @@ export interface AcpExecutorOptions {
   auth?: string;
   /** Tests: a script that `bin` runs. */
   script?: string;
+  /** Tests: whether a page is out in the internet. */
+  outside?: typeof isOutside;
   /** Tests: a stand-in that needs no lock. */
   unlocked?: boolean;
 }
@@ -370,7 +372,8 @@ export class AcpExecutor implements Executor {
   private waiting = new WarmPrograms();
   private sessions = new WeakMap<LineProgram, Open>();
   private codeTool = new CodeTool();
-  private net = new OnlyHosts({ upstream: process.env.HTTPS_PROXY || process.env.https_proxy });
+  private upstream = process.env.HTTPS_PROXY || process.env.https_proxy;
+  private net = new OnlyHosts({ upstream: this.upstream });
   private code = new WeakMap<LineProgram, Awaited<ReturnType<CodeTool['for']>>>();
   constructor(
     app: AcpApp,
@@ -494,6 +497,7 @@ export class AcpExecutor implements Executor {
     const at = { cwd: input.workdir, env, noCommands: true };
     if (this.opts.unlocked)
       return this.withCode(new LineProgram(bin, args, at, 5000), await this.codeFor(input));
+    const code = await this.codeFor(input);
     const git = join(input.workdir, '.git');
     const { chat } = input;
     const lock: ProgramLock = {
@@ -514,13 +518,14 @@ export class AcpExecutor implements Executor {
       keep: [...(closed ? [] : kept), ...(existsSync(git) ? [git] : [])],
       hide: privatePlaces(input.closed?.root ?? chat?.root ?? home),
       alone: true,
+      // Without its own connection rules, it still has no business with what listens here.
+      ...(this.kind.hosts || this.upstream ? {} : { here: code ? [code.port] : [] }),
     };
     if (!(await canLockIn()) || !lockedIn(args, lock, input.workdir))
       throw new ExecutorError(
         'unavailable',
         `${this.kind.name} needs this computer to lock it in, and it cannot`,
       );
-    const code = await this.codeFor(input);
     const net = this.kind.hosts && (await this.net.for(this.reaches(chat?.pages ?? [])));
     if (net) {
       const ports = [net.port, ...(code ? [code.port] : [])];
@@ -625,9 +630,13 @@ export class AcpExecutor implements Executor {
     if (!input.closed) return this.answer(input);
     if (!this.kind.closed)
       throw new ExecutorError('unavailable', `${this.kind.name} cannot be closed in for this`);
-    const away = join(input.closed.root, `${input.run.id}-home`);
+    // Not to be guessed: its sign-in lies there, and what it reads may ask for it.
+    const away = join(input.closed.root, `${input.run.id}-home-${randomBytes(16).toString('hex')}`);
     const gone = () => rmSync(away, { recursive: true, force: true });
-    gone();
+    // Of a worker that ended in the middle of it.
+    for (const d of existsSync(input.closed.root) ? readdirSync(input.closed.root) : [])
+      if (d.startsWith(`${input.run.id}-home`))
+        rmSync(join(input.closed.root, d), { recursive: true, force: true });
     mkdirSync(away, { recursive: true, mode: 0o700 });
     const { sessionId: _, warm: __, chat: ___, ...only } = input;
     try {
@@ -676,7 +685,8 @@ export class AcpExecutor implements Executor {
     const timeoutMs = this.opts.timeoutMs ?? 15 * 60_000;
     const chosen = input.model ?? this.opts.model;
     let text = '';
-    let said = '';
+    /** Before it did something. It is the answer after all if nothing comes behind it. */
+    let earlier = '';
     let ownError: ReturnType<typeof acpError> | null = null;
     let heard = false;
     let refused = 0;
@@ -707,24 +717,33 @@ export class AcpExecutor implements Executor {
             ...{ jsonrpc: '2.0', id: m.id },
             error: { code: -32601, message: 'Nobody can answer this here.' },
           });
-        const yes = mayDo(
+        const call = obj(
           this.kind.asks?.(params.toolCall, tools.get(obj(params.toolCall).toolCallId)) ??
             params.toolCall,
-          input,
         );
-        if (yes) allowed.add(obj(params.toolCall).toolCallId);
-        else refused++;
-        const option = list(params.options).find(
-          (x) => x.kind === (yes ? 'allow_once' : 'reject_once'),
-        );
-        return send({
-          ...{ jsonrpc: '2.0', id: m.id },
-          result: {
-            outcome: option
-              ? { outcome: 'selected', optionId: option.optionId }
-              : { outcome: 'cancelled' },
-          },
-        });
+        const decide = (yes: boolean) => {
+          if (yes) allowed.add(obj(params.toolCall).toolCallId);
+          else refused++;
+          const option = list(params.options).find(
+            (x) => x.kind === (yes ? 'allow_once' : 'reject_once'),
+          );
+          send({
+            ...{ jsonrpc: '2.0', id: m.id },
+            result: {
+              outcome: option
+                ? { outcome: 'selected', optionId: option.optionId }
+                : { outcome: 'cancelled' },
+            },
+          });
+        };
+        const yes = mayDo(call, input);
+        // A name can lead to this computer or its network.
+        if (yes && call.kind === 'fetch')
+          return void (this.opts.outside ?? isOutside)(
+            addressOf(obj(call.rawInput)),
+            this.upstream,
+          ).then(decide);
+        return decide(yes);
       }
       // What it repeats of an earlier conversation is not this answer.
       if (!asked || m.method !== 'session/update' || params.sessionId !== sessionId) return;
@@ -751,12 +770,9 @@ export class AcpExecutor implements Executor {
           return live();
         case 'agent_message_chunk':
           heard = true;
-          ownError ??= this.kind.saidError?.(more) ?? null;
+          if (ownError) return void (ownError.text += more);
+          ownError = this.kind.saidError?.(more, !text.trim()) ?? null;
           if (ownError) return;
-          if (!this.kind.saidError && (!text || said) && (said || SAID_ERROR.test(more))) {
-            said += more;
-            return;
-          }
           text += more;
           soFar.answer(more);
           return live();
@@ -767,6 +783,7 @@ export class AcpExecutor implements Executor {
           if (text.trim()) {
             soFar.think(text.trim());
             soFar.startAnswer();
+            earlier = text;
             text = '';
           }
           return;
@@ -821,9 +838,10 @@ export class AcpExecutor implements Executor {
         (r) => {
           if ('error' in r) return done({ failed: acpError(r.error) });
           if (ownError) return done({ failed: ownError });
-          if (said) return done({ failed: { text: said.replace(SAID_ERROR, '').trim() } });
           if (!text.trim() && refused > before && goneOn++ < GO_ON_AT_MOST)
             return ask(GO_ON, false, calls, done, open);
+          if (!text.trim()) text = earlier;
+          earlier = '';
           try {
             output = plain ? parsePlain(text) : parseSaid(text);
           } catch (e) {
@@ -904,10 +922,10 @@ export class AcpExecutor implements Executor {
           ] as const)
         : this.opening({ ...input, ...(code ? { mcp: [code.mcp] } : {}) }, onSays, settle)),
     );
-    code?.during(null);
+    await code?.after();
     if ('value' in r && 'session' in r.value) {
       if (!output) {
-        void program.stop();
+        await program.stop();
         throw wrong;
       }
       this.sessions.set(program, r.value);

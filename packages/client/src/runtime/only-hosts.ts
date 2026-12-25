@@ -66,6 +66,28 @@ export function isPublic(address: string): boolean {
   return v === 6 && PUBLIC_6.check(address, 'ipv6') && !NOT_PUBLIC.check(address, 'ipv6');
 }
 
+type Lookup = (host: string) => Promise<string[]>;
+const addressesOf: Lookup = async (h) => (await dnsLookup(h, { all: true })).map((a) => a.address);
+
+/** Its addresses out in the internet. Null: this computer does not know the name, but its proxy may. */
+async function publicOnes(host: string, upstream?: string, lookup = addressesOf) {
+  const all = await lookup(host).catch((e: unknown) => {
+    // Behind a company's proxy often only that one knows the names of the internet.
+    if (upstream && /\.[a-z][a-z0-9-]*$/.test(host) && !/\.(local|localhost|internal)$/.test(host))
+      return null;
+    throw e;
+  });
+  return all && all.filter(isPublic);
+}
+
+/** Whether a page is out in the internet, and not on this computer or in its network. */
+export const isOutside = (address: string, upstream?: string, lookup?: Lookup): Promise<boolean> =>
+  Promise.resolve()
+    .then(() => new URL(address).hostname.replace(/^\[|\]$/g, '').replace(/\.$/, ''))
+    .then((host) => publicOnes(host, upstream, lookup))
+    .then((a) => !a || a.length > 0)
+    .catch(() => false);
+
 export type Allow = (host: string, port: number) => boolean;
 interface Caller {
   allow: Allow;
@@ -77,7 +99,7 @@ export interface OnlyHostsOptions {
   /** The person's own proxy. */
   upstream?: string | undefined;
   /** Tests. */
-  lookup?: (host: string) => Promise<string[]>;
+  lookup?: Lookup;
   connect?: (address: string, port: number) => Socket;
 }
 
@@ -191,16 +213,8 @@ export class OnlyHosts {
 
   private async reach(host: string, port: number): Promise<Duplex> {
     const { upstream } = this.o;
-    const lookup =
-      this.o.lookup ??
-      (async (h: string) => (await dnsLookup(h, { all: true })).map((a) => a.address));
-    const addresses = await lookup(host).catch((e: unknown) => {
-      // Behind a company's proxy often only that one knows the names of the internet.
-      if (upstream && /\.[a-z][a-z0-9-]*$/.test(host) && !/\.(local|localhost)$/.test(host))
-        return null;
-      throw e;
-    });
-    if (addresses && !(addresses.length && addresses.every(isPublic))) throw new Refused();
+    const addresses = await publicOnes(host, upstream, this.o.lookup);
+    if (addresses && !addresses.length) throw new Refused();
     // It gets the name, as its own rules go by names.
     if (upstream)
       return this.through(upstream, isIP(host) === 6 ? `[${host}]:${port}` : `${host}:${port}`);

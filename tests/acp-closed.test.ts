@@ -112,8 +112,7 @@ describe('a teammate’s question', () => {
     mkdirSync(join(cli, 'conversations'), { recursive: true });
     writeFileSync(join(cli, 'antigravity-oauth-token'), 'made up');
     writeFileSync(join(cli, 'conversations/c'), 'another chat');
-    const away = join(root, 'work/run_1-home/antigravity-cli');
-    const js = `[fs.readdirSync(${JSON.stringify(away)}), fs.readFileSync(${JSON.stringify(join(away, 'settings.json'))}, 'utf8')]`;
+    const js = `(() => { const d = ${JSON.stringify(join(root, 'work'))}; const away = d + '/' + fs.readdirSync(d).find((f) => f.startsWith('run_1-home')) + '/antigravity-cli'; return [fs.readdirSync(away), fs.readFileSync(away + '/settings.json', 'utf8')]; })()`;
     const [files, settings] = JSON.parse((await ai('gemini').ask({ js })).reply!) as string[][];
     expect([...files!].sort()).toEqual(['antigravity-oauth-token', 'settings.json']);
     expect(JSON.parse(String(settings))).toMatchObject({
@@ -134,7 +133,8 @@ describe('a teammate’s question', () => {
       search: string;
       prompt: string;
     };
-    expect(seen.home).toBe(join(root, 'work/run_1-home'));
+    // Not to be guessed.
+    expect(seen.home).toMatch(/\/work\/run_1-home-[0-9a-f]{32}$/);
     expect(seen.search).toBe('0');
     expect(seen.args).toEqual(expect.arrayContaining(['--disable-web-search', '--no-memory']));
     expect(seen.prompt).toContain('without JSON');
