@@ -57,7 +57,9 @@ type SeenRepo = GithubRepository & Rights & { installationId: number };
  * person without an organization, who can have no credential yet.
  */
 interface LoginSecrets {
-  signin: { browser: string; returnTo: string | null; linkTo: string | null };
+  /** `app`: the hash of the secret of an app that wants the code. */
+  signin: { browser: string; returnTo: string | null; linkTo: string | null; app?: string };
+  app: { developerId: string; secret: string };
   link: { developerId: string };
   exchange: { developerId: string };
   setup: { developerId: string };
@@ -67,6 +69,8 @@ const LIFETIME_MS: Record<Use, number> = {
   signin: 10 * 60_000,
   link: 10 * 60_000,
   exchange: 60_000,
+  // Somebody may have to copy it by hand.
+  app: 5 * 60_000,
   setup: 30 * 60_000,
 };
 const kindOf = (use: Use) => (use === 'signin' ? 'state' : 'code');

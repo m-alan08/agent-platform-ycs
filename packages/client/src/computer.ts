@@ -6,36 +6,20 @@
  *
  * Started by deploy/computer/Dockerfile. See docs/cloud-computer.md.
  */
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  statSync,
-  statfsSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { type AddressInfo, type Server, connect, createServer } from 'node:net';
 import { homedir, hostname } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { JoinComputerResponse } from '@ycs/protocol';
 import { YcsApiError, YcsClient } from './index';
-import {
-  type Executor,
-  ClaudeHeadlessExecutor,
-  loadAllowlist,
-  removeWorktree,
-  runWorker,
-} from './runtime';
+import { type Executor, ClaudeHeadlessExecutor, makeRoom, runWorker } from './runtime';
 
 /**
  * Where the server puts its sockets. Under /mnt on purpose: code that an AI runs cannot read there
  * (`privatePlaces` in runtime/sandbox.ts), so it finds no way out through them.
  */
 export const SOCKETS = '/mnt/agentycs';
-/** Less than this is left on the disk: old worktrees go first. */
-const ROOM = 1024 ** 3;
 
 /** An address on this computer that leads to a socket. */
 export function relay(port: number, socket: string): Promise<Server> {
@@ -104,56 +88,6 @@ async function access(o: Required<Pick<ComputerOptions, 'sockets' | 'home'>>, ap
       if (!(e instanceof YcsApiError && e.status === 401)) throw e;
     }
   return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as Access) : undefined;
-}
-
-/** (E46) A full disk: worktrees of finished work go, the oldest first. Their branches stay. */
-export async function makeRoom(
-  client: Pick<YcsClient, 'getRun' | 'getChat'>,
-  root: string,
-  free: () => number = () => {
-    const d = statfsSync(root);
-    return d.bavail * d.bsize;
-  },
-): Promise<string[]> {
-  if (!existsSync(root) || free() >= ROOM) return [];
-  const folders = (d: string) =>
-    readdirSync(d, { withFileTypes: true })
-      .filter((e) => e.isDirectory())
-      .map((e) => e.name);
-  const all = folders(root)
-    .flatMap((repo) => folders(join(root, repo)).map((run) => ({ repo, run })))
-    .map((w) => ({ ...w, dir: join(root, w.repo, w.run) }))
-    .sort((a, b) => statSync(a.dir).mtimeMs - statSync(b.dir).mtimeMs);
-  const gone: string[] = [];
-  for (const w of all) {
-    if (free() >= ROOM) break;
-    const done = w.run.startsWith('cht_')
-      ? // One for the whole chat: the next message makes it again from its branch.
-        await client.getChat(w.run.split('-')[0]!).then(
-          ({ chat }) => !['queued', 'working'].includes(chat.status.state),
-          () => false,
-        )
-      : await client.getRun(w.run.replace(/-test$/, '')).then(
-          (run) => ['succeeded', 'failed', 'cancelled'].includes(run.status),
-          () => false,
-        );
-    if (!done) continue;
-    // Without force: a worktree with changes that are in no commit stays.
-    const ok = await Promise.resolve()
-      .then(() => {
-        // Which clone it belongs to: `<clone>/.git/worktrees/<name>`.
-        const at = /^gitdir: (.*)$/m.exec(readFileSync(join(w.dir, '.git'), 'utf8'))![1]!;
-        const clone = dirname(dirname(dirname(at)));
-        const entry = Object.values(loadAllowlist().repositories).find((r) => r.path === clone);
-        return removeWorktree(entry!, w.dir);
-      })
-      .then(
-        () => true,
-        () => false,
-      );
-    if (ok) gone.push(w.dir);
-  }
-  return gone;
 }
 
 export async function runComputer(o: ComputerOptions): Promise<void> {

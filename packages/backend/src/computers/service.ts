@@ -11,7 +11,6 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { join } from 'node:path';
 import {
-  type Agent,
   type Chat,
   type Computer,
   type ComputerSignIn,
@@ -28,7 +27,6 @@ import {
   type Ctx,
   type Principal,
   AppError,
-  accessibleProjectIds,
   conflict,
   doc,
   docs,
@@ -37,12 +35,10 @@ import {
   issueCredential,
   iso,
   notFound,
-  requestScope,
   unauthorized,
 } from '@ycs/storage';
-import { registerAgent } from '../services/agents';
-import { cancelRun, completeRun, getRunRecord, resumeRun } from '../services/runs';
-import { itWorks } from '../services/working';
+import { enlist, goOn, personOf, retire, revokeKeys } from '../services/own-agents';
+import { getRunRecord } from '../services/runs';
 import { openGate } from './gate';
 import { type ComputerNote, computersOf } from './known';
 import type { ComputerProvider, ComputerRef, SignInProgram } from './provider';
@@ -497,42 +493,24 @@ export class Computers {
     const p = this.principal(row);
     if (!p) return;
     const { db } = this.ctx;
-    const now = iso(this.ctx);
     db.tx(() => {
-      const missing = [...accessibleProjectIds(db, p)!].filter(
-        (id) =>
-          !row.agent_id ||
-          !db.get(
-            'SELECT 1 AS x FROM sessions WHERE agent_id = ? AND project_id = ? AND ended_at IS NULL',
-            row.agent_id,
-            id,
-          ),
+      row.agent_id = enlist(
+        this.ctx,
+        p,
+        {
+          // The same AI again when somebody removes their computer and gets a new one.
+          agentKey: `cloud:${row.workspace_id}:${row.developer_id}`,
+          provider: 'claude-code',
+          displayName: 'Claude',
+          origin: 'live',
+          capabilities: ['inbox', 'tasks', 'reviews', 'managed_runs'],
+        },
+        row.agent_id,
+        'cloud',
       );
-      const { handle } = doc<{ handle: string }>(
-        db.get('SELECT doc FROM developers WHERE id = ?', row.developer_id),
-      )!;
-      for (const project of missing) {
-        const r = requestScope.run(p, () =>
-          registerAgent(this.ctx, {
-            agent: {
-              // The same AI again when somebody removes their computer and gets a new one.
-              agentKey: `cloud:${row.workspace_id}:${row.developer_id}`,
-              provider: 'claude-code',
-              displayName: 'Claude',
-              origin: 'live',
-              capabilities: ['inbox', 'tasks', 'reviews', 'managed_runs'],
-            },
-            developer: { handle },
-            session: { project, status: 'idle' },
-            via: 'cloud',
-          }),
-        );
-        // It has one key for all of its projects, and only the computer ever sees that.
-        db.run('DELETE FROM credentials WHERE id = ?', r.credential!.id);
-        row.agent_id = r.agent.id;
-      }
       db.run('UPDATE computers SET agent_id = ? WHERE id = ?', row.agent_id, row.id);
-      if (signedIn) db.run('UPDATE computers SET signed_in_at = ? WHERE id = ?', now, row.id);
+      if (signedIn)
+        db.run('UPDATE computers SET signed_in_at = ? WHERE id = ?', iso(this.ctx), row.id);
     });
   }
 
@@ -575,20 +553,11 @@ export class Computers {
 
   /** Signed in again: what stopped for that goes on. */
   private goOn(row: Row): void {
-    const as = { kind: 'human' as const, id: row.developer_id };
-    if (row.agent_id) itWorks(this.ctx, row.agent_id);
-    for (const r of this.runs(row, "status = 'paused'"))
-      if (r.pause?.kind === 'auth')
-        requestScope.exit(() => resumeRun(this.ctx, r.id, { as, note: 'signed in again' }));
+    if (row.agent_id) goOn(this.ctx, row.agent_id, row.developer_id);
   }
 
   private revoke(row: Row): void {
-    if (row.agent_id)
-      this.ctx.db.run(
-        'UPDATE credentials SET revoked_at = ? WHERE agent_id = ? AND revoked_at IS NULL',
-        iso(this.ctx),
-        row.agent_id,
-      );
+    if (row.agent_id) revokeKeys(this.ctx, row.agent_id);
   }
 
   // --- removing
@@ -598,37 +567,14 @@ export class Computers {
     const l = this.of(row);
     if (l.signIn) this.endSignIn(row, l.signIn);
     const { db } = this.ctx;
-    const as = { kind: 'human' as const, id: row.developer_id };
     db.tx(() => {
       db.run(
         'UPDATE computers SET removed_at = ?, signed_in_at = NULL, code_hash = NULL WHERE id = ?',
         iso(this.ctx),
         row.id,
       );
-      this.revoke(row);
-      if (!row.agent_id) return;
-      // It stays in what it wrote, and is offered nowhere.
-      const agent = doc<Agent>(db.get('SELECT doc FROM agents WHERE id = ?', row.agent_id))!;
-      agent.capabilities = agent.capabilities.filter((c) => c !== 'managed_runs');
-      db.run('UPDATE agents SET doc = ? WHERE id = ?', JSON.stringify(agent), agent.id);
-      db.run(
-        `UPDATE sessions SET ended_at = ?1, doc = json_set(doc, '$.endedAt', ?1)
-          WHERE agent_id = ?2 AND ended_at IS NULL`,
-        iso(this.ctx),
-        agent.id,
-      );
-      for (const r of this.runs(row, "status IN ('queued', 'running', 'paused')"))
-        requestScope.exit(() => {
-          const left = cancelRun(this.ctx, r.id, { as, note: 'its computer was removed' });
-          // Nobody is there to stop it, so it ends here.
-          if (left.status === 'running')
-            completeRun(this.ctx, r.id, {
-              as: { kind: 'agent', id: agent.id },
-              leaseToken: getRunRecord(this.ctx, r.id).lease!.token!,
-              outcome: 'cancelled',
-              message: 'its computer was removed',
-            });
-        });
+      if (row.agent_id)
+        retire(this.ctx, row.agent_id, row.developer_id, 'its computer was removed');
     });
     this.changed();
     await this.erase(row);
@@ -811,22 +757,7 @@ export class Computers {
 
   /** Its person, as a caller. Undefined once they are no longer in the organization. */
   private principal(row: Row): Principal | undefined {
-    const m = this.ctx.db.get<{ role: Principal['role'] }>(
-      'SELECT role FROM workspace_members WHERE workspace_id = ? AND developer_id = ?',
-      row.workspace_id,
-      row.developer_id,
-    );
-    return (
-      m && {
-        kind: 'human',
-        credentialId: '',
-        workspaceId: row.workspace_id,
-        developerId: row.developer_id,
-        role: m.role,
-        agentId: null,
-        projectScope: null,
-      }
-    );
+    return personOf(this.ctx, row.workspace_id, row.developer_id);
   }
 
   private of(row: Row): Live {

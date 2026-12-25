@@ -11,6 +11,9 @@ export const APP_NAME: Record<ConnectedApp, string> = {
   other: 'Another app',
 };
 
+/** Built, but offered to nobody until its maker has said yes. Who has it already still sees it. */
+export const NOT_OFFERED: ConnectedApp[] = ['cursor'];
+
 /** The AIs that answer in chats from a person's own computer, and `ycs add` for each. */
 export const OWN_AIS: Array<{
   name: string;

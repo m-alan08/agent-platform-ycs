@@ -40,6 +40,7 @@ import {
   stateLine,
   validPick,
 } from '@/lib/chats';
+import { useApp } from '@/lib/desktop';
 import { useIdentity } from '@/lib/identity';
 import { useLiveAnswer, useResource } from '@/lib/live';
 import { type Sending, arrived, messageIds, sendOnce, useChanged } from '@/lib/optimistic';
@@ -638,7 +639,8 @@ function Switch({ text, summary }: { text: string; summary: string | null }) {
 /** Where the server has a computer for the person, they sign in there. Else it is on their own. */
 function SignInAgain() {
   const { data } = useResource('computer', () => api.computer());
-  if (!data || data.state === 'none' || data.signIns[0]?.state === 'done') return null;
+  const byApp = !!useApp();
+  if (!byApp && (!data || data.state === 'none' || data.signIns[0]?.state === 'done')) return null;
   return (
     <p className="text-center text-[13px]">
       <Link href="/connect" className="text-fg underline">
@@ -665,6 +667,7 @@ function State({
 }) {
   const { status } = detail.chat;
   const since = Date.parse(detail.entries.at(-1)?.at ?? detail.chat.updatedAt);
+  const byApp = !!useResource('health', () => api.health()).data?.app;
   const [slow, setSlow] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const failed = status.computer === 'failed';
@@ -708,8 +711,16 @@ function State({
       {error && <p className="mt-2 text-bad">{error}</p>}
       {own && slow && status.offline && !status.computer && (
         <p className="mt-2">
-          Start it on your computer:{' '}
-          <code className="rounded bg-raised px-1.5 py-0.5 font-mono text-xs">pnpm ycs start</code>
+          {byApp ? (
+            'Open Agentycs on your computer.'
+          ) : (
+            <>
+              Start it on your computer:{' '}
+              <code className="rounded bg-raised px-1.5 py-0.5 font-mono text-xs">
+                pnpm ycs start
+              </code>
+            </>
+          )}
         </p>
       )}
     </div>

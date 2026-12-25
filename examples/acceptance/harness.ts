@@ -43,7 +43,7 @@ import {
   codexBin,
   hasConsent,
   runWorker,
-  setRepoAllowlistFileForTests,
+  setRepoAllowlistFile,
   type ExecuteInput,
   type SimStep,
   type Executor,
@@ -187,7 +187,7 @@ async function makeWorld(root: string): Promise<World> {
   const claude = await register('acceptance:claude', 'claude-code', 'Claude (plans, implements)');
   const codex = await register('acceptance:codex', 'codex', 'Codex (reviews)');
   // This machine's repository allowlist, private to the run.
-  setRepoAllowlistFileForTests(join(root, 'repositories.json'));
+  setRepoAllowlistFile(join(root, 'repositories.json'));
   await allowRepository(REPO, repo, {
     baseBranch: 'main',
     tests: { unit: [process.execPath, '--test'] },
@@ -839,7 +839,7 @@ async function main() {
   );
   if (args.includes('--keep')) console.log(`Artifacts kept in ${base}`);
   else rmSync(base, { recursive: true, force: true });
-  setRepoAllowlistFileForTests(null);
+  setRepoAllowlistFile(null);
   process.exit(results.every(([, ok]) => ok) ? 0 : 1);
 }
 

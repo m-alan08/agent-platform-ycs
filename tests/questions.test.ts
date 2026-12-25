@@ -16,7 +16,7 @@ import {
   SimulatedExecutor,
   allowRepository,
   runWorker,
-  setRepoAllowlistFileForTests,
+  setRepoAllowlistFile,
   parsePlain,
 } from '../packages/client/src/runtime';
 import { afterRestart } from '../packages/backend/src/services/after-answer';
@@ -29,7 +29,7 @@ type Steps = ConstructorParameters<typeof SimulatedExecutor>[0] & object;
 let s: Awaited<ReturnType<typeof startServer>>;
 let dir: string | undefined;
 afterEach(async () => {
-  setRepoAllowlistFileForTests(null);
+  setRepoAllowlistFile(null);
   await s?.close();
   s?.cleanup();
   if (dir) rmSync(dir, { recursive: true, force: true });
@@ -82,7 +82,7 @@ async function setup() {
   writeFileSync(join(repo, 'a.txt'), 'one\n');
   g(repo, 'add', '-A');
   g(repo, 'commit', '-q', '-m', 'initial');
-  setRepoAllowlistFileForTests(join(work, 'repositories.json'));
+  setRepoAllowlistFile(join(work, 'repositories.json'));
   await allowRepository(REPO, repo, { baseBranch: 'main', tests: {} });
 
   /** One run at most of this AI. What it was asked, if there was one. */

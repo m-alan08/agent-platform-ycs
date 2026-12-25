@@ -747,6 +747,7 @@ export function aisOf(ctx: Ctx, developerId: string): ChatAi[] {
         .map((s) => s.connection)
         .sort((x, y) => CONNECTION_RANK[x] - CONNECTION_RANK[y])[0];
       return {
+        machine: a.capabilities.includes(MANAGED_RUNS) ? a.machine : undefined,
         seen: sessions.reduce((t, s) => (s.lastHeartbeatAt > t ? s.lastHeartbeatAt : t), ''),
         ai: {
           id: a.id,
@@ -773,7 +774,12 @@ export function aisOf(ctx: Ctx, developerId: string): ChatAi[] {
         CONNECTION_RANK[x.ai.connection] - CONNECTION_RANK[y.ai.connection] ||
         y.seen.localeCompare(x.seen),
     )
-    .map((x) => x.ai);
+    .map((x, _, all) =>
+      // (1.18.0) The same AI on two computers of one person.
+      x.machine && all.some((y) => y !== x && y.ai.answers && y.ai.name === x.ai.name)
+        ? { ...x.ai, name: `${x.ai.name} (${x.machine})` }
+        : x.ai,
+    );
 }
 
 export function chatOptions(ctx: Ctx, as: string | undefined): ChatOptions {

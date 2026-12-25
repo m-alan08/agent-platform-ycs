@@ -21,3 +21,4 @@ export * from './chat-folder';
 export * from './read-inside';
 export * from './sandbox';
 export * from './file-text';
+export * from './room';

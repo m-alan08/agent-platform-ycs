@@ -53,7 +53,8 @@ interface AllowlistFile {
 }
 
 let allowlistOverride: string | null = null;
-export function setRepoAllowlistFileForTests(path: string | null): void {
+/** The Agentycs app keeps its own; tests do too. */
+export function setRepoAllowlistFile(path: string | null): void {
   allowlistOverride = path;
 }
 export function repoAllowlistFile(): string {

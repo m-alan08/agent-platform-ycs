@@ -37,7 +37,7 @@ import {
   readFolder,
   readInside,
   runWorker,
-  setRepoAllowlistFileForTests,
+  setRepoAllowlistFile,
 } from '../packages/client/src/runtime';
 import { eraseOldChats } from '../packages/backend/src/services/chat-delete';
 import { startServer } from '../packages/backend/test/helpers';
@@ -50,7 +50,7 @@ let found: Record<string, string> = {};
 let s: Awaited<ReturnType<typeof startServer>>;
 let dir: string | undefined;
 afterEach(async () => {
-  setRepoAllowlistFileForTests(null);
+  setRepoAllowlistFile(null);
   await s?.close();
   s?.cleanup();
   if (dir) rmSync(dir, { recursive: true, force: true });
@@ -105,7 +105,7 @@ async function setup() {
   writeFileSync(join(repo, 'a.txt'), 'one\n');
   g(repo, 'add', '-A');
   g(repo, 'commit', '-q', '-m', 'initial');
-  setRepoAllowlistFileForTests(join(work, 'repositories.json'));
+  setRepoAllowlistFile(join(work, 'repositories.json'));
   await allowRepository(REPO, repo, { baseBranch: 'main', tests: {} });
 
   const work1 = async (

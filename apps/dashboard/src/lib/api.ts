@@ -6,7 +6,11 @@ import { YcsClient } from '@ycs/client';
  * URL and their own key; both stay in this browser (localStorage) and the key is only ever sent to
  * that server over https (enforced by YcsClient).
  */
-export const DEFAULT_API_URL = process.env.NEXT_PUBLIC_YCS_API_URL ?? 'http://127.0.0.1:4317/v1';
+const built = process.env.NEXT_PUBLIC_YCS_API_URL ?? 'http://127.0.0.1:4317/v1';
+/** Built with `/v1`: server and pages have one address, whatever it is. */
+export const DEFAULT_API_URL = !built.startsWith('/')
+  ? built
+  : (typeof window === 'undefined' ? 'http://127.0.0.1:4317' : window.location.origin) + built;
 const KEY = 'ycs.connection';
 
 export interface Connection {

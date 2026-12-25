@@ -32,6 +32,7 @@
     "test:e2e:objective": "tsx tests/e2e/objective.e2e.ts",
     "test:e2e:team": "tsx tests/e2e/team.e2e.ts",
     "test:e2e:behaviour": "tsx tests/e2e/dashboard-behaviour.e2e.ts",
+    "test:e2e:app": "tsx tests/e2e/app.e2e.ts",
     "test:e2e:ux": "tsx tests/e2e/ux-rules.e2e.ts",
     "seed:demo": "pnpm --filter @ycs/backend seed:demo",
     "backend:demo": "YCS_DATA_MODE=demo pnpm --filter @ycs/backend start",

@@ -680,4 +680,8 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX chat_folder_contents_size ON chat_folder_contents (workspace_id, size);
   `,
+  // (1.18.0) The window of the Agentycs app is signed in for 90 days from its last use.
+  `
+  ALTER TABLE web_sessions ADD COLUMN app INTEGER NOT NULL DEFAULT 0;
+  `,
 ];

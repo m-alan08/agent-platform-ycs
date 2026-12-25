@@ -138,6 +138,16 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.18.0 (additive: the Agentycs app)
+
+- `GET /auth/github/start?app=<base64url of a secret's SHA-256>` signs in for the app: the last page holds a code
+  and a link, `agentycs://signed-in#<code>`. `POST /auth/app { code, verifier }` takes both and sets the session
+  cookie, which lasts for 90 days from its last use. The code works once, for five minutes, and only with its secret.
+- `POST /ais { ai, computer: { id, name } }` adds an AI that the app runs on its person's computer: one key for every
+  project of theirs, now and later. The same one again gets a new key, and what waited for a sign-in goes on.
+  `DELETE /ais/:agentId` ends it, in any of the person's organizations. Agent keys that begin with `app:` are the server's own.
+- `Health.app.minimum`: the oldest version of the app that works with this server. Absent: no app here.
+
 ### 1.17.0 (additive: AIs of a team that talk by themselves, who works on what, more AIs)
 
 - `POST /questions/:id/allow` takes `always`: from now on this teammate's questions need no click.

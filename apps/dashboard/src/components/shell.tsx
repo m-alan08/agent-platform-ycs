@@ -11,6 +11,7 @@ import { IdentityProvider, useIdentity } from '@/lib/identity';
 import { LiveProvider, useLive, useResource } from '@/lib/live';
 import { Choice } from './composer';
 import { startSignIn, useArrival } from '@/lib/signin';
+import { SigningIn } from './signing-in';
 import { applyTheme } from '@/lib/theme';
 import { useChanged } from '@/lib/optimistic';
 import { remember } from '@/lib/recents';
@@ -530,6 +531,8 @@ function SignedIn({ children }: { children: React.ReactNode }) {
 
 export function Shell({ children }: { children: React.ReactNode }) {
   useEffect(() => applyTheme(), []);
+  // For everybody, also without a server that knows them.
+  if (usePathname() === '/download') return children;
   return (
     <LiveProvider>
       <IdentityProvider>
@@ -540,6 +543,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           >
             Skip to content
           </a>
+          <SigningIn />
           <SignedIn>
             <AttentionProvider>
               <div className="flex min-h-dvh">

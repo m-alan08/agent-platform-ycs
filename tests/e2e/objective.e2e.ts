@@ -20,7 +20,7 @@ import {
   SimulatedExecutor,
   allowRepository,
   runWorker,
-  setRepoAllowlistFileForTests,
+  setRepoAllowlistFile,
 } from '../../packages/client/src/runtime';
 import { issueCredential } from '../../packages/storage/src/index';
 import { standIns } from '../setup/cloud';
@@ -29,7 +29,7 @@ const base = process.env.YCS_DASHBOARD_URL ?? 'http://127.0.0.1:3317';
 const shots = process.env.YCS_E2E_SHOTS;
 if (shots) mkdirSync(shots, { recursive: true });
 const dir = mkdtempSync(join(tmpdir(), 'ycs-e2e-objective-'));
-setRepoAllowlistFileForTests(join(dir, 'repositories.json'));
+setRepoAllowlistFile(join(dir, 'repositories.json'));
 /** 60 characters without a space: the hardest names to fit (E54). */
 const ANN = 'Donaudampfschifffahrtselektrizitaetenhauptbetriebswerkbauern';
 const LONG = 'Wolfeschlegelsteinhausenbergerdorffwelchevoralternwarengewis';
@@ -469,7 +469,7 @@ try {
   await browser.close();
   mac.abort();
   await working.catch(() => {});
-  setRepoAllowlistFileForTests(null);
+  setRepoAllowlistFile(null);
   for (const c of app.db.all<{ id: string; uid: number }>('SELECT id, uid FROM computers'))
     await provider.remove({ ...c, folder: '' }).catch(() => {});
   app.server.closeAllConnections();

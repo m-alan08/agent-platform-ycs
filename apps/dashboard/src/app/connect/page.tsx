@@ -17,7 +17,7 @@ import {
   usePending,
 } from '@/components/ui';
 import { api, organizationChanged } from '@/lib/api';
-import { APP_NAME, type Guide, guides, isLocalOnly } from '@/lib/apps';
+import { APP_NAME, type Guide, NOT_OFFERED, guides, isLocalOnly } from '@/lib/apps';
 import { usageNotes } from '@/lib/chats';
 import { relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
@@ -27,6 +27,7 @@ import { startSignIn } from '@/lib/signin';
 export default function ConnectPage() {
   const { session, signInUrl } = useIdentity();
   const health = useResource('health', () => api.health());
+  const [others, setOthers] = useState(false);
   const mcpUrl = health.data?.connect?.mcpUrl;
   const signedIn = session?.auth === 'required' && !!session.developer;
   return (
@@ -45,8 +46,20 @@ export default function ConnectPage() {
             <div className="empty:hidden md:hidden">
               <OrganizationSwitcher />
             </div>
-            {health.data.managedRuns === 'on' && <CloudAis Row={Row} Copyable={Copyable} />}
-            <Ais url={mcpUrl} own={health.data.managedRuns !== 'on'} />
+            {health.data.managedRuns === 'on' && (
+              <CloudAis Row={Row} Copyable={Copyable} byApp={!!health.data.app} />
+            )}
+            {health.data.app && !others ? (
+              <button
+                type="button"
+                className="text-xs text-muted underline"
+                onClick={() => setOthers(true)}
+              >
+                Other apps
+              </button>
+            ) : (
+              <Ais url={mcpUrl} own={health.data.managedRuns !== 'on'} />
+            )}
             <Repositories signInUrl={signInUrl} />
           </>
         ) : null}
@@ -133,6 +146,7 @@ function Ais({ url, own: only }: { url: string; own: boolean }) {
         <List>
           {guides(url).map((g) => {
             const own = mine.filter((c) => c.app === g.app);
+            if (!own.length && NOT_OFFERED.includes(g.app)) return null;
             if (!own.length && g.web && isLocalOnly(url))
               return <Row key={g.app} name={APP_NAME[g.app]} note="Needs a public server" />;
             return (

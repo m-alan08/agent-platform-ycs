@@ -2,22 +2,17 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import {
-  hasConsent,
-  recordConsent,
-  revokeConsent,
-  setConsentFileForTests,
-} from '../src/runtime/consent';
+import { hasConsent, recordConsent, revokeConsent, setConsentFile } from '../src/runtime/consent';
 
 let dir: string;
 let file: string;
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'ycs-consent-'));
   file = join(dir, 'consent.json');
-  setConsentFileForTests(file);
+  setConsentFile(file);
 });
 afterEach(() => {
-  setConsentFileForTests(null);
+  setConsentFile(null);
   rmSync(dir, { recursive: true, force: true });
 });
 

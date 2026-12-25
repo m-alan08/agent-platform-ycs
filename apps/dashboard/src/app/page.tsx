@@ -33,6 +33,7 @@ export default function NewChatPage() {
   const options = useResource(me && `chat-options:${me.id}`, () =>
     api.chatOptions(`human:${me!.id}`),
   );
+  const health = useResource('health', () => api.health());
   const [stored, setStored] = useState<string | null>(null);
   const [pick, setPick] = useState<Pick>(null);
   const [sending, setSending] = useState<Sending | null>(null);
@@ -70,6 +71,17 @@ export default function NewChatPage() {
           <p className="text-[13px] text-muted">You have no repository here yet.</p>
           <Button variant="primary" onClick={() => router.push('/connect')}>
             Choose a repository
+          </Button>
+        </Centered>
+      </div>
+    );
+  if (health.data?.app && options.data && !options.data.ais.some((a) => a.answers))
+    return (
+      <div className="grid min-h-full place-items-center px-4">
+        <Centered title="Connect your AI">
+          <p className="text-[13px] text-muted">One is enough.</p>
+          <Button variant="primary" onClick={() => router.push('/connect')}>
+            Continue
           </Button>
         </Centered>
       </div>

@@ -1,7 +1,7 @@
 /**
  * Per-person consent for managed runs on a real provider. Managed runs execute with the provider
  * login of the person running the worker, on their own machine, and count against their plan. That
- * person must agree explicitly, at a terminal, before any worker uses their login. Consent is
+ * person must agree explicitly, at a terminal or in the Agentycs app's own window, before any worker uses their login. Consent is
  * recorded per OS account (os.userInfo, not $HOME), per executor, and can be revoked.
  * See docs/runtime.md, "Provider policy".
  */
@@ -77,7 +77,8 @@ interface ConsentRecord {
 type ConsentFile = Partial<Record<ConsentExecutor, ConsentRecord>>;
 
 let fileOverride: string | null = null;
-export function setConsentFileForTests(path: string | null): void {
+/** The Agentycs app keeps its own; tests do too. */
+export function setConsentFile(path: string | null): void {
   fileOverride = path;
 }
 export function consentFile(): string {
