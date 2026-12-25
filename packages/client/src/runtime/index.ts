@@ -6,6 +6,7 @@ export * from './codex-app';
 export * from './acp';
 export * from './acp-kinds';
 export * from './locked-program';
+export * from './code-tool';
 export * from './worker';
 export * from './warm';
 export * from './consent';

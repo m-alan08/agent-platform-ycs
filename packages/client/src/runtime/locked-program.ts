@@ -17,6 +17,13 @@ export interface ProgramLock {
   keep: string[];
   /** Closed, but for what is above. The home folder and the shared temporary one always are. */
   hide: string[];
+  /** No connection of any kind. */
+  offline?: boolean;
+  /**
+   * It starts no other program: one that a file of the project or of a chat names would have its
+   * internet. A Mac refuses it outright; elsewhere the shells and tools are not there.
+   */
+  alone?: boolean;
 }
 
 export const realPath = (p: string): string => {
@@ -35,12 +42,17 @@ const there = (list: string[]) => [...new Set(list.map(realPath))].filter((p) =>
 const outerFirst = (list: string[]) => [...list].sort((a, b) => a.length - b.length);
 
 const TMP = ['/tmp', '/var/tmp'];
+const TOOLS = ['/bin', '/sbin', '/usr/bin', '/usr/sbin', '/usr/local', '/opt', '/snap'];
 
 export function bwrapArgs(l: ProgramLock, cwd: string): string[] {
   return [
     ...['--ro-bind', '/', '/', '--dev', '/dev', '--unshare-pid', '--proc', '/proc'],
     ...['--die-with-parent', '--new-session'],
-    ...outerFirst(there([homedir(), ...TMP, ...l.hide])).flatMap((p) => ['--tmpfs', p]),
+    ...(l.offline ? ['--unshare-net', '--unshare-ipc'] : []),
+    ...outerFirst(there([homedir(), ...TMP, ...(l.alone ? TOOLS : []), ...l.hide])).flatMap((p) => [
+      '--tmpfs',
+      p,
+    ]),
     ...outerFirst(there([l.program, ...l.read])).flatMap((p) => ['--ro-bind', p, p]),
     ...outerFirst(there(l.write)).flatMap((p) => ['--bind', p, p]),
     ...outerFirst(there(l.keep)).flatMap((p) => ['--ro-bind', p, p]),
@@ -64,6 +76,13 @@ export function seatbeltProfile(l: ProgramLock): string {
     ...rule('allow file-read*', there([l.program, ...l.read, ...l.write])),
     ...rule('allow file-write*', [...there(l.write), '/dev']),
     ...rule('deny file-write*', there(l.keep)),
+    ...(l.offline ? ['(deny network*)'] : []),
+    ...(l.alone
+      ? [
+          '(deny process-exec*)',
+          `(allow process-exec (literal ${JSON.stringify(realPath(l.program))}))`,
+        ]
+      : []),
   ].join('\n');
 }
 

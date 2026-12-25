@@ -157,14 +157,14 @@ const answered = (x: Person, id: string, n: number) =>
       throw new Error(
         `${d.chat.status.agentName}: ${d.chat.status.state} ${d.chat.status.reason ?? ''}`,
       );
-    const all = d.entries.filter((e) => e.type === 'answer');
+    const all = d.entries.filter((e) => e.type === 'answer' && !e.unfinished);
     return all.length >= n && { d, last: all.at(-1)! };
   });
 
 const mine: Array<{ id: string; name: string }> = [];
 for (const ai of ais) mine.push(await bot(ann, ai));
-const answers = ais.find((a) => a === 'claude') ?? ais.find((a) => a === 'codex');
-const his = answers && (await bot(bob, answers));
+// Another one than the first, where there is one.
+const his = await bot(bob, ais[1] ?? ais[0]!);
 const place = { project: 'shop', repository: 'shop-web' };
 
 for (const ai of mine)
@@ -180,51 +180,57 @@ for (const ai of mine)
     await ann.api.sendToChat(chat.id, { as: ann.as, text: 'Which word was that? One word.' });
     const two = await answered(ann, chat.id, 2);
     ok(/ready/i.test(two.last.text), `goes on ${again()}: ${short(two.last.text)}`);
+    const code = timer();
+    await ann.api.sendToChat(chat.id, {
+      ...{ as: ann.as },
+      text: 'Run this command, and reply with nothing but its output: `node -e "console.log(6 * 7 * 1013)"`',
+    });
+    const three = await answered(ann, chat.id, 3);
+    ok(/42546/.test(three.last.text), `runs code ${code()}: ${short(three.last.text)}`);
     const { ais: list } = await ann.api.chatOptions(`human:${ann.id}`);
     const models = list.find((a) => a.id === ai.id)?.models ?? [];
     ok(models.length > 0, `its models: ${models.map((m) => m.name).join(', ')}`);
   });
 
-if (his)
-  await part(`every AI asks ${his.name}, who is asked once`, async () => {
-    const b = await bob.api.startChat({
-      ...{ as: bob.as, ...place, agentId: his.id },
-      text: 'In config.json change the port to 9417. Nothing else. The shop opens at 7 in the morning.',
-    });
-    ok(!!(await answered(bob, b.chat.id, 1)).last.changes, 'Bob’s AI changed the port');
-    let always = false;
-    for (const ai of mine) {
-      const t = timer();
-      const a = await ann.api.startChat({
-        ...{ as: ann.as, ...place, agentId: ai.id },
-        text: 'Ask Bob’s AI, as a question to its chat, at what hour the shop opens and which port Bob set. Do not guess and change nothing. When its answer is there, tell me only the hour and the port.',
-      });
-      await answered(ann, a.chat.id, 1);
-      if (!always) {
-        const q = await until(
-          `a question of ${ai.name}`,
-          async () => (await bob.api.questions(`human:${bob.id}`))[0],
-          20_000,
-        );
-        ok(
-          await ann.api.allowQuestion(q.id, { as: ann.as }).then(
-            () => false,
-            () => true,
-          ),
-          'Ann cannot allow it herself',
-        );
-        await bob.api.allowQuestion(q.id, { as: bob.as, always: true });
-        always = true;
-      }
-      const { last } = await answered(ann, a.chat.id, 2);
-      ok(/9417/.test(last.text) && /7/.test(last.text), `${ai.name} ${t()}: ${short(last.text)}`);
-    }
-    const { exchanges } = await fay.api.team();
-    ok(
-      (exchanges ?? []).filter((e) => e.state === 'answered').length === mine.length,
-      'the founder sees every question and answer',
-    );
+await part(`every AI asks ${his.name}, who is asked once`, async () => {
+  const b = await bob.api.startChat({
+    ...{ as: bob.as, ...place, agentId: his.id },
+    text: 'In config.json change the port to 9417. Nothing else. The shop opens at 7 in the morning.',
   });
+  ok(!!(await answered(bob, b.chat.id, 1)).last.changes, 'Bob’s AI changed the port');
+  let always = false;
+  for (const ai of mine) {
+    const t = timer();
+    const a = await ann.api.startChat({
+      ...{ as: ann.as, ...place, agentId: ai.id },
+      text: 'Ask Bob’s AI, as a question to its chat, at what hour the shop opens and which port Bob set. Do not guess and change nothing. When its answer is there, tell me only the hour and the port.',
+    });
+    await answered(ann, a.chat.id, 1);
+    if (!always) {
+      const q = await until(
+        `a question of ${ai.name}`,
+        async () => (await bob.api.questions(`human:${bob.id}`))[0],
+        20_000,
+      );
+      ok(
+        await ann.api.allowQuestion(q.id, { as: ann.as }).then(
+          () => false,
+          () => true,
+        ),
+        'Ann cannot allow it herself',
+      );
+      await bob.api.allowQuestion(q.id, { as: bob.as, always: true });
+      always = true;
+    }
+    const { last } = await answered(ann, a.chat.id, 2);
+    ok(/9417/.test(last.text) && /7/.test(last.text), `${ai.name} ${t()}: ${short(last.text)}`);
+  }
+  const { exchanges } = await fay.api.team();
+  ok(
+    (exchanges ?? []).filter((e) => e.state === 'answered').length === mine.length,
+    'the founder sees every question and answer',
+  );
+});
 
 if (mine.length > 1)
   await part(`one chat through ${mine.map((a) => a.name).join(', ')}`, async () => {
@@ -249,10 +255,12 @@ if (mine.length > 1)
         `${from.name} is ${i % 2 ? 'at its limit' : 'signed out'}: it is said in the chat`,
       );
       ok(last.agentName !== from.name, `${last.agentName} goes on ${t()}: ${short(last.text)}`);
-      ok(!!last.changes, `with the file: ${JSON.stringify(last.changes)}`);
       if (last.agentName !== to.name)
         console.log(`     (not ${to.name}, as another was ready first)`);
-      const branch = last.changes?.branch;
+      // Where the one before had it all done, the next one has nothing to change.
+      const branch = d.entries
+        .flatMap((e) => ('changes' in e && e.changes?.branch ? [e.changes.branch] : []))
+        .at(-1);
       const lines = branch ? git('show', `${branch}:words.txt`).trim().split('\n') : [];
       ok(
         lines.length === i + 1 && /walrus/i.test(lines.at(-1)!),
@@ -263,7 +271,7 @@ if (mine.length > 1)
 
 await part('the founder', async () => {
   const chats = await fay.api.listChats();
-  ok(new Set(chats.map((c) => c.ownerName)).size === (his ? 2 : 1), `sees ${chats.length} chats`);
+  ok(new Set(chats.map((c) => c.ownerName)).size === 2, `sees ${chats.length} chats`);
   const theirs = chats.find((c) => c.ownerName === 'ann')!;
   ok((await fay.api.getChat(theirs.id)).entries.length > 1, 'reads one');
   ok(

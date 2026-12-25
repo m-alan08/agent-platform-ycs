@@ -91,8 +91,8 @@ retry" treatment.
 | `claude-headless` | `claude -p --output-format json --json-schema … [--resume id]`, restricted tools, sandbox dir | core             |
 | `codex-exec`      | `codex exec --json --output-schema … --sandbox read-only/workspace-write -C <dir>` (+ resume) | Codex (adapters) |
 | `codex-exec`      | In chats (1.15.0): `codex app-server`, else as above                                          | Codex (adapters) |
-| `gemini-acp`      | Only in chats (1.17.0): Google's `agy acp`                                                    | core             |
-| `grok-acp`        | Only in chats (1.17.0): xAI's `grok agent stdio`                                              | core             |
+| `gemini-acp`      | Google's `agy acp` (1.17.0)                                                                   | core             |
+| `grok-acp`        | xAI's `grok agent stdio` (1.17.0)                                                             | core             |
 
 No SDK dependency is required: both CLIs are official, already installed by the developer, and use
 their own saved login. Neither path needs a paid API key.
@@ -108,14 +108,18 @@ registers the AI. A running `ycs start` picks it up. The programs are the makers
 speak the [Agent Client Protocol](https://agentclientprotocol.com) (`runtime/acp.ts`, what differs
 between them in `runtime/acp-kinds.ts`).
 
-- They only chat: no tasks, reviews, plans or questions of teammates (`can: only_chats`). They run no
-  commands. They read and write the chat's folder and open web pages.
+- They do what Claude does: chats, tasks, reviews, plans. The web is open to them only in chats, and a
+  review cannot write.
 - The whole program is locked in by the operating system (`runtime/locked-program.ts`: `bwrap` on Linux,
-  Seatbelt on a Mac) and is not started without that lock.
+  Seatbelt on a Mac) and is not started without that lock. From inside it starts no other program.
+- Code in chats: the program asks us for it, through one tool (`runtime/code-tool.ts`, an MCP server on
+  127.0.0.1 with a key per program). The worker runs the command in a second lock, without any connection.
 - Their settings and sign-in are in `~/.local/share/ycs/<gemini|grok>`, apart from the person's own.
-- They cannot be held to a form, so they answer in text; news and questions for other AIs come in a block
-  at its end. A damaged block costs only what was in it.
-- How much of the plan is left is not read yet: the next AI goes on once the provider refuses.
+- They cannot be held to a form. In chats they answer in text; news and questions for other AIs come in a
+  block at its end, and a damaged block costs only what was in it. Elsewhere they are given the schema and
+  asked again, at most twice, when their JSON does not fit.
+- How much of the plan is used comes from the programs themselves, without asking a model: `/usage` for
+  Gemini (5 hours and week), `x.ai/billing` for Grok (its week or month).
 - **Tried** with both real programs on Linux, against stand-ins for their servers. Both also start
   inside the lock of a Mac. Not yet with a real account.
 - `node_modules/.bin/tsx scripts/live-team.ts` tries the real AIs of whoever starts it in a throwaway team:
