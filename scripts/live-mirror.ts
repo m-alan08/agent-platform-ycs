@@ -18,7 +18,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startServer } from '../packages/backend/test/helpers';
 import { YcsClient } from '../packages/client/src/index';
@@ -38,6 +38,8 @@ import {
   setConsentFile,
   setRepoAllowlistFile,
 } from '../packages/client/src/runtime';
+import type { AskedProgram } from '../packages/client/src/runtime/follow/ask';
+import { GeminiChats } from '../packages/client/src/runtime/follow/gemini';
 import type { ChatPart } from '../packages/protocol/src/index';
 
 const KINDS: Record<
@@ -124,6 +126,31 @@ const stop = new AbortController();
 const seen: unknown[] = [];
 const workers: Array<Promise<unknown>> = [];
 
+/** What Google's program says about a copy of the one chat that was begun here just now. */
+async function geminiSays(id: string, say: (what: string) => void): Promise<void> {
+  type Asks = {
+    asked: <T>(files: string[], f: (p: AskedProgram, said: unknown[]) => Promise<T>) => Promise<T>;
+  };
+  for (const [whose, ours] of [
+    ['the sign-in for Agentycs', undefined],
+    ['its own sign-in', join(work, 'none')],
+  ] as const) {
+    const reader = new GeminiChats(
+      () => findAcp(ACP_KINDS.gemini),
+      homedir(),
+      ours ? { ours } : {},
+    );
+    await (reader as unknown as Asks)
+      .asked([join('conversations', `${id}.db`)], async (p, said) => {
+        const { sessions = [] } = (await p.call('session/list')) as { sessions?: unknown[] };
+        say(`with ${whose} it lists ${sessions.length}`);
+        await p.call('session/load', { sessionId: id, cwd: repo, mcpServers: [] });
+        say(`with ${whose} it opens it and says ${said.length} things`);
+      })
+      .catch((e: Error) => say(`with ${whose}: ${short(e.message)}`));
+  }
+}
+
 async function mirror(ai: keyof typeof KINDS): Promise<void> {
   const { provider, make, there } = KINDS[ai];
   const { agent } = await client.register({
@@ -197,6 +224,9 @@ async function mirror(ai: keyof typeof KINDS): Promise<void> {
     );
     seen.push(mine);
     for (const p of await parts(mine.id)) say(line(p));
+    const session = (await client.getChat(mine.id)).session?.id;
+    if (ai === 'gemini')
+      await (session ? geminiSays(session, say) : say('its session is not known'));
 
     // There, and it shows here.
     const [bin, ...args] = there(
