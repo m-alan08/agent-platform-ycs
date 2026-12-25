@@ -1,5 +1,5 @@
 /** Stands in for the model, so that the real Claude Code can be driven: one list of blocks for each turn. */
-import { createServer } from 'node:http';
+import { type ServerResponse, createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
 export type Block =
@@ -25,7 +25,7 @@ export async function scriptedClaudeApi(
     req.on('data', (d: Buffer) => (body += d.toString()));
     req.on('end', () => void answer(req.url!, body, res));
   });
-  const answer = async (url: string, body: string, res: import('node:http').ServerResponse) => {
+  const answer = async (url: string, body: string, res: ServerResponse) => {
     if (!url.includes('/messages') || url.includes('count_tokens')) {
       res.writeHead(404, { 'content-type': 'application/json' });
       res.end('{"type":"error","error":{"type":"not_found_error","message":"none"}}');
