@@ -171,36 +171,54 @@ These are readings, not facts. Each is a reason to ask, not a basis to proceed.
 6. **Commercial pilots** (founders using YCS for their companies' work on personal plans) are
    addressed by neither provider's pages. **Unresolved.**
 
-## 4. Questions for provider support
+## 4. Questions, ready to send
 
-### For Anthropic (sales or support, per "please contact sales")
+Rewritten 2026-12-26: the questions of 2026-12-13 described less than the product does now. A person sends them. Fill in
+the brackets first. An answer counts only in writing, and is filed here with its date.
 
-1. Our product is a local coordination tool. On each user's own machine it starts the unmodified
-   `claude -p` binary, signed in with that user's own Pro or Max subscription. We never see,
-   store or transmit the credential. Is this "an end user … signing in to the unmodified Claude
-   Code binary with their own Claude subscription", and so permitted?
-2. Does it matter that the task a run executes may have been requested by another person or
-   agent, approved by the subscriber before each run? Is that "on behalf of their users"?
-3. Do unattended runs of this kind (each one approved, a few to dozens a day) fall within
-   "ordinary, individual usage" of Pro or Max?
-4. Do we (the tool's makers) need the Commercial Terms of Service for this, even though we never
-   pay for, resell or meter usage? Do users need Team or Enterprise plans if the work is for
-   their company?
-5. Is there an approval process for "unless previously approved", and what would it require?
+### To Anthropic (sales, as its page asks for)
 
-### For OpenAI
+> We make [product], a chat app for teams. Each person installs our Mac app. It downloads your unmodified Claude Code with
+> your own installer, opens your own sign-in page, and runs `claude -p` on that person's Mac with their own Pro, Max or
+> Team plan. We never read, store or pass on the login on their Mac. The answers are kept on the team's server, where
+> teammates and the team's owner can read them. We want to charge teams for the app, not for Claude.
+>
+> 1. Is this "an end user signing in to the unmodified Claude Code binary with their own Claude subscription"? Do we need
+>    the Commercial Terms or an approval, and how do we get it?
+> 2. A teammate's AI can ask a person's Claude a question. That person allows it, once or always for that teammate, and it
+>    uses their plan. Is that allowed?
+> 3. When the plan's five-hour window is 98 % used, or its week is gone, our app goes on with the person's next AI. We read the
+>    percentage that Claude Code reports. Is that allowed?
+> 4. If the person switches it on, our app reads the chats that Claude Code keeps on their Mac and shows them to the team.
+>    Is that allowed?
+> 5. If the person switches it on, Claude Code answers in our app with their own settings, skills and connectors, and asks
+>    them there for permission. Is that allowed?
+> 6. Later: the same program on a small computer that we host for each person. They sign in on your page and paste the code,
+>    which passes through our server once and is not kept. Is that "intermediating credentials"?
+> 7. May people do paid work for their company this way on a Pro or Max plan?
 
-1. May an individual ChatGPT Plus or Pro subscriber let a local third-party tool start
-   `codex exec` with their saved login, for tasks they approve one by one, on their own machine?
-2. Does the "ChatGPT-managed auth in CI/CD (advanced)" guidance apply to such local use, or only
-   to CI runners? Are Plus and Pro accounts eligible?
-3. Is there any restriction on a third-party orchestrator using ChatGPT/Codex plan limits (as
-   opposed to API keys) when the user runs it themselves?
-4. For company work on a personal plan, is a Business or Enterprise plan required?
+### To OpenAI
 
-For all four makers, about chats in their own apps (1.19.0): may an app on the person's computer, at their wish, read the chats
-that the program keeps there and show them to their team? Grok documents its log; Claude calls its format internal and
-subject to change; Codex and `agy` are asked through their own interfaces.
+> We make [product], a chat app for teams. Each person installs our Mac app. It runs your unmodified Codex (`codex app-server`
+> and `codex exec`) on that person's Mac, signed in with their own ChatGPT plan on your own page. We never read, store or
+> pass on the login. The answers are kept on the team's server, where teammates and the team's owner can read them. We want
+> to charge teams for the app, not for ChatGPT.
+>
+> 1. May a person on Plus, Pro or Business use their plan through our app in this way?
+> 2. A teammate's AI can ask a person's Codex a question, which that person allows, once or always for that teammate. It
+>    uses their plan. Is that allowed?
+> 3. We read the usage that the app server reports, and go on with the person's next AI near the limit. Is that allowed?
+> 4. If the person switches it on, our app shows the team the chats that Codex lists through its app server. Is that allowed?
+> 5. Your page on ChatGPT-managed sign-in in CI says not to use it for public or open-source repositories. Does that apply
+>    to a person's own Mac?
+> 6. May the same program run on a small computer that we host for each person, signed in by them?
+> 7. May people do paid work for their company this way on a personal plan?
+
+### To Google and xAI
+
+> We start your unmodified command-line program (Antigravity `agy acp` / `grok agent stdio`) on a person's own Mac, signed
+> in by them with their own plan, and show its answers in our team app. May we offer that in a paid product? May that
+> person allow teammates' AIs to ask theirs? May we show the team the chats your program keeps there, if they want it?
 
 ## 5. What stays blocked until answered
 

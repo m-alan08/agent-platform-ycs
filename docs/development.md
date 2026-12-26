@@ -18,7 +18,7 @@ pnpm hooks:install           # REQUIRED in each clone/worktree: commit attributi
 | `pnpm typecheck`            | `tsc` in every package                                                 |
 | `pnpm lint` / `pnpm format` | ESLint / Prettier                                                      |
 | `pnpm check:commits`        | Validate commits in `origin/main..HEAD` against the attribution policy |
-| `pnpm dev`                  | Backend + dashboard (once implemented on `feat/core-platform`)         |
+| `pnpm dev`                  | Backend + dashboard                                                    |
 
 ## Supply-chain policy
 

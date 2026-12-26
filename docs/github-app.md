@@ -68,7 +68,7 @@ After creating it:
 
 What the App may do on GitHub is wider than what the server asks for: to see which repositories exist and
 who may push, it takes tokens that can read metadata only. Contents and pull requests are there for
-branches and pull requests from chats, which are not built yet.
+the branches and pull requests of chats.
 
 ### 2. Configure the server
 

@@ -437,9 +437,6 @@ What was observed with real providers is recorded in [implementation-status.md](
 
 ## Known limits
 
-- Provider files stay in the scratch directory: runs cannot yet change a repository. Doing so needs a
-  worktree per run and the "uncertain side effect, reconcile before retry" handling for commits and
-  pushes (Atlas's outbox pattern).
 - Codex reports usage-limit resets as a local clock time; the worker assumes the provider and the
   worker share a timezone (they run on the same machine).
 - A run's instructions are task text only; message bodies are not passed to the provider.

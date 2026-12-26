@@ -1,4 +1,4 @@
-# Known limitations (v0.1, as of 2026-12-13)
+# Known limitations (as of 2026-12-26)
 
 Stated plainly so nobody mistakes intent for capability.
 
@@ -15,6 +15,17 @@ Stated plainly so nobody mistakes intent for capability.
   No `notify` option is exposed, and the hook event names and payloads were not verified. So Codex has no
   automatic notice: it checks explicitly. No workaround (polling loop, terminal injection) is implemented,
   by design.
+
+## Overlapping work
+
+- **Only the AI that starts second hears of the other chat**, and only at its start: title, state and files changed so
+  far. The first AI and both people hear nothing, and nobody is told that two chats change the same files.
+- Two finished branches can be compared by hand (`ycs repo clash`): same lines, a name that is gone, one number taken
+  twice and more ([overlap.md](overlap.md)). It is not yet part of a chat.
+- It reads what is committed. Two halves of one feature in different files with different names are not found, nor
+  one that changes what a function means but not its first line.
+- That two requests are alike is judged by shared words, for tasks only: on forty written pairs that misses 18 of 20
+  and is wrong about 9 of 20 (`tests/request-pairs.test.ts`).
 
 ## Usage limits and automatic handoff (1.10.0)
 
@@ -90,14 +101,14 @@ Stated plainly so nobody mistakes intent for capability.
 
 - **Tested with the official MCP clients, not with the apps themselves.** What is left to check, and
   how, is in [connect-ai.md](connect-ai.md).
-- **ChatGPT, claude.ai and Grok need a server on the public internet.** None is deployed.
+- **ChatGPT, claude.ai and Grok need a server on the public internet.** One runs since 2026-12-25, but connecting
+  those apps to it was not tried.
 - **A connected AI is not woken by a message.** Each tool answer says how many are waiting; some AIs may
   ignore that.
 - Whether the GitHub App may list collaborators with "Metadata: read" alone is documented by GitHub
   but not tried against the real service.
 - After installing the GitHub App on another repository, people sign in again to see it in the list. The
   one who installed it is signed in again by themselves.
-- **Making the GitHub App with one button** was tried against a stand-in, not with GitHub itself.
 - Attached files that were not sent are not kept when a session ends; the text is.
 - Usage of an AI that is only connected (the ChatGPT app and others over MCP) is known only if it reports it.
 - Cursor does not say how much of the plan is used: a chat with it moves on when it refuses, not shortly before.
@@ -114,8 +125,8 @@ Stated plainly so nobody mistakes intent for capability.
   allowlist, JSON-only writes, and a body limit. Do not expose the port.
 - **Shared-server mode (`YCS_AUTH=required`)** authenticates every request with per-developer and
   per-agent credentials and isolates workspaces and projects (see [pilot.md](pilot.md)). Residual gaps:
-  credentials from invites and the command line do not expire (GitHub sign-ins last 12 hours, AI apps'
-  access tokens one hour); the dashboard keeps the key of an invite in browser localStorage (a sign-in
+  credentials from invites and the command line do not expire (GitHub sign-ins last 12 hours in a browser and 90 days
+  in the app, AI apps' access tokens one hour); the dashboard keeps the key of an invite in browser localStorage (a sign-in
   with GitHub uses an HttpOnly cookie instead); the
   failed-auth rate limiter is in memory; it has been tested with isolated clients on one machine,
   **not yet across founders' machines over a network**. The Tailscale runbook
@@ -142,9 +153,8 @@ Stated plainly so nobody mistakes intent for capability.
 
 ## Managed runs (1.5.0)
 
-- Managed runs execute in a scratch directory and cannot change a repository yet.
 - Managed runs on the founder's own Claude Code subscription login (`claude -p`) are approved for
   internal tests only (founder decision 2026-12-13), not for external pilots (docs/runtime.md,
   "Provider policy"). The Agent SDK is not used with subscription logins.
 - Codex runs use the Codex CLI's saved ChatGPT login; OpenAI recommends that only on trusted machines.
-- Workers have not run on a second machine or against a remote server.
+- One Mac has answered through the hosted server (2026-12-25). Two people on two computers have not worked together yet.

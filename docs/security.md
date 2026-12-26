@@ -70,7 +70,7 @@ Only allowlisted, structured metadata defined by `@ycs/protocol`:
   pages of the database. **Backups made before that still contain it**: delete those yourself. Messages
   that its AI sent to a teammate's chat belong to that chat and stay, as do branches in the repository.
 
-Never collected outside those chats: raw prompts, model responses, thinking, transcripts, file contents.
+Never collected outside those chats, unless a person shows the chats of an AI's own app (below): raw prompts, model responses, thinking, transcripts, file contents.
 Never collected at all: environment variables, credentials, files of a repository, data from repositories
 outside explicitly created projects.
 

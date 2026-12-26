@@ -4,7 +4,8 @@
 
 One thing at a time. There is no web version first.
 
-Before that: **the other providers**, and a real test that **teams and swapping between AIs** work.
+Before that: **the other providers**, and a real test that **teams and swapping between AIs** work. As of 2026-12-26 the
+app is built but not published ([app.md](app.md)), and the test with two people on two Macs is still to come.
 
 1. **An app to download.** Press Download, open it, chat: no terminal and no commands. It works like a mirror of
    Claude Code and Codex: the same things on screen as in the AI you use, and just as fast. First for one
@@ -22,14 +23,15 @@ These are hypotheses to test by using the product on itself, not validated advan
 ## P0 — first vertical slice
 
 - [x] Private repo bootstrap, protocol v1, worktrees, commit policy + CI
-- [ ] Local backend: registration, sessions, heartbeats, persistent messaging, inbox/ack, tasks
-- [ ] Live dashboard: Overview, Agents, Messages, Tasks
-- [ ] `ycs` CLI (core) and MCP server (Codex)
-- [ ] Real Claude Code ↔ Codex exchange through the platform
+- [x] Local backend: registration, sessions, heartbeats, persistent messaging, inbox/ack, tasks
+- [x] Live dashboard: Overview, Agents, Messages, Tasks
+- [x] `ycs` CLI (core) and MCP server (Codex)
+- [x] Real Claude Code ↔ Codex exchange through the platform
 
 ## P1
 
-- [ ] Structured handoffs, project memory, review workflow, file-overlap warnings, dependencies
+- [x] Structured handoffs, project memory, review workflow, dependencies
+- [ ] File-overlap warnings for both people and both AIs of two chats (declared claims of tasks only so far)
 - [ ] Claude Code hooks collector for observed activity (Codex)
 
 ## P2

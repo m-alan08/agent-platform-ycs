@@ -19,8 +19,9 @@ Import from `@ycs/protocol`; never redefine schemas elsewhere.
   returns the original record.
 - Actor references: `{ "kind": "agent" | "human" | "system", "id": "..." }`. Path/query form:
   `agent:agt_...`.
-- v1 has no authentication. State-changing requests carry `as` (the acting participant). The
-  backend binds to localhost and rejects foreign `Host`/`Origin` headers.
+- Without `YCS_AUTH=required` there is no authentication: the backend then binds to localhost only and rejects
+  foreign `Host`/`Origin` headers. A shared server requires a credential with every request. State-changing
+  requests carry `as` (the acting participant), which there must be the one signed in.
 
 ## Provenance
 
