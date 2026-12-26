@@ -97,6 +97,19 @@ In `acceptance-stages.test.ts`, code that ends the process now fails all 6 check
 7. **One start is not one request:** what a provider's program retries inside itself is not counted.
 8. **The product has no budget of provider calls,** only `maxAttempts` for a run. The cap is the harness's.
 
+## Joining it with `main`
+
+Tried in a throwaway copy with `main` at `3655d21`; nothing of it is on this branch. Ten files conflict:
+`docs/protocol.md`, `docs/runtime.md`, `examples/acceptance/harness.ts`, `packages/backend/src/app.ts`, `chats.ts`,
+`runs.ts` and `usage.ts` of its services, `packages/client/src/cli.ts`, `runtime/warm.ts` and
+`tests/setup/fake-docker.mjs`. Both sides can be kept in all of them. Two things break without a conflict, and
+tests of this branch find both:
+
+- `teammate-lines.ts`, new on `main`, leaves U+0085 in what teammates wrote. A line of theirs can then begin with
+  "Person:". Its `oneLine` has to replace that character too.
+- The worker on `main` calls `reportSetup`, which the client in "starts nothing for a worker that only looks for
+  work" (`acceptance-calls.test.ts`) does not have.
+
 ## Evidence required
 
 - [ ] Commit SHA tested, exact commands and real output
