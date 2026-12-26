@@ -34,8 +34,8 @@ Stated plainly so nobody mistakes intent for capability.
   a handoff at 80% is sent once, for the project that reported first.
 - Who worked on a task is known from its records: commits, state changes, runs, claims and observed edits. An
   agent that worked without leaving any of them can still count as an independent reviewer.
-- Another member's AI can still write a note or a test result on a task, and a person's own AIs can change
-  their person's task, also its criteria.
+- Another member's AI can still write a note on a task, and a person's own AIs can change their person's
+  task, also its criteria.
 - Unpushed work stays on the first agent's machine. The handoff says so; it does not move code.
 
 ## Chats (1.12.0)

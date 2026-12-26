@@ -138,7 +138,7 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
-### Unreleased (additive: `Objective.awaitingOwner`, `TaskHistoryEntry.assignee`)
+### Unreleased (additive: `Objective.awaitingOwner`, `TaskHistoryEntry.assignee`, `TestOutcome.uncounted`)
 
 - **An objective waits for its owner** instead of ending with "no task can continue" while only they
   can take a task further. The new optional field `Objective.awaitingOwner` lists these tasks: the
@@ -177,6 +177,20 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   project any more. Approvals by others that are already recorded no longer count. `POST /tasks/:id/claim/coordinate`
   takes an owner of either task or their person, and `POST /runs/:id/resume` the owner of the agent (or their
   own AI that asked for the run).
+- **Somebody with no part in a task cannot affect it from outside.** Anybody in the project can still ask for a
+  run of an ordinary task, and it waits for the owner of the agent. Until they approve it, it counts for
+  nothing: it used to keep the task's own person from starting one by a delegation, to stop the loop when it was
+  withdrawn or declined, and to keep the task with an agent at its limit. Declining a review that your AI was
+  asked for stops nobody's loop. A `test_run` and anything `observed` about a task comes from those who have a
+  part in it or were asked to review it; others get 403. An answer to a finding comes from those who still have
+  a part in it.
+- **On somebody else's task your AI starts only what you approved.** A fix round goes on with the text of the
+  approved run, not with what the task's person has written since. After an automatic handoff the next agent's
+  run waits for its owner; a policy covered it before. The task's person is told when it is ready, since only
+  they can approve it.
+- **A test command that ran no test is no result.** `task.verification.latestObservedTest` skips an outcome with
+  exit status 0 and no test. A command whose output has no counts says so with the new optional
+  `TestOutcome.uncounted` and counts as before. Update the server first: an older one refuses the field.
 - **Whoever worked on a task does not review it,** however it changed hands; before, only a handoff showed
   that. Work is: a commit at any time, having the task while it was `in_progress`, `review_requested` or
   `completed`, a run that was started, a claim of one's own, and observed edits. `POST /reviews` answers 400 for
