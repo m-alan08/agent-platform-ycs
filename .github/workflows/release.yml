@@ -32,8 +32,8 @@ jobs:
           AGENTYCS_SERVER: http://127.0.0.1:8080
       - run: pnpm --filter @ycs/desktop package
         env:
-          # Settings, Secrets and variables, Actions, Variables: the address of the team's server.
-          AGENTYCS_SERVER: ${{ vars.AGENTYCS_SERVER }}
+          # Which server the app is for. The repository variable of this name, if there is one, comes first.
+          AGENTYCS_SERVER: ${{ vars.AGENTYCS_SERVER || 'https://agentycs-production.up.railway.app' }}
       - name: A draft with the file and its checksum
         working-directory: apps/desktop/release
         run: |
