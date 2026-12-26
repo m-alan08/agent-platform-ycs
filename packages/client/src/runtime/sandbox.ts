@@ -180,3 +180,21 @@ export function codexLockHolds(bin: string, flags: string[], lock: CodeLock): Pr
     );
   });
 }
+
+/**
+ * The lock for one run, tried. Null: there is none here. Files come and go all the time in what it
+ * closes, and one that is gone by then breaks it: so it is made anew before that is believed.
+ */
+export async function heldCodexLock(
+  bin: string,
+  lock: CodeLock,
+  root: string,
+  first = codexLock(lock, root, bin),
+): Promise<string[] | null> {
+  let flags = first;
+  for (let more = 2; !(await codexLockHolds(bin, flags, lock)); more--) {
+    if (!more) return null;
+    flags = codexLock(lock, root, bin);
+  }
+  return flags;
+}

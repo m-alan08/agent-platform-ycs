@@ -26,6 +26,7 @@ import {
   codexLock,
   codexPlaces,
   codexLockHolds,
+  heldCodexLock,
   howToLock,
   textOfFile,
 } from '../packages/client/src/runtime';
@@ -250,6 +251,19 @@ describe.skipIf(!CODEX)('real Codex', () => {
     expect(inside(`cat '${probe}'`)).toBeNull();
     expect(inside('curl -m 5 -s https://example.com')).toBeNull();
   }, 60_000);
+
+  it('holds also when a file that it closes goes away meanwhile', async () => {
+    const gone = join(root, 'gone');
+    writeFileSync(gone, 'x');
+    const flags = codexLock(lock(), root, CODEX!);
+    expect(flags.at(-1)).toContain(gone);
+    rmSync(gone);
+    expect(await codexLockHolds(CODEX!, flags, lock())).toBe(false);
+    const held = await heldCodexLock(CODEX!, lock(), root, flags);
+    expect(held?.at(-1)).toContain(join(root, 'other'));
+    expect(held?.at(-1)).not.toContain(gone);
+    expect(await heldCodexLock('/nonexistent/codex', lock(), root)).toBeNull();
+  });
 
   it('its own command for the lock says that it holds, and that a wrong one does not', async () => {
     const flags = codexLock(lock(), root, CODEX!);
