@@ -9,7 +9,7 @@
  * assigned to reports how the work stands and may give it back; they cannot rewrite, cancel or approve
  * it, nor pass it on to a third person.
  */
-import type { ActorRef, Task, UpdateTaskRequest } from '@ycs/protocol';
+import type { ActorRef, Run, Task, UpdateTaskRequest } from '@ycs/protocol';
 import { actorKey, sameActor } from '@ycs/protocol';
 import { type Ctx, forbidden, parseActorKey } from '@ycs/storage';
 
@@ -25,7 +25,12 @@ export function personOf(ctx: Ctx, a: ActorRef | null | undefined): Person | nul
   );
   return row ? { kind: 'human', id: row.id } : null;
 }
-const sameSide = (ctx: Ctx, a: ActorRef | null | undefined, b: ActorRef | null | undefined) => {
+/** The same person, or an AI of theirs. */
+export const sameSide = (
+  ctx: Ctx,
+  a: ActorRef | null | undefined,
+  b: ActorRef | null | undefined,
+) => {
   const person = personOf(ctx, a);
   return !!person && sameActor(person, personOf(ctx, b));
 };
@@ -57,27 +62,33 @@ const creatorOf = (ctx: Ctx, taskId: string): Person | null => {
 export const workOwner = (ctx: Ctx, taskId: string): Person | null =>
   personalOwner(ctx, taskId) ?? creatorOf(ctx, taskId);
 
+/** Whether this person has no access any more to the project of the task, on a shared server. */
+export const hasLeft = (ctx: Ctx, taskId: string, person: Person): boolean =>
+  !!ctx.db.get(
+    `SELECT 1 AS x FROM tasks t JOIN projects p ON p.id = t.project_id
+      WHERE t.id = ?1 AND p.workspace_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM project_access a
+          WHERE a.project_id = p.id AND a.developer_id = ?2)
+        AND NOT EXISTS (SELECT 1 FROM workspace_members m
+          WHERE m.workspace_id = p.workspace_id AND m.developer_id = ?2 AND m.role = 'owner')`,
+    taskId,
+    person.id,
+  );
+
 /**
  * Nobody could end a task whose person has left the project. On a shared server an owner of the
  * organization then decides in their place, and only then.
  */
-function standsInFor(ctx: Ctx, taskId: string, person: Person, as: ActorRef): boolean {
-  return (
-    as.kind === 'human' &&
-    !!ctx.db.get(
-      `SELECT 1 AS x FROM tasks t JOIN projects p ON p.id = t.project_id
-         JOIN workspace_members o ON o.workspace_id = p.workspace_id AND o.role = 'owner'
-        WHERE t.id = ?1 AND o.developer_id = ?2
-          AND NOT EXISTS (SELECT 1 FROM project_access a
-            WHERE a.project_id = p.id AND a.developer_id = ?3)
-          AND NOT EXISTS (SELECT 1 FROM workspace_members m
-            WHERE m.workspace_id = p.workspace_id AND m.developer_id = ?3 AND m.role = 'owner')`,
-      taskId,
-      as.id,
-      person.id,
-    )
+const standsInFor = (ctx: Ctx, taskId: string, person: Person, as: ActorRef): boolean =>
+  as.kind === 'human' &&
+  hasLeft(ctx, taskId, person) &&
+  !!ctx.db.get(
+    `SELECT 1 AS x FROM tasks t JOIN projects p ON p.id = t.project_id
+       JOIN workspace_members o ON o.workspace_id = p.workspace_id AND o.role = 'owner'
+      WHERE t.id = ?1 AND o.developer_id = ?2`,
+    taskId,
+    as.id,
   );
-}
 
 /** Whether this person's approval of the task counts: its own person's does, and nobody else's. */
 export function approvalCounts(ctx: Ctx, taskId: string, by: ActorRef): boolean {
@@ -153,19 +164,48 @@ export function assertMayAssign(
   throw refusal(ctx, task.id, what);
 }
 
-/**
- * What is recorded about the work decides what its reviewer and its person look at: a commit becomes
- * the current one, a review request or its answer can hold an objective up. So it takes the person,
- * one of their AIs, or whoever the task is assigned to. Anybody may be asked for a review.
- */
-export function assertWorksOn(ctx: Ctx, taskId: string, as: ActorRef, what: string): void {
-  if (decides(ctx, taskId, as)) return;
-  const personal = personalOwner(ctx, taskId);
+/** Whether they have a part in the task: its person, one of their AIs, or whoever it is assigned to. */
+export function worksOn(ctx: Ctx, taskId: string, as: ActorRef): boolean {
+  if (decides(ctx, taskId, as)) return true;
   const key = ctx.db.get<{ assignee: string | null }>(
     'SELECT assignee FROM tasks WHERE id = ?',
     taskId,
   )?.assignee;
-  if (key === actorKey(as)) return;
-  if (sameSide(ctx, personal ?? (key ? parseActorKey(key) : null), as)) return;
-  throw refusal(ctx, taskId, personal ? `${what}, or one of their AIs` : what);
+  if (key === actorKey(as)) return true;
+  return sameSide(ctx, personalOwner(ctx, taskId) ?? (key ? parseActorKey(key) : null), as);
+}
+
+/**
+ * A run that somebody with no part in the task asked somebody else's AI for, and that its owner has
+ * not approved. Anybody in the project may ask, so until then it is nothing but a question: it is no
+ * open run of the task, and withdrawing or declining it stops no work.
+ */
+export const onlyAsked = (ctx: Ctx, r: Run): boolean =>
+  !r.approvedBy &&
+  r.requestedBy.kind !== 'system' &&
+  !sameSide(ctx, r.requestedBy, r.agent) &&
+  !worksOn(ctx, r.taskId, r.requestedBy);
+
+/**
+ * What is recorded about the work decides what its reviewer and its person look at: a commit becomes
+ * the current one, a review request or its answer can hold an objective up. So it takes somebody who
+ * has a part in the task. Anybody may be asked for a review.
+ */
+export function assertWorksOn(ctx: Ctx, taskId: string, as: ActorRef, what: string): void {
+  if (worksOn(ctx, taskId, as)) return;
+  throw refusal(ctx, taskId, isPersonal(ctx, taskId) ? `${what}, or one of their AIs` : what);
+}
+
+/**
+ * A test counts for whoever approves the task, and the latest one hides those before it. It takes
+ * somebody who has a part in the task, or who was asked to review it: a reviewer may run the tests.
+ */
+export function assertMayTest(ctx: Ctx, taskId: string, as: ActorRef): void {
+  const asked = ctx.db
+    .all<{ reviewer: string }>(
+      "SELECT DISTINCT reviewer FROM reviews WHERE task_id = ? AND status != 'cancelled'",
+      taskId,
+    )
+    .some((r) => sameSide(ctx, parseActorKey(r.reviewer), as));
+  if (!asked) assertWorksOn(ctx, taskId, as, 'record a test or an observation of it');
 }

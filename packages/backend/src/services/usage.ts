@@ -39,6 +39,7 @@ import { CONNECTION_RANK, getAgent, listSessions } from './agents';
 import { getAutonomyPolicy } from './autonomy';
 import { workOn } from './freshness';
 import { objectiveTaskOf } from './objectives';
+import { onlyAsked } from './ownership';
 import { handoffBody, insertHandoff } from './reviews';
 import { presence } from './presence';
 import { MANAGED_RUNS, saveBeforeHandover, workerReady } from './runs';
@@ -276,7 +277,7 @@ const OPEN_RUN = ['awaiting_approval', 'queued', 'running', 'paused'];
 const implementRunsOf = (ctx: Ctx, taskId: string, agentId: string) =>
   docs<Run>(
     ctx.db.all('SELECT doc FROM runs WHERE task_id = ? AND agent_id = ?', taskId, agentId),
-  ).filter((r) => r.mode === 'implement');
+  ).filter((r) => r.mode === 'implement' && !onlyAsked(ctx, r));
 
 /**
  * A managed run in a repository keeps its task: it resumes on its own branch after the limit, while

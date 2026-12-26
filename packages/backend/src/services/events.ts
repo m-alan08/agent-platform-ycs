@@ -10,7 +10,7 @@ import {
 import { type Ctx, docs, iso, projectScope } from '@ycs/storage';
 import { getSession } from './agents';
 import { recordedStamp } from './freshness';
-import { assertWorksOn } from './ownership';
+import { assertMayTest, assertWorksOn } from './ownership';
 
 function redact(data: ActivityData): { data: ActivityData; redacted: boolean } {
   if (data.type === 'command_run') {
@@ -67,6 +67,7 @@ export function ingestEvents(ctx: Ctx, input: unknown): IngestEventsResponse {
         const by = { kind: 'agent' as const, id: session.agentId };
         if (e.taskId && ['commit_created', 'files_changed'].includes(e.data.type))
           assertWorksOn(ctx, e.taskId, by, 'record changes for it');
+        if (e.taskId && e.data.type === 'test_run') assertMayTest(ctx, e.taskId, by);
         const { data, redacted } = redact(e.data);
         const source = data.type === 'note' ? 'agent_reported' : (e.source ?? 'agent_reported');
         const ev: ActivityEvent = {

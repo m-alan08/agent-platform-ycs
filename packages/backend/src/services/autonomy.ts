@@ -39,6 +39,7 @@ import {
   invalid,
   iso,
   notFound,
+  parseActorKey,
   resolveProject,
 } from '@ycs/storage';
 import { workspaceEvidenceProblem } from './evidence';
@@ -50,6 +51,7 @@ import {
   taskChanges,
 } from './freshness';
 import { endedObjectiveOf, objectiveTaskOf, slotFree } from './objectives';
+import { hasLeft, onlyAsked, workOwner, worksOn } from './ownership';
 import { createReview } from './reviews';
 import { MAX_INSTRUCTIONS, createRun, requestRunForReview } from './runs';
 import { addHistory, getTaskRecord, transition } from './tasks';
@@ -179,27 +181,38 @@ export const CANCEL_REQUESTED = 'cancel requested';
  * cancels a run stops the work, and a standing policy must not start it again: until the owner
  * starts, approves or resumes a run of the task after that, new runs wait for the owner. A
  * cancellation counts from the moment it is requested, whatever the worker reports afterwards.
- * The server ending a run itself (task cancelled or reassigned, objective over) is not one.
+ * The server ending a run itself (task cancelled or reassigned, objective over) is not one, nor is
+ * the end of an outsider's request that was never approved, nor somebody declining a review that
+ * their AI was asked for, when they have no part in the task.
  */
 export function cancelHold(ctx: Ctx, taskId: string): { run: string; at: string } | null {
-  const runs = docs<Run>(ctx.db.all('SELECT doc FROM runs WHERE task_id = ?', taskId));
+  const runs = docs<Run>(ctx.db.all('SELECT doc FROM runs WHERE task_id = ?', taskId)).filter(
+    (r) => !onlyAsked(ctx, r),
+  );
   const decisions = runs.flatMap((r) =>
     r.history
       .filter((h) => h.to === 'queued' && h.by === actorKey({ kind: 'human', id: r.ownerId }))
       .map((h) => ({ at: h.at, review: r.mode === 'review' })),
   );
+  // A history can name a worker as well: whoever is not known to be an outsider counts.
+  const stops = (r: Run, by: string) =>
+    r.mode !== 'review' || !/^(human|agent):/.test(by) || worksOn(ctx, taskId, parseActorKey(by));
   for (const r of runs) {
     const requested = r.history.filter(
       (h) =>
         !!h.by &&
         h.by !== actorKey(SYSTEM) &&
+        stops(r, h.by) &&
         (h.to === 'cancelled' ||
           (h.from === 'running' && h.to === 'running' && h.note?.startsWith(CANCEL_REQUESTED))),
     );
     // The first request: pressing cancel again is not a new decision. A worker's own report names
     // nobody, and counts only when no request was recorded.
     const at = (
-      requested[0] ?? r.history.find((h) => h.to === 'cancelled' && h.by !== actorKey(SYSTEM))
+      requested[0] ??
+      r.history.find(
+        (h) => h.to === 'cancelled' && h.by !== actorKey(SYSTEM) && (!h.by || stops(r, h.by)),
+      )
     )?.at;
     // Allowing a review does not allow the implementer to run again.
     if (at && !decisions.some((d) => d.at > at && (!d.review || r.mode === 'review')))
@@ -223,11 +236,18 @@ function owner(ctx: Ctx, p: AutonomyPolicy): ActorRef {
   return { kind: 'human', id: agentDoc(ctx, p.implementer.id).developerId };
 }
 
-function notifyOwner(ctx: Ctx, p: AutonomyPolicy, task: Task, subject: string, body: string) {
+function notifyOwner(
+  ctx: Ctx,
+  p: AutonomyPolicy,
+  task: Task,
+  subject: string,
+  body: string,
+  to = owner(ctx, p),
+) {
   sendMessage(ctx, {
     project: task.projectId,
     as: SYSTEM,
-    to: owner(ctx, p),
+    to,
     kind: 'status_update',
     taskId: task.id,
     subject: subject.slice(0, 200),
@@ -362,6 +382,18 @@ function orEscalate(ctx: Ctx, implementer: string, taskId: string, what: string,
   }
 }
 
+/** The run that a chain of fix rounds began with: the one its owner approved, or their policy did. */
+function firstOf(ctx: Ctx, run: Run): Run {
+  let first = run;
+  while (first.idempotencyKey?.startsWith(FIX_KEY)) {
+    const id = first.idempotencyKey.slice(FIX_KEY.length);
+    const before = doc<Run>(ctx.db.get('SELECT doc FROM runs WHERE id = ?', id));
+    if (!before) break;
+    first = before;
+  }
+  return first;
+}
+
 /** `after` is the id of the review result or the run that asks for the fix. */
 function requestFix(
   ctx: Ctx,
@@ -413,17 +445,20 @@ function requestFix(
     return null;
   }
   const branch = prior.result?.workspace?.branch;
-  const head = `Task: ${task.title}`;
+  // Of somebody else's task the owner approved what it said then. Its person may have changed it
+  // since, and nobody asks the owner about a fix round: it goes on with the approved text.
+  const theirs = !sameActor(workOwner(ctx, task.id), owner(ctx, p));
+  const approved = theirs ? firstOf(ctx, prior) : null;
+  const head = approved ? '' : `Task: ${task.title}`;
   const followUp =
     `\n\nFollow-up round ${rounds + 1} of ${limit}, continuing from ${branch ?? 'the base branch'} (run ${prior.id}).` +
     `\n\n${instructions}`;
   // A long description gives way: what to fix is the point of this run and must arrive whole.
-  const cut = `\n[Description shortened. The full text is in task ${task.id}.]`;
+  const cut = `\n[Description shortened. The full text is in ${approved ? `run ${approved.id}` : `task ${task.id}`}.]`;
   const room = MAX_INSTRUCTIONS - head.length - followUp.length - 1;
+  const text = approved ? approved.instructions : task.description;
   const description =
-    task.description && task.description.length > room
-      ? task.description.slice(0, Math.max(0, room - cut.length)) + cut
-      : task.description;
+    text && text.length > room ? text.slice(0, Math.max(0, room - cut.length)) + cut : text;
   reopen(ctx, task, `autonomy: fix round ${rounds + 1}`);
   return createRun(
     ctx,
@@ -433,7 +468,7 @@ function requestFix(
       agent: p.implementer,
       mode: 'implement',
       workspace: policyWorkspace(p, branch, owned?.entry?.scope),
-      instructions: (head + (description ? `\n${description}` : '') + followUp).slice(
+      instructions: ([head, description].filter(Boolean).join('\n') + followUp).slice(
         0,
         MAX_INSTRUCTIONS,
       ),
@@ -784,13 +819,15 @@ function onVerdict(ctx: Ctx, review: ReviewRequest, result: ReviewResult): void 
         : task;
       // An objective's task is reported in the objective's progress instead (1.9.0).
       if (objectiveTaskOf(ctx, task.id)) return;
-      notifyOwner(
-        ctx,
-        p,
-        t,
-        `Ready for your approval: ${task.title}`,
-        `**${task.title}** (\`${task.id}\`) was implemented and independently reviewed without anyone relaying steps.\n\n- Commit: \`${review.commit}\`${review.branch ? ` on \`${review.branch}\`` : ''}\n- Review: ${review.id} approved (${result.id})\n- Test "${p.test}" passed in the sandbox\n\nIt is not verified and nothing was merged: verification needs your approval of this commit.`,
-      );
+      const ready = (whose: string) =>
+        `**${task.title}** (\`${task.id}\`) was implemented and independently reviewed without anyone relaying steps.\n\n- Commit: \`${review.commit}\`${review.branch ? ` on \`${review.branch}\`` : ''}\n- Review: ${review.id} approved (${result.id})\n- Test "${p.test}" passed in the sandbox\n\nIt is not verified and nothing was merged: verification needs ${whose} approval of this commit.`;
+      const subject = `Ready for your approval: ${task.title}`;
+      const person = workOwner(ctx, task.id);
+      if (!person || sameActor(person, owner(ctx, p)))
+        return notifyOwner(ctx, p, t, subject, ready('your'));
+      // Somebody else's task: only its person can approve it, so they have to hear of it.
+      if (!hasLeft(ctx, task.id, person)) notifyOwner(ctx, p, t, subject, ready('your'), person);
+      notifyOwner(ctx, p, t, `Done by your AIs: ${task.title}`, ready("its person's"));
     }
   });
 }

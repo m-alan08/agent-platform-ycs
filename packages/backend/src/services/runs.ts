@@ -65,7 +65,15 @@ import {
   objectiveAllowsRun,
   objectiveTaskOf,
 } from './objectives';
-import { assertWorksOn, isPersonal, personOf } from './ownership';
+import {
+  assertWorksOn,
+  isPersonal,
+  onlyAsked,
+  personOf,
+  sameSide,
+  workOwner,
+  worksOn,
+} from './ownership';
 import { READY_MS, workerSeen } from './presence';
 import { cleanSteps, dropLive, keepLive, liveOf } from './live';
 import { getTaskRecord, transition } from './tasks';
@@ -385,12 +393,13 @@ export function requestRun(ctx: Ctx, input: unknown): Run {
 
 /**
  * `source` is set by the server's own code only, never from a request: the chat that asked, or
- * `platform` for a next step the server itself decided on (an objective, the review loop).
+ * `platform` for a next step the server itself decided on (an objective, the review loop), and
+ * `waits` for one that no standing permission covers.
  */
 export function createRun(
   ctx: Ctx,
   input: unknown,
-  source: { chat?: FromChat; platform?: true } = {},
+  source: { chat?: FromChat; platform?: true; waits?: boolean } = {},
 ): Run {
   const req = CreateRunRequest.parse(input);
   return ctx.db.tx(() => {
@@ -467,6 +476,7 @@ export function createRun(
     const byAutonomy =
       !byOwner &&
       !held &&
+      !source.waits &&
       (mode === 'implement' || mode === 'review') &&
       autonomyApproves(ctx, task.projectId, agent.id, mode, req.workspace, req.as);
     // An objective starts the runs of its tasks itself: in order, within its limits and each task's
@@ -483,7 +493,8 @@ export function createRun(
         'this task belongs to an objective, which starts its runs itself; only the owner of the managed agent can start another',
       );
     // Somebody else's request would wait there as a second answer, for a person who asked for none.
-    // Of an ordinary task it is only a request: the agent's owner sees and answers it.
+    // Of an ordinary task it is only a request: the agent's owner sees and answers it, and until then
+    // it counts for nothing (see `onlyAsked`).
     if (!byOwner && !source.platform && !source.chat && isPersonal(ctx, task.id))
       assertWorksOn(ctx, task.id, req.as, 'start a run of it');
     const standing = policy(ctx, agent.id);
@@ -491,6 +502,7 @@ export function createRun(
       byOwner ||
       byAutonomy ||
       (mode === 'task' &&
+        !source.waits &&
         !!standing?.autoApprove.some((a) => sameActor(a, req.as)) &&
         // Set after the cancellation, it is the owner's newer decision.
         (!held || standing.at > held.at));
@@ -559,7 +571,8 @@ export const MANAGED_RUNS = 'managed_runs';
 
 /**
  * A delegation about a task assigned to a managed agent requests a run (still subject to the
- * owner's approval). One open run per task and agent: further delegations do not add runs.
+ * owner's approval). One open run per task and agent: further delegations do not add runs. The request
+ * of an outsider that still waits does not keep those from starting one who have a part in the task.
  */
 export function requestRunForDelegation(ctx: Ctx, m: Message): Run | null {
   if (m.kind !== 'delegation' || !m.taskId || m.to?.kind !== 'agent' || m.from.kind === 'system')
@@ -569,12 +582,15 @@ export function requestRunForDelegation(ctx: Ctx, m: Message): Run | null {
   const task = getTaskRecord(ctx, m.taskId);
   if (!task.assignee || !sameActor(task.assignee, m.to)) return null;
   if (['completed', 'verified', 'cancelled'].includes(task.state)) return null;
-  const open = ctx.db.get(
-    "SELECT 1 AS x FROM runs WHERE task_id = ? AND agent_id = ? AND status IN ('awaiting_approval', 'queued', 'running', 'paused')",
-    task.id,
-    agent.id,
+  const open = docs<Run>(
+    ctx.db.all(
+      "SELECT doc FROM runs WHERE task_id = ? AND agent_id = ? AND status IN ('awaiting_approval', 'queued', 'running', 'paused')",
+      task.id,
+      agent.id,
+    ),
   );
-  if (open) return null;
+  const theirs = worksOn(ctx, task.id, m.from);
+  if (open.some((r) => !theirs || !onlyAsked(ctx, r))) return null;
   // (1.8.0) Under an autonomy policy a delegation becomes an implement run in the policy's
   // workspace. Who may start it without the owner is still decided in createRun.
   const autonomy = getAutonomyPolicy(ctx, agent.id);
@@ -594,22 +610,27 @@ export function requestRunForDelegation(ctx: Ctx, m: Message): Run | null {
 /**
  * (1.10.0) An automatic handoff to a managed agent requests a run on behalf of the agent that ran
  * out: nobody reads a managed agent's inbox. Same rules as a delegation, so a receiver with an
- * autonomy policy works in that policy's repository.
+ * autonomy policy works in that policy's repository. The agent that ran out did not ask for it, so
+ * of somebody else's task its owner is asked: they may have approved nothing of it yet.
  */
 export function requestRunForHandoff(ctx: Ctx, h: Handoff): Run | null {
   if (h.to?.kind !== 'agent' || !agentRecord(ctx, h.to.id).capabilities.includes(MANAGED_RUNS))
     return null;
   const autonomy = getAutonomyPolicy(ctx, h.to.id);
-  return createRun(ctx, {
-    as: h.from,
-    taskId: h.taskId,
-    agent: h.to,
-    ...(autonomy?.enabled && autonomy.projectId === h.projectId
-      ? { mode: 'implement' as const, workspace: policyWorkspace(autonomy) }
-      : {}),
-    idempotencyKey: `handoff:${h.id}`,
-    via: 'handoff',
-  });
+  return createRun(
+    ctx,
+    {
+      as: h.from,
+      taskId: h.taskId,
+      agent: h.to,
+      ...(autonomy?.enabled && autonomy.projectId === h.projectId
+        ? { mode: 'implement' as const, workspace: policyWorkspace(autonomy) }
+        : {}),
+      idempotencyKey: `handoff:${h.id}`,
+      via: 'handoff',
+    },
+    { waits: !sameSide(ctx, workOwner(ctx, h.taskId), h.to) },
+  );
 }
 
 /**

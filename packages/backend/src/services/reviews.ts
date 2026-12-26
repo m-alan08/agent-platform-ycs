@@ -33,7 +33,7 @@ import {
   resolveProject,
   projectScope,
 } from '@ycs/storage';
-import { assertMayApprove, assertWorksOn, personOf } from './ownership';
+import { assertMayApprove, assertMayTest, assertWorksOn, personOf } from './ownership';
 import { assignTask, getTaskRecord, transition } from './tasks';
 import {
   implementationHead,
@@ -113,9 +113,11 @@ export function recordEvidence(ctx: Ctx, input: unknown): EvidenceRef {
     assertNoSecrets({ ref: req.ref, summary: req.summary, command: req.test?.command });
     const task = req.taskId ? getTaskRecord(ctx, req.taskId) : undefined;
     if (task && task.projectId !== project.id) throw invalid('task belongs to another project');
-    // Not a note or a test of somebody asked to review it: a commit becomes the task's current one.
+    // Anybody may leave a note. A commit becomes the task's current one.
     if (task && req.kind === 'commit')
       assertWorksOn(ctx, task.id, req.as, 'record a commit for it');
+    else if (task && (req.kind === 'test_run' || req.source === 'observed'))
+      assertMayTest(ctx, task.id, req.as);
     if (req.kind === 'test_run' && !req.test)
       throw invalid('test_run evidence requires a "test" outcome');
     const source = req.source ?? (req.as.kind === 'human' ? 'human_entered' : 'agent_reported');
@@ -697,6 +699,8 @@ export function resolveFinding(ctx: Ctx, reviewId: string, input: unknown): Revi
     const review = getReviewRecord(ctx, reviewId);
     if (!sameActor(review.implementer, req.as) && !sameActor(review.requestedBy, req.as))
       throw forbidden('only the implementer or requester responds to findings');
+    // Their answer is what the next reviewer is told. Whoever gave the task away answers no more.
+    if (review.taskId) assertWorksOn(ctx, review.taskId, req.as, 'answer findings about it');
     const result = doc<ReviewResult>(
       ctx.db.get(
         'SELECT doc FROM review_results WHERE id = ? AND review_id = ?',
