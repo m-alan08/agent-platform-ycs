@@ -150,6 +150,20 @@ describe('what merges by itself and is a clash all the same', () => {
       ),
     ).toEqual([['gone_name', 'src/api.ts', 'web/users.ts', '/v1/users/list']]);
   });
+  // What a real AI did when it was told to move an address: the old one says "not found".
+  it('an address that still answers, but something else', async () => {
+    expect(
+      await found(
+        {
+          'src/api.ts': BASE['src/api.ts']!.replace(
+            `app.get('/v1/users/list', listUsers);`,
+            `app.get('/v2/people', listUsers);\n  app.all('/v1/users/list', notFound);`,
+          ),
+        },
+        { 'web/users.ts': `const all = await fetch('/v1/users/list');\n` },
+      ),
+    ).toEqual([['changed_name', 'src/api.ts', 'web/users.ts', '/v1/users/list']]);
+  });
   it('a setting that is gone', async () => {
     expect(
       await found(

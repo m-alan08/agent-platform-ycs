@@ -21,7 +21,7 @@ export type ClashKind =
   | 'same_change'
   /** Both made something of the same name in different places. */
   | 'same_name'
-  /** One took a name away, or changed what it needs, and the other one began to use it. */
+  /** One took a name away, or changed it, and the other one began to use it. */
   | 'gone_name'
   | 'changed_name'
   /** Both took the next number, or go on from the same database step. */
@@ -395,9 +395,12 @@ export async function clashesBetween(
     const kept = each(from.added, agreements);
     const own = each(to.removed, agreements);
     for (const [name, x] of each(from.removed, agreements)) {
-      if (kept.has(name) || own.has(name)) continue;
+      if (own.has(name)) continue;
+      // An address may still be there, and answer something else.
+      if (kept.has(name) && (name[0] !== '/' || shape(kept.get(name)!.line) === shape(x.line)))
+        continue;
       const used = each(to.added, agreements).get(name);
-      if (used) say('gone_name', x.path, used.path, name);
+      if (used) say(kept.has(name) ? 'changed_name' : 'gone_name', x.path, used.path, name);
     }
   }
   const order: ClashKind[] = [
@@ -429,7 +432,7 @@ export function clashLine(c: Clash): string {
     case 'gone_name':
       return `${c.name} was removed on one side and is newly used on the other: ${both}.`;
     case 'changed_name':
-      return `${c.name} takes something else now, and the other side calls it: ${both}.`;
+      return `${c.name} changed on one side and is newly used on the other: ${both}.`;
     case 'same_number':
       return `Both took ${c.name} as the next step: ${both}.`;
     case 'dependency':
