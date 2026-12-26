@@ -16,6 +16,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   readdirSync,
   rmSync,
   statSync,
@@ -407,8 +408,10 @@ try {
   await page.getByRole('menuitem', { name: 'Open in Claude' }).click();
   const at = join(home, 'opened');
   await until('its app', () => existsSync(at));
+  const [resumed, folder] = JSON.parse(readFileSync(at, 'utf8')) as [string, string];
   check(
-    readFileSync(at, 'utf8') === JSON.stringify([session, mine]),
+    // A Mac's folder for temporary files has two names.
+    resumed === session && realpathSync(folder) === realpathSync(mine),
     'F12, F13: it went on in the same session and folder, and opens there',
   );
   check(
