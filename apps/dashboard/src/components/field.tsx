@@ -8,6 +8,8 @@ interface ControlProps {
   id: string;
   'aria-invalid': boolean | undefined;
   'aria-describedby': string | undefined;
+  /** Set once what was typed has been tidied, so that the change is seen. */
+  'data-tidied': true | undefined;
   onBlur: () => void;
 }
 
@@ -39,6 +41,7 @@ export function Field({
   const id = useId();
   const [first] = useState(value);
   const [left, setLeft] = useState(false);
+  const [tidiedTo, setTidiedTo] = useState<string>();
   const wrong = left || eager ? problem(value) : null;
   const right = check && left && !!value && !wrong;
   const note = `${id}-problem`;
@@ -49,9 +52,13 @@ export function Field({
           id,
           'aria-invalid': wrong ? true : undefined,
           'aria-describedby': wrong ? note : undefined,
+          'data-tidied': tidiedTo === value ? true : undefined,
           onBlur: () => {
             const tidied = tidy?.(value) ?? value;
-            if (tidied !== value) onTidy?.(tidied);
+            if (tidied !== value) {
+              onTidy?.(tidied);
+              setTidiedTo(tidied);
+            }
             // Passing through an empty field with Tab is not a mistake yet.
             if (value || value !== first) setLeft(true);
           },

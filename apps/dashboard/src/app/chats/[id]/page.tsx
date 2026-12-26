@@ -297,7 +297,7 @@ function ChatView({ id }: { id: string }) {
         ))}
         {sending && !landed && <OnItsWay message={sending} />}
         {delivered && entries.at(-1)?.id === delivered && !live?.text && (
-          <p role="status" className="!mt-1.5 text-right text-xs text-muted">
+          <p role="status" className="pop !mt-1.5 origin-right text-right text-xs text-muted">
             Delivered
           </p>
         )}

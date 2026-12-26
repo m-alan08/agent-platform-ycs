@@ -172,8 +172,132 @@ button:not(:disabled):not([aria-disabled='true']):active,
 summary:active {
   opacity: 0.75;
 }
+
+/* A check that stands for something done. */
+.check path {
+  stroke-dasharray: 1;
+}
+/* What turns while the server or an AI is at work. */
+.spinner {
+  display: inline-block;
+  width: 0.8em;
+  height: 0.8em;
+  flex: none;
+  border-radius: 9999px;
+  border: 2px solid currentColor;
+  border-inline-end-color: transparent;
+}
+
+/*
+ * Motion that says what happened: something came, was done, is under way. None of it delays
+ * anything, and none of it for people who ask for less.
+ */
 @media (prefers-reduced-motion: no-preference) {
   button:not(:disabled):not([aria-disabled='true']):active {
-    transform: scale(0.97);
+    transform: scale(0.94);
+  }
+  button {
+    transition-property: color, background-color, opacity, transform;
+    transition-duration: 0.12s;
+  }
+  .spinner {
+    animation: spin 0.7s linear infinite;
+  }
+  .check path {
+    animation: draw 0.35s ease-out both;
+  }
+  .pop {
+    animation: pop 0.3s ease-out both;
+  }
+  .rise,
+  details[open] > :not(summary),
+  [role='listbox'],
+  dialog[open] {
+    animation: rise 0.22s ease-out both;
+  }
+  dialog[open].drawer {
+    animation: slide-in 0.22s ease-out both;
+  }
+  /* A page fades in. Opacity only, so that what is fixed or sticky in it stays put. */
+  #main > * {
+    animation: appear 0.25s ease-out;
+  }
+  [aria-invalid='true'] {
+    animation: shake 0.3s ease-in-out;
+  }
+  [data-tidied] {
+    animation: flash-in 1.2s ease-out;
+  }
+  /* A light passing over the shapes of what is coming. */
+  .bone {
+    background-image: linear-gradient(
+      100deg,
+      transparent 30%,
+      color-mix(in oklab, var(--fg) 9%, transparent) 50%,
+      transparent 70%
+    );
+    background-size: 200% 100%;
+    animation: shimmer 1.3s linear infinite;
+  }
+  progress::-webkit-progress-value {
+    transition: width 0.2s linear;
+  }
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  70% {
+    transform: scale(1.08);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+@keyframes slide-in {
+  from {
+    transform: translateX(-100%);
+  }
+}
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes shake {
+  25% {
+    transform: translateX(-4px);
+  }
+  75% {
+    transform: translateX(4px);
+  }
+}
+@keyframes shimmer {
+  from {
+    background-position: 150% 0;
+  }
+  to {
+    background-position: -50% 0;
   }
 }

@@ -484,7 +484,7 @@ function MobileBar() {
         onClick={(e) => {
           if (e.target === e.currentTarget || (e.target as Element).closest('a')) setOpen(false);
         }}
-        className="m-0 h-dvh max-h-none w-[280px] bg-side text-fg backdrop:bg-black/40"
+        className="drawer m-0 h-dvh max-h-none w-[280px] bg-side text-fg backdrop:bg-black/40"
       >
         {open && (
           <div className="flex h-full flex-col pt-3">
