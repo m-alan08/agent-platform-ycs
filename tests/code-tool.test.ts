@@ -46,6 +46,16 @@ describe.skipIf(!locks)('a command (E20)', () => {
     ])
       expect((await runLocked(bad, place())).code, bad).not.toBe(0);
   });
+  it.runIf(process.platform === 'darwin')('uses devices and a terminal of its own', async () => {
+    const devices =
+      'head -c 4 /dev/urandom | wc -c; echo in | cat /dev/stdin; echo out > /dev/null';
+    const r = await runLocked(
+      `${devices}; script -q /dev/null test -t 1 > /dev/null && echo tty`,
+      place(),
+    );
+    expect(r.code, r.output).toBe(0);
+    expect(r.output.trim().split(/\s+/)).toEqual(['4', 'in', 'tty']);
+  });
   it('has no internet and not even this computer’s own servers', async () => {
     const net = `node -e "require('net').connect(PORT,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(7))"`;
     const tool = new CodeTool();

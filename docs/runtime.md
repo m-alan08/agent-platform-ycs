@@ -155,6 +155,7 @@ between them in `runtime/acp-kinds.ts`).
   Seatbelt on a Mac) and is not started without that lock. From inside it starts no other program.
 - Code in chats: the program asks us for it, through one tool (`runtime/code-tool.ts`, an MCP server on
   127.0.0.1 with a key per program). The worker runs the command in a second lock, without any connection.
+  On a Mac `lsof`, `pgrep` and `pkill` do not work in it, as it shows nothing of other programs.
 - Their settings and sign-in are in `~/.local/share/ycs/<gemini|grok|cursor>`, apart from the person's own.
 - They cannot be held to a form. In chats they answer in text; news and questions for other AIs come in a
   block at its end, and a damaged block costs only what was in it. Elsewhere they are given the schema and
