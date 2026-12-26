@@ -34,8 +34,9 @@ import {
   projectScope,
 } from '@ycs/storage';
 import { assertMayApprove, assertMayTest, assertWorksOn, personOf } from './ownership';
-import { assignTask, getTaskRecord, transition } from './tasks';
+import { assignTask, getTaskRecord, transition, verifiedWorkerRun } from './tasks';
 import {
+  firstRecord,
   implementationHead,
   recordedStamp,
   reviewFreshness,
@@ -120,6 +121,10 @@ export function recordEvidence(ctx: Ctx, input: unknown): EvidenceRef {
       assertMayTest(ctx, task.id, req.as);
     if (req.kind === 'test_run' && !req.test)
       throw invalid('test_run evidence requires a "test" outcome');
+    const workerRunId = task
+      ? verifiedWorkerRun(ctx, task.id, req.as, req.via, req.leaseToken)
+      : undefined;
+    const first = req.kind === 'commit' ? firstRecord(ctx, project.id, req.ref) : null;
     const source = req.source ?? (req.as.kind === 'human' ? 'human_entered' : 'agent_reported');
     if (source === 'human_entered' && req.as.kind !== 'human')
       throw invalid('human_entered evidence must come from a human');
@@ -133,6 +138,8 @@ export function recordEvidence(ctx: Ctx, input: unknown): EvidenceRef {
       summary: req.summary,
       ...(req.test ? { test: req.test } : {}),
       provenance: { source, reportedBy: req.as, via: req.via },
+      ...(workerRunId ? { workerRunId } : {}),
+      ...(first && !sameActor(first.by, req.as) ? { firstRecorded: first } : {}),
       recordedAt: req.taskId ? recordedStamp(ctx, req.taskId) : iso(ctx),
     };
     ctx.db.run(
@@ -325,8 +332,9 @@ export function createReview(ctx: Ctx, input: unknown): ReviewRequest {
           c.by &&
           !sameActor(c.by, req.reviewer),
       );
+      const elsewhere = req.commit ? firstRecord(ctx, project.id, req.commit) : null;
       if (
-        reviewsOwnWork(req, changes) ||
+        reviewsOwnWork(req, changes, elsewhere) ||
         (req.as.kind === 'agent' && sameActor(task.assignee, req.reviewer) && !others)
       )
         throw invalid(

@@ -169,7 +169,7 @@ const BACKOFF_BASE_S = 15;
 const BACKOFF_MAX_S = 30 * 60;
 const DEFAULT_LIMIT_PAUSE_S = 5 * 60;
 
-const leaseLost = () =>
+export const leaseLost = () =>
   new AppError(
     'conflict',
     'lease_lost: this worker no longer holds the run lease (it was reclaimed or ended)',

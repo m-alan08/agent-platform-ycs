@@ -235,6 +235,8 @@ export const ActivityData = z.discriminatedUnion('type', [
 export type ActivityData = z.infer<typeof ActivityData>;
 export type ActivityType = ActivityData['type'];
 
+const FirstRecorded = z.object({ by: ActorRef, at: Timestamp });
+
 export const ActivityEvent = z.object({
   schemaVersion: SchemaVersion,
   id: EventId,
@@ -250,6 +252,8 @@ export const ActivityEvent = z.object({
   /** True if the server redacted suspected secrets from this record. */
   redacted: z.boolean(),
   correlationId: CorrelationId.optional(),
+  /** (Unreleased) As in `EvidenceRef`, for a commit. */
+  firstRecorded: FirstRecorded.optional(),
 });
 export type ActivityEvent = z.infer<typeof ActivityEvent>;
 
@@ -517,6 +521,16 @@ export const EvidenceRef = z.object({
   summary: ShortText,
   test: TestOutcome.optional(),
   provenance: Provenance,
+  /**
+   * (Unreleased) Both set by the backend, never by the caller. The managed run whose worker recorded
+   * this: it counts for the task unless that run was stopped or failed.
+   */
+  workerRunId: z
+    .string()
+    .regex(/^run_[0-9A-HJKMNP-TV-Z]{26}$/)
+    .optional(),
+  /** Who had recorded this commit before, and when, for whatever in the project: somebody else. */
+  firstRecorded: FirstRecorded.optional(),
   recordedAt: Timestamp,
 });
 export type EvidenceRef = z.infer<typeof EvidenceRef>;

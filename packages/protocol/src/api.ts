@@ -360,6 +360,8 @@ export const UpdateTaskRequest = z.object({
   acceptanceCriteria: ListOf(ShortText, 20).optional(),
   note: ShortText.optional(),
   via: Via.default('api'),
+  /** (Unreleased) From the worker of a managed run: refused (`lease_lost`) once that is not its any more. */
+  leaseToken: z.string().min(1).optional(),
 });
 export type UpdateTaskRequest = z.input<typeof UpdateTaskRequest>;
 
@@ -410,6 +412,8 @@ export const RecordEvidenceRequest = z.object({
   /** "observed" only from collectors that mechanically captured the fact. Default agent_reported. */
   source: z.enum(['observed', 'agent_reported', 'human_entered']).optional(),
   via: Via.default('api'),
+  /** (Unreleased) As in `UpdateTaskRequest`. */
+  leaseToken: z.string().min(1).optional(),
 });
 export type RecordEvidenceRequest = z.input<typeof RecordEvidenceRequest>;
 

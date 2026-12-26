@@ -175,6 +175,28 @@ describe('managed-run worker', () => {
     expect((await x.client.getRun(x.run.id)).result?.replyMessageId).toBe(fx.replies[0]!.id);
   });
 
+  it.each(['acknowledged', 'task_updated'] as const)(
+    'says nothing more about a run that was cancelled while its computer slept (%s)',
+    async (slept) => {
+      const x = await setup();
+      const stats = await runWorker({
+        ...{ ...x.base, workerId: 'w1', executor: new SimulatedExecutor([{ ok: {} }]) },
+        onPhase: async (p) => {
+          if (p !== slept) return;
+          x.advance(11_000);
+          const ended = await x.client.cancelRun(x.run.id, { as: x.human });
+          expect(ended.status).toBe('cancelled');
+        },
+      });
+      expect(stats).toMatchObject({ claimed: 1, succeeded: 0 });
+      const fx = await sideEffects(x.client, x.task.id, x.run.id);
+      expect(fx.evidence).toEqual([]);
+      expect(fx.replies).toEqual([]);
+      expect(fx.task.state).toBe('in_progress');
+      expect((await x.client.getRun(x.run.id)).status).toBe('cancelled');
+    },
+  );
+
   it('fences a stale worker that was too slow: it performs no side effects', async () => {
     const x = await setup();
     const slow = new SimulatedExecutor([
