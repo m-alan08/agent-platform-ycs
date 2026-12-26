@@ -183,7 +183,7 @@ export function codexLockHolds(bin: string, flags: string[], lock: CodeLock): Pr
 
 /**
  * The lock for one run, tried. Null: there is none here. Files come and go all the time in what it
- * closes, and one that is gone by then breaks it: so it is made anew before that is believed.
+ * closes, and on Linux one that is gone by then breaks it: so it is made anew before that is believed.
  */
 export async function heldCodexLock(
   bin: string,

@@ -258,10 +258,12 @@ describe.skipIf(!CODEX)('real Codex', () => {
     const flags = codexLock(lock(), root, CODEX!);
     expect(flags.at(-1)).toContain(gone);
     rmSync(gone);
-    expect(await codexLockHolds(CODEX!, flags, lock())).toBe(false);
+    // A Mac closes names, Linux what lies there.
+    const mac = process.platform === 'darwin';
+    expect(await codexLockHolds(CODEX!, flags, lock())).toBe(mac);
     const held = await heldCodexLock(CODEX!, lock(), root, flags);
     expect(held?.at(-1)).toContain(join(root, 'other'));
-    expect(held?.at(-1)).not.toContain(gone);
+    if (!mac) expect(held?.at(-1)).not.toContain(gone);
     expect(await heldCodexLock('/nonexistent/codex', lock(), root)).toBeNull();
   });
 
