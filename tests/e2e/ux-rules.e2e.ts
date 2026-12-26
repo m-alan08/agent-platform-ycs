@@ -99,11 +99,21 @@ try {
     return () => page.unroute(url);
   };
 
+  /** The names of the animations that have run on the page since it was last asked. */
+  await context.addInitScript(() => {
+    const seen = new Set<string>();
+    Object.assign(window, { seen });
+    document.addEventListener('animationstart', (e) => seen.add(e.animationName), true);
+  });
+  const moved = () => page.evaluate(() => [...(window as unknown as { seen: Set<string> }).seen]);
+
   // Skeletons: the shape of the page while it first loads, gone when it is there.
   let stop = await slow('**/v1/tasks?*', 1500);
   await page.goto(base + '/tasks', { waitUntil: 'domcontentloaded' });
   const skeleton = page.locator('main').getByTestId('skeleton');
   await skeleton.first().waitFor({ state: 'visible', timeout: 10000 });
+  await pause(200);
+  check((await moved()).includes('shimmer'), 'motion: a light passes over the skeleton');
   await page.getByText('No tasks yet').waitFor({ timeout: 10000 });
   check((await skeleton.count()) === 0, 'skeleton: shown while loading, gone when it has');
   await stop();
@@ -118,6 +128,8 @@ try {
   const problem = page.getByText('At least 2 characters');
   await problem.waitFor({ timeout: 5000 });
   const describedBy = await short.getAttribute('aria-describedby');
+  await pause(150);
+  check((await moved()).includes('shake'), 'motion: a wrong field shakes');
   check(
     (await short.getAttribute('aria-invalid')) === 'true' &&
       !!describedBy &&
@@ -156,6 +168,7 @@ try {
   const create = page.getByRole('button', { name: /^Creat/ });
   await create.dblclick();
   check((await create.getAttribute('aria-busy')) === 'true', 'double submit: the button is busy');
+  check((await create.locator('.spinner').count()) === 1, 'motion: a busy button turns');
   await create.click({ force: true }).catch(() => {});
   await page.waitForURL('**/tasks?id=*', { timeout: 15000 });
   await stop();
@@ -173,6 +186,8 @@ try {
   await first.press('Enter');
   await page.getByTestId('sending').getByText('Explain the build').waitFor({ timeout: 1000 });
   check((await first.inputValue()) === '', 'optimistic: shown at once and the box is empty');
+  await pause(150);
+  check((await moved()).includes('rise'), 'motion: the message rises into place');
   await page.waitForURL('**/chats/cht_*', { timeout: 15000 });
   await stop();
   const chatId = page.url().split('/').at(-1)!;
@@ -267,6 +282,18 @@ try {
   const before = await time();
   await pause(2200);
   check((await time()) >= before + 2, 'elapsed: the seconds go on');
+  const done = await moved();
+  check(
+    done.includes('draw') && done.includes('spin'),
+    'motion: checks draw, the current one turns',
+  );
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await pause(100);
+  const still = await page.evaluate(
+    () => document.getAnimations().filter((a) => a.playState === 'running').length,
+  );
+  check(still === 0, `motion: none for those who ask for less (${still} running)`);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
   await report({
     steps: Array.from({ length: 100 }, (_, i) => ({ kind: 'code', text: `step ${i}` })),
     now: { kind: 'code', text: 'npm test' },
