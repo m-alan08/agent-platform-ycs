@@ -712,10 +712,18 @@ export function runtimeReadPaths(executable: string, pathEnv = process.env.PATH 
   return tooBroad(prefix) ? (tooBroad(binDir) ? [] : [binDir]) : [prefix];
 }
 
+/** What every program asks its system for: who the user is, notifications and the log. */
+const TEST_SERVICES = [
+  'com.apple.system.opendirectoryd.libinfo',
+  'com.apple.system.notification_center',
+  'com.apple.logd',
+];
+
 /**
  * macOS seatbelt profile: no network; writes only to the worktree and a private temp dir; reads
  * denied by default, allowed only for the worktree, the temp dir, system locations and the given
- * runtime paths. Credential locations stay denied even when an allowed path contains them.
+ * runtime paths. Credential locations stay denied even when an allowed path contains them. System
+ * services, sockets and signals are limited too, as for the programs in `seatbeltProfile`.
  */
 export function sandboxProfile(
   worktree: string,
@@ -728,6 +736,14 @@ export function sandboxProfile(
     '(allow default)',
     '(deny network*)',
     '(allow network* (local unix))',
+    '(deny network-outbound (remote unix-socket))',
+    `(allow network-outbound (remote unix-socket (subpath ${q(worktree)})) (remote unix-socket (subpath ${q(tmp)})))`,
+    // Named are the services it may ask, so that one nobody thought of is closed as well.
+    '(deny mach-lookup)',
+    `(allow mach-lookup ${TEST_SERVICES.map((s) => `(global-name ${q(s)})`).join(' ')})`,
+    ...['lsopen', 'appleevent-send', 'job-creation', 'mach-register'].map((w) => `(deny ${w})`),
+    '(deny signal)',
+    '(allow signal (target same-sandbox))',
     '(deny file-write*)',
     `(allow file-write* (subpath ${q(worktree)}) (subpath ${q(tmp)}) (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/"))`,
     // Deny by default: a test (or a script it runs) can read nothing outside the allowances below.
