@@ -220,7 +220,7 @@ try {
   await shot('permission');
   const box = main.getByLabel('Reply', { exact: true });
   await box.fill('/');
-  const options = main.getByRole('option');
+  const options = main.getByRole('listbox', { name: 'Commands' }).getByRole('option');
   await options
     .first()
     .waitFor({ timeout: 5_000 })
