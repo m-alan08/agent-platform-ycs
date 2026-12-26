@@ -27,6 +27,9 @@ const LiveContext = createContext<LiveState>({
 const liveTexts = new Set<(chatId: string) => void>();
 const liveParts = new Set<(chatId: string, e: ChatPartsEvent) => void>();
 
+/** After a lost connection. */
+const RETRY_MS = 2_500;
+
 export function LiveProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<LiveState>({
     version: 0,
@@ -39,6 +42,13 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
     let es: EventSource | null = null;
     let retry: ReturnType<typeof setTimeout> | null = null;
     let closed = false;
+    // Someone who is signed out is refused each time, so it asks less and less often.
+    let wait = RETRY_MS;
+    const again = () => {
+      if (closed) return;
+      retry = setTimeout(() => void connect(), wait);
+      wait = Math.min(wait * 2, 8 * RETRY_MS);
+    };
     const refresh = coalesce(() => setState((s) => ({ ...s, version: s.version + 1 })), 150);
     const connect = async () => {
       // EventSource sends cookies but no headers, so with a key each (re)connect redeems a fresh,
@@ -50,17 +60,20 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
           url += `?ticket=${encodeURIComponent(ticket)}`;
         } catch {
           setState((s) => ({ ...s, connection: 'disconnected' }));
-          if (!closed) retry = setTimeout(() => void connect(), 5000);
+          again();
           return;
         }
       }
       if (closed) return;
       es = new EventSource(url, { withCredentials: !api.token });
-      es.onopen = () => setState((s) => ({ ...s, connection: 'live', version: s.version + 1 }));
+      es.onopen = () => {
+        wait = RETRY_MS;
+        setState((s) => ({ ...s, connection: 'live', version: s.version + 1 }));
+      };
       es.onerror = () => {
         setState((s) => ({ ...s, connection: 'disconnected' }));
         es?.close();
-        if (!closed) retry = setTimeout(() => void connect(), 2500);
+        again();
       };
       es.onmessage = () => {};
       const onEvent = (raw: MessageEvent<string>) => {
