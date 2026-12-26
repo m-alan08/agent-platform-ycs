@@ -672,7 +672,6 @@ const SYSTEM_READ_PATHS = [
   '/Library',
   '/private/etc',
   '/etc',
-  '/dev',
   '/opt/homebrew',
   '/private/var/db/timezone',
   '/var/db/timezone',
@@ -712,6 +711,12 @@ export function runtimeReadPaths(executable: string, pathEnv = process.env.PATH 
   return tooBroad(prefix) ? (tooBroad(binDir) ? [] : [binDir]) : [prefix];
 }
 
+/** The devices a program reads. Not the disks, nor the terminals of other windows. */
+const TEST_DEVICES = [
+  ...['null', 'zero', 'random', 'urandom', 'tty', 'stdin', 'stdout', 'stderr'],
+  ...['dtracehelper', 'autofs_nowait'],
+].map((d) => `/dev/${d}`);
+
 /** What every program asks its system for: who the user is, notifications and the log. */
 const TEST_SERVICES = [
   'com.apple.system.opendirectoryd.libinfo',
@@ -723,7 +728,8 @@ const TEST_SERVICES = [
  * macOS seatbelt profile: no network; writes only to the worktree and a private temp dir; reads
  * denied by default, allowed only for the worktree, the temp dir, system locations and the given
  * runtime paths. Credential locations stay denied even when an allowed path contains them. System
- * services, sockets and signals are limited too, as for the programs in `seatbeltProfile`.
+ * services, sockets and signals are limited too, as for the programs in `seatbeltProfile`. Of other
+ * processes it learns no more than that they run.
  */
 export function sandboxProfile(
   worktree: string,
@@ -744,12 +750,17 @@ export function sandboxProfile(
     ...['lsopen', 'appleevent-send', 'job-creation', 'mach-register'].map((w) => `(deny ${w})`),
     '(deny signal)',
     '(allow signal (target same-sandbox))',
+    // The arguments and environment of a process: only both rules together close them.
+    '(deny process-info*)',
+    '(allow process-info* (target same-sandbox))',
+    '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
     '(deny file-write*)',
     `(allow file-write* (subpath ${q(worktree)}) (subpath ${q(tmp)}) (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/"))`,
     // Deny by default: a test (or a script it runs) can read nothing outside the allowances below.
     '(deny file-read*)',
     '(allow file-read* (literal "/"))',
     `(allow file-read* ${subpaths([...SYSTEM_READ_PATHS, ...readPaths])})`,
+    `(allow file-read* (literal "/dev") (subpath "/dev/fd") ${TEST_DEVICES.map((d) => `(literal ${q(d)})`).join(' ')})`,
     // Defense in depth: credential locations stay unreadable even inside an allowed path.
     `(deny file-read* ${subpaths(secretPaths())} ${secretFiles()
       .map((f) => `(literal ${q(f)})`)

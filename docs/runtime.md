@@ -419,6 +419,8 @@ What this does not protect against:
   the worktree, system locations, the runtime and owner-granted paths. A runtime whose install
   directory holds other private data exposes that data. System services and the sockets of other
   programs are closed too, so tests that need Docker, a browser or the keychain do not run in it.
+  Of other processes it sees only that they run, and of `/dev` no disks or terminals. So `pgrep`,
+  `pkill` and `lsof` do not work in it.
   On Linux there is no sandbox yet, so tests run there only when the owner passes
   `--no-sandbox-tests`.
 - **The review must be real.** A malicious change that passes tests is still possible. That's
