@@ -666,10 +666,17 @@ export function runtimeReadPaths(executable: string, pathEnv = process.env.PATH 
   return tooBroad(prefix) ? (tooBroad(binDir) ? [] : [binDir]) : [prefix];
 }
 
+const SYSTEM_SERVICES = [
+  'com.apple.system.opendirectoryd.libinfo',
+  'com.apple.system.notification_center',
+  'com.apple.logd',
+];
+
 /**
  * macOS seatbelt profile: no network; writes only to the worktree and a private temp dir; reads
  * denied by default, allowed only for the worktree, the temp dir, system locations and the given
- * runtime paths. Credential locations stay denied even when an allowed path contains them.
+ * runtime paths. Credential locations stay denied even when an allowed path contains them. Nor can it
+ * ask a program outside to do any of this for it: another one would do it without these limits.
  */
 export function sandboxProfile(
   worktree: string,
@@ -682,6 +689,19 @@ export function sandboxProfile(
     '(allow default)',
     '(deny network*)',
     '(allow network* (local unix))',
+    // Docker and the SSH agent, for example, listen on sockets too, and the system looks up names.
+    '(deny network-outbound (remote unix-socket))',
+    `(allow network-outbound (remote unix-socket (subpath ${q(worktree)})) (remote unix-socket (subpath ${q(tmp)})))`,
+    // The system's services open applications, read the clipboard and hold the keychain. Allowed is
+    // what every program asks: who the user is, notifications and the log.
+    '(deny mach-lookup)',
+    `(allow mach-lookup ${SYSTEM_SERVICES.map((s) => `(global-name ${q(s)})`).join(' ')})`,
+    '(deny lsopen)',
+    '(deny appleevent-send)',
+    '(deny job-creation)',
+    // Its own processes only: not the worker, nor what limits a provider that runs at the same time.
+    '(deny signal)',
+    '(allow signal (target same-sandbox))',
     '(deny file-write*)',
     `(allow file-write* (subpath ${q(worktree)}) (subpath ${q(tmp)}) (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/"))`,
     // Deny by default: a test (or a script it runs) can read nothing outside the allowances below.
