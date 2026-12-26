@@ -220,13 +220,12 @@ try {
   await shot('permission');
   const box = main.getByLabel('Reply', { exact: true });
   await box.fill('/');
-  check(
-    await main
-      .getByRole('option')
-      .count()
-      .then((n) => n === 2),
-    '"/" lists its commands',
-  );
+  const options = main.getByRole('listbox', { name: 'Commands' }).getByRole('option');
+  await options
+    .first()
+    .waitFor({ timeout: 5_000 })
+    .catch(() => {});
+  check((await options.count()) === 2, '"/" lists its commands');
   await box.press('ArrowDown');
   await shot('commands');
   await box.press('Enter');
