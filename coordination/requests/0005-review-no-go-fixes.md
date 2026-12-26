@@ -45,12 +45,31 @@ and is fixed in `4cdf640` or, the last one, `b2bfe17`. On each of these versions
 | Only the owner of the AIs hears that a teammate's task is ready, and cannot approve it                                     | F       |
 | A test command that ran no test counts as passed, and hides a failure                                                      | E       |
 
+A second round looked for records that the rules do not read, and for ways out of the sandbox that D and E rely
+on. Each was reproduced on `6f8b409` and the four versions above. On each of the five, 9 of the 12 tests in
+`commit-authorship.test.ts` fail, 7 of 9 in `stopped-run-evidence.test.ts`, 2 of 13 in `runtime-worker.test.ts`
+("says nothing more about a run that was cancelled …") and 3 of 3 in `tests/test-sandbox-escape.test.ts`.
+
+| Gap                                                                                                             | Finding | Commit    |
+| --------------------------------------------------------------------------------------------------------------- | ------- | --------- |
+| A reviewer approves their own commit when they had recorded it for another task, or for none                    | B       | `8c494f7` |
+| The commit and the passing test of a cancelled or refused run become the task's current ones                    | C       | `8c494f7` |
+| A worker that slept through the cancellation still completes the task and records its work                      | C       | `8c494f7` |
+| A sandboxed test has macOS open an application it wrote, which runs outside the sandbox and can change any file | D, E    | `6266850` |
+| A sandboxed test ends processes outside it, such as the guard that stops a provider in time                     | D, E    | `6266850` |
+| A sandboxed test talks to any program with a local socket (Docker, the SSH agent)                               | D, E    | `6266850` |
+
+**The last three are on `main` too:** its `sandboxProfile` is the same. They concern every worker that runs tests
+on a Mac, not only the experiment.
+
 ## How
 
 ```
 git diff b4de45e fix/no-go-findings
 pnpm vitest run packages/backend/test/{ordinary-task-owner,outsider-requests,independence,cancel-precedes-success,test-evidence}.test.ts
-pnpm vitest run tests/acceptance-calls.test.ts tests/acceptance-stages.test.ts
+pnpm vitest run packages/backend/test/{commit-authorship,stopped-run-evidence}.test.ts
+pnpm vitest run tests/acceptance-calls.test.ts tests/acceptance-stages.test.ts tests/runtime-worker.test.ts
+pnpm vitest run tests/test-sandbox-escape.test.ts   # on a Mac; on an old version it does start a harmless application
 pnpm acceptance:rehearse
 node --import tsx examples/acceptance/harness.ts rehearse --scenario programs --defect   # must FAIL
 ```
@@ -67,13 +86,21 @@ node --import tsx examples/acceptance/harness.ts rehearse --scenario programs --
   text, and an automatic handoff of one waits for the owner of the next AI.
 - **Independence.** A commit at any time, the task while it was under way, a run that started, a claim of one's
   own or observed edits make somebody a contributor. Their approval counts nowhere; their objections do. What
-  they begin after their verdict does not take it back. Being assigned alone is no work.
+  they begin after their verdict does not take it back. Being assigned alone is no work. A commit was made by
+  whoever recorded its full sha first in the project; `firstRecorded` is written when it is recorded again. A
+  managed run is the maker of its commit, also when somebody recorded it while the run went on
+  (`loop-authority.test.ts` wants that), but not of one that was on record before it began.
 - **Cancellation.** The first of the two requests the server commits decides. Inconsistent evidence: `failed`.
   Else, asked to stop: `cancelled`, the result kept and nothing built on it. Else the reported outcome. A
-  completion of the task that was said under a cancelled run is taken back.
+  completion of the task that was said under a cancelled run is taken back. Evidence of a run that was asked to
+  stop, was cancelled or failed counts for nothing, except a failed test of a commit that is not that run's. A
+  worker sends its lease along; without one (earlier versions) its writes are taken as before.
 - **Budget.** A start is counted before it happens. No free place, an incomplete record, an unreadable clock or
   an answer without a start: nothing starts any more.
 - **Judge.** The checks decide in a process that the work does not share. What was not looked at counts against.
+- **Sandbox for tests.** System services are denied but for three (user lookup, notifications, the log), so are
+  sockets outside the work, opening applications and signals to other processes. A list of what is allowed, so
+  that a service nobody thought of is closed.
 
 ## Tests that were changed
 
@@ -96,10 +123,18 @@ In `acceptance-stages.test.ts`, code that ends the process now fails all 6 check
    recorded there, and nothing starts. Not changed (point 3 of request 0004).
 7. **One start is not one request:** what a provider's program retries inside itself is not counted.
 8. **The product has no budget of provider calls,** only `maxAttempts` for a run. The cap is the harness's.
+9. **Commits recorded before this version** have no `firstRecorded`. A review that is asked for now looks them up;
+   an approval from before is not looked at again.
+10. **A commit that the reviewer makes and records while the implementer's run goes on** counts as the run's, if its
+    agent goes over to that commit. The worker reports only the commit that it ends with.
+11. **The sandbox denies more than before.** A test that needs Docker, a browser or the keychain no longer reaches
+    it. Vitest (both pools), `node --test` and Python ran the same under both profiles.
+12. **An agent's own hooks** can report events for a task while its run is being cancelled. Events do not say which
+    run they belong to, so they still count as that agent's.
 
 ## Joining it with `main`
 
-Tried in a throwaway copy with `main` at `3655d21`; nothing of it is on this branch. Ten files conflict:
+Tried in a throwaway copy with `main` at `3655d21`, before the second round; nothing of it is on this branch. Ten files conflict:
 `docs/protocol.md`, `docs/runtime.md`, `examples/acceptance/harness.ts`, `packages/backend/src/app.ts`, `chats.ts`,
 `runs.ts` and `usage.ts` of its services, `packages/client/src/cli.ts`, `runtime/warm.ts` and
 `tests/setup/fake-docker.mjs`. Both sides can be kept in all of them. Two things break without a conflict, and
@@ -109,6 +144,10 @@ tests of this branch find both:
   "Person:". Its `oneLine` has to replace that character too.
 - The worker on `main` calls `reportSetup`, which the client in "starts nothing for a worker that only looks for
   work" (`acceptance-calls.test.ts`) does not have.
+
+After the second round an eleventh file conflicts with `main` at `680bb14`: `packages/client/src/runtime/worker.ts`.
+Take the side of `main` and give its four calls of `startTask` the lease (`token`) as third argument, else it does
+not compile. The joined code has not been tested again since.
 
 ## Evidence required
 

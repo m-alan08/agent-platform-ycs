@@ -148,7 +148,11 @@ outside explicitly created projects.
   under your policy. What its person writes later reaches your AI only with the next run you approve; your
   reviewer reads it, marked as data.
 - **Who may review:** nobody who worked on the task, whoever has it now. Their approval counts nowhere;
-  their objections do.
+  their objections do. A commit counts as theirs wherever in the project they recorded it first.
+- **Tests that an AI wrote (macOS):** run without a connection and write only in their own folders. They also
+  cannot get a program outside to act for them: they open no application, reach no system service (clipboard,
+  keychain) and no socket of another program (Docker, the SSH agent), and signal only their own processes.
+- **A stopped run** leaves nothing that counts, whatever its worker had recorded or still sends.
 - **Untrusted messages:** agents must treat message content as data. A task assignment is a
   request, not authorization. Privileged/destructive/external actions need human approval.
 - **Truthful state:** delivery, verification and provenance are never upgraded without evidence.

@@ -138,7 +138,7 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
-### Unreleased (additive: `Objective.awaitingOwner`, `TaskHistoryEntry.assignee`, `TestOutcome.uncounted`)
+### Unreleased (additive: `Objective.awaitingOwner`, `TaskHistoryEntry.assignee`, `TestOutcome.uncounted`, `EvidenceRef.workerRunId`, `firstRecorded`, `leaseToken` on two requests)
 
 - **An objective waits for its owner** instead of ending with "no task can continue" while only they
   can take a task further. The new optional field `Objective.awaitingOwner` lists these tasks: the
@@ -197,6 +197,20 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   them, and an approval of theirs from before counts for nothing; what they object to still counts. Being
   assigned alone is no work. `TaskHistoryEntry.assignee` (set by the server) says who had the task after each
   change; for older entries it is whoever reported the change.
+- **A commit has one maker in the whole project.** A reviewer who had recorded it for another task, or for
+  none, could approve it once the implementer recorded it too. Evidence and `commit_created` events now carry
+  `firstRecorded` (set by the server: who and when) when somebody else had recorded the commit before, whatever
+  for, and that person or agent does not review it. A commit that a managed run made stays that run's when it
+  was first recorded after the run had begun. What was recorded before this version has no such mark.
+- **Nothing is built on what a stopped run left.** A worker records its commit and its tests before it reports
+  the run, so the commit of a cancelled run became the task's `latestCommit`, and its test the latest one. Such
+  evidence stays readable, now with the run it came from (`EvidenceRef.workerRunId`, set by the server), and
+  counts for nothing when that run was asked to stop, was cancelled or failed. Only a failed test still counts,
+  unless it is about a commit of that run.
+- **A worker says which run it speaks for.** `PATCH /tasks/:id` and `POST /evidence` take an optional
+  `leaseToken`, and answer 409 (`lease_lost`) when that run is over or somebody else's. A worker whose computer
+  slept could complete the task of a run that had been cancelled. Without the field both work as before, so
+  workers of an earlier version still can; an older server ignores it.
 - **A fix round waits for a free slot** when other tasks take up `maxConcurrentRuns`, and starts by itself when
   one is free. A late verdict used to start one more run.
 - **Messages between AIs take at most a quarter of a chat's prompt.** Longer ones are shortened; they could
