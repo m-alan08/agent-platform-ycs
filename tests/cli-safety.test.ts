@@ -247,6 +247,19 @@ it('prefers an exact display name over names that contain it', async () => {
   expect((await ycs(['send', '--to', 'build', '--body', 'hi'])).stderr).toContain('ambiguous');
 });
 
+it('records whether the output of the tests said how many ran', async () => {
+  await register();
+  const run = async (script: string) => {
+    expect((await ycs(['test', '--', process.execPath, '-e', script])).code).toBe(0);
+    const [last] = await client.listEvents();
+    return last!.data.type === 'test_run' ? last!.data.test : null;
+  };
+  expect(await run('')).toMatchObject({ passed: 0, failed: 0, uncounted: true });
+  const none = await run("console.log('      Tests  0 passed (0)')");
+  expect(none).toMatchObject({ passed: 0, failed: 0 });
+  expect(none).not.toHaveProperty('uncounted');
+}, 60_000);
+
 it('says when a test run could not be recorded, and keeps the exit code of a failing one', async () => {
   await register();
   const run = (code: number, ...args: string[]) =>

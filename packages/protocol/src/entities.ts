@@ -191,6 +191,8 @@ export const TestOutcome = z
     passed: z.number().int().min(0),
     failed: z.number().int().min(0),
     skipped: z.number().int().min(0).default(0),
+    /** The command's output did not say how many, so the numbers above mean nothing. */
+    uncounted: z.literal(true).optional(),
     exitCode: z.number().int(),
     durationMs: z.number().int().min(0).optional(),
     /** HEAD when the run started (1.4.0), and whether the working tree had uncommitted changes. */

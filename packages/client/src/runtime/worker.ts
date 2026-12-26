@@ -1108,6 +1108,7 @@ async function applySideEffects(
           passed: t.passed ?? 0,
           failed: t.failed ?? (t.exitCode === 0 ? 0 : 1),
           skipped: 0,
+          ...(t.passed === undefined && t.failed === undefined ? { uncounted: true as const } : {}),
           exitCode: t.exitCode,
           durationMs: t.durationMs,
           ...(workspace.commit ? { commit: workspace.commit } : {}),

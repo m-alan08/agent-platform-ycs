@@ -51,7 +51,9 @@ import {
 import { approvalCounts, assertMayAssign, assertMayUpdate } from './ownership';
 import { REASSIGNED, revokeTaskRuns, stopRunsForTasks } from './runs';
 
-const passed = (t: { failed: number; exitCode: number }) => t.failed === 0 && t.exitCode === 0;
+const passed = (t: TestOutcome) => t.failed === 0 && t.exitCode === 0;
+/** A command that ended well without running any test says nothing about the work. */
+const saysNothing = (t: TestOutcome) => passed(t) && t.passed === 0 && !t.uncounted;
 
 /** What a review's results (oldest first) decide: a comment does not take back a decision. */
 export function decidingResult(results: ReviewResult[]): ReviewResult | undefined {
@@ -92,7 +94,7 @@ export function verificationFor(
     }
   }
   observedTests.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
-  const latest = observedTests.at(-1);
+  const latest = observedTests.findLast((t) => !saysNothing(t.outcome));
 
   type Verdict = {
     rank: number;

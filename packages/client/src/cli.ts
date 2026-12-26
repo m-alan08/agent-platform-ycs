@@ -38,7 +38,7 @@ import {
   untrustServer,
 } from './node';
 import type { LocalSession, UserCredentials } from './session';
-import { optionProblem, parseTestOutput, printable } from './cli-parse';
+import { optionProblem, parseTestOutput, printable, testCounts } from './cli-parse';
 
 const HELP = `ycs — YCS platform CLI
 
@@ -1657,6 +1657,7 @@ async function main() {
       const test: TestOutcome = {
         command: argv.join(' ').slice(0, 300),
         ...counts,
+        ...(testCounts(text) ? {} : { uncounted: true as const }),
         exitCode,
         durationMs: Date.now() - started,
         ...(head && /^[0-9a-f]{40}$/.test(head) ? { commit: head, dirty: !!dirty } : {}),

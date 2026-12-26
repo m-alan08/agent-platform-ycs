@@ -50,3 +50,33 @@ describe('a test that ended with exit status 0', () => {
     expect(workspaceProblem(workspace)).toBeUndefined();
   });
 });
+
+describe('an observed test of a task', () => {
+  const outcome = (passed: number, failed: number, exitCode: number, more: object = {}) => ({
+    ...{ command: 'pnpm test', passed, failed, exitCode, ...more },
+  });
+  it('says nothing when the command ran none, and hides no failure', async () => {
+    w = await loopWorld();
+    const { alan, impl } = w;
+    const { id } = (
+      await alan.call('POST', '/tasks', {
+        ...{ as: alan.ref, project: 'core', title: 'Alone', assignee: impl.ref },
+      })
+    ).data;
+    const after = async (test: object) => {
+      const r = await impl.call('POST', '/evidence', {
+        ...{ as: impl.ref, project: 'core', taskId: id, kind: 'test_run', source: 'observed' },
+        ...{ ref: 'unit', summary: 'tests', test },
+      });
+      expect(r.status).toBe(201);
+      return (await w.task(id)).task.verification.latestObservedTest;
+    };
+    expect(await after(outcome(0, 0, 0))).toBeNull();
+    expect(await after(outcome(0, 0, 0, { skipped: 5 }))).toBeNull();
+    expect(await after(outcome(8, 1, 1))).toBe('failed');
+    expect(await after(outcome(0, 0, 0))).toBe('failed');
+    // A command without counts says so. One that ends badly fails, whatever it counted.
+    expect(await after(outcome(0, 0, 0, { uncounted: true }))).toBe('passed');
+    expect(await after(outcome(0, 0, 1))).toBe('failed');
+  });
+});
