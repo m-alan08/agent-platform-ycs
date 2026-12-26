@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { seconds } from '@/lib/chats';
-import { Check, Dot } from './ui';
+import { Check } from './ui';
 
 /** Whole seconds since `start`, counting while the page is open. Null: not counting. */
 export function useSecondsSince(start: number | null) {
@@ -54,10 +54,10 @@ export function StepList({
           <li
             key={earlier + i}
             aria-current={now ? 'step' : undefined}
-            className="flex items-start gap-2"
+            className="rise flex items-start gap-2"
           >
             <span className="flex h-5 w-3.5 shrink-0 items-center justify-center">
-              {now ? <Dot tone="faint" pulse /> : <Check />}
+              {now ? <span aria-hidden className="spinner" /> : <Check />}
             </span>
             <span className={now ? 'min-w-0 break-words text-fg' : 'min-w-0 break-words'}>
               {text}

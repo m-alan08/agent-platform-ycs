@@ -165,6 +165,7 @@ export const Button = forwardRef<HTMLButtonElement, BtnProps>(function Button(
       }}
       className={buttonClass({ variant, size, className })}
     >
+      {pending && <span aria-hidden className="spinner" />}
       {done && <Check />}
       {pendingLabel || doneLabel ? <span aria-live="polite">{label}</span> : label}
     </button>
@@ -188,9 +189,9 @@ export const Check = ({ className }: { className?: string }) => (
   <svg
     viewBox="0 0 24 24"
     aria-hidden
-    className={cx('size-3.5 shrink-0 fill-none stroke-ok stroke-[3]', className)}
+    className={cx('check size-3.5 shrink-0 fill-none stroke-ok stroke-[3]', className)}
   >
-    <path d="M5 13l4 4L19 7" strokeLinecap="round" strokeLinejoin="round" />
+    <path pathLength={1} d="M5 13l4 4L19 7" strokeLinecap="round" strokeLinejoin="round" />
   </svg>
 );
 
@@ -484,4 +485,4 @@ export function NavLink({
 
 /** Why a choice is already made. */
 export const LastUsed = ({ shown }: { shown: boolean }) =>
-  shown ? <span className="text-2xs text-muted">Last used</span> : null;
+  shown ? <span className="pop inline-block text-2xs text-muted">Last used</span> : null;

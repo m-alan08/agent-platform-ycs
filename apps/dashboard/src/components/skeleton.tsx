@@ -6,7 +6,7 @@ import { cx } from '@/lib/format';
 /** An answer that comes faster than this shows no skeleton, so nothing flashes. */
 const WAIT_MS = 150;
 
-const bar = 'rounded-md bg-raised';
+const bar = 'bone rounded-md bg-raised';
 const widths = ['w-3/5', 'w-4/5', 'w-2/5', 'w-3/4', 'w-1/2'];
 
 /**
@@ -29,11 +29,7 @@ export function Skeleton({
   }, []);
   const each = Array.from({ length: rows }, (_, i) => i);
   return (
-    <div
-      role="status"
-      data-testid="skeleton"
-      className={cx(!shown && 'invisible', 'motion-safe:animate-pulse', className)}
-    >
+    <div role="status" data-testid="skeleton" className={cx(!shown && 'invisible', className)}>
       <span className="sr-only">Loading</span>
       <div aria-hidden>
         {shape === 'list' && (

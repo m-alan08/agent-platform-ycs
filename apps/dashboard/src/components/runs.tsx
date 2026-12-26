@@ -325,6 +325,7 @@ export function RequestImplementation({ task, claimPaths }: { task: Task; claimP
       setDone(r);
       rememberLast(me.id, 'run-agent', agentId);
       rememberLast(me.id, `repo:${task.projectId}`, repository);
+      rememberLast(me.id, `test:${task.projectId}`, test.trim());
     } catch (e) {
       setError((e as Error).message);
       throw e;
@@ -399,7 +400,16 @@ export function RequestImplementation({ task, claimPaths }: { task: Task; claimP
             value={test}
             onChange={(e) => setTest(e.target.value)}
             placeholder="unit"
+            list="run-tests"
           />
+          {/* What was run here before, to pick rather than remember. */}
+          <datalist id="run-tests">
+            {[...new Set(['unit', lastUsed(me.id, `test:${task.projectId}`) ?? 'unit'])].map(
+              (t) => (
+                <option key={t} value={t} />
+              ),
+            )}
+          </datalist>
         </div>
       </div>
       <p className="text-xs text-muted">
