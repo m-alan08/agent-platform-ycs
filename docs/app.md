@@ -40,8 +40,8 @@ packaged app like a person does (Linux: under `xvfb-run -a`; the dashboard built
 ## A new version
 
 1. Raise `version` in `apps/desktop/package.json`, merge.
-2. Push the tag `v<version>`. [release.yml](../.github/workflows/release.yml) builds, tests and makes a draft release. It
-   needs the repository variable `AGENTYCS_SERVER`.
+2. Push the tag `v<version>`. [release.yml](../.github/workflows/release.yml) builds, tests and makes a draft release.
+   The app is for the server named there, or in the repository variable `AGENTYCS_SERVER`.
 3. A person opens the draft's file on a Mac, then publishes it. Apps offer it within a day.
 
 If an older app cannot work with the server any more, raise `OLDEST_APP` in `packages/backend/src/app.ts`.
