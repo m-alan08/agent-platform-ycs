@@ -386,11 +386,17 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - A request without a credential, or with one that has ended, no longer counts as a failed attempt.
 - Database migration: older builds cannot open the database afterwards. Back it up first.
 
-### Unreleased (server behaviour; no schema change)
+### Unreleased (additive: `Objective.awaitingOwner`)
 
 - **An objective that is ready for approval** goes back to `running` when a commit or an observed edit
   is recorded for one of its tasks after the review, and its owner is told. The owner's approval of the
   current commits completes it; its deadline applies again. It used to stay ready until something else happened.
+- **An objective waits for its owner** instead of ending with "no task can continue" while only they
+  can take a task further. The new optional field `Objective.awaitingOwner` lists these tasks: the
+  code changed after the review, the task cannot start on the work it depends on, or only the owner's
+  approval is missing because the tests are not known to pass on every reviewed commit. The owner is
+  told once about each, and again when a run of it ends without settling it. The deadline still
+  stops the objective, and names what it waited for.
 - **A worker's test evidence** says so when the test command changed tracked files, instead of "passed".
 
 ### 1.10.0 (additive: usage limits, automatic handoff, team overview; one visibility change)

@@ -1160,6 +1160,328 @@ describe('objective deadlines (1.9.2)', () => {
       expect(await status()).toBe('running');
     }, 60_000);
 
+    describe('with two tasks, the second built on the first', () => {
+      const file = (path: string, content: string) => ({ ok: { writeFile: { path, content } } });
+      const MUL = 'exports.mul = (a, b) => a * b;\n';
+      const two = async () => {
+        const x = await setup();
+        const obj = await x.create({ maxDurationMinutes: 10 });
+        await x.work(
+          x.rev.id,
+          x.plan([
+            x.task({ key: 'a', scope: ['src/math.js'] }),
+            x.task({ key: 'b', dependsOn: ['a'], scope: ['src/mul.js'] }),
+          ]),
+        );
+        await x.work(x.claude.id, file('src/math.js', FIXED));
+        await x.work(x.rev.id, x.approve);
+        await x.work(x.claude.id, file('src/mul.js', MUL));
+        await x.work(x.rev.id, x.approve);
+        const get = async () => x.client.getObjective(obj.id);
+        const status = async () => (await get()).objective.status;
+        expect(await status()).toBe('ready_for_approval');
+        const [a, b] = (await get()).progress.tasks;
+        const commit = (sha: string, taskId = a!.taskId) =>
+          s.call('POST', '/evidence', {
+            ...{ project: P, as: x.claude, taskId, kind: 'commit', ref: sha, summary: 'c' },
+          });
+        const approve = (task: typeof a, sha = task!.latestCommit!) =>
+          x.client.approve({ as: x.human, taskId: task!.taskId, commit: sha });
+        const review = async (
+          as: typeof x.rev,
+          taskId: string,
+          sha: string,
+          verdict: 'approve' | 'request_changes',
+        ) => {
+          const r = await x.client.createReview({
+            ...{ as, project: P, repository: REPO, taskId, commit: sha },
+            ...{ implementer: x.claude, reviewer: as, requirements: 'Works.' },
+          });
+          await x.client.submitReviewResult(r.id, {
+            ...{ as, verdict, summary: 'S.' },
+            findings: verdict === 'approve' ? [] : [{ severity: 'major', summary: 'No.' }],
+          });
+        };
+        const waits = async () => (await get()).objective.awaitingOwner ?? [];
+        const told = async () =>
+          (await x.ownerMessages()).filter((m) => m.subject?.startsWith('Changed after review'));
+        return { x, a: a!, b: b!, status, commit, approve, review, waits, told };
+      };
+      const D = 'd'.repeat(40);
+
+      it('it stays open, whatever else is recorded or approved', async () => {
+        const { b, a, status, commit, approve, waits, told } = await two();
+        await commit(D);
+        await approve(b);
+        expect(await status()).toBe('running');
+        await commit('e'.repeat(40));
+        expect([await status(), await waits()]).toEqual(['running', [a.taskId]]);
+        expect(await told()).toHaveLength(1);
+      }, 60_000);
+
+      it('a change to each is told, once each', async () => {
+        const { a, b, commit, waits, told } = await two();
+        await commit(D);
+        await commit(D, b.taskId);
+        await commit('e'.repeat(40));
+        expect(await waits()).toEqual([a.taskId, b.taskId]);
+        expect(await told()).toHaveLength(2);
+      }, 60_000);
+
+      it('a change while the other is being fixed is told when that is done', async () => {
+        const { x, a, b, status, commit, waits, told } = await two();
+        const [review] = (await x.client.getTask(b.taskId)).reviews;
+        await x.client.submitReviewResult(review!.id, {
+          ...{ as: x.rev, verdict: 'request_changes', summary: 'No.' },
+          findings: [{ severity: 'major', summary: 'Say what it does.' }],
+        });
+        expect([await waits(), await told()]).toEqual([[], []]); // agents fix it
+        await commit(D);
+        await x.work(x.claude.id, file('src/mul.js', `/** Product. */\n${MUL}`));
+        await x.work(x.rev.id, x.approve);
+        expect([await status(), await waits()]).toEqual(['running', [a.taskId]]);
+        expect(await told()).toHaveLength(1);
+      }, 60_000);
+
+      it('the owner can take their time between the steps', async () => {
+        const { x, a, b, status, commit, approve, waits } = await two();
+        await commit(D);
+        await x.client.updateTask(a.taskId, { as: x.human, state: 'in_progress' });
+        await approve(b);
+        expect([await status(), await waits()]).toEqual(['running', [a.taskId]]);
+      }, 60_000);
+
+      it.each(['approve', 'request_changes'] as const)(
+        "another agent's %s of the new commit neither ends it nor makes it ready",
+        async (verdict) => {
+          const { a, status, commit, review, waits, told } = await two();
+          await commit(D);
+          const { agent } = (
+            await s.call<{ agent: { id: string } }>('POST', '/agents/register', {
+              agent: {
+                ...{ agentKey: 'test:third', provider: 'other', displayName: 'Third' },
+                ...{ origin: 'test_client', capabilities: [] },
+              },
+              developer: { handle: 'alan', displayName: 'Alan' },
+              session: { project: P, providerSessionRef: 'third-1' },
+            })
+          ).data;
+          await review({ kind: 'agent', id: agent.id }, a.taskId, D, verdict);
+          expect([await status(), await waits()]).toEqual(['running', [a.taskId]]);
+          expect(await told()).toHaveLength(1);
+        },
+        60_000,
+      );
+
+      it('the owner is told again when their run of it is cancelled', async () => {
+        const { x, a, status, commit, waits, told } = await two();
+        await commit(D);
+        await x.client.updateTask(a.taskId, { as: x.human, state: 'in_progress' });
+        const run = await x.client.createRun({
+          ...{ as: x.human, taskId: a.taskId, agent: x.claude, mode: 'implement' },
+          workspace: { repository: REPO, scope: ['src/'], test: 'unit' },
+        } as never);
+        await x.client.cancelRun(run.id, { as: x.human });
+        expect([await status(), await waits()]).toEqual(['running', [a.taskId]]);
+        expect(await told()).toHaveLength(2);
+      }, 60_000);
+
+      it('the owner can approve the new commit instead', async () => {
+        const { a, b, status, commit, approve, waits } = await two();
+        await commit(D);
+        await approve(a, D);
+        await approve(b);
+        expect([await status(), await waits()]).toEqual(['completed', []]);
+      }, 60_000);
+    });
+
+    describe('two independent tasks, the first changed before the second is done', () => {
+      const two = async () => {
+        const x = await setup();
+        // The test passes from the start, so that b can be finished without a.
+        writeFileSync(join(x.repo, 'src', 'math.js'), FIXED);
+        g(x.repo, 'commit', '-qam', 'fix add');
+        const obj = await x.create({ maxConcurrentRuns: 1, maxDurationMinutes: 10 });
+        await x.work(
+          x.rev.id,
+          x.plan([
+            x.task({ key: 'a', scope: ['src/math.js'] }),
+            x.task({ key: 'b', scope: ['src/b.js'] }),
+          ]),
+        );
+        const write = (path: string) => ({
+          ok: { writeFile: { path, content: `// more\n${FIXED}` } },
+        });
+        await x.work(x.claude.id, write('src/math.js'));
+        await x.work(x.rev.id, x.approve);
+        const get = async () => (await x.client.getObjective(obj.id)).objective;
+        const [a, b] = (await get()).tasks.map((e) => e.taskId) as [string, string];
+        const LATE = g(x.repo, 'commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'late');
+        await s.call('POST', '/evidence', {
+          ...{ project: P, as: x.claude, taskId: a, kind: 'commit', ref: LATE, summary: 'late' },
+        });
+        await x.work(x.claude.id, write('src/b.js'));
+        await x.work(x.rev.id, x.approve);
+        expect(await get()).toMatchObject({ status: 'running', awaitingOwner: [a] });
+        const review = (as: typeof x.rev) =>
+          x.client.createReview({
+            ...{ as, project: P, repository: REPO, taskId: a, commit: LATE },
+            ...{ implementer: x.claude, reviewer: x.rev, requirements: 'Works.' },
+          });
+        const approve = async (taskId: string) => {
+          const { latestCommit } = (await x.client.getObjective(obj.id)).progress.tasks.find(
+            (e) => e.taskId === taskId,
+          )!;
+          await x.client.approve({ as: x.human, taskId, commit: latestCommit! });
+        };
+        const told = async (taskId: string) =>
+          (await x.ownerMessages()).filter(
+            (m) => m.subject?.startsWith('Needs you') && m.body.includes(taskId),
+          );
+        return { x, a, b, get, review, approve, told };
+      };
+
+      it('the owner approves the change, and is told that the other needs approval too', async () => {
+        const { a, b, get, approve, told } = await two();
+        expect(await told(b)).toHaveLength(0);
+        await approve(a);
+        expect(await get()).toMatchObject({ status: 'running', awaitingOwner: [b] });
+        expect(await told(b)).toHaveLength(1);
+        await approve(b);
+        expect(await get()).toMatchObject({ status: 'completed', awaitingOwner: [] });
+      }, 60_000);
+
+      it('the reviewer approves the change first: the owner is told about both', async () => {
+        const { x, a, b, get, review, approve, told } = await two();
+        await x.client.submitReviewResult((await review(x.rev)).id, {
+          ...{ as: x.rev, verdict: 'approve', summary: 'S.', findings: [] },
+        });
+        expect(await get()).toMatchObject({ status: 'running', awaitingOwner: [a, b] });
+        expect(await told(b)).toHaveLength(1);
+        await approve(a);
+        expect(await get()).toMatchObject({ status: 'running', awaitingOwner: [b] });
+        await approve(b);
+        expect((await get()).status).toBe('completed');
+      }, 60_000);
+
+      it('the review loop stops at the untested change: the owner can still approve it', async () => {
+        const { x, a, b, get, review, approve, told } = await two();
+        await review(x.claude);
+        expect(await x.work(x.rev.id, x.approve)).toMatchObject({ succeeded: 1 });
+        expect((await x.client.getTask(a)).task.state).toBe('blocked');
+        expect(await get()).toMatchObject({ status: 'running', awaitingOwner: [a, b] });
+        expect(await told(b)).toHaveLength(1);
+        await approve(a);
+        await approve(b);
+        expect((await get()).status).toBe('completed');
+      }, 60_000);
+
+      it('the deadline timer names the task it waited for', async () => {
+        const { x, get } = await two();
+        x.advance(11 * 60_000);
+        expect(expireOverdueObjectives(s.app.ctx)).toBe(1);
+        expect(await get()).toMatchObject({
+          status: 'blocked',
+          statusReason: expect.stringContaining('it waited for you about Task a'),
+        });
+      }, 60_000);
+    });
+
+    describe('a task that never started waits for its owner, who is told why', () => {
+      const setupThree = async () => {
+        const x = await setup();
+        // Its test passes from the start, so that b can be finished without a.
+        writeFileSync(join(x.repo, 'src', 'math.js'), FIXED);
+        g(x.repo, 'commit', '-qam', 'fix add');
+        const obj = await x.create({ maxConcurrentRuns: 1, maxDurationMinutes: 10 });
+        const task = (key: string, dependsOn?: string) =>
+          x.task({
+            key,
+            scope: [key === 'a' ? 'src/math.js' : `src/${key}.js`],
+            ...(dependsOn ? { dependsOn: [dependsOn] } : {}),
+          });
+        await x.work(x.rev.id, x.plan([task('a'), task('b'), task('c', 'a')]));
+        const write = (key: string) => ({
+          ok: {
+            writeFile: {
+              path: key === 'a' ? 'src/math.js' : `src/${key}.js`,
+              content: `// ${key}\n${FIXED}`,
+            },
+          },
+        });
+        const get = () => x.client.getObjective(obj.id);
+        const [a, b, c] = (await get()).objective.tasks.map((e) => e.taskId);
+        return { x, a: a!, b: b!, c: c!, get, write };
+      };
+      const LATE = 'd'.repeat(40);
+
+      it.each(['reviewer', 'owner'] as const)(
+        'the %s approves the late commit',
+        async (who) => {
+          const { x, a, b, c, get, write } = await setupThree();
+          await x.work(x.claude.id, write('a'));
+          await x.work(x.rev.id, x.approve);
+          await s.call('POST', '/evidence', {
+            ...{ project: P, as: x.claude, taskId: a, kind: 'commit', ref: LATE, summary: 'late' },
+          });
+          await x.work(x.claude.id, write('b'));
+          await x.work(x.rev.id, x.approve);
+          expect((await get()).objective).toMatchObject({ status: 'running', awaitingOwner: [a] });
+          // b is done: nothing runs any more, and nothing but the owner moves the objective.
+          expect((await get()).objective.reportedReviewed).toContain(b);
+          expect((await x.runs()).filter((r) => r.status !== 'succeeded')).toEqual([]);
+          if (who === 'owner') await x.client.approve({ as: x.human, taskId: a, commit: LATE });
+          else {
+            const r = await x.client.createReview({
+              ...{ as: x.rev, project: P, repository: REPO, taskId: a, commit: LATE },
+              ...{ implementer: x.claude, reviewer: x.rev, requirements: 'Works.' },
+            });
+            await x.client.submitReviewResult(r.id, {
+              ...{ as: x.rev, verdict: 'approve', summary: 'S.', findings: [] },
+            });
+          }
+          const o = (await get()).objective;
+          expect(o).toMatchObject({
+            status: 'running',
+            awaitingOwner: [c],
+          });
+          advanceObjective(s.app.ctx, o.id);
+          const told = (await x.ownerMessages()).filter((m) => m.subject?.startsWith('Needs you'));
+          expect(told).toHaveLength(1);
+          expect(told[0]!.body).toContain(c);
+          // Work that the loop did not see tested or reviewed is not built upon.
+          expect((await x.runs()).filter((r) => r.taskId === c)).toEqual([]);
+
+          // The owner starts it as told, and cancels: it still waits, and they hear of it again.
+          const needsYou = async () =>
+            (await x.ownerMessages()).filter((m) => m.subject?.startsWith('Needs you'));
+          const start = () =>
+            x.client.createRun({
+              ...{ as: x.human, taskId: c, agent: x.claude, mode: 'implement' },
+              workspace: { repository: REPO, scope: ['src/'], test: 'unit' },
+            } as never);
+          await x.client.cancelRun((await start()).id, { as: x.human });
+          expect((await get()).objective.status).toBe('running');
+          expect((await get()).objective.awaitingOwner).toContain(c);
+          expect(await needsYou()).toHaveLength(2);
+
+          // The next run succeeds and is reviewed. The late commit is still untested: the owner decides.
+          await start();
+          await x.work(x.claude.id, write('c'));
+          await x.work(x.rev.id, x.approve);
+          expect((await get()).objective).toMatchObject({
+            status: 'running',
+            awaitingOwner: who === 'owner' ? [b, c] : [a, b, c],
+          });
+          expect(await needsYou()).toHaveLength(3);
+          for (const p of (await get()).progress.tasks)
+            await x.client.approve({ as: x.human, taskId: p.taskId, commit: p.latestCommit! });
+          expect((await get()).objective).toMatchObject({ status: 'completed', awaitingOwner: [] });
+        },
+        60_000,
+      );
+    });
+
     it('the deadline applies again', async () => {
       const { x, status, commit } = await ready();
       await commit(NEW);

@@ -1243,11 +1243,12 @@ export function revokeTaskRuns(ctx: Ctx, taskId: string, agentId: string, note: 
 }
 
 /** (1.9.0) Open runs of a task. */
-export const openRunCount = (ctx: Ctx, taskId: string) =>
+export const openRunCount = (ctx: Ctx, taskId: string, mode?: Run['mode']) =>
   (
     ctx.db.get(
-      `SELECT COUNT(*) AS n FROM runs WHERE task_id = ? AND status IN (${OPEN.map(() => '?').join(', ')})`,
+      `SELECT COUNT(*) AS n FROM runs WHERE task_id = ? AND status IN (${OPEN.map(() => '?').join(', ')})${mode ? " AND json_extract(doc, '$.mode') = ?" : ''}`,
       taskId,
       ...OPEN,
+      ...(mode ? [mode] : []),
     ) as { n: number }
   ).n;
