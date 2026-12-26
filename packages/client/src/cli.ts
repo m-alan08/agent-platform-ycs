@@ -140,6 +140,7 @@ Managed runs (a worker executes a task with a provider on its owner's machine; d
   ycs runtime status
   ycs repo allow <name> <path> [--base main] [--test unit="npm test"]   You (at a terminal) allow
                                         implement/review runs on a local repository
+  ycs repo clash <branch> <branch> [--base main] [--in <folder>]   What two branches do to each other
   ycs repo list | revoke <name> | worktrees | remove <run-id> [--force]
   ycs run create --task <id> --agent <a> --implement --repository <name> --scope a/,b.ts [--test unit]
   ycs add claude|codex|gemini|grok      Let that AI answer in your chats: installs it if needed
@@ -212,6 +213,7 @@ const OPTIONS = {
   files: { type: 'string' },
   verdict: { type: 'string' },
   base: { type: 'string' },
+  in: { type: 'string' },
   'review-by': { type: 'string' },
   evidence: { type: 'string' },
   intent: { type: 'string' },
@@ -2336,6 +2338,19 @@ async function main() {
             : {}),
         });
         return console.log(`Allowlisted ${arg} → ${e.path} (${R.repoAllowlistFile()})`);
+      }
+      if (sub === 'clash') {
+        const other = pos[3];
+        if (!arg || !other)
+          fail('usage: ycs repo clash <branch> <branch> [--base main] [--in <folder>]');
+        const all = await R.clashesBetween(str('in') ?? process.cwd(), {
+          trunk: str('base') ?? 'main',
+          a: arg,
+          b: other,
+        });
+        if (!all.length) return console.log('Nothing found.');
+        for (const c of all) console.log(`${c.sure ? 'Clash' : 'Look '}  ${R.clashLine(c)}`);
+        return;
       }
       if (sub === 'revoke') {
         if (!arg) fail('usage: ycs repo revoke <repository-name>');

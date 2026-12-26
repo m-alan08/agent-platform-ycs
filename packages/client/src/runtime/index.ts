@@ -26,6 +26,7 @@ export * from './only-hosts';
 export * from './worker';
 export * from './warm';
 export * from './consent';
+export * from './clash';
 export * from './repo';
 export * from './usage';
 export * from './models';

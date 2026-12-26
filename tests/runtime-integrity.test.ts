@@ -58,10 +58,12 @@ const worktree = (repo: string) => ({
   baseCommit: g(repo, 'rev-parse', 'HEAD'),
   reused: false,
 });
+const status = (pid: number) => readFileSync(`/proc/${pid}/status`, 'utf8');
 const alive = (pid: number) => {
   try {
     process.kill(pid, 0);
-    return true;
+    // One that is dead stays in the list until its parent takes note, in some containers for a while.
+    return process.platform !== 'linux' || !/^State:\s+Z/m.test(status(pid));
   } catch {
     return false;
   }
