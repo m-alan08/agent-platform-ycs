@@ -21,6 +21,11 @@ const config: NextConfig = {
           },
         ],
       },
+      {
+        // Its version is in the address.
+        source: '/pdfjs/:path*',
+        headers: [{ key: 'Cache-Control', value: 'public, max-age=31536000, immutable' }],
+      },
     ]),
   experimental: { agentUpgrade: false },
 };
