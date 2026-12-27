@@ -5,6 +5,7 @@ import type {
   AgentUsage,
   Chat,
   ChatAi,
+  ChatChanges,
   ChatEntry,
   ChatOverlap,
   ChatStatus,
@@ -230,3 +231,7 @@ export function drawer(ais: ChatAi[]): ChatAi | string {
     ? `Pictures need ${able[0].name}, ${usageNote(able[0].usage)}.`
     : 'Pictures need ChatGPT.';
 }
+
+/** "4 files removed" when nothing else happened. */
+export const changed = (c: ChatChanges) =>
+  `${c.files} ${c.files === 1 ? 'file' : 'files'} ${c.deleted && c.deleted === c.files ? 'removed' : 'changed'}`;
