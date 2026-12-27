@@ -251,3 +251,12 @@ Reading or overlaying the makers' websites: their terms forbid it. Changing file
 - **S7** https://github.com/wojtekmaj/react-pdf/issues/1699
 - **T1** OpenAI's PDF skill 26.1221.11919 on the founder's Mac, "Final Response Citations", read 2026-12-27
 - **T2** Seven tasks with `agy -p` on the founder's Mac, 2026-12-27, in a folder that is deleted
+
+## Results
+
+- 2026-12-27, real Gemini on a Mac, 35 cases (`scripts/live-cases.ts`): 33 as they should be. The other two are fixed and wait for a second
+  run: a file made again was shown as "plan (2).md", and a link named by its whole path showed that path.
+- The same run showed 1.5 to 2.8 s of waiting after each answer of Gemini: a second program was started to note where the chat had ended.
+  That is done beside the answers now. Also from it: archives, sounds and videos can be given, a named file is itself the button, and
+  Gemini is offered only the tools that are of use in that chat, because it reads about each before it begins.
+- Open: 43 more cases with Gemini (coding, everyday), 30 each with Claude and ChatGPT, and the comparison with the bare programs.

@@ -80,7 +80,10 @@ const CASES: Record<string, Case> = {
   html: made('html', 'a page with one button that counts clicks'),
   csv: made('csv', 'a table of five fruits with a price'),
   md: made('md', 'a list of five things to pack'),
-  zip: { say: ['Create two tiny text files, put them in one .zip file and give me only the zip.'] },
+  zip: {
+    say: ['Create two tiny text files, put them in one .zip file and give me only the zip.'],
+    here: /\.zip$/,
+  },
   wav: made('wav', 'a beep of one second'),
   json: made('json', 'a list of three cities with their countries'),
   temp: {
