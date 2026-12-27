@@ -259,8 +259,11 @@ Reading or overlaying the makers' websites: their terms forbid it. Changing file
 - The same run showed 1.5 to 2.8 s of waiting after each answer of Gemini: a second program was started to note where the chat had ended.
   That is done beside the answers now. Also from it: archives, sounds and videos can be given, a named file is itself the button, and
   Gemini is offered only the tools that are of use in that chat, because it reads about each before it begins.
-- Second run, all three AIs: the Mac lost its internet on the way. The cases that failed then are asked again; see below.
-- After an answer, Agentycs takes 0.1 to 0.2 s now.
+- Second run, all three AIs. The Mac lost its internet on the way, so what failed then was asked again. In the end: Gemini 69 of 69 cases,
+  ChatGPT 32 of 32, Claude 32 of 33. In that one the answer was right and the script looked only for an edit, not for a command that writes.
+- Agentycs adds, in an everyday chat, at most 37 ms before the AI begins and 11 ms after it, with each of the three. In a repository it is
+  about 0.1 s before and 0.1 s after. The rest of the wait is the AI's own. The bare programs were not timed beside it.
+- The script said yes to a connector of the person that costs money (one picture of Claude, about 190 credits). It says no to those now.
 - Without internet, the programs said "plan model not specified" or "workspace routing discovery failed", and "API Error" stayed in answers of
   Claude that went on later. Now it says that there is no internet, and nothing of that is left once the answer went on.
 - A file that was made in an earlier answer, and is named again, is shown without a click.

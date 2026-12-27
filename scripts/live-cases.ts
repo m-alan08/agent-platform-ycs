@@ -63,7 +63,13 @@ writeFileSync(old, '# Notes\n\nThe code word is walrus.\n');
 const steps = (parts: ChatPart[]) => parts.filter((p) => p.kind === 'tool');
 
 const changes = (path: RegExp) => (parts: ChatPart[]) =>
-  parts.some((p) => p.kind === 'tool' && p.files?.some((f) => path.test(f.path)));
+  parts.some(
+    (p) =>
+      p.kind === 'tool' &&
+      // Written by a command, only that says it; the changes of the chat show the rest.
+      (p.files?.some((f) => path.test(f.path)) ||
+        (p.input ?? '').split(/[\s'"]/).some((w) => path.test(w))),
+  );
 writeFileSync(join(elsewhere, 'sales.csv'), 'month,money\nJan,10\nFeb,20\nMar,30\n');
 
 const CASES: Record<string, Case> = {
@@ -285,7 +291,9 @@ const CASES: Record<string, Case> = {
     here: /todo\.md$/,
   },
 };
-const names = process.argv[3] ? process.argv[3].split(',') : Object.keys(CASES);
+const names = process.argv[3]
+  ? process.argv[3].split(',')
+  : Object.keys(CASES).filter((n) => ai !== 'claude' || n !== 'picture'); // It draws only with what costs extra.
 
 mkdirSync(join(work, 'state'));
 copyFileSync(consentFile(), join(work, 'state', 'consent.json'));
@@ -385,7 +393,15 @@ async function one(name: string): Promise<void> {
         if (parts.length && !first) first = Date.now() - t;
         for (const p of parts) {
           if (p.kind !== 'ask' || p.state !== 'open') continue;
-          const yes = p.options?.find((o) => o.kind === 'yes');
+          // The person's own connectors can cost money or reach others: nobody is there to say yes.
+          const theirs = [p.detail ?? '', p.title]
+            .concat(
+              parts.flatMap((t) =>
+                t.kind === 'tool' && t.state === 'running' ? [t.name, t.title] : [],
+              ),
+            )
+            .some((x) => /^mcp__(?!agentycs)|^(?!agentycs)[\w-]+: \w+$/.test(x));
+          const yes = p.options?.find((o) => o.kind === (theirs ? 'no' : 'yes'));
           asked.push(p.title);
           if (!yes) throw new Error(`it asks: ${p.title}`);
           await client
