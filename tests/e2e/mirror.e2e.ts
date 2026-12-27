@@ -407,7 +407,6 @@ try {
     ),
     'one click brings the other one',
   );
-  await named.click();
   check(
     await page
       .getByText('Green tea, 80 degrees.')
@@ -417,7 +416,7 @@ try {
         () => true,
         () => false,
       ),
-    'and it opens beside the chat',
+    'and opens it beside the chat',
   );
   await page.keyboard.press('Escape');
   await shot('named');

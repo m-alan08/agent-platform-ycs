@@ -411,6 +411,11 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
     clearInterval(relist);
     clearTimeout(usageTimer);
     clearTimeout(againTimer);
+    if (follower) {
+      let limit: NodeJS.Timeout | undefined;
+      const long = new Promise<void>((r) => (limit = setTimeout(r, 4_000)));
+      await Promise.race([follower.marked(), long]).finally(() => clearTimeout(limit));
+    }
     over.abort();
     clearInterval(watching);
     await following;

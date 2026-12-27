@@ -18,6 +18,7 @@ import {
   UNSENT_FILE_MS,
   cleanFileName,
   detectFile,
+  detectMade,
   freeName,
   newId,
 } from '@ycs/protocol';
@@ -107,10 +108,12 @@ function keep(
 ) {
   if (!bytes.length) throw invalid('This file is empty.');
   if (bytes.length > MAX_FILE_BYTES) throw tooLarge();
-  const found = detectFile(bytes);
+  const found = place.message_id ? detectMade(bytes, rawName) : detectFile(bytes);
   if (!found)
     throw invalid(
-      'This kind of file cannot be read. Send a PDF, a picture, a Word, Excel or PowerPoint file, or text.',
+      place.message_id
+        ? 'This kind of file cannot be shown.'
+        : 'This kind of file cannot be read. Send a PDF, a picture, a Word, Excel or PowerPoint file, or text.',
     );
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   return ctx.db.tx(() => {

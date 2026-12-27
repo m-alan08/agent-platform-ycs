@@ -32,6 +32,10 @@ function isLost(ctx: Ctx, runId: string): boolean {
   );
 }
 
+/** The third plan.md of a chat is kept as "plan (3).md". Its AI calls it plan.md, and so do we. */
+const named = (kept: string, name: string) =>
+  kept.replace(/ \(\d+\)(\.[^.]+)?$/, '$1').toLowerCase() === name.toLowerCase() ? name : kept;
+
 const isFile = (r: ChatRef) => r.kind === 'file' || r.kind === 'comment';
 
 export function withRefs(ctx: Ctx, runId: string, p: ChatPart): ChatPart {
@@ -52,7 +56,9 @@ export function withRefs(ctx: Ctx, runId: string, p: ChatPart): ChatPart {
       const { file: _file, why: _why, ...ref } = r;
       const file = row.file_id ? fileOf(ctx, row.file_id) : undefined;
       if (row.state === 'here')
-        return file ? { ...ref, state: 'here', file } : { ...ref, state: 'gone' };
+        return file
+          ? { ...ref, state: 'here', file: { ...file, name: named(file.name, r.name) } }
+          : { ...ref, state: 'gone' };
       return { ...ref, state: row.state, ...(row.why ? { why: row.why } : {}) };
     }),
   };

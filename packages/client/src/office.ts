@@ -19,6 +19,9 @@ const plain = (s: string) =>
 /** A file that cannot be shown or read, with the reason in words for a person. */
 export class Unreadable extends Error {}
 
+/** What is in an archive, as far as that is a sensible size. */
+export const unzipped = (bytes: Uint8Array) => unpack(bytes, /[^/]$/);
+
 /** The parts of an office file that `want` names, until the bound is reached, and all their names. */
 function unpack(
   bytes: Uint8Array,

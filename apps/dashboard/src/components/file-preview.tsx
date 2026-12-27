@@ -5,6 +5,7 @@ import type { ChatFile } from '@ycs/protocol';
 import { useEffect, useRef, useState } from 'react';
 import { atMost } from '@/lib/contents';
 import { cx } from '@/lib/format';
+import { download } from '@/lib/files';
 import { drawPage, openPdf } from '@/lib/pdf';
 import { rowsOf, viewOf, whyNot } from '@/lib/preview';
 import { wordPage } from '@/lib/word';
@@ -33,6 +34,50 @@ export function FileRoom({ name, children }: { name: string; children?: React.Re
 
 /** The beginning of a file. A click opens all of it beside the chat. */
 export function FilePreview({ file }: { file: ChatFile }) {
+  const view = viewOf(file);
+  return view === 'none' || view === 'sound' ? (
+    <NoBeginning file={file} plays={view === 'sound'} />
+  ) : (
+    <WithBeginning file={file} />
+  );
+}
+
+/** A sound opens beside the chat. An archive and the like can only be downloaded. */
+function NoBeginning({ file, plays }: { file: ChatFile; plays: boolean }) {
+  const open = usePreview();
+  const [failed, setFailed] = useState(false);
+  return (
+    <span className="block w-80 max-w-full text-[13px]">
+      <button
+        type="button"
+        aria-label={`${plays ? 'Open' : 'Download'} ${file.name}`}
+        title={file.name}
+        onClick={() => {
+          setFailed(false);
+          if (plays) open(file);
+          else download(file).catch(() => setFailed(true));
+        }}
+        className="flex h-10 w-full items-center gap-2 rounded-xl border border-line bg-panel px-3 text-start hover:border-line-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg"
+      >
+        <svg
+          viewBox="0 0 24 24"
+          aria-hidden
+          className="size-4 shrink-0 fill-none stroke-current stroke-2 text-muted"
+        >
+          <path d={plays ? 'M8 5v14l11-7z' : 'M12 4v11M7 11l5 5 5-5M5 20h14'} />
+        </svg>
+        <bdi className="truncate">{file.name}</bdi>
+      </button>
+      {failed && (
+        <span role="alert" className="block pt-1 text-bad">
+          Could not download this file.
+        </span>
+      )}
+    </span>
+  );
+}
+
+function WithBeginning({ file }: { file: ChatFile }) {
   const open = usePreview();
   const box = useRef<HTMLSpanElement>(null);
   const near = useNear(box, { margin: '400px 0px', stays: true });
@@ -89,6 +134,8 @@ function Beginning(p: Small) {
   switch (viewOf(p.file)) {
     case 'image':
       return <SmallPicture {...p} />;
+    case 'video':
+      return <Still {...p} />;
     case 'pdf':
       return <FirstPage {...p} />;
     default:
@@ -105,6 +152,22 @@ function SmallPicture({ file, blob, onFail }: Small) {
         alt=""
         onError={() => onFail(new Error('no picture'))}
         className="size-full object-contain"
+      />
+    )
+  );
+}
+
+function Still({ file, blob, onFail }: Small) {
+  const url = useUrl(blob, file.type);
+  return (
+    url && (
+      <video
+        src={url}
+        muted
+        playsInline
+        preload="metadata"
+        onError={() => onFail(new Error('it does not play'))}
+        className="size-full bg-black object-contain"
       />
     )
   );

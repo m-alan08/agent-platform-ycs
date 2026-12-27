@@ -284,19 +284,29 @@ export class Follower {
         this.claim(id);
       });
     } finally {
-      for (const id of sessions) {
-        const from = await this.o.reader.end(id).catch(() => undefined);
+      for (const id of sessions)
         this.keep(id, {
-          ...(from ? { from } : {}),
           ...{ place, at: folder, mine: true },
           ...(this.isWorkFolder(folder) ? {} : { folder }),
         });
-        this.stamps.delete(id);
-        this.hold(id, -1);
-      }
-      this.hold(at, -1);
+      // To know where it ended, a whole program may have to start. Nobody waits for that; until then
+      // these chats are not read.
+      const before = this.marking;
+      this.marking = (async () => {
+        await before;
+        for (const id of sessions) {
+          const from = await this.o.reader.end(id).catch(() => undefined);
+          if (from) this.keep(id, { from });
+          this.stamps.delete(id);
+          this.hold(id, -1);
+        }
+        this.hold(at, -1);
+      })().catch((e: unknown) => this.o.log(`a chat was not marked (${(e as Error).message})`));
     }
   }
+  private marking: Promise<void> = Promise.resolve();
+  /** Resolves when it is noted how far the answers from here went. */
+  marked = () => this.marking;
   /** For going on with it here: where its person works in it, and whether its app may have it open. */
   async theirs(session: string): Promise<{ folder: string; beside: boolean } | undefined> {
     const k = this.kept(session);

@@ -21,6 +21,7 @@ import {
   type ChatRef,
   MAX_FILE_BYTES,
   MAX_REFS,
+  detectMade,
   type Mention,
   type RefKey,
   type ReportRefsRequest,
@@ -30,6 +31,7 @@ import {
   rewriteRefs,
 } from '@ycs/protocol';
 import { YcsApiError } from '../../index';
+import { unzipped } from '../../office';
 import { readInside } from '../read-inside';
 
 const real = (p: string) => {
@@ -130,6 +132,23 @@ export function judge(named: string, at: Places): Verdict {
 
 /** What a file is worth keeping from others for. Only text can be looked through. */
 export function hasSecret(bytes: Uint8Array): boolean {
+  // An archive is looked through as well. One that is too large for that does not go.
+  if (detectMade(bytes, 'a.zip')?.type === 'application/zip')
+    try {
+      const { files, names, whole } = unzipped(bytes);
+      return (
+        !whole ||
+        [...names].some((n) =>
+          n.split('/').some((s) => KEYS.test(s) || /^\.(?:env|ssh|aws)/.test(s)),
+        ) ||
+        [...files.values()].some(hasSecretText)
+      );
+    } catch {
+      return true;
+    }
+  return hasSecretText(bytes);
+}
+function hasSecretText(bytes: Uint8Array): boolean {
   if (bytes.subarray(0, 8000).includes(0)) return false;
   return redactSecrets(new TextDecoder().decode(bytes)).redacted;
 }

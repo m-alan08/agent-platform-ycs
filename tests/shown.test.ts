@@ -5,6 +5,7 @@
 import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
+import { strToU8, zipSync } from 'fflate';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ChatRef } from '../packages/protocol/src';
 import { judge } from '../packages/client/src/runtime/own/named';
@@ -215,7 +216,7 @@ describe('what never goes', () => {
     const key = put(join(dir, 'k.txt'), `token: ghp_${'aB3'.repeat(12)}\n`);
     const none = put(join(dir, 'none.txt'), '');
     const large = put(join(dir, 'large.pdf'), Buffer.concat([PDF(), Buffer.alloc(30_000_001)]));
-    const zip = put(join(dir, 'x.zip'), Buffer.from('PK\u0003\u0004nonsense\u0000\u0001'));
+    const zip = put(join(dir, 'program'), Buffer.from('\u007fELF\u0001\u0000\u0000'));
     say(turn, [key, none, large, zip].map((f) => `[${basename(f)}](${f})`).join('\n\n'));
     turn.ends();
     const refs = await state(x, chat, ['refused', 'refused', 'refused', 'refused']);
@@ -284,6 +285,52 @@ it('tells the next AI the name, without our mark', async () => {
   const last = d.entries.at(-1)!;
   expect(last).toMatchObject({ type: 'answer', text: expect.stringContaining('It is a.pdf.') });
   expect(JSON.stringify(last)).not.toContain('ycs-ref');
+});
+
+it('gives archives, sounds and videos to download, but not with a key or a private file in them', async () => {
+  const { x, chat, turn } = await started();
+  const zip = (n: string, files: Record<string, string>) =>
+    put(
+      join(dir, n),
+      Buffer.from(
+        zipSync(Object.fromEntries(Object.entries(files).map(([k, v]) => [k, strToU8(v)]))),
+      ),
+    );
+  const files = [
+    zip('good.zip', { 'a.txt': 'one', 'b/c.txt': 'two' }),
+    put(join(dir, 'beep.wav'), Buffer.from('RIFF\u0000\u0000\u0000\u0000WAVEfmt \u0000\u0001')),
+    put(join(dir, 'film.mp4'), Buffer.from('\u0000\u0000\u0000\u0018ftypmp42\u0000\u0000')),
+    zip('key.zip', { 'a.txt': `ghp_${'aB3'.repeat(12)}` }),
+    zip('env.zip', { 'app/.env': 'A=1' }),
+  ];
+  say(turn, files.map((f) => `[${basename(f)}](${f})`).join(' '));
+  turn.ends();
+  const refs = await state(x, chat, ['here', 'here', 'here', 'refused', 'refused']);
+  expect(refs.slice(0, 3).map((r) => [r.file!.kind, r.file!.type])).toEqual([
+    ['other', 'application/zip'],
+    ['other', 'audio/wav'],
+    ['other', 'video/mp4'],
+  ]);
+  // A person still attaches only what an AI can read.
+  await expect(x.client.uploadFile(x.adam.as, 'a.zip', PDF('').subarray(0, 0))).rejects.toThrow();
+});
+
+it('keeps the name that its AI uses when the same file is made again', async () => {
+  const { x, chat, turn } = await started();
+  const at = put(join(dir, 'plan.md'), 'one\n');
+  say(turn, `Made [plan.md](${at}).`);
+  turn.ends();
+  await x.adam.over(chat);
+  await state(x, chat, ['here']);
+  await x.adam.say(chat, 'Again');
+  const next = await x.adam.begins();
+  put(at, 'two\n');
+  say(next, `Changed [\`${at}\`](file://${at}).`);
+  next.ends();
+  const refs = await state(x, chat, ['here', 'here']);
+  expect(refs.map((r) => r.file!.name)).toEqual(['plan.md', 'plan.md']);
+  expect(new Set(refs.map((r) => r.file!.id)).size).toBe(2);
+  expect(JSON.stringify(await texts(x, chat))).not.toContain('ycs-shown');
 });
 
 it('can be asked for again when the computer went away before it came', async () => {

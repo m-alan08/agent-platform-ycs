@@ -16,7 +16,8 @@ export const UNSENT_FILE_MS = 24 * 3_600_000;
 export const MAX_CHAT_TEXT = 10_000;
 
 export const FileId = idOf('file');
-export const FileKind = z.enum(['image', 'pdf', 'word', 'sheet', 'slides', 'text']);
+/** `other` (1.21.0): only made by an AI. An archive, a sound or a video. */
+export const FileKind = z.enum(['image', 'pdf', 'word', 'sheet', 'slides', 'text', 'other']);
 export type FileKind = z.infer<typeof FileKind>;
 
 export const ChatFile = z.object({
@@ -190,6 +191,34 @@ export function detectFile(b: Uint8Array): { kind: FileKind; type: string } | nu
     if (x < 32 && (x < 9 || (x > 13 && x !== 27))) return null;
   }
   return text;
+}
+
+/** (1.21.0) What an AI may give besides: nothing that a computer runs. */
+export function detectMade(b: Uint8Array, name: string): { kind: FileKind; type: string } | null {
+  const known = detectFile(b);
+  if (known) return known;
+  const other = (type: string) => ({ kind: 'other' as const, type });
+  if (starts(b, 0x50, 0x4b, 0x03, 0x04))
+    return /\.(?:zip|epub|od[tsp]|sketch|3mf|kmz|npz|xlsm|docm|pptm)$/i.test(name)
+      ? other('application/zip')
+      : null;
+  if (starts(b, 0x1f, 0x8b)) return other('application/gzip');
+  if (ascii(b, 0, 4) === 'RIFF' && ascii(b, 8, 12) === 'WAVE') return other('audio/wav');
+  if (ascii(b, 0, 3) === 'ID3' || (b[0] === 0xff && (b[1]! & 0xe6) === 0xe2))
+    return other('audio/mpeg');
+  if (ascii(b, 0, 4) === 'fLaC') return other('audio/flac');
+  if (ascii(b, 0, 4) === 'OggS') return other('audio/ogg');
+  if (ascii(b, 4, 8) === 'ftyp') {
+    const brand = ascii(b, 8, 12);
+    if (/^(?:heic|heix|mif1|avif)$/.test(brand))
+      return other(`image/${brand === 'avif' ? brand : 'heic'}`);
+    if (brand.startsWith('M4A')) return other('audio/mp4');
+    return other(brand.startsWith('qt') ? 'video/quicktime' : 'video/mp4');
+  }
+  if (starts(b, 0x1a, 0x45, 0xdf, 0xa3)) return other('video/webm');
+  if (ascii(b, 0, 15) === 'SQLite format 3') return other('application/vnd.sqlite3');
+  if (starts(b, 0x49, 0x49, 0x2a, 0) || starts(b, 0x4d, 0x4d, 0, 0x2a)) return other('image/tiff');
+  return null;
 }
 
 /** One name, no folders, nothing invisible, not too long; the ending stays. */

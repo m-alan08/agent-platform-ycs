@@ -381,6 +381,24 @@ describe('the chats of Claude’s own app', () => {
     expect(chat.title).toBe('Asked there');
   });
 
+  it('nobody waits until it is noted where an answer from here ended', async () => {
+    const x = await setup();
+    const { f } = x.follow({
+      app: 'claude',
+      list: () => Promise.resolve([]),
+      open: () => Promise.resolve(false),
+      end: () => new Promise((r) => setTimeout(() => r('last'), 700)),
+    } as unknown as AppReader);
+    const project = (await x.client.listProjects())[0]!.id;
+    const began = Date.now();
+    await f.during(x.web, { project, repository: 'web' }, async (known) => known('ses-slow'));
+    expect(Date.now() - began).toBeLessThan(300);
+    // The next message goes on in the same folder already.
+    expect(await f.theirs('ses-slow')).toMatchObject({ folder: x.web });
+    await f.marked();
+    expect(Date.now() - began).toBeGreaterThan(600);
+  });
+
   it('from before come in when their person picks them, with all that is in them', async () => {
     const x = await setup();
     const old = session(x.home, x.web);

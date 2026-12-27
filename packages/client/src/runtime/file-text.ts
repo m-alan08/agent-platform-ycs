@@ -44,7 +44,7 @@ async function pdfText(bytes: Uint8Array): Promise<FileText> {
 
 /** Null for a kind that needs none. Never throws: a damaged file gives a note instead. */
 export async function textOfFile(kind: FileKind, bytes: Uint8Array): Promise<FileText | null> {
-  if (kind === 'image' || kind === 'text') return null;
+  if (kind === 'image' || kind === 'text' || kind === 'other') return null;
   try {
     if (kind === 'pdf') return await pdfText(bytes);
     const read = officeText(kind, bytes);

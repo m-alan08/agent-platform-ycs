@@ -112,7 +112,8 @@ export function ownAnswer(o: OwnRunOptions) {
   let seq = 0;
   const isOver = (e: unknown) =>
     e instanceof YcsApiError && [400, 401, 403, 404, 409, 413].includes(e.status);
-  const places = [...new Set([o.workdir, real(o.workdir)])]
+  const ours = [o.workdir, o.out, ...(o.files ? [o.files.dir] : [])];
+  const places = [...new Set(ours.flatMap((d) => [d, real(d)]))]
     .flatMap((d): Array<[string, string]> => [
       [d + sep, ''],
       [d, '.'],
@@ -182,7 +183,6 @@ export function ownAnswer(o: OwnRunOptions) {
         ? { look: (files) => client.besideRun(run.id, { as, leaseToken: token, files }) }
         : {}),
       workdir: o.workdir,
-      out: o.out,
       remembers: !!o.files?.person?.memory,
       draws: o.draws,
     });

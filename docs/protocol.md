@@ -151,7 +151,7 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 - `PartOf<'text'>.refs` (`ChatRef`): what the AI names in a way that only its own app understands. The text has a link
   `[tea.pdf](ycs-ref:1)` in its place. `rewriteRefs` makes them, `plainRefs` leaves only the words, as everywhere outside a part.
-- `ChatRef.state` of a file: `coming`, `here` (`file`), `ask`, `gone`, `changed` (`text`: its path in the repository), `refused` (`why`).
+- `ChatRef.state` of a file: `coming`, `here` (`file`), `ask`, `gone`, `changed` (`text`: its path in the repository), `refused` (`why`). `FileKind` has `other`, for archives, sounds and videos that an AI made.
   Where a file is on a computer is never sent.
 - `PUT /runs/:id/files` takes `refs=["<part>:<ref>"]`: where the answer names the file. `POST /runs/:id/refs { as, leaseToken?, refs }`:
   files that will not come. Both also up to ten minutes after the answer, with its lease.

@@ -167,6 +167,9 @@ function markOf(name: string, label: string | undefined, a: Map<string, string>)
   return { kind: 'other', name: label ?? get('title', 'name') ?? '', ...more };
 }
 
+/** A path that begins at the top of a disk or in somebody's home. */
+const AWAY = /^(?:~?\/|[A-Za-z]:\\)[^\n]*$/;
+
 const inLabel = (s: string) =>
   s
     .replace(/\s+/g, ' ')
@@ -286,7 +289,12 @@ export function rewriteRefs(text: string, refOf: RefOf, done = true): string {
       }
       const name = nameOfPath(local.path);
       const id = refOf({ kind: 'file', ...local, name });
-      const shown = label.trim() ? label : inLabel(name);
+      // Where a file is on somebody's computer is of no use to who reads this: its name is.
+      const bare = label
+        .trim()
+        .replace(/^`+|`+$/g, '')
+        .replace(/&#x2f;/gi, '/');
+      const shown = !label.trim() || (id && AWAY.test(bare)) ? inLabel(name) : label;
       instead(i, end + 1, id ? link(shown, id) : shown);
     } else if (c === '!') {
       if (!done && i === text.length - 1) return hold();
@@ -345,7 +353,8 @@ export function rewriteRefs(text: string, refOf: RefOf, done = true): string {
         text[i - 1] !== ':' && word.length < 400 && FILE_WORD.test(path)
           ? refOf({ kind: 'file', path, name: nameOfPath(path), loose: true })
           : null;
-      if (id) instead(i, i + path.length, link(inLabel(path), id));
+      if (id)
+        instead(i, i + path.length, link(inLabel(AWAY.test(path) ? nameOfPath(path) : path), id));
       else i += word.length;
     }
   }

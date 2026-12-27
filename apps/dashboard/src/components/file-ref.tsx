@@ -6,7 +6,7 @@ import { api } from '@/lib/api';
 import { cx } from '@/lib/format';
 import { FilePreview, FileRoom } from './file-preview';
 import { useChange, usePreview } from './preview';
-import { Button, usePending } from './ui';
+import { usePending } from './ui';
 import { useFirst } from './use-first';
 
 /** Where an answer is, for what a person can do with something in it. */
@@ -35,8 +35,12 @@ export function FileRef({ of, label, alone, place }: Props) {
   const [asked, setAsked] = useState<false | 'soon' | 'away'>(false);
   const state = of.state ?? (of.file ? 'here' : 'gone');
   // What the computer said since counts, not the click.
+  const open = usePreview();
   useEffect(() => {
-    if (state !== 'coming') setAsked(false);
+    if (state === 'coming' || state === 'ask') return;
+    // What was clicked opens as soon as it is there.
+    if (asked === 'soon' && of.file) open(of.file);
+    setAsked(false);
   }, [state]);
   const coming = state === 'coming' || (state === 'ask' && asked);
   const file = state === 'here' ? of.file : undefined;
@@ -73,7 +77,7 @@ export function FileRef({ of, label, alone, place }: Props) {
       ) : state === 'changed' ? (
         <Changed of={of} label={label} place={place} />
       ) : (
-        <Named label={label} why={state === 'refused' ? of.why : 'No longer there'} />
+        <Named label={label} why={state === 'refused' ? of.why : undefined} />
       )}
     </span>
   );
@@ -136,13 +140,13 @@ function Ask({
   const { chatId, runId, partId, me } = place;
   return (
     <>
-      {label}{' '}
-      <Button
-        size="sm"
-        className="h-6 align-baseline"
-        aria-label={`Show ${of.name}`}
-        state={state}
+      <button
+        type="button"
+        aria-label={`Show ${label}`}
+        title={`Show ${of.name}`}
+        aria-disabled={state === 'pending' || undefined}
         onClick={() => {
+          if (state === 'pending') return;
           setError(null);
           void run(
             async () => {
@@ -155,9 +159,10 @@ function Ask({
             (e) => setError(e.message),
           );
         }}
+        className={cx(link, 'decoration-dotted', state === 'pending' && 'live-pulse')}
       >
-        Show
-      </Button>
+        {label}
+      </button>
       {error && (
         <span role="alert" className="text-[13px] text-warn">
           {' '}

@@ -24,6 +24,14 @@ export function FileView({ blob, file, onSave }: Shown) {
   if (error) return <NotShown error={error} onSave={onSave} />;
   if (view === 'pdf') return <PdfPages blob={blob} onFail={setError} />;
   if (view === 'image') return <Picture blob={blob} file={file} onFail={setError} />;
+  if (view === 'video' || view === 'sound')
+    return <Plays blob={blob} file={file} onFail={setError} />;
+  if (view === 'none')
+    return (
+      <More onSave={onSave} label="Download">
+        This file has no preview.
+      </More>
+    );
   if (view === 'word') return <Word blob={blob} file={file} onSave={onSave} />;
   if (view === 'sheet') return <Sheets blob={blob} onSave={onSave} />;
   if (view === 'slides') return <Slides blob={blob} onSave={onSave} />;
@@ -42,6 +50,17 @@ const NotShown = ({ error, onSave }: { error: unknown; onSave: () => void }) => 
     </More>
   </div>
 );
+
+function Plays({ blob, file, onFail }: Omit<Shown, 'onSave'> & { onFail: (e: unknown) => void }) {
+  const url = useUrl(blob, file.type);
+  const failed = () => onFail(new Error('it does not play'));
+  if (!url) return null;
+  return file.type.startsWith('video/') ? (
+    <video src={url} controls playsInline onError={failed} className="max-h-full w-full bg-black" />
+  ) : (
+    <audio src={url} controls onError={failed} className="m-5 w-[calc(100%-2.5rem)]" />
+  );
+}
 
 function Picture({
   blob,

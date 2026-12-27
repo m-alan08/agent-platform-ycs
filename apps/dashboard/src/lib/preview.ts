@@ -3,9 +3,27 @@ import type { ChatFile, ChatParts, PartFile } from '@ycs/protocol';
 
 /** How a file is shown, small in the chat and large beside it. */
 export type View =
-  'image' | 'pdf' | 'word' | 'sheet' | 'slides' | 'page' | 'table' | 'prose' | 'code';
+  | 'image'
+  | 'pdf'
+  | 'word'
+  | 'sheet'
+  | 'slides'
+  | 'page'
+  | 'table'
+  | 'prose'
+  | 'code'
+  | 'video'
+  | 'sound'
+  /** Only to download. */
+  | 'none';
 
-export function viewOf({ kind, name }: Pick<ChatFile, 'kind' | 'name'>): View {
+export function viewOf({
+  kind,
+  name,
+  type,
+}: Pick<ChatFile, 'kind' | 'name'> & { type?: string }): View {
+  if (kind === 'other')
+    return type?.startsWith('video/') ? 'video' : type?.startsWith('audio/') ? 'sound' : 'none';
   if (kind !== 'text') return kind;
   const end = /\.([a-z0-9]+)$/i.exec(name)?.[1]?.toLowerCase();
   if (end === 'html' || end === 'htm') return 'page';
