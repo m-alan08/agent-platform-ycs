@@ -61,7 +61,10 @@ const HEARD: Array<[RegExp, string]> = [
   [/\b(?:v|vee|vi) ?tests?\b(?! drive)/gi, 'vitest'],
   [/\btype script\b/gi, 'TypeScript'],
   [/\bjava script\b/gi, 'JavaScript'],
-  [/\bgit ?hub\b/gi, 'GitHub'],
+  [/\b(?:git|get) ?hub\b/gi, 'GitHub'],
+  [/\bu ?u ?i ?d(s?)\b/gi, 'UUID$1'],
+  [/\bweb (?:book|hook)(s?)\b/gi, 'webhook$1'],
+  [/\bused? state\b(?= (?:with|hook|in|instead|and))/gi, 'useState'],
   [
     /\b(?:o|oh)[ -]?(?:auth|off)\b(?= (?:call|token|flow|login|sign|scope|app|provider|client|server))/gi,
     'OAuth',

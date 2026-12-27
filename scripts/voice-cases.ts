@@ -10,7 +10,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { written } from '../apps/desktop/src/words';
+import { TERMS, written } from '../apps/desktop/src/words';
 
 const run = promisify(execFile);
 const [program, own] = process.argv.slice(2);
@@ -88,10 +88,16 @@ const SAID: Array<[said: string, written?: string, names?: string[]]> = [
   ['Is there a webhook for failed payments?', undefined, ['webhook']],
   ['Center the button with C S S.', 'Center the button with CSS.', ['CSS']],
 ];
-const WORDS = [
-  ...['pull request', 'OAuth', 'localhost', 'JSON', 'regex', 'useEffect', 'README', 'changelog'],
-  ...['vitest', 'Railway', 'getUser', 'loadUser', 'TypeScript', 'API', 'Agentycs', 'GitHub'],
+/** What the app would give it: the usual terms, and names of the chat's repository. */
+const NAMES = [
+  'getUser',
+  'loadUser',
+  'run-end.ts',
+  'chat-files.ts',
+  'composer.tsx',
+  'after-answer.ts',
 ];
+const WORDS = [...NAMES, ...TERMS];
 const VOICES = ['Samantha', 'Daniel', 'Karen', 'Moira'];
 
 /** Two ways to write the same are the same. */
@@ -146,7 +152,7 @@ async function hear(file: string, language = 'en-US') {
     .split('\n')
     .map((l) => JSON.parse(l) as Record<string, string>);
   const last = (is: string) => lines.findLast((l) => l.is === is)?.done ?? '';
-  const text = written(last('text'), last('names'), WORDS);
+  const text = written(last('text'), last('names'), NAMES);
   return { text: text.trim(), first, ms: performance.now() - begun, why: lines.at(-1)?.why };
 }
 
