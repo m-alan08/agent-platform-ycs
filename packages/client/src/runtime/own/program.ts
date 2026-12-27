@@ -55,3 +55,7 @@ export interface OwnProgram {
 export const OWN_TIMEOUT_MS = 24 * 3_600_000;
 /** After "stop", before it is ended. */
 export const STOP_MS = 5_000;
+
+/** A hook of the person's own ended it: one line that says why. */
+export const hookStopped = (what: 'message' | 'answer', why = '') =>
+  `A hook stopped this ${what}${why.trim() ? `: ${why.replace(/\s+/g, ' ').trim().slice(0, 1_000)}` : ''}`;

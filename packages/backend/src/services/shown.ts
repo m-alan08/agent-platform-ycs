@@ -16,6 +16,7 @@ import {
 import { type Ctx, assertActor, conflict, iso, notFound } from '@ycs/storage';
 import { ownChat } from './chats';
 import { partOf, reportOf, tell } from './parts';
+import { workerSeen } from './presence';
 import { type RefRow, keepRef } from './ref-states';
 import { getRunRecord, held } from './runs';
 
@@ -93,7 +94,8 @@ export function reportRefs(ctx: Ctx, runId: string, input: unknown): { ok: true 
   });
 }
 
-export function showRef(ctx: Ctx, chatId: string, input: unknown): { ok: true } {
+/** `away`: its computer is off. The file comes once it is on. */
+export function showRef(ctx: Ctx, chatId: string, input: unknown): { ok: true; away?: true } {
   const { as, runId, partId, refId } = ShowRefRequest.parse(input);
   return ctx.db.tx(() => {
     assertActor(ctx, as as ActorRef);
@@ -109,7 +111,7 @@ export function showRef(ctx: Ctx, chatId: string, input: unknown): { ok: true } 
     told(ctx, run, [partId]);
     // Its worker may be waiting for work.
     ctx.emit('run.updated', run.projectId, run.id);
-    return { ok: true };
+    return { ok: true, ...(workerSeen(ctx, run.agent.id) ? {} : { away: true as const }) };
   });
 }
 

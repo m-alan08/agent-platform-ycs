@@ -3,7 +3,7 @@
  * questions answered in the chat, and how it stands there afterwards. The program is played by this
  * test; server, worker and dashboard are the real ones. Usage: pnpm test:e2e:mirror
  */
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
@@ -124,7 +124,61 @@ const second = ({ book, prompt }: OwnInput) => {
   got.push(prompt);
   book.set({ id: 'b', kind: 'text', text: 'And that too.' });
 };
-const turns: Array<(i: OwnInput) => unknown> = [first, second];
+/** Two files: one that the AI makes, and one that was there before. */
+const tea = join(dir, 'tea.pdf');
+const notes = join(dir, 'my notes.md');
+writeFileSync(notes, '# Notes\n\nGreen tea, 80 degrees.\n');
+const NAMED = [
+  `Made [tea.pdf](file://${tea}) from **[my notes](file://${encodeURI(notes)})**, and it costs $5 and not $10 when $T = 5n + 10m$.`,
+  '> [!WARNING]\n> Do not run it twice.',
+  '<details>\n<summary>How it works</summary>\n\nIt has **two** steps, H<sub>2</sub>O and <kbd>Ctrl</kbd>.\n\n</details>',
+  '<img src=x onerror=alert(1)>',
+  '::git-commit{cwd="/w"}',
+  '::code-comment{title="Say hello" body="This greets nobody." file="/w/src/greeting.ts" start=2 end=2}',
+  '::codex-followup[Shall I add a test?]{prompt="Add a test for it."}',
+  '::codex-something-new{title="Something new"} and [nobody knows this](ycs-ref:7).',
+].join('\n\n');
+/** As ChatGPT gives a file: a mark alone in its line. */
+const fourth = ({ book }: OwnInput) => {
+  const essay = join(dir, 'world_war_ii_essay.pdf');
+  copyFileSync('tests/fixtures/previews/thirty.pdf', essay);
+  book.set({
+    ...{ id: 'e', kind: 'text' },
+    text: `The essay is done.\n\n::codex-file-citation{path="${essay}" purpose="output"}\n\nShall I make it shorter?`,
+  });
+};
+/** Many steps between two texts, one after the other. */
+const third = async ({ book }: OwnInput) => {
+  const run = (id: string, title: string, state: 'running' | 'done' | 'failed' | 'denied') =>
+    book.set({
+      ...{ id, kind: 'tool', name: 'Bash', act: 'code', title, state },
+      ...(state === 'running' ? {} : { output: `out of ${id}` }),
+    });
+  book.set({ id: 'x', kind: 'text', text: 'I test it.' });
+  run('t1', 'npm test', 'running');
+  await step();
+  run('t1', 'npm test', 'done');
+  run(
+    't2',
+    'npm run a-command-with-a-very-long-name-that-does-not-fit-on-a-phone --all',
+    'running',
+  );
+  await step();
+  run('t2', 'npm run a-command-with-a-very-long-name-that-does-not-fit-on-a-phone --all', 'failed');
+  run('t3', 'rm -r build', 'denied');
+  for (const f of ['a.ts', 'b.ts', 'c.ts'])
+    book.set({
+      ...{ id: f, kind: 'tool', name: 'Read', act: 'read', title: f, state: 'done', output: f },
+    });
+  await step();
+  book.set({
+    ...{ id: 'hook', kind: 'notice', level: 'detail', text: 'Hook stop failed' },
+    data: 'it said this',
+  });
+  copyFileSync('tests/fixtures/previews/one.pdf', tea);
+  book.set({ id: 'named', kind: 'text', text: NAMED });
+};
+const turns: Array<(i: OwnInput) => unknown> = [first, second, third, fourth];
 class Played extends SimulatedExecutor {
   own: OwnProgram = {
     setup: () =>
@@ -264,7 +318,8 @@ try {
   }
   await page.reload({ waitUntil: 'domcontentloaded' });
   check(await seen(page, 'Good day'), 'everything is there after a reload');
-  await main.getByText('src/greeting.ts').last().click();
+  check(await seen(page, /Used 1 helper|Helper/), 'one step alone is its own line');
+  await main.getByText('Changed', { exact: true }).last().click();
   check(await seen(page, /^\+export const greeting/), 'a change opens');
   await main.getByText('Check the wording').click();
   check(await seen(page, 'The wording is fine.'), 'what a helper did stands under it');
@@ -286,6 +341,124 @@ try {
   check(await seen(page, 'something_internal'), 'also the next time');
   await menu();
   check(!(await main.getByText('something_internal').count()), 'until they do not');
+
+  // Many steps, and what stands in a text beside words.
+  await client.sendToChat(chat.id, { as: adam, text: 'Test it' });
+  check(await seen(page, 'npm test'), 'the step under way shows');
+  await shot('step');
+  await main.locator('summary', { hasText: 'npm test' }).click();
+  go();
+  const line = main.locator('summary', { hasText: 'a-command-with' }).first();
+  await line.waitFor();
+  check(await seen(page, 'out of t1'), 'what the reader opened stays open when more comes');
+  await shot('steps-open');
+  go();
+  await main.getByText('Ran', { exact: true }).first().waitFor();
+  go();
+  const sum = 'Ran 2 commands, read 3 files, 1 failed, 1 not allowed';
+  check(await seen(page, sum), 'afterwards one line says what was done');
+  check(await seen(page, 'out of t1'), 'still open');
+  for (let i = 0; i < 80; i++) {
+    if ((await client.getChat(chat.id)).chat.status.state === 'done') break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  check(await seen(page, 'out of t1'), 'also when the answer is over');
+  await main.locator('summary', { hasText: sum }).click();
+  check(!(await main.getByText('b.ts', { exact: true }).isVisible()), 'and closes');
+  check(!(await main.getByText('ycs-ref').count()), 'no mark is raw');
+  check((await main.getByText('tea.pdf').count()) === 2, 'a file is named, and stands below once');
+  check(await seen(page, 'costs $5 and not $10 when'), 'money is money');
+  check((await main.locator('.katex').count()) === 1, 'and a formula a formula');
+  check(await main.getByRole('note', { name: 'Warning' }).isVisible(), 'a note has its kind');
+  check(!(await main.getByText('two', { exact: true }).isVisible()), 'what folds is folded');
+  await main.locator('summary', { hasText: 'How it works' }).focus();
+  await page.keyboard.press('Enter');
+  check(await main.getByText('two', { exact: true }).isVisible(), 'and opens with the keyboard');
+  check(await seen(page, '<img src=x onerror=alert(1)>'), 'other HTML is text');
+  check(await seen(page, 'greeting.ts:2'), 'a comment says where');
+  await box.fill('Yes.');
+  await main.getByRole('button', { name: 'Shall I add a test?' }).click();
+  await main.getByRole('button', { name: 'Shall I add a test?' }).click();
+  check(
+    (await box.inputValue()) === 'Add a test for it.\nYes.',
+    'a proposal goes in the box, once',
+  );
+  check(
+    await box.evaluate((b) => b === document.activeElement),
+    'where the person goes on writing',
+  );
+  await box.fill('');
+  // The file that it made shows its first page; the other one waits for a click.
+  const card = main.getByRole('button', { name: 'Open tea.pdf' });
+  check(
+    await card.waitFor().then(
+      () => true,
+      () => false,
+    ),
+    'the file it made shows by itself',
+  );
+  await main.locator('span:has(> button[aria-label="Open tea.pdf"]) canvas').waitFor();
+  await main.getByRole('button', { name: 'Show my notes' }).click();
+  const named = main.getByRole('button', { name: 'my notes', exact: true });
+  check(
+    await named.waitFor().then(
+      () => true,
+      () => false,
+    ),
+    'one click brings the other one',
+  );
+  await named.click();
+  check(
+    await page
+      .getByText('Green tea, 80 degrees.')
+      .first()
+      .waitFor({ timeout: 5000 })
+      .then(
+        () => true,
+        () => false,
+      ),
+    'and it opens beside the chat',
+  );
+  await page.keyboard.press('Escape');
+  await shot('named');
+  await page.evaluate(() => document.documentElement.classList.toggle('dark'));
+  await shot('named-other');
+  await page.evaluate(() => document.documentElement.classList.toggle('dark'));
+  await narrow.reload({ waitUntil: 'domcontentloaded' });
+  check(await seen(narrow, sum), 'the line fits on a phone');
+  await narrow.locator('#main summary', { hasText: sum }).click();
+  await narrow.locator('#main summary', { hasText: 'How it works' }).click();
+  check(
+    await narrow.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+    'and nothing is wider than it',
+  );
+  await narrow.locator('#main summary', { hasText: sum }).scrollIntoViewIfNeeded();
+  await shot('steps-360', narrow);
+  await narrow.evaluate(() => document.documentElement.classList.toggle('dark'));
+  await shot('steps-360-other', narrow);
+  check(!(await main.getByText('Hook stop failed').count()), 'a hook is not shown');
+  await menu();
+  check(await seen(page, 'it said this'), 'but for who wants everything');
+  await menu();
+  await client.sendToChat(chat.id, { as: adam, text: 'Now an essay' });
+  const essay = main.getByRole('button', { name: 'Open world_war_ii_essay.pdf' });
+  // It is drawn once it is near.
+  await essay.scrollIntoViewIfNeeded();
+  await main
+    .locator('span:has(> button[aria-label="Open world_war_ii_essay.pdf"]) canvas')
+    .waitFor();
+  check((await essay.count()) === 1, 'a PDF that ChatGPT gives shows its first page, once');
+  check(!(await main.getByText('codex-file').count()), 'and not its mark');
+  const above = await main.getByText('The essay is done.').boundingBox();
+  const below = await main.getByText('Shall I make it shorter?').boundingBox();
+  const at = await essay.boundingBox();
+  check(above!.y < at!.y && at!.y < below!.y, 'where the mark stood');
+  await shot('essay');
+  await narrow
+    .getByRole('button', { name: 'Open world_war_ii_essay.pdf' })
+    .scrollIntoViewIfNeeded();
+  await narrow.waitForTimeout(500);
+  await shot('essay-360', narrow);
   check(!errors.length, `no errors on the pages ${errors.join(' ')}`);
 } finally {
   go();

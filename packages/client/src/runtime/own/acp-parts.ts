@@ -5,6 +5,8 @@
  */
 import type { AskAnswer, AskOption, AskQuestion, PartFile, PartOf } from '@ycs/protocol';
 import type { PartBook } from './book';
+import { commandTitle } from './command';
+import { hookStopped } from './program';
 
 export type Json = Record<string, unknown>;
 export const str = (v: unknown) => (typeof v === 'string' ? v : '');
@@ -136,19 +138,25 @@ export const isOurs = (call: Json) => mcpOf(obj(call.rawInput))?.server === 'age
 const isHelper = (name: string, raw: Json) =>
   raw.variant === 'Task' || name === 'spawn_subagent' || name === 'invoke_subagent';
 
+const commandOf = (t: Json) => first(obj(t.rawInput), 'command', 'CommandLine');
+
 /** What a tool does and with what, in one line, and what went in when that is worth more than that. */
-export function describeCall(t: Json): { act: Act; title: string; input?: string } {
+export function describeCall(
+  t: Json,
+  /** Its command as it was said first: a hook may have changed it since. */
+  written?: string,
+): { act: Act; title: string; input?: string } {
   const raw = obj(t.rawInput);
   const name = nameOf(t);
   const text = (v: unknown) => {
     const s = typeof v === 'string' ? v : JSON.stringify(v, null, 2);
     return s && s !== '{}' ? { input: s } : {};
   };
-  const command = first(raw, 'command', 'CommandLine');
+  const command = commandOf(t);
   if (command)
     return {
       act: 'code',
-      title: first(raw, 'description', 'toolSummary') || command,
+      title: first(raw, 'description', 'toolSummary') || commandTitle(command, { written }),
       input: command,
     };
   const mcp = mcpOf(raw);
@@ -252,6 +260,7 @@ const stateOf = (s: unknown): Todo[number]['state'] =>
 export class AcpReader {
   private tools = new Map<string, Json>();
   private denied = new Set<string>();
+  private written = new Map<string, string>();
   /** By session: the text that is being written. */
   private writing = new Map<string, { id: string; kind: string; from: number }>();
   private count = 0;
@@ -364,7 +373,8 @@ export class AcpReader {
     if (name === 'todo_write') this.listed = true;
     if (name === 'update_steps') this.todo(list(obj(t.rawInput).steps), 'title');
     if (HIDDEN.has(name)) return;
-    const { act, title, input } = describeCall(t);
+    if (!this.written.has(id) && commandOf(t)) this.written.set(id, commandOf(t));
+    const { act, title, input } = describeCall(t, this.written.get(id));
     const before = this.book.get(id);
     const was = before?.kind === 'tool' ? before : undefined;
     const raw = obj(t.rawOutput);
@@ -434,7 +444,18 @@ export class AcpReader {
         );
     } else if (what === 'hook_execution') {
       const bad = list(u.runs).filter((r) => obj(r.status).status !== 'success');
-      if (bad.length) this.notice(`Hook ${str(u.event_name)}`, 'detail', undefined, bad);
+      const no = bad.map((r) => obj(r.status)).find((s) => /block|den|reject/.test(str(s.status)));
+      if (no && u.event_name === 'user_prompt_submit')
+        this.notice(hookStopped('message', first(no, 'reason', 'message', 'error')), 'info');
+      else if (bad.length) this.notice(`Hook ${str(u.event_name)}`, 'detail', undefined, bad);
+      if (no && u.event_name === 'pre_tool_use') {
+        // It names the tool, not the call: the last one that is not over.
+        const id = [...this.tools].findLast(([id, t]) => {
+          const p = this.book.get(id);
+          return nameOf(t) === u.tool_name && p?.kind === 'tool' && p.state === 'running';
+        })?.[0];
+        if (id) this.deny(id);
+      }
     } else if (/compact/.test(what))
       this.notice(
         /complet|done|finish/.test(what)

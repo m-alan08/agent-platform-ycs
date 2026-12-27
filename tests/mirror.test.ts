@@ -22,6 +22,7 @@ import {
   MAX_CHAT_TEXT,
   type PartOf,
 } from '../packages/protocol/src';
+import { changed } from '../apps/dashboard/src/lib/chats';
 import { YcsClient } from '../packages/client/src';
 import {
   ClaudeHeadlessExecutor,
@@ -426,6 +427,34 @@ describe('an answer of an AI’s own program', () => {
     expect(x.asked).toEqual([]);
   });
 
+  it('tells files that were removed from others that lost lines', async () => {
+    const x = await setup(
+      new Scripted([
+        ({ workdir }) => rmSync(join(workdir, 'a.txt')),
+        ({ workdir }) => {
+          writeFileSync(join(workdir, 'c.txt'), 'deleted file mode 100644\n');
+          writeFileSync(join(workdir, 'd.txt'), '');
+        },
+      ]),
+    );
+    const { chat } = await x.start('Remove a', { repository: REPO });
+    const changes = async () => {
+      const last = (await x.over(chat.id)).entries.findLast((e) => e.type === 'answer');
+      return last?.type === 'answer' ? last.changes : null;
+    };
+    const removed = await changes();
+    expect(removed).toMatchObject({ files: 1, added: 0, removed: 1, deleted: 1 });
+    expect(changed(removed!)).toBe('1 file removed');
+    await x.say(chat.id, 'Now add');
+    const added = await changes();
+    expect(added).toMatchObject({ files: 2 });
+    expect(added).not.toHaveProperty('deleted');
+    expect(changed(added!)).toBe('2 files changed');
+    expect(changed({ files: 4, added: 0, removed: 70, deleted: 3, branch: null })).toBe(
+      '4 files changed',
+    );
+  });
+
   it('hides what a repository would run until its person trusts it, and asks again when it changes', async () => {
     const seen: Array<[boolean, boolean]> = [];
     const look = ({ workdir, trusted }: OwnInput) =>
@@ -592,6 +621,40 @@ describe.skipIf(!CLAUDE)('the real Claude Code', () => {
     expect((await x.over(chat.id)).entries.at(-1)).toMatchObject({ text: 'Hello again.' });
     expect(x.api.bodies.at(-1)).toContain('Say hello to the team');
     expect(x.starts()).toBe(before);
+  }, 60_000);
+
+  it('keeps what hooks say for who wants everything, unless one stopped it', async () => {
+    const on = (event: string, command: string) => ({
+      hooks: { [event]: [{ hooks: [{ type: 'command', command }] }] },
+    });
+    const told = async (settings: object, ...script: Parameters<typeof real>[0]) => {
+      const x = await real(script, { '.claude/settings.json': JSON.stringify(settings) });
+      const { chat } = await x.start('Go');
+      await x.over(chat.id);
+      const parts = await x.parts(chat.id);
+      return {
+        tools: of(parts, 'tool').map((p) => [p.title, p.state]),
+        said: of(parts, 'notice')
+          .filter((p) => p.level !== 'detail')
+          .map((p) => p.text),
+        details: of(parts, 'notice').filter((p) => p.level === 'detail'),
+      };
+    };
+    const ls = [uses('Bash', { command: '/bin/echo hi' })];
+    expect(await told(on('UserPromptSubmit', 'echo "no secrets" >&2; exit 2'))).toMatchObject({
+      said: ['A hook stopped this message: no secrets'],
+      details: [{ text: 'Hook UserPromptSubmit', data: 'no secrets\n' }],
+    });
+    expect(
+      await told(on('PreToolUse', 'echo "not that" >&2; exit 2'), ls, [says('Then not.')]),
+    ).toMatchObject({ tools: [['echo hi', 'denied']], said: [] });
+    const end = `echo '{"continue":false,"stopReason":"enough"}'`;
+    expect(
+      await told({ ...on('PostToolUse', end), permissions: { allow: ['Bash'] } }, ls),
+    ).toMatchObject({
+      tools: [['echo hi', 'done']],
+      said: ['A hook stopped this answer: enough'],
+    });
   }, 60_000);
 
   it('goes on in a copy of a session that its own app has open', async () => {

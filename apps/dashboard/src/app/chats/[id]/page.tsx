@@ -622,7 +622,7 @@ function Entry({
       {parts ? (
         <Parts
           parts={parts}
-          {...{ chatId: chat.id, runId: e.id, live: false, me: undefined, owner: '' }}
+          {...{ chatId: chat.id, runId: e.id, live: false, me: undefined, mine: me, owner: '' }}
         />
       ) : (
         <Prose text={e.text} />

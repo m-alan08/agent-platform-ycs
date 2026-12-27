@@ -14,6 +14,7 @@ export * from './own/answer';
 export * from './own/book';
 export * from './own/claude';
 export * from './own/codex';
+export * from './own/command';
 export * from './own/program';
 export * from './own/tools';
 export * from './codex';

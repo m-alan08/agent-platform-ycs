@@ -73,10 +73,10 @@ export function whyNot(e: unknown): string {
 /** What an answer changed in the files of this name. An AI names a file with or without its folder. */
 export function changesIn(all: ChatParts, runId: string, name: string): PartFile[] {
   const parts = all.runs[runId]?.parts ?? [];
-  const last = name.split(/[/\\]/).at(-1);
-  return parts.flatMap((p) =>
-    p.kind === 'tool'
-      ? (p.files ?? []).filter((f) => f.diff && f.path.split(/[/\\]/).at(-1) === last)
-      : [],
-  );
+  const changed = parts
+    .flatMap((p) => (p.kind === 'tool' ? (p.files ?? []) : []))
+    .filter((f) => f.diff);
+  const last = (s: string) => s.split(/[/\\]/).at(-1);
+  const same = changed.filter((f) => f.path === name || f.path.endsWith(`/${name}`));
+  return same.length ? same : changed.filter((f) => last(f.path) === last(name));
 }

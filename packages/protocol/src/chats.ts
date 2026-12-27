@@ -135,6 +135,8 @@ const ChatChanges = z.object({
   files: z.number().int(),
   added: z.number().int(),
   removed: z.number().int(),
+  /** (1.21.0) So many of `files` were deleted. Absent when it is not known. */
+  deleted: z.number().int().optional(),
   branch: z.string().nullable(),
 });
 export type ChatChanges = z.infer<typeof ChatChanges>;

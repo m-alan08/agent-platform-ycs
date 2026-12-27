@@ -32,10 +32,12 @@ interface Props {
  */
 export function FileRef({ of, label, alone, place }: Props) {
   const root = useRef<HTMLSpanElement>(null);
-  const [asked, setAsked] = useState(false);
+  const [asked, setAsked] = useState<false | 'soon' | 'away'>(false);
   const state = of.state ?? (of.file ? 'here' : 'gone');
   // What the computer said since counts, not the click.
-  useEffect(() => setAsked(false), [state]);
+  useEffect(() => {
+    if (state !== 'coming') setAsked(false);
+  }, [state]);
   const coming = state === 'coming' || (state === 'ask' && asked);
   const file = state === 'here' ? of.file : undefined;
   const room = alone && (coming || !!file);
@@ -56,9 +58,18 @@ export function FileRef({ of, label, alone, place }: Props) {
           <Opens label={label} file={file} />
         )
       ) : coming ? (
-        <Coming name={shown ? of.name : label} room={shown} mine={asked} />
+        <Coming name={shown ? of.name : label} room={shown} mine={!!asked}>
+          {asked === 'away' && (
+            <span className="text-[13px] text-muted"> Comes when your computer is on</span>
+          )}
+        </Coming>
       ) : state === 'ask' ? (
-        <Ask of={of} label={label} place={place} onAsked={() => setAsked(true)} />
+        <Ask
+          of={of}
+          label={label}
+          place={place}
+          onAsked={(away) => setAsked(away ? 'away' : 'soon')}
+        />
       ) : state === 'changed' ? (
         <Changed of={of} label={label} place={place} />
       ) : (
@@ -81,7 +92,17 @@ function Opens({ label, file }: { label: string; file: NonNullable<ChatRef['file
 }
 
 /** `mine`: this person has just clicked "Show", and that button had the keyboard. */
-function Coming({ name, room, mine }: { name: string; room: boolean; mine: boolean }) {
+function Coming({
+  name,
+  room,
+  mine,
+  children,
+}: {
+  name: string;
+  room: boolean;
+  mine: boolean;
+  children?: React.ReactNode;
+}) {
   const box = useRef<HTMLSpanElement>(null);
   useEffect(() => {
     if (mine) box.current?.focus({ preventScroll: true });
@@ -96,6 +117,7 @@ function Coming({ name, room, mine }: { name: string; room: boolean; mine: boole
       ) : (
         <span className="live-pulse">{name}</span>
       )}
+      {children}
     </span>
   );
 }
@@ -106,7 +128,7 @@ function Ask({
   place,
   onAsked,
 }: Omit<Props, 'alone'> & {
-  onAsked: () => void;
+  onAsked: (away: boolean) => void;
 }) {
   const [state, run] = usePending();
   const [error, setError] = useState<string | null>(null);
@@ -124,11 +146,11 @@ function Ask({
           setError(null);
           void run(
             async () => {
-              await api.showRef(chatId, {
+              const { away } = await api.showRef(chatId, {
                 as: { kind: 'human', id: me },
                 ...{ runId, partId, refId: of.id },
               });
-              onAsked();
+              onAsked(!!away);
             },
             (e) => setError(e.message),
           );
@@ -153,7 +175,7 @@ function Changed({ of, label, place }: Omit<Props, 'alone'>) {
     <button
       type="button"
       title={`Changes in ${of.name}`}
-      onClick={() => open({ chatId: place.chatId, runId: place.runId, name: of.name })}
+      onClick={() => open({ chatId: place.chatId, runId: place.runId, name: of.text ?? of.name })}
       className={link}
     >
       {label}

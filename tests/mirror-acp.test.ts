@@ -616,6 +616,42 @@ describe('Grok’s own program', () => {
     expect(x.setups.at(-1)!.commands.map((c) => c.name)).toEqual(['compact', 'greet']);
   });
 
+  it('shows a command as it was written, and says what a hook stopped', async () => {
+    const hook = (event_name: string, status: string, more: object = {}): Step => [
+      'notify',
+      '_x.ai/session_notification',
+      {
+        update: {
+          ...{ sessionUpdate: 'hook_execution', event_name, tool_name: 'run_terminal_command' },
+          runs: [{ name: 'a', status: { status, ...more } }],
+        },
+      },
+    ];
+    const bash = (command: string) => ({ kind: 'execute', rawInput: { variant: 'Bash', command } });
+    const x = scripted('grok', [
+      [
+        hook('user_prompt_submit', 'blocked', { reason: 'no secrets here' }),
+        grok('c1', bash('git status'), 'run_terminal_command'),
+        grok('c1', bash("'/Users/a/My Tools/rtk' git status")),
+        grok('c1', { status: 'completed' }),
+        grok('c2', bash('/usr/bin/env X=1 /opt/node/bin/node a.js'), 'run_terminal_command'),
+        hook('pre_tool_use', 'blocked', { reason: 'not that' }),
+        grok('c2', { status: 'failed', content: text('not that') }),
+        chunk('message', 'So be it.'),
+      ],
+    ]);
+    const a = x.say('Go');
+    await a.done;
+    expect(of(a.parts(), 'tool')).toMatchObject([
+      { title: 'git status', input: "'/Users/a/My Tools/rtk' git status", state: 'done' },
+      { title: 'env X=1 node a.js', state: 'denied', output: 'not that' },
+    ]);
+    expect(of(a.parts(), 'notice').map((n) => [n.level, n.text])).toEqual([
+      ['info', 'A hook stopped this message: no secrets here'],
+      ['detail', 'Hook pre_tool_use'],
+    ]);
+  });
+
   it('asks a choice and about its plan', async () => {
     const questions = [
       {

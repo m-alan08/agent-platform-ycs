@@ -319,7 +319,9 @@ export function rewriteRefs(text: string, refOf: RefOf, done = true): string {
         continue;
       }
       const id = refOf(m);
-      instead(i, got!.end, id ? link(inLabel(m.name), id) : inLabel(m.name));
+      // Of a comment the file stands in the text, and what it says beside it.
+      const words = m.kind === 'comment' && m.path ? nameOfPath(m.path) : m.name;
+      instead(i, got!.end, id ? link(inLabel(words), id) : inLabel(m.name));
     } else if (c === '\ue200') {
       const m = at(SOURCE);
       if (!m) i++;

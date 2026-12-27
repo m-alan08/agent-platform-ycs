@@ -415,10 +415,13 @@ export function chatPeople(ctx: Ctx): ChatPerson[] {
 function changesOf(ws: RunWorkspaceResult | undefined) {
   if (!ws?.commit || ws.commit === ws.baseCommit) return null;
   const count = (word: string) => Number(new RegExp(`(\\d+) ${word}`).exec(ws.diffStat)?.[1] ?? 0);
+  // A line of a file has a sign or a space before it, so this is only what git says itself.
+  const deleted = ws.diffTruncated ? 0 : (ws.diff?.match(/^deleted file mode \d+$/gm)?.length ?? 0);
   return {
     files: ws.changedFilesTotal ?? ws.changedFiles.length,
     added: count('insertion'),
     removed: count('deletion'),
+    ...(deleted ? { deleted } : {}),
     branch: ws.branch ?? null,
   };
 }
