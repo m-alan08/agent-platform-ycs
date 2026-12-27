@@ -145,7 +145,9 @@ export function AttentionRow({ item: i }: { item: AttentionItem }) {
       <details>
         <summary className="flex cursor-pointer list-none items-center gap-3 px-4 py-3 hover:bg-raised/50 [&::-webkit-details-marker]:hidden">
           <Dot tone={i.urgent ? 'bad' : 'warn'} label={i.urgent ? 'Urgent' : 'Soon'} />
-          <span className="min-w-0 flex-1 break-words">{i.title}</span>
+          <span className={cx('min-w-0 flex-1 break-words', /^["“]/.test(i.title) && 'hang')}>
+            {i.title}
+          </span>
           {i.who && (
             <Actor actor={i.who} link={false} className="max-w-48 text-xs max-sm:max-w-32" />
           )}

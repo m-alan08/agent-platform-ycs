@@ -399,7 +399,7 @@ function Question({
                     : value.filter((v) => v !== c.id),
               )
             }
-            className="mt-0.5 accent-fg outline-none"
+            className="mt-0.5 accent-fg"
           />
           <span className="min-w-0 break-words">
             {c.label}

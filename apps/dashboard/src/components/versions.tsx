@@ -101,7 +101,7 @@ export function EditMessage({
           e.preventDefault();
           void send();
         }}
-        className="field-sizing-content block max-h-[40dvh] w-full resize-none bg-transparent focus:outline-none"
+        className="field-sizing-content block max-h-[40dvh] w-full resize-none bg-transparent focus-visible:outline-2 focus-visible:outline-accent"
       />
       {error && (
         <p role="alert" className="pt-1 text-ui text-bad">

@@ -88,6 +88,10 @@ function ChatView({ id }: { id: string }) {
   const [back, setBack] = useState<NextMessage>();
   const end = useRef<HTMLDivElement>(null);
   const chat = detail?.chat;
+  // The tab says which chat it is.
+  useEffect(() => {
+    if (chat?.title) document.title = `${chat.title} · Agentycs`;
+  }, [chat?.title]);
   const entries = detail?.entries ?? [];
   const erasesAt = (chat as Partial<DeletedChatDetail['chat']> | undefined)?.erasesAt;
   const count = entries.length;

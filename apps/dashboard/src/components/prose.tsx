@@ -98,7 +98,11 @@ const components = (live: boolean): Components => ({
     ) : (
       <>{alt}</>
     ),
-  p: ({ children }) => <p dir="auto">{children}</p>,
+  p: ({ children, node }) => (
+    <p dir="auto" className={/^["“]/.test(textOf(node)) ? 'hang' : undefined}>
+      {children}
+    </p>
+  ),
   ul: ({ children, className }) => (
     <ul
       dir="auto"

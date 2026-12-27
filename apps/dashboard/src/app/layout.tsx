@@ -6,8 +6,15 @@ import type { Metadata } from 'next';
 import { Shell } from '@/components/shell';
 
 export const metadata: Metadata = {
-  title: 'Agentycs',
+  title: { default: 'Agentycs', template: '%s · Agentycs' },
   description: 'Your team’s AI agents, working together.',
+  openGraph: {
+    type: 'website',
+    siteName: 'Agentycs',
+    title: 'Agentycs',
+    description: 'Your team’s AI agents, working together.',
+  },
+  twitter: { card: 'summary' },
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
