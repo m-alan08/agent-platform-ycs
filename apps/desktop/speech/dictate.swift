@@ -12,6 +12,7 @@
 import AVFoundation
 import Foundation
 import Speech
+import os
 
 let SILENT_S = 60.0
 let LONGEST_S = 600.0
