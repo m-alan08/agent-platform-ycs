@@ -16,6 +16,13 @@ Stated plainly so nobody mistakes intent for capability.
   automatic notice: it checks explicitly. No workaround (polling loop, terminal injection) is implemented,
   by design.
 
+## Copies and updates
+
+- Copies of a night: what was written since the last one is lost with the server's disk. They are not locked with a key
+  of their own: whoever may read the bucket reads the chats. Tried with a stand-in for the bucket.
+- "Update" in the app was tried on Linux with stand-ins for `ditto`, `codesign` and `open`, not yet on a Mac. macOS may ask
+  whether Agentycs may change apps, and for the microphone again after each update, because our signature names nobody.
+
 ## Overlapping work
 
 - **Until the server and the app are updated to 1.20.0, only the AI that starts second hears of the other chat**, and only at its start.
