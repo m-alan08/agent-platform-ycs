@@ -1,5 +1,7 @@
 # Restricted founder pilot: messaging only, managed workers off
 
+> Overtaken: a server runs on Railway since 2026-12-25 ([hosting.md](hosting.md)), with managed runs on.
+
 **Status: prepared, not started.** No endpoint is approved and nothing is deployed. Starting
 this pilot needs the founder's explicit approval of the host and the exact private HTTPS URL
 ([pilot-tailscale.md](pilot-tailscale.md)).

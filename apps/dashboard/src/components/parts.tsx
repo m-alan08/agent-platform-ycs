@@ -1,13 +1,15 @@
 'use client';
 
 import type { AskAnswer, AskQuestion, ChatPart, PartFile, PartOf } from '@ycs/protocol';
-import { memo, useEffect, useId, useState } from 'react';
+import { memo, useId, useState } from 'react';
 import { api } from '@/lib/api';
 import { seconds } from '@/lib/chats';
 import { useEverything } from '@/lib/everything';
 import { cx } from '@/lib/format';
 import { answerText, complete, nested, verbOf } from '@/lib/parts';
+import { type Stretch, stretches } from '@/lib/steps';
 import { Prose } from './prose';
+import { Line, Steps } from './steps';
 import { Button, Check, Dot, Input, usePending } from './ui';
 
 interface Where {
@@ -17,6 +19,8 @@ interface Where {
   live: boolean;
   /** Set for the person whose chat it is: only they answer. */
   me: string | undefined;
+  /** The same person, also when the answer is over. */
+  mine?: string | undefined;
   /** Whose chat it is. */
   owner: string;
 }
@@ -24,14 +28,36 @@ interface Where {
 /** An answer as the AI's own program gave it: everything that it said, did and asked, in order. */
 export function Parts({ parts, ...w }: { parts: ChatPart[] } & Where) {
   const { top, under } = nested(parts);
+  const everything = useEverything();
+  const of = (p: ChatPart) => `${w.runId}:${p.id}`;
+  const part = (p: ChatPart) => (
+    <Part key={p.id} p={p} under={under} last={p === top.at(-1)} {...w} />
+  );
+  const all = everything ? top.map((p) => ({ part: p })) : stretches(top);
   return (
     <div className="space-y-3">
-      {top.map((p, i) => (
-        <Part key={p.id} p={p} under={under} last={i === top.length - 1} {...w} />
-      ))}
+      {all.map((x, i) => {
+        if ('part' in x) return part(x.part);
+        const id = `steps:${x.steps[0]!.id}`;
+        return x.steps.length === 1 ? (
+          part(x.steps[0]!)
+        ) : (
+          <Steps
+            key={id}
+            steps={x.steps}
+            id={`${w.runId}:${id}`}
+            of={of}
+            // Until it says or asks something. A list or a notice below does not end it.
+            now={w.live && !all.slice(i + 1).some((y) => isSaid(y))}
+          >
+            {() => x.steps.map(part)}
+          </Steps>
+        );
+      })}
     </div>
   );
 }
+const isSaid = (x: Stretch) => 'part' in x && (x.part.kind === 'text' || x.part.kind === 'ask');
 
 type PartProps = { p: ChatPart; under: Map<string, ChatPart[]>; last: boolean } & Where;
 
@@ -39,9 +65,16 @@ const Part = memo(
   function Part({ p, under, last, ...w }: PartProps) {
     switch (p.kind) {
       case 'text':
-        return <Prose text={p.text} live={w.live && last} />;
+        return (
+          <Prose
+            text={p.text}
+            live={w.live && last}
+            {...(p.refs ? { refs: p.refs } : {})}
+            place={{ chatId: w.chatId, runId: w.runId, partId: p.id, me: w.mine ?? w.me }}
+          />
+        );
       case 'thinking':
-        return <Thought p={p} now={w.live && last} />;
+        return <Thought p={p} runId={w.runId} now={w.live && last} />;
       case 'tool':
         return <Tool p={p} under={under} {...w} />;
       case 'todo':
@@ -50,7 +83,7 @@ const Part = memo(
         return <Ask p={p} {...w} />;
       case 'notice':
         return p.level === 'detail' ? (
-          <Detail text={p.text} />
+          <Detail p={p} runId={w.runId} />
         ) : (
           <p
             className={cx('text-ui break-words', p.level === 'error' ? 'text-warn' : 'text-muted')}
@@ -66,62 +99,28 @@ const Part = memo(
     a.last === b.last &&
     a.live === b.live &&
     a.me === b.me &&
+    a.mine === b.mine &&
     a.runId === b.runId &&
     !a.under.has(a.p.id) &&
     !b.under.has(b.p.id),
 );
 
 /** What the program says about itself: only for who wants to see everything. */
-function Detail({ text }: { text: string }) {
-  return useEverything() ? <p className="text-ui break-words text-muted">{text}</p> : null;
-}
-
-const Arrow = () => (
-  <svg
-    viewBox="0 0 24 24"
-    aria-hidden
-    className="size-3.5 shrink-0 fill-none stroke-current stroke-2 transition-transform group-open:rotate-90 motion-reduce:transition-none"
-  >
-    <path d="M9 6l6 6-6 6" strokeLinecap="round" strokeLinejoin="round" />
-  </svg>
-);
-
-/** One line, and the rest when somebody opens it. */
-function Line({
-  children,
-  onOpen,
-  inside,
-}: {
-  children: React.ReactNode;
-  onOpen?: () => void;
-  inside: () => React.ReactNode;
-}) {
-  const everything = useEverything();
-  const [open, setOpen] = useState(everything);
-  useEffect(() => setOpen(everything), [everything]);
+function Detail({ p, runId }: { p: PartOf<'notice'>; runId: string }) {
+  if (!useEverything()) return null;
+  if (!p.data) return <p className="text-ui break-words text-muted">{p.text}</p>;
   return (
-    <details
-      open={open}
-      className="group text-ui text-muted"
-      onToggle={(e) => {
-        if (e.target !== e.currentTarget) return; // one inside it
-        setOpen(e.currentTarget.open);
-        if (e.currentTarget.open) onOpen?.();
-      }}
-    >
-      <summary className="flex w-fit max-w-full cursor-pointer list-none items-center gap-1.5 rounded hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg [&::-webkit-details-marker]:hidden">
-        {children}
-        <Arrow />
-      </summary>
-      {open && <div className="mt-2 space-y-2">{inside()}</div>}
-    </details>
+    <Line id={`${runId}:${p.id}`} inside={() => <Block text={p.data!} label="What it said" />}>
+      <span className="min-w-0 truncate">{p.text}</span>
+    </Line>
   );
 }
 
-function Thought({ p, now }: { p: PartOf<'thinking'>; now: boolean }) {
+function Thought({ p, runId, now }: { p: PartOf<'thinking'>; runId: string; now: boolean }) {
   if (!p.text.trim()) return null;
   return (
     <Line
+      id={`${runId}:${p.id}`}
       inside={() => (
         <div className="border-s-2 border-line ps-4 leading-relaxed">
           <Prose text={p.text} live={now} />
@@ -185,6 +184,7 @@ function Tool({ p, under, ...w }: { p: PartOf<'tool'>; under: Map<string, ChatPa
   const output = (whole ?? p).output;
   return (
     <Line
+      id={`${w.runId}:${p.id}`}
       onOpen={load}
       inside={() => (
         <>

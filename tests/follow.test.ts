@@ -18,6 +18,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { NamedPlaces } from '../packages/client/src/runtime/own/named';
 import { DatabaseSync } from 'node:sqlite';
 import type { ChatPart, PartOf } from '../packages/protocol/src';
 import { YcsClient } from '../packages/client/src';
@@ -106,6 +107,7 @@ async function setup() {
     const f = new Follower({
       ...{ client, agentId: agent.id, workerId: 'w', reader },
       ...{ agreed: () => state.agreed, ours: [join(dir, 'ours')], signal: stop.signal },
+      places: new NamedPlaces(join(dir, 'named')),
       log: (l) => lines.push(l),
       ...{ restMs: 20, lookMs: 200, quietMs: 300, ...more },
     });
@@ -377,6 +379,24 @@ describe('the chats of Claude’s own app', () => {
     s.say('Answered there.');
     const chat = await x.until(async () => (await x.chats())[0]);
     expect(chat.title).toBe('Asked there');
+  });
+
+  it('nobody waits until it is noted where an answer from here ended', async () => {
+    const x = await setup();
+    const { f } = x.follow({
+      app: 'claude',
+      list: () => Promise.resolve([]),
+      open: () => Promise.resolve(false),
+      end: () => new Promise((r) => setTimeout(() => r('last'), 700)),
+    } as unknown as AppReader);
+    const project = (await x.client.listProjects())[0]!.id;
+    const began = Date.now();
+    await f.during(x.web, { project, repository: 'web' }, async (known) => known('ses-slow'));
+    expect(Date.now() - began).toBeLessThan(300);
+    // The next message goes on in the same folder already.
+    expect(await f.theirs('ses-slow')).toMatchObject({ folder: x.web });
+    await f.marked();
+    expect(Date.now() - began).toBeGreaterThan(600);
   });
 
   it('from before come in when their person picks them, with all that is in them', async () => {

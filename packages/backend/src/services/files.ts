@@ -18,6 +18,7 @@ import {
   UNSENT_FILE_MS,
   cleanFileName,
   detectFile,
+  detectMade,
   freeName,
   newId,
 } from '@ycs/protocol';
@@ -67,6 +68,12 @@ const view = (r: Row): ChatFile => ({
   size: r.size,
 });
 
+/** For what names it. Whoever sees that may see its name. */
+export function fileOf(ctx: Ctx, id: string): ChatFile | undefined {
+  const r = ctx.db.get<Row>('SELECT * FROM files WHERE id = ?', id);
+  return r && view(r);
+}
+
 export const usedBy = (ctx: Ctx, workspaceId: string) =>
   ctx.db.get<{ n: number }>(
     `SELECT (SELECT coalesce(sum(size), 0) FROM files WHERE workspace_id = ?1)
@@ -101,10 +108,12 @@ function keep(
 ) {
   if (!bytes.length) throw invalid('This file is empty.');
   if (bytes.length > MAX_FILE_BYTES) throw tooLarge();
-  const found = detectFile(bytes);
+  const found = place.message_id ? detectMade(bytes, rawName) : detectFile(bytes);
   if (!found)
     throw invalid(
-      'This kind of file cannot be read. Send a PDF, a picture, a Word, Excel or PowerPoint file, or text.',
+      place.message_id
+        ? 'This kind of file cannot be shown.'
+        : 'This kind of file cannot be read. Send a PDF, a picture, a Word, Excel or PowerPoint file, or text.',
     );
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   return ctx.db.tx(() => {
@@ -188,7 +197,19 @@ export function keepMadeFile(
   chat: Place & { ownerId: string },
   name: string,
   bytes: Buffer,
+  /** Only named in the answer: when an AI made the same one before, in this chat, it is that one. */
+  named = false,
 ): ChatFile {
+  const before =
+    named &&
+    ctx.db.get<Row>(
+      `SELECT f.* FROM files f JOIN file_contents c ON c.file_id = f.id
+       WHERE f.chat_id = ? AND f.message_id IN (SELECT id FROM runs) AND c.sha256 = ?
+       ORDER BY f.created_at DESC, f.rowid DESC`,
+      chat.id,
+      createHash('sha256').update(bytes).digest('hex'),
+    );
+  if (before) return view(before);
   return keep(ctx, name, bytes, {
     project_id: chat.projectId,
     chat_id: chat.id,

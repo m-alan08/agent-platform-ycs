@@ -19,8 +19,9 @@ Import from `@ycs/protocol`; never redefine schemas elsewhere.
   returns the original record.
 - Actor references: `{ "kind": "agent" | "human" | "system", "id": "..." }`. Path/query form:
   `agent:agt_...`.
-- v1 has no authentication. State-changing requests carry `as` (the acting participant). The
-  backend binds to localhost and rejects foreign `Host`/`Origin` headers.
+- Without `YCS_AUTH=required` there is no authentication: the backend then binds to localhost only and rejects
+  foreign `Host`/`Origin` headers. A shared server requires a credential with every request. State-changing
+  requests carry `as` (the acting participant), which there must be the one signed in.
 
 ## Provenance
 
@@ -68,6 +69,7 @@ Every fact carries `provenance: { source, reportedBy, via }`:
 | POST             | `/chats/:id/mode`                           | How much the AI asks, also while it works                     |
 | POST             | `/runs/:id/parts`                           | Parts and changes to them, from the worker that holds the run |
 | POST             | `/runs/:id/orders`                          | For that worker: answers and modes, held up to 25 s           |
+| POST             | `/runs/:id/beside`                          | For that worker: what other chats do now, and what meets      |
 | GET, PUT         | `/agents/:id/setup`                         | Modes and commands of an AI's own program                     |
 | PUT              | `/agents/:id/models`                        | The models of an agent's plan, from its worker                |
 | GET              | `/team`                                     | People the caller may see, their agents, tasks and handoffs   |
@@ -144,6 +146,44 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 (`type`, `projectId`, `entityId`, `at`). Clients refetch the entity. A `: ping` comment every 15s.
 
 ## Changelog
+
+### 1.21.0 (additive: files and marks in an answer show as in the AI's own app, and an answer begins and ends at once)
+
+- `PartOf<'text'>.refs` (`ChatRef`): what the AI names in a way that only its own app understands. The text has a link
+  `[tea.pdf](ycs-ref:1)` in its place. `rewriteRefs` makes them, `plainRefs` leaves only the words, as everywhere outside a part.
+- `ChatRef.state` of a file: `coming`, `here` (`file`), `ask`, `gone`, `changed` (`text`: its path in the repository), `refused` (`why`). `FileKind` has `other`, for archives, sounds and videos that an AI made. `RunFiles.files[].made` says that an AI made the file in this chat: named again, it is shown without a click.
+  Where a file is on a computer is never sent.
+- `PUT /runs/:id/files` takes `refs=["<part>:<ref>"]`: where the answer names the file. `POST /runs/:id/refs { as, leaseToken?, refs }`:
+  files that will not come. Both also up to ten minutes after the answer, with its lease.
+- `POST /chats/:id/refs/show { as, runId, partId, refId }`, only by the chat's owner: brings a file with `state: 'ask'`. `away: true` in
+  the answer: its computer is off, and the file comes later. The worker gets it as `ClaimRunResponse.show` (`can: ['show']`).
+- `ClaimRunResponse.brief` (`can: ['brief']`): the task, the files and the folder of the chat, so a worker need not ask for them.
+- `POST /runs/:id/complete` takes `settle: true`: the server does with the task, its messages and the evidence what the worker did
+  with requests of its own (`taskAfter`, `evidenceAfter`).
+- `POST /agents/:id/clone-token { as, projectId, repository }`, only by the agent itself, for a repository it answered in within a
+  week: keeps its copy current beside the answers. The person's rights on GitHub are asked anew each time.
+- `ChatChanges.deleted`: how many of `files` were deleted.
+
+### 1.20.0 (additive: two chats that change the same are told while they work, and one waits if it must)
+
+- The server keeps a work claim for every chat with a repository (`WorkClaim.chatId`, `repository`), from the files that its AI
+  is seen to change while it answers, and from what an ended answer kept. It ends when nothing was kept, when the pull request is
+  merged, or with the chat. `WorkClaim.paths` has room for 500 and takes any repository path. Claims that name different
+  repositories do not overlap.
+- `ChatDetail.overlaps` (`ChatOverlap`): teammates whose chats, or claimed tasks, change the same `files`. Empty `files`: the two
+  messages only sound alike (`soundsAlike`). Of the last week, and until one of them is merged.
+- The first time two chats meet, both AIs get one message (`dependency`, no acknowledgement asked), and both chats are `unread`.
+- An answer is told what others do when it begins, not when it was asked for. `OwnTurn.overlaps`: the same for an AI's own program.
+- `POST /runs/:id/beside { as, leaseToken, files? }`, for the worker that holds the run: what others do now. `files` is what this
+  one is about to change, and counts from then on. The tools `nearby_chats` and (new) `plan_files` use it.
+- `POST /runs/:id/work { as, leaseToken, files }`, for the worker that holds the run: which lines its AI has changed since the
+  chat left the main branch (`WorkFile`: positions and a short hash, no text), whenever that changes. `certainClashes` says in which
+  files git could not merge two of them; `ChatOverlap.clashes` has those.
+- Then the one with fewer changed lines there waits, once for two chats: `pause: true` in the answer to `/work` or to a
+  heartbeat means save, and complete with the new error kind `overlap`. The run is `queued` for ten minutes and goes on by itself.
+  Workers from before 1.20.0 do not report, so nothing stops them.
+- `ChatDetail.pause` (`ChatPause`), `ChatStatus.paused`. `POST /chats/:id/overlap { as, choice }`, only by the chat's owner:
+  `go_on`, `leave` or `split`. `OwnTurn.decided` tells an AI's own program what was chosen.
 
 ### Unreleased (additive: `Objective.awaitingOwner`, `TaskHistoryEntry.assignee`, `TestOutcome.uncounted`)
 

@@ -60,5 +60,7 @@ adapter) calls the inbox. The dashboard shows `queued` until that happens. See
 
 ## Out of scope for v0.1
 
-Multi-tenant cloud, auth/SSO, billing, vector search, autonomous agent loops, remote command
+Since then built: several organizations on one server, sign-in with GitHub. Still out:
+
+Billing, vector search, autonomous agent loops, remote command
 execution.

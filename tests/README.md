@@ -19,5 +19,6 @@ port 3317). They are not part of `pnpm check`.
   with stand-ins for GitHub, Docker and Claude. Nothing leaves this computer.
 - `pnpm test:e2e:mirror`: what an AI's own program does in a chat, its questions and their answers, in a browser.
 - `pnpm test:e2e:team`: the team page while AIs work, wait and talk. Starts its own temporary backend.
+- `pnpm test:e2e:overlap`: the warning and the question when two AIs change the same. Starts its own temporary backend.
 - `pnpm test:e2e:behaviour`: what a person sees when clocks differ, an approval is refused or events
   keep arriving. Starts its own temporary backend.

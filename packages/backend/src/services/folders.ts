@@ -8,6 +8,8 @@ import { createHash } from 'node:crypto';
 import {
   type ActorRef,
   type FolderFile,
+  type Run,
+  type RunBrief,
   packFolder,
   redactSecrets,
   unpackFolder,
@@ -90,25 +92,36 @@ export function keepFolder(
   });
 }
 
+/** The newest folder before a run, and the runs since that left it as it was. */
+function folderBefore(ctx: Ctx, run: Run) {
+  const c = chatRecord(ctx, run.chatId!);
+  const before = runsUpTo(ctx, c, askedIn(ctx, run).messageId, run.id);
+  const at = folderAfter(ctx, before);
+  const since = at ? before.slice(before.indexOf(at.run)) : before;
+  return { folder: at?.folder ?? { files: [], leftBehind: [] }, from: since.map((r) => r.id) };
+}
+
+/** (1.21.0) The same without the contents, for a worker that may have it already. */
+export function folderHead(ctx: Ctx, run: Run): NonNullable<RunBrief['folder']> {
+  const { folder, from } = folderBefore(ctx, run);
+  return { ...folder, from: from.slice(-100) };
+}
+
 /** `have`: the run whose folder is on the worker's computer. When that is the newest, it stays. */
 export function folderForRun(ctx: Ctx, runId: string, have: string | undefined): Download {
   const run = getRunRecord(ctx, runId);
   const p = currentPrincipal();
   if (!run.chatId || (p?.kind === 'agent' && p.agentId !== run.agent.id))
     throw notFound('run', runId);
-  const c = chatRecord(ctx, run.chatId);
-  const before = runsUpTo(ctx, c, askedIn(ctx, run).messageId, run.id);
-  const at = folderAfter(ctx, before);
-  const since = at ? before.slice(before.indexOf(at.run)) : before;
-  const current = !!have && since.some((r) => r.id === have);
-  const folder = at?.folder ?? { files: [], leftBehind: [] };
+  const { folder, from } = folderBefore(ctx, run);
+  const current = !!have && from.includes(have);
   const contents = current
     ? []
     : folder.files.map(
         (f) =>
           ctx.db.get<{ bytes: Uint8Array }>(
             'SELECT bytes FROM chat_folder_contents WHERE chat_id = ? AND sha256 = ?',
-            c.id,
+            run.chatId!,
             f.sha256,
           )!.bytes,
       );

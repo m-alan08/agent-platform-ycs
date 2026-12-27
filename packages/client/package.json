@@ -10,6 +10,7 @@
     ".": "./src/index.ts",
     "./connect": "./src/connect.ts",
     "./node": "./src/node.ts",
+    "./office": "./src/office.ts",
     "./runtime": "./src/runtime/index.ts"
   },
   "bin": {

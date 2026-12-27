@@ -172,10 +172,14 @@ try {
   const phone = await open(maya.token, { width: 360, dark: true });
   await phone.goto(base);
   await say(phone, 'Add b');
-  await phone.getByText('Everyone can see this repository.').waitFor();
+  const push = phone.getByRole('button', { name: 'Push', exact: true });
+  await push.waitFor();
+  const warning = phone.getByText('Everyone can see this repository.');
+  check(!(await warning.count()), 'nobody is warned before they want to push');
+  await push.dblclick();
+  await warning.waitFor();
   check(branches(maya.repo) === 'main', 'E35: nothing is pushed before the person agreed');
   await look(phone, 'push-ask-360-dark');
-  const push = phone.getByRole('button', { name: 'Push', exact: true });
   await push.focus();
   await phone.keyboard.press('Enter');
   await phone.getByRole('button', { name: 'Create PR' }).waitFor();

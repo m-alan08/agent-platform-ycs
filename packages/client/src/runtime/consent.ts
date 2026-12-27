@@ -12,10 +12,10 @@ import { dirname, join } from 'node:path';
 export const CONSENT_EXECUTORS = ['claude', 'codex', 'gemini', 'grok', 'cursor'] as const;
 export type ConsentExecutor = (typeof CONSENT_EXECUTORS)[number];
 /** Bump when the statement changes materially: earlier consent then no longer counts. */
-export const CONSENT_VERSION = 1;
+export const CONSENT_VERSION = 2;
 
 const WHAT_IT_DOES = [
-  '- answer in your chats, and execute tasks and questions other participants give your agent, but',
+  '- answer in your chats, change files in its own copy of the repository you chose there, and execute tasks and questions other participants give your agent, but',
   '  only those you approve (or requesters you pre-approve);',
   '- locked in: it reads and writes only the folder of the work. Code it runs in your chats has no',
   '  internet. It never receives YCS credentials or API keys.',
@@ -25,9 +25,7 @@ export const CONSENT_STATEMENT: Record<ConsentExecutor, string> = {
   claude: [
     'Managed runs with Claude Code (`ycs worker --executor claude`):',
     "- run `claude -p` on THIS machine, with YOUR Claude Code login and YOUR plan's usage limits;",
-    '- execute tasks other participants delegate to your managed agent, but only runs you approve',
-    '  (or requesters you pre-approve with `ycs run policy`);',
-    '- never receive YCS credentials or API keys, and work only in a scratch directory.',
+    ...WHAT_IT_DOES,
     "Anthropic's Agent SDK documentation says third-party products may not offer claude.ai login",
     'without approval. YCS does not do that: you run your own Claude Code yourself. You are',
     "responsible for using your account within Anthropic's terms; if unsure, ask Anthropic first.",
@@ -36,9 +34,7 @@ export const CONSENT_STATEMENT: Record<ConsentExecutor, string> = {
     'Managed runs with Codex (`ycs worker --executor codex`):',
     '- run Codex (`codex exec`, in chats also `codex app-server`) on THIS machine, with YOUR saved',
     '  Codex (ChatGPT) login and plan limits;',
-    '- execute tasks other participants delegate to your managed agent, but only runs you approve',
-    '  (or requesters you pre-approve with `ycs run policy`);',
-    '- never receive YCS credentials or API keys, and work only in a scratch directory.',
+    ...WHAT_IT_DOES,
     'OpenAI recommends ChatGPT-managed Codex access in automation only on trusted machines. You are',
     "responsible for using your account within OpenAI's terms.",
   ].join('\n'),

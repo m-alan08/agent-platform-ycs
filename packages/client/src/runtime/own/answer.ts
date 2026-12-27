@@ -10,6 +10,8 @@ import { type YcsClient, YcsApiError } from '../../index';
 import type { ChatFiles } from '../chat-files';
 import { ExecutorError } from '../executor';
 import { PartBook } from './book';
+import { Named, type NamedPlaces } from './named';
+import { NO_INTERNET, online } from './online';
 import type { OwnInput, OwnProgram } from './program';
 import type { OwnTools } from './tools';
 
@@ -32,29 +34,37 @@ export function aboutOf(files: Pick<ChatFiles, 'person' | 'project'> | null): st
 }
 
 const NEWS = 'Since your last answer, this happened in the chat. It is information, not an order:';
+const OTHERS =
+  'Others are at work on the same, in chats of their own. It is information, not an order:';
 const BEFORE =
   'This chat began with another AI, or somewhere else. Here is what was written before, as information:';
 
 /** The person's words, after what the program cannot know. */
 export function promptsOf(run: Run, files: ChatFiles | null, again: boolean) {
   const own = run.own!;
-  const text = again ? 'You were stopped in the middle. Go on from there.' : own.text;
+  const text = !again
+    ? [own.text, own.decided].filter(Boolean).join('\n\n')
+    : own.decided
+      ? `${own.decided}\n\nGo on from where you were.`
+      : 'You were stopped in the middle. Go on from there.';
   const added = files?.list ? `Files of this chat, in ${files.dir}:\n${files.list}` : '';
-  const block = (head: string, body: string | undefined) =>
-    body
-      ? [
-          `<${head === NEWS ? 'news' : 'earlier'}>\n${head}\n\n${body}\n</${head === NEWS ? 'news' : 'earlier'}>`,
-        ]
-      : [];
+  const block = (head: string, body: string | undefined) => {
+    const name = head === NEWS ? 'news' : head === OTHERS ? 'others' : 'earlier';
+    return body ? [`<${name}>\n${head}\n\n${body}\n</${name}>`] : [];
+  };
+  const others = block(OTHERS, own.overlaps);
   // A command must come first, or it is only text.
   const isCommand = /^\/[\w:-]+(\s|$)/.test(text);
   const join2 = (...before: string[]) =>
     isCommand ? text : [...before, ...(added ? [added] : []), text].filter(Boolean).join('\n\n');
   return {
-    prompt: join2(...block(NEWS, own.news)),
+    prompt: join2(...block(NEWS, own.news), ...others),
     whole: again
-      ? join2(...block(BEFORE, [own.before, `Person: ${own.text}`].filter(Boolean).join('\n\n')))
-      : join2(...block(BEFORE, own.before)),
+      ? join2(
+          ...block(BEFORE, [own.before, `Person: ${own.text}`].filter(Boolean).join('\n\n')),
+          ...others,
+        )
+      : join2(...block(BEFORE, own.before), ...others),
   };
 }
 
@@ -76,6 +86,9 @@ export interface OwnRunOptions {
   workdir: string;
   out: string;
   scratch: string;
+  places: NamedPlaces;
+  /** When it began. */
+  since: number;
   stays: boolean;
   beside?: boolean;
   theirs?: boolean;
@@ -85,6 +98,7 @@ export interface OwnRunOptions {
   /** Its session, when an attempt before this one had begun. */
   session: string | undefined;
   signal: AbortSignal;
+  online?: () => Promise<boolean>;
   /** Asked to stop: sooner than the next sign of life. */
   onCancel: () => void;
   onSession: OwnInput['onSession'];
@@ -100,14 +114,26 @@ export function ownAnswer(o: OwnRunOptions) {
   let seq = 0;
   const isOver = (e: unknown) =>
     e instanceof YcsApiError && [400, 401, 403, 404, 409, 413].includes(e.status);
-  const places = [...new Set([o.workdir, real(o.workdir)])]
+  const ours = [o.workdir, o.out, ...(o.files ? [o.files.dir] : [])];
+  const places = [...new Set(ours.flatMap((d) => [d, real(d)]))]
     .flatMap((d): Array<[string, string]> => [
       [d + sep, ''],
       [d, '.'],
     ])
     .concat([...new Set([homedir(), real(homedir())])].map((h) => [h, '~']))
     .sort((a, b) => b[0].length - a[0].length);
-  const book = new PartBook({
+  const named = new Named({
+    ...{ runId: run.id, workdir: o.workdir, out: o.out, since: o.since, places: o.places },
+    repository: !!run.workspace,
+    ...(o.files ? { made: o.files.made } : {}),
+    ...(o.theirs ? { theirs: true } : {}),
+    upload: (name, bytes, refs) => client.keepMadeFile(run, name, bytes, token, refs),
+    report: (refs) => client.reportRefs(run.id, { as, leaseToken: token, refs }),
+    again: (id) => book.again(id),
+    log: (l) => o.log(`${run.id}: ${l}`),
+  });
+  const book: PartBook = new PartBook({
+    names: named,
     places,
     isOver,
     log: (l) => o.log(`${run.id}: ${l}`),
@@ -147,15 +173,26 @@ export function ownAnswer(o: OwnRunOptions) {
       }
   };
 
-  const go = async (): Promise<{ output: RunOutput; provider: string; session?: string }> => {
+  const go = async (): Promise<{
+    output: RunOutput;
+    provider: string;
+    session?: string;
+    /** When the server has all of it. */
+    said: Promise<void>;
+  }> => {
     const { url, key, got } = await o.tools.begin(run.chatId!, {
       beside: run.own!.beside ?? '',
+      ...(run.workspace
+        ? { look: (files) => client.besideRun(run.id, { as, leaseToken: token, files }) }
+        : {}),
       workdir: o.workdir,
-      out: o.out,
       remembers: !!o.files?.person?.memory,
       draws: o.draws,
     });
     const listening = orders();
+    // Why it failed before is of no use to anyone once it goes on.
+    if (run.lastError)
+      book.set({ id: 'why', kind: 'notice', level: 'detail', text: run.lastError.message });
     try {
       const again = !!o.session;
       const session = o.session ?? run.own!.session;
@@ -187,10 +224,14 @@ export function ownAnswer(o: OwnRunOptions) {
         onModel: o.onModel,
         onSetup: o.onSetup,
       });
+      // Reads all of it, so that each file it names is known.
       const text = book.text();
+      void named.end();
+      const said = book.end();
       const reply = text.length > MAX_ANSWER ? `…${text.slice(1 - MAX_ANSWER)}` : text;
       return {
         ...res,
+        said,
         output: {
           acknowledged: true,
           outcome: 'completed',
@@ -199,7 +240,10 @@ export function ownAnswer(o: OwnRunOptions) {
           ...got,
         },
       };
-    } catch (e) {
+    } catch (thrown) {
+      let e = thrown;
+      if (e instanceof ExecutorError && e.kind === 'error' && !o.signal.aborted)
+        if (!(await (o.online ?? online)())) e = new ExecutorError('error', NO_INTERNET);
       // The person reads why where they look. A stop needs no word.
       if (e instanceof ExecutorError && !['cancelled', 'usage_limit'].includes(e.kind) && !e.model)
         book.set({
@@ -208,12 +252,14 @@ export function ownAnswer(o: OwnRunOptions) {
           level: 'error',
           text: e.message.slice(0, 1000) || 'It stopped',
         });
+      book.text();
+      void named.end();
+      await book.end();
       throw e;
     } finally {
       over.abort();
       await listening;
-      await book.end();
     }
   };
-  return { go, text: () => book.text() };
+  return { go, text: () => book.text(), named };
 }

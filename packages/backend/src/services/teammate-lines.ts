@@ -16,6 +16,14 @@ export const TEAM_LINES = [
 ];
 export const OWN_LINES = [`${OWN_RULE}. Leave them out of "teamMessages".`];
 
+/** After everything else about other chats, when one of them meets this one. */
+export const MEET_LINES = [
+  'Where one of them changes the same files as this chat, or may do the same work: look first whether',
+  'it is done there, and do not do it a second time. In those files change only what the person needs.',
+  'Say at the start of your answer whose work this meets and in which files. A teammate’s',
+  'AI has to know what you changed there: tell it.',
+];
+
 /** U+0085 ends a line too, for a model or a terminal, and `\s` does not have it. */
 const oneLine = (text: string) => text.replace(/[\s\u0085]+/g, ' ').trim();
 
@@ -37,6 +45,12 @@ export function stepForAis({ kind, text }: AnswerStep): string {
   }
 }
 
+export const meetLine = (files: string[]) =>
+  files.length
+    ? `CHANGES THE SAME FILES AS THIS CHAT: ${named(files)}`
+    : 'MAY BE DOING THE SAME WORK AS THIS CHAT.';
+const named = (files: string[]) => files.slice(0, 10).map(oneLine).join(', ').slice(0, 400);
+
 export function chatLines(c: {
   chatId: string;
   title: string;
@@ -47,13 +61,16 @@ export function chatLines(c: {
   summary: string | undefined;
   files: string[];
   canAsk: boolean;
+  /** Its work meets that of the reader's chat, in these files or by what it is about. */
+  meets?: { files: string[] } | undefined;
 }): string {
-  const files = c.files.slice(0, 10).map(oneLine).join(', ').slice(0, 400);
+  const files = named(c.files);
   return [
     `- ${oneLine(c.ownerName ?? 'Own chat')}: ${oneLine(c.title)} (${c.state}, chat ${c.chatId})`,
     ...(c.step ? [`Now: ${stepForAis(c.step)}`] : []),
     ...(c.summary ? [oneLine(c.summary).slice(0, 400)] : []),
     ...(files ? [`Files: ${files}`] : []),
+    ...(c.meets ? [meetLine(c.meets.files)] : []),
     ...(c.canAsk ? ['You can ask it a question.'] : []),
   ].join('\n  ');
 }

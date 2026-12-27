@@ -586,8 +586,9 @@ export default function SettingsPage() {
               {shared && ' The founder can also read your instructions and memory.'}
             </p>
             <p>
-              <b className="font-medium">Never collected:</b> what you and your AI say anywhere
-              else, the files of your projects and passwords.
+              <b className="font-medium">Never collected:</b> passwords, and project files that no
+              chat changed or attached. What you say in an AI’s own app stays there, unless you
+              switch on showing it here.
             </p>
           </div>
         </Fold>

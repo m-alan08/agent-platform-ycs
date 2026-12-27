@@ -729,4 +729,40 @@ export const MIGRATIONS: string[] = [
     doc TEXT NOT NULL
   );
   `,
+  // (1.20.0) Which lines each chat has changed, and what a person decided when two changed the same.
+  `
+  CREATE TABLE chat_work (
+    chat_id TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+    doc TEXT NOT NULL
+  );
+  CREATE TABLE chat_pauses (
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    other_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    run_id TEXT NOT NULL,
+    files TEXT NOT NULL,
+    -- wanted: its worker has not stopped yet. open: its person is asked. Else what was decided.
+    state TEXT NOT NULL,
+    until TEXT,
+    PRIMARY KEY (chat_id, other_id)
+  );
+  CREATE INDEX chat_pauses_run ON chat_pauses (run_id);
+  `,
+  // (1.21.0) What became of the files that an AI named in its answers. The part says what they are.
+  `
+  CREATE TABLE chat_refs (
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    part_id TEXT NOT NULL,
+    ref_id TEXT NOT NULL,
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    state TEXT NOT NULL,
+    file_id TEXT,
+    why TEXT,
+    -- Its person asked for it, and its worker has not answered yet.
+    wanted INTEGER NOT NULL DEFAULT 0,
+    tries INTEGER NOT NULL DEFAULT 0,
+    handed_at TEXT,
+    PRIMARY KEY (run_id, part_id, ref_id)
+  );
+  CREATE INDEX chat_refs_wanted ON chat_refs (run_id) WHERE wanted = 1;
+  `,
 ];

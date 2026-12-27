@@ -1,4 +1,4 @@
-# Known limitations (v0.1, as of 2026-12-13)
+# Known limitations (as of 2026-12-26)
 
 Stated plainly so nobody mistakes intent for capability.
 
@@ -15,6 +15,17 @@ Stated plainly so nobody mistakes intent for capability.
   No `notify` option is exposed, and the hook event names and payloads were not verified. So Codex has no
   automatic notice: it checks explicitly. No workaround (polling loop, terminal injection) is implemented,
   by design.
+
+## Overlapping work
+
+- **Until the server and the app are updated to 1.20.0, only the AI that starts second hears of the other chat**, and only at its start.
+- Two chats that change the same are told while they work, and one waits when git could not merge them. That is on a branch, tried
+  with stand-ins for the AIs. The rest of what two branches do to each other (a name that is gone, one number taken twice) is
+  found only by hand: `ycs repo clash` ([overlap.md](overlap.md)).
+- `ycs repo clash` reads what is committed. Two halves of one feature in different files with different names are not found, nor
+  one that changes what a function means but not its first line.
+- That two requests are alike is judged by shared words, for tasks only: on forty written pairs that misses 18 of 20
+  and is wrong about 9 of 20 (`tests/request-pairs.test.ts`).
 
 ## Usage limits and automatic handoff (1.10.0)
 
@@ -57,8 +68,7 @@ Stated plainly so nobody mistakes intent for capability.
 - Claude Code and Codex answer. An AI connected only through its own app (MCP) cannot be started from here.
 - Answers appear while they are written. Codex's comes whole where its app server cannot be used
   ([runtime.md](runtime.md)). Answers are at most 20,000 characters.
-- **Codex has not answered with a real subscription yet:** its plan was used up at the first try. Claude has,
-  in two chats on a Mac.
+- With real subscriptions, on a Mac: Claude Code, and since 2026-12-27 Codex, have answered in chats.
 - The thinking is what the provider gives: a summary, sometimes nothing. The last 40,000 characters stay.
 - Whether a limit is one model's or the whole plan's is read from the provider's message. When it does
   not name the model, it counts as the whole plan.
@@ -72,9 +82,15 @@ Stated plainly so nobody mistakes intent for capability.
   stand-in server. Code has no internet, so it cannot install packages; JavaScript finds `docx`,
   `pptxgenjs`, `write-excel-file` and `pdfkit`, Python only what the computer has. On Windows Claude runs
   code only in WSL2. Where the repository lies in the home folder, git commands in that code do not work.
-  An answer keeps 20 files of at most 30 MB. Word, Excel and PowerPoint have no preview.
+  An answer keeps 20 files of at most 30 MB. PowerPoint shows the text of
+  its slides, not their layout; Word can break its pages elsewhere; Excel shows 500 rows and works out no
+  formula. A file with macros or a password is only downloaded.
 - **Pictures (1.15.0):** only from Codex on a ChatGPT plan, where its app server can be used. Tried with the
   real Codex against a stand-in server, not yet with a real subscription.
+- **Files that an answer names (1.21.0):** a file that the person made themselves while the AI worked, and that the AI names, counts as the
+  AI's. A file that is changed after the answer ended stays as it was. "Show" works for 90 days, on the computer that answered.
+- **Copies of a repository (1.21.0):** kept current every 2 minutes, so a new chat can begin with code that is up to 10 minutes old when
+  GitHub cannot be reached, normally 2.
 - **Memory (1.15.0):** only for chats in Agentycs; what a person tells an AI in its own app is not known
   here. An answer is given the newest 20,000 characters of it. Deleting a chat does not delete what was
   remembered from it. An AI may repeat it in a chat, which the project can read.
@@ -98,14 +114,14 @@ Stated plainly so nobody mistakes intent for capability.
 
 - **Tested with the official MCP clients, not with the apps themselves.** What is left to check, and
   how, is in [connect-ai.md](connect-ai.md).
-- **ChatGPT, claude.ai and Grok need a server on the public internet.** None is deployed.
+- **ChatGPT, claude.ai and Grok need a server on the public internet.** One runs since 2026-12-25, but connecting
+  those apps to it was not tried.
 - **A connected AI is not woken by a message.** Each tool answer says how many are waiting; some AIs may
   ignore that.
 - Whether the GitHub App may list collaborators with "Metadata: read" alone is documented by GitHub
   but not tried against the real service.
 - After installing the GitHub App on another repository, people sign in again to see it in the list. The
   one who installed it is signed in again by themselves.
-- **Making the GitHub App with one button** was tried against a stand-in, not with GitHub itself.
 - Attached files that were not sent are not kept when a session ends; the text is.
 - Usage of an AI that is only connected (the ChatGPT app and others over MCP) is known only if it reports it.
 - Cursor does not say how much of the plan is used: a chat with it moves on when it refuses, not shortly before.
@@ -122,8 +138,8 @@ Stated plainly so nobody mistakes intent for capability.
   allowlist, JSON-only writes, and a body limit. Do not expose the port.
 - **Shared-server mode (`YCS_AUTH=required`)** authenticates every request with per-developer and
   per-agent credentials and isolates workspaces and projects (see [pilot.md](pilot.md)). Residual gaps:
-  credentials from invites and the command line do not expire (GitHub sign-ins last 12 hours, AI apps'
-  access tokens one hour); the dashboard keeps the key of an invite in browser localStorage (a sign-in
+  credentials from invites and the command line do not expire (GitHub sign-ins last 12 hours in a browser and 90 days
+  in the app, AI apps' access tokens one hour); the dashboard keeps the key of an invite in browser localStorage (a sign-in
   with GitHub uses an HttpOnly cookie instead); the
   failed-auth rate limiter is in memory; it has been tested with isolated clients on one machine,
   **not yet across founders' machines over a network**. The Tailscale runbook
@@ -141,6 +157,11 @@ Stated plainly so nobody mistakes intent for capability.
 - **Work claims are declared, not inferred.** Overlap is detected only between declared path
   prefixes (no globs) and observed file edits. Work started without a claim is flagged as
   "No declared scope", but its overlap is visible only through edited files.
+- **Chats (1.20.0): overlap is not prevented.** Nothing is locked, and only a certain clash makes one AI wait. In the middle
+  of an answer an AI learns of it only when it uses one of our tools (its own program), else with its next answer; its person sees
+  it at once. What a command changes (`sed`, a formatter) is seen within some seconds in the copy that a chat works in, not in a person's own folder. "May be the same thing" compares
+  words of English, so it misses synonyms and other languages. Tried with stand-ins for two people on one computer, and with the
+  real Claude Code before a stand-in for the model; not yet by two people on two computers, nor with a real model.
 - Agents' completion claims, handoffs and evidence are **agent_reported**: shown, never treated as proof.
 - MCP tools use generic `{request: object}` input schemas, and task creation and review requests are
   CLI/API only. These are review findings on C1 and are deferred to conserve Codex usage.
@@ -150,9 +171,8 @@ Stated plainly so nobody mistakes intent for capability.
 
 ## Managed runs (1.5.0)
 
-- Managed runs execute in a scratch directory and cannot change a repository yet.
 - Managed runs on the founder's own Claude Code subscription login (`claude -p`) are approved for
   internal tests only (founder decision 2026-12-13), not for external pilots (docs/runtime.md,
   "Provider policy"). The Agent SDK is not used with subscription logins.
 - Codex runs use the Codex CLI's saved ChatGPT login; OpenAI recommends that only on trusted machines.
-- Workers have not run on a second machine or against a remote server.
+- One Mac has answered through the hosted server (2026-12-25). Two people on two computers have not worked together yet.

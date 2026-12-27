@@ -20,6 +20,7 @@ import {
   MAX_FOLDER_BYTES,
   MAX_FOLDER_FILES,
   type Run,
+  type RunBrief,
   isFolderPath,
   packFolder,
   unpackFolder,
@@ -50,12 +51,22 @@ export interface ChatFolder {
 }
 
 /** Puts the files of the answer before in `dir`, unless they are there. */
-export async function bringFolder(client: YcsClient, run: Run, dir: string): Promise<ChatFolder> {
+export async function bringFolder(
+  client: YcsClient,
+  run: Run,
+  dir: string,
+  told?: RunBrief['folder'],
+): Promise<ChatFolder> {
   const last = lastIn(dir);
   let folder: ChatFolder = { stays: true };
   // Its own from an attempt before this one stays in any case.
   if (last !== run.id) {
-    const got = await fetchFolder(client, run, last);
+    const got =
+      told && last && told.from.includes(last)
+        ? { head: { ...told, current: true }, contents: [] }
+        : told && !told.files.length
+          ? { head: { ...told, current: false }, contents: [] }
+          : await fetchFolder(client, run, last);
     if (got?.head.current) folder = { stays: true, known: got.head };
     else {
       // A server from before 1.17.0 knows only that the same AI answered just before.

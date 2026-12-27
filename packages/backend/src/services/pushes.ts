@@ -6,6 +6,9 @@ import type { ChatBranch, ChatPullRequest, PushJob, PushProblem, Run } from '@yc
 import { PushChatRequest, ReportPushRequest } from '@ycs/protocol';
 import { type Ctx, assertActor, conflict, iso, notFound, projectScope } from '@ycs/storage';
 import { ownChat } from './chats';
+import { releaseClaimsForTask } from './claims';
+import { MERGED } from './overlaps';
+import { letGo } from './pauses';
 import { getRunRecord } from './runs';
 
 interface PushRow {
@@ -314,6 +317,12 @@ export function savePullRequest(
       chatId,
       name,
     );
+    // What is merged is everybody's: nobody has to look out for it in this chat any more.
+    if (pr.state === 'merged') {
+      const c = ctx.db.get<{ task_id: string }>('SELECT task_id FROM chats WHERE id = ?', chatId);
+      if (c) releaseClaimsForTask(ctx, c.task_id, MERGED);
+      letGo(ctx, chatId);
+    }
     told(ctx, chatId);
   });
 }

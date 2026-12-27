@@ -35,7 +35,11 @@ export const WorkClaim = z.object({
   owner: ActorRef,
   /** What the owner is about to implement, in one line. */
   intent: ShortText,
-  paths: ListOf(ClaimPath, 50),
+  paths: ListOf(RepoPath, 500),
+  /** (1.20.0) The server keeps it for this chat, from the files its AI was seen to change. */
+  chatId: idOf('chat').optional(),
+  /** (1.20.0) Where the paths are. Absent: somewhere in the project. */
+  repository: z.string().max(120).optional(),
   createdAt: Timestamp,
   releasedAt: Timestamp.optional(),
   releaseReason: ShortText.optional(),
@@ -179,6 +183,10 @@ export function overlappingPaths(a: readonly string[], b: readonly string[]): st
 export const claimCovers = (claimPaths: readonly string[], file: string) =>
   claimPaths.some((p) => pathsOverlap(p, file));
 
+/** Do both name the same place? The same path in two repositories is not the same file. */
+export const samePlace = (a: Pick<WorkClaim, 'repository'>, b: Pick<WorkClaim, 'repository'>) =>
+  !a.repository || !b.repository || a.repository === b.repository;
+
 const STOP = new Set(
   'the and for with from into onto that this then than when what which have has add adds added make makes use uses using new fix fixes support supports update updates implement task work agent agents ycs'.split(
     ' ',
@@ -191,4 +199,24 @@ export function titleTerms(text: string): string[] {
     t.length > 4 && t.endsWith('s') && !t.endsWith('ss') ? t.slice(0, -1) : t,
   );
   return [...new Set(words.filter((t) => !STOP.has(t)))];
+}
+
+/** What people write in a message to an AI whatever it is about. */
+const SAID_ANYWAY = new Set(
+  'please could would should can want need like let lets change changes changed code file page button create build built write show look help better little also just some more less there here their them they your our ours every each after before where while because first second next sure test tests testing issue error problem broken work working works site website project repo repository thing something small simple quick remove delete rename refactor improve clean move look looks still about again only same other another without between'.split(
+    ' ',
+  ),
+);
+
+/**
+ * (1.20.0) Do two messages to an AI seem to ask for the same thing? Two or more words that say what
+ * it is about, and at least half of those of the shorter one. A hint, never more.
+ */
+export function soundsAlike(a: string, b: string): boolean {
+  const [x, y] = [a, b].map((t) => titleTerms(t).filter((w) => !SAID_ANYWAY.has(w))) as [
+    string[],
+    string[],
+  ];
+  const shared = x.filter((w) => y.includes(w)).length;
+  return shared >= 2 && shared * 2 >= Math.min(x.length, y.length);
 }

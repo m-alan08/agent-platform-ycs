@@ -13,7 +13,12 @@ import type {
   RunFiles,
   ChatLive,
   ChatThinking,
+  BesideRequest,
+  BesideResponse,
+  AnswerOverlapRequest,
   ReportLiveRequest,
+  ReportWorkRequest,
+  ReportWorkResponse,
   ReportModelsRequest,
   AgentSetup,
   AnswerAskRequest,
@@ -28,6 +33,9 @@ import type {
   RunOrdersRequest,
   RunOrdersResponse,
   SetChatModeRequest,
+  ShowRefRequest,
+  RefKey,
+  ReportRefsRequest,
   NextMessage,
   ChatListItem,
   ChatPerson,
@@ -41,6 +49,7 @@ import type {
   PushChatRequest,
   PushToken,
   PushTokenRequest,
+  CloneTokenRequest,
   ReportPushRequest,
   CompleteRunRequest,
   CreateRunRequest,
@@ -409,11 +418,17 @@ export class YcsClient {
     this.request<ChatThinking>('GET', `/chats/${enc(chatId)}/thinking/${enc(runId)}`);
   reportLive = (runId: string, body: ReportLiveRequest) =>
     this.request<{ ok: true; cancelRequested?: true }>('POST', `/runs/${enc(runId)}/live`, body);
+  /** (1.20.0) Which lines its AI has changed so far. */
+  reportWork = (runId: string, body: ReportWorkRequest) =>
+    this.request<ReportWorkResponse>('POST', `/runs/${enc(runId)}/work`, body);
   /** (1.19.0) The parts of an answer, for its worker. */
   reportParts = (runId: string, body: ReportPartsRequest, signal?: AbortSignal) =>
     this.request<ReportPartsResponse>('POST', `/runs/${enc(runId)}/parts`, body, {}, signal);
   runOrders = (runId: string, body: RunOrdersRequest, signal?: AbortSignal) =>
     this.request<RunOrdersResponse>('POST', `/runs/${enc(runId)}/orders`, body, {}, signal);
+  /** (1.20.0) What other chats in the same place do now. `files`: what this one is about to change. */
+  besideRun = (runId: string, body: BesideRequest) =>
+    this.request<BesideResponse>('POST', `/runs/${enc(runId)}/beside`, body);
   reportSetup = (agentId: string, body: ReportSetupRequest) =>
     this.request<{ ok: true }>('PUT', `/agents/${enc(agentId)}/setup`, body);
   followable = (agentId: string) =>
@@ -432,6 +447,8 @@ export class YcsClient {
     this.request<ChatParts>('GET', `/chats/deleted/${enc(chatId)}/parts`);
   answerAsk = (chatId: string, askId: string, body: AnswerAskRequest) =>
     this.request<{ ok: true }>('POST', `/chats/${enc(chatId)}/asks/${enc(askId)}`, body);
+  showRef = (chatId: string, body: ShowRefRequest) =>
+    this.request<{ ok: true; away?: true }>('POST', `/chats/${enc(chatId)}/refs/show`, body);
   takeNext = (chatId: string, as: ActorRef) =>
     this.request<NextMessage>('DELETE', `/chats/${enc(chatId)}/next${qs({ as: actorKey(as) })}`);
   setChatMode = (chatId: string, body: SetChatModeRequest) =>
@@ -467,10 +484,17 @@ export class YcsClient {
       contents,
     );
   fileUsage = () => this.request<FileUsage>('GET', '/files');
-  keepMadeFile = (run: Run, name: string, contents: Uint8Array, leaseToken: string) =>
+  /** (1.21.0) `refs`: where the answer names it. */
+  keepMadeFile = (
+    run: Pick<Run, 'id' | 'agent'>,
+    name: string,
+    contents: Uint8Array,
+    leaseToken: string,
+    refs?: RefKey[],
+  ) =>
     this.request<ChatFile>(
       'PUT',
-      `/runs/${enc(run.id)}/files${qs({ as: actorKey(run.agent), name })}`,
+      `/runs/${enc(run.id)}/files${qs({ as: actorKey(run.agent), name, ...(refs ? { refs: JSON.stringify(refs) } : {}) })}`,
       contents,
       { [LEASE_HEADER]: leaseToken },
     );
@@ -487,6 +511,9 @@ export class YcsClient {
     this.request<{ ok: true }>('POST', `/chats/${encodeURIComponent(chatId)}/seen`, body);
   stopChat = (chatId: string, body: StopChatRequest) =>
     this.request<ChatDetail>('POST', `/chats/${enc(chatId)}/stop`, body);
+  /** (1.20.0) What an AI does that waits because a teammate's changed the same lines. */
+  answerOverlap = (chatId: string, body: AnswerOverlapRequest) =>
+    this.request<ChatDetail>('POST', `/chats/${enc(chatId)}/overlap`, body);
   /** What teammates' AIs ask this person's ("human:<id>") and nobody has decided yet. */
   questions = (as: string) => this.request<AgentQuestion[]>('GET', `/questions${qs({ as })}`);
   allowQuestion = (questionId: string, body: AllowQuestionRequest) =>
@@ -647,6 +674,12 @@ export class YcsClient {
   /** (1.16.0) For a worker: the chat's branch on GitHub. */
   pushToken = (runId: string, body: PushTokenRequest) =>
     this.request<PushToken>('POST', `/runs/${enc(runId)}/push-token`, body);
+  /** (1.21.0) Files that an answer names and that will not come by themselves. */
+  reportRefs = (runId: string, body: ReportRefsRequest) =>
+    this.request<{ ok: true }>('POST', `/runs/${enc(runId)}/refs`, body);
+  /** (1.21.0) For a worker: to read a repository that its agent worked in lately. */
+  cloneToken = (agentId: string, body: CloneTokenRequest) =>
+    this.request<PushToken>('POST', `/agents/${enc(agentId)}/clone-token`, body);
   reportPush = (runId: string, body: ReportPushRequest) =>
     this.request<{ ok: true }>('POST', `/runs/${enc(runId)}/pushed`, body);
   /** (1.16.0) Push the chat's changes again, or for the first time to where everyone sees them. */

@@ -4,6 +4,7 @@ import {
   familiesOf,
   became,
   endsTurn,
+  meets,
   newTeammates,
   pickName,
   pickOf,
@@ -74,6 +75,18 @@ it('a teammate’s work is mentioned once', () => {
   const entries = [m([t('a')]), m([t('a'), t('b')])];
   expect(newTeammates(entries, 0)).toEqual([t('a')]);
   expect(newTeammates(entries, 1)).toEqual([t('b')]);
+});
+
+it('says whose work meets this chat, in one line', () => {
+  const o = { chatId: null, title: 'T', ownerName: 'Maya', working: true };
+  expect(meets({ ...o, files: ['a.ts'] })).toBe('Maya’s AI is changing a.ts too');
+  expect(meets({ ...o, working: false, files: ['a.ts', 'b.ts', 'c.ts', 'd.ts'] })).toBe(
+    'Maya’s AI changed a.ts and 3 more too',
+  );
+  expect(meets({ ...o, files: ['a.ts', 'b.ts'], clashes: ['b.ts'] })).toBe(
+    'Maya’s AI changed the same lines of b.ts',
+  );
+  expect(meets({ ...o, files: [] })).toBe('Maya may be working on the same thing');
 });
 
 describe('the choice of a model', () => {
