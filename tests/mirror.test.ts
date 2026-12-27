@@ -773,12 +773,11 @@ describe.skipIf(!CLAUDE)('the real Claude Code', () => {
   }, 60_000);
 
   it('F7: reads what is written during its answer, in the middle and at its very end', async () => {
-    let more: (() => Promise<unknown>) | undefined;
     const x = await real([
       [uses('Bash', { command: 'sleep 2; touch made.txt', description: 'Wait' })],
       async (body) => {
         const read = body.includes('USE TEA') && body.includes('WITH MILK');
-        await more!();
+        await more();
         return [says(read ? 'Tea with milk.' : 'What?')];
       },
       (body) => [says(body.includes('AND SUGAR') ? 'And sugar.' : 'What?')],
@@ -787,7 +786,7 @@ describe.skipIf(!CLAUDE)('the real Claude Code', () => {
     const { chat } = await x.start('Go');
     const later = (text: string) => x.client.sendToChat(chat.id, { as: x.adam, text, wait: true });
     // The model has its request already: this comes too late for it.
-    more = async () => {
+    const more = async () => {
       await later('AND SUGAR');
       await new Promise((r) => setTimeout(r, 500));
     };
