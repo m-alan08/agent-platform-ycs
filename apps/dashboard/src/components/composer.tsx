@@ -3,6 +3,7 @@
 import { type AgentCommand, type ChatFile, MAX_CHAT_TEXT, type NextMessage } from '@ycs/protocol';
 import { usePathname } from 'next/navigation';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { DictateButton, DictationNote, useDictation } from '@/components/dictate';
 import { AddFiles, AttachedFiles, useAttachments } from '@/components/files';
 import { api } from '@/lib/api';
 import { onPut } from '@/lib/box';
@@ -22,6 +23,7 @@ export function Composer({
   onStop,
   back,
   commandsOf,
+  names,
   note,
   children,
 }: {
@@ -41,6 +43,8 @@ export function Composer({
   back?: NextMessage | undefined;
   /** The AI whose commands "/" offers. */
   commandsOf?: string | undefined;
+  /** Names of the work, for dictation to know. */
+  names?: () => string[];
   note?: React.ReactNode;
   children?: React.ReactNode;
 }) {
@@ -90,17 +94,27 @@ export function Composer({
     setError(null);
     await onStop?.().catch((e: Error) => setError(e.message));
   };
+  const speech = useDictation(id, setText, names);
+  const speaks = speech.state !== 'off';
   const over = useDrop((files) => void attached.add(files));
 
   const act = async () => {
-    if (!ready || sending.current) return;
+    if (sending.current) return;
+    let said = text;
+    if (speaks) {
+      sending.current = true;
+      said = await speech.finish();
+      sending.current = false;
+      if (!said.trim() && !attached.files.length) return;
+      if (busy || disabled || !ids) return;
+    } else if (!ready) return;
     sending.current = true;
     setBusy(true);
     setError(null);
     try {
-      if (stops) await onStop();
+      if (stops && !speaks) await onStop();
       else {
-        const sent = text;
+        const sent = said;
         const files = attached.files.map((f) => f.sent!);
         draft.empty();
         const giveBack = attached.take();
@@ -148,6 +162,7 @@ export function Composer({
           placeholder={label}
           maxLength={MAX_CHAT_TEXT}
           onChange={(e) => {
+            speech.leave();
             setText(e.target.value);
             setAt(0);
             setClosed(false);
@@ -173,6 +188,11 @@ export function Composer({
             void attached.add(files);
           }}
           onKeyDown={(e) => {
+            if (speaks && e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              return speech.drop();
+            }
             if (offered.length && !e.nativeEvent.isComposing) {
               const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
               if (step) {
@@ -189,13 +209,14 @@ export function Composer({
             }
             if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
             e.preventDefault();
-            if (!stops) void act();
+            if (!stops || speaks) void act();
           }}
           className="field-sizing-content block max-h-[40dvh] w-full resize-none bg-transparent px-3 pt-2 pb-1 text-body leading-relaxed placeholder:text-muted focus:outline-none max-sm:text-base"
         />
         <div className="flex items-center gap-1">
           <AddFiles to={attached} disabled={!me} />
           <div className="flex min-w-0 flex-1 items-center gap-1">{children}</div>
+          <DictateButton of={speech} disabled={!me} />
           {onStop && some && (
             <button
               type="button"
@@ -210,12 +231,12 @@ export function Composer({
           )}
           <button
             type="submit"
-            aria-label={stops ? 'Stop' : 'Send'}
-            disabled={!ready}
+            aria-label={stops && !speaks ? 'Stop' : 'Send'}
+            disabled={!ready && !(speaks && !disabled && !busy)}
             className="flex size-9 shrink-0 items-center justify-center rounded-full bg-fg text-bg transition-opacity hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg disabled:opacity-25"
           >
             <svg viewBox="0 0 24 24" aria-hidden className="size-4 fill-none stroke-current">
-              {stops ? (
+              {stops && !speaks ? (
                 <rect x="6" y="6" width="12" height="12" rx="2" className="fill-current" />
               ) : (
                 <path
@@ -232,6 +253,10 @@ export function Composer({
       {(error ?? attached.error) ? (
         <p role="alert" className="mt-2 text-center text-xs text-bad">
           {error ?? attached.error}
+        </p>
+      ) : speech.problem || speech.state === 'loading' ? (
+        <p role="alert" className="mt-2 text-center text-xs text-muted">
+          <DictationNote of={speech} />
         </p>
       ) : (
         note && <p className="mt-2 text-center text-xs text-muted">{note}</p>

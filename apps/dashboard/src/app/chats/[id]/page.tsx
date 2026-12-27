@@ -35,6 +35,7 @@ import { ActionButton, Dot, ErrorNote, usePending } from '@/components/ui';
 import { EditMessage, SmallButton, Versions } from '@/components/versions';
 import { appName } from '@/lib/apps';
 import { api } from '@/lib/api';
+import { namesIn } from '@/lib/dictation';
 import {
   type Pick,
   drawer,
@@ -392,6 +393,7 @@ function ChatView({ id }: { id: string }) {
               onSend={post}
               back={back}
               commandsOf={writer?.id}
+              names={() => namesIn(entries.flatMap((e) => ('text' in e && e.text ? [e.text] : [])))}
               note={project && readers(project, auth === 'required')}
             >
               {options.data && (

@@ -3,7 +3,7 @@
 import { Field } from '@/components/field';
 import { serverUrlProblem, slugProblem, tidyHandle, tidyServerUrl } from '@/lib/tidy';
 import { Skeleton } from '@/components/skeleton';
-import type { DeletedChat } from '@ycs/protocol';
+import type { DeletedChat, DictationLanguages } from '@ycs/protocol';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { NoticesRow } from '@/components/attention';
@@ -257,6 +257,41 @@ function AtLoginRow() {
           onChange={(e) => void app.startsAtLogin(e.target.checked).then(setOn, () => {})}
         />
       </label>
+    </li>
+  );
+}
+
+/** Only in the app, and only where it can dictate. */
+function DictationRow() {
+  const app = useApp();
+  const [now, setNow] = useState<DictationLanguages | null>(null);
+  useEffect(() => void app?.dictates?.().then(setNow, () => {}), [app]);
+  if (!app || !now) return null;
+  const name = new Intl.DisplayNames(undefined, { type: 'language' });
+  const all = [...new Set([now.language, ...now.languages])]
+    .map((l) => ({ l, says: name.of(l) ?? l }))
+    .sort((a, b) => a.says.localeCompare(b.says));
+  return (
+    <li className="flex items-center gap-3 px-4 py-3">
+      <label htmlFor="dictation-language" className="flex-1 font-medium">
+        Dictation
+      </label>
+      <Select
+        id="dictation-language"
+        className="w-auto max-w-[60%]"
+        value={now.language}
+        onChange={(e) => {
+          const language = e.target.value;
+          setNow({ ...now, language });
+          void app.dictationLanguage?.(language);
+        }}
+      >
+        {all.map(({ l, says }) => (
+          <option key={l} value={l}>
+            {says}
+          </option>
+        ))}
+      </Select>
     </li>
   );
 }
@@ -560,6 +595,7 @@ export default function SettingsPage() {
           {me && <KnowledgeRows key={me.id} me={me.id} shared={shared} />}
           <ThemeRow />
           <AtLoginRow />
+          <DictationRow />
           <NoticesRow />
           {(!shared || session?.role === 'owner') && <DeletedRow me={me?.id} />}
         </List>

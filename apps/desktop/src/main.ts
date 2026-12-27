@@ -19,15 +19,19 @@ import {
   powerSaveBlocker,
   session,
   shell,
+  systemPreferences,
 } from 'electron';
 import { APP_LINK, type AppAi, type AppBridge } from '@ycs/protocol';
 import { YcsClient } from '@ycs/client';
 import { shellPath } from '@ycs/client/connect';
 import { AIS, Ais } from './ais';
 import { type Call, mayAsk, serverOf } from './bridge';
+import { Dictating } from './dictation';
 import { isNewer, newerVersion } from './update';
 
 declare const BUILT_FOR: string;
+/** This build may be driven by a test. */
+declare const FOR_TESTS: boolean;
 const DAY = 24 * 3_600_000;
 
 const SERVER = serverOf(process.env.AGENTYCS_SERVER ?? BUILT_FOR);
@@ -51,6 +55,19 @@ const log = (line: string) => void out.write(`${new Date().toISOString()} ${line
 const run = join(app.isPackaged ? process.resourcesPath : join(__dirname, '..'), 'run');
 const node = join(run, 'node', 'bin', 'node');
 const worker = join(run, 'packages', 'client', 'src', 'runtime', 'worker.mjs');
+
+const dictating = new Dictating({
+  program: (FOR_TESTS && process.env.AGENTYCS_DICTATE) || join(run, 'dictate'),
+  chosen: join(state, 'dictation.json'),
+  own: () => app.getPreferredSystemLanguages()[0] ?? 'en-US',
+  // macOS asks the person, once. Its helper is part of this app and has the same answer.
+  mayListen: () =>
+    process.platform === 'darwin'
+      ? systemPreferences.askForMediaAccess('microphone')
+      : Promise.resolve(true),
+  say: (d) => win?.webContents.send('dictation', d),
+  log,
+});
 
 let win: BrowserWindow | null = null;
 let ses: Session;
@@ -147,7 +164,11 @@ function openWindow(path = '/') {
     if (main && code !== -3 && ours(url)) offline();
   });
   page.on('render-process-gone', () => !w.isDestroyed() && void w.loadURL(last));
+  // Nobody is left to read it.
+  page.on('did-start-navigation', (e) => e.isMainFrame && !e.isSameDocument && dictating.drop());
+  page.on('render-process-gone', () => dictating.drop());
   w.on('closed', () => {
+    dictating.drop();
     clearTimeout(waiting);
     if (win === w) win = null;
   });
@@ -245,6 +266,21 @@ const calls: { [K in Call]: (...args: unknown[]) => ReturnType<Required<AppBridg
     ),
   openIn: async (ai, session) =>
     isAi(ai) && typeof session === 'string' ? ais.openIn(ai, session) : 'missing',
+  dictates: () => dictating.languages(),
+  dictationLanguage: async (l) => void (typeof l === 'string' && (await dictating.choose(l))),
+  dictate: async (names) => {
+    // Only for somebody who looks at it.
+    if (win?.isFocused() || FOR_TESTS)
+      await dictating.start(
+        Array.isArray(names) ? names.filter((x): x is string => typeof x === 'string') : [],
+      );
+    else win?.webContents.send('dictation', { is: 'end', why: 'stopped' });
+  },
+  dictated: async (how) => (how === 'drop' ? dictating.drop() : dictating.stop()),
+  microphoneSettings: () =>
+    shell.openExternal(
+      'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone',
+    ),
   startsAtLogin: async (on) => {
     if (typeof on === 'boolean') app.setLoginItemSettings({ openAtLogin: on });
     return app.getLoginItemSettings().openAtLogin;
@@ -387,6 +423,7 @@ async function quit() {
     quitting = false;
     return;
   }
+  dictating.drop();
   await Promise.race([ais?.close(), new Promise((r) => setTimeout(r, 10_000))]);
   app.exit(0);
 }

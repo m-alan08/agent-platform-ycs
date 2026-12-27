@@ -39,7 +39,11 @@ await Promise.all([
     target: 'node22',
     external: ['electron'],
     // CommonJS has no import.meta, and only what the worker does looks at it.
-    define: { BUILT_FOR: JSON.stringify(server), 'import.meta.url': '"file:///"' },
+    define: {
+      BUILT_FOR: JSON.stringify(server),
+      FOR_TESTS: String(forTests || what === 'bundle'),
+      'import.meta.url': '"file:///"',
+    },
   }),
   build({
     ...common,
@@ -107,6 +111,17 @@ if (what === 'package' && !linux) {
   ]);
 } else cpSync(process.execPath, bin);
 
+// Speech into words. Only a Mac has what it needs; without it there is no microphone in the box.
+if (process.platform === 'darwin')
+  execFileSync(
+    'swiftc',
+    [
+      ...['-parse-as-library', '-swift-version', '5', '-O', '-target', 'arm64-apple-macos13.0'],
+      ...[join(here, 'speech/dictate.swift'), '-o', join(run, 'dictate')],
+    ],
+    { stdio: ['ignore', 'inherit', 'inherit'] },
+  );
+
 if (what === 'package') {
   const builder = createRequire(import.meta.url)('electron-builder');
   const { version } = JSON.parse(readFileSync(join(here, 'package.json'), 'utf8'));
@@ -149,7 +164,11 @@ if (what === 'package') {
         hardenedRuntime: false,
         gatekeeperAssess: false,
         minimumSystemVersion: '13.0',
-        extendInfo: { NSHumanReadableCopyright: '' },
+        extendInfo: {
+          NSHumanReadableCopyright: '',
+          NSMicrophoneUsageDescription:
+            'To write down what you dictate. The sound stays on this Mac.',
+        },
       },
       dmg: { title: 'Agentycs' },
       linux: { icon: 'icons/icon.png', category: 'Development' },

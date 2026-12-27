@@ -49,6 +49,8 @@ const bin = join(dir, 'bin');
 for (const d of [home, bin]) mkdirSync(d);
 copyFileSync(join(root, 'tests/setup/fake-claude-cli.mjs'), join(bin, 'claude'));
 chmodSync(join(bin, 'claude'), 0o755);
+copyFileSync(join(root, 'tests/setup/stand-in-dictate.mjs'), join(bin, 'dictate'));
+chmodSync(join(bin, 'dictate'), 0o755);
 // E4: the app finds it as the person's own terminal does. No real one is ever found first.
 writeFileSync(join(home, '.profile'), `PATH="${bin}:${process.env.PATH}"\n`);
 
@@ -146,6 +148,8 @@ async function start(link?: string) {
       ),
       AGENTYCS_SERVER: origin,
       AGENTYCS_DATA: join(dir, 'app'),
+      AGENTYCS_DICTATE: join(bin, 'dictate'),
+      DICTATE_SAYS: join(dir, 'dictate.json'),
     },
     timeout: 30_000,
   });
@@ -292,9 +296,126 @@ try {
   // --- a chat
   await page.getByRole('link', { name: 'New chat' }).first().click();
   const box = page.getByRole('textbox', { name: 'Describe a task' });
-  await box.fill('Say hello');
+
+  // --- dictation (master-plans/2026-12-27-as-good-as-their-own-apps.md, F1 to F6)
+  const spoken = (say: unknown[], stop?: unknown) =>
+    writeFileSync(join(dir, 'dictate.json'), JSON.stringify({ say, stop }));
+  const HEARS = [0, { is: 'listening' }];
+  const heard = (done: string, now = '') => ({ is: 'text', done, now });
+  const ENDED = { is: 'end', why: 'stopped' };
+  const holds = (text: string) =>
+    until(`the box has "${text}"`, async () => (await box.inputValue()) === text, 6_000);
+  const quiet = () => button('Dictate').waitFor();
+  const helpers = () =>
+    execFileSync('ps', ['-axo', 'pid=,args='], { encoding: 'utf8' })
+      .split('\n')
+      .filter((l) => l.includes(join(bin, 'dictate')));
+
+  spoken(
+    [HEARS, [30, { is: 'level', level: 0.6 }], [60, heard('', 'fix the')]],
+    [heard('fix the pool request.'), ENDED],
+  );
+  await box.fill('Please  now');
+  await box.evaluate((b: HTMLTextAreaElement) => b.setSelectionRange(7, 7));
+  await button('Dictate').click();
+  await holds('Please fix the now');
+  await shot('app-dictating');
+  await button('Stop dictating').click();
+  await quiet();
+  await holds('Please fix the pull request. now');
+  check(true, 'F1, E2: words come live at the cursor, and pressing again ends it');
+  check(
+    await box.evaluate((b: HTMLTextAreaElement) => document.activeElement === b),
+    'F1: the box keeps the cursor',
+  );
+
+  spoken([HEARS, [20, heard('', 'one two')]]);
+  await box.fill('Before');
+  await box.press('Control+m');
+  await holds('Before one two');
+  await box.press('Escape');
+  await holds('Before');
+  await quiet();
+  check(true, 'F2, F6: the key starts it, and Esc takes the words back');
+
+  await box.press('Control+m');
+  await holds('Before one two');
+  await box.press('End');
+  await box.pressSequentially(' three');
+  await quiet();
+  await holds('Before one two three');
+  check(true, 'E3: typing keeps what was heard, and ends it');
+
+  spoken([HEARS], [ENDED]);
+  await box.press('Control+m');
+  await button('Stop dictating').waitFor();
+  await until('it listens', async () => (await page.getByText('Listening').count()) > 0);
+  await box.press('Control+m');
+  await quiet();
+  await holds('Before one two three');
+  check(true, 'E5: nothing said, nothing changed');
+
+  await box.fill('');
+  for (const [why, line] of [
+    ['refused', 'Agentycs may not use the microphone.'],
+    ['no-microphone', 'No microphone was found.'],
+    ['silent', 'nothing was heard for a minute'],
+  ] as const) {
+    spoken([HEARS, [20, heard('kept')], [40, { is: 'end', why }]]);
+    await box.fill('');
+    await button('Dictate').click();
+    await page.getByText(line).waitFor();
+    await holds('kept');
+    if (why === 'refused') {
+      await shot('app-dictation-refused');
+      const opened = (await told()).opened.length;
+      await button('Open settings').click();
+      await until('the settings', async () => (await told()).opened.length > opened);
+      check(
+        (await told()).opened.at(-1)!.endsWith('Privacy_Microphone'),
+        'F5: the button opens the right settings',
+      );
+    }
+  }
+  check(true, 'F5, E4: each end says why in one line, and the words stay');
+
+  spoken([HEARS, [20, heard('', 'half')], [40, 'crash']]);
+  await box.fill('');
+  await button('Dictate').click();
+  await page.getByText('Dictation did not work. Try again.').waitFor();
+  await holds('half');
+  check(helpers().length === 0, 'E14: after a crash the words stay and no program is left');
+
+  // Another page: it stops, and the draft has the words.
+  spoken([HEARS, [20, heard('', 'draft words')]]);
+  await box.fill('');
+  await button('Dictate').click();
+  await holds('draft words');
+  await page.getByRole('link', { name: 'Settings' }).first().click();
+  await page.getByLabel('Dictation').selectOption('de-DE');
+  await until('it stopped', () => helpers().length === 0);
+  await shot('app-settings-dictation');
+  await page.keyboard.press('Control+m');
+  check(helpers().length === 0, 'E16: without a box the key does nothing');
+  await page.getByRole('link', { name: 'New chat' }).first().click();
+  await holds('draft words');
+  check(true, 'E7: another page stops it, and the draft keeps the words');
+
+  // Enter before the last words are there.
+  spoken([HEARS, [20, heard('', 'Say')]], [heard('Say hello'), ENDED]);
+  await box.fill('');
+  await button('Dictate').click();
+  await holds('Say');
+  check(
+    readFileSync(join(dir, 'dictate.json.log'), 'utf8').includes('de-DE {'),
+    'F4: it listens in the chosen language',
+  );
   await box.press('Enter');
   await page.getByText('Answered by').waitFor({ timeout: 40_000 });
+  check(
+    (await page.getByText('Say hello', { exact: true }).count()) > 0,
+    'E8: Enter waits for the last words and sends them once',
+  );
   await shot('app-chat');
   check(true, 'F5, F10: it answers in a chat about a repository that nobody has here');
   check(

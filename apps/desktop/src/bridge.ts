@@ -16,6 +16,11 @@ export const CALLS = [
   'earlier',
   'bringIn',
   'openIn',
+  'dictates',
+  'dictationLanguage',
+  'dictate',
+  'dictated',
+  'microphoneSettings',
 ] as const satisfies ReadonlyArray<keyof AppBridge>;
 export type Call = (typeof CALLS)[number];
 

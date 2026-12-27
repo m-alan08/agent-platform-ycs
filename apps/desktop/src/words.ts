@@ -75,6 +75,7 @@ const HEARD: Array<[RegExp, string]> = [
   [/\breg ?ex(es)?\b|\bregx\b/gi, 'regex$1'],
   [/\bp ?n ?p ?m\b/gi, 'pnpm'],
   [/\bn ?p ?m\b/gi, 'npm'],
+  [/\bj-?(?:song|son)\b/gi, 'JSON'],
   [/\bnext(?: dot |\.| )js\b/gi, 'Next.js'],
   [/\bnode(?: dot |\.| )js\b/gi, 'Node.js'],
   [/\b(the|a|an|our|my|your|this|and) read[, ]+me\b/gi, '$1 README'],
@@ -195,7 +196,7 @@ function take(text: string, second: string, names: string[]): string {
               .map((w) => w.bare)
               .join(''),
           );
-          if (how >= (n > 1 ? 0.8 : 0.55) && how > (best?.how ?? 0)) best = { i, n, how };
+          if (how >= (n > 1 ? 0.8 : 0.65) && how > (best?.how ?? 0)) best = { i, n, how };
         }
       if (best) now = put(now, words, best.i, best.n, name);
     }
