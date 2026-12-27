@@ -124,7 +124,57 @@ const second = ({ book, prompt }: OwnInput) => {
   got.push(prompt);
   book.set({ id: 'b', kind: 'text', text: 'And that too.' });
 };
-const turns: Array<(i: OwnInput) => unknown> = [first, second];
+const NAMED = [
+  'Made [tea.pdf](ycs-ref:1) from **[notes.md](ycs-ref:2)**, and it costs $5 and not $10 when $T = 5n + 10m$.',
+  '> [!WARNING]\n> Do not run it twice.',
+  '<details>\n<summary>How it works</summary>\n\nIt has **two** steps, H<sub>2</sub>O and <kbd>Ctrl</kbd>.\n\n</details>',
+  '<img src=x onerror=alert(1)>',
+  '[Committed](ycs-ref:3)',
+  '[src/greeting.ts](ycs-ref:4)',
+  '[Shall I add a test?](ycs-ref:5)',
+  '[Something new](ycs-ref:6) and [nobody knows this](ycs-ref:7).',
+].join('\n\n');
+/** Many steps between two texts, one after the other. */
+const third = async ({ book }: OwnInput) => {
+  const run = (id: string, title: string, state: 'running' | 'done' | 'failed' | 'denied') =>
+    book.set({
+      ...{ id, kind: 'tool', name: 'Bash', act: 'code', title, state },
+      ...(state === 'running' ? {} : { output: `out of ${id}` }),
+    });
+  book.set({ id: 'x', kind: 'text', text: 'I test it.' });
+  run('t1', 'npm test', 'running');
+  await step();
+  run('t1', 'npm test', 'done');
+  run(
+    't2',
+    'npm run a-command-with-a-very-long-name-that-does-not-fit-on-a-phone --all',
+    'running',
+  );
+  await step();
+  run('t2', 'npm run a-command-with-a-very-long-name-that-does-not-fit-on-a-phone --all', 'failed');
+  run('t3', 'rm -r build', 'denied');
+  for (const f of ['a.ts', 'b.ts', 'c.ts'])
+    book.set({
+      ...{ id: f, kind: 'tool', name: 'Read', act: 'read', title: f, state: 'done', output: f },
+    });
+  await step();
+  book.set({
+    ...{ id: 'hook', kind: 'notice', level: 'detail', text: 'Hook stop failed' },
+    data: 'it said this',
+  });
+  book.set({
+    ...{ id: 'named', kind: 'text', text: NAMED },
+    refs: [
+      { id: '1', kind: 'file', name: 'tea.pdf', given: true, state: 'coming' },
+      { id: '2', kind: 'file', name: 'notes.md', state: 'ask' },
+      { id: '3', kind: 'git', name: 'Committed 3 files' },
+      { id: '4', kind: 'comment', name: 'Say hello', line: 2, text: 'This greets nobody.' },
+      { id: '5', kind: 'followup', name: 'Shall I add a test?', text: 'Add a test for it.' },
+      { id: '6', kind: 'other', name: 'Something new' },
+    ],
+  });
+};
+const turns: Array<(i: OwnInput) => unknown> = [first, second, third];
 class Played extends SimulatedExecutor {
   own: OwnProgram = {
     setup: () =>
@@ -264,7 +314,11 @@ try {
   }
   await page.reload({ waitUntil: 'domcontentloaded' });
   check(await seen(page, 'Good day'), 'everything is there after a reload');
-  await main.getByText('src/greeting.ts').last().click();
+  check(
+    (await main.getByText('Used 1 helper').count()) + (await main.getByText('Helper').count()) > 0,
+    'one step alone is its own line',
+  );
+  await main.getByText('Changed', { exact: true }).last().click();
   check(await seen(page, /^\+export const greeting/), 'a change opens');
   await main.getByText('Check the wording').click();
   check(await seen(page, 'The wording is fine.'), 'what a helper did stands under it');
@@ -286,6 +340,73 @@ try {
   check(await seen(page, 'something_internal'), 'also the next time');
   await menu();
   check(!(await main.getByText('something_internal').count()), 'until they do not');
+
+  // Many steps, and what stands in a text beside words.
+  await client.sendToChat(chat.id, { as: adam, text: 'Test it' });
+  check(await seen(page, 'npm test'), 'the step under way shows');
+  await shot('step');
+  await main.locator('summary', { hasText: 'npm test' }).click();
+  go();
+  const line = main.locator('summary', { hasText: 'a-command-with' }).first();
+  await line.waitFor();
+  check(await seen(page, 'out of t1'), 'what the reader opened stays open when more comes');
+  await shot('steps-open');
+  go();
+  await main.getByText('Ran', { exact: true }).first().waitFor();
+  go();
+  const sum = 'Ran 2 commands, read 3 files, 1 failed, 1 not allowed';
+  check(await seen(page, sum), 'afterwards one line says what was done');
+  check(await seen(page, 'out of t1'), 'still open');
+  for (let i = 0; i < 80; i++) {
+    if ((await client.getChat(chat.id)).chat.status.state === 'done') break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  check(await seen(page, 'out of t1'), 'also when the answer is over');
+  await main.locator('summary', { hasText: sum }).click();
+  check(!(await main.getByText('b.ts', { exact: true }).isVisible()), 'and closes');
+  check(!(await main.getByText('ycs-ref').count()), 'no mark is raw');
+  check((await main.getByText('tea.pdf').count()) === 2, 'a file is named, and stands below once');
+  check(await seen(page, 'costs $5 and not $10 when'), 'money is money');
+  check((await main.locator('.katex').count()) === 1, 'and a formula a formula');
+  check(await main.getByRole('note', { name: 'Warning' }).isVisible(), 'a note has its kind');
+  check(!(await main.getByText('two', { exact: true }).isVisible()), 'what folds is folded');
+  await main.locator('summary', { hasText: 'How it works' }).focus();
+  await page.keyboard.press('Enter');
+  check(await main.getByText('two', { exact: true }).isVisible(), 'and opens with the keyboard');
+  check(await seen(page, '<img src=x onerror=alert(1)>'), 'other HTML is text');
+  check(await seen(page, 'src/greeting.ts:2'), 'a comment says where');
+  await box.fill('Yes.');
+  await main.getByRole('button', { name: 'Shall I add a test?' }).click();
+  await main.getByRole('button', { name: 'Shall I add a test?' }).click();
+  check(
+    (await box.inputValue()) === 'Add a test for it.\nYes.',
+    'a proposal goes in the box, once',
+  );
+  check(
+    await box.evaluate((b) => b === document.activeElement),
+    'where the person goes on writing',
+  );
+  await box.fill('');
+  await shot('named');
+  await page.evaluate(() => document.documentElement.classList.toggle('dark'));
+  await shot('named-other');
+  await page.evaluate(() => document.documentElement.classList.toggle('dark'));
+  await narrow.reload({ waitUntil: 'domcontentloaded' });
+  check(await seen(narrow, sum), 'the line fits on a phone');
+  await narrow.locator('#main summary', { hasText: sum }).click();
+  await narrow.locator('#main summary', { hasText: 'How it works' }).click();
+  check(
+    await narrow.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+    'and nothing is wider than it',
+  );
+  await narrow.locator('#main summary', { hasText: sum }).scrollIntoViewIfNeeded();
+  await shot('steps-360', narrow);
+  await narrow.evaluate(() => document.documentElement.classList.toggle('dark'));
+  await shot('steps-360-other', narrow);
+  check(!(await main.getByText('Hook stop failed').count()), 'a hook is not shown');
+  await menu();
+  check(await seen(page, 'it said this'), 'but for who wants everything');
+  await menu();
   check(!errors.length, `no errors on the pages ${errors.join(' ')}`);
 } finally {
   go();

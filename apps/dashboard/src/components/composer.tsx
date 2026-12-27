@@ -5,6 +5,7 @@ import { usePathname } from 'next/navigation';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { AddFiles, AttachedFiles, useAttachments } from '@/components/files';
 import { api } from '@/lib/api';
+import { onPut } from '@/lib/box';
 import { useResource } from '@/lib/live';
 import { commandsFor } from '@/lib/commands';
 import { pastedFile } from '@/lib/files';
@@ -63,6 +64,16 @@ export function Composer({
     if (back.text) restore(back.text);
     give(back.files);
   }, [back, restore, give]);
+  // A next message that the AI proposes. Pressed twice, it is there once.
+  useEffect(
+    () =>
+      onPut((more) => {
+        const box = document.getElementById(id) as HTMLTextAreaElement;
+        if (!box.value.includes(more)) restore(more);
+        box.focus();
+      }),
+    [id, restore],
+  );
   const { data: setup } = useResource(
     commandsOf && text.startsWith('/') ? `setup:${commandsOf}` : null,
     () => api.agentSetup(commandsOf!),
