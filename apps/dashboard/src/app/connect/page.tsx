@@ -298,7 +298,7 @@ function Repositories({ signInUrl }: { signInUrl: string }) {
       {repos && (
         <>
           {repos.length === 0 ? (
-            <p className="text-[13px] text-muted">
+            <p className="text-ui text-muted">
               None yet. Ask your team for push access, or add your own.
             </p>
           ) : (

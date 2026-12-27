@@ -92,7 +92,7 @@ export function useRecent(
               onMouseDown={(e) => e.preventDefault()}
               onClick={item.go}
               className={cx(
-                'flex h-8 cursor-pointer items-center gap-2 rounded-lg px-2 text-[13px]',
+                'flex h-8 cursor-pointer items-center gap-2 rounded-lg px-2 text-ui',
                 i === active ? 'bg-raised' : 'hover:bg-raised/70',
               )}
             >

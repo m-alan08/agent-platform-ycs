@@ -26,7 +26,7 @@ export function Changes({
   children?: ReactNode;
 }) {
   return (
-    <div className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-line px-4 py-1.5 text-[13px]">
+    <div className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-line px-4 py-1.5 text-ui">
       <span className="shrink-0 font-medium">
         {draft && 'Draft saved, '}
         {c.files} {c.files === 1 ? 'file' : 'files'} changed
@@ -130,7 +130,7 @@ export function BranchChanges({
         )}
       </Changes>
       {note && (
-        <p role={error ? 'alert' : undefined} className="mt-2 text-[13px] break-words text-warn">
+        <p role={error ? 'alert' : undefined} className="mt-2 text-ui break-words text-warn">
           {note}
         </p>
       )}

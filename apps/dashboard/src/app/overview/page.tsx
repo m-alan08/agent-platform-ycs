@@ -13,7 +13,7 @@ import { attention } from '@/lib/signals';
 
 function Stat({ label, value, href }: { label: string; value: number | string; href: string }) {
   return (
-    <Link href={href} className="min-w-28 flex-1 px-4 py-3 hover:bg-raised/50">
+    <Link href={href} className="min-w-0 px-4 py-3 hover:bg-raised/50">
       <div className="text-xl font-semibold tabular-nums">{value}</div>
       <div className="text-xs text-muted">{label}</div>
     </Link>
@@ -64,7 +64,7 @@ export default function OverviewPage() {
       {!d && !ov.error && <Skeleton rows={4} className="mx-auto max-w-3xl p-6 max-sm:px-4" />}
       {d && (
         <div className="mx-auto max-w-3xl space-y-8 p-6 max-sm:px-4">
-          <Panel className="flex flex-wrap overflow-hidden">
+          <Panel className="grid grid-cols-4 overflow-hidden max-sm:grid-cols-2">
             <Stat
               label="Agents online"
               value={`${d.counts.agentsOnline}/${d.counts.agentsTotal}`}
@@ -79,9 +79,10 @@ export default function OverviewPage() {
             action={
               me &&
               summaryProject && (
-                <label className="flex items-center gap-1.5 text-xs text-muted">
+                <label className="flex items-center gap-1.5 py-1 text-xs text-muted">
                   <input
                     type="checkbox"
+                    className="size-4"
                     checked={mine}
                     onChange={(e) => setMine(e.target.checked)}
                   />

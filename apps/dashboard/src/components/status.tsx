@@ -167,14 +167,14 @@ export function VerificationLadder({ v }: { v: VerificationSummary }) {
   return (
     <ol className="divide-y divide-line">
       {rows.map((r) => (
-        <li key={r.label} className="flex items-center gap-3 py-2 text-[13px]">
+        <li key={r.label} className="flex items-center gap-3 py-2 text-ui">
           <span
             aria-label={r.state === 'yes' ? 'yes' : r.state === 'bad' ? 'negative' : 'no'}
             className={
               r.state === 'yes'
-                ? 'flex size-4 items-center justify-center rounded-full bg-ok/15 text-[10px] text-ok'
+                ? 'flex size-4 items-center justify-center rounded-full bg-ok/15 text-2xs text-ok'
                 : r.state === 'bad'
-                  ? 'flex size-4 items-center justify-center rounded-full bg-bad/15 text-[10px] text-bad'
+                  ? 'flex size-4 items-center justify-center rounded-full bg-bad/15 text-2xs text-bad'
                   : 'size-4 rounded-full border border-dashed border-line-strong'
             }
           >

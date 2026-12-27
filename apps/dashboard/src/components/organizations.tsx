@@ -59,7 +59,7 @@ export function FounderNotice() {
   return (
     <section
       aria-label="Who can see your work"
-      className="flex flex-wrap items-center gap-3 border-b border-warn/30 bg-warn/10 px-6 py-3 text-[13px]"
+      className="flex flex-wrap items-center gap-3 border-b border-warn/30 bg-warn/10 px-6 py-3 text-ui"
     >
       <p className="min-w-0 flex-1 basis-60">
         {foundersSee(founders)}

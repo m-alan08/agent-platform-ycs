@@ -66,7 +66,7 @@ export function Work({ work, now, read }: { work: TeamWork[]; now: string; read:
         {working.length ? (
           <Newest all={working} few={20} row={row} />
         ) : (
-          <p className="text-[13px] text-muted">Nobody is working right now.</p>
+          <p className="text-ui text-muted">Nobody is working right now.</p>
         )}
       </Section>
       {waiting.length > 0 && (

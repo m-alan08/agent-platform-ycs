@@ -110,13 +110,13 @@ function Identity() {
       aria-label="Settings"
       aria-current={path.startsWith('/settings') ? 'page' : undefined}
       className={cx(
-        'flex items-center gap-2.5 rounded-lg px-2 py-2 text-[13px] hover:bg-raised',
+        'flex items-center gap-2.5 rounded-lg px-2 py-2 text-ui hover:bg-raised',
         path.startsWith('/settings') ? 'bg-raised font-medium text-fg' : 'text-muted',
       )}
     >
       <span
         aria-hidden
-        className="flex size-5 items-center justify-center rounded-full bg-fg text-[10px] font-semibold text-bg"
+        className="flex size-5 items-center justify-center rounded-full bg-fg text-2xs font-semibold text-bg"
       >
         {(me?.displayName ?? '?').slice(0, 1).toUpperCase()}
       </span>
@@ -133,7 +133,7 @@ function NavItem({ href, label }: { href: string; label: string }) {
       href={href}
       aria-current={active ? 'page' : undefined}
       className={cx(
-        'flex h-8 items-center gap-2.5 rounded-lg px-2 text-[13px]',
+        'flex h-8 items-center gap-2.5 rounded-lg px-2 text-ui',
         active ? 'bg-raised font-medium text-fg' : 'text-muted hover:bg-raised/70 hover:text-fg',
       )}
     >
@@ -160,7 +160,7 @@ function ChatLinks({ chats, team }: { chats: ChatListItem[]; team?: boolean }) {
               href={`/chats/${c.id}`}
               aria-current={active ? 'page' : undefined}
               className={cx(
-                'flex h-8 items-center gap-2 rounded-lg px-2 text-[13px]',
+                'flex h-8 items-center gap-2 rounded-lg px-2 text-ui',
                 active ? 'bg-raised font-medium' : 'hover:bg-raised/70',
               )}
             >
@@ -182,7 +182,8 @@ function ChatLinks({ chats, team }: { chats: ChatListItem[]; team?: boolean }) {
   );
 }
 
-const more = 'h-8 rounded-lg px-2 text-xs text-muted hover:text-fg disabled:opacity-50';
+const more =
+  'h-8 rounded-lg px-2 text-xs text-muted hover:text-fg focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50';
 
 function Chats({
   title,
@@ -222,7 +223,7 @@ function ChatsOf({ owner }: { owner: string }) {
   const [error, setError] = useState<string | null>(null);
   if (first.error ?? error)
     return (
-      <p role="alert" className="px-2 text-[13px] text-bad">
+      <p role="alert" className="px-2 text-ui text-bad">
         {first.error?.message ?? error}
       </p>
     );
@@ -230,7 +231,7 @@ function ChatsOf({ owner }: { owner: string }) {
   const chats = [...new Map([...older, ...first.data].map((c) => [c.id, c])).values()].sort(
     (a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id),
   );
-  if (!chats.length) return <p className="px-2 text-[13px] text-muted">No chats</p>;
+  if (!chats.length) return <p className="px-2 text-ui text-muted">No chats</p>;
   const load = () => {
     setBusy(true);
     api
@@ -281,7 +282,7 @@ function useSearch(owner: string) {
 
 function Found({ hits, me }: { hits: ChatHit[]; me: string | undefined }) {
   const path = usePathname();
-  if (!hits.length) return <p className="px-2 pt-5 text-[13px] text-muted">No chats found</p>;
+  if (!hits.length) return <p className="px-2 pt-5 text-ui text-muted">No chats found</p>;
   return (
     <ul aria-label="Chats found" className="pt-3">
       {hits.map((h) => (
@@ -289,7 +290,7 @@ function Found({ hits, me }: { hits: ChatHit[]; me: string | undefined }) {
           <Link
             href={`/chats/${h.id}`}
             aria-current={path === `/chats/${h.id}` ? 'page' : undefined}
-            className="block rounded-lg px-2 py-1.5 text-[13px] hover:bg-raised/70"
+            className="block rounded-lg px-2 py-1.5 text-ui hover:bg-raised/70"
           >
             <span className="flex gap-2">
               <span className="min-w-0 flex-1 truncate">{h.title}</span>
@@ -343,7 +344,7 @@ function SidebarContent() {
       <nav aria-label="Primary" className="flex min-h-0 flex-1 flex-col">
         <div className="px-2">
           <NavItem href="/" label="New chat" />
-          <label className="flex h-8 items-center gap-2.5 rounded-lg px-2 text-[13px] text-muted focus-within:bg-raised hover:bg-raised/70">
+          <label className="flex h-8 items-center gap-2.5 rounded-lg px-2 text-ui text-muted focus-within:bg-raised focus-within:ring-2 focus-within:ring-accent/40 hover:bg-raised/70">
             <NavIcon label="Search" />
             <input
               type="search"
@@ -370,7 +371,7 @@ function SidebarContent() {
             recent.list
           ) : search.on ? (
             search.error ? (
-              <p role="alert" className="px-2 pt-5 text-[13px] text-bad">
+              <p role="alert" className="px-2 pt-5 text-ui text-bad">
                 {search.error.message}
               </p>
             ) : (
@@ -404,7 +405,7 @@ function SidebarContent() {
         </div>
         <div className="max-h-[55%] shrink-0 space-y-0.5 overflow-y-auto px-2 pt-2">
           <details open={MORE.some((n) => isActive(n.href, path))} className="group">
-            <summary className="flex h-8 cursor-pointer list-none items-center gap-2.5 rounded-lg px-2 text-[13px] text-muted hover:bg-raised/70 hover:text-fg [&::-webkit-details-marker]:hidden">
+            <summary className="flex h-8 cursor-pointer list-none items-center gap-2.5 rounded-lg px-2 text-ui text-muted hover:bg-raised/70 hover:text-fg [&::-webkit-details-marker]:hidden">
               <span
                 aria-hidden
                 className="w-4 text-center transition-transform group-open:rotate-90"
@@ -433,7 +434,7 @@ function SidebarContent() {
 function Sidebar() {
   return (
     <aside className="sticky top-0 flex h-dvh w-[250px] shrink-0 flex-col border-r border-line bg-side max-md:hidden">
-      <div className="flex h-14 shrink-0 items-center px-4 text-[15px] font-semibold tracking-tight">
+      <div className="flex h-14 shrink-0 items-center px-4 text-body font-semibold tracking-tight">
         Agentycs
       </div>
       <SidebarContent />
@@ -443,7 +444,7 @@ function Sidebar() {
 }
 
 const iconButton =
-  'flex size-9 items-center justify-center rounded-full text-muted hover:bg-raised hover:text-fg';
+  'flex size-9 items-center justify-center rounded-full text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-accent';
 
 /** On a phone the sidebar is a drawer. A native dialog keeps the focus in it and closes on Escape. */
 function MobileBar() {
@@ -472,7 +473,7 @@ function MobileBar() {
           </span>
         )}
       </button>
-      <span className="text-[15px] font-semibold tracking-tight">Agentycs</span>
+      <span className="text-body font-semibold tracking-tight">Agentycs</span>
       <Link href="/" aria-label="New chat" className={iconButton}>
         <NavIcon label="New chat" />
       </Link>
@@ -502,7 +503,7 @@ function SessionEnded() {
   const path = usePathname();
   if (!sessionEnded) return null;
   return (
-    <p role="alert" className="border-b border-warn/30 bg-warn/10 px-6 py-3 text-[13px]">
+    <p role="alert" className="border-b border-warn/30 bg-warn/10 px-6 py-3 text-ui">
       Your sign-in has ended.{' '}
       {signInUrl ? (
         <button type="button" className="underline" onClick={() => startSignIn(signInUrl, path)}>

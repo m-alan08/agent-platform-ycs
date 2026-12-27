@@ -104,11 +104,11 @@ export function EditMessage({
         className="field-sizing-content block max-h-[40dvh] w-full resize-none bg-transparent focus:outline-none"
       />
       {error && (
-        <p role="alert" className="pt-1 text-[13px] text-bad">
+        <p role="alert" className="pt-1 text-ui text-bad">
           {error}
         </p>
       )}
-      <div className="flex justify-end gap-2 pt-2 text-[13px]">
+      <div className="flex justify-end gap-2 pt-2 text-ui">
         <button
           type="button"
           onClick={onCancel}

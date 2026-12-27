@@ -7,6 +7,8 @@
   --font-mono: 'JetBrains Mono Variable', ui-monospace, SFMono-Regular, Menlo, monospace;
   --text-2xs: 0.6875rem;
   --text-2xs--line-height: 1rem;
+  --text-ui: 0.8125rem;
+  --text-body: 0.9375rem;
 
   --color-bg: var(--bg);
   --color-side: var(--side);
@@ -37,7 +39,7 @@
   --line-strong: #d6d6d2;
   --fg: #1c1c1a;
   --muted: #66665f;
-  --faint: #93938c;
+  --faint: #6f6f68;
   --accent: #4f46e5;
   --accent-fg: #ffffff;
   --ok: #15803d;
@@ -59,7 +61,7 @@
   --line-strong: #41413e;
   --fg: #ececea;
   --muted: #a3a39d;
-  --faint: #7b7b75;
+  --faint: #8f8f89;
   --accent: #8b87ff;
   --accent-fg: #1b1b1a;
   --ok: #4ade80;
@@ -80,6 +82,16 @@ body {
   -webkit-font-smoothing: antialiased;
   /* A name or an address without a space breaks instead of making the page wider. */
   overflow-wrap: break-word;
+}
+
+/* One ring for the keyboard. In `base`, so that a component can still say otherwise. */
+@layer base {
+  a:focus-visible,
+  button:focus-visible,
+  summary:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
 }
 
 ::selection {
