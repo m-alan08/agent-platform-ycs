@@ -542,6 +542,59 @@ try {
   await recent('Say hello').click();
   await page.getByText('Answered by').waitFor();
 
+  // --- names of files, keys and finding (F9, F10)
+  await reply.fill('Look at @read');
+  await page.getByRole('option', { name: 'README.md' }).waitFor();
+  await shot('app-files');
+  await reply.press('Tab');
+  check((await reply.inputValue()) === 'Look at @README.md ', 'F9: "@" puts a file in');
+  await reply.fill('me@read');
+  await page.waitForTimeout(400);
+  check(!(await page.getByRole('option').count()), 'E28: an address is no file');
+  await reply.fill('');
+  await reply.press('ArrowUp');
+  check(!!(await reply.inputValue()), 'F10: the arrow up brings the last message back');
+  await reply.fill('');
+  const chatNow = page.url();
+  await page.keyboard.press('Control+f');
+  const find = page.getByRole('textbox', { name: 'Find in this chat' });
+  const found = page.getByRole('search').getByRole('status');
+  await find.fill('answered BY');
+  await until('what is found', async () => /^1 of \d+$/.test((await found.textContent())!));
+  await shot('app-find');
+  await find.fill('zzz-nothing');
+  await until('nothing', async () => (await found.textContent()) === '0');
+  await find.press('Escape');
+  check(!(await find.count()), 'F10: finding counts, and Escape ends it');
+  await page.keyboard.press('Control+Shift+BracketRight');
+  await until('another chat', () => page.url() !== chatNow);
+  await page.keyboard.press('Control+Shift+BracketLeft');
+  await until('the chat again', () => page.url() === chatNow);
+  await page.keyboard.press('Control+/');
+  const keys = page.getByRole('dialog', { name: 'Shortcuts' });
+  await keys.waitFor();
+  await shot('app-keys');
+  await page.keyboard.press('Control+Shift+BracketRight');
+  await page.waitForTimeout(200);
+  check(page.url() === chatNow, 'E30: an open dialog has the keys');
+  await page.keyboard.press('Escape');
+  await keys.waitFor({ state: 'detached' });
+  await page.keyboard.press('Control+k');
+  check(
+    await page
+      .getByRole('textbox', { name: 'Search chats' })
+      .or(page.getByRole('searchbox', { name: 'Search chats' }))
+      .or(page.getByRole('combobox', { name: 'Search chats' }))
+      .first()
+      .evaluate((e) => e === document.activeElement),
+    'F10: the search has the cursor',
+  );
+  await page.keyboard.press('Escape');
+  check(
+    (await page.evaluate(() => Notification.permission)) === 'granted',
+    'F8: the page may show notices',
+  );
+
   // --- E20, E36: what a page can do
   await page.evaluate(() => void window.open('https://example.com/x'));
   await until('the link', async () => (await told()).opened.at(-1) === 'https://example.com/x');
@@ -564,7 +617,7 @@ try {
   });
   check(
     bridge.names ===
-      'ais,bringIn,cancel,code,connect,dictate,dictated,dictates,dictationLanguage,disconnect,earlier,follow,follows,microphoneSettings,onChange,onDictation,openIn,signIn,signInCode,signOut,startsAtLogin,version' &&
+      'ais,bringIn,cancel,code,connect,dictate,dictated,dictates,dictationLanguage,disconnect,earlier,follow,follows,front,microphoneSettings,onChange,onDictation,openIn,signIn,signInCode,signOut,startsAtLogin,version,waiting' &&
       bridge.node === 'undefined' &&
       bridge.odd === 'undefined',
     'E36: the page gets these calls and nothing else',

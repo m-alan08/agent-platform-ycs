@@ -260,6 +260,17 @@ export class Github {
     return `${this.web}/${repo.fullName}.git`;
   }
 
+  /** (1.22.0) The names of all files on the default branch. Of a very large one, as many as GitHub lists. */
+  async filesOf(repo: OpenedRepository): Promise<string[]> {
+    const token = await this.tokenFor(repo, { contents: 'read' });
+    const { body } = await this.request(
+      `${this.api}${repoPath(repo.fullName)}/git/trees/${encodeURIComponent(repo.defaultBranch)}?recursive=1`,
+      z.object({ tree: z.array(z.object({ path: z.string(), type: z.string() })) }),
+      { token },
+    );
+    return body.tree.flatMap((t) => (t.type === 'blob' ? [t.path] : []));
+  }
+
   /** Opens one, or finds the one that is open for this branch already. */
   async openPullRequest(
     repo: OpenedRepository,

@@ -101,6 +101,10 @@ export interface AppBridge {
   dictated?: (how: 'stop' | 'drop') => Promise<void>;
   /** Where the person allows the microphone. */
   microphoneSettings?: () => Promise<void>;
+  /** (1.22.0) So many wait for the person: the number on the app's sign. */
+  waiting?: (n: number) => Promise<void>;
+  /** (1.22.0) The window in front, after a click on a notice. */
+  front?: () => Promise<void>;
   onDictation?: (f: (d: Dictation) => void) => () => void;
   onChange: (f: (ais: AppAis) => void) => () => void;
 }

@@ -16,6 +16,24 @@ export const useEverything = () =>
     () => false,
   );
 
+let finding = false;
+const searchers = new Set<() => void>();
+/** Somebody searches in the chat: closed steps are open as long as they do. */
+export const useFinding = () =>
+  useSyncExternalStore(
+    (f) => {
+      searchers.add(f);
+      return () => void searchers.delete(f);
+    },
+    () => finding,
+    () => false,
+  );
+export function setFinding(yes: boolean): void {
+  if (finding === yes) return;
+  finding = yes;
+  searchers.forEach((f) => f());
+}
+
 export function showEverything(yes: boolean): void {
   on = yes;
   localStorage.setItem(KEY, yes ? '1' : '0');

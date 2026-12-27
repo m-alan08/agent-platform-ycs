@@ -563,6 +563,35 @@ describe('a pull request', () => {
   });
 });
 
+describe('names of files (1.22.0)', () => {
+  it('are for who may work in the repository, asked anew when GitHub did not answer', async () => {
+    const w = await world();
+    w.repo.files = ['src/app.ts', 'src/apps/list.ts', 'docs/my app.md', 'readme.md'];
+    const { me } = w;
+    gh.fail = (what) => (what.includes('/git/trees/') ? 'drop' : undefined);
+    await expect(me.fileNames(w.project, 'app')).rejects.toMatchObject({ status: 502 });
+    gh.fail = () => undefined;
+    expect((await me.fileNames(w.project, 'app')).files).toEqual([
+      ...['src/app.ts', 'docs/my app.md', 'src/apps/list.ts'],
+    ]);
+    const asked = () => gh.requests.filter((r) => r.includes('/git/trees/')).length;
+    const before = asked();
+    expect((await me.fileNames(w.project, 'READ')).files).toEqual(['readme.md']);
+    expect((await me.fileNames(w.project, 'nothing')).files).toEqual([]);
+    expect(asked()).toBe(before);
+    // An agent has the files themselves.
+    const c = await w.computer('cloud');
+    await expect(c.own.fileNames(w.project, '')).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('are not for somebody who may only read', async () => {
+    const w = await world();
+    w.repo.files = ['a.txt'];
+    gh.allow(w.repo, 'adam', 'read');
+    await expect(w.me.fileNames(w.project, 'a')).rejects.toMatchObject({ status: 403 });
+  });
+});
+
 describe('a computer without a checkout (F23)', () => {
   it('clones the repository once, brings it up to date, and answers as its person', async () => {
     const w = await world();

@@ -20,6 +20,7 @@ import { BranchChanges, Changes } from '@/components/branch';
 import { ChatTitle } from '@/components/chat-title';
 import { Composer } from '@/components/composer';
 import { Copy } from '@/components/copy';
+import { StopKey } from '@/components/keys';
 import { MadeFiles, SentFiles } from '@/components/files';
 import { Elapsed } from '@/components/live-steps';
 import { ModelMenu } from '@/components/model-menu';
@@ -246,6 +247,9 @@ function ChatView({ id }: { id: string }) {
 
   return (
     <div className="flex grow flex-col">
+      {own && isBusy(chat.status) && !elsewhere && (
+        <StopKey stop={() => void stop().catch(() => {})} />
+      )}
       <header className="sticky top-0 z-10 flex h-14 items-center gap-3 bg-bg px-6 max-sm:px-4">
         <ChatTitle
           chat={changed(chat)}
@@ -261,7 +265,10 @@ function ChatView({ id }: { id: string }) {
         {chat.from && <p className="shrink-0 text-ui text-muted">In {appName(chat.from.app)}</p>}
       </header>
 
-      <div className="mx-auto w-full max-w-[720px] flex-1 space-y-7 px-4 pt-4 pb-10 text-body leading-[1.65]">
+      <div
+        id="chat"
+        className="mx-auto w-full max-w-[720px] flex-1 space-y-7 px-4 pt-4 pb-10 text-body leading-[1.65]"
+      >
         {entries.map((e, i) => (
           <Fragment key={e.id + e.type}>
             <Entry
@@ -393,6 +400,8 @@ function ChatView({ id }: { id: string }) {
               onSend={post}
               back={back}
               commandsOf={writer?.id}
+              filesOf={chat.repository ? chat.projectId : undefined}
+              onEmptyUp={() => entries.findLast((e) => e.type === 'message')?.text}
               names={() => namesIn(entries.flatMap((e) => ('text' in e && e.text ? [e.text] : [])))}
               note={project && readers(project, auth === 'required')}
             >

@@ -3,7 +3,7 @@
 import type { ChatPart } from '@ycs/protocol';
 import { type ReactNode, useState } from 'react';
 import { seconds } from '@/lib/chats';
-import { useEverything } from '@/lib/everything';
+import { useEverything, useFinding } from '@/lib/everything';
 import { cx } from '@/lib/format';
 import { verbOf } from '@/lib/parts';
 import { doneLine, isRunning, stepOf, thoughtFor } from '@/lib/steps';
@@ -38,11 +38,14 @@ export function Line({
   inside: () => ReactNode;
 }) {
   const everything = useEverything();
+  const finding = useFinding();
   const [now, setNow] = useState(() => ({
-    everything,
-    open: everything || (opened.get(id) ?? begins),
+    ...{ everything, finding },
+    open: everything || finding || (opened.get(id) ?? begins),
   }));
-  if (now.everything !== everything) setNow({ everything, open: everything });
+  if (now.everything !== everything) setNow({ everything, finding, open: everything });
+  else if (now.finding !== finding)
+    setNow({ everything, finding, open: everything || finding || (opened.get(id) ?? begins) });
   return (
     <details
       open={now.open}
@@ -50,8 +53,8 @@ export function Line({
       onToggle={(e) => {
         if (e.target !== e.currentTarget) return; // one inside it
         const { open } = e.currentTarget;
-        if (!everything) opened.set(id, open);
-        setNow({ everything, open });
+        if (!everything && !finding) opened.set(id, open);
+        setNow({ everything, finding, open });
         if (open) onOpen?.();
       }}
     >

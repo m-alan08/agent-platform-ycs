@@ -60,6 +60,13 @@ Stated plainly so nobody mistakes intent for capability.
 - What was changed in the person's own folder is not handed to the next AI when one takes over.
 - "Open in" opens ChatGPT and Claude. For Gemini and Grok it copies a command, because they have no window.
 
+## The app compared with the makers' own (1.22.0)
+
+- Dictation is for the Mac app on macOS 26 or newer, and there is no talking with an AI by voice.
+- What is written during an answer is read by Claude and ChatGPT at their next step. Gemini and Grok read it after the answer.
+- "@" lists the files on the repository's main branch on GitHub, not those that a chat has just made. Of a very large repository
+  GitHub lists only a part.
+
 ## Chats (1.12.0)
 
 - Cloud computers have limits of their own: [cloud-computer.md](cloud-computer.md).

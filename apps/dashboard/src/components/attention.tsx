@@ -2,11 +2,22 @@
 
 import type { AgentQuestion, ChatListItem } from '@ycs/protocol';
 import { usePathname, useRouter } from 'next/navigation';
-import { createContext, useContext, useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
+import { theApp } from '@/lib/desktop';
 import { useIdentity } from '@/lib/identity';
 import { type Resource, useResource } from '@/lib/live';
-import { type Notices, neverAsked, notice, noticesNow, switchNotices } from '@/lib/notices';
+import {
+  type Notices,
+  cameSince,
+  chatNotice,
+  looksAt,
+  neverAsked,
+  notice,
+  noticesNow,
+  standing,
+  switchNotices,
+} from '@/lib/notices';
 import { Button } from './ui';
 
 interface Attention {
@@ -27,6 +38,18 @@ export function AttentionProvider({ children }: { children: React.ReactNode }) {
   const unread = (chats.data ?? []).filter((c) => c.unread && c.ownerId === me?.id).length;
   useTitle((questions.data?.length ?? 0) + unread);
   useNotices(questions.data);
+  useChatNotices(chats.data, me?.id);
+  const waits = (chats.data ?? []).filter(
+    (c) => c.ownerId === me?.id && (c.unread || c.status.asks || c.status.paused),
+  ).length;
+  const count = (questions.data?.length ?? 0) + waits;
+  useEffect(
+    () =>
+      void theApp()
+        ?.waiting?.(count)
+        .catch(() => {}),
+    [count],
+  );
   return (
     <Context.Provider value={{ questions, chats, unread: unread > 0 }}>{children}</Context.Provider>
   );
@@ -55,6 +78,45 @@ function useNotices(questions: AgentQuestion[] | undefined) {
   useEffect(() => {
     if (questions?.length) void notice(questions, (q) => router.push(`/chats/${q.toChatId}`));
   }, [questions, router]);
+}
+
+const keep = (as: ReturnType<typeof standing>, news: Array<{ id: string }>) =>
+  news.map((n) => [n.id, as.get(n.id)!] as const);
+
+/** A chat may go on by itself a moment later: with another AI, or with what was written meanwhile. */
+const SETTLES_MS = 1_200;
+function useChatNotices(chats: ChatListItem[] | undefined, me: string | undefined) {
+  const router = useRouter();
+  const path = usePathname();
+  const now = useRef({ chats, path });
+  now.current = { chats, path };
+  const told = useRef<{ me: string; as: ReturnType<typeof standing> }>(undefined);
+  const soon = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(soon.current), []);
+  useEffect(() => {
+    if (!chats || !me) return;
+    if (told.current?.me !== me) {
+      told.current = { me, as: standing(chats, me) };
+      return;
+    }
+    // Everything but the news is known at once, so that a quick answer is not missed.
+    const as = standing(chats, me);
+    const news = cameSince(told.current.as, as);
+    told.current = { me, as: new Map([...as, ...keep(told.current.as, news)]) };
+    if (!news.length) return;
+    soon.current ??= setTimeout(() => {
+      soon.current = undefined;
+      if (told.current?.me !== me) return;
+      const all = now.current.chats ?? [];
+      const as = standing(all, me);
+      const still = cameSince(told.current.as, as).flatMap((n) => {
+        const c = all.find((x) => x.id === n.id)!;
+        return looksAt(now.current.path, n.id) ? [] : [{ ...n, title: c.title, at: c.updatedAt }];
+      });
+      told.current = { me, as };
+      if (still.length) void chatNotice(still, (id) => router.push(`/chats/${id}`));
+    }, SETTLES_MS);
+  }, [chats, me, router]);
 }
 
 /** Undefined until the page is in the browser. */

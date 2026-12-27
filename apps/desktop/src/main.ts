@@ -167,6 +167,16 @@ function openWindow(path = '/') {
   // Nobody is left to read it.
   page.on('did-start-navigation', (e) => e.isMainFrame && !e.isSameDocument && dictating.drop());
   page.on('render-process-gone', () => dictating.drop());
+  // Its notices go on, as those of other apps do.
+  w.on('close', (e) => {
+    if (process.platform !== 'darwin' || quitting || FOR_TESTS) return;
+    e.preventDefault();
+    dictating.drop();
+    if (w.isFullScreen()) {
+      w.once('leave-full-screen', () => w.hide());
+      w.setFullScreen(false);
+    } else w.hide();
+  });
   w.on('closed', () => {
     dictating.drop();
     clearTimeout(waiting);
@@ -281,6 +291,11 @@ const calls: { [K in Call]: (...args: unknown[]) => ReturnType<Required<AppBridg
     shell.openExternal(
       'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone',
     ),
+  waiting: async (n) =>
+    void app.setBadgeCount(
+      Number.isInteger(n) && (n as number) > 0 ? Math.min(n as number, 999) : 0,
+    ),
+  front: async () => show(),
   startsAtLogin: async (on) => {
     if (typeof on === 'boolean') app.setLoginItemSettings({ openAtLogin: on });
     return app.getLoginItemSettings().openAtLogin;
@@ -371,9 +386,15 @@ async function start() {
     .filter(Boolean)
     .join(':');
   ses = session.fromPartition('persist:agentycs');
-  const allowed = (what: string) => what === 'clipboard-sanitized-write' || what === 'fullscreen';
-  ses.setPermissionRequestHandler((_, what, done) => done(allowed(what)));
-  ses.setPermissionCheckHandler((_, what) => allowed(what));
+  // The window is only ever at our server's address, and nothing in a frame may ask.
+  const allowed = (what: string, from: string, top: boolean) =>
+    what === 'clipboard-sanitized-write' ||
+    what === 'fullscreen' ||
+    (what === 'notifications' && top && ours(from));
+  ses.setPermissionRequestHandler((_, what, done, d) =>
+    done(allowed(what, d.requestingUrl, d.isMainFrame)),
+  );
+  ses.setPermissionCheckHandler((_, what, from, d) => allowed(what, from, d.isMainFrame));
   let awake: number | undefined;
   ais = new Ais({
     apiUrl: `${SERVER}/v1`,

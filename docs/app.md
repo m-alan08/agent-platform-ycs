@@ -12,6 +12,14 @@ Download it from `<server>/download`, open it, sign in with GitHub, press Connec
 The maker's own program is installed if it is missing, and the maker's own page takes the sign-in. The app asks once,
 in a dialog of its own, whether that AI may answer here. Closing the window keeps the AIs running, quitting stops them.
 
+**Dictation** (macOS 26 or newer): the microphone in the message box, or ⌃M. macOS turns the speech into text on the Mac; no
+sound is stored or sent. macOS asks for the microphone the first time.
+
+**Notices** come when a chat is ready or needs an answer while the person looks at something else. They have the chat's
+name and never its words. ⌘/ lists the keys.
+
+Closing the window hides it, so that notices still come. Quitting ends everything.
+
 ## What is where
 
 | Folder                                   | What                                                    |

@@ -106,3 +106,9 @@ it('says what it does now', () => {
   expect(words([did('code', 'npm test')])).toBe('Ran npm test');
   expect(words([did('code', 'npm test'), thought()])).toBeNull();
 });
+
+it('what the person said meanwhile stands between two lines of steps', () => {
+  const said: ChatPart = { id: 'said:1', kind: 'said', at, text: 'Use tea' };
+  const all = [did('read', 'a.ts'), did('read', 'b.ts'), said, did('read', 'c.ts')];
+  expect(shape(all)).toEqual([2, 'said', 1]);
+});

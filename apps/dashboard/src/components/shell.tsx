@@ -19,6 +19,7 @@ import { useRecent } from './recents';
 import { DirectoryProvider } from './directory';
 import { FounderNotice, OrganizationSwitcher } from './organizations';
 import { AttentionProvider, useAttention } from './attention';
+import { Keys } from './keys';
 import { Questions } from './questions';
 import { SignIn } from './sign-in';
 import { Skeleton } from './skeleton';
@@ -551,6 +552,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           <SigningIn />
           <SignedIn>
             <AttentionProvider>
+              <Keys />
               <div className="flex min-h-dvh">
                 <Sidebar />
                 <div className="flex h-dvh min-w-0 flex-1 flex-col">

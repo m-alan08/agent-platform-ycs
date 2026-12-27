@@ -11,6 +11,7 @@ import { useResource } from '@/lib/live';
 import { commandsFor } from '@/lib/commands';
 import { pastedFile } from '@/lib/files';
 import { cx } from '@/lib/format';
+import { mentionAt, withFile } from '@/lib/mentions';
 import { useIdentity } from '@/lib/identity';
 
 /** One box, one button. What can be chosen sits inside it. */
@@ -24,6 +25,8 @@ export function Composer({
   back,
   commandsOf,
   names,
+  filesOf,
+  onEmptyUp,
   note,
   children,
 }: {
@@ -45,6 +48,10 @@ export function Composer({
   commandsOf?: string | undefined;
   /** Names of the work, for dictation to know. */
   names?: () => string[];
+  /** The project whose files "@" offers. */
+  filesOf?: string | undefined;
+  /** The arrow up in an empty box: what to have there. */
+  onEmptyUp?: () => string | undefined;
   note?: React.ReactNode;
   children?: React.ReactNode;
 }) {
@@ -90,6 +97,29 @@ export function Composer({
     setText(`/${command.name} `);
     document.getElementById(id)?.focus();
   };
+  const [cursor, setCursor] = useState(0);
+  const mention = filesOf && !closed ? mentionAt(text, cursor) : null;
+  const { data: found } = useResource(
+    mention ? `files:${filesOf}:${mention.typed}` : null,
+    // No list is no trouble: the name can be written.
+    () => api.fileNames(filesOf!, mention!.typed).catch(() => ({ files: [] })),
+  );
+  const files = (mention && found?.files) || [];
+  const file = files[Math.min(at, files.length - 1)];
+  const name = (path: string) => {
+    const next = withFile(text, mention!, path);
+    setText(next.text);
+    setCursor(next.at);
+    requestAnimationFrame(() => {
+      const box = document.getElementById(id) as HTMLTextAreaElement | null;
+      box?.focus();
+      box?.setSelectionRange(next.at, next.at);
+    });
+  };
+  const list = offered.length || files.length;
+  const active = offered.length
+    ? `${id}-commands-${chosen!.name}`
+    : `${id}-files-${files.indexOf(file!)}`;
   const stop = async () => {
     setError(null);
     await onStop?.().catch((e: Error) => setError(e.message));
@@ -143,6 +173,7 @@ export function Composer({
       }}
     >
       <div
+        data-composer
         className={cx(
           'relative rounded-3xl border bg-panel p-2 shadow-sm focus-within:border-faint focus-within:ring-2 focus-within:ring-accent/30',
           over ? 'border-fg' : 'border-line-strong',
@@ -151,6 +182,7 @@ export function Composer({
         {offered.length > 0 && (
           <Commands id={`${id}-commands`} all={offered} chosen={chosen!} onUse={use} />
         )}
+        {files.length > 0 && <Files id={`${id}-files`} all={files} chosen={file!} onUse={name} />}
         <AttachedFiles of={attached} />
         <label htmlFor={id} className="sr-only">
           {label}
@@ -164,16 +196,18 @@ export function Composer({
           onChange={(e) => {
             speech.leave();
             setText(e.target.value);
+            setCursor(e.target.selectionStart);
             setAt(0);
             setClosed(false);
           }}
-          {...(offered.length
+          onSelect={(e) => setCursor(e.currentTarget.selectionStart)}
+          {...(list
             ? {
                 role: 'combobox',
                 'aria-expanded': true,
                 'aria-autocomplete': 'list' as const,
-                'aria-controls': `${id}-commands`,
-                'aria-activedescendant': `${id}-commands-${chosen!.name}`,
+                'aria-controls': `${id}-${offered.length ? 'commands' : 'files'}`,
+                'aria-activedescendant': active,
               }
             : {})}
           onPaste={(e) => {
@@ -199,12 +233,37 @@ export function Composer({
                 e.preventDefault();
                 return setAt((offered.indexOf(chosen!) + step + offered.length) % offered.length);
               }
-              if (e.key === 'Escape') return setClosed(true);
+              if (e.key === 'Escape') {
+                e.stopPropagation();
+                return setClosed(true);
+              }
               // The whole name is there: Enter sends it.
               const whole = e.key === 'Enter' && text === `/${chosen!.name}`;
               if ((e.key === 'Tab' || e.key === 'Enter') && !e.shiftKey && !whole) {
                 e.preventDefault();
                 return use(chosen!);
+              }
+            }
+            if (file && !e.nativeEvent.isComposing) {
+              const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+              if (step) {
+                e.preventDefault();
+                return setAt((files.indexOf(file) + step + files.length) % files.length);
+              }
+              if (e.key === 'Escape') {
+                e.stopPropagation();
+                return setClosed(true);
+              }
+              if ((e.key === 'Tab' || e.key === 'Enter') && !e.shiftKey) {
+                e.preventDefault();
+                return name(file);
+              }
+            }
+            if (e.key === 'ArrowUp' && !text && !e.shiftKey && !e.altKey && !e.metaKey) {
+              const last = onEmptyUp?.();
+              if (last) {
+                e.preventDefault();
+                setText(last);
               }
             }
             if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
@@ -265,6 +324,51 @@ export function Composer({
   );
 }
 
+function Files({
+  id,
+  all,
+  chosen,
+  onUse,
+}: {
+  id: string;
+  all: string[];
+  chosen: string;
+  onUse: (path: string) => void;
+}) {
+  const list = useRef<HTMLUListElement>(null);
+  useEffect(() => {
+    list.current?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' });
+  }, [chosen]);
+  return (
+    <ul ref={list} id={id} role="listbox" aria-label="Files" className={offers}>
+      {all.map((path, i) => (
+        <li
+          key={path}
+          id={`${id}-${i}`}
+          role="option"
+          aria-selected={path === chosen}
+          onPointerDown={(e) => e.preventDefault()}
+          onClick={() => onUse(path)}
+          className={cx(
+            'flex min-h-9 cursor-pointer items-center gap-3 rounded-xl px-3 hover:bg-raised',
+            path === chosen && 'bg-raised',
+          )}
+        >
+          <span className="max-w-3/5 shrink-0 truncate">
+            {path.slice(path.lastIndexOf('/') + 1)}
+          </span>
+          <span className="min-w-0 truncate text-muted">
+            {path.slice(0, Math.max(0, path.lastIndexOf('/')))}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+const offers =
+  'absolute inset-x-0 bottom-full z-20 mb-2 max-h-72 overflow-y-auto rounded-xl border border-line bg-panel p-1 text-ui shadow-lg';
+
 function Commands({
   id,
   all,
@@ -281,13 +385,7 @@ function Commands({
     list.current?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' });
   }, [chosen]);
   return (
-    <ul
-      ref={list}
-      id={id}
-      role="listbox"
-      aria-label="Commands"
-      className="absolute inset-x-0 bottom-full z-20 mb-2 max-h-72 overflow-y-auto rounded-xl border border-line bg-panel p-1 text-ui shadow-lg"
-    >
+    <ul ref={list} id={id} role="listbox" aria-label="Commands" className={offers}>
       {all.map((c) => (
         <li
           key={c.name}

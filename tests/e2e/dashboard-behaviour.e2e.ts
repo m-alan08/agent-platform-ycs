@@ -394,8 +394,9 @@ try {
           localStorage.setItem('test.permission', '${answer}');
           return '${answer}';
         }
-        constructor() {
+        constructor(title, o) {
           count('test.shown');
+          localStorage.setItem('test.last', title + '|' + o.body);
         }
         close() {}
       };`);
@@ -438,6 +439,26 @@ try {
   for (const p of tabs) await p.getByText('Which name?').first().waitFor({ timeout: 15000 });
   await tabs[0]!.waitForTimeout(500);
   check((await yes.value(tabs[0]!, 'test.shown')) === '1', 'notices: one for two hidden windows');
+  // F8, E24, E25: a chat that is ready, by its name and nothing of what is in it.
+  const quietly = await call<Started>('POST', '/chats', {
+    as: human,
+    project: 'first',
+    text: 'Name of this chat',
+    agentId: one.id,
+  });
+  await tabs[0]!.getByText('Name of this chat').first().waitFor({ timeout: 15000 });
+  await tabs[1]!.getByText('Name of this chat').first().waitFor({ timeout: 15000 });
+  await run(one.id, answered('SECRET WORDS'));
+  await tabs[0]!.waitForFunction(() => localStorage.getItem('test.shown') === '2', undefined, {
+    timeout: 15000,
+  });
+  await tabs[0]!.waitForTimeout(1500);
+  check(
+    (await yes.value(tabs[0]!, 'test.last')) === 'Name of this chat|Answer ready' &&
+      (await yes.value(tabs[0]!, 'test.shown')) === '2',
+    'notices: one for a chat that is ready, without its words',
+  );
+  await call('POST', `/chats/${quietly.chat.id}/seen`, { as: human }).catch(() => {});
   await yes.other.close();
   const no = await watched('denied');
   const refusing = await no.open();
@@ -907,7 +928,11 @@ setTimeout(() => { try { top.location = '${away}/t'; } catch {} location = '${aw
   const cut = await begin(one.id);
   await cut.live('Half an ans', '');
   await page.getByText('Half an').waitFor();
-  await page.getByRole('button', { name: 'Stop' }).click();
+  await page.keyboard.press('Control+k');
+  await page.keyboard.press('Escape');
+  check(await page.getByRole('button', { name: 'Stop' }).isVisible(), 'keys: not from the search');
+  await page.getByLabel('Reply').focus();
+  await page.keyboard.press('Escape');
   await page.getByText('Stopped', { exact: true }).waitFor();
   check((await page.getByText('Half an').count()) === 1, 'stopped: the text so far stays');
   await page.getByLabel('Reply').fill('Again');

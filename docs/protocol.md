@@ -147,6 +147,18 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.22.0 (additive: an AI reads what is written during its answer, files by name, and the app's own calls)
+
+- `POST /runs/:id/orders { takesMore: true }`: this program can be told more while it answers. An order `say { n, id, text }` is
+  what the person wrote since. The worker puts a part `said:<id>` (kind `said`) where the AI read it. The server takes one only
+  if it was given to this run, once, and with its own text. What was given and not read becomes the next message as before.
+- `NextMessage.given`: texts that are on their way to the AI, and cannot be taken back. The answer's entry has `said` afterwards.
+  Files, commands (`/…`) and a message for another AI or model still wait for the end of the answer.
+- `GET /projects/:project/file-names?q=`, only for people who may push to the repository now: up to 20 names of files on its
+  default branch, from GitHub, the likeliest first (`filesLike`). Kept in memory for two minutes, for this person alone.
+- `AppBridge`: `dictates`, `dictationLanguage`, `dictate`, `dictated`, `microphoneSettings`, `onDictation` (speech to text on the
+  Mac itself), `waiting` (the number on the app's sign) and `front`. All optional: a page works without them.
+
 ### 1.21.0 (additive: files and marks in an answer show as in the AI's own app, and an answer begins and ends at once)
 
 - `PartOf<'text'>.refs` (`ChatRef`): what the AI names in a way that only its own app understands. The text has a link
