@@ -41,6 +41,8 @@ export interface Turn {
   reads: (file: string) => string;
   /** With its own program: one of our tools, as the program calls it. */
   tool: (name: string, args?: object) => Promise<string>;
+  /** With its own program: all that it was given. */
+  own?: OwnInput;
   ends: () => void;
 }
 
@@ -125,7 +127,7 @@ class Ai extends SimulatedExecutor {
     };
     await this.turn(
       i.session ? i.prompt : i.whole,
-      { changes, tool, ...hands(i.workdir) },
+      { changes, tool, ...hands(i.workdir), own: i },
       i.signal,
     );
     i.signal.throwIfAborted();
@@ -243,7 +245,7 @@ export async function team({
         pollMs: 30,
         signal: stop.signal,
         lookMs,
-        ...(farMs ? { log: (l: string) => void logged.push(l) } : {}),
+        log: (l: string) => void logged.push(l),
       },
       ...(own ? { own: { agreed: () => true, ask: () => Promise.resolve(false) } } : {}),
     });

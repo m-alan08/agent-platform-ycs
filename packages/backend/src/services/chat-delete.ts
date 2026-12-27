@@ -115,6 +115,7 @@ function eraseWork(ctx: Ctx, c: Chat, runs: Run[]): void {
   }
   for (const table of [
     'chat_parts',
+    'chat_refs',
     'chat_thinking',
     'chat_texts',
     'chat_messages',

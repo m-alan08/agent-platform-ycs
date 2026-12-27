@@ -27,6 +27,7 @@ import {
   type Message,
   FollowedApp,
   type OwnTurn,
+  type RefKey,
   type Run,
   type RunFiles,
   type RunWorkspaceResult,
@@ -119,6 +120,7 @@ import {
   rewriteRun,
   workerReady,
 } from './runs';
+import { broughtRefs, mayBring } from './shown';
 import { assignTask, createTask, getTaskRecord, transition, updateTask } from './tasks';
 import { MEET_LINES, OWN_LINES, TEAM_LINES, chatLines, meetLine } from './teammate-lines';
 import { PLATFORM_WROTE, currentUsage, hasCredential } from './usage';
@@ -1100,12 +1102,15 @@ export function addMadeFile(
   leaseToken: string,
   name: string,
   bytes: Buffer,
+  /** (1.21.0) Where the answer names it. */
+  refs: RefKey[] = [],
 ): ChatFile {
   assertActor(ctx, as);
-  const run = held(ctx, runId, as, leaseToken);
+  const run = mayBring(ctx, runId, as, leaseToken, refs);
   if (!run.chatId) throw forbidden('only an answer in a chat has files');
   const c = chatRecord(ctx, run.chatId);
   const file = keepMadeFile(ctx, run, c, name, bytes);
+  if (refs.length) ctx.db.tx(() => broughtRefs(ctx, run, refs, file));
   ctx.emit('run.updated', c.projectId, run.id);
   return file;
 }

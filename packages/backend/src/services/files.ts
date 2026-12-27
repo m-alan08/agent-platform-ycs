@@ -67,6 +67,12 @@ const view = (r: Row): ChatFile => ({
   size: r.size,
 });
 
+/** For what names it. Whoever sees that may see its name. */
+export function fileOf(ctx: Ctx, id: string): ChatFile | undefined {
+  const r = ctx.db.get<Row>('SELECT * FROM files WHERE id = ?', id);
+  return r && view(r);
+}
+
 export const usedBy = (ctx: Ctx, workspaceId: string) =>
   ctx.db.get<{ n: number }>(
     `SELECT (SELECT coalesce(sum(size), 0) FROM files WHERE workspace_id = ?1)

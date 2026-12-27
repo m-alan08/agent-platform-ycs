@@ -34,6 +34,8 @@ import type {
   RunOrdersResponse,
   SetChatModeRequest,
   ShowRefRequest,
+  RefKey,
+  ReportRefsRequest,
   NextMessage,
   ChatListItem,
   ChatPerson,
@@ -482,10 +484,17 @@ export class YcsClient {
       contents,
     );
   fileUsage = () => this.request<FileUsage>('GET', '/files');
-  keepMadeFile = (run: Run, name: string, contents: Uint8Array, leaseToken: string) =>
+  /** (1.21.0) `refs`: where the answer names it. */
+  keepMadeFile = (
+    run: Pick<Run, 'id' | 'agent'>,
+    name: string,
+    contents: Uint8Array,
+    leaseToken: string,
+    refs?: RefKey[],
+  ) =>
     this.request<ChatFile>(
       'PUT',
-      `/runs/${enc(run.id)}/files${qs({ as: actorKey(run.agent), name })}`,
+      `/runs/${enc(run.id)}/files${qs({ as: actorKey(run.agent), name, ...(refs ? { refs: JSON.stringify(refs) } : {}) })}`,
       contents,
       { [LEASE_HEADER]: leaseToken },
     );
@@ -665,6 +674,9 @@ export class YcsClient {
   /** (1.16.0) For a worker: the chat's branch on GitHub. */
   pushToken = (runId: string, body: PushTokenRequest) =>
     this.request<PushToken>('POST', `/runs/${enc(runId)}/push-token`, body);
+  /** (1.21.0) Files that an answer names and that will not come by themselves. */
+  reportRefs = (runId: string, body: ReportRefsRequest) =>
+    this.request<{ ok: true }>('POST', `/runs/${enc(runId)}/refs`, body);
   /** (1.21.0) For a worker: to read a repository that its agent worked in lately. */
   cloneToken = (agentId: string, body: CloneTokenRequest) =>
     this.request<PushToken>('POST', `/agents/${enc(agentId)}/clone-token`, body);

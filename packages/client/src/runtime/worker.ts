@@ -6,7 +6,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type {
   EarlierChat,
   AgentSetup,
@@ -16,10 +16,19 @@ import type {
   RunCheckpoint,
   RunOutput,
   RunWorkspaceResult,
+  ShowJob,
   Task,
   TaskDetail,
 } from '@ycs/protocol';
-import { evidenceAfter, redactDeep, requiresFix, taskAfter, usageStateOf } from '@ycs/protocol';
+import {
+  evidenceAfter,
+  LATE_FILES_MS,
+  redactDeep,
+  refKey,
+  requiresFix,
+  taskAfter,
+  usageStateOf,
+} from '@ycs/protocol';
 import { Clones } from './clones';
 import { type ChatFolder, bringFolder, keepFolder } from './chat-folder';
 import { type ChatFiles, fetchChatFiles, withFileIds } from './chat-files';
@@ -28,6 +37,7 @@ import type { AppReader } from './follow/reader';
 import { sendMadeFiles } from './made-files';
 import { type OwnQuestion, type OwnRight } from './own/agreed';
 import { ownAnswer } from './own/answer';
+import { type Named, NamedPlaces, hasSecret, judge, readFileOf } from './own/named';
 import { OwnTools } from './own/tools';
 import { answerQuestion } from './question';
 import { howToLock } from './sandbox';
@@ -192,6 +202,10 @@ type FollowsFor = Pick<
   WorkerOptions,
   'client' | 'agentId' | 'workerId' | 'own' | 'workRoot' | 'worktreeRoot' | 'cloneRoot'
 >;
+/** Which file each name in an answer means. It stays on this computer. */
+const placesOf = (o: Pick<WorkerOptions, 'workRoot'>) =>
+  new NamedPlaces(join(o.workRoot ?? join(tmpdir(), 'ycs-runs'), 'named'));
+
 const followerOf = (
   o: FollowsFor,
   reader: AppReader,
@@ -201,6 +215,7 @@ const followerOf = (
   new Follower({
     ...{ client: o.client, agentId: o.agentId, workerId: o.workerId, reader, signal, log },
     agreed: () => o.own?.agreed('follow') === true,
+    places: placesOf(o),
     ours: [
       o.workRoot ?? join(tmpdir(), 'ycs-runs'),
       o.worktreeRoot ?? defaultWorktreeRoot(),
@@ -310,6 +325,8 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
   };
   if (o.executor.usage) void readUsage();
   const { own } = o.executor;
+  const places = placesOf(o);
+  places.tidy();
   const tools = new OwnTools();
   /** The modes that ask nothing any more, as the program last named them. */
   let unasked = new Set<string>();
@@ -354,6 +371,27 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
       : undefined;
   watching?.unref();
   const going = new Set<Promise<void>>();
+  /** A file that an answer only named, and that its person wants to see. */
+  const show = async ({ runId, partId, refId }: ShowJob) => {
+    const key = refKey(partId, refId);
+    const say = (state: 'ask' | 'gone' | 'refused', why?: string) =>
+      o.client.reportRefs(runId, { as, refs: [{ partId, refId, state, ...(why ? { why } : {}) }] });
+    const path = places.read(runId)[key];
+    const v = path ? judge(path, { workdir: dirname(path), since: Infinity }) : undefined;
+    if (!v || v.state === 'gone' || v.state === 'none') return say('gone');
+    if (v.state === 'refused') return say('refused', v.why);
+    if (v.state === 'changed') return say('gone'); // never: it is no repository here
+    const bytes = readFileOf(v.path);
+    if (!bytes) return say('refused', 'This computer does not let Agentycs read it.');
+    if (hasSecret(bytes)) return say('refused', 'It has a password or key in it.');
+    try {
+      const run = { id: runId, agent: as };
+      return await o.client.keepMadeFile(run, basename(v.path), bytes, '', [key]);
+    } catch (e) {
+      if (isTransient(e)) throw e; // it is given out again
+      return say('refused', (e as Error).message.slice(0, 300));
+    }
+  };
   const clones = o.cloneRoot
     ? new Clones({ client: o.client, agentId: o.agentId, root: o.cloneRoot, log })
     : undefined;
@@ -415,6 +453,7 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
       let run: Run | null;
       let job: PushJob | undefined;
       let brief: RunBrief | undefined;
+      let wanted: ShowJob | undefined;
       const asked = Date.now();
       if (going.size >= OWN_AT_ONCE) await Promise.race(going);
       if (over.signal.aborted) break;
@@ -425,6 +464,7 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
           run,
           push: job,
           brief,
+          show: wanted,
         } = await o.client.claimRun(
           {
             as,
@@ -437,6 +477,7 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
               ...(closes ? ['questions'] : []),
               ...(draws ? ['pictures'] : []),
               ...(mayOwn() ? ['own'] : []),
+              ...(own ? ['show'] : []),
             ],
             ...(waitSeconds ? { waitSeconds } : {}),
           },
@@ -457,13 +498,17 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
         continue;
       }
       if (job) push(job);
+      if (wanted)
+        void show(wanted).catch((e: unknown) =>
+          log(`a file was not shown (${(e as Error).message})`),
+        );
       if (!run) {
         if (o.exitWhenIdle) {
           if (!going.size) break;
           await Promise.race(going);
           continue;
         }
-        if (job) continue;
+        if (job || wanted) continue;
         // A server from before 1.16.0 answers at once.
         await sleep(idleMin - (Date.now() - asked), o.signal);
         continue;
@@ -487,7 +532,7 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
           { refreshModels, couldNotStart: () => lookAgain() },
           codeOk,
           !!draws,
-          { tools, tellSetup, isUnasked: (m) => unasked.has(m), follower, clones },
+          { tools, tellSetup, isUnasked: (m) => unasked.has(m), follower, clones, places },
         );
         stats[outcome]++;
         return outcome;
@@ -591,6 +636,7 @@ async function processRun(
     isUnasked: (mode: string) => boolean;
     follower: Follower | undefined;
     clones: Clones | undefined;
+    places: NamedPlaces;
   },
 ): Promise<'succeeded' | 'failed' | 'cancelled' | 'leaseLost' | 'revoked' | 'abandoned'> {
   const as = { kind: 'agent' as const, id: o.agentId };
@@ -738,6 +784,8 @@ async function processRun(
     };
     return Object.keys(t).length ? { trace: t } : {};
   };
+  /** The files that it names. */
+  let named: Named | undefined;
   /** What there is of an answer of its own program. */
   let ownText: (() => string) | undefined;
   const workRoot = o.workRoot ?? join(tmpdir(), 'ycs-runs');
@@ -766,7 +814,7 @@ async function processRun(
           log(`${run.id}: its folder was not kept (${(e as Error).message})`);
         });
     kept?.catch(() => {}); // awaited below
-    const left = await sendMadeFiles(o.client, run, outDir, token);
+    const left = await sendMadeFiles(o.client, run, outDir, token, (p) => !!named?.has(p));
     notKept = [...new Set([...notKept, ...left])];
     await kept;
   };
@@ -853,6 +901,9 @@ async function processRun(
           workdir: dir,
           out: outDir,
           scratch: join(workRoot, `${place}-own`),
+          places: setup.places,
+          // What its folder has by now is not of its making, unless it was begun before.
+          since: run.attempts > 1 ? Date.parse(run.createdAt) : Date.now(),
           stays,
           trusted,
           ...theirs,
@@ -872,6 +923,7 @@ async function processRun(
           log,
         });
         ownText = a.text;
+        named = a.named;
         return a.go();
       }),
     );
@@ -1294,6 +1346,8 @@ async function processRun(
       return 'abandoned';
     }
   } finally {
+    // They were read when the answer ended, and may come a moment later.
+    if (!lost && !stopping) await Promise.race([named?.end(), sleep(LATE_FILES_MS / 2, o.signal)]);
     // Reported, so nobody needs these copies any more; they can be large.
     if (over) for (const d of [filesDir, outDir]) rmSync(d, { recursive: true, force: true });
     clearInterval(timer);

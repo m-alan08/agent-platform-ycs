@@ -63,6 +63,7 @@ import {
   type Run,
   API_PREFIX,
   LEASE_HEADER,
+  RefKeys,
   MAX_FILE_BYTES,
   PROTOCOL_VERSION,
   filesOfPart,
@@ -221,6 +222,7 @@ import {
   updateOwnSettings,
 } from './services/questions';
 import { pauseWanted } from './services/pauses';
+import { nextShow, reportRefs, showRef, waitsToShow } from './services/shown';
 import { teamOverview } from './services/team';
 import { reportModels } from './services/models';
 import {
@@ -955,12 +957,19 @@ export function createApp(opts: AppOptions) {
       const [kind, id] = (query.as ?? '').split(':');
       if (kind !== 'agent' || !id) throw new AppError('validation_error', 'as: agent:<id>', 400);
       const lease = String(raw.headers[LEASE_HEADER] ?? '');
-      return addMadeFile(ctx, params.runId!, { kind, id }, lease, query.name ?? '', body as Buffer);
+      const refs = query.refs === undefined ? [] : RefKeys.parse(JSON.parse(query.refs));
+      const made = [query.name ?? '', body as Buffer, refs] as const;
+      return addMadeFile(ctx, params.runId!, { kind, id }, lease, ...made);
     },
     201,
     { raw: true },
   );
   route('GET', '/runs/:runId/files', ({ params }) => filesForRun(ctx, params.runId!));
+  // --- files that an AI named (1.21.0)
+  route('POST', '/runs/:runId/refs', ({ params, body }) => reportRefs(ctx, params.runId!, body));
+  route('POST', '/chats/:chatId/refs/show', ({ params, body }) =>
+    showRef(ctx, params.chatId!, body),
+  );
   // --- the working folder of a chat (1.17.0)
   route('GET', '/runs/:runId/folder', ({ params, query }) =>
     folderForRun(ctx, params.runId!, query.have),
@@ -1031,7 +1040,12 @@ export function createApp(opts: AppOptions) {
           e.entityId,
         );
         if (run?.agent_id !== agentId) return;
-        if (run.status === 'queued' || waitsForPush(ctx, e.entityId)) done(true);
+        if (
+          run.status === 'queued' ||
+          waitsForPush(ctx, e.entityId) ||
+          waitsToShow(ctx, e.entityId)
+        )
+          done(true);
       });
       res.once('close', gone);
     });
@@ -1075,6 +1089,8 @@ export function createApp(opts: AppOptions) {
     const { as, can } = ClaimRunRequest.parse(body);
     const push = can?.includes('push') ? nextPush(ctx, as.id) : null;
     if (push) claimed = { ...claimed, push };
+    const show = can?.includes('show') ? nextShow(ctx, as.id) : null;
+    if (show) claimed = { ...claimed, show };
     if (claimed.run && can?.includes('brief'))
       optionally('brief', () => {
         const brief = briefFor(ctx, claimed.run!.id);
@@ -1090,7 +1106,7 @@ export function createApp(opts: AppOptions) {
       if (isLeaving(ctx, as.id)) return { run: null };
       const claimed = claimNow(body);
       const left = until - Date.now();
-      if (claimed.run || claimed.push || left <= 0 || !res.once) return claimed;
+      if (claimed.run || claimed.push || claimed.show || left <= 0 || !res.once) return claimed;
       if (!(await runFor(as.id, Math.min(left, CLAIM_AGAIN_MS), res))) return { run: null };
       // Its credential may have been taken back meanwhile.
       if (authRequired) authenticateRequest(raw);

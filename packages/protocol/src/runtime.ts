@@ -28,6 +28,7 @@ import { ReviewFinding, ReviewVerdict, Task } from './entities';
 import { FolderHead, RunFiles } from './files';
 import { Followed } from './followed';
 import { OwnTurn } from './mirror';
+import { ShowJob } from './refs';
 import { AnswerTrace, EffortLevel, MAX_ANSWER, ModelId } from './models';
 import { ObjectivePlan } from './objectives';
 import { MAX_MEMORY_TEXT, MAX_REMEMBER } from './person';
@@ -600,6 +601,8 @@ export const ClaimRunResponse = z.object({
   run: Run.nullable(),
   /** (1.16.0) Only for a worker that `can` do 'push'. */
   push: PushJob.optional(),
+  /** (1.21.0) Only for a worker that `can` do 'show'. */
+  show: ShowJob.optional(),
   /** (1.21.0) Only for a worker that `can` do 'brief', with a run that answers in a chat. */
   brief: RunBrief.optional(),
 });

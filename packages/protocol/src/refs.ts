@@ -5,7 +5,7 @@
  * what it is.
  */
 import { z } from 'zod';
-import { ActorRef, idOf } from './common';
+import { ActorRef, AgentId, idOf } from './common';
 import { ChatFile } from './files';
 
 export const REF_SCHEME = 'ycs-ref:';
@@ -48,3 +48,38 @@ export const ShowRefRequest = z.object({
   refId: ChatRef.shape.id,
 });
 export type ShowRefRequest = z.input<typeof ShowRefRequest>;
+
+const PartId = z.string().min(1).max(200);
+const RefPlace = z.object({ partId: PartId, refId: ChatRef.shape.id });
+/** One of the files of one part: `<part>:<ref>`, as the upload of the file names them. */
+export const RefKey = z.string().regex(/^.{1,200}:[1-9]\d{0,3}$/s);
+export type RefKey = z.infer<typeof RefKey>;
+export const RefKeys = z.array(RefKey).max(MAX_REFS);
+export const refKey = (partId: string, refId: string): RefKey => `${partId}:${refId}`;
+export const placeOfRef = (key: RefKey) => {
+  const at = key.lastIndexOf(':');
+  return { partId: key.slice(0, at), refId: key.slice(at + 1) };
+};
+
+/** From the worker: files that will not come, or only when the person asks. */
+export const ReportRefsRequest = z.object({
+  as: z.object({ kind: z.literal('agent'), id: AgentId }),
+  /** That of the answer, also shortly after its end. Not needed for what the person asked for. */
+  leaseToken: z.string().min(1).optional(),
+  refs: z
+    .array(
+      RefPlace.extend({
+        state: z.enum(['ask', 'gone', 'refused']),
+        why: z.string().max(300).optional(),
+      }),
+    )
+    .min(1)
+    .max(MAX_REFS),
+});
+export type ReportRefsRequest = z.input<typeof ReportRefsRequest>;
+
+/** A file that the person asked for, for the worker that knows where it is. */
+export const ShowJob = RefPlace.extend({ runId: idOf('run'), chatId: z.string() });
+export type ShowJob = z.infer<typeof ShowJob>;
+/** For so long after the end of an answer its worker may still bring files of it. */
+export const LATE_FILES_MS = 10 * 60_000;

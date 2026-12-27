@@ -18,6 +18,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { NamedPlaces } from '../packages/client/src/runtime/own/named';
 import { DatabaseSync } from 'node:sqlite';
 import type { ChatPart, PartOf } from '../packages/protocol/src';
 import { YcsClient } from '../packages/client/src';
@@ -106,6 +107,7 @@ async function setup() {
     const f = new Follower({
       ...{ client, agentId: agent.id, workerId: 'w', reader },
       ...{ agreed: () => state.agreed, ours: [join(dir, 'ours')], signal: stop.signal },
+      places: new NamedPlaces(join(dir, 'named')),
       log: (l) => lines.push(l),
       ...{ restMs: 20, lookMs: 200, quietMs: 300, ...more },
     });

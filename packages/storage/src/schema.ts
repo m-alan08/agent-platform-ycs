@@ -747,4 +747,22 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX chat_pauses_run ON chat_pauses (run_id);
   `,
+  // (1.21.0) What became of the files that an AI named in its answers. The part says what they are.
+  `
+  CREATE TABLE chat_refs (
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    part_id TEXT NOT NULL,
+    ref_id TEXT NOT NULL,
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    state TEXT NOT NULL,
+    file_id TEXT,
+    why TEXT,
+    -- Its person asked for it, and its worker has not answered yet.
+    wanted INTEGER NOT NULL DEFAULT 0,
+    tries INTEGER NOT NULL DEFAULT 0,
+    handed_at TEXT,
+    PRIMARY KEY (run_id, part_id, ref_id)
+  );
+  CREATE INDEX chat_refs_wanted ON chat_refs (run_id) WHERE wanted = 1;
+  `,
 ];

@@ -12,8 +12,11 @@ import {
   changePart,
   cleanPart,
   lastPart,
+  plainRefs,
   redactSecrets,
 } from '@ycs/protocol';
+
+import type { Named } from './named';
 
 /** Terminal colors and movements, and characters that no text needs. */
 // eslint-disable-next-line no-control-regex
@@ -27,6 +30,8 @@ export interface BookOptions {
   send: (r: { whole?: boolean; changes: PartChange[] }) => Promise<{ took: boolean }>;
   /** Places on this computer, and what stands for them: longest first. */
   places?: Array<[path: string, instead: string]>;
+  /** What it names in its text, such as files. */
+  names?: Pick<Named, 'read' | 'tool'>;
   everyMs?: number;
   /** The server does not take any more, for good. */
   isOver?: (e: unknown) => boolean;
@@ -90,6 +95,16 @@ export class PartBook {
     this.parts.set(p.id, part);
     this.growing.delete(p.id);
     this.changed(p.id);
+    if (part.kind === 'tool' && this.o.names) {
+      if (part.state === 'running') this.atWork.add(p.id);
+      else this.atWork.delete(p.id);
+      this.o.names.tool(this.atWork.size);
+    }
+  }
+  private atWork = new Set<string>();
+  /** What was said of this part has changed. */
+  again(id: string): void {
+    if (this.parts.has(id)) this.changed(id);
   }
 
   /** Changes what is there. Nothing when it is not, or is another kind. */
@@ -140,7 +155,12 @@ export class PartBook {
   text(): string {
     return this.elsewhere(
       [...this.parts.values()]
-        .flatMap((p) => (p.kind === 'text' && !p.parent && p.text.trim() ? [p.text.trim()] : []))
+        .flatMap((p) => {
+          if (p.kind !== 'text' || p.parent) return [];
+          const done = !this.growing.has(p.id);
+          const text = plainRefs(this.o.names?.read(p.id, p.text, done).text ?? p.text).trim();
+          return text ? [text] : [];
+        })
         .join('\n\n'),
     );
   }
@@ -184,7 +204,17 @@ export class PartBook {
   }
 
   /** As others may see it. */
-  private clean(p: ChatPart): ChatPart {
+  private clean(whole: ChatPart): ChatPart {
+    let p = whole;
+    if (p.kind === 'text' && this.o.names) {
+      const grows = this.growing.has(p.id);
+      const { refs, text } = this.o.names.read(
+        p.id,
+        grows ? p.text.replace(/\S+$/, '') : p.text,
+        !grows,
+      );
+      p = { ...p, text, ...(refs.length ? { refs } : {}) };
+    }
     const there = <T>(v: T): T => {
       if (typeof v === 'string') return this.elsewhere(v) as T;
       if (Array.isArray(v)) return v.map(there) as T;
@@ -195,6 +225,7 @@ export class PartBook {
     const { id, parent, ...rest } = p;
     const c = cleanPart({ ...there(rest), id, ...(parent ? { parent } : {}) } as ChatPart);
     if (!this.growing.has(id)) return c;
+    if (c.kind === 'text' && this.o.names) return c;
     const settled = (s: string) => redactSecrets(s).text.replace(/\S+$/, '');
     return c.kind === 'text' || c.kind === 'thinking'
       ? { ...c, text: settled(c.text) }

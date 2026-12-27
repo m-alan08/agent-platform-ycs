@@ -36,6 +36,7 @@ import { getAgent } from './agents';
 import { chatRecord, chatRunsNow, ownChat, runsOfVersion, saveChat } from './chats';
 import { keepSteps, peopleOnly } from './live';
 import { assertMode, closeParts, listedParts, partOf, put, reportOf, setupOf, tell } from './parts';
+import { withRefs } from './ref-states';
 import { getRunRecord, held } from './runs';
 import { itWorks } from './working';
 
@@ -75,7 +76,7 @@ export function reportParts(ctx: Ctx, id: string, input: unknown): ReportPartsRe
       // What its person has answered here is not open again because the worker does not know it yet.
       if (next.kind === 'ask' && next.state === 'open' && was?.kind === 'ask' && was.answer)
         next = was;
-      const clean = cleanPart(next);
+      const clean = withRefs(ctx, id, cleanPart(next));
       const asSent = JSON.stringify(clean) === JSON.stringify(next);
       there.set(pid, clean);
       touched.add(pid);

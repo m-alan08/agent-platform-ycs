@@ -10,6 +10,7 @@ import { type YcsClient, YcsApiError } from '../../index';
 import type { ChatFiles } from '../chat-files';
 import { ExecutorError } from '../executor';
 import { PartBook } from './book';
+import { Named, type NamedPlaces } from './named';
 import type { OwnInput, OwnProgram } from './program';
 import type { OwnTools } from './tools';
 
@@ -84,6 +85,9 @@ export interface OwnRunOptions {
   workdir: string;
   out: string;
   scratch: string;
+  places: NamedPlaces;
+  /** When it began. */
+  since: number;
   stays: boolean;
   beside?: boolean;
   theirs?: boolean;
@@ -115,7 +119,17 @@ export function ownAnswer(o: OwnRunOptions) {
     ])
     .concat([...new Set([homedir(), real(homedir())])].map((h) => [h, '~']))
     .sort((a, b) => b[0].length - a[0].length);
-  const book = new PartBook({
+  const named = new Named({
+    ...{ runId: run.id, workdir: o.workdir, out: o.out, since: o.since, places: o.places },
+    repository: !!run.workspace,
+    ...(o.theirs ? { theirs: true } : {}),
+    upload: (name, bytes, refs) => client.keepMadeFile(run, name, bytes, token, refs),
+    report: (refs) => client.reportRefs(run.id, { as, leaseToken: token, refs }),
+    again: (id) => book.again(id),
+    log: (l) => o.log(`${run.id}: ${l}`),
+  });
+  const book: PartBook = new PartBook({
+    names: named,
     places,
     isOver,
     log: (l) => o.log(`${run.id}: ${l}`),
@@ -204,8 +218,10 @@ export function ownAnswer(o: OwnRunOptions) {
         onModel: o.onModel,
         onSetup: o.onSetup,
       });
-      const said = book.end();
+      // Reads all of it, so that each file it names is known.
       const text = book.text();
+      void named.end();
+      const said = book.end();
       const reply = text.length > MAX_ANSWER ? `…${text.slice(1 - MAX_ANSWER)}` : text;
       return {
         ...res,
@@ -227,6 +243,8 @@ export function ownAnswer(o: OwnRunOptions) {
           level: 'error',
           text: e.message.slice(0, 1000) || 'It stopped',
         });
+      book.text();
+      void named.end();
       await book.end();
       throw e;
     } finally {
@@ -234,5 +252,5 @@ export function ownAnswer(o: OwnRunOptions) {
       await listening;
     }
   };
-  return { go, text: () => book.text() };
+  return { go, text: () => book.text(), named };
 }
