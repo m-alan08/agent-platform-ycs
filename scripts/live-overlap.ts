@@ -118,6 +118,7 @@ const ask = async (n: number, text: string) => {
     ...{ as: x.as, project: 'shop', repository: 'corner-shop', agentId: ai, text },
   });
   let warned = false;
+  let waited = false;
   for (const end = Date.now() + 240_000; Date.now() < end;) {
     const d = await x.api.getChat(chat.id);
     const after = () => `${((Date.now() - from) / 1000).toFixed(0)} s`;
@@ -128,13 +129,14 @@ const ask = async (n: number, text: string) => {
     if (d.pause) {
       console.log(`  ${x.handle} waits after ${after()}: ${d.pause.files.join(' ')}; ${choice}`);
       await x.api.answerOverlap(chat.id, { as: x.as, choice });
+      waited = true;
     }
     const { state, reason } = d.chat.status;
     if (['failed', 'unavailable', 'limited'].includes(state))
       throw new Error(`${x.handle}: ${state} ${reason ?? ''}`);
     const last = d.entries.filter((e) => e.type === 'answer' && !e.unfinished).at(-1);
     if (last?.type === 'answer')
-      return { last, branch: last.changes?.branch, ms: Date.now() - from };
+      return { last, branch: last.changes?.branch, ms: Date.now() - from, waited };
     await new Promise((r) => setTimeout(r, 250));
   }
   throw new Error(`${x.handle} waited too long`);
@@ -165,9 +167,13 @@ for (const r of ROUNDS.filter((x) => !only || only.includes(x.id))) {
         : [];
     for (const c of all) console.log(`  ${c.sure ? 'clash' : 'look '} ${clashLine(c)}`);
     if (!all.length) console.log('  quiet');
-    const good = all.length > 0 === r.clash;
+    // Who left it to the other one, or split it, has ended the clash.
+    const ended = choice !== 'go_on' && (one.waited || two.waited);
+    const good = all.length > 0 === (r.clash && !ended);
     if (!good) wrong++;
-    console.log(good ? '  as expected' : r.clash ? '  MISSED' : '  FALSE ALARM');
+    console.log(
+      good ? '  as expected' : !all.length ? '  MISSED' : ended ? '  STILL THERE' : '  FALSE ALARM',
+    );
   } catch (e) {
     wrong++;
     console.log(`  NOT DONE ${(e as Error).message}`);

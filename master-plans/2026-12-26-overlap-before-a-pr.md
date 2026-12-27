@@ -35,7 +35,7 @@ Every case, with its test or its gap: [overlap.md](../docs/overlap.md).
 ## Phases
 
 1. **Done: compare two branches.** Check, tests, `ycs repo clash`, practice repository, a run with real Claude.
-2. **Built: live warnings, and one waits on a certain clash.** Looked at in 360 and 1280 px, light and dark. Left: round 1 with real AIs.
+2. **Built: live warnings, and one waits on a certain clash.** Looked at in 360 and 1280 px, light and dark. Round 1 ran with real AIs on 2026-12-27.
 3. **After 2: join the two.** The worker compares its branch with those of the chats beside it when an answer ends, and
    hands in what it found (additive protocol, announced on issue 1). Codex is told in the middle of its work
    (`turn/steer`), the others with the answer of a tool. The AI judges whether two requests mean the same. The team page

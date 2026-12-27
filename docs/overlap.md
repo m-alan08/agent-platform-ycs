@@ -111,4 +111,13 @@ Decided on 2026-12-27: always warn; wait only on a certain clash, and only the o
 - An AI that works in its person's own folder, or in its own app, is not stopped: what lies there may be the person's.
 - Leaving and splitting are told to the AI, not enforced. The warning goes away when the lines are no longer changed.
 
-**Tried** with stand-ins for the AIs: server, workers, git and the screen were real. Not yet with a real AI.
+**Tried** with stand-ins for the AIs: server, workers, git and the screen were real.
+
+**With real AIs (2026-12-27):** Claude and ChatGPT on one Mac, `scripts/live-overlap.ts claude,codex same-lines`, once for each
+choice. A script chose, nobody clicked on the screen. Both people were warned after 15 to 20 s, ChatGPT waited after 17 to 24 s:
+
+| Choice   | What ChatGPT did then                                                                   | Clash left |
+| -------- | --------------------------------------------------------------------------------------- | ---------- |
+| Go on    | Its change in the same lines, and told its person of the other one                      | Yes        |
+| Leave it | Took its change to `src/price.js` back; its new tests fail until Ann's file has the tax | No         |
+| Split it | Put the tax into a file of its own, and said what Ann still has to connect              | No         |
