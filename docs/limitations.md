@@ -144,6 +144,11 @@ Stated plainly so nobody mistakes intent for capability.
 - **Work claims are declared, not inferred.** Overlap is detected only between declared path
   prefixes (no globs) and observed file edits. Work started without a claim is flagged as
   "No declared scope", but its overlap is visible only through edited files.
+- **Chats (1.20.0): overlap is seen, not prevented.** Nothing is locked, and an AI may go on in spite of it. In the middle
+  of an answer an AI learns of it only when it uses one of our tools (its own program), else with its next answer; its person sees
+  it at once. What a command changes (`sed`, a formatter) is known only when the answer ends. "May be the same thing" compares
+  words of English, so it misses synonyms and other languages. Tried with stand-ins for two people on one computer, and with the
+  real Claude Code before a stand-in for the model; not yet by two people on two computers, nor with a real model.
 - Agents' completion claims, handoffs and evidence are **agent_reported**: shown, never treated as proof.
 - MCP tools use generic `{request: object}` input schemas, and task creation and review requests are
   CLI/API only. These are review findings on C1 and are deferred to conserve Codex usage.

@@ -13,7 +13,13 @@ import type {
   Task,
   WorkClaim,
 } from '@ycs/protocol';
-import { INACTIVE_OWNER_MS, actorKey, claimCovers, overlappingPaths } from '@ycs/protocol';
+import {
+  INACTIVE_OWNER_MS,
+  actorKey,
+  claimCovers,
+  overlappingPaths,
+  samePlace,
+} from '@ycs/protocol';
 
 export interface CoordinationInput {
   projectId: string;
@@ -114,13 +120,16 @@ export function computeSignals(input: CoordinationInput): CoordinationSignal[] {
   // incompatible, and neither authorizes discarding anyone's work.
   const claims = input.claims ?? [];
   const taskTitle = new Map(input.tasks.map((t) => [t.id, t.title]));
+  const personOf = new Map(input.agents.map((a) => [a.id, a.developerId]));
   const ownerName = (c: WorkClaim) =>
     c.owner.kind === 'agent' ? (agentName.get(c.owner.id) ?? c.owner.id) : c.owner.kind;
   for (let i = 0; i < claims.length; i++) {
     for (let j = i + 1; j < claims.length; j++) {
       const a = claims[i]!;
       const b = claims[j]!;
-      if (actorKey(a.owner) === actorKey(b.owner)) continue;
+      if (actorKey(a.owner) === actorKey(b.owner) || !samePlace(a, b)) continue;
+      // Two chats of one person: they know.
+      if (a.chatId && b.chatId && personOf.get(a.owner.id) === personOf.get(b.owner.id)) continue;
       const paths = overlappingPaths(a.paths, b.paths);
       if (!paths.length) continue;
       // Owners recorded how they split this: no repeated warning (observed edits still report).
@@ -149,7 +158,8 @@ export function computeSignals(input: CoordinationInput): CoordinationSignal[] {
     }
   }
   for (const c of claims) {
-    if (c.owner.kind !== 'agent') continue;
+    // What a chat changed is no declared area: others who claim the same are found above.
+    if (c.owner.kind !== 'agent' || c.chatId) continue;
     const intruders = new Map<string, Set<string>>(); // agentId -> files
     for (const e of input.fileEvents) {
       if (e.agentId === c.owner.id || e.provenance.source !== 'observed') continue;
@@ -205,6 +215,8 @@ export function computeSignals(input: CoordinationInput): CoordinationSignal[] {
     const claimByTask = new Map(claims.map((c) => [c.taskId, c]));
     for (const t of input.tasks) {
       const c = claimByTask.get(t.id);
+      // A chat waits for its person, however long.
+      if (c?.chatId) continue;
       if (!c && t.state !== 'in_progress') continue;
       const owner = c?.owner ?? t.assignee;
       if (!owner || owner.kind !== 'agent') continue;

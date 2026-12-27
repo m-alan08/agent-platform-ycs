@@ -6,6 +6,7 @@ import type {
   Chat,
   ChatAi,
   ChatEntry,
+  ChatOverlap,
   ChatStatus,
 } from '@ycs/protocol';
 
@@ -77,6 +78,13 @@ export function newTeammates(entries: ChatEntry[], index: number) {
       .flatMap((x) => (x.type === 'message' ? x.teammates.map((t) => t.chatId) : [])),
   );
   return e.teammates.filter((t) => !before.has(t.chatId));
+}
+
+/** Whose work meets this chat's, before the name of theirs. */
+export function meets({ ownerName, files, working }: ChatOverlap): string {
+  if (!files.length) return `${ownerName} may be working on the same thing`;
+  const some = files.length > 2 ? `${files[0]} and ${files.length - 1} more` : files.join(' and ');
+  return `${ownerName}’s AI ${working ? 'is changing' : 'changed'} ${some} too`;
 }
 
 const isOwn = (q: AgentQuestion) => q.fromOwner.id === q.toOwner?.id;

@@ -17,6 +17,7 @@ import {
   actorKey,
   isVerifiable,
   overlappingPaths,
+  samePlace,
   requiresFix,
   titleTerms,
 } from '@ycs/protocol';
@@ -249,6 +250,8 @@ export function buildSummary(
         x.createdAt.localeCompare(y.createdAt),
       );
       if (actorKey(a!.owner) === actorKey(b!.owner)) continue;
+      // Two chats show it themselves, to their own people.
+      if ((a!.chatId && b!.chatId) || !samePlace(a!, b!)) continue;
       const paths = overlappingPaths(a!.paths, b!.paths);
       if (!paths.length) continue;
       if (

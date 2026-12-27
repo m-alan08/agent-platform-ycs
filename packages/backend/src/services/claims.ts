@@ -18,6 +18,7 @@ import {
   normalizeClaimPath,
   overlappingPaths,
   sameActor,
+  samePlace,
   titleTerms,
 } from '@ycs/protocol';
 import { assertNoSecrets, notifyActor } from '@ycs/messaging';
@@ -84,7 +85,7 @@ export function activeClaimForTask(ctx: Ctx, taskId: string): WorkClaim | null {
   );
 }
 
-function save(ctx: Ctx, c: WorkClaim) {
+export function saveClaim(ctx: Ctx, c: WorkClaim) {
   ctx.db.run(
     `INSERT INTO work_claims (id, project_id, task_id, owner, active, created_at, doc) VALUES (?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET active = excluded.active, doc = excluded.doc`,
@@ -102,7 +103,7 @@ function save(ctx: Ctx, c: WorkClaim) {
 export function releaseClaimsForTask(ctx: Ctx, taskId: string, reason: string): void {
   const c = activeClaimForTask(ctx, taskId);
   if (!c) return;
-  save(ctx, { ...c, releasedAt: iso(ctx), releaseReason: reason });
+  saveClaim(ctx, { ...c, releasedAt: iso(ctx), releaseReason: reason });
   ctx.emit('task.updated', c.projectId, taskId);
 }
 
@@ -148,7 +149,9 @@ export function findRelated(
     if (t.id === opts.excludeTaskId) continue;
     const claim = claims.get(t.id) ?? null;
     const overlapPaths =
-      claim && opts.paths?.length ? overlappingPaths(opts.paths, claim.paths) : [];
+      claim && opts.paths?.length && (!mine || samePlace(claim, mine))
+        ? overlappingPaths(opts.paths, claim.paths).slice(0, 50)
+        : [];
     const theirs = titleTerms(`${t.title} ${claim?.intent ?? ''}`);
     const sharedTerms = theirs.filter((x) => terms.has(x));
     const reasons: RelatedTask['reasons'] = [];
@@ -205,7 +208,7 @@ export function claimTask(ctx: Ctx, taskId: string, input: unknown): ClaimRespon
     const previous = activeClaimForTask(ctx, task.id);
     const now = iso(ctx);
     if (previous)
-      save(ctx, { ...previous, releasedAt: now, releaseReason: 'replaced by a new claim' });
+      saveClaim(ctx, { ...previous, releasedAt: now, releaseReason: 'replaced by a new claim' });
     const claim: WorkClaim = {
       schemaVersion: 1,
       id: newId('claim'),
@@ -218,7 +221,7 @@ export function claimTask(ctx: Ctx, taskId: string, input: unknown): ClaimRespon
       // Agreements are about the pair of tasks, so they survive a scope update.
       ...(previous?.coordinated?.length ? { coordinated: previous.coordinated } : {}),
     };
-    save(ctx, claim);
+    saveClaim(ctx, claim);
 
     const related = findRelated(ctx, task.projectId, {
       title: `${task.title} ${req.intent}`,
@@ -261,7 +264,8 @@ export function claimTask(ctx: Ctx, taskId: string, input: unknown): ClaimRespon
           `other's work; record the outcome as a decision.`,
         ].join('\n'),
         taskId: r.task.id,
-        requiresAck: true,
+        // The AI of a chat is told with its person's next message, and its person sees it there.
+        requiresAck: !r.claim?.chatId,
         clientMessageId: `claim-overlap-${claim.id}-${actorKey(r.owner)}`,
         via: 'system:claims',
       });
@@ -286,7 +290,7 @@ export function releaseClaim(ctx: Ctx, taskId: string, input: unknown): WorkClai
       releasedAt: iso(ctx),
       ...(req.reason ? { releaseReason: req.reason } : {}),
     };
-    save(ctx, next);
+    saveClaim(ctx, next);
     ctx.emit('task.updated', task.projectId, task.id);
     return next;
   });
@@ -329,7 +333,7 @@ export function coordinateClaim(ctx: Ctx, taskId: string, input: unknown): WorkC
       ...mine,
       coordinated: [...(mine.coordinated ?? []).filter((c) => c.taskId !== other.id), entry],
     };
-    save(ctx, next);
+    saveClaim(ctx, next);
     ctx.emit('task.updated', task.projectId, task.id);
     ctx.emit('task.updated', task.projectId, other.id);
     return next;
@@ -364,9 +368,13 @@ export function transferTask(ctx: Ctx, taskId: string, input: unknown): Task {
     const now = iso(ctx);
     const old = activeClaimForTask(ctx, task.id);
     if (old)
-      save(ctx, { ...old, releasedAt: now, releaseReason: `transferred to ${actorKey(req.to)}` });
+      saveClaim(ctx, {
+        ...old,
+        releasedAt: now,
+        releaseReason: `transferred to ${actorKey(req.to)}`,
+      });
     if (old && req.keepScope)
-      save(ctx, {
+      saveClaim(ctx, {
         ...old,
         id: newId('claim'),
         owner: req.to,

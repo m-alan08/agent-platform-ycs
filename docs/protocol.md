@@ -69,6 +69,7 @@ Every fact carries `provenance: { source, reportedBy, via }`:
 | POST             | `/chats/:id/mode`                           | How much the AI asks, also while it works                     |
 | POST             | `/runs/:id/parts`                           | Parts and changes to them, from the worker that holds the run |
 | POST             | `/runs/:id/orders`                          | For that worker: answers and modes, held up to 25 s           |
+| POST             | `/runs/:id/beside`                          | For that worker: what other chats do now, and what meets      |
 | GET, PUT         | `/agents/:id/setup`                         | Modes and commands of an AI's own program                     |
 | PUT              | `/agents/:id/models`                        | The models of an agent's plan, from its worker                |
 | GET              | `/team`                                     | People the caller may see, their agents, tasks and handoffs   |
@@ -145,6 +146,19 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 (`type`, `projectId`, `entityId`, `at`). Clients refetch the entity. A `: ping` comment every 15s.
 
 ## Changelog
+
+### 1.20.0 (additive: two chats that change the same are told while they work)
+
+- The server keeps a work claim for every chat with a repository (`WorkClaim.chatId`, `repository`), from the files that its AI
+  is seen to change while it answers, and from what an ended answer kept. It ends when nothing was kept, when the pull request is
+  merged, or with the chat. `WorkClaim.paths` has room for 500 and takes any repository path. Claims that name different
+  repositories do not overlap.
+- `ChatDetail.overlaps` (`ChatOverlap`): teammates whose chats, or claimed tasks, change the same `files`. Empty `files`: the two
+  messages only sound alike (`soundsAlike`). Of the last week, and until one of them is merged.
+- The first time two chats meet, both AIs get one message (`dependency`, no acknowledgement asked), and both chats are `unread`.
+- An answer is told what others do when it begins, not when it was asked for. `OwnTurn.overlaps`: the same for an AI's own program.
+- `POST /runs/:id/beside { as, leaseToken, files? }`, for the worker that holds the run: what others do now. `files` is what this
+  one is about to change, and counts from then on. The tools `nearby_chats` and (new) `plan_files` use it.
 
 ### 1.19.0 (additive: an answer as the AI's own program gives it)
 

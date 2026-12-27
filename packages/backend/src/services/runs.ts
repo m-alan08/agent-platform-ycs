@@ -135,7 +135,8 @@ function checkWorkspace(
     );
   const overlaps: NonNullable<RunWorkspace['overlaps']> = [];
   for (const c of activeClaims(ctx, task.projectId)) {
-    if (c.taskId === task.id) continue;
+    // What chats change is told to their people, and goes with the chat when that is deleted.
+    if (c.taskId === task.id || c.chatId) continue;
     const paths = overlappingPaths(scope, c.paths);
     if (paths.length) overlaps.push({ taskId: c.taskId, paths: paths.slice(0, 50) });
   }

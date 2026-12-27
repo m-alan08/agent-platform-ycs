@@ -621,6 +621,31 @@ describe.skipIf(!CLAUDE)('the real Claude Code', () => {
     expect(x.api.bodies.at(-1)).not.toContain('Beside');
   }, 60_000);
 
+  it('says what it will change, and hears that a teammate’s AI changes the same', async () => {
+    const x = await real([
+      [uses('mcp__agentycs__plan_files', { files: ['./a.txt'] })],
+      (body) => [says(body.includes('CHANGES THE SAME FILES') ? 'Maya is on it.' : 'Free.')],
+    ]);
+    const as = { kind: 'agent' as const, id: x.maya.id };
+    await x.client.startChat({
+      ...{ as: { kind: 'human', id: x.maya.developerId }, project: 'shop', repository: REPO },
+      text: 'Hers',
+    });
+    const { run } = await x.client.claimRun({ as, workerId: 'm', can: ['files', 'questions'] });
+    await x.client.reportLive(run!.id, {
+      ...{ as, leaseToken: run!.lease!.token!, seq: 1, text: '', thinking: '' },
+      ...{ thinkingSeconds: 0, steps: [{ kind: 'file', text: 'a.txt' }] },
+    });
+    const { chat } = await x.start('Go', { repository: REPO });
+    const d = await x.over(chat.id);
+    expect(d.entries.at(-1)).toMatchObject({ text: 'Maya is on it.' });
+    // The program had the tool, and was told when to use it.
+    expect(x.api.bodies[0]).toContain('plan_files');
+    expect(x.api.bodies[0]).toContain('Before you change files of a repository');
+    // It was the program that asked, and nobody was asked to allow that.
+    expect(of(await x.parts(chat.id), 'tool').map((p) => p.state)).toEqual(['done']);
+  }, 60_000);
+
   it('uses our tools, runs helpers, and is stopped in the middle', async () => {
     const x = await real([
       [uses('mcp__agentycs__remember', { text: 'Likes blue.' })],

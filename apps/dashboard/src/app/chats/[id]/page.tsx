@@ -39,6 +39,7 @@ import {
   drawer,
   endsTurn,
   isBusy,
+  meets,
   newTeammates,
   pickOf,
   readers,
@@ -326,6 +327,23 @@ function ChatView({ id }: { id: string }) {
             {new Date(erasesAt).toLocaleDateString(undefined, { month: 'long', day: 'numeric' })}.
           </p>
         )}
+        {!erasesAt &&
+          (detail as ChatDetail).overlaps?.map((o) => (
+            <p
+              key={o.chatId ?? o.title}
+              role="status"
+              className="text-[13px] break-words text-warn"
+            >
+              {meets(o)}:{' '}
+              {o.chatId ? (
+                <Link href={`/chats/${o.chatId}`} className="underline">
+                  {o.title}
+                </Link>
+              ) : (
+                o.title
+              )}
+            </p>
+          ))}
         <State
           detail={detail!}
           own={own}

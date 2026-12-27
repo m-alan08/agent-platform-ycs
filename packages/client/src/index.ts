@@ -13,6 +13,8 @@ import type {
   RunFiles,
   ChatLive,
   ChatThinking,
+  BesideRequest,
+  BesideResponse,
   ReportLiveRequest,
   ReportModelsRequest,
   AgentSetup,
@@ -414,6 +416,9 @@ export class YcsClient {
     this.request<ReportPartsResponse>('POST', `/runs/${enc(runId)}/parts`, body, {}, signal);
   runOrders = (runId: string, body: RunOrdersRequest, signal?: AbortSignal) =>
     this.request<RunOrdersResponse>('POST', `/runs/${enc(runId)}/orders`, body, {}, signal);
+  /** (1.20.0) What other chats in the same place do now. `files`: what this one is about to change. */
+  besideRun = (runId: string, body: BesideRequest) =>
+    this.request<BesideResponse>('POST', `/runs/${enc(runId)}/beside`, body);
   reportSetup = (agentId: string, body: ReportSetupRequest) =>
     this.request<{ ok: true }>('PUT', `/agents/${enc(agentId)}/setup`, body);
   followable = (agentId: string) =>

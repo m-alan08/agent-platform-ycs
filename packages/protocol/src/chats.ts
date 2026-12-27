@@ -111,6 +111,21 @@ export type ChatListItem = z.infer<typeof ChatListItem>;
 export const ChatTeammate = z.object({ chatId: ChatId, title: z.string(), ownerName: z.string() });
 export type ChatTeammate = z.infer<typeof ChatTeammate>;
 
+/**
+ * (1.20.0) A teammate's work that meets this chat's before either has a pull request. `files`: both
+ * change them. None: the two only sound alike.
+ */
+export const ChatOverlap = z.object({
+  /** Null: a task of an AI that is connected with its own app. */
+  chatId: ChatId.nullable(),
+  title: z.string(),
+  ownerName: z.string(),
+  files: z.array(z.string()),
+  /** It is at work on it now. */
+  working: z.boolean(),
+});
+export type ChatOverlap = z.infer<typeof ChatOverlap>;
+
 const ChatChanges = z.object({
   files: z.number().int(),
   added: z.number().int(),
@@ -247,6 +262,8 @@ export const ChatDetail = z.object({
   chat: ChatListItem,
   entries: z.array(ChatEntry),
   branch: ChatBranch.optional(),
+  /** (1.20.0) Teammates who change the same files, or seem to do the same. */
+  overlaps: z.array(ChatOverlap).optional(),
   /** (1.19.0) Only for its owner: the newest answer's session in the AI's own app. */
   session: z.object({ app: FollowedApp, id: z.string() }).optional(),
   /** (1.19.0) Only for its owner. `DELETE /chats/:id/next` takes it back. */

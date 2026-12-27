@@ -57,12 +57,15 @@ import {
   ClaimRunRequest,
   RunOrdersRequest,
   type ClaimRunResponse,
+  type ReportLiveRequest,
+  type ReportPartsRequest,
   type ReportUsageResponse,
   type Run,
   API_PREFIX,
   LEASE_HEADER,
   MAX_FILE_BYTES,
   PROTOCOL_VERSION,
+  filesOfPart,
 } from '@ycs/protocol';
 import {
   ackMessage,
@@ -167,6 +170,10 @@ import {
   sendNext,
   takeNext,
   tellWaiting,
+  tellNow,
+  besideNow,
+  workEnded,
+  workSeen,
   addMadeFile,
   filesForRun,
   getChat,
@@ -1036,6 +1043,11 @@ export function createApp(opts: AppOptions) {
         const { developerId } = getAgent(ctx, ClaimRunRequest.parse(body).as.id);
         if (settleQuestions(ctx, developerId)) claimed = claimRun(ctx, body, ended);
       });
+    if (claimed.run)
+      optionally('overlaps', () => {
+        claimed = { ...claimed, run: tellNow(ctx, claimed.run!) };
+      });
+    for (const id of ended) optionally('overlaps', () => workEnded(ctx, id));
     // (1.9.3) Runs this claim ended (worker lost with a pending cancel, or on its last attempt)
     // take the same next steps as a worker's result: the autonomy loop, then the objective. The
     // claim has committed and its lease must reach the worker, so a failing step is only logged.
@@ -1101,15 +1113,34 @@ export function createApp(opts: AppOptions) {
     '/runs/:runId/heartbeat',
     ({ params, body }) => (runsAllowed(), heartbeatRun(ctx, params.runId!, body)),
   );
+  route('POST', '/runs/:runId/live', ({ params, body }) => {
+    runsAllowed();
+    const said = reportLive(ctx, params.runId!, body);
+    const { steps = [], now } = body as ReportLiveRequest;
+    const files = [...steps, ...(now ? [now] : [])].filter((s) => s.kind === 'file');
+    optionally('overlaps', () =>
+      workSeen(
+        ctx,
+        params.runId!,
+        files.map((s) => s.text),
+      ),
+    );
+    return said;
+  });
+  route('POST', '/runs/:runId/parts', ({ params, body }) => {
+    runsAllowed();
+    const said = reportParts(ctx, params.runId!, body);
+    const files = (body as ReportPartsRequest).changes.flatMap((c) =>
+      'set' in c ? filesOfPart(c.set) : [],
+    );
+    if (said.took) optionally('overlaps', () => workSeen(ctx, params.runId!, files));
+    return said;
+  });
+  /** (1.20.0) What others do now, for the AI in the middle of an answer. */
   route(
     'POST',
-    '/runs/:runId/live',
-    ({ params, body }) => (runsAllowed(), reportLive(ctx, params.runId!, body)),
-  );
-  route(
-    'POST',
-    '/runs/:runId/parts',
-    ({ params, body }) => (runsAllowed(), reportParts(ctx, params.runId!, body)),
+    '/runs/:runId/beside',
+    ({ params, body }) => (runsAllowed(), besideNow(ctx, params.runId!, body)),
   );
   /** (1.19.0) What the person wants from the answer under way, the moment they want it. */
   route('POST', '/runs/:runId/orders', async ({ params, body, raw, res }) => {
@@ -1131,6 +1162,8 @@ export function createApp(opts: AppOptions) {
       const modelLimit = (body as { modelLimit?: unknown }).modelLimit === true;
       return { run: ended, goesOn: passOn(ended, modelLimit) };
     });
+    // (1.20.0) What it kept, for those whose work it meets.
+    optionally('overlaps', () => workEnded(ctx, run.id));
     // (1.8.0) The loop's next step; a step that cannot be requested leaves the run as it is.
     optionally('autonomy', () => {
       afterImplementRun(ctx, getRunRecord(ctx, run.id));
