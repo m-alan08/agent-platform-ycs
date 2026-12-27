@@ -1,7 +1,7 @@
 # Five-minute demo
 
-Two people, two makers' AIs, one repository. **Not ready to be shown yet:** step 2 needs the live warning, which is not in the
-product ([overlap.md](overlap.md)). Do the [test on two Macs](two-macs.md) first, and rehearse this three times after it.
+Two people, two makers' AIs, one repository. **Not ready to be shown yet:** step 2 needs the live warning, which is on a branch
+and not on the server ([overlap.md](overlap.md)). Do the [test on two Macs](two-macs.md) first, and rehearse this three times after it.
 
 ## Before
 
@@ -13,15 +13,15 @@ product ([overlap.md](overlap.md)). Do the [test on two Macs](two-macs.md) first
 
 ## The five minutes
 
-| Time | Who  | Does                                                                    | What they see                                                      |
-| ---- | ---- | ----------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| 0:00 | A    | Opens the app: "Two people. I use Claude, he uses ChatGPT. Same code."  | Both windows                                                       |
-| 0:30 | A, B | Send round 1 of the test together                                       | Both AIs at work in the same file                                  |
-| 1:15 | Both | Wait. Say nothing                                                       | The warning at both, before any pull request; press the other chat |
-| 2:00 | B    | "Ask A's AI how it rounds, then fit yours to it."                       | The question, A's one click, the answer                            |
-| 3:15 | A    | Goes on in the chat; Claude is at its limit (or signed out, and say so) | "ChatGPT goes on", in the same chat, knowing what came before      |
-| 4:15 | A    | Opens Team                                                              | Who works on what                                                  |
-| 4:45 | A    | "Before either of us opened a pull request."                            |                                                                    |
+| Time | Who  | Does                                                                    | What they see                                                                                                              |
+| ---- | ---- | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| 0:00 | A    | Opens the app: "Two people. I use Claude, he uses ChatGPT. Same code."  | Both windows                                                                                                               |
+| 0:30 | A, B | Send round 1 of the test together                                       | Both AIs at work in the same file                                                                                          |
+| 1:15 | Both | Wait. Say nothing                                                       | The warning at both, before any pull request. If both change the same lines, one waits: press **Leave it** or **Split it** |
+| 2:00 | B    | "Ask A's AI how it rounds, then fit yours to it."                       | The question, A's one click, the answer                                                                                    |
+| 3:15 | A    | Goes on in the chat; Claude is at its limit (or signed out, and say so) | "ChatGPT goes on", in the same chat, knowing what came before                                                              |
+| 4:15 | A    | Opens Team                                                              | Who works on what                                                                                                          |
+| 4:45 | A    | "Before either of us opened a pull request."                            |                                                                                                                            |
 
 An answer in the practice repository took Claude 5 to 29 seconds (20 answers on one Mac, 2026-12-26). The first message to a
 bigger repository took 35.
@@ -42,6 +42,7 @@ bigger repository took 35.
 
 - One chat goes on with the next AI when one stops, and the next one keeps the work (Claude and Gemini on a Mac,
   2026-12-25; the limit was staged).
+- ChatGPT answers in a chat of the app on a real plan (one Mac, 2026-12-27).
 - An AI asks a teammate's AI, whose person allows it once (same test, one Mac).
 - Signing in with GitHub, connecting Claude without a terminal, sending from a phone, on the hosted server (2026-12-25 and 26).
 
@@ -49,12 +50,12 @@ bigger repository took 35.
 
 - Finished changes of two Claudes compared: 9 of 10 pairs judged right, in eight kinds of round written by us. The miss: the
   same feature, in different files under different names.
+- Claude against ChatGPT, the same way (2026-12-27): 7 of 8 right, with the same miss.
 - Judging from two requests alone, shared words fail: 18 of 20 missed.
 
 **Not proven**
 
 - Two people on two computers. Everything so far ran on one.
-- A warning while both work, on screen, at both people.
-- ChatGPT in a chat on a real plan.
+- A warning while both work, on screen, at both people. It works with stand-ins for the AIs; not yet with real ones.
 - That fewer hours are lost. Nobody has measured that, here or, as far as we found, in public.
 - That Anthropic and OpenAI allow selling this ([provider-compliance.md](provider-compliance.md)).

@@ -8,7 +8,9 @@ import {
   type Chat,
   type Task,
   type WorkClaim,
+  type WorkFile,
   RepoPath,
+  certainClashes,
   newId,
   normalizeClaimPath,
   overlappingPaths,
@@ -16,7 +18,7 @@ import {
   soundsAlike,
 } from '@ycs/protocol';
 import { notifyActor } from '@ycs/messaging';
-import { type Ctx, iso } from '@ycs/storage';
+import { type Ctx, docs, iso } from '@ycs/storage';
 import { activeClaimForTask, activeClaims, saveClaim } from './claims';
 import { getTaskRecord } from './tasks';
 
@@ -37,8 +39,14 @@ export interface Meeting {
   owner: ActorRef | null;
   /** Both change them. None: the two only sound alike. */
   files: string[];
+  /** Those in which git cannot merge the two. */
+  clashes: string[];
   working: boolean;
 }
+
+/** Which lines this chat has changed, as its worker last saw it. */
+export const workIn = (ctx: Ctx, chatId: string) =>
+  docs<WorkFile[]>(ctx.db.all('SELECT doc FROM chat_work WHERE chat_id = ?', chatId))[0] ?? [];
 
 interface Row {
   doc: string;
@@ -72,6 +80,7 @@ export function meetingsOf(ctx: Ctx, c: Chat, whose: 'teammates' | 'own' = 'team
   if (!mine.busy && (!mine.claim || c.updatedAt < since(WEEK_MS))) return [];
   const paths = mine.claim?.paths ?? [];
   const about = [c.title, ...mine.says];
+  let work: WorkFile[] | undefined;
   const chats = ctx.db
     .all<Row>(
       `${ROW} WHERE c.project_id = ? AND c.id != ? AND c.owner_id ${whose === 'own' ? '=' : '!='} ?
@@ -99,6 +108,12 @@ export function meetingsOf(ctx: Ctx, c: Chat, whose: 'teammates' | 'own' = 'team
           personId: x.chat.ownerId,
           owner: getTaskRecord(ctx, x.chat.taskId).assignee ?? null,
           files,
+          // Only of files that still count: one that was not kept clashes with nothing.
+          clashes: files.length
+            ? certainClashes((work ??= workIn(ctx, c.id)), workIn(ctx, x.chat.id)).filter((f) =>
+                files.includes(f),
+              )
+            : [],
           working: x.running,
         },
       ];
@@ -124,7 +139,7 @@ function claimsBeside(ctx: Ctx, c: Chat, mine: WorkClaim | null, since: string):
     if (!personId || personId === c.ownerId || !files.length) return [];
     const { title } = getTaskRecord(ctx, claim.taskId);
     const { taskId, owner } = claim;
-    return [{ chat: null, taskId, title, personId, owner, files, working: true }];
+    return [{ chat: null, taskId, title, personId, owner, files, clashes: [], working: true }];
   });
 }
 

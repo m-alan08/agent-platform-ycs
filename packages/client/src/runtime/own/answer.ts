@@ -40,7 +40,11 @@ const BEFORE =
 /** The person's words, after what the program cannot know. */
 export function promptsOf(run: Run, files: ChatFiles | null, again: boolean) {
   const own = run.own!;
-  const text = again ? 'You were stopped in the middle. Go on from there.' : own.text;
+  const text = !again
+    ? [own.text, own.decided].filter(Boolean).join('\n\n')
+    : own.decided
+      ? `${own.decided}\n\nGo on from where you were.`
+      : 'You were stopped in the middle. Go on from there.';
   const added = files?.list ? `Files of this chat, in ${files.dir}:\n${files.list}` : '';
   const block = (head: string, body: string | undefined) => {
     const name = head === NEWS ? 'news' : head === OTHERS ? 'others' : 'earlier';

@@ -729,4 +729,22 @@ export const MIGRATIONS: string[] = [
     doc TEXT NOT NULL
   );
   `,
+  // (1.20.0) Which lines each chat has changed, and what a person decided when two changed the same.
+  `
+  CREATE TABLE chat_work (
+    chat_id TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+    doc TEXT NOT NULL
+  );
+  CREATE TABLE chat_pauses (
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    other_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    run_id TEXT NOT NULL,
+    files TEXT NOT NULL,
+    -- wanted: its worker has not stopped yet. open: its person is asked. Else what was decided.
+    state TEXT NOT NULL,
+    until TEXT,
+    PRIMARY KEY (chat_id, other_id)
+  );
+  CREATE INDEX chat_pauses_run ON chat_pauses (run_id);
+  `,
 ];

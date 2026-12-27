@@ -8,6 +8,7 @@ import {
   type Agent,
   BesideRequest,
   type BesideResponse,
+  type ReportWorkResponse,
   type AnswerStep,
   type Chat,
   type ChatAi,
@@ -94,6 +95,7 @@ import {
   modelsWithLimits,
 } from './models';
 import { MERGED, type Meeting, meetingsOf, noteWork } from './overlaps';
+import { answerPause, isPaused, pauseOf, pauseOver, reportWork, runEnded } from './pauses';
 import { branchOfVersion } from './pushes';
 import {
   type Question,
@@ -301,6 +303,7 @@ function statusOf(ctx: Ctx, r: Run | undefined): ChatStatus {
     ...(status === 'queued' && !workerReady(ctx, r.agent.id) ? { offline: true } : {}),
     ...computerNote(ctx, { ...r, status }),
     ...(status === 'running' && asksNow(ctx, r.id) ? { asks: true } : {}),
+    ...(r.status === 'queued' && isPaused(ctx, r.id) ? { paused: true } : {}),
     ...(status === 'running' && r.followed ? { elsewhere: true } : {}),
   };
 }
@@ -707,6 +710,8 @@ export function getChat(ctx: Ctx, id: string, at?: string): ChatDetail {
   const session = sessionFor(c, version.runs);
   const next = waitingIn(ctx, c);
   const overlaps = meetingsOf(ctx, c).slice(0, TEAMMATES_MAX);
+  const other = (chatId: string) => chatRecord(ctx, chatId);
+  const pause = pauseOf(ctx, version.runs.at(-1), other, person(ctx));
   return {
     chat: listItem(ctx, c, version.runs.at(-1)),
     entries,
@@ -719,9 +724,11 @@ export function getChat(ctx: Ctx, id: string, at?: string): ChatDetail {
             ownerName: nameOf(ctx, 'human', m.personId),
             files: m.files,
             working: m.working,
+            ...(m.clashes.length ? { clashes: m.clashes } : {}),
           })),
         }
       : {}),
+    ...(pause ? { pause } : {}),
     ...(session ? { session } : {}),
     ...(next ? { next } : {}),
   };
@@ -1489,13 +1496,37 @@ export function workSeen(ctx: Ctx, runId: string, files: string[]): void {
   if (paths.some((f) => !known.has(f))) ctx.db.tx(() => noteWork(ctx, c, paths, person(ctx)));
 }
 
+const ownerOfChat = (ctx: Ctx) => (id: string) => person(ctx)(chatRecord(ctx, id).ownerId);
+
+/** Which lines its worker saw it change. Says whether it is to stop, and ask. */
+export const workReported = (ctx: Ctx, runId: string, input: unknown): ReportWorkResponse =>
+  reportWork(
+    ctx,
+    runId,
+    input,
+    (run) => chatRecord(ctx, run.chatId!),
+    (files) => workSeen(ctx, runId, files),
+  );
+
+/** Its person says what an AI does that stopped because of a teammate's. */
+export function answerOverlap(ctx: Ctx, id: string, input: unknown): ChatDetail {
+  const own = (as: ActorRef) => {
+    const chat = ownChat(ctx, id, as);
+    return { chat, run: latestRun(ctx, chat) };
+  };
+  answerPause(ctx, input, own, ownerOfChat(ctx));
+  return getChat(ctx, id);
+}
+
 /** An answer has ended: what it kept is what counts, not everything it tried. */
 export function workEnded(ctx: Ctx, runId: string): void {
   const run = getRunRecord(ctx, runId);
   if (!run.chatId || run.question || run.status === 'running') return;
   const c = chatRecord(ctx, run.chatId);
+  ctx.db.tx(() => runEnded(ctx, run));
   // What was done in the AI's own app is in its person's folder, where only the parts tell of it.
-  const over = !versionOf(ctx, c).runs.some((r) => r.followed);
+  // While it waits for its person, what it changed waits with it.
+  const over = !isPaused(ctx, run.id) && !versionOf(ctx, c).runs.some((r) => r.followed);
   ctx.db.tx(() => noteWork(ctx, c, changedIn(ctx, c), person(ctx), over));
 }
 
@@ -1508,6 +1539,7 @@ export function tellNow(ctx: Ctx, run: Run): Run {
   const c = chatRecord(ctx, run.chatId);
   if (!c.repository) return run;
   return ctx.db.tx(() => {
+    pauseOver(ctx, run, ownerOfChat(ctx));
     noteWork(ctx, c, changedIn(ctx, c), person(ctx));
     const now = getRunRecord(ctx, run.id);
     const beside = besideOf(ctx, c);

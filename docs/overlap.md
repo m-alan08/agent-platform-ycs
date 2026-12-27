@@ -5,18 +5,22 @@ What can go wrong when two people's AIs work in one repository, what finds it, a
 - **Compare**: `ycs repo clash <branch> <branch>` (`packages/client/src/runtime/clash.ts`). It reads commits, runs
   nothing, and separates what is certain (`Clash`) from what is worth a look (`Look`). Every row marked with it has a
   test in `tests/clash.test.ts`.
-- **Notice**: live warnings to both people and both AIs while they work. A patch for this exists
-  (`overlap-before-pr.patch`) and is not in the repository. Nothing here repeats it.
+- **Notice** (1.20.0): both people and both AIs are told while they work, before either has a pull request.
+  `packages/backend/src/services/overlaps.ts`, tests in `tests/overlap.test.ts`.
+- **Wait** (1.20.0): when git could not merge the two, one of them stops and asks its person (below).
+  `services/pauses.ts`, `packages/client/src/runtime/work.ts`, tests in `tests/overlap-pause.test.ts` and `tests/work.test.ts`.
+
+Notice and Wait are on the branch, not on the server that runs. They need the new server and the new app.
 
 ## The cases
 
 | Case                                                              | Found by                                       | State                         |
 | ----------------------------------------------------------------- | ---------------------------------------------- | ----------------------------- |
-| Both change the same lines                                        | Compare, Notice                                | Compare works                 |
-| Same file, far apart                                              | Compare says "look", Notice                    | Compare works                 |
-| One changes a file that the other one removes                     | Compare                                        | Works                         |
+| Both change the same lines                                        | Wait, Compare                                  | Works                         |
+| Same file, far apart                                              | Notice, Compare says "look"                    | Works                         |
+| One changes a file that the other one removes                     | Wait, Compare                                  | Works                         |
 | One moves a file that the other one changes                       | Compare                                        | Works                         |
-| Both make a new file of the same name                             | Compare                                        | Works                         |
+| Both make a new file of the same name                             | Wait, Compare                                  | Works                         |
 | File names that differ in capitals only (one file on a Mac)       | Compare                                        | Works                         |
 | The same fix twice: it merges, so git says nothing                | Compare                                        | Works                         |
 | The same helper written twice, same name, two files               | Compare                                        | Works                         |
@@ -31,7 +35,7 @@ What can go wrong when two people's AIs work in one repository, what finds it, a
 | **Same goal, other files, other names**                           | Requests compared (below)                      | Open                          |
 | Doing again what somebody finished last week                      | Requests compared with merged work             | Open                          |
 | Someone types by hand, or uses an AI outside Agentycs             | Compare, once it is a branch                   | Only when pushed              |
-| Changes by commands (`sed`, formatters)                           | Compare, when the answer ends                  | Not while it works            |
+| Changes by commands (`sed`, formatters)                           | Notice, Wait: the worker looks every 5 s       | Works                         |
 | A formatter over the whole repository                             | Compare finds each file; one line would do     | Noisy                         |
 | Two AIs of one person                                             | Compare                                        | Works by hand                 |
 | Two repositories that share an address or a data format           | –                                              | Open                          |
@@ -58,6 +62,10 @@ two people were not, and the rounds were written by the same author as the check
 | Nothing to do with each other   | quiet    | quiet                                                                          |
 | Same words, other work          | quiet    | quiet                                                                          |
 
+**Claude against ChatGPT (2026-12-27):** the same rounds on the same Mac, both on real plans: 7 of 8 right, answers in 9 to 49 s.
+The miss is the same one: `src/excel.js` and `src/export.js`, one feature under two names. This compared finished branches; the
+live warning and the wait were not part of it.
+
 **On this repository's own history:** 100 pairs of nearby commits, each put side by side on one base: 1 certain, 5 "look", 94
 quiet, at most 0.12 s each. 60 more pairs could not be put side by side. For the two branches known to conflict
 (`62e7cd6` and `40dabc1`) it names exactly the four files that git refuses.
@@ -74,7 +82,7 @@ The last line is one try, on English pairs mostly, written by an AI too. Pairs f
 
 **So:** do not mend the word list. Our server calls no model, but each person's AI already reads the titles of the other
 chats when it starts. Let that AI judge, with the question used in the measurement, and say so through a tool. The
-first one that started has to be told as well, which is what the patch is for.
+first one that started is told as well since 1.20.0.
 
 ## Telling the AIs sooner
 
@@ -87,17 +95,20 @@ first one that started has to be told as well, which is what the patch is for.
 No AI can be made to call a tool first. What can be made sure of is on our side: the first change of a file is seen by
 the worker, and a tool answer or a pause can come right after it.
 
-## When an AI ignores the warning: to be decided
+## When an AI ignores the warning
 
-Nothing of this is built.
+Decided on 2026-12-27: always warn; wait only on a certain clash, and only the one that changed less there.
 
-| Option                                             | Good                                | Bad                                                                 |
-| -------------------------------------------------- | ----------------------------------- | ------------------------------------------------------------------- |
-| **1. Only warn**                                   | Never in the way                    | Double work goes on                                                 |
-| **2. Pause and ask its person**                    | A person decides, before the damage | Work waits when that person is away                                 |
-| **3. The first one keeps it, the other one stops** | No questions                        | Wrong when the second is further along, or the hit is a false alarm |
-| **4. The two AIs split it**                        | Least lost work                     | They can agree on nonsense; costs both plans                        |
+- **Certain** is what git itself refuses: both started from the same state of a file and changed the same or touching lines, one
+  deleted what the other changed, or both made the same new file. Held against `git merge-tree` in a test with changes at random:
+  no false alarm and no miss in 150 pairs (60 of them in the test).
+- **Not certain**, so only a line on the screen: other lines, a moved file, another state of the file, binary files, similar requests.
+- Every 5 seconds the worker looks at what its AI changed. The one with fewer changed lines in those files stops; at a
+  tie, the one that began later. What it changed is saved, and it goes on from there in the same answer.
+- Its person sees **Go on**, **Leave it** and **Split it**. The AI is told what was chosen. No answer in 10 minutes: it goes on, and
+  the warning stays in both chats.
+- Once for two chats. If the one with less has answered already, nobody stops. One's own two chats never stop each other.
+- An AI that works in its person's own folder, or in its own app, is not stopped: what lies there may be the person's.
+- Leaving and splitting are told to the AI, not enforced. The warning goes away when the lines are no longer changed.
 
-Recommended: warn always; pause only for a certain clash (`Clash`, not `Look`), and only the one that has changed less there.
-One card with three buttons: **Go on**, **Leave it to Bob**, **Split it**. No answer in 10 minutes: it goes on, and the
-warning stays.
+**Tried** with stand-ins for the AIs: server, workers, git and the screen were real. Not yet with a real AI.

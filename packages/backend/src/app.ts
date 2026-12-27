@@ -170,9 +170,11 @@ import {
   sendNext,
   takeNext,
   tellWaiting,
+  answerOverlap,
   tellNow,
   besideNow,
   workEnded,
+  workReported,
   workSeen,
   addMadeFile,
   filesForRun,
@@ -217,6 +219,7 @@ import {
   settleQuestions,
   updateOwnSettings,
 } from './services/questions';
+import { pauseWanted } from './services/pauses';
 import { teamOverview } from './services/team';
 import { reportModels } from './services/models';
 import {
@@ -890,6 +893,11 @@ export function createApp(opts: AppOptions) {
     if (runsOn) optionally('next message', () => sendNext(ctx, params.chatId));
     return getChat(ctx, params.chatId!);
   });
+  route(
+    'POST',
+    '/chats/:chatId/overlap',
+    ({ params, body }) => (runsAllowed(), answerOverlap(ctx, params.chatId!, body)),
+  );
   // --- questions between AIs
   route('GET', '/questions', ({ query }) => listQuestions(ctx, query.as));
   route(
@@ -1111,7 +1119,19 @@ export function createApp(opts: AppOptions) {
   route(
     'POST',
     '/runs/:runId/heartbeat',
-    ({ params, body }) => (runsAllowed(), heartbeatRun(ctx, params.runId!, body)),
+    ({ params, body }) => (
+      runsAllowed(),
+      {
+        ...heartbeatRun(ctx, params.runId!, body),
+        ...(pauseWanted(ctx, params.runId!) ? { pause: true } : {}),
+      }
+    ),
+  );
+  /** (1.20.0) Which lines of which files its AI has changed so far. */
+  route(
+    'POST',
+    '/runs/:runId/work',
+    ({ params, body }) => (runsAllowed(), workReported(ctx, params.runId!, body)),
   );
   route('POST', '/runs/:runId/live', ({ params, body }) => {
     runsAllowed();

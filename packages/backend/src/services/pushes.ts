@@ -8,6 +8,7 @@ import { type Ctx, assertActor, conflict, iso, notFound } from '@ycs/storage';
 import { ownChat } from './chats';
 import { releaseClaimsForTask } from './claims';
 import { MERGED } from './overlaps';
+import { letGo } from './pauses';
 import { getRunRecord } from './runs';
 
 interface PushRow {
@@ -314,6 +315,7 @@ export function savePullRequest(
     if (pr.state === 'merged') {
       const c = ctx.db.get<{ task_id: string }>('SELECT task_id FROM chats WHERE id = ?', chatId);
       if (c) releaseClaimsForTask(ctx, c.task_id, MERGED);
+      letGo(ctx, chatId);
     }
     told(ctx, chatId);
   });

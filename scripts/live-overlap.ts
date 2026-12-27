@@ -4,7 +4,9 @@
  * repository are thrown away at the end. It uses the plans of whoever runs it, so only AIs that this
  * person agreed to (`ycs add`) take part, and only a person starts it:
  *
- *   node_modules/.bin/tsx scripts/live-overlap.ts [claude,codex] [round,round]
+ *   node_modules/.bin/tsx scripts/live-overlap.ts [claude,codex] [round,round] [go_on|leave|split]
+ *
+ * The last one is what the person says when an AI waits because the other one changed the same lines.
  */
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -22,7 +24,7 @@ import {
   runWorker,
   setRepoAllowlistFile,
 } from '../packages/client/src/runtime';
-import { newId } from '../packages/protocol/src/index';
+import { OverlapChoice, newId } from '../packages/protocol/src/index';
 import { addMember, createWorkspace, issueCredential } from '../packages/storage/src/index';
 import { ROUNDS, make } from './practice-repo.mjs';
 
@@ -37,7 +39,8 @@ for (const ai of [first!, second!])
     console.log(`without ${ai}: ycs add ${ai}`);
     process.exit(1);
   }
-const only = process.argv[3]?.split(',');
+const only = process.argv[3]?.split(',').filter(Boolean);
+const choice = OverlapChoice.parse(process.argv[4] ?? 'leave');
 
 const work = mkdtempSync(join(tmpdir(), 'ycs-overlap-'));
 const s = await startServer(join(work, 'team.sqlite'), undefined, {
@@ -114,8 +117,18 @@ const ask = async (n: number, text: string) => {
   const { chat } = await x.api.startChat({
     ...{ as: x.as, project: 'shop', repository: 'corner-shop', agentId: ai, text },
   });
+  let warned = false;
   for (const end = Date.now() + 240_000; Date.now() < end;) {
     const d = await x.api.getChat(chat.id);
+    const after = () => `${((Date.now() - from) / 1000).toFixed(0)} s`;
+    const seen = d.overlaps?.find((o) => o.files.length);
+    if (seen && !warned)
+      console.log(`  ${x.handle} warned after ${after()}: ${seen.files.join(' ')}`);
+    warned ||= !!seen;
+    if (d.pause) {
+      console.log(`  ${x.handle} waits after ${after()}: ${d.pause.files.join(' ')}; ${choice}`);
+      await x.api.answerOverlap(chat.id, { as: x.as, choice });
+    }
     const { state, reason } = d.chat.status;
     if (['failed', 'unavailable', 'limited'].includes(state))
       throw new Error(`${x.handle}: ${state} ${reason ?? ''}`);

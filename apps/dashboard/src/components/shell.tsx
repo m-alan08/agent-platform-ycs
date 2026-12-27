@@ -168,7 +168,11 @@ function ChatLinks({ chats, team }: { chats: ChatListItem[]; team?: boolean }) {
                 {c.title}
               </span>
               {unread && <Dot tone="info" label="New" />}
-              {isBusy(c.status) && <Dot tone="faint" pulse label="Working" />}
+              {c.status.paused ? (
+                <Dot tone="warn" label="Waits for an answer" />
+              ) : (
+                isBusy(c.status) && <Dot tone="faint" pulse label="Working" />
+              )}
               {team && (
                 <span className="max-w-20 shrink-0 truncate text-xs font-normal text-muted">
                   {c.ownerName}

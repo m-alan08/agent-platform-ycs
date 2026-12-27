@@ -15,7 +15,10 @@ import type {
   ChatThinking,
   BesideRequest,
   BesideResponse,
+  AnswerOverlapRequest,
   ReportLiveRequest,
+  ReportWorkRequest,
+  ReportWorkResponse,
   ReportModelsRequest,
   AgentSetup,
   AnswerAskRequest,
@@ -411,6 +414,9 @@ export class YcsClient {
     this.request<ChatThinking>('GET', `/chats/${enc(chatId)}/thinking/${enc(runId)}`);
   reportLive = (runId: string, body: ReportLiveRequest) =>
     this.request<{ ok: true; cancelRequested?: true }>('POST', `/runs/${enc(runId)}/live`, body);
+  /** (1.20.0) Which lines its AI has changed so far. */
+  reportWork = (runId: string, body: ReportWorkRequest) =>
+    this.request<ReportWorkResponse>('POST', `/runs/${enc(runId)}/work`, body);
   /** (1.19.0) The parts of an answer, for its worker. */
   reportParts = (runId: string, body: ReportPartsRequest, signal?: AbortSignal) =>
     this.request<ReportPartsResponse>('POST', `/runs/${enc(runId)}/parts`, body, {}, signal);
@@ -492,6 +498,9 @@ export class YcsClient {
     this.request<{ ok: true }>('POST', `/chats/${encodeURIComponent(chatId)}/seen`, body);
   stopChat = (chatId: string, body: StopChatRequest) =>
     this.request<ChatDetail>('POST', `/chats/${enc(chatId)}/stop`, body);
+  /** (1.20.0) What an AI does that waits because a teammate's changed the same lines. */
+  answerOverlap = (chatId: string, body: AnswerOverlapRequest) =>
+    this.request<ChatDetail>('POST', `/chats/${enc(chatId)}/overlap`, body);
   /** What teammates' AIs ask this person's ("human:<id>") and nobody has decided yet. */
   questions = (as: string) => this.request<AgentQuestion[]>('GET', `/questions${qs({ as })}`);
   allowQuestion = (questionId: string, body: AllowQuestionRequest) =>

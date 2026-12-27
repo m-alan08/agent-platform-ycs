@@ -26,6 +26,7 @@ import { ModelMenu } from '@/components/model-menu';
 import { WithPreview } from '@/components/preview';
 import { ModeChoice } from '@/components/mode-choice';
 import { Parts } from '@/components/parts';
+import { OverlapAsk } from '@/components/overlap-ask';
 import { OnItsWay } from '@/components/on-its-way';
 import { Prose } from '@/components/prose';
 import { QuestionEntry, ReplyEntry } from '@/components/questions';
@@ -234,6 +235,7 @@ function ChatView({ id }: { id: string }) {
   // `branch` is about all changes up to here, so it stands at the last of them.
   const branch = (detail as ChatDetail).branch;
   const next = own ? (detail as ChatDetail).next : undefined;
+  const pause = (detail as ChatDetail).pause;
   const lastChange = entries.findLastIndex((e) => 'changes' in e && !!e.changes);
   const newest = entries.findLast((e) => e.type === 'message')?.id;
 
@@ -328,28 +330,41 @@ function ChatView({ id }: { id: string }) {
           </p>
         )}
         {!erasesAt &&
-          (detail as ChatDetail).overlaps?.map((o) => (
-            <p
-              key={o.chatId ?? o.title}
-              role="status"
-              className="text-[13px] break-words text-warn"
-            >
-              {meets(o)}:{' '}
-              {o.chatId ? (
-                <Link href={`/chats/${o.chatId}`} className="underline">
-                  {o.title}
-                </Link>
-              ) : (
-                o.title
-              )}
-            </p>
-          ))}
+          (detail as ChatDetail).overlaps
+            // What is asked below says it already.
+            ?.filter((o) => !pause || o.chatId !== pause.chatId)
+            .map((o) => (
+              <p
+                key={o.chatId ?? o.title}
+                role="status"
+                className="text-[13px] break-words text-warn"
+              >
+                {meets(o)}:{' '}
+                {o.chatId ? (
+                  <Link href={`/chats/${o.chatId}`} className="underline">
+                    {o.title}
+                  </Link>
+                ) : (
+                  o.title
+                )}
+              </p>
+            ))}
+        {pause && (
+          <OverlapAsk
+            pause={pause}
+            owner={chat.ownerName}
+            onChoose={
+              own ? (choice) => api.answerOverlap(id, { as, choice }).then(res.reload) : undefined
+            }
+          />
+        )}
         <State
           detail={detail!}
           own={own}
           onRetry={() => api.wakeComputer().then(res.reload)}
           hidden={
             !!erasesAt ||
+            !!pause ||
             (!!now && !chat.status.asks) ||
             (!!live && !!(live.text || live.thinking || live.steps?.length))
           }

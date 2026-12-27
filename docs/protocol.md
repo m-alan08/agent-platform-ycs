@@ -147,7 +147,7 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
-### 1.20.0 (additive: two chats that change the same are told while they work)
+### 1.20.0 (additive: two chats that change the same are told while they work, and one waits if it must)
 
 - The server keeps a work claim for every chat with a repository (`WorkClaim.chatId`, `repository`), from the files that its AI
   is seen to change while it answers, and from what an ended answer kept. It ends when nothing was kept, when the pull request is
@@ -159,6 +159,14 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - An answer is told what others do when it begins, not when it was asked for. `OwnTurn.overlaps`: the same for an AI's own program.
 - `POST /runs/:id/beside { as, leaseToken, files? }`, for the worker that holds the run: what others do now. `files` is what this
   one is about to change, and counts from then on. The tools `nearby_chats` and (new) `plan_files` use it.
+- `POST /runs/:id/work { as, leaseToken, files }`, for the worker that holds the run: which lines its AI has changed since the
+  chat left the main branch (`WorkFile`: positions and a short hash, no text), whenever that changes. `certainClashes` says in which
+  files git could not merge two of them; `ChatOverlap.clashes` has those.
+- Then the one with fewer changed lines there waits, once for two chats: `pause: true` in the answer to `/work` or to a
+  heartbeat means save, and complete with the new error kind `overlap`. The run is `queued` for ten minutes and goes on by itself.
+  Workers from before 1.20.0 do not report, so nothing stops them.
+- `ChatDetail.pause` (`ChatPause`), `ChatStatus.paused`. `POST /chats/:id/overlap { as, choice }`, only by the chat's owner:
+  `go_on`, `leave` or `split`. `OwnTurn.decided` tells an AI's own program what was chosen.
 
 ### 1.19.0 (additive: an answer as the AI's own program gives it)
 

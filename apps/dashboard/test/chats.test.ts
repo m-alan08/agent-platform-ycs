@@ -83,6 +83,9 @@ it('says whose work meets this chat, in one line', () => {
   expect(meets({ ...o, working: false, files: ['a.ts', 'b.ts', 'c.ts', 'd.ts'] })).toBe(
     'Maya’s AI changed a.ts and 3 more too',
   );
+  expect(meets({ ...o, files: ['a.ts', 'b.ts'], clashes: ['b.ts'] })).toBe(
+    'Maya’s AI changed the same lines of b.ts',
+  );
   expect(meets({ ...o, files: [] })).toBe('Maya may be working on the same thing');
 });
 

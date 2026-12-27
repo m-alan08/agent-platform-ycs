@@ -56,6 +56,8 @@ export const RunErrorKind = z.enum([
   'error',
   /** The worker refused: e.g. the repository is not on its owner's local allowlist (1.6.0). Not retried. */
   'forbidden',
+  /** (1.20.0) A teammate's AI changed the same lines: its person is asked. It goes on by itself later. */
+  'overlap',
 ]);
 export type RunErrorKind = z.infer<typeof RunErrorKind>;
 
@@ -572,6 +574,8 @@ export const RunHeartbeatResponse = z.object({
   cancelRequested: z.boolean(),
   /** (1.13.0) Save the changes so far and end the run with `usage_limit`. */
   limitReached: z.boolean().optional(),
+  /** (1.20.0) Save the changes so far and end the run with `overlap`. */
+  pause: z.boolean().optional(),
   expiresAt: Timestamp,
 });
 export type RunHeartbeatResponse = z.infer<typeof RunHeartbeatResponse>;

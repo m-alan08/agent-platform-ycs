@@ -22,6 +22,7 @@ import {
 import { computerNote } from '../computers/known';
 import { nameOf } from './chats';
 import { currentStep } from './live';
+import { isPaused } from './pauses';
 import { type Question, questionsWhere, stateNow } from './question-store';
 import { workerReady } from './runs';
 
@@ -69,6 +70,8 @@ function stateOf(ctx: Ctx, r: Run, lease: string | null): Pick<TeamWork, 'state'
     const { until } = r.pause;
     if (!until || until > now) return { state: 'limited', ...(until ? { until } : {}) };
   }
+  // Its AI and a teammate's changed the same lines.
+  if (r.status === 'queued' && isPaused(ctx, r.id)) return { state: 'waiting' };
   if (r.status === 'queued' && r.lastError?.kind === 'rate_limit' && r.runAt > now)
     return { state: 'limited', until: r.runAt };
   // It waits to be taken: also one whose computer went to sleep in the middle of it, and one whose

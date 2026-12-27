@@ -27,6 +27,7 @@ export * from './worker';
 export * from './warm';
 export * from './consent';
 export * from './clash';
+export * from './work';
 export * from './repo';
 export * from './usage';
 export * from './models';

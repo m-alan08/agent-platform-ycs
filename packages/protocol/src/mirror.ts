@@ -305,6 +305,8 @@ export const OwnTurn = z.object({
   beside: z.string().max(20_000).optional(),
   /** (1.20.0) Which of them change the same files as this chat, or seem to do the same. */
   overlaps: z.string().max(5_000).optional(),
+  /** (1.20.0) What was decided when this answer waited for its person. */
+  decided: z.string().max(5_000).optional(),
 });
 export type OwnTurn = z.infer<typeof OwnTurn>;
 

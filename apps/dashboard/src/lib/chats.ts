@@ -45,6 +45,7 @@ export function stateLine(s: ChatStatus): string | null {
   if (s.computer === 'signed_out') return `Sign in to ${name} again`;
   switch (s.state) {
     case 'queued':
+      if (s.paused) return `${name} waits`;
       if (s.computer === 'starting') return 'Starting';
       if (s.computer === 'failed') return 'Your computer did not start';
       if (s.offline) return `Turn on your computer to go on with ${name}`;
@@ -81,11 +82,14 @@ export function newTeammates(entries: ChatEntry[], index: number) {
 }
 
 /** Whose work meets this chat's, before the name of theirs. */
-export function meets({ ownerName, files, working }: ChatOverlap): string {
+export function meets({ ownerName, files, clashes, working }: ChatOverlap): string {
+  if (clashes?.length) return `${ownerName}’s AI changed the same lines of ${someOf(clashes)}`;
   if (!files.length) return `${ownerName} may be working on the same thing`;
-  const some = files.length > 2 ? `${files[0]} and ${files.length - 1} more` : files.join(' and ');
-  return `${ownerName}’s AI ${working ? 'is changing' : 'changed'} ${some} too`;
+  return `${ownerName}’s AI ${working ? 'is changing' : 'changed'} ${someOf(files)} too`;
 }
+
+export const someOf = (files: string[]) =>
+  files.length > 2 ? `${files[0]} and ${files.length - 1} more` : files.join(' and ');
 
 const isOwn = (q: AgentQuestion) => q.fromOwner.id === q.toOwner?.id;
 

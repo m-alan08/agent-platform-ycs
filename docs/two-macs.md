@@ -1,11 +1,11 @@
 # Test: two people, two Macs, one repository
 
-About 45 minutes. It shows whether two people notice double work before a pull request. Until the live warnings are in,
-expect most "warning" cells to stay empty: that is a result too.
+About 45 minutes. It shows whether two people notice double work before a pull request. The live warnings need the new
+server and app (1.20.0); before that, expect most "warning" cells to stay empty.
 
 ## Before
 
-Only you two can do these:
+`corner-shop` was made on 2026-12-27 (steps 1 and 3), under Adam's account. Left: write access for Alan, and steps 2, 4 and 5.
 
 1. Make a **new private** repository on GitHub, called `corner-shop`. Both need write access.
 2. Install the Agentycs GitHub App on it.

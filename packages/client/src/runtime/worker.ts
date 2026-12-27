@@ -59,6 +59,7 @@ import {
   runTestsOnCommit,
   whatItBrings,
 } from './repo';
+import { watchWork, workOf } from './work';
 import { cloneName, cloneRepository, fetchBase, hasCommit, pushChat } from './push';
 
 export type WorkerPhase =
@@ -77,6 +78,8 @@ export interface WorkerOptions {
   cloneRoot?: string;
   /** Test commands run under the OS sandbox where available (default true). */
   sandboxTests?: boolean;
+  /** How often to look what an AI has changed so far. Only tests change it. */
+  lookMs?: number;
   testTimeoutMs?: number;
   leaseSeconds?: number;
   /** Stop after this many runs (default: run until aborted). */
@@ -571,6 +574,8 @@ async function processRun(
   const ac = new AbortController();
   /** The agent reached its limit: only the provider is stopped, and what it changed is saved. */
   const limit = new AbortController();
+  /** (1.20.0) The same, because its person is asked first. */
+  const pause = new AbortController();
   let lost = false;
   let revoked = false;
   let cancelRequested = !!run.cancelRequested;
@@ -592,6 +597,7 @@ async function processRun(
         ac.abort();
       }
       if (r.limitReached) limit.abort();
+      if (r.pause) pause.abort();
     } catch (e) {
       if (isLeaseLost(e) || isAuthorityRevoked(e)) {
         lost = true;
@@ -734,7 +740,7 @@ async function processRun(
       }),
     );
   const guarded = async <T>(answer: (signal: AbortSignal) => Promise<T>): Promise<T> => {
-    const signal = AbortSignal.any([ac.signal, limit.signal]);
+    const signal = AbortSignal.any([ac.signal, limit.signal, pause.signal]);
     try {
       return await answer(signal);
     } catch (e) {
@@ -748,6 +754,8 @@ async function processRun(
       }
       if (limit.signal.aborted && !ac.signal.aborted)
         throw new ExecutorError('usage_limit', 'stopped at its limit');
+      if (pause.signal.aborted && !ac.signal.aborted)
+        throw new ExecutorError('overlap', 'a teammate’s AI changed the same lines');
       throw e;
     }
   };
@@ -852,6 +860,8 @@ async function processRun(
   };
   /** Set while a chat's answer may leave unfinished changes in a worktree. */
   let saveDraft: (() => Promise<void>) | undefined;
+  /** Looks which lines it changes, while it changes them. */
+  let watch: ReturnType<typeof watchWork> | undefined;
 
   // Repository runs record the instruction isolation their provider session started under, and
   // resume a session only when it matches: a session that may have seen repository instructions
@@ -1034,17 +1044,38 @@ async function processRun(
           if (draft.commit && draft.commit !== draft.baseCommit) checkpoint.workspace = draft;
           else if (draft.changedFiles.length) notKept.push('The unfinished changes.');
         };
-      const res = run.own
-        ? await answerOwn(wt.dir, files, { stays: !!wt.stays, trusted })
-        : await execute({
-            ...rights,
-            ...(warm ? { warm } : {}),
-            prompt: promptOf(run),
-            ...(resumable ? { sessionId: checkpoint.providerSessionId } : {}),
-            workdir: wt.dir,
-            readOnly: mode === 'review',
-            review: mode === 'review',
-          });
+      if (run.chatId && mode === 'implement')
+        watch = watchWork({
+          look: () => workOf(wt.dir, entry.baseBranch),
+          say: async (changed) => {
+            try {
+              const said = await o.client.reportWork(run.id, {
+                ...{ as, leaseToken: token },
+                files: changed,
+              });
+              if (said.pause) pause.abort();
+              return true;
+            } catch (e) {
+              // A server from before 1.20.0 has no such address. Anything else may pass.
+              if (e instanceof YcsApiError && e.status === 404) return false;
+              throw e;
+            }
+          },
+          everyMs: o.lookMs ?? 5_000,
+        });
+      const res = await (
+        run.own
+          ? answerOwn(wt.dir, files, { stays: !!wt.stays, trusted })
+          : execute({
+              ...rights,
+              ...(warm ? { warm } : {}),
+              prompt: promptOf(run),
+              ...(resumable ? { sessionId: checkpoint.providerSessionId } : {}),
+              workdir: wt.dir,
+              readOnly: mode === 'review',
+              review: mode === 'review',
+            })
+      ).finally(() => watch?.end());
       output = withFileIds(res.output, files);
       provider = res.provider;
       if (mode === 'review' && !output.review)

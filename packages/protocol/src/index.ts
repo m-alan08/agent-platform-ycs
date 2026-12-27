@@ -18,5 +18,6 @@ export * from './followed';
 export * from './files';
 export * from './person';
 export * from './questions';
+export * from './clash';
 export * from './chats';
 export * from './computers';

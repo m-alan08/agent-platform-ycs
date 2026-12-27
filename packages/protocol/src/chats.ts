@@ -16,6 +16,7 @@ import {
   Title,
   idOf,
 } from './common';
+import { ChatPause } from './clash';
 import { AgentProvider, ConnectedApp, ConnectionState } from './entities';
 import { ChatFile, FileId, MAX_CHAT_TEXT, MAX_FILES_PER_MESSAGE } from './files';
 import { Remembered } from './person';
@@ -94,6 +95,8 @@ export const ChatStatus = z.object({
   computer: z.enum(['starting', 'failed', 'signed_out']).optional(),
   /** (1.19.0) The AI has asked its person something and waits. */
   asks: z.boolean().optional(),
+  /** (1.20.0) It waits for its person because a teammate's AI changed the same lines. */
+  paused: z.boolean().optional(),
   /** (1.19.0) It answers in its own app, where it was asked. Only there can it be stopped. */
   elsewhere: z.boolean().optional(),
 });
@@ -123,6 +126,8 @@ export const ChatOverlap = z.object({
   files: z.array(z.string()),
   /** It is at work on it now. */
   working: z.boolean(),
+  /** Those of `files` in which git cannot merge the two. */
+  clashes: z.array(z.string()).optional(),
 });
 export type ChatOverlap = z.infer<typeof ChatOverlap>;
 
@@ -264,6 +269,8 @@ export const ChatDetail = z.object({
   branch: ChatBranch.optional(),
   /** (1.20.0) Teammates who change the same files, or seem to do the same. */
   overlaps: z.array(ChatOverlap).optional(),
+  /** (1.20.0) Its AI waits: `POST /chats/:id/overlap`. */
+  pause: ChatPause.optional(),
   /** (1.19.0) Only for its owner: the newest answer's session in the AI's own app. */
   session: z.object({ app: FollowedApp, id: z.string() }).optional(),
   /** (1.19.0) Only for its owner. `DELETE /chats/:id/next` takes it back. */

@@ -30,6 +30,7 @@ import { forgetFollowed } from './followed';
 import { isFounder, keepForFounder } from './files';
 import { dropLive } from './live';
 import { forgetMeetings } from './overlaps';
+import { eraseWorkOf } from './pauses';
 import { endQuestionsOf, forgetQuestionsOf } from './questions';
 import { listedParts } from './parts';
 import { withoutChat } from './teammate-lines';
@@ -98,6 +99,7 @@ export function deleteChat(ctx: Ctx, id: string, as: ActorRef): { ok: true } {
 /** Every row about this chat and its runs, and what other records say about it. */
 function eraseWork(ctx: Ctx, c: Chat, runs: Run[]): void {
   const { db } = ctx;
+  eraseWorkOf(ctx, c.id);
   for (const r of runs) {
     dropLive(ctx, r.id);
     // What its person answered, too.

@@ -31,6 +31,7 @@
     "test:e2e:computer": "tsx tests/e2e/computer.e2e.ts",
     "test:e2e:mirror": "tsx tests/e2e/mirror.e2e.ts",
     "test:e2e:objective": "tsx tests/e2e/objective.e2e.ts",
+    "test:e2e:overlap": "tsx tests/e2e/overlap.e2e.ts",
     "test:e2e:team": "tsx tests/e2e/team.e2e.ts",
     "test:e2e:behaviour": "tsx tests/e2e/dashboard-behaviour.e2e.ts",
     "test:e2e:app": "tsx tests/e2e/app.e2e.ts",
