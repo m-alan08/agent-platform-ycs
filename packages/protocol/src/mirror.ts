@@ -7,6 +7,7 @@
 import { z } from 'zod';
 import { ActorRef, AgentId, RepoPath, Timestamp, idOf } from './common';
 import type { AnswerStep } from './models';
+import { ChatRef, MAX_REFS } from './refs';
 import { redactSecrets } from './secrets';
 
 /** The end of an output is kept, the beginning of everything else. */
@@ -73,7 +74,13 @@ export const PartFile = z.object({
 export type PartFile = z.infer<typeof PartFile>;
 
 export const ChatPart = z.discriminatedUnion('kind', [
-  z.object({ ...Base, kind: z.literal('text'), text: Text }),
+  z.object({
+    ...Base,
+    kind: z.literal('text'),
+    text: Text,
+    /** (1.21.0) What its `ycs-ref:` links are. */
+    refs: z.array(ChatRef).max(MAX_REFS).optional(),
+  }),
   z.object({
     ...Base,
     kind: z.literal('thinking'),

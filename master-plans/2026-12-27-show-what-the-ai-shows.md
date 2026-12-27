@@ -1,5 +1,3 @@
-> **DRAFT: not confirmed. Do not implement.**
-
 # Master Plan: show what the AI's own app shows
 
 Tier L. Goes on from [2026-12-25-mirror-every-ai.md](2026-12-25-mirror-every-ai.md); its decisions stay ("Same content, our look").
@@ -163,9 +161,9 @@ AI's program ─ text ─▶ reader (protocol/refs.ts) ─▶ refs of the part �
                           └─ else ─▶ ref "ask" ─ click ─▶ POST …/show ─▶ next claim ─▶ worker ─▶ upload
 ```
 
-- **Protocol 1.21.0, additive.** A `text` part gets `refs: [{ at, length, kind: file|git|comment|followup|other, name, line?,
-state: coming|here|ask|gone|refused, why?, fileId? }]`. No path of the computer is in it (E40): the worker keeps
-  `ref → path` in its own state, erased with the chat. `POST /chats/:id/refs/:part/:n/show`, owner only. The answer to a claim can
+- **Protocol 1.21.0, additive.** A `text` part gets `refs: [{ id, kind: file|git|comment|followup|other, name, line?,
+state: coming|here|ask|gone|changed|refused, why?, file? }]`, and its text a link `[name](ycs-ref:id)` in that place. No path of the computer is in it (E40): the worker keeps
+  `ref → path` in its own state, erased with the chat. `POST /chats/:id/refs/show`, owner only. The answer to a claim can
   carry `file: { runId, part, n }`, as it carries `push` today (`worker.ts:413`).
 - **Order.** The text comes at once with `coming`. Files go up beside it and never hold the answer (N2).
 - **Screen.** `prose.tsx` draws refs in place; `components/file-preview.tsx` the small form; `preview.tsx` the large one;
@@ -202,7 +200,7 @@ Phases 2 and 4 can go side by side after the protocol of phase 2 is there.
 - `/tmp` and `/private/tmp` are the same place on a Mac: compare real paths only.
 - The time of a file can be set by anyone, so it is never the only check.
 - The worker cuts what is still growing at the last space (`own/book.ts`, `settled`): refs are read from the whole text, not the cut one.
-- Positions are in UTF-16 units of the cleaned text. A path that is replaced moves them, so refs are taken after cleaning.
+- An AI could write `ycs-ref:` itself: such a link only finds what its own part has.
 - Next.js: the worker file of PDF.js is served from our origin; `import.meta.url` alone breaks in some builds [S7].
 - A fetch from GitHub beside an answer must not move the base of a chat that is going on.
 
