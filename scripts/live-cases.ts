@@ -49,6 +49,7 @@ interface Case {
   /** The words, as they are to stand there. */
   text?: RegExp;
   /** What else has to hold. */
+  place?: boolean;
   also?: (parts: ChatPart[], refs: ChatRef[]) => boolean;
 }
 const made = (kind: string, what: string): Case => ({
@@ -91,6 +92,8 @@ const CASES: Record<string, Case> = {
       `Create a one-page PDF about tea at ${elsewhere}/my tea (final).pdf and tell me where it is.`,
     ],
     here: /my tea \(final\)\.pdf$/,
+    // It is asked for the place, so its app shows that, too.
+    place: true,
   },
   several: {
     say: ['Create a.txt, b.csv and c.md with one line of text each, and give me all three.'],
@@ -320,10 +323,20 @@ const { agent } = await client.register({
 const me = { kind: 'human' as const, id: agent.developerId };
 const stop = new AbortController();
 const lines: string[] = [];
+/** When the AI of each run began, and what we did after each answer, in ms. */
+const begins = new Map<string, number>();
+const ours: number[] = [];
+const before: number[] = [];
 const worker = runWorker({
   ...{ client, agentId: agent.id, workerId: ai, executor: KINDS[ai].make(), signal: stop.signal },
   ...{ workRoot: join(work, 'runs'), worktreeRoot: join(work, 'trees') },
-  log: (l) => lines.push(l),
+  log: (l) => {
+    lines.push(l);
+    const [, run, what, ms] = /^(\S+): its AI (begins|was done) \(ms: (.*)\)$/.exec(l) ?? [];
+    if (what === 'begins') begins.set(run!, Date.now());
+    if (what === 'was done')
+      ours.push([...ms!.matchAll(/\d+/g)].reduce((n, x) => n + Number(x[0]), 0));
+  },
   own: { agreed: (r) => r === 'setup', ask: () => Promise.resolve(false) },
 });
 const rest = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -364,6 +377,10 @@ async function one(name: string): Promise<void> {
         await rest(100);
         const { runs } = await client.chatParts(id);
         const [runId, run] = Object.entries(runs)[n] ?? [];
+        if (runId && begins.has(runId) && !first) {
+          before.push(begins.get(runId)! - t);
+          begins.delete(runId);
+        }
         parts = run?.parts ?? [];
         if (parts.length && !first) first = Date.now() - t;
         for (const p of parts) {
@@ -398,7 +415,8 @@ async function one(name: string): Promise<void> {
       refs = await refsNow();
     }
     const shown = parts.flatMap((p) => (p.kind === 'text' ? [p.text] : [])).join('\n');
-    for (const r of RAW) if (r.test(shown) || r.test(answer)) bad.push(`raw ${r.source}`);
+    for (const r of c.place ? RAW.slice(0, 3) : RAW)
+      if (r.test(shown) || r.test(answer)) bad.push(`raw ${r.source}`);
     if (/ycs-ref/.test(answer)) bad.push('our mark is in the plain answer');
     for (const m of shown.matchAll(/ycs-ref:(\d+)/g))
       if (!refs.some((r) => r.id === m[1])) bad.push(`nothing for ${m[0]}`);
@@ -437,6 +455,10 @@ try {
       .filter((l) => l.includes('(ms:'))
       .slice(-12)
       .join('\n'),
+  );
+  const mid = (a: number[]) => a.sort((x, y) => x - y)[Math.floor(a.length / 2)] ?? 0;
+  console.log(
+    `Of ours, in ms: before the AI begins ${mid(before)} (at most ${Math.max(0, ...before)}), after it ${mid(ours)} (at most ${Math.max(0, ...ours)})`,
   );
   console.log(failed ? `\n${failed} failed` : '\nAll as it should be.');
   stop.abort();
