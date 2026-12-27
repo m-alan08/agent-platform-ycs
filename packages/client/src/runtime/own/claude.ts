@@ -21,7 +21,8 @@ import { ExecutorError, classifyProviderError, isUnknownModel } from '../executo
 import { isModelLimitText, isModelWindow, usageFromClaudeEvent } from '../usage';
 import { LineProgram, type Send, WarmPrograms } from '../warm';
 import type { PartBook } from './book';
-import { OWN_TIMEOUT_MS, type OwnInput, type OwnProgram, STOP_MS } from './program';
+import { commandTitle } from './command';
+import { OWN_TIMEOUT_MS, type OwnInput, type OwnProgram, STOP_MS, hookStopped } from './program';
 
 type Json = Record<string, unknown>;
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
@@ -49,7 +50,11 @@ export function describeTool(name: string, i: Json): { act: Act; title: string; 
   };
   switch (name) {
     case 'Bash':
-      return { act: 'code', title: str(i.description) || str(i.command), input: str(i.command) };
+      return {
+        act: 'code',
+        title: str(i.description) || commandTitle(str(i.command)),
+        input: str(i.command),
+      };
     case 'Read':
       return { act: 'read', title: str(i.file_path) };
     case 'Grep':
@@ -113,6 +118,33 @@ export function resultText(content: unknown): string {
     .join('\n');
 }
 
+const textOf = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v, null, 2));
+
+/** What it says in place of what a tool would have given back. */
+const HOOK_REFUSED = /^PreToolUse:\S+ hook (?:error|blocked)/;
+
+/** Why a hook ended the message, if this says so. */
+function stoppedByHook(m: Json): string | null {
+  const said =
+    /^(?:UserPromptSubmit operation blocked by hook:\n|Operation stopped by hook:? ?)(.*)/;
+  const why = said.exec(str(m.content))?.[1];
+  if (why === undefined) return null;
+  const outcome = obj(m.prompt_submit_outcome ?? obj(m.promptSubmitEnding).ending);
+  // An older one only says it behind the command of the hook.
+  return str(outcome.reason) || why.replace(/^\[.*\]: /, '');
+}
+
+/** What a hook answered, when it wants the answer to end. */
+function endsAnswer(stdout: string): string | null {
+  if (!/"continue"\s*:\s*false/.test(stdout)) return null;
+  try {
+    const a = obj(JSON.parse(stdout));
+    return a.continue === false ? str(a.stopReason) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** System events that say nothing a person would miss, or that another event says too. */
 const QUIET = new Set([
   'thinking_tokens',
@@ -168,7 +200,7 @@ export class ClaudeReader {
       kind: 'notice',
       level,
       text: text.slice(0, 4000),
-      ...(data === undefined ? {} : { data: JSON.stringify(data, null, 2).slice(0, 20_000) }),
+      ...(data === undefined ? {} : { data: textOf(data).slice(0, 20_000) }),
     });
   }
 
@@ -326,9 +358,11 @@ export class ClaudeReader {
       if (p.act === 'helper' && (more.isAsync === true || more.status === 'async_launched'))
         continue;
       const files = filesOf(more);
+      const output = resultText(b.content);
+      const refused = this.denied.has(id) || (!!b.is_error && HOOK_REFUSED.test(output));
       this.book.update(id, 'tool', {
-        state: this.denied.has(id) ? 'denied' : b.is_error ? 'failed' : 'done',
-        output: files ? '' : resultText(b.content),
+        state: refused ? 'denied' : b.is_error ? 'failed' : 'done',
+        output: files ? '' : output,
         ...(files ? { files } : {}),
       });
     }
@@ -354,10 +388,16 @@ export class ClaudeReader {
       );
     else if (sub === 'local_command_output' || sub === 'informational') {
       const text = str(m.content);
-      if (text) this.notice(text, 'info');
+      const why = stoppedByHook(m);
+      if (why !== null) this.notice(hookStopped('message', why), 'info');
+      else if (text) this.notice(text, 'info');
     } else if (sub === 'hook_response') {
       const text = [m.stdout, m.stderr].map(str).filter(Boolean).join('\n');
-      if (text) this.notice(`Hook ${str(m.hook_name)}`, 'detail', undefined, text);
+      const event = str(m.hook_event);
+      // Of a message, another line says it. When it has ended anyway, nothing was stopped.
+      const why = /^UserPromptSubmit$|Stop$/.test(event) ? null : endsAnswer(str(m.stdout));
+      if (why !== null) this.notice(hookStopped('answer', why), 'info');
+      else if (text) this.notice(`Hook ${str(m.hook_name)}`, 'detail', undefined, text);
     } else if (sub && sub !== 'init' && !QUIET.has(sub)) this.notice(sub, 'detail', undefined, m);
   }
 
@@ -662,7 +702,9 @@ export class OwnClaude implements OwnProgram {
       '--replay-user-messages',
       '--permission-prompt-tool',
       'stdio',
-      ...(this.plain ? [] : ['--forward-subagent-text', '--thinking-display', 'summarized']),
+      ...(this.plain
+        ? []
+        : ['--forward-subagent-text', '--include-hook-events', '--thinking-display', 'summarized']),
       '--mcp-config',
       connect,
       '--allowedTools',

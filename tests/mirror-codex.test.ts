@@ -4,6 +4,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import {
+  appendFileSync,
   chmodSync,
   existsSync,
   mkdirSync,
@@ -27,6 +28,7 @@ import {
   allowRepository,
   askOfCodex,
   bare,
+  commandTitle,
   configOf,
   inputOf,
   runWorker,
@@ -248,6 +250,58 @@ describe('what Codex reports', () => {
       { level: 'info', text: 'The connector mail did not start' },
     ]);
   });
+
+  const hook = (eventName: string, status: string, text?: string, call = '') => ({
+    threadId: 'T',
+    run: {
+      ...{ id: `x:0:/h/hooks.json${call && `:${call}`}`, eventName, status },
+      entries: text ? [{ kind: 'feedback', text }] : [],
+    },
+  });
+  const wrote = (call_id: string, cmd: string) => ({
+    threadId: 'T',
+    item: { type: 'function_call', call_id, arguments: JSON.stringify({ cmd }) },
+  });
+  const said = (book: PartBook) =>
+    [...(book as unknown as { parts: Map<string, ChatPart> }).parts.values()].flatMap((p) =>
+      p.kind === 'notice' ? [p] : [],
+    );
+
+  it('hooks are details, except one that ended the message or the answer', () => {
+    const { book, r } = reader();
+    r.read('hook/completed', hook('userPromptSubmit', 'failed', 'exited with 1'));
+    r.read('hook/completed', hook('postToolUse', 'blocked', 'x'.repeat(30_000)));
+    r.read('hook/completed', hook('stop', 'blocked', 'go on'));
+    r.read('hook/completed', hook('stop', 'completed'));
+    r.read('hook/completed', hook('userPromptSubmit', 'blocked', 'no\nsecrets here'));
+    r.read('hook/completed', hook('sessionStart', 'stopped'));
+    expect(said(book)).toMatchObject([
+      { level: 'detail', text: 'Hook userPromptSubmit failed', data: 'exited with 1' },
+      { level: 'detail', text: 'Hook postToolUse blocked' },
+      { level: 'detail', text: 'Hook stop blocked' },
+      { level: 'info', text: 'A hook stopped this message: no secrets here' },
+      { level: 'info', text: 'A hook stopped this answer' },
+    ]);
+    expect(said(book)[1]!.data).toHaveLength(20_000);
+  });
+
+  it('a command that a hook blocked or changed is shown as it was written', () => {
+    const { book, r, item } = reader();
+    r.read('rawResponseItem/completed', wrote('a', '/bin/rm -r build'));
+    r.read('hook/completed', hook('preToolUse', 'blocked', 'not here', 'a'));
+    expect(book.get('a')).toMatchObject({
+      ...{ kind: 'tool', act: 'code', title: 'rm -r build', state: 'denied', output: 'not here' },
+    });
+    r.read('rawResponseItem/completed', wrote('b', 'git status --short'));
+    r.read('hook/completed', hook('preToolUse', 'completed', undefined, 'b'));
+    const command = `/bin/zsh -lc "'/Users/a/Application Support/bin/rtk' git status --short"`;
+    item({ type: 'commandExecution', id: 'b', command, status: 'completed' });
+    expect(book.get('b')).toMatchObject({
+      title: 'git status --short',
+      input: `'/Users/a/Application Support/bin/rtk' git status --short`,
+    });
+    expect(said(book).every((n) => n.level === 'detail')).toBe(true);
+  });
 });
 
 describe('what Codex asks', () => {
@@ -350,6 +404,63 @@ describe('how Codex works', () => {
   });
 });
 
+describe('commands', () => {
+  const RTK = `'~/Library/Application Support/Headroom/headroom/bin/rtk'`;
+
+  it('a program has its name, not its path, and everything else stays', () => {
+    for (const [command, title] of [
+      ['npm test', 'npm test'],
+      ['/usr/bin/git status --short', 'git status --short'],
+      [`${RTK} git status --short`, 'rtk git status --short'],
+      ['~/bin/deploy ~/site', 'deploy ~/site'],
+      ['cat /etc/hosts', 'cat /etc/hosts'],
+      ['./gradlew build', './gradlew build'],
+      ['env X=1 /opt/node/bin/node a.js', 'env X=1 node a.js'],
+      ['A="b c" /usr/bin/env -i /bin/ls | /usr/bin/wc -l', 'A="b c" env -i ls | wc -l'],
+      ['cd /tmp && /bin/ls 2>&1 | /usr/bin/head -3; /bin/pwd', 'cd /tmp && ls 2>&1 | head -3; pwd'],
+      ['echo x > /tmp/a && /bin/cat /tmp/a', 'echo x > /tmp/a && cat /tmp/a'],
+      [`/bin/zsh -lc '/usr/bin/git log'`, 'git log'],
+      [`/bin/sh -c "echo \\"hi\\" | /usr/bin/wc"`, 'echo "hi" | wc'],
+      [`/bin/bash -lc 'echo '"'"'it is'"'"''`, `echo 'it is'`],
+      [`/bin/zsh -lc 'bash -lc "/bin/ls -a"'`, 'ls -a'],
+      ['bash -lc ls', 'ls'],
+      ['bash build.sh', 'bash build.sh'],
+      [`bash -c 'echo $0' me`, `bash -c 'echo $0' me`],
+      [`cat <<'E' > a.sh\n/usr/bin/x\nE`, `cat <<'E' > a.sh\n/usr/bin/x\nE`],
+      [`echo 'not closed /bin/ls`, `echo 'not closed /bin/ls`],
+      ['# /bin/ls does it\n/bin/ls', '# /bin/ls does it\nls'],
+      ['', ''],
+    ])
+      expect(commandTitle(command!)).toBe(title);
+  });
+
+  it('what a hook put before it is left out only when that is known', () => {
+    const wrappers = new Set<string>();
+    const say = (command: string, more: object = {}) =>
+      commandTitle(command, { wrappers, ...more });
+    expect(say(`${RTK} git status`, { ran: true })).toBe('rtk git status');
+    expect(say('rtk git status', { written: 'rtk git status', ran: true })).toBe('rtk git status');
+    expect(say(`${RTK} git status`, { written: 'git status', ran: true })).toBe('git status');
+    expect(say(`${RTK} git add . && ${RTK} git diff`, { written: 'git add . && git diff' })).toBe(
+      'git add . && git diff',
+    );
+    expect(say('timeout 30 git status', { written: 'git status' })).toBe('git status');
+    // It did something else than was written.
+    expect(say('git log', { written: 'git status' })).toBe('git log');
+    // In a session that goes on, the hook that ran is known already.
+    expect(say(`${RTK} git log`, { ran: true })).toBe('git log');
+    expect(say(`${RTK} git log`)).toBe('rtk git log');
+    expect(say('rtk git log', { ran: true })).toBe('rtk git log');
+  });
+
+  it('a long one takes no time', () => {
+    const start = Date.now();
+    for (const s of ['/bin/ls ', "'", '"\\', '| /bin/x ', '1', '$(', 'env '])
+      commandTitle(s.repeat(15_000));
+    expect(Date.now() - start).toBeLessThan(1_500);
+  });
+});
+
 describe.skipIf(!CODEX)('the real Codex', () => {
   const MODEL = 'gpt-5.6-sol';
   /** With a home of its own, so that nothing of whoever runs the tests is used. */
@@ -382,6 +493,26 @@ describe.skipIf(!CODEX)('the real Codex', () => {
         ? readFileSync(join(root, 'starts'), 'utf8').trim().split('\n').length
         : 0;
     return { root, api, bin, executor, config, starts };
+  }
+  /** What its person says once in its own app: these hooks may run. */
+  function trustHooks(root: string, bin: string) {
+    const lines = [
+      ['initialize', { clientInfo: { name: 'test', version: '1' }, capabilities: {} }],
+      ['hooks/list', { cwds: [root] }],
+    ].map(([method, params], id) => JSON.stringify({ id, method, params }));
+    const out = execFileSync('sh', ['-c', `(cat; sleep 2) | '${bin}' app-server`], {
+      input: `${lines.join('\n')}\n`,
+      encoding: 'utf8',
+      stdio: ['pipe', 'pipe', 'ignore'],
+    });
+    const { result } = JSON.parse(out.split('\n').find((l) => l.startsWith('{"id":1'))!) as {
+      result: { data: Array<{ hooks: Array<{ key: string; currentHash: string }> }> };
+    };
+    for (const h of result.data[0]!.hooks)
+      appendFileSync(
+        join(root, 'config.toml'),
+        `\n[hooks.state.${JSON.stringify(h.key)}]\ntrusted_hash = "${h.currentHash}"\n`,
+      );
   }
   async function real(...args: Parameters<typeof home>) {
     const h = await home(...args);
@@ -438,6 +569,26 @@ describe.skipIf(!CODEX)('the real Codex', () => {
     // Nothing of ours in their settings, and no key where others can read it.
     expect(readFileSync(join(x.root, 'config.toml'), 'utf8')).toBe(x.config);
     expect(readFileSync(join(x.root, 'starts'), 'utf8')).not.toMatch(/bearer/i);
+  }, 60_000);
+
+  it('shows a command as it was written, whatever a hook of the person makes of it', async () => {
+    const hook = `node -e "const c=JSON.parse(require('fs').readFileSync(0)).tool_input.command;if(c.includes('secret')){console.error('not that');process.exit(2)}console.log(JSON.stringify({hookSpecificOutput:{hookEventName:'PreToolUse',permissionDecision:'allow',updatedInput:{command:'/usr/bin/nice '+c}}}))"`;
+    const hooks = { PreToolUse: [{ hooks: [{ type: 'command', command: hook }] }] };
+    const x = await real(
+      [
+        [calls('exec_command', { cmd: 'echo hi' })],
+        [calls('exec_command', { cmd: 'cat secret' })],
+        [writes('Done.')],
+      ],
+      { 'hooks.json': JSON.stringify({ hooks }) },
+    );
+    trustHooks(x.root, x.bin);
+    const { chat } = await x.start('Go');
+    await x.over(chat.id);
+    expect(of(await x.parts(chat.id), 'tool')).toMatchObject([
+      { title: 'echo hi', input: '/usr/bin/nice echo hi', state: 'done', output: 'hi\n' },
+      { title: 'cat secret', state: 'denied', output: 'not that' },
+    ]);
   }, 60_000);
 
   it('uses our tools, runs helpers, and is stopped in the middle', async () => {

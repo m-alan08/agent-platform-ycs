@@ -24,7 +24,8 @@ import { ExecutorError, classifyProviderError, isUnknownModel } from '../executo
 import { isModelLimitText, usageFromCodexLimits } from '../usage';
 import { LineProgram, WarmPrograms } from '../warm';
 import type { PartBook } from './book';
-import { OWN_TIMEOUT_MS, type OwnInput, type OwnProgram, STOP_MS } from './program';
+import { type Hooked, bare, commandTitle } from './command';
+import { OWN_TIMEOUT_MS, type OwnInput, type OwnProgram, STOP_MS, hookStopped } from './program';
 
 type Json = Record<string, unknown>;
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
@@ -41,12 +42,6 @@ const secondsOf = (i: Json) =>
   typeof i.startedAtMs === 'number' && typeof i.completedAtMs === 'number'
     ? { seconds: Math.max(0, Math.round((i.completedAtMs - i.startedAtMs) / 1000)) }
     : {};
-
-/** Without the shell around it. */
-export const bare = (command: string) =>
-  command.replace(/^\S*sh -l?c (['"])([\s\S]*)\1$/, (_, quote: string, inner: string) =>
-    quote === "'" ? inner.replaceAll(`'"'"'`, "'").replaceAll(`'\\''`, "'") : inner,
-  );
 
 /** The changes to files, as Codex gives them: a new or a deleted file comes as its text. */
 export const filesOfPatch = (changes: unknown): PartFile[] =>
@@ -84,15 +79,16 @@ const STATE: Record<string, PartOf<'tool'>['state']> = {
 const stateOf = (status: unknown) => STATE[str(status)] ?? 'done';
 
 type Look = Pick<PartOf<'tool'>, 'act' | 'title'> & { input?: string };
-function describeCommand(i: Json): Look {
+function describeCommand(i: Json, hooked?: Hooked): Look {
   const command = bare(str(i.command));
   const actions = list(i.commandActions);
   const read =
     actions.length > 0 &&
     actions.every((a) => ['read', 'listFiles', 'search'].includes(str(a.type)));
-  if (!read) return { act: 'code', title: command, input: command };
+  const title = commandTitle(command, hooked);
+  if (!read) return { act: 'code', title, input: command };
   const what = actions.map((a) => str(a.query) || str(a.path) || str(a.name)).filter(Boolean);
-  return { act: 'read', title: [...new Set(what)].join(', ') || command, input: command };
+  return { act: 'read', title: [...new Set(what)].join(', ') || title, input: command };
 }
 
 const HELPER_TOOLS: Record<string, string> = {
@@ -116,6 +112,8 @@ export interface ReaderOptions {
   threadId: string;
   /** It has made a picture. */
   onPicture?: (bytes: Uint8Array) => void;
+  /** What the person's hooks were seen to put before commands. */
+  wrappers?: Set<string>;
 }
 
 /**
@@ -130,6 +128,10 @@ export class CodexReader {
   plan = false;
   /** By the file change: for the question whether it may be made. */
   readonly changes = new Map<string, PartFile[]>();
+  /** By call: the command as the AI wrote it. A hook may change it before it runs. */
+  private written = new Map<string, string>();
+  /** Calls before which a hook ran. */
+  private hooked = new Set<string>();
 
   constructor(
     private book: Pick<PartBook, 'set' | 'append' | 'settle' | 'update' | 'get' | 'has'>,
@@ -142,7 +144,9 @@ export class CodexReader {
       kind: 'notice',
       level,
       text: text.slice(0, 4000),
-      ...(data === undefined ? {} : { data: pretty(data).slice(0, 20_000) }),
+      ...(data === undefined
+        ? {}
+        : { data: (typeof data === 'string' ? data : pretty(data)).slice(0, 20_000) }),
     });
   }
 
@@ -226,7 +230,12 @@ export class CodexReader {
       case 'commandExecution': {
         const before = this.book.get(id);
         const output = str(i.aggregatedOutput) || (before?.kind === 'tool' && before.output) || '';
-        return this.tool(id, 'Command', describeCommand(i), stateOf(i.status), {
+        const look = describeCommand(i, {
+          written: this.written.get(id),
+          ran: this.hooked.has(id),
+          ...(this.o.wrappers ? { wrappers: this.o.wrappers } : {}),
+        });
+        return this.tool(id, 'Command', look, stateOf(i.status), {
           ...(output ? { output } : {}),
           ...more,
         });
@@ -338,7 +347,9 @@ export class CodexReader {
               'Hook',
               'detail',
               id,
-              list(i.fragments).map((f) => str(f.text)),
+              list(i.fragments)
+                .map((f) => str(f.text))
+                .join('\n'),
             )
           : undefined;
       default:
@@ -396,6 +407,61 @@ export class CodexReader {
     }
     if (kind === 'completed' || kind === 'interrupted')
       this.book.update(id, 'tool', { state: kind === 'completed' ? 'done' : 'stopped' });
+  }
+
+  /** What it asks its program to do, before any hook has seen it. */
+  private wrote(i: Json) {
+    if (i.type !== 'function_call' && i.type !== 'local_shell_call') return;
+    let a = obj(i.action);
+    try {
+      if (i.type === 'function_call') a = obj(JSON.parse(str(i.arguments)));
+    } catch {
+      return;
+    }
+    const c = a.cmd ?? a.command;
+    // A list ends with the script, after the shell and its flag.
+    const command = Array.isArray(c) ? str(c.at(-1)) : str(c);
+    if (command) this.written.set(str(i.call_id), command);
+  }
+
+  private hook(run: Json, under: object) {
+    const event = str(run.eventName);
+    const said = list(run.entries)
+      .map((e) => str(e.text))
+      .filter(Boolean)
+      .join('\n');
+    const blocked = run.status === 'blocked';
+    if (event === 'preToolUse') {
+      // Its id ends with that of the call.
+      const id = str(run.id).split(':').at(-1)!;
+      this.hooked.add(id);
+      if (blocked) {
+        const p = this.book.get(id);
+        const command = this.written.get(id);
+        if (p?.kind === 'tool') this.book.update(id, 'tool', { state: 'denied' });
+        else
+          this.tool(
+            id,
+            'Command',
+            command
+              ? { act: 'code', title: commandTitle(command), input: command }
+              : { act: 'other', title: 'A step' },
+            'denied',
+            { ...(said ? { output: said } : {}), ...under },
+          );
+      }
+    }
+    // Only these end the message or the answer. After the others it goes on.
+    const message = event === 'userPromptSubmit';
+    if ((message && blocked) || (run.status === 'stopped' && !/stop$/i.test(event)))
+      return this.notice(hookStopped(message ? 'message' : 'answer', said), 'info');
+    if (said || blocked || run.status === 'failed')
+      this.notice(
+        `Hook ${event}${run.status === 'completed' ? '' : ` ${str(run.status)}`}`,
+        'detail',
+        undefined,
+        said || undefined,
+      );
   }
 
   read(method: string, p: Json): void {
@@ -475,21 +541,10 @@ export class CodexReader {
             str(p.error) || undefined,
           );
         return;
-      case 'hook/completed': {
-        const run = obj(p.run);
-        const said = list(run.entries)
-          .map((e) => str(e.text))
-          .filter(Boolean);
-        const stopped = run.status === 'failed' || run.status === 'blocked';
-        if (said.length || stopped)
-          this.notice(
-            `Hook ${str(run.eventName)}${stopped ? ` ${str(run.status)}` : ''}`,
-            stopped ? 'info' : 'detail',
-            undefined,
-            said,
-          );
-        return;
-      }
+      case 'rawResponseItem/completed':
+        return this.wrote(obj(p.item));
+      case 'hook/completed':
+        return this.hook(obj(p.run), this.under(threadId));
       case 'item/autoApprovalReview/completed': {
         const review = obj(p.review);
         if (review.status !== 'approved')
@@ -619,11 +674,10 @@ export function askOfCodex(
     const all = decisions(r);
     const host = str(obj(r.networkApprovalContext).host);
     const command = bare(str(r.command));
-    const { title } = describeCommand({ ...r, commandActions: [] });
     return {
       part: {
         about: 'tool',
-        title: host ? `Connect to ${host}` : `Run ${title || 'this'}`.slice(0, 4000),
+        title: host ? `Connect to ${host}` : `Run ${command || 'this'}`.slice(0, 4000),
         detail: [command, str(r.reason), rightsText(obj(r.additionalPermissions))]
           .filter(Boolean)
           .join('\n\n'),
@@ -1021,6 +1075,8 @@ const realPath = (p: string) => {
 
 export class OwnCodex implements OwnProgram {
   private waiting = new WarmPrograms<KeptCodex>();
+  /** What a new thread showed about the person's hooks: one that goes on does not say it. */
+  private wrappers = new Set<string>();
   constructor(
     private bin: () => string,
     /** More of its settings, as `-c key=value` pairs. */
@@ -1282,7 +1338,8 @@ export class OwnCodex implements OwnProgram {
                 throw e;
               })
           : null;
-        const got = known ?? (await line.call('thread/start', at));
+        const got =
+          known ?? (await line.call('thread/start', { ...at, experimentalRawEvents: true }));
         thread = {
           id: str(obj(got.thread).id),
           model: str(got.model),
@@ -1302,6 +1359,7 @@ export class OwnCodex implements OwnProgram {
       reader = new CodexReader(book, {
         threadId,
         onPicture: (bytes) => this.give(input, bytes, pictures),
+        wrappers: this.wrappers,
       });
       input.onMode((m) => {
         if (m === 'plan') return reader!.notice('It plans from your next message on.', 'info');
