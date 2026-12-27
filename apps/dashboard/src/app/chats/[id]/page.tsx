@@ -302,7 +302,7 @@ function ChatView({ id }: { id: string }) {
           </p>
         )}
         {(live || now) && (
-          <div>
+          <div className="rise">
             <p className="mb-1 text-[13px]">{chat.status.agentName}</p>
             {now ? (
               <Parts
