@@ -197,7 +197,7 @@ function Follows({
   const on = state !== 'off';
   return (
     <>
-      <label className="flex items-center gap-3 text-[13px]">
+      <label className="flex items-center gap-3 text-ui">
         <span className="flex-1">Show my {name} chats here</span>
         <input
           type="checkbox"

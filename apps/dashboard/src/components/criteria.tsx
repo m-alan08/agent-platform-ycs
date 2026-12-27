@@ -66,10 +66,7 @@ export function AcceptanceCriteria({ task }: { task: Task }) {
     return (
       <div>
         {items.length ? (
-          <ol
-            className="list-decimal space-y-0.5 pl-5 text-[13px]"
-            aria-label="Acceptance criteria"
-          >
+          <ol className="list-decimal space-y-0.5 pl-5 text-ui" aria-label="Acceptance criteria">
             {items.map((c, i) => (
               <li key={i}>{c}</li>
             ))}

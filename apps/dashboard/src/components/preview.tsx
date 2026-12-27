@@ -58,7 +58,7 @@ function Panel({ file, onClose }: { file: ChatFile; onClose: () => void }) {
       className="fixed inset-0 z-30 flex flex-col border-line bg-bg lg:left-auto lg:w-[46vw] lg:border-s"
     >
       <header className="flex h-14 shrink-0 items-center gap-1 border-b border-line ps-5 pe-3">
-        <h2 className="min-w-0 flex-1 truncate text-[15px] font-medium" title={file.name}>
+        <h2 className="min-w-0 flex-1 truncate text-body font-medium" title={file.name}>
           <bdi>{file.name}</bdi>
         </h2>
         <IconButton label={`Download ${file.name}`} onClick={save}>
@@ -70,7 +70,7 @@ function Panel({ file, onClose }: { file: ChatFile; onClose: () => void }) {
       </header>
       <div className="min-h-0 flex-1 overflow-auto">
         {failed ? (
-          <p role="alert" className="p-5 text-[13px] text-bad">
+          <p role="alert" className="p-5 text-ui text-bad">
             Could not load this file. Close it and try again.
           </p>
         ) : blob ? (
@@ -123,7 +123,7 @@ function Contents({
     const [head, ...rest] = rows;
     return (
       <>
-        <table className="w-max min-w-full border-separate border-spacing-0 text-[13px]">
+        <table className="w-max min-w-full border-separate border-spacing-0 text-ui">
           <thead>
             <tr>
               {head?.map((c, i) => (
@@ -161,13 +161,13 @@ function Contents({
   return (
     <>
       {view === 'prose' ? (
-        <div className="px-6 py-5 text-[15px] leading-[1.65]">
+        <div className="px-6 py-5 text-body leading-[1.65]">
           <Prose text={shown.text} />
         </div>
       ) : (
         <pre
           dir="ltr"
-          className="p-5 font-mono text-[13px] leading-relaxed break-words whitespace-pre-wrap"
+          className="p-5 font-mono text-ui leading-relaxed break-words whitespace-pre-wrap"
         >
           {shown.text}
         </pre>
@@ -179,7 +179,7 @@ function Contents({
 
 function More({ children, onSave }: { children?: React.ReactNode; onSave: () => void }) {
   return (
-    <p className="p-5 text-[13px] text-muted">
+    <p className="p-5 text-ui text-muted">
       {children}{' '}
       <button
         type="button"

@@ -11,6 +11,7 @@ import { clock, cx, humanize, relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { useLive } from '@/lib/live';
 import { Actor, useDirectory } from './directory';
+import { Prose } from './prose';
 import { DeliveryBadge } from './status';
 import {
   ActionButton,
@@ -45,7 +46,7 @@ export function MessageBubble({ m, onReply }: { m: Message; onReply?: (m: Messag
       className={cx('group px-5 py-3.5', recent.has(m.id) && 'flash-in')}
       aria-label={`${humanize(m.kind)} message`}
     >
-      <header className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px]">
+      <header className="flex flex-wrap items-center gap-x-2 gap-y-1 text-ui">
         <Actor actor={m.from} />
         <span className="text-faint">→</span>
         {m.to ? <Actor actor={m.to} /> : <span className="text-muted">channel</span>}
@@ -69,10 +70,10 @@ export function MessageBubble({ m, onReply }: { m: Message; onReply?: (m: Messag
           {relTime(m.createdAt)}
         </time>
       </header>
-      {m.subject && <h3 className="mt-1.5 text-[13px] font-semibold">{m.subject}</h3>}
+      {m.subject && <h3 className="mt-1.5 text-ui font-semibold">{m.subject}</h3>}
       {/* Bodies are untrusted: rendered as plain text, never as HTML. */}
-      <div className="mt-1 text-[13px] leading-relaxed break-words whitespace-pre-wrap text-fg/90">
-        {m.body}
+      <div className="mt-1 text-ui leading-relaxed break-words text-fg/90">
+        <Prose text={m.body} />
       </div>
       <footer className="mt-2 flex flex-wrap items-center gap-2">
         <DeliveryBadge state={m.delivery.state} detail={deliverySteps(m)} />

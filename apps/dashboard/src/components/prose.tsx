@@ -66,7 +66,7 @@ const block =
         <pre
           tabIndex={0}
           dir="ltr"
-          className="overflow-x-auto rounded-b-xl px-4 pb-3.5 font-mono text-[13px] leading-relaxed focus-visible:outline-2 focus-visible:outline-fg [&>code]:bg-transparent [&>code]:p-0 [&>code]:text-[1em]"
+          className="overflow-x-auto rounded-b-xl px-4 pb-3.5 font-mono text-ui leading-relaxed focus-visible:outline-2 focus-visible:outline-fg [&>code]:bg-transparent [&>code]:p-0 [&>code]:text-[1em]"
         >
           {children}
         </pre>

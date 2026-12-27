@@ -63,7 +63,7 @@ export function ModelMenu({
 
   if (!ais.length)
     return (
-      <Link href="/connect" className="rounded-full px-2 py-2 text-[13px] underline">
+      <Link href="/connect" className="rounded-full px-2 py-2 text-ui underline">
         Connect an AI
       </Link>
     );
@@ -139,7 +139,7 @@ export function ModelMenu({
           });
           setOpen(true);
         }}
-        className="flex h-9 max-w-full min-w-0 items-center gap-1 rounded-full px-2.5 text-[13px] text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-fg aria-expanded:bg-raised aria-expanded:text-fg"
+        className="flex h-9 max-w-full min-w-0 items-center gap-1 rounded-full px-2.5 text-ui text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-fg aria-expanded:bg-raised aria-expanded:text-fg"
       >
         <span className="truncate">{pickName(value, ais)}</span>
         <svg viewBox="0 0 24 24" aria-hidden className="size-3.5 shrink-0 fill-none stroke-current">
@@ -152,7 +152,7 @@ export function ModelMenu({
           aria-label="Model"
           style={{ maxHeight: Math.min(place.height, 460) }}
           className={cx(
-            'absolute left-2 z-20 w-72 max-w-[calc(100%-1rem)] flex flex-col overflow-hidden rounded-2xl border border-line bg-panel p-1.5 text-[13px] shadow-lg',
+            'absolute left-2 z-20 w-72 max-w-[calc(100%-1rem)] flex flex-col overflow-hidden rounded-xl border border-line bg-panel p-1.5 text-ui shadow-lg',
             place.below ? 'top-full mt-1.5' : 'bottom-13',
           )}
         >

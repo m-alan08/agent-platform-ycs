@@ -69,7 +69,7 @@ function Row({ p }: { p: Project }) {
           type="button"
           aria-expanded={open}
           onClick={() => setOpen(!open)}
-          className="min-w-0 flex-1 truncate text-left font-medium hover:underline"
+          className="min-w-0 flex-1 truncate py-1 text-left font-medium hover:underline"
         >
           {p.name}
         </button>

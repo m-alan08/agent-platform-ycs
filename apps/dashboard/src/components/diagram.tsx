@@ -44,7 +44,7 @@ export function Diagram({ code, children }: { code: string; children: React.Reac
         style={{ width: drawn.width, aspectRatio: `${drawn.width} / ${drawn.height}` }}
         className="mx-auto block max-w-full"
       />
-      <details className="mt-2 text-[13px] text-muted">
+      <details className="mt-2 text-ui text-muted">
         <summary className="cursor-pointer rounded hover:text-fg">Code</summary>
         <div className="mt-2 text-fg">{children}</div>
       </details>

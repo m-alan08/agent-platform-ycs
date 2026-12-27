@@ -113,7 +113,7 @@ const buttonClass = ({
 }: Pick<BtnProps, 'variant' | 'size' | 'className'>) =>
   cx(
     'inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-progress aria-disabled:opacity-60',
-    size === 'sm' ? 'h-7 px-2.5 text-xs' : 'h-8 px-3 text-[13px]',
+    size === 'sm' ? 'h-7 px-2.5 text-xs' : 'h-8 px-3 text-ui',
     variant === 'primary' && 'bg-fg text-bg hover:opacity-90',
     variant === 'outline' && 'border border-line-strong bg-panel text-fg hover:bg-raised',
     variant === 'ghost' && 'text-muted hover:bg-raised hover:text-fg',
@@ -196,7 +196,7 @@ export const Check = ({ className }: { className?: string }) => (
 );
 
 const field =
-  'rounded-md border border-line-strong bg-panel px-2.5 text-[13px] text-fg placeholder:text-faint focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 aria-invalid:border-bad';
+  'rounded-md border border-line-strong bg-panel px-2.5 text-ui text-fg placeholder:text-faint focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 aria-invalid:border-bad';
 export const Input = forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>(
   function Input({ className, ...p }, ref) {
     return (
@@ -257,7 +257,7 @@ export function PageHeader({
     <header className="sticky top-0 z-10 border-b border-line bg-bg/85 backdrop-blur">
       <div className="flex min-h-14 items-center gap-4 px-6 max-sm:px-4">
         <div className="min-w-0 flex-1">
-          <h1 className="text-[15px] font-semibold tracking-tight">{title}</h1>
+          <h1 className="text-body font-semibold tracking-tight">{title}</h1>
           {description && <p className="truncate text-xs text-muted">{description}</p>}
         </div>
         {actions && <div className="flex items-center gap-2">{actions}</div>}
@@ -299,7 +299,7 @@ export function Panel({ children, className }: { children: React.ReactNode; clas
 
 /** Rows with nothing around them: a name, a state, a button. */
 export const List = ({ children }: { children: React.ReactNode }) => (
-  <Panel className="text-[13px]">
+  <Panel className="text-ui">
     <ul className="divide-y divide-line">{children}</ul>
   </Panel>
 );
@@ -324,14 +324,14 @@ export function Fold({
       onToggle={(e) => e.currentTarget.open && onOpen?.()}
       className="group rounded-lg border border-line bg-panel"
     >
-      <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg px-4 py-2.5 text-[13px] font-medium hover:bg-raised/50 focus-visible:outline-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
+      <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg px-4 py-2.5 text-ui font-medium hover:bg-raised/50 focus-visible:outline-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
         {title}
         {!!count && <span className="text-xs font-normal text-faint">{count}</span>}
         <span aria-hidden className="ml-auto text-faint transition-transform group-open:rotate-90">
           ›
         </span>
       </summary>
-      <div className="border-t border-line p-4 text-[13px]">{children}</div>
+      <div className="border-t border-line p-4 text-ui">{children}</div>
     </details>
   );
 }
@@ -348,11 +348,11 @@ export function Menu({
 }) {
   return (
     <details className="relative">
-      <summary className="flex h-8 cursor-pointer list-none items-center gap-1.5 rounded-md border border-line-strong bg-panel px-3 text-[13px] font-medium hover:bg-raised focus-visible:outline-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
+      <summary className="flex h-8 cursor-pointer list-none items-center gap-1.5 rounded-md border border-line-strong bg-panel px-3 text-ui font-medium hover:bg-raised focus-visible:outline-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
         {label}
         {active && <Dot tone="info" label="in use" />}
       </summary>
-      <div className="absolute top-full right-0 z-20 mt-1 w-56 space-y-2 rounded-lg border border-line bg-panel p-3 shadow-lg">
+      <div className="absolute top-full right-0 z-20 mt-1 w-56 space-y-2 rounded-xl border border-line bg-panel p-3 shadow-lg">
         {children}
       </div>
     </details>
@@ -362,7 +362,7 @@ export function Menu({
 export function Empty({ title, children }: { title: string; children?: React.ReactNode }) {
   return (
     <div className="flex flex-col items-center justify-center gap-1 px-6 py-10 text-center">
-      <p className="text-[13px] font-medium text-fg">{title}</p>
+      <p className="text-ui font-medium text-fg">{title}</p>
       {children && <div className="max-w-md text-xs leading-relaxed text-muted">{children}</div>}
     </div>
   );
@@ -386,7 +386,7 @@ export function Mono({
 
 export function KV({ k, children }: { k: string; children: React.ReactNode }) {
   return (
-    <div className="grid grid-cols-[80px_1fr] items-baseline gap-3 py-1.5 text-[13px]">
+    <div className="grid grid-cols-[80px_1fr] items-baseline gap-3 py-1.5 text-ui">
       <dt className="text-xs text-faint">{k}</dt>
       <dd className="min-w-0 truncate">{children}</dd>
     </div>
@@ -418,7 +418,7 @@ export function Tabs<T extends string>({
           aria-selected={value === t.id}
           onClick={() => onChange(t.id)}
           className={cx(
-            'flex h-10 shrink-0 items-center gap-1.5 border-b-2 px-2 text-[13px] transition-colors',
+            'flex h-10 shrink-0 items-center gap-1.5 border-b-2 px-2 text-ui transition-colors',
             value === t.id ? 'border-fg text-fg' : 'border-transparent text-muted hover:text-fg',
           )}
         >
@@ -434,7 +434,7 @@ export function Tabs<T extends string>({
           value={inMore ? value : ''}
           onChange={(e) => onChange(e.target.value as T)}
           className={cx(
-            'field-sizing-content h-10 shrink-0 cursor-pointer border-b-2 bg-transparent px-2 text-[13px] [&_option]:bg-panel [&_option]:text-fg',
+            'field-sizing-content h-10 shrink-0 cursor-pointer border-b-2 bg-transparent px-2 text-ui [&_option]:bg-panel [&_option]:text-fg',
             inMore ? 'border-fg text-fg' : 'border-transparent text-muted hover:text-fg',
           )}
         >
@@ -457,7 +457,7 @@ export function ErrorNote({ error }: { error: Error | null }) {
   return (
     <div
       role="alert"
-      className="m-6 rounded-md border border-bad/30 bg-bad/5 px-3 py-2 text-[13px] text-bad"
+      className="m-6 rounded-md border border-bad/30 bg-bad/5 px-3 py-2 text-ui text-bad"
     >
       {error.message}
     </div>
