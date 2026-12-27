@@ -182,6 +182,20 @@ message during an answer ─> server: kept as "next", offered in /runs/:id/order
 
 1. **Voice, the heart** (F3, F4, N1, N2). First try the microphone from a helper inside the packaged app on the Mac. `apps/desktop/speech/dictate.swift`,
    `build.mjs`, `scripts/voice-cases.ts` with the test set. _Done: N1 and N2 measured on the Mac, table in this plan._
+
+   Measured on 2026-12-27 on the founder's Mac (macOS 27), 40 sentences read by four voices of macOS, not by people:
+
+   | Voice    | Words  | Technical names |
+   | -------- | ------ | --------------- |
+   | Daniel   | 97.0 % | 92.6 %          |
+   | Karen    | 92.2 % | 77.8 %          |
+   | Moira    | 94.9 % | 92.6 %          |
+   | Samantha | 97.3 % | 96.3 %          |
+   | All      | 95.3 % | 89.8 %          |
+
+   First words after 0.44 s, a whole sentence after 0.62 s (95 %, with the start of the program). So N2 holds for words and is missed by
+   0.2 points for names. The rules were not fitted to these sentences any further.
+
 2. **Voice in the box** (F1, F2, F5, F6). `desktop/src/{dictation,main,bridge,preload}.ts`, `protocol/src/desktop.ts`,
    `dashboard/src/components/{composer,dictate}.tsx`, `lib/dictation.ts`, Settings row. _Done: E1 to E16._
 3. **Speak into an answer** (F7). `protocol`, `backend/services/chats.ts`, `own/{claude,codex,answer}.ts`, `worker.ts`, `parts.tsx`. _Done: E17 to E23,

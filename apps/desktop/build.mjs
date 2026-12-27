@@ -1,6 +1,7 @@
 /**
  * node build.mjs bundle             into dist/, to start with Electron from here
  * node build.mjs package [--linux] [--for-tests]  the app itself, into release/ (macOS: .dmg, Apple silicon)
+ * With the .dmg comes Agentycs.zip, the same app for the button "Update"; sign-update.mjs signs it.
  *
  * AGENTYCS_SERVER is the address of the server that the app is for.
  */
@@ -174,4 +175,19 @@ if (what === 'package') {
       linux: { icon: 'icons/icon.png', category: 'Development' },
     },
   });
+  if (!forTests) {
+    // Apple's own packer keeps the signature. That it does is looked at here, and not at people's.
+    const zip = join(here, 'release', 'Agentycs.zip');
+    const look = join(here, 'release', 'look');
+    for (const old of [zip, `${zip}.sig`, look]) rmSync(old, { recursive: true, force: true });
+    const app = join(here, 'release', 'mac-arm64', 'Agentycs.app');
+    execFileSync('/usr/bin/ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', app, zip]);
+    execFileSync('/usr/bin/ditto', ['-x', '-k', zip, look]);
+    execFileSync(
+      '/usr/bin/codesign',
+      ['--verify', '--deep', '--strict', join(look, 'Agentycs.app')],
+      { stdio: 'inherit' },
+    );
+    rmSync(look, { recursive: true });
+  }
 }

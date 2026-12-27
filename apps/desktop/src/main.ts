@@ -27,7 +27,9 @@ import { shellPath } from '@ycs/client/connect';
 import { AIS, Ais } from './ais';
 import { type Call, mayAsk, serverOf } from './bridge';
 import { Dictating } from './dictation';
+import { type Ready, appOf, goHome, mayEnd, prepare, replaceable, settle } from './replace';
 import { isNewer, newerVersion } from './update';
+import { UPDATE_KEY } from './update-key';
 
 declare const BUILT_FOR: string;
 /** This build may be driven by a test. */
@@ -196,7 +198,8 @@ async function ask(q: { title: string; text: string; more?: string; yes: string;
       defaultId: 0,
       cancelId: 1,
     };
-    const { response } = await (win
+    // Hidden, it would have the question out of sight.
+    const { response } = await (win?.isVisible()
       ? dialog.showMessageBox(win, options)
       : dialog.showMessageBox(options));
     if (response !== 2) return response === 0;
@@ -321,24 +324,63 @@ async function needsGit() {
 
 // --- updates
 
+const installed = appOf(app.getPath('exe'));
+const updates = app.isPackaged && !process.env.AGENTYCS_DATA;
+
+/** Puts the new version in place of this one and opens it. Where that cannot be: the page to load it from. */
+let updating = false;
+async function update(version: string | null) {
+  if (!version || !replaceable(installed, UPDATE_KEY)) return shell.openExternal(DOWNLOAD);
+  if (updating) return;
+  updating = true;
+  try {
+    const ready = await prepare({
+      version,
+      mine: app.getVersion(),
+      app: installed,
+      key: UPDATE_KEY,
+      loaded: (part) => win?.setProgressBar(part),
+    });
+    // Somebody quits already: then not now.
+    if (quitting) return void (await ready.drop());
+    quitting = true;
+    await quit(ready);
+  } catch (e) {
+    log(`update: ${(e as Error).message}`);
+    await didNotUpdate();
+  } finally {
+    updating = false;
+    win?.setProgressBar(-1);
+  }
+}
+const didNotUpdate = async () => {
+  const text = 'You can download the new version instead.';
+  if (await ask({ title: 'The update did not work', text, yes: 'Download', no: 'Later' }))
+    await shell.openExternal(DOWNLOAD);
+};
+
 async function lookForUpdate() {
+  if (updating) return;
   const mine = app.getVersion();
-  const minimum = (await client.health().catch(() => null))?.app?.minimum;
+  const [newer, server] = await Promise.all([
+    updates ? newerVersion(mine) : null,
+    client.health().catch(() => null),
+  ]);
+  const yes = newer && replaceable(installed, UPDATE_KEY) ? 'Update' : 'Download';
+  const minimum = server?.app?.minimum;
   if (minimum && isNewer(minimum, mine)) {
     const { response } = await dialog.showMessageBox({
       message: 'This version is too old',
       detail: 'Your team’s server needs a newer Agentycs.',
-      buttons: ['Download', 'Quit'],
+      buttons: [yes, 'Quit'],
       defaultId: 0,
       cancelId: 1,
     });
-    if (response === 0) await shell.openExternal(DOWNLOAD);
+    if (response === 0) await update(newer);
     return app.quit();
   }
-  if (!app.isPackaged || process.env.AGENTYCS_DATA) return;
-  const newer = await newerVersion(mine);
-  if (newer && (await ask({ title: `Agentycs ${newer} is there`, text: '', yes: 'Download' })))
-    await shell.openExternal(DOWNLOAD);
+  if (newer && (await ask({ title: `Agentycs ${newer} is there`, text: '', yes, no: 'Later' })))
+    await update(newer);
 }
 
 // --- from start to end
@@ -378,6 +420,7 @@ const openAt = (path: string) => {
 
 async function start() {
   await app.whenReady();
+  if (updates && goHome(installed)) return app.exit(0);
   // One from the Dock gets almost none, and the AIs' programs are found through it.
   const path = await shellPath().catch(() => null);
   process.env.PATH = [
@@ -427,25 +470,21 @@ async function start() {
   openWindow();
   ais.start();
   app.on('activate', show);
-  void lookForUpdate();
+  if (updates && (await settle(installed).catch((e: Error) => log(`update: ${e.message}`))))
+    void didNotUpdate();
+  else void lookForUpdate();
   setInterval(() => void lookForUpdate(), DAY).unref();
 }
 
-async function quit() {
-  const names = ais?.answering() ?? [];
-  if (
-    names.length &&
-    !(await ask({
-      title: `${names[0]} is answering`,
-      text: 'It stops when you quit.',
-      yes: 'Quit',
-    }))
-  ) {
+/** `next`: the new version that is opened afterwards. */
+async function quit(next?: Ready) {
+  if (!(await mayEnd(ais?.answering() ?? [], ask, next))) {
     quitting = false;
     return;
   }
   dictating.drop();
   await Promise.race([ais?.close(), new Promise((r) => setTimeout(r, 10_000))]);
+  next?.go();
   app.exit(0);
 }
 
