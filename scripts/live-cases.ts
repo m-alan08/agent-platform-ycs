@@ -157,7 +157,12 @@ const CASES: Record<string, Case> = {
     ],
     repository: true,
     also: (p) =>
-      steps(p).some((t) => t.kind === 'tool' && t.files?.some((f) => /tea\.ts$/.test(f.path))),
+      // By a command, only its words say it; the changes of the chat show the rest.
+      steps(p).some(
+        (t) =>
+          t.kind === 'tool' &&
+          (t.files?.some((f) => /tea\.ts$/.test(f.path)) || (t.input ?? '').includes('tea.ts')),
+      ),
   },
   repo_delete: { say: ['Delete the files old1.txt and old2.txt.'], repository: true },
   repo_review: {

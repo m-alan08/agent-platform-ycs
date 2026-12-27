@@ -197,7 +197,19 @@ export function keepMadeFile(
   chat: Place & { ownerId: string },
   name: string,
   bytes: Buffer,
+  /** Only named in the answer: when an AI made the same one before, in this chat, it is that one. */
+  named = false,
 ): ChatFile {
+  const before =
+    named &&
+    ctx.db.get<Row>(
+      `SELECT f.* FROM files f JOIN file_contents c ON c.file_id = f.id
+       WHERE f.chat_id = ? AND f.message_id IN (SELECT id FROM runs) AND c.sha256 = ?
+       ORDER BY f.created_at DESC, f.rowid DESC`,
+      chat.id,
+      createHash('sha256').update(bytes).digest('hex'),
+    );
+  if (before) return view(before);
   return keep(ctx, name, bytes, {
     project_id: chat.projectId,
     chat_id: chat.id,

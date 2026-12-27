@@ -26,6 +26,7 @@ import { changed } from '../apps/dashboard/src/lib/chats';
 import { YcsClient } from '../packages/client/src';
 import {
   ClaudeHeadlessExecutor,
+  ExecutorError,
   type OwnInput,
   type OwnProgram,
   type OwnRight,
@@ -35,6 +36,7 @@ import {
   runWorker,
   setRepoAllowlistFile,
 } from '../packages/client/src/runtime';
+import { online } from '../packages/client/src/runtime/own/online';
 import { startServer } from '../packages/backend/test/helpers';
 import { says, scriptedClaudeApi, thinks, uses } from './setup/scripted-claude-api';
 
@@ -85,7 +87,10 @@ class Scripted extends SimulatedExecutor {
   }
 }
 
-async function setup(executor: ConstructorParameters<typeof Object>[0]) {
+async function setup(
+  executor: ConstructorParameters<typeof Object>[0],
+  own: { online?: () => Promise<boolean> } = {},
+) {
   const s = await startServer();
   const dir = mkdtempSync(join(tmpdir(), 'ycs-mirror-'));
   ends.push(async () => {
@@ -138,6 +143,7 @@ async function setup(executor: ConstructorParameters<typeof Object>[0]) {
     signal: stop.signal,
     log: (l) => lines.push(l),
     own: {
+      ...own,
       agreed: (r) => agreed.get(r),
       ask: (q) => {
         asked.push(q.right);
@@ -362,6 +368,34 @@ describe('an answer of an AI’s own program', () => {
     expect(seen.join('\n')).not.toContain('ghp_');
     expect(JSON.stringify(d.entries)).not.toContain('ghp_');
     expect(JSON.stringify(await x.parts(chat.id))).toContain('so there.');
+  });
+
+  it('says that there is no internet, and nothing of it is left once it went on', async () => {
+    const x = await setup(
+      new Scripted([
+        ({ book }) => {
+          book.set({ id: 'a', kind: 'text', text: 'I look.' });
+          throw new ExecutorError('error', 'plan model not specified');
+        },
+        ({ book }) => book.set({ id: 'b', kind: 'text', text: 'Here it is.' }),
+      ]),
+      { online: () => Promise.resolve(false) },
+    );
+    const { chat } = await x.start('Look');
+    const why = await x.until(async () => of(await x.parts(chat.id), 'notice')[0]);
+    expect(why).toMatchObject({ level: 'error', text: 'Your computer has no internet.' });
+    const d = await x.over(chat.id);
+    expect(d.entries.at(-1)!.text).toContain('Here it is.');
+    expect(JSON.stringify(await x.parts(chat.id))).not.toContain('plan model');
+    expect(of(await x.parts(chat.id), 'notice').filter((p) => p.level !== 'detail')).toEqual([]);
+  }, 60_000);
+
+  it('knows no internet from a slow one, and from a proxy', async () => {
+    const none = () => Promise.reject(new Error('ENOTFOUND'));
+    expect(await online(none, {})).toBe(false);
+    expect(await online((h) => (h === 'chatgpt.com' ? Promise.resolve() : none()), {})).toBe(true);
+    expect(await online(() => new Promise(() => {}), {})).toBe(true);
+    expect(await online(none, { HTTPS_PROXY: 'http://proxy' })).toBe(true);
   });
 
   it('is stopped, and nothing of it runs or waits any more', async () => {
@@ -621,6 +655,23 @@ describe.skipIf(!CLAUDE)('the real Claude Code', () => {
     expect((await x.over(chat.id)).entries.at(-1)).toMatchObject({ text: 'Hello again.' });
     expect(x.api.bodies.at(-1)).toContain('Say hello to the team');
     expect(x.starts()).toBe(before);
+  }, 60_000);
+
+  it('does not take for its answer that the model was not reached', async () => {
+    let away = true;
+    // It tries by itself as often as it likes.
+    const x = await real(
+      Array.from({ length: 50 }, () => () => (away ? 400 : [says('Here it is.')])),
+    );
+    const { chat } = await x.start('Look');
+    const why = await x.until(async () =>
+      of(await x.parts(chat.id), 'notice').find((p) => p.level === 'error'),
+    );
+    expect(why.text).toContain('API Error');
+    away = false;
+    expect(of(await x.parts(chat.id), 'text')).toEqual([]);
+    expect((await x.over(chat.id)).entries.at(-1)).toMatchObject({ text: 'Here it is.' });
+    expect(JSON.stringify(await x.parts(chat.id))).not.toContain('"error"');
   }, 60_000);
 
   it('keeps what hooks say for who wants everything, unless one stopped it', async () => {

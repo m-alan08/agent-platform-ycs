@@ -120,6 +120,8 @@ export interface WorkerOptions {
     ask: (q: OwnQuestion, signal: AbortSignal) => Promise<boolean>;
     /** Whether a newer version of its own app keeps its chats in a way that is not understood. */
     odd?: (yes: boolean) => void;
+    /** Whether this computer has the internet. Looked at when an answer failed. */
+    online?: () => Promise<boolean>;
   };
   signal?: AbortSignal;
   log?: (line: string) => void;
@@ -916,6 +918,7 @@ async function processRun(
           draws,
           session: checkpoint.own ? checkpoint.providerSessionId : undefined,
           signal,
+          ...(o.own?.online ? { online: o.own.online } : {}),
           onCancel: () => void (cancelRequested || beat()),
           onSession: (sid) => {
             known(sid);

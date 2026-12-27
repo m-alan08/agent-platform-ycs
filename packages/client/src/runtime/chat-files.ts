@@ -3,6 +3,7 @@
  * before, documents also as text, and the whole chat. In a folder of its own and never in the
  * repository, so nothing of it can be committed.
  */
+import { createHash } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -25,6 +26,8 @@ export interface ChatFiles {
   images: string[];
   /** The ids behind the names the AI was told. */
   ids: Map<string, string>;
+  /** What AIs made in this chat, by its contents. */
+  made: Set<string>;
   /** What the person tells all their AIs, and the team every chat of the project. */
   person?: NonNullable<RunFiles['person']>;
   project?: string;
@@ -51,6 +54,8 @@ function utf8(bytes: Uint8Array): Uint8Array {
     }
   return new TextEncoder().encode(new TextDecoder(mark ?? big ?? 'windows-1252').decode(bytes));
 }
+
+export const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
 const size = (n: number) =>
   n < 1000 ? `${n} B` : n < 1e6 ? `${Math.round(n / 1e3)} KB` : `${(n / 1e6).toFixed(1)} MB`;
@@ -119,6 +124,7 @@ export async function fetchChatFiles(
   for (const p of got.values()) p.catch(() => {}); // the first that fails is told
   const taken = new Set(['chat.md']);
   const ids = new Map<string, string>();
+  const made = new Set<string>();
   const images: string[] = [];
   const lines: string[] = [];
   for (const f of res.files) {
@@ -127,6 +133,7 @@ export async function fetchChatFiles(
     const name = freeName(safeName(f.name), taken);
     put(name, f.kind === 'text' ? utf8(bytes) : bytes);
     ids.set(name, f.id);
+    if (f.made) made.add(sha256(bytes));
     let also = '';
     if (text?.text) {
       const asText = freeName(`${name}.txt`, taken);
@@ -148,6 +155,7 @@ export async function fetchChatFiles(
     list: lines.join('\n'),
     images,
     ids,
+    made,
     ...(res.person ? { person: res.person } : {}),
     ...(res.project ? { project: res.project } : {}),
     ...(res.addresses ? { addresses: res.addresses } : {}),

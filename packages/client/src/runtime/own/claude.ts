@@ -271,6 +271,15 @@ export class ClaudeReader {
     const msg = obj(m.message);
     const id = str(msg.id) || str(m.uuid);
     const seen = this.streamed.has(id);
+    // Not words of the model: Claude Code says so that it did not reach it.
+    if (msg.model === '<synthetic>' && (str(m.error) || m.isApiErrorMessage === true)) {
+      const text = list(msg.content)
+        .map((b) => str(b.text))
+        .join('\n')
+        .trim();
+      if (text) this.notice(text, 'error', str(m.parent_tool_use_id) ? id : 'why');
+      return;
+    }
     for (const [i, b] of list(msg.content).entries()) {
       if (b.type === 'tool_use') this.used(str(b.id), str(b.name), obj(b.input), m);
       else if (b.type === 'text' || b.type === 'thinking') {

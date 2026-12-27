@@ -2,7 +2,15 @@
  * (1.21.0) The files that an AI names in an answer: what comes by itself, what waits for a click, and
  * what never leaves the computer. A real worker and backend; the AI is a stand-in.
  */
-import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { strToU8, zipSync } from 'fflate';
@@ -331,6 +339,25 @@ it('keeps the name that its AI uses when the same file is made again', async () 
   expect(refs.map((r) => r.file!.name)).toEqual(['plan.md', 'plan.md']);
   expect(new Set(refs.map((r) => r.file!.id)).size).toBe(2);
   expect(JSON.stringify(await texts(x, chat))).not.toContain('ycs-shown');
+});
+
+it('shows one that was made before in this chat, and keeps it once', async () => {
+  const { x, chat, turn } = await started();
+  const at = put(join(dir, 'todo.md'), '- [x] one\n');
+  const other = put(join(dir, 'other.md'), 'not made here\n');
+  say(turn, `Made [todo.md](${at}).`);
+  turn.ends();
+  await x.adam.over(chat);
+  const [first] = await state(x, chat, ['here']);
+  // Long before the next answer.
+  for (const f of [at, other]) utimesSync(f, new Date(), new Date(Date.now() - 60_000));
+  await new Promise((r) => setTimeout(r, 50));
+  await x.adam.say(chat, 'Give me the file');
+  const next = await x.adam.begins();
+  say(next, `Here is [todo.md](${at}), and there is [other.md](${other}).`);
+  next.ends();
+  const refs = await state(x, chat, ['here', 'here', 'ask']);
+  expect(refs[1]!.file!.id).toBe(first!.file!.id);
 });
 
 it('can be asked for again when the computer went away before it came', async () => {

@@ -1112,7 +1112,7 @@ export function addMadeFile(
   const run = mayBring(ctx, runId, as, leaseToken, refs);
   if (!run.chatId) throw forbidden('only an answer in a chat has files');
   const c = chatRecord(ctx, run.chatId);
-  const file = keepMadeFile(ctx, run, c, name, bytes);
+  const file = keepMadeFile(ctx, run, c, name, bytes, refs.length > 0);
   if (refs.length) ctx.db.tx(() => broughtRefs(ctx, run, refs, file));
   ctx.emit('run.updated', c.projectId, run.id);
   return file;
@@ -1163,6 +1163,7 @@ export function filesForRun(ctx: Ctx, runId: string): RunFiles {
                     : `${e.fromOwner.name}’s ${e.fromName}`,
               at: e.at,
               asked: e.id === asked,
+              ...(e.type === 'answer' ? { made: true } : {}),
             })),
       ),
     ],

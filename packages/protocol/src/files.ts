@@ -39,6 +39,8 @@ export const RunFiles = z.object({
       at: Timestamp,
       /** Came with the message that is being answered. */
       asked: z.boolean(),
+      /** (1.21.0) An AI made it in this chat. */
+      made: z.boolean().optional(),
     }),
   ),
   transcript: z.string(),

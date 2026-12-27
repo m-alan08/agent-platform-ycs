@@ -32,6 +32,7 @@ import {
 } from '@ycs/protocol';
 import { YcsApiError } from '../../index';
 import { unzipped } from '../../office';
+import { sha256 } from '../chat-files';
 import { readInside } from '../read-inside';
 
 const real = (p: string) => {
@@ -198,6 +199,8 @@ interface Going {
 export interface NamedOptions extends Places {
   runId: string;
   places: NamedPlaces;
+  /** What AIs made in this chat before, by its contents: everyone here has it already. */
+  made?: Set<string>;
   /** `refs`: where it is named. Resolves when the server has it. */
   upload: (name: string, bytes: Uint8Array, refs: RefKey[]) => Promise<unknown>;
   report: (refs: ReportRefsRequest['refs']) => Promise<unknown>;
@@ -265,7 +268,9 @@ export class Named {
     };
     if (m.kind !== 'file') return base;
     const key = refKey(partId, id);
-    const v = judge(m.path!, this.o);
+    let v = judge(m.path!, this.o);
+    if (v.state === 'ask' && m.output !== false && this.isHere(v.path))
+      v = { state: 'coming', path: v.path };
     if (m.loose && v.state !== 'coming') return undefined;
     if (v.state === 'none') return undefined;
     if (v.state === 'gone') return { ...base, state: this.over ? 'gone' : 'coming' };
@@ -277,6 +282,12 @@ export class Named {
     this.goes(v.path, key);
     // Where something came from is not what was asked for.
     return { ...base, state: 'coming', ...(m.output === false ? {} : { given: true }) };
+  }
+
+  private isHere(path: string): boolean {
+    if (!this.o.made?.size) return false;
+    const bytes = readFileOf(path);
+    return !!bytes?.length && this.o.made.has(sha256(bytes));
   }
 
   private remember(key: RefKey, path: string) {

@@ -11,6 +11,7 @@ import type { ChatFiles } from '../chat-files';
 import { ExecutorError } from '../executor';
 import { PartBook } from './book';
 import { Named, type NamedPlaces } from './named';
+import { NO_INTERNET, online } from './online';
 import type { OwnInput, OwnProgram } from './program';
 import type { OwnTools } from './tools';
 
@@ -97,6 +98,7 @@ export interface OwnRunOptions {
   /** Its session, when an attempt before this one had begun. */
   session: string | undefined;
   signal: AbortSignal;
+  online?: () => Promise<boolean>;
   /** Asked to stop: sooner than the next sign of life. */
   onCancel: () => void;
   onSession: OwnInput['onSession'];
@@ -123,6 +125,7 @@ export function ownAnswer(o: OwnRunOptions) {
   const named = new Named({
     ...{ runId: run.id, workdir: o.workdir, out: o.out, since: o.since, places: o.places },
     repository: !!run.workspace,
+    ...(o.files ? { made: o.files.made } : {}),
     ...(o.theirs ? { theirs: true } : {}),
     upload: (name, bytes, refs) => client.keepMadeFile(run, name, bytes, token, refs),
     report: (refs) => client.reportRefs(run.id, { as, leaseToken: token, refs }),
@@ -187,6 +190,9 @@ export function ownAnswer(o: OwnRunOptions) {
       draws: o.draws,
     });
     const listening = orders();
+    // Why it failed before is of no use to anyone once it goes on.
+    if (run.lastError)
+      book.set({ id: 'why', kind: 'notice', level: 'detail', text: run.lastError.message });
     try {
       const again = !!o.session;
       const session = o.session ?? run.own!.session;
@@ -234,7 +240,10 @@ export function ownAnswer(o: OwnRunOptions) {
           ...got,
         },
       };
-    } catch (e) {
+    } catch (thrown) {
+      let e = thrown;
+      if (e instanceof ExecutorError && e.kind === 'error' && !o.signal.aborted)
+        if (!(await (o.online ?? online)())) e = new ExecutorError('error', NO_INTERNET);
       // The person reads why where they look. A stop needs no word.
       if (e instanceof ExecutorError && !['cancelled', 'usage_limit'].includes(e.kind) && !e.model)
         book.set({
