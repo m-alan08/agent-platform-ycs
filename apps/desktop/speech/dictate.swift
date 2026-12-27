@@ -9,6 +9,7 @@
 // "cancel" drops it, as does the end of the input. It writes one JSON object to a line:
 //   {"is":"loading"} {"is":"listening"} {"is":"level","level":0.4}
 //   {"is":"text","done":"What stands.","now":"what may still chan"} {"is":"end","why":"stopped"}
+//   {"is":"names","done":"…"}: the same, by the listener that knows the names (src/words.ts joins them)
 import AVFoundation
 import Foundation
 import Speech
@@ -106,7 +107,7 @@ final class Microphone: @unchecked Sendable {
 }
 
 @available(macOS 26, *)
-func dictate(_ language: String, file: String?, engine kind: String) async throws {
+func dictate(_ language: String, file: String?) async throws {
   let first = readLine(strippingNewline: true) ?? "{}"
   let asked = (try? JSONSerialization.jsonObject(with: Data(first.utf8))) as? [String: Any]
   let words = Array(((asked?["words"] as? [String]) ?? []).prefix(100))
@@ -114,17 +115,21 @@ func dictate(_ language: String, file: String?, engine kind: String) async throw
 
   let names = DictationTranscriber(
     locale: locale, contentHints: [], transcriptionOptions: [.punctuation],
-    reportingOptions: [.volatileResults, .frequentFinalization], attributeOptions: [])
-  let speech = SpeechTranscriber(
-    locale: locale, transcriptionOptions: [], reportingOptions: [.volatileResults, .fastResults],
-    attributeOptions: [])
-  let module: any SpeechModule = kind == "speech" ? speech : names
-  if let load = try await AssetInventory.assetInstallationRequest(supporting: [module]) {
+    reportingOptions: [.frequentFinalization], attributeOptions: [])
+  // It writes the better sentences, and knows fewer languages.
+  var speech: SpeechTranscriber?
+  if let same = await SpeechTranscriber.supportedLocale(equivalentTo: locale) {
+    speech = SpeechTranscriber(
+      locale: same, transcriptionOptions: [], reportingOptions: [.volatileResults, .fastResults],
+      attributeOptions: [])
+  }
+  let modules: [any SpeechModule] = speech.map { [$0, names] } ?? [names]
+  if let load = try await AssetInventory.assetInstallationRequest(supporting: modules) {
     say(["is": "loading"])
     do { try await load.downloadAndInstall() } catch { end("no-language") }
   }
   let analyzer = SpeechAnalyzer(
-    modules: [module],
+    modules: modules,
     options: .init(priority: .userInitiated, modelRetention: .processLifetime))
   let context = AnalysisContext()
   context.contextualStrings[.general] = words
@@ -132,17 +137,23 @@ func dictate(_ language: String, file: String?, engine kind: String) async throw
 
   let begun = ProcessInfo.processInfo.systemUptime
   let state = OSAllocatedUnfairLock(initialState: (last: begun, why: "stopped"))
+  let sentences = speech
   let reader = Task {
+    guard let sentences else { return }
     var done = ""
-    func told(_ text: String, _ final: Bool) {
+    for try await r in sentences.results {
+      let text = String(r.text.characters)
       state.withLock { $0.last = ProcessInfo.processInfo.systemUptime }
-      if final { done += text }
-      say(["is": "text", "done": done, "now": final ? "" : text])
+      if r.isFinal { done += text }
+      say(["is": "text", "done": done, "now": r.isFinal ? "" : text])
     }
-    if kind == "speech" {
-      for try await r in speech.results { told(String(r.text.characters), r.isFinal) }
-    } else {
-      for try await r in names.results { told(String(r.text.characters), r.isFinal) }
+  }
+  let second = Task {
+    var done = ""
+    for try await r in names.results where r.isFinal {
+      state.withLock { $0.last = ProcessInfo.processInfo.systemUptime }
+      done += String(r.text.characters)
+      say(sentences == nil ? ["is": "text", "done": done, "now": ""] : ["is": "names", "done": done])
     }
   }
 
@@ -155,12 +166,13 @@ func dictate(_ language: String, file: String?, engine kind: String) async throw
       await analyzer.cancelAndFinishNow()
     }
     try await reader.value
+    try await second.value
     end("stopped")
   }
 
   guard await AVCaptureDevice.requestAccess(for: .audio) else { end("refused") }
   guard AVCaptureDevice.default(for: .audio) != nil else { end("no-microphone") }
-  guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module])
+  guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: modules)
   else { end("failed") }
   try await analyzer.prepareToAnalyze(in: format)
   let (sound, give) = AsyncStream<AnalyzerInput>.makeStream()
@@ -193,6 +205,7 @@ func dictate(_ language: String, file: String?, engine kind: String) async throw
   clock.cancel()
   if let last { try await analyzer.finalizeAndFinish(through: last) } else { await analyzer.cancelAndFinishNow() }
   try await reader.value
+  try await second.value
   end(state.withLock { $0.why })
 }
 
@@ -209,9 +222,9 @@ func dictate(_ language: String, file: String?, engine kind: String) async throw
         let all = await DictationTranscriber.supportedLocales.map { $0.identifier(.bcp47) }.sorted()
         say(["is": "languages", "languages": all])
       case "listen" where args.count > 1:
-        try await dictate(args[1], file: nil, engine: args.count > 2 ? args[2] : "names")
+        try await dictate(args[1], file: nil)
       case "read" where args.count > 2:
-        try await dictate(args[1], file: args[2], engine: args.count > 3 ? args[3] : "names")
+        try await dictate(args[1], file: args[2])
       default:
         end("failed")
       }

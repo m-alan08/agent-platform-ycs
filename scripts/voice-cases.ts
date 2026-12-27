@@ -1,7 +1,7 @@
 /**
  * How well dictation hears, on this Mac: sentences spoken by its own voices, and files of a person if there are any.
  *
- *   node_modules/.bin/tsx scripts/voice-cases.ts <the dictate program> [folder with 01.wav, 01.txt, …] [names|speech]
+ *   node_modules/.bin/tsx scripts/voice-cases.ts <the dictate program> [folder with 01.wav, 01.txt, …]
  *
  * Nothing is sent anywhere. What it makes is deleted at the end.
  */
@@ -10,9 +10,10 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { written } from '../apps/desktop/src/words';
 
 const run = promisify(execFile);
-const [program, own, engine = 'names'] = process.argv.slice(2);
+const [program, own] = process.argv.slice(2);
 if (!program) throw new Error('Which program?');
 
 /** What is said, what should be written if that differs, and the names in it. */
@@ -64,9 +65,17 @@ const WORDS = [
 ];
 const VOICES = ['Samantha', 'Daniel', 'Karen', 'Moira'];
 
+/** Two ways to write the same are the same. */
+const SAME: Array<[RegExp, string]> = [
+  [/\b10\b/g, 'ten'],
+  [/\b6\b/g, 'six'],
+  [/\b5\b/g, 'five'],
+  [/\b3\b/g, 'three'],
+  [/\bback end\b/g, 'backend'],
+  [/\bcall back\b/g, 'callback'],
+];
 const plain = (s: string) =>
-  s
-    .toLowerCase()
+  SAME.reduce((t, [a, b]) => t.replace(a, b), s.toLowerCase())
     .replace(/[’']/g, '')
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim()
@@ -90,7 +99,7 @@ const now: number[] = [];
 
 async function hear(file: string, language = 'en-US') {
   const begun = performance.now();
-  const p = spawn(program!, ['read', language, file, engine], {
+  const p = spawn(program!, ['read', language, file], {
     stdio: ['pipe', 'pipe', 'inherit'],
   });
   p.stdin.write(`${JSON.stringify({ words: WORDS })}\n`);
@@ -105,7 +114,8 @@ async function hear(file: string, language = 'en-US') {
     .trim()
     .split('\n')
     .map((l) => JSON.parse(l) as Record<string, string>);
-  const text = lines.findLast((l) => l.is === 'text')?.done ?? '';
+  const last = (is: string) => lines.findLast((l) => l.is === is)?.done ?? '';
+  const text = written(last('text'), last('names'), WORDS);
   return { text: text.trim(), first, ms: performance.now() - begun, why: lines.at(-1)?.why };
 }
 
@@ -161,6 +171,6 @@ const all = [...sums.values()].reduce((a, b) => ({
 }));
 const p95 = (x: number[]) => Math.round(x.sort((a, b) => a - b)[Math.floor(x.length * 0.95)]!);
 console.log(
-  `${engine}: words ${pc(all.wrong, all.words)}, names ${pc(all.missed, all.names)}; ` +
+  `All: words ${pc(all.wrong, all.words)}, names ${pc(all.missed, all.names)}; ` +
     `whole file ${p95(times)} ms, first words ${p95(firsts)} ms (95 %, with the start of the program)`,
 );
