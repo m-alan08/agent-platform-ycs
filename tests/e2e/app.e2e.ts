@@ -543,18 +543,20 @@ try {
   await page.getByText('Answered by').waitFor();
 
   // --- names of files, keys and finding (F9, F10)
-  await reply.fill('Look at @read');
+  // Its role is another one while a list is open.
+  const field = page.getByLabel('Reply', { exact: true });
+  await field.fill('Look at @read');
   await page.getByRole('option', { name: 'README.md' }).waitFor();
   await shot('app-files');
-  await reply.press('Tab');
-  check((await reply.inputValue()) === 'Look at @README.md ', 'F9: "@" puts a file in');
-  await reply.fill('me@read');
+  await field.press('Tab');
+  check((await field.inputValue()) === 'Look at @README.md ', 'F9: "@" puts a file in');
+  await field.fill('me@read');
   await page.waitForTimeout(400);
   check(!(await page.getByRole('option').count()), 'E28: an address is no file');
-  await reply.fill('');
-  await reply.press('ArrowUp');
-  check(!!(await reply.inputValue()), 'F10: the arrow up brings the last message back');
-  await reply.fill('');
+  await field.fill('');
+  await field.press('ArrowUp');
+  check(!!(await field.inputValue()), 'F10: the arrow up brings the last message back');
+  await field.fill('');
   const chatNow = page.url();
   await page.keyboard.press('Control+f');
   const find = page.getByRole('textbox', { name: 'Find in this chat' });

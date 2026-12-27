@@ -152,7 +152,7 @@ function ChatView({ id }: { id: string }) {
   }, []);
   useEffect(() => {
     if (count && atEnd.current) end.current?.scrollIntoView({ block: 'end' });
-  }, [count, state, ready, live, sending, parts]);
+  }, [count, state, ready, live, sending, parts, detail]);
   const landed = sending && arrived(entries, sending)?.id;
   useEffect(() => {
     if (!landed) return;

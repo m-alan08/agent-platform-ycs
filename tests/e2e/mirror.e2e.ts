@@ -488,6 +488,10 @@ try {
   await later.fill('With milk, please');
   await later.press('Enter');
   check(await seen(page, 'Read at the next step'), 'a correction goes to it at once');
+  await page.waitForTimeout(500);
+  const told = await main.getByText('Read at the next step').boundingBox();
+  const under = await main.locator('[data-composer]').boundingBox();
+  check(told!.y + told!.height <= under!.y, 'which is seen above the box');
   await shot('correction');
   await shot('correction-360', narrow);
   go();
