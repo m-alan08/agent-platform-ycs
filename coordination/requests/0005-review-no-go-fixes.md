@@ -10,9 +10,12 @@
 
 ## What to test
 
-The branch `fix/no-go-findings`: `b4de45e` (= `164184b`, which contains `62e7cd6` and `991e21a`, joined with
-`fix/cancel-precedes-success` at `17c1953`) and one commit for each finding after it. It is not joined with
-`main`, which has moved on since `6b71e3d`.
+The branch `fix/no-go-on-main`: the candidate `fix/no-go-findings` at `fc532ab`, joined with `main` at `247e367`.
+This is what would be merged, so please judge this one. What joining took is at the end.
+
+The candidate itself is unchanged and has one commit for each finding, which is easier to read: `b4de45e`
+(= `164184b`, which contains `62e7cd6` and `991e21a`, joined with `fix/cancel-precedes-success` at `17c1953`) and
+what comes after it.
 
 **This clears no NO-GO.** Every status below is the author's. Your written verdicts end at `168f70f`; the
 findings on `62e7cd6` and `991e21a` are taken from the founder's words and from request 0004. If you worded
@@ -59,17 +62,20 @@ on. Each was reproduced on `6f8b409` and the four versions above. On each of the
 | A sandboxed test ends processes outside it, such as the guard that stops a provider in time                     | D, E    | `6266850` |
 | A sandboxed test talks to any program with a local socket (Docker, the SSH agent)                               | D, E    | `6266850` |
 
-**The last three are on `main` too:** its `sandboxProfile` is the same. They concern every worker that runs tests
-on a Mac, not only the experiment.
+**The last three were on `main` too** and are closed there since PRs 53 and 54, which go further: a test also sees
+nothing of other processes but that they run, and no disks or foreign terminals. The joined branch has the rules
+of `main`, not those of `6266850`.
 
 ## How
 
 ```
-git diff b4de45e fix/no-go-findings
+git diff origin/main...fix/no-go-on-main      # what would be merged
+git diff b4de45e fix/no-go-findings           # the fixes alone
 pnpm vitest run packages/backend/test/{ordinary-task-owner,outsider-requests,independence,cancel-precedes-success,test-evidence}.test.ts
 pnpm vitest run packages/backend/test/{commit-authorship,stopped-run-evidence}.test.ts
 pnpm vitest run tests/acceptance-calls.test.ts tests/acceptance-stages.test.ts tests/runtime-worker.test.ts
 pnpm vitest run tests/test-sandbox-escape.test.ts   # on a Mac; on an old version it does start a harmless application
+pnpm vitest run tests/own-prompt.test.ts packages/backend/test/teammate-lines.test.ts tests/chats.test.ts
 pnpm acceptance:rehearse
 node --import tsx examples/acceptance/harness.ts rehearse --scenario programs --defect   # must FAIL
 ```
@@ -100,7 +106,7 @@ node --import tsx examples/acceptance/harness.ts rehearse --scenario programs --
 - **Judge.** The checks decide in a process that the work does not share. What was not looked at counts against.
 - **Sandbox for tests.** System services are denied but for three (user lookup, notifications, the log), so are
   sockets outside the work, opening applications and signals to other processes. A list of what is allowed, so
-  that a service nobody thought of is closed.
+  that a service nobody thought of is closed. (Joined: with the further rules of `main`.)
 
 ## Tests that were changed
 
@@ -134,20 +140,45 @@ In `acceptance-stages.test.ts`, code that ends the process now fails all 6 check
 
 ## Joining it with `main`
 
-Tried in a throwaway copy with `main` at `3655d21`, before the second round; nothing of it is on this branch. Ten files conflict:
-`docs/protocol.md`, `docs/runtime.md`, `examples/acceptance/harness.ts`, `packages/backend/src/app.ts`, `chats.ts`,
-`runs.ts` and `usage.ts` of its services, `packages/client/src/cli.ts`, `runtime/warm.ts` and
-`tests/setup/fake-docker.mjs`. Both sides can be kept in all of them. Two things break without a conflict, and
-tests of this branch find both:
+Twelve files conflicted in 25 places. Where both sides added something, both stay. Otherwise:
 
-- `teammate-lines.ts`, new on `main`, leaves U+0085 in what teammates wrote. A line of theirs can then begin with
-  "Person:". Its `oneLine` has to replace that character too.
-- The worker on `main` calls `reportSetup`, which the client in "starts nothing for a worker that only looks for
-  work" (`acceptance-calls.test.ts`) does not have.
+- **`repo.ts`:** the sandbox of `main`.
+- **`runs.ts`, `chats.ts`:** what a chat asks for goes through `source.chat`, now with `own`.
+- **`usage.ts`:** the next AI has to meet the conditions of both sides.
+- **`chats.ts`, `takeWaiting`:** up to 500 waiting runs like `main`, but only in projects that the credential covers.
+- **`worker.ts`, `warm.ts`:** the side of `main`. All four calls of `startTask` say which run they speak for.
 
-After the second round an eleventh file conflicts with `main` at `680bb14`: `packages/client/src/runtime/worker.ts`.
-Take the side of `main` and give its four calls of `startTask` the lease (`token`) as third argument, else it does
-not compile. The joined code has not been tested again since.
+Without a conflict, new code of `main` went around the rule that nothing another AI writes can pass for the person.
+Each has a test that fails without its fix:
+
+- U+0085 ended a line in what teammates' chats are said to do (`teammate-lines.ts`).
+- The notes of the AI before were not indented for the AI's own program (`ownTurn`).
+- Text of others could close the block it stands in for that program, so that the rest stood where the person's
+  words do (`promptsOf`).
+- A file name with U+2028 could begin a line in "could not come along".
+
+Two tests in `acceptance-calls.test.ts` were changed. The client of the worker that only looks for work now has
+`reportSetup`, and the test wants that no setup of the person is offered. "Starts no review where the lock does not
+hold" wanted one start: `main` tries that lock three times. It now wants exactly these three, all of them tries of the
+lock, and all of them counted.
+
+Please look at these too:
+
+13. **A flaky lock costs starts.** Two failed tries and a review take 4 of a stage's starts instead of 2. The stage
+    then stops earlier, it never goes over its cap.
+14. **An answer in a chat that was asked to stop and still reports success** ends as `cancelled`, like any other run.
+    On `main` it ended as `succeeded`. What it changed is kept, and the next answer goes on from it.
+15. **Chats from an AI's own app** (`followed.ts`) take the person's words from the worker of that AI. Whoever has its
+    credential can write there as the person. That is so on `main`, and not changed.
+
+**What the author ran on the joined code** (a Mac, 2026-12-26; it replaces nothing of yours):
+
+- Format, lint and types pass. `pnpm test`: 1,758 passed, 39 skipped, 6 failed, all by running out of time: E36 in
+  `branches`, E47 in `computers`, the 150 ms in `mirror`, and three in `follow`. Each file alone: only the two tests
+  "a chat of its own app that goes on here" in `follow` fail, and they fail on `main` as well.
+- `pnpm acceptance:rehearse`: all six scenarios pass. With `--defect`, `programs` fails as it must.
+- The tests of A to F and the three ways out of the sandbox: all pass.
+- CI has not run on it: the branch is not pushed.
 
 ## Evidence required
 

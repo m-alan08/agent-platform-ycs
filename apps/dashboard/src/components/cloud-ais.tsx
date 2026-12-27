@@ -4,10 +4,14 @@ import type { ChatAi, Computer } from '@ycs/protocol';
 import { YcsApiError } from '@ycs/client';
 import Link from 'next/link';
 import { type ReactNode, useEffect, useState } from 'react';
-import { Button, Input, List, Section } from '@/components/ui';
+import { AppAis, InBrowser } from '@/components/app-ais';
+import { Skeleton } from '@/components/skeleton';
+import { Button, Input, List, Section, usePending } from '@/components/ui';
 import { api } from '@/lib/api';
+import { NOT_OFFERED, OWN_AIS } from '@/lib/apps';
 import { usageNotes } from '@/lib/chats';
 import { computerNote, signInProblem } from '@/lib/computer';
+import { useApp } from '@/lib/desktop';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
 
@@ -23,15 +27,19 @@ type Parts = {
   Copyable: (p: { text: string }) => ReactNode;
 };
 
-/** The AIs that answer in chats: Claude on a computer of the person's own, ChatGPT on their machine. */
-export function CloudAis({ Row, Copyable }: Parts) {
+/**
+ * The AIs that answer in chats: Claude on a computer of the person's own, the others on their machine.
+ * `byApp`: the Agentycs app connects those.
+ */
+export function CloudAis({ Row, Copyable, byApp }: Parts & { byApp: boolean }) {
+  const app = useApp();
   const { me, session } = useIdentity();
   const [now, setNow] = useState<Computer>();
   const computer = useResource('computer', () => api.computer());
   const options = useResource(me && `chat-options:${me.id}`, () =>
     api.chatOptions(`human:${me!.id}`),
   );
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
   useEffect(() => setNow(undefined), [computer.data]);
   const c = now ?? computer.data;
   const signIn = c?.signIns[0];
@@ -42,47 +50,38 @@ export function CloudAis({ Row, Copyable }: Parts) {
     const t = setInterval(() => void api.computer().then(setNow, () => {}), 1_000);
     return () => clearInterval(t);
   }, [busy]);
-  if (!c || !options.data) return null;
+  if (!c || !options.data)
+    return computer.error || options.error ? null : <Skeleton shape="list" rows={2} />;
 
   const cloud = c.available && c.allowed !== 'no';
-  const answering = (provider: ChatAi['provider']) =>
-    options.data!.ais.find((a) => a.answers && a.provider === provider);
-  const row = (key: string, name: string, ai: ChatAi | undefined, button: string) => ({
-    name,
-    note: ai ? usageNotes(ai.usage) : '',
-    button,
-    open: open === key,
-    onToggle: () => setOpen(open === key ? null : key),
-  });
-  const own = (
-    <>
-      <Copyable text="pnpm ycs start" />
-      <p className="text-muted">Run this in the Agentycs folder on your computer.</p>
-    </>
-  );
-  const claude = answering('claude-code');
-  const chatgpt = answering('codex');
+  const claude = options.data.ais.find((a) => a.answers && a.provider === 'claude-code');
   const signedIn = signIn?.state === 'done';
   return (
     <>
       <Section title="Your AIs">
         <List>
-          {cloud ? (
+          {cloud && (
             <Row
-              {...row('claude', 'Claude', claude, signedIn ? 'Connected' : 'Sign in')}
-              open={open === 'claude' || busy}
+              name="Claude"
+              note={claude ? usageNotes(claude.usage) : ''}
+              button={signedIn ? 'Connected' : 'Sign in'}
+              open={open || busy}
+              onToggle={() => setOpen(!open)}
             >
               <SignIn c={c} onChange={setNow} />
             </Row>
-          ) : claude ? (
-            <Row name="Claude" note={usageNotes(claude.usage) || 'Connected'} />
-          ) : (
-            <Row {...row('claude', 'Claude', undefined, 'Set up on your computer')}>{own}</Row>
           )}
-          {chatgpt ? (
-            <Row name="ChatGPT" note={usageNotes(chatgpt.usage) || 'Connected'} />
+          {byApp && app ? (
+            <AppAis app={app} ais={options.data.ais} reload={options.reload} Row={Row} />
+          ) : byApp && !cloud ? (
+            app === null && <InBrowser ais={options.data.ais} Row={Row} />
           ) : (
-            <Row {...row('chatgpt', 'ChatGPT', undefined, 'Set up on your computer')}>{own}</Row>
+            <OwnAis
+              Row={Row}
+              Copyable={Copyable}
+              ais={options.data.ais}
+              without={cloud ? 'claude' : undefined}
+            />
           )}
         </List>
       </Section>
@@ -91,16 +90,47 @@ export function CloudAis({ Row, Copyable }: Parts) {
   );
 }
 
+/** The AIs of a person's own computer: how much is left of each, or the one command that adds it. */
+export function OwnAis({
+  Row,
+  Copyable,
+  ais,
+  without,
+}: Parts & { ais: ChatAi[]; without?: string | undefined }) {
+  const [open, setOpen] = useState<string | null>(null);
+  return OWN_AIS.filter((x) => x.add !== without).map((x) => {
+    const ai = ais.find(
+      (a) => a.answers && a.provider === x.provider && (!x.app || a.app === x.app),
+    );
+    if (!ai && x.app && NOT_OFFERED.includes(x.app)) return null;
+    if (ai && !ai.out)
+      return <Row key={x.add} name={x.name} note={usageNotes(ai.usage) || 'Connected'} />;
+    return (
+      <Row
+        key={x.add}
+        name={x.name}
+        button={ai ? 'Sign in' : 'Add'}
+        open={open === x.add}
+        onToggle={() => setOpen(open === x.add ? null : x.add)}
+      >
+        <Copyable text={`pnpm ycs add ${x.add}`} />
+        <p className="text-muted">Run this in the Agentycs folder on your computer.</p>
+      </Row>
+    );
+  });
+}
+
 function SignIn({ c, onChange }: { c: Computer; onChange: (c: Computer) => void }) {
   const s = c.signIns[0]!;
   const [code, setCode] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [asked, setAsked] = useState(false);
-  const run = async (what: () => Promise<Computer>) => {
-    setAsked(true);
+  const [state, pending] = usePending();
+  const run = (what: () => Promise<Computer>) => {
     setError(null);
-    await what().then(onChange, (e: Error) => setError(e.message));
-    setAsked(false);
+    return pending(
+      async () => onChange(await what()),
+      (e) => setError(e.message),
+    );
   };
   const problem = error ?? signInProblem(s.problem);
   return (
@@ -112,7 +142,8 @@ function SignIn({ c, onChange }: { c: Computer; onChange: (c: Computer) => void 
           )}
           <Button
             variant="primary"
-            disabled={asked}
+            state={state}
+            pendingLabel="Starting…"
             onClick={() =>
               void run(() => api.signInOnComputer({ onlyMe: c.allowed === 'only_me' }))
             }
@@ -131,7 +162,9 @@ function SignIn({ c, onChange }: { c: Computer; onChange: (c: Computer) => void 
           className="space-y-3"
           onSubmit={(e) => {
             e.preventDefault();
-            void run(() => api.sendSignInCode({ code })).then(() => setCode(''));
+            void run(() => api.sendSignInCode({ code: code.trim() })).then(
+              (ok) => ok && setCode(''),
+            );
           }}
         >
           <a
@@ -152,7 +185,13 @@ function SignIn({ c, onChange }: { c: Computer; onChange: (c: Computer) => void 
               onChange={(e) => setCode(e.target.value)}
               className="min-w-0 flex-1"
             />
-            <Button type="submit" variant="primary" disabled={asked || !code.trim()}>
+            <Button
+              type="submit"
+              variant="primary"
+              state={state}
+              pendingLabel="Signing in…"
+              disabled={!code.trim()}
+            >
               Sign in
             </Button>
           </div>
@@ -175,12 +214,17 @@ function Remove({ onDone }: { onDone: (c: Computer) => void }) {
   const [sure, setSure] = useState(false);
   const [chats, setChats] = useState<Array<{ id: string; title: string }>>();
   const [error, setError] = useState<string | null>(null);
+  const [state, run] = usePending();
+  // Deleting waits for the server.
   const remove = () =>
-    api.removeComputer(!!chats).then(onDone, (e: Error) => {
-      const kept = e instanceof YcsApiError && (e.details as { chats?: typeof chats })?.chats;
-      if (kept) setChats(kept);
-      else setError(e.message);
-    });
+    run(
+      async () => onDone(await api.removeComputer(!!chats)),
+      (e) => {
+        const kept = e instanceof YcsApiError && (e.details as { chats?: typeof chats })?.chats;
+        if (kept) setChats(kept);
+        else setError(e.message);
+      },
+    );
   return (
     <div className="space-y-3">
       {sure && (
@@ -202,7 +246,13 @@ function Remove({ onDone }: { onDone: (c: Computer) => void }) {
         </ul>
       )}
       <div className="flex gap-2">
-        <Button size="sm" variant="danger" onClick={() => (sure ? void remove() : setSure(true))}>
+        <Button
+          size="sm"
+          variant="danger"
+          state={state}
+          pendingLabel="Removing…"
+          onClick={() => (sure ? void remove() : setSure(true))}
+        >
           {chats ? 'Remove anyway' : sure ? 'Yes, remove' : 'Remove'}
         </Button>
         {sure && (

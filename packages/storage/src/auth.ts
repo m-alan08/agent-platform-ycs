@@ -258,6 +258,12 @@ export function removeMember(
       developerId,
       workspaceId,
     );
+    // Who comes back is asked for again.
+    db.run(
+      'DELETE FROM question_always WHERE workspace_id = ?1 AND (owner_id = ?2 OR teammate_id = ?2)',
+      workspaceId,
+      developerId,
+    );
     db.run(
       'UPDATE workspace_members SET manager_id = NULL WHERE workspace_id = ? AND manager_id = ?',
       workspaceId,
@@ -270,6 +276,14 @@ export function removeMember(
     );
   });
 }
+
+/** Who lost a project is asked about again: nobody they work with allows their questions unseen. */
+export const forgetAlways = (db: Db, workspaceId: string, teammateId: string) =>
+  void db.run(
+    'DELETE FROM question_always WHERE workspace_id = ? AND teammate_id = ?',
+    workspaceId,
+    teammateId,
+  );
 
 export function grantProject(
   db: Db,

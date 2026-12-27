@@ -643,4 +643,90 @@ export const MIGRATIONS: string[] = [
   `,
   // Agreed: commits of their own that were not on GitHub go with the chat's changes.
   `ALTER TABLE chat_branches ADD COLUMN unpublished_ok INTEGER NOT NULL DEFAULT 0;`,
+  // (1.17.0) `owner_id` lets the AIs of `teammate_id` ask without a click. `seen_at`: when its owner last
+  // opened a chat; what teammates' AIs wrote later is new to them.
+  `
+  CREATE TABLE question_always (
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+    owner_id TEXT NOT NULL REFERENCES developers(id),
+    teammate_id TEXT NOT NULL REFERENCES developers(id),
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, owner_id, teammate_id)
+  );
+  ALTER TABLE chats ADD COLUMN seen_at TEXT;
+  UPDATE chats SET seen_at = updated_at;
+  `,
+  // (1.17.0) An AI that could not start, because it is signed out or missing, until it shows that it
+  // works. And the working folder of a chat without a repository, as each answer left it, for whichever
+  // AI goes on: what each file had in it is kept once for a chat.
+  `
+  CREATE TABLE agent_problems (
+    agent_id TEXT PRIMARY KEY REFERENCES agents(id),
+    since TEXT NOT NULL
+  );
+  CREATE TABLE chat_folders (
+    run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    doc TEXT NOT NULL
+  );
+  CREATE INDEX chat_folders_chat ON chat_folders (chat_id);
+  CREATE TABLE chat_folder_contents (
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    sha256 TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    bytes BLOB NOT NULL,
+    PRIMARY KEY (chat_id, sha256)
+  );
+  CREATE INDEX chat_folder_contents_size ON chat_folder_contents (workspace_id, size);
+  `,
+  // (1.18.0) The window of the Agentycs app is signed in for 90 days from its last use.
+  `
+  ALTER TABLE web_sessions ADD COLUMN app INTEGER NOT NULL DEFAULT 0;
+  `,
+  // (1.19.0) What the AI's own program did in an answer, part by part, how far its worker and the pages
+  // are with it, what its person wants meanwhile, and what each program offers.
+  `
+  CREATE TABLE chat_parts (
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    id TEXT NOT NULL,
+    n INTEGER NOT NULL,
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    doc TEXT NOT NULL,
+    PRIMARY KEY (run_id, id)
+  );
+  CREATE INDEX chat_parts_chat ON chat_parts (chat_id, run_id, n);
+  CREATE TABLE run_reports (
+    run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+    token TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    rev INTEGER NOT NULL
+  );
+  CREATE TABLE run_orders (
+    n INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    doc TEXT NOT NULL
+  );
+  CREATE INDEX run_orders_run ON run_orders (run_id, n);
+  CREATE TABLE agent_setups (
+    agent_id TEXT PRIMARY KEY REFERENCES agents(id),
+    doc TEXT NOT NULL
+  );
+  -- Chats of the AIs' own apps. The row stays when its person removes the chat, so that it stays away.
+  CREATE TABLE followed_chats (
+    agent_id TEXT NOT NULL REFERENCES agents(id),
+    session TEXT NOT NULL,
+    chat_id TEXT NOT NULL,
+    removed_at TEXT,
+    PRIMARY KEY (agent_id, session)
+  );
+  CREATE INDEX followed_chats_chat ON followed_chats (chat_id);
+  `,
+  // (1.19.0) What a person wrote during an answer, until it is sent.
+  `
+  CREATE TABLE chat_next (
+    chat_id TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+    doc TEXT NOT NULL
+  );
+  `,
 ];

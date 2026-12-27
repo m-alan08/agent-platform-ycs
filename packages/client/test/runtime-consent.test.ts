@@ -4,18 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
-import {
-  hasConsent,
-  recordConsent,
-  revokeConsent,
-  setConsentFileForTests,
-} from '../src/runtime/consent';
+import { hasConsent, recordConsent, revokeConsent, setConsentFile } from '../src/runtime/consent';
 
 const run = promisify(execFile);
 const CLI = join(__dirname, '..', 'bin', 'ycs.mjs');
 let dir: string | undefined;
 afterEach(() => {
-  setConsentFileForTests(null);
+  setConsentFile(null);
   if (dir) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -23,7 +18,7 @@ describe('managed-run consent', () => {
   it('is per executor, private, and revocable', () => {
     dir = mkdtempSync(join(tmpdir(), 'ycs-consent-'));
     const f = join(dir, 'runtime-consent.json');
-    setConsentFileForTests(f);
+    setConsentFile(f);
     expect(hasConsent('claude')).toBe(false);
     recordConsent('claude');
     expect(hasConsent('claude')).toBe(true);

@@ -1,11 +1,27 @@
 'use client';
 
+import { Field } from '@/components/field';
+import { serverUrlProblem, slugProblem, tidyHandle, tidyServerUrl } from '@/lib/tidy';
+import { Skeleton } from '@/components/skeleton';
 import type { DeletedChat } from '@ycs/protocol';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
+import { NoticesRow } from '@/components/attention';
 import { Confirm } from '@/components/chat-title';
 import { Alert, MemoryList, OwnInstructions, usePersonMemory } from '@/components/knowledge';
-import { Button, Fold, Input, KV, List, Mono, PageHeader, Select } from '@/components/ui';
+import {
+  ActionButton,
+  Button,
+  Fold,
+  Input,
+  KV,
+  List,
+  Mono,
+  PageHeader,
+  Select,
+  usePending,
+  type Pending,
+} from '@/components/ui';
 import {
   type Connection,
   DEFAULT_API_URL,
@@ -15,6 +31,7 @@ import {
   testConnection,
 } from '@/lib/api';
 import { fileSize } from '@/lib/files';
+import { useApp } from '@/lib/desktop';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
 import { signOut } from '@/lib/signin';
@@ -22,7 +39,7 @@ import { type Theme, setTheme, storedTheme } from '@/lib/theme';
 
 /** Browser-only connection, read after mount so server and client render the same markup. */
 function useStoredConnection(): Connection {
-  const [c, setC] = useState<Connection>({ apiUrl: DEFAULT_API_URL });
+  const [c, setC] = useState<Connection>({ apiUrl: '' });
   useEffect(() => {
     setC(loadConnection());
   }, []);
@@ -81,9 +98,9 @@ function ServerRow() {
   }, [current.apiUrl]);
   const [token, setToken] = useState('');
   const [status, setStatus] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [state, run] = usePending();
   const shared = auth === 'required';
-  const other = !!current.token || current.apiUrl !== DEFAULT_API_URL;
+  const other = !!current.token || (!!current.apiUrl && current.apiUrl !== DEFAULT_API_URL);
   return (
     <Row
       name="Server"
@@ -96,40 +113,68 @@ function ServerRow() {
         className="space-y-2.5"
         onSubmit={async (e) => {
           e.preventDefault();
-          setBusy(true);
           setStatus(null);
-          try {
-            const c = { apiUrl: url.replace(/\/$/, ''), token: token.trim() };
-            const r = await testConnection(c);
-            if (r.me.auth !== 'required' || !r.me.developer || r.me.agent) {
-              throw new Error('That is not a personal key for a shared server.');
-            }
-            setConnection(c);
-          } catch (err) {
-            setStatus((err as Error).message);
-          } finally {
-            setBusy(false);
-          }
+          await run(
+            async () => {
+              const c = { apiUrl: tidyServerUrl(url), token: token.trim() };
+              const wrong = serverUrlProblem(c.apiUrl);
+              if (wrong) throw new Error(wrong);
+              const r = await testConnection(c);
+              if (r.me.auth !== 'required' || !r.me.developer || r.me.agent) {
+                throw new Error('That is not a personal key for a shared server.');
+              }
+              setConnection(c);
+            },
+            (err) => setStatus(err.message),
+          );
         }}
       >
-        <Input
-          aria-label="Server URL"
-          placeholder="https://ycs.example.com/v1"
+        <Field
           value={url}
-          onChange={(e) => setUrl(e.target.value)}
-          required
-        />
-        <Input
-          aria-label="Your key"
-          type="password"
-          autoComplete="off"
-          placeholder="Your key (ycs_h_…)"
+          tidy={tidyServerUrl}
+          onTidy={setUrl}
+          problem={(v) => serverUrlProblem(tidyServerUrl(v))}
+        >
+          {(f) => (
+            <Input
+              {...f}
+              aria-label="Server URL"
+              placeholder="ycs.example.com"
+              inputMode="url"
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              required
+            />
+          )}
+        </Field>
+        <Field
           value={token}
-          onChange={(e) => setToken(e.target.value)}
-          required
-        />
-        <Button type="submit" disabled={busy}>
-          {busy ? 'Checking…' : 'Connect'}
+          tidy={(v) => v.trim()}
+          onTidy={setToken}
+          check={false}
+          problem={(v) =>
+            !v.trim()
+              ? 'Paste your key'
+              : v.trim().startsWith('ycs_h_')
+                ? null
+                : 'Starts with ycs_h_'
+          }
+        >
+          {(f) => (
+            <Input
+              {...f}
+              aria-label="Your key"
+              type="password"
+              autoComplete="off"
+              placeholder="Your key (ycs_h_…)"
+              value={token}
+              onChange={(e) => setToken(e.target.value)}
+              required
+            />
+          )}
+        </Field>
+        <Button type="submit" state={state} pendingLabel="Checking…" doneLabel="Connected">
+          Connect
         </Button>
       </form>
       <p className="text-xs text-muted">Your key stays in this browser.</p>
@@ -152,15 +197,16 @@ function You({ name, value }: { name: string; value: string }) {
   const { signInUrl, session } = useIdentity();
   const [error, setError] = useState<string | null>(null);
   const cookie = !!signInUrl && !!session && !api.token;
+  const [state, run] = usePending();
   return (
     <>
       <Row
         name={name}
         value={value}
-        {...(cookie ? { button: 'Sign out' } : {})}
+        {...(cookie ? { button: state === 'pending' ? 'Signing out…' : 'Sign out' } : {})}
         onToggle={() => {
           setError(null);
-          signOut().catch((e: Error) => setError(e.message));
+          void run(signOut, (e) => setError(e.message));
         }}
       />
       {error && (
@@ -195,20 +241,57 @@ function ThemeRow() {
   );
 }
 
+/** Only in the app. */
+function AtLoginRow() {
+  const app = useApp();
+  const [on, setOn] = useState<boolean>();
+  useEffect(() => void app?.startsAtLogin().then(setOn, () => {}), [app]);
+  if (!app || on === undefined) return null;
+  return (
+    <li>
+      <label className="flex items-center gap-3 px-4 py-3">
+        <span className="flex-1 font-medium">Open when I log in</span>
+        <input
+          type="checkbox"
+          checked={on}
+          onChange={(e) => void app.startsAtLogin(e.target.checked).then(setOn, () => {})}
+        />
+      </label>
+    </li>
+  );
+}
+
+const Saving = ({ state }: { state: Pending }) => (
+  <span aria-live="polite" className="text-xs text-muted">
+    {state === 'pending' ? 'Saving…' : state === 'done' ? 'Saved' : ''}
+  </span>
+);
+
 /** What every AI of this person knows about them. */
 function KnowledgeRows({ me, shared }: { me: string; shared: boolean }) {
   const { data, reload } = usePersonMemory(me);
   const [open, setOpen] = useState<'instructions' | 'memory' | 'questions' | null>(null);
   const [error, setError] = useState<string | null>(null);
-  if (!data) return null;
+  const [state, run] = usePending();
+  if (!data)
+    return (
+      <li>
+        <Skeleton shape="lines" rows={2} className="px-2 py-3" />
+      </li>
+    );
   const toggle = (what: NonNullable<typeof open>) => () => setOpen(open === what ? null : what);
+  // Who may ask and what is remembered is access, so the box moves when the server agrees.
   const change = (what: { on: boolean } | { questions: boolean }) => {
     setError(null);
-    api
-      .updatePersonMemory(me, { as: { kind: 'human', id: me }, ...what })
-      .then(reload)
-      .catch((x: Error) => setError(x.message));
+    void run(
+      async () => {
+        await api.updatePersonMemory(me, { as: { kind: 'human', id: me }, ...what });
+        reload();
+      },
+      (x) => setError(x.message),
+    );
   };
+  const saving = <Saving state={state} />;
   const who = shared && <p className="text-xs text-muted">The founder can read this.</p>;
   return (
     <>
@@ -240,6 +323,7 @@ function KnowledgeRows({ me, shared }: { me: string; shared: boolean }) {
             className="size-4 accent-fg"
           />
           Your AIs use this and add to it
+          {saving}
         </label>
         <Alert>{error}</Alert>
         {who}
@@ -260,8 +344,37 @@ function KnowledgeRows({ me, shared }: { me: string; shared: boolean }) {
               onChange={(e) => change({ questions: e.target.checked })}
               className="size-4 accent-fg"
             />
-            Teammates’ AIs may ask yours. You allow each question.
+            Teammates’ AIs may ask yours when you allow it.
+            {saving}
           </label>
+          {!!data.always?.length && (
+            <ul aria-label="Always allowed" className="space-y-1">
+              {data.always.map((p) => (
+                <li key={p.id} className="flex items-center gap-3 text-[13px]">
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate">{p.name}</span>
+                    <span className="block text-xs text-muted">Always allowed</span>
+                  </span>
+                  <ActionButton
+                    size="sm"
+                    aria-label={`Ask me again about ${p.name}`}
+                    pendingLabel="Saving…"
+                    action={async () => {
+                      setError(null);
+                      await api.updatePersonMemory(me, {
+                        as: { kind: 'human', id: me },
+                        askAgain: p.id,
+                      });
+                      reload();
+                    }}
+                    onFail={(x) => setError(x.message)}
+                  >
+                    Ask me again
+                  </ActionButton>
+                </li>
+              ))}
+            </ul>
+          )}
           <Alert>{error}</Alert>
         </Row>
       )}
@@ -314,6 +427,7 @@ function DeletedRow({ me }: { me: string | undefined }) {
         <Confirm
           title="Erase this chat now?"
           action="Erase"
+          pendingLabel="Erasing…"
           onCancel={() => setErasing(null)}
           onConfirm={async () => {
             await api.eraseDeletedChat(erasing.id, `human:${me}`);
@@ -351,6 +465,7 @@ export default function SettingsPage() {
   const [handle, setHandle] = useState('');
   const [name, setName] = useState('');
   const [addError, setAddError] = useState<string | null>(null);
+  const [addState, add] = usePending();
   const shared = auth === 'required';
   return (
     <>
@@ -375,32 +490,50 @@ export default function SettingsPage() {
                 onSubmit={async (e) => {
                   e.preventDefault();
                   setAddError(null);
-                  try {
-                    const d = await api.upsertDeveloper({ handle, displayName: name || handle });
-                    setMe(d.id);
-                    reloadDevelopers();
-                    setHandle('');
-                    setName('');
-                    setAdding(false);
-                  } catch (err) {
-                    setAddError((err as Error).message);
-                  }
+                  await add(
+                    async () => {
+                      const tidy = tidyHandle(handle);
+                      const d = await api.upsertDeveloper({
+                        handle: tidy,
+                        displayName: name.trim() || tidy,
+                      });
+                      setMe(d.id);
+                      reloadDevelopers();
+                      setHandle('');
+                      setName('');
+                      setAdding(false);
+                    },
+                    (err) => setAddError(err.message),
+                  );
                 }}
               >
-                <Input
-                  aria-label="Handle"
-                  placeholder="Handle, e.g. sam"
+                <Field
                   value={handle}
-                  onChange={(e) => setHandle(e.target.value)}
-                  required
-                />
+                  tidy={tidyHandle}
+                  onTidy={setHandle}
+                  problem={(v) => slugProblem(tidyHandle(v))}
+                >
+                  {(f) => (
+                    <Input
+                      {...f}
+                      aria-label="Handle"
+                      placeholder="Handle, e.g. sam"
+                      autoCapitalize="none"
+                      value={handle}
+                      onChange={(e) => setHandle(e.target.value)}
+                      required
+                    />
+                  )}
+                </Field>
                 <Input
                   aria-label="Name"
                   placeholder="Name (optional)"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                 />
-                <Button type="submit">Add</Button>
+                <Button type="submit" state={addState} pendingLabel="Adding…" doneLabel="Added">
+                  Add
+                </Button>
               </form>
               {addError && (
                 <p role="alert" className="text-xs text-bad">
@@ -425,15 +558,19 @@ export default function SettingsPage() {
             </li>
           )}
           {me && <KnowledgeRows key={me.id} me={me.id} shared={shared} />}
-          <ServerRow />
           <ThemeRow />
-          {(!shared || session?.role === 'owner') && (
-            <>
-              <DeletedRow me={me?.id} />
-              <FilesRow />
-            </>
-          )}
+          <AtLoginRow />
+          <NoticesRow />
+          {(!shared || session?.role === 'owner') && <DeletedRow me={me?.id} />}
         </List>
+
+        {/* What few people change. Open when it is in use, or in the way. */}
+        <Fold title="More" open={!!conn.token || !!health.error}>
+          <ul className="-m-4 divide-y divide-line">
+            <ServerRow />
+            {(!shared || session?.role === 'owner') && <FilesRow />}
+          </ul>
+        </Fold>
 
         <Fold title="Privacy" open>
           <div className="space-y-2">

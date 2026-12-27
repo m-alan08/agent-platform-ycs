@@ -10,7 +10,8 @@ import { usePreview } from './preview';
 
 interface Attached {
   key: number;
-  file: File;
+  /** Absent: it came back from the server. */
+  file?: File;
   share: number;
   sent?: ChatFile;
   error?: string;
@@ -59,9 +60,15 @@ export function useAttachments(me: string | undefined) {
     },
     retry: (f: Attached) => {
       setFiles((all) =>
-        all.map((x) => (x.key === f.key ? { key: f.key, file: f.file, share: 0 } : x)),
+        all.map((x) => (x.key === f.key ? { key: f.key, file: f.file!, share: 0 } : x)),
       );
-      send(f.key, f.file);
+      send(f.key, f.file!);
+    },
+    /** Files that the server has already come back into the box. */
+    give: (back: ChatFile[]) => {
+      const keyed = back.map((sent) => ({ key: next.current++, sent, share: 1 }));
+      count.current += keyed.length;
+      setFiles((all) => [...keyed, ...all]);
     },
     remove: (f: Attached) => {
       stops.current.get(f.key)?.();
@@ -70,13 +77,20 @@ export function useAttachments(me: string | undefined) {
       // Not being able to is no harm: the server erases what was never sent.
       if (f.sent) void api.removeFile({ kind: 'human', id: me! }, f.sent.id).catch(() => {});
     },
-    clear: () => {
+    /** Takes all of them out of the box, and returns how to put them back. */
+    take: () => {
+      const taken = files;
       count.current = 0;
       setFiles([]);
       setError(null);
+      return () => {
+        count.current += taken.length;
+        setFiles((since) => [...taken, ...since]);
+      };
     },
   };
 }
+const nameOf = (f: Attached) => (f.file ?? f.sent)?.name ?? '';
 export type Attachments = ReturnType<typeof useAttachments>;
 
 const card =
@@ -88,10 +102,10 @@ export function AttachedFiles({ of: a }: { of: Attachments }) {
     <ul aria-label="Files" className="flex flex-wrap gap-2 px-1 pt-1 pb-2">
       {a.files.map((f) => (
         <li key={f.key} className={cx(card, 'pe-1.5', f.error && 'border-bad')}>
-          <Thumb blob={f.file.type.startsWith('image/') ? f.file : null} />
+          <Thumb blob={f.file?.type.startsWith('image/') ? f.file : null} />
           <span className="min-w-0 leading-tight">
-            <span className="block truncate" title={f.file.name}>
-              {f.file.name}
+            <span className="block truncate" title={nameOf(f)}>
+              {nameOf(f)}
             </span>
             <span className="block truncate text-xs text-muted" title={f.error}>
               {f.error ? (
@@ -103,10 +117,10 @@ export function AttachedFiles({ of: a }: { of: Attachments }) {
                   Try again
                 </button>
               ) : f.sent ? (
-                fileSize(f.file.size)
+                fileSize((f.file ?? f.sent).size)
               ) : (
                 <progress
-                  aria-label={`Sending ${f.file.name}`}
+                  aria-label={`Sending ${nameOf(f)}`}
                   value={f.share}
                   className="h-1 w-20 appearance-none overflow-hidden rounded-full align-middle [&::-moz-progress-bar]:bg-fg [&::-webkit-progress-bar]:bg-line [&::-webkit-progress-value]:bg-fg"
                 />
@@ -115,7 +129,7 @@ export function AttachedFiles({ of: a }: { of: Attachments }) {
           </span>
           <button
             type="button"
-            aria-label={`Remove ${f.file.name}`}
+            aria-label={`Remove ${nameOf(f)}`}
             onClick={() => a.remove(f)}
             className="ms-auto flex size-7 shrink-0 items-center justify-center rounded-full text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-fg"
           >
@@ -193,11 +207,16 @@ function SentFile({ file }: { file: ChatFile }) {
       }}
       className={cx(
         'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg',
-        picture ? 'block overflow-hidden rounded-2xl' : cx(card, 'hover:bg-raised'),
+        // A picture's room is there before the picture, so nothing moves when it arrives.
+        file.kind === 'image'
+          ? 'flex h-60 w-80 max-w-full items-center justify-center overflow-hidden rounded-2xl bg-raised/50'
+          : cx(card, 'hover:bg-raised'),
       )}
     >
       {picture ? (
-        <img src={picture} alt={file.name} className="max-h-60 max-w-full object-contain" />
+        <img src={picture} alt={file.name} className="max-h-full max-w-full object-contain" />
+      ) : file.kind === 'image' ? (
+        <span className="text-xs text-muted">{failed ? 'Could not download' : file.name}</span>
       ) : (
         <>
           <Thumb blob={null} />

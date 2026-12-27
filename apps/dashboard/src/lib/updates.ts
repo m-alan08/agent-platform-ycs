@@ -4,9 +4,10 @@ import type { StreamEventType } from '@ycs/protocol';
  * Every change the backend announces on the stream, except the greeting. EventSource only delivers
  * named events that are subscribed to by name, so one missing here is one the dashboard never
  * notices. Written as a record so that a new event type fails the typecheck until it is added.
- * Not "chat.live": it comes twice a second and must not make every page fetch everything again.
+ * Not "chat.live" and "chat.parts": they come many times a second and must not make every page fetch
+ * everything again. The open chat listens to them itself.
  */
-const EVENTS: Record<Exclude<StreamEventType, 'hello' | 'chat.live'>, true> = {
+const EVENTS: Record<Exclude<StreamEventType, 'hello' | 'chat.live' | 'chat.parts'>, true> = {
   'agent.registered': true,
   'session.updated': true,
   'activity.recorded': true,
@@ -41,6 +42,46 @@ export function coalesce(fn: () => void, ms: number) {
     cancel() {
       if (timer) clearTimeout(timer);
       timer = null;
+    },
+  };
+}
+
+/**
+ * Asks at most once every `ms`, one request at a time, and not at all while nobody looks. What
+ * happens in between is one more request afterwards, so the last change is never missed.
+ */
+export function pace(ask: () => Promise<unknown>, ms: number) {
+  let on = true;
+  let wanted = false;
+  let busy = false;
+  let last = -Infinity;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const next = () => {
+    if (!wanted || !on || busy || timer) return;
+    const wait = Math.min(ms, last + ms - Date.now()); // the clock can be set back
+    if (wait > 0) {
+      timer = setTimeout(() => {
+        timer = null;
+        next();
+      }, wait);
+      return;
+    }
+    wanted = false;
+    busy = true;
+    last = Date.now();
+    void ask().finally(() => {
+      busy = false;
+      next();
+    });
+  };
+  return {
+    want() {
+      wanted = true;
+      next();
+    },
+    turn(to: boolean) {
+      on = to;
+      next();
     },
   };
 }

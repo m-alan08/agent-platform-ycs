@@ -226,7 +226,7 @@ try {
   await ann.page.goto(`${base}/connect`);
   await ann.page.getByRole('heading', { name: 'Your AIs' }).waitFor();
   check((await notice.count()) === 0, 'E35: once acknowledged the notice stays away');
-  for (const name of ['Claude Code', 'Codex', 'Cursor', 'Gemini', 'Another app']) {
+  for (const name of ['Claude Code', 'Codex', 'Gemini', 'Another app']) {
     await ann.page.getByRole('button', { name: `Connect ${name}`, exact: true }).click();
     const shownText = await ann.page.getByLabel('What to copy').innerText();
     check(shownText.includes(`${origin}/mcp`), `one thing to copy is shown for ${name}`);

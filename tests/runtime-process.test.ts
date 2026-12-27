@@ -47,6 +47,14 @@ describe('when a provider limit resets', () => {
   const after = (text: string) => classifyProviderError(text, now).retryAfterSeconds;
   const until = (d: Date) => (d.getTime() - now.getTime()) / 1000 + 60;
 
+  it('knows a free plan that is used up from a moment of too many requests', () => {
+    // Grok's own words, 2026-12-25.
+    const text =
+      "Rate limited API error (status 429 Too Many Requests): subscription:free-usage-exhausted: You've used all the included free usage for model grok-4.7 for now.";
+    expect(classifyProviderError(text, now).kind).toBe('usage_limit');
+    expect(classifyProviderError('status 429 Too Many Requests', now).kind).toBe('rate_limit');
+  });
+
   it.each([
     ['5-hour limit reached ∙ resets 3pm', new Date(2026, 11, 1, 15, 0)],
     [

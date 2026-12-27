@@ -1,8 +1,9 @@
 /** (1.15.0) What an AI made for the person: everything it put in the chat's folder for that. */
-import { lstatSync, readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { lstatSync, readdirSync } from 'node:fs';
+import { join, relative } from 'node:path';
 import { MAX_FILE_BYTES, MAX_MADE_FILES, type Run } from '@ycs/protocol';
 import { type YcsClient, YcsApiError } from '../index';
+import { readInside } from './read-inside';
 
 /** Real files only: a link could lead to anything on this computer. Hidden ones are the app's. */
 function filesIn(dir: string, depth = 0): Array<{ path: string; name: string; size: number }> {
@@ -42,7 +43,12 @@ export async function sendMadeFiles(
       break;
     } else
       try {
-        await client.keepMadeFile(run, f.name, readFileSync(f.path), leaseToken);
+        const bytes = readInside(dir, relative(dir, f.path), MAX_FILE_BYTES);
+        if (!bytes) {
+          left.push(`${f.name} could not be read.`);
+          continue;
+        }
+        await client.keepMadeFile(run, f.name, bytes, leaseToken);
         sent++;
       } catch (e) {
         left.push(`${f.name}: ${e instanceof YcsApiError ? e.message : 'it could not be sent.'}`);

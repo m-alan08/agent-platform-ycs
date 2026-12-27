@@ -14,6 +14,7 @@ import type {
   ClaimResponse,
   RelatedTask,
   AgentProvider,
+  ConnectedApp,
   Message,
   RegisterAgentRequest,
   Run,
@@ -38,13 +39,15 @@ import {
   untrustServer,
 } from './node';
 import type { LocalSession, UserCredentials } from './session';
+import type { ConsentExecutor } from './runtime/consent';
+import type { OwnQuestion, OwnRight } from './runtime/own/agreed';
 import { optionProblem, parseTestOutput, printable, testCounts } from './cli-parse';
 
 const HELP = `ycs — YCS platform CLI
 
 Setup
   ycs project create --slug <slug> --name <name> [--repo <name>]...
-  ycs register --provider <claude-code|codex|other> --key <agentKey> --name <display>
+  ycs register --provider <claude-code|codex|other> [--app <app>] --key <agentKey> --name <display>
                --dev <handle> --project <slug> [--repo <name>] [--origin live|test_client]
                [--managed]   (executes delegations through managed runs: see ycs worker)
   ycs whoami | ycs end
@@ -130,17 +133,21 @@ Managed runs (a worker executes a task with a provider on its owner's machine; d
            [--max-tasks 8] [--concurrency 2] [--minutes 240] [--rounds 3]
                                         One objective: planned, implemented, reviewed within limits
   ycs objective show <id>  |  ycs objective list  |  ycs objective cancel <id> [--note <reason>]
-  ycs runtime consent --executor claude|codex [--revoke]   You (a person, at a terminal) allow managed
+  ycs runtime consent --executor claude|codex|gemini|grok [--revoke]   You (a person, at a terminal) allow managed
                                         runs with your own provider login on this machine
+  ycs runtime own --executor claude|codex|gemini|grok [--revoke]   Its answers in your chats use your own
+                                        settings, skills and connectors, and ask you there
   ycs runtime status
   ycs repo allow <name> <path> [--base main] [--test unit="npm test"]   You (at a terminal) allow
                                         implement/review runs on a local repository
   ycs repo list | revoke <name> | worktrees | remove <run-id> [--force]
   ycs run create --task <id> --agent <a> --implement --repository <name> --scope a/,b.ts [--test unit]
+  ycs add claude|codex|gemini|grok      Let that AI answer in your chats: installs it if needed
+                                        and signs you in with its maker's own program
   ycs start                             Everything this computer needs for chats: server, dashboard and
                                         your AIs. Sets up what is missing, restarts what stops
   ycs start --at-login | --not-at-login Start by itself with this Mac, or no longer
-  ycs worker --executor claude|codex|simulated [--once] [--workdir <dir>] [--lease <s>] [--model m]
+  ycs worker --executor claude|codex|gemini|grok|simulated [--once] [--workdir <dir>] [--lease <s>] [--model m]
                                         Execute this worktree agent's runs (provider's own login;
                                         scratch dir; no YCS credentials reach the provider)
 
@@ -163,6 +170,7 @@ const OPTIONS = {
   name: { type: 'string' },
   repo: { type: 'string', multiple: true },
   provider: { type: 'string' },
+  app: { type: 'string' },
   key: { type: 'string' },
   dev: { type: 'string' },
   project: { type: 'string' },
@@ -634,7 +642,7 @@ function printRun(r: Run, names: Map<string, string>) {
 }
 
 /** A person at a terminal agrees, not an agent or a script: refused without an interactive TTY. */
-async function askConsent(e: 'claude' | 'codex'): Promise<boolean> {
+async function askConsent(e: ConsentExecutor): Promise<boolean> {
   const { CONSENT_STATEMENT, consentFile, recordConsent } = await import('./runtime');
   if (!process.stdin.isTTY || !process.stdout.isTTY)
     fail('consent must be given by a person at an interactive terminal');
@@ -649,6 +657,28 @@ async function askConsent(e: 'claude' | 'codex'): Promise<boolean> {
     `Consent recorded for ${e} (${consentFile()}). Revoke: ycs runtime consent --executor ${e} --revoke`,
   );
   return true;
+}
+
+/** The same for their own setup, which can do more than an answer that is locked in. */
+async function askOwn(e: ConsentExecutor, what: OwnRight): Promise<boolean> {
+  if (!process.stdin.isTTY || !process.stdout.isTTY)
+    fail('this must be agreed to by a person at an interactive terminal');
+  console.log(
+    what === 'setup'
+      ? `${e} answers in your chats with your own settings, skills and connectors, and asks you in the\nchat before it changes or runs something. It is not locked in. Your team can read its answers.`
+      : what === 'unasked'
+        ? `In such a mode ${e} changes files and runs commands on this computer without asking you first.`
+        : what === 'follow'
+          ? `What you write in ${e}'s own app on this computer, in folders of connected repositories, shows in\nAgentycs, with its answers. Your team can read it. Earlier chats and other folders stay private.`
+          : what === 'folder'
+            ? `A chat that began in ${e}'s own app goes on in the folder where you work, and not in a copy.`
+            : `What this repository brings can run programs on this computer: ${what}`,
+  );
+  const { createInterface } = await import('node:readline/promises');
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const answer = await rl.question('Type "yes" to allow it: ');
+  rl.close();
+  return answer.trim().toLowerCase() === 'yes';
 }
 
 /** `ycs start`. See start.ts. */
@@ -711,20 +741,111 @@ async function start() {
   if (process.stdin.isTTY)
     for (const e of new Set(st.localAis(apiUrl).map((ai) => ai.executor)))
       if (!hasConsent(e) && !(await askConsent(e))) say(`Not agreed: ${e} will not answer here.`);
-  const ais = agreed();
-  if (!ais.length) say('No AI is set up on this computer.');
+  if (!agreed().length) say('No AI is set up on this computer.');
   if (local) say(`Open ${st.DASHBOARD_URL}`);
-  await Promise.all([
-    running,
-    keep(
-      ais.map((ai) => ({
-        name: ai.session.displayName,
-        args: [join(root, 'packages/client/bin/ycs.mjs'), 'worker', '--executor', ai.executor],
-        cwd: root,
-        env: { YCS_SESSION_FILE: ai.file, YCS_API_URL: apiUrl },
-      })),
-    ),
-  ]);
+  // One that is added later (`ycs add`) starts by itself.
+  const started = new Map<string, Promise<void>>();
+  while (!ac.signal.aborted) {
+    for (const ai of agreed())
+      if (!started.has(ai.session.agentId))
+        started.set(
+          ai.session.agentId,
+          keep([
+            {
+              name: ai.session.displayName,
+              args: [
+                join(root, 'packages/client/bin/ycs.mjs'),
+                ...['worker', '--executor', ai.executor],
+              ],
+              cwd: root,
+              env: { YCS_SESSION_FILE: ai.file, YCS_API_URL: apiUrl },
+            },
+          ]),
+        );
+    await st.pause(5_000, ac.signal);
+  }
+  await Promise.all([running, ...started.values()]);
+}
+
+/** What help names. Cursor works, but is not shown until its maker has said yes. */
+const SHOWN = 'claude|codex|gemini|grok';
+/** The AIs a person can add on their computer. */
+const ADDABLE = {
+  claude: { provider: 'claude-code', name: 'Claude' },
+  codex: { provider: 'codex', name: 'Codex' },
+  gemini: { provider: 'other', app: 'gemini', name: 'Gemini' },
+  grok: { provider: 'other', app: 'grok', name: 'Grok' },
+  cursor: { provider: 'other', app: 'cursor', name: 'Cursor' },
+} as const;
+
+/** `ycs add`: agree, sign in with the maker's own program, and let it answer. The app does the same. */
+async function addAi(which: string | undefined) {
+  if (!which || !Object.hasOwn(ADDABLE, which)) fail(`usage: ycs add ${SHOWN}`);
+  const e = which as keyof typeof ADDABLE;
+  if (!process.stdin.isTTY || !process.stdout.isTTY) fail('sign in at an interactive terminal');
+  const st = await import('./start');
+  const { Connector, wayOf } = await import('./connect');
+  const { name } = ADDABLE[e];
+  const { createInterface } = await import('node:readline/promises');
+  const ask = async (question: string, signal?: AbortSignal) => {
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      return (await rl.question(question, signal ? { signal } : {})).trim();
+    } finally {
+      rl.close();
+    }
+  };
+  let asking: AbortController | undefined;
+  const connector = new Connector({
+    // The browser may be on another computer, so the address is shown.
+    open: (url) => console.log(`Sign in on this page:\n\n  ${url}\n`),
+    agree: askConsent,
+    mayInstall: async (_, installer) =>
+      /^y(es)?$/i.test(await ask(`${name} is not installed. Install it from ${installer}? [y/N] `)),
+    registered: (ai) => st.localAis(apiUrl).some((l) => l.executor === ai),
+    register: async (ai) => {
+      const { who, project } = await personAndProject();
+      registerAi(st.aisFolder(), ai, who, project);
+    },
+    unregister: () => Promise.resolve(),
+    changed: (ai, now) => {
+      asking?.abort();
+      asking = undefined;
+      if (now.state === 'installing') console.log(`Installing ${name}…`);
+      if (now.state !== 'waiting') return;
+      if (now.wantsCode === 'perhaps')
+        console.log(`Sign in in your browser. If it did not open:\n\n  ${now.url}\n`);
+      if (now.showsCode) console.log(`The page should show this code: ${now.showsCode}\n`);
+      if (now.wantsCode === 'no') return;
+      asking = new AbortController();
+      const only = now.wantsCode === 'perhaps' ? ' if it shows one' : '';
+      void ask(`Paste the code${only}: `, asking.signal).then(
+        (code) => {
+          if (connector.code(ai, code)) return;
+          console.log('That is not a code. Start this again.');
+          void connector.cancel(ai);
+        },
+        () => {}, // the browser came back by itself
+      );
+    },
+  });
+  process.once('SIGINT', () => void connector.cancel(e).then(() => process.exit(130)));
+  // Claude Code and Codex are the person's own: what they are signed in to stays.
+  const own = e === 'claude' || e === 'codex';
+  const r = await connector.connect(e, { again: !own });
+  if (r.state !== 'connected')
+    fail(
+      {
+        code: 'That code was not accepted. Start this again for a new one',
+        expired: 'The sign-in took too long',
+        plan: `This account needs a plan that includes ${name}`,
+        install: `${name} could not be installed from ${wayOf(e).installer}`,
+        network: 'The page of its maker cannot be reached',
+        failed: `${name} did not sign in`,
+        none: 'Stopped',
+      }[(r.state === 'off' && r.problem) || 'none'],
+    );
+  console.log(`${name} is ready. It answers while "ycs start" runs.`);
 }
 
 /** The AIs found on this computer, in the first project, for the first person. */
@@ -733,14 +854,22 @@ async function setUpAis(folder: string) {
   const { spawnSync } = await import('node:child_process');
   const here = (bin: string) => spawnSync(bin, ['--version'], { stdio: 'ignore' }).status === 0;
   const ais = [
-    { provider: 'claude-code', name: 'Claude', found: here('claude') },
-    { provider: 'codex', name: 'Codex', found: here(codexBin()) },
-  ].filter((ai) => ai.found);
+    ...(here('claude') ? (['claude'] as const) : []),
+    ...(here(codexBin()) ? (['codex'] as const) : []),
+  ];
   if (!ais.length)
     return console.log('Install Claude Code or Codex and sign in there, then start this again.');
+  const { who, project } = await personAndProject();
+  for (const ai of ais) registerAi(folder, ai, who, project);
+}
+
+/** Whose AIs these are, and where they work first. */
+async function personAndProject() {
   const people = await client.listDevelopers();
   const projects = await client.listProjects();
   const who =
+    str('dev') ??
+    creds.servers[apiUrl]?.handle ??
     people[0]?.handle ??
     (userInfo()
       .username.toLowerCase()
@@ -748,20 +877,28 @@ async function setUpAis(folder: string) {
       .replace(/^-+|-+$/g, '') ||
       'me');
   const project =
+    str('project') ??
     projects[0]?.slug ??
     (await client.createProject({ slug: 'home', name: 'Home', repositories: [] })).project.slug;
-  for (const { provider, name } of ais) {
-    const file = join(folder, `${provider}.json`);
-    execFileSync(
-      process.execPath,
-      [
-        join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'ycs.mjs'),
-        ...['register', '--provider', provider, '--key', `${provider}:${who}:chats`],
-        ...['--name', name, '--dev', who, '--project', project, '--managed'],
-      ],
-      { env: { ...process.env, YCS_SESSION_FILE: file, YCS_API_URL: apiUrl }, stdio: 'inherit' },
-    );
-  }
+  return { who, project };
+}
+
+function registerAi(folder: string, ai: keyof typeof ADDABLE, who: string, project: string) {
+  const { provider, name, ...more } = ADDABLE[ai];
+  const id = 'app' in more ? more.app : provider;
+  execFileSync(
+    process.execPath,
+    [
+      join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'ycs.mjs'),
+      ...['register', '--provider', provider, '--key', `${id}:${who}:chats`],
+      ...('app' in more ? ['--app', more.app] : []),
+      ...['--name', name, '--dev', who, '--project', project, '--managed'],
+    ],
+    {
+      env: { ...process.env, YCS_SESSION_FILE: join(folder, `${id}.json`), YCS_API_URL: apiUrl },
+      stdio: 'inherit',
+    },
+  );
 }
 
 async function main() {
@@ -796,6 +933,7 @@ async function main() {
         agent: {
           agentKey: key,
           provider: need('provider') as AgentProvider,
+          ...(str('app') ? { app: str('app') as ConnectedApp } : {}),
           displayName: need('name'),
           origin: (str('origin') as 'live' | 'test_client' | undefined) ?? 'live',
           machine: hostname().slice(0, 64),
@@ -840,6 +978,7 @@ async function main() {
         sessionId: r.session.id,
         developerId: r.developer.id,
         provider: r.agent.provider,
+        ...(r.agent.app ? { app: r.agent.app } : {}),
         displayName: r.agent.displayName,
         registeredAt: new Date().toISOString(),
         ...(r.credential
@@ -2250,20 +2389,33 @@ async function main() {
     }
 
     case 'runtime': {
-      const { hasConsent, revokeConsent, consentFile } = await import('./runtime');
+      const { CONSENT_EXECUTORS, hasConsent, revokeConsent, consentFile } =
+        await import('./runtime');
       if (sub === 'status' || !sub) {
-        for (const e of ['claude', 'codex'] as const)
+        for (const e of CONSENT_EXECUTORS)
           console.log(
             `${e}: ${hasConsent(e) ? 'consent recorded' : 'no consent'} (${consentFile()})`,
           );
         return;
       }
-      if (sub !== 'consent')
-        fail('usage: ycs runtime consent --executor claude|codex [--revoke] | ycs runtime status');
-      const e = str('executor');
-      if (e !== 'claude' && e !== 'codex') fail('--executor claude|codex is required');
+      if (sub !== 'consent' && sub !== 'own')
+        fail(
+          `usage: ycs runtime consent --executor ${CONSENT_EXECUTORS.join('|')} [--revoke] | ycs runtime own --executor … [--allow <what>] [--revoke] | ycs runtime status`,
+        );
+      const e =
+        CONSENT_EXECUTORS.find((x) => x === str('executor')) ??
+        fail(`--executor ${CONSENT_EXECUTORS.join('|')} is required`);
+      if (sub === 'own') {
+        const R = await import('./runtime');
+        const what = (str('allow') ?? 'setup') as OwnRight;
+        if (o.revoke) R.recordAgreed(e, what, false);
+        else if (await askOwn(e, what)) R.recordAgreed(e, what, true);
+        else fail('not recorded');
+        return console.log(`${e}, ${what}: ${o.revoke ? 'no' : 'yes'} (${R.agreedFile()}).`);
+      }
       if (o.revoke) {
         revokeConsent(e);
+        (await import('./runtime')).forgetAgreed(e);
         return console.log(`Consent for ${e} managed runs revoked on this machine.`);
       }
       if (!(await askConsent(e))) fail('not recorded');
@@ -2273,32 +2425,44 @@ async function main() {
     case 'start':
       return start();
 
+    case 'add':
+      return addAi(sub);
+
     case 'worker': {
       const session = requireSession();
-      const kind = str('executor') ?? fail('--executor claude|codex|simulated is required');
-      if (kind === 'claude' || kind === 'codex') {
-        const { hasConsent } = await import('./runtime');
-        if (!hasConsent(kind))
+      const kind = str('executor') ?? fail(`--executor ${SHOWN}|simulated is required`);
+      const { CONSENT_EXECUTORS, hasConsent } = await import('./runtime');
+      const real = CONSENT_EXECUTORS.find((x) => x === kind);
+      if (real) {
+        if (!hasConsent(real))
           fail(
-            `managed runs with ${kind} use YOUR ${kind === 'claude' ? 'Claude Code' : 'Codex'} login on this machine. ` +
-              `The person whose login it is must agree first: ycs runtime consent --executor ${kind}`,
+            `managed runs with ${kind} use YOUR ${{ claude: 'Claude Code', codex: 'Codex', gemini: 'Google', grok: 'xAI', cursor: 'Cursor' }[real]} login on this machine. ` +
+              `The person whose login it is must agree first: ycs runtime consent --executor ${real}`,
           );
       }
-      const { ClaudeHeadlessExecutor, CodexExecExecutor, SimulatedExecutor, runWorker } =
-        await import('./runtime');
+      const {
+        agreedTo,
+        AcpExecutor,
+        ClaudeHeadlessExecutor,
+        CodexExecExecutor,
+        SimulatedExecutor,
+        runWorker,
+      } = await import('./runtime');
       const model = str('model');
       const executor =
         kind === 'claude'
           ? new ClaudeHeadlessExecutor(model ? { model } : {})
           : kind === 'codex'
             ? new CodexExecExecutor(model ? { model } : {})
-            : kind === 'simulated'
-              ? new SimulatedExecutor(
-                  process.env.YCS_SIMULATED_STEPS
-                    ? JSON.parse(process.env.YCS_SIMULATED_STEPS)
-                    : undefined,
-                )
-              : fail(`unknown executor "${kind}"`);
+            : real === 'gemini' || real === 'grok' || real === 'cursor'
+              ? new AcpExecutor(real, model ? { model } : {})
+              : kind === 'simulated'
+                ? new SimulatedExecutor(
+                    process.env.YCS_SIMULATED_STEPS
+                      ? JSON.parse(process.env.YCS_SIMULATED_STEPS)
+                      : undefined,
+                  )
+                : fail(`unknown executor "${kind}"`);
       if (o['no-sandbox-tests']) {
         // Agent-written code without an OS sandbox: never on a shared server (pilots), and only
         // when the owner accepts the risk at a terminal, each time (1.7.0).
@@ -2336,6 +2500,19 @@ async function main() {
         ...(o.once ? { maxRuns: 1, exitWhenIdle: true } : {}),
         // Scripted batches and tests: stop once nothing is claimable.
         ...(process.env.YCS_WORKER_EXIT_WHEN_IDLE === '1' ? { exitWhenIdle: true } : {}),
+        ...(real
+          ? {
+              own: {
+                agreed: (right: OwnRight) => agreedTo(real, right),
+                ask: (q: OwnQuestion) => {
+                  console.error(
+                    `To allow it: ycs runtime own --executor ${real} --allow ${q.right}`,
+                  );
+                  return Promise.resolve(false);
+                },
+              },
+            }
+          : {}),
         signal: ac.signal,
         log: (l) => (o.json ? console.error : console.log)(`${new Date().toISOString()} ${l}`),
       });

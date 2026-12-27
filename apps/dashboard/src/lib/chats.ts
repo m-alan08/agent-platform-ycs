@@ -1,7 +1,8 @@
+import { stepText } from '@ycs/protocol';
 import type {
   AgentQuestion,
-  AgentUsage,
   AnswerStep,
+  AgentUsage,
   Chat,
   ChatAi,
   ChatEntry,
@@ -46,9 +47,10 @@ export function stateLine(s: ChatStatus): string | null {
       if (s.computer === 'starting') return 'Starting';
       if (s.computer === 'failed') return 'Your computer did not start';
       if (s.offline) return `Turn on your computer to go on with ${name}`;
-      return `Waiting for ${name}`;
+      return `Waiting for ${name} to start`;
     case 'working':
-      return `${name} is working`;
+      if (s.asks) return `${name} asks you something`;
+      return s.elsewhere ? `${name} is working in its own app` : `${name} is working`;
     case 'limited':
       return `${name} reached its limit. It continues ${s.until ? `at ${when(s.until)}` : 'when the limit resets'}.`;
     case 'unavailable':
@@ -77,10 +79,14 @@ export function newTeammates(entries: ChatEntry[], index: number) {
   return e.teammates.filter((t) => !before.has(t.chatId));
 }
 
+const isOwn = (q: AgentQuestion) => q.fromOwner.id === q.toOwner?.id;
+
 export const asks = (q: AgentQuestion, received: boolean) =>
-  received
-    ? `${q.fromOwner.name}’s ${q.fromName} asks`
-    : `${q.fromName} asks ${q.toOwner?.name ?? 'a teammate'}`;
+  isOwn(q)
+    ? `${q.fromName} asks ${received ? 'from ' : ''}another chat`
+    : received
+      ? `${q.fromOwner.name}’s ${q.fromName} asks`
+      : `${q.fromName} asks ${q.toOwner?.name ?? 'a teammate'}`;
 
 /** What has become of a question. Nothing once its answer stands below. */
 export function became(q: AgentQuestion, decides: boolean): string | null {
@@ -92,7 +98,7 @@ export function became(q: AgentQuestion, decides: boolean): string | null {
     case 'allowed':
       return decides
         ? 'Your AI is answering'
-        : `${q.toOwner?.name ?? 'A teammate'}’s AI is answering`;
+        : `${isOwn(q) ? 'Your' : `${q.toOwner?.name ?? 'A teammate'}’s`} AI is answering`;
     case 'dismissed':
       return 'Dismissed';
     case 'expired':
@@ -152,12 +158,14 @@ export const sameModel = (a: Model, b: Model) =>
   a.id === b.id || (a.resolved ?? a.id) === (b.resolved ?? b.id);
 
 /** "Opus 5.6" is an Opus, "GPT-6.2-Sol" a Sol: the words of a name without the version. */
-const familyOf = (name: string) =>
-  name
+const familyOf = (name: string) => {
+  const words = name
     .replace(/\(.*?\)/g, '')
     .split(/[\s-]+/)
-    .filter((w) => w && !/\d/.test(w) && !/^gpt$/i.test(w))
-    .join(' ') || 'Other';
+    .filter((w) => w && !/\d/.test(w));
+  // "GPT-6.2" has no other word.
+  return words.filter((w) => !/^gpt$/i.test(w)).join(' ') || words[0] || 'Other';
+};
 const versionOf = (name: string) => /\d+(\.\d+)*/.exec(name)?.[0] ?? '';
 
 /** The kinds of models in the provider's order, each with its versions, newest first. */
@@ -193,19 +201,13 @@ export function pickName(pick: Pick, ais: ChatAi[]): string {
 /** "12s", "2m 5s". */
 export const seconds = (n: number) => (n < 60 ? `${n}s` : `${Math.floor(n / 60)}m ${n % 60}s`);
 
-/** One thing an AI did, as a sentence without its end. */
-export function stepText({ kind, text }: AnswerStep): string {
-  switch (kind) {
-    case 'search':
-      return `Searched the web for “${text}”`;
-    case 'page':
-      return `Opened ${text.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '')}`;
-    case 'code':
-      return `Ran code: ${text}`;
-    case 'file':
-      return `Wrote ${text}`;
-  }
-}
+/** The step that is still going on, in the words of one that is over. */
+export const stepNow = (step: AnswerStep) =>
+  stepText(step)
+    .replace(/^Searched/, 'Searching')
+    .replace(/^Opened/, 'Opening')
+    .replace(/^Ran/, 'Running')
+    .replace(/^Wrote/, 'Writing');
 
 /** Which of a person's AIs makes a picture now, or why none does. */
 export function drawer(ais: ChatAi[]): ChatAi | string {

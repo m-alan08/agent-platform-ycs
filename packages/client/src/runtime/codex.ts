@@ -24,7 +24,9 @@ import {
 } from './executor';
 import { answerFromCodexApp, codexDraws } from './codex-app';
 import { AnswerSoFar } from './live';
-import { type CodeLock, codeEnv, codexLock, codexLockHolds } from './sandbox';
+import { CodexChats } from './follow/codex';
+import { OwnCodex } from './own/codex';
+import { type CodeLock, codeEnv, codexLock, heldCodexLock } from './sandbox';
 import { readCodexModels, withDefault } from './models';
 import { isModelLimitText, readCodexUsage } from './usage';
 import { type LineProgram, WarmPrograms } from './warm';
@@ -113,9 +115,15 @@ export class CodexExecExecutor implements Executor {
   /** This installed version does not know the settings for thinking and effort. */
   private plain = false;
   private waiting = new WarmPrograms<KeptCodex>();
-  constructor(private opts: CodexExecutorOptions = {}) {}
+  readonly own: OwnCodex;
+  chats = () => new CodexChats(() => codexBin(this.opts.bin), this.opts.settings);
+  constructor(private opts: CodexExecutorOptions = {}) {
+    this.own = new OwnCodex(() => codexBin(opts.bin), opts.settings);
+  }
 
-  close = () => this.waiting.close();
+  close = async () => {
+    await Promise.all([this.waiting.close(), this.own.close()]);
+  };
 
   /** Its own lock is tried before every answer, and its commands never run without one. */
   locksCode = () => Promise.resolve(true);
@@ -125,11 +133,7 @@ export class CodexExecExecutor implements Executor {
     const dir = mkdtempSync(join(tmpdir(), 'ycs-codex-'));
     try {
       const lock = readingLock(dir, [], dir);
-      return await codexLockHolds(
-        codexBin(this.opts.bin),
-        codexLock(lock, dir, codexBin(this.opts.bin)),
-        lock,
-      );
+      return !!(await heldCodexLock(codexBin(this.opts.bin), lock, dir));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -250,21 +254,21 @@ export class CodexExecExecutor implements Executor {
     const code = input.closed
       ? readingLock(input.workdir, input.readDirs ?? [], tmp)
       : input.chat?.code;
-    const flags = code ? codexLock(code, (input.closed ?? input.chat!).root, bin) : null;
+    const root = (input.closed ?? input.chat)?.root;
+    const flags = code ? codexLock(code, root!, bin) : null;
     const { warm } = input;
     // Pictures and files of the message go with it either way.
-    const key = JSON.stringify([
-      flags,
-      input.workdir,
-      model,
-      input.chat,
-      this.opts.settings,
-      warm?.context,
-    ]);
-    const kept = warm ? await this.waiting.take(warm, key) : null;
+    const keyOf = (lock: string[] | null) =>
+      JSON.stringify([lock, input.workdir, model, input.chat, this.opts.settings, warm?.context]);
+    const kept = warm ? await this.waiting.take(warm, keyOf(flags)) : null;
     // The one that waits was started under this lock, which was tried then.
-    const lock =
-      flags && (kept ? kept.locked : await codexLockHolds(bin, flags, code!)) ? flags : null;
+    const lock = !flags
+      ? null
+      : kept
+        ? kept.locked
+          ? flags
+          : null
+        : await heldCodexLock(bin, code!, root!, flags);
     if (input.closed && !lock) {
       rmSync(tmp, { recursive: true, force: true });
       throw new ExecutorError('unavailable', 'this computer cannot keep Codex to what it may read');
@@ -329,9 +333,10 @@ export class CodexExecExecutor implements Executor {
             : {}),
           ...(warm
             ? {
-                keep: (program: LineProgram, id: string, used: string | undefined) => {
+                keep: async (program: LineProgram, id: string, used: string | undefined) => {
                   const p = new KeptCodex(program, id, used, !!lock);
-                  void this.waiting.keep(warm.chatId, key, input.run.id, p);
+                  // Nothing that it started may still run when its files are read.
+                  await this.waiting.keep(warm.chatId, keyOf(lock ?? flags), input.run.id, p);
                   return true;
                 },
               }

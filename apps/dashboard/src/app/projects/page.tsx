@@ -1,18 +1,30 @@
 'use client';
 
+import { Field } from '@/components/field';
+import { slugProblem, tidyRepository, tidySlug } from '@/lib/tidy';
+import { Skeleton } from '@/components/skeleton';
 import type { Project } from '@ycs/protocol';
 import { useState } from 'react';
 import { Actor } from '@/components/directory';
 import { Guide } from '@/components/knowledge';
 import { WithPreview } from '@/components/preview';
-import { Button, Empty, ErrorNote, Input, List, PageHeader, Panel } from '@/components/ui';
+import {
+  Button,
+  Empty,
+  ErrorNote,
+  Input,
+  List,
+  PageHeader,
+  Panel,
+  usePending,
+} from '@/components/ui';
 import { api } from '@/lib/api';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
 
 function Details({ slug }: { slug: string }) {
   const c = useResource(`ctx:${slug}`, () => api.projectContext(slug));
-  if (!c.data) return <ErrorNote error={c.error} />;
+  if (!c.data) return c.error ? <ErrorNote error={c.error} /> : <Skeleton shape="lines" rows={4} />;
   const d = c.data;
   const facts: Array<[string, React.ReactNode]> = [
     ['Repositories', d.repositories.map((r) => r.name).join(', ') || 'None'],
@@ -82,8 +94,12 @@ function Row({ p }: { p: Project }) {
 function NewProject({ onDone }: { onDone: () => void }) {
   const [slug, setSlug] = useState('');
   const [name, setName] = useState('');
+  // Offered where GitHub is linked, so that a repository is picked rather than remembered.
+  const { auth } = useIdentity();
+  const known = useResource(auth === 'required' ? 'github-repos' : null, () => api.githubRepos());
   const [repo, setRepo] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [state, run] = usePending();
   return (
     <Panel className="p-4">
       <form
@@ -91,40 +107,92 @@ function NewProject({ onDone }: { onDone: () => void }) {
         onSubmit={async (e) => {
           e.preventDefault();
           setError(null);
-          try {
-            await api.createProject({ slug, name, repositories: repo ? [{ name: repo }] : [] });
-            onDone();
-          } catch (err) {
-            setError((err as Error).message);
-          }
+          await run(
+            async () => {
+              const repository = tidyRepository(repo);
+              await api.createProject({
+                slug: tidySlug(slug),
+                name: name.trim(),
+                repositories: repository ? [{ name: repository }] : [],
+              });
+              onDone();
+            },
+            (err) => setError(err.message),
+          );
         }}
       >
-        <Input
-          aria-label="Name"
-          placeholder="Name"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          required
-        />
-        <Input
-          aria-label="Short name"
-          placeholder="Short name, e.g. web-shop"
+        <Field value={name} problem={(v) => (v.trim() ? null : 'Give it a name')}>
+          {(f) => (
+            <Input
+              {...f}
+              aria-label="Name"
+              placeholder="Name"
+              maxLength={200}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              required
+            />
+          )}
+        </Field>
+        <Field
           value={slug}
-          onChange={(e) => setSlug(e.target.value)}
-          required
-        />
-        <Input
-          aria-label="Repository"
-          placeholder="Repository (optional)"
+          tidy={tidySlug}
+          onTidy={setSlug}
+          problem={(v) => slugProblem(tidySlug(v))}
+        >
+          {(f) => (
+            <Input
+              {...f}
+              aria-label="Short name"
+              placeholder="Short name, e.g. web-shop"
+              autoCapitalize="none"
+              value={slug}
+              onChange={(e) => setSlug(e.target.value)}
+              required
+            />
+          )}
+        </Field>
+        <datalist id="known-repositories">
+          {known.data?.repos.map((r) => (
+            <option key={r.id} value={r.fullName} />
+          ))}
+        </datalist>
+        <Field
           value={repo}
-          onChange={(e) => setRepo(e.target.value)}
-        />
+          tidy={tidyRepository}
+          onTidy={setRepo}
+          problem={(v) =>
+            tidyRepository(v).length > 120
+              ? 'At most 120 characters'
+              : /:\/\//.test(tidyRepository(v))
+                ? 'Use a GitHub address or owner/name'
+                : null
+          }
+        >
+          {(f) => (
+            <Input
+              {...f}
+              aria-label="Repository"
+              list="known-repositories"
+              placeholder="Repository (optional)"
+              autoCapitalize="none"
+              value={repo}
+              onChange={(e) => setRepo(e.target.value)}
+            />
+          )}
+        </Field>
         {error && (
           <p role="alert" className="text-xs text-bad">
             {error}
           </p>
         )}
-        <Button type="submit" variant="primary">
+        <Button
+          type="submit"
+          variant="primary"
+          state={state}
+          pendingLabel="Creating…"
+          doneLabel="Created"
+        >
           Create
         </Button>
       </form>
@@ -146,8 +214,9 @@ export default function ProjectsPage() {
         }
       />
       <ErrorNote error={projects.error} />
-      <div className="mx-auto max-w-3xl space-y-6 p-6 max-sm:px-4">
+      <div className="mx-auto w-full max-w-3xl space-y-6 p-6 max-sm:px-4">
         {creating && <NewProject onDone={() => setCreating(false)} />}
+        {!projects.data && !projects.error && <Skeleton rows={2} />}
         {projects.data?.length === 0 && <Empty title="No projects yet" />}
         {!!projects.data?.length && (
           <List>

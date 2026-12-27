@@ -191,10 +191,16 @@ describe('the cap on starts of the providers', () => {
     const [claude, codex] = [standIn('claude', 'exit 0'), codexThat('exit 0')];
     const b = budgetOf(5);
     const x = live(b, { claude, codex });
-    const client = { claimRun: () => Promise.resolve({ run: null }) } as unknown as YcsClient;
+    const said: unknown[] = [];
+    const client = {
+      claimRun: () => Promise.resolve({ run: null }),
+      reportSetup: (_: string, setup: unknown) => Promise.resolve(said.push(setup)),
+    } as unknown as YcsClient;
     for (const executor of [x.claude, x.codex, x.claude, x.codex])
       await runWorker({ client, agentId: 'agt_a', workerId: 'w', executor, exitWhenIdle: true });
     await wait(300);
+    // Nor does it offer the person's own setup, whose programs nothing here would count.
+    expect(said).toEqual(Array(4).fill({ own: false, modes: [], commands: [] }));
     expect([...started('claude'), ...started('codex')]).toEqual([]);
     expect(b.used).toBe(0);
   });
@@ -332,7 +338,11 @@ describe('what a provider is started with', () => {
     const codex = standIn('codex', '[ "$1" = sandbox ] && exit 1\nexit 0');
     const b = budgetOf(4);
     expect(await kindOf(live(b, { codex }).codex.execute(review()))).toBe('unavailable');
-    expect(started('codex')).toHaveLength(1);
+    // It is tried three times before that is believed. Each try counts, and none is a review.
+    const tries = started('codex');
+    expect(tries).toHaveLength(3);
+    for (const t of tries) expect(t).toMatch(/^start \d+ sandbox /);
+    expect(b.used).toBe(3);
   });
 
   it('takes only a program that is there', () => {

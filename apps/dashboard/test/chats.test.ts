@@ -168,7 +168,7 @@ describe('the kinds of models', () => {
     expect(shown(m('GPT-6.1 Terra'), m('GPT-6-Sol'), m('GPT-6.2-Sol'), m('GPT-7'))).toEqual([
       ['Terra', 'GPT-6.1 Terra'],
       ['Sol', 'GPT-6.2-Sol', 'GPT-6-Sol'],
-      ['Other', 'GPT-7'],
+      ['GPT', 'GPT-7'],
     ]);
   });
   it('keep a default that has no other name', () => {

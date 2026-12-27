@@ -15,6 +15,20 @@ import type {
   ChatThinking,
   ReportLiveRequest,
   ReportModelsRequest,
+  AgentSetup,
+  AnswerAskRequest,
+  ChatPart,
+  ChatParts,
+  ReportPartsRequest,
+  ReportPartsResponse,
+  FollowTurnRequest,
+  Followable,
+  FollowTurnResponse,
+  ReportSetupRequest,
+  RunOrdersRequest,
+  RunOrdersResponse,
+  SetChatModeRequest,
+  NextMessage,
   ChatListItem,
   ChatPerson,
   ChatOptions,
@@ -47,7 +61,9 @@ import type {
   ActorRef,
   AddMemoryRequest,
   AgentQuestion,
+  AllowQuestionRequest,
   QuestionActionRequest,
+  SeenChatRequest,
   PersonMemory,
   ProjectGuide,
   UpdatePersonMemoryRequest,
@@ -120,6 +136,9 @@ import type {
   Connection,
   ConnectRepoRequest,
   ConnectRepoResponse,
+  AppSignInRequest,
+  OwnAiKey,
+  OwnAiRequest,
   ExchangeCodeRequest,
   GithubRepos,
   SignInResponse,
@@ -268,10 +287,15 @@ export class YcsClient {
   }
 
   /** The contents of a file. */
-  async download(fileId: string): Promise<Blob> {
+  download = (fileId: string): Promise<Blob> => this.contents(`/files/${enc(fileId)}`);
+  /** (1.17.0) The working folder that a run starts from. `have`: the run that left the one here. */
+  runFolder = (runId: string, have?: string): Promise<Blob> =>
+    this.contents(`/runs/${enc(runId)}/folder${qs({ have })}`);
+
+  private async contents(path: string): Promise<Blob> {
     for (let attempt = 0; ; attempt++) {
       try {
-        const res = await this.f(`${this.baseUrl}/files/${enc(fileId)}`, {
+        const res = await this.f(this.baseUrl + path, {
           redirect: 'error',
           headers: this.token ? { Authorization: `Bearer ${this.token}` } : {},
         });
@@ -299,6 +323,10 @@ export class YcsClient {
 
   // identity & access (shared servers)
   // sign-in with GitHub, repositories and connected AI apps (1.11.0)
+  appSignIn = (body: AppSignInRequest) =>
+    this.request<StartSessionResponse>('POST', '/auth/app', body);
+  addOwnAi = (body: OwnAiRequest) => this.request<OwnAiKey>('POST', '/ais', body);
+  removeOwnAi = (agentId: string) => this.request<{ removed: true }>('DELETE', `/ais/${agentId}`);
   exchangeCode = (body: ExchangeCodeRequest) =>
     this.request<SignInResponse>('POST', '/auth/github/exchange', body);
   /** (1.16.0) A browser's cookie in place of its key. */
@@ -380,7 +408,34 @@ export class YcsClient {
   chatThinking = (chatId: string, runId: string) =>
     this.request<ChatThinking>('GET', `/chats/${enc(chatId)}/thinking/${enc(runId)}`);
   reportLive = (runId: string, body: ReportLiveRequest) =>
-    this.request<{ ok: true }>('POST', `/runs/${enc(runId)}/live`, body);
+    this.request<{ ok: true; cancelRequested?: true }>('POST', `/runs/${enc(runId)}/live`, body);
+  /** (1.19.0) The parts of an answer, for its worker. */
+  reportParts = (runId: string, body: ReportPartsRequest, signal?: AbortSignal) =>
+    this.request<ReportPartsResponse>('POST', `/runs/${enc(runId)}/parts`, body, {}, signal);
+  runOrders = (runId: string, body: RunOrdersRequest, signal?: AbortSignal) =>
+    this.request<RunOrdersResponse>('POST', `/runs/${enc(runId)}/orders`, body, {}, signal);
+  reportSetup = (agentId: string, body: ReportSetupRequest) =>
+    this.request<{ ok: true }>('PUT', `/agents/${enc(agentId)}/setup`, body);
+  followable = (agentId: string) =>
+    this.request<Followable[]>('GET', `/agents/${enc(agentId)}/followable`);
+  /** (1.19.0) Something was written to this AI in its own app. */
+  followTurn = (agentId: string, body: FollowTurnRequest, signal?: AbortSignal) =>
+    this.request<FollowTurnResponse>('POST', `/agents/${enc(agentId)}/followed`, body, {}, signal);
+  agentSetup = (agentId: string) =>
+    this.request<AgentSetup>('GET', `/agents/${enc(agentId)}/setup`);
+  /** (1.19.0) What each answer in this version of a chat did, part by part. */
+  chatParts = (chatId: string, version?: string) =>
+    this.request<ChatParts>('GET', `/chats/${enc(chatId)}/parts${qs({ version })}`);
+  chatPart = (chatId: string, runId: string, partId: string) =>
+    this.request<ChatPart>('GET', `/chats/${enc(chatId)}/parts/${enc(runId)}/${enc(partId)}`);
+  deletedChatParts = (chatId: string) =>
+    this.request<ChatParts>('GET', `/chats/deleted/${enc(chatId)}/parts`);
+  answerAsk = (chatId: string, askId: string, body: AnswerAskRequest) =>
+    this.request<{ ok: true }>('POST', `/chats/${enc(chatId)}/asks/${enc(askId)}`, body);
+  takeNext = (chatId: string, as: ActorRef) =>
+    this.request<NextMessage>('DELETE', `/chats/${enc(chatId)}/next${qs({ as: actorKey(as) })}`);
+  setChatMode = (chatId: string, body: SetChatModeRequest) =>
+    this.request<{ ok: true }>('POST', `/chats/${enc(chatId)}/mode`, body);
   reportModels = (agentId: string, body: ReportModelsRequest) =>
     this.request<{ ok: true }>('PUT', `/agents/${enc(agentId)}/models`, body);
   // files of chats (1.15.0)
@@ -419,12 +474,22 @@ export class YcsClient {
       contents,
       { [LEASE_HEADER]: leaseToken },
     );
+  keepFolder = (run: Run, folder: Uint8Array, leaseToken: string) =>
+    this.request<{ ok: true }>(
+      'PUT',
+      `/runs/${enc(run.id)}/folder${qs({ as: actorKey(run.agent) })}`,
+      folder,
+      { [LEASE_HEADER]: leaseToken },
+    );
   runFiles = (runId: string) => this.request<RunFiles>('GET', `/runs/${enc(runId)}/files`);
+  /** (1.17.0) */
+  seenChat = (chatId: string, body: SeenChatRequest) =>
+    this.request<{ ok: true }>('POST', `/chats/${encodeURIComponent(chatId)}/seen`, body);
   stopChat = (chatId: string, body: StopChatRequest) =>
     this.request<ChatDetail>('POST', `/chats/${enc(chatId)}/stop`, body);
   /** What teammates' AIs ask this person's ("human:<id>") and nobody has decided yet. */
   questions = (as: string) => this.request<AgentQuestion[]>('GET', `/questions${qs({ as })}`);
-  allowQuestion = (questionId: string, body: QuestionActionRequest) =>
+  allowQuestion = (questionId: string, body: AllowQuestionRequest) =>
     this.request<AgentQuestion>('POST', `/questions/${enc(questionId)}/allow`, body);
   dismissQuestion = (questionId: string, body: QuestionActionRequest) =>
     this.request<AgentQuestion>('POST', `/questions/${enc(questionId)}/dismiss`, body);

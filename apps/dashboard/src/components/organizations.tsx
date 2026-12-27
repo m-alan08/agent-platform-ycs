@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { api, organizationChanged } from '@/lib/api';
 import { useIdentity } from '@/lib/identity';
-import { Button, Select } from './ui';
+import { ActionButton, Select } from './ui';
 
 /** Shown only to someone in several organizations. Each has its own rights. */
 export function OrganizationSwitcher() {
@@ -69,14 +69,18 @@ export function FounderNotice() {
           </span>
         )}
       </p>
-      <Button
+      <ActionButton
         size="sm"
-        onClick={() =>
-          api.acknowledgeNotice().then(reloadSession, (e: Error) => setError(e.message))
-        }
+        pendingLabel="Saving…"
+        doneLabel="Saved"
+        action={async () => {
+          await api.acknowledgeNotice();
+          reloadSession();
+        }}
+        onFail={(e) => setError(e.message)}
       >
         Got it
-      </Button>
+      </ActionButton>
     </section>
   );
 }

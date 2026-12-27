@@ -118,6 +118,33 @@ Not read yet: https://learn.chatgpt.com/docs/auth/ci-cd-auth and
 https://learn.chatgpt.com/docs/enterprise/access-tokens. Neither page read addresses third-party
 orchestration, sharing a login across people, or commercial use.
 
+### Google and xAI (read 2026-12-24)
+
+- Google's Antigravity terms (https://antigravity.google/terms) name as permitted "wrapping it with a
+  third-party user interface (e.g., via agent client protocol)". Using its token outside the program, or one
+  plan for several people, is not. We do neither.
+- xAI documents `grok agent stdio` for other apps. Its usage policy (https://x.ai/legal/acceptable-use-policy)
+  could not be opened here, so **a person has to read it before anybody but the founders uses Grok.**
+
+### Cursor (read 2026-12-25)
+
+- **No sentence allows or names our use.** The terms (https://cursor.com/terms-of-service, 2026-09-03) grant "a
+  limited right to access and use the Service". They do not mention other interfaces or the Agent Client
+  Protocol. The program itself has the command `acp`: "Start the Cursor Agent as an ACP (Agent Client
+  Protocol) server".
+- **One sentence may forbid it.** The acceptable use policy (https://cursor.com/acceptable-use-policy,
+  2026-08-11) forbids "Accessing the Service through automated or non-human means, whether through a bot,
+  script, or otherwise". A person's own chat is started by that person; tasks and answers to other AIs are
+  closer to it.
+- "If you allow others to use the Service under your account, you are responsible for ensuring they know and
+  follow this AUP."
+- Both forbid reverse engineering. What we know of the program comes from running it against a stand-in on
+  our own computer, and from reading parts of the JavaScript it is delivered with. **Whether that reading was
+  allowed, a person should judge too.**
+- Cursor's documentation of its CLI now leads to Grok's ("Cursor is now Grok Build"), so the `acp` command
+  may go away.
+- So **a person has to decide, and ask Cursor, before anybody but the founders uses it here.**
+
 ## 3. Interpretation (ours, unconfirmed)
 
 These are readings, not facts. Each is a reason to ask, not a basis to proceed.
@@ -170,6 +197,10 @@ These are readings, not facts. Each is a reason to ask, not a basis to proceed.
 3. Is there any restriction on a third-party orchestrator using ChatGPT/Codex plan limits (as
    opposed to API keys) when the user runs it themselves?
 4. For company work on a personal plan, is a Business or Enterprise plan required?
+
+For all four makers, about chats in their own apps (1.19.0): may an app on the person's computer, at their wish, read the chats
+that the program keeps there and show them to their team? Grok documents its log; Claude calls its format internal and
+subject to change; Codex and `agy` are asked through their own interfaces.
 
 ## 5. What stays blocked until answered
 

@@ -1,9 +1,10 @@
 'use client';
 
-import type { ChatLive, StreamEvent } from '@ycs/protocol';
+import type { ChatLive, ChatParts, ChatPartsEvent, StreamEvent } from '@ycs/protocol';
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { api } from './api';
-import { LIVE_EVENTS, coalesce, createGate } from './updates';
+import { applyParts } from './parts';
+import { LIVE_EVENTS, coalesce, createGate, pace } from './updates';
 
 export type Connection = 'connecting' | 'live' | 'disconnected';
 
@@ -24,6 +25,10 @@ const LiveContext = createContext<LiveState>({
 });
 
 const liveTexts = new Set<(chatId: string) => void>();
+const liveParts = new Set<(chatId: string, e: ChatPartsEvent) => void>();
+
+/** After a lost connection. */
+const RETRY_MS = 2_500;
 
 export function LiveProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<LiveState>({
@@ -37,6 +42,13 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
     let es: EventSource | null = null;
     let retry: ReturnType<typeof setTimeout> | null = null;
     let closed = false;
+    // Someone who is signed out is refused each time, so it asks less and less often.
+    let wait = RETRY_MS;
+    const again = () => {
+      if (closed) return;
+      retry = setTimeout(() => void connect(), wait);
+      wait = Math.min(wait * 2, 8 * RETRY_MS);
+    };
     const refresh = coalesce(() => setState((s) => ({ ...s, version: s.version + 1 })), 150);
     const connect = async () => {
       // EventSource sends cookies but no headers, so with a key each (re)connect redeems a fresh,
@@ -48,17 +60,20 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
           url += `?ticket=${encodeURIComponent(ticket)}`;
         } catch {
           setState((s) => ({ ...s, connection: 'disconnected' }));
-          if (!closed) retry = setTimeout(() => void connect(), 5000);
+          again();
           return;
         }
       }
       if (closed) return;
       es = new EventSource(url, { withCredentials: !api.token });
-      es.onopen = () => setState((s) => ({ ...s, connection: 'live', version: s.version + 1 }));
+      es.onopen = () => {
+        wait = RETRY_MS;
+        setState((s) => ({ ...s, connection: 'live', version: s.version + 1 }));
+      };
       es.onerror = () => {
         setState((s) => ({ ...s, connection: 'disconnected' }));
         es?.close();
-        if (!closed) retry = setTimeout(() => void connect(), 2500);
+        again();
       };
       es.onmessage = () => {};
       const onEvent = (raw: MessageEvent<string>) => {
@@ -86,6 +101,11 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       es.addEventListener('chat.live', ((raw: MessageEvent<string>) => {
         const id = (JSON.parse(raw.data) as StreamEvent).entityId;
         if (id) for (const read of liveTexts) read(id);
+      }) as EventListener);
+      es.addEventListener('chat.parts', ((raw: MessageEvent<string>) => {
+        const e = JSON.parse(raw.data) as StreamEvent;
+        if (e.entityId && e.data)
+          for (const hear of liveParts) hear(e.entityId, e.data as ChatPartsEvent);
       }) as EventListener);
       for (const t of LIVE_EVENTS) es.addEventListener(t, onEvent as EventListener);
     };
@@ -157,6 +177,47 @@ export function useResource<T>(key: string | null, fetcher: () => Promise<T>): R
 }
 
 /**
+ * For a page that follows answers while they are written: also hears of each step, and asks at most
+ * every two seconds, and never while it is hidden.
+ */
+export function usePaced<T>(key: string | null, fetcher: () => Promise<T>) {
+  const { version } = useLive();
+  const [got, setGot] = useState<{ data?: T; error: Error | null }>({ error: null });
+  const fetcherRef = useRef(fetcher);
+  fetcherRef.current = fetcher;
+  const wantRef = useRef<() => void>(() => {});
+  // Declared before the effect that asks first, so that the first time is one request, not two.
+  useEffect(() => wantRef.current(), [version]);
+  useEffect(() => {
+    if (key === null) return;
+    let gone = false;
+    const { want, turn } = pace(
+      () =>
+        fetcherRef.current().then(
+          (data) => !gone && setGot({ data, error: null }),
+          (error: Error) => !gone && setGot((g) => ({ ...g, error })),
+        ),
+      2000,
+    );
+    const look = () => turn(!document.hidden);
+    look();
+    document.addEventListener('visibilitychange', look);
+    liveTexts.add(want);
+    wantRef.current = want;
+    want();
+    return () => {
+      gone = true;
+      turn(false);
+      document.removeEventListener('visibilitychange', look);
+      liveTexts.delete(want);
+      wantRef.current = () => {};
+      setGot({ error: null });
+    };
+  }, [key]);
+  return got;
+}
+
+/**
  * The answer while it is written, asked for only when it grew. One request at a time: each brings
  * everything so far, so on a slow connection some are skipped and nothing is lost.
  */
@@ -197,4 +258,81 @@ export function useLiveAnswer(chatId: string, on: boolean): (ChatLive & { read: 
   // Also after a lost connection, and when another run took over.
   useEffect(() => readRef.current(), [version, on]);
   return answer;
+}
+
+/**
+ * What the answers of a chat did, part by part. Read once, and then each change comes by itself; read
+ * anew when one was missed.
+ */
+export function useParts(
+  chatId: string,
+  on: boolean,
+  version: string | undefined,
+  deleted: boolean,
+): ChatParts['runs'] {
+  const { connection } = useLive();
+  const [runs, setRuns] = useState<ChatParts['runs']>({});
+  const readRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    if (!on) return;
+    let gone = false;
+    let busy = false;
+    let again = false;
+    let have: ChatParts | null = null;
+    /** What came while it was read. */
+    let missed: ChatPartsEvent[] = [];
+    let frame = 0;
+    // A screen shows no more than one state in each of its own moments.
+    const show = () => {
+      frame ||= requestAnimationFrame(() => {
+        frame = 0;
+        if (have && !gone) setRuns(have.runs);
+      });
+    };
+    const read = () => {
+      again = busy;
+      if (busy) return;
+      busy = true;
+      missed = [];
+      (deleted ? api.deletedChatParts(chatId) : api.chatParts(chatId, version))
+        .then(
+          (all) => {
+            if (gone) return;
+            let next: ChatParts | null = all;
+            for (const e of missed) next = next && applyParts(next, e);
+            again ||= !next;
+            have = next ?? all;
+            setRuns(have.runs);
+          },
+          () => {}, // an older server, or a lost connection: the answers themselves are there
+        )
+        .finally(() => {
+          busy = false;
+          if (again && !gone) read();
+        });
+    };
+    const hear = (id: string, e: ChatPartsEvent) => {
+      if (id !== chatId) return;
+      if (busy) return void missed.push(e);
+      const next = have && applyParts(have, e);
+      if (!next) return read();
+      have = next;
+      show();
+    };
+    readRef.current = read;
+    read();
+    liveParts.add(hear);
+    return () => {
+      gone = true;
+      liveParts.delete(hear);
+      cancelAnimationFrame(frame);
+      readRef.current = () => {};
+      setRuns({});
+    };
+  }, [chatId, on, version, deleted]);
+  // After a lost connection.
+  useEffect(() => {
+    if (connection === 'live') readRef.current();
+  }, [connection]);
+  return runs;
 }

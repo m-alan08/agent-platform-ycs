@@ -26,6 +26,8 @@ export type Emit = (
   type: StreamEventType,
   projectId: string | null,
   entityId: string | null,
+  /** (1.19.0) Only with `chat.parts`. */
+  data?: unknown,
 ) => void;
 
 /** Everything a domain service needs. `now` is injectable for deterministic tests. */

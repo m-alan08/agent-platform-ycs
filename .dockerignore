@@ -1,0 +1,11 @@
+**/node_modules
+**/.next
+**/.env*
+**/*.sqlite*
+.git
+.ycs
+data
+master-plans
+**/release
+**/.cache
+apps/desktop/dist

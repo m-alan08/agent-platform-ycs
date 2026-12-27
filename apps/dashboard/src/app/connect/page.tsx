@@ -1,15 +1,23 @@
 'use client';
 
+import { Skeleton } from '@/components/skeleton';
 import type { Connection, GithubRepo } from '@ycs/protocol';
 import { YcsApiError } from '@ycs/client';
-import Link from 'next/link';
 import { type ReactNode, useRef, useState } from 'react';
-import { CloudAis } from '@/components/cloud-ais';
+import { CloudAis, OwnAis } from '@/components/cloud-ais';
 import { foundersSee, OrganizationSwitcher } from '@/components/organizations';
-import { Centered, Problem } from '@/components/sign-in';
-import { Button, ErrorNote, Fold, List, PageHeader, Section } from '@/components/ui';
+import { Problem } from '@/components/sign-in';
+import {
+  ActionButton,
+  Button,
+  ErrorNote,
+  List,
+  PageHeader,
+  Section,
+  usePending,
+} from '@/components/ui';
 import { api, organizationChanged } from '@/lib/api';
-import { APP_NAME, type Guide, guides, isLocalOnly } from '@/lib/apps';
+import { APP_NAME, type Guide, NOT_OFFERED, guides, isLocalOnly } from '@/lib/apps';
 import { usageNotes } from '@/lib/chats';
 import { relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
@@ -19,6 +27,7 @@ import { startSignIn } from '@/lib/signin';
 export default function ConnectPage() {
   const { session, signInUrl } = useIdentity();
   const health = useResource('health', () => api.health());
+  const [others, setOthers] = useState(false);
   const mcpUrl = health.data?.connect?.mcpUrl;
   const signedIn = session?.auth === 'required' && !!session.developer;
   return (
@@ -26,37 +35,31 @@ export default function ConnectPage() {
       <PageHeader title="Connect" />
       <ErrorNote error={health.error} />
       <div className="mx-auto max-w-xl space-y-8 p-6 max-sm:px-4">
-        {!health.data ? null : !mcpUrl ? (
+        {!health.data ? (
+          !health.error && <Skeleton />
+        ) : !mcpUrl ? (
           <>
-            <LocalAis>
-              <Centered title="Not set up on this server">
-                <Link href="/settings" className="text-xs underline">
-                  Use another server
-                </Link>
-              </Centered>
-            </LocalAis>
-            <Fold title="Connect from the command line">
-              <pre
-                tabIndex={0}
-                className="overflow-x-auto font-mono text-xs leading-relaxed whitespace-pre"
-              >
-                {[
-                  'pnpm ycs register --provider claude-code --key claude-code:<you>:<folder> \\',
-                  '  --name "Claude" --dev <you> --project <project> --managed',
-                  'pnpm ycs repo allow <repository> <folder>',
-                  'pnpm ycs runtime consent --executor claude',
-                  'pnpm ycs worker --executor claude',
-                ].join('\n')}
-              </pre>
-            </Fold>
+            <LocalAis />
           </>
         ) : signedIn && signInUrl ? (
           <>
             <div className="empty:hidden md:hidden">
               <OrganizationSwitcher />
             </div>
-            {health.data.managedRuns === 'on' && <CloudAis Row={Row} Copyable={Copyable} />}
-            <Ais url={mcpUrl} own={health.data.managedRuns !== 'on'} />
+            {health.data.managedRuns === 'on' && (
+              <CloudAis Row={Row} Copyable={Copyable} byApp={!!health.data.app} />
+            )}
+            {health.data.app && !others ? (
+              <button
+                type="button"
+                className="text-xs text-muted underline"
+                onClick={() => setOthers(true)}
+              >
+                Other apps
+              </button>
+            ) : (
+              <Ais url={mcpUrl} own={health.data.managedRuns !== 'on'} />
+            )}
             <Repositories signInUrl={signInUrl} />
           </>
         ) : null}
@@ -102,18 +105,15 @@ function Row({
   );
 }
 
-/** Without sign-in the AIs come from the command line. What is left of each still matters. */
-function LocalAis({ children }: { children: ReactNode }) {
+/** Without sign-in the AIs are those of this computer. */
+function LocalAis() {
   const { me } = useIdentity();
   const list = useResource(me && `chat-options:${me.id}`, () => api.chatOptions(`human:${me!.id}`));
-  const ais = list.data?.ais.filter((a) => a.answers) ?? [];
-  if (!ais.length) return children;
+  if (!list.data) return list.error ? <ErrorNote error={list.error} /> : <Skeleton />;
   return (
     <Section title="Your AIs">
       <List>
-        {ais.map((a) => (
-          <Row key={a.id} name={a.name} note={usageNotes(a.usage)} />
-        ))}
+        <OwnAis Row={Row} Copyable={Copyable} ais={list.data.ais} />
       </List>
     </Section>
   );
@@ -146,6 +146,7 @@ function Ais({ url, own: only }: { url: string; own: boolean }) {
         <List>
           {guides(url).map((g) => {
             const own = mine.filter((c) => c.app === g.app);
+            if (!own.length && NOT_OFFERED.includes(g.app)) return null;
             if (!own.length && g.web && isLocalOnly(url))
               return <Row key={g.app} name={APP_NAME[g.app]} note="Needs a public server" />;
             return (
@@ -219,15 +220,20 @@ function Details({ c, list }: { c: Connection; list: Resource<Connection[]> }) {
       <span className="min-w-0 flex-1 break-words text-muted">
         {facts.filter(Boolean).join(' · ')}
       </span>
-      <Button
+      <ActionButton
         size="sm"
         variant="danger"
-        onClick={() =>
-          api.revokeConnection(c.id).then(list.reload, (e: Error) => setError(e.message))
-        }
+        pendingLabel="Disconnecting…"
+        doneLabel="Disconnected"
+        action={async () => {
+          setError(null);
+          await api.revokeConnection(c.id);
+          list.reload();
+        }}
+        onFail={(e) => setError(e.message)}
       >
         Disconnect
-      </Button>
+      </ActionButton>
       {error && <Problem>{error}</Problem>}
     </div>
   );
@@ -245,25 +251,25 @@ function Repositories({ signInUrl }: { signInUrl: string }) {
   const { session } = useIdentity();
   const list = useResource('github-repos', () => api.githubRepos());
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [state, run] = usePending();
+  const [link, linking] = usePending();
   const [open, setOpen] = useState<number | null>(null);
   const [here, setHere] = useState(false);
   const own = session?.role === 'owner' ? session.workspace : null;
   const refused = list.error instanceof YcsApiError ? list.error : null;
 
-  const connect = async (r: GithubRepo) => {
-    setBusy(true);
+  const connect = (r: GithubRepo) => {
     setError(null);
-    try {
-      const { token } = await api.connectRepo({
-        repoId: r.id,
-        useCurrentWorkspace: here && !r.founders.length,
-      });
-      organizationChanged(token);
-    } catch (e) {
-      setError((e as Error).message);
-      setBusy(false);
-    }
+    return run(
+      async () => {
+        const { token } = await api.connectRepo({
+          repoId: r.id,
+          useCurrentWorkspace: here && !r.founders.length,
+        });
+        organizationChanged(token);
+      },
+      (e) => setError(e.message),
+    );
   };
   // Someone who came by invitation. Everything else works without GitHub.
   if (refused?.code === 'conflict')
@@ -272,11 +278,11 @@ function Repositories({ signInUrl }: { signInUrl: string }) {
         <List>
           <Row
             name="GitHub"
-            button="Link"
+            button={link === 'pending' ? 'Linking…' : 'Link'}
             onToggle={() =>
-              void api.linkGithub().then(
-                ({ url }) => startSignIn(url, '/connect'),
-                (e: Error) => setError(e.message),
+              void linking(
+                async () => startSignIn((await api.linkGithub()).url, '/connect'),
+                (e) => setError(e.message),
               )
             }
           />
@@ -288,6 +294,7 @@ function Repositories({ signInUrl }: { signInUrl: string }) {
   return (
     <Section title="Repositories">
       {list.error && <Problem>{list.error.message}</Problem>}
+      {!list.data && !list.error && <Skeleton rows={2} />}
       {repos && (
         <>
           {repos.length === 0 ? (
@@ -332,10 +339,12 @@ function Repositories({ signInUrl }: { signInUrl: string }) {
                     <Button
                       size="sm"
                       variant="primary"
-                      disabled={busy}
+                      state={state}
+                      pendingLabel="Connecting…"
+                      doneLabel="Connected"
                       onClick={() => void connect(r)}
                     >
-                      {busy ? 'Connecting…' : 'Yes, connect'}
+                      Yes, connect
                     </Button>
                     {error && <Problem>{error}</Problem>}
                   </Row>

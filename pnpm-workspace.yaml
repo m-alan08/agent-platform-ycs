@@ -22,6 +22,12 @@ overrides:
   pptxgenjs>image-size: 2.0.4
   archiver-node>minimatch: 11.0.12
   readdir-glob>minimatch: 11.0.12
+  # Of what packs the app (never in it): the versions it asks for have known faults.
+  app-builder-lib>tar: 8.1.9
+  node-gyp>tar: 8.1.9
+  app-builder-lib>semver: 7.8.6
+  app-builder-lib>minimatch: 11.0.12
+  '@electron/universal>minimatch': 11.0.12
 
 onlyBuiltDependencies:
   - esbuild

@@ -53,6 +53,7 @@ const contents = (dir: string) =>
 /** Steps are consumed per attempt, in order; the last step repeats. */
 export class SimulatedExecutor implements Executor {
   readonly name = 'simulated';
+  closes = () => Promise.resolve(true);
   calls: Array<{
     runId: string;
     sessionId?: string;

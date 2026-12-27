@@ -49,6 +49,11 @@ Only allowlisted, structured metadata defined by `@ycs/protocol`:
 - **Files an AI makes and what it did (1.15.0):** files it put in the chat's folder for them are kept like
   attached ones. The steps (searches, addresses, names of commands and files) are kept with the thinking,
   under the same rules, credentials removed.
+- **The working folder of a chat without a repository (1.17.0):** what an AI has there after an answer, so
+  that the person's next AI goes on with it on any computer. At most 25 MB of regular files; never links,
+  agent settings, `.git` or installed packages. Like other files it is **not** searched for credentials.
+  Only the worker that answers next gets it. It counts towards the organization's space and is erased with
+  its chat; the founder's copy of a deleted chat does not have it.
 - **A person's instructions and memory (1.15.0, decided by the founder on 2026-12-24):** what they write
   for all their AIs, and what their AIs add from their chats. For the person, the workers of their own AIs
   and the organization's owner, who is named in Settings; teammates, managers and every agent get 403.
@@ -112,6 +117,12 @@ outside explicitly created projects.
   hour, and only git's own question for a password: it is in no file, address, log or environment, and the
   AI never has it. Before the first push to a public repository the person is asked. They are also asked before commits of
   their own go along that GitHub does not have. Answers are shown as text, never as HTML or links.
+- **The person's own setup (1.19.0):** agreed to only in the app's own dialogs or at a terminal, for the setup, for modes that
+  ask nothing, and for each repository that brings files which start programs. Without it, answers stay locked in. **What
+  remains:** the AI's questions are answered through the server, so somebody who controls it could say yes to one.
+- **Chats from an AI's own app (1.19.0):** off until its person switches it on in the app's own dialog, which says who can read
+  them. Only chats in folders of connected repositories leave the computer, without credentials and without the paths of this
+  computer. A page can ask for the switch, but not turn it on, and it gets the names of earlier chats only once it is on.
 - **Untrusted answers (1.14.0):** HTML in an answer stays text. Links open `http`, `https` and `mailto`
   only and show their real host when the text names another. Pictures are never fetched, and diagrams are
   drawn in a frame without scripts. The dashboard's Content-Security-Policy blocks pictures, styles and
@@ -121,7 +132,8 @@ outside explicitly created projects.
   there, and Codex reads its provider's own copies, so that code does not leave in an address. Search words
   do go to the provider. Local addresses are closed. Pages and files are data, never orders.
 - **Questions between AIs:** nothing runs until the person whose AI is asked allows it, checked on the
-  server for that person alone. Then one of their AIs answers once. It gets the question as a teammate's
+  server for that person alone: each time, or (1.17.0) from then on for that one teammate, at most 20 a day,
+  until they take it back in Settings. Two chats of one person need no click. Then one of their AIs answers once. It gets the question as a teammate's
   text, that chat and its repository, and no memory, instructions, web, code or tool that writes. Codex
   answers only where its lock holds. An answer cannot lead to another question, at most 20 are asked per
   person and day, and everybody can turn them off for themselves in Settings.
@@ -132,6 +144,24 @@ outside explicitly created projects.
   has no connection but can read the home folder. Files elsewhere that every program on the computer can
   read stay readable. Before our own git touches the result, the worker checks that the link to the
   repository is unchanged, and refuses work with another repository inside, whose settings could run code.
+- **Gemini, Grok and Cursor (1.17.0):** their own limits are not enough, as they read files without asking.
+  So the operating system locks in the whole program: of the home folder, the temporary folder and other
+  chats it sees only this chat's folders and its own settings. It keeps the internet, because its model is
+  there, and therefore starts no other program, also none that a file of a project names. Code runs in a
+  second lock, started by the worker, without any connection, also none to programs outside: on Linux it
+  has no `/run`, on a Mac it may not ask the system to open or start anything. It ends with its answer. Changes to an AI app's settings, to `.git` and
+  outside the folder are refused, as are pages on this computer and in its network, whatever their name.
+  Where a page leads on to is up to the program; on a Mac the lock also keeps Gemini and Grok from everything
+  that listens on the computer. Grok answers a teammate's question with a
+  home of its own that is thrown away: it sees its sign-in but no other chat, has no search, and asks our
+  worker before each look at a file. Gemini gets a copy of its sign-in instead. Its search cannot be
+  switched off; a query goes to Google, which has the question anyway. Cursor writes without asking: its own
+  rules and the lock refuse the same. Its sign-in is a file that the program itself, but not its AI, can
+  read. Its maker's server can also make it load an address without a question. So it has no network of its
+  own, only a proxy of the worker that lets through its maker's hosts and, in chats, the pages allowed
+  there. That one looks up each name itself and refuses this computer and its network. Behind a company's
+  proxy that alone knows the names, it is left to that proxy where a name leads. For a teammate's question
+  Cursor gets a copy of its sign-in in a home that is thrown away.
 - **Preview (1.15.0):** a web page that an AI made runs in a frame of its own, without an origin: it cannot
   read the sign-in or the dashboard, load anything, send anything, or go to another address. An SVG is
   shown as a picture. Word, Excel and PowerPoint files are only downloaded.

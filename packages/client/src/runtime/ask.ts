@@ -15,7 +15,7 @@ export interface AskOptions {
   /** One that runs already is asked. */
   program?: LineProgram;
   /** Takes the program over after an answer, instead of ending it. */
-  keep?: (program: LineProgram) => boolean;
+  keep?: (program: LineProgram) => Promise<boolean>;
 }
 type Message = Record<string, unknown>;
 
@@ -35,7 +35,7 @@ export async function askCli<T>(
     read,
   );
   const value = 'value' in r ? r.value : null;
-  if (value !== null && o.keep?.(program)) return value;
+  if (value !== null && (await o.keep?.(program))) return value;
   const gone = program.stop();
   if (o.untilClosed) await gone;
   return value;

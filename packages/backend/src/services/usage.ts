@@ -38,12 +38,14 @@ import {
 import { CONNECTION_RANK, getAgent, listSessions } from './agents';
 import { getAutonomyPolicy } from './autonomy';
 import { workOn } from './freshness';
+import { hasFiles, lacks } from './files';
 import { objectiveTaskOf } from './objectives';
 import { onlyAsked } from './ownership';
 import { handoffBody, insertHandoff } from './reviews';
 import { presence } from './presence';
 import { MANAGED_RUNS, saveBeforeHandover, workerReady } from './runs';
 import { assignTask, getTaskRecord } from './tasks';
+import { isOut, itWorks, triedInVain } from './working';
 
 const SYSTEM = { kind: 'system', id: 'system' } as const;
 /** A managed run that resumes within this time is not handed over. */
@@ -116,6 +118,7 @@ export function reportUsage(ctx: Ctx, agentId: string, input: unknown): ReportUs
     throw forbidden('only the agent itself or its developer can report its usage');
   const work = () =>
     ctx.db.tx(() => {
+      itWorks(ctx, agentId);
       const before = currentUsage(ctx, agentId);
       const current = stillTrue(ctx, req);
       if (!current)
@@ -162,6 +165,7 @@ export function handOverWaiting(ctx: Ctx, agentId: string, p: Principal | undefi
  * keeps its task: moving it would cost more than the wait, and drop the provider session.
  */
 export function usageFromRun(ctx: Ctx, run: Run): ReportUsageResponse | null {
+  if (run.status === 'succeeded') endAssumedLimit(ctx, run);
   const kind = run.lastError?.kind;
   const until =
     run.status === 'queued' && kind === 'rate_limit'
@@ -200,6 +204,15 @@ export function usageFromRun(ctx: Ctx, run: Run): ReportUsageResponse | null {
       via: 'backend',
     });
   return out;
+}
+
+/** (1.17.0) It answered after a limit whose end nobody knew: that is over. */
+function endAssumedLimit(ctx: Ctx, run: Run): void {
+  const usage = currentUsage(ctx, run.agent.id);
+  if (usage?.state !== 'limited' || usage.resetsAt) return;
+  const started = run.history.findLast((h) => h.to === 'running' && h.from !== 'running')?.at;
+  if (!started || started <= usage.reportedAt) return;
+  saveUsage(ctx, run.agent.id, usage, { limited: false, source: 'observed' });
 }
 
 const levels = (u: AgentUsage) =>
@@ -433,13 +446,19 @@ function handOver(
  * no repository to do it in. Both hold for every agent that worked on the task or that it was handed
  * to or from before, however it changed hands, not only for the last one. A chat brings its own repository and has no reviewer.
  */
-function findReceiver(ctx: Ctx, from: Agent, task: Task, p: Principal | undefined, chat: boolean) {
-  const { projectId } = task;
+function findReceiver(
+  ctx: Ctx,
+  from: Agent,
+  task: Task,
+  p: Principal | undefined,
+  managed: boolean,
+) {
+  const { id: taskId, projectId } = task;
   const policyOf = (agentId: string) => {
     const policy = getAutonomyPolicy(ctx, agentId);
     return policy?.enabled && policy.projectId === projectId ? policy : null;
   };
-  const workers = chat
+  const workers = managed
     ? []
     : [
         from.id,
@@ -459,17 +478,21 @@ function findReceiver(ctx: Ctx, from: Agent, task: Task, p: Principal | undefine
       from.id,
     ),
   );
+  const chat = ctx.db.get<{ id: string }>('SELECT id FROM chats WHERE task_id = ?', taskId);
+  const withFiles = !!chat && hasFiles(ctx, { id: chat.id, projectId });
   return candidates
     .flatMap((agent) => {
+      if (withFiles && lacks(ctx, agent.id, 'files')) return [];
       // Work of a real agent never goes to a test or demo one.
       if (agent.origin !== from.origin) return [];
-      if (chat && !agent.capabilities.includes(MANAGED_RUNS)) return [];
+      if (managed && !agent.capabilities.includes(MANAGED_RUNS)) return [];
       if (reviewers.includes(agent.id)) return [];
       if (inRepository && agent.capabilities.includes(MANAGED_RUNS)) {
         const own = policyOf(agent.id);
         if (!own || workers.includes(own.reviewer.id)) return [];
       }
       if (currentUsage(ctx, agent.id)?.state === 'limited') return [];
+      if (managed && (isOut(ctx, agent.id) || triedInVain(ctx, taskId, agent.id))) return [];
       if (p && !hasCredential(ctx, agent.id, projectId)) return [];
       const sessions = listSessions(ctx, { agentId: agent.id, projectId });
       if (!sessions.length) return [];
@@ -490,7 +513,7 @@ function findReceiver(ctx: Ctx, from: Agent, task: Task, p: Principal | undefine
     })
     .sort(
       (a, b) =>
-        (chat ? Number(b.ready) - Number(a.ready) : 0) ||
+        (managed ? Number(b.ready) - Number(a.ready) : 0) ||
         CONNECTION_RANK[a.connection] - CONNECTION_RANK[b.connection] ||
         (a.seen < b.seen ? 1 : a.seen > b.seen ? -1 : 0),
     )[0];

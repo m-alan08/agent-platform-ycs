@@ -1,9 +1,11 @@
 'use client';
 
+import { Skeleton } from '@/components/skeleton';
 import type { Run } from '@ycs/protocol';
 import Link from 'next/link';
 import { useState } from 'react';
 import { Actor } from '@/components/directory';
+import { Elapsed, StepList } from '@/components/live-steps';
 import { KindBadge, RunControls, RunWorkspaceView, runTone } from '@/components/runs';
 import { Badge, Empty, ErrorNote, List, Mono, PageHeader } from '@/components/ui';
 import { api } from '@/lib/api';
@@ -25,6 +27,7 @@ function RunRow({
   // What someone has to decide on is open from the start, and stays open after the decision.
   const [open] = useState(waitsForMe);
   const out = r.result?.output;
+  const underWay = r.status === 'queued' || r.status === 'running';
   return (
     <li>
       <details open={open}>
@@ -48,6 +51,14 @@ function RunRow({
           )}
           {r.lastError && r.status !== 'paused' && r.status !== 'succeeded' && (
             <p className="text-bad">{r.lastError.message}</p>
+          )}
+          {underWay && (
+            <div>
+              <StepList steps={r.history.map((h) => humanize(h.to))} active />
+              <p className="ps-5.5 text-xs text-muted">
+                <Elapsed since={Date.parse(r.history.at(-1)?.at ?? r.updatedAt)} />
+              </p>
+            </div>
           )}
           <RunWorkspaceView run={r} />
           {out && (
@@ -106,6 +117,7 @@ export default function RunsPage() {
       <PageHeader title="Runs" />
       <ErrorNote error={runs.error ?? error} />
       <div className="mx-auto max-w-3xl p-6 max-sm:px-4">
+        {(!runs.data || !me) && !runs.error && <Skeleton />}
         {runs.data?.length === 0 && <Empty title="No runs yet" />}
         {!!runs.data?.length && me && (
           <List>

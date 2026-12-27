@@ -11,11 +11,17 @@ import { IdentityProvider, useIdentity } from '@/lib/identity';
 import { LiveProvider, useLive, useResource } from '@/lib/live';
 import { Choice } from './composer';
 import { startSignIn, useArrival } from '@/lib/signin';
+import { SigningIn } from './signing-in';
 import { applyTheme } from '@/lib/theme';
+import { useChanged } from '@/lib/optimistic';
+import { remember } from '@/lib/recents';
+import { useRecent } from './recents';
 import { DirectoryProvider } from './directory';
 import { FounderNotice, OrganizationSwitcher } from './organizations';
-import { Questions, useQuestions } from './questions';
+import { AttentionProvider, useAttention } from './attention';
+import { Questions } from './questions';
 import { SignIn } from './sign-in';
+import { Skeleton } from './skeleton';
 import { Dot } from './ui';
 
 /** Everything behind the chats: one click away, and open while one of them is on screen. */
@@ -142,10 +148,12 @@ const SHOWN = 8;
 
 function ChatLinks({ chats, team }: { chats: ChatListItem[]; team?: boolean }) {
   const path = usePathname();
+  const { me } = useIdentity();
   return (
     <ul>
       {chats.map((c) => {
         const active = path === `/chats/${c.id}`;
+        const unread = c.unread && c.ownerId === me?.id;
         return (
           <li key={c.id}>
             <Link
@@ -156,7 +164,10 @@ function ChatLinks({ chats, team }: { chats: ChatListItem[]; team?: boolean }) {
                 active ? 'bg-raised font-medium' : 'hover:bg-raised/70',
               )}
             >
-              <span className="min-w-0 flex-1 truncate">{c.title}</span>
+              <span className={cx('min-w-0 flex-1 truncate', unread && 'font-semibold')}>
+                {c.title}
+              </span>
+              {unread && <Dot tone="info" label="New" />}
               {isBusy(c.status) && <Dot tone="faint" pulse label="Working" />}
               {team && (
                 <span className="max-w-20 shrink-0 truncate text-xs font-normal text-muted">
@@ -187,11 +198,13 @@ function Chats({
 }) {
   const [all, setAll] = useState(false);
   if (!chats.length && !head) return null;
+  // What is new is never behind the button.
+  const shown = all ? chats : chats.filter((c, i) => i < SHOWN || (c.unread && !team));
   return (
     <section aria-label={title} className={head ? 'pt-4' : 'pt-5'}>
       {head ?? <h2 className="px-2 pb-1 text-xs text-muted">{title}</h2>}
-      <ChatLinks chats={all ? chats : chats.slice(0, SHOWN)} team={team} />
-      {!all && chats.length > SHOWN && (
+      <ChatLinks chats={shown} team={team} />
+      {shown.length < chats.length && (
         <button type="button" onClick={() => setAll(true)} className={more}>
           Show all {chats.length}
         </button>
@@ -301,7 +314,7 @@ function SidebarContent() {
   const pages = MORE.filter((n) => n.href !== '/team' || auth === 'required');
   const person = usePerson();
   const search = useSearch(person.chosen);
-  const chats = useResource('chats', () => api.listChats());
+  const { chats } = useAttention();
   const whose = person.others.length > 0 && (
     <div className="flex items-center justify-between gap-2 pl-2">
       <h2 className="text-xs text-muted">Team</h2>
@@ -320,8 +333,11 @@ function SidebarContent() {
       </Choice>
     </div>
   );
-  const mine = (chats.data ?? []).filter((c) => c.ownerId === me?.id);
-  const team = (chats.data ?? []).filter((c) => c.ownerId !== me?.id);
+  const changed = useChanged();
+  const listed = (chats.data ?? []).map(changed);
+  const mine = listed.filter((c) => c.ownerId === me?.id);
+  const team = listed.filter((c) => c.ownerId !== me?.id);
+  const recent = useRecent(search.text, search.setText, me?.id, listed);
   return (
     <>
       <nav aria-label="Primary" className="flex min-h-0 flex-1 flex-col">
@@ -336,18 +352,23 @@ function SidebarContent() {
               maxLength={200}
               value={search.text}
               onChange={(e) => search.setText(e.target.value)}
+              {...recent.input}
               onKeyDown={(e) => {
+                if (recent.onKey(e)) return;
                 if (e.key !== 'Escape' || !search.text) return;
                 e.preventDefault(); // on a phone it would close the drawer
                 e.stopPropagation();
                 search.setText('');
+                recent.close(); // Escape means the list of chats again
               }}
               className="w-full min-w-0 bg-transparent text-fg placeholder:text-muted focus:outline-none max-sm:text-base"
             />
           </label>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-4">
-          {search.on ? (
+          {recent.open ? (
+            recent.list
+          ) : search.on ? (
             search.error ? (
               <p role="alert" className="px-2 pt-5 text-[13px] text-bad">
                 {search.error.message}
@@ -355,9 +376,16 @@ function SidebarContent() {
             ) : (
               <>
                 {whose && <div className="pt-4">{whose}</div>}
-                {search.hits && <Found hits={search.hits} me={me?.id} />}
+                {search.hits && (
+                  // Opening one of them makes the words worth offering again.
+                  <div onClick={() => me && remember(me.id, 'searches', search.text.trim())}>
+                    <Found hits={search.hits} me={me?.id} />
+                  </div>
+                )}
               </>
             )
+          ) : !chats.data && chats.loading ? (
+            <Skeleton shape="lines" rows={5} className="pt-9" />
           ) : (
             <>
               <Questions />
@@ -427,17 +455,18 @@ function MobileBar() {
     else ref.current?.close();
   }, [open]);
   useEffect(() => setOpen(false), [path]);
-  const asked = !!useQuestions().data?.length;
+  const { questions, unread } = useAttention();
+  const asked = !!questions.data?.length;
   return (
     <div className="flex h-12 shrink-0 items-center justify-between px-2 md:hidden">
       <button
         type="button"
-        aria-label={asked ? 'Menu, a question waits' : 'Menu'}
+        aria-label={asked ? 'Menu, a question waits' : unread ? 'Menu, something is new' : 'Menu'}
         className={cx(iconButton, 'relative')}
         onClick={() => setOpen(true)}
       >
         <NavIcon label="Menu" />
-        {asked && (
+        {(asked || unread) && (
           <span className="absolute top-1 right-1 flex">
             <Dot tone="info" />
           </span>
@@ -455,7 +484,7 @@ function MobileBar() {
         onClick={(e) => {
           if (e.target === e.currentTarget || (e.target as Element).closest('a')) setOpen(false);
         }}
-        className="m-0 h-dvh max-h-none w-[280px] bg-side text-fg backdrop:bg-black/40"
+        className="drawer m-0 h-dvh max-h-none w-[280px] bg-side text-fg backdrop:bg-black/40"
       >
         {open && (
           <div className="flex h-full flex-col pt-3">
@@ -502,6 +531,8 @@ function SignedIn({ children }: { children: React.ReactNode }) {
 
 export function Shell({ children }: { children: React.ReactNode }) {
   useEffect(() => applyTheme(), []);
+  // For everybody, also without a server that knows them.
+  if (usePathname() === '/download') return children;
   return (
     <LiveProvider>
       <IdentityProvider>
@@ -512,20 +543,23 @@ export function Shell({ children }: { children: React.ReactNode }) {
           >
             Skip to content
           </a>
+          <SigningIn />
           <SignedIn>
-            <div className="flex min-h-dvh">
-              <Sidebar />
-              <div className="flex h-dvh min-w-0 flex-1 flex-col">
-                <MobileBar />
-                <DemoNotice />
-                <FounderNotice />
-                <SessionEnded />
-                {/* It scrolls by itself, so notices above it never push a page off the screen. */}
-                <main id="main" className="relative min-h-0 flex-1 overflow-y-auto">
-                  {children}
-                </main>
+            <AttentionProvider>
+              <div className="flex min-h-dvh">
+                <Sidebar />
+                <div className="flex h-dvh min-w-0 flex-1 flex-col">
+                  <MobileBar />
+                  <DemoNotice />
+                  <FounderNotice />
+                  <SessionEnded />
+                  {/* It scrolls by itself, so notices above it never push a page off the screen. */}
+                  <main id="main" className="relative min-h-0 flex-1 overflow-y-auto">
+                    {children}
+                  </main>
+                </div>
               </div>
-            </div>
+            </AttentionProvider>
           </SignedIn>
         </DirectoryProvider>
       </IdentityProvider>

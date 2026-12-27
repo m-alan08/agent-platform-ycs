@@ -7,6 +7,7 @@ import { download } from '@/lib/files';
 import { cx } from '@/lib/format';
 import { type View, beginning, framed, rowsOf, viewOf } from '@/lib/preview';
 import { Prose } from './prose';
+import { Skeleton } from './skeleton';
 
 const Ctx = createContext<(file: ChatFile) => void>(() => {});
 /** Opens a file beside the chat. */
@@ -72,8 +73,10 @@ function Panel({ file, onClose }: { file: ChatFile; onClose: () => void }) {
           <p role="alert" className="p-5 text-[13px] text-bad">
             Could not load this file. Close it and try again.
           </p>
+        ) : blob ? (
+          <Contents blob={blob} view={view} file={file} onSave={save} />
         ) : (
-          blob && <Contents blob={blob} view={view} file={file} onSave={save} />
+          <Skeleton shape="lines" rows={6} className="p-5" />
         )}
       </div>
     </aside>

@@ -9,6 +9,7 @@ body{margin:0;min-height:100vh;display:grid;place-items:center;font:16px/1.5 sys
 main{box-sizing:border-box;width:100%;max-width:32rem;padding:2rem 1.25rem}
 h1{font-size:1.5rem;line-height:1.25;margin:0 0 .75rem;overflow-wrap:anywhere}
 p{margin:0 0 1.25rem;overflow-wrap:anywhere}
+details{margin-top:1.25rem}summary{cursor:pointer;margin-bottom:.75rem}code{display:block;padding:.75rem;border:1px solid #8a8a84;border-radius:.375rem;font:14px/1.5 ui-monospace,monospace;overflow-wrap:anywhere;user-select:all}
 a,button{display:inline-block;padding:.625rem 1rem;border:0;border-radius:.375rem;background:#1c1c1a;color:#fff;font:inherit;font-weight:600;text-decoration:none;cursor:pointer}
 label{display:block;margin:0 0 1.25rem}
 input{box-sizing:border-box;display:block;width:100%;margin:.375rem 0 0;padding:.625rem .75rem;border:1px solid #8a8a84;border-radius:.375rem;background:transparent;color:inherit;font:inherit}
@@ -50,7 +51,13 @@ const formHtml = ({ field, hidden, button }: Form) =>
 export function sendPage(
   res: ServerResponse,
   status: number,
-  o: { title: string; text?: string; link?: { href: string; label: string }; form?: Form },
+  o: {
+    title: string;
+    text?: string;
+    code?: string;
+    link?: { href: string; label: string };
+    form?: Form;
+  },
 ): void {
   privateHeaders(res);
   // With `no-referrer` browsers send `Origin: null` with a form, and the check of it would fail.
@@ -60,7 +67,7 @@ export function sendPage(
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.statusCode = status;
   res.end(
-    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(o.title)} · Agentycs</title><style>${STYLE}</style></head><body><main><h1>${escape(o.title)}</h1>${o.text ? `<p>${escape(o.text)}</p>` : ''}${o.link ? `<a href="${escape(o.link.href)}">${escape(o.link.label)}</a>` : ''}${o.form ? formHtml(o.form) : ''}</main></body></html>`,
+    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(o.title)} · Agentycs</title><style>${STYLE}</style></head><body><main><h1>${escape(o.title)}</h1>${o.text ? `<p>${escape(o.text)}</p>` : ''}${o.link ? `<a href="${escape(o.link.href)}">${escape(o.link.label)}</a>` : ''}${o.code ? `<details><summary>It did not open</summary><p>Paste this code in the app. Give it to nobody.</p><code>${escape(o.code)}</code></details>` : ''}${o.form ? formHtml(o.form) : ''}</main></body></html>`,
   );
 }
 

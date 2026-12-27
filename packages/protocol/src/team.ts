@@ -10,8 +10,10 @@ import {
   ShortText,
   TaskId,
   Timestamp,
+  idOf,
 } from './common';
 import { AgentProvider, ConnectedApp, ConnectionState, Handoff, TaskState } from './entities';
+import { QuestionState } from './questions';
 
 /** Plan and rate limits per agent, automatic handoffs, and the team overview (protocol 1.10.0). */
 
@@ -197,9 +199,63 @@ export const TeamPerson = TeamMember.extend({
 });
 export type TeamPerson = z.infer<typeof TeamPerson>;
 
+/** (1.17.0) One thing that an AI does now, or that waits. Only what the caller may read. */
+export const TeamWork = z.object({
+  id: z.string(),
+  personId: DeveloperId,
+  personName: z.string(),
+  /** Null: nobody's AI has it yet. */
+  agentId: AgentId.nullable(),
+  agentName: z.string().nullable(),
+  app: ConnectedApp.optional(),
+  /** Null: not from a chat. */
+  chatId: idOf('chat').nullable(),
+  title: z.string(),
+  projectName: z.string(),
+  state: z.enum([
+    'working',
+    /** Its worker takes it in a moment. */
+    'queued',
+    /** A person has to allow it: `waitsFor`. */
+    'waiting',
+    'limited',
+    'offline',
+    'signed_out',
+  ]),
+  /** What it does right now, such as "Reads config.json". */
+  step: z.string().nullable(),
+  waitsFor: z.string().optional(),
+  /** When a limit ends. */
+  until: Timestamp.optional(),
+  since: Timestamp,
+});
+export type TeamWork = z.infer<typeof TeamWork>;
+
+/** (1.17.0) What one person's AI said to another's. */
+export const TeamExchange = z.object({
+  id: z.string(),
+  kind: z.enum(['question', 'news']),
+  fromName: z.string(),
+  fromOwner: z.object({ id: DeveloperId, name: z.string() }),
+  toOwner: z.object({ id: DeveloperId, name: z.string() }).nullable(),
+  /** The chat it was said in, and the one it was for. */
+  fromChatId: idOf('chat').nullable(),
+  toChatId: idOf('chat').nullable(),
+  text: z.string(),
+  /** Of a question. */
+  state: QuestionState.optional(),
+  answer: z.string().optional(),
+  at: Timestamp,
+});
+export type TeamExchange = z.infer<typeof TeamExchange>;
+
 export const TeamOverview = z.object({
   /** Exactly the people the caller may see: owners everyone, managers their reports, others self. */
   people: z.array(TeamPerson),
+  /** (1.17.0) Now, and what waits: working first, then the newest. */
+  work: z.array(TeamWork).optional(),
+  /** (1.17.0) Between AIs, newest first. */
+  exchanges: z.array(TeamExchange).optional(),
   generatedAt: Timestamp,
 });
 export type TeamOverview = z.infer<typeof TeamOverview>;

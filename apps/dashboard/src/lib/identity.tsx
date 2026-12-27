@@ -65,9 +65,12 @@ export function IdentityProvider({ children }: { children: React.ReactNode }) {
   const mcpUrl = useResource('health', () => api.health()).data?.connect?.mcpUrl;
   const developers = devs.data ?? [];
   const authed = who.data?.auth === 'required' && who.data.developer;
+  // Until the server has said who this is it is nobody, not the first in the list.
   const me = authed
     ? (developers.find((d) => d.id === who.data!.developer!.id) ?? null)
-    : (developers.find((d) => d.id === meId) ?? developers[0] ?? null);
+    : !who.data && !who.error
+      ? null
+      : (developers.find((d) => d.id === meId) ?? developers[0] ?? null);
   return (
     <Ctx.Provider
       value={{

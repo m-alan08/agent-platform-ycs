@@ -1,0 +1,58 @@
+/** Room on the disk for the work of the next answer. */
+import { existsSync, readFileSync, readdirSync, statSync, statfsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import type { YcsClient } from '../index';
+import { loadAllowlist, removeWorktree } from './repo';
+
+/** Less than this is left on the disk: old worktrees go first. */
+const ROOM = 1024 ** 3;
+
+/** (E46) A full disk: worktrees of finished work go, the oldest first. Their branches stay. */
+export async function makeRoom(
+  client: Pick<YcsClient, 'getRun' | 'getChat'>,
+  root: string,
+  free: () => number = () => {
+    const d = statfsSync(root);
+    return d.bavail * d.bsize;
+  },
+): Promise<string[]> {
+  if (!existsSync(root) || free() >= ROOM) return [];
+  const folders = (d: string) =>
+    readdirSync(d, { withFileTypes: true })
+      .filter((e) => e.isDirectory())
+      .map((e) => e.name);
+  const all = folders(root)
+    .flatMap((repo) => folders(join(root, repo)).map((run) => ({ repo, run })))
+    .map((w) => ({ ...w, dir: join(root, w.repo, w.run) }))
+    .sort((a, b) => statSync(a.dir).mtimeMs - statSync(b.dir).mtimeMs);
+  const gone: string[] = [];
+  for (const w of all) {
+    if (free() >= ROOM) break;
+    const done = w.run.startsWith('cht_')
+      ? // One for the whole chat: the next message makes it again from its branch.
+        await client.getChat(w.run.split('-')[0]!).then(
+          ({ chat }) => !['queued', 'working'].includes(chat.status.state),
+          () => false,
+        )
+      : await client.getRun(w.run.replace(/-test$/, '')).then(
+          (run) => ['succeeded', 'failed', 'cancelled'].includes(run.status),
+          () => false,
+        );
+    if (!done) continue;
+    // Without force: a worktree with changes that are in no commit stays.
+    const ok = await Promise.resolve()
+      .then(() => {
+        // Which clone it belongs to: `<clone>/.git/worktrees/<name>`.
+        const at = /^gitdir: (.*)$/m.exec(readFileSync(join(w.dir, '.git'), 'utf8'))![1]!;
+        const clone = dirname(dirname(dirname(at)));
+        const entry = Object.values(loadAllowlist().repositories).find((r) => r.path === clone);
+        return removeWorktree(entry!, w.dir);
+      })
+      .then(
+        () => true,
+        () => false,
+      );
+    if (ok) gone.push(w.dir);
+  }
+  return gone;
+}

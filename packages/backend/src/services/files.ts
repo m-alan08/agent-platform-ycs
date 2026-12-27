@@ -9,6 +9,7 @@ import {
   type ActorRef,
   type ChatFile,
   type FileUsage,
+  type FolderHead,
   MAX_FILES_PER_MESSAGE,
   MAX_FILE_BYTES,
   MAX_MADE_FILES,
@@ -26,6 +27,7 @@ import {
   accessibleProjectIds,
   assertActor,
   currentPrincipal,
+  doc,
   forbidden,
   invalid,
   iso,
@@ -65,9 +67,10 @@ const view = (r: Row): ChatFile => ({
   size: r.size,
 });
 
-const usedBy = (ctx: Ctx, workspaceId: string) =>
+export const usedBy = (ctx: Ctx, workspaceId: string) =>
   ctx.db.get<{ n: number }>(
-    'SELECT coalesce(sum(size), 0) AS n FROM files WHERE workspace_id = ?',
+    `SELECT (SELECT coalesce(sum(size), 0) FROM files WHERE workspace_id = ?1)
+       + (SELECT coalesce(sum(size), 0) FROM chat_folder_contents WHERE workspace_id = ?1) AS n`,
     workspaceId,
   )!.n;
 
@@ -256,6 +259,13 @@ export function removeFile(ctx: Ctx, as: ActorRef, id: string): { ok: true } {
   return { ok: true };
 }
 
+/** Those of them that are still there. */
+export const filesNamed = (ctx: Ctx, ids: string[]): ChatFile[] =>
+  ids.flatMap((id) => {
+    const r = ctx.db.get<Row>('SELECT * FROM files WHERE id = ?', id);
+    return r ? [view(r)] : [];
+  });
+
 /** The files a person is about to send. Refuses one that is not theirs or is in a chat already. */
 export function unsentFiles(ctx: Ctx, ownerId: string, ids: string[] = []): ChatFile[] {
   return [...new Set(ids)].slice(0, MAX_FILES_PER_MESSAGE).map((id) => {
@@ -347,10 +357,24 @@ export const hasFiles = (ctx: Ctx, chat: { id: string; projectId: string }) =>
 export function eraseUnsent(ctx: Ctx): number {
   return Number(
     ctx.db.run(
-      'DELETE FROM files WHERE project_id IS NULL AND created_at < ?',
+      `DELETE FROM files WHERE project_id IS NULL AND created_at < ? AND id NOT IN
+         (SELECT f.value FROM chat_next, json_each(chat_next.doc, '$.fileIds') f)`,
       new Date(ctx.now().getTime() - UNSENT_FILE_MS).toISOString(),
     ).changes,
   );
+}
+
+// --- the working folder of a chat without a repository (see folders.ts)
+
+export type Folder = Pick<FolderHead, 'files' | 'leftBehind'>;
+
+/** The folder that the newest of these runs left, and that run. An answer that changed nothing left none. */
+export function folderAfter(ctx: Ctx, runs: Run[]): { run: Run; folder: Folder } | undefined {
+  for (const run of runs.toReversed()) {
+    const folder = doc<Folder>(ctx.db.get('SELECT doc FROM chat_folders WHERE run_id = ?', run.id));
+    if (folder) return { run, folder };
+  }
+  return undefined;
 }
 
 // --- what an agent's worker can do, as it said when it last asked for work

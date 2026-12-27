@@ -59,6 +59,7 @@ import {
   TaskPriority,
   TaskState,
   TestOutcome,
+  ConnectedApp,
 } from './entities';
 
 // ---------------------------------------------------------------------------
@@ -137,6 +138,8 @@ export const RegisterAgentRequest = z.object({
   agent: z.object({
     agentKey: Agent.shape.agentKey,
     provider: AgentProvider,
+    /** (1.17.0) Which AI it is, when `provider` is `other`. */
+    app: ConnectedApp.optional(),
     displayName: Title,
     origin: DataOrigin.default('live'),
     machine: z.string().max(64).optional(),
@@ -596,6 +599,8 @@ export const Health = z.object({
   managedRuns: z.enum(['on', 'off']).optional(),
   /** (1.11.0) Sign-in with GitHub, and AI apps connecting through OAuth, are set up here. */
   connect: z.object({ mcpUrl: z.string() }).optional(),
+  /** (1.18.0) The oldest version of the Agentycs app that works with this server. */
+  app: z.object({ minimum: z.string() }).optional(),
 });
 export type Health = z.infer<typeof Health>;
 

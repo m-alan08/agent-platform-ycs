@@ -5,10 +5,13 @@
  */
 import {
   type AnswerStep,
+  type ChatPart,
   type ChatLive,
+  MAX_STEPS,
   type ReportLiveRequest,
   type Run,
   redactSecrets,
+  stepText,
 } from '@ycs/protocol';
 import { type Ctx, currentPrincipal, forbidden, iso } from '@ycs/storage';
 
@@ -34,11 +37,33 @@ export function keepLive(ctx: Ctx, run: Run, req: ReportLiveRequest) {
     thinking: redactSecrets(req.thinking).text,
     thinkingSeconds: req.thinkingSeconds,
     ...(req.steps ? { steps: cleanSteps(req.steps) } : {}),
+    ...(req.now ? { now: cleanSteps([req.now])[0]! } : {}),
     at: iso(ctx),
     seq: req.seq,
     token: req.leaseToken,
   });
   ctx.emit('chat.live', run.projectId, run.chatId);
+}
+
+/**
+ * (1.19.0) What an answer that comes in parts does now, for those who only see that. The parts have
+ * everything else.
+ */
+export function keepSteps(ctx: Ctx, run: Run, kind: ChatPart['kind'], more: AnswerStep[]) {
+  const before = all(ctx).get(run.id);
+  const steps = [...(before?.steps ?? []), ...cleanSteps(more)].filter(
+    (s, i, a) => s.kind !== a[i - 1]?.kind || s.text !== a[i - 1]?.text,
+  );
+  all(ctx).set(run.id, {
+    runId: run.id,
+    text: kind === 'text' ? ' ' : '',
+    thinking: kind === 'thinking' ? ' ' : '',
+    thinkingSeconds: 0,
+    steps: steps.slice(-MAX_STEPS),
+    at: iso(ctx),
+    seq: 0,
+    token: '',
+  });
 }
 
 /** Thinking is for people. An agent never reads it, its own or another's. */
@@ -51,6 +76,15 @@ export function liveOf(ctx: Ctx, runId: string | undefined): ChatLive | null {
   if (!l) return null;
   const { seq: _s, token: _t, ...rest } = l;
   return rest;
+}
+
+/** (1.17.0) What it does right now, in a few words. Null when its worker has not said. */
+export function currentStep(ctx: Ctx, runId: string): string | null {
+  const l = all(ctx).get(runId);
+  if (!l) return null;
+  if (l.text) return 'Writing the answer';
+  const step = l.now ?? l.steps?.at(-1);
+  return step ? stepText(step) : l.thinking ? 'Thinking' : null;
 }
 
 export const dropLive = (ctx: Ctx, runId: string) => void all(ctx).delete(runId);

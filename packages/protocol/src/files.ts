@@ -65,6 +65,70 @@ export const MAX_MADE_FILES = 20;
 export const FileUsage = z.object({ used: z.number(), max: z.number() });
 export type FileUsage = z.infer<typeof FileUsage>;
 
+/**
+ * (1.17.0) The working folder of a chat without a repository, as an answer left it, so that any AI on
+ * any computer goes on with the same files. One body: the length of the description in four bytes, the
+ * description as JSON, and the contents in its order.
+ */
+export const MAX_FOLDER_BYTES = 25_000_000;
+export const MAX_FOLDER_FILES = 2_000;
+export const FolderFile = z.object({
+  path: z.string().min(1).max(400),
+  size: z.number().int().min(0).max(MAX_FOLDER_BYTES),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+});
+export type FolderFile = z.infer<typeof FolderFile>;
+/** Names of what could not come along. */
+export const LeftBehind = z.array(z.string().min(1).max(200)).max(20);
+export const FolderHead = z.object({
+  files: z.array(FolderFile).max(MAX_FOLDER_FILES),
+  leftBehind: LeftBehind,
+  /** From the server: the folder that the worker has is the newest, so no contents follow. */
+  current: z.boolean().optional(),
+});
+export type FolderHead = z.infer<typeof FolderHead>;
+
+/** One place inside the folder, whatever the system: no way out, nothing hidden in the name. */
+export const isFolderPath = (path: string): boolean =>
+  !/[\\\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]|^[a-z]:/iu.test(path) &&
+  path.split('/').every((p) => p !== '' && p !== '.' && p !== '..');
+
+export function packFolder(head: FolderHead, contents: Uint8Array[]): Uint8Array {
+  const text = new TextEncoder().encode(JSON.stringify(head));
+  const out = new Uint8Array(4 + text.length + contents.reduce((n, c) => n + c.length, 0));
+  new DataView(out.buffer).setUint32(0, text.length);
+  out.set(text, 4);
+  let at = 4 + text.length;
+  for (const c of contents) {
+    out.set(c, at);
+    at += c.length;
+  }
+  return out;
+}
+
+/** Null when it is not one. Whoever writes the files still checks what each contains. */
+export function unpackFolder(b: Uint8Array): { head: FolderHead; contents: Uint8Array[] } | null {
+  if (b.length < 4) return null;
+  const start = 4 + new DataView(b.buffer, b.byteOffset, 4).getUint32(0);
+  if (start > b.length) return null;
+  let json: unknown;
+  try {
+    json = JSON.parse(new TextDecoder().decode(b.subarray(4, start)));
+  } catch {
+    return null;
+  }
+  const head = FolderHead.safeParse(json).data;
+  if (!head) return null;
+  const paths = new Set(head.files.map((f) => f.path));
+  const size = head.files.reduce((n, f) => n + f.size, 0);
+  if (paths.size !== head.files.length || size > MAX_FOLDER_BYTES) return null;
+  if (!head.files.every((f) => isFolderPath(f.path))) return null;
+  if (start + (head.current ? 0 : size) !== b.length) return null;
+  let at = start;
+  const contents = head.current ? [] : head.files.map((f) => b.subarray(at, (at += f.size)));
+  return { head, contents };
+}
+
 export const FILE_ROUTES = {
   upload: 'PUT /files?as=&name=',
   get: 'GET /files/:fileId',
@@ -73,6 +137,10 @@ export const FILE_ROUTES = {
   forRun: 'GET /runs/:runId/files',
   /** What the AI made for the person, from its worker. The lease goes in `LEASE_HEADER`. */
   made: 'PUT /runs/:runId/files?as=&name=',
+  /** (1.17.0) What the answer finds in its working folder. `have`: the run whose folder is there. */
+  folder: 'GET /runs/:runId/folder?have=',
+  /** (1.17.0) How the answer left it, from its worker, with the lease in `LEASE_HEADER`. */
+  keepFolder: 'PUT /runs/:runId/folder?as=',
 } as const;
 
 const ascii = (b: Uint8Array, from: number, to: number) =>

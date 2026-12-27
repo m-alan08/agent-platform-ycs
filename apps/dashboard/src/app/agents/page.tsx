@@ -1,9 +1,10 @@
 'use client';
 
+import { Skeleton } from '@/components/skeleton';
 import type { AgentSummary } from '@ycs/protocol';
 import Link from 'next/link';
 import { useMemo, useState } from 'react';
-import { OriginBadge, ProviderMark, providerLabel } from '@/components/directory';
+import { OriginBadge, ProviderMark, providerName } from '@/components/directory';
 import { ConnectionBadge } from '@/components/status';
 import {
   Badge,
@@ -79,7 +80,7 @@ export default function AgentsPage() {
       case 'repository':
         return s?.repositoryId ? (repos.data?.get(s.repositoryId) ?? s.repositoryId) : 'Unknown';
       case 'provider':
-        return providerLabel[a.agent.provider] ?? a.agent.provider;
+        return providerName(a.agent);
       default:
         return 'All';
     }
@@ -108,7 +109,7 @@ export default function AgentsPage() {
               <option value="">All AIs</option>
               <option value="claude-code">Claude Code</option>
               <option value="codex">Codex</option>
-              <option value="other">Other</option>
+              <option value="other">Other AIs</option>
             </Select>
             {simulated.length > 0 && (
               <label className="flex items-center gap-1.5 text-xs text-muted">
@@ -125,6 +126,7 @@ export default function AgentsPage() {
       />
       <ErrorNote error={agents.error} />
       <div className="mx-auto max-w-3xl space-y-8 p-6 max-sm:px-4">
+        {!agents.data && !agents.error && <Skeleton rows={4} />}
         {list.length === 0 && !agents.loading && (
           <Empty title="No agents yet">
             {simulated.length > 0 ? (
@@ -147,7 +149,7 @@ export default function AgentsPage() {
                     href={`/agents/${a.agent.id}`}
                     className="flex items-center gap-3 px-4 py-3 hover:bg-raised/50"
                   >
-                    <ProviderMark provider={a.agent.provider} size="md" />
+                    <ProviderMark provider={a.agent.provider} app={a.agent.app} size="md" />
                     <span className="min-w-0 flex-1">
                       <span className="flex items-center gap-1.5 font-medium">
                         <span className="truncate">{a.agent.displayName}</span>

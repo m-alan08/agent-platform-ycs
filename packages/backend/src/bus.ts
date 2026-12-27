@@ -9,16 +9,17 @@ export class EventBus {
   private listeners = new Set<Listener>();
   constructor(private readonly max = 1000) {}
 
-  emit(type: StreamEventType, projectId: string | null, entityId: string | null) {
+  emit(type: StreamEventType, projectId: string | null, entityId: string | null, data?: unknown) {
     const e: StreamEvent = {
       seq: ++this.seq,
       type,
       projectId,
       entityId,
       at: new Date().toISOString(),
+      ...(data === undefined ? {} : { data }),
     };
     // Live text is worth nothing later, and would push real changes out of the replay.
-    if (type !== 'chat.live') this.buffer.push(e);
+    if (type !== 'chat.live' && type !== 'chat.parts') this.buffer.push(e);
     if (this.buffer.length > this.max) this.buffer.shift();
     for (const l of this.listeners) l(e);
   }

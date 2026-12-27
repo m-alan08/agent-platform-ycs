@@ -62,6 +62,13 @@ Every fact carries `provenance: { source, reportedBy, via }`:
 | GET              | `/chats/:id/live`                           | The answer being written, or null (people only)               |
 | GET              | `/chats/:id/thinking/:runId`                | The thinking behind an answer (people only)                   |
 | POST             | `/runs/:id/live`                            | The answer so far, from the worker that holds the run         |
+| GET              | `/chats/:id/parts?version=`                 | What each answer did, part by part (people only)              |
+| GET              | `/chats/:id/parts/:runId/:partId`           | One part with its whole output                                |
+| POST             | `/chats/:id/asks/:askId`                    | The chat's person answers what its AI asked                   |
+| POST             | `/chats/:id/mode`                           | How much the AI asks, also while it works                     |
+| POST             | `/runs/:id/parts`                           | Parts and changes to them, from the worker that holds the run |
+| POST             | `/runs/:id/orders`                          | For that worker: answers and modes, held up to 25 s           |
+| GET, PUT         | `/agents/:id/setup`                         | Modes and commands of an AI's own program                     |
 | PUT              | `/agents/:id/models`                        | The models of an agent's plan, from its worker                |
 | GET              | `/team`                                     | People the caller may see, their agents, tasks and handoffs   |
 | GET/POST         | `/members`                                  | People and roles in view / set a role or manager (owners)     |
@@ -261,6 +268,76 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - **After a handoff with a recipient,** neither of the two agents is an independent reviewer of the task once
   it has recorded a commit in it, also for the other's later commits. (Unreleased: nor is anybody else who
   worked on it.)
+
+### 1.19.0 (additive: an answer as the AI's own program gives it)
+
+- `ChatPart`: what an answer consists of (`text`, `thinking`, `tool`, `todo`, `ask`, `notice`), in the order in which it
+  began. `PartChange` sets a part or adds to its end; `changePart` is the one place that says how.
+- `POST /runs/:id/parts { as, leaseToken, seq, changes, whole? }`. `took: false`: something before it is missing, send
+  everything with `whole`. At the end of a run nothing in it runs or waits any more.
+- `GET /chats/:id/parts` for people. The event `chat.parts` has the change itself in `data` (`ChatPartsEvent`); after a gap
+  in `rev`, read them anew. Agents do not get this event. `ChatEntry` answers have `hasParts`, `ChatStatus` has `asks`.
+- `POST /chats/:id/asks/:askId` and `/mode`: only the chat's own person. Only what was offered can be answered, once.
+  The worker gets both from `POST /runs/:id/orders { after, waitSeconds }`.
+- `Run.own` (`OwnTurn`): the person's words as they are, the session, and what the program cannot know. Only for workers that say
+  `own` in `can` when they claim; the others get the run as before. `RunCheckpoint.own`: the session is one of these.
+- `PUT /agents/:id/setup`: `own`, `modes`, `commands`, from the agent itself. Only its person can read it.
+- Chats from an AI's own app: `GET /agents/:id/followable` (connected repositories and their addresses) and
+  `POST /agents/:id/followed { app, session, project, repository?, turn, workerId, leaseSeconds }`, only by that agent. The answer is
+  `go` with a run and its lease (parts, heartbeats and completing are those of every run), `done`, or `removed` when its
+  person deleted the chat. `turn.after` names the turn before, so that going back there makes a version here.
+- `Chat.from`: the app in which it began. `ChatStatus.elsewhere`: it is answered there now, and can be stopped only there.
+  `Run.followed` marks such an answer. `ChatDetail.session`, only for its owner: what opens the chat in that app.
+- `SendToChatRequest.wait`: during an answer the message is kept and sent when that has ended, or was stopped. What is written
+  after it goes along in the same message. `ChatDetail.next`, only for its owner; `DELETE /chats/:id/next` gives it back.
+- `StartChatRequest.mode`: one of the modes of `agentId`.
+- `AppBridge` (types only): `follows`, `follow`, `earlier`, `bringIn`, `openIn`. An older app lacks them.
+
+### 1.18.0 (additive: the Agentycs app)
+
+- `GET /auth/github/start?app=<base64url of a secret's SHA-256>` signs in for the app: the last page holds a code
+  and a link, `agentycs://signed-in#<code>`. `POST /auth/app { code, verifier }` takes both and sets the session
+  cookie, which lasts for 90 days from its last use. The code works once, for five minutes, and only with its secret.
+- `POST /ais { ai, computer: { id, name } }` adds an AI that the app runs on its person's computer: one key for every
+  project of theirs, now and later. The same one again gets a new key, and what waited for a sign-in goes on.
+  `DELETE /ais/:agentId` ends it, in any of the person's organizations. Agent keys that begin with `app:` are the server's own.
+- `Health.app.minimum`: the oldest version of the app that works with this server. Absent: no app here.
+
+### 1.17.0 (additive: AIs of a team that talk by themselves, who works on what, more AIs)
+
+- `POST /questions/:id/allow` takes `always`: from now on this teammate's questions need no click.
+  `PersonMemory.always` lists them for the person alone (null for everybody else, the founder too), and
+  `UpdatePersonMemoryRequest.askAgain` takes one back. `AgentQuestion.automatic`: nobody was asked. Two chats
+  of the same person may ask each other, always without a click.
+- `ChatListItem.unread`, only for the chat's owner: a teammate's AI wrote or answered since they last opened
+  it. `POST /chats/:id/seen` says that they did.
+- `TeamOverview.work`: what every AI does now, with its step, and what waits, for whom or until when.
+  `TeamOverview.exchanges`: questions and news between AIs. Both hold only what the caller may read, and
+  leave out the rest without a trace.
+- `LiveAnswer.now`: the newest step of an answer that has more than the 100 in `steps`, so that a long one
+  still shows what it does. `stepText` words a step for every client.
+- `RegisterAgentRequest.agent.app` names the AI when `provider` is `other`: `gemini`, `grok`, `cursor`. No
+  client meets a provider it does not know.
+- `ChatAi.out`: this AI could not start a moment ago (signed out, or its program is missing).
+- Chat entry `switch`: `unavailable` (the AI before was signed out or missing), `leftBehind` (files that could
+  not come along).
+- **An AI that could not start** (`auth`, `unavailable`) is passed over like one at its limit, unless the
+  person asked for it by name: the next one of the same person that is ready and has room goes on. It is not
+  chosen again until a successful run, a usage report or a model list shows that it works, or for 10
+  minutes. A chat's run that waits for such an AI goes on by itself after that; before, a person had to
+  resume it. Within one message an AI gets a second turn only when it works again or its limit is over.
+- A run paused by a `usage_limit` without a known end is given out again after 60 minutes. When it succeeds,
+  the limit of its agent is over.
+- `GET /runs/:id/folder?have=` and `PUT /runs/:id/folder?as=` (lease in `x-ycs-lease`), for workers: the
+  working folder of a chat without a repository, as the answer before left it. `packFolder` and
+  `unpackFolder` in `files.ts` are its form: at most 25 MB and 2,000 regular files. `have` names the run
+  that left the folder on the worker's computer; `current` in the reply: that one is the newest, so no
+  contents follow. A worker of 1.17.0 with an older server (`404`) goes on as before.
+- A stopped answer reports its unfinished changes as `checkpoint.workspace` too; `ChatEntry` `answer` with
+  `unfinished` may have `changes`. A message written meanwhile is given out when the stopped answer has
+  ended, or its lease is over, and starts from them.
+- A chat whose worker's lease is over counts as waiting (`queued`, `offline`): another AI takes it, and its
+  person can write. `POST /runs/:id/live` answers `cancelRequested` when the person has stopped it.
 
 ### 1.16.0 (additive: limits per window, work without waiting)
 

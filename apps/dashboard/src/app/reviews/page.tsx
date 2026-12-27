@@ -1,10 +1,11 @@
 'use client';
 
+import { Skeleton } from '@/components/skeleton';
 import type { ReviewDetail } from '@ycs/protocol';
 import { useSearchParams } from 'next/navigation';
 import { Suspense, useState } from 'react';
 import { Actor } from '@/components/directory';
-import { Badge, Button, Empty, ErrorNote, List, Mono, PageHeader } from '@/components/ui';
+import { ActionButton, Badge, Empty, ErrorNote, List, Mono, PageHeader } from '@/components/ui';
 import { api } from '@/lib/api';
 import { humanize, relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
@@ -15,36 +16,30 @@ const sevTone = { blocker: 'bad', major: 'bad', minor: 'warn', nit: 'neutral' } 
 /** The sign-off can be refused, for example when the implementation moved on: say so. */
 function ApproveReview({ r }: { r: ReviewDetail }) {
   const { me } = useIdentity();
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   if (!me) return null;
   const approve = async () => {
-    setBusy(true);
     setError(null);
-    try {
-      await api.approve({
-        as: { kind: 'human', id: me.id },
-        reviewRequestId: r.id,
-        ...(r.taskId ? { taskId: r.taskId } : {}),
-        // The approval is for the reviewed commit; refused if the task moved on.
-        ...(r.taskId && r.commit && /^[0-9a-f]{40}$/.test(r.commit) ? { commit: r.commit } : {}),
-        via: 'dashboard',
-      });
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    await api.approve({
+      as: { kind: 'human', id: me.id },
+      reviewRequestId: r.id,
+      ...(r.taskId ? { taskId: r.taskId } : {}),
+      // The approval is for the reviewed commit; refused if the task moved on.
+      ...(r.taskId && r.commit && /^[0-9a-f]{40}$/.test(r.commit) ? { commit: r.commit } : {}),
+      via: 'dashboard',
+    });
   };
   return (
     <div className="space-y-2">
-      <Button
+      <ActionButton
         variant={r.results.length ? 'primary' : 'outline'}
-        disabled={busy}
-        onClick={() => void approve()}
+        action={approve}
+        onFail={(e) => setError(e.message)}
+        pendingLabel="Approving…"
+        doneLabel="Approved"
       >
         Approve
-      </Button>
+      </ActionButton>
       {error && (
         <p role="alert" className="text-xs text-bad">
           Not approved: {error}
@@ -61,13 +56,17 @@ const verdict = { approve: 'Approved by reviewer', request_changes: 'Changes req
 
 function Review({ r, open }: { r: ReviewDetail; open: boolean }) {
   const latest = r.results.at(-1);
-  const state = r.approvals.length
-    ? 'Approved'
-    : latest
-      ? (verdict[latest.verdict] ?? humanize(latest.verdict))
-      : r.status === 'cancelled'
-        ? 'Cancelled'
-        : 'Waiting for review';
+  const state = r.approvals.length ? (
+    'Approved'
+  ) : latest ? (
+    (verdict[latest.verdict] ?? humanize(latest.verdict))
+  ) : r.status === 'cancelled' ? (
+    'Cancelled'
+  ) : (
+    <>
+      Waiting for <Actor actor={r.reviewer} link={false} />
+    </>
+  );
   const facts: Array<[string, React.ReactNode]> = [
     ['Branch', r.branch],
     ['Commit', r.commit?.slice(0, 10)],
@@ -158,6 +157,7 @@ function ReviewsInner() {
       <PageHeader title="Reviews" />
       <ErrorNote error={reviews.error} />
       <div className="mx-auto max-w-3xl p-6 max-sm:px-4">
+        {!reviews.data && !reviews.error && <Skeleton />}
         {reviews.data?.length === 0 && <Empty title="No reviews yet" />}
         {!!reviews.data?.length && (
           <List>

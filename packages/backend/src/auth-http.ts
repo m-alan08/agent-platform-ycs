@@ -77,6 +77,13 @@ export function guardParams(db: Db, p: Principal, params: Record<string, string>
       if (!row || !ids.has(row.project_id)) throw notFound(key.replace(/Id$/, ''), value);
     } else if (key === 'agentId') {
       if (!agentInWorkspace(db, value, p.workspaceId)) throw notFound('agent', value);
+    } else if (key === 'ownAiId') {
+      // The caller's own, in any of their organizations.
+      const row = db.get<{ developer_id: string }>(
+        'SELECT developer_id FROM agents WHERE id = ?',
+        value,
+      );
+      if (!row || row.developer_id !== p.developerId) throw notFound('AI', value);
     } else if (key === 'sessionId') {
       const row = db.get<{ agent_id: string; developer_id: string; project_id: string }>(
         'SELECT s.agent_id, s.project_id, a.developer_id FROM sessions s JOIN agents a ON a.id = s.agent_id WHERE s.id = ?',

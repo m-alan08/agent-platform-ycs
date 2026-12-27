@@ -21,6 +21,11 @@ export const StreamEventType = z.enum([
   'objective.updated',
   /** (1.14.0) An answer grew. `entityId` is the chat. Several a second: refetch only its live text. */
   'chat.live',
+  /**
+   * (1.19.0) More of an answer, in `data` (`ChatPartsEvent`), so that nobody has to ask for it. For
+   * people only, and not repeated after a reconnect: read the parts anew then.
+   */
+  'chat.parts',
 ]);
 export type StreamEventType = z.infer<typeof StreamEventType>;
 
@@ -35,5 +40,7 @@ export const StreamEvent = z.object({
   projectId: ProjectId.nullable(),
   entityId: z.string().nullable(),
   at: Timestamp,
+  /** Only with `chat.parts`. */
+  data: z.unknown().optional(),
 });
 export type StreamEvent = z.infer<typeof StreamEvent>;

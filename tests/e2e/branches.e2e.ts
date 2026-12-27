@@ -17,7 +17,7 @@ import {
   SimulatedExecutor,
   allowRepository,
   runWorker,
-  setRepoAllowlistFileForTests,
+  setRepoAllowlistFile,
 } from '../../packages/client/src/runtime';
 
 const base = process.env.YCS_DASHBOARD_URL ?? 'http://127.0.0.1:3317';
@@ -48,7 +48,7 @@ const git = (cwd: string, ...args: string[]) =>
   }).trim();
 const stop = new AbortController();
 const workers: Promise<unknown>[] = [];
-setRepoAllowlistFileForTests(join(dir, 'repositories.json'));
+setRepoAllowlistFile(join(dir, 'repositories.json'));
 
 /** A repository, its founder, and their AI on a computer that is on. */
 async function team(name: string, isPrivate: boolean) {
@@ -190,7 +190,7 @@ try {
   await browser.close();
   stop.abort();
   await Promise.all(workers);
-  setRepoAllowlistFileForTests(null);
+  setRepoAllowlistFile(null);
   app.server.closeAllConnections();
   await app.close();
   await gh.close();

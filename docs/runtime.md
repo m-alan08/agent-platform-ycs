@@ -56,16 +56,16 @@ awaiting_approval ───────────► queued ──────
   A reclaimed run resumes the provider session instead of starting from nothing.
 - **Outcome classification** (patterned on Atlas):
 
-  | Provider result             | Run becomes                          | Attempt counted? | Notes                                         |
-  | --------------------------- | ------------------------------------ | ---------------- | --------------------------------------------- |
-  | success                     | `succeeded`                          | yes              | worker records result and side effects        |
-  | success, cancel requested   | `cancelled`                          | yes              | result kept with the run, nothing follows     |
-  | `rate_limit`                | `queued`                             | no               | `runAt` = now + retry-after (default 5 min)   |
-  | `usage_limit`               | `paused`                             | no               | resume when the plan resets; checkpoint kept  |
-  | `auth`, `unavailable`       | `paused`                             | no               | needs the owner (log in, install)             |
-  | `cancelled`                 | `cancelled`                          | yes              | after a cancel request                        |
-  | other error                 | `queued` with backoff, else `failed` | yes              | `maxAttempts` default 3; backoff 15 s × 2ⁿ    |
-  | lease expired (worker died) | reclaimed                            | yes (next claim) | exhausted attempts → `failed` (`worker_lost`) |
+  | Provider result             | Run becomes                          | Attempt counted? | Notes                                          |
+  | --------------------------- | ------------------------------------ | ---------------- | ---------------------------------------------- |
+  | success                     | `succeeded`                          | yes              | worker records result and side effects         |
+  | success, cancel requested   | `cancelled`                          | yes              | result kept with the run, nothing follows      |
+  | `rate_limit`                | `queued`                             | no               | `runAt` = now + retry-after (default 5 min)    |
+  | `usage_limit`               | `paused`                             | no               | at the reset, or hourly when that is not known |
+  | `auth`, `unavailable`       | `paused`                             | no               | needs the owner (log in, install)              |
+  | `cancelled`                 | `cancelled`                          | yes              | after a cancel request                         |
+  | other error                 | `queued` with backoff, else `failed` | yes              | `maxAttempts` default 3; backoff 15 s × 2ⁿ     |
+  | lease expired (worker died) | reclaimed                            | yes (next claim) | exhausted attempts → `failed` (`worker_lost`)  |
 
 ## Side effects happen once
 
@@ -92,9 +92,116 @@ retry" treatment.
 | `claude-headless` | `claude -p --output-format json --json-schema … [--resume id]`, restricted tools, sandbox dir | core             |
 | `codex-exec`      | `codex exec --json --output-schema … --sandbox read-only/workspace-write -C <dir>` (+ resume) | Codex (adapters) |
 | `codex-exec`      | In chats (1.15.0): `codex app-server`, else as above                                          | Codex (adapters) |
+| `gemini-acp`      | Google's `agy acp` (1.17.0)                                                                   | core             |
+| `grok-acp`        | xAI's `grok agent stdio` (1.17.0)                                                             | core             |
+| `cursor-acp`      | Cursor's `cursor-agent acp` (1.17.0)                                                          | core             |
 
 No SDK dependency is required: both CLIs are official, already installed by the developer, and use
 their own saved login. Neither path needs a paid API key.
+
+### With the person's own setup (1.19.0)
+
+Once its person agrees on their computer, an AI's own program answers in their chats as it does in its own app: with
+their settings, skills, connectors and hooks. It is then **not** locked in; what protects is what protects in the app
+itself, its questions, and they are answered in the chat (`runtime/own/`).
+
+- Agreed to in the app's own dialogs or with `ycs runtime own` at a terminal, never on a page: `own-setup.json` beside the
+  consent. The worker reads it before each answer. Disconnecting forgets it.
+- Three things are agreed to by themselves: the setup, modes that ask nothing any more, and each repository that brings files
+  which can start programs (`.mcp.json`, `.claude/settings.json` and so on). Such a repository is asked about again when
+  those files change; until then they are hidden, as they always are without this.
+- Only for what the chat's own person writes. Questions of teammates' AIs, tasks, reviews and plans stay locked in. When a
+  teammate's AI has written something into the chat, the modes that ask nothing are off for that answer.
+- The program is the maker's, unchanged. It gets no key of ours and no API key that would cost money beside the plan.
+- `PartBook` sends what it reports within 40 ms, without credentials, without the paths of this computer, and holds back the
+  last word of a text that still grows, so that no half of a key gets through.
+- `OwnTools`: asking and telling other chats, remembering, giving a file, as an MCP server on 127.0.0.1 with a key per chat.
+- An answer may wait a day for its person. Up to six of them wait or work at once; other chats go on.
+
+### Chats from the AIs' own apps (1.19.0)
+
+Once their person switches it on (Connect page, confirmed by the app's own dialog; or `ycs runtime own --allow follow`),
+what they write in an AI's own app on this computer shows in Agentycs while it happens (`runtime/follow/`).
+
+- Only folders whose `origin` is a connected repository, or one allowed by hand. Of every other chat only its folder is
+  looked at, on this computer; nothing of it is sent, not even a name.
+- Only from the switch on. Earlier chats come in one by one, when their person picks them and the app asks once more.
+- **Claude**: its files under `~/.claude/projects`. **Grok**: its documented log, `updates.jsonl`. **ChatGPT**: Codex's own
+  `app-server`, asked with `thread/list` and `thread/read`. **Gemini**: `agy`, from a copy of the chat, because opening one that
+  is being answered would disturb it. Nothing here changes a chat or asks a model.
+- What is known of each chat is kept beside the consent, in `followed/`. A chat belongs to the organization that saw it first.
+- Writing in such a chat here goes on in the same session and in the same folder, if the person agrees to that once
+  (`folder`); else in a copy of the repository, told what was written before. While the app may have the chat open, it goes
+  on in a copy of the session (Claude, ChatGPT, Gemini) or in a new one that is told everything (Grok).
+- Work in the person's own folder stays there: nothing is committed, and no branch is pushed.
+
+### Gemini, Grok and Cursor (1.17.0)
+
+Cursor is built but offered to nobody (`NOT_OFFERED` in the dashboard) until its maker has said that this is
+allowed. Who has added it still sees it, and `ycs add cursor` works.
+
+```sh
+pnpm ycs add gemini    # or grok, claude, codex. Again: sign in again
+```
+
+A person types it once in a terminal: it installs the maker's program if it is missing (after a yes), shows
+what they agree to, opens the maker's own sign-in and registers the AI. All of it is in `connect.ts`, which
+needs no terminal, so that an app can do the same. A running `ycs start` picks it up. The programs are the makers' own, unchanged, and
+speak the [Agent Client Protocol](https://agentclientprotocol.com) (`runtime/acp.ts`, what differs
+between them in `runtime/acp-kinds.ts`).
+
+- They do what Claude does: chats, tasks, reviews, plans. The web is open to them only in chats, and a
+  review cannot write.
+- The whole program is locked in by the operating system (`runtime/locked-program.ts`: `bwrap` on Linux,
+  Seatbelt on a Mac) and is not started without that lock. From inside it starts no other program.
+- Code in chats: the program asks us for it, through one tool (`runtime/code-tool.ts`, an MCP server on
+  127.0.0.1 with a key per program). The worker runs the command in a second lock, without any connection.
+- Their settings and sign-in are in `~/.local/share/ycs/<gemini|grok|cursor>`, apart from the person's own.
+- They cannot be held to a form. In chats they answer in text; news and questions for other AIs come in a
+  block at its end, and a damaged block costs only what was in it. Elsewhere they are given the schema and
+  asked again, at most twice, when their JSON does not fit.
+- How much of the plan is used comes from the programs themselves, without asking a model: `/usage` for
+  Gemini (5 hours and week), `x.ai/billing` for Grok (its week or month). Cursor offers nothing like it.
+- **Tried** with the three real programs in the lock, on Linux and on a Mac, against stand-ins for their
+  servers. With real accounts on a Mac: Claude, Gemini and Grok took part in the whole of `live-team.ts`
+  (2026-12-25). Cursor not yet.
+- Each has a temporary folder in its own home. On a Mac Grok can use no tool without one.
+- `node_modules/.bin/tsx scripts/live-mirror.ts` tries the mirror with the real AIs of whoever starts it, both ways,
+  in a throwaway repository. On a Mac on 2026-12-25 all of it worked with Claude and Gemini. Grok answered here;
+  its own program was not signed in there, and its free use then ran out. ChatGPT was at its limit and is still to be
+  tried.
+- `node_modules/.bin/tsx scripts/live-team.ts` tries the real AIs of whoever starts it in a throwaway team:
+  chats, questions between AIs, one chat through all of them, and what the founder sees.
+
+**Cursor** (tried with 2026.12.23-045d656, in the lock) differs:
+
+- It is found as `cursor-agent`, never as `agent`: Grok's installer uses that name too, and Cursor can
+  turn its own names into links to Grok's program (`cursor-agent update --channel grok`).
+- It has no setting for where the sign-in is. So its whole home folder is ours, and the sign-in is a file
+  in it (`AGENT_CLI_CREDENTIAL_STORE=file`, its own switch), not in the Mac's keychain. With the person's
+  own home folder their hooks and MCP servers did start.
+- It writes files and reads any file without asking. What stops it is the lock, and rules in its settings:
+  no commands, not its own folder, no settings of any AI and not `.git`. It does ask before it searches the web,
+  opens a page, deletes, or uses an MCP tool. A "no" does not end its answer.
+- In the lock its `node` is started directly, as its script needs a shell. It may start the programs in its own
+  folder (it searches files with one) and no others. So the `npx typescript-language-server` that it wants for
+  TypeScript, from the internet or the repository, does not start.
+- Its maker's server can make the program load any address, one on this computer too. It does not ask, no rule
+  of its own stops that, and it says nothing of it here. So the lock leaves it no network but one proxy of the
+  worker (`runtime/only-hosts.ts`), and in chats with code our code tool. The proxy lets through `cursor.sh` and
+  what is below it, in chats also the pages allowed there, and never an address of this computer or its network.
+  It goes on through `HTTPS_PROXY` where the person has one. Cursor sends its model traffic through it, but not
+  such a forced load, which therefore always fails, also for a page that a chat may open.
+- On Linux the lock has no network at all, and a small script of ours, run by Cursor's own `node`, leads two
+  ports in it to sockets of the worker. On a Mac Seatbelt allows just these ports.
+- It answers a teammate's question with a home that is thrown away and a copy of the sign-in. It looks at files
+  without asking, so the lock and rules limit what it sees: not the sign-in, also not by way of a link, `..` or
+  `/proc`. When it renews its copy, that goes back to the real place.
+- On a Mac it needs `/tmp/.cursor`, where it makes a socket if the path in its home is too long for one. Its AI
+  may not look there.
+- Its errors come as text of the answer (`Error: …`, `Upgrade your plan to continue`), and count as errors.
+- Updates are off (`channel: static`). It has no switch for telemetry that we could find.
+- It has no way to tell how much of the plan is used, but for `/usage` in its own window.
 
 ### Provider policy
 
@@ -115,7 +222,7 @@ pnpm ycs runtime consent --executor claude --revoke
 pnpm ycs runtime status
 ```
 
-`ycs worker --executor claude|codex` refuses to start until the person whose login it uses has
+`ycs worker --executor claude|codex|gemini|grok|cursor` refuses to start until the person whose login it uses has
 consented on that machine (per OS account, per provider, versioned so a changed statement needs new
 consent). Other participants can only _request_ runs; the owner approves each one or pre-approves
 named requesters.
@@ -213,7 +320,7 @@ pnpm ycs start --not-at-login   # no longer
 `ycs start` runs what this computer needs for chats and starts again what stops: the server and the
 dashboard, when the server is on this computer, and a worker for each AI registered here
 (`~/.local/state/ycs/*.json`) whose person agreed. The first time, in a terminal, it registers Claude Code
-and Codex if they are installed and asks for that agreement. Without a terminal it never asks and never
+and Codex if they are installed and asks for that agreement; `ycs add` adds the others. Without a terminal it never asks and never
 registers.
 
 `--at-login` writes one file, `~/Library/LaunchAgents/com.agentycs.start.plist`; its log is
@@ -276,14 +383,14 @@ owner's machine.
 
 ### Security controls added in 1.7.0 (Codex's final security review)
 
-| Finding                                                                      | Control                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Regression test                                      |
-| ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
-| Outdated approval verified a newer commit (blocker)                          | Approvals carry the implementation commit; verification requires a current human approval                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | `[blocker 0]` in `tests/runtime-repo.test.ts`        |
-| Unpinned review + passing test verified; old-base review "current" (blocker) | Reviews and tests count only when pinned to the head (full sha, repository); the head comes from actual changes; review runs need the request's repository                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | `[blocker 1]`                                        |
-| Dirty review checkout reused on retry (major)                                | Every review attempt gets a fresh detached worktree; the checkout is checked clean (no modified, staged, untracked or ignored files) after provisioning and again before the verdict is submitted                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | `[major 2]`                                          |
-| Codex loaded the repository's AGENTS.md (blocker)                            | Repository instructions and agent configuration are untrusted. Before the provider starts, the worker hides every `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, `.mcp.json` and every `.claude/`, `.codex/`, `.agents/`, `.gemini/`, `.cursor/` directory, at any depth and in any letter case: tracked files are marked skip-worktree in the run's own index (their removal is never committed) and deleted from disk. The run fails closed if any remain, or if a directory above the worktree (up to the home directory) holds instructions. An agent that writes such a file, even inside its scope, gets a scope violation and nothing is committed. Provider sessions started before this isolation are never resumed. | three `[blocker 3]` tests                            |
-| Credentials in stored test output (major)                                    | Test output is redacted on the whole text before it is cut, and a word cut in half at the start of the tail is masked. The stored test command is redacted. Workers redact checkpoints, results and errors before sending; the backend redacts every stored run again (YCS credentials and invite codes included)                                                                                                                                                                                                                                                                                                                                                                                                                                              | two `[major 4]` tests and a `redactedTail` unit test |
-| `--no-sandbox-tests` without a person's acceptance (minor)                   | Refused with a shared (non-loopback) server; on loopback the owner types "run unsandboxed" at an interactive terminal each time                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | —                                                    |
+| Finding                                                                      | Control                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Regression test                                      |
+| ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| Outdated approval verified a newer commit (blocker)                          | Approvals carry the implementation commit; verification requires a current human approval                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `[blocker 0]` in `tests/runtime-repo.test.ts`        |
+| Unpinned review + passing test verified; old-base review "current" (blocker) | Reviews and tests count only when pinned to the head (full sha, repository); the head comes from actual changes; review runs need the request's repository                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | `[blocker 1]`                                        |
+| Dirty review checkout reused on retry (major)                                | Every review attempt gets a fresh detached worktree; the checkout is checked clean (no modified, staged, untracked or ignored files) after provisioning and again before the verdict is submitted                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `[major 2]`                                          |
+| Codex loaded the repository's AGENTS.md (blocker)                            | Repository instructions and agent configuration are untrusted. Before the provider starts, the worker hides every `AGENTS.md`, `AGENTS.override.md`, `AGENT.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, `GROK.md`, `.cursorrules`, `.mcp.json` and every `.claude/`, `.codex/`, `.agents/`, `.gemini/`, `.cursor/`, `.grok/`, `.antigravity/` directory, at any depth and in any letter case: tracked files are marked skip-worktree in the run's own index (their removal is never committed) and deleted from disk. The run fails closed if any remain, or if a directory above the worktree (up to the home directory) holds instructions. An agent that writes such a file, even inside its scope, gets a scope violation and nothing is committed. Provider sessions started before this isolation are never resumed. | three `[blocker 3]` tests                            |
+| Credentials in stored test output (major)                                    | Test output is redacted on the whole text before it is cut, and a word cut in half at the start of the tail is masked. The stored test command is redacted. Workers redact checkpoints, results and errors before sending; the backend redacts every stored run again (YCS credentials and invite codes included)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | two `[major 4]` tests and a `redactedTail` unit test |
+| `--no-sandbox-tests` without a person's acceptance (minor)                   | Refused with a shared (non-loopback) server; on loopback the owner types "run unsandboxed" at an interactive terminal each time                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | —                                                    |
 
 **1.7.1 (Codex's verification review):** tagged credentials (`LABEL_ycs_a_…`) are redacted in
 test output, structured output, diffs and errors, at any cut position; stored tails never exceed
@@ -309,12 +416,14 @@ flags; Codex's own measurement harness is the independent check (requested).
 What this does not protect against:
 
 - **Tests run the agent's code.** Tests execute code the agent wrote, with the owner's user
-  account. On macOS the sandbox blocks network, writes outside the worktree, reads outside
-  the worktree, system locations, the runtime and owner-granted paths, and every way we know to
-  have a program outside do these things. Tests that need such a program (Docker, a browser, the
-  keychain) do not run in it. A runtime whose install
-  directory holds other private data exposes that data. On Linux there is no sandbox yet, so
-  tests run there only when the owner passes `--no-sandbox-tests`.
+  account. On macOS the sandbox blocks network, writes outside the worktree and reads outside
+  the worktree, system locations, the runtime and owner-granted paths. A runtime whose install
+  directory holds other private data exposes that data. System services and the sockets of other
+  programs are closed too, so tests that need Docker, a browser or the keychain do not run in it.
+  Of other processes it sees only that they run, and of `/dev` no disks or terminals. So `pgrep`,
+  `pkill` and `lsof` do not work in it.
+  On Linux there is no sandbox yet, so tests run there only when the owner passes
+  `--no-sandbox-tests`.
 - **The review must be real.** A malicious change that passes tests is still possible. That's
   what the independent review and the human approval are for.
 - **Merging is manual.** It's always done by a person, outside YCS.

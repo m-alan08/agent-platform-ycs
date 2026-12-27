@@ -20,6 +20,8 @@ import { AgentProvider, ConnectedApp, ConnectionState } from './entities';
 import { ChatFile, FileId, MAX_CHAT_TEXT, MAX_FILES_PER_MESSAGE } from './files';
 import { Remembered } from './person';
 import { AgentQuestion, QuestionId } from './questions';
+import { ChatFrom, FollowedApp } from './followed';
+import { AgentMode, ModeId } from './mirror';
 import { AiModel, EffortLevel, ModelId } from './models';
 import { PushProblem } from './runtime';
 import { AgentUsage } from './team';
@@ -53,6 +55,10 @@ export const Chat = z.object({
   pinned: z.boolean().optional(),
   /** (1.14.0) The chosen model of each AI, by the AI's id. */
   picks: z.record(z.string(), ModelPick).optional(),
+  /** (1.19.0) The chosen mode of each AI, by the AI's id. */
+  modes: z.record(z.string(), ModeId).optional(),
+  /** (1.19.0) It began in the AI's own app, and what is written there comes here. */
+  from: ChatFrom.optional(),
   createdAt: Timestamp,
   updatedAt: Timestamp,
 });
@@ -86,10 +92,19 @@ export const ChatStatus = z.object({
   offline: z.boolean().optional(),
   /** (1.16.0) It waits for the AI's cloud computer: that starts, did not start, or needs a sign-in. */
   computer: z.enum(['starting', 'failed', 'signed_out']).optional(),
+  /** (1.19.0) The AI has asked its person something and waits. */
+  asks: z.boolean().optional(),
+  /** (1.19.0) It answers in its own app, where it was asked. Only there can it be stopped. */
+  elsewhere: z.boolean().optional(),
 });
 export type ChatStatus = z.infer<typeof ChatStatus>;
 
-export const ChatListItem = Chat.extend({ ownerName: z.string(), status: ChatStatus });
+export const ChatListItem = Chat.extend({
+  ownerName: z.string(),
+  status: ChatStatus,
+  /** (1.17.0) A teammate's AI wrote or answered here since its owner last opened it. Only for them. */
+  unread: z.boolean().optional(),
+});
 export type ChatListItem = z.infer<typeof ChatListItem>;
 
 /** A teammate's chat in the same repository, whose latest state the AI was told. */
@@ -140,6 +155,8 @@ export const ChatEntry = z.discriminatedUnion('type', [
     /** (1.14.0) There is thinking to read: `GET /chats/:chatId/thinking/:runId`. */
     hasThinking: z.boolean().optional(),
     thinkingSeconds: z.number().int().optional(),
+    /** (1.19.0) It has parts to show in place of `text`: `GET /chats/:chatId/parts`. */
+    hasParts: z.boolean().optional(),
     /** (1.14.0) It was stopped or cut off: `text` is what there was, maybe nothing. */
     unfinished: z.boolean().optional(),
     /** (1.15.0) What it made for the person. */
@@ -158,6 +175,10 @@ export const ChatEntry = z.discriminatedUnion('type', [
     toName: z.string(),
     /** The first one reached its limit while it was working. */
     limit: z.boolean(),
+    /** (1.17.0) The first one was signed out, or its program is missing. */
+    unavailable: z.boolean().optional(),
+    /** (1.17.0) Files of the first one that could not come along. */
+    leftBehind: z.array(z.string()).optional(),
     /** What the next one was told, when the work was passed on. */
     summary: z.string().nullable(),
     /** (1.13.0) The unfinished changes of the first one, which the next one goes on from. */
@@ -215,10 +236,21 @@ export const ChatBranch = z.object({
 });
 export type ChatBranch = z.infer<typeof ChatBranch>;
 
+/** (1.19.0) What its owner wrote during an answer. It is sent when that has ended. */
+export const NextMessage = z.object({
+  text: z.string(),
+  files: z.array(ChatFile),
+});
+export type NextMessage = z.infer<typeof NextMessage>;
+
 export const ChatDetail = z.object({
   chat: ChatListItem,
   entries: z.array(ChatEntry),
   branch: ChatBranch.optional(),
+  /** (1.19.0) Only for its owner: the newest answer's session in the AI's own app. */
+  session: z.object({ app: FollowedApp, id: z.string() }).optional(),
+  /** (1.19.0) Only for its owner. `DELETE /chats/:id/next` takes it back. */
+  next: NextMessage.optional(),
 });
 export type ChatDetail = z.infer<typeof ChatDetail>;
 
@@ -236,8 +268,12 @@ export const ChatAi = z.object({
   projectIds: z.array(ProjectId),
   /** (1.16.0) Its worker asked for work a moment ago. */
   ready: z.boolean().optional(),
+  /** (1.17.0) It could not start: its person signs in again on their computer. */
+  out: z.boolean().optional(),
   /** (1.15.0) It can make pictures. */
   draws: z.boolean().optional(),
+  /** (1.19.0) It answers with its person's own setup. Its commands: `GET /agents/:id/setup`. */
+  own: z.object({ modes: z.array(AgentMode), mode: ModeId.optional() }).optional(),
   /** (1.14.0) Absent: its worker has not said. `limitedUntil`: that model has run out. */
   models: z.array(AiModel.extend({ limitedUntil: Timestamp.optional() })).optional(),
 });
@@ -282,7 +318,13 @@ export const SendToChatRequest = SendFields.extend({
   retryOf: MessageId.optional(),
   /** (1.15.0) `agentId` answers this message only: what the person chose before stays. */
   once: z.boolean().optional(),
+  /** (1.19.0) During an answer: keep it, and send it when that has ended. */
+  wait: z.boolean().optional(),
 })
+  .refine((m) => !m.wait || !(m.editOf || m.retryOf || m.once), {
+    path: ['wait'],
+    message: 'only a new message can wait',
+  })
   .refine((m) => !m.once || (m.agentId && !m.model), {
     path: ['once'],
     message: 'once needs an agentId, without a model',
@@ -301,8 +343,14 @@ export type SendToChatRequest = z.input<typeof SendToChatRequest>;
 export const StartChatRequest = SendFields.extend({
   project: z.string().min(1).max(120),
   repository: z.string().min(1).max(120).optional(),
+  /** (1.19.0) One of the modes of `agentId`. */
+  mode: ModeId.optional(),
 }).refine(saysSomething, EMPTY);
 export type StartChatRequest = z.input<typeof StartChatRequest>;
+
+/** (1.17.0) Its owner has seen what is in it now. */
+export const SeenChatRequest = z.object({ as: ActorRef });
+export type SeenChatRequest = z.input<typeof SeenChatRequest>;
 
 export const StopChatRequest = z.object({ as: ActorRef });
 export type StopChatRequest = z.input<typeof StopChatRequest>;
@@ -368,6 +416,8 @@ export const CHAT_ROUTES = {
   start: 'POST /chats',
   send: 'POST /chats/:chatId/messages',
   stop: 'POST /chats/:chatId/stop',
+  /** (1.17.0) Its owner has seen it. */
+  seen: 'POST /chats/:chatId/seen',
   live: 'GET /chats/:chatId/live',
   /** (1.16.0) Push again. `everyone`: agreed that everyone can see it. */
   push: 'POST /chats/:chatId/push',

@@ -7,10 +7,21 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
+import { createInterface } from 'node:readline';
+import { ACP_KINDS, type AcpApp } from './runtime/acp-kinds';
 import type { LocalSession } from './session';
 
-export const EXECUTOR_OF = { 'claude-code': 'claude', codex: 'codex' } as const;
-export type StartExecutor = (typeof EXECUTOR_OF)[keyof typeof EXECUTOR_OF];
+export type StartExecutor = 'claude' | 'codex' | AcpApp;
+
+/** What answers for an AI, if anything here does. */
+export const executorOf = (s: Pick<LocalSession, 'provider' | 'app'>): StartExecutor | null =>
+  s.provider === 'claude-code'
+    ? 'claude'
+    : s.provider === 'codex'
+      ? 'codex'
+      : s.app && Object.hasOwn(ACP_KINDS, s.app)
+        ? (s.app as AcpApp)
+        : null;
 
 export interface LocalAi {
   file: string;
@@ -29,7 +40,7 @@ export function localAis(apiUrl: string, folder = aisFolder()): LocalAi[] {
     const file = join(folder, name);
     try {
       const session = JSON.parse(readFileSync(file, 'utf8')) as LocalSession;
-      const executor = EXECUTOR_OF[session.provider as keyof typeof EXECUTOR_OF];
+      const executor = executorOf(session);
       if (!executor || session.apiUrl !== apiUrl || !session.agentId || seen.has(session.agentId))
         return [];
       seen.add(session.agentId);
@@ -45,11 +56,17 @@ export interface Part {
   args: string[];
   cwd: string;
   env?: Record<string, string>;
+  /** Another Node than the one that runs this. */
+  node?: string;
+  /** Gets what it prints. Without it that goes where ours goes. */
+  onLine?: (line: string) => void;
+  /** After it stopped: false, and it is not started again. `quick`: how often in a row it failed at once. */
+  again?: (code: number | null, quick: number) => boolean;
   /** Not started while this is false, such as a server that somebody else already runs. */
   when?: () => Promise<boolean>;
 }
 
-const pause = (ms: number, signal: AbortSignal) =>
+export const pause = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve) => {
     if (signal.aborted) return resolve();
     const done = () => {
@@ -69,30 +86,37 @@ export async function keepRunning(
   const first = o.firstWaitMs ?? 1_000;
   const one = async (part: Part) => {
     let wait = first;
+    let quick = 0;
     while (!o.signal.aborted) {
       if (part.when && !(await part.when())) {
         await pause(o.lookMs ?? 5_000, o.signal);
         continue;
       }
       const began = Date.now();
-      await new Promise<void>((resolve) => {
-        const child: ChildProcess = spawn(process.execPath, part.args, {
+      const code = await new Promise<number | null>((resolve) => {
+        const child: ChildProcess = spawn(part.node ?? process.execPath, part.args, {
           cwd: part.cwd,
           env: { ...process.env, ...part.env },
-          stdio: ['ignore', 'inherit', 'inherit'],
+          // Its input stays open as long as this program is there.
+          stdio: part.onLine ? ['pipe', 'pipe', 'pipe'] : ['ignore', 'inherit', 'inherit'],
         });
+        if (part.onLine)
+          for (const out of [child.stdout!, child.stderr!])
+            createInterface({ input: out }).on('line', part.onLine);
         const stop = () => void child.kill('SIGTERM');
-        const over = (why: string) => {
+        const over = (why: string, code: number | null) => {
           o.signal.removeEventListener('abort', stop);
           if (!o.signal.aborted) o.log(`${part.name} stopped (${why}); starting it again`);
-          resolve();
+          resolve(code);
         };
         o.signal.addEventListener('abort', stop);
-        child.once('error', (e) => over(e.message));
-        child.once('exit', (code, signal) => over(String(signal ?? code)));
+        child.once('error', (e) => over(e.message, null));
+        child.once('exit', (code, signal) => over(String(signal ?? code), code));
         if (o.signal.aborted) stop();
       });
-      if (Date.now() - began > 60_000) wait = first;
+      quick = Date.now() - began > 60_000 ? 0 : quick + 1;
+      if (!quick) wait = first;
+      if (part.again && !o.signal.aborted && !part.again(code, quick)) return;
       await pause(wait, o.signal);
       wait = Math.min(wait * 2, 60_000);
     }

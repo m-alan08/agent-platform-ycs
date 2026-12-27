@@ -12,6 +12,8 @@ export interface LocalSession {
   sessionId: string;
   developerId: string;
   provider: string;
+  /** (1.17.0) Which of the `other` providers it is. */
+  app?: string;
   displayName: string;
   registeredAt: string;
   /** Agent credential (shared servers only). Never commit; .ycs/ is git-ignored. */

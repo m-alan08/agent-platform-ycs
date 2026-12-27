@@ -1,19 +1,30 @@
 'use client';
 
-import type { ChatListItem } from '@ycs/protocol';
+import type { ChatDetail, ChatListItem } from '@ycs/protocol';
 import { DELETED_CHAT_DAYS } from '@ycs/protocol';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
+import { appName } from '@/lib/apps';
+import { useApp } from '@/lib/desktop';
+import { showEverything, useEverything } from '@/lib/everything';
+import { optimistically } from '@/lib/optimistic';
+import { Check, usePending } from './ui';
 
 /** The name of a chat. For its owner it opens rename, pin and delete. */
 export function ChatTitle({
   chat,
   own,
   shared,
+  session,
+  hasParts,
   onChange,
 }: {
   chat: ChatListItem;
+  /** Where its AI's own app has it. */
+  session?: ChatDetail['session'];
+  /** Its answers show what the AI did. */
+  hasParts: boolean;
   own: boolean;
   /** The founder is somebody else, perhaps. */
   shared: boolean;
@@ -23,13 +34,23 @@ export function ChatTitle({
   const [naming, setNaming] = useState(false);
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const router = useRouter();
   const as = { kind: 'human' as const, id: chat.ownerId };
+  const app = useApp();
+  const everything = useEverything();
+  const openIn = async (s: NonNullable<ChatDetail['session']>) => {
+    setError(null);
+    setNote(null);
+    const r = await app!.openIn!(s.app, s.id).catch(() => 'missing' as const);
+    if (r === 'copied') setNote('Command copied. Paste it in a terminal.');
+    if (r === 'missing') setError(`${appName(s.app)} does not have it on this computer.`);
+  };
   useEffect(() => {
     if (!open) return;
-    root.current?.querySelector<HTMLElement>('[role=menuitem]')?.focus();
+    root.current?.querySelector<HTMLElement>('[role^=menuitem]')?.focus();
     const away = (e: PointerEvent) => {
       if (!root.current?.contains(e.target as Node)) setOpen(false);
     };
@@ -39,10 +60,10 @@ export function ChatTitle({
   const change = async (more: { title?: string; pinned?: boolean }) => {
     setError(null);
     try {
-      await api.updateChat(chat.id, { as, ...more });
+      await optimistically(chat, more, () => api.updateChat(chat.id, { as, ...more }));
       onChange();
     } catch (e) {
-      setError((e as Error).message);
+      setError(`Not saved. ${(e as Error).message}`);
     }
   };
   const close = () => {
@@ -51,7 +72,7 @@ export function ChatTitle({
   };
 
   const name = 'min-w-0 truncate text-[15px] font-medium';
-  if (!own) return <h1 className={name}>{chat.title}</h1>;
+  if (!own && !hasParts) return <h1 className={name}>{chat.title}</h1>;
   if (naming)
     return (
       <>
@@ -93,6 +114,14 @@ export function ChatTitle({
           {error}
         </p>
       )}
+      {note && !error && (
+        <p
+          role="status"
+          className="absolute top-full left-0 text-[13px] whitespace-nowrap text-muted"
+        >
+          {note}
+        </p>
+      )}
       {open && (
         <div
           role="menu"
@@ -102,51 +131,87 @@ export function ChatTitle({
             const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
             if (!step) return;
             e.preventDefault();
-            const all = [...e.currentTarget.querySelectorAll<HTMLElement>('[role=menuitem]')];
+            const all = [...e.currentTarget.querySelectorAll<HTMLElement>('[role^=menuitem]')];
             const at = all.indexOf(document.activeElement as HTMLElement);
             all.at((at + step) % all.length)?.focus();
           }}
-          className="absolute top-full left-0 z-20 mt-1 w-40 rounded-xl border border-line bg-panel p-1 shadow-lg"
+          className="absolute top-full left-0 z-20 mt-1 w-44 rounded-xl border border-line bg-panel p-1 shadow-lg"
         >
-          <button
-            type="button"
-            role="menuitem"
-            className={item}
-            onClick={() => {
-              setOpen(false);
-              setNaming(true);
-            }}
-          >
-            Rename
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className={item}
-            onClick={() => {
-              close();
-              void change({ pinned: !chat.pinned });
-            }}
-          >
-            {chat.pinned ? 'Unpin' : 'Pin'}
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className={`${item} text-bad`}
-            onClick={() => {
-              setOpen(false);
-              setAsking(true);
-            }}
-          >
-            Delete
-          </button>
+          {own && (
+            <>
+              {' '}
+              <button
+                type="button"
+                role="menuitem"
+                className={item}
+                onClick={() => {
+                  setOpen(false);
+                  setNaming(true);
+                }}
+              >
+                Rename
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className={item}
+                onClick={() => {
+                  close();
+                  void change({ pinned: !chat.pinned });
+                }}
+              >
+                {chat.pinned ? 'Unpin' : 'Pin'}
+              </button>
+            </>
+          )}
+          {session && app?.openIn && (
+            <button
+              type="button"
+              role="menuitem"
+              className={item}
+              onClick={() => {
+                close();
+                void openIn(session);
+              }}
+            >
+              Open in {appName(session.app)}
+            </button>
+          )}
+          {hasParts && (
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={everything}
+              className={`${item} justify-between`}
+              onClick={() => {
+                close();
+                showEverything(!everything);
+              }}
+            >
+              Show everything
+              {everything && <Check />}
+            </button>
+          )}
+          {own && (
+            <button
+              type="button"
+              role="menuitem"
+              className={`${item} text-bad`}
+              onClick={() => {
+                setOpen(false);
+                setAsking(true);
+              }}
+            >
+              Delete
+            </button>
+          )}
         </div>
       )}
       {asking && (
         <Confirm
           title="Delete this chat?"
           action="Delete"
+          pendingLabel="Deleting…"
           onCancel={() => {
             setAsking(false);
             button.current?.focus();
@@ -194,22 +259,24 @@ function Name({ title, onDone }: { title: string; onDone: (title: string | null)
 export function Confirm({
   title,
   action,
+  pendingLabel,
   children,
   onConfirm,
   onCancel,
 }: {
   title: string;
   action: string;
+  pendingLabel: string;
   children: React.ReactNode;
   onConfirm: () => Promise<void>;
   onCancel: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  const [busy, setBusy] = useState(false);
+  const [state, run] = usePending();
   const [error, setError] = useState<string | null>(null);
   useEffect(() => ref.current?.showModal(), []);
   const button =
-    'h-9 rounded-full px-4 text-[13px] font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg disabled:opacity-40';
+    'h-9 rounded-full px-4 text-[13px] font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg disabled:opacity-40 aria-disabled:opacity-60';
   return (
     <dialog
       ref={ref}
@@ -234,19 +301,11 @@ export function Confirm({
         </button>
         <button
           type="button"
-          disabled={busy}
+          aria-disabled={state !== 'idle' || undefined}
           className={`${button} bg-bad text-bg`}
-          onClick={async () => {
-            setBusy(true);
-            try {
-              await onConfirm();
-            } catch (e) {
-              setError((e as Error).message);
-              setBusy(false);
-            }
-          }}
+          onClick={() => void run(onConfirm, (e) => setError(e.message))}
         >
-          {action}
+          <span aria-live="polite">{state === 'pending' ? pendingLabel : action}</span>
         </button>
       </div>
     </dialog>

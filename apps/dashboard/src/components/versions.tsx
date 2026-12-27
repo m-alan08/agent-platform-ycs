@@ -122,7 +122,7 @@ export function EditMessage({
           onClick={() => void send()}
           className="h-8 rounded-full bg-fg px-3.5 font-medium text-bg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg disabled:opacity-40"
         >
-          Send
+          <span aria-live="polite">{sending ? 'Sending…' : 'Send'}</span>
         </button>
       </div>
     </div>

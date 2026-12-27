@@ -18,6 +18,7 @@ import type {
   Task,
   TeamMember,
   TeamOverview,
+  TeamWork,
 } from '@ycs/protocol';
 import { newId } from '@ycs/protocol';
 import { Db, MIGRATIONS, addMember, createWorkspace, issueCredential } from '@ycs/storage';
@@ -33,7 +34,7 @@ const NAMES = ['fay', 'mia', 'max', 'ned', 'ann', 'bob'] as const;
 type Name = (typeof NAMES)[number];
 
 async function world() {
-  s = await startServer(undefined, undefined, { auth: 'required' });
+  s = await startServer(undefined, undefined, { auth: 'required', managedRuns: 'on' });
   const db = s.app.db;
   const as = (token: string) => ({
     token,
@@ -72,7 +73,13 @@ async function world() {
       session: { id: string };
       credential: { token: string };
     }>('POST', '/agents/register', {
-      agent: { agentKey: key, provider: 'codex', displayName: key, origin: 'test_client' },
+      agent: {
+        agentKey: key,
+        provider: 'codex',
+        displayName: key,
+        origin: 'test_client',
+        capabilities: ['managed_runs'],
+      },
       developer: { handle: n },
       session: { project, status: 'working', note: `${n} secret note` },
     });
@@ -222,7 +229,8 @@ describe('team visibility', () => {
     for (const n of ['mia', 'fay'] as const) {
       const ann = await view(n);
       expect(ann.agents[0]).toMatchObject({
-        status: 'near_limit',
+        // That it is near its limit still shows, and does not hide that it works.
+        status: 'working',
         connection: 'online',
         usage: { usedPercent: 85 },
         currentTask: { private: false, title: 'Public work', projectName: 'Core' },
@@ -248,6 +256,295 @@ describe('team visibility', () => {
     s = await startServer();
     expect((await s.call('GET', '/team')).status).toBe(403);
     expect((await s.call('GET', '/members')).status).toBe(403);
+  });
+});
+
+describe('who works on what', () => {
+  type Bot = Awaited<ReturnType<typeof world>>['bots']['ann'];
+  type Held = { id: string; lease: { token: string } };
+
+  async function working() {
+    const w = await world();
+    const { db, people, bots } = w;
+    const lab = await w.agentOf('ann', 'lab', 'ann:lab');
+    const chat = async (n: Name, text: string, project = 'core', bot: Bot = bots[n]) => {
+      const r = await people[n].call<{ chat: { id: string; taskId: string } }>('POST', '/chats', {
+        as: people[n].ref,
+        project,
+        text,
+        agentId: bot.id,
+      });
+      expect(r.status).toBe(201);
+      return r.data.chat;
+    };
+    const claim = async (bot: Bot) =>
+      (
+        await bot.call<{ run: Held | null }>('POST', '/runs/claim', {
+          as: bot.ref,
+          workerId: 'w',
+          can: ['files', 'questions'],
+        })
+      ).data.run!;
+    const finish = (bot: Bot, run: Held, body: object) =>
+      bot.call('POST', `/runs/${run.id}/complete`, {
+        as: bot.ref,
+        leaseToken: run.lease.token,
+        ...body,
+      });
+    const reply = (text: string, more = {}) => ({
+      outcome: 'succeeded',
+      result: {
+        output: { acknowledged: true, outcome: 'completed', summary: text, reply: text, ...more },
+      },
+    });
+    const live = (bot: Bot, run: Held, seq: number, more: object) =>
+      bot.call('POST', `/runs/${run.id}/live`, {
+        ...{ as: bot.ref, leaseToken: run.lease.token, seq },
+        ...{ text: '', thinking: '', thinkingSeconds: 1 },
+        ...more,
+      });
+    const team = async (who: { call: Bot['call'] }) =>
+      (await who.call<TeamOverview>('GET', '/team')).data;
+    const work = async (n: Name) => (await team(people[n])).work!;
+    const away = (bot: Bot) => db.run('DELETE FROM agent_workers WHERE agent_id = ?', bot.id);
+    /** Its computer went to sleep in the middle of an answer. */
+    const lapse = (run: Held) =>
+      db.run("UPDATE runs SET lease_expires_at = '2020-01-01T00:00:00.000Z' WHERE id = ?", run.id);
+    return { ...w, lab, chat, claim, finish, reply, live, team, work, away, lapse };
+  }
+
+  it('is empty when nobody works', async () => {
+    const { team, people } = await working();
+    expect(await team(people.fay)).toMatchObject({ work: [], exchanges: [] });
+  });
+
+  it('shows each reader what the chats of their projects show, and no trace of the rest', async () => {
+    const w = await working();
+    const { db, people, bots, lab } = w;
+    const open = await w.chat('bob', 'Fix the footer');
+    await w.claim(bots.bob);
+    await w.chat('ann', 'Secret plan', 'lab', lab);
+    await w.claim(lab);
+    // Outside a chat, a teammate's work shows only to those who see that teammate.
+    await people.ann.call('POST', '/tasks', {
+      project: 'core',
+      as: people.ann.ref,
+      title: 'Task of Ann',
+    });
+    const [task] = (await people.ann.call<Task[]>('GET', '/tasks?project=core')).data.filter(
+      (t) => t.title === 'Task of Ann',
+    );
+    await people.ann.call('POST', `/tasks/${task!.id}/assign`, {
+      as: people.ann.ref,
+      assignee: bots.ann.ref,
+    });
+    const made = await people.ann.call('POST', '/runs', {
+      as: people.ann.ref,
+      taskId: task!.id,
+      agent: bots.ann.ref,
+      instructions: 'Do it',
+    });
+    expect(made.status).toBe(201);
+
+    const titles = async (n: Name) => (await w.work(n)).map((x) => x.title).sort();
+    expect(await titles('fay')).toEqual(['Fix the footer', 'Secret plan', 'Task of Ann']);
+    expect(await titles('ann')).toEqual(['Fix the footer', 'Secret plan', 'Task of Ann']);
+    expect(await titles('mia')).toEqual(['Fix the footer', 'Task of Ann']); // manages ann
+    for (const n of ['ned', 'bob'] as const) {
+      expect(await titles(n), n).toEqual(['Fix the footer']);
+      const seen = await w.team(people[n]);
+      expect(JSON.stringify([seen.work, seen.exchanges])).not.toMatch(/secret|Task of Ann/i);
+    }
+    expect((await w.work('ned'))[0]).toMatchObject({
+      personName: 'bob',
+      agentId: bots.bob.id,
+      chatId: open.id,
+      projectName: 'Core',
+      state: 'working',
+    });
+
+    // Another organization on the same server.
+    const other = db.tx(() => createWorkspace(db, 'other', 'Other', now()));
+    addMember(db, other.id, people.bob.id, 'owner', now());
+    const { token } = issueCredential(db, {
+      kind: 'human',
+      workspaceId: other.id,
+      developerId: people.bob.id,
+      label: 'o',
+      nowIso: now(),
+    });
+    const elsewhere = await s.call<TeamOverview>('GET', '/team', undefined, {
+      Authorization: `Bearer ${token}`,
+    });
+    expect(elsewhere.data).toMatchObject({ work: [], exchanges: [] });
+
+    // Access that ends takes the work with it.
+    db.run('DELETE FROM project_access WHERE developer_id = ?', people.ned.id);
+    expect(await titles('ned')).toEqual([]);
+  });
+
+  it('shows the current step to people, shortened and without credentials', async () => {
+    const w = await working();
+    const { bots, people } = w;
+    await w.chat('bob', 'Long work');
+    const run = await w.claim(bots.bob);
+    const step = async () => (await w.work('fay'))[0]!.step;
+    expect(await step()).toBeNull();
+    await w.live(bots.bob, run, 1, { thinking: 'Hm.' });
+    expect(await step()).toBe('Thinking');
+    const steps = Array.from({ length: 100 }, (_, i) => ({ kind: 'file', text: `f${i}.txt` }));
+    await w.live(bots.bob, run, 2, { steps: steps.slice(0, 2) });
+    expect(await step()).toBe('Wrote f1.txt');
+    // The hundred that are kept are the first ones: the newest comes beside them.
+    const key = `ghp_${'a1B2'.repeat(9)}`;
+    await w.live(bots.bob, run, 3, {
+      steps,
+      now: { kind: 'code', text: `curl -H ${key} <b>x</b>` },
+    });
+    expect(await step()).toMatch(/^Ran code: curl -H .*<b>x<\/b>$/);
+    expect(JSON.stringify(await w.team(people.fay))).not.toContain(key);
+    await w.live(bots.bob, run, 4, { steps, now: { kind: 'search', text: 'word '.repeat(39) } });
+    expect((await step())!.length).toBeLessThanOrEqual(120);
+    expect((await w.team(bots.bob)).work![0]).toMatchObject({ state: 'working', step: null });
+    await w.live(bots.bob, run, 5, { steps, text: 'So' });
+    expect(await step()).toBe('Writing the answer');
+  });
+
+  it('says what waits, and why', async () => {
+    const w = await working();
+    const { people, bots, db } = w;
+    const chat = await w.chat('bob', 'Moves');
+    const one = async (n: Name = 'fay') => {
+      const all = await w.work(n);
+      expect(all).toHaveLength(1);
+      return all[0]!;
+    };
+    expect(await one()).toMatchObject({ state: 'offline', step: null });
+    let run = await w.claim(bots.bob);
+    expect(await one()).toMatchObject({ state: 'working' });
+
+    // Its lease is over: not working, whatever the run says.
+    w.lapse(run);
+    expect((await one()).state).toBe('queued'); // its worker is still there and takes it again
+    w.away(bots.bob);
+    expect(await one()).toMatchObject({ state: 'offline', chatId: chat.id });
+    await bots.bob.call('POST', `/sessions/${bots.bob.session}/heartbeat`, { status: 'idle' });
+    const bob = (await w.team(people.fay)).people.find((x) => x.handle === 'bob')!;
+    expect(bob.agents[0]!.status).not.toBe('working');
+
+    run = await w.claim(bots.bob);
+    await w.finish(bots.bob, run, { outcome: 'failed', errorKind: 'auth', message: 'signed out' });
+    expect(await one()).toMatchObject({ state: 'signed_out' });
+
+    await people.bob.call('POST', `/chats/${chat.id}/messages`, {
+      as: people.bob.ref,
+      text: 'Again',
+    });
+    run = await w.claim(bots.bob);
+    const limit = { outcome: 'failed', errorKind: 'usage_limit', message: 'limit' };
+    await w.finish(bots.bob, run, { ...limit, retryAfterSeconds: 3600 });
+    const limited = await one();
+    expect(limited.state).toBe('limited');
+    expect(Date.parse(limited.until!)).toBeGreaterThan(Date.now() + 3_500_000);
+
+    // The person stopped it: only its worker has yet to notice.
+    db.run("UPDATE runs SET doc = json_set(doc, '$.cancelRequested', json('true'))");
+    expect(await w.work('fay')).toEqual([]);
+  });
+
+  it('gives one line to each thing an AI has in hand, working ones first, a hundred at most', async () => {
+    const w = await working();
+    for (let i = 0; i < 52; i++) await w.chat('bob', `Chat ${i}`);
+    for (let i = 0; i < 50; i++) await w.claim(w.bots.bob);
+    const work = await w.work('fay');
+    expect(work).toHaveLength(52);
+    expect(new Set(work.map((x) => x.id)).size).toBe(52);
+    expect(work.slice(0, 50).every((x) => x.state === 'working')).toBe(true);
+    expect(work.slice(50).map((x) => x.state)).toEqual(['queued', 'queued']);
+    const since = work.slice(0, 50).map((x) => x.since);
+    expect(since).toEqual([...since].sort().reverse());
+    for (let i = 0; i < 60; i++) await w.chat('ned', `More ${i}`);
+    expect(await w.work('fay')).toHaveLength(100);
+  });
+
+  it('shows questions and news between AIs, and forgets those of a deleted chat', async () => {
+    const w = await working();
+    const { people, bots, lab } = w;
+    const theirs = await w.chat('bob', 'Choose the port');
+    await w.finish(bots.bob, await w.claim(bots.bob), w.reply('81.'));
+    const mine = await w.chat('ann', 'Set up the proxy');
+    await w.finish(
+      bots.ann,
+      await w.claim(bots.ann),
+      w.reply('I wait.', {
+        questions: [{ chatId: theirs.id, text: 'Which port do you use?' }],
+        teamMessages: [{ chatId: theirs.id, text: `The proxy moves. ${'word '.repeat(150)}` }],
+      }),
+    );
+    for (const n of ['fay', 'ann', 'bob', 'ned'] as const) {
+      const t = await w.team(people[n]);
+      expect(t.work, n).toEqual([
+        expect.objectContaining<Partial<TeamWork>>({
+          personName: 'ann',
+          chatId: mine.id,
+          title: 'Set up the proxy',
+          state: 'waiting',
+          waitsFor: 'bob',
+        }),
+      ]);
+      expect(t.exchanges).toHaveLength(2);
+      const said = {
+        fromOwner: { id: people.ann.id, name: 'ann' },
+        toOwner: { id: people.bob.id, name: 'bob' },
+        fromChatId: mine.id,
+        toChatId: theirs.id,
+      };
+      const by = (kind: string) => t.exchanges!.find((e) => e.kind === kind)!;
+      expect(by('question')).toMatchObject({ ...said, state: 'waiting' });
+      expect(by('news')).toMatchObject(said);
+      expect(by('news').text.length).toBeLessThanOrEqual(300);
+    }
+
+    const [q] = (await w.team(people.bob)).exchanges!.filter((e) => e.kind === 'question');
+    await people.bob.call('POST', `/questions/${q!.id}/allow`, { as: people.bob.ref });
+    const run = await w.claim(bots.bob);
+    expect((await w.work('ned'))[0]).toMatchObject({
+      personName: 'bob',
+      chatId: theirs.id,
+      state: 'working',
+      step: 'Question from ann',
+    });
+    await w.finish(bots.bob, run, w.reply('Port 81.'));
+    const answered = (await w.team(people.ned)).exchanges!.find((e) => e.kind === 'question');
+    expect(answered).toMatchObject({ state: 'answered', answer: 'Port 81.' });
+
+    // In a private project nobody else hears of it, and the founder does.
+    const secret = await w.chat('ann', 'Secret chat', 'lab', lab);
+    const held = await w.claim(lab);
+    const ask = { questions: [{ chatId: secret.id, text: 'Secret question?' }] };
+    await w.finish(lab, held, w.reply('ok', ask));
+    expect(JSON.stringify((await w.team(people.fay)).exchanges)).toContain('Secret question?');
+    for (const n of ['mia', 'bob', 'ned'] as const) {
+      const t = await w.team(people[n]);
+      expect(JSON.stringify([t.work, t.exchanges])).not.toMatch(/secret/i);
+    }
+
+    const gone = await people.ann.call('DELETE', `/chats/${mine.id}?as=human:${people.ann.id}`);
+    expect(gone.status).toBe(200);
+    const after = await w.team(people.fay);
+    expect(JSON.stringify([after.work, after.exchanges])).not.toContain(mine.id);
+    expect(JSON.stringify([after.work, after.exchanges])).not.toContain('Set up the proxy');
+  });
+
+  it('does not show a chat that has its answer as the current task', async () => {
+    const w = await working();
+    const { people, bots } = w;
+    await w.chat('bob', 'A short one');
+    const current = async () =>
+      (await w.team(people.fay)).people.find((x) => x.handle === 'bob')!.agents[0]!.currentTask;
+    expect(await current()).toMatchObject({ title: 'A short one' });
+    await w.finish(bots.bob, await w.claim(bots.bob), w.reply('Done.'));
+    expect(await current()).toBeNull();
   });
 });
 

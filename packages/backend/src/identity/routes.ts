@@ -1,10 +1,12 @@
 /** Sign-in with GitHub, organizations by repository, and the check that access still exists. */
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   type Developer,
   type LinkGithubResponse,
   type StartSessionResponse,
+  APP_LINK,
+  AppSignInRequest,
   ExchangeCodeRequest,
   SwitchOrganizationRequest,
 } from '@ycs/protocol';
@@ -97,6 +99,8 @@ export function identityModule(deps: ModuleDeps): AppModule {
     starts.fail(ip);
     const asked = query.get('return');
     const returnTo = asked && asked.length <= 200 && RETURN_TO.test(asked) ? asked : null;
+    const app = query.get('app');
+    if (app !== null && !/^[A-Za-z0-9_-]{43}$/.test(app)) return startAgain(res);
     const permission = query.get('link');
     const link = permission ? takeLoginSecret(ctx, 'link', permission) : undefined;
     if (permission && !link)
@@ -112,6 +116,7 @@ export function identityModule(deps: ModuleDeps): AppModule {
       browser: hashSecret(verifier),
       returnTo,
       linkTo: link?.developerId ?? null,
+      ...(app ? { app } : {}),
     });
     setCookie(res, {
       name: cookieFor(state),
@@ -146,13 +151,15 @@ export function identityModule(deps: ModuleDeps): AppModule {
     setCookie(res, { name, value: '', maxAgeSeconds: 0, secure: secure(), path: '/auth/github' });
     const again = begun.linkTo
       ? { href: dashboard, label: 'Back to Agentycs' }
-      : retry(begun.returnTo);
+      : begun.app
+        ? undefined // the app starts the next try, with a new secret
+        : retry(begun.returnTo);
     const code = query.get('code');
     if (!code)
       return sendPage(res, 200, {
         title: 'Sign-in cancelled',
         text: 'GitHub did not sign you in, so nothing changed here.',
-        link: again,
+        ...(again ? { link: again } : {}),
       });
     let developerId: string;
     try {
@@ -161,13 +168,28 @@ export function identityModule(deps: ModuleDeps): AppModule {
       developerId = completeSignIn(ctx, user, repos, begun.linkTo);
     } catch (e) {
       if (e instanceof AppError)
-        return sendPage(res, e.status, { title: 'Not linked', text: e.message, link: again });
+        return sendPage(res, e.status, {
+          title: 'Not linked',
+          text: e.message,
+          ...(again ? { link: again } : {}),
+        });
       if (!(e instanceof GithubError)) throw e;
       console.warn(`[ycs] sign-in failed: ${e.message}`);
       return sendPage(res, 502, {
         title: 'GitHub did not answer',
         text: 'The sign-in could not be completed, and nothing changed here. Try again in a minute.',
-        link: again,
+        ...(again ? { link: again } : {}),
+      });
+    }
+    if (begun.app) {
+      // This browser is only the way there: it is not signed in itself.
+      const own = newLoginSecret(ctx, 'app', { developerId, secret: begun.app });
+      const href = `${APP_LINK}#${own}`;
+      res.setHeader('Refresh', `0; url=${href}`);
+      return sendPage(res, 200, {
+        title: 'Back to the app',
+        code: own,
+        link: { href, label: 'Open Agentycs' },
       });
     }
     startWebSession(ctx, req, res, { developerId, secure: secure() });
@@ -212,6 +234,27 @@ export function identityModule(deps: ModuleDeps): AppModule {
       if (out) return out;
       limiter.fail(clientIp(raw));
       throw unauthorized('This sign-in code was already used or has expired. Sign in again.');
+    },
+    { public: true },
+  );
+  route(
+    'POST',
+    '/auth/app',
+    ({ body, raw, res }): StartSessionResponse => {
+      const req = AppSignInRequest.parse(body);
+      const begun = takeLoginSecret(ctx, 'app', req.code);
+      // Whoever got hold of the code alone has nothing, and has used it up.
+      const secret = createHash('sha256').update(req.verifier).digest('base64url');
+      if (!begun || begun.secret !== secret) {
+        limiter.fail(clientIp(raw));
+        throw unauthorized('That code was already used or has expired. Sign in again.');
+      }
+      startWebSession(ctx, raw, res, {
+        developerId: begun.developerId,
+        secure: secure(),
+        app: true,
+      });
+      return { cookie: true };
     },
     { public: true },
   );

@@ -1,7 +1,7 @@
 /**
  * Per-person consent for managed runs on a real provider. Managed runs execute with the provider
  * login of the person running the worker, on their own machine, and count against their plan. That
- * person must agree explicitly, at a terminal, before any worker uses their login. Consent is
+ * person must agree explicitly, at a terminal or in the Agentycs app's own window, before any worker uses their login. Consent is
  * recorded per OS account (os.userInfo, not $HOME), per executor, and can be revoked.
  * See docs/runtime.md, "Provider policy".
  */
@@ -9,9 +9,17 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 
-export type ConsentExecutor = 'claude' | 'codex';
+export const CONSENT_EXECUTORS = ['claude', 'codex', 'gemini', 'grok', 'cursor'] as const;
+export type ConsentExecutor = (typeof CONSENT_EXECUTORS)[number];
 /** Bump when the statement changes materially: earlier consent then no longer counts. */
 export const CONSENT_VERSION = 1;
+
+const WHAT_IT_DOES = [
+  '- answer in your chats, and execute tasks and questions other participants give your agent, but',
+  '  only those you approve (or requesters you pre-approve);',
+  '- locked in: it reads and writes only the folder of the work. Code it runs in your chats has no',
+  '  internet. It never receives YCS credentials or API keys.',
+];
 
 export const CONSENT_STATEMENT: Record<ConsentExecutor, string> = {
   claude: [
@@ -34,6 +42,31 @@ export const CONSENT_STATEMENT: Record<ConsentExecutor, string> = {
     'OpenAI recommends ChatGPT-managed Codex access in automation only on trusted machines. You are',
     "responsible for using your account within OpenAI's terms.",
   ].join('\n'),
+  gemini: [
+    'Managed runs with Gemini (`ycs worker --executor gemini`):',
+    "- run Google's own Antigravity CLI (`agy`), unchanged, on THIS machine, with YOUR Google login",
+    "  and YOUR plan's usage limits;",
+    ...WHAT_IT_DOES,
+    "Its settings and sign-in are kept apart from your own Antigravity's. You are responsible for",
+    "using your account within Google's terms.",
+  ].join('\n'),
+  grok: [
+    'Managed runs with Grok (`ycs worker --executor grok`):',
+    "- run xAI's own Grok CLI (`grok`), unchanged, on THIS machine, with YOUR xAI or X login and",
+    "  YOUR plan's usage limits;",
+    ...WHAT_IT_DOES,
+    "Its settings and sign-in are kept apart from your own Grok's. You are responsible for using your",
+    "account within xAI's terms; if unsure, read them at https://x.ai/legal first.",
+  ].join('\n'),
+  cursor: [
+    'Managed runs with Cursor (`ycs worker --executor cursor`):',
+    "- run Cursor's own CLI (`cursor-agent`), unchanged, on THIS machine, with YOUR Cursor login and",
+    "  YOUR plan's usage limits;",
+    ...WHAT_IT_DOES,
+    "Its settings and sign-in are kept apart from your own Cursor's. Cursor's acceptable use policy",
+    'forbids access "through automated or non-human means". You are responsible for using your',
+    'account within its terms; if unsure, read https://cursor.com/acceptable-use-policy and ask first.',
+  ].join('\n'),
 };
 
 interface ConsentRecord {
@@ -44,7 +77,8 @@ interface ConsentRecord {
 type ConsentFile = Partial<Record<ConsentExecutor, ConsentRecord>>;
 
 let fileOverride: string | null = null;
-export function setConsentFileForTests(path: string | null): void {
+/** The Agentycs app keeps its own; tests do too. */
+export function setConsentFile(path: string | null): void {
   fileOverride = path;
 }
 export function consentFile(): string {

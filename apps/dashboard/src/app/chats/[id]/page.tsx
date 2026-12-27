@@ -1,5 +1,6 @@
 'use client';
 
+import { Skeleton } from '@/components/skeleton';
 import type {
   Chat,
   ChatAi,
@@ -8,6 +9,9 @@ import type {
   ChatDetail,
   ChatEntry,
   DeletedChatDetail,
+  ChatFile,
+  ChatPart,
+  NextMessage,
 } from '@ycs/protocol';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
@@ -17,13 +21,18 @@ import { ChatTitle } from '@/components/chat-title';
 import { Composer } from '@/components/composer';
 import { Copy } from '@/components/copy';
 import { SentFiles } from '@/components/files';
+import { Elapsed } from '@/components/live-steps';
 import { ModelMenu } from '@/components/model-menu';
 import { WithPreview } from '@/components/preview';
+import { ModeChoice } from '@/components/mode-choice';
+import { Parts } from '@/components/parts';
+import { OnItsWay } from '@/components/on-its-way';
 import { Prose } from '@/components/prose';
 import { QuestionEntry, ReplyEntry } from '@/components/questions';
 import { Thinking } from '@/components/thinking';
-import { Button, Dot, ErrorNote } from '@/components/ui';
+import { ActionButton, Dot, ErrorNote, usePending } from '@/components/ui';
 import { EditMessage, SmallButton, Versions } from '@/components/versions';
+import { appName } from '@/lib/apps';
 import { api } from '@/lib/api';
 import {
   type Pick,
@@ -36,8 +45,10 @@ import {
   stateLine,
   validPick,
 } from '@/lib/chats';
+import { useApp } from '@/lib/desktop';
 import { useIdentity } from '@/lib/identity';
-import { useLiveAnswer, useResource } from '@/lib/live';
+import { useLiveAnswer, useParts, useResource } from '@/lib/live';
+import { type Sending, arrived, messageIds, sendOnce, useChanged } from '@/lib/optimistic';
 
 export default function ChatPage() {
   const { id } = useParams<{ id: string }>();
@@ -69,6 +80,12 @@ function ChatView({ id }: { id: string }) {
   );
   // Undefined: as the chat is.
   const [pick, setPick] = useState<Pick>();
+  const [sending, setSending] = useState<Sending | null>(null);
+  // Said under the newest message until the answer comes.
+  const [delivered, setDelivered] = useState<string>();
+  const changed = useChanged();
+  /** What was to be sent later, on its way back into the box. */
+  const [back, setBack] = useState<NextMessage>();
   const end = useRef<HTMLDivElement>(null);
   const chat = detail?.chat;
   const entries = detail?.entries ?? [];
@@ -81,6 +98,15 @@ function ChatView({ id }: { id: string }) {
   const running = useLiveAnswer(id, busy);
   // The finished answer takes its place in the same moment.
   const live = running && !entries.some((e) => e.id === running.runId) ? running : null;
+  const parts = useParts(
+    id,
+    busy || entries.some((e) => e.type === 'answer' && e.hasParts),
+    version,
+    !!erasesAt,
+  );
+  // An answer that is under way shows what it did, as soon as there is any of it.
+  const doing = Object.keys(parts).findLast((r) => !entries.some((e) => e.id === r));
+  const now = busy && doing && parts[doing]!.parts.length ? doing : null;
   const answered = useAnswered(state);
 
   // Its person comes to write: their computer is awake by then.
@@ -88,6 +114,12 @@ function ChatView({ id }: { id: string }) {
   useEffect(() => {
     if (mine) api.wakeComputer().catch(() => {}); // most servers have none
   }, [mine]);
+  // Read once its person has it before their eyes, not in a window behind others.
+  const visible = useVisible();
+  const unread = mine && visible && !!chat.unread;
+  useEffect(() => {
+    if (unread) api.seenChat(id, { as: { kind: 'human', id: me!.id } }).catch(() => {});
+  }, [unread, id, me, count]);
   // Time passing is no event: whether it has started, or will not, is asked for.
   const starting = chat?.status.computer === 'starting';
   const { reload } = res;
@@ -112,7 +144,13 @@ function ChatView({ id }: { id: string }) {
   }, []);
   useEffect(() => {
     if (count && atEnd.current) end.current?.scrollIntoView({ block: 'end' });
-  }, [count, state, ready, live]);
+  }, [count, state, ready, live, sending, parts]);
+  const landed = sending && arrived(entries, sending)?.id;
+  useEffect(() => {
+    if (!landed) return;
+    setDelivered(landed);
+    setSending(null);
+  }, [landed]);
 
   if (!chat)
     return res.error ? (
@@ -125,7 +163,12 @@ function ChatView({ id }: { id: string }) {
         )}
       </>
     ) : (
-      <h1 className="sr-only">Chat</h1>
+      <>
+        <h1 className="sr-only">Chat</h1>
+        <div className="mx-auto w-full max-w-[720px] px-4 pt-18">
+          <Skeleton shape="chat" rows={2} />
+        </div>
+      </>
     );
 
   const as = { kind: 'human' as const, id: me?.id ?? '' };
@@ -135,10 +178,45 @@ function ChatView({ id }: { id: string }) {
     (a) => a.answers && a.projectIds.includes(chat.projectId),
   );
   const chosen = pick === undefined ? pickOf(chat, ais) : validPick(pick, ais);
+  // Whose commands and modes there are: of the chosen one, or of the one that answers now.
+  const writer =
+    ais.find((a) => a.id === (chosen?.agentId ?? chat.status.agentId)) ?? ais.find((a) => a.own);
   const waiting = ['limited', 'unavailable'].includes(chat.status.state);
+  // Nobody is writing: its computer is off. Something new takes the place of what waits.
+  const away = isBusy(chat.status) && !!chat.status.offline;
+  // It is stopped where it was begun.
+  const elsewhere = !!chat.status.elsewhere;
   const stop = async () => {
     await api.stopChat(id, { as });
     res.reload();
+  };
+
+  /** What is typed: shown at once, taken back when the server refuses it. */
+  const post = async (text: string, fileIds: string[], files: ChatFile[]) => {
+    if (busy && !away) return send({ text, fileIds, wait: true });
+    const sent = { text, files, seen: messageIds(entries) };
+    atEnd.current = true;
+    setDelivered(undefined);
+    setSending(sent);
+    try {
+      // What waits for a computer that is off gives way to this.
+      if (away) await api.stopChat(id, { as });
+      await sendOnce(
+        () =>
+          send({ text, fileIds, wait: true, ...(newest ? { after: newest } : {}) }).then(
+            () => true,
+          ),
+        async () => {
+          if (!arrived((await api.getChat(id)).entries, sent)) return null;
+          setVersion(undefined);
+          res.reload();
+          return true;
+        },
+      );
+    } catch (e) {
+      setSending(null);
+      throw e;
+    }
   };
 
   /** Send something new, or a message again, and show the version that has it. */
@@ -154,16 +232,27 @@ function ChatView({ id }: { id: string }) {
   };
   // `branch` is about all changes up to here, so it stands at the last of them.
   const branch = (detail as ChatDetail).branch;
+  const next = own ? (detail as ChatDetail).next : undefined;
   const lastChange = entries.findLastIndex((e) => 'changes' in e && !!e.changes);
   const newest = entries.findLast((e) => e.type === 'message')?.id;
 
   return (
     <div className="flex grow flex-col">
       <header className="sticky top-0 z-10 flex h-14 items-center gap-3 bg-bg px-6 max-sm:px-4">
-        <ChatTitle chat={chat} own={own} shared={auth === 'required'} onChange={res.reload} />
+        <ChatTitle
+          chat={changed(chat)}
+          own={own}
+          shared={auth === 'required'}
+          session={(detail as ChatDetail).session}
+          hasParts={!!Object.keys(parts).length}
+          onChange={res.reload}
+        />
         <p className="max-w-1/2 shrink-0 truncate text-[13px] text-muted">
           {own ? chat.repository : chat.ownerName}
         </p>
+        {chat.from && (
+          <p className="shrink-0 text-[13px] text-muted">In {appName(chat.from.app)}</p>
+        )}
       </header>
 
       <div className="mx-auto w-full max-w-[720px] flex-1 space-y-7 px-4 pt-4 pb-10 text-[15px] leading-[1.65]">
@@ -174,6 +263,7 @@ function ChatView({ id }: { id: string }) {
               entries={entries}
               index={i}
               chat={chat}
+              parts={parts[e.id]?.parts}
               deleted={!!erasesAt}
               own={own}
               onDecided={res.reload}
@@ -205,11 +295,29 @@ function ChatView({ id }: { id: string }) {
             )}
           </Fragment>
         ))}
-        {live && (
+        {sending && !landed && <OnItsWay message={sending} />}
+        {delivered && entries.at(-1)?.id === delivered && !live?.text && (
+          <p role="status" className="pop !mt-1.5 origin-right text-right text-xs text-muted">
+            Delivered
+          </p>
+        )}
+        {(live || now) && (
           <div>
             <p className="mb-1 text-[13px]">{chat.status.agentName}</p>
-            <Thinking live={live} />
-            <Prose text={live.text} live />
+            {now ? (
+              <Parts
+                parts={parts[now]!.parts}
+                {...{ chatId: id, runId: now, live: true, owner: chat.ownerName }}
+                me={own ? me?.id : undefined}
+              />
+            ) : (
+              live && (
+                <>
+                  <Thinking live={live} />
+                  <Prose text={live.text} live />
+                </>
+              )
+            )}
           </div>
         )}
         {erasesAt && (
@@ -222,8 +330,21 @@ function ChatView({ id }: { id: string }) {
           detail={detail!}
           own={own}
           onRetry={() => api.wakeComputer().then(res.reload)}
-          hidden={!!erasesAt || (!!live && !!(live.text || live.thinking || live.steps?.length))}
+          hidden={
+            !!erasesAt ||
+            (!!now && !chat.status.asks) ||
+            (!!live && !!(live.text || live.thinking || live.steps?.length))
+          }
         />
+        {next && (
+          <Later
+            message={next}
+            onBack={async () => {
+              setBack(await api.takeNext(id, as));
+              res.reload();
+            }}
+          />
+        )}
         <p role="status" className="sr-only">
           {answered && 'Answer ready'}
         </p>
@@ -235,16 +356,24 @@ function ChatView({ id }: { id: string }) {
             <Composer
               me={me?.id}
               label="Reply"
-              disabled={!ais.length}
-              mustStop={isBusy(chat.status)}
-              onStop={isBusy(chat.status) || waiting ? stop : undefined}
-              onSend={(text, fileIds) =>
-                send({ text, fileIds, ...(newest ? { after: newest } : {}) })
-              }
+              disabled={!ais.length || elsewhere}
+              onStop={(isBusy(chat.status) && !elsewhere) || waiting ? stop : undefined}
+              onSend={post}
+              back={back}
+              commandsOf={writer?.id}
               note={project && readers(project, auth === 'required')}
             >
               {options.data && (
                 <ModelMenu ais={ais} value={chosen} agreed={chat.picks} onChange={setPick} />
+              )}
+              {writer?.own && (
+                <ModeChoice
+                  key={writer.id}
+                  chat={chat}
+                  agentId={writer.id}
+                  own={writer.own}
+                  onChange={res.reload}
+                />
               )}
             </Composer>
           ) : (
@@ -257,6 +386,51 @@ function ChatView({ id }: { id: string }) {
       <div ref={end} />
     </div>
   );
+}
+
+/** What waits for the end of the answer. */
+function Later({ message, onBack }: { message: NextMessage; onBack: () => Promise<void> }) {
+  const [state, run] = usePending();
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <div className="flex flex-col items-end gap-2">
+      {message.files.length > 0 && (
+        <SentFiles files={message.files} className="max-w-[85%] justify-end" />
+      )}
+      {message.text && (
+        <p className="max-w-[85%] rounded-3xl bg-raised px-4 py-2.5 break-words whitespace-pre-wrap text-muted">
+          {message.text}
+        </p>
+      )}
+      <p className="flex items-center gap-2 text-xs text-muted">
+        Sent after this answer
+        <button
+          type="button"
+          disabled={state !== 'idle'}
+          onClick={() => void run(onBack, (e) => setError(e.message))}
+          className="text-fg underline focus-visible:outline-2 focus-visible:outline-fg"
+        >
+          Edit
+        </button>
+      </p>
+      {error && (
+        <p role="alert" className="text-xs text-bad">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function useVisible() {
+  const [visible, setVisible] = useState(true);
+  useEffect(() => {
+    const look = () => setVisible(!document.hidden);
+    look();
+    document.addEventListener('visibilitychange', look);
+    return () => document.removeEventListener('visibilitychange', look);
+  }, []);
+  return visible;
 }
 
 /** True once an answer that was under way here has come: said once to a screen reader. */
@@ -276,6 +450,7 @@ function Entry({
   entries,
   index,
   chat,
+  parts,
   deleted,
   own,
   onDecided,
@@ -291,6 +466,8 @@ function Entry({
   entries: ChatEntry[];
   index: number;
   chat: Chat;
+  /** What it did, if its AI's own program answered. */
+  parts: ChatPart[] | undefined;
   deleted: boolean;
   own: boolean;
   onDecided: () => void;
@@ -358,11 +535,23 @@ function Entry({
   if (e.type === 'switch') {
     const text = e.limit
       ? `${e.fromName} reached its limit. ${e.toName} is continuing.`
-      : `${e.toName} is continuing.`;
+      : e.unavailable
+        ? `${e.fromName} could not start. ${e.toName} is continuing.`
+        : `${e.toName} is continuing.`;
     return (
       <div className="space-y-7">
         {e.changes && changesOf(e.changes, true)}
-        <Switch text={text} summary={e.summary} />
+        <div className="space-y-2">
+          <Switch text={text} summary={e.summary} />
+          {own && e.unavailable && !entries.slice(index + 1).some((x) => x.type === 'switch') && (
+            <SignInAgain />
+          )}
+          {e.leftBehind && (
+            <p className="text-center text-[13px] break-words text-muted">
+              Not brought along: {e.leftBehind.join(', ')}
+            </p>
+          )}
+        </div>
       </div>
     );
   }
@@ -370,7 +559,7 @@ function Entry({
     return (
       <QuestionEntry entry={e} received={e.toChatId === chat.id} own={own} onDecided={onDecided} />
     );
-  if (e.type === 'reply') return <ReplyEntry entry={e} own={!e.received} />;
+  if (e.type === 'reply') return <ReplyEntry entry={e} own={e.owner.id === chat.ownerId} />;
   const whose = (owner: { id: string; name: string }, name: string) =>
     owner.id === chat.ownerId ? name : `${owner.name}’s ${name}`;
   if (e.type === 'agent_message')
@@ -389,7 +578,7 @@ function Entry({
         <span className="text-fg">{e.agentName}</span>
         {e.model && <span className="ms-2">{e.model}</span>}
       </p>
-      {e.hasThinking && (
+      {!parts && e.hasThinking && (
         <Thinking
           chatId={chat.id}
           runId={e.id}
@@ -397,12 +586,19 @@ function Entry({
           deleted={deleted}
         />
       )}
-      <Prose text={e.text} />
+      {parts ? (
+        <Parts
+          parts={parts}
+          {...{ chatId: chat.id, runId: e.id, live: false, me: undefined, owner: '' }}
+        />
+      ) : (
+        <Prose text={e.text} />
+      )}
       {e.files && <SentFiles files={e.files} className="mt-3" />}
       {e.unfinished && entries[index + 1]?.type === 'message' && (
         <p className="mt-2 text-[13px] text-muted">Unfinished</p>
       )}
-      {e.changes && <div className="mt-4">{changesOf(e.changes)}</div>}
+      {e.changes && <div className="mt-4">{changesOf(e.changes, e.unfinished)}</div>}
       {e.problem && <p className="mt-3 text-[13px] break-words text-warn">{e.problem}</p>}
       {e.remembered?.map((m) => (
         <RememberedLine key={m.id} text={m.text} onForget={onForget && (() => onForget(m.id))} />
@@ -419,16 +615,18 @@ function RememberedLine({
   onForget: (() => Promise<void>) | undefined;
 }) {
   const [error, setError] = useState<string | null>(null);
+  const [state, run] = usePending();
   return (
     <p className="mt-3 text-[13px] break-words text-muted">
       Remembered: {text}{' '}
       {onForget && (
         <button
           type="button"
-          onClick={() => void onForget().catch((e: Error) => setError(e.message))}
+          aria-disabled={state === 'pending' || undefined}
+          onClick={() => void run(onForget, (e) => setError(e.message))}
           className="text-fg underline focus-visible:outline-2 focus-visible:outline-fg"
         >
-          Undo
+          {state === 'pending' ? 'Undoing…' : 'Undo'}
         </button>
       )}
       {error && (
@@ -453,7 +651,7 @@ function TurnEnd({
   onShow: (version: string) => void;
 }) {
   const [error, setError] = useState<string | null>(null);
-  const [asked, setAsked] = useState(false);
+  const [state, run] = usePending();
   const from = entries.findLastIndex((e, i) => i <= index && e.type === 'message');
   const message = entries[from];
   if (message?.type !== 'message') return null;
@@ -470,13 +668,13 @@ function TurnEnd({
           <SmallButton
             label="Try again"
             d="M4 5v5h5M4.6 14a8 8 0 1 0 1.2-7.4L4 10"
-            disabled={asked}
+            disabled={state === 'pending'}
             onClick={() => {
-              setAsked(true);
               setError(null);
-              onRetry(message.id)
-                .catch((e: Error) => setError(e.message))
-                .finally(() => setAsked(false));
+              void run(
+                () => onRetry(message.id),
+                (e) => setError(e.message),
+              );
             }}
           />
         )}
@@ -502,7 +700,6 @@ function Draw({
   onDraw: (agentId: string, message: string) => Promise<void>;
 }) {
   const [error, setError] = useState<string | null>(null);
-  const [asked, setAsked] = useState(false);
   const answer = entries.at(-1);
   const message = entries.findLast((e) => e.type === 'message');
   if (answer?.type !== 'answer' || !answer.needsPicture || !message) return null;
@@ -510,18 +707,16 @@ function Draw({
   if (typeof by === 'string') return <p className="-mt-4 text-[13px] text-muted">{by}</p>;
   return (
     <div className="-mt-4">
-      <Button
-        disabled={asked}
-        onClick={() => {
-          setAsked(true);
+      <ActionButton
+        pendingLabel="Asking…"
+        action={async () => {
           setError(null);
-          onDraw(by.id, message.id)
-            .catch((e: Error) => setError(e.message))
-            .finally(() => setAsked(false));
+          await onDraw(by.id, message.id);
         }}
+        onFail={(e) => setError(e.message)}
       >
         Draw with {by.name}
-      </Button>
+      </ActionButton>
       {error && (
         <p role="alert" className="mt-2 text-[13px] text-bad">
           {error}
@@ -552,6 +747,20 @@ function Switch({ text, summary }: { text: string; summary: string | null }) {
   );
 }
 
+/** Where the server has a computer for the person, they sign in there. Else it is on their own. */
+function SignInAgain() {
+  const { data } = useResource('computer', () => api.computer());
+  const byApp = !!useApp();
+  if (!byApp && (!data || data.state === 'none' || data.signIns[0]?.state === 'done')) return null;
+  return (
+    <p className="text-center text-[13px]">
+      <Link href="/connect" className="text-fg underline">
+        Sign in
+      </Link>
+    </p>
+  );
+}
+
 const SLOW_MS = 20_000;
 
 function State({
@@ -569,6 +778,7 @@ function State({
 }) {
   const { status } = detail.chat;
   const since = Date.parse(detail.entries.at(-1)?.at ?? detail.chat.updatedAt);
+  const byApp = !!useResource('health', () => api.health()).data?.app;
   const [slow, setSlow] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const failed = status.computer === 'failed';
@@ -584,22 +794,25 @@ function State({
       {text && (
         <p className="flex items-center gap-2.5">
           {isBusy(status) && !failed && <Dot tone="faint" pulse />}
-          {text}
+          <span>{text}</span>
+          {isBusy(status) && !failed && <Elapsed since={since} />}
         </p>
       )}
       {status.state === 'failed' && status.reason && (
         <p className="mt-1 break-words">{status.reason}</p>
       )}
       {own && failed && (
-        <Button
+        <ActionButton
           className="mt-3"
-          onClick={() => {
+          pendingLabel="Starting…"
+          action={async () => {
             setError(null);
-            onRetry().catch((e: Error) => setError(e.message));
+            await onRetry();
           }}
+          onFail={(e) => setError(e.message)}
         >
           Try again
-        </Button>
+        </ActionButton>
       )}
       {own && status.computer === 'signed_out' && (
         <Link href="/connect" className="mt-2 inline-block text-fg underline">
@@ -609,8 +822,16 @@ function State({
       {error && <p className="mt-2 text-bad">{error}</p>}
       {own && slow && status.offline && !status.computer && (
         <p className="mt-2">
-          Start it on your computer:{' '}
-          <code className="rounded bg-raised px-1.5 py-0.5 font-mono text-xs">pnpm ycs start</code>
+          {byApp ? (
+            'Open Agentycs on your computer.'
+          ) : (
+            <>
+              Start it on your computer:{' '}
+              <code className="rounded bg-raised px-1.5 py-0.5 font-mono text-xs">
+                pnpm ycs start
+              </code>
+            </>
+          )}
         </p>
       )}
     </div>

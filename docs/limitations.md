@@ -40,6 +40,17 @@ Stated plainly so nobody mistakes intent for capability.
   task, also its criteria.
 - Unpushed work stays on the first agent's machine. The handoff says so; it does not move code.
 
+## Chats from the AIs' own apps (1.19.0)
+
+- Only programs on the person's computer: Claude Code (terminal and desktop), ChatGPT's app for code and Codex, `agy`, `grok`.
+  **Not** the websites, Claude Code in the cloud, or the Antigravity desktop app: their makers offer no way.
+- ChatGPT, Gemini and Grok do not say whether their app is still there: an answer that stops without a word counts as
+  stopped after 30 minutes. Claude says it, so there it takes a minute.
+- ChatGPT's steps appear when each is finished, not letter by letter. Gemini's end when nothing more came for a while.
+- Claude calls the format of its files internal. If a new version changes it, the Connect page asks for an update.
+- What was changed in the person's own folder is not handed to the next AI when one takes over.
+- "Open in" opens ChatGPT and Claude. For Gemini and Grok it copies a command, because they have no window.
+
 ## Chats (1.12.0)
 
 - Cloud computers have limits of their own: [cloud-computer.md](cloud-computer.md).
@@ -98,7 +109,12 @@ Stated plainly so nobody mistakes intent for capability.
   one who installed it is signed in again by themselves.
 - **Making the GitHub App with one button** was tried against a stand-in, not with GitHub itself.
 - Attached files that were not sent are not kept when a session ends; the text is.
-- Usage of ChatGPT, Cursor, Grok and Gemini is known only if the AI reports it.
+- Usage of an AI that is only connected (the ChatGPT app and others over MCP) is known only if it reports it.
+- Cursor does not say how much of the plan is used: a chat with it moves on when it refuses, not shortly before.
+- Cursor reaches nothing but its maker's hosts and the pages allowed in a chat. Which hosts it needs with a real
+  account comes from its maker's documentation (`*.cursor.sh`), not from trying.
+- Cursor was not yet tried with a real account. Cursor's terms may not allow it
+  ([provider-compliance.md](provider-compliance.md)).
 - GitHub Enterprise Server, GitLab and Bitbucket are not supported.
 
 ## Identity and security

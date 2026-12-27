@@ -13,7 +13,7 @@ import {
   SimulatedExecutor,
   allowRepository,
   runWorker,
-  setRepoAllowlistFileForTests,
+  setRepoAllowlistFile,
 } from '../packages/client/src/runtime';
 import type { ChatEntry } from '../packages/protocol/src';
 import {
@@ -44,7 +44,7 @@ beforeEach(async () => {
   });
 });
 afterEach(async () => {
-  setRepoAllowlistFileForTests(null);
+  setRepoAllowlistFile(null);
   await s.close();
   await gh.close();
   s.cleanup();
@@ -102,7 +102,7 @@ async function world(o: { private?: boolean } = {}) {
     } as Parameters<typeof me.register>[0]);
     const work = async (steps: Step[] = [], more: object = {}) => {
       const list = join(dir, `${name}.json`);
-      setRepoAllowlistFileForTests(list);
+      setRepoAllowlistFile(list);
       if (!existsSync(list))
         await allowRepository('shop', clone, { baseBranch: 'main', tests: {} });
       const ex = new SimulatedExecutor(steps);
@@ -190,6 +190,26 @@ describe('a chat’s branch', () => {
     await x.me.sendToChat(chat.id, { as: x.as, text: 'Now d', agentId: mac.id });
     await mac.work([write('d.txt', 'd\n')]);
     expect(x.files(b.name)).toEqual(['a.txt', 'b.txt', 'c.txt', 'd.txt']);
+  });
+
+  it('without a repository the files go along, also to the one that takes over at a sign-in', async () => {
+    const x = await world();
+    const mac = await x.computer('mac');
+    const cloud = await x.computer('cloud');
+    const { chat } = await x.me.startChat({ as: x.as, project: x.project, text: 'Write' });
+    const [first, next] = chat.status.agentId === mac.id ? [mac, cloud] : [cloud, mac];
+    await next.work([]); // it is there
+    await first.work([
+      { error: 'auth', message: 'not logged in', writeFiles: [{ path: 'a.md', content: 'half' }] },
+    ]);
+    const mid = await x.me.getChat(chat.id);
+    expect(mid.entries.at(-1)).toMatchObject({ type: 'switch', unavailable: true });
+    await next.work([{ ok: { reply: 'Done.' } }]);
+    const at = join(dir, next === mac ? 'mac-runs' : 'cloud-runs', `${chat.id}-${next.id}`);
+    expect(readFileSync(join(at, 'a.md'), 'utf8')).toBe('half');
+    // Nobody but the worker of that answer gets them.
+    const run = (await x.me.getChat(chat.id)).entries.at(-1)!.id;
+    await expect(first.own.runFolder(run)).rejects.toMatchObject({ status: 404 });
   });
 
   it('is what an AI on another computer reads to answer a teammate', async () => {
@@ -550,7 +570,7 @@ describe('a computer without a checkout (F23)', () => {
     const cloneRoot = join(dir, 'home');
     const list = join(dir, 'none.json');
     const work = async (...steps: Step[]) => {
-      setRepoAllowlistFileForTests(list);
+      setRepoAllowlistFile(list);
       const executor = new SimulatedExecutor(steps);
       await runWorker({
         ...{ client: c.own, agentId: c.id, workerId: 'cloud', executor, cloneRoot },
@@ -583,7 +603,7 @@ describe('a computer without a checkout (F23)', () => {
     const list = join(dir, 'none.json');
     const cloneRoot = join(dir, 'home');
     const work = async (executor: SimulatedExecutor, client = c.own) => {
-      setRepoAllowlistFileForTests(list);
+      setRepoAllowlistFile(list);
       await runWorker({
         ...{ client, agentId: c.id, workerId: 'cloud', cloneRoot, executor },
         ...{
@@ -648,7 +668,7 @@ describe('a computer without a checkout (F23)', () => {
     g(seed, '-c', 'core.hooksPath=/dev/null', 'push', '-q', w.repo.dir!, 'main');
 
     const { chat } = await w.start('Add b', c.id);
-    setRepoAllowlistFileForTests(join(dir, 'none.json'));
+    setRepoAllowlistFile(join(dir, 'none.json'));
     await runWorker({
       ...{ client: c.own, agentId: c.id, workerId: 'cloud', cloneRoot: join(dir, 'home') },
       ...{ executor: new SimulatedExecutor([write('b.txt', 'b\n')]), exitWhenIdle: true },
@@ -665,7 +685,7 @@ describe('a computer without a checkout (F23)', () => {
     const c = await w.computer('cloud');
     const { chat } = await w.start('Add b', c.id);
     gh.allow(w.repo, 'adam', 'read');
-    setRepoAllowlistFileForTests(join(dir, 'none.json'));
+    setRepoAllowlistFile(join(dir, 'none.json'));
     await runWorker({
       ...{ client: c.own, agentId: c.id, workerId: 'cloud', cloneRoot: join(dir, 'home') },
       ...{ executor: new SimulatedExecutor([write('b.txt', 'b\n')]), exitWhenIdle: true },

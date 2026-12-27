@@ -8,6 +8,7 @@ import {
   type Chat,
   type ChatEntry,
   type ChatListItem,
+  type ChatParts,
   type ChatThinking,
   DELETED_CHAT_DAYS,
   type DeletedChat,
@@ -24,10 +25,13 @@ import {
   notFound,
   projectScope,
 } from '@ycs/storage';
-import { ownChat, stopChat, wholeChat } from './chats';
+import { forgetNext, latestRun, ownChat, stopChat, wholeChat } from './chats';
+import { forgetFollowed } from './followed';
 import { isFounder, keepForFounder } from './files';
 import { dropLive } from './live';
 import { endQuestionsOf, forgetQuestionsOf } from './questions';
+import { listedParts } from './parts';
+import { withoutChat } from './teammate-lines';
 
 /** The founder's copy. Each entry once, however many versions it is in. */
 interface Copy {
@@ -38,15 +42,20 @@ interface Copy {
   entries: Record<string, ChatEntry>;
   versions: Record<string, string[]>;
   thinking: Record<string, ChatThinking>;
+  /** (1.19.0) Outputs only with their end. */
+  parts?: ChatParts['runs'];
 }
 
 export function deleteChat(ctx: Ctx, id: string, as: ActorRef): { ok: true } {
   return ctx.db.tx(() => {
     assertActor(ctx, as);
     const c = ownChat(ctx, id, as);
-    stopChat(ctx, id, { as });
+    forgetNext(ctx, id);
+    // In its own app it goes on, without us.
+    if (!latestRun(ctx, c)?.followed) stopChat(ctx, id, { as });
     endQuestionsOf(ctx, id);
-    const { chat, runs, versions, newest, leads } = wholeChat(ctx, c);
+    const { chat: shown, runs, versions, newest, leads } = wholeChat(ctx, c);
+    const { unread: _unread, ...chat } = shown; // nobody else's business
     const key = (e: ChatEntry) => `${e.type}:${e.id}`;
     const deletedAt = iso(ctx);
     const copy: Copy = {
@@ -56,6 +65,7 @@ export function deleteChat(ctx: Ctx, id: string, as: ActorRef): { ok: true } {
       leads,
       entries: Object.fromEntries(versions.flatMap((v) => v.entries.map((e) => [key(e), e]))),
       versions: Object.fromEntries(versions.map((v) => [v.last, v.entries.map(key)])),
+      parts: listedParts(ctx, runs).runs,
       thinking: Object.fromEntries(
         ctx.db
           .all<{ run_id: string; text: string; steps: string | null }>(
@@ -77,6 +87,7 @@ export function deleteChat(ctx: Ctx, id: string, as: ActorRef): { ok: true } {
     );
     keepForFounder(ctx, c.id);
     for (const task of forgetQuestionsOf(ctx, c.id)) eraseTask(ctx, c.projectId, task);
+    forgetFollowed(ctx, c.id, runs);
     eraseWork(ctx, c, runs);
     ctx.emit('task.updated', c.projectId, c.taskId);
     return { ok: true };
@@ -88,6 +99,9 @@ function eraseWork(ctx: Ctx, c: Chat, runs: Run[]): void {
   const { db } = ctx;
   for (const r of runs) {
     dropLive(ctx, r.id);
+    // What its person answered, too.
+    for (const table of ['run_reports', 'run_orders'])
+      db.run(`DELETE FROM ${table} WHERE run_id = ?`, r.id);
     // What it told teammates' AIs stays in their chats, without this chat's name.
     db.run(
       `UPDATE messages SET doc = json_remove(doc, '$.subject')
@@ -97,6 +111,7 @@ function eraseWork(ctx: Ctx, c: Chat, runs: Run[]): void {
     );
   }
   for (const table of [
+    'chat_parts',
     'chat_thinking',
     'chat_texts',
     'chat_messages',
@@ -173,23 +188,13 @@ function forgetIn(ctx: Ctx, chatId: string): void {
     mentions,
   )) {
     const run = JSON.parse(r.doc) as Run;
-    run.instructions = without(run.instructions, chatId);
-    if (run.followUp) run.followUp.text = without(run.followUp.text, chatId);
-    db.run('UPDATE runs SET doc = ? WHERE id = ?', JSON.stringify(run), r.id);
+    run.instructions = withoutChat(run.instructions, chatId);
+    if (run.followUp) run.followUp.text = withoutChat(run.followUp.text, chatId);
+    if (run.own) delete run.own.beside;
+    // Whom it told or asked something, too.
+    const left = JSON.stringify(run).replaceAll(chatId, 'cht_deleted');
+    db.run('UPDATE runs SET doc = ? WHERE id = ?', left, r.id);
   }
-}
-
-/** Without the lines about this chat, up to the next teammate or the end of that part. */
-function without(text: string, chatId: string): string {
-  let about = false;
-  return text
-    .split('\n')
-    .filter((l) => {
-      if (/^- .*, chat cht_\w+\)$/.test(l)) about = l.includes(chatId);
-      else if (l.startsWith('If your work changes something')) about = false;
-      return !about;
-    })
-    .join('\n');
 }
 
 // --- the founder's copy
@@ -240,6 +245,10 @@ export function getDeletedThinking(ctx: Ctx, id: string, runId: string): ChatThi
   if (!t) throw notFound('thinking', runId);
   return t;
 }
+
+export const getDeletedParts = (ctx: Ctx, id: string): ChatParts => ({
+  runs: copyOf(ctx, id).parts ?? {},
+});
 
 /** The journal of the database still has what was erased until it is written over. */
 const settle = (ctx: Ctx) => ctx.db.raw.exec('PRAGMA wal_checkpoint(TRUNCATE)');

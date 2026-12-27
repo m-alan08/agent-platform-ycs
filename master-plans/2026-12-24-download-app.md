@@ -1,5 +1,5 @@
-> **DRAFT: not confirmed. Do not implement.** Saved for later (2026-12-24): first the other providers, and a test
-> of teams and of swapping between AIs.
+> **Replaced** by [2026-12-25-app-without-terminal.md](2026-12-25-app-without-terminal.md) (the app) and
+> [2026-12-25-mirror-every-ai.md](2026-12-25-mirror-every-ai.md) (the mirror). Do not implement.
 
 # Master Plan: a Mac app that mirrors Claude Code and Codex
 

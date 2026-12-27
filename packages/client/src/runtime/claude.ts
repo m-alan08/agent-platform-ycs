@@ -20,6 +20,8 @@ import {
   shortPath,
 } from './executor';
 import { AnswerSoFar } from './live';
+import { ClaudeChats } from './follow/claude';
+import { OwnClaude } from './own/claude';
 import { canLockIn, claudeLock, codeEnv } from './sandbox';
 import { readClaudeModels, withDefault } from './models';
 import { LineProgram, type Warm, WarmPrograms } from './warm';
@@ -85,9 +87,15 @@ export class ClaudeHeadlessExecutor implements Executor {
   /** This installed version does not know the options for thinking, effort and live text. */
   private plain = false;
   private waiting = new WarmPrograms();
-  constructor(private opts: ClaudeExecutorOptions = {}) {}
+  readonly own: OwnClaude;
+  chats = () => new ClaudeChats(() => this.opts.bin ?? 'claude');
+  constructor(private opts: ClaudeExecutorOptions = {}) {
+    this.own = new OwnClaude(() => opts.bin ?? 'claude');
+  }
 
   locksCode = () => canLockIn();
+  /** Its restricted mode reads only the folders it is given. */
+  closes = () => Promise.resolve(true);
 
   models = async (signal: AbortSignal) => {
     const models = await readClaudeModels(this.opts.bin ?? 'claude', { signal });
@@ -163,7 +171,9 @@ export class ClaudeHeadlessExecutor implements Executor {
     ];
   }
 
-  close = () => this.waiting.close();
+  close = async () => {
+    await Promise.all([this.waiting.close(), this.own.close()]);
+  };
 
   /** A chat: its waiting program gets only the new message, a new one the whole chat. */
   private async converse(
@@ -199,7 +209,8 @@ export class ClaudeHeadlessExecutor implements Executor {
       },
     );
     if ('value' in r && r.value.ok) {
-      void this.waiting.keep(warm.chatId, key, input.run.id, program);
+      // Nothing that it started may still run when its files are read.
+      await this.waiting.keep(warm.chatId, key, input.run.id, program);
       return { code: 0, stdout: '', stderr: '' };
     }
     await program.stop();

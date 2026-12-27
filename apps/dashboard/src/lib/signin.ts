@@ -1,6 +1,9 @@
 import { useRouter } from 'next/navigation';
+import { forgetLast } from './last';
+import { forgetRecents } from './recents';
 import { useEffect, useRef, useState } from 'react';
 import { api, loadConnection, preferCookie, rememberServer } from './api';
+import { theApp } from './desktop';
 import { useIdentity } from './identity';
 
 /**
@@ -8,8 +11,17 @@ import { useIdentity } from './identity';
  * read. The browser comes back to a new chat, or to the page it left.
  */
 const BACK = 'ycs.back';
+/** On the window, in the app: the person signs in in their browser now. Carries how to do it again. */
+export const SIGNING_IN = 'agentycs:signing-in';
 
 export function startSignIn(url: string, back?: string) {
+  const app = theApp();
+  if (app) {
+    const go = () => void app.signIn(url, back);
+    go();
+    window.dispatchEvent(new CustomEvent(SIGNING_IN, { detail: go }));
+    return;
+  }
   if (back) sessionStorage.setItem(BACK, back);
   else sessionStorage.removeItem(BACK);
   const to = new URL(url);
@@ -20,8 +32,11 @@ export function startSignIn(url: string, back?: string) {
 }
 
 export async function signOut() {
+  await theApp()?.signOut();
   await api.signOut();
   sessionStorage.clear(); // what was being written is theirs
+  forgetRecents();
+  forgetLast();
   window.location.assign('/');
 }
 

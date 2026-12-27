@@ -1,5 +1,6 @@
 'use client';
 
+import { Skeleton } from '@/components/skeleton';
 import type { ActivityEvent, Message, ReviewDetail, ReviewResult } from '@ycs/protocol';
 import Link from 'next/link';
 import { use, useState } from 'react';
@@ -21,6 +22,7 @@ import {
   Tabs,
 } from '@/components/ui';
 import { api } from '@/lib/api';
+import { APP_NAME } from '@/lib/apps';
 import { humanize, relTime } from '@/lib/format';
 import { useResource } from '@/lib/live';
 
@@ -81,10 +83,13 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
         }
       />
       <ErrorNote error={agent.error} />
+      {!a && !agent.error && (
+        <Skeleton shape="detail" className="mx-auto max-w-3xl p-6 max-sm:px-4" />
+      )}
       {a && (
         <div className="mx-auto max-w-3xl space-y-6 p-6 max-sm:px-4">
           <div className="flex items-center gap-3">
-            <ProviderMark provider={a.agent.provider} size="md" />
+            <ProviderMark provider={a.agent.provider} app={a.agent.app} size="md" />
             <div className="min-w-0 flex-1 text-[13px]">
               <div className="flex items-center gap-1.5">
                 {a.developer.displayName} <OriginBadge origin={a.agent.origin} />
@@ -92,7 +97,8 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
               <div className="truncate text-xs text-muted">
                 {a.restricted
                   ? 'Only its owner, their manager and founders see its work.'
-                  : (s?.statusNote ?? providerLabel[a.agent.provider])}
+                  : (s?.statusNote ??
+                    (a.agent.app ? APP_NAME[a.agent.app] : providerLabel[a.agent.provider]))}
               </div>
             </div>
             <ConnectionBadge state={a.connection} />
@@ -142,8 +148,8 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
                 { id: 'timeline', label: 'Activity' },
                 { id: 'messages', label: 'Messages' },
                 { id: 'tasks', label: 'Tasks' },
-                ...extra,
               ]}
+              more={extra}
             />
             {tab === 'timeline' &&
               (timeline.length ? (

@@ -16,6 +16,7 @@ import {
   docs,
   doc,
   forbidden,
+  forgetAlways,
   grantProject,
   invalid,
   iso,
@@ -203,6 +204,7 @@ export function setProjectAccess(ctx: Ctx, project: string, input: unknown) {
         p.id,
         dev.id,
       );
+      forgetAlways(ctx.db, principal.workspaceId, dev.id);
     } else {
       grantProject(ctx.db, p.id, dev.id, principal.developerId, iso(ctx));
     }

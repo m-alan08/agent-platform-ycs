@@ -49,7 +49,7 @@ export function Filters({
           <option value="">All AIs</option>
           <option value="claude-code">Claude Code</option>
           <option value="codex">Codex</option>
-          <option value="other">Other</option>
+          <option value="other">Other AIs</option>
         </Select>
         <Select
           aria-label="Person"

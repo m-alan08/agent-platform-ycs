@@ -4,7 +4,7 @@
  * and need not start.
  */
 import { type ChildProcess, execFile, spawn } from 'node:child_process';
-import { providerEnv } from './executor';
+import { ownEnv, providerEnv } from './executor';
 import { superviseTree } from './process-tree';
 
 type Message = Record<string, unknown>;
@@ -19,19 +19,26 @@ export class LineProgram {
   gone = false;
   private child: ChildProcess;
   private tree: { stop: () => void };
-  private closed: Promise<void>;
+  /** Settled once it is gone. */
+  readonly closed: Promise<void>;
   private onLine: ((m: Message) => void) | undefined;
   private onGone: (() => void) | undefined;
 
   constructor(
     bin: string,
     args: string[],
-    o: { cwd?: string; env?: Record<string, string> } = {},
+    private o: {
+      cwd?: string;
+      /** Undefined: it does not get that one. */
+      env?: Record<string, string | undefined>;
+      noCommands?: boolean;
+      own?: boolean;
+    } = {},
     graceMs = 1000,
   ) {
     const child = spawn(bin, args, {
       ...(o.cwd ? { cwd: o.cwd } : {}),
-      env: { ...providerEnv(), ...o.env },
+      env: { ...(o.own ? ownEnv() : providerEnv()), ...o.env },
       stdio: ['pipe', 'pipe', 'pipe'],
       detached: true,
     });
@@ -53,10 +60,26 @@ export class LineProgram {
       child.once('close', end);
     });
     child.stdin.on('error', () => {}); // it is gone, which is noticed anyway
-    let pending = '';
+    let pieces: string[] = [];
+    let size = 0;
+    const tooLong = () => {
+      if (this.gone || !size) return;
+      pieces = [];
+      size = 0;
+      this.stderr += '\nit wrote a line without an end';
+      void this.stop();
+    };
     const read = (s: string) => {
-      const lines = (pending + s).split('\n');
-      pending = lines.pop()!;
+      // Joined only once it is whole: a long line comes in many pieces.
+      if (!s.includes('\n')) {
+        size += s.length;
+        if (size > LONGEST_LINE) return tooLong();
+        pieces.push(s);
+        return;
+      }
+      const lines = (pieces.join('') + s).split('\n');
+      pieces = [lines.pop()!];
+      size = pieces[0]!.length;
       for (const line of lines) {
         let m: unknown;
         try {
@@ -110,6 +133,8 @@ export class LineProgram {
 
   /** Whether something that the AI started still runs. Not known counts as yes. */
   busy(): Promise<boolean> {
+    // Then all that runs is a part of it, whatever that is called.
+    if (this.o.noCommands) return Promise.resolve(false);
     return new Promise((resolve) => {
       execFile('ps', ['-A', '-o', 'pid=,ppid=,comm='], { timeout: 5000 }, (e, out) => {
         if (e) return resolve(true);
@@ -130,7 +155,7 @@ export class LineProgram {
   }
 }
 /** Parts of the providers' own apps: the program itself, its lock, and what keeps a Mac awake. */
-const OWN = /(^|\/)(codex[\w.-]*|claude|caffeinate|socat|ps|\(ps\))$/;
+const OWN = /(^|\/)(codex[\w.-]*|claude|caffeinate|socat|bwrap|antigravity|agy|grok|ps|\(ps\))$/;
 
 /** What makes a chat's program fit for its next message. */
 export interface Warm {
@@ -143,6 +168,8 @@ export interface Warm {
   context: string;
 }
 
+/** A picture in a message has a few MB. More than this in one line is not an answer. */
+const LONGEST_LINE = 64 * 1024 * 1024;
 const STAYS_MS = 10 * 60_000;
 const AT_MOST = 2;
 
@@ -177,25 +204,37 @@ export class WarmPrograms<P extends Pick<LineProgram, 'stop' | 'busy' | 'gone'> 
     return null;
   }
 
-  /** After its answer `runId`. Code that still runs must not go on unseen, so then it ends. */
-  keep(chatId: string, key: string, runId: string, program: P): Promise<void> {
-    const coming = this.putAside(chatId, key, runId, program).finally(() => {
+  /**
+   * After its answer `runId`. Code that still runs must not go on unseen, so then it ends. `anyway`:
+   * with its person's own setup, where servers of theirs always run.
+   */
+  keep(chatId: string, key: string, runId: string, program: P, anyway = false): Promise<void> {
+    const coming = this.putAside(chatId, key, runId, program, anyway).finally(() => {
       if (this.coming.get(chatId) === coming) this.coming.delete(chatId);
     });
     this.coming.set(chatId, coming);
     return coming;
   }
 
-  private async putAside(chatId: string, key: string, runId: string, program: P): Promise<void> {
-    if (this.closed || program.gone || (await program.busy()) || this.closed) {
+  private async putAside(
+    chatId: string,
+    key: string,
+    runId: string,
+    program: P,
+    anyway: boolean,
+  ): Promise<void> {
+    if (this.closed || program.gone || (!anyway && (await program.busy())) || this.closed) {
       await program.stop();
       return;
     }
+    // The next message came before this one was put away, and got a program of its own.
+    void this.end(chatId);
     const timer = setTimeout(() => void this.end(chatId), this.staysMs);
     timer.unref();
     this.kept.set(chatId, { program, key, after: runId, timer });
     // In the order they were kept, so the first is the one that waits longest.
-    if (this.kept.size > this.atMost) await this.end([...this.kept.keys()][0]!);
+    // Nothing of this chat waits until that one is gone.
+    if (this.kept.size > this.atMost) void this.end([...this.kept.keys()][0]!);
   }
 
   private async end(chatId: string): Promise<void> {

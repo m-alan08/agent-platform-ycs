@@ -155,6 +155,7 @@ export function registerAgent(ctx: Ctx, input: unknown): RegisterAgentResponse {
       agent = {
         ...agent,
         provider: req.agent.provider,
+        ...(req.agent.app ? { app: req.agent.app } : {}),
         displayName: req.agent.displayName,
         capabilities: req.agent.capabilities,
         ...(req.agent.machine ? { machine: req.agent.machine } : {}),
@@ -171,6 +172,7 @@ export function registerAgent(ctx: Ctx, input: unknown): RegisterAgentResponse {
         id: newId('agent'),
         agentKey: req.agent.agentKey,
         provider: req.agent.provider,
+        ...(req.agent.app ? { app: req.agent.app } : {}),
         developerId: developer.id,
         displayName: req.agent.displayName,
         origin: req.agent.origin,

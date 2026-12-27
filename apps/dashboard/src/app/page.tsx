@@ -3,13 +3,17 @@
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { Choice, Composer } from '@/components/composer';
+import { Modes } from '@/components/mode-choice';
 import { ModelMenu } from '@/components/model-menu';
+import { OnItsWay } from '@/components/on-its-way';
 import { Centered } from '@/components/sign-in';
+import { Skeleton } from '@/components/skeleton';
 import { Button, ErrorNote } from '@/components/ui';
 import { api } from '@/lib/api';
 import { type Pick, readers, validPick } from '@/lib/chats';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
+import { type Sending, arrived, sendOnce } from '@/lib/optimistic';
 
 const PLACE = 'ycs.chat.place';
 const PICK = 'ycs.chat.pick';
@@ -30,8 +34,14 @@ export default function NewChatPage() {
   const options = useResource(me && `chat-options:${me.id}`, () =>
     api.chatOptions(`human:${me!.id}`),
   );
+  const health = useResource('health', () => api.health());
   const [stored, setStored] = useState<string | null>(null);
   const [pick, setPick] = useState<Pick>(null);
+  /** Undefined: the one that the AI starts in. */
+  const [mode, setMode] = useState<string>();
+  const [sending, setSending] = useState<Sending | null>(null);
+  // The chats from before, to recognise a new one when its reply got lost.
+  const chats = useResource('chats', () => api.listChats());
   useEffect(() => {
     setStored(localStorage.getItem(PLACE));
     setPick(storedPick());
@@ -51,6 +61,8 @@ export default function NewChatPage() {
     (a) => a.answers && !!place && a.projectIds.includes(place.projectId),
   );
   const chosen = validPick(pick, ais);
+  const modes = ais.find((a) => a.id === chosen?.agentId)?.own;
+  const ownMode = modes?.modes.find((m) => m.id === mode)?.id;
 
   const use = (key: string) => {
     localStorage.setItem(PLACE, key);
@@ -68,6 +80,17 @@ export default function NewChatPage() {
         </Centered>
       </div>
     );
+  if (health.data?.app && options.data && !options.data.ais.some((a) => a.answers))
+    return (
+      <div className="grid min-h-full place-items-center px-4">
+        <Centered title="Connect your AI">
+          <p className="text-[13px] text-muted">One is enough.</p>
+          <Button variant="primary" onClick={() => router.push('/connect')}>
+            Continue
+          </Button>
+        </Centered>
+      </div>
+    );
   return (
     <div className="flex min-h-full flex-col justify-center px-4 pt-10 pb-[18dvh]">
       <ErrorNote error={options.error} />
@@ -75,25 +98,53 @@ export default function NewChatPage() {
         What are we building?
       </h1>
       <div className="mx-auto w-full max-w-[680px]">
+        {sending && (
+          <div className="mb-4 text-[15px] leading-[1.65]">
+            <OnItsWay message={sending} />
+          </div>
+        )}
         <Composer
           me={me?.id}
           label="Describe a task"
           rows={2}
           disabled={!me || !place || !ais.length}
-          onSend={async (text, fileIds) => {
-            const { chat } = await api.startChat({
-              as: { kind: 'human', id: me!.id },
-              project: place!.projectId,
-              ...(place!.repository ? { repository: place!.repository } : {}),
-              ...chosen,
-              text,
-              fileIds,
-            });
-            use(place!.key); // the next new chat starts there
-            router.push(`/chats/${chat.id}`);
+          onSend={async (text, fileIds, files) => {
+            const sent = { text, files, seen: new Set<string>() };
+            const before = chats.data && new Set(chats.data.map((c) => c.id));
+            setSending(sent);
+            try {
+              const id = await sendOnce(
+                async () => {
+                  const { chat } = await api.startChat({
+                    as: { kind: 'human', id: me!.id },
+                    project: place!.projectId,
+                    ...(place!.repository ? { repository: place!.repository } : {}),
+                    ...chosen,
+                    ...(ownMode ? { mode: ownMode } : {}),
+                    text,
+                    fileIds,
+                  });
+                  return chat.id;
+                },
+                async () => {
+                  if (!before) return null;
+                  for (const c of await api.listChats())
+                    if (c.ownerId === me!.id && !before.has(c.id))
+                      if (arrived((await api.getChat(c.id)).entries, sent)) return c.id;
+                  return null;
+                },
+              );
+              use(place!.key); // the next new chat starts there
+              router.push(`/chats/${id}`);
+            } catch (e) {
+              setSending(null);
+              throw e;
+            }
           }}
+          commandsOf={(ais.find((a) => a.id === chosen?.agentId) ?? ais.find((a) => a.own))?.id}
           note={place && readers(place.projectName, auth === 'required')}
         >
+          {!options.data && !options.error && <Skeleton shape="lines" rows={1} className="w-28" />}
           {options.data && (
             <>
               {place && (
@@ -111,8 +162,16 @@ export default function NewChatPage() {
                 onChange={(p) => {
                   localStorage.setItem(PICK, JSON.stringify(p));
                   setPick(p);
+                  setMode(undefined);
                 }}
               />
+              {!!modes?.modes.length && (
+                <Modes
+                  modes={modes.modes}
+                  value={ownMode ?? modes.mode ?? modes.modes[0]!.id}
+                  onChange={setMode}
+                />
+              )}
             </>
           )}
         </Composer>
