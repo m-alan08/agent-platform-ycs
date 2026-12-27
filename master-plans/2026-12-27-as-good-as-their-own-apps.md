@@ -1,5 +1,3 @@
-> **DRAFT: not confirmed. Do not implement.**
-
 # Master Plan: As good as their own apps, with voice
 
 ## Unverified
