@@ -552,7 +552,10 @@ try {
   check((await field.inputValue()) === 'Look at @README.md ', 'F9: "@" puts a file in');
   await field.fill('me@read');
   await page.waitForTimeout(400);
-  check(!(await page.getByRole('option').count()), 'E28: an address is no file');
+  check(
+    !(await page.getByRole('listbox', { name: 'Files' }).count()),
+    'E28: an address is no file',
+  );
   await field.fill('');
   await field.press('ArrowUp');
   check(!!(await field.inputValue()), 'F10: the arrow up brings the last message back');
