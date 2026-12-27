@@ -24,7 +24,8 @@ import {
   TaskId,
   Timestamp,
 } from './common';
-import { ReviewFinding, ReviewVerdict } from './entities';
+import { ReviewFinding, ReviewVerdict, Task } from './entities';
+import { FolderHead, RunFiles } from './files';
 import { Followed } from './followed';
 import { OwnTurn } from './mirror';
 import { AnswerTrace, EffortLevel, MAX_ANSWER, ModelId } from './models';
@@ -403,6 +404,11 @@ export const CompleteRunRequest = z.object({
   modelLimit: z.boolean().optional(),
   /** (1.19.0) Only for a followed answer: when it ended there. */
   endedAt: Timestamp.optional(),
+  /**
+   * (1.21.0) An answer in a chat, to a server that sent a `brief` with it: the server takes the
+   * messages about the task as read, moves the task on and records the evidence, all with the answer.
+   */
+  settle: z.literal(true).optional(),
 });
 export type CompleteRunRequest = z.input<typeof CompleteRunRequest>;
 
@@ -541,6 +547,17 @@ export const PushTokenRequest = z.object({
   leaseToken: z.string().min(1).optional(),
 });
 export type PushTokenRequest = z.input<typeof PushTokenRequest>;
+/**
+ * (1.21.0) `POST /agents/:agentId/clone-token`: to keep the copy of a repository up to date that this
+ * agent worked in lately, so that the next answer there need not wait for GitHub. Read only, and its
+ * person's rights are asked anew each time.
+ */
+export const CloneTokenRequest = z.object({
+  as: z.object({ kind: z.literal('agent'), id: AgentId }),
+  projectId: ProjectId,
+  repository: z.string().min(1).max(120),
+});
+export type CloneTokenRequest = z.input<typeof CloneTokenRequest>;
 export const PushToken = z.object({
   url: z.string(),
   token: z.string(),
@@ -564,10 +581,27 @@ export const ReportPushRequest = z.object({
 });
 export type ReportPushRequest = z.input<typeof ReportPushRequest>;
 
+/** (1.21.0) What a worker needs to begin an answer, so that it does not have to ask for each. */
+export const RunBrief = z.object({
+  task: Task,
+  /** As `GET /runs/:runId/files` gives it. */
+  files: RunFiles,
+  /**
+   * A chat without a repository: what its folder has, and the runs that left it like this. A worker
+   * with the folder of one of them has it already.
+   */
+  folder: FolderHead.omit({ current: true })
+    .extend({ from: z.array(RunId) })
+    .optional(),
+});
+export type RunBrief = z.infer<typeof RunBrief>;
+
 export const ClaimRunResponse = z.object({
   run: Run.nullable(),
   /** (1.16.0) Only for a worker that `can` do 'push'. */
   push: PushJob.optional(),
+  /** (1.21.0) Only for a worker that `can` do 'brief', with a run that answers in a chat. */
+  brief: RunBrief.optional(),
 });
 export type ClaimRunResponse = z.infer<typeof ClaimRunResponse>;
 export const RunHeartbeatResponse = z.object({

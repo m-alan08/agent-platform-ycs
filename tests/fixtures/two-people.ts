@@ -143,6 +143,17 @@ export async function until<T>(look: () => Promise<T | undefined | false> | T | 
   throw new Error('it did not happen');
 }
 
+/** A server that is far away: half of the time goes by on the way there. */
+export const far =
+  (ms: number): typeof fetch =>
+  async (...args) => {
+    const way = () => new Promise((r) => setTimeout(r, ms / 2));
+    await way();
+    const res = await fetch(...args);
+    await way();
+    return res;
+  };
+
 /** Adam and Maya, each with an AI on their own worker. */
 export async function team({
   own = false,
@@ -150,6 +161,8 @@ export async function team({
   signIn = false,
   lookMs = 60_000,
   now: clock = undefined as (() => Date) | undefined,
+  /** How long a request of a worker takes on the way there and back. */
+  farMs = 0,
 } = {}) {
   const s = await startServer(
     undefined,
@@ -200,6 +213,7 @@ export async function team({
     g(repo, 'commit', '-q', '-m', 'initial');
     await allowRepository(name, repo, { baseBranch: 'main', tests: {} });
   }
+  const logged: string[] = [];
   const register = (key: string, handle: string, capabilities = ['managed_runs']) =>
     clients.get(handle)!.register({
       agent: {
@@ -214,14 +228,23 @@ export async function team({
     const client = clients.get(handle)!;
     const { agent, credential } = await register(`${handle}-ai`, handle);
     const token = credential?.token;
-    const worker = new YcsClient({ baseUrl: s.url, ...(token ? { token } : {}) });
+    const worker = new YcsClient({
+      ...{ baseUrl: s.url, ...(token ? { token } : {}) },
+      ...(farMs ? { fetch: far(farMs) } : {}),
+    });
     const as = { kind: 'human' as const, id: agent.developerId };
     const stop = new AbortController();
     const work = runWorker({
       ...{ client: worker, agentId: agent.id, workerId: handle, executor: ai as never },
       workRoot: join(dir, `${handle}-runs`),
       worktreeRoot: join(dir, `${handle}-trees`),
-      ...{ leaseSeconds: 10, pollMs: 30, signal: stop.signal, lookMs },
+      ...{
+        leaseSeconds: 10,
+        pollMs: 30,
+        signal: stop.signal,
+        lookMs,
+        ...(farMs ? { log: (l: string) => void logged.push(l) } : {}),
+      },
       ...(own ? { own: { agreed: () => true, ask: () => Promise.resolve(false) } } : {}),
     });
     ends.push(async () => {
@@ -234,9 +257,16 @@ export async function team({
     return {
       ...{ agent, as, ai, client },
       look,
-      ask: async (text: string, repository = REPO) =>
-        (await client.startChat({ as, project: 'shop', repository, text, agentId: agent.id })).chat
-          .id,
+      ask: async (text: string, repository: string | null = REPO) =>
+        (
+          await client.startChat({
+            as,
+            project: 'shop',
+            ...(repository ? { repository } : {}),
+            text,
+            agentId: agent.id,
+          })
+        ).chat.id,
       say: (chat: string, text: string) => client.sendToChat(chat, { as, text }),
       /** The next answer that this AI begins. */
       begins: () => until(() => ai.turns[begun]).then((t) => (begun++, t)),
@@ -252,5 +282,5 @@ export async function team({
         !!(await client.listChats()).find((c) => c.id === chat)!.unread,
     };
   };
-  return { s, client, register, adam: await person('adam'), maya: await person('maya') };
+  return { logged, s, client, register, adam: await person('adam'), maya: await person('maya') };
 }

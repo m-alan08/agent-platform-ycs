@@ -208,6 +208,7 @@ import {
   tooLarge,
   uploadFile,
 } from './services/files';
+import { briefFor, settled } from './services/brief';
 import { folderForRun, keepFolder } from './services/folders';
 import { getGuide, updateGuide } from './services/guides';
 import { addMemory, forget, personMemory } from './services/person-memory';
@@ -1073,7 +1074,13 @@ export function createApp(opts: AppOptions) {
         }
     const { as, can } = ClaimRunRequest.parse(body);
     const push = can?.includes('push') ? nextPush(ctx, as.id) : null;
-    return push ? { ...claimed, push } : claimed;
+    if (push) claimed = { ...claimed, push };
+    if (claimed.run && can?.includes('brief'))
+      optionally('brief', () => {
+        const brief = briefFor(ctx, claimed.run!.id);
+        if (brief) claimed = { ...claimed, brief };
+      });
+    return claimed;
   };
   /** (1.16.0) The worker has a run the moment there is one, instead of asking again and again. */
   route('POST', '/runs/claim', async ({ body, raw, res }) => {
@@ -1178,7 +1185,7 @@ export function createApp(opts: AppOptions) {
   route('POST', '/runs/:runId/complete', ({ params, body }) => {
     runsAllowed();
     const { run, goesOn } = db.tx(() => {
-      const ended = completeRun(ctx, params.runId!, body);
+      const ended = completeRun(ctx, params.runId!, settled(ctx, params.runId!, body));
       const modelLimit = (body as { modelLimit?: unknown }).modelLimit === true;
       return { run: ended, goesOn: passOn(ended, modelLimit) };
     });

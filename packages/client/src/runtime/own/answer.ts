@@ -155,7 +155,13 @@ export function ownAnswer(o: OwnRunOptions) {
       }
   };
 
-  const go = async (): Promise<{ output: RunOutput; provider: string; session?: string }> => {
+  const go = async (): Promise<{
+    output: RunOutput;
+    provider: string;
+    session?: string;
+    /** When the server has all of it. */
+    said: Promise<void>;
+  }> => {
     const { url, key, got } = await o.tools.begin(run.chatId!, {
       beside: run.own!.beside ?? '',
       ...(run.workspace
@@ -198,10 +204,12 @@ export function ownAnswer(o: OwnRunOptions) {
         onModel: o.onModel,
         onSetup: o.onSetup,
       });
+      const said = book.end();
       const text = book.text();
       const reply = text.length > MAX_ANSWER ? `…${text.slice(1 - MAX_ANSWER)}` : text;
       return {
         ...res,
+        said,
         output: {
           acknowledged: true,
           outcome: 'completed',
@@ -219,11 +227,11 @@ export function ownAnswer(o: OwnRunOptions) {
           level: 'error',
           text: e.message.slice(0, 1000) || 'It stopped',
         });
+      await book.end();
       throw e;
     } finally {
       over.abort();
       await listening;
-      await book.end();
     }
   };
   return { go, text: () => book.text() };

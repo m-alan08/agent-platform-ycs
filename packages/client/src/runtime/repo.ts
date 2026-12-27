@@ -555,11 +555,11 @@ export async function captureAndCommit(
   // Validate the complete list of staged paths: `git commit` commits all of them, so the scope check
   // must see all of them. -z keeps unusual file names (quotes, newlines) intact. Only the report is
   // capped, after validation.
-  const allChanged = (
-    await git(['diff', '--cached', '--name-only', '--no-renames', '-z', wt.baseCommit], wt.dir)
-  )
-    .split('\0')
-    .filter(Boolean);
+  const [names, headNow] = await Promise.all([
+    git(['diff', '--cached', '--name-only', '--no-renames', '-z', wt.baseCommit], wt.dir),
+    git(['rev-parse', 'HEAD'], wt.dir),
+  ]);
+  const allChanged = names.split('\0').filter(Boolean);
   const allViolations = allChanged.filter(
     (f) => !inScope(f, scope) || (!o.own && isAgentConfigPath(f)),
   );
@@ -571,7 +571,7 @@ export async function captureAndCommit(
   const changedFiles = allChanged.slice(0, REPORT_MAX_FILES);
   const scopeViolations = allViolations.slice(0, REPORT_MAX_FILES);
   let commit: string | undefined;
-  const head = (await git(['rev-parse', 'HEAD'], wt.dir)).trim();
+  const head = headNow.trim();
   if (allChanged.length && !allViolations.length && !protectedHits.length && !changeLimitExceeded) {
     const staged =
       (await git(['diff', '--cached', '--name-only', 'HEAD'], wt.dir)).trim().length > 0;
@@ -580,11 +580,11 @@ export async function captureAndCommit(
   } else if (head !== wt.baseCommit) commit = head;
   const target = commit ?? null;
   const diffArgs = target ? [wt.baseCommit, target] : ['--cached', wt.baseCommit];
-  const diffStat = redactedHead(
-    await git(['diff', '--no-ext-diff', '--no-textconv', '--stat', ...diffArgs], wt.dir),
-    8000,
-  );
-  const full = await git(['diff', '--no-ext-diff', '--no-textconv', ...diffArgs], wt.dir);
+  const [stat, full] = await Promise.all([
+    git(['diff', '--no-ext-diff', '--no-textconv', '--stat', ...diffArgs], wt.dir),
+    git(['diff', '--no-ext-diff', '--no-textconv', ...diffArgs], wt.dir),
+  ]);
+  const diffStat = redactedHead(stat, 8000);
   return {
     ...(wt.branch ? { branch: wt.branch } : {}),
     baseCommit: wt.baseCommit,

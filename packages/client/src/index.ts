@@ -47,6 +47,7 @@ import type {
   PushChatRequest,
   PushToken,
   PushTokenRequest,
+  CloneTokenRequest,
   ReportPushRequest,
   CompleteRunRequest,
   CreateRunRequest,
@@ -664,6 +665,9 @@ export class YcsClient {
   /** (1.16.0) For a worker: the chat's branch on GitHub. */
   pushToken = (runId: string, body: PushTokenRequest) =>
     this.request<PushToken>('POST', `/runs/${enc(runId)}/push-token`, body);
+  /** (1.21.0) For a worker: to read a repository that its agent worked in lately. */
+  cloneToken = (agentId: string, body: CloneTokenRequest) =>
+    this.request<PushToken>('POST', `/agents/${enc(agentId)}/clone-token`, body);
   reportPush = (runId: string, body: ReportPushRequest) =>
     this.request<{ ok: true }>('POST', `/runs/${enc(runId)}/pushed`, body);
   /** (1.16.0) Push the chat's changes again, or for the first time to where everyone sees them. */

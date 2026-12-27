@@ -118,13 +118,13 @@ export function watchWork(o: {
   let unwanted = false;
   let timer: NodeJS.Timeout | undefined;
   let now: Promise<void> | undefined;
-  const once = async () => {
-    const files = await o.look();
+  const tell = async (files: WorkFile[]) => {
     const text = JSON.stringify(files);
     if (text === said) return;
     if (await o.say(files)) said = text;
     else over = unwanted = true;
   };
+  const once = async () => tell(await o.look());
   const again = (ms: number) => {
     if (over) return;
     timer = setTimeout(() => {
@@ -138,12 +138,19 @@ export function watchWork(o: {
   };
   again(o.everyMs);
   return {
-    /** The AI has ended: what changed since the last look, and then no more. */
-    end: async () => {
+    /**
+     * The AI has ended: what changed since the last look, and then no more. Resolves when it has looked,
+     * and gives back when the server knows.
+     */
+    end: async (): Promise<{ told: Promise<void> }> => {
       over = true;
       clearTimeout(timer);
-      await now;
-      if (!unwanted) await once().catch(() => {});
+      const files = await (unwanted ? undefined : o.look().catch(() => undefined));
+      const told = (async () => {
+        await now;
+        if (files && !unwanted) await tell(files).catch(() => {});
+      })();
+      return { told };
     },
   };
 }
