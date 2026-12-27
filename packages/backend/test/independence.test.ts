@@ -1,5 +1,6 @@
 /** A review is independent only of somebody else's work, whatever the request says about it. */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { Run, TaskHistoryEntry } from '@ycs/protocol';
 import { sameActor } from '@ycs/protocol';
 import { getTaskRecord, verificationFor } from '../src/services/tasks';
 import { bootstrap, ref, startServer } from './helpers';
@@ -190,9 +191,8 @@ describe('reviewing somebody else’s work still counts', () => {
     });
   });
 
-  it('by a reviewer who recorded the same commit again, or made an earlier one', async () => {
+  it('by a reviewer who recorded the same commit again', async () => {
     const t = await task(who.claude);
-    await commit(t, who.codex, B);
     await commit(t, who.claude, A);
     await commit(t, who.codex, A);
     const r = await review(t, { as: who.claude, reviewer: who.codex, sha: A });
@@ -208,5 +208,210 @@ describe('reviewing somebody else’s work still counts', () => {
     });
     await approve(r.data.id, who.codex);
     expect((await verification(t)).independentReview).toBe('approve');
+  });
+
+  it('by whoever got the task and has not begun with it', async () => {
+    const t = await task(who.claude);
+    await state(t, who.claude, 'in_progress');
+    await commit(t, who.claude, A);
+    await assign(t, who.codex);
+    const r = await review(t, {
+      as: who.human,
+      implementer: who.claude,
+      reviewer: who.codex,
+      sha: A,
+    });
+    expect(r.status).toBe(201);
+    await approve(r.data.id, who.codex);
+    expect((await verification(t)).independentReview).toBe('approve');
+    // What they begin afterwards does not take back what they said before, about the same commit.
+    await state(t, who.codex, 'in_progress');
+    expect((await verification(t)).independentReview).toBe('approve');
+    await state(t, who.codex, 'completed');
+    expect((await verification(t)).independentReview).toBe('approve');
+  });
+});
+
+const state = async (taskId: string, as: Who, to: string, note?: string) => {
+  const r = await s.call('PATCH', `/tasks/${taskId}`, {
+    ...{ as: ref(as), state: to, ...(note ? { note } : {}) },
+  });
+  expect(r.status).toBe(200);
+};
+const assign = async (taskId: string, to: Who) =>
+  expect(
+    (await s.call('POST', `/tasks/${taskId}/assign`, { as: ref(who.human), assignee: ref(to) }))
+      .status,
+  ).toBe(200);
+/** Unlike `assign`, also possible while a review is open. */
+const transfer = async (taskId: string, to: Who) => {
+  const body = { as: ref(who.human), to: ref(to), note: 'Go on.' };
+  expect((await s.call('POST', `/tasks/${taskId}/transfer`, body)).status).toBe(200);
+};
+const third = async (key = 'test:gemini') => {
+  const r = await s.call<{ agent: { id: string } }>('POST', '/agents/register', {
+    agent: { agentKey: key, provider: 'other', displayName: key, origin: 'test_client' },
+    ...{ developer: { handle: 'alan' }, session: { project: P, repository: P } },
+  });
+  return { kind: 'agent' as const, id: r.data.agent.id };
+};
+
+/** How Claude can have worked on the task without a commit of its own in the records. */
+const WORK: Array<[string, (t: string) => Promise<unknown>]> = [
+  ['began with it', (t) => state(t, who.claude, 'in_progress')],
+  [
+    'began with it, with a note that looks like a reviewer’s',
+    (t) =>
+      state(t, who.claude, 'in_progress', 'changes requested in rvr_01M9S5KXB6N8MTHJ4PKVXXTG8Z'),
+  ],
+  [
+    'declared what it changes',
+    async (t) => {
+      const body = { as: ref(who.claude), intent: 'Write it', paths: ['src/a.ts'] };
+      expect((await s.call('POST', `/tasks/${t}/claim`, body)).status).toBe(201);
+    },
+  ],
+  [
+    'was seen changing files for it',
+    async (t) => {
+      const r = await s.call<{ results: Array<{ status: string }> }>('POST', '/events', {
+        events: [
+          {
+            ...{ eventKey: `edit-${t}`, sessionId: who.claude.sessionId, taskId: t },
+            ...{ occurredAt: new Date().toISOString(), source: 'observed' },
+            data: { type: 'files_changed', files: ['src/a.ts'] },
+          },
+        ],
+      });
+      expect(r.data.results[0]!.status).toBe('created');
+    },
+  ],
+  ['made an earlier commit', (t) => commit(t, who.claude, B)],
+];
+
+describe('whoever worked on the task before it was given to somebody else', () => {
+  /** Claude works on it in this way, then the task goes to Codex, which makes the commit. */
+  const given = async (work: (t: string) => Promise<unknown>, how: 'assign' | 'transfer') => {
+    const t = await task(who.claude);
+    await work(t);
+    await (how === 'assign' ? assign : transfer)(t, who.codex);
+    await state(t, who.codex, 'in_progress');
+    await commit(t, who.codex, A);
+    return t;
+  };
+
+  it.each(WORK)('is not asked to review it: %s', async (_, work) => {
+    for (const how of ['assign', 'transfer'] as const) {
+      const t = await given(work, how);
+      for (const as of [who.codex, who.human]) {
+        const r = await review(t, { as, implementer: who.codex, reviewer: who.claude, sha: A });
+        expect([how, r.status, r.error?.message]).toEqual([
+          ...[how, 400],
+          expect.stringContaining('independent'),
+        ]);
+      }
+    }
+  });
+
+  it('nor anybody further back in its history', async () => {
+    const t = await given(WORK[0]![1], 'assign');
+    const gemini = await third();
+    await assign(t, gemini);
+    await state(t, gemini, 'in_progress');
+    await commit(t, gemini, B);
+    for (const reviewer of [who.claude, who.codex])
+      expect((await review(t, { as: gemini, reviewer, sha: B })).status).toBe(400);
+    expect(
+      (await review(t, { as: gemini, reviewer: await third('test:new'), sha: B })).status,
+    ).toBe(201);
+  });
+
+  it.each(WORK)(
+    'approves nothing when it was asked before it did: %s; an objection still counts',
+    async (_, work) => {
+      const t = await task(who.codex);
+      await state(t, who.codex, 'in_progress');
+      await commit(t, who.codex, A);
+      const r = await review(t, { as: who.codex, reviewer: who.claude, sha: A });
+      expect(r.status).toBe(201);
+      await transfer(t, who.claude);
+      await work(t);
+      await transfer(t, who.codex);
+      await commit(t, who.codex, A); // the reviewed commit is the current one again
+      await approve(r.data.id, who.claude);
+      expect((await verification(t)).independentReview).toBeNull();
+      const findings = [{ severity: 'major', summary: 'No.' }];
+      const body = { as: ref(who.claude), verdict: 'request_changes', summary: 'S.', findings };
+      expect((await s.call('POST', `/reviews/${r.data.id}/results`, body)).status).toBe(201);
+      expect((await verification(t)).independentReview).toBe('request_changes');
+      const signals = await s.call<unknown>('GET', `/overview?project=${P}`);
+      expect(JSON.stringify(signals.data)).not.toContain('outdated_review');
+    },
+  );
+
+  it('is found in records written before the assignee was kept with them', async () => {
+    const t = await given(WORK[0]![1], 'assign');
+    const { db } = s.app;
+    const rows = db.all<{ seq: number; doc: string }>('SELECT seq, doc FROM task_history');
+    for (const { seq, doc } of rows) {
+      const { assignee: _, ...entry } = JSON.parse(doc) as TaskHistoryEntry;
+      db.run('UPDATE task_history SET doc = ? WHERE seq = ?', JSON.stringify(entry), seq);
+    }
+    const r = await review(t, { as: who.codex, reviewer: who.claude, sha: A });
+    expect(r.status).toBe(400);
+  });
+
+  it('is told to whoever finishes the task: the approval is not an independent one', async () => {
+    const t = await task(who.codex);
+    await state(t, who.codex, 'in_progress');
+    await commit(t, who.codex, A);
+    const r = await review(t, { as: who.codex, reviewer: who.claude, sha: A });
+    await transfer(t, who.claude);
+    await state(t, who.claude, 'in_progress');
+    await state(t, who.claude, 'review_requested');
+    await approve(r.data.id, who.claude);
+    const { items } = (
+      await s.call<{ items: Array<{ id: string }> }>('GET', `/summary?project=${P}`)
+    ).data;
+    expect(items.map((i) => i.id)).not.toContain(`complete:${r.data.id}`);
+  });
+});
+
+describe('a managed run that was started and taken away', () => {
+  it.each(['task', 'implement'] as const)('makes its agent an implementer: %s', async (mode) => {
+    await s.close();
+    s.cleanup();
+    s = await startServer(undefined, undefined, { managedRuns: 'on' });
+    who = await bootstrap(s);
+    const t = await task(who.claude);
+    const asked = await s.call<Run>('POST', '/runs', {
+      ...{ as: ref(who.human), taskId: t, agent: ref(who.claude), mode },
+      ...(mode === 'implement'
+        ? { workspace: { repository: P, scope: ['src/'], test: 'unit' } }
+        : {}),
+    });
+    expect([asked.status, asked.error]).toEqual([201, undefined]);
+    // Asked for, but never begun: no work yet.
+    await assign(t, who.codex);
+    await commit(t, who.codex, A);
+    const ask = () => review(t, { as: who.codex, reviewer: who.claude, sha: A });
+    expect((await ask()).status).toBe(201);
+
+    await assign(t, who.claude);
+    const again = await s.call<Run>('POST', '/runs', {
+      ...{ as: ref(who.human), taskId: t, agent: ref(who.claude), mode },
+      ...(mode === 'implement'
+        ? { workspace: { repository: P, scope: ['src/'], test: 'unit' } }
+        : {}),
+    });
+    expect(again.status).toBe(201);
+    const claimed = await s.call<{ run: Run | null }>('POST', '/runs/claim', {
+      ...{ as: ref(who.claude), workerId: 'w', leaseSeconds: 600 },
+    });
+    expect(claimed.data.run?.id).toBe(again.data.id);
+    await assign(t, who.codex);
+    const refused = await ask();
+    expect(refused.status).toBe(400);
+    expect(refused.error!.message).toContain('independent');
   });
 });

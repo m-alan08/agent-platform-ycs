@@ -106,9 +106,14 @@ const recordOf = (ctx: Ctx, id: string): Question => {
   return q;
 };
 
+/** Its answer's newest run. Anybody in the project can ask for another run of the same task. */
 const runOf = (ctx: Ctx, q: Question) =>
   doc<Run>(
-    ctx.db.get('SELECT doc FROM runs WHERE task_id = ? ORDER BY rowid DESC LIMIT 1', q.taskId),
+    ctx.db.get(
+      `SELECT doc FROM runs WHERE task_id = ? AND json_extract(doc, '$.question.id') = ?
+       ORDER BY rowid DESC LIMIT 1`,
+      ...[q.taskId, q.id],
+    ),
   );
 
 // --- asking
@@ -387,11 +392,13 @@ function startAnswer(ctx: Ctx, q: Question, c: Chat, agentId: string): void {
       via: 'chat',
     },
     {
-      question: { id: q.id, chatId: c.id, text: q.text },
-      ...(c.repository
-        ? { workspace: { repository: c.repository, ...(branch ? { baseRef: branch } : {}) } }
-        : {}),
-      ...chooseModel(ctx, agentId, pick?.extraCostOk ? undefined : pick),
+      chat: {
+        question: { id: q.id, chatId: c.id, text: q.text },
+        ...(c.repository
+          ? { workspace: { repository: c.repository, ...(branch ? { baseRef: branch } : {}) } }
+          : {}),
+        ...chooseModel(ctx, agentId, pick?.extraCostOk ? undefined : pick),
+      },
     },
   );
 }

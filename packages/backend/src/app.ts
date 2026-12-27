@@ -26,12 +26,12 @@ import {
   cancelRun,
   claimRun,
   completeRun,
-  createRun,
   getRunRecord,
   getRun,
   heartbeatRun,
   reportLive,
   listRuns,
+  requestRun,
   requestRunForDelegation,
   requestRunForHandoff,
   requestRunForReview,
@@ -85,6 +85,7 @@ import {
   isKnownCredential,
   consumeInvite,
   createInvite,
+  currentPrincipal,
   doc,
   forbidden,
   founderNotice,
@@ -976,7 +977,7 @@ export function createApp(opts: AppOptions) {
       runsAllowed();
       if ((body as { mode?: unknown } | null)?.mode === 'plan')
         throw new AppError('forbidden', 'plan runs are created by objectives only', 403);
-      return createRun(ctx, body);
+      return requestRun(ctx, body);
     },
     201,
   );
@@ -1023,11 +1024,13 @@ export function createApp(opts: AppOptions) {
     runsAllowed();
     const ended: string[] = [];
     let claimed: ClaimRunResponse = claimRun(ctx, body, ended);
-    // (1.16.0) Nothing for it: perhaps a chat of the same person waits for another AI.
+    // (1.16.0) Nothing for it: perhaps a chat of the same person waits for another AI. Taken here:
+    // the steps below leave the request, and move only what its credential covers.
+    const p = currentPrincipal();
     if (!claimed.run)
       optionally('waiting chats', () => {
         const passOn = (id: string) =>
-          afterUsage({ handoffs: handOverWaiting(ctx, id) }).handoffs.length > 0;
+          afterUsage({ handoffs: handOverWaiting(ctx, id, p) }).handoffs.length > 0;
         if (db.tx(() => takeWaiting(ctx, ClaimRunRequest.parse(body).as.id, passOn)))
           claimed = claimRun(ctx, body, ended);
       });
@@ -1057,6 +1060,7 @@ export function createApp(opts: AppOptions) {
   };
   /** (1.16.0) The worker has a run the moment there is one, instead of asking again and again. */
   route('POST', '/runs/claim', async ({ body, raw, res }) => {
+    runsAllowed();
     const { as, waitSeconds = 0 } = ClaimRunRequest.parse(body);
     const until = Date.now() + waitSeconds * 1000;
     for (;;) {
@@ -1135,7 +1139,8 @@ export function createApp(opts: AppOptions) {
     optionally('autonomy', () => {
       afterImplementRun(ctx, getRunRecord(ctx, run.id));
       afterReviewRun(ctx, getRunRecord(ctx, run.id));
-      afterImplementCancelled(ctx, getRunRecord(ctx, run.id));
+      const finished = (body as { outcome?: unknown }).outcome === 'succeeded';
+      afterImplementCancelled(ctx, getRunRecord(ctx, run.id), finished);
     });
     // (1.9.0) The objective's next step: accept a plan, start ready tasks, report progress.
     optionally('objective', () => afterObjectiveRun(ctx, getRunRecord(ctx, run.id)));

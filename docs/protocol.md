@@ -145,6 +145,116 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### Unreleased (additive: `Objective.awaitingOwner`, `TaskHistoryEntry.assignee`, `TestOutcome.uncounted`)
+
+- **An objective waits for its owner** instead of ending with "no task can continue" while only they
+  can take a task further. The new optional field `Objective.awaitingOwner` lists these tasks: the
+  code changed after the review, the task cannot start on the work it depends on, the owner gave it to
+  another agent before it began, or only their approval is missing because the tests are not known to pass
+  on every reviewed commit. The owner is
+  told once about each, and again when a run of it ends without settling it. The deadline still
+  stops the objective, and names what it waited for.
+- **Automatic handoff and managed runs in a repository.** A task whose `implement` run is open stays with
+  its agent at a limit, and the run resumes when the limit resets; without a known reset time it is tried
+  again every hour (1.17.0), and its owner is told once. A loop that stopped for its owner stays too, and so does every task of an objective,
+  also after the objective ended (only those of a planning or running one used to stay). Work under an
+  autonomy policy never goes to that policy's reviewer, nor to a managed agent without a policy in the project; a managed receiver that
+  has one gets an `implement` run request, not a `task` run. These rules look at every agent the task was
+  handed to or from before. Chats are not affected: they save their changes and move on.
+- **An objective alone starts the runs of its tasks.** An agent covered by an autonomy or run policy could
+  request them too, also with a `delegation` message, and so start a task before the one it depends on was
+  reviewed, exceed `maxConcurrentRuns`, or use the whole policy scope instead of the task's. `POST /runs`
+  now answers 403 for such a task, and a delegation is only a message. The owner of the managed agent can
+  still start any run. An agent can still ask the policy's reviewer for another review of a task that ran,
+  while fewer than `maxConcurrentRuns` other tasks are in progress.
+- **The work of an objective or a chat is its person's**, and so is an answer to a teammate's question:
+  that of whoever allowed it. Anybody with access to the project could change, cancel, reassign or approve
+  its tasks. For such a task these now answer 403 to everybody but that person: changing its text, criteria, dependencies or priority, cancelling, assigning, transferring and
+  approving it. Its assignee still reports its state, but does not change what it says or hand it to somebody
+  else; the platform's own handoff at a usage limit does. A commit, a handoff or a review request for it takes
+  the person, one of their AIs or its assignee; `POST /events` rejects a `commit_created` or `files_changed`
+  event from anybody else. Anybody can still be asked for a review, but only the approval of that person or of
+  the policy's reviewer lets work go on. Approvals by others that are already recorded no longer count.
+- **An ordinary task has a person too:** whoever created it, or whose AI did. Anybody with access to the
+  project could change, cancel, reassign, hand over or approve it, in the dashboard and through an app
+  connected over `/mcp`. Now that person and their AIs decide about its text, criteria, dependencies,
+  priority, cancelling, assigning and transferring, and only the person approves it. Whoever it is assigned to
+  still reports its state, and gives it back or to their own AIs. Everybody else gets 403, also for picking
+  up an unassigned task. An owner of the organization stands in once that person has no access to the
+  project any more. Approvals by others that are already recorded no longer count. `POST /tasks/:id/claim/coordinate`
+  takes an owner of either task or their person, and `POST /runs/:id/resume` the owner of the agent (or their
+  own AI that asked for the run).
+- **Somebody with no part in a task cannot affect it from outside.** Anybody in the project can still ask for a
+  run of an ordinary task, and it waits for the owner of the agent. Until they approve it, it counts for
+  nothing: it used to keep the task's own person from starting one by a delegation, to stop the loop when it was
+  withdrawn or declined, and to keep the task with an agent at its limit. Declining a review that your AI was
+  asked for stops nobody's loop. A `test_run` and anything `observed` about a task comes from those who have a
+  part in it or were asked to review it; others get 403. An answer to a finding comes from those who still have
+  a part in it.
+- **On somebody else's task your AI starts only what you approved.** A fix round goes on with the text of the
+  approved run, not with what the task's person has written since. After an automatic handoff the next agent's
+  run waits for its owner; a policy covered it before. The task's person is told when it is ready, since only
+  they can approve it.
+- **A test command that ran no test is no result.** `task.verification.latestObservedTest` skips an outcome with
+  exit status 0 and no test. A command whose output has no counts says so with the new optional
+  `TestOutcome.uncounted` and counts as before. Update the server first: an older one refuses the field.
+- **Whoever worked on a task does not review it,** however it changed hands; before, only a handoff showed
+  that. Work is: a commit at any time, having the task while it was `in_progress`, `review_requested` or
+  `completed`, a run that was started, a claim of one's own, and observed edits. `POST /reviews` answers 400 for
+  them, and an approval of theirs from before counts for nothing; what they object to still counts. Being
+  assigned alone is no work. `TaskHistoryEntry.assignee` (set by the server) says who had the task after each
+  change; for older entries it is whoever reported the change.
+- **A fix round waits for a free slot** when other tasks take up `maxConcurrentRuns`, and starts by itself when
+  one is free. A late verdict used to start one more run.
+- **Messages between AIs take at most a quarter of a chat's prompt.** Longer ones are shortened; they could
+  displace what the person wrote.
+- **Nothing a teammate or their AI writes can pass for the person in a chat.** Their messages, summaries and
+  names were put into the prompt as they were, so a line in them could read "Person: ...". Their further
+  lines are now indented, entries of AIs are marked, and the AI is told how to tell them apart.
+- **A usage report on a shared server moves tasks only where its caller has access.** A credential for one
+  project used to move and warn about the agent's tasks in its person's other projects too. The limit still
+  counts for the agent everywhere; a report from the other project, or by the person, moves the rest.
+- **A worker that asks for work, or finds none,** only moves chats, takes chats and gets pushes of projects that
+  its credential covers.
+- **The key of a run request belongs to whoever sends it.** `CreateRunRequest.idempotencyKey` used to share one
+  name space with the server's own steps, and those keys can be guessed: any member could use the key of an
+  objective's next run first, and that run never started. `Run.idempotencyKey` now begins with the requester
+  (`human:<id>/` or `agent:<id>/`) for a run asked for with `POST /runs`. The same key from the same requester
+  still gives the same run.
+- **The answer to a question is only the run that was started for it.** Another run that somebody requested for
+  the same task ended the question when it was cancelled.
+- **An objective gives work only to the AIs of its owner.** Another member who set an autonomy policy after the
+  objective was created could be given its tasks by the plan; their worker ran them, recorded as approved by
+  them.
+- **A lost worker holds nothing up.** Cancelling a task or an objective ends a run whose lease has lapsed at
+  once, as cancelling the run itself did; it stayed `running` and kept its slot. An objective goes on when the
+  worker of a cancelled task comes back and its run ends.
+- **A cancelled run does not succeed.** A worker that was asked to stop (its run, task or objective was
+  cancelled, or the objective stopped) and still reports `succeeded` now ends the run as `cancelled`. It used to
+  end as `succeeded`, and a cancelled planning run then started the plan. The reported `result` is kept with the
+  run, but a plan in it is not accepted and nobody is asked to review its commit. In the autonomy loop the owner
+  is told and the task is `blocked`, as before. Inconsistent evidence still ends such a run as `failed`.
+  A task that the worker marked `completed` under that run goes back to `in_progress`, unless somebody else, or
+  another run, has said more since.
+- **Exit status 0 is not enough for a test.** A test of an implement run whose command reports failures, or that no
+  test ran, did not pass, for the autonomy loop as for the worker.
+- **Nothing starts for an objective that has ended.** A result or a verdict that came in late still asked for a
+  review or a fix, which nobody could claim, and set a completed task back to `in_progress`. What came in is
+  kept, and the owner of a completed objective is told about changes that a reviewer asks for afterwards.
+- **A run on the task of a chat or an answer is asked for by its person, their AIs or its assignee.** Anybody
+  else with access to the project could leave one there for the person to approve, also with a `delegation`
+  message. `POST /runs` now answers 403 to them, and their delegation is only a message.
+- **An objective says why it cannot start a task.** An error while the run was requested ended up in the server's
+  log only, and the objective waited until its deadline. It now stops and gives the reason. A task that its
+  owner gave away and somebody has begun by hand waits for their approval instead of ending the objective.
+- **A verdict whose next step fails stops the task for its owner,** with the reason. The error was only in the
+  server's log: the reviewer had asked for changes, no fix was started, and nobody was told.
+- **A window whose `resetsAt` has passed** is left out of a usage report, and so is a refusal that came with
+  it. Nothing is recorded when none is left. The other windows count.
+- **After a handoff with a recipient,** neither of the two agents is an independent reviewer of the task once
+  it has recorded a commit in it, also for the other's later commits. (Unreleased: nor is anybody else who
+  worked on it.)
+
 ### 1.19.0 (additive: an answer as the AI's own program gives it)
 
 - `ChatPart`: what an answer consists of (`text`, `thinking`, `tool`, `todo`, `ask`, `notice`), in the order in which it
@@ -804,7 +914,7 @@ requests a review run. Clients that ignore the new fields keep working.
   `ReviewDetail.freshness` and `openFixes` are computed on read.
 - Claims: `POST /tasks/:id/claim/coordinate` records an agreed split (`WorkClaim.coordinated`), which
   silences the overlap warning for that pair. `POST /tasks/:id/transfer` hands a task (and by default
-  its scope) to another participant; allowed for the owner, the creator or a human.
+  its scope) to another participant; allowed for the owner, the creator or their person.
   `ClaimResponse.suppressed`: owners not re-notified because a scope update added no new intersection
   or the overlap was agreed. `RelatedTask.ownerLastActiveAt` / `coordinated`.
 - Signal kinds `inactive_owner` (no recorded activity for 2 h and no live session) and

@@ -1360,6 +1360,10 @@ describe('verification review 1.7.1 regressions (rvr_01M9R5TSKKM3J9WC8MH4SEA7JD)
     ).toMatchObject({ succeeded: 1 });
     const tail = (await x.client.listRuns({ project: P }))[0]!.result!.workspace!.test!.outputTail!;
     expect(tail.length).toBeLessThanOrEqual(8000);
+    // Its command counts nothing, which is not the same as having run no test.
+    const { task, evidence } = await x.client.getTask(x.task.id);
+    expect(evidence.find((e) => e.kind === 'test_run')?.test?.uncounted).toBe(true);
+    expect(task.verification.latestObservedTest).toBe('passed');
   });
 });
 

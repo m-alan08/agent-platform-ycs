@@ -33,6 +33,7 @@ import {
   resolveProject,
   projectScope,
 } from '@ycs/storage';
+import { assertMayApprove, assertMayTest, assertWorksOn, personOf } from './ownership';
 import { assignTask, getTaskRecord, transition } from './tasks';
 import {
   implementationHead,
@@ -42,6 +43,8 @@ import {
   reviewsOwnWork,
   sameSha,
   taskChanges,
+  workOn,
+  workedBefore,
 } from './freshness';
 
 /** Requested fixes (blocker/major) across a review's results that have no resolution yet. */
@@ -108,8 +111,13 @@ export function recordEvidence(ctx: Ctx, input: unknown): EvidenceRef {
     const project = resolveProject(ctx, req.project);
     assertActor(ctx, req.as);
     assertNoSecrets({ ref: req.ref, summary: req.summary, command: req.test?.command });
-    if (req.taskId && getTaskRecord(ctx, req.taskId).projectId !== project.id)
-      throw invalid('task belongs to another project');
+    const task = req.taskId ? getTaskRecord(ctx, req.taskId) : undefined;
+    if (task && task.projectId !== project.id) throw invalid('task belongs to another project');
+    // Anybody may leave a note. A commit becomes the task's current one.
+    if (task && req.kind === 'commit')
+      assertWorksOn(ctx, task.id, req.as, 'record a commit for it');
+    else if (task && (req.kind === 'test_run' || req.source === 'observed'))
+      assertMayTest(ctx, task.id, req.as);
     if (req.kind === 'test_run' && !req.test)
       throw invalid('test_run evidence requires a "test" outcome');
     const source = req.source ?? (req.as.kind === 'human' ? 'human_entered' : 'agent_reported');
@@ -209,6 +217,7 @@ export function createHandoff(ctx: Ctx, input: unknown): Handoff {
     assertActor(ctx, req.as);
     if (req.to) assertActor(ctx, req.to);
     const task = getTaskRecord(ctx, req.taskId);
+    assertWorksOn(ctx, task.id, req.as, 'hand it over');
     assertNoSecrets({
       progress: req.progress,
       nextAction: req.nextAction,
@@ -299,6 +308,7 @@ export function createReview(ctx: Ctx, input: unknown): ReviewRequest {
     assertNoSecrets({ requirements: req.requirements });
     const task = req.taskId ? getTaskRecord(ctx, req.taskId) : undefined;
     if (task && task.projectId !== project.id) throw invalid('task belongs to another project');
+    if (task) assertWorksOn(ctx, task.id, req.as, 'have it reviewed');
     const implementer = req.implementer ?? task?.assignee ?? req.as;
     assertActor(ctx, implementer);
     if (sameActor(implementer, req.reviewer)) {
@@ -321,6 +331,10 @@ export function createReview(ctx: Ctx, input: unknown): ReviewRequest {
       )
         throw invalid(
           'reviewer must be independent of the implementer: they are assigned to this task or recorded its commit. If somebody else made the commit, let them record it first.',
+        );
+      if (workedBefore(workOn(ctx, task.id, changes), req.reviewer))
+        throw invalid(
+          'reviewer must be independent: they worked on this task themself before it went to somebody else. Ask another agent or a person.',
         );
     }
     let repository: Repository | undefined;
@@ -636,6 +650,11 @@ export function approve(ctx: Ctx, input: unknown): HumanApproval {
       );
     const taskId = req.taskId ?? review?.taskId;
     const task = taskId ? getTaskRecord(ctx, taskId) : undefined;
+    if (task) assertMayApprove(ctx, task.id, req.as);
+    else if (!sameActor(personOf(ctx, review!.requestedBy), req.as))
+      throw forbidden(
+        'this review belongs to whoever asked for it: only that person can approve it',
+      );
     const projectId = task?.projectId ?? review!.projectId;
     // Bind the approval to the implementation as it is now (1.7.0). When the person names the
     // commit they looked at, it must still be the current one.
@@ -680,6 +699,8 @@ export function resolveFinding(ctx: Ctx, reviewId: string, input: unknown): Revi
     const review = getReviewRecord(ctx, reviewId);
     if (!sameActor(review.implementer, req.as) && !sameActor(review.requestedBy, req.as))
       throw forbidden('only the implementer or requester responds to findings');
+    // Their answer is what the next reviewer is told. Whoever gave the task away answers no more.
+    if (review.taskId) assertWorksOn(ctx, review.taskId, req.as, 'answer findings about it');
     const result = doc<ReviewResult>(
       ctx.db.get(
         'SELECT doc FROM review_results WHERE id = ? AND review_id = ?',

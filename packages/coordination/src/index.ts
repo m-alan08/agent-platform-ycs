@@ -222,7 +222,7 @@ export function computeSignals(input: CoordinationInput): CoordinationSignal[] {
         detail:
           `${c ? `It still holds the declared scope (${c.paths.slice(0, 4).join(', ')}${c.paths.length > 4 ? ', …' : ''}). ` : ''}` +
           'This may be a paused session, not abandoned work. Ask the owner first (`ycs task request <id>`); ' +
-          'the owner, the task creator or a human can transfer it (`ycs task transfer <id> --to … --note …`).',
+          'only the person it belongs to can transfer it (`ycs task transfer <id> --to … --note …`).',
         subjects: [
           { type: 'task', id: t.id },
           { type: 'agent', id: owner.id },

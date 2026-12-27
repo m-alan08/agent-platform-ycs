@@ -16,7 +16,8 @@ export const TEAM_LINES = [
 ];
 export const OWN_LINES = [`${OWN_RULE}. Leave them out of "teamMessages".`];
 
-const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
+/** U+0085 ends a line too, for a model or a terminal, and `\s` does not have it. */
+const oneLine = (text: string) => text.replace(/[\s\u0085]+/g, ' ').trim();
 
 /**
  * What an AI does now, for other AIs: the kind of step, and a path in the repository. Never a

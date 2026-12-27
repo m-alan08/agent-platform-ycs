@@ -183,6 +183,8 @@ interface Kept<P> {
 /** The programs that wait for the next message of their chat. */
 export class WarmPrograms<P extends Pick<LineProgram, 'stop' | 'busy' | 'gone'> = LineProgram> {
   private kept = new Map<string, Kept<P>>();
+  /** Those of which it is still looked at whether they are done. */
+  private coming = new Map<string, Promise<void>>();
   private closed = false;
   constructor(
     private staysMs = STAYS_MS,
@@ -191,6 +193,8 @@ export class WarmPrograms<P extends Pick<LineProgram, 'stop' | 'busy' | 'gone'> 
 
   /** The chat's own, if it has seen exactly what comes before this message. Any doubt ends it. */
   async take(warm: Warm, key: string): Promise<P | null> {
+    // One that came too late would stay for ever: nobody asks for it again.
+    await this.coming.get(warm.chatId);
     const k = this.kept.get(warm.chatId);
     if (!k) return null;
     this.kept.delete(warm.chatId);
@@ -204,12 +208,20 @@ export class WarmPrograms<P extends Pick<LineProgram, 'stop' | 'busy' | 'gone'> 
    * After its answer `runId`. Code that still runs must not go on unseen, so then it ends. `anyway`:
    * with its person's own setup, where servers of theirs always run.
    */
-  async keep(
+  keep(chatId: string, key: string, runId: string, program: P, anyway = false): Promise<void> {
+    const coming = this.putAside(chatId, key, runId, program, anyway).finally(() => {
+      if (this.coming.get(chatId) === coming) this.coming.delete(chatId);
+    });
+    this.coming.set(chatId, coming);
+    return coming;
+  }
+
+  private async putAside(
     chatId: string,
     key: string,
     runId: string,
     program: P,
-    anyway = false,
+    anyway: boolean,
   ): Promise<void> {
     if (this.closed || program.gone || (!anyway && (await program.busy())) || this.closed) {
       await program.stop();
@@ -235,6 +247,9 @@ export class WarmPrograms<P extends Pick<LineProgram, 'stop' | 'busy' | 'gone'> 
 
   async close(): Promise<void> {
     this.closed = true;
-    await Promise.all([...this.kept.keys()].map((id) => this.end(id)));
+    await Promise.all([
+      ...this.coming.values(),
+      ...[...this.kept.keys()].map((id) => this.end(id)),
+    ]);
   }
 }
