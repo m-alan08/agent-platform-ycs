@@ -67,6 +67,8 @@ const HEARD: Array<[RegExp, string]> = [
     'OAuth',
   ],
   [/\blocal host\b/gi, 'localhost'],
+  [/\b(on|to|at|from|the|with) locke(?:l|lh|lf|h)?(?:ist|ost|urst)\b/gi, '$1 localhost'],
+  [/\ba rejects\b/gi, 'a regex'],
   [/\breg ?ex(es)?\b|\bregx\b/gi, 'regex$1'],
   [/\bp ?n ?p ?m\b/gi, 'pnpm'],
   [/\bn ?p ?m\b/gi, 'npm'],
@@ -190,7 +192,7 @@ function take(text: string, second: string, names: string[]): string {
               .map((w) => w.bare)
               .join(''),
           );
-          if (how >= (n > 1 ? 0.7 : 0.55) && how > (best?.how ?? 0)) best = { i, n, how };
+          if (how >= (n > 1 ? 0.8 : 0.55) && how > (best?.how ?? 0)) best = { i, n, how };
         }
       if (best) now = put(now, words, best.i, best.n, name);
     }

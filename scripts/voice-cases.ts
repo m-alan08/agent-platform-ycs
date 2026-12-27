@@ -58,6 +58,35 @@ const SAID: Array<[said: string, written?: string, names?: string[]]> = [
     'Write a TypeScript interface for the API response.',
     ['TypeScript', 'API'],
   ],
+  // Never looked at while the rules in words.ts were made.
+  ['Remind me what we decided about the budget last week.'],
+  ['Give me three names for a small coffee shop near the sea.'],
+  ['Is it cheaper to rent a van or to take the train?'],
+  ['Shorten this text to two sentences and keep the date.'],
+  ['Write a polite answer that says no to the invitation.'],
+  ['Check whether the login page works on a small screen.'],
+  ['Why does the page jump when the picture loads?'],
+  ['Show me the last five commits and who made them.'],
+  ['Explain what this function does in one sentence.'],
+  ['Add a dark mode and test it on a phone.'],
+  [
+    'Install the package with N P M and restart the server.',
+    'Install the package with npm and restart the server.',
+    ['npm'],
+  ],
+  [
+    'Move the token out of the U R L and into a header.',
+    'Move the token out of the URL and into a header.',
+    ['URL'],
+  ],
+  ['Push the branch to GitHub and open a pull request.', undefined, ['GitHub', 'pull request']],
+  ['Convert this file from JavaScript to TypeScript.', undefined, ['JavaScript', 'TypeScript']],
+  ['Write a SQL query that counts the orders per day.', undefined, ['SQL']],
+  ['Start the Docker container and read its log.', undefined, ['Docker']],
+  ['Replace use state with a reducer.', 'Replace useState with a reducer.', ['useState']],
+  ['Return a U U I D from the A P I.', 'Return a UUID from the API.', ['UUID', 'API']],
+  ['Is there a webhook for failed payments?', undefined, ['webhook']],
+  ['Center the button with C S S.', 'Center the button with CSS.', ['CSS']],
 ];
 const WORDS = [
   ...['pull request', 'OAuth', 'localhost', 'JSON', 'regex', 'useEffect', 'README', 'changelog'],
@@ -68,6 +97,8 @@ const VOICES = ['Samantha', 'Daniel', 'Karen', 'Moira'];
 /** Two ways to write the same are the same. */
 const SAME: Array<[RegExp, string]> = [
   [/\b10\b/g, 'ten'],
+  [/\b2\b/g, 'two'],
+  [/\b2nd\b/g, 'second'],
   [/\b6\b/g, 'six'],
   [/\b5\b/g, 'five'],
   [/\b3\b/g, 'three'],
@@ -144,8 +175,21 @@ if (own && existsSync(own))
 const sums = new Map<string, { words: number; wrong: number; names: number; missed: number }>();
 const times: number[] = [];
 const firsts: number[] = [];
-for (const c of cases) {
+// Four at once hear the same, and it is over sooner. The times come from one at a time.
+const queue = cases.map((c, i) => ({ c, i }));
+const heard: Array<Awaited<ReturnType<typeof hear>>> = [];
+for (const c of cases.filter((_, i) => i % 8 === 0)) {
   const r = await hear(c.file);
+  times.push(r.ms);
+  firsts.push(r.first);
+}
+await Promise.all(
+  [1, 2, 3, 4].map(async () => {
+    for (let q = queue.shift(); q; q = queue.shift()) heard[q.i] = await hear(q.c.file);
+  }),
+);
+for (const [i, c] of cases.entries()) {
+  const r = heard[i]!;
   const bad = wrong(plain(c.want), plain(r.text));
   const missed = c.names.filter((n) => !r.text.toLowerCase().includes(n.toLowerCase()));
   const s = sums.get(c.who) ?? { words: 0, wrong: 0, names: 0, missed: 0 };
@@ -155,8 +199,6 @@ for (const c of cases) {
     names: s.names + c.names.length,
     missed: s.missed + missed.length,
   });
-  times.push(r.ms);
-  firsts.push(r.first);
   if (bad || missed.length) console.log(`${c.who}: "${c.want}"\n   heard "${r.text}"`);
 }
 rmSync(work, { recursive: true });
