@@ -29,8 +29,39 @@ A new version means a few seconds without the server. Workers keep their answers
 
 ## Copies
 
-Every night a copy of the database goes to `/data/backups`, and the last seven stay. They lie on the same disk, so
-copy them elsewhere now and then, together with `ycs.sqlite.github-app.json` and `ycs.sqlite.oauth-keys.json`:
-without those two everybody has to connect again. Back up the volume at the host as well.
+Every night a copy of the database goes to `/data/backups`, and the last seven stay. They lie on the same disk:
+let them go to a bucket too (below). Keep `ycs.sqlite.github-app.json` and `ycs.sqlite.oauth-keys.json` somewhere
+else yourself: without those two everybody has to connect again, and they never go to the bucket. Back up the
+volume at the host as well.
 
 To go back to one: stop the service, then `pnpm --filter @ycs/backend backup restore <file>` with `YCS_DB` set.
+
+### In a bucket
+
+With these set, each nightly copy also goes to a bucket (S3), packed, and the last 30 stay there. Without them
+nothing changes. One bucket for one server.
+
+| Setting                    | Default | For                                                            |
+| -------------------------- | ------- | -------------------------------------------------------------- |
+| `BUCKET_ENDPOINT`          |         | Its address, with https                                        |
+| `BUCKET_NAME`              |         | Its name                                                       |
+| `BUCKET_ACCESS_KEY_ID`     |         | The key's name                                                 |
+| `BUCKET_SECRET_ACCESS_KEY` |         | The key. It must be able to read, write, list and delete       |
+| `BUCKET_REGION`            | `auto`  | Its region, where the maker wants one                          |
+| `BUCKET_PATH_STYLE`        | off     | `1`: the name goes in the path and not in front of the address |
+
+The log says `copy in the bucket`, or in one line why not; then it is tried again every ten minutes. The oldest is
+deleted only after the new one arrived whole. Packing needs free space beside the copy for a moment, and one packed
+copy may have at most 5 GB.
+
+To get one back, where these settings are:
+
+```bash
+node deploy/server/bucket.mjs list
+node deploy/server/bucket.mjs get <name> /data/back.sqlite
+```
+
+The second unpacks it into a new file and checks it. Then go back to it as above.
+
+A chat that somebody deleted is still in older copies. The server itself erases the last trace after 30 days, and
+the copies in the bucket are gone 30 nights after that.

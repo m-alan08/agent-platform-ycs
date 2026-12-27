@@ -9,6 +9,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -16,6 +17,7 @@ import {
 import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { bucketOf, prune, upload } from './bucket.mjs';
 import { frontOf } from './front.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -28,6 +30,14 @@ const address =
   env.PUBLIC_URL ??
   (env.RAILWAY_PUBLIC_DOMAIN ? `https://${env.RAILWAY_PUBLIC_DOMAIN}` : `http://127.0.0.1:${PORT}`);
 const log = (l) => console.log(`[start] ${l}`);
+let bucket = null;
+try {
+  bucket = bucketOf(env);
+} catch (e) {
+  log(`no copies go to the bucket: ${e.message}`);
+}
+// Nobody else needs its key: not the server, not the pages.
+for (const k of Object.keys(env)) if (k.startsWith('BUCKET_')) delete env[k];
 
 // --- one at a time: two servers on one database would damage it
 
@@ -157,24 +167,56 @@ const saved = () =>
         .filter((f) => /^nightly-.*\.sqlite$/.test(f))
         .sort()
     : [];
+// Left by one that was killed in the middle.
+for (const f of existsSync(backups) ? readdirSync(backups) : [])
+  if (/^nightly-.*\.(part|gz)$/.test(f)) rmSync(join(backups, f));
 let saving = false;
 const save = () => {
   const last = saved().at(-1);
   if (saving || stopping || !existsSync(db)) return;
-  if (last && Date.now() - statSync(join(backups, last)).mtimeMs < EVERY) return;
+  if (last && Date.now() - statSync(join(backups, last)).mtimeMs < EVERY) return void send();
   saving = true;
   const file = join(backups, `nightly-${new Date().toISOString().replace(/[:.]/g, '-')}.sqlite`);
-  const child = spawn(process.execPath, [tsx, 'src/backup.ts', 'create', '--out', file], {
+  const child = spawn(process.execPath, [tsx, 'src/backup.ts', 'create', '--out', `${file}.part`], {
     cwd: backend,
     env: { ...env, ...settings },
     stdio: ['ignore', 'ignore', 'inherit'],
   });
   child.once('exit', (code) => {
     saving = false;
-    if (code !== 0) return log('the nightly copy failed');
-    for (const old of saved().slice(0, -7)) rmSync(join(backups, old));
+    if (code !== 0) {
+      rmSync(`${file}.part`, { force: true });
+      return log('the nightly copy failed');
+    }
+    renameSync(`${file}.part`, file);
+    for (const old of saved().slice(0, -7))
+      for (const f of [old, `${old}.sent`]) rmSync(join(backups, f), { force: true });
     log(`copy made: ${file}`);
+    void send();
   });
 };
+
+// --- and in a bucket, thirty kept. What did not get there is tried again with the next look.
+
+let sending = false;
+async function send() {
+  if (!bucket || sending || stopping) return;
+  sending = true;
+  try {
+    // The newest first: it is worth the most.
+    for (const name of saved().reverse()) {
+      const file = join(backups, name);
+      if (existsSync(`${file}.sent`)) continue;
+      await upload(bucket, file, `${name}.gz`);
+      writeFileSync(`${file}.sent`, '', { mode: 0o600 });
+      log(`copy in the bucket: ${name}.gz`);
+      await prune(bucket);
+    }
+  } catch (e) {
+    log(`the bucket: ${e.message || e.code}. The copies here stay, and it is tried again`);
+  } finally {
+    sending = false;
+  }
+}
 setInterval(save, Math.min(EVERY, 600_000)).unref();
 setTimeout(save, Math.min(EVERY, 60_000)).unref();
