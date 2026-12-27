@@ -4,3 +4,4 @@ node_modules/
 data/
 docs/screenshots/
 apps/dashboard/next-env.d.ts
+apps/dashboard/public/pdfjs/

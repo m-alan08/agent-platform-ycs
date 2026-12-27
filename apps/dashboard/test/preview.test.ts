@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_ROWS, MAX_SHOWN, beginning, framed, rowsOf, viewOf } from '../src/lib/preview';
+import { Unreadable } from '@ycs/client/office';
+import type { ChatParts } from '@ycs/protocol';
+import {
+  MAX_ROWS,
+  MAX_SHOWN,
+  beginning,
+  changesIn,
+  framed,
+  rowsOf,
+  viewOf,
+  whyNot,
+} from '../src/lib/preview';
 
 describe('how a file is shown', () => {
   it.each([
@@ -11,8 +22,9 @@ describe('how a file is shown', () => {
     ['text', 'README.md', 'prose'],
     ['text', 'a.ts', 'code'],
     ['text', 'Makefile', 'code'],
-    ['word', 'a.docx', null],
-    ['sheet', 'a.xlsx', null],
+    ['word', 'a.docx', 'word'],
+    ['sheet', 'a.xlsx', 'sheet'],
+    ['slides', 'a.pptx', 'slides'],
   ] as const)('%s %s', (kind, name, view) => {
     expect(viewOf({ kind, name })).toBe(view);
   });
@@ -43,4 +55,27 @@ describe('a table', () => {
 it('a long text is cut, and a page can reach nothing', () => {
   expect(beginning('x'.repeat(MAX_SHOWN + 1))).toMatchObject({ whole: false });
   expect(framed('<p>')).toMatch(/^<!doctype html><meta[^>]*default-src 'none'/);
+  expect(framed('<p>')).toContain('script-src');
+  expect(framed('<p>', false)).not.toContain('script-src');
+});
+
+it('says why a file is not shown, and nothing from inside a program', () => {
+  expect(whyNot(new Unreadable('It has macros.'))).toBe('It has macros.');
+  const locked = Object.assign(new Error('No password given'), { name: 'PasswordException' });
+  expect(whyNot(locked)).toBe('It is locked with a password.');
+  expect(whyNot(new TypeError('x is undefined'))).toBe('It is damaged or cannot be shown.');
+});
+
+it('finds what an answer changed in a file, by its name', () => {
+  const file = (path: string) => ({ path, diff: '+a', added: 1, removed: 0 });
+  const tool = (...files: Array<ReturnType<typeof file>>) => ({ kind: 'tool', files });
+  const all = {
+    runs: {
+      one: { rev: 1, parts: [tool(file('src/a.ts'), file('b.ts')), { kind: 'text' }, tool()] },
+      two: { rev: 1, parts: [tool(file('other/a.ts'))] },
+    },
+  } as unknown as ChatParts;
+  expect(changesIn(all, 'one', 'a.ts').map((f) => f.path)).toEqual(['src/a.ts']);
+  expect(changesIn(all, 'one', 'c.ts')).toEqual([]);
+  expect(changesIn(all, 'three', 'a.ts')).toEqual([]);
 });

@@ -20,7 +20,7 @@ import { BranchChanges, Changes } from '@/components/branch';
 import { ChatTitle } from '@/components/chat-title';
 import { Composer } from '@/components/composer';
 import { Copy } from '@/components/copy';
-import { SentFiles } from '@/components/files';
+import { MadeFiles, SentFiles } from '@/components/files';
 import { Elapsed } from '@/components/live-steps';
 import { ModelMenu } from '@/components/model-menu';
 import { WithPreview } from '@/components/preview';
@@ -602,7 +602,7 @@ function Entry({
           {whose(e.fromOwner, e.fromName)} to {whose(e.toOwner, e.toName)}
         </p>
         <Prose text={e.text} />
-        {e.files && <SentFiles files={e.files} className="mt-3" />}
+        {e.files && <MadeFiles files={e.files} runId={e.id} />}
       </div>
     );
   return (
@@ -627,7 +627,7 @@ function Entry({
       ) : (
         <Prose text={e.text} />
       )}
-      {e.files && <SentFiles files={e.files} className="mt-3" />}
+      {e.files && <MadeFiles files={e.files} runId={e.id} />}
       {e.unfinished && entries[index + 1]?.type === 'message' && (
         <p className="mt-2 text-[13px] text-muted">Unfinished</p>
       )}

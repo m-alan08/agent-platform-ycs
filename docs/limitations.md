@@ -74,7 +74,9 @@ Stated plainly so nobody mistakes intent for capability.
   stand-in server. Code has no internet, so it cannot install packages; JavaScript finds `docx`,
   `pptxgenjs`, `write-excel-file` and `pdfkit`, Python only what the computer has. On Windows Claude runs
   code only in WSL2. Where the repository lies in the home folder, git commands in that code do not work.
-  An answer keeps 20 files of at most 30 MB. Word, Excel and PowerPoint have no preview.
+  An answer keeps 20 files of at most 30 MB. PowerPoint shows the text of
+  its slides, not their layout; Word can break its pages elsewhere; Excel shows 500 rows and works out no
+  formula. A file with macros or a password is only downloaded.
 - **Pictures (1.15.0):** only from Codex on a ChatGPT plan, where its app server can be used. Tried with the
   real Codex against a stand-in server, not yet with a real subscription.
 - **Memory (1.15.0):** only for chats in Agentycs; what a person tells an AI in its own app is not known
