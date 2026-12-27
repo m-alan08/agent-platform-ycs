@@ -72,7 +72,7 @@ export function RunWorkspaceView({ run }: { run: Run }) {
     ['Tests', w.test],
   ];
   return (
-    <div className="space-y-3 text-[13px]">
+    <div className="space-y-3 text-ui">
       <dl className="space-y-1 text-xs">
         {facts.map(
           ([k, v]) =>

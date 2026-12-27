@@ -24,7 +24,8 @@ export const MEET_LINES = [
   'AI has to know what you changed there: tell it.',
 ];
 
-const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
+/** U+0085 ends a line too, for a model or a terminal, and `\s` does not have it. */
+const oneLine = (text: string) => text.replace(/[\s\u0085]+/g, ' ').trim();
 
 /**
  * What an AI does now, for other AIs: the kind of step, and a path in the repository. Never a

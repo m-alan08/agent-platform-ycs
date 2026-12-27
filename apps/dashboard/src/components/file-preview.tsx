@@ -23,7 +23,7 @@ const inTurn = atMost(2);
  */
 export function FileRoom({ name, children }: { name: string; children?: React.ReactNode }) {
   return (
-    <span className="relative flex h-60 w-80 max-w-full flex-col overflow-hidden rounded-xl border border-line bg-panel text-start align-top text-[13px] leading-normal hover:border-line-strong">
+    <span className="relative flex h-60 w-80 max-w-full flex-col overflow-hidden rounded-xl border border-line bg-panel text-start align-top text-ui leading-normal hover:border-line-strong">
       <span className="relative block min-h-0 flex-1 overflow-hidden bg-raised/50">{children}</span>
       <span className="flex h-10 shrink-0 items-center border-t border-line px-3">
         <bdi className="truncate">{name}</bdi>
@@ -47,7 +47,7 @@ function NoBeginning({ file, plays }: { file: ChatFile; plays: boolean }) {
   const open = usePreview();
   const [failed, setFailed] = useState(false);
   return (
-    <span className="block w-80 max-w-full text-[13px]">
+    <span className="block w-80 max-w-full text-ui">
       <button
         type="button"
         aria-label={`${plays ? 'Open' : 'Download'} ${file.name}`}

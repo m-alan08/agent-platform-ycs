@@ -4,26 +4,29 @@
 completed, independently reviewed work, without sending any intermediate prompt.
 
 **Status:** the rehearsal passes with scripted providers. The live run is prepared but **not
-started**. It waits for the three conditions under [Live run](#live-run).
+started**. It waits for the three conditions under [Live run](#live-run). Codex's last verdict on
+autonomous acceptance testing is **NO-GO** (2026-12-23, on `168f70f`), and it stands until Codex says
+otherwise about the commit that would run.
 
 ## What it runs
 
 `examples/acceptance/harness.ts` runs everything from **one command, in one process**:
 
-| Part           | What                                                                                                                                                                                                                                                |
-| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Backend        | Isolated, authentication required, managed runs on, loopback only, a fresh database in the run's directory. Never the development backend or its data.                                                                                              |
-| Repository     | A disposable copy of `examples/acceptance/fixture`: order pricing with a CLI and tests (`node --test`).                                                                                                                                             |
-| Objective      | Yours (`--objective <file.md>`; the first line is the title), or `examples/acceptance/objective.md`: discount codes. The natural plan is four dependent tasks: a parser, then pricing, then the CLI flag, then documentation.                       |
-| Owner          | One person's credential, kept in memory only.                                                                                                                                                                                                       |
-| Planner        | Claude (managed). It plans in a run with no repository.                                                                                                                                                                                             |
-| Implementer    | Claude (managed) worker.                                                                                                                                                                                                                            |
-| Reviewer       | Codex (managed) worker. It is independent of the planner and the implementer.                                                                                                                                                                       |
-| Authority      | Each agent has its own credential, which can never act as the owner. The owner's autonomy policy covers the `shop` repository only: `src/`, `test/` and `README.md`, test `unit`, Codex as reviewer. Package manifests and lockfiles are protected. |
-| Limits         | 4 tasks, 2 in flight, 60 minutes, 2 fix rounds per task. They are fixed when the objective is created.                                                                                                                                              |
-| Supervisor     | One worker loop per agent: one run at a time, restarted if it dies, stopped when the server revokes authority, all stopped on Ctrl-C.                                                                                                               |
-| Reporting      | After every run: the messages the owner receives (plan accepted, progress, needs you, ready for approval, completed) and a usage line (runs by mode, attempts, provider time, minutes left).                                                        |
-| Final approval | For each task, the harness shows the commit, checks that it is exactly the commit the approving review pinned, and records the owner's approval of that commit. Nothing is merged.                                                                  |
+| Part           | What                                                                                                                                                                                                                                                                                                                                                   |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Backend        | Isolated, authentication required, managed runs on, loopback only, a fresh database in the run's directory. Never the development backend or its data.                                                                                                                                                                                                 |
+| Repository     | A disposable copy of `examples/acceptance/fixture`: order pricing with a CLI and tests (`node --test`).                                                                                                                                                                                                                                                |
+| Objective      | Yours (`--objective <file.md>`; the first line is the title), or `examples/acceptance/objective.md`: discount codes. The natural plan is four dependent tasks: a parser, then pricing, then the CLI flag, then documentation.                                                                                                                          |
+| Owner          | One person's credential, kept in memory only.                                                                                                                                                                                                                                                                                                          |
+| Planner        | Claude (managed). It plans in a run with no repository.                                                                                                                                                                                                                                                                                                |
+| Implementer    | Claude (managed) worker.                                                                                                                                                                                                                                                                                                                               |
+| Reviewer       | Codex (managed) worker. It is independent of the planner and the implementer. Its commands can read the repository, not your home folder.                                                                                                                                                                                                              |
+| Authority      | Each agent has its own credential, which can never act as the owner. The owner's autonomy policy covers the `shop` repository only: `src/`, `test/` and `README.md`, test `unit`, Codex as reviewer. Package manifests and lockfiles are protected.                                                                                                    |
+| Limits         | 4 tasks, 2 in flight, 60 minutes, 2 fix rounds per task. They are fixed when the objective is created. The harness has [bounds of its own](#the-bounds) for the providers' programs.                                                                                                                                                                   |
+| Supervisor     | One worker loop per agent: one run at a time, restarted if it dies, stopped when the server revokes authority, all stopped on Ctrl-C.                                                                                                                                                                                                                  |
+| Reporting      | After every run: the messages the owner receives (plan accepted, progress, needs you, ready for approval, completed) and a usage line (runs by mode, attempts, provider time, minutes left).                                                                                                                                                           |
+| Hidden checks  | Before anybody is asked to approve: checks written beforehand (`examples/acceptance/checks`) and the repository's original tests run on the finished work, in a clone. They decide in a process of their own: the work runs in others, in the test sandbox. The agents are not told of them. If one fails, the harness does not go on to the approval. |
+| Final approval | For each task, the harness shows the commit, checks that it is exactly the commit the approving review pinned, and records the owner's approval of that commit. Nothing is merged.                                                                                                                                                                     |
 
 ## Rehearsal (scripted providers, no model called)
 
@@ -31,11 +34,21 @@ started**. It waits for the three conditions under [Live run](#live-run).
 corepack pnpm acceptance:rehearse            # all scenarios; add -- --keep to keep the artifacts
 ```
 
-| Scenario   | What it shows                                                                                                                                                                                                                                                                                                                                                  | Result (2026-12-14) |
-| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
-| `main`     | Plan → 4 dependent tasks → implement, test, review. The reviewer catches a real defect (a fixed discount can push the subtotal below zero), and one fix round resolves it. The Claude worker crashes after its output is checkpointed and recovers (2 attempts, 1 provider call). The backend restarts mid-objective. The exact reviewed commits are approved. | PASS, about 33 s    |
-| `escalate` | The reviewer never agrees. After 2 fix rounds the task blocks and the objective stops. The owner gets two "Needs you" messages.                                                                                                                                                                                                                                | PASS                |
-| `cancel`   | The owner cancels while a run is in flight. The run stops at its next heartbeat and no run stays open.                                                                                                                                                                                                                                                         | PASS                |
+| Scenario   | What it shows                                                                                                                                                                                                                                                                                                                                                                                                    | Result (2026-12-25) |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
+| `main`     | Plan → 4 dependent tasks → implement, test, review. The reviewer catches a real defect (a fixed discount can push the subtotal below zero), and one fix round resolves it. The Claude worker crashes after its output is checkpointed and recovers (2 attempts, 1 provider call). The backend restarts mid-objective. All 17 hidden checks and original tests pass, and the exact reviewed commits are approved. | PASS, 11 calls      |
+| `one-task` | The first live stage: an objective of one function.                                                                                                                                                                                                                                                                                                                                                              | PASS, 3 calls       |
+| `programs` | The same stage as it runs live: the real executors, the guard of their programs, the reviewer's lock and the stop. Stand-ins take the place of `claude` and `codex`. The first start fails as an older version would, so the executor starts it again by itself.                                                                                                                                                 | PASS, 5 calls       |
+| `review`   | The second live stage: the same task six times, three of them with that defect. The scripted reviewer decides by the code it finds.                                                                                                                                                                                                                                                                              | PASS, 6 calls       |
+| `escalate` | The reviewer never agrees. After 2 fix rounds the task blocks and the objective stops. The owner gets two "Needs you" messages.                                                                                                                                                                                                                                                                                  | PASS                |
+| `cancel`   | The owner cancels while a run is in flight. The run stops at its next heartbeat and no run stays open.                                                                                                                                                                                                                                                                                                           | PASS                |
+
+A rehearsal shows that the harness and YCS work, not that a model does. That the harness can also say
+no is tested. `tests/acceptance-stages.test.ts` gives the hidden checks 13 kinds of wrong work and 4 that try
+to change the verdict, the judge of the reviews 23 refusals that are not for the planted defect, and the check of independence 9 approvals
+that are none. `tests/acceptance-calls.test.ts` counts what really starts, stops the harness in the
+middle in four ways, and rehearses wrong work that cheats its own tests and that the reviewer approves
+(`rehearse --scenario programs --defect`): the harness fails it.
 
 In every scenario, `main` stays untouched and all work stays on `ycs/run_*` branches.
 `tests/acceptance-permissions.test.ts` checks the boundaries on an authenticated server. An
@@ -49,53 +62,128 @@ agent's credential cannot:
 
 **Not started.** All three conditions must hold first:
 
-1. An independent reviewer (Codex) has approved the security of the exact build that will run. That
-   covers the 1.8.1 fix (`rvw_01M9S5KXB6N8MTHJ4PKVXXTG8Z`), 1.9.0 objectives
-   (`rvw_01M9S691NYDW8QVGBMEFD03FZQ`), the 1.9.3 lifecycle and the 1.9.4 fixes.
+1. Codex has given its GO for autonomous acceptance testing, at the exact commit that will run. A GO
+   for another use, or for another commit, does not count.
 2. The providers permit this use of the owner's subscriptions (`docs/provider-compliance.md`).
-3. The owner explicitly authorizes execution.
+3. The owner explicitly authorizes execution, before each stage.
 
-The harness enforces condition 3 itself. It refuses to start live mode unless all of these hold:
+The harness refuses to start live mode unless all of these hold:
 
 - `YCS_ACCEPTANCE_LIVE=authorized-by-owner` is set;
+- `--reviewed <commit>` names, in full, the commit that would run;
 - consent is recorded for both executors (`ycs runtime consent --executor claude` and `--executor codex`);
 - the preflight passes (clean build, both CLIs found, test sandbox available);
 - a person is at an interactive terminal and types `start provider runs`.
 
-At the end, the person approves each commit by typing its first 12 characters.
+It cannot check that the review took place. `--reviewed` only makes sure that what runs is what the
+person looked up.
 
-Write the objective for the bundled `shop` repository (order pricing: `src/`, `test/`,
-`README.md`), in one file. Then check the machine; this calls no model:
+### The stages
+
+In this order, each only after the one before it passed. Their reasons and what to do when something
+goes wrong are in [security-and-next-milestones.md](security-and-next-milestones.md), section 4.
+
+| `--stage`  | What runs                                                                           | Starts of the programs          | Time                | Passes when                                                                                                               |
+| ---------- | ----------------------------------------------------------------------------------- | ------------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `one-task` | An objective of one function (`objective-one-task.md`), one fix round at most       | 4 expected, 8 at most           | 20 min              | The [pass criteria](#pass-criteria) hold                                                                                  |
+| `review`   | Real Codex reviews scripted work, in six separate repositories                      | 12 expected, 14 at most         | 60 min, 10 per case | All 3 defects are refused [for that defect](#how-a-review-is-judged), and at least 2 of the 3 corrected ones are approved |
+| `whole`    | The bundled objective, four dependent tasks. `--crash` stops the Claude worker once | 13 or more expected, 25 at most | 60 min              | The [pass criteria](#pass-criteria) hold                                                                                  |
+| `cancel`   | The bundled objective, cancelled by the harness while its first implementation runs | 2 expected, 4 at most           | 60 min              | No run stays open                                                                                                         |
+
+A review takes two starts: before it, Codex is started once to try its lock, without a model.
+
+Check the machine first; this calls no model. (`node` directly, not `pnpm`: `pnpm` leaves at the first
+Ctrl-C, and you would not see how the stage ended.)
 
 ```sh
-corepack pnpm exec tsx examples/acceptance/harness.ts preflight --objective my-objective.md
+node --import tsx examples/acceptance/harness.ts preflight
 ```
 
-When all three conditions hold:
+When all three conditions hold, for each stage:
 
 ```sh
-YCS_ACCEPTANCE_LIVE=authorized-by-owner corepack pnpm exec tsx examples/acceptance/harness.ts live --objective my-objective.md
+YCS_ACCEPTANCE_LIVE=authorized-by-owner node --import tsx examples/acceptance/harness.ts live --stage one-task --reviewed <commit>
 ```
+
+At the end of `one-task` and `whole`, the person approves each commit by typing its first 12
+characters. For an objective of your own, write it for the bundled `shop` repository (`src/`, `test/`,
+`README.md`) in one file and give `--objective <file.md>` in place of `--stage`. It has the limits of
+`whole` and no hidden checks, so it never counts as a pass: read the work yourself.
+
+Before each stage the owner looks at how much of both plans is used. YCS does not limit that for
+objectives. No paid API keys reach providers (`providerEnv`). Nothing is pushed or merged. The
+artifacts (repository, database, worktrees) stay in the printed directory for inspection.
 
 Every run writes `record.json` beside its artifacts: the build commit, the objective, each run with
-its provider and test result, each task's reviewed and approved commit, the number of messages from
-a person, and whether models were called (`live-provider` or `simulated`). To repeat an experiment,
-check out the same build and use the same objective file. Model output varies between runs, so a
-repeat reproduces the conditions, not the exact code.
+its provider and test result, each task's reviewed and approved commit, the hidden checks, the number
+of provider calls and of messages from a person, and whether models were called (`live-provider` or
+`simulated`). In `review` it has each verdict with the reviewer's words. Model output varies between runs, so a repeat reproduces the
+conditions, not the exact code.
 
-Expected cost: one planning run, about 4 to 8 implement runs and as many review runs, on the
-owner's own Claude and Codex logins, within the 60-minute limit. No paid API keys reach providers
-(`providerEnv`). Nothing is pushed or merged. The artifacts (repository, database, worktrees) stay
-in the printed directory for inspection.
+### The bounds
 
-**Pass criteria:**
+They hold for the stage as a whole, whatever YCS or an executor does (`examples/acceptance/calls.ts`):
+
+- **Starts.** The harness does not start `claude` or `codex` but a guard in their place. It takes one of
+  the stage's numbered places on disk before each start, and without a free one nothing starts. So every
+  start counts: retries of YCS, second starts that an executor makes by itself, and the trial of the lock.
+- **No gaps.** Starts are taken in order. If one is missing from the record, or an answer comes without one,
+  nobody can say how many there were: nothing starts any more, and the stage fails.
+- **Nothing besides.** The worker's other questions to a provider (models, limits, pictures) are off. Each
+  of them started its program too, uncounted, every few seconds.
+- **Time.** 10 minutes for one start, and the stage's own time for all. The time you take to approve does
+  not count: by then no provider can start any more.
+- **Cost.** Claude Code gets `--max-budget-usd 3` for each start. Codex has no such option, so its bound is
+  the number of starts and the time. Whether Claude Code applies its limit to a subscription was not tried.
+- **Reach.** Claude has no commands and no web. Codex only reviews, without the web, and its commands
+  cannot read your home folder or the rest of the stage's folder. If that lock does not hold, no review
+  starts. Neither gets YCS credentials, API keys or other variables of your terminal.
+- **Independence.** Before it asks you, and again in the record, the harness checks from the runs' own
+  records that Claude's program made the commit and that Codex's program gave the last verdict on it.
+
+**To stop:** Ctrl-C, once. The providers get 5 seconds to end and are then killed, and no other one
+starts. Closing the terminal or `kill` does the same. After `kill -9`, or if the harness hangs, each guard
+ends its provider by itself. From another terminal, `touch <folder>/live-one-task/provider-calls/stopped`
+does it too. At the end the harness says if any process is left.
+
+### How a review is judged
+
+Words prove little: "it never goes below zero, but rename this" mentions the defect and misses it. In the
+`review` stage the reviewer is therefore asked, in all six cases alike, to end a finding about a wrong
+result with an example: an order, a code, the total that the commit returns, and the right one. The judge
+runs it. A refusal counts for the planted defect only if a blocker or major finding has an example
+
+- for which the planted code really returns a total below zero,
+- that itself says that the total is negative, and
+- that names as right what the corrected code returns.
+
+A reviewer who sees the defect but gives no example fails the stage. That is on purpose: read
+`record.json` and decide yourself, but do not count it as a pass.
+
+### Pass criteria
 
 - the objective reaches `ready_for_approval` with no human message in between;
 - every task head equals its reviewed commit;
+- the test of each task's run is on record for its commit, ran in the sandbox, and shows passes and no failure;
+- the hidden checks and the repository's original tests ran on exactly the finished commits, and pass;
 - the person's approvals complete the objective;
-- `main` is unchanged.
+- `main` is unchanged;
+- the approved commit was made by a run of Claude, and the last verdict on it came from a run of Codex;
+- no provider call was refused by the cap, the record of the calls is complete, and no provider process is left.
 
-The harness checks all four and fails the run if one does not hold.
+The harness checks all of them and fails the run if one does not hold or was not looked at.
+
+### Known limits
+
+- **A start is a program, not a request.** What Claude Code or Codex does inside one start (turns, its own retries
+  of a failed request) is bounded by time, and for Claude by its cost option, not by the number of starts.
+- **The checks are hidden, not secret.** They lie in this repository. Agents are not told where. Codex's
+  commands cannot read them if the repository is in your home folder, and Claude's file tools stay in
+  their own.
+- **Skills and instructions of the person's own** may reach Codex's runs. The preflight names those it
+  finds; set them aside for a clean run.
+- **One planted defect.** `review` says something about this kind of mistake, not about reviews in
+  general. Being asked for examples may also make the reviewer more careful than it is in `one-task`.
 
 ## Worker startup and shutdown: findings
 

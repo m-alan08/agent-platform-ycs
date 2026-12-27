@@ -86,10 +86,7 @@ const Part = memo(
           <Detail p={p} runId={w.runId} />
         ) : (
           <p
-            className={cx(
-              'text-[13px] break-words',
-              p.level === 'error' ? 'text-warn' : 'text-muted',
-            )}
+            className={cx('text-ui break-words', p.level === 'error' ? 'text-warn' : 'text-muted')}
           >
             {p.text}
           </p>
@@ -111,7 +108,7 @@ const Part = memo(
 /** What the program says about itself: only for who wants to see everything. */
 function Detail({ p, runId }: { p: PartOf<'notice'>; runId: string }) {
   if (!useEverything()) return null;
-  if (!p.data) return <p className="text-[13px] break-words text-muted">{p.text}</p>;
+  if (!p.data) return <p className="text-ui break-words text-muted">{p.text}</p>;
   return (
     <Line id={`${runId}:${p.id}`} inside={() => <Block text={p.data!} label="What it said" />}>
       <span className="min-w-0 truncate">{p.text}</span>
@@ -225,7 +222,7 @@ function Tool({ p, under, ...w }: { p: PartOf<'tool'>; under: Map<string, ChatPa
 
 const TODO = { open: 'to do', now: 'now', done: 'done' };
 const Todo = ({ p, live }: { p: PartOf<'todo'>; live: boolean }) => (
-  <ul className="space-y-1 text-[13px]">
+  <ul className="space-y-1 text-ui">
     {p.items.map((t, i) => (
       <li key={i} className={cx('flex items-start gap-2', t.state === 'done' && 'text-muted')}>
         <span className="flex h-5 w-3.5 shrink-0 items-center justify-center">
@@ -256,7 +253,7 @@ function Ask({ p, me, owner, chatId, runId }: { p: PartOf<'ask'> } & Where) {
   const said = answerText(p);
   if (said !== null)
     return (
-      <p className="text-[13px] break-words text-muted">
+      <p className="text-ui break-words text-muted">
         {p.title} <span className="text-fg">{said}</span>
       </p>
     );
@@ -290,7 +287,7 @@ function Ask({ p, me, owner, chatId, runId }: { p: PartOf<'ask'> } & Where) {
   return (
     <section
       aria-labelledby={id}
-      className="space-y-3 rounded-2xl border border-line-strong px-4 py-3.5 text-[13px]"
+      className="space-y-3 rounded-2xl border border-line-strong px-4 py-3.5 text-ui"
     >
       <h2 id={id} className="font-medium break-words">
         {p.title}
@@ -402,7 +399,7 @@ function Question({
                     : value.filter((v) => v !== c.id),
               )
             }
-            className="mt-0.5 accent-fg outline-none"
+            className="mt-0.5 accent-fg"
           />
           <span className="min-w-0 break-words">
             {c.label}

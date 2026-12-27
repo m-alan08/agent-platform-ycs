@@ -90,7 +90,7 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
         <div className="mx-auto max-w-3xl space-y-6 p-6 max-sm:px-4">
           <div className="flex items-center gap-3">
             <ProviderMark provider={a.agent.provider} app={a.agent.app} size="md" />
-            <div className="min-w-0 flex-1 text-[13px]">
+            <div className="min-w-0 flex-1 text-ui">
               <div className="flex items-center gap-1.5">
                 {a.developer.displayName} <OriginBadge origin={a.agent.origin} />
               </div>
@@ -165,7 +165,7 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
                           className="mt-1.5 size-1.5 shrink-0 rounded-full bg-accent"
                           aria-hidden
                         />
-                        <Link href="/reviews" className="min-w-0 flex-1 text-[13px]">
+                        <Link href="/reviews" className="min-w-0 flex-1 text-ui">
                           {it.t === 'review' ? (
                             <>
                               <span className="text-muted">Review requested · </span>
@@ -254,7 +254,7 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
                 <ul className="divide-y divide-line">
                   {myHandoffs.map((h) => (
                     <li key={h.id} className="px-4 py-3">
-                      <div className="flex items-center gap-2 text-[13px]">
+                      <div className="flex items-center gap-2 text-ui">
                         <Actor actor={h.from} /> <span className="text-faint">→</span>{' '}
                         {h.to ? (
                           <Actor actor={h.to} />

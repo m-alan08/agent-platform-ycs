@@ -64,7 +64,7 @@ export function FileRef({ of, label, alone, place }: Props) {
       ) : coming ? (
         <Coming name={shown ? of.name : label} room={shown} mine={!!asked}>
           {asked === 'away' && (
-            <span className="text-[13px] text-muted"> Comes when your computer is on</span>
+            <span className="text-ui text-muted"> Comes when your computer is on</span>
           )}
         </Coming>
       ) : state === 'ask' ? (
@@ -164,7 +164,7 @@ function Ask({
         {label}
       </button>
       {error && (
-        <span role="alert" className="text-[13px] text-warn">
+        <span role="alert" className="text-ui text-warn">
           {' '}
           {error}
         </span>
@@ -191,6 +191,6 @@ function Changed({ of, label, place }: Omit<Props, 'alone'>) {
 const Named = ({ label, why }: { label: string; why: string | undefined }) => (
   <>
     {label}
-    {why && <span className="text-[13px] text-muted"> {why}</span>}
+    {why && <span className="text-ui text-muted"> {why}</span>}
   </>
 );

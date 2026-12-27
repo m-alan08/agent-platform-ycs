@@ -14,6 +14,9 @@ export function workspaceProblem(w: RunWorkspaceResult, mayBeEmpty = false): str
     return mayBeEmpty ? undefined : 'no changes were made';
   if (w.test && w.test.exitCode !== 0)
     return `tests "${w.test.name}" failed (exit ${w.test.exitCode}${w.test.timedOut ? ', timed out' : ''})`;
+  if (w.test?.failed)
+    return `tests "${w.test.name}" failed (${w.test.failed} failed, although it ended with exit 0)`;
+  if (w.test?.passed === 0) return `tests "${w.test.name}" ran no test`;
   if (w.test?.modifiedFiles?.length)
     return `tests "${w.test.name}" changed tracked files, so they did not test the commit: ${w.test.modifiedFiles.slice(0, 5).join(', ')}`;
   if (w.conflicts)
@@ -79,6 +82,7 @@ export function evidenceAfter(
         passed: t.passed ?? 0,
         failed: t.failed ?? (t.exitCode === 0 ? 0 : 1),
         skipped: 0,
+        ...(t.passed === undefined && t.failed === undefined ? { uncounted: true as const } : {}),
         exitCode: t.exitCode,
         durationMs: t.durationMs,
         ...(workspace.commit ? { commit: workspace.commit } : {}),

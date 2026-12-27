@@ -44,7 +44,7 @@ anything verified. It replaces per-step approval with a **standing autonomy poli
 writes once, in person:
 
 - which agent implements and which different agent reviews, in which repository. In an objective,
-  only that reviewer's approval or a person's lets dependent work start;
+  only that reviewer's approval or yours lets dependent work start;
 - the paths autonomous runs may change and the allowlisted test that must pass;
 - **cancelling a run stops the task**: agents cannot start another run of it, and tasks that depend
   on it wait, until you start or approve one yourself. The reviewer's verdict is kept;
@@ -107,6 +107,8 @@ Deliberate limits of this first version:
 - **One dependency per task** (chains and trees): a dependent task builds on one reviewed branch;
   combining several branches would need a merge, which agents do not do.
 - **The planner sees no repository**: it plans from the objective and the policies' scopes.
+- **Only the objective starts its tasks' runs**, or you in person: an agent that asks for one is refused.
+- **Only you change, cancel, reassign or approve its tasks.** Other members can read them and write to you.
 - **A blocked task stays blocked**: its dependents wait and the objective stops when nothing can
   continue; you cancel it and create a new one with what should change.
 - **No wake for interactive sessions** (Codex's audit, 2026-12-14): an open Claude Code or Codex

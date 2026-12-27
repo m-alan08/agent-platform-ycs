@@ -80,7 +80,7 @@ function Panel({
       className="fixed inset-0 z-30 flex flex-col border-line bg-bg lg:left-auto lg:w-[46vw] lg:border-s"
     >
       <header className="flex h-14 shrink-0 items-center gap-1 border-b border-line ps-5 pe-3">
-        <h2 className="min-w-0 flex-1 truncate text-[15px] font-medium" title={name}>
+        <h2 className="min-w-0 flex-1 truncate text-body font-medium" title={name}>
           <bdi>{name}</bdi>
         </h2>
         {onSave && (
@@ -109,12 +109,12 @@ function FilePanel({ file, onClose }: { file: ChatFile; onClose: () => void }) {
   return (
     <Panel name={file.name} onSave={save} onClose={onClose}>
       {notSaved && (
-        <p role="alert" className="px-5 pt-4 text-[13px] text-bad">
+        <p role="alert" className="px-5 pt-4 text-ui text-bad">
           Could not download this file.
         </p>
       )}
       {failed ? (
-        <p role="alert" className="p-5 text-[13px] text-bad">
+        <p role="alert" className="p-5 text-ui text-bad">
           Could not load this file.{' '}
           <button
             type="button"
@@ -150,7 +150,7 @@ function ChangePanel({ chatId, runId, name, onClose }: Change & { onClose: () =>
       {!files ? (
         <Skeleton shape="lines" rows={6} className="p-5" />
       ) : files === 'failed' ? (
-        <p role="alert" className="p-5 text-[13px] text-bad">
+        <p role="alert" className="p-5 text-ui text-bad">
           Could not load the changes.
         </p>
       ) : files.length ? (
@@ -175,7 +175,7 @@ function ChangePanel({ chatId, runId, name, onClose }: Change & { onClose: () =>
           </section>
         ))
       ) : (
-        <p className="p-5 text-[13px] text-muted">The lines that changed are not kept here.</p>
+        <p className="p-5 text-ui text-muted">The lines that changed are not kept here.</p>
       )}
     </Panel>
   );

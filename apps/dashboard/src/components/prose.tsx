@@ -54,7 +54,7 @@ function Ref({ id, label, alone }: { id: string; label: string; alone: boolean }
       return <FileRef of={r} label={label} alone={alone} place={place} />;
     case 'git':
       return (
-        <span className="text-[13px] text-muted">
+        <span className="text-ui text-muted">
           {r.url ? <Outside href={r.url}>{r.name || label}</Outside> : r.name || label}
           {r.why && `, ${r.why}`}
         </span>
@@ -63,7 +63,7 @@ function Ref({ id, label, alone }: { id: string; label: string; alone: boolean }
       return (
         <span className="my-1 block border-s-2 border-line-strong ps-4">
           {r.about && (
-            <span className="block text-[13px] text-muted">
+            <span className="block text-ui text-muted">
               {r.about}
               {r.line && `:${r.line}`}
             </span>
@@ -86,7 +86,7 @@ function Ref({ id, label, alone }: { id: string; label: string; alone: boolean }
         <span className="text-muted">{label || r.name}</span>
       );
     case 'other':
-      return <span className="text-[13px] text-muted">{label || r.name}</span>;
+      return <span className="text-ui text-muted">{label || r.name}</span>;
     default:
       return <>{label}</>;
   }
@@ -139,7 +139,7 @@ const block =
         <pre
           tabIndex={0}
           dir="ltr"
-          className="overflow-x-auto rounded-b-xl px-4 pb-3.5 font-mono text-[13px] leading-relaxed focus-visible:outline-2 focus-visible:outline-fg [&>code]:bg-transparent [&>code]:p-0 [&>code]:text-[1em]"
+          className="overflow-x-auto rounded-b-xl px-4 pb-3.5 font-mono text-ui leading-relaxed focus-visible:outline-2 focus-visible:outline-fg [&>code]:bg-transparent [&>code]:p-0 [&>code]:text-[1em]"
         >
           {children}
         </pre>
@@ -176,7 +176,11 @@ const shared: Components = {
       </Outside>
     );
   },
-  p: ({ children }) => <p dir="auto">{children}</p>,
+  p: ({ children, node }) => (
+    <p dir="auto" className={/^["“]/.test(textOf(node)) ? 'hang' : undefined}>
+      {children}
+    </p>
+  ),
   ul: ({ children, className }) => (
     <ul
       dir="auto"
@@ -210,7 +214,7 @@ const shared: Components = {
         dir="auto"
         className={cx('space-y-1 border-s-2 ps-4', NOTE[kind]![0])}
       >
-        <p aria-hidden className={cx('text-[13px] font-medium', NOTE[kind]![1])}>
+        <p aria-hidden className={cx('text-ui font-medium', NOTE[kind]![1])}>
           {NOTES[kind]}
         </p>
         <div className="space-y-3">{children}</div>

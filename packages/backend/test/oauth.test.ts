@@ -195,6 +195,7 @@ describe('registration', () => {
     expect(clients().sort()).toEqual([used.clientId, fresh].sort());
 
     // At the cap the oldest unused app makes room; connected apps stay.
+    skip(1); // of two from the same millisecond neither is the oldest
     w.db.run(
       `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
        INSERT INTO oauth_records (kind, id_hash, uid, created_at, doc)

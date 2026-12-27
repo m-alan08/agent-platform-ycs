@@ -52,7 +52,7 @@ export function Instructions({
         rows={3}
         placeholder={placeholder}
         onChange={(e) => setText(e.target.value)}
-        className="field-sizing-content block max-h-80 min-h-20 w-full resize-none rounded-lg border border-line bg-bg px-3 py-2 text-[13px] placeholder:text-muted focus:outline-2 focus:outline-fg max-sm:text-base"
+        className="field-sizing-content block max-h-80 min-h-20 w-full resize-none rounded-lg border border-line bg-bg px-3 py-2 text-ui placeholder:text-muted focus:outline-2 focus:outline-fg max-sm:text-base"
       />
       <Alert>{error}</Alert>
       {text.trim() !== saved && (
@@ -107,7 +107,7 @@ export function MemoryList({
         <ul aria-label="Memory" className="max-h-80 overflow-y-auto">
           {memory.items.map((m) => (
             <li key={m.id} className="flex min-h-8 items-center gap-2">
-              <span className="min-w-0 flex-1 py-1 text-[13px] break-words">{m.text}</span>
+              <span className="min-w-0 flex-1 py-1 text-ui break-words">{m.text}</span>
               {onChange && (
                 <Remove
                   label={`Forget ${m.text}`}
@@ -248,7 +248,7 @@ function GuideForm({
         }}
       />
       {guide.version > base.version && (
-        <div role="status" className="space-y-1.5 text-[13px]">
+        <div role="status" className="space-y-1.5 text-ui">
           <p>Somebody else changed this:</p>
           <p className="max-h-60 overflow-y-auto whitespace-pre-wrap text-muted">
             {guide.instructions || 'Now empty'}

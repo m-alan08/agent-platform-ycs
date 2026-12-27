@@ -114,10 +114,10 @@ export function QuestionEntry({
   const text = became(q, received && own);
   return (
     <div className={`${quote} space-y-2`}>
-      <p className="mb-1 text-[13px] text-muted">{asks(q, received)}</p>
+      <p className="mb-1 text-ui text-muted">{asks(q, received)}</p>
       <p className="break-words whitespace-pre-wrap">{q.text}</p>
       {text && (
-        <p className="flex items-center gap-2.5 text-[13px] text-muted">
+        <p className="flex items-center gap-2.5 text-ui text-muted">
           {q.state === 'allowed' && <Dot tone="faint" pulse />}
           <span className="min-w-0">{text}</span>
         </p>
@@ -136,7 +136,7 @@ export function ReplyEntry({
 }) {
   return (
     <div className={quote}>
-      <p className="mb-1 text-[13px] text-muted">
+      <p className="mb-1 text-ui text-muted">
         {own ? e.agentName : `${e.owner.name}’s ${e.agentName}`} answers
       </p>
       <Prose text={e.text} />
@@ -157,7 +157,7 @@ export function Questions() {
       <ul className="space-y-2">
         {data.map((q) => (
           <li key={q.id} className="space-y-2 rounded-lg bg-raised/70 p-2">
-            <Link href={`/chats/${q.toChatId}`} className="block text-[13px] hover:underline">
+            <Link href={`/chats/${q.toChatId}`} className="block text-ui hover:underline">
               <span className="block truncate text-xs text-muted">{asks(q, true)}</span>
               <span className="line-clamp-3 break-words">{q.text}</span>
             </Link>

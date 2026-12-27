@@ -79,19 +79,23 @@ function Review({ r, open }: { r: ReviewDetail; open: boolean }) {
           <span className="min-w-40 flex-1 truncate font-medium">
             {r.requirements.split('\n')[0]}
           </span>
-          <Badge
-            tone={
-              r.approvals.length
-                ? 'ok'
-                : latest?.verdict === 'request_changes'
-                  ? 'bad'
-                  : latest
-                    ? 'neutral'
-                    : 'warn'
-            }
-          >
-            {state}
-          </Badge>
+          {!r.approvals.length && !latest && r.status !== 'cancelled' ? (
+            <span className="text-xs text-warn">{state}</span>
+          ) : (
+            <Badge
+              tone={
+                r.approvals.length
+                  ? 'ok'
+                  : latest?.verdict === 'request_changes'
+                    ? 'bad'
+                    : latest
+                      ? 'neutral'
+                      : 'warn'
+              }
+            >
+              {state}
+            </Badge>
+          )}
         </summary>
         <div className="space-y-4 border-t border-line p-4">
           <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted">

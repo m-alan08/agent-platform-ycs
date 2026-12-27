@@ -55,7 +55,7 @@ function MessagesInner() {
         }
       />
       <ErrorNote error={conversations.error} />
-      <div className="grid min-h-0 flex-1 grid-cols-[300px_minmax(0,1fr)] max-lg:grid-cols-1 max-lg:grid-rows-[auto_minmax(0,1fr)]">
+      <div className="grid min-h-0 flex-1 grid-cols-[340px_minmax(0,1fr)] max-lg:grid-cols-1 max-lg:grid-rows-[auto_minmax(0,1fr)]">
         <nav
           aria-label="Conversations"
           className="min-h-0 overflow-y-auto border-r border-line max-lg:max-h-40 max-lg:border-b"
@@ -75,9 +75,9 @@ function MessagesInner() {
                 >
                   <div className="flex items-center gap-2">
                     {c.kind === 'channel' ? (
-                      <span className="text-[13px] font-medium">{c.title}</span>
+                      <span className="text-ui font-medium">{c.title}</span>
                     ) : (
-                      <span className="flex min-w-0 items-center gap-1 text-[13px]">
+                      <span className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 text-ui">
                         <Actor actor={c.participants[0]} link={false} />
                         <span className="text-faint">↔</span>
                         <Actor actor={c.participants[1]} link={false} />

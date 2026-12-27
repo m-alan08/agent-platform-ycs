@@ -1,12 +1,29 @@
 @import 'tailwindcss';
 
+/*
+ * Inter as bundled has no slashed zero, so this one digit comes from the mono font, which does.
+ */
+@font-face {
+  font-family: 'Slashed Zero';
+  src: url('../../node_modules/@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2')
+    format('woff2');
+  font-weight: 100 800;
+  unicode-range: U+0030;
+}
+
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-sans: 'Inter Variable', ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-sans:
+    'Slashed Zero', 'Inter Variable', ui-sans-serif, system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono Variable', ui-monospace, SFMono-Regular, Menlo, monospace;
   --text-2xs: 0.6875rem;
   --text-2xs--line-height: 1rem;
+  --text-ui: 0.8125rem;
+  --text-body: 0.9375rem;
+  /* Shadows take the colour of the page, not plain black. */
+  --shadow-sm: 0 1px 2px var(--shade);
+  --shadow-lg: 0 10px 24px -6px var(--shade), 0 3px 8px -4px var(--shade);
 
   --color-bg: var(--bg);
   --color-side: var(--side);
@@ -37,7 +54,7 @@
   --line-strong: #d6d6d2;
   --fg: #1c1c1a;
   --muted: #66665f;
-  --faint: #93938c;
+  --faint: #6f6f68;
   --accent: #4f46e5;
   --accent-fg: #ffffff;
   --ok: #15803d;
@@ -47,7 +64,9 @@
   --claude: #c2410c;
   --codex: #0f766e;
   --gemini: #1d4ed8;
+  --shade: rgb(66 62 40 / 0.14);
   color-scheme: light;
+  accent-color: var(--fg);
 }
 
 .dark {
@@ -59,7 +78,7 @@
   --line-strong: #41413e;
   --fg: #ececea;
   --muted: #a3a39d;
-  --faint: #7b7b75;
+  --faint: #8f8f89;
   --accent: #8b87ff;
   --accent-fg: #1b1b1a;
   --ok: #4ade80;
@@ -69,6 +88,7 @@
   --claude: #fb923c;
   --codex: #2dd4bf;
   --gemini: #93c5fd;
+  --shade: rgb(8 8 4 / 0.5);
   color-scheme: dark;
 }
 
@@ -76,10 +96,49 @@ html,
 body {
   background: var(--bg);
   color: var(--fg);
-  font-feature-settings: 'cv11', 'ss01', 'ss03';
-  -webkit-font-smoothing: antialiased;
+  font-feature-settings: 'cv11', 'ss01', 'ss03', 'zero';
+  /* An opening quote hangs outside the text's edge, where the browser can do that. */
+  hanging-punctuation: first last;
   /* A name or an address without a space breaks instead of making the page wider. */
   overflow-wrap: break-word;
+}
+
+/* Smoothing makes light text on dark crisp, and dark text on light too thin. */
+.dark body {
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3 {
+  text-wrap: balance;
+}
+p {
+  text-wrap: pretty;
+}
+/* For a browser that cannot hang a quote by itself. */
+@supports not (hanging-punctuation: first) {
+  .hang {
+    text-indent: -0.42em;
+  }
+}
+
+/* Nothing moves sideways, and nothing jumps when a scrollbar comes. */
+#main {
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
+}
+
+/* One ring for the keyboard. In `base`, so that a component can still say otherwise. */
+@layer base {
+  a:focus-visible,
+  button:focus-visible,
+  summary:focus-visible,
+  input:focus-visible,
+  select:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
 }
 
 ::selection {
@@ -276,6 +335,48 @@ summary:active {
   }
   progress::-webkit-progress-value {
     transition: width 0.2s linear;
+  }
+  /* Colour follows the pointer and the focus, it does not jump. */
+  a,
+  summary,
+  li,
+  label,
+  input,
+  textarea,
+  select {
+    transition:
+      color 0.15s,
+      background-color 0.15s,
+      border-color 0.15s,
+      box-shadow 0.15s,
+      opacity 0.15s;
+  }
+  summary:active,
+  nav a:active,
+  #main li > a:active {
+    transform: scale(0.98);
+  }
+  /*
+   * Rows fade in together, and a new one by itself. Never text being written: it would blink.
+   * `backwards`, so that no row is left as its own layer over a menu beside it.
+   */
+  ul.divide-y > li,
+  nav li,
+  ul[aria-label] > li {
+    animation: rise 0.22s ease-out backwards;
+  }
+  /* What opens in a page, and what has something to say. */
+  #main form,
+  [role='alert'] {
+    animation: rise 0.22s ease-out backwards;
+  }
+  [role='tab'] {
+    transition:
+      color 0.2s,
+      border-color 0.2s;
+  }
+  dialog[open]::backdrop {
+    animation: appear 0.2s ease-out;
   }
 }
 @keyframes spin {

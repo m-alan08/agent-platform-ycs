@@ -171,7 +171,7 @@ function Sheets({ blob, onSave }: Omit<Shown, 'file'>) {
               tabIndex={i === at ? 0 : -1}
               onClick={() => setAt(i)}
               className={cx(
-                'h-8 max-w-48 shrink-0 truncate rounded-md px-2.5 text-[13px] focus-visible:outline-2 focus-visible:outline-fg',
+                'h-8 max-w-48 shrink-0 truncate rounded-md px-2.5 text-ui focus-visible:outline-2 focus-visible:outline-fg',
                 i === at ? 'bg-raised font-medium' : 'text-muted hover:text-fg',
               )}
             >
@@ -192,7 +192,7 @@ function Sheets({ blob, onSave }: Omit<Shown, 'file'>) {
         {sheet.rows.length ? (
           <Table rows={sheet.rows} />
         ) : (
-          <p className="p-5 text-[13px] text-muted">This sheet is empty.</p>
+          <p className="p-5 text-ui text-muted">This sheet is empty.</p>
         )}
         {!sheet.whole && <More onSave={onSave} />}
       </div>
@@ -223,11 +223,11 @@ function Slides({ blob, onSave }: Omit<Shown, 'file'>) {
 export function SlideText({ text }: { text: string }) {
   const [title, ...rest] = text.split('\n');
   return (
-    <div dir="auto" className="text-[15px] leading-relaxed break-words">
+    <div dir="auto" className="text-body leading-relaxed break-words">
       {title ? (
         <p className="font-semibold">{title}</p>
       ) : (
-        <p className="text-[13px] text-muted">No text</p>
+        <p className="text-ui text-muted">No text</p>
       )}
       {rest.length > 0 && <p className="mt-1 whitespace-pre-wrap">{rest.join('\n')}</p>}
     </div>
@@ -263,13 +263,13 @@ function Written({ blob, file, onSave }: Shown) {
   return (
     <>
       {view === 'prose' ? (
-        <div className="px-6 py-5 text-[15px] leading-[1.65]">
+        <div className="px-6 py-5 text-body leading-[1.65]">
           <Prose text={shown.text} />
         </div>
       ) : (
         <pre
           dir="ltr"
-          className="p-5 font-mono text-[13px] leading-relaxed break-words whitespace-pre-wrap"
+          className="p-5 font-mono text-ui leading-relaxed break-words whitespace-pre-wrap"
         >
           {shown.text}
         </pre>
@@ -281,7 +281,7 @@ function Written({ blob, file, onSave }: Shown) {
 
 export function Table({ rows: [head, ...rest] }: { rows: string[][] }) {
   return (
-    <table className="w-max min-w-full border-separate border-spacing-0 text-[13px]">
+    <table className="w-max min-w-full border-separate border-spacing-0 text-ui">
       <thead>
         <tr>
           {head?.map((c, i) => (
@@ -320,7 +320,7 @@ function More({
   onSave: () => void;
 }) {
   return (
-    <p className="p-5 text-[13px] text-muted">
+    <p className="p-5 text-ui text-muted">
       {children}{' '}
       <button
         type="button"

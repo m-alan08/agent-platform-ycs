@@ -46,7 +46,7 @@ export function StepList({
   if (!steps.length) return null;
   const earlier = Math.max(0, steps.length - SHOWN);
   return (
-    <ul className="mt-2 space-y-1 text-[13px] text-muted">
+    <ul className="mt-2 space-y-1 text-ui text-muted">
       {earlier > 0 && <li className="ps-5.5 text-xs">{capped ? 'More' : earlier} earlier</li>}
       {steps.slice(earlier).map((text, i, shown) => {
         const now = active && i === shown.length - 1;

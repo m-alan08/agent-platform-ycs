@@ -147,7 +147,7 @@ function PdfPage({
       className="relative mx-auto overflow-hidden bg-white shadow-sm ring-1 ring-line"
     >
       <div ref={drawn} />
-      {failed && <p className="p-5 text-[13px] text-[#66665f]">This page cannot be shown.</p>}
+      {failed && <p className="p-5 text-ui text-[#66665f]">This page cannot be shown.</p>}
       {links.map((l, i) => (
         <a
           key={i}

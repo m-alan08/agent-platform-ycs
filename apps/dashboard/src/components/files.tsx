@@ -95,7 +95,7 @@ const nameOf = (f: Attached) => (f.file ?? f.sent)?.name ?? '';
 export type Attachments = ReturnType<typeof useAttachments>;
 
 const card =
-  'flex h-12 max-w-60 min-w-0 items-center gap-2.5 rounded-xl border border-line bg-panel ps-2 pe-3 text-start text-[13px]';
+  'flex h-12 max-w-60 min-w-0 items-center gap-2.5 rounded-xl border border-line bg-panel ps-2 pe-3 text-start text-ui';
 
 export function AttachedFiles({ of: a }: { of: Attachments }) {
   if (!a.files.length) return null;

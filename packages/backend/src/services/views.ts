@@ -15,7 +15,7 @@ import { listDecisions, listHandoffs } from '@ycs/memory';
 import { type Ctx, docs, iso, parseActorKey, resolveProject, projectScope } from '@ycs/storage';
 import { listAgents, listSessions } from './agents';
 import { activeClaims, ownerActivity } from './claims';
-import { reviewFreshness, reviewsOwnWork, taskChanges } from './freshness';
+import { judgedOwnTask, reviewFreshness, reviewsOwnWork, taskChanges } from './freshness';
 import { listEvents } from './events';
 import { decidingResult, projectTasks, verificationFor } from './tasks';
 import { listProjects, listRepositories } from './workspace';
@@ -33,12 +33,14 @@ function outdatedApprovals(ctx: Ctx, projectId: string) {
   );
   const latest = new Map<string, ReviewRequest>();
   for (const r of docs<ReviewRequest>(rows)) {
-    if (reviewsOwnWork(r, taskChanges(ctx, r.taskId!))) continue;
+    const changes = taskChanges(ctx, r.taskId!);
+    if (reviewsOwnWork(r, changes)) continue;
     const results = docs<ReviewResult>(
       ctx.db.all('SELECT doc FROM review_results WHERE review_id = ? ORDER BY created_at', r.id),
     );
-    if (decidingResult(results)?.verdict === 'approve') latest.set(r.taskId!, r);
-    else latest.delete(r.taskId!);
+    const res = decidingResult(results);
+    if (res?.verdict !== 'approve') latest.delete(r.taskId!);
+    else if (!judgedOwnTask(ctx, r, res.createdAt, changes)) latest.set(r.taskId!, r);
   }
   for (const [taskId, r] of latest) {
     // A re-review is already pending: nothing more to ask for.

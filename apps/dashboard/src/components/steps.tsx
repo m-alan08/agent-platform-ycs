@@ -46,7 +46,7 @@ export function Line({
   return (
     <details
       open={now.open}
-      className="text-[13px] text-muted"
+      className="text-ui text-muted"
       onToggle={(e) => {
         if (e.target !== e.currentTarget) return; // one inside it
         const { open } = e.currentTarget;

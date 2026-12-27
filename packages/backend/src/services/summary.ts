@@ -24,7 +24,8 @@ import {
 import { NEEDS_ATTENTION } from '@ycs/messaging';
 import { type Ctx, docs, invalid, parseActorKey, resolveProject } from '@ycs/storage';
 import { activeClaimForTask, activeClaims } from './claims';
-import { reviewsOwnWork, taskChanges } from './freshness';
+import { judgedOwnTask, reviewsOwnWork, taskChanges } from './freshness';
+import { workOwner } from './ownership';
 import { decidingResult, getTaskRecord, projectTasks, verificationFor } from './tasks';
 import { coordinationSignals } from './views';
 
@@ -131,7 +132,7 @@ export function buildSummary(
       severity: 'info',
       title: `"${t.title}" is completed but not verified`,
       why: `${v.humanApproved ? 'The human approval predates the latest change' : 'No human has approved it yet'}${missing.length ? `, and it lacks ${missing.join(' and ')}` : ''}.`,
-      responsible: t.createdBy.kind === 'human' ? t.createdBy : null,
+      responsible: workOwner(ctx, t.id),
       action: `${missing.length ? 'Ask the owner for the missing evidence, or approve' : 'Approve'}: dashboard, or ycs task update ${t.id} --state verified --as-human <you>`,
       taskId: t.id,
       since: t.updatedAt,
@@ -159,6 +160,10 @@ export function buildSummary(
     if (!changes.has(r.taskId)) changes.set(r.taskId, taskChanges(ctx, r.taskId));
     return reviewsOwnWork(r, changes.get(r.taskId)!);
   };
+  /** An approval by somebody who did not work on the task. */
+  const approves = (r: ReviewRequest, res: ReviewResult | undefined) =>
+    res?.verdict === 'approve' &&
+    !judgedOwnTask(ctx, r, res.createdAt, r.taskId ? changes.get(r.taskId) : undefined);
   /** Whether the same reviewer approved the task in a later request. */
   const approvedLater = (r: ReviewRequest) =>
     reviews
@@ -168,14 +173,17 @@ export function buildSummary(
           n.taskId === r.taskId &&
           actorKey(n.reviewer) === actorKey(r.reviewer) &&
           !ownWork(n) &&
-          decidingResult(
-            docs<ReviewResult>(
-              ctx.db.all(
-                'SELECT doc FROM review_results WHERE review_id = ? ORDER BY created_at',
-                n.id,
+          approves(
+            n,
+            decidingResult(
+              docs<ReviewResult>(
+                ctx.db.all(
+                  'SELECT doc FROM review_results WHERE review_id = ? ORDER BY created_at',
+                  n.id,
+                ),
               ),
             ),
-          )?.verdict === 'approve',
+          ),
       );
   for (const r of reviews) {
     const task = r.taskId ? byId.get(r.taskId) : undefined;
@@ -201,7 +209,7 @@ export function buildSummary(
     );
     const last = decidingResult(results);
     // Approved, but the task still waits for its owner to finish it.
-    if (last?.verdict === 'approve' && task?.state === 'review_requested' && !supersededBy(r)) {
+    if (last && task?.state === 'review_requested' && !supersededBy(r) && approves(r, last)) {
       items.push({
         id: `complete:${r.id}`,
         kind: 'verification_pending',
@@ -298,7 +306,7 @@ export function buildSummary(
         title: sig.title,
         why: sig.detail,
         responsible: t && t.createdBy.kind !== 'system' ? t.createdBy : null,
-        action: `Ask first: ycs task request ${task} --reason "…"; the owner, creator or a human can transfer it`,
+        action: `Ask first: ycs task request ${task} --reason "…"; its person can transfer it`,
         taskId: task,
         since: sig.detectedAt,
       });

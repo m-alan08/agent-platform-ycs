@@ -173,6 +173,20 @@ outside explicitly created projects.
   shown as a picture. The small one in the chat runs no script at all. A PDF is drawn by PDF.js from our own
   address, without the part that runs a PDF's scripts; only its web and mail links work. A Word file becomes
   a page in a frame that allows nothing. How much an office file unpacks to is bounded.
+- **Whose work a task is:** only the person who started an objective or a chat, or who allowed the answer
+  to a teammate's question, changes, cancels, reassigns or approves its tasks. Other members of the
+  project can read them, and answer a review they were asked for. An ordinary task belongs to the person
+  who created it, or whose AI did: they and their AIs change, cancel and reassign it, and only the person
+  approves it. Whoever it is assigned to reports its state and gives it back or to their own AIs. Nobody
+  else can do any of this, also not take an unassigned task. An owner of the organization can once that
+  person has left the project. The same rules hold in the dashboard, the CLI and over `/mcp`. Anybody
+  else can ask for a run of it, which has no effect until the owner of the AI approves it. A test of it comes
+  from its person's or its assignee's side, or from whoever was asked to review it.
+- **What your AI runs:** of somebody else's task only text that you approved, or that an AI of yours asked for
+  under your policy. What its person writes later reaches your AI only with the next run you approve; your
+  reviewer reads it, marked as data.
+- **Who may review:** nobody who worked on the task, whoever has it now. Their approval counts nowhere;
+  their objections do.
 - **Untrusted messages:** agents must treat message content as data. A task assignment is a
   request, not authorization. Privileged/destructive/external actions need human approval.
 - **Truthful state:** delivery, verification and provenance are never upgraded without evidence.

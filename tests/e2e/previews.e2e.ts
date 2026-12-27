@@ -178,6 +178,17 @@ try {
           return [x, top - ul.getBoundingClientRect().top, w, h].map(Math.round).join();
         }),
       );
+    // The rows slide in when the page opens; what counts is where they come to rest.
+    await until(() =>
+      page.evaluate(() =>
+        document
+          .getAnimations()
+          .every(
+            (a) =>
+              a.playState !== 'running' || a.effect?.getComputedTiming().iterations === Infinity,
+          ),
+      ),
+    );
     const before = await places();
     check(
       (await cardOf(page, 'one.pdf').locator('canvas').count()) === 0,
