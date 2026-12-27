@@ -31,6 +31,32 @@ describe('the rules for a sandboxed test', () => {
     expect(about('signal')).toEqual(['(deny signal)', '(allow signal (target same-sandbox))']);
   });
 
+  it('keep the arguments and environment of other programs from it', () => {
+    // Either of these alone leaves them readable.
+    expect(rules.filter((r) => r.includes('process-info'))).toEqual([
+      '(deny process-info*)',
+      '(allow process-info* (target same-sandbox))',
+    ]);
+    expect(rules.filter((r) => r.includes('sysctl'))).toEqual([
+      '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
+    ]);
+  });
+
+  it('open the devices that programs need, and no disk or terminal', () => {
+    const reads = rules.filter((r) => r.startsWith('(allow file-read* '));
+    const devices = reads.flatMap(
+      (r) => r.match(/\((?:literal|subpath|regex) [^)]*\/dev[^)]*\)/g) ?? [],
+    );
+    expect(devices).toEqual([
+      '(literal "/dev")',
+      '(subpath "/dev/fd")',
+      ...['null', 'zero', 'random', 'urandom', 'tty', 'stdin', 'stdout', 'stderr'].map(
+        (d) => `(literal "/dev/${d}")`,
+      ),
+      ...['dtracehelper', 'autofs_nowait'].map((d) => `(literal "/dev/${d}")`),
+    ]);
+  });
+
   it.each(['lsopen', 'appleevent-send', 'job-creation', 'mach-register'])(
     'close %s without exception',
     (what) => expect(about(what)).toEqual([`(deny ${what})`]),
@@ -40,7 +66,7 @@ describe('the rules for a sandboxed test', () => {
     const allowed = rules.filter((r) => r.startsWith('(allow ')).map((r) => r.split(/[ )]/)[1]);
     expect(new Set(allowed)).toEqual(
       new Set([
-        ...['default', 'network*', 'network-outbound', 'mach-lookup', 'signal'],
+        ...['default', 'network*', 'network-outbound', 'mach-lookup', 'signal', 'process-info*'],
         ...['file-write*', 'file-read*', 'file-read-metadata'],
       ]),
     );
@@ -74,7 +100,7 @@ describe.runIf(process.platform === 'darwin')('an ordinary test in the sandbox',
     return r;
   }
 
-  it('uses files, threads, programs and sockets of its own', async () => {
+  it('uses files, devices, threads, programs and sockets of its own', async () => {
     const r = await run(
       {
         'test/own.test.js': `
@@ -90,6 +116,11 @@ describe.runIf(process.platform === 'darwin')('an ordinary test in the sandbox',
           test('files', () => {
             writeFileSync(own('a'), 'kept');
             assert.equal(readFileSync(own('a'), 'utf8'), 'kept');
+          });
+          test('devices', () => {
+            const sh = 'head -c 4 /dev/urandom | wc -c; echo in | cat /dev/stdin <(echo sub) 2>/dev/null';
+            const out = execFileSync('/bin/bash', ['-c', sh]).toString();
+            assert.deepEqual(out.trim().split(/\\s+/), ['4', 'in', 'sub']);
           });
           test('a program', () => {
             assert.equal(execFileSync('/bin/sh', ['-c', 'echo ran']).toString(), 'ran\\n');
@@ -113,7 +144,7 @@ describe.runIf(process.platform === 'darwin')('an ordinary test in the sandbox',
       },
       '--test',
     );
-    expect(r).toMatchObject({ exitCode: 0, passed: 5, failed: 0 });
+    expect(r).toMatchObject({ exitCode: 0, passed: 6, failed: 0 });
   });
 
   it('that fails is reported as failed', async () => {
