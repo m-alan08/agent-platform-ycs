@@ -87,7 +87,7 @@ export function ChatTitle({
       </>
     );
   const item =
-    'flex h-9 w-full items-center rounded-lg px-3 text-start text-ui hover:bg-raised focus-visible:bg-raised focus-visible:outline-none';
+    'flex h-9 w-full items-center rounded-lg px-3 text-start text-ui hover:bg-raised focus-visible:bg-raised focus-visible:-outline-offset-2';
   return (
     <div ref={root} className="relative min-w-0">
       <h1 className="flex min-w-0">

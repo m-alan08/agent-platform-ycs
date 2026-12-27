@@ -114,6 +114,8 @@ const buttonClass = ({
   cx(
     'inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-progress aria-disabled:opacity-60',
     size === 'sm' ? 'h-7 px-2.5 text-xs' : 'h-8 px-3 text-ui',
+    // A button's words stay on one line, unless it is made for long ones.
+    !className?.includes('whitespace-') && 'whitespace-nowrap',
     variant === 'primary' && 'bg-fg text-bg hover:opacity-90',
     variant === 'outline' && 'border border-line-strong bg-panel text-fg hover:bg-raised',
     variant === 'ghost' && 'text-muted hover:bg-raised hover:text-fg',

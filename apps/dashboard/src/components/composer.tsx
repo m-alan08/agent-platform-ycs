@@ -119,7 +119,7 @@ export function Composer({
     >
       <div
         className={cx(
-          'relative rounded-3xl border bg-panel p-2 shadow-[0_1px_2px_rgb(0_0_0/0.04)] focus-within:border-faint',
+          'relative rounded-3xl border bg-panel p-2 shadow-sm focus-within:border-faint focus-within:ring-2 focus-within:ring-accent/30',
           over ? 'border-fg' : 'border-line-strong',
         )}
       >

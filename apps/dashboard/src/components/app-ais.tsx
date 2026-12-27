@@ -171,7 +171,7 @@ export function CodeField({
       </div>
       {wrong && (
         <p role="alert" className="text-xs text-bad">
-          That code did not work.
+          That code did not work. Check it and paste it again.
         </p>
       )}
     </form>
@@ -240,7 +240,9 @@ function Earlier({ app, ai, onDone }: { app: AppBridge; ai: AppAi; onDone: () =>
   if (!all?.length)
     return (
       <p role="status" className="text-muted">
-        {all ? 'There are none in your connected repositories.' : 'They could not be listed.'}
+        {all
+          ? 'There are none in your connected repositories.'
+          : 'They could not be listed. Close this and try again.'}
       </p>
     );
   return (
