@@ -242,6 +242,60 @@ summary:active {
   progress::-webkit-progress-value {
     transition: width 0.2s linear;
   }
+  /* Colour follows the pointer and the focus, it does not jump. */
+  a,
+  summary,
+  li,
+  label,
+  input,
+  textarea,
+  select {
+    transition:
+      color 0.15s,
+      background-color 0.15s,
+      border-color 0.15s,
+      box-shadow 0.15s,
+      opacity 0.15s;
+  }
+  summary:active,
+  nav a:active,
+  #main li > a:active {
+    transform: scale(0.98);
+  }
+  /*
+   * Rows come in one after the other, and a new one by itself. Never text being written: it would
+   * blink. `backwards`, so that no row is left as its own layer over a menu beside it.
+   */
+  ul.divide-y > li,
+  nav li,
+  ul[aria-label] > li {
+    animation: rise 0.22s ease-out backwards;
+  }
+  :is(ul.divide-y, nav ul, ul[aria-label]) > li:nth-child(2) {
+    animation-delay: 30ms;
+  }
+  :is(ul.divide-y, nav ul, ul[aria-label]) > li:nth-child(3) {
+    animation-delay: 60ms;
+  }
+  :is(ul.divide-y, nav ul, ul[aria-label]) > li:nth-child(4) {
+    animation-delay: 90ms;
+  }
+  :is(ul.divide-y, nav ul, ul[aria-label]) > li:nth-child(n + 5) {
+    animation-delay: 120ms;
+  }
+  /* What opens in a page, and what has something to say. */
+  #main form,
+  [role='alert'] {
+    animation: rise 0.22s ease-out backwards;
+  }
+  [role='tab'] {
+    transition:
+      color 0.2s,
+      border-color 0.2s;
+  }
+  dialog[open]::backdrop {
+    animation: appear 0.2s ease-out;
+  }
 }
 @keyframes spin {
   to {
