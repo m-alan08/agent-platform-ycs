@@ -417,8 +417,10 @@ What this does not protect against:
 - **Tests run the agent's code.** Tests execute code the agent wrote, with the owner's user
   account. On macOS the sandbox blocks network, writes outside the worktree and reads outside
   the worktree, system locations, the runtime and owner-granted paths. A runtime whose install
-  directory holds other private data exposes that data. On Linux there is no sandbox yet, so
-  tests run there only when the owner passes `--no-sandbox-tests`.
+  directory holds other private data exposes that data. System services and the sockets of other
+  programs are closed too, so tests that need Docker, a browser or the keychain do not run in it.
+  On Linux there is no sandbox yet, so tests run there only when the owner passes
+  `--no-sandbox-tests`.
 - **The review must be real.** A malicious change that passes tests is still possible. That's
   what the independent review and the human approval are for.
 - **Merging is manual.** It's always done by a person, outside YCS.
