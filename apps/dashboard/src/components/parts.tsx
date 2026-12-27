@@ -57,7 +57,7 @@ export function Parts({ parts, ...w }: { parts: ChatPart[] } & Where) {
     </div>
   );
 }
-const isSaid = (x: Stretch) => 'part' in x && (x.part.kind === 'text' || x.part.kind === 'ask');
+const isSaid = (x: Stretch) => 'part' in x && ['text', 'ask', 'said'].includes(x.part.kind);
 
 type PartProps = { p: ChatPart; under: Map<string, ChatPart[]>; last: boolean } & Where;
 
@@ -81,6 +81,13 @@ const Part = memo(
         return <Todo p={p} live={w.live} />;
       case 'ask':
         return <Ask p={p} {...w} />;
+      case 'said':
+        return (
+          <p className="my-5 ms-auto w-fit max-w-[85%] rounded-3xl bg-raised px-4 py-2.5 break-words whitespace-pre-wrap">
+            <span className="sr-only">{w.mine ? 'You' : w.owner}: </span>
+            {p.text}
+          </p>
+        );
       case 'notice':
         return p.level === 'detail' ? (
           <Detail p={p} runId={w.runId} />

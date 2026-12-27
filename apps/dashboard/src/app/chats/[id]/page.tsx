@@ -425,8 +425,22 @@ function ChatView({ id }: { id: string }) {
 function Later({ message, onBack }: { message: NextMessage; onBack: () => Promise<void> }) {
   const [state, run] = usePending();
   const [error, setError] = useState<string | null>(null);
+  const waits = !!message.text || message.files.length > 0;
   return (
     <div className="flex flex-col items-end gap-2">
+      {message.given?.map((text, i) => (
+        <p
+          key={i}
+          className="max-w-[85%] rounded-3xl bg-raised px-4 py-2.5 break-words whitespace-pre-wrap"
+        >
+          {text}
+        </p>
+      ))}
+      {!!message.given?.length && (
+        <p role="status" className="text-xs text-muted">
+          Read at the next step
+        </p>
+      )}
       {message.files.length > 0 && (
         <SentFiles files={message.files} className="max-w-[85%] justify-end" />
       )}
@@ -435,17 +449,19 @@ function Later({ message, onBack }: { message: NextMessage; onBack: () => Promis
           {message.text}
         </p>
       )}
-      <p className="flex items-center gap-2 text-xs text-muted">
-        Sent after this answer
-        <button
-          type="button"
-          disabled={state !== 'idle'}
-          onClick={() => void run(onBack, (e) => setError(e.message))}
-          className="text-fg underline focus-visible:outline-2 focus-visible:outline-fg"
-        >
-          Edit
-        </button>
-      </p>
+      {waits && (
+        <p className="flex items-center gap-2 text-xs text-muted">
+          Sent after this answer
+          <button
+            type="button"
+            disabled={state !== 'idle'}
+            onClick={() => void run(onBack, (e) => setError(e.message))}
+            className="text-fg underline focus-visible:outline-2 focus-visible:outline-fg"
+          >
+            Edit
+          </button>
+        </p>
+      )}
       {error && (
         <p role="alert" className="text-xs text-bad">
           {error}

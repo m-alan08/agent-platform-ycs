@@ -15,6 +15,9 @@ export const MAX_PART_TEXT = 100_000;
 /** More of one answer than this is not kept. */
 export const MAX_PARTS = 5_000;
 
+/** (1.22.0) The part of a message that the AI read during its answer. */
+export const SAID = 'said:';
+
 export const PartId = z.string().min(1).max(200);
 const Text = z.string().max(MAX_PART_TEXT);
 const Name = z.string().max(300);
@@ -129,6 +132,8 @@ export const ChatPart = z.discriminatedUnion('kind', [
     level: z.enum(['info', 'error', 'detail']),
     data: Text.optional(),
   }),
+  /** (1.22.0) What its person wrote during the answer, where the AI read it. */
+  z.object({ ...Base, kind: z.literal('said'), text: Text }),
 ]);
 export type ChatPart = z.infer<typeof ChatPart>;
 export type PartOf<K extends ChatPart['kind']> = Extract<ChatPart, { kind: K }>;
@@ -226,6 +231,8 @@ export interface ReportPartsResponse {
 export const RunOrder = z.discriminatedUnion('kind', [
   z.object({ n: z.number().int(), kind: z.literal('answer'), askId: PartId, answer: AskAnswer }),
   z.object({ n: z.number().int(), kind: z.literal('mode'), mode: z.string().max(100) }),
+  /** (1.22.0) For the AI in the middle of its answer. It was read once a part `said:<id>` is there. */
+  z.object({ n: z.number().int(), kind: z.literal('say'), id: z.string().max(100), text: Text }),
 ]);
 export type RunOrder = z.infer<typeof RunOrder>;
 
@@ -234,6 +241,8 @@ export const RunOrdersRequest = z.object({
   /** The number of the last one that it has. */
   after: z.number().int().min(0).default(0),
   waitSeconds: z.number().int().min(0).max(25).default(0),
+  /** (1.22.0) Its program can be told more during an answer: only then there is an order `say`. */
+  takesMore: z.boolean().optional(),
 });
 export type RunOrdersRequest = z.input<typeof RunOrdersRequest>;
 export interface RunOrdersResponse {
