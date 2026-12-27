@@ -49,6 +49,12 @@ Only allowlisted, structured metadata defined by `@ycs/protocol`:
 - **Files an AI makes and what it did (1.15.0):** files it put in the chat's folder for them are kept like
   attached ones. The steps (searches, addresses, names of commands and files) are kept with the thinking,
   under the same rules, credentials removed.
+- **Files that an answer names (1.21.0):** one goes to the server by itself only if the AI made it in this answer (an ordinary file, written
+  since the answer began, in the chat's folder, a temporary folder, the AI's own folder for pictures, or new in Desktop, Documents or
+  Downloads). Anything else waits until the chat's owner clicks "Show". Hidden folders, key files and the AIs' sign-ins are not even
+  offered, and a text with a credential in it is refused both times. This is checked on the real path, after links. An AI that is
+  tricked could still copy a private file without credentials and name the copy: that cannot be told from a file it made. Where each
+  file is stays on the computer (`named/` in the worker's folder, readable by its user only, 90 days).
 - **The working folder of a chat without a repository (1.17.0):** what an AI has there after an answer, so
   that the person's next AI goes on with it on any computer. At most 25 MB of regular files; never links,
   agent settings, `.git` or installed packages. Like other files it is **not** searched for credentials.

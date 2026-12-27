@@ -1347,7 +1347,11 @@ async function processRun(
     }
   } finally {
     // They were read when the answer ended, and may come a moment later.
-    if (!lost && !stopping) await Promise.race([named?.end(), sleep(LATE_FILES_MS / 2, o.signal)]);
+    if (named && !lost && !stopping) {
+      let limit: NodeJS.Timeout | undefined;
+      const long = new Promise<void>((r) => (limit = setTimeout(r, LATE_FILES_MS / 2)));
+      await Promise.race([named.end(), long]).finally(() => clearTimeout(limit));
+    }
     // Reported, so nobody needs these copies any more; they can be large.
     if (over) for (const d of [filesDir, outDir]) rmSync(d, { recursive: true, force: true });
     clearInterval(timer);

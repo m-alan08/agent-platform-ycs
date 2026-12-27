@@ -239,6 +239,7 @@ export class Named {
     const id = before?.id ?? String((this.parts.get(partId)?.size ?? 0) + 1);
     const base: ChatRef = {
       ...{ id, kind: m.kind, name: m.name.slice(0, 300) },
+      ...(m.kind === 'comment' && m.path ? { about: nameOfPath(m.path).slice(0, 300) } : {}),
       ...(m.line ? { line: m.line } : {}),
       ...(m.text ? { text: m.text.slice(0, 10_000) } : {}),
       ...(m.url && URL.canParse(m.url) ? { url: m.url.slice(0, 2000) } : {}),

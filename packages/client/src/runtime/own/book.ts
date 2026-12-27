@@ -157,8 +157,7 @@ export class PartBook {
       [...this.parts.values()]
         .flatMap((p) => {
           if (p.kind !== 'text' || p.parent) return [];
-          const done = !this.growing.has(p.id);
-          const text = plainRefs(this.o.names?.read(p.id, p.text, done).text ?? p.text).trim();
+          const text = plainRefs(this.o.names?.read(p.id, p.text, true).text ?? p.text).trim();
           return text ? [text] : [];
         })
         .join('\n\n'),

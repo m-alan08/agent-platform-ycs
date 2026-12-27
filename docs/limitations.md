@@ -79,6 +79,10 @@ Stated plainly so nobody mistakes intent for capability.
   formula. A file with macros or a password is only downloaded.
 - **Pictures (1.15.0):** only from Codex on a ChatGPT plan, where its app server can be used. Tried with the
   real Codex against a stand-in server, not yet with a real subscription.
+- **Files that an answer names (1.21.0):** a file that the person made themselves while the AI worked, and that the AI names, counts as the
+  AI's. A file that is changed after the answer ended stays as it was. "Show" works for 90 days, on the computer that answered.
+- **Copies of a repository (1.21.0):** kept current every 2 minutes, so a new chat can begin with code that is up to 10 minutes old when
+  GitHub cannot be reached, normally 2.
 - **Memory (1.15.0):** only for chats in Agentycs; what a person tells an AI in its own app is not known
   here. An answer is given the newest 20,000 characters of it. Deleting a chat does not delete what was
   remembered from it. An AI may repeat it in a chat, which the project can read.

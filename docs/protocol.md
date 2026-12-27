@@ -147,6 +147,23 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.21.0 (additive: files and marks in an answer show as in the AI's own app, and an answer begins and ends at once)
+
+- `PartOf<'text'>.refs` (`ChatRef`): what the AI names in a way that only its own app understands. The text has a link
+  `[tea.pdf](ycs-ref:1)` in its place. `rewriteRefs` makes them, `plainRefs` leaves only the words, as everywhere outside a part.
+- `ChatRef.state` of a file: `coming`, `here` (`file`), `ask`, `gone`, `changed` (`text`: its path in the repository), `refused` (`why`).
+  Where a file is on a computer is never sent.
+- `PUT /runs/:id/files` takes `refs=["<part>:<ref>"]`: where the answer names the file. `POST /runs/:id/refs { as, leaseToken?, refs }`:
+  files that will not come. Both also up to ten minutes after the answer, with its lease.
+- `POST /chats/:id/refs/show { as, runId, partId, refId }`, only by the chat's owner: brings a file with `state: 'ask'`. `away: true` in
+  the answer: its computer is off, and the file comes later. The worker gets it as `ClaimRunResponse.show` (`can: ['show']`).
+- `ClaimRunResponse.brief` (`can: ['brief']`): the task, the files and the folder of the chat, so a worker need not ask for them.
+- `POST /runs/:id/complete` takes `settle: true`: the server does with the task, its messages and the evidence what the worker did
+  with requests of its own (`taskAfter`, `evidenceAfter`).
+- `POST /agents/:id/clone-token { as, projectId, repository }`, only by the agent itself, for a repository it answered in within a
+  week: keeps its copy current beside the answers. The person's rights on GitHub are asked anew each time.
+- `ChatChanges.deleted`: how many of `files` were deleted.
+
 ### 1.20.0 (additive: two chats that change the same are told while they work, and one waits if it must)
 
 - The server keeps a work claim for every chat with a repository (`WorkClaim.chatId`, `repository`), from the files that its AI

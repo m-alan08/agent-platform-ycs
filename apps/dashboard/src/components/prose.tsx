@@ -59,17 +59,19 @@ function Ref({ id, label, alone }: { id: string; label: string; alone: boolean }
           {r.why && `, ${r.why}`}
         </span>
       );
-    case 'comment': {
-      const file = label === r.name ? '' : label;
-      const line = r.line && !file.endsWith(`:${r.line}`) ? `:${r.line}` : '';
+    case 'comment':
       return (
         <span className="my-1 block border-s-2 border-line-strong ps-4">
-          {file && <span className="block text-[13px] text-muted">{file + line}</span>}
+          {r.about && (
+            <span className="block text-[13px] text-muted">
+              {r.about}
+              {r.line && `:${r.line}`}
+            </span>
+          )}
           <span className="block font-medium">{r.name}</span>
           {r.text && <span className="block whitespace-pre-wrap">{r.text}</span>}
         </span>
       );
-    }
     case 'followup':
       return place?.me ? (
         <Button

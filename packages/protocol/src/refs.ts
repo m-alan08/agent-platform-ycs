@@ -19,6 +19,8 @@ export const ChatRef = z.object({
   kind: z.enum(['file', 'git', 'comment', 'followup', 'other']),
   /** The file's name without its folder, what was done with git, or the title of a comment. */
   name: z.string().max(300),
+  /** Of a comment: the name of the file that it is about. */
+  about: z.string().max(300).optional(),
   /** The line that it means. */
   line: z.number().int().min(1).optional(),
   /** What a comment says, or the message that a proposal would send. */
