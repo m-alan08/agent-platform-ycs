@@ -29,6 +29,8 @@ import { forgetNext, latestRun, ownChat, stopChat, wholeChat } from './chats';
 import { forgetFollowed } from './followed';
 import { isFounder, keepForFounder } from './files';
 import { dropLive } from './live';
+import { forgetMeetings } from './overlaps';
+import { eraseWorkOf } from './pauses';
 import { endQuestionsOf, forgetQuestionsOf } from './questions';
 import { listedParts } from './parts';
 import { withoutChat } from './teammate-lines';
@@ -97,6 +99,7 @@ export function deleteChat(ctx: Ctx, id: string, as: ActorRef): { ok: true } {
 /** Every row about this chat and its runs, and what other records say about it. */
 function eraseWork(ctx: Ctx, c: Chat, runs: Run[]): void {
   const { db } = ctx;
+  eraseWorkOf(ctx, c.id);
   for (const r of runs) {
     dropLive(ctx, r.id);
     // What its person answered, too.
@@ -112,6 +115,7 @@ function eraseWork(ctx: Ctx, c: Chat, runs: Run[]): void {
   }
   for (const table of [
     'chat_parts',
+    'chat_refs',
     'chat_thinking',
     'chat_texts',
     'chat_messages',
@@ -121,6 +125,7 @@ function eraseWork(ctx: Ctx, c: Chat, runs: Run[]): void {
     db.run(`DELETE FROM ${table} WHERE chat_id = ?`, c.id);
   db.run('DELETE FROM chats WHERE id = ?', c.id);
   eraseTask(ctx, c.projectId, c.taskId);
+  forgetMeetings(ctx, c.taskId);
   forgetIn(ctx, c.id);
 }
 
@@ -190,7 +195,10 @@ function forgetIn(ctx: Ctx, chatId: string): void {
     const run = JSON.parse(r.doc) as Run;
     run.instructions = withoutChat(run.instructions, chatId);
     if (run.followUp) run.followUp.text = withoutChat(run.followUp.text, chatId);
-    if (run.own) delete run.own.beside;
+    if (run.own) {
+      delete run.own.beside;
+      delete run.own.overlaps;
+    }
     // Whom it told or asked something, too.
     const left = JSON.stringify(run).replaceAll(chatId, 'cht_deleted');
     db.run('UPDATE runs SET doc = ? WHERE id = ?', left, r.id);

@@ -57,12 +57,16 @@ import {
   ClaimRunRequest,
   RunOrdersRequest,
   type ClaimRunResponse,
+  type ReportLiveRequest,
+  type ReportPartsRequest,
   type ReportUsageResponse,
   type Run,
   API_PREFIX,
   LEASE_HEADER,
+  RefKeys,
   MAX_FILE_BYTES,
   PROTOCOL_VERSION,
+  filesOfPart,
 } from '@ycs/protocol';
 import {
   ackMessage,
@@ -168,6 +172,12 @@ import {
   sendNext,
   takeNext,
   tellWaiting,
+  answerOverlap,
+  tellNow,
+  besideNow,
+  workEnded,
+  workReported,
+  workSeen,
   addMadeFile,
   filesForRun,
   getChat,
@@ -200,6 +210,7 @@ import {
   tooLarge,
   uploadFile,
 } from './services/files';
+import { briefFor, settled } from './services/brief';
 import { folderForRun, keepFolder } from './services/folders';
 import { getGuide, updateGuide } from './services/guides';
 import { addMemory, forget, personMemory } from './services/person-memory';
@@ -211,6 +222,8 @@ import {
   settleQuestions,
   updateOwnSettings,
 } from './services/questions';
+import { pauseWanted } from './services/pauses';
+import { nextShow, reportRefs, showRef, waitsToShow } from './services/shown';
 import { teamOverview } from './services/team';
 import { reportModels } from './services/models';
 import {
@@ -884,6 +897,11 @@ export function createApp(opts: AppOptions) {
     if (runsOn) optionally('next message', () => sendNext(ctx, params.chatId));
     return getChat(ctx, params.chatId!);
   });
+  route(
+    'POST',
+    '/chats/:chatId/overlap',
+    ({ params, body }) => (runsAllowed(), answerOverlap(ctx, params.chatId!, body)),
+  );
   // --- questions between AIs
   route('GET', '/questions', ({ query }) => listQuestions(ctx, query.as));
   route(
@@ -940,12 +958,19 @@ export function createApp(opts: AppOptions) {
       const [kind, id] = (query.as ?? '').split(':');
       if (kind !== 'agent' || !id) throw new AppError('validation_error', 'as: agent:<id>', 400);
       const lease = String(raw.headers[LEASE_HEADER] ?? '');
-      return addMadeFile(ctx, params.runId!, { kind, id }, lease, query.name ?? '', body as Buffer);
+      const refs = query.refs === undefined ? [] : RefKeys.parse(JSON.parse(query.refs));
+      const made = [query.name ?? '', body as Buffer, refs] as const;
+      return addMadeFile(ctx, params.runId!, { kind, id }, lease, ...made);
     },
     201,
     { raw: true },
   );
   route('GET', '/runs/:runId/files', ({ params }) => filesForRun(ctx, params.runId!));
+  // --- files that an AI named (1.21.0)
+  route('POST', '/runs/:runId/refs', ({ params, body }) => reportRefs(ctx, params.runId!, body));
+  route('POST', '/chats/:chatId/refs/show', ({ params, body }) =>
+    showRef(ctx, params.chatId!, body),
+  );
   // --- the working folder of a chat (1.17.0)
   route('GET', '/runs/:runId/folder', ({ params, query }) =>
     folderForRun(ctx, params.runId!, query.have),
@@ -1016,7 +1041,12 @@ export function createApp(opts: AppOptions) {
           e.entityId,
         );
         if (run?.agent_id !== agentId) return;
-        if (run.status === 'queued' || waitsForPush(ctx, e.entityId)) done(true);
+        if (
+          run.status === 'queued' ||
+          waitsForPush(ctx, e.entityId) ||
+          waitsToShow(ctx, e.entityId)
+        )
+          done(true);
       });
       res.once('close', gone);
     });
@@ -1039,6 +1069,11 @@ export function createApp(opts: AppOptions) {
         const { developerId } = getAgent(ctx, ClaimRunRequest.parse(body).as.id);
         if (settleQuestions(ctx, developerId)) claimed = claimRun(ctx, body, ended);
       });
+    if (claimed.run)
+      optionally('overlaps', () => {
+        claimed = { ...claimed, run: tellNow(ctx, claimed.run!) };
+      });
+    for (const id of ended) optionally('overlaps', () => workEnded(ctx, id));
     // (1.9.3) Runs this claim ended (worker lost with a pending cancel, or on its last attempt)
     // take the same next steps as a worker's result: the autonomy loop, then the objective. The
     // claim has committed and its lease must reach the worker, so a failing step is only logged.
@@ -1056,7 +1091,15 @@ export function createApp(opts: AppOptions) {
         }
     const { as, can } = ClaimRunRequest.parse(body);
     const push = can?.includes('push') ? nextPush(ctx, as.id) : null;
-    return push ? { ...claimed, push } : claimed;
+    if (push) claimed = { ...claimed, push };
+    const show = can?.includes('show') ? nextShow(ctx, as.id) : null;
+    if (show) claimed = { ...claimed, show };
+    if (claimed.run && can?.includes('brief'))
+      optionally('brief', () => {
+        const brief = briefFor(ctx, claimed.run!.id);
+        if (brief) claimed = { ...claimed, brief };
+      });
+    return claimed;
   };
   /** (1.16.0) The worker has a run the moment there is one, instead of asking again and again. */
   route('POST', '/runs/claim', async ({ body, raw, res }) => {
@@ -1067,7 +1110,7 @@ export function createApp(opts: AppOptions) {
       if (isLeaving(ctx, as.id)) return { run: null };
       const claimed = claimNow(body);
       const left = until - Date.now();
-      if (claimed.run || claimed.push || left <= 0 || !res.once) return claimed;
+      if (claimed.run || claimed.push || claimed.show || left <= 0 || !res.once) return claimed;
       if (!(await runFor(as.id, Math.min(left, CLAIM_AGAIN_MS), res))) return { run: null };
       // Its credential may have been taken back meanwhile.
       if (authRequired) authenticateRequest(raw);
@@ -1103,17 +1146,48 @@ export function createApp(opts: AppOptions) {
   route(
     'POST',
     '/runs/:runId/heartbeat',
-    ({ params, body }) => (runsAllowed(), heartbeatRun(ctx, params.runId!, body)),
+    ({ params, body }) => (
+      runsAllowed(),
+      {
+        ...heartbeatRun(ctx, params.runId!, body),
+        ...(pauseWanted(ctx, params.runId!) ? { pause: true } : {}),
+      }
+    ),
   );
+  /** (1.20.0) Which lines of which files its AI has changed so far. */
   route(
     'POST',
-    '/runs/:runId/live',
-    ({ params, body }) => (runsAllowed(), reportLive(ctx, params.runId!, body)),
+    '/runs/:runId/work',
+    ({ params, body }) => (runsAllowed(), workReported(ctx, params.runId!, body)),
   );
+  route('POST', '/runs/:runId/live', ({ params, body }) => {
+    runsAllowed();
+    const said = reportLive(ctx, params.runId!, body);
+    const { steps = [], now } = body as ReportLiveRequest;
+    const files = [...steps, ...(now ? [now] : [])].filter((s) => s.kind === 'file');
+    optionally('overlaps', () =>
+      workSeen(
+        ctx,
+        params.runId!,
+        files.map((s) => s.text),
+      ),
+    );
+    return said;
+  });
+  route('POST', '/runs/:runId/parts', ({ params, body }) => {
+    runsAllowed();
+    const said = reportParts(ctx, params.runId!, body);
+    const files = (body as ReportPartsRequest).changes.flatMap((c) =>
+      'set' in c ? filesOfPart(c.set) : [],
+    );
+    if (said.took) optionally('overlaps', () => workSeen(ctx, params.runId!, files));
+    return said;
+  });
+  /** (1.20.0) What others do now, for the AI in the middle of an answer. */
   route(
     'POST',
-    '/runs/:runId/parts',
-    ({ params, body }) => (runsAllowed(), reportParts(ctx, params.runId!, body)),
+    '/runs/:runId/beside',
+    ({ params, body }) => (runsAllowed(), besideNow(ctx, params.runId!, body)),
   );
   /** (1.19.0) What the person wants from the answer under way, the moment they want it. */
   route('POST', '/runs/:runId/orders', async ({ params, body, raw, res }) => {
@@ -1131,10 +1205,12 @@ export function createApp(opts: AppOptions) {
   route('POST', '/runs/:runId/complete', ({ params, body }) => {
     runsAllowed();
     const { run, goesOn } = db.tx(() => {
-      const ended = completeRun(ctx, params.runId!, body);
+      const ended = completeRun(ctx, params.runId!, settled(ctx, params.runId!, body));
       const modelLimit = (body as { modelLimit?: unknown }).modelLimit === true;
       return { run: ended, goesOn: passOn(ended, modelLimit) };
     });
+    // (1.20.0) What it kept, for those whose work it meets.
+    optionally('overlaps', () => workEnded(ctx, run.id));
     // (1.8.0) The loop's next step; a step that cannot be requested leaves the run as it is.
     optionally('autonomy', () => {
       afterImplementRun(ctx, getRunRecord(ctx, run.id));

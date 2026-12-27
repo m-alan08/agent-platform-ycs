@@ -20,12 +20,13 @@ import { BranchChanges, Changes } from '@/components/branch';
 import { ChatTitle } from '@/components/chat-title';
 import { Composer } from '@/components/composer';
 import { Copy } from '@/components/copy';
-import { SentFiles } from '@/components/files';
+import { MadeFiles, SentFiles } from '@/components/files';
 import { Elapsed } from '@/components/live-steps';
 import { ModelMenu } from '@/components/model-menu';
 import { WithPreview } from '@/components/preview';
 import { ModeChoice } from '@/components/mode-choice';
 import { Parts } from '@/components/parts';
+import { OverlapAsk } from '@/components/overlap-ask';
 import { OnItsWay } from '@/components/on-its-way';
 import { Prose } from '@/components/prose';
 import { QuestionEntry, ReplyEntry } from '@/components/questions';
@@ -39,6 +40,7 @@ import {
   drawer,
   endsTurn,
   isBusy,
+  meets,
   newTeammates,
   pickOf,
   readers,
@@ -88,6 +90,10 @@ function ChatView({ id }: { id: string }) {
   const [back, setBack] = useState<NextMessage>();
   const end = useRef<HTMLDivElement>(null);
   const chat = detail?.chat;
+  // The tab says which chat it is.
+  useEffect(() => {
+    if (chat?.title) document.title = `${chat.title} · Agentycs`;
+  }, [chat?.title]);
   const entries = detail?.entries ?? [];
   const erasesAt = (chat as Partial<DeletedChatDetail['chat']> | undefined)?.erasesAt;
   const count = entries.length;
@@ -157,7 +163,7 @@ function ChatView({ id }: { id: string }) {
       <>
         <h1 className="sr-only">Chat</h1>
         {(res.error as Error & { status?: number }).status === 404 ? (
-          <p className="p-6 text-[13px] text-muted">This chat was deleted, or never existed.</p>
+          <p className="p-6 text-ui text-muted">This chat was deleted, or never existed.</p>
         ) : (
           <ErrorNote error={res.error} />
         )}
@@ -233,6 +239,7 @@ function ChatView({ id }: { id: string }) {
   // `branch` is about all changes up to here, so it stands at the last of them.
   const branch = (detail as ChatDetail).branch;
   const next = own ? (detail as ChatDetail).next : undefined;
+  const pause = (detail as ChatDetail).pause;
   const lastChange = entries.findLastIndex((e) => 'changes' in e && !!e.changes);
   const newest = entries.findLast((e) => e.type === 'message')?.id;
 
@@ -247,15 +254,13 @@ function ChatView({ id }: { id: string }) {
           hasParts={!!Object.keys(parts).length}
           onChange={res.reload}
         />
-        <p className="max-w-1/2 shrink-0 truncate text-[13px] text-muted">
+        <p className="max-w-1/2 shrink-0 truncate text-ui text-muted">
           {own ? chat.repository : chat.ownerName}
         </p>
-        {chat.from && (
-          <p className="shrink-0 text-[13px] text-muted">In {appName(chat.from.app)}</p>
-        )}
+        {chat.from && <p className="shrink-0 text-ui text-muted">In {appName(chat.from.app)}</p>}
       </header>
 
-      <div className="mx-auto w-full max-w-[720px] flex-1 space-y-7 px-4 pt-4 pb-10 text-[15px] leading-[1.65]">
+      <div className="mx-auto w-full max-w-[720px] flex-1 space-y-7 px-4 pt-4 pb-10 text-body leading-[1.65]">
         {entries.map((e, i) => (
           <Fragment key={e.id + e.type}>
             <Entry
@@ -302,8 +307,8 @@ function ChatView({ id }: { id: string }) {
           </p>
         )}
         {(live || now) && (
-          <div>
-            <p className="mb-1 text-[13px]">{chat.status.agentName}</p>
+          <div className="rise">
+            <p className="mb-1 text-ui">{chat.status.agentName}</p>
             {now ? (
               <Parts
                 parts={parts[now]!.parts}
@@ -321,10 +326,35 @@ function ChatView({ id }: { id: string }) {
           </div>
         )}
         {erasesAt && (
-          <p className="text-[13px] text-muted">
+          <p className="text-ui text-muted">
             Deleted. It is erased on{' '}
             {new Date(erasesAt).toLocaleDateString(undefined, { month: 'long', day: 'numeric' })}.
           </p>
+        )}
+        {!erasesAt &&
+          (detail as ChatDetail).overlaps
+            // What is asked below says it already.
+            ?.filter((o) => !pause || o.chatId !== pause.chatId)
+            .map((o) => (
+              <p key={o.chatId ?? o.title} role="status" className="text-ui break-words text-warn">
+                {meets(o)}:{' '}
+                {o.chatId ? (
+                  <Link href={`/chats/${o.chatId}`} className="underline">
+                    {o.title}
+                  </Link>
+                ) : (
+                  o.title
+                )}
+              </p>
+            ))}
+        {pause && (
+          <OverlapAsk
+            pause={pause}
+            owner={chat.ownerName}
+            onChoose={
+              own ? (choice) => api.answerOverlap(id, { as, choice }).then(res.reload) : undefined
+            }
+          />
         )}
         <State
           detail={detail!}
@@ -332,6 +362,7 @@ function ChatView({ id }: { id: string }) {
           onRetry={() => api.wakeComputer().then(res.reload)}
           hidden={
             !!erasesAt ||
+            !!pause ||
             (!!now && !chat.status.asks) ||
             (!!live && !!(live.text || live.thinking || live.steps?.length))
           }
@@ -377,7 +408,7 @@ function ChatView({ id }: { id: string }) {
               )}
             </Composer>
           ) : (
-            <p className="py-3 text-center text-[13px] text-muted">
+            <p className="py-3 text-center text-ui text-muted">
               Only {chat.ownerName} can write here.
             </p>
           )}
@@ -522,7 +553,7 @@ function Entry({
           </div>
         )}
         {news.map((t) => (
-          <p key={t.chatId} className="max-w-[85%] text-right text-[13px] text-muted">
+          <p key={t.chatId} className="max-w-[85%] text-right text-ui text-balance text-muted">
             Knows about {t.ownerName}’s work:{' '}
             <Link href={`/chats/${t.chatId}`} className="underline hover:text-fg">
               {t.title}
@@ -547,7 +578,7 @@ function Entry({
             <SignInAgain />
           )}
           {e.leftBehind && (
-            <p className="text-center text-[13px] break-words text-muted">
+            <p className="text-center text-ui break-words text-muted">
               Not brought along: {e.leftBehind.join(', ')}
             </p>
           )}
@@ -565,16 +596,16 @@ function Entry({
   if (e.type === 'agent_message')
     return (
       <div className="border-l-2 border-line-strong pl-4">
-        <p className="mb-1 text-[13px] text-muted">
+        <p className="mb-1 text-ui text-muted">
           {whose(e.fromOwner, e.fromName)} to {whose(e.toOwner, e.toName)}
         </p>
         <Prose text={e.text} />
-        {e.files && <SentFiles files={e.files} className="mt-3" />}
+        {e.files && <MadeFiles files={e.files} runId={e.id} />}
       </div>
     );
   return (
     <div>
-      <p className="mb-1 text-[13px] text-muted">
+      <p className="mb-1 text-ui text-muted">
         <span className="text-fg">{e.agentName}</span>
         {e.model && <span className="ms-2">{e.model}</span>}
       </p>
@@ -589,17 +620,17 @@ function Entry({
       {parts ? (
         <Parts
           parts={parts}
-          {...{ chatId: chat.id, runId: e.id, live: false, me: undefined, owner: '' }}
+          {...{ chatId: chat.id, runId: e.id, live: false, me: undefined, mine: me, owner: '' }}
         />
       ) : (
         <Prose text={e.text} />
       )}
-      {e.files && <SentFiles files={e.files} className="mt-3" />}
+      {e.files && <MadeFiles files={e.files} runId={e.id} />}
       {e.unfinished && entries[index + 1]?.type === 'message' && (
-        <p className="mt-2 text-[13px] text-muted">Unfinished</p>
+        <p className="mt-2 text-ui text-muted">Unfinished</p>
       )}
       {e.changes && <div className="mt-4">{changesOf(e.changes, e.unfinished)}</div>}
-      {e.problem && <p className="mt-3 text-[13px] break-words text-warn">{e.problem}</p>}
+      {e.problem && <p className="mt-3 text-ui break-words text-warn">{e.problem}</p>}
       {e.remembered?.map((m) => (
         <RememberedLine key={m.id} text={m.text} onForget={onForget && (() => onForget(m.id))} />
       ))}
@@ -617,14 +648,14 @@ function RememberedLine({
   const [error, setError] = useState<string | null>(null);
   const [state, run] = usePending();
   return (
-    <p className="mt-3 text-[13px] break-words text-muted">
+    <p className="mt-3 text-ui break-words text-muted">
       Remembered: {text}{' '}
       {onForget && (
         <button
           type="button"
           aria-disabled={state === 'pending' || undefined}
           onClick={() => void run(onForget, (e) => setError(e.message))}
-          className="text-fg underline focus-visible:outline-2 focus-visible:outline-fg"
+          className="py-1 text-fg underline focus-visible:outline-2 focus-visible:outline-fg"
         >
           {state === 'pending' ? 'Undoing…' : 'Undo'}
         </button>
@@ -681,7 +712,7 @@ function TurnEnd({
         <Versions of={message.answers} what="answer" onShow={onShow} />
       </div>
       {error && (
-        <p role="alert" className="ml-1.5 text-[13px] text-bad">
+        <p role="alert" className="ml-1.5 text-ui text-bad">
           {error}
         </p>
       )}
@@ -704,7 +735,7 @@ function Draw({
   const message = entries.findLast((e) => e.type === 'message');
   if (answer?.type !== 'answer' || !answer.needsPicture || !message) return null;
   const by = drawer(ais);
-  if (typeof by === 'string') return <p className="-mt-4 text-[13px] text-muted">{by}</p>;
+  if (typeof by === 'string') return <p className="-mt-4 text-ui text-muted">{by}</p>;
   return (
     <div className="-mt-4">
       <ActionButton
@@ -718,7 +749,7 @@ function Draw({
         Draw with {by.name}
       </ActionButton>
       {error && (
-        <p role="alert" className="mt-2 text-[13px] text-bad">
+        <p role="alert" className="mt-2 text-ui text-bad">
           {error}
         </p>
       )}
@@ -729,7 +760,7 @@ function Draw({
 /** The work goes from one AI to the next. What the next one was told is one click away. */
 function Switch({ text, summary }: { text: string; summary: string | null }) {
   const line =
-    'flex items-center gap-4 text-[13px] text-muted before:h-px before:flex-1 before:bg-line after:h-px after:flex-1 after:bg-line';
+    'flex items-center gap-4 text-ui text-muted before:h-px before:flex-1 before:bg-line after:h-px after:flex-1 after:bg-line';
   if (!summary) return <p className={line}>{text}</p>;
   return (
     <details>
@@ -740,7 +771,7 @@ function Switch({ text, summary }: { text: string; summary: string | null }) {
           {text}
         </span>
       </summary>
-      <div className="mt-4 rounded-2xl bg-raised/60 px-5 py-4 text-[13px] leading-relaxed">
+      <div className="mt-4 rounded-2xl bg-raised/60 px-5 py-4 text-ui leading-relaxed">
         <Prose text={summary} />
       </div>
     </details>
@@ -753,7 +784,7 @@ function SignInAgain() {
   const byApp = !!useApp();
   if (!byApp && (!data || data.state === 'none' || data.signIns[0]?.state === 'done')) return null;
   return (
-    <p className="text-center text-[13px]">
+    <p className="text-center text-ui">
       <Link href="/connect" className="text-fg underline">
         Sign in
       </Link>
@@ -790,7 +821,7 @@ function State({
   }, [status.state, since]);
   const text = hidden ? null : stateLine(status);
   return (
-    <div role="status" className="text-[13px] text-muted empty:hidden">
+    <div role="status" className="text-ui text-muted empty:hidden">
       {text && (
         <p className="flex items-center gap-2.5">
           {isBusy(status) && !failed && <Dot tone="faint" pulse />}

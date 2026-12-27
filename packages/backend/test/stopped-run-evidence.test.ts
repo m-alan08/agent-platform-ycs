@@ -3,7 +3,7 @@
  * meanwhile, or its success is refused, they stay on record and nothing is built on them.
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import type { EvidenceRef, Run } from '@ycs/protocol';
+import type { ChatDetail, EvidenceRef, Run } from '@ycs/protocol';
 import { type LoopWorld, REPO, loopWorld, sha } from './loop-world';
 
 let w: LoopWorld;
@@ -100,6 +100,29 @@ describe('what the worker of a stopped run recorded', () => {
     expect(await verified(run.taskId)).toMatchObject({
       ...{ latestCommit: null, latestObservedTest: null },
     });
+  });
+
+  it('nor of an answer whose evidence the server records itself (1.21.0)', async () => {
+    w = await loopWorld();
+    for (const stopped of [false, true]) {
+      const { chat } = (
+        await w.alan.call<ChatDetail>('POST', '/chats', {
+          ...{ as: w.alan.ref, project: 'core', repository: REPO, agentId: w.impl.ref.id },
+          text: `Fix it ${stopped}`,
+        })
+      ).data;
+      const run = (await w.claim(w.impl))!;
+      if (stopped) await w.alan.call('POST', `/chats/${chat.id}/stop`, { as: w.alan.ref });
+      const end = await w.impl.call<Run>('POST', `/runs/${run.id}/complete`, {
+        ...{ as: w.impl.ref, leaseToken: run.lease!.token, outcome: 'succeeded', settle: true },
+        result: w.made('src/pay.ts', sha('a'), run.id),
+      });
+      expect(end.data.status).toBe(stopped ? 'cancelled' : 'succeeded');
+      expect((await verified(run.taskId)).latestCommit).toBe(stopped ? null : sha('a'));
+      const { evidence } = await w.task(run.taskId);
+      expect(evidence.map((e) => e.kind)).toContain('commit');
+      for (const e of evidence) expect(e.workerRunId).toBe(run.id);
+    }
   });
 
   it('but a failed test of the current commit still counts', async () => {

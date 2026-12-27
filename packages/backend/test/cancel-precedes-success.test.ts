@@ -338,6 +338,25 @@ it('an answer that was stopped stays stopped, and shows what had been seen of it
   });
 });
 
+it('leaves no completed task behind when the server ends the task with the answer (1.21.0)', async () => {
+  w = await loopWorld();
+  for (const stopped of [true, false]) {
+    const { chat } = (
+      await w.alan.call<ChatDetail>('POST', '/chats', {
+        ...{ as: w.alan.ref, project: 'core', text: `Say it ${stopped}`, agentId: w.impl.ref.id },
+      })
+    ).data;
+    const run = (await w.claim(w.impl))!;
+    if (stopped) await w.alan.call('POST', `/chats/${chat.id}/stop`, { as: w.alan.ref });
+    const done = await w.impl.call<Run>('POST', `/runs/${run.id}/complete`, {
+      ...{ as: w.impl.ref, leaseToken: run.lease!.token, outcome: 'succeeded', settle: true },
+      result: { ...DONE, output: { ...DONE.output, reply: 'All of it' } },
+    });
+    expect(done.data.status).toBe(stopped ? 'cancelled' : 'succeeded');
+    expect((await w.task(run.taskId)).task.state).toBe(stopped ? 'in_progress' : 'completed');
+  }
+});
+
 describe('the task of a run that was cancelled', () => {
   const stateOf = async (taskId: string) => (await w.task(taskId)).task.state;
   /** Without a policy nobody looks after the task when its run ends. */

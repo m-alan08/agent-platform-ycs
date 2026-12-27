@@ -11,6 +11,7 @@ import type {
   Run,
 } from '@ycs/protocol';
 import { type Ctx, doc, docs, invalid } from '@ycs/storage';
+import { withRefs } from './ref-states';
 
 export interface Report {
   token: string;
@@ -20,11 +21,17 @@ export interface Report {
 export const reportOf = (ctx: Ctx, runId: string) =>
   ctx.db.get<Report>('SELECT token, seq, rev FROM run_reports WHERE run_id = ?', runId);
 
-export const partOf = (ctx: Ctx, runId: string, id: string) =>
-  doc<ChatPart>(ctx.db.get('SELECT doc FROM chat_parts WHERE run_id = ? AND id = ?', runId, id));
+export const partOf = (ctx: Ctx, runId: string, id: string) => {
+  const p = doc<ChatPart>(
+    ctx.db.get('SELECT doc FROM chat_parts WHERE run_id = ? AND id = ?', runId, id),
+  );
+  return p && withRefs(ctx, runId, p);
+};
 
 export const partsOf = (ctx: Ctx, runId: string) =>
-  docs<ChatPart>(ctx.db.all('SELECT doc FROM chat_parts WHERE run_id = ? ORDER BY n', runId));
+  docs<ChatPart>(ctx.db.all('SELECT doc FROM chat_parts WHERE run_id = ? ORDER BY n', runId)).map(
+    (p) => withRefs(ctx, runId, p),
+  );
 
 export const hasParts = (ctx: Ctx, runId: string) =>
   !!ctx.db.get('SELECT 1 AS x FROM chat_parts WHERE run_id = ? LIMIT 1', runId);

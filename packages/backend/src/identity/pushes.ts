@@ -2,8 +2,14 @@
  * (1.16.0) Changes of a chat go to GitHub: a short token for the worker that pushes them, and the
  * pull request. The person's rights are asked anew each time, and no token is stored.
  */
-import { type PushToken, type Run, OpenPullRequestRequest, PushTokenRequest } from '@ycs/protocol';
-import { AppError, type Ctx, assertActor, conflict, forbidden, invalid } from '@ycs/storage';
+import {
+  type PushToken,
+  type Run,
+  CloneTokenRequest,
+  OpenPullRequestRequest,
+  PushTokenRequest,
+} from '@ycs/protocol';
+import { AppError, type Ctx, assertActor, conflict, forbidden, invalid, iso } from '@ycs/storage';
 import type { ModuleDeps } from '../module';
 import { chatRecord, chatRunsNow, ownChat } from '../services/chats';
 import {
@@ -19,6 +25,8 @@ import { identityOf } from './service';
 
 /** How often one chat may ask GitHub about its pull request. */
 const ASK_AGAIN_MS = 10_000;
+/** A repository that an agent has not worked in for this long is not kept up to date for it. */
+const LATELY_MS = 7 * 24 * 3_600_000;
 
 export function pushRoutes({ ctx, route }: ModuleDeps, github: Github): void {
   /** The project's repository, as GitHub has it now. */
@@ -39,12 +47,12 @@ export function pushRoutes({ ctx, route }: ModuleDeps, github: Github): void {
     });
   };
   /** A project on GitHub is one repository, and others may have been added to it by hand. */
-  const isOnGithub = (run: Run) =>
-    !!run.workspace &&
+  const isOnGithub = (projectId: string, repository: string | undefined) =>
+    !!repository &&
     ctx.db.get<{ name: string }>(
       'SELECT name FROM repositories WHERE project_id = ? ORDER BY rowid LIMIT 1',
-      run.projectId,
-    )?.name === run.workspace.repository;
+      projectId,
+    )?.name === repository;
   /** Their login, if they may push there now. */
   const pusher = async (repo: OpenedRepository, developerId: string): Promise<string | null> => {
     const who = identityOf(ctx, developerId);
@@ -59,6 +67,29 @@ export function pushRoutes({ ctx, route }: ModuleDeps, github: Github): void {
     throw new AppError('internal_error', NO_ANSWER, 502);
   };
 
+  route('POST', '/agents/:agentId/clone-token', async ({ params, body }): Promise<PushToken> => {
+    const { as, projectId, repository } = CloneTokenRequest.parse(body);
+    assertActor(ctx, as);
+    if (as.id !== params.agentId) throw forbidden('only for the agent itself');
+    // Only where its person had it answer: this gives nothing that a run did not give already.
+    const run = ctx.db.get<{ owner: string }>(
+      `SELECT json_extract(doc, '$.ownerId') AS owner FROM runs WHERE agent_id = ? AND project_id = ?
+       AND json_extract(doc, '$.workspace.repository') = ? AND created_at >= ? LIMIT 1`,
+      ...[as.id, projectId, repository, new Date(Date.parse(iso(ctx)) - LATELY_MS).toISOString()],
+    );
+    if (!run || !isOnGithub(projectId, repository))
+      throw conflict('no answer of this agent there lately');
+    try {
+      const repo = await open(projectId);
+      if (!(await pusher(repo, run.owner))) throw forbidden('no access to the repository');
+      const token = await github.tokenFor(repo, { contents: 'read' });
+      const { defaultBranch } = repo;
+      return { url: github.gitUrl(repo), token, defaultBranch, branch: defaultBranch };
+    } catch (e) {
+      return noAnswer(e);
+    }
+  });
+
   route('POST', '/runs/:runId/push-token', async ({ params, body }): Promise<PushToken> => {
     const req = PushTokenRequest.parse(body);
     const runId = params.runId!;
@@ -67,7 +98,7 @@ export function pushRoutes({ ctx, route }: ModuleDeps, github: Github): void {
       if (!req.leaseToken) throw invalid(`${req.purpose} needs the lease of the run`);
       const run = held(ctx, runId, req.as, req.leaseToken);
       const base = req.purpose === 'fetch' ? baseOnGithub(ctx, run) : null;
-      if (!base && !isOnGithub(run))
+      if (!base && !isOnGithub(run.projectId, run.workspace?.repository))
         throw conflict('This repository is not on GitHub, so a cloud computer has no copy of it.');
       try {
         const repo = await open(run.projectId);

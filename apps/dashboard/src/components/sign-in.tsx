@@ -95,7 +95,7 @@ function FirstStep({ list, url }: { list: GithubRepos; url: string }) {
 function Step(p: { title: string; text: string; button: string; onClick: () => void }) {
   return (
     <Centered title={p.title}>
-      <p className="max-w-full text-[13px] break-words text-muted">{p.text}</p>
+      <p className="max-w-full text-ui break-words text-muted">{p.text}</p>
       <Button variant="primary" onClick={p.onClick}>
         {p.button}
       </Button>
@@ -126,7 +126,7 @@ function ConnectRepository({ repos, installUrl }: { repos: GithubRepo[]; install
       ) : (
         <p className="max-w-full font-medium break-words">{repo.fullName}</p>
       )}
-      <p className="text-[13px] text-muted">
+      <p className="text-ui text-muted">
         Everyone who can push joins. {foundersSee(repo.founders.length ? repo.founders : ['You'])}
       </p>
       <Button

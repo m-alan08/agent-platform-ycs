@@ -43,7 +43,7 @@ export function Thinking(
   return (
     <div className="mb-3">
       <details
-        className="group text-[13px] text-muted"
+        className="group text-ui text-muted"
         onToggle={(e) => {
           setOpen(e.currentTarget.open);
           if (e.currentTarget.open) void load();

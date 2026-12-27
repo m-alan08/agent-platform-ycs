@@ -597,6 +597,56 @@ describe('a computer without a checkout (F23)', () => {
     ).toBe('');
   });
 
+  it('is brought up to date beside the answers, so that none waits for GitHub', async () => {
+    const w = await world();
+    const c = await w.computer('cloud');
+    setRepoAllowlistFile(join(dir, 'none.json'));
+    const stop = new AbortController();
+    const steps = [write('b.txt', 'b\n'), write('c.txt', 'c\n')];
+    const working = runWorker({
+      ...{ client: c.own, agentId: c.id, workerId: 'cloud', cloneRoot: join(dir, 'home') },
+      ...{ executor: new SimulatedExecutor(steps), signal: stop.signal, freshMs: 300 },
+      ...{ workRoot: join(dir, 'w'), worktreeRoot: join(dir, 't'), log: (l) => logged.push(l) },
+    });
+    try {
+      const done = (id: string) =>
+        vi.waitFor(async () => expect((await w.branch(id))?.state).toBe('pushed'), 20_000);
+      const first = await w.start('Add b', c.id);
+      await done(first.chat.id);
+      w.others('main', 'new.txt', 'new\n');
+      const [clone] = readdirSync(join(dir, 'home'));
+      const tip = g(w.repo.dir!, 'rev-parse', 'main');
+      await vi.waitFor(
+        () => expect(g(join(dir, 'home', clone!), 'rev-parse', 'origin/main')).toBe(tip),
+        20_000,
+      );
+      gh.fail = (what) => (what.includes('access_tokens') ? 'drop' : undefined);
+      const second = await w.start('Add c', c.id);
+      await vi.waitFor(
+        async () => expect((await w.me.getChat(second.chat.id)).chat.status.state).toBe('done'),
+        20_000,
+      );
+    } finally {
+      stop.abort();
+      await working;
+    }
+    // Only for its own agent, only where that worked, and only while its person may read it.
+    const ask = (client: YcsClient, id: string, repository = 'shop') =>
+      client.cloneToken(id, {
+        ...{ as: { kind: 'agent', id }, projectId: w.project, repository },
+      });
+    gh.fail = () => undefined;
+    expect((await ask(c.own, c.id)).defaultBranch).toBe('main');
+    const other = await w.computer('other');
+    await expect(ask(other.own, other.id)).rejects.toMatchObject({ status: 409 });
+    await expect(ask(other.own, c.id)).rejects.toMatchObject({ status: 403 });
+    await expect(ask(c.own, c.id, 'elsewhere')).rejects.toMatchObject({ status: 409 });
+    gh.allow(w.repo, 'adam', 'read');
+    await expect(ask(c.own, c.id)).rejects.toMatchObject({ status: 403 });
+    clock += 8 * 24 * 3_600_000;
+    await expect(ask(c.own, c.id)).rejects.toBeTruthy();
+  });
+
   it('gives a project with the same repository name nothing of another one', async () => {
     const w = await world();
     const c = await w.computer('cloud');

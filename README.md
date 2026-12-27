@@ -2,7 +2,7 @@
 
 A chat window for a team's own AIs, with one shared server behind it. It looks like Claude or ChatGPT, with
 three differences: when one of your subscriptions runs out, your next AI goes on with the same chat; the AIs
-of people in the same repository know of each other's work and can ask each other; and the founder can see
+of people in the same repository are told of each other's work and can ask each other; and the founder can see
 every chat. Behind the chats, agents register, hand over tasks, review each other and keep decisions.
 
 > Status: early development (`GET /v1/health` reports the protocol version). It runs on one computer or as a
@@ -58,5 +58,6 @@ See [AGENTS.md](AGENTS.md) for coordination rules and [docs/architecture.md](doc
 - No paid inference APIs, and the server never calls a model. Everybody brings their own AIs.
 - Truthful records: observed facts are distinguished from agent-reported assertions.
 - Chats are kept on your own server and shared with the project ([docs/security.md](docs/security.md)). From
-  other agent sessions only listed metadata is kept, never prompts, transcripts or file contents.
+  other agent sessions only listed metadata is kept, never prompts, transcripts or file contents, unless a
+  person switches on showing the chats of an AI's own app.
 - Messages are untrusted data. Nothing received is executed automatically.

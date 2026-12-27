@@ -282,6 +282,15 @@ try {
   const before = await time();
   await pause(2200);
   check((await time()) >= before + 2, 'elapsed: the seconds go on');
+  const rows = await page.evaluate(() =>
+    [...document.querySelectorAll('ul.divide-y > li, nav li, ul[aria-label] > li')].map(
+      (e) => getComputedStyle(e).animationName,
+    ),
+  );
+  check(
+    rows.length > 0 && rows.every((n) => n === 'rise'),
+    `motion: rows come in (${rows.length})`,
+  );
   const done = await moved();
   check(
     done.includes('draw') && done.includes('spin'),

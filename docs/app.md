@@ -6,6 +6,8 @@ needs a new download.
 
 ## For the person
 
+**Not published yet:** 0.2.0 is a draft release, so the download button leads nowhere until a person publishes it.
+
 Download it from `<server>/download`, open it, sign in with GitHub, press Connect beside an AI. No command is needed.
 The maker's own program is installed if it is missing, and the maker's own page takes the sign-in. The app asks once,
 in a dialog of its own, whether that AI may answer here. Closing the window keeps the AIs running, quitting stops them.

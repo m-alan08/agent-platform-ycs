@@ -25,11 +25,13 @@ export async function sendMadeFiles(
   run: Run,
   dir: string,
   leaseToken: string,
+  /** It goes another way. */
+  skip: (path: string) => boolean = () => false,
 ): Promise<string[]> {
   const left: string[] = [];
   let all: ReturnType<typeof filesIn>;
   try {
-    all = filesIn(dir);
+    all = filesIn(dir).filter((f) => !skip(f.path));
   } catch {
     return left;
   }

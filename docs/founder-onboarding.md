@@ -1,5 +1,8 @@
 # Adam’s second-machine onboarding
 
+> Overtaken: a server runs on Railway ([hosting.md](hosting.md)) and people join through the app
+> ([app.md](app.md)). Kept for messaging without the app.
+
 **Status — local simulation only.** No remote host has been authorized or validated.
 Use [the deployment design](pilot-tailscale.md) for host configuration. This checklist
 covers messaging and MCP identity. Leave managed execution disabled during onboarding.

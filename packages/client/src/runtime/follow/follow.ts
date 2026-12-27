@@ -24,6 +24,7 @@ import {
 import { type YcsClient, YcsApiError } from '../../index';
 import { consentFile } from '../consent';
 import { PartBook } from '../own/book';
+import { Named, type NamedPlaces } from '../own/named';
 import { git, loadAllowlist } from '../repo';
 import type { AppReader, AppTurn } from './reader';
 
@@ -35,6 +36,8 @@ const FOLDER_MS = 60_000;
 const PLACES_MS = 60_000;
 /** Nothing new for so long, and it is asked whether the app is still there. */
 const QUIET_MS = 60_000;
+/** An answer that ended so long ago is not one that somebody is waiting for. */
+const OLD_MS = 5 * 60_000;
 /** The app cannot say: then it has ended after this. */
 const GONE_MS = 30 * 60_000;
 
@@ -109,6 +112,7 @@ interface Answer {
   runId: string;
   token: string;
   book: PartBook;
+  named: Named;
   told: Map<string, string>;
   lost: boolean;
   session: string;
@@ -122,6 +126,8 @@ export interface FollowOptions {
   reader: AppReader;
   /** Folders of ours, which nobody has a private chat in. */
   ours: string[];
+  /** Which file each name in an answer means. */
+  places: NamedPlaces;
   /** The person wants it. Asked again all the time. */
   agreed: () => boolean;
   signal: AbortSignal;
@@ -278,19 +284,29 @@ export class Follower {
         this.claim(id);
       });
     } finally {
-      for (const id of sessions) {
-        const from = await this.o.reader.end(id).catch(() => undefined);
+      for (const id of sessions)
         this.keep(id, {
-          ...(from ? { from } : {}),
           ...{ place, at: folder, mine: true },
           ...(this.isWorkFolder(folder) ? {} : { folder }),
         });
-        this.stamps.delete(id);
-        this.hold(id, -1);
-      }
-      this.hold(at, -1);
+      // To know where it ended, a whole program may have to start. Nobody waits for that; until then
+      // these chats are not read.
+      const before = this.marking;
+      this.marking = (async () => {
+        await before;
+        for (const id of sessions) {
+          const from = await this.o.reader.end(id).catch(() => undefined);
+          if (from) this.keep(id, { from });
+          this.stamps.delete(id);
+          this.hold(id, -1);
+        }
+        this.hold(at, -1);
+      })().catch((e: unknown) => this.o.log(`a chat was not marked (${(e as Error).message})`));
     }
   }
+  private marking: Promise<void> = Promise.resolve();
+  /** Resolves when it is noted how far the answers from here went. */
+  marked = () => this.marking;
   /** For going on with it here: where its person works in it, and whether its app may have it open. */
   async theirs(session: string): Promise<{ folder: string; beside: boolean } | undefined> {
     const k = this.kept(session);
@@ -504,7 +520,20 @@ export class Follower {
 
   private begin(session: string, t: AppTurn, r: { runId: string; leaseToken: string }): Answer {
     let seq = 0;
+    const as = { kind: 'agent' as const, id: this.o.agentId };
+    // Of an answer from before, nothing goes by itself.
+    const old = Date.now() - Date.parse(t.ended?.at ?? t.at) > (t.ended ? OLD_MS : 24 * 3_600_000);
+    const named = new Named({
+      ...{ runId: r.runId, workdir: t.folder, places: this.o.places },
+      ...{ repository: true, theirs: true, since: old ? Infinity : Date.parse(t.at) },
+      upload: (name, bytes, refs) =>
+        this.o.client.keepMadeFile({ id: r.runId, agent: as }, name, bytes, r.leaseToken, refs),
+      report: (refs) => this.o.client.reportRefs(r.runId, { as, leaseToken: r.leaseToken, refs }),
+      again: (id) => a.book.again(id),
+      log: this.o.log,
+    });
     const a: Answer = {
+      named,
       runId: r.runId,
       token: r.leaseToken,
       told: new Map(),
@@ -512,6 +541,7 @@ export class Follower {
       session,
       changed: Date.now(),
       book: new PartBook({
+        names: named,
         places: [...new Set([t.folder, real(t.folder)])]
           .flatMap((d): Array<[string, string]> => [
             [d + sep, ''],
@@ -540,8 +570,9 @@ export class Follower {
   private async finish(key: string, t: AppTurn, stopped: boolean): Promise<void> {
     const a = this.open.get(key);
     if (!a) return;
-    await a.book.end();
     const text = a.book.text();
+    void a.named.end();
+    await a.book.end();
     const reply = text.length > MAX_ANSWER ? `…${text.slice(1 - MAX_ANSWER)}` : text;
     const output: RunOutput = {
       acknowledged: true,

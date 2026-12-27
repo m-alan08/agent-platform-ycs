@@ -16,6 +16,7 @@ import {
   type Message,
   type Run,
   type RunErrorKind,
+  OVERLAP_WAIT_MS,
   type RunPolicy,
   type RunStatus,
   type RunWorkspace,
@@ -151,7 +152,8 @@ function checkWorkspace(
     );
   const overlaps: NonNullable<RunWorkspace['overlaps']> = [];
   for (const c of activeClaims(ctx, task.projectId)) {
-    if (c.taskId === task.id) continue;
+    // What chats change is told to their people, and goes with the chat when that is deleted.
+    if (c.taskId === task.id || c.chatId) continue;
     const paths = overlappingPaths(scope, c.paths);
     if (paths.length) overlaps.push({ taskId: c.taskId, paths: paths.slice(0, 50) });
   }
@@ -1151,6 +1153,13 @@ export function heartbeatRun(ctx: Ctx, id: string, input: unknown) {
   });
 }
 
+/** (1.20.0) It need not wait any longer. */
+export function runSooner(ctx: Ctx, id: string): void {
+  const r = getRunRecord(ctx, id);
+  const now = iso(ctx);
+  if (r.status === 'queued' && r.runAt > now) save(ctx, { ...r, runAt: now, updatedAt: now });
+}
+
 export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
   const req = CompleteRunRequest.parse(input);
   return ctx.db.tx(() => {
@@ -1202,6 +1211,9 @@ export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
           Date.parse(now) + (req.retryAfterSeconds ?? DEFAULT_LIMIT_PAUSE_S) * 1000,
         ).toISOString();
         next = move(ctx, { ...refund, runAt }, 'queued', `rate limited; retry at ${runAt}`);
+      } else if (errorKind === 'overlap') {
+        const runAt = new Date(Date.parse(now) + OVERLAP_WAIT_MS).toISOString();
+        next = move(ctx, { ...refund, runAt }, 'queued', `waits for its person until ${runAt}`);
       } else if (
         errorKind === 'usage_limit' ||
         errorKind === 'auth' ||

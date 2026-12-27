@@ -3,6 +3,7 @@
 import type { ChatBranch, ChatChanges, PushProblem } from '@ycs/protocol';
 import { type ReactNode, useEffect, useState } from 'react';
 import { api } from '@/lib/api';
+import { changed } from '@/lib/chats';
 import { Button, usePending } from './ui';
 
 const PROBLEMS: Record<PushProblem, string> = {
@@ -26,14 +27,16 @@ export function Changes({
   children?: ReactNode;
 }) {
   return (
-    <div className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-line px-4 py-1.5 text-[13px]">
+    <div className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-line px-4 py-1.5 text-ui">
       <span className="shrink-0 font-medium">
         {draft && 'Draft saved, '}
-        {c.files} {c.files === 1 ? 'file' : 'files'} changed
+        {changed(c)}
       </span>
-      <span className="shrink-0 tabular-nums">
-        <span className="text-ok">+{c.added}</span> <span className="text-bad">−{c.removed}</span>
-      </span>
+      {c.deleted !== c.files && (
+        <span className="shrink-0 tabular-nums">
+          <span className="text-ok">+{c.added}</span> <span className="text-bad">−{c.removed}</span>
+        </span>
+      )}
       {children ??
         (c.branch && (
           <span
@@ -66,6 +69,8 @@ export function BranchChanges({
 }) {
   const [state, run] = usePending();
   const [error, setError] = useState<string | null>(null);
+  // Said once "Push" is clicked. The next click pushes.
+  const [warned, setWarned] = useState(false);
   const pr = b.pullRequest;
   const undecided = !!pr && pr.state !== 'merged';
   useEffect(() => {
@@ -81,13 +86,17 @@ export function BranchChanges({
     label: string,
     pendingLabel: string,
     what: (as: { kind: 'human'; id: string }) => Promise<unknown>,
+    first?: () => void,
   ) =>
     me && (
       <Button
         className="ml-auto"
         state={state}
         pendingLabel={pendingLabel}
-        onClick={() => {
+        onClick={(e) => {
+          if (first) return first();
+          // The second half of a double click has not read anything.
+          if (b.state === 'ask' && e.detail > 1) return;
           setError(null);
           void run(
             async () => {
@@ -104,7 +113,7 @@ export function BranchChanges({
   const note =
     error ??
     (b.state === 'failed' ? PROBLEMS[b.problem ?? 'unreachable'] : null) ??
-    (b.state === 'ask' && me ? 'Everyone can see this repository.' : null);
+    (b.state === 'ask' && me && warned ? 'Everyone can see this repository.' : null);
   return (
     <div>
       <Changes changes={changes} {...(draft ? { draft } : {})}>
@@ -115,7 +124,12 @@ export function BranchChanges({
               )
             : button('Push again', 'Pushing…', (as) => api.pushChat(chatId, { as })))}
         {b.state === 'ask' &&
-          button('Push', 'Pushing…', (as) => api.pushChat(chatId, { as, everyone: true }))}
+          button(
+            'Push',
+            'Pushing…',
+            (as) => api.pushChat(chatId, { as, everyone: true }),
+            warned ? undefined : () => setWarned(true),
+          )}
         {b.canOpen &&
           button('Create PR', 'Creating PR…', (as) => api.openPullRequest(chatId, { as }))}
         {b.state === 'pushed' && !b.canOpen && pr && (
@@ -130,7 +144,10 @@ export function BranchChanges({
         )}
       </Changes>
       {note && (
-        <p role={error ? 'alert' : undefined} className="mt-2 text-[13px] break-words text-warn">
+        <p
+          role={error || b.state === 'ask' ? 'alert' : undefined}
+          className="mt-2 text-ui break-words text-warn"
+        >
           {note}
         </p>
       )}

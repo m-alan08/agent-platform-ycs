@@ -63,7 +63,6 @@ the provider agreements above.
 
 ## Still open
 
-- "Create PR" (runs never push today).
 - Whether Cursor's terms allow it as an AI that answers.
 - **An open-source licence**, which the ChatGPT sign-in needs. The repository is public but has none.
 - **Pilots with personal plans stay blocked** until the providers answer, as already decided.

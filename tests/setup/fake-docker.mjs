@@ -34,10 +34,11 @@ const pidOf = (name) => {
   try {
     const pid = Number(readFileSync(join(running, name), 'utf8'));
     process.kill(pid, 0);
-    // Not one that has ended and waits to be collected.
-    const state = existsSync('/proc/self/status')
-      ? /^State:\s+(\w)/m.exec(readFileSync(`/proc/${pid}/status`, 'utf8'))?.[1]
-      : spawnSync('ps', ['-o', 'state=', '-p', String(pid)], { encoding: 'utf8' }).stdout;
+    // Not one that has ended and waits to be collected. Only Linux has /proc; a Mac always has ps.
+    const state =
+      process.platform === 'linux'
+        ? /^State:\s+(\S)/m.exec(readFileSync(`/proc/${pid}/status`, 'utf8'))[1]
+        : spawnSync('ps', ['-o', 'state=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim();
     return !state || state.startsWith('Z') ? 0 : pid;
   } catch {
     return 0;

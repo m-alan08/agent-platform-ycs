@@ -362,7 +362,8 @@ try {
   await yours.getByText('Set up the proxy').click();
   await page.locator('main').getByText('The port is 82 now.').waitFor({ timeout: 15000 });
   await yours.getByLabel('New').waitFor({ state: 'detached', timeout: 15000 });
-  await page.waitForFunction(() => document.title === 'Agentycs');
+  // The tab now says which chat it is, with no count in front.
+  await page.waitForFunction(() => document.title === 'Set up the proxy · Agentycs');
   check(true, 'news: opening the chat takes the mark away');
   const hide = (hidden: boolean) =>
     page.evaluate((h) => {

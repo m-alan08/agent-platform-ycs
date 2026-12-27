@@ -315,7 +315,7 @@ function KnowledgeRows({ me, shared }: { me: string; shared: boolean }) {
         onToggle={toggle('memory')}
       >
         <MemoryList memory={data} onChange={reload} />
-        <label className="flex items-center gap-2 text-[13px]">
+        <label className="flex items-center gap-2 text-ui">
           <input
             type="checkbox"
             checked={data.on}
@@ -337,7 +337,7 @@ function KnowledgeRows({ me, shared }: { me: string; shared: boolean }) {
           open={open === 'questions'}
           onToggle={toggle('questions')}
         >
-          <label className="flex items-center gap-2 text-[13px]">
+          <label className="flex items-center gap-2 text-ui">
             <input
               type="checkbox"
               checked={data.questions}
@@ -350,7 +350,7 @@ function KnowledgeRows({ me, shared }: { me: string; shared: boolean }) {
           {!!data.always?.length && (
             <ul aria-label="Always allowed" className="space-y-1">
               {data.always.map((p) => (
-                <li key={p.id} className="flex items-center gap-3 text-[13px]">
+                <li key={p.id} className="flex items-center gap-3 text-ui">
                   <span className="min-w-0 flex-1">
                     <span className="block truncate">{p.name}</span>
                     <span className="block text-xs text-muted">Always allowed</span>
@@ -401,7 +401,7 @@ function DeletedRow({ me }: { me: string | undefined }) {
         {data.map((c) => (
           <li key={c.id} className="flex items-center gap-3">
             <span className="min-w-0 flex-1">
-              <Link href={`/chats/${c.id}`} className="block truncate text-[13px] hover:underline">
+              <Link href={`/chats/${c.id}`} className="block truncate text-ui hover:underline">
                 {c.title}
               </Link>
               <span className="block text-xs text-muted">
@@ -586,8 +586,9 @@ export default function SettingsPage() {
               {shared && ' The founder can also read your instructions and memory.'}
             </p>
             <p>
-              <b className="font-medium">Never collected:</b> what you and your AI say anywhere
-              else, the files of your projects and passwords.
+              <b className="font-medium">Never collected:</b> passwords, and project files that no
+              chat changed or attached. What you say in an AI’s own app stays there, unless you
+              switch on showing it here.
             </p>
           </div>
         </Fold>

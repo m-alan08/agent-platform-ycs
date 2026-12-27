@@ -22,9 +22,11 @@ import {
   MAX_CHAT_TEXT,
   type PartOf,
 } from '../packages/protocol/src';
+import { changed } from '../apps/dashboard/src/lib/chats';
 import { YcsClient } from '../packages/client/src';
 import {
   ClaudeHeadlessExecutor,
+  ExecutorError,
   type OwnInput,
   type OwnProgram,
   type OwnRight,
@@ -34,6 +36,7 @@ import {
   runWorker,
   setRepoAllowlistFile,
 } from '../packages/client/src/runtime';
+import { online } from '../packages/client/src/runtime/own/online';
 import { startServer } from '../packages/backend/test/helpers';
 import { says, scriptedClaudeApi, thinks, uses } from './setup/scripted-claude-api';
 
@@ -84,7 +87,10 @@ class Scripted extends SimulatedExecutor {
   }
 }
 
-async function setup(executor: ConstructorParameters<typeof Object>[0]) {
+async function setup(
+  executor: ConstructorParameters<typeof Object>[0],
+  own: { online?: () => Promise<boolean> } = {},
+) {
   const s = await startServer();
   const dir = mkdtempSync(join(tmpdir(), 'ycs-mirror-'));
   ends.push(async () => {
@@ -137,6 +143,7 @@ async function setup(executor: ConstructorParameters<typeof Object>[0]) {
     signal: stop.signal,
     log: (l) => lines.push(l),
     own: {
+      ...own,
       agreed: (r) => agreed.get(r),
       ask: (q) => {
         asked.push(q.right);
@@ -363,6 +370,34 @@ describe('an answer of an AI’s own program', () => {
     expect(JSON.stringify(await x.parts(chat.id))).toContain('so there.');
   });
 
+  it('says that there is no internet, and nothing of it is left once it went on', async () => {
+    const x = await setup(
+      new Scripted([
+        ({ book }) => {
+          book.set({ id: 'a', kind: 'text', text: 'I look.' });
+          throw new ExecutorError('error', 'plan model not specified');
+        },
+        ({ book }) => book.set({ id: 'b', kind: 'text', text: 'Here it is.' }),
+      ]),
+      { online: () => Promise.resolve(false) },
+    );
+    const { chat } = await x.start('Look');
+    const why = await x.until(async () => of(await x.parts(chat.id), 'notice')[0]);
+    expect(why).toMatchObject({ level: 'error', text: 'Your computer has no internet.' });
+    const d = await x.over(chat.id);
+    expect(d.entries.at(-1)!.text).toContain('Here it is.');
+    expect(JSON.stringify(await x.parts(chat.id))).not.toContain('plan model');
+    expect(of(await x.parts(chat.id), 'notice').filter((p) => p.level !== 'detail')).toEqual([]);
+  }, 60_000);
+
+  it('knows no internet from a slow one, and from a proxy', async () => {
+    const none = () => Promise.reject(new Error('ENOTFOUND'));
+    expect(await online(none, {})).toBe(false);
+    expect(await online((h) => (h === 'chatgpt.com' ? Promise.resolve() : none()), {})).toBe(true);
+    expect(await online(() => new Promise(() => {}), {})).toBe(true);
+    expect(await online(none, { HTTPS_PROXY: 'http://proxy' })).toBe(true);
+  });
+
   it('is stopped, and nothing of it runs or waits any more', async () => {
     const x = await setup(
       new Scripted([
@@ -424,6 +459,34 @@ describe('an answer of an AI’s own program', () => {
     });
     // Nothing in it runs by itself, so nobody was asked.
     expect(x.asked).toEqual([]);
+  });
+
+  it('tells files that were removed from others that lost lines', async () => {
+    const x = await setup(
+      new Scripted([
+        ({ workdir }) => rmSync(join(workdir, 'a.txt')),
+        ({ workdir }) => {
+          writeFileSync(join(workdir, 'c.txt'), 'deleted file mode 100644\n');
+          writeFileSync(join(workdir, 'd.txt'), '');
+        },
+      ]),
+    );
+    const { chat } = await x.start('Remove a', { repository: REPO });
+    const changes = async () => {
+      const last = (await x.over(chat.id)).entries.findLast((e) => e.type === 'answer');
+      return last?.type === 'answer' ? last.changes : null;
+    };
+    const removed = await changes();
+    expect(removed).toMatchObject({ files: 1, added: 0, removed: 1, deleted: 1 });
+    expect(changed(removed!)).toBe('1 file removed');
+    await x.say(chat.id, 'Now add');
+    const added = await changes();
+    expect(added).toMatchObject({ files: 2 });
+    expect(added).not.toHaveProperty('deleted');
+    expect(changed(added!)).toBe('2 files changed');
+    expect(changed({ files: 4, added: 0, removed: 70, deleted: 3, branch: null })).toBe(
+      '4 files changed',
+    );
   });
 
   it('hides what a repository would run until its person trusts it, and asks again when it changes', async () => {
@@ -594,6 +657,57 @@ describe.skipIf(!CLAUDE)('the real Claude Code', () => {
     expect(x.starts()).toBe(before);
   }, 60_000);
 
+  it('does not take for its answer that the model was not reached', async () => {
+    let away = true;
+    // It tries by itself as often as it likes.
+    const x = await real(
+      Array.from({ length: 50 }, () => () => (away ? 400 : [says('Here it is.')])),
+    );
+    const { chat } = await x.start('Look');
+    const why = await x.until(async () =>
+      of(await x.parts(chat.id), 'notice').find((p) => p.level === 'error'),
+    );
+    expect(why.text).toContain('API Error');
+    away = false;
+    expect(of(await x.parts(chat.id), 'text')).toEqual([]);
+    expect((await x.over(chat.id)).entries.at(-1)).toMatchObject({ text: 'Here it is.' });
+    expect(JSON.stringify(await x.parts(chat.id))).not.toContain('"error"');
+  }, 60_000);
+
+  it('keeps what hooks say for who wants everything, unless one stopped it', async () => {
+    const on = (event: string, command: string) => ({
+      hooks: { [event]: [{ hooks: [{ type: 'command', command }] }] },
+    });
+    const told = async (settings: object, ...script: Parameters<typeof real>[0]) => {
+      const x = await real(script, { '.claude/settings.json': JSON.stringify(settings) });
+      const { chat } = await x.start('Go');
+      await x.over(chat.id);
+      const parts = await x.parts(chat.id);
+      return {
+        tools: of(parts, 'tool').map((p) => [p.title, p.state]),
+        said: of(parts, 'notice')
+          .filter((p) => p.level !== 'detail')
+          .map((p) => p.text),
+        details: of(parts, 'notice').filter((p) => p.level === 'detail'),
+      };
+    };
+    const ls = [uses('Bash', { command: '/bin/echo hi' })];
+    expect(await told(on('UserPromptSubmit', 'echo "no secrets" >&2; exit 2'))).toMatchObject({
+      said: ['A hook stopped this message: no secrets'],
+      details: [{ text: 'Hook UserPromptSubmit', data: 'no secrets\n' }],
+    });
+    expect(
+      await told(on('PreToolUse', 'echo "not that" >&2; exit 2'), ls, [says('Then not.')]),
+    ).toMatchObject({ tools: [['echo hi', 'denied']], said: [] });
+    const end = `echo '{"continue":false,"stopReason":"enough"}'`;
+    expect(
+      await told({ ...on('PostToolUse', end), permissions: { allow: ['Bash'] } }, ls),
+    ).toMatchObject({
+      tools: [['echo hi', 'done']],
+      said: ['A hook stopped this answer: enough'],
+    });
+  }, 60_000);
+
   it('goes on in a copy of a session that its own app has open', async () => {
     const x = await real([[says('A.')], [says('B.')], [says('C.')]]);
     const { chat } = await x.start('First');
@@ -619,6 +733,31 @@ describe.skipIf(!CLAUDE)('the real Claude Code', () => {
     expect(await say({ prompt: 'Back', session: first })).toBe(first);
     expect(x.api.bodies.at(-1)).toContain('Back');
     expect(x.api.bodies.at(-1)).not.toContain('Beside');
+  }, 60_000);
+
+  it('says what it will change, and hears that a teammate’s AI changes the same', async () => {
+    const x = await real([
+      [uses('mcp__agentycs__plan_files', { files: ['./a.txt'] })],
+      (body) => [says(body.includes('CHANGES THE SAME FILES') ? 'Maya is on it.' : 'Free.')],
+    ]);
+    const as = { kind: 'agent' as const, id: x.maya.id };
+    await x.client.startChat({
+      ...{ as: { kind: 'human', id: x.maya.developerId }, project: 'shop', repository: REPO },
+      text: 'Hers',
+    });
+    const { run } = await x.client.claimRun({ as, workerId: 'm', can: ['files', 'questions'] });
+    await x.client.reportLive(run!.id, {
+      ...{ as, leaseToken: run!.lease!.token!, seq: 1, text: '', thinking: '' },
+      ...{ thinkingSeconds: 0, steps: [{ kind: 'file', text: 'a.txt' }] },
+    });
+    const { chat } = await x.start('Go', { repository: REPO });
+    const d = await x.over(chat.id);
+    expect(d.entries.at(-1)).toMatchObject({ text: 'Maya is on it.' });
+    // The program had the tool, and was told when to use it.
+    expect(x.api.bodies[0]).toContain('plan_files');
+    expect(x.api.bodies[0]).toContain('Before you change files of a repository');
+    // It was the program that asked, and nobody was asked to allow that.
+    expect(of(await x.parts(chat.id), 'tool').map((p) => p.state)).toEqual(['done']);
   }, 60_000);
 
   it('uses our tools, runs helpers, and is stopped in the middle', async () => {

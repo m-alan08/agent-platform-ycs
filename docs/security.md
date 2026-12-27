@@ -49,6 +49,12 @@ Only allowlisted, structured metadata defined by `@ycs/protocol`:
 - **Files an AI makes and what it did (1.15.0):** files it put in the chat's folder for them are kept like
   attached ones. The steps (searches, addresses, names of commands and files) are kept with the thinking,
   under the same rules, credentials removed.
+- **Files that an answer names (1.21.0):** one goes to the server by itself only if the AI made it in this answer (an ordinary file, written
+  since the answer began, in the chat's folder, a temporary folder, the AI's own folder for pictures, or new in Desktop, Documents or
+  Downloads). Anything else waits until the chat's owner clicks its name. Hidden folders, key files and the AIs' sign-ins are not even
+  offered, and a text with a credential in it is refused both times. This is checked on the real path, after links. An AI that is
+  tricked could still copy a private file without credentials and name the copy: that cannot be told from a file it made. Where each
+  file is stays on the computer (`named/` in the worker's folder, readable by its user only, 90 days).
 - **The working folder of a chat without a repository (1.17.0):** what an AI has there after an answer, so
   that the person's next AI goes on with it on any computer. At most 25 MB of regular files; never links,
   agent settings, `.git` or installed packages. Like other files it is **not** searched for credentials.
@@ -70,7 +76,7 @@ Only allowlisted, structured metadata defined by `@ycs/protocol`:
   pages of the database. **Backups made before that still contain it**: delete those yourself. Messages
   that its AI sent to a teammate's chat belong to that chat and stay, as do branches in the repository.
 
-Never collected outside those chats: raw prompts, model responses, thinking, transcripts, file contents.
+Never collected outside those chats, unless a person shows the chats of an AI's own app (below): raw prompts, model responses, thinking, transcripts, file contents.
 Never collected at all: environment variables, credentials, files of a repository, data from repositories
 outside explicitly created projects.
 
@@ -164,7 +170,9 @@ outside explicitly created projects.
   Cursor gets a copy of its sign-in in a home that is thrown away.
 - **Preview (1.15.0):** a web page that an AI made runs in a frame of its own, without an origin: it cannot
   read the sign-in or the dashboard, load anything, send anything, or go to another address. An SVG is
-  shown as a picture. Word, Excel and PowerPoint files are only downloaded.
+  shown as a picture. The small one in the chat runs no script at all. A PDF is drawn by PDF.js from our own
+  address, without the part that runs a PDF's scripts; only its web and mail links work. A Word file becomes
+  a page in a frame that allows nothing. How much an office file unpacks to is bounded.
 - **Whose work a task is:** only the person who started an objective or a chat, or who allowed the answer
   to a teammate's question, changes, cancels, reassigns or approves its tasks. Other members of the
   project can read them, and answer a review they were asked for. An ordinary task belongs to the person

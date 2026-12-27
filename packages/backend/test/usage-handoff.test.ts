@@ -484,12 +484,23 @@ describe('work in a repository by managed agents', () => {
     expect((await x.runs()).map((r) => [r.id, r.status])).toEqual([[run.id, 'running']]);
   });
 
-  it('tells the owner, once, when the run cannot resume by itself', async () => {
+  it('tells the owner, once, when nobody knows when the run can go on', async () => {
     const x = await loop();
-    await x.fail(await x.begin(), { errorKind: 'usage_limit' });
+    const run = await x.begin();
+    await x.fail(run, { errorKind: 'usage_limit' });
     expect(await x.assignee(x.t.id)).toEqual(x.claude);
-    const told = await x.messages(x.human);
-    expect(told.map((m) => m.subject)).toEqual([`Paused at a usage limit: ${x.t.title}`]);
+    const subjects = async () => (await x.messages(x.human)).map((m) => m.subject);
+    const once = [`Paused at a usage limit: ${x.t.title}`];
+    expect(await subjects()).toEqual(once);
+    // It is tried again every hour (1.17.0). That it is still over is no news.
+    x.advance(3_600_000 + 1000);
+    const again = await s.call<{ run: Run | null }>('POST', '/runs/claim', {
+      ...{ as: x.claude, workerId: 'w', leaseSeconds: 60 },
+    });
+    expect(again.data.run?.id).toBe(run.id);
+    await x.fail(again.data.run!, { errorKind: 'usage_limit' });
+    expect(await x.assignee(x.t.id)).toEqual(x.claude);
+    expect(await subjects()).toEqual(once);
   });
 
   it('leaves a loop that stopped for the owner to the owner', async () => {

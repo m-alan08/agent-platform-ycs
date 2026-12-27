@@ -3,9 +3,10 @@
 import type { ChatFile } from '@ycs/protocol';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
-import { download, fileSize, prepare, upload } from '@/lib/files';
+import { fileSize, prepare, upload } from '@/lib/files';
 import { cx } from '@/lib/format';
-import { viewOf } from '@/lib/preview';
+import { FilePreview } from './file-preview';
+import { useFirst } from './use-first';
 import { usePreview } from './preview';
 
 interface Attached {
@@ -94,7 +95,7 @@ const nameOf = (f: Attached) => (f.file ?? f.sent)?.name ?? '';
 export type Attachments = ReturnType<typeof useAttachments>;
 
 const card =
-  'flex h-12 max-w-60 min-w-0 items-center gap-2.5 rounded-xl border border-line bg-panel ps-2 pe-3 text-start text-[13px]';
+  'flex h-12 max-w-60 min-w-0 items-center gap-2.5 rounded-xl border border-line bg-panel ps-2 pe-3 text-start text-ui';
 
 export function AttachedFiles({ of: a }: { of: Attachments }) {
   if (!a.files.length) return null;
@@ -175,7 +176,7 @@ export function AddFiles({ to, disabled }: { to: Attachments; disabled?: boolean
   );
 }
 
-/** The files of a message that was sent, or that an AI made. A click opens one, or saves it. */
+/** The files of a message that was sent. A click opens one. */
 export function SentFiles({ files, className }: { files: ChatFile[]; className?: string }) {
   return (
     <ul aria-label="Files" className={cx('flex flex-wrap gap-2', className)}>
@@ -188,23 +189,38 @@ export function SentFiles({ files, className }: { files: ChatFile[]; className?:
   );
 }
 
+/** The files that an AI made with an answer. One that the answer itself shows is not shown again. */
+export function MadeFiles({ files, runId }: { files: ChatFile[]; runId: string }) {
+  return (
+    <ul aria-label="Files" className="flex flex-wrap gap-2 has-[>li:not([hidden])]:mt-3">
+      {files.map((f) => (
+        <MadeFile key={f.id} file={f} runId={runId} />
+      ))}
+    </ul>
+  );
+}
+
+function MadeFile({ file, runId }: { file: ChatFile; runId: string }) {
+  const place = useRef<HTMLLIElement>(null);
+  const first = useFirst(place, `${runId} ${file.id}`);
+  return (
+    <li ref={place} hidden={!first} className="max-w-full">
+      {first && <FilePreview file={file} />}
+    </li>
+  );
+}
+
 function SentFile({ file }: { file: ChatFile }) {
-  const [failed, setFailed] = useState(false);
   const box = useRef<HTMLButtonElement>(null);
   const picture = usePicture(file, box);
   const preview = usePreview();
-  const opens = !!viewOf(file);
   return (
     <button
       ref={box}
       type="button"
-      aria-label={`${opens ? 'Open' : 'Download'} ${file.name}`}
+      aria-label={`Open ${file.name}`}
       title={file.name}
-      onClick={() => {
-        if (opens) return preview(file);
-        setFailed(false);
-        download(file).catch(() => setFailed(true));
-      }}
+      onClick={() => preview(file)}
       className={cx(
         'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg',
         // A picture's room is there before the picture, so nothing moves when it arrives.
@@ -216,15 +232,13 @@ function SentFile({ file }: { file: ChatFile }) {
       {picture ? (
         <img src={picture} alt={file.name} className="max-h-full max-w-full object-contain" />
       ) : file.kind === 'image' ? (
-        <span className="text-xs text-muted">{failed ? 'Could not download' : file.name}</span>
+        <span className="text-xs text-muted">{file.name}</span>
       ) : (
         <>
           <Thumb blob={null} />
           <span className="min-w-0 leading-tight">
             <span className="block truncate">{file.name}</span>
-            <span role="status" className={cx('block text-xs', failed ? 'text-bad' : 'text-muted')}>
-              {failed ? 'Could not download' : fileSize(file.size)}
-            </span>
+            <span className="block text-xs text-muted">{fileSize(file.size)}</span>
           </span>
         </>
       )}

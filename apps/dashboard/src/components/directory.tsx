@@ -107,7 +107,7 @@ export function ProviderMark({
       className={cx(
         'inline-flex shrink-0 items-center justify-center rounded font-mono font-semibold',
         tone,
-        size === 'sm' ? 'size-4 text-[9px]' : 'size-7 text-xs',
+        size === 'sm' ? 'size-4 text-2xs' : 'size-7 text-xs',
       )}
     >
       {letter}
@@ -150,7 +150,7 @@ export function Actor({
       ) : e.kind === 'human' ? (
         <span
           aria-hidden
-          className="inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-accent/15 text-[9px] font-semibold text-accent"
+          className="inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-accent/15 text-2xs font-semibold text-accent"
         >
           {e.name.slice(0, 1).toUpperCase()}
         </span>
@@ -164,7 +164,7 @@ export function Actor({
     return (
       <Link
         href={`/agents/${actor.id}`}
-        className="min-w-0 hover:underline decoration-line-strong underline-offset-2"
+        className="min-w-0 py-0.5 hover:underline decoration-line-strong underline-offset-2"
       >
         {inner}
       </Link>

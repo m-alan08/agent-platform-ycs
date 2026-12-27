@@ -13,9 +13,9 @@ export const uses = (name: string, input: Record<string, unknown>): Block => ({
   input,
 });
 
-/** A turn is what to answer, or a function of the request. Helpers are known by HELPER in their task. */
+/** A turn is what to answer, or a function of the request, which may refuse it with a status. Helpers are known by HELPER in their task. */
 export async function scriptedClaudeApi(
-  script: Array<Block[] | ((body: string) => Block[] | Promise<Block[]>)>,
+  script: Array<Block[] | ((body: string) => number | Block[] | Promise<Block[]>)>,
 ) {
   const bodies: string[] = [];
   let n = 0;
@@ -39,7 +39,13 @@ export async function scriptedClaudeApi(
     else {
       bodies.push(body);
       const turn = script[n++] ?? [says('All done.')];
-      blocks = typeof turn === 'function' ? await turn(body) : turn;
+      const now = typeof turn === 'function' ? await turn(body) : turn;
+      if (typeof now === 'number') {
+        res.writeHead(now, { 'content-type': 'application/json' });
+        res.end('{"type":"error","error":{"type":"invalid_request_error","message":"Not now"}}');
+        return;
+      }
+      blocks = now;
     }
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     const send = (type: string, data: object) =>

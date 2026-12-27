@@ -73,7 +73,7 @@ export default function NewChatPage() {
     return (
       <div className="grid min-h-full place-items-center px-4">
         <Centered title="What are we building?">
-          <p className="text-[13px] text-muted">You have no repository here yet.</p>
+          <p className="text-ui text-muted">You have no repository here yet.</p>
           <Button variant="primary" onClick={() => router.push('/connect')}>
             Choose a repository
           </Button>
@@ -84,7 +84,7 @@ export default function NewChatPage() {
     return (
       <div className="grid min-h-full place-items-center px-4">
         <Centered title="Connect your AI">
-          <p className="text-[13px] text-muted">One is enough.</p>
+          <p className="text-ui text-muted">One is enough.</p>
           <Button variant="primary" onClick={() => router.push('/connect')}>
             Continue
           </Button>
@@ -99,7 +99,7 @@ export default function NewChatPage() {
       </h1>
       <div className="mx-auto w-full max-w-[680px]">
         {sending && (
-          <div className="mb-4 text-[15px] leading-[1.65]">
+          <div className="mb-4 text-body leading-[1.65]">
             <OnItsWay message={sending} />
           </div>
         )}

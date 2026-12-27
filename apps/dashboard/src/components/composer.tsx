@@ -5,6 +5,7 @@ import { usePathname } from 'next/navigation';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { AddFiles, AttachedFiles, useAttachments } from '@/components/files';
 import { api } from '@/lib/api';
+import { onPut } from '@/lib/box';
 import { useResource } from '@/lib/live';
 import { commandsFor } from '@/lib/commands';
 import { pastedFile } from '@/lib/files';
@@ -63,6 +64,16 @@ export function Composer({
     if (back.text) restore(back.text);
     give(back.files);
   }, [back, restore, give]);
+  // A next message that the AI proposes. Pressed twice, it is there once.
+  useEffect(
+    () =>
+      onPut((more) => {
+        const box = document.getElementById(id) as HTMLTextAreaElement;
+        if (!box.value.includes(more)) restore(more);
+        box.focus();
+      }),
+    [id, restore],
+  );
   const { data: setup } = useResource(
     commandsOf && text.startsWith('/') ? `setup:${commandsOf}` : null,
     () => api.agentSetup(commandsOf!),
@@ -119,7 +130,7 @@ export function Composer({
     >
       <div
         className={cx(
-          'relative rounded-3xl border bg-panel p-2 shadow-[0_1px_2px_rgb(0_0_0/0.04)] focus-within:border-faint',
+          'relative rounded-3xl border bg-panel p-2 shadow-sm focus-within:border-faint focus-within:ring-2 focus-within:ring-accent/30',
           over ? 'border-fg' : 'border-line-strong',
         )}
       >
@@ -180,7 +191,7 @@ export function Composer({
             e.preventDefault();
             if (!stops) void act();
           }}
-          className="field-sizing-content block max-h-[40dvh] w-full resize-none bg-transparent px-3 pt-2 pb-1 text-[15px] leading-relaxed placeholder:text-muted focus:outline-none max-sm:text-base"
+          className="field-sizing-content block max-h-[40dvh] w-full resize-none bg-transparent px-3 pt-2 pb-1 text-body leading-relaxed placeholder:text-muted focus:outline-none max-sm:text-base"
         />
         <div className="flex items-center gap-1">
           <AddFiles to={attached} disabled={!me} />
@@ -250,7 +261,7 @@ function Commands({
       id={id}
       role="listbox"
       aria-label="Commands"
-      className="absolute inset-x-0 bottom-full z-20 mb-2 max-h-72 overflow-y-auto rounded-2xl border border-line bg-panel p-1 text-[13px] shadow-lg"
+      className="absolute inset-x-0 bottom-full z-20 mb-2 max-h-72 overflow-y-auto rounded-xl border border-line bg-panel p-1 text-ui shadow-lg"
     >
       {all.map((c) => (
         <li
@@ -355,7 +366,7 @@ export function Choice({
       aria-label={label}
       {...p}
       className={cx(
-        'field-sizing-content h-9 min-w-0 cursor-pointer truncate rounded-full bg-transparent px-2 text-[13px] text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-fg [&_option]:bg-panel [&_option]:text-fg',
+        'field-sizing-content h-9 min-w-0 cursor-pointer truncate rounded-full bg-transparent px-2 text-ui text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-fg [&_option]:bg-panel [&_option]:text-fg',
         className,
       )}
     />

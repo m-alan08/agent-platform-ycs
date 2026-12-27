@@ -5,7 +5,9 @@ import type {
   AgentUsage,
   Chat,
   ChatAi,
+  ChatChanges,
   ChatEntry,
+  ChatOverlap,
   ChatStatus,
 } from '@ycs/protocol';
 
@@ -44,6 +46,7 @@ export function stateLine(s: ChatStatus): string | null {
   if (s.computer === 'signed_out') return `Sign in to ${name} again`;
   switch (s.state) {
     case 'queued':
+      if (s.paused) return `${name} waits`;
       if (s.computer === 'starting') return 'Starting';
       if (s.computer === 'failed') return 'Your computer did not start';
       if (s.offline) return `Turn on your computer to go on with ${name}`;
@@ -78,6 +81,16 @@ export function newTeammates(entries: ChatEntry[], index: number) {
   );
   return e.teammates.filter((t) => !before.has(t.chatId));
 }
+
+/** Whose work meets this chat's, before the name of theirs. */
+export function meets({ ownerName, files, clashes, working }: ChatOverlap): string {
+  if (clashes?.length) return `${ownerName}’s AI changed the same lines of ${someOf(clashes)}`;
+  if (!files.length) return `${ownerName} may be working on the same thing`;
+  return `${ownerName}’s AI ${working ? 'is changing' : 'changed'} ${someOf(files)} too`;
+}
+
+export const someOf = (files: string[]) =>
+  files.length > 2 ? `${files[0]} and ${files.length - 1} more` : files.join(' and ');
 
 const isOwn = (q: AgentQuestion) => q.fromOwner.id === q.toOwner?.id;
 
@@ -218,3 +231,7 @@ export function drawer(ais: ChatAi[]): ChatAi | string {
     ? `Pictures need ${able[0].name}, ${usageNote(able[0].usage)}.`
     : 'Pictures need ChatGPT.';
 }
+
+/** "4 files removed" when nothing else happened. */
+export const changed = (c: ChatChanges) =>
+  `${c.files} ${c.files === 1 ? 'file' : 'files'} ${c.deleted && c.deleted === c.files ? 'removed' : 'changed'}`;

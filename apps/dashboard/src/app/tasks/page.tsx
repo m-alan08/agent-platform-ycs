@@ -107,7 +107,7 @@ function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
     <div className="space-y-4 p-5">
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1">
-          <h2 className="text-[15px] font-semibold break-words">{t.title}</h2>
+          <h2 className="text-body font-semibold break-words">{t.title}</h2>
           <p className="mt-1 text-xs text-muted">
             <Actor actor={t.createdBy} /> · {relTime(t.updatedAt)}
           </p>
@@ -177,9 +177,9 @@ function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
           {error}
         </p>
       )}
-      {t.blockedReason && <p className="text-[13px] text-bad">Blocked: {t.blockedReason}</p>}
+      {t.blockedReason && <p className="text-ui text-bad">Blocked: {t.blockedReason}</p>}
       {overlaps.map((r) => (
-        <p key={r.task.id} className="text-[13px] text-warn">
+        <p key={r.task.id} className="text-ui text-warn">
           May overlap with{' '}
           <Link href={`/tasks?id=${r.task.id}`} className="underline">
             {r.task.title}
@@ -188,9 +188,7 @@ function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
         </p>
       ))}
       {t.description && (
-        <p className="text-[13px] leading-relaxed break-words whitespace-pre-wrap">
-          {t.description}
-        </p>
+        <p className="text-ui leading-relaxed break-words whitespace-pre-wrap">{t.description}</p>
       )}
       <div>
         <Label>Done when</Label>
@@ -384,7 +382,7 @@ function TaskRow({
         <span className="min-w-0 flex-1 truncate">{t.title}</span>
         {t.verification.latestObservedTest === 'failed' && <Badge tone="bad">Tests failed</Badge>}
         {t.assignee && (
-          <span className="max-w-36 truncate text-xs text-muted max-sm:hidden">
+          <span className="flex max-w-48 min-w-0 justify-end text-xs text-muted max-sm:hidden">
             <Actor actor={t.assignee} link={false} />
           </span>
         )}

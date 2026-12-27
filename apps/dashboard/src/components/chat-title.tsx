@@ -71,7 +71,7 @@ export function ChatTitle({
     button.current?.focus();
   };
 
-  const name = 'min-w-0 truncate text-[15px] font-medium';
+  const name = 'min-w-0 truncate text-body font-medium';
   if (!own && !hasParts) return <h1 className={name}>{chat.title}</h1>;
   if (naming)
     return (
@@ -87,7 +87,7 @@ export function ChatTitle({
       </>
     );
   const item =
-    'flex h-9 w-full items-center rounded-lg px-3 text-start text-[13px] hover:bg-raised focus-visible:bg-raised focus-visible:outline-none';
+    'flex h-9 w-full items-center rounded-lg px-3 text-start text-ui hover:bg-raised focus-visible:bg-raised focus-visible:-outline-offset-2';
   return (
     <div ref={root} className="relative min-w-0">
       <h1 className="flex min-w-0">
@@ -110,15 +110,12 @@ export function ChatTitle({
         </button>
       </h1>
       {error && (
-        <p role="alert" className="absolute top-full left-0 text-[13px] whitespace-nowrap text-bad">
+        <p role="alert" className="absolute top-full left-0 text-ui whitespace-nowrap text-bad">
           {error}
         </p>
       )}
       {note && !error && (
-        <p
-          role="status"
-          className="absolute top-full left-0 text-[13px] whitespace-nowrap text-muted"
-        >
+        <p role="status" className="absolute top-full left-0 text-ui whitespace-nowrap text-muted">
           {note}
         </p>
       )}
@@ -250,7 +247,7 @@ function Name({ title, onDone }: { title: string; onDone: (title: string | null)
         if (e.key === 'Enter') end(e.currentTarget.value.trim());
         if (e.key === 'Escape') end(null);
       }}
-      className="-mx-2 h-8 w-full max-w-md min-w-0 rounded-lg bg-raised px-2 text-[15px] font-medium focus:outline-2 focus:outline-fg max-sm:text-base"
+      className="-mx-2 h-8 w-full max-w-md min-w-0 rounded-lg bg-raised px-2 text-body font-medium focus:outline-2 focus:outline-fg max-sm:text-base"
     />
   );
 }
@@ -276,7 +273,7 @@ export function Confirm({
   const [error, setError] = useState<string | null>(null);
   useEffect(() => ref.current?.showModal(), []);
   const button =
-    'h-9 rounded-full px-4 text-[13px] font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg disabled:opacity-40 aria-disabled:opacity-60';
+    'h-9 rounded-full px-4 text-ui font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg hover:opacity-90 disabled:opacity-40 aria-disabled:opacity-60';
   return (
     <dialog
       ref={ref}
@@ -284,10 +281,10 @@ export function Confirm({
       onClose={onCancel}
       className="m-auto w-[min(400px,calc(100vw-32px))] rounded-2xl border border-line bg-panel p-5 text-fg backdrop:bg-black/40"
     >
-      <h2 className="text-[15px] font-medium">{title}</h2>
-      <p className="mt-1.5 text-[13px] text-muted">{children}</p>
+      <h2 className="text-body font-medium">{title}</h2>
+      <p className="mt-1.5 text-ui text-muted">{children}</p>
       {error && (
-        <p role="alert" className="mt-2 text-[13px] text-bad">
+        <p role="alert" className="mt-2 text-ui text-bad">
           {error}
         </p>
       )}

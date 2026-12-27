@@ -77,7 +77,7 @@ export function EventRow({ e, showAgent = true }: { e: ActivityEvent; showAgent?
         aria-hidden
       />
       <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[13px]">
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-ui">
           {showAgent && <Actor actor={{ kind: 'agent', id: e.agentId }} />}
           <span className="text-muted">{x.verb}</span>
         </div>
@@ -109,7 +109,7 @@ export function MessageRow({ m }: { m: Message }) {
   return (
     <li className={cx('px-3 py-2', recent.has(m.id) && 'flash-in')}>
       <Link href={`/messages?c=${m.conversationId}`} className="block">
-        <div className="flex items-center gap-1.5 text-[13px]">
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-ui">
           <Actor actor={m.from} link={false} />
           <span className="text-faint">→</span>
           {m.to ? <Actor actor={m.to} link={false} /> : <span className="text-muted">channel</span>}
@@ -145,8 +145,12 @@ export function AttentionRow({ item: i }: { item: AttentionItem }) {
       <details>
         <summary className="flex cursor-pointer list-none items-center gap-3 px-4 py-3 hover:bg-raised/50 [&::-webkit-details-marker]:hidden">
           <Dot tone={i.urgent ? 'bad' : 'warn'} label={i.urgent ? 'Urgent' : 'Soon'} />
-          <span className="min-w-0 flex-1 break-words">{i.title}</span>
-          {i.who && <Actor actor={i.who} link={false} className="max-w-32 text-xs" />}
+          <span className={cx('min-w-0 flex-1 break-words', /^["“]/.test(i.title) && 'hang')}>
+            {i.title}
+          </span>
+          {i.who && (
+            <Actor actor={i.who} link={false} className="max-w-48 text-xs max-sm:max-w-32" />
+          )}
         </summary>
         <p className="px-4 pb-3 pl-9 text-xs text-muted">
           {i.why}{' '}

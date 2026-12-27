@@ -6,19 +6,30 @@
  */
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type {
   EarlierChat,
   AgentSetup,
   PushJob,
   Run,
+  RunBrief,
   RunCheckpoint,
   RunOutput,
   RunWorkspaceResult,
+  ShowJob,
   Task,
   TaskDetail,
 } from '@ycs/protocol';
-import { redactDeep, requiresFix, usageStateOf } from '@ycs/protocol';
+import {
+  evidenceAfter,
+  LATE_FILES_MS,
+  redactDeep,
+  refKey,
+  requiresFix,
+  taskAfter,
+  usageStateOf,
+} from '@ycs/protocol';
+import { Clones } from './clones';
 import { type ChatFolder, bringFolder, keepFolder } from './chat-folder';
 import { type ChatFiles, fetchChatFiles, withFileIds } from './chat-files';
 import { Follower } from './follow/follow';
@@ -26,6 +37,7 @@ import type { AppReader } from './follow/reader';
 import { sendMadeFiles } from './made-files';
 import { type OwnQuestion, type OwnRight } from './own/agreed';
 import { ownAnswer } from './own/answer';
+import { type Named, NamedPlaces, hasSecret, judge, readFileOf } from './own/named';
 import { OwnTools } from './own/tools';
 import { answerQuestion } from './question';
 import { howToLock } from './sandbox';
@@ -59,10 +71,13 @@ import {
   runTestsOnCommit,
   whatItBrings,
 } from './repo';
-import { cloneName, cloneRepository, fetchBase, hasCommit, pushChat } from './push';
+import { watchWork, workOf } from './work';
+import { cloneName, fetchBase, hasCommit, pushChat } from './push';
 
 export type WorkerPhase =
   'claimed' | 'executed' | 'acknowledged' | 'task_updated' | 'evidence' | 'reviewed' | 'replied';
+
+export { workspaceProblem } from '@ycs/protocol';
 
 export interface WorkerOptions {
   client: YcsClient;
@@ -75,8 +90,12 @@ export interface WorkerOptions {
   worktreeRoot?: string;
   /** (1.16.0) Where repositories nobody has here are cloned to. Only on a cloud computer. */
   cloneRoot?: string;
+  /** For tests: how often those are brought up to date. */
+  freshMs?: number;
   /** Test commands run under the OS sandbox where available (default true). */
   sandboxTests?: boolean;
+  /** How often to look what an AI has changed so far. Only tests change it. */
+  lookMs?: number;
   testTimeoutMs?: number;
   leaseSeconds?: number;
   /** Stop after this many runs (default: run until aborted). */
@@ -101,6 +120,8 @@ export interface WorkerOptions {
     ask: (q: OwnQuestion, signal: AbortSignal) => Promise<boolean>;
     /** Whether a newer version of its own app keeps its chats in a way that is not understood. */
     odd?: (yes: boolean) => void;
+    /** Whether this computer has the internet. Looked at when an answer failed. */
+    online?: () => Promise<boolean>;
   };
   signal?: AbortSignal;
   log?: (line: string) => void;
@@ -183,6 +204,10 @@ type FollowsFor = Pick<
   WorkerOptions,
   'client' | 'agentId' | 'workerId' | 'own' | 'workRoot' | 'worktreeRoot' | 'cloneRoot'
 >;
+/** Which file each name in an answer means. It stays on this computer. */
+const placesOf = (o: Pick<WorkerOptions, 'workRoot'>) =>
+  new NamedPlaces(join(o.workRoot ?? join(tmpdir(), 'ycs-runs'), 'named'));
+
 const followerOf = (
   o: FollowsFor,
   reader: AppReader,
@@ -192,6 +217,7 @@ const followerOf = (
   new Follower({
     ...{ client: o.client, agentId: o.agentId, workerId: o.workerId, reader, signal, log },
     agreed: () => o.own?.agreed('follow') === true,
+    places: placesOf(o),
     ours: [
       o.workRoot ?? join(tmpdir(), 'ycs-runs'),
       o.worktreeRoot ?? defaultWorktreeRoot(),
@@ -301,6 +327,8 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
   };
   if (o.executor.usage) void readUsage();
   const { own } = o.executor;
+  const places = placesOf(o);
+  places.tidy();
   const tools = new OwnTools();
   /** The modes that ask nothing any more, as the program last named them. */
   let unasked = new Set<string>();
@@ -345,6 +373,31 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
       : undefined;
   watching?.unref();
   const going = new Set<Promise<void>>();
+  /** A file that an answer only named, and that its person wants to see. */
+  const show = async ({ runId, partId, refId }: ShowJob) => {
+    const key = refKey(partId, refId);
+    const say = (state: 'ask' | 'gone' | 'refused', why?: string) =>
+      o.client.reportRefs(runId, { as, refs: [{ partId, refId, state, ...(why ? { why } : {}) }] });
+    const path = places.read(runId)[key];
+    const v = path ? judge(path, { workdir: dirname(path), since: Infinity }) : undefined;
+    if (!v || v.state === 'gone' || v.state === 'none') return say('gone');
+    if (v.state === 'refused') return say('refused', v.why);
+    if (v.state === 'changed') return say('gone'); // never: it is no repository here
+    const bytes = readFileOf(v.path);
+    if (!bytes) return say('refused', 'This computer does not let Agentycs read it.');
+    if (hasSecret(bytes)) return say('refused', 'It has a password or key in it.');
+    try {
+      const run = { id: runId, agent: as };
+      return await o.client.keepMadeFile(run, basename(v.path), bytes, '', [key]);
+    } catch (e) {
+      if (isTransient(e)) throw e; // it is given out again
+      return say('refused', (e as Error).message.slice(0, 300));
+    }
+  };
+  const clones = o.cloneRoot
+    ? new Clones({ client: o.client, agentId: o.agentId, root: o.cloneRoot, log })
+    : undefined;
+  if (!o.exitWhenIdle) clones?.keep(over.signal, o.freshMs);
   const chats = o.own && !o.exitWhenIdle ? o.executor.chats?.() : undefined;
   const follower =
     chats &&
@@ -360,6 +413,11 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
     clearInterval(relist);
     clearTimeout(usageTimer);
     clearTimeout(againTimer);
+    if (follower) {
+      let limit: NodeJS.Timeout | undefined;
+      const long = new Promise<void>((r) => (limit = setTimeout(r, 4_000)));
+      await Promise.race([follower.marked(), long]).finally(() => clearTimeout(limit));
+    }
     over.abort();
     clearInterval(watching);
     await following;
@@ -401,13 +459,20 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
       if (o.maxRuns !== undefined && stats.claimed >= o.maxRuns) break;
       let run: Run | null;
       let job: PushJob | undefined;
+      let brief: RunBrief | undefined;
+      let wanted: ShowJob | undefined;
       const asked = Date.now();
       if (going.size >= OWN_AT_ONCE) await Promise.race(going);
       if (over.signal.aborted) break;
       if (draws === null && Date.now() - sawDraws > DRAWS_AGAIN_MS) void seeDraws();
       asking = new AbortController();
       try {
-        ({ run, push: job } = await o.client.claimRun(
+        ({
+          run,
+          push: job,
+          brief,
+          show: wanted,
+        } = await o.client.claimRun(
           {
             as,
             workerId: o.workerId,
@@ -415,9 +480,11 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
             can: [
               'files',
               'push',
+              'brief',
               ...(closes ? ['questions'] : []),
               ...(draws ? ['pictures'] : []),
               ...(mayOwn() ? ['own'] : []),
+              ...(own ? ['show'] : []),
             ],
             ...(waitSeconds ? { waitSeconds } : {}),
           },
@@ -438,13 +505,17 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
         continue;
       }
       if (job) push(job);
+      if (wanted)
+        void show(wanted).catch((e: unknown) =>
+          log(`a file was not shown (${(e as Error).message})`),
+        );
       if (!run) {
         if (o.exitWhenIdle) {
           if (!going.size) break;
           await Promise.race(going);
           continue;
         }
-        if (job) continue;
+        if (job || wanted) continue;
         // A server from before 1.16.0 answers at once.
         await sleep(idleMin - (Date.now() - asked), o.signal);
         continue;
@@ -457,16 +528,18 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
       // They have changed their mind since it was asked for.
       if (run.own && !mayOwn()) delete run.own;
       const one = run;
+      const told = brief;
       const answered = async () => {
         const outcome = await processRun(
           o,
           one,
+          told,
           leaseSeconds,
           log,
           { refreshModels, couldNotStart: () => lookAgain() },
           codeOk,
           !!draws,
-          { tools, tellSetup, isUnasked: (m) => unasked.has(m), follower },
+          { tools, tellSetup, isUnasked: (m) => unasked.has(m), follower, clones, places },
         );
         stats[outcome]++;
         return outcome;
@@ -504,20 +577,23 @@ async function repositoryOf(
   o: WorkerOptions,
   run: Run,
   leaseToken: string,
+  clones: Clones | undefined,
 ): Promise<AllowedRepository> {
   const { repository, baseRef } = run.workspace!;
-  if (!o.cloneRoot) return allowedRepository(repository);
+  if (!clones) return allowedRepository(repository);
   let have: AllowedRepository | undefined;
   try {
     have = allowedRepository(nameHere(o, run.projectId, repository));
-    if (baseRef) return have;
+    clones.used(run.projectId, repository);
+    if (baseRef || clones.isNew(have)) return have;
   } catch {
     // Its first use here.
   }
   try {
     const as = { kind: 'agent' as const, id: o.agentId };
-    const t = await o.client.pushToken(run.id, { as, purpose: 'clone', leaseToken });
-    return await cloneRepository(run.projectId, repository, t, o.cloneRoot);
+    return await clones.bring(run.projectId, repository, () =>
+      o.client.pushToken(run.id, { as, purpose: 'clone', leaseToken }),
+    );
   } catch (e) {
     // Only when nobody answered. A refusal is one.
     if (have && !(e instanceof YcsApiError && !isTransient(e))) return have;
@@ -551,6 +627,8 @@ async function baseFromGithub(
 async function processRun(
   o: WorkerOptions,
   run: Run,
+  /** With it, the server also does what follows from the answer. An older one sends none. */
+  brief: RunBrief | undefined,
   leaseSeconds: number,
   log: (l: string) => void,
   {
@@ -564,6 +642,8 @@ async function processRun(
     tellSetup: (s: AgentSetup) => void;
     isUnasked: (mode: string) => boolean;
     follower: Follower | undefined;
+    clones: Clones | undefined;
+    places: NamedPlaces;
   },
 ): Promise<'succeeded' | 'failed' | 'cancelled' | 'leaseLost' | 'revoked' | 'abandoned'> {
   const as = { kind: 'agent' as const, id: o.agentId };
@@ -571,14 +651,32 @@ async function processRun(
   const ac = new AbortController();
   /** The agent reached its limit: only the provider is stopped, and what it changed is saved. */
   const limit = new AbortController();
+  /** (1.20.0) The same, because its person is asked first. */
+  const pause = new AbortController();
   let lost = false;
   let revoked = false;
   let cancelRequested = !!run.cancelRequested;
   let checkpoint: Omit<RunCheckpoint, 'at'> = { ...run.checkpoint };
   delete (checkpoint as { at?: string }).at;
 
+  /** How long each step took that a person waits for, in the log. */
+  let since = performance.now();
+  let took: string[] = [];
+  const step = (name: string) => {
+    const now = performance.now();
+    took.push(`${name} ${Math.round(now - since)}`);
+    since = now;
+  };
+  const tookAll = (what: string) => {
+    log(`${run.id}: ${what} (ms: ${took.join(', ')})`);
+    took = [];
+  };
+  /** Until then nobody else can have the run, so there is no need to ask. */
+  const leaseMs = leaseSeconds * 750;
+  let heldUntil = Date.now() + leaseMs;
   const beat = async (extra?: Omit<RunCheckpoint, 'at'>, required = !!extra) => {
     if (extra) checkpoint = { ...checkpoint, ...extra };
+    const asked = Date.now();
     try {
       const r = await o.client.runHeartbeat(run.id, {
         as,
@@ -587,11 +685,13 @@ async function processRun(
         // Redacted before it leaves this machine; the backend redacts again on storage (1.7.0).
         ...(extra ? { checkpoint: redactDeep(checkpoint) } : {}),
       });
+      heldUntil = asked + leaseMs;
       if (r.cancelRequested && !cancelRequested) {
         cancelRequested = true;
         ac.abort();
       }
       if (r.limitReached) limit.abort();
+      if (r.pause) pause.abort();
     } catch (e) {
       if (isLeaseLost(e) || isAuthorityRevoked(e)) {
         lost = true;
@@ -622,7 +722,9 @@ async function processRun(
   // agent-written tests are started, the lease must still be held (1.7.2) and not cancelled. No
   // answer is not a yes: after a few tries the attempt is left to lease expiry and replay.
   const stillHeld = async () => {
-    if (!lost) await retrying(() => beat(undefined, true), ac.signal);
+    // The end of an answer in a chat is one request, which is refused without the lease.
+    if (!lost && !(brief && Date.now() < heldUntil))
+      await retrying(() => beat(undefined, true), ac.signal);
     if (lost)
       throw new ExecutorError('worker_lost', revoked ? 'authorization revoked' : 'lease lost');
   };
@@ -645,7 +747,7 @@ async function processRun(
     output: RunOutput,
     workspace?: RunWorkspaceResult,
   ) => {
-    await beat({
+    const saved = beat({
       ...(sessionId ? { providerSessionId: sessionId, ...isolation } : {}),
       step: 1,
       note: `executed by ${provider}`,
@@ -653,6 +755,9 @@ async function processRun(
       output,
       ...(workspace ? { workspace } : {}),
     });
+    // The answer itself follows at once and says the same.
+    if (brief) return void saved.catch(() => {});
+    await saved;
     if (lost) throw new ExecutorError('worker_lost', 'lease lost');
   };
 
@@ -686,6 +791,8 @@ async function processRun(
     };
     return Object.keys(t).length ? { trace: t } : {};
   };
+  /** The files that it names. */
+  let named: Named | undefined;
   /** What there is of an answer of its own program. */
   let ownText: (() => string) | undefined;
   const workRoot = o.workRoot ?? join(tmpdir(), 'ycs-runs');
@@ -701,18 +808,22 @@ async function processRun(
   /** What it made for the person, and what the next answer goes on with, also when it was cut off. */
   const keepMade = async () => {
     if (!run.chatId) return;
-    notKept = [...new Set([...notKept, ...(await sendMadeFiles(o.client, run, outDir, token))])];
-    if (!run.workspace)
-      await retrying(
-        () => keepFolder(o.client, run, workdir, token, folder?.known),
-        // Asked to stop is no reason to lose them.
-        o.signal,
-      ).catch((e: unknown) => {
-        if (isTransient(e) || isLeaseLost(e) || isAuthorityRevoked(e)) throw e;
-        // Trying again would end the same way, and the answer matters more.
-        notKept = [...new Set([...notKept, 'The files it worked with.'])];
-        log(`${run.id}: its folder was not kept (${(e as Error).message})`);
-      });
+    const kept = run.workspace
+      ? undefined
+      : retrying(
+          () => keepFolder(o.client, run, workdir, token, folder?.known),
+          // Asked to stop is no reason to lose them.
+          o.signal,
+        ).catch((e: unknown) => {
+          if (isTransient(e) || isLeaseLost(e) || isAuthorityRevoked(e)) throw e;
+          // Trying again would end the same way, and the answer matters more.
+          notKept = [...new Set([...notKept, 'The files it worked with.'])];
+          log(`${run.id}: its folder was not kept (${(e as Error).message})`);
+        });
+    kept?.catch(() => {}); // awaited below
+    const left = await sendMadeFiles(o.client, run, outDir, token, (p) => !!named?.has(p));
+    notKept = [...new Set([...notKept, ...left])];
+    await kept;
   };
   type Asked = Omit<
     ExecuteInput,
@@ -734,9 +845,11 @@ async function processRun(
       }),
     );
   const guarded = async <T>(answer: (signal: AbortSignal) => Promise<T>): Promise<T> => {
-    const signal = AbortSignal.any([ac.signal, limit.signal]);
+    const signal = AbortSignal.any([ac.signal, limit.signal, pause.signal]);
+    step('rest');
+    tookAll('its AI begins');
     try {
-      return await answer(signal);
+      return await answer(signal).finally(() => (since = performance.now()));
     } catch (e) {
       // The model is gone: the app's own answers instead, and the list is read again.
       if (e instanceof ExecutorError && e.model === 'unknown' && run.model && !signal.aborted) {
@@ -748,6 +861,8 @@ async function processRun(
       }
       if (limit.signal.aborted && !ac.signal.aborted)
         throw new ExecutorError('usage_limit', 'stopped at its limit');
+      if (pause.signal.aborted && !ac.signal.aborted)
+        throw new ExecutorError('overlap', 'a teammate’s AI changed the same lines');
       throw e;
     }
   };
@@ -793,6 +908,9 @@ async function processRun(
           workdir: dir,
           out: outDir,
           scratch: join(workRoot, `${place}-own`),
+          places: setup.places,
+          // What its folder has by now is not of its making, unless it was begun before.
+          since: run.attempts > 1 ? Date.parse(run.createdAt) : Date.now(),
           stays,
           trusted,
           ...theirs,
@@ -800,6 +918,7 @@ async function processRun(
           draws,
           session: checkpoint.own ? checkpoint.providerSessionId : undefined,
           signal,
+          ...(o.own?.online ? { online: o.own.online } : {}),
           onCancel: () => void (cancelRequested || beat()),
           onSession: (sid) => {
             known(sid);
@@ -812,10 +931,12 @@ async function processRun(
           log,
         });
         ownText = a.text;
+        named = a.named;
         return a.go();
       }),
     );
     checkpoint.own = true;
+    said = res.said;
     return {
       provider: res.provider,
       output: res.output,
@@ -850,8 +971,14 @@ async function processRun(
       o.own!.ask({ right, repository, files: brings.files.slice(0, 20) }, ac.signal)
     );
   };
+  let starting: Promise<void> | undefined;
+  /** Its last words are on their way to the server. */
+  let said: Promise<void> | undefined;
+  let watched: Promise<void> | undefined;
   /** Set while a chat's answer may leave unfinished changes in a worktree. */
   let saveDraft: (() => Promise<void>) | undefined;
+  /** Looks which lines it changes, while it changes them. */
+  let watch: ReturnType<typeof watchWork> | undefined;
 
   // Repository runs record the instruction isolation their provider session started under, and
   // resume a session only when it matches: a session that may have seen repository instructions
@@ -864,7 +991,14 @@ async function processRun(
     // The provider is never started for a worker already told to stop.
     if (stopping) throw new ExecutorError('worker_lost', 'worker stopping');
     if (cancelRequested) throw new ExecutorError('cancelled', 'cancel requested');
-    const task = await o.client.getTask(run.taskId);
+    const detail = brief ? undefined : await o.client.getTask(run.taskId);
+    const task = brief?.task ?? detail!.task;
+    const started = async () => {
+      starting = startTask(o, run, token, task);
+      // The answer does not wait for it, but its end comes after it.
+      if (brief) starting = starting.catch(() => {});
+      else await starting;
+    };
     let output: RunOutput | undefined = checkpoint.output;
     let workspace: RunWorkspaceResult | undefined = checkpoint.workspace;
     // A replay reports the provider that produced the output, not this worker's executor.
@@ -873,7 +1007,8 @@ async function processRun(
     let files: ChatFiles | null = null;
     let there: Awaited<ReturnType<typeof goesOnThere>>;
     if ((run.chatId || run.question) && !output)
-      files = await fetchChatFiles(o.client, run, filesDir);
+      files = await fetchChatFiles(o.client, run, filesDir, brief?.files);
+    step('files');
     const pages = files?.addresses;
     if (pages) {
       rmSync(outDir, { recursive: true, force: true });
@@ -904,27 +1039,28 @@ async function processRun(
     if (output) {
       log(`${run.id}: provider output already checkpointed; replaying side effects only`);
     } else if (run.question) {
-      await startTask(o, run, token, task.task);
+      await started();
       const at = {
         workRoot,
         worktreeRoot: o.worktreeRoot ?? defaultWorktreeRoot(),
-        getRepository: () => repositoryOf(o, run, token),
+        getRepository: () => repositoryOf(o, run, token, setup.clones),
         getBase: (entry: AllowedRepository) => baseFromGithub(o, entry, run, token, ac.signal),
       };
       const res = await answerQuestion(run, files, at, execute);
       ({ output, provider } = res);
       await saveOutput(res.sessionId, provider, output);
     } else if (mode === 'task' || mode === 'plan') {
-      if (run.chatId) folder = await bringFolder(o.client, run, workdir);
+      if (run.chatId) folder = await bringFolder(o.client, run, workdir, brief?.folder);
       else mkdirSync(workdir, { recursive: true });
-      await startTask(o, run, token, task.task);
+      step('folder');
+      await started();
       if (run.own) {
         const res = await answerOwn(workdir, files, { stays: !!folder?.stays, trusted: false });
         ({ output, provider } = res);
         await saveOutput(res.sessionId, provider, output);
       } else {
         const rights = beside(workdir);
-        const prompt = (r: Run) => buildPrompt(r, task.task, files, rights.chat);
+        const prompt = (r: Run) => buildPrompt(r, task, files, rights.chat);
         const warm = run.chatId &&
           rights.chat && {
             chatId: run.chatId,
@@ -945,7 +1081,7 @@ async function processRun(
         await saveOutput(res.sessionId, res.provider, output);
       }
     } else if ((there = await goesOnThere())) {
-      await startTask(o, run, token, task.task);
+      await started();
       const res = await answerOwn(there.folder, files, {
         ...{ stays: true, trusted: false, theirs: true, beside: there.beside },
       });
@@ -958,7 +1094,8 @@ async function processRun(
       // Repository access is checked here, on the owner's machine, before the provider starts.
       const ws = run.workspace;
       if (!ws) throw new ExecutorError('forbidden', `${mode} run without a workspace`);
-      const entry = await repositoryOf(o, run, token);
+      const entry = await repositoryOf(o, run, token, setup.clones);
+      step('repository');
       const testArgv = ws.test ? entry.tests[ws.test] : undefined;
       if (ws.test && !testArgv)
         throw new ExecutorError(
@@ -966,6 +1103,11 @@ async function processRun(
           `test "${ws.test}" is not allowlisted for ${ws.repository} on this machine`,
         );
       const trusted = !!run.own && (await trusts(entry));
+      step('trust');
+      // Nobody works in a clone of ours.
+      const looked =
+        mode === 'implement' && !o.cloneRoot ? checkoutStatus(entry.path) : Promise.resolve('');
+      looked.catch(() => {});
       const wt = await provisionWorktree(
         entry,
         run,
@@ -976,12 +1118,14 @@ async function processRun(
       log(
         `${run.id}: worktree ${wt.reused ? 'reused' : 'created'}${wt.branch ? ` on ${wt.branch}` : ''}`,
       );
-      const before = mode === 'implement' ? await checkoutStatus(entry.path) : '';
-      if (mode === 'implement') await startTask(o, run, token, task.task);
+      const before = await looked;
+      if (mode === 'implement') await started();
+      step('checkout');
       const link = join(wt.dir, '.git');
       const linked = run.chatId ? readFileSync(link, 'utf8') : '';
       const rights = beside(wt.dir, [link]);
-      const context = mode === 'implement' ? await projectContextText(o, run) : '';
+      // A program with its person's own setup is not told of our board.
+      const context = mode === 'implement' && !run.own ? await projectContextText(o, run) : '';
       const diff = mode === 'review' ? await reviewDiff(entry, wt) : '';
       const prior =
         mode !== 'implement'
@@ -991,16 +1135,14 @@ async function processRun(
             : // A chat goes on from what was done; its earlier answers were not rejected.
               run.chatId
               ? ''
-              : await priorAttemptsText(o, run, task);
+              : await priorAttemptsText(o, run, detail!);
       const promptOf = (r: Run) =>
-        buildWorkspacePrompt(r, task.task, {
+        buildWorkspacePrompt(r, task, {
           files,
           chat: rights.chat,
           ...(wt.branch && !run.chatId ? { branch: wt.branch } : {}),
           ...(ws.test ? { test: ws.test } : {}),
-          ...(mode === 'implement'
-            ? { context, prior }
-            : { diff, description: task.task.description }),
+          ...(mode === 'implement' ? { context, prior } : { diff, description: task.description }),
         });
       const warm = run.chatId &&
         rights.chat && {
@@ -1030,21 +1172,45 @@ async function processRun(
       if (run.chatId && mode === 'implement')
         saveDraft = async () => {
           await stillHeld();
-          const draft = await capture(`Unfinished: ${task.task.title}`);
+          const draft = await capture(`Unfinished: ${task.title}`);
           if (draft.commit && draft.commit !== draft.baseCommit) checkpoint.workspace = draft;
           else if (draft.changedFiles.length) notKept.push('The unfinished changes.');
         };
-      const res = run.own
-        ? await answerOwn(wt.dir, files, { stays: !!wt.stays, trusted })
-        : await execute({
-            ...rights,
-            ...(warm ? { warm } : {}),
-            prompt: promptOf(run),
-            ...(resumable ? { sessionId: checkpoint.providerSessionId } : {}),
-            workdir: wt.dir,
-            readOnly: mode === 'review',
-            review: mode === 'review',
-          });
+      if (run.chatId && mode === 'implement')
+        watch = watchWork({
+          look: () => workOf(wt.dir, entry.baseBranch),
+          say: async (changed) => {
+            try {
+              const said = await o.client.reportWork(run.id, {
+                ...{ as, leaseToken: token },
+                files: changed,
+              });
+              if (said.pause) pause.abort();
+              return true;
+            } catch (e) {
+              // A server from before 1.20.0 has no such address. Anything else may pass.
+              if (e instanceof YcsApiError && e.status === 404) return false;
+              throw e;
+            }
+          },
+          everyMs: o.lookMs ?? 5_000,
+        });
+      const res = await (
+        run.own
+          ? answerOwn(wt.dir, files, { stays: !!wt.stays, trusted })
+          : execute({
+              ...rights,
+              ...(warm ? { warm } : {}),
+              prompt: promptOf(run),
+              ...(resumable ? { sessionId: checkpoint.providerSessionId } : {}),
+              workdir: wt.dir,
+              readOnly: mode === 'review',
+              review: mode === 'review',
+            })
+      ).finally(async () => {
+        watched = (await watch?.end())?.told;
+      });
+      step('looked');
       output = withFileIds(res.output, files);
       provider = res.provider;
       if (mode === 'review' && !output.review)
@@ -1054,7 +1220,8 @@ async function processRun(
       if (mode === 'implement') {
         // Observed by the worker, not reported by the agent.
         await authorized();
-        const captured = await capture(task.task.title);
+        const captured = await capture(task.title);
+        step('captured');
         const testable = testArgv && captured.commit && !captured.scopeViolations.length;
         if (testable) await authorized();
         const test = testable
@@ -1065,10 +1232,10 @@ async function processRun(
               ...(entry.sandboxReadPaths ? { readPaths: entry.sandboxReadPaths } : {}),
             })
           : undefined;
-        const conflicts = captured.commit
-          ? await detectConflicts(entry, wt, captured.commit)
-          : undefined;
-        const after = await checkoutStatus(entry.path);
+        const [conflicts, after] = await Promise.all([
+          captured.commit ? detectConflicts(entry, wt, captured.commit) : undefined,
+          o.cloneRoot ? '' : checkoutStatus(entry.path),
+        ]);
         workspace = {
           ...captured,
           ...(wt.startedOver ? { startedOver: true } : {}),
@@ -1080,12 +1247,20 @@ async function processRun(
       await saveOutput(res.sessionId, res.provider, output, workspace);
       saveDraft = undefined;
     }
+    step('changes');
     await keepMade();
+    step('kept');
     await phase('executed');
     // Messages, reviews and evidence are posted with the agent's own credential, which the
     // server may still accept after runs were switched off: the lease decides, not the credential.
     await authorized();
-    const fx = await applySideEffects(o, run, token, output, provider, phase, workspace);
+    await Promise.all([starting, said, watched]);
+    step('said');
+    const fx: Awaited<ReturnType<typeof applySideEffects>> = brief
+      ? workspace
+        ? { workspace }
+        : {}
+      : await applySideEffects(o, run, token, output, provider, phase, workspace);
     await retrying(
       () =>
         o.client.completeRun(run.id, {
@@ -1099,12 +1274,15 @@ async function processRun(
             ...(fx.workspace ? { workspace: fx.workspace } : {}),
           }),
           ...trace(true),
+          ...(brief ? { settle: true } : {}),
         }),
       o.signal,
     );
     // A review worktree is a read-only checkout of a commit: nothing to keep.
     if (run.mode === 'review') await cleanupReviewTree(o, run);
     over = true;
+    step('ended');
+    tookAll('its AI was done');
     log(`${run.id}: succeeded (${output.outcome})`);
     return 'succeeded';
   } catch (e) {
@@ -1176,6 +1354,12 @@ async function processRun(
       return 'abandoned';
     }
   } finally {
+    // They were read when the answer ended, and may come a moment later.
+    if (named && !lost && !stopping) {
+      let limit: NodeJS.Timeout | undefined;
+      const long = new Promise<void>((r) => (limit = setTimeout(r, LATE_FILES_MS / 2)));
+      await Promise.race([named.end(), long]).finally(() => clearTimeout(limit));
+    }
     // Reported, so nobody needs these copies any more; they can be large.
     if (over) for (const d of [filesDir, outDir]) rmSync(d, { recursive: true, force: true });
     clearInterval(timer);
@@ -1377,16 +1561,7 @@ async function applySideEffects(
   await phase('acknowledged');
 
   const { task } = await o.client.getTask(run.taskId);
-  // For implement runs the worker's observations decide, not the agent's claim of completion.
-  const problem = workspace ? workspaceProblem(workspace, !!run.chatId) : undefined;
-  const target = problem
-    ? 'blocked'
-    : output.outcome === 'completed'
-      ? 'completed'
-      : output.outcome === 'blocked'
-        ? 'blocked'
-        : null;
-  const reason = problem ?? output.summary;
+  const { target, reason, problem } = taskAfter(output, workspace, !!run.chatId);
   if (target && task.state !== target && !(target === 'completed' && task.state === 'verified')) {
     if (task.state === 'assigned' || (task.state === 'blocked' && target === 'completed'))
       await o.client.updateTask(run.taskId, {
@@ -1403,75 +1578,19 @@ async function applySideEffects(
   }
   await phase('task_updated');
 
-  const ref = `run:${run.id}`;
   const existing = await o.client.listEvidence({ taskId: run.taskId });
-  const record = async (
-    r: string,
-    body: Omit<
-      Parameters<YcsClient['recordEvidence']>[0],
-      'project' | 'as' | 'ref' | 'source' | 'via' | 'taskId' | 'leaseToken'
-    >,
-  ) =>
-    existing.find((e) => e.ref === r)?.id ??
-    (
-      await o.client.recordEvidence({
-        project: run.projectId,
-        as,
-        taskId: run.taskId,
-        ref: r,
-        source: 'observed',
-        via: 'worker',
-        leaseToken,
-        ...body,
-      })
-    ).id;
-  const sim = provider === 'simulated' ? ' (SIMULATED, no model called)' : '';
-  // Observed: the worker saw the provider run and exit. What the agent says it did is in the reply.
-  const evidenceIds = [
-    await record(ref, {
-      kind: 'note',
-      summary:
-        `Managed run by ${provider}${sim}: ${output.outcome}${output.filesChanged?.length ? `; files: ${output.filesChanged.slice(0, 5).join(', ')}` : ''}`.slice(
-          0,
-          200,
-        ),
-    }),
-  ];
-  if (workspace?.commit && workspace.commit !== workspace.baseCommit)
+  const evidenceIds: string[] = [];
+  for (const e of evidenceAfter(run.id, output, provider, workspace))
     evidenceIds.push(
-      await record(workspace.commit, {
-        kind: 'commit',
-        summary:
-          `Run ${run.id}${sim} committed ${workspace.changedFiles.length} file(s) on ${workspace.branch}: ${workspace.changedFiles.slice(0, 4).join(', ')}`.slice(
-            0,
-            200,
-          ),
-      }),
+      existing.find((x) => x.ref === e.ref)?.id ??
+        (
+          await o.client.recordEvidence({
+            ...{ project: run.projectId, as, taskId: run.taskId },
+            ...{ source: 'observed', via: 'worker', leaseToken },
+            ...e,
+          })
+        ).id,
     );
-  if (workspace?.test) {
-    const t = workspace.test;
-    evidenceIds.push(
-      await record(`${ref}:test:${t.name}`, {
-        kind: 'test_run',
-        summary:
-          `"${t.name}" ${t.modifiedFiles?.length ? `is not valid evidence (exit ${t.exitCode}): it changed tracked files,` : t.exitCode === 0 ? 'passed' : `failed (exit ${t.exitCode}${t.timedOut ? ', timed out' : ''})`} on ${workspace.commit?.slice(0, 10)}${t.sandboxed ? ' (sandboxed)' : ' (NOT sandboxed)'}${t.passed === undefined ? '; counts not reported' : ''}${sim}`.slice(
-            0,
-            200,
-          ),
-        test: {
-          command: t.command,
-          passed: t.passed ?? 0,
-          failed: t.failed ?? (t.exitCode === 0 ? 0 : 1),
-          skipped: 0,
-          ...(t.passed === undefined && t.failed === undefined ? { uncounted: true as const } : {}),
-          exitCode: t.exitCode,
-          durationMs: t.durationMs,
-          ...(workspace.commit ? { commit: workspace.commit } : {}),
-          dirty: !!t.modifiedFiles?.length,
-        },
-      }),
-    );
-  }
   const ws = workspace ? { ...workspace, evidenceIds } : undefined;
   await phase('evidence');
 
@@ -1512,25 +1631,6 @@ async function applySideEffects(
 
 /** Why the worker will not let an implement run count as completed. */
 /** `mayBeEmpty`: a question in a chat is answered without changing anything. */
-export function workspaceProblem(w: RunWorkspaceResult, mayBeEmpty = false): string | undefined {
-  if (w.scopeViolations.length)
-    return `changes outside the declared scope (nothing committed): ${w.scopeViolations.slice(0, 5).join(', ')}${(w.scopeViolationsTotal ?? w.scopeViolations.length) > 5 ? ` and ${(w.scopeViolationsTotal ?? w.scopeViolations.length) - 5} more` : ''}`;
-  if (w.changeLimitExceeded)
-    return `too many changed files to accept (${w.changedFilesTotal ?? w.changedFiles.length}; nothing committed)`;
-  if (!w.commit || w.commit === w.baseCommit)
-    return mayBeEmpty ? undefined : 'no changes were made';
-  if (w.test && w.test.exitCode !== 0)
-    return `tests "${w.test.name}" failed (exit ${w.test.exitCode}${w.test.timedOut ? ', timed out' : ''})`;
-  if (w.test?.failed)
-    return `tests "${w.test.name}" failed (${w.test.failed} failed, although it ended with exit 0)`;
-  if (w.test?.passed === 0) return `tests "${w.test.name}" ran no test`;
-  if (w.test?.modifiedFiles?.length)
-    return `tests "${w.test.name}" changed tracked files, so they did not test the commit: ${w.test.modifiedFiles.slice(0, 5).join(', ')}`;
-  if (w.conflicts)
-    return `conflicts with the current base in: ${w.conflicts.files.slice(0, 5).join(', ')}`;
-  return undefined;
-}
-
 /** Observed facts, labelled as such (the agent's own account is reported separately). */
 function workspaceReport(w: RunWorkspaceResult): string {
   return [

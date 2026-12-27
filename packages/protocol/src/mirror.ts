@@ -5,8 +5,9 @@
  * they began and grow in place.
  */
 import { z } from 'zod';
-import { ActorRef, AgentId, Timestamp, idOf } from './common';
+import { ActorRef, AgentId, RepoPath, Timestamp, idOf } from './common';
 import type { AnswerStep } from './models';
+import { ChatRef, MAX_REFS } from './refs';
 import { redactSecrets } from './secrets';
 
 /** The end of an output is kept, the beginning of everything else. */
@@ -73,7 +74,13 @@ export const PartFile = z.object({
 export type PartFile = z.infer<typeof PartFile>;
 
 export const ChatPart = z.discriminatedUnion('kind', [
-  z.object({ ...Base, kind: z.literal('text'), text: Text }),
+  z.object({
+    ...Base,
+    kind: z.literal('text'),
+    text: Text,
+    /** (1.21.0) What its `ycs-ref:` links are. */
+    refs: z.array(ChatRef).max(MAX_REFS).optional(),
+  }),
   z.object({
     ...Base,
     kind: z.literal('thinking'),
@@ -141,6 +148,16 @@ export function stepOfPart(p: ChatPart): AnswerStep | undefined {
     ? { kind: act, text: p.title.replace(/\s+/g, ' ').slice(0, 200) }
     : undefined;
 }
+
+/** The files that a tool changes, or is about to. */
+export const filesOfPart = (p: ChatPart): string[] =>
+  p.kind !== 'tool' || p.state === 'failed' || p.state === 'denied'
+    ? []
+    : p.files?.length
+      ? p.files.map((f) => f.path)
+      : p.act === 'file' && p.title
+        ? [p.title]
+        : [];
 
 /** The end of a text, from the start of a line where one is near, and never half of an emoji. */
 const endOf = (s: string) => {
@@ -293,5 +310,21 @@ export const OwnTurn = z.object({
   mode: ModeId.optional(),
   /** Other chats in the same place, for the tools of Agentycs. */
   beside: z.string().max(20_000).optional(),
+  /** (1.20.0) Which of them change the same files as this chat, or seem to do the same. */
+  overlaps: z.string().max(5_000).optional(),
+  /** (1.20.0) What was decided when this answer waited for its person. */
+  decided: z.string().max(5_000).optional(),
 });
 export type OwnTurn = z.infer<typeof OwnTurn>;
+
+/**
+ * (1.20.0) Asked during an answer: what the other chats in the same place do now. `files`: what this
+ * one is about to change, so that they are told as well.
+ */
+export const BesideRequest = z.object({ ...Worker, files: z.array(RepoPath).max(100).default([]) });
+export type BesideRequest = z.input<typeof BesideRequest>;
+export interface BesideResponse {
+  beside: string;
+  /** Empty: nobody else changes the same. */
+  overlaps: string;
+}

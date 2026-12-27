@@ -1,5 +1,7 @@
 # Multi-developer pilot: architecture and deployment
 
+> Overtaken: a server runs on Railway since 2026-12-25 ([hosting.md](hosting.md)), with managed runs on.
+
 Status: implemented on `feat/pilot` (protocol 1.2.0). Verified with isolated clients on one
 machine. **A real distributed test across the founders' computers has not happened yet.** It
 needs a deployment decision (below).

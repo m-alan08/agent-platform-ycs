@@ -38,7 +38,7 @@ export default function DownloadPage() {
             <span className="h-8 w-10 rounded-md border border-line-strong bg-raised" />
           </Step>
           <Step n={2} text="Your Mac does not know us yet. Press Done.">
-            <span className="flex w-28 flex-col items-center gap-2 rounded-lg border border-line-strong bg-raised p-3 text-[10px]">
+            <span className="flex w-28 flex-col items-center gap-2 rounded-lg border border-line-strong bg-raised p-3 text-2xs">
               “Agentycs” Not Opened
               <span className="w-full rounded bg-fg py-0.5 text-center text-bg">Done</span>
             </span>
@@ -47,7 +47,7 @@ export default function DownloadPage() {
             n={3}
             text="In System Settings, choose Privacy & Security, scroll down, and press Open Anyway."
           >
-            <span className="flex w-28 flex-col gap-2 rounded-lg border border-line-strong bg-raised p-3 text-[10px]">
+            <span className="flex w-28 flex-col gap-2 rounded-lg border border-line-strong bg-raised p-3 text-2xs">
               Privacy &amp; Security
               <span className="self-end rounded border border-line-strong px-1.5 py-0.5">
                 Open Anyway

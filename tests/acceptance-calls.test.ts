@@ -338,7 +338,7 @@ describe('what a provider is started with', () => {
     const codex = standIn('codex', '[ "$1" = sandbox ] && exit 1\nexit 0');
     const b = budgetOf(4);
     expect(await kindOf(live(b, { codex }).codex.execute(review()))).toBe('unavailable');
-    // It is tried three times before that is believed. Each try counts, and none is a review.
+    // The lock is tried three times before that is believed. Nothing but the lock was started.
     const tries = started('codex');
     expect(tries).toHaveLength(3);
     for (const t of tries) expect(t).toMatch(/^start \d+ sandbox /);

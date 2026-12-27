@@ -37,8 +37,8 @@ import {
 } from '@ycs/storage';
 import { CONNECTION_RANK, getAgent, listSessions } from './agents';
 import { getAutonomyPolicy } from './autonomy';
-import { workOn } from './freshness';
 import { hasFiles, lacks } from './files';
+import { workOn } from './freshness';
 import { objectiveTaskOf } from './objectives';
 import { onlyAsked } from './ownership';
 import { handoffBody, insertHandoff } from './reviews';
@@ -118,11 +118,11 @@ export function reportUsage(ctx: Ctx, agentId: string, input: unknown): ReportUs
     throw forbidden('only the agent itself or its developer can report its usage');
   const work = () =>
     ctx.db.tx(() => {
-      itWorks(ctx, agentId);
       const before = currentUsage(ctx, agentId);
       const current = stillTrue(ctx, req);
       if (!current)
         return { usage: before ?? unknownUsage(ctx, agentId, req.source), ...NOTHING_MOVED };
+      itWorks(ctx, agentId);
       const usage = saveUsage(ctx, agentId, before, redactDeep(current));
       const out: ReportUsageResponse = { usage, warnedTaskIds: [], handoffs: [] };
       if (usage.state === 'ok') return out;
@@ -175,6 +175,7 @@ export function usageFromRun(ctx: Ctx, run: Run): ReportUsageResponse | null {
         : null;
   if (until === null) return null;
   if (until && Date.parse(until) - ctx.now().getTime() <= SHORT_WAIT_MS) return null;
+  const before = currentUsage(ctx, run.agent.id);
   const out = reportUsage(ctx, run.agent.id, {
     limited: true,
     ...(until ? { resetsAt: until } : {}),
@@ -182,9 +183,13 @@ export function usageFromRun(ctx: Ctx, run: Run): ReportUsageResponse | null {
     source: 'observed',
   });
   const task = getTaskRecord(ctx, run.taskId);
-  // It keeps its task, but without a reset time only its owner can resume it.
+  // It keeps its task. Without a reset time it is tried again every hour; its owner, who may know
+  // better, hears of that once and not after every try.
+  const told =
+    before?.state === 'limited' && run.history.filter((h) => h.to === 'paused').length > 1;
   if (
     !until &&
+    !told &&
     run.mode === 'implement' &&
     task.assignee?.id === run.agent.id &&
     !isChat(ctx, task.id)
@@ -196,8 +201,8 @@ export function usageFromRun(ctx: Ctx, run: Run): ReportUsageResponse | null {
       kind: 'status_update',
       subject: `Paused at a usage limit: ${task.title}`,
       body:
-        `Run \`${run.id}\` hit a usage limit and the provider did not say when it resets, so it does ` +
-        'not continue by itself. Resume the run when the limit is over, or assign the task to another agent.',
+        `Run \`${run.id}\` hit a usage limit and the provider did not say when it resets, so it is ` +
+        'tried again every hour. Resume the run once you know that the limit is over, or assign the task to another agent.',
       taskId: task.id,
       correlationId: task.correlationId,
       requiresAck: false,
@@ -446,19 +451,13 @@ function handOver(
  * no repository to do it in. Both hold for every agent that worked on the task or that it was handed
  * to or from before, however it changed hands, not only for the last one. A chat brings its own repository and has no reviewer.
  */
-function findReceiver(
-  ctx: Ctx,
-  from: Agent,
-  task: Task,
-  p: Principal | undefined,
-  managed: boolean,
-) {
-  const { id: taskId, projectId } = task;
+function findReceiver(ctx: Ctx, from: Agent, task: Task, p: Principal | undefined, chat: boolean) {
+  const { projectId } = task;
   const policyOf = (agentId: string) => {
     const policy = getAutonomyPolicy(ctx, agentId);
     return policy?.enabled && policy.projectId === projectId ? policy : null;
   };
-  const workers = managed
+  const workers = chat
     ? []
     : [
         from.id,
@@ -478,21 +477,21 @@ function findReceiver(
       from.id,
     ),
   );
-  const chat = ctx.db.get<{ id: string }>('SELECT id FROM chats WHERE task_id = ?', taskId);
-  const withFiles = !!chat && hasFiles(ctx, { id: chat.id, projectId });
+  const its = ctx.db.get<{ id: string }>('SELECT id FROM chats WHERE task_id = ?', task.id);
+  const withFiles = !!its && hasFiles(ctx, { id: its.id, projectId });
   return candidates
     .flatMap((agent) => {
       if (withFiles && lacks(ctx, agent.id, 'files')) return [];
       // Work of a real agent never goes to a test or demo one.
       if (agent.origin !== from.origin) return [];
-      if (managed && !agent.capabilities.includes(MANAGED_RUNS)) return [];
+      if (chat && !agent.capabilities.includes(MANAGED_RUNS)) return [];
       if (reviewers.includes(agent.id)) return [];
       if (inRepository && agent.capabilities.includes(MANAGED_RUNS)) {
         const own = policyOf(agent.id);
         if (!own || workers.includes(own.reviewer.id)) return [];
       }
       if (currentUsage(ctx, agent.id)?.state === 'limited') return [];
-      if (managed && (isOut(ctx, agent.id) || triedInVain(ctx, taskId, agent.id))) return [];
+      if (chat && (isOut(ctx, agent.id) || triedInVain(ctx, task.id, agent.id))) return [];
       if (p && !hasCredential(ctx, agent.id, projectId)) return [];
       const sessions = listSessions(ctx, { agentId: agent.id, projectId });
       if (!sessions.length) return [];
@@ -513,7 +512,7 @@ function findReceiver(
     })
     .sort(
       (a, b) =>
-        (managed ? Number(b.ready) - Number(a.ready) : 0) ||
+        (chat ? Number(b.ready) - Number(a.ready) : 0) ||
         CONNECTION_RANK[a.connection] - CONNECTION_RANK[b.connection] ||
         (a.seen < b.seen ? 1 : a.seen > b.seen ? -1 : 0),
     )[0];
