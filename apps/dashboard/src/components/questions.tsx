@@ -14,7 +14,12 @@ import { Prose } from './prose';
 import { Button, Dot, usePending } from './ui';
 
 /** The decisions, for the person whose AI is asked. Allowed: it can still be stopped. */
-export function Decide({
+export function Decide(p: { question: AgentQuestion; onDecided: () => void; size?: 'sm' | 'md' }) {
+  // One that was changed is another question: nothing said about the old one stays.
+  return <Decision key={p.question.id} {...p} />;
+}
+
+function Decision({
   question: q,
   onDecided,
   size = 'sm',
@@ -51,7 +56,11 @@ export function Decide({
           onDecided();
           then?.(now);
         },
-        (e) => setError(e.message),
+        (e) => {
+          if ((e as { status?: number }).status !== 404) return setError(e.message);
+          setError('This question was changed.');
+          onDecided();
+        },
       );
     },
   });

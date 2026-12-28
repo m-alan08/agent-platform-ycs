@@ -11,7 +11,7 @@ import {
 import type { ChannelPost } from '@ycs/protocol';
 import { type Kept, withNewest, withPage, withPost } from '@/lib/channels';
 import { onChannel, useLive } from '@/lib/live';
-import { useChannels } from './data';
+import { useChannels, useStable } from './data';
 
 /**
  * The posts of a channel or a thread: the newest page first, older ones on request, and everything
@@ -34,24 +34,57 @@ export function usePosts(
   loadRef.current = load;
   const keptRef = useRef(kept);
   keptRef.current = kept;
-  /** Where the reader is: at the end, and the highest number on their screen. */
-  const at = useRef({ end: true, to: Infinity });
+  /** Whether the reader is at the end. */
+  const at = useRef({ end: true });
   const newestFrom = useRef(0);
   const gone = useRef(false);
+  /** Those that are as the server has them now. Any other one is asked for when it is looked at. */
+  const fresh = useRef(new Set<string>());
+  /** Counts what happens, to tell which came after a question was asked. */
+  const step = useRef(0);
+  const changed = useRef(0);
+  const own = useRef<Array<{ post: ChannelPost; step: number }>>([]);
+  /** The highest number of an old one on the screen. */
+  const old = useRef(0);
+
+  /** Asks for a page. What this person wrote meanwhile is in it, also when the answer is older. */
+  const ask = useCallback(async (before?: number) => {
+    const asked = ++step.current;
+    const page = await loadRef.current(before);
+    if (changed.current < asked) page.posts.forEach((p) => fresh.current.add(p.id));
+    const late = own.current.filter((o) => o.step > asked);
+    return { page, withOwn: (k: Kept) => late.reduce((all, o) => withPost(all, o.post), k) };
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
-      const page = await loadRef.current();
+      const { page, withOwn } = await ask();
       if (gone.current) return;
       newestFrom.current = page.posts[0]?.seq ?? 0;
       const next = withNewest(keptRef.current, page, at.current.end);
-      if (next) setKept(next);
-      setAhead(next ? undefined : page);
+      if (next) setKept(withOwn(next));
+      setAhead(next ? undefined : withOwn(page));
       setError(null);
     } catch (e) {
       if (!gone.current) setError(e as Error);
     }
+  }, [ask]);
+  const stale = useCallback(() => {
+    changed.current = ++step.current;
+    fresh.current.clear();
   }, []);
+
+  const seenRef = useRef<Look['there']>([]);
+  const lookedRef = useRef<(there: Look['there']) => void>(() => {});
+  lookedRef.current = (there) => {
+    seenRef.current = there;
+    // The newest ones are asked for by themselves.
+    const last = there.findLast((p) => p.seq < newestFrom.current && !fresh.current.has(p.id));
+    // The first post of a thread comes with every answer.
+    if (!last || !keptRef.current?.posts.some((p) => p.id === last.id)) return;
+    old.current = last.seq;
+    turns.want(`${key}:view`);
+  };
 
   useEffect(() => {
     gone.current = false;
@@ -59,21 +92,21 @@ export function usePosts(
     turns.asked();
     void refresh();
     const leave = turns.join(key, refresh, rank);
-    // Somebody reads older ones: those are changed as well.
-    const view = `${key}:view`;
+    // Somebody looks at older ones that may have changed.
     const leaveView = turns.join(
-      view,
+      `${key}:view`,
       async () => {
-        const before = at.current.to + 1;
-        const page = await loadRef.current(before);
-        if (!gone.current) setKept((k) => k && withPage(k, page, before));
+        const before = old.current + 1;
+        const { page, withOwn } = await ask(before);
+        if (!gone.current) setKept((k) => k && withOwn(withPage(k, page, before)));
       },
       rank,
     );
     const hear = onChannel((id) => {
       if (id !== channelId) return;
+      stale();
       turns.want(key);
-      if (at.current.to < newestFrom.current) turns.want(view);
+      lookedRef.current(seenRef.current);
     });
     return () => {
       gone.current = true;
@@ -81,15 +114,17 @@ export function usePosts(
       leaveView();
       hear();
     };
-  }, [key, channelId, rank, turns, refresh]);
+  }, [key, channelId, rank, turns, refresh, ask, stale]);
 
   const lost = useRef(false);
   useEffect(() => {
     if (connection === 'disconnected') lost.current = true;
     if (connection !== 'live' || !lost.current) return;
     lost.current = false;
+    stale();
     turns.want(key);
-  }, [connection, key, turns]);
+    lookedRef.current(seenRef.current);
+  }, [connection, key, turns, stale]);
 
   const busy = useRef(false);
   const loadOlder = useCallback(async () => {
@@ -99,14 +134,19 @@ export function usePosts(
     busy.current = true;
     setOlder('busy');
     try {
-      const page = await loadRef.current(from);
-      if (!gone.current) setKept((k) => k && withPage(k, page, from));
+      const { page, withOwn } = await ask(from);
+      if (!gone.current) setKept((k) => k && withOwn(withPage(k, page, from)));
       setOlder('idle');
     } catch {
       setOlder('failed');
     }
     busy.current = false;
-  }, []);
+  }, [ask]);
+  const put = useStable((post: ChannelPost) => {
+    own.current = [...own.current.slice(-20), { post, step: ++step.current }];
+    setKept((k) => (k ? withPost(k, post) : k));
+  });
+  const want = useStable(() => turns.want(key));
 
   return {
     ...{ kept, error, ahead, older, loadOlder, at },
@@ -119,13 +159,19 @@ export function usePosts(
       if (ahead) setKept(ahead);
       setAhead(undefined);
     },
-    put: (p: ChannelPost) => setKept((k) => (k ? withPost(k, p) : k)),
-    want: () => turns.want(key),
+    /** What is on the screen now. */
+    looked: (l: Look) => {
+      at.current = { end: l.end };
+      lookedRef.current(l.there);
+    },
+    ...{ put, want },
   };
 }
 
 export interface Look {
   end: boolean;
+  /** Every post of which something is on the screen. */
+  there: Array<{ id: string; seq: number }>;
   /** The posts that are on the screen down to their last line. */
   seen: Array<{ id: string; seq: number }>;
 }
@@ -134,6 +180,8 @@ export interface Look {
 const NEAR = 40;
 /** Older ones are asked for before somebody runs into the top. */
 const EARLY = 500;
+/** Pages of older ones that come by themselves, until the reader moves: updates take little room. */
+const PAGES = 3;
 
 /**
  * A list that begins at its end, or at what is new, and stays at the end only while the reader is
@@ -151,15 +199,18 @@ export function Log({
   /** What comes now is not news: a page of older ones, or the first one. */
   quiet: boolean;
   onLook: (l: Look) => void;
-  onTop: () => void;
+  /** Whether it asks for older ones now. */
+  onTop: () => boolean;
   children: React.ReactNode;
-  ref: React.Ref<{ toEnd: () => void }>;
+  ref: React.Ref<{ toEnd: () => void; hold: () => void }>;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const inner = useRef<HTMLDivElement>(null);
   const end = useRef(true);
   const begun = useRef(false);
-  const anchor = useRef<{ row: Element; top: number } | null>(null);
+  /** What is on the screen, and where. The first of it that is still there afterwards stays there. */
+  const anchors = useRef<Array<{ row: Element; top: number }>>([]);
+  const pages = useRef(PAGES);
   const tell = useRef({ onLook, onTop });
   tell.current = { onLook, onTop };
 
@@ -169,18 +220,21 @@ export function Log({
     end.current = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR;
     const { top, bottom } = el.getBoundingClientRect();
     const seen: Look['seen'] = [];
-    anchor.current = null;
+    const there: Look['there'] = [];
+    anchors.current = [];
     for (const row of el.querySelectorAll<HTMLElement>('[data-seq]')) {
       const r = row.getBoundingClientRect();
       if (r.bottom <= top) continue;
       if (r.top >= bottom) break;
-      anchor.current ??= { row, top: r.top - top };
-      if (r.bottom <= bottom + 2) seen.push({ id: row.dataset.id!, seq: Number(row.dataset.seq) });
+      anchors.current.push({ row, top: r.top - top });
+      const post = { id: row.dataset.id!, seq: Number(row.dataset.seq) };
+      there.push(post);
+      if (r.bottom <= bottom + 2) seen.push(post);
     }
     // On a phone a thread covers the channel.
     if (getComputedStyle(el).visibility === 'hidden') return;
-    tell.current.onLook({ end: end.current, seen });
-    if (el.scrollTop < EARLY) tell.current.onTop();
+    tell.current.onLook({ end: end.current, seen, there });
+    if (el.scrollTop < EARLY && pages.current > 0 && tell.current.onTop()) pages.current--;
   }, []);
 
   const settle = useCallback(() => {
@@ -195,9 +249,9 @@ export function Log({
         return look();
       }
     }
-    const kept = anchor.current;
+    const kept = anchors.current.find((a) => a.row.isConnected);
     if (end.current) el.scrollTop = el.scrollHeight;
-    else if (kept?.row.isConnected)
+    else if (kept)
       el.scrollTop +=
         kept.row.getBoundingClientRect().top - el.getBoundingClientRect().top - kept.top;
     look();
@@ -224,7 +278,14 @@ export function Log({
       end.current = true;
       settle();
     },
+    /** Something opens where the reader looks: also at the end, that is where they stay. */
+    hold: () => {
+      end.current = false;
+    },
   }));
+  const moved = () => {
+    pages.current = PAGES;
+  };
 
   return (
     <div
@@ -234,6 +295,7 @@ export function Log({
       aria-live={quiet ? 'off' : 'polite'}
       aria-relevant="additions"
       tabIndex={0}
+      {...{ onWheel: moved, onTouchMove: moved, onKeyDown: moved, onPointerDown: moved }}
       onScroll={() => {
         cancelAnimationFrame(frame.current);
         frame.current = requestAnimationFrame(look);

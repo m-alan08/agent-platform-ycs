@@ -1,6 +1,12 @@
 'use client';
 
-import type { AgentQuestion, Channel, ChannelsView, ChatListItem } from '@ycs/protocol';
+import type {
+  AgentQuestion,
+  Channel,
+  ChannelPerson,
+  ChannelsView,
+  ChatListItem,
+} from '@ycs/protocol';
 import { usePathname, useRouter } from 'next/navigation';
 import {
   createContext,
@@ -30,8 +36,10 @@ import { type Turns, takeTurns } from '@/lib/updates';
 import { useAttention } from '../attention';
 
 interface Channels {
-  /** `off`: this server has none, or they are switched off. */
-  state: 'unknown' | 'on' | 'off';
+  /** `off`: this server has none, or they are switched off. `failed`: it did not say. */
+  state: 'unknown' | 'on' | 'off' | 'failed';
+  /** Why not. */
+  error?: string | undefined;
   view: ChannelsView | undefined;
   /** Another answer told how a channel is now. */
   put: (c: Channel) => void;
@@ -42,20 +50,30 @@ interface Channels {
 }
 const Context = createContext<Channels | null>(null);
 export const useChannels = () => useContext(Context)!;
+/** The people alone: what changes in a channel is no reason to draw every face again. */
+const Team = createContext<ChannelPerson[]>([]);
+export const useTeam = () => useContext(Team);
 
 /** At most one request in this time, for everything about channels in this window. */
 const EVERY_MS = 2_000;
 /** For the notices, while nobody looks. */
 const HIDDEN_MS = 10_000;
+/** Until there is something to show. */
+const AGAIN_MS = 3_000;
 /** Whether an AI is connected, or at its limit, changes with time. */
 const TEAM_MS = 30_000;
 
 /** The sidebar's channels and people, asked for once for the whole page. */
 export function ChannelsProvider({ children }: { children: React.ReactNode }) {
-  const { me, auth, sessionEnded } = useIdentity();
+  const { me, auth, sessionEnded, signedOut, reloadSession } = useIdentity();
   const { connection } = useLive();
   const [turns] = useState(() => takeTurns(EVERY_MS, HIDDEN_MS));
-  const [got, setGot] = useState<{ me: string; view?: ChannelsView; off?: boolean }>();
+  const [got, setGot] = useState<{
+    me: string;
+    view?: ChannelsView;
+    off?: boolean;
+    error?: string;
+  }>();
   const open = useRef<string | null>(null);
   const id = sessionEnded ? undefined : me?.id;
   const off = useRef(false);
@@ -64,17 +82,21 @@ export function ChannelsProvider({ children }: { children: React.ReactNode }) {
     if (!id) return;
     let gone = false;
     off.current = false;
+    let again: ReturnType<typeof setTimeout> | undefined;
     const ask = () =>
       api.channels(`human:${id}`).then(
         (view) => {
           off.current = false;
           if (!gone) setGot({ me: id, view });
         },
-        (e: { status?: number }) => {
+        (e: Error & { status?: number }) => {
           if (gone) return;
           // An older server, or switched off: not asked again until it has started anew.
           off.current = e.status === 404;
-          setGot((g) => (g?.me === id && g.view && !off.current ? g : { me: id, off: true }));
+          if (off.current) return setGot({ me: id, off: true });
+          setGot((g) => (g?.me === id && g.view ? g : { me: id, error: e.message }));
+          clearTimeout(again);
+          again = setTimeout(() => turns.want('sidebar'), AGAIN_MS);
         },
       );
     const leave = turns.join('sidebar', ask, 2, true);
@@ -89,6 +111,7 @@ export function ChannelsProvider({ children }: { children: React.ReactNode }) {
       leave();
       hear();
       clearInterval(tick);
+      clearTimeout(again);
     };
   }, [id, turns]);
 
@@ -112,20 +135,38 @@ export function ChannelsProvider({ children }: { children: React.ReactNode }) {
     (c: Channel) => setGot((g) => (g?.view ? { ...g, view: withChannel(g.view, c) } : g)),
     [],
   );
-  const mine = got && got.me === id ? got : undefined;
+  // When their sign-in ends, the page stays as it is.
+  const mine = got && got.me === me?.id ? got : undefined;
   /** Who this is has not been said yet. */
   const coming = !id && !sessionEnded && auth === 'unknown' && connection !== 'disconnected';
+  const unsaid = !me && auth === 'unknown' && !sessionEnded && !signedOut;
+  const people = JSON.stringify(mine?.view?.team ?? []);
+  const team = useMemo(() => JSON.parse(people) as ChannelPerson[], [people]);
   const value = useMemo<Channels>(
     () => ({
-      state: mine?.view ? 'on' : mine?.off || (!id && !coming) ? 'off' : 'unknown',
+      state: mine?.view
+        ? 'on'
+        : mine?.off
+          ? 'off'
+          : mine?.error || (unsaid && !coming)
+            ? 'failed'
+            : id || coming
+              ? 'unknown'
+              : 'off',
       view: mine?.view,
-      ...{ put, turns, open, reload: () => turns.want('sidebar') },
+      error: mine?.error,
+      ...{ put, turns, open },
+      reload: () => (id ? turns.want('sidebar') : reloadSession()),
     }),
-    [coming, mine, id, put, turns],
+    [coming, unsaid, mine, id, put, turns, reloadSession],
   );
   const { questions, chats } = useAttention();
   useChannelNotices(mine?.view, questions.data, chats.data, id);
-  return <Context.Provider value={value}>{children}</Context.Provider>;
+  return (
+    <Context.Provider value={value}>
+      <Team.Provider value={team}>{children}</Team.Provider>
+    </Context.Provider>
+  );
 }
 
 /** Questions and chats tell of themselves, and may come a moment later than their channel. */
@@ -171,23 +212,57 @@ function useChannelNotices(
   }, [view, questions, chats, me, router]);
 }
 
-// --- what was written and is not there yet. It outlives a thread that is closed.
+// --- what was written and is not there yet, by person. It outlives a page that is left or reloaded.
 
 const outbox = new Map<string, Sent[]>();
 const listeners = new Set<() => void>();
 const NONE: Sent[] = [];
+const outboxKey = (me: string) => `ycs.sent:${me}`;
 
-export function setSent(place: string, change: (all: Sent[]) => Sent[]) {
-  outbox.set(place, change(outbox.get(place) ?? NONE));
+function sentBy(me: string): Sent[] {
+  let all = outbox.get(me);
+  if (!all) {
+    try {
+      const kept = JSON.parse(sessionStorage.getItem(outboxKey(me)) ?? '[]') as Sent[];
+      // Whether it arrived, nobody can say any more. Tried again, it is still the same one.
+      all = kept.map((s) => ({ ...s, failed: true }));
+    } catch {
+      all = NONE;
+    }
+    outbox.set(me, all);
+  }
+  return all;
+}
+
+export function setSent(me: string, change: (all: Sent[]) => Sent[]) {
+  const was = sentBy(me);
+  const all = change(was);
+  if (all === was) return;
+  outbox.set(me, all);
+  try {
+    if (all.length) sessionStorage.setItem(outboxKey(me), JSON.stringify(all));
+    else sessionStorage.removeItem(outboxKey(me));
+  } catch {
+    /* no room: this page still has it */
+  }
   listeners.forEach((f) => f());
 }
 
-export const useSent = (place: string) =>
-  useSyncExternalStore(
+export function useSent(me: string | undefined, place: string) {
+  const all = useSyncExternalStore(
     (f) => {
       listeners.add(f);
       return () => void listeners.delete(f);
     },
-    () => outbox.get(place) ?? NONE,
+    () => (me ? sentBy(me) : NONE),
     () => NONE,
   );
+  return useMemo(() => all.filter((s) => s.place === place), [all, place]);
+}
+
+/** Always the same function, which does what the last one given does. */
+export function useStable<A extends unknown[], R>(f: (...a: A) => R): (...a: A) => R {
+  const now = useRef(f);
+  now.current = f;
+  return useCallback((...a: A) => now.current(...a), []);
+}

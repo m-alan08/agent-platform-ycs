@@ -223,7 +223,8 @@ export function Composer({
     const isChannel = to.startsWith('#');
     const [k, id] = to.split(':');
     const clientMessageId = `dash-${crypto.randomUUID()}`;
-    if (isChannel && known === 'on') {
+    if (isChannel && known !== 'off') {
+      if (!view) throw new Error('The channels are not loaded yet. Try again.');
       const channel = channels.find((c) => `#${c.name}` === to);
       if (!channel) throw new Error('This channel is not there.');
       const post = await api.post(channel.id, {

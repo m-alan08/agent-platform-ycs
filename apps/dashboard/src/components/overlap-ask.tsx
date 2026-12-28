@@ -4,17 +4,21 @@ import { useId, useState } from 'react';
 import { someOf, when } from '@/lib/chats';
 import { ActionButton } from './ui';
 
-const CHOICES: Array<[OverlapChoice, string]> = [
-  ['go_on', 'Go on'],
-  ['leave', 'Leave it'],
-  ['split', 'Split it'],
+/** Each says what this person's AI does next. */
+const choices = (other: string): Array<[OverlapChoice, string]> => [
+  ['go_on', 'Go on anyway'],
+  ['leave', `Leave it to ${other}`],
+  ['split', 'Split the work'],
 ];
 
 /** What its person can say to it. */
 export function OverlapChoices({
   onChoose,
+  other = 'the other AI',
   size = 'sm',
 }: {
+  /** The AI on the other side. */
+  other?: string | undefined;
   onChoose: (choice: OverlapChoice) => Promise<unknown>;
   size?: 'sm' | 'md';
 }) {
@@ -22,7 +26,7 @@ export function OverlapChoices({
   return (
     <>
       <div className="flex flex-wrap gap-2">
-        {CHOICES.map(([choice, label], i) => (
+        {choices(other).map(([choice, label], i) => (
           <ActionButton
             key={choice}
             size={size}
@@ -72,7 +76,7 @@ export function OverlapAsk({
           {pause.title}
         </Link>
       </p>
-      {onChoose && <OverlapChoices onChoose={onChoose} />}
+      {onChoose && <OverlapChoices other={`${pause.ownerName}’s AI`} onChoose={onChoose} />}
       <p className="text-muted">
         {onChoose ? '' : `Waits for ${owner}. `}Goes on by itself at {when(pause.until)}
       </p>

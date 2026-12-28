@@ -16,12 +16,21 @@ export function useName(c: Channel | undefined) {
   return c && channelName(c, !!view && isGrouped(view));
 }
 
-export function Header({ channel: c, onSearch }: { channel: Channel; onSearch: () => void }) {
+export function Header({
+  channel: c,
+  onSearch,
+  onOpen,
+}: {
+  channel: Channel;
+  onSearch: () => void;
+  onOpen: (postId: string) => void;
+}) {
   const { me } = useIdentity();
   const { view, put, reload } = useChannels();
   const name = useName(c)!;
   const [naming, setNaming] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const root = useRef<HTMLElement>(null);
   const as = { kind: 'human' as const, id: me?.id ?? '' };
   const change = (call: Promise<Channel>) => {
     setError(null);
@@ -34,14 +43,19 @@ export function Header({ channel: c, onSearch }: { channel: Channel; onSearch: (
     );
   };
   return (
-    <header className="relative flex h-14 shrink-0 items-center gap-3 border-b border-line px-5 max-sm:px-4">
+    <header
+      ref={root}
+      className="relative flex h-14 shrink-0 items-center gap-3 border-b border-line px-5 max-sm:px-4"
+    >
       {naming ? (
         <>
           <h1 className="sr-only">{name}</h1>
           <Name
             name={c.name}
-            onDone={(to) => {
+            onDone={(to, left) => {
               setNaming(false);
+              if (!left)
+                requestAnimationFrame(() => root.current?.querySelector('button')?.focus());
               if (to && to !== c.name) change(api.updateChannel(c.id, { as, name: to }));
             }}
           />
@@ -93,6 +107,11 @@ export function Header({ channel: c, onSearch }: { channel: Channel; onSearch: (
             .join(', ')}
         </p>
       )}
+      {!naming && c.next && c.forYou > 0 && (
+        <Button size="sm" className="ml-auto shrink-0" onClick={() => onOpen(c.next!)}>
+          {c.forYou > 99 ? '99+' : c.forYou} for you
+        </Button>
+      )}
       {error && (
         <p
           role="alert"
@@ -105,12 +124,18 @@ export function Header({ channel: c, onSearch }: { channel: Channel; onSearch: (
   );
 }
 
-function Name({ name, onDone }: { name: string; onDone: (name: string | null) => void }) {
+function Name({
+  name,
+  onDone,
+}: {
+  name: string;
+  onDone: (name: string | null, left?: boolean) => void;
+}) {
   const done = useRef(false);
-  const end = (to: string | null) => {
+  const end = (to: string | null, left?: boolean) => {
     if (done.current) return; // leaving the field follows Enter and Escape
     done.current = true;
-    onDone(to);
+    onDone(to, left);
   };
   return (
     <input
@@ -119,7 +144,7 @@ function Name({ name, onDone }: { name: string; onDone: (name: string | null) =>
       defaultValue={name}
       maxLength={41}
       onFocus={(e) => e.target.select()}
-      onBlur={(e) => end(e.target.value.trim())}
+      onBlur={(e) => end(e.target.value.trim(), true)}
       onKeyDown={(e) => {
         if (e.nativeEvent.isComposing) return;
         if (e.key === 'Enter') end(e.currentTarget.value.trim());
@@ -217,6 +242,7 @@ export function Search({
             <li key={p.id}>
               <button
                 type="button"
+                data-opens={p.rootId ?? p.id}
                 onClick={() => onOpen(p.rootId ?? p.id)}
                 className="flex w-full gap-3 rounded-lg px-2 py-2 text-left text-ui hover:bg-raised/70"
               >

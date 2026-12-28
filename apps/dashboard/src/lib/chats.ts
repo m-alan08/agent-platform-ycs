@@ -103,12 +103,16 @@ export const asks = (q: AgentQuestion, received: boolean) =>
         ? `${q.fromOwner.name}’s ${q.fromName} asks`
         : `${q.fromName} asks ${q.toOwner?.name ?? 'a teammate'}`;
 
+/** Of a person whose ChatGPT was asked it is another AI that answers. */
+export const answersOnce = (q: AgentQuestion) =>
+  `Your ${q.answers?.name ?? 'AI'} answers once, on your plan.`;
+
 /** What has become of a question. Nothing once its answer stands below. */
 export function became(q: AgentQuestion, decides: boolean): string | null {
   switch (q.state) {
     case 'waiting':
       return decides
-        ? 'Your AI answers once, on your plan. It can only read.'
+        ? `${answersOnce(q)} It can only read.`
         : `Waiting for ${q.toOwner?.name ?? 'a teammate'}`;
     case 'allowed':
       return decides

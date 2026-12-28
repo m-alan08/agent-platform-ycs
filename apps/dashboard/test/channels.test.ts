@@ -18,11 +18,11 @@ import {
   channelName,
   dayOf,
   draftOf,
+  foldedOf,
   goesOn,
   groupsOf,
   hueOf,
   isRefused,
-  isThere,
   labelOf,
   linesOf,
   louder,
@@ -32,6 +32,8 @@ import {
   others,
   outcomeOf,
   rewritten,
+  fewOf,
+  stillOut,
   someonesOf,
   threadTitle,
   together,
@@ -43,6 +45,7 @@ import {
   withPost,
   withSomeone,
 } from '../src/lib/channels';
+import { answersOnce } from '../src/lib/chats';
 import { wordsOfChannels } from '../src/lib/notices';
 import { takeTurns } from '../src/lib/updates';
 
@@ -160,7 +163,7 @@ describe('the feed', () => {
     expect(next.posts.map((p) => p.seq)).toEqual([1, 2, 3, 4]);
     expect(next.posts[2]!.body).toBe('New');
     // At the end older ones go, and come again when they are wanted.
-    expect(withNewest(kept, page, true)).toBe(page);
+    expect(withNewest(kept, page, true)).toEqual(page);
     // One that is not there any more goes.
     expect(withNewest(kept, { posts: [post(2)], more: true }, false)!.posts).toHaveLength(2);
     // They do not meet.
@@ -207,16 +210,25 @@ describe('what happened', () => {
     expect(outcomeOf(event({ state: 'settled', settled: { choice: 'nobody' } }))).toBe(
       'Went on by itself',
     );
-    expect(outcomeOf(event({ type: 'review', state: 'approved' }))).toBe('Approved');
+    expect(outcomeOf(event({ state: 'over' }))).toBe('No longer clashes');
+    // Its words say it.
+    expect(outcomeOf(event({ type: 'review', state: 'approved' }))).toBeNull();
     const q = (question: AgentQuestion, more = {}) =>
       outcomeOf(event({ type: 'question', question, ...more }));
     expect(q(asked())).toBe('Waiting for Sam');
     expect(q(asked(), { waits: {} })).toBeNull();
     expect(q(asked({ state: 'dismissed' }), { settled: { by: 'Sam' } })).toBe('Dismissed by Sam');
     expect(q(asked({ state: 'dismissed', taken: true }))).toBe('Taken into their own chat');
-    expect(q(asked({ state: 'not_sent', reason: 'It is full.' }))).toBe('Not sent. It is full.');
-    expect(outcomeOf(event({ type: 'question', state: 'gone' }))).toBe('Not there any more');
-    expect(q(asked({ state: 'expired' }))).toBe('Not answered');
+    const refused = event({
+      ...{ type: 'question', state: 'not_sent' },
+      question: {
+        ...{ state: 'not_sent', reason: 'It is full.', fromOwner: { id: 'sam', name: 'Sam' } },
+      } as AgentQuestion,
+    });
+    expect(outcomeOf(refused, 'sam')).toBe('It is full.');
+    expect(outcomeOf(refused, 'maya')).toBe('Not sent');
+    expect(outcomeOf(event({ type: 'question', state: 'gone' }))).toBe('This chat was deleted');
+    expect(q(asked({ state: 'expired' }))).toBe('No answer');
   });
   it('names its thread', () => {
     const files = ['src/cart.js'];
@@ -311,11 +323,17 @@ describe('who is meant', () => {
 });
 
 describe('on its way', () => {
-  const sent = { draft: { text: 'Hello ', picked: [] }, after: 3 } as unknown as Sent;
+  const out = (key: string, text = 'Hello ', after = 3): Sent => ({
+    ...{ key, place: 'c1', draft: { text, picked: [] }, at: '', after, failed: false },
+  });
+  const sent = out('k1');
+  const mine = (seq: number, more: Partial<ChannelPost> = {}) =>
+    post(seq, { body: 'Hello', mine: true, ...more });
+  const left = (all: Sent[], posts: ChannelPost[]) => stillOut(all, posts).map((s) => s.key);
   it('is there once the server has it', () => {
-    expect(isThere(sent, [post(4, { body: 'Hello', mine: true })])).toBe(true);
-    expect(isThere(sent, [post(2, { body: 'Hello', mine: true })])).toBe(false);
-    expect(isThere(sent, [post(4, { body: 'Hello' })])).toBe(false);
+    expect(left([sent], [mine(4)])).toEqual([]);
+    expect(left([sent], [mine(2)])).toEqual(['k1']);
+    expect(left([sent], [post(4, { body: 'Hello' })])).toEqual(['k1']);
   });
   it('is refused, or only lost', () => {
     expect([400, 409, 429].map((status) => isRefused({ status }))).toEqual([true, true, true]);
@@ -379,5 +397,110 @@ describe('taking turns', () => {
     expect(asked).toEqual(['side', 'side']);
     turns.stop();
     vi.useRealTimers();
+  });
+});
+
+describe('the same words twice', () => {
+  const out = (key: string): Sent => ({
+    ...{ key, place: 'c1', draft: { text: 'Yes', picked: [] }, at: '', after: 3, failed: false },
+  });
+  const both = [out('k1'), out('k2')];
+  const mine = (seq: number, clientMessageId?: string) =>
+    post(seq, { body: 'Yes', mine: true, ...(clientMessageId ? { clientMessageId } : {}) });
+  it('are told apart by what they were sent as', () => {
+    expect(stillOut(both, [mine(4, 'k2')]).map((s) => s.key)).toEqual(['k1']);
+    // Of another window.
+    expect(stillOut(both, [mine(4, 'k9')])).toBe(both);
+  });
+  it('need two posts on an older server, also once the first one is forgotten', () => {
+    const rest = stillOut(both, [mine(4)]);
+    expect(rest.map((s) => s.key)).toEqual(['k2']);
+    expect(stillOut(rest, [mine(4)])).toBe(rest);
+    expect(stillOut(rest, [mine(4), mine(5)])).toEqual([]);
+  });
+});
+
+it('means only who was chosen last for a name', () => {
+  const pick = (d: Draft, name: string, id: string) =>
+    withSomeone(d, d.text.length, { name, mention: { personId: id } }).draft;
+  const first = pick({ text: 'Hi @Sa', picked: [] }, 'Sam', 'sam');
+  const back = rewritten(first, first.text.slice(0, -1), first.text.length - 1);
+  const next = pick(back, 'Sam’s Claude', 'ai');
+  expect(next.text).toBe('Hi @Sam’s Claude ');
+  expect(mentionsOf(next)).toEqual([{ personId: 'ai' }]);
+});
+
+it('keeps posts that did not change the same objects', () => {
+  const kept = { posts: [post(1), post(2), post(3)], more: true };
+  const copy = (...seqs: number[]) => ({ posts: seqs.map((n) => post(n)), more: true });
+  const next = withNewest(kept, copy(2, 3, 4), false)!;
+  expect(next.posts.map((p, i) => p === kept.posts[i])).toEqual([true, true, true, false]);
+  expect(withPage(kept, copy(1, 2), 3).posts[1]).toBe(kept.posts[1]);
+  const edited = { posts: [post(2), post(3, { body: 'New' })], more: true };
+  expect(withNewest(kept, edited, true)!.posts[1]!.body).toBe('New');
+});
+
+it('shows the first eight of many, and those that must not be missed', () => {
+  const all = Array.from({ length: 12 }, (_, i) => i);
+  expect(fewOf(all, (n) => n === 10)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 10]);
+  expect(fewOf(all.slice(0, 8), () => false)).toHaveLength(8);
+});
+
+it('names the AI that answers, where the server says it', () => {
+  const q = { state: 'waiting' } as AgentQuestion;
+  expect(answersOnce(q)).toBe('Your AI answers once, on your plan.');
+  const answers = { name: 'Claude', provider: 'claude-code' as const };
+  expect(answersOnce({ ...q, answers })).toBe('Your Claude answers once, on your plan.');
+});
+
+describe('many updates', () => {
+  const now = new Date(2026, 11, 28, 12);
+  const update = (seq: number, type = 'pull_request', more: Partial<ChannelPost> = {}) =>
+    post(seq, { author: samsAi, event: event({ type, state: 'open' }), ...more });
+  const rows = (posts: ChannelPost[], read?: number) =>
+    foldedOf(linesOf(posts, read, now), 'maya').map((r) =>
+      'text' in r ? `${r.lines.length}: ${r.text}` : r.post.id,
+    );
+  it('are one line from four on', () => {
+    const three = [update(1), update(2), update(3)];
+    expect(rows(three)).toEqual(['m1', 'm2', 'm3']);
+    const types = ['handoff', 'review', 'pull_request', 'party'];
+    expect(rows([...three, ...types.map((t, i) => update(4 + i, t))])).toEqual(['7: 7 updates']);
+  });
+  it('leave out what somebody has to see', () => {
+    const yours = { author: { ...samsAi, owner: { id: 'maya', name: 'Maya' } } };
+    const loud: ChannelPost[] = [
+      post(5),
+      update(5, 'question', { author: maya }),
+      update(5, 'done', { forYou: true }),
+      update(5, 'done', { replies: { count: 1, faces: [], lastAt: '' } }),
+      update(5, 'done', { event: event({ type: 'question', waits: {} }) }),
+      update(5, 'done', { event: event({ about: [yours] }) }),
+    ];
+    const four = [1, 2, 3, 4].map((n) => update(n));
+    for (const p of loud)
+      expect(rows([...four, p, update(6)])).toEqual(['4: 4 pull requests', 'm5', 'm6']);
+    // Between others it is one of many.
+    expect(rows([...four, update(5, 'clash')])).toEqual(['5: 5 updates']);
+  });
+  it('begin anew with a day, and with what is new', () => {
+    const before = { at: new Date(2026, 11, 27, 10).toISOString() };
+    const old = [1, 2, 3, 4].map((n) => update(n, 'review', before));
+    const today = [5, 6, 7, 8].map((n) => update(n));
+    expect(rows([...old, ...today])).toEqual(['4: 4 reviews', '4: 4 pull requests']);
+    // "New" is for what people write.
+    const lines = linesOf([...today, post(9)], 4, now);
+    expect(lines.find((l) => l.fresh)!.post.id).toBe('m9');
+    expect(linesOf(today, 4, now).some((l) => l.fresh)).toBe(false);
+  });
+  it('are the same posts in it, with three faces at most', () => {
+    const posts = [1, 2, 3, 4, 5].map((n) =>
+      update(n, 'done', { author: { ...samsAi, id: `a${n % 4}` } }),
+    );
+    const [fold] = foldedOf(linesOf(posts, undefined, now), 'maya');
+    if (!fold || !('text' in fold)) throw new Error('not folded');
+    expect(fold.lines.every((l, i) => l.post === posts[i])).toBe(true);
+    expect(fold.faces).toHaveLength(3);
+    expect(fold.text).toBe('5 updates');
   });
 });

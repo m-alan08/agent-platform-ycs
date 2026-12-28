@@ -210,7 +210,7 @@ try {
 
   // --- writing
   await channelRow(page, 'shop').click();
-  await feed(page).getByText('Nothing yet').waitFor();
+  await feed(page).getByText('write to each other here').waitFor();
   check(
     (await page.getByRole('link', { name: 'Invite' }).count()) === 0,
     'empty: not alone, no Invite',
@@ -410,12 +410,13 @@ try {
   check(true, 'rename: also in the sidebar');
 
   // --- what is new since, and where the reader is
+  await page.goto(base + '/', { waitUntil: 'domcontentloaded' });
   for (let i = 1; i <= 60; i++) {
     const p = [sam, priya, leo][i % 3]!;
     await say(p, checkout.id, `Line ${i}\n\nand more of it`);
   }
   shown = page;
-  await page.goto(base + '/', { waitUntil: 'domcontentloaded' });
+  await page.reload({ waitUntil: 'domcontentloaded' });
   await channelRow(page, /till/).waitFor();
   check(
     (await channelRow(page, /till/).getByRole('img', { name: 'New' }).count()) === 1,
@@ -567,6 +568,10 @@ try {
   const called = feed(page).getByRole('article').filter({ hasText: 'from which amount' });
   await called.getByText('Asks your Claude').waitFor();
   check((await called.getByText('from which amount').count()) === 1, 'ask an AI: said once');
+  check(
+    await called.getByText('Your Claude answers once, on your plan.').isVisible(),
+    'question: names the AI that would answer',
+  );
   await shot(page, 'ask-1280-light');
   await called.getByRole('button', { name: 'Allow Sam’s question', exact: true }).click();
   await called.getByText('Answering').waitFor();
@@ -669,7 +674,7 @@ try {
       event: clash({}),
       replies: { count: 5, faces: [sx, mc, face(sam)], lastAt: at(10, 15) },
     }),
-    post(mc, 10, 21, 'My plan is at 98%. Maya’s Gemini takes over the discount.', {
+    post(mc, 10, 21, 'I reached my limit. Your Gemini goes on with “Discount over $100”.', {
       event: {
         type: 'handoff',
         state: 'done',
@@ -680,7 +685,7 @@ try {
       event: { type: 'review', state: 'changes', about: [{ author: pc }, { author: sx }] },
       replies: { count: 2, faces: [sx], lastAt: at(10, 35) },
     }),
-    post(sx, 10, 41, 'Sales tax is ready.', {
+    post(sx, 10, 41, '“Sales tax” is ready.', {
       event: {
         ...{ type: 'pull_request', state: 'open', about: [{ author: sx, chat: taxChat }] },
         pullRequest: {
@@ -772,6 +777,24 @@ try {
     const d = await scenic(theme, 1280, `${home}?thread=${head.id}`);
     await shot(d, `channel-1280-${theme}`);
     check((await wide(d)) <= 0, `${theme}, 1280 px: nothing leaves the screen`);
+    check(
+      (await feed(d).locator('a[href^="/chats/"]').count()) === 0 &&
+        (await thread(d)
+          .getByRole('link', { name: /Open chat/ })
+          .count()) === 2,
+      `${theme}: the chats are named in the thread only`,
+    );
+    const pr = await feed(d)
+      .getByText('open', { exact: true })
+      .evaluateAll((all) => all.map((x) => [x.textContent, x.clientWidth]));
+    check(
+      pr.every(([word, width]) => word !== 'open' || Number(width) <= 1),
+      `${theme}: a pull request does not say that it is open`,
+    );
+    const quote = await feed(d)
+      .locator('.hang')
+      .evaluateAll((all) => all.every((x) => getComputedStyle(x).textIndent === '0px'));
+    check(quote, `${theme}: a quotation mark at the start is not cut off`);
     await d.context().close();
     const m = await scenic(theme, 360);
     check((await wide(m)) <= 0, `${theme}, 360 px: nothing leaves the screen`);
@@ -874,7 +897,7 @@ try {
     (await feed(e).getByText('Deleted', { exact: true }).count()) === 1,
     'deleted: says so, with what is below',
   );
-  await feed(e).getByRole('button', { name: 'Split it' }).click();
+  await feed(e).getByRole('button', { name: 'Split the work' }).click();
   await e.waitForTimeout(300);
   check(
     calls[1]?.path === `/chats/${own.id}/overlap` && calls[1].body.choice === 'split',
@@ -966,7 +989,7 @@ try {
   const everybody = view.team;
   view.team = everybody.slice(0, 1);
   await t.goto(base + home, { waitUntil: 'domcontentloaded' });
-  await feed(t).getByText('Nothing yet').waitFor();
+  await feed(t).getByText('write to each other here').waitFor();
   check(
     (await feed(t).getByRole('link', { name: 'Invite' }).count()) === 1,
     'empty: alone, Invite',
@@ -1011,6 +1034,609 @@ try {
     `notice: once, with the channel and never the words (${told2.join('|')}, before ${was2})`,
   );
   await quiet.context().close();
+
+  // --- what was broken once, each on a page and in a channel of its own
+  const attempt = async (msg: string, f: () => Promise<boolean>) => {
+    try {
+      check(await f(), msg);
+    } catch (e) {
+      check(false, `${msg} (${String(e).split('\n')[0]})`);
+      if (shots) await shown?.screenshot({ path: join(shots, 'failure.png') }).catch(() => {});
+    }
+    if (shown && !shown.isClosed()) await shown.context().close();
+  };
+  let made = 0;
+  const fresh = () => {
+    // One may write 60 times an hour. These are some hours later.
+    db.run("UPDATE channel_sends SET created_at = '2020-01-01T00:00:00.000Z'");
+    return maya.call<Channel>('POST', '/channels', {
+      ...{ as: maya.ref, project: shop.projectId, name: `case ${++made}` },
+    });
+  };
+  const enter = async (c: { id: string }, p = maya, theme: Theme = 'light') => {
+    const at = await open(p, `/channels/${c.id}`, theme);
+    at.setDefaultTimeout(8000);
+    await box(at).waitFor();
+    return at;
+  };
+  const POSTS = /\/channels\/[^/]+\/posts$/;
+  const onSend = (p: Page, f: (r: Route, key: string) => Promise<unknown>) =>
+    p.route(POSTS, (r) =>
+      r.request().method() === 'POST'
+        ? f(r, (r.request().postDataJSON() as { clientMessageId: string }).clientMessageId)
+        : r.fallback(),
+    );
+  const write = async (p: Page, text: string) => {
+    await box(p).fill(text);
+    await box(p).press('Enter');
+  };
+  const focusOn = (p: Page) =>
+    p.evaluate(() => {
+      const el = document.activeElement!;
+      return el === document.body ? 'nothing' : (el.getAttribute('aria-label') ?? el.tagName);
+    });
+  const refuse = (r: Route) =>
+    answer(r, { code: 'invalid_request', message: 'This looks like a key.' }, 400);
+
+  await attempt('the same words twice: the one that failed stays', async () => {
+    const p = await enter(await fresh());
+    let n = 0;
+    await onSend(p, async (r) => {
+      if (++n === 2) return r.abort();
+      await new Promise((ok) => setTimeout(ok, 700)); // both are on their way
+      return r.fallback();
+    });
+    await write(p, 'Yes');
+    await write(p, 'Yes');
+    await p.waitForTimeout(3500);
+    return (
+      (await feed(p).getByText('Not sent').count()) === 1 &&
+      (await feed(p).getByText('Yes', { exact: true }).count()) === 2
+    );
+  });
+  await attempt(
+    'refused while they were in another channel: still there, with the reason',
+    async () => {
+      const c = await fresh();
+      const p = await enter(c);
+      await onSend(p, async (r) => {
+        await new Promise((ok) => setTimeout(ok, 1500));
+        return refuse(r);
+      });
+      await write(p, 'my secret');
+      await channelRow(p, /general/)
+        .last()
+        .click();
+      await p.waitForURL(`**${home}`);
+      await p.goBack();
+      await feed(p).getByText('Not sent. This looks like a key.').waitFor();
+      return feed(p).getByText('my secret').isVisible();
+    },
+  );
+  await attempt('not sent: also after the page was loaded again, with the same key', async () => {
+    const p = await enter(await fresh());
+    const keys: string[] = [];
+    let lost = true;
+    await onSend(p, (r, key) => (keys.push(key), lost ? r.abort() : r.fallback()));
+    await write(p, 'Keep me');
+    await feed(p).getByText('Not sent').waitFor();
+    await p.reload({ waitUntil: 'domcontentloaded' });
+    await feed(p).getByText('Not sent').waitFor();
+    lost = false;
+    await feed(p).getByRole('button', { name: 'Try again' }).click();
+    await feed(p).getByText('Not sent').waitFor({ state: 'detached' });
+    await p.waitForTimeout(2500);
+    return (
+      keys.length === 2 && keys[0] === keys[1] && (await feed(p).getByText('Keep me').count()) === 1
+    );
+  });
+  await attempt('without sign-in: what Ann wrote is not Bob’s', async () => {
+    const free = createApp({
+      ...{ dbPath: join(dir, 'free.sqlite'), dataMode: 'live', allowedOrigins: [base] },
+      auth: 'off',
+    });
+    await new Promise<void>((ok) => free.server.listen(0, '127.0.0.1', ok));
+    const to = `http://127.0.0.1:${(free.server.address() as AddressInfo).port}/v1`;
+    try {
+      const post = async <T>(path: string, body: unknown) =>
+        (
+          (await (
+            await fetch(to + path, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(body),
+            })
+          ).json()) as { data: T }
+        ).data;
+      await post('/projects', { slug: 'home', name: 'home' });
+      const ids: string[] = [];
+      for (const handle of ['ann', 'bob'])
+        ids.push(
+          (
+            await post<{ agent: { developerId: string } }>('/agents/register', {
+              agent: {
+                ...{ agentKey: handle, provider: 'other', displayName: handle, origin: 'live' },
+                capabilities: ['managed_runs'],
+              },
+              developer: { handle },
+              session: { project: 'home', status: 'idle' },
+            })
+          ).agent.developerId,
+        );
+      const [ann, bob] = ids;
+      const p = await open(maya, '/download');
+      p.setDefaultTimeout(8000);
+      await p.context().addInitScript(
+        ([apiUrl, id]) => {
+          localStorage.setItem('ycs.connection', JSON.stringify({ apiUrl, token: '' }));
+          if (!localStorage.getItem('ycs.me')) localStorage.setItem('ycs.me', id!);
+        },
+        [to, ann!],
+      );
+      await onSend(p, (r) => r.abort());
+      await p.goto(base + '/', { waitUntil: 'domcontentloaded' });
+      await channelRow(p, 'home').click();
+      await write(p, 'From Ann');
+      await feed(p).getByText('Not sent').waitFor();
+      // In the same page, as in Settings.
+      await p.getByRole('link', { name: 'Settings' }).click();
+      await p.locator('select').filter({ hasText: 'bob' }).first().selectOption(bob!);
+      await channelRow(p, 'home').click();
+      await box(p).waitFor();
+      await p.waitForTimeout(500);
+      return (await feed(p).getByText('From Ann').count()) === 0;
+    } finally {
+      free.server.closeAllConnections();
+      await free.close();
+    }
+  });
+  await attempt('older pages: what was deleted there goes, when somebody looks', async () => {
+    const c = await fresh();
+    const old = [];
+    for (let i = 1; i <= 90; i++) old.push(await say(i % 2 ? sam : maya, c.id, `Row ${i}\n\nmore`));
+    const p = await enter(c);
+    await feed(p).getByText('Row 90', { exact: true }).waitFor();
+    const to = (top: number) => feed(p).evaluate((e, y) => (e.scrollTop = y), top);
+    await to(0);
+    await feed(p).getByText('Row 3', { exact: true }).waitFor({ state: 'attached' });
+    await to(1e6);
+    await feed(p).evaluate((e) => (e.scrollTop -= 900));
+    await p.waitForTimeout(300);
+    await sam.call('DELETE', `/channels/${c.id}/posts/${old[2]!.id}?as=human:${sam.id}`);
+    await p.waitForTimeout(3000);
+    await to(0);
+    await feed(p).getByText('Row 1', { exact: true }).waitFor();
+    await feed(p).getByText('Row 3', { exact: true }).waitFor({ state: 'detached' });
+    return true;
+  });
+  await attempt('an error is not "not there", and passes by itself', async () => {
+    const c = await fresh();
+    const p = await open(maya, '/download');
+    p.setDefaultTimeout(8000);
+    let down = true;
+    await p.route(/\/v1\/channels\?/, (r) =>
+      down && r.request().method() === 'GET'
+        ? answer(r, { code: 'internal', message: 'It broke.' }, 500)
+        : r.fallback(),
+    );
+    await p.goto(`${base}/channels/${c.id}`, { waitUntil: 'domcontentloaded' });
+    await p.locator('main').getByRole('button', { name: 'Try again' }).waitFor();
+    if (await p.getByText('This channel is not there.').count()) return false;
+    down = false;
+    await box(p).waitFor();
+    return true;
+  });
+  await attempt('a sign-in that ended: the page stays, and nothing says "not there"', async () => {
+    const p = await enter(await fresh());
+    await box(p).fill('Half a');
+    await p.route(/\/v1\/(?!stream)/, (r) =>
+      r.request().method() === 'OPTIONS'
+        ? r.fallback()
+        : answer(r, { code: 'unauthorized', message: 'Sign in' }, 401),
+    );
+    await box(p).press('Enter');
+    await p.getByText('Your sign-in has ended.').waitFor();
+    await p.waitForTimeout(500);
+    return (
+      (await p.getByText('This channel is not there.').count()) === 0 &&
+      (await box(p).inputValue()) === 'Half a'
+    );
+  });
+  await attempt('allow, after the question was changed: plain words, and the new one', async () => {
+    const c = await fresh();
+    const mention = { chatId: own.id, agentId: mayas.as.id };
+    const asked = await say(sam, c.id, '@Claude first?', { mentions: [mention] });
+    const p = await enter(c);
+    let first = true;
+    await p.route(/\/questions\/[^/]+\/allow$/, async (r) => {
+      if (first && r.request().method() === 'POST') {
+        first = false;
+        await sam.call('PATCH', `/channels/${c.id}/posts/${asked.id}`, {
+          ...{ as: sam.ref, body: '@Claude second?', mentions: [mention] },
+        });
+      }
+      return r.fallback();
+    });
+    let odd = false;
+    const row = feed(p).getByRole('article').filter({ hasText: '@Claude' });
+    const allow = row.getByRole('button', { name: 'Allow Sam’s question', exact: true });
+    await allow.click();
+    for (let i = 0; i < 40 && !(await row.getByText('second?').count()); i++) {
+      odd ||= (await p.getByText(/not found|qst_/).count()) > 0;
+      await p.waitForTimeout(100);
+    }
+    odd ||= (await p.getByText(/not found|qst_/).count()) > 0;
+    const stays = await row.getByRole('alert').count();
+    await allow.click();
+    await row.getByText('Answering…').waitFor();
+    return !odd && !stays;
+  });
+  await attempt('two clicks on "Close thread" close only that', async () => {
+    const c = await fresh();
+    await say(sam, c.id, 'Open me');
+    const p = await open(maya, '/');
+    p.setDefaultTimeout(8000);
+    await p.goto(base + home, { waitUntil: 'domcontentloaded' });
+    await channelRow(p, c.name).click();
+    await feed(p)
+      .getByRole('article')
+      .filter({ hasText: 'Open me' })
+      .getByRole('button', { name: 'Reply to Sam' })
+      .focus();
+    await p.keyboard.press('Enter');
+    await thread(p).waitFor();
+    await p.getByRole('button', { name: 'Close thread' }).evaluate((b: HTMLElement) => {
+      b.click();
+      b.click();
+    });
+    await p.waitForTimeout(800);
+    return p.url() === `${base}/channels/${c.id}`;
+  });
+  await attempt('what was read is told, also when they leave at once', async () => {
+    const c = await fresh();
+    for (let i = 1; i <= 30; i++) await say(i % 2 ? sam : leo, c.id, `Row ${i}\n\nmore`);
+    const p = await enter(c);
+    await feed(p).getByText('New', { exact: true }).waitFor();
+    await p.waitForTimeout(300);
+    // The first screen was told at once. The last one waits for its turn.
+    await feed(p).evaluate((e) => (e.scrollTop = e.scrollHeight));
+    await p.waitForTimeout(200);
+    await channelRow(p, /general/)
+      .last()
+      .click();
+    await p.waitForURL(`**${home}`);
+    await p.waitForTimeout(700);
+    return !(await channelsOf(maya)).find((x) => x.id === c.id)!.unread;
+  });
+  await attempt(
+    'mention: who was corrected is not meant, and Ctrl+Z takes a name back',
+    async () => {
+      const p = await enter(await fresh());
+      const names = p.getByRole('listbox', { name: 'People and AIs' });
+      await box(p).pressSequentially('Hi @Sa');
+      await names.waitFor();
+      await box(p).press('Enter');
+      await box(p).press('Backspace');
+      await names.getByText('Sales tax').click();
+      const [sent] = await Promise.all([
+        p.waitForRequest((r) => r.method() === 'POST' && POSTS.test(r.url())),
+        box(p).press('Enter'),
+      ]);
+      const { mentions } = sent.postDataJSON() as { mentions: object[] };
+      await box(p).pressSequentially('Hi @Sa');
+      await names.waitFor();
+      await box(p).press('Enter');
+      const whole = await box(p).inputValue();
+      await box(p).press('Control+z');
+      const undone = await box(p).inputValue();
+      if (undone === whole || !undone.startsWith('Hi')) return false;
+      return mentions.length === 1 && 'chatId' in mentions[0]!;
+    },
+  );
+  await attempt('the focus stays near: search, a thread from it, rename, delete', async () => {
+    const c = await fresh();
+    await say(sam, c.id, 'Find the needle');
+    await say(maya, c.id, 'Delete this');
+    const p = await enter(c);
+    const menu = p.getByRole('button', { name: new RegExp(`^# ${c.name}`) });
+    const choose = async (name: string) => {
+      await menu.click();
+      await p.getByRole('menuitem', { name }).click();
+    };
+    const at: string[] = [];
+    await choose('Search');
+    await p.getByRole('searchbox', { name: 'Search in this channel' }).fill('needle');
+    const hit = p.getByRole('list', { name: 'Found' }).getByRole('button');
+    await hit.click();
+    await thread(p).getByText('Find the needle').waitFor();
+    await p.getByRole('button', { name: 'Close thread' }).click();
+    await thread(p).waitFor({ state: 'detached' });
+    await p.waitForTimeout(100);
+    if (!(await hit.evaluate((b) => b === document.activeElement))) return false;
+    await p.getByRole('button', { name: 'Close search' }).click();
+    await p.waitForTimeout(100);
+    at.push(await focusOn(p));
+    await choose('Rename');
+    await p.keyboard.press('Escape');
+    await p.waitForTimeout(100);
+    at.push(await focusOn(p));
+    await feed(p).getByRole('button', { name: 'Your message' }).focus();
+    await p.keyboard.press('Enter');
+    await p.getByRole('menuitem', { name: 'Delete' }).click();
+    await p.getByRole('dialog').getByText('Delete', { exact: true }).click();
+    await feed(p).getByText('Delete this').waitFor({ state: 'detached' });
+    at.push(await focusOn(p));
+    return at[0]!.startsWith('# case') && at[1] === at[0] && at[2] === 'Messages';
+  });
+  await attempt('too long: nothing is cut, and the reason is there', async () => {
+    const p = await enter(await fresh());
+    await box(p).evaluate((el) => {
+      el.focus();
+      document.execCommand('insertText', false, 'a'.repeat(8001));
+    });
+    await box(p).press('Enter');
+    await p.locator('form').getByRole('alert').waitFor();
+    return (await box(p).inputValue()).length === 8001;
+  });
+  await attempt('an older answer does not take away what was just sent', async () => {
+    const c = await fresh();
+    const p = await enter(c);
+    await p.waitForTimeout(2200);
+    let hold = true;
+    let asked = () => {};
+    const holding = new Promise<void>((ok) => (asked = ok));
+    await p.route(/\/channels\/[^/]+\/posts\?/, async (r) => {
+      if (!hold || r.request().method() !== 'GET') return r.fallback();
+      hold = false;
+      const old = await r.fetch();
+      asked();
+      await new Promise((ok) => setTimeout(ok, 1200));
+      return r.fulfill({ response: old });
+    });
+    await say(sam, c.id, 'From Sam');
+    await holding;
+    await write(p, 'Mine');
+    await feed(p).getByText('Mine', { exact: true }).waitFor();
+    return p.evaluate(
+      () =>
+        new Promise<boolean>((ok) => {
+          const until = Date.now() + 2500;
+          const look = () => {
+            const there = document.querySelector('[role=log]')!.textContent!.includes('Mine');
+            if (!there || Date.now() > until) ok(there);
+            else requestAnimationFrame(look);
+          };
+          look();
+        }),
+    );
+  });
+  await attempt('opened by a reply: what is typed at once stays', async () => {
+    const c = await fresh();
+    const top = await say(sam, c.id, 'Head');
+    const below = await say(sam, c.id, 'Below', { inReplyTo: top.id });
+    const p = await open(maya, '/download');
+    p.setDefaultTimeout(8000);
+    await p.route(/\/posts\/[^/]+\?/, async (r) => {
+      await new Promise((ok) => setTimeout(ok, 2000));
+      return r.fallback();
+    });
+    await p.goto(`${base}/channels/${c.id}?thread=${below.id}`, { waitUntil: 'domcontentloaded' });
+    const reply = p.getByRole('textbox', { name: 'Reply' });
+    await reply.fill('Too early');
+    await thread(p).getByText('Head').waitFor();
+    await p.waitForTimeout(300);
+    return (await reply.inputValue()) === 'Too early';
+  });
+  await attempt('a reply that was begun stays when the first post is deleted', async () => {
+    const c = await fresh();
+    const top = await say(sam, c.id, 'Head');
+    await say(sam, c.id, 'Below', { inReplyTo: top.id });
+    const p = await enter({ id: `${c.id}?thread=${top.id}` });
+    const reply = p.getByRole('textbox', { name: 'Reply' });
+    await thread(p).getByText('Below').waitFor();
+    await reply.fill('Half a reply');
+    await sam.call('DELETE', `/channels/${c.id}/posts/${top.id}?as=human:${sam.id}`);
+    await thread(p).getByText('Deleted').waitFor();
+    return (await reply.inputValue()) === 'Half a reply';
+  });
+  await attempt('a change that was begun is there again', async () => {
+    const c = await fresh();
+    await say(maya, c.id, 'First words');
+    const p = await enter(c);
+    await feed(p).getByRole('button', { name: 'Your message' }).focus();
+    await p.keyboard.press('Enter');
+    await p.getByRole('menuitem', { name: 'Edit' }).click();
+    const edit = p.getByRole('textbox', { name: 'Edit' });
+    await edit.fill('Other words');
+    await channelRow(p, /general/)
+      .last()
+      .click();
+    await p.waitForURL(`**${home}`);
+    await p.goBack();
+    await edit.waitFor();
+    if ((await edit.inputValue()) !== 'Other words') return false;
+    await edit.press('Enter');
+    await feed(p).getByText('Other words').waitFor();
+    await p.reload({ waitUntil: 'domcontentloaded' });
+    await feed(p).getByText('Other words').waitFor();
+    return (await edit.count()) === 0;
+  });
+  await attempt('a new post does not draw all the others again', async () => {
+    const c = await fresh();
+    for (let i = 1; i <= 50; i++) await say(i % 2 ? sam : leo, c.id, `Row ${i}`);
+    const p = await enter(c);
+    await feed(p).getByText('Row 50', { exact: true }).waitFor();
+    await p.waitForTimeout(2500);
+    // Each one that is drawn writes its time.
+    await p.evaluate(() => {
+      const was = Date.prototype.toLocaleTimeString;
+      Object.assign(globalThis, { drawn: 0 });
+      Date.prototype.toLocaleTimeString = function (...a: Parameters<typeof was>) {
+        (globalThis as unknown as { drawn: number }).drawn++;
+        return was.apply(this, a);
+      } as typeof was;
+    });
+    await say(sam, c.id, 'The new one');
+    await feed(p).getByText('The new one').waitFor();
+    await p.waitForTimeout(1000);
+    const drawn = await p.evaluate(() => (globalThis as unknown as { drawn: number }).drawn);
+    console.log(`     ${drawn} drawn`);
+    return drawn > 0 && drawn <= 10;
+  });
+  await attempt('a long sidebar: eight, what is new, and "Show all"', async () => {
+    const before = { ...view };
+    view.projects = [
+      {
+        ...{ id: shop.projectId, name: 'checkout' },
+        channels: Array.from({ length: 14 }, (_, i) =>
+          i ? ch('checkout', { auto: false, name: `topic ${i}`, unread: i === 12 }) : here,
+        ),
+      },
+    ];
+    view.team = Array.from({ length: 12 }, (_, i) => ({
+      ...{ id: i ? newId('developer') : maya.id, name: i ? `Person ${i}` : 'Maya', you: !i },
+      ais: [],
+    }));
+    try {
+      const p = await scenic('light', 1280);
+      p.setDefaultTimeout(8000);
+      const links = p.getByRole('region', { name: 'Channels' }).getByRole('link');
+      const people = p.getByRole('region', { name: 'Team' }).getByText(/^(Person|Maya)/);
+      await shot(p, 'long-sidebar-1280-light');
+      // The others on this server have chats, but are not in the made-up team.
+      const [few, some] = [await links.count(), await people.count()];
+      await p.getByRole('region', { name: 'Channels' }).getByText('Show all').click();
+      return few === 9 && some === 8 && (await links.count()) === 14;
+    } finally {
+      Object.assign(view, before);
+    }
+  });
+
+  // --- a day on which a lot happened
+  const day: ChannelPost[] = [];
+  const kinds = ['pull_request', 'handoff', 'review', 'pull_request', 'clash'];
+  const minute = (i: number) => [8 + Math.floor(i / 20), (i * 3) % 60] as const;
+  const news = (i: number): ChannelPost => {
+    const who = [sx, pc, lk, mc][i % 4]!;
+    const type = kinds[i % 5]!;
+    const says: Record<string, string> = {
+      pull_request: `“Task ${i}” is ready.`,
+      handoff: `I reached my limit. ${who.owner!.name}’s Gemini goes on with “Task ${i}”.`,
+      review: 'Leo’s Grok checked my work and approved it.',
+      clash: 'Leo’s Grok and I changed the same lines in cart.js.',
+    };
+    return post(who, ...minute(i), says[type]!, {
+      event: {
+        ...{ type, state: type === 'clash' ? 'settled' : 'open', about: [{ author: who }] },
+        ...(type === 'pull_request'
+          ? { pullRequest: { number: 100 + i, url: 'https://github.com/acme/shop/pull/1' } }
+          : {}),
+      },
+    });
+  };
+  const words = [
+    'Morning!',
+    'Who takes the emails?',
+    'I do.',
+    'Thanks',
+    'Lunch?',
+    'At one',
+    'Shipping today',
+    'Great',
+  ];
+  for (let i = 0; i < 60; i++) {
+    day.push(news(i));
+    if (i % 8 === 5 || i === 10)
+      day.push(post(face([sam, priya, leo][i % 3]!), ...minute(i), words.shift()!));
+    if (i === 30)
+      day.push(
+        post(pc, ...minute(i), question.text, {
+          forYou: true,
+          event: {
+            ...{ type: 'question', state: 'waiting', about: [{ author: pc }, { author: mg }] },
+            ...{ question, waits: {} },
+          },
+        }),
+      );
+  }
+  const asksMe = day.find((x) => x.forYou)!;
+  await attempt('a busy day: few rows, and what is for the reader is there', async () => {
+    const was = { ...here };
+    posts = day;
+    Object.assign(here, { forYou: 1, next: asksMe.id });
+    try {
+      for (const theme of ['light', 'dark'] as const)
+        for (const width of [1280, 360]) {
+          const p = await scenic(theme, width);
+          await shot(p, `busy-${width}-${theme}`);
+          if ((await wide(p)) > 0) throw new Error('it is too wide');
+          await p.context().close();
+        }
+      const p = await scenic('light', 1280);
+      const rows = feed(p).locator('[data-seq]');
+      const few = await rows.count();
+      console.log(`     ${day.length} posts, ${few} rows`);
+      const loud = await feed(p).getByText(question.text).count();
+      const folds = feed(p)
+        .locator('button[aria-expanded]')
+        .filter({ hasText: /\d (updates|pull requests|handoffs|reviews|clashes)$/ });
+      const n = await folds.count();
+      // It opens where it stands.
+      const same = folds.last();
+      const y = (await same.boundingBox())!.y;
+      await same.click();
+      await p.waitForTimeout(300);
+      const moved = Math.abs((await same.boundingBox())!.y - y);
+      const opened = await rows.count();
+      // Another one joins, and it stays open.
+      day.push(news(61));
+      app.bus.emit('channel.updated', shop.projectId, shop.id);
+      await feed(p)
+        .getByText('“Task 61” is ready.')
+        .waitFor({ state: 'attached' })
+        .catch(() => {});
+      const still = await same.getAttribute('aria-expanded');
+      await shot(p, 'busy-open-1280-light');
+      // What waits is one click away.
+      await p.getByRole('button', { name: '1 for you' }).click();
+      await p.waitForURL(`**${home}?thread=${asksMe.id}`);
+      console.log(`     ${n} folded, moved ${moved} px`);
+      return few <= 25 && loud === 1 && n >= 4 && moved < 3 && opened > few + 3 && still === 'true';
+    } finally {
+      posts = scene;
+      delete here.next;
+      Object.assign(here, was);
+    }
+  });
+  await attempt('a quiet group: a link to one of them opens it', async () => {
+    posts = day;
+    try {
+      const p = await scenic('light', 1280, `${home}?thread=${day[2]!.id}`);
+      await feed(p).getByText(day[2]!.body).first().waitFor({ state: 'attached' });
+      return true;
+    } finally {
+      posts = scene;
+    }
+  });
+  await attempt('for you: the button goes on to the next one, and then away', async () => {
+    const c = await fresh();
+    const p = await enter(c);
+    // They look elsewhere while it is written.
+    await p.goto(`${base}/download`, { waitUntil: 'domcontentloaded' });
+    const mention = { mentions: [{ chatId: own.id, agentId: mayas.as.id }] };
+    const one = await say(leo, c.id, '@Claude one?', mention);
+    const two = await say(priya, c.id, '@Claude two?', mention);
+    await p.goto(`${base}/channels/${c.id}`, { waitUntil: 'domcontentloaded' });
+    await p.getByRole('button', { name: '2 for you' }).click();
+    await p.waitForURL(`**?thread=${one.id}`);
+    await thread(p).getByRole('button', { name: 'Dismiss Leo’s question' }).click();
+    await p.getByRole('button', { name: '1 for you' }).click();
+    await p.waitForURL(`**?thread=${two.id}`);
+    await thread(p).getByRole('button', { name: 'Dismiss Priya’s question' }).click();
+    await p.getByRole('button', { name: /for you$/ }).waitFor({ state: 'detached' });
+    // The question stands here, and not in the sidebar as well.
+    return (await p.getByRole('region', { name: 'Questions' }).count()) === 0;
+  });
 
   // --- 200 % zoom is half the width
   const z = await scenic('light', 640);

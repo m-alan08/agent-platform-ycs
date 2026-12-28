@@ -1,11 +1,11 @@
 'use client';
 
-import type { ChatListItem } from '@ycs/protocol';
+import type { Channel, ChatListItem } from '@ycs/protocol';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useRef, useState } from 'react';
 import { api } from '@/lib/api';
-import { aiState, groupsOf, isConnected, others } from '@/lib/channels';
+import { type ChannelGroup, aiState, fewOf, groupsOf, isConnected, others } from '@/lib/channels';
 import { cx } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { Button, Dot, Input, Select, usePending } from '../ui';
@@ -14,6 +14,23 @@ import { AiFace, PersonFace } from './faces';
 import { Icon, PLUS } from './menu';
 
 const heading = 'px-2 pb-1 text-xs text-muted';
+
+/** The first ones of a long list, so that what stands below stays near. */
+function useFew<T>(all: T[], must: (x: T) => boolean) {
+  const [whole, setWhole] = useState(false);
+  const few = fewOf(all, must);
+  const button = few.length < all.length && (
+    <button
+      type="button"
+      aria-expanded={whole}
+      onClick={() => setWhole(!whole)}
+      className="flex h-8 w-full items-center rounded-lg px-2 text-ui text-muted hover:bg-raised/70 hover:text-fg"
+    >
+      {whole ? 'Show fewer' : 'Show all'}
+    </button>
+  );
+  return [whole ? all : few, button] as const;
+}
 
 export function ChannelList() {
   const { view } = useChannels();
@@ -45,46 +62,69 @@ export function ChannelList() {
           }}
         />
       )}
-      {groupsOf(view).map((g) => (
-        <div key={g.id}>
-          {g.title && <h3 className="truncate px-2 pt-2 pb-0.5 text-2xs text-muted">{g.title}</h3>}
-          <ul>
-            {g.rows.map(({ channel: c, name }) => {
-              const active = path === `/channels/${c.id}`;
-              const unread = c.unread && !c.muted;
-              return (
-                <li key={c.id}>
-                  <Link
-                    href={`/channels/${c.id}`}
-                    aria-current={active ? 'page' : undefined}
-                    className={cx(
-                      'flex h-8 items-center gap-2 rounded-lg px-2 text-ui',
-                      active ? 'bg-raised' : 'hover:bg-raised/70 hover:text-fg',
-                      unread ? 'font-semibold text-fg' : active ? 'font-medium' : 'text-muted',
-                      c.muted && !active && 'text-faint',
-                    )}
-                  >
-                    <span aria-hidden className="w-4 shrink-0 text-center font-normal text-muted">
-                      #
-                    </span>
-                    <span className="min-w-0 flex-1 truncate">{name}</span>
-                    {c.muted && <span className="sr-only">, muted</span>}
-                    {c.forYou > 0 ? (
-                      <span className="shrink-0 rounded-full bg-fg px-1.5 text-2xs font-semibold text-bg tabular-nums">
-                        {c.forYou > 99 ? '99+' : c.forYou}
-                        <span className="sr-only"> for you</span>
-                      </span>
-                    ) : (
-                      unread && <Dot tone="info" label="New" />
-                    )}
-                  </Link>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      ))}
+      <Groups groups={groupsOf(view)} path={path} />
     </section>
+  );
+}
+
+const pathOf = (c: Channel) => `/channels/${c.id}`;
+const isNews = (c: Channel) => c.forYou > 0 || (c.unread && !c.muted);
+
+function Groups({ groups, path }: { groups: ChannelGroup[]; path: string }) {
+  const [shown, button] = useFew(groups, (g) =>
+    g.rows.some(({ channel: c }) => isNews(c) || path === pathOf(c)),
+  );
+  return (
+    <>
+      {shown.map((g) => (
+        <Rows key={g.id} group={g} path={path} />
+      ))}
+      {button}
+    </>
+  );
+}
+
+function Rows({ group: g, path }: { group: ChannelGroup; path: string }) {
+  const [shown, button] = useFew(g.rows, ({ channel: c }) => isNews(c) || path === pathOf(c));
+  return (
+    <div>
+      {g.title && <h3 className="truncate px-2 pt-2 pb-0.5 text-2xs text-muted">{g.title}</h3>}
+      <ul>
+        {shown.map(({ channel: c, name }) => {
+          const active = path === pathOf(c);
+          const unread = c.unread && !c.muted;
+          return (
+            <li key={c.id}>
+              <Link
+                href={pathOf(c)}
+                aria-current={active ? 'page' : undefined}
+                className={cx(
+                  'flex h-8 items-center gap-2 rounded-lg px-2 text-ui',
+                  active ? 'bg-raised' : 'hover:bg-raised/70 hover:text-fg',
+                  unread ? 'font-semibold text-fg' : active ? 'font-medium' : 'text-muted',
+                  c.muted && !active && 'text-faint',
+                )}
+              >
+                <span aria-hidden className="w-4 shrink-0 text-center font-normal text-muted">
+                  #
+                </span>
+                <span className="min-w-0 flex-1 truncate">{name}</span>
+                {c.muted && <span className="sr-only">, muted</span>}
+                {c.forYou > 0 ? (
+                  <span className="shrink-0 rounded-full bg-fg px-1.5 text-2xs font-semibold text-bg tabular-nums">
+                    {c.forYou > 99 ? '99+' : c.forYou}
+                    <span className="sr-only"> for you</span>
+                  </span>
+                ) : (
+                  unread && <Dot tone="info" label="New" />
+                )}
+              </Link>
+            </li>
+          );
+        })}
+      </ul>
+      {button}
+    </div>
   );
 }
 
@@ -183,6 +223,7 @@ export function TeamList({
     me?.id,
   ).map((p) => ({ ...p, you: false, ais: [] }));
   const all = [...team, ...gone];
+  const [shown, button] = useFew(all, () => false);
   // Alone there is no team to show.
   if (!all.some((p) => !p.you)) return null;
   const row = 'flex min-h-8 items-center gap-2.5 rounded-lg px-2 text-ui text-muted';
@@ -190,7 +231,7 @@ export function TeamList({
     <section aria-label="Team" className="pt-5">
       <h2 className={heading}>Team</h2>
       <ul>
-        {all.map((p) => {
+        {shown.map((p) => {
           const line = (
             <>
               <PersonFace id={p.id} name={p.name} />
@@ -224,6 +265,7 @@ export function TeamList({
           );
         })}
       </ul>
+      {button}
     </section>
   );
 }

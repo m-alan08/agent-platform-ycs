@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { api } from '@/lib/api';
 import { type LabelTone, authorName, labelOf, waitingChat } from '@/lib/channels';
 import { safeUrl } from '@/lib/chat-text';
-import { when } from '@/lib/chats';
+import { answersOnce, when } from '@/lib/chats';
 import { cx } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { OverlapChoices } from '../overlap-ask';
@@ -23,7 +23,7 @@ const TONES: Record<LabelTone, string> = {
 };
 
 /** What kind of news it is, beside the name. */
-export function Label({ event }: { event: PostEvent | undefined }) {
+export function Label({ event }: { event: PostEvent }) {
   const { me } = useIdentity();
   const label = labelOf(event, me?.id);
   if (!label) return null;
@@ -56,8 +56,7 @@ function PullRequest({ event: e }: { event: PostEvent }) {
             <span className="text-bad">−{pr.deletions}</span>
           </span>
         )}
-        {/* Its icon is green. There is no room for more on a phone. */}
-        <span className={cx('text-muted', e.state === 'open' && 'max-sm:sr-only')}>{e.state}</span>
+        <span className={cx('text-muted', e.state === 'open' && 'sr-only')}>{e.state}</span>
       </span>
       {url && (
         <ButtonLink
@@ -75,10 +74,6 @@ function PullRequest({ event: e }: { event: PostEvent }) {
   );
 }
 
-/** The card under it says the same. */
-export const saysMore = (p: ChannelPost) =>
-  !p.event?.pullRequest || p.body.trim() !== `Pull request ${p.event.pullRequest.number}`;
-
 /** Which chats it is about. Who has the project can open them. */
 function Chats({ event: e }: { event: PostEvent }) {
   const chats = [
@@ -91,7 +86,7 @@ function Chats({ event: e }: { event: PostEvent }) {
         <Link
           key={chat!.id}
           href={`/chats/${chat!.id}`}
-          className="inline-flex min-w-0 items-center gap-1.5 text-muted hover:text-fg hover:underline"
+          className="group/chat inline-flex min-w-0 items-center gap-1.5 text-muted"
         >
           {/* Of two, it says whose. */}
           {chats.length > 1 && author.kind === 'ai' && (
@@ -100,7 +95,8 @@ function Chats({ event: e }: { event: PostEvent }) {
               <span className="sr-only">{authorName(author)}: </span>
             </>
           )}
-          <span className="truncate">
+          <span className="shrink-0">Open chat</span>
+          <span className="truncate text-fg group-hover/chat:underline">
             {chat!.title}
             {chat!.computer && `, ${chat!.computer}`}
           </span>
@@ -111,28 +107,39 @@ function Chats({ event: e }: { event: PostEvent }) {
 }
 
 /** What stands under the words of something that happened. */
-export function EventBody({ post, onDecided }: { post: ChannelPost; onDecided: () => void }) {
+export function EventBody({
+  post,
+  inThread,
+  onDecided,
+}: {
+  post: ChannelPost;
+  /** With the way to the chats. In the channel the words are enough. */
+  inThread: boolean;
+  onDecided: () => void;
+}) {
   const { me } = useIdentity();
   const e = post.event;
   if (!e) return null;
   const q = e.question;
   const asked = !!q && !!e.waits && q.toOwner?.id === me?.id;
   const chat = waitingChat(e, me?.id);
+  const other = e.about.map((a) => a.author).find((a) => a.owner && a.owner.id !== me?.id);
   const allows = asked && (q.can ?? ['allow']).includes('allow');
   return (
     <>
       {e.pullRequest && <PullRequest event={e} />}
-      <Chats event={e} />
+      {inThread && <Chats event={e} />}
       {asked && (
         <div className="mt-2 space-y-2">
           <Decide question={q} onDecided={onDecided} size="md" />
-          {allows && <p className="text-ui text-muted">Your AI answers once, on your plan.</p>}
+          {allows && <p className="text-ui text-muted">{answersOnce(q)}</p>}
         </div>
       )}
       {chat && (
         <div className="mt-2 space-y-2 text-ui">
           <OverlapChoices
             size="md"
+            other={other && authorName(other)}
             onChoose={async (choice) => {
               await api.answerOverlap(chat.id, { as: { kind: 'human', id: me!.id }, choice });
               onDecided();

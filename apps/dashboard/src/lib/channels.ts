@@ -64,6 +64,11 @@ export const withChannel = (view: ChannelsView, c: Channel): ChannelsView => ({
   ),
 });
 
+export const FEW = 8;
+/** The first ones of a long list, and those that must not be missed. */
+export const fewOf = <T>(all: T[], must: (x: T) => boolean): T[] =>
+  all.length > FEW ? all.filter((x, i) => i < FEW || must(x)) : all;
+
 type Ai = ChannelPerson['ais'][number];
 /** It would answer if somebody asked now, but for its limit. */
 export const isConnected = (a: Ai) => a.connection === 'online' && !a.out;
@@ -151,14 +156,73 @@ export interface Line {
 }
 
 /** `read`: up to there it was read before. The first later one of somebody else begins what is new. */
+/** Somebody wrote it, or it is for the reader. What the AIs do is there to be read, not to call. */
+export const isNews = (p: ChannelPost) => !p.mine && (p.author.kind === 'person' || !!p.forYou);
+
 export function linesOf(posts: ChannelPost[], read: number | undefined, now = new Date()): Line[] {
-  const first = read === undefined ? undefined : posts.find((p) => p.seq > read && !p.mine);
+  const first = read === undefined ? undefined : posts.find((p) => p.seq > read && isNews(p));
   return posts.map((post, i) => {
     const before = posts[i - 1];
     const day = !before || !sameDay(before.at, post.at) ? dayOf(post.at, now) : undefined;
     const fresh = post === first;
     return { post, day, fresh, goesOn: !fresh && goesOn(before, post) };
   });
+}
+
+/** Several updates in a row, as one line. */
+export interface Fold {
+  /** Of its first one. */
+  id: string;
+  lines: Line[];
+  text: string;
+  /** The AIs, a few of them. */
+  faces: PostAuthor[];
+}
+const MANY = 4;
+const FACES = 3;
+/** Something happened, and nobody has to do or say anything. */
+const isUpdate = ({ event: e, ...p }: ChannelPost, me: string | undefined) =>
+  !!e &&
+  p.author.kind !== 'person' &&
+  !e.waits &&
+  !p.forYou &&
+  !p.replies &&
+  !(e.type === 'clash' && e.state === 'open' && e.about.some((a) => a.author.owner?.id === me));
+
+const KINDS: Record<string, string> = {
+  ...{ pull_request: 'pull requests', handoff: 'handoffs', review: 'reviews' },
+  ...{ clash: 'clashes', question: 'questions' },
+};
+/** One short line, also on a phone: the kind only when all are of it. */
+function countOf(posts: ChannelPost[]): string {
+  const [type, ...others] = new Set(posts.map((p) => p.event!.type));
+  return `${posts.length} ${(!others.length && KINDS[type!]) || 'updates'}`;
+}
+
+/** The feed with its updates put together where there are many. A day, and what is new, begin anew. */
+export function foldedOf(lines: Line[], me: string | undefined): Array<Line | Fold> {
+  const all: Array<Line | Fold> = [];
+  let run: Line[] = [];
+  const end = () => {
+    if (run.length < MANY) all.push(...run);
+    else {
+      const posts = run.map((l) => l.post);
+      const faces = [...new Map(posts.map((p) => [p.author.id, p.author])).values()];
+      all.push({
+        ...{ id: posts[0]!.id, lines: run, text: countOf(posts) },
+        faces: faces.slice(0, FACES),
+      });
+    }
+    run = [];
+  };
+  for (const l of lines) {
+    const update = isUpdate(l.post, me);
+    if (!update || l.day || l.fresh) end();
+    if (update) run.push(l);
+    else all.push(l);
+  }
+  end();
+  return all;
 }
 
 export type LabelTone = 'warn' | 'info' | 'neutral' | 'ok' | 'accent';
@@ -189,32 +253,29 @@ export function labelOf(
   }
 }
 
-const REVIEWED: Record<string, string> = {
-  approved: 'Approved',
-  changes: 'Changes wanted',
-  commented: 'Commented',
-  cancelled: 'Cancelled',
-};
 const ASKED: Partial<Record<AgentQuestion['state'], string>> = {
-  allowed: 'Answering',
+  allowed: 'Answering…',
   dismissed: 'Dismissed',
-  expired: 'Not answered',
+  expired: 'No answer',
 };
 
-/** How it ended, and who decided. */
-export function outcomeOf(e: PostEvent | undefined): string | null {
+/** How it ended, and who decided, where the words of the post do not say it. */
+export function outcomeOf(e: PostEvent | undefined, me?: string): string | null {
   const by = e?.settled?.by;
   switch (e?.type) {
     case 'clash':
       if (by) return `Settled by ${by}`;
-      return e.state === 'over' ? 'Over' : e.state === 'settled' ? 'Went on by itself' : null;
-    case 'review':
-      return REVIEWED[e.state] ?? null;
+      return e.state === 'over'
+        ? 'No longer clashes'
+        : e.state === 'settled'
+          ? 'Went on by itself'
+          : null;
     case 'question': {
       const q = e.question;
-      if (!q) return e.state === 'gone' ? 'Not there any more' : null;
+      if (!q) return e.state === 'gone' ? 'This chat was deleted' : null;
       if (q.taken) return 'Taken into their own chat';
-      if (q.state === 'not_sent') return `Not sent. ${q.reason ?? ''}`.trim();
+      // The reason speaks to who asked.
+      if (q.state === 'not_sent') return (q.fromOwner.id === me && q.reason) || 'Not sent';
       if (q.state === 'dismissed' && by) return `Dismissed by ${by}`;
       if (q.state === 'answered') return by ? `Allowed by ${by}` : null;
       return ASKED[q.state] ?? (e.waits ? null : `Waiting for ${q.toOwner?.name ?? 'a teammate'}`);
@@ -253,11 +314,22 @@ export interface Kept {
   more: boolean;
 }
 
+/** Posts that are as they were stay the same objects, so that they are not drawn again. */
+function reused(kept: Kept, page: Kept): Kept {
+  const was = new Map(kept.posts.map((p) => [p.id, p]));
+  const posts = page.posts.map((p) => {
+    const old = was.get(p.id);
+    return old && JSON.stringify(old) === JSON.stringify(p) ? old : p;
+  });
+  return { ...page, posts };
+}
+
 /**
  * What is on the screen with the newest page. `end`: the reader is there, so older pages go; they
  * come again, as they are then, when somebody scrolls up. Null: too much came since for the two to meet.
  */
-export function withNewest(kept: Kept | undefined, page: Kept, end: boolean): Kept | null {
+export function withNewest(kept: Kept | undefined, now: Kept, end: boolean): Kept | null {
+  const page = kept ? reused(kept, now) : now;
   const from = page.posts[0]?.seq;
   if (!kept?.posts.length || end || from === undefined || !page.more) return page;
   const older = kept.posts.filter((p) => p.seq < from);
@@ -266,7 +338,8 @@ export function withNewest(kept: Kept | undefined, page: Kept, end: boolean): Ke
 }
 
 /** A page that ends before `before`, in the place of what stood there. */
-export function withPage(kept: Kept, page: Kept, before: number): Kept {
+export function withPage(kept: Kept, now: Kept, before: number): Kept {
+  const page = reused(kept, now);
   const after = kept.posts.filter((p) => p.seq >= before);
   const from = page.posts[0]?.seq ?? 0;
   const older = page.more ? kept.posts.filter((p) => p.seq < from) : [];
@@ -389,18 +462,29 @@ export function rewritten(d: Draft, text: string, cursor?: number): Draft {
   };
 }
 
+/** This name stands in that part of the text. */
+export const isUnder = (p: Picked, from: number, to: number) =>
+  p.from < to && p.from + p.text.length > from;
+
 /** The name in the place of what was typed, and where the cursor stands then. */
 export function withSomeone(d: Draft, cursor: number, s: Pick<Someone, 'name' | 'mention'>) {
   const at = typedAt(d.text, cursor);
-  if (!at) return { draft: d, at: cursor };
+  if (!at) return { draft: d, at: cursor, end: cursor };
   const rest = d.text.slice(cursor);
   const name = `@${s.name}`;
   const space = /^\s/.test(rest) ? '' : ' ';
-  const next = rewritten(d, `${d.text.slice(0, at.from)}${name}${space}${rest}`);
+  // Whoever stood there before is not meant any more.
+  const others = d.picked.filter((p) => !isUnder(p, at.from, cursor));
+  const next = rewritten(
+    { ...d, picked: others },
+    `${d.text.slice(0, at.from)}${name}${space}${rest}`,
+  );
   const picked = [...next.picked, { from: at.from, text: name, mention: s.mention }];
   return {
     draft: { ...next, picked: picked.sort((a, b) => a.from - b.from) },
     at: at.from + name.length + 1,
+    /** Of what was written. */
+    end: at.from + name.length + space.length,
   };
 }
 
@@ -456,17 +540,43 @@ export const together = (back: Draft, now: Draft): Draft =>
 export interface Sent {
   /** The same one each time it is tried. */
   key: string;
+  /** The channel, or the thread, it was written in. */
+  place: string;
   draft: Draft;
   at: string;
   tellAis?: boolean;
   /** The newest number that was there before it. */
   after: number;
   failed: boolean;
+  /** Why the server did not take it. */
+  reason?: string;
 }
 
-/** The server has it, whatever became of its reply. */
-export const isThere = (s: Sent, posts: ChannelPost[]) =>
-  posts.some((p) => p.mine && p.seq > s.after && p.body.trim() === s.draft.text.trim());
+/**
+ * What is still on its way when these posts are there. The server says which one a post was sent as.
+ * An older one does not: then one post stands for one of the same words, and no more.
+ */
+export function stillOut(all: Sent[], posts: ChannelPost[]): Sent[] {
+  const used = new Map<string, number>();
+  const byText = (s: Sent) => (p: ChannelPost) =>
+    p.mine &&
+    !p.clientMessageId &&
+    p.seq > s.after &&
+    !used.has(p.id) &&
+    p.body.trim() === s.draft.text.trim();
+  const out = all.filter((s) => {
+    const there = posts.find((p) => p.clientMessageId === s.key) ?? posts.find(byText(s));
+    if (there) used.set(there.id, there.seq);
+    return !there;
+  });
+  if (out.length === all.length) return all;
+  // Those posts are not the next one's either, once this one is forgotten.
+  const last = Math.max(...used.values());
+  const words = new Set(all.filter((s) => !out.includes(s)).map((s) => s.draft.text.trim()));
+  return out.map((s) =>
+    words.has(s.draft.text.trim()) ? { ...s, after: Math.max(s.after, last) } : s,
+  );
+}
 
 /** It said no, and why. Anything else may work the next time. */
 export const isRefused = (e: { status?: number | undefined }) =>

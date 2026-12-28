@@ -1,12 +1,13 @@
 'use client';
 
-import { MAX_POST } from '@ycs/protocol';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   type Draft,
   MOST_MENTIONS,
   NOTHING,
   type Someone,
+  type Picked,
+  isUnder,
   offered,
   rewritten,
   someonesOf,
@@ -21,6 +22,7 @@ import { Button } from '../ui';
 import { useChannels } from './data';
 import { SmallFace } from './faces';
 
+const keyOf = (me: string | undefined, place: string) => `ycs.post:${me}:${place}`;
 const stored = (key: string): Draft => {
   try {
     const d = JSON.parse(sessionStorage.getItem(key) ?? 'null') as Draft | null;
@@ -30,27 +32,30 @@ const stored = (key: string): Draft => {
   }
   return NOTHING;
 };
+/** What this person has begun to write there. */
+export const draftIn = (me: string | undefined, place: string): Draft => stored(keyOf(me, place));
+export const forgetDraft = (me: string | undefined, place: string) =>
+  sessionStorage.removeItem(keyOf(me, place));
 
 /**
  * A box for a post. "@" offers people and the chats of their AIs; who is chosen is kept by id.
- * With `place` it is the box of a channel or a thread, and what is written there is kept until the
- * window is closed. With `first` a post is changed.
+ * What is written is kept by `place` until the window is closed. With `first` a post is changed.
  */
 export function Writer({
   label,
   projectId,
   place,
-  first = NOTHING,
-  focused = !place,
+  first,
+  focused,
   onSend,
   onCancel,
 }: {
   label: string;
   projectId: string;
-  place?: string;
+  place: string;
   first?: Draft;
   /** It takes the focus when it comes. */
-  focused?: boolean;
+  focused: boolean;
   /** Rejects when the server refused it: then the words come back, with the reason. */
   onSend: (d: Draft) => Promise<void>;
   onCancel?: () => void;
@@ -59,8 +64,8 @@ export function Writer({
   const { me, reloadSession } = useIdentity();
   const { view } = useChannels();
   const { chats } = useAttention();
-  const key = place && me ? `ycs.post:${me.id}:${place}` : undefined;
-  const [draft, setDraft] = useState(first);
+  const key = me && keyOf(me.id, place);
+  const [draft, setDraft] = useState(first ?? NOTHING);
   const now = useRef(draft);
   const box = useRef<HTMLTextAreaElement>(null);
   const write = useCallback(
@@ -77,11 +82,21 @@ export function Writer({
     },
     [key],
   );
+  const was = useRef(key);
   useEffect(() => {
-    if (!key || now.current.text) return;
+    if (!key) return;
+    const before = was.current;
+    was.current = key;
+    if (before && before !== key) {
+      // The place has another name now, and what is in the box belongs to it.
+      sessionStorage.removeItem(before);
+      const there = stored(key);
+      if (now.current.text) return write(there.text ? together(there, now.current) : now.current);
+    }
+    if (now.current.text) return;
     now.current = stored(key);
     setDraft(now.current);
-  }, [key]);
+  }, [key, write]);
   useEffect(() => {
     if (!focused) return;
     const el = box.current!;
@@ -96,13 +111,13 @@ export function Writer({
     if (!ready) return;
     const sent = now.current;
     setError(null);
-    if (place) write(NOTHING);
-    else setBusy(true);
+    if (first) setBusy(true);
+    else write(NOTHING);
     try {
       await onSend(sent);
     } catch (e) {
       setBusy(false);
-      if (place) write(together(sent, now.current));
+      if (!first) write(together(sent, now.current));
       setError((e as Error).message);
       if ((e as { status?: number }).status === 401) reloadSession();
     }
@@ -118,13 +133,19 @@ export function Writer({
     [asks, view, chats.data, projectId, me?.id],
   );
   // One AI at a time.
-  const some = draft.picked.some((p) => 'chatId' in p.mention)
+  const under = (p: Picked) => !!typed && isUnder(p, typed.from, cursor);
+  const some = draft.picked.some((p) => 'chatId' in p.mention && !under(p))
     ? all.filter((s) => 'personId' in s.mention)
     : all;
   const found = typed && draft.picked.length < MOST_MENTIONS ? offered(some, typed.typed) : [];
   const chosen = found[Math.min(at, found.length - 1)];
   const pick = (s: Someone) => {
     const next = withSomeone(now.current, cursor, s);
+    const el = box.current!;
+    // Written as if typed, so that it can be undone.
+    el.focus();
+    el.setSelectionRange(typed!.from, cursor);
+    document.execCommand('insertText', false, next.draft.text.slice(typed!.from, next.end));
     write(next.draft);
     setCursor(next.at);
     setClosed(true);
@@ -147,15 +168,14 @@ export function Writer({
         data-composer
         className={cx(
           'flex items-end gap-2 border border-line-strong bg-panel focus-within:border-faint focus-within:ring-2 focus-within:ring-accent/30',
-          place ? 'rounded-[1.5rem] py-1.5 pr-1.5 pl-4.5' : 'mt-1 rounded-xl px-3 py-1.5',
+          !first ? 'rounded-[1.5rem] py-1.5 pr-1.5 pl-4.5' : 'mt-1 rounded-xl px-3 py-1.5',
         )}
       >
         <textarea
           ref={box}
           rows={1}
           aria-label={label}
-          placeholder={place && label}
-          maxLength={MAX_POST}
+          placeholder={first ? undefined : label}
           value={draft.text}
           onChange={(e) => {
             write(rewritten(now.current, e.target.value, e.target.selectionStart));
@@ -203,7 +223,7 @@ export function Writer({
           }}
           className="field-sizing-content block max-h-[35dvh] min-h-8 min-w-0 flex-1 resize-none bg-transparent py-1 text-body leading-6 placeholder:text-muted focus:outline-none max-sm:text-base"
         />
-        {place && (
+        {!first && (
           <button
             type="submit"
             aria-label="Send"
@@ -226,7 +246,7 @@ export function Writer({
           {error}
         </p>
       )}
-      {!place && (
+      {first && (
         <div className="mt-2 flex gap-2">
           <Button
             type="submit"

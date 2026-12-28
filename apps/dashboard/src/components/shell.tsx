@@ -426,7 +426,8 @@ function SidebarContent() {
             <Skeleton shape="lines" rows={5} className="pt-9" />
           ) : (
             <>
-              <Questions />
+              {/* On a channel's page they stand in the channel. */}
+              {!(channels && path.startsWith('/channels/')) && <Questions />}
               {channels && (
                 <>
                   <ChannelList />

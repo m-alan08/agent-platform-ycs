@@ -1,7 +1,7 @@
 import type { PostAuthor } from '@ycs/protocol';
 import { cx } from '@/lib/format';
 import { hueOf, initial } from '@/lib/channels';
-import { useChannels } from './data';
+import { useTeam } from './data';
 
 /** The letter and the colour of an AI. */
 function markOf({ provider, app, kind }: Pick<PostAuthor, 'provider' | 'app' | 'kind'>) {
@@ -34,7 +34,7 @@ export function PersonFace({
   size?: Size;
   className?: string;
 }) {
-  const team = useChannels().view?.team.map((p) => p.id) ?? [];
+  const team = useTeam().map((p) => p.id);
   return (
     <span
       aria-hidden

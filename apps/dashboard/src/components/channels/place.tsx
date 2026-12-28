@@ -3,16 +3,26 @@
 import type { Channel, ChannelPost } from '@ycs/protocol';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
-import { type Draft, type Sent, isRefused, isThere, linesOf, mentionsOf } from '@/lib/channels';
+import {
+  type Draft,
+  type Sent,
+  type Line,
+  foldedOf,
+  isNews,
+  isRefused,
+  linesOf,
+  mentionsOf,
+  stillOut,
+} from '@/lib/channels';
 import { cx } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { pace } from '@/lib/updates';
 import { Skeleton } from '../skeleton';
 import { Button, Switch } from '../ui';
-import { setSent, useChannels, useSent } from './data';
+import { setSent, useChannels, useSent, useStable } from './data';
 import { Log, type Look, type usePosts } from './log';
-import { OnTheWay, Post, type Size } from './post';
-import { Writer } from './write';
+import { OnTheWay, Post, type Size, Updates } from './post';
+import { Writer, draftIn } from './write';
 
 /** Tells the server what was before this person's eyes, now and then. */
 export function useReading(channelId: string) {
@@ -25,7 +35,7 @@ export function useReading(channelId: string) {
   const wantRef = useRef<() => void>(() => {});
   useEffect(() => {
     if (!as) return;
-    const { want, turn } = pace(async () => {
+    const tell = async () => {
       const { read, seen } = due.current;
       const ids = [...seen].filter((id) => !told.current.seen.has(id)).slice(0, 200);
       if (read <= told.current.read && !ids.length) return;
@@ -40,10 +50,16 @@ export function useReading(channelId: string) {
       told.current.read = Math.max(told.current.read, read);
       ids.forEach((id) => told.current.seen.add(id));
       put(c);
-    }, 2_000);
+    };
+    const { want, turn } = pace(tell, 2_000);
     wantRef.current = want;
+    // Who leaves has read it as well.
+    const leave = () => document.hidden && void tell();
+    document.addEventListener('visibilitychange', leave);
     return () => {
+      document.removeEventListener('visibilitychange', leave);
       turn(false);
+      void tell();
       wantRef.current = () => {};
     };
   }, [as, channelId, put]);
@@ -98,20 +114,35 @@ export function Place({
   loading?: boolean;
 }) {
   const { me } = useIdentity();
-  const log = useRef<{ toEnd: () => void }>(null);
+  const log = useRef<{ toEnd: () => void; hold: () => void }>(null);
   const [end, setEnd] = useState(true);
   /** The highest number that was on the screen. */
   const [top, setTop] = useState(0);
-  const sent = useSent(place);
+  const sent = useSent(me?.id, place);
   const [tells, setTells] = useState<boolean>();
   const tell = tells ?? tellAis?.on ?? false;
   const { kept, ahead, older } = from;
   const posts = kept?.posts ?? [];
-  const waiting = sent.filter((s) => !isThere(s, posts));
+  const waiting = stillOut(sent, posts);
   const landed = sent.length - waiting.length;
   useEffect(() => {
-    if (landed) setSent(place, (all) => all.filter((s) => !isThere(s, posts)));
+    if (!landed || !me) return;
+    setSent(me.id, (all) => {
+      const left = stillOut(
+        all.filter((s) => s.place === place),
+        posts,
+      );
+      return all.flatMap((s) => (s.place === place ? left.filter((l) => l.key === s.key) : [s]));
+    });
   });
+  // Opened by one of its replies, a thread says only later which one it is.
+  const was = useRef(place);
+  useEffect(() => {
+    const from = was.current;
+    was.current = place;
+    if (from !== place && me)
+      setSent(me.id, (all) => all.map((s) => (s.place === from ? { ...s, place } : s)));
+  }, [place, me]);
 
   // What was there when it opened, and older pages, are not read aloud.
   const first = posts[0]?.seq;
@@ -125,59 +156,115 @@ export function Place({
   }, [kept, first]);
 
   const onLook = (l: Look) => {
-    from.at.current = { end: l.end, to: l.seen.at(-1)?.seq ?? Infinity };
+    from.looked(l);
     if (l.end !== end) setEnd(l.end);
     const to = l.seen.at(-1)?.seq ?? 0;
     if (to > top && !document.hidden) setTop(to);
     onRead(l);
   };
-  const news = !end && (!!ahead || posts.some((p) => p.seq > top && !p.mine));
+  const news = !end && (!!ahead || posts.some((p) => p.seq > top && isNews(p)));
 
-  const deliver = async (s: Sent) => {
+  const boxRef = useRef<HTMLDivElement>(null);
+  /** `again`: it stands in the list, and stays there. */
+  const deliver = async (s: Sent, again = false) => {
     const { key, draft, tellAis } = s;
-    const mark = (failed: boolean) =>
-      setSent(place, (all) => all.map((x) => (x.key === key ? { ...x, failed } : x)));
-    const drop = () => setSent(place, (all) => all.filter((x) => x.key !== key));
-    mark(false);
+    const by = me!.id;
+    const mark = (now: Pick<Sent, 'failed' | 'reason'>) =>
+      setSent(by, (all) =>
+        all.map((x) => {
+          if (x.key !== key) return x;
+          const { reason: _, ...rest } = x;
+          return { ...rest, ...now };
+        }),
+      );
+    mark({ failed: false });
     try {
       const post = await api.post(channel!.id, {
-        as: { kind: 'human', id: me!.id },
+        as: { kind: 'human', id: by },
         body: draft.text.trim(),
         mentions: mentionsOf(draft),
         clientMessageId: key,
         ...(rootId ? { inReplyTo: rootId } : {}),
         ...(tellAis ? { tellAis } : {}),
       });
-      drop();
+      setSent(by, (all) => stillOut(all, [{ ...post, mine: true, clientMessageId: key }]));
       from.put(post);
     } catch (e) {
-      if (!isRefused(e as { status?: number })) return mark(true);
-      drop();
+      const refused = isRefused(e as { status?: number });
+      // The words go back to the box they came from, if it is still there.
+      if (!refused || again || !boxRef.current)
+        return mark({ failed: true, ...(refused ? { reason: (e as Error).message } : {}) });
+      setSent(by, (all) => all.filter((x) => x.key !== key));
       throw e;
     }
   };
   const send = (draft: Draft) => {
     const s: Sent = {
-      ...{ key: `post-${crypto.randomUUID()}`, draft, at: new Date().toISOString() },
+      ...{ key: `post-${crypto.randomUUID()}`, place, draft, at: new Date().toISOString() },
       ...{ after: Math.max(posts.at(-1)?.seq ?? 0, extra?.seq ?? 0), failed: false },
       ...(tellAis && tell ? { tellAis: true } : {}),
     };
-    setSent(place, (all) => [...all, s]);
+    setSent(me!.id, (all) => [...all, s]);
     from.catchUp();
     log.current?.toEnd();
     return deliver(s);
   };
-  const [again, setAgain] = useState<string | null>(null);
 
   const writable = !!channel && !channel.archived;
+  /** Words for a place that takes no more of them stay until they are sent somewhere, or removed. */
+  const left = !writable && !!channel && !!draftIn(me?.id, place).text;
+  const opens = useStable((id: string) => onOpen?.(id));
+  const changed = useStable((p?: ChannelPost) =>
+    p && p.id !== extra?.id ? from.put(p) : from.want(),
+  );
   const row = (post: ChannelPost, goesOn = false) => (
     <Post
-      line={{ post, goesOn }}
-      {...{ size, writable, open: post.id === openId }}
-      onOpen={onOpen && (() => onOpen(post.id))}
-      onChanged={(p) => (p && p.id !== extra?.id ? from.put(p) : from.want())}
+      {...{ post, goesOn, size, writable, open: post.id === openId }}
+      me={me?.id}
+      onOpen={onOpen && opens}
+      onChanged={changed}
       onGone={from.want}
     />
+  );
+
+  const inFeed = size === 'feed';
+  const lines = linesOf(posts, read);
+  const rows = inFeed ? foldedOf(lines, me?.id) : lines;
+  /** Of updates that were opened. Any one of them keeps the others open that join it. */
+  const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
+  const toggle = (all: Line[], open: boolean) => {
+    log.current?.hold();
+    setOpened((was) => {
+      const now = new Set(was);
+      for (const { post } of all) {
+        if (open) now.add(post.id);
+        else now.delete(post.id);
+      }
+      return now;
+    });
+  };
+  // Whose thread was opened is still there when it closes.
+  if (inFeed && openId && !opened.has(openId)) setOpened(new Set([...opened, openId]));
+
+  const before = (l: Line) => (
+    <>
+      {l.day && inFeed && (
+        <Rule>
+          <span className="text-muted">{l.day}</span>
+        </Rule>
+      )}
+      {l.fresh && (
+        <Rule fresh>
+          <span className="font-medium text-[var(--tag-info)]">New</span>
+        </Rule>
+      )}
+    </>
+  );
+  const lineOf = (l: Line) => (
+    <div key={l.post.id}>
+      {before(l)}
+      {row(l.post, l.goesOn && !(l.day && inFeed))}
+    </div>
   );
 
   return (
@@ -188,7 +275,11 @@ export function Place({
           label={name}
           quiet={settled === undefined || (first ?? 0) < settled || older === 'busy'}
           onLook={onLook}
-          onTop={() => older === 'idle' && void from.loadOlder()}
+          onTop={() => {
+            const asks = older === 'idle' && !!kept?.more;
+            if (asks) void from.loadOlder();
+            return asks;
+          }}
         >
           {loading && <Skeleton shape="lines" rows={6} className="px-3" />}
           {extra && row(extra)}
@@ -200,43 +291,36 @@ export function Place({
               </button>
             </p>
           )}
-          {linesOf(posts, read).map((l) => (
-            <div key={l.post.id}>
-              {l.day && size === 'feed' && (
-                <Rule>
-                  <span className="text-muted">{l.day}</span>
-                </Rule>
-              )}
-              {l.fresh && (
-                <Rule fresh>
-                  <span className="font-medium text-[var(--tag-info)]">New</span>
-                </Rule>
-              )}
-              {row(l.post, l.goesOn && !(l.day && size === 'feed'))}
-            </div>
-          ))}
+          {older === 'idle' && kept?.more && (
+            <button
+              type="button"
+              className="mx-auto block rounded px-2 py-1 text-ui text-muted hover:text-fg"
+              onClick={() => void from.loadOlder()}
+            >
+              Older messages
+            </button>
+          )}
+          {rows.map((r) => {
+            if (!('text' in r)) return lineOf(r);
+            const open = r.lines.some((l) => opened.has(l.post.id) || l.post.id === openId);
+            return (
+              <div key={`fold:${r.id}`}>
+                {before(r.lines[0]!)}
+                <Updates fold={r} open={open} onToggle={() => toggle(r.lines, !open)} />
+                {open && r.lines.map((l) => <div key={l.post.id}>{row(l.post)}</div>)}
+              </div>
+            );
+          })}
           {kept && !posts.length && !waiting.length && empty}
           {waiting.map((s) => (
             <OnTheWay
               key={s.key}
               sent={s}
               size={size}
-              onRetry={() => {
-                setAgain(null);
-                deliver(s).catch((e: Error) => {
-                  // Refused this time: it stays, with the reason.
-                  setSent(place, (all) => [...all, { ...s, failed: true }]);
-                  setAgain(e.message);
-                });
-              }}
-              onDrop={() => setSent(place, (all) => all.filter((x) => x.key !== s.key))}
+              onRetry={() => void deliver(s, true)}
+              onDrop={() => setSent(me!.id, (all) => all.filter((x) => x.key !== s.key))}
             />
           ))}
-          {again && (
-            <p role="alert" className="px-5 text-ui text-bad">
-              {again}
-            </p>
-          )}
         </Log>
         {news && (
           <Button
@@ -250,8 +334,11 @@ export function Place({
           </Button>
         )}
       </div>
-      {writable && (
-        <div className={cx('shrink-0 pt-1 pb-4', size === 'feed' ? 'px-5' : 'px-4', 'max-sm:px-3')}>
+      {(writable || left) && (
+        <div
+          ref={boxRef}
+          className={cx('shrink-0 pt-1 pb-4', size === 'feed' ? 'px-5' : 'px-4', 'max-sm:px-3')}
+        >
           {tellAis && (
             <label className="mb-2 flex w-fit cursor-pointer items-center gap-2 pl-1 text-ui text-muted">
               <Switch on={tell} onChange={setTells} />
@@ -259,8 +346,7 @@ export function Place({
             </label>
           )}
           <Writer
-            key={place}
-            {...{ label, place, projectId: channel.projectId, focused: !!focused }}
+            {...{ label, place, projectId: channel.projectId, focused: !!focused && writable }}
             onSend={send}
           />
         </div>

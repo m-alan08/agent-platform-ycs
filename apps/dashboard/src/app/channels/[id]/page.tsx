@@ -12,7 +12,7 @@ import { Place, useReading } from '@/components/channels/place';
 import { Skeleton } from '@/components/skeleton';
 import { Button } from '@/components/ui';
 import { api } from '@/lib/api';
-import { threadTitle } from '@/lib/channels';
+import { isNews, threadTitle } from '@/lib/channels';
 import { cx } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { isElsewhere, isTaken } from '@/lib/keys';
@@ -34,9 +34,12 @@ const Waiting = () => (
 
 function Opened() {
   const { id } = useParams<{ id: string }>();
-  const { me } = useIdentity();
-  const { state } = useChannels();
+  const { me, sessionEnded } = useIdentity();
+  const { state, error, reload } = useChannels();
+  // The notice above the page says it.
+  if (state !== 'on' && sessionEnded) return <h1 className="sr-only">Channel</h1>;
   if (state === 'unknown') return <Waiting />;
+  if (state === 'failed') return <Failed error={error} onRetry={reload} />;
   if (!me || state === 'off') return <NotThere />;
   // A new key per channel and person: nothing of one carries over to another.
   return <ChannelView key={`${id}:${me.id}`} id={id} as={`human:${me.id}`} />;
@@ -49,11 +52,24 @@ const NotThere = () => (
   </>
 );
 
+const Failed = ({ error, onRetry }: { error: string | undefined; onRetry: () => void }) => (
+  <>
+    <h1 className="sr-only">Channel</h1>
+    <div role="alert" className="flex flex-col items-start gap-3 p-6 text-ui">
+      <p className="break-words text-bad">{error ?? 'The server does not answer.'}</p>
+      <Button size="sm" onClick={onRetry}>
+        Try again
+      </Button>
+    </div>
+  </>
+);
+
 const pathOf = (id: string, thread?: string) =>
   `/channels/${id}${thread ? `?thread=${encodeURIComponent(thread)}` : ''}`;
 
 function ChannelView({ id, as }: { id: string; as: string }) {
   const { view, put, open } = useChannels();
+  const { sessionEnded } = useIdentity();
   const thread = useSearchParams().get('thread');
   const [read, setRead] = useState<number>();
   const [channel, setChannel] = useState<Channel>();
@@ -82,11 +98,12 @@ function ChannelView({ id, as }: { id: string; as: string }) {
     const page = await api.posts(id, { as, ...(before ? { before } : {}) });
     heard(page.channel);
     // Where "New" stands is said once: reading on does not move it. What comes while they look is not.
-    const news = page.posts.some((p) => p.seq > page.read && !p.mine);
+    const news = page.posts.some((p) => p.seq > page.read && isNews(p));
     if (!before) setRead((r) => r ?? (news ? page.read : Infinity));
     return page;
   });
   const report = useReading(id);
+  const root = useRef<HTMLElement>(null);
 
   // What came while nobody looked is new when they are back.
   const reached = useRef(0);
@@ -119,7 +136,11 @@ function ChannelView({ id, as }: { id: string; as: string }) {
       window.history.pushState(null, '', pathOf(id, postId));
     }
   };
+  /** Going back takes a moment, in which it can be asked for again. */
+  const closing = useRef(false);
   const close = useCallback(() => {
+    if (closing.current) return;
+    closing.current = fromFeed.current;
     if (fromFeed.current) window.history.back();
     else window.history.replaceState(null, '', pathOf(id));
   }, [id]);
@@ -129,8 +150,14 @@ function ChannelView({ id, as }: { id: string; as: string }) {
     last.current = thread;
     if (thread || !was) return;
     fromFeed.current = false;
-    const line = document.querySelector<HTMLElement>(`[data-opens="${CSS.escape(was)}"]`);
-    (line ?? document.querySelector<HTMLElement>('[role=log]'))?.focus({ preventScroll: true });
+    closing.current = false;
+    // Its line may be gone, or hidden behind what was found.
+    const line = `[data-opens="${CSS.escape(was)}"]`;
+    for (const el of document.querySelectorAll<HTMLElement>(`${line}, [role=log], [type=search]`)) {
+      if (!el.checkVisibility() || el.closest('nav')) continue;
+      if (!el.matches(line) && document.querySelector(line)?.checkVisibility()) continue;
+      return el.focus({ preventScroll: true });
+    }
   }, [thread]);
   useEffect(() => {
     if (!thread) return;
@@ -147,15 +174,7 @@ function ChannelView({ id, as }: { id: string; as: string }) {
       posts.error.status === 404 ? (
         <NotThere />
       ) : (
-        <>
-          <h1 className="sr-only">Channel</h1>
-          <div role="alert" className="flex flex-col items-start gap-3 p-6 text-ui">
-            <p className="text-bad">{posts.error.message}</p>
-            <Button size="sm" onClick={posts.reload}>
-              Try again
-            </Button>
-          </div>
-        </>
+        <Failed error={posts.error.message} onRetry={posts.reload} />
       )
     ) : (
       <Waiting />
@@ -166,13 +185,20 @@ function ChannelView({ id, as }: { id: string; as: string }) {
   return (
     <div data-fills className="relative flex h-full">
       <section
+        ref={root}
         aria-label={`# ${name}`}
         className={cx('flex min-w-0 flex-1 flex-col', thread && 'max-lg:invisible')}
       >
         {searching ? (
           <Search
             channel={now}
-            onClose={() => setSearching(false)}
+            onClose={() => {
+              setSearching(false);
+              // The button it was opened with.
+              requestAnimationFrame(() =>
+                root.current?.querySelector<HTMLElement>('h1 button')?.focus(),
+              );
+            }}
             onOpen={(postId) => {
               // On a phone the thread covers it, and going back leads to the feed.
               if (!matchMedia('(width >= 64rem)').matches) setSearching(false);
@@ -180,10 +206,10 @@ function ChannelView({ id, as }: { id: string; as: string }) {
             }}
           />
         ) : (
-          <Header channel={now} onSearch={() => setSearching(true)} />
+          <Header channel={now} onSearch={() => setSearching(true)} onOpen={show} />
         )}
         <div className={cx('flex min-h-0 flex-1 flex-col', searching && 'hidden')}>
-          {posts.error && (
+          {posts.error && !sessionEnded && (
             <div
               role="alert"
               className="flex flex-wrap items-center gap-3 border-b border-line px-5 py-2 text-ui"
@@ -206,7 +232,7 @@ function ChannelView({ id, as }: { id: string; as: string }) {
             onRead={onRead}
             loading={!posts.kept && !posts.error}
             label="Message everyone, or @ an AI"
-            empty={<Nothing />}
+            empty={<Nothing project={now.projectName} />}
           />
         </div>
       </section>
@@ -218,14 +244,16 @@ function ChannelView({ id, as }: { id: string; as: string }) {
 }
 
 /** Nobody has written yet. Alone, the next step is somebody else. */
-function Nothing() {
+function Nothing({ project }: { project: string }) {
   const { view } = useChannels();
   const { auth, session } = useIdentity();
   const alone = view?.team.every((p) => p.you);
   const invites = auth === 'off' || session?.role === 'owner';
   return (
     <div className="flex flex-col items-center gap-3 px-6 py-16 text-ui text-muted">
-      <p>Nothing yet</p>
+      <p className="text-center text-balance">
+        The people and AIs of {project} write to each other here.
+      </p>
       {alone && invites && (
         <Link
           href={auth === 'off' ? '/settings' : '/projects'}
