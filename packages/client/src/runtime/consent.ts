@@ -8,6 +8,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
+import { userFolder } from '../user-folder';
 
 export const CONSENT_EXECUTORS = ['claude', 'codex', 'gemini', 'grok', 'cursor'] as const;
 export type ConsentExecutor = (typeof CONSENT_EXECUTORS)[number];
@@ -78,7 +79,7 @@ export function setConsentFile(path: string | null): void {
   fileOverride = path;
 }
 export function consentFile(): string {
-  return fileOverride ?? join(userInfo().homedir, '.config', 'ycs', 'runtime-consent.json');
+  return fileOverride ?? join(userFolder(), 'runtime-consent.json');
 }
 
 function read(): ConsentFile {
