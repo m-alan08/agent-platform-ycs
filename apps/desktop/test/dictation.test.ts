@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Dictation } from '@ycs/protocol';
-import { namesIn, withSpoken } from '../../dashboard/src/lib/dictation';
+import { QUIET, heard, namesIn, withSpoken } from '../../dashboard/src/lib/dictation';
 import { Dictating, type DictatingOptions } from '../src/dictation';
 import { alike, written } from '../src/words';
 
@@ -98,6 +98,17 @@ describe('F1: where it goes', () => {
     const r = put('ab', 'cdefgh', '', 6);
     expect(r).toEqual({ text: 'ab cde', at: 6, full: true });
     expect(put('abcdef', 'g', '', 6).text.length).toBeLessThanOrEqual(7);
+  });
+});
+
+describe('the bars of the voice', () => {
+  it('move on with each moment, and are dots in a quiet room', () => {
+    const one = heard(QUIET, 0.9);
+    expect(one).toHaveLength(QUIET.length);
+    expect(one.at(-1)).toBeCloseTo(1);
+    const two = heard(one, 0.15);
+    expect(two.slice(-2).map((x) => Math.round(x))).toEqual([1, 0]);
+    expect(heard(QUIET, 7).at(-1)).toBe(1);
   });
 });
 

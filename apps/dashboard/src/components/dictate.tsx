@@ -2,7 +2,7 @@
 
 import { type Dictation, MAX_CHAT_TEXT } from '@ycs/protocol';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { type Place, WHY, withSpoken } from '@/lib/dictation';
+import { type Place, QUIET, WHY, heard, withSpoken } from '@/lib/dictation';
 import { useApp } from '@/lib/desktop';
 import { cx } from '@/lib/format';
 
@@ -14,7 +14,8 @@ export interface Dictates {
   /** Whether this window can do it at all. */
   can: boolean;
   state: State;
-  level: number;
+  /** How loud it was in the last moments, the newest at the end. */
+  levels: number[];
   problem: { text: string; settings: boolean } | null;
   toggle: () => void;
   /** Ends it, and gives the whole text of the box. */
@@ -35,7 +36,7 @@ export function useDictation(
   const app = useApp();
   const [can, setCan] = useState(false);
   const [state, setState] = useState<State>('off');
-  const [level, setLevel] = useState(0);
+  const [levels, setLevels] = useState(QUIET);
   const [problem, setProblem] = useState<Dictates['problem']>(null);
   const place = useRef<Place | null>(null);
   const text = useRef('');
@@ -56,7 +57,7 @@ export function useDictation(
   const over = useCallback(() => {
     place.current = null;
     setState('off');
-    setLevel(0);
+    setLevels(QUIET);
     ended.current?.();
     ended.current = null;
   }, []);
@@ -65,7 +66,7 @@ export function useDictation(
     if (!can || !app?.onDictation) return;
     const off = app.onDictation((d: Dictation) => {
       if (!place.current) return;
-      if (d.is === 'level') return setLevel(d.level);
+      if (d.is === 'level') return setLevels((all) => heard(all, d.level));
       if (d.is === 'loading') return setState('loading');
       if (d.is === 'listening') return setState((s) => (s === 'ending' ? s : 'listening'));
       if (d.is === 'text') {
@@ -164,7 +165,7 @@ export function useDictation(
   return {
     can,
     state,
-    level,
+    levels,
     problem,
     toggle,
     finish,
@@ -179,6 +180,28 @@ export function DictateButton({ of, disabled }: { of: Dictates; disabled?: boole
   const on = of.state !== 'off';
   return (
     <>
+      {/* It moves with the voice, so that people see that they are heard. */}
+      {on && (
+        <span
+          aria-hidden
+          data-levels
+          className={cx(
+            'flex h-9 shrink-0 items-center gap-[3px] text-accent',
+            of.state !== 'listening' && 'opacity-40',
+          )}
+        >
+          {of.levels.map((l, i) => (
+            <span
+              key={i}
+              className={cx(
+                'w-[3px] rounded-full bg-current transition-[height] duration-75',
+                i < of.levels.length / 2 && 'max-sm:hidden',
+              )}
+              style={{ height: `${Math.round(3 + l * 21)}px` }}
+            />
+          ))}
+        </span>
+      )}
       <button
         type="button"
         aria-label={on ? 'Stop dictating' : 'Dictate'}
@@ -189,22 +212,11 @@ export function DictateButton({ of, disabled }: { of: Dictates; disabled?: boole
         onMouseDown={(e) => e.preventDefault()}
         onClick={of.toggle}
         className={cx(
-          'relative flex size-9 shrink-0 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg disabled:opacity-25',
-          on ? 'text-fg' : 'text-muted hover:bg-raised hover:text-fg',
+          'flex size-9 shrink-0 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg disabled:opacity-25',
+          on ? 'bg-accent/25 text-fg' : 'text-muted hover:bg-raised hover:text-fg',
         )}
       >
-        {on && (
-          <span
-            aria-hidden
-            className="absolute inset-0 rounded-full bg-accent/25 transition-transform duration-100 motion-reduce:transition-none"
-            style={{ transform: `scale(${(0.8 + of.level * 0.45).toFixed(2)})` }}
-          />
-        )}
-        <svg
-          viewBox="0 0 24 24"
-          aria-hidden
-          className="relative size-[18px] fill-none stroke-current"
-        >
+        <svg viewBox="0 0 24 24" aria-hidden className="size-[18px] fill-none stroke-current">
           <rect x="9" y="3" width="6" height="11" rx="3" strokeWidth="1.8" />
           <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" strokeWidth="1.8" strokeLinecap="round" />
         </svg>

@@ -312,7 +312,12 @@ try {
       .filter((l) => l.includes(join(bin, 'dictate')));
 
   spoken(
-    [HEARS, [30, { is: 'level', level: 0.6 }], [60, heard('', 'fix the')]],
+    [
+      HEARS,
+      [30, { is: 'level', level: 0.9 }],
+      [45, { is: 'level', level: 0.1 }],
+      [60, heard('', 'fix the')],
+    ],
     [heard('fix the pool request.'), ENDED],
   );
   await box.fill('Please  now');
@@ -320,9 +325,16 @@ try {
   await button('Dictate').click();
   await holds('Please fix the now');
   await shot('app-dictating');
+  const bars = page.locator('[data-levels] > span');
+  const tall = () => bars.evaluateAll((all) => all.map((x) => parseInt(x.style.height)));
+  check(
+    JSON.stringify((await tall()).slice(-3)) === '[3,24,3]',
+    'F1: the bars beside the microphone move with the voice',
+  );
   await button('Stop dictating').click();
   await quiet();
   await holds('Please fix the pull request. now');
+  check((await bars.count()) === 0, 'F1: and are gone when it ends');
   check(true, 'F1, E2: words come live at the cursor, and pressing again ends it');
   check(
     await box.evaluate((b: HTMLTextAreaElement) => document.activeElement === b),
