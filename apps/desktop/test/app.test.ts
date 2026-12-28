@@ -240,6 +240,24 @@ describe('the AIs of this computer', () => {
     expect(third.log).toEqual([]);
   });
 
+  it('answers again after a newer version asked for a new yes', async () => {
+    const first = setUp(STAYS);
+    await first.a.connect('claude', false);
+    await first.a.close();
+    // What the person agreed to was less than this version does.
+    const agreed = join(dir, 'agreed.json');
+    const was = JSON.parse(readFileSync(agreed, 'utf8')) as { claude: { version: number } };
+    was.claude.version--;
+    writeFileSync(agreed, JSON.stringify(was));
+
+    const { a, log } = setUp(STAYS);
+    a.start();
+    expect((await a.list()).claude).toEqual({ state: 'off' });
+    expect(log).toEqual([]);
+    await a.connect('claude', false);
+    await until(() => log.includes('Claude: up'));
+  });
+
   it('asks about their own setup once, keeps the answer, and asks anew after a disconnect', async () => {
     const asks = (q: object) => `console.log('@asks ' + ${JSON.stringify(JSON.stringify(q))});`;
     const trust = { right: 'trust:p/shop:1', repository: 'acme/shop\nyes', files: ['.mcp.json'] };
