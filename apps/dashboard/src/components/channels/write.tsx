@@ -156,7 +156,8 @@ export function Writer({
     setClosed(true);
     requestAnimationFrame(() => {
       box.current?.focus();
-      box.current?.setSelectionRange(next.at, next.at);
+      // Who types fast is further already.
+      if (box.current?.value === next.draft.text) box.current.setSelectionRange(next.at, next.at);
     });
   };
 

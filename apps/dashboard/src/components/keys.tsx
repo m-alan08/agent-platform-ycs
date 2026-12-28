@@ -7,7 +7,7 @@ import { useIdentity } from '@/lib/identity';
 import { actOf, isElsewhere, isMac, isTaken, neighbour } from '@/lib/keys';
 import { useAttention } from './attention';
 import { FindBar } from './find-bar';
-import { afterClosing } from './pop';
+import { useDialog } from './pop';
 
 /** The Stop of the chat on screen. */
 let stopNow: (() => void) | undefined;
@@ -84,7 +84,7 @@ export function Keys() {
   }, []);
   return (
     <>
-      {open === 'keys' && <KeyList onClose={() => setOpen(null)} />}
+      <KeyList open={open === 'keys'} onClose={() => setOpen(null)} />
       <FindBar
         key={chat}
         open={open === 'find' && !!chat}
@@ -95,9 +95,9 @@ export function Keys() {
   );
 }
 
-function KeyList({ onClose }: { onClose: () => void }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => ref.current?.showModal(), []);
+function KeyList({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { ref, there } = useDialog(open);
+  if (!there) return null;
   const mac = isMac();
   const main = mac ? '⌘' : 'Ctrl ';
   const app = theApp();
@@ -124,7 +124,7 @@ function KeyList({ onClose }: { onClose: () => void }) {
     <dialog
       ref={ref}
       aria-label="Shortcuts"
-      onClose={() => afterClosing(onClose)}
+      onClose={() => open && onClose()}
       onClick={(e) => e.target === e.currentTarget && ref.current?.close()}
       className="m-auto w-[min(360px,calc(100vw-32px))] rounded-2xl border border-line bg-panel p-0 text-fg backdrop:bg-black/40"
     >

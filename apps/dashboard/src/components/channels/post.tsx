@@ -190,6 +190,7 @@ export const Post = memo(function Post({
   const [asking, setAsking] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   useHeight(root);
+  useLanding(root, post.mine ? post.body : null);
   const as = { kind: 'human' as const, id: me ?? '' };
   const e = post.event;
   const outcome = post.deleted ? null : outcomeOf(e, me);
@@ -309,27 +310,26 @@ export const Post = memo(function Post({
           </div>
         )}
       </Frame>
-      {asking && (
-        <Confirm
-          title="Delete this message?"
-          action="Delete"
-          pendingLabel="Deleting…"
-          onCancel={() => {
-            setAsking(false);
-            refocus();
-          }}
-          onConfirm={async () => {
-            await api.deletePost(post.channelId, post.id, `human:${as.id}`);
-            const log = root.current?.closest<HTMLElement>('[role=log]');
-            setAsking(false);
-            onGone();
-            // Its button goes with it.
-            requestAnimationFrame(() => log?.focus({ preventScroll: true }));
-          }}
-        >
-          It cannot be brought back.
-        </Confirm>
-      )}
+      <Confirm
+        open={asking}
+        title="Delete this message?"
+        action="Delete"
+        pendingLabel="Deleting…"
+        onCancel={() => {
+          setAsking(false);
+          refocus();
+        }}
+        onConfirm={async () => {
+          await api.deletePost(post.channelId, post.id, `human:${as.id}`);
+          const log = root.current?.closest<HTMLElement>('[role=log]');
+          setAsking(false);
+          onGone();
+          // Its button goes with it.
+          requestAnimationFrame(() => log?.focus({ preventScroll: true }));
+        }}
+      >
+        It cannot be brought back.
+      </Confirm>
     </div>
   );
 });

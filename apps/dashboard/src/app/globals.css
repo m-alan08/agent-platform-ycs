@@ -1,22 +1,11 @@
 @import 'tailwindcss';
 
-/*
- * Inter as bundled has no slashed zero, so this one digit comes from the mono font, which does.
- */
-@font-face {
-  font-family: 'Slashed Zero';
-  src: url('../../node_modules/@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2')
-    format('woff2');
-  font-weight: 100 800;
-  unicode-range: U+0030;
-}
-
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-sans:
-    'Slashed Zero', 'Inter Variable', ui-sans-serif, system-ui, -apple-system, sans-serif;
-  --font-mono: 'JetBrains Mono Variable', ui-monospace, SFMono-Regular, Menlo, monospace;
+  /* Apple's own on Apple's devices, Inter everywhere else. */
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Inter Variable', system-ui, sans-serif;
+  --font-mono: ui-monospace, 'JetBrains Mono Variable', SFMono-Regular, Menlo, monospace;
   --text-2xs: 0.6875rem;
   --text-2xs--line-height: 1rem;
   --text-ui: 0.8125rem;
@@ -46,6 +35,8 @@
 }
 
 :root {
+  /* What the three buttons of the Mac app's window need at the top. */
+  --bar: 0px;
   --bg: #ffffff;
   --side: #f7f7f6;
   --panel: #ffffff;
@@ -125,7 +116,7 @@ html,
 body {
   background: var(--bg);
   color: var(--fg);
-  font-feature-settings: 'cv11', 'ss01', 'ss03', 'zero';
+  font-feature-settings: 'cv11', 'ss01', 'ss03';
   /* An opening quote hangs outside the text's edge, where the browser can do that. */
   hanging-punctuation: first last;
   /* A name or an address without a space breaks instead of making the page wider. */
@@ -310,6 +301,52 @@ p {
   .live-pulse,
   .flash-in {
     animation: none;
+  }
+}
+
+/*
+ * Up and down a finger scrolls. Sideways it pulls the menu or a thread, see use-drag.ts. Each thing
+ * that scrolls has to say so itself.
+ */
+@media (width < 64rem) {
+  #main,
+  .drawer,
+  :is(#main, .drawer) .overflow-y-auto {
+    touch-action: pan-y pinch-zoom;
+  }
+}
+
+[data-window='inset'] {
+  --bar: 28px;
+}
+
+/* Settings of Inter alone. */
+.apple,
+.apple body {
+  font-feature-settings: normal;
+}
+
+/* The same arrow for every choice. */
+select {
+  appearance: none;
+  padding-inline-end: 1.625rem;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2366665f' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  background-position: right 0.5rem center;
+  background-repeat: no-repeat;
+  background-size: 0.875rem;
+}
+.dark select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a3a39d' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --line: #8c8c86;
+    --line-strong: #66665f;
+  }
+  .dark {
+    --line: #7a7a74;
+    --line-strong: #a3a39d;
   }
 }
 

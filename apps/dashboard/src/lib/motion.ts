@@ -103,6 +103,28 @@ export function glide(
   return a;
 }
 
+/** It goes into `to` and is gone there: the card it came out of. Null: that is not seen any more. */
+export function goInto(el: HTMLElement, to: Spot | null) {
+  if (still()) return;
+  // Asked for halfway, it turns round where it is.
+  const { transform, opacity } = getComputedStyle(el);
+  gliding.get(el)?.cancel();
+  const at = el.getBoundingClientRect();
+  const { easing, ms } = curve(CALM);
+  const target = to
+    ? `translate(${to.left - at.left}px, ${to.top - at.top}px) scale(${(to.width ?? at.width) / at.width}, ${(to.height ?? at.height) / at.height})`
+    : 'scale(0.96)';
+  const transformOrigin = to ? '0 0' : '50% 50%';
+  const a = el.animate(
+    [
+      { transform, opacity, transformOrigin },
+      { transform: target, opacity: 0, transformOrigin },
+    ],
+    { duration: ms, easing, fill: 'forwards' },
+  );
+  gliding.set(el, a);
+}
+
 let handed: { name: string; frames: Keyframe[]; ms: number; easing: string; at: number } | null =
   null;
 /** Another page takes over what still moves here: it goes on there in the middle of the way. */
@@ -130,10 +152,11 @@ export function takeOver(name: string, el: Element) {
 }
 
 /** The message that was sent last: it leaves the box and lands among the others. */
-let flight: { text: string; top: number; by?: number; begun?: number } | null = null;
+let flight: { text: string; top: number; at: number; by?: number; begun?: number } | null = null;
 
 export function leaves(text: string, box: Element | null) {
-  flight = box && !still() ? { text, top: box.getBoundingClientRect().top } : null;
+  flight =
+    box && !still() ? { text, top: box.getBoundingClientRect().top, at: performance.now() } : null;
 }
 
 /**
@@ -142,7 +165,8 @@ export function leaves(text: string, box: Element | null) {
  */
 export function lands(el: HTMLElement, text: string) {
   const f = flight;
-  if (!f || f.text !== text || still()) return;
+  // One that is not shown at once, because it waits, does not fly later.
+  if (!f || f.text !== text || performance.now() - f.at > 1500 || still()) return;
   const { easing, ms } = curve(CALM);
   const go = () => {
     f.begun ??= performance.now();

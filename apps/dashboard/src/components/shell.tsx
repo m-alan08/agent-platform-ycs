@@ -13,7 +13,7 @@ import { LiveProvider, useLive, useResource, warm } from '@/lib/live';
 import { Choice } from './composer';
 import { startSignIn, useArrival } from '@/lib/signin';
 import { SigningIn } from './signing-in';
-import { applyTheme } from '@/lib/theme';
+import { followTheme } from '@/lib/theme';
 import { useChanged } from '@/lib/optimistic';
 import { remember } from '@/lib/recents';
 import { useRecent } from './recents';
@@ -29,6 +29,7 @@ import { SignIn } from './sign-in';
 import { Skeleton } from './skeleton';
 import { CLOSE_MS, Here, useStay } from './pop';
 import { Dot } from './ui';
+import { hold, useDrag } from './use-drag';
 import { useRows } from './use-motion';
 
 /** Everything behind the chats: one click away, and open while one of them is on screen. */
@@ -494,7 +495,7 @@ function SidebarContent() {
 
 function Sidebar() {
   return (
-    <aside className="sticky top-0 flex h-dvh w-[250px] shrink-0 flex-col border-r border-line bg-side max-md:hidden">
+    <aside className="sticky top-0 flex h-dvh w-[250px] shrink-0 flex-col pt-(--bar) border-r border-line bg-side max-md:hidden">
       <div className="flex h-14 shrink-0 items-center px-4 text-body font-semibold tracking-tight">
         Agentycs
       </div>
@@ -507,6 +508,21 @@ function Sidebar() {
 const iconButton =
   'flex size-9 items-center justify-center rounded-full text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-accent';
 
+/** As wide as the drawer is below. */
+const DRAWER = 280;
+
+function useSmall() {
+  const [small, setSmall] = useState(false);
+  useEffect(() => {
+    const m = matchMedia('(width < 48rem)');
+    const look = () => setSmall(m.matches);
+    look();
+    m.addEventListener('change', look);
+    return () => m.removeEventListener('change', look);
+  }, []);
+  return small;
+}
+
 /** On a phone the sidebar is a drawer. A native dialog keeps the focus in it and closes on Escape. */
 function MobileBar() {
   const path = usePathname();
@@ -518,6 +534,28 @@ function MobileBar() {
     else ref.current?.close();
   }, [open]);
   useEffect(() => setOpen(false), [path]);
+  // It follows the finger, and goes to where that was heading.
+  const small = useSmall();
+  const pulled = useRef(false);
+  useDrag(small, {
+    begin: (at, way) => {
+      if (open ? way > 0 || !at.closest('.drawer') : way < 0 || !at.closest('#main,[data-app-bar]'))
+        return false;
+      // A thread or a file covers the page: that is what goes first.
+      if (!open && document.querySelector('[data-own-screen],dialog[open],#main [role=dialog]'))
+        return false;
+      pulled.current = !open;
+      hold(ref.current, open ? 0 : -DRAWER);
+      setOpen(true);
+      return true;
+    },
+    move: (x) => hold(ref.current, Math.min(0, (pulled.current ? -DRAWER : 0) + x)),
+    end: (to) => {
+      const stays = (pulled.current ? -DRAWER : 0) + to > -DRAWER / 2;
+      hold(ref.current, null);
+      if (!stays) ref.current?.close();
+    },
+  });
   const { questions, unread } = useAttention();
   const forYou = channelsIn(useChannels().view).some((c) => c.forYou > 0);
   const asked = !!questions.data?.length;
@@ -552,7 +590,7 @@ function MobileBar() {
         className="drawer m-0 h-dvh max-h-none w-[280px] bg-side text-fg backdrop:bg-black/40"
       >
         {there && (
-          <div className="flex h-full flex-col pt-3">
+          <div className="flex h-full flex-col pt-[max(0.75rem,var(--bar))]">
             <SidebarContent />
           </div>
         )}
@@ -595,7 +633,7 @@ function SignedIn({ children }: { children: React.ReactNode }) {
 }
 
 export function Shell({ children }: { children: React.ReactNode }) {
-  useEffect(() => applyTheme(), []);
+  useEffect(followTheme, []);
   // For everybody, also without a server that knows them.
   if (usePathname() === '/download') return children;
   return (
@@ -615,7 +653,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
                 <Keys />
                 <div className="flex min-h-dvh">
                   <Sidebar />
-                  <div className="flex h-dvh min-w-0 flex-1 flex-col">
+                  <div className="flex h-dvh min-w-0 flex-1 flex-col max-md:pt-(--bar)">
                     <MobileBar />
                     <DemoNotice />
                     <FounderNotice />

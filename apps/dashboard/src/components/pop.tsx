@@ -22,8 +22,16 @@ export function useStay(open: boolean, ms = LEAVE_MS): boolean {
   return open || there;
 }
 
-/** After a dialog closed itself: it is taken out of the page once it is not seen any more. */
-export const afterClosing = (then: () => void) => void setTimeout(then, still() ? 0 : LEAVE_MS);
+/** A native dialog that is seen to come and go. Render it while `there`. */
+export function useDialog(open: boolean) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const there = useStay(open);
+  useEffect(() => {
+    if (open && !ref.current?.open) ref.current?.showModal();
+    if (!open) ref.current?.close();
+  }, [open]);
+  return { ref, there };
+}
 
 /** Behind the chosen one of a few. */
 export function Mark({ group, className }: { group: string; className: string }) {
@@ -84,12 +92,15 @@ export function Grow({
 }: { open: boolean } & React.HTMLAttributes<HTMLDivElement>) {
   const there = useStay(open, CLOSE_MS);
   // What is open when the page comes just stands there.
-  const [begun] = useState(open);
+  const [begun, setBegun] = useState(open);
   const [settled, setSettled] = useState(open);
   const last = useRef(children);
   if (open) last.current = children;
   useEffect(() => {
-    if (!open) return setSettled(false);
+    if (!open) {
+      setBegun(false);
+      return setSettled(false);
+    }
     const t = setTimeout(() => setSettled(true), CLOSE_MS);
     return () => clearTimeout(t);
   }, [open]);

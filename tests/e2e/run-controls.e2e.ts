@@ -147,10 +147,12 @@ try {
   await card(a.id, 'Approve run').click({ timeout: 15000 });
   check((await waitStatus(a.id, 'queued')) === 'queued', 'Approve run: awaiting_approval → queued');
   await page.getByText('Resume me').first().click({ timeout: 15000 });
+  await page.waitForTimeout(600);
   await card(c.id, 'Resume').click({ timeout: 15000 });
   const cAfter = await waitStatus(c.id, 'queued');
   check(cAfter === 'queued', `Resume: paused → queued (${cAfter})`);
   await page.getByText('Cancel me').first().click({ timeout: 15000 });
+  await page.waitForTimeout(600); // the row opens
   await card(b.id, 'Cancel run').click({ timeout: 15000 });
   const bAfter = await waitStatus(b.id, 'cancelled');
   check(bAfter === 'cancelled', `Cancel run: queued → ${bAfter}`);

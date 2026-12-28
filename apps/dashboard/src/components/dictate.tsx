@@ -194,7 +194,7 @@ export function DictateButton({ of, disabled }: { of: Dictates; disabled?: boole
             <span
               key={i}
               className={cx(
-                'w-[3px] rounded-full bg-current transition-[height] duration-75',
+                'w-[3px] rounded-full bg-current transition-[height] duration-120 ease-out',
                 i < of.levels.length / 2 && 'max-sm:hidden',
               )}
               style={{ height: `${Math.round(3 + l * 21)}px` }}

@@ -302,7 +302,14 @@ export function Log({
     };
   }, [settle, look]);
   const frame = useRef(0);
-  useEffect(() => () => cancelAnimationFrame(frame.current), []);
+  const over = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(
+    () => () => {
+      cancelAnimationFrame(frame.current);
+      clearTimeout(over.current);
+    },
+    [],
+  );
 
   useImperativeHandle(ref, () => ({
     toEnd: () => {
@@ -314,6 +321,8 @@ export function Log({
     hold: () => {
       end.current = false;
       held.current = performance.now() + CLOSE_MS;
+      clearTimeout(over.current);
+      over.current = setTimeout(look, CLOSE_MS + 20);
     },
   }));
   const moved = () => {

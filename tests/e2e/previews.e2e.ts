@@ -292,12 +292,36 @@ try {
       `${at} it opens beside the chat, or over it on a phone`,
     );
     await shot(page, `pdf-${width}`);
+    // It goes back into its card.
+    const card = (await cardOf(page, 'one.pdf').boundingBox())!;
+    await page.evaluate(() => {
+      const all: number[][] = [];
+      (window as { went?: unknown }).went = all;
+      const el = document.querySelector('[role=dialog]')!;
+      const look = () => {
+        if (!el.isConnected) return;
+        const r = el.getBoundingClientRect();
+        all.push([r.left, r.width]);
+        requestAnimationFrame(look);
+      };
+      look();
+    });
     await page.keyboard.press('Escape');
     check(
       await page
         .getByRole('button', { name: 'Open one.pdf', exact: true })
         .evaluate((b) => b === document.activeElement),
       `${at} Escape closes it, and the keyboard is where it was`,
+    );
+    await page.waitForTimeout(700);
+    const went = await page.evaluate(() => (window as { went?: unknown }).went as number[][]);
+    const last = went.at(-1)!;
+    check(
+      went.length > 8 &&
+        Math.abs(last[0]! - card.x) < 40 &&
+        last[1]! < card.width + 60 &&
+        !(await panel.count()),
+      `${at} it goes back into its card (${went.map((x) => Math.round(x[1]!)).join(' ')})`,
     );
     await opened('thirty.pdf');
     await panel.locator('canvas').first().waitFor();

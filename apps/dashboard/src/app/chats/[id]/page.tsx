@@ -154,19 +154,23 @@ function ChatView({ id }: { id: string }) {
     return () => box.removeEventListener('scroll', seen);
   }, []);
   const shift = useRef<Shift>(null);
-  const begun = useRef(false);
+  const begun = useRef<{ at: number; what: string }>(null);
   useLayoutEffect(() => {
     if (!count || !atEnd.current) return;
     const box = document.getElementById('main')!;
     const before = box.scrollTop;
     end.current?.scrollIntoView({ block: 'end' });
     const by = box.scrollTop - before;
-    // What was there makes room for what comes. A chat that opens just stands there.
-    if (begun.current && by >= 1 && by < box.clientHeight * 0.6) {
+    // What was there makes room for what comes. A chat that opens just stands there, also while the
+    // rest of it arrives.
+    const what = `${count} ${!!sending}`;
+    const was = begun.current;
+    const news = was && (was.what !== what || performance.now() - was.at > 1000);
+    if (news && by >= 1 && by < box.clientHeight * 0.6) {
       shift.current ??= new Shift(document.getElementById('chat')!);
       shift.current.push(by);
     }
-    begun.current = true;
+    begun.current = { at: was?.at ?? performance.now(), what };
   }, [count, state, ready, live, sending, parts, detail]);
   const landed = sending && arrived(entries, sending)?.id;
   useEffect(() => {
@@ -595,7 +599,7 @@ function Entry({
     );
   const [editing, setEditing] = useState(false);
   const sent = useRef<HTMLDivElement>(null);
-  useLanding(sent, e.type === 'message' ? e.text : '');
+  useLanding(sent, e.type === 'message' ? e.text : null);
   if (e.type === 'message') {
     const news = newTeammates(entries, index);
     if (editing && onEdit)

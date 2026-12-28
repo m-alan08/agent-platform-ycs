@@ -12,6 +12,7 @@ import { Place, useReading } from '@/components/channels/place';
 import { CLOSE_MS, useStay } from '@/components/pop';
 import { Skeleton } from '@/components/skeleton';
 import { Button } from '@/components/ui';
+import { hold, useDrag } from '@/components/use-drag';
 import { api } from '@/lib/api';
 import { isNews, threadTitle } from '@/lib/channels';
 import { cx } from '@/lib/format';
@@ -204,7 +205,8 @@ function ChannelView({ id, as }: { id: string; as: string }) {
       <section
         ref={root}
         aria-label={`# ${name}`}
-        className={cx('flex min-w-0 flex-1 flex-col', 'covered', thread && 'max-lg:invisible')}
+        // Going back it is there at once, to take the focus.
+        className={cx('flex min-w-0 flex-1 flex-col', thread && 'covered max-lg:invisible')}
       >
         {searching ? (
           <Search
@@ -317,7 +319,32 @@ function Thread({
   onClose: () => void;
 }) {
   const { put } = useChannels();
+  const root = useRef<HTMLElement>(null);
   const [head, setHead] = useState(first);
+  // On a phone it goes back under the finger, and the channel is seen behind it.
+  const behind = () => root.current?.previousElementSibling as HTMLElement | null | undefined;
+  useDrag(!going, {
+    begin: (at, way) => {
+      if (way < 0 || !root.current?.contains(at)) return false;
+      if (matchMedia('(width >= 64rem)').matches || document.querySelector('dialog[open]'))
+        return false;
+      behind()?.style.setProperty('visibility', 'visible');
+      return true;
+    },
+    move: (x) => hold(root.current, Math.max(0, x)),
+    end: (to) => {
+      const el = root.current;
+      hold(el, null);
+      if (el && to > el.clientWidth / 2) {
+        // There until the page has gone back.
+        el.style.transform = 'translateX(100%)';
+        onClose();
+      } else behind()?.style.removeProperty('visibility');
+    },
+  });
+  useEffect(() => {
+    if (going) behind()?.style.removeProperty('visibility');
+  }, [going]);
   const [tellAis, setTellAis] = useState<PostThread['tellAis']>();
   const name = useName(channel);
   const posts = usePosts(`thread:${postId}`, channel.id, 0, async (before) => {
@@ -327,7 +354,6 @@ function Thread({
     put(t.channel);
     return { posts: t.replies, more: t.more };
   });
-  const root = useRef<HTMLElement>(null);
   // With a keyboard one writes at once. On a phone the keys would cover what there is to read.
   const [writes] = useState(canHover);
   const focused = writes && !channel.archived;
@@ -339,7 +365,7 @@ function Thread({
     <section
       ref={root}
       tabIndex={-1}
-      data-own-screen
+      data-own-screen={going ? undefined : true}
       {...(going ? { inert: true, 'aria-hidden': true, 'data-closing': true } : {})}
       data-begun={still || undefined}
       aria-label={head ? threadTitle(head) : 'Thread'}

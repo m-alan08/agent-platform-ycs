@@ -820,6 +820,7 @@ try {
     await shot(m, `feed-360-${theme}`);
     await feed(m).getByRole('button', { name: '5 replies' }).tap();
     await thread(m).getByText('Good. Split it.').waitFor();
+    await m.waitForTimeout(600); // it slides in
     check(
       !(await feed(m).isVisible()) && !(await m.getByRole('button', { name: /^Menu/ }).isVisible()),
       `${theme}, 360 px: a thread is a screen of its own`,
@@ -1382,7 +1383,7 @@ try {
     await p.keyboard.press('Enter');
     await p.getByRole('menuitem', { name: 'Delete' }).click();
     await p.getByRole('dialog').getByText('Delete', { exact: true }).click();
-    await feed(p).getByText('Delete this').waitFor({ state: 'detached' });
+    await feed(p).getByText('Delete this', { exact: true }).waitFor({ state: 'detached' });
     at.push(await focusOn(p));
     return at[0]!.startsWith('# case') && at[1] === at[0] && at[2] === 'Messages';
   });

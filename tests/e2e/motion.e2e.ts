@@ -260,11 +260,15 @@ try {
   await page.waitForTimeout(700);
   const inn = way(await watched(page), 'left');
   check(glides(inn, 200), `thread: in from the side (${show(inn)})`);
-  await watch(page, '[data-own-screen]');
+  await watch(page, '.slides');
   await page.getByRole('button', { name: 'Close thread' }).click();
   await page.waitForTimeout(800);
   seen = await watched(page);
   const out = way(seen, 'left');
+  check(
+    await page.evaluate(() => document.activeElement?.hasAttribute('data-opens')),
+    'thread: the focus is back at its line',
+  );
   check(glides(out, 200) && seen.at(-1) === null, `thread: and back out (${show(out)})`);
 
   // --- what folds opens in height
@@ -279,6 +283,94 @@ try {
   path = way(await watched(page), 'height');
   check(glides(path, 20), `fold: opens in height (${show(path)})`);
   await page.context().close();
+
+  // --- on a phone the menu and a thread follow the finger
+  const phone = await browser.newContext({
+    ...{ viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true },
+    colorScheme: 'light',
+  });
+  await phone.addInitScript('globalThis.__name = (f) => f');
+  await phone.addInitScript(
+    ([apiUrl, t]) => localStorage.setItem('ycs.connection', JSON.stringify({ apiUrl, token: t })),
+    [w.s.url, maya.key(w.main)] as const,
+  );
+  const hand = await phone.newPage();
+  hand.setDefaultTimeout(15_000);
+  hand.on('pageerror', (e) => errors.push(e.message));
+  await hand.goto(`${base}/channels/${channel.id}`, { waitUntil: 'domcontentloaded' });
+  const posts = hand.getByRole('log', { name: 'Messages' });
+  await posts.getByText('One more').waitFor();
+  await hand.waitForTimeout(500);
+  const cdp = await phone.newCDPSession(hand);
+  const touch = (type: string, x?: number, y = 300) =>
+    cdp.send('Input.dispatchTouchEvent', {
+      type: type as 'touchStart',
+      touchPoints: x === undefined ? [] : [{ x, y }],
+    });
+  const pull = async (from: number, to: number, ms = 200) => {
+    await touch('touchStart', from);
+    for (let i = 1; i <= 10; i++) {
+      await touch('touchMove', from + ((to - from) * i) / 10);
+      await hand.waitForTimeout(ms / 10);
+    }
+  };
+  const left = (css: string) =>
+    hand.evaluate((s) => document.querySelector(s)?.getBoundingClientRect().left ?? null, css);
+  await pull(60, 220);
+  const half = await left('dialog.drawer');
+  check(
+    half !== null && half > -200 && half < -90,
+    `phone: the menu is where the finger is (${half})`,
+  );
+  await hand.waitForTimeout(150);
+  await touch('touchEnd');
+  await hand.waitForTimeout(700);
+  check((await left('dialog.drawer')) === 0, 'phone: and opens when it was heading there');
+  await pull(260, 180);
+  await hand.waitForTimeout(150);
+  await touch('touchEnd');
+  await hand.waitForTimeout(700);
+  check((await left('dialog.drawer')) === 0, 'phone: a short pull does not close it');
+  await pull(260, 60);
+  await touch('touchEnd');
+  await hand.waitForTimeout(700);
+  check((await hand.locator('dialog.drawer[open]').count()) === 0, 'phone: a long one does');
+  await posts.locator(line).getByRole('button', { name: '1 reply' }).tap();
+  await hand.getByRole('log', { name: 'Replies' }).getByText('I do.').waitFor();
+  await hand.waitForTimeout(700);
+  await pull(80, 200);
+  const pulled = await left('[data-own-screen]');
+  const behind = await posts.evaluate((el) => getComputedStyle(el).visibility);
+  check(
+    pulled !== null && pulled > 60 && behind === 'visible',
+    `phone: the thread follows, and the channel is behind it (${pulled}, ${behind})`,
+  );
+  await hand.waitForTimeout(150);
+  await touch('touchEnd');
+  await hand.waitForTimeout(700);
+  check((await left('[data-own-screen]')) === 0, 'phone: let go early it stays');
+  await pull(80, 330);
+  await touch('touchEnd');
+  await hand.waitForTimeout(900);
+  check(
+    (await hand.locator('[data-own-screen]').count()) === 0 && !hand.url().includes('thread='),
+    'phone: pulled away it is closed',
+  );
+
+  // --- the colours are those of the computer until somebody chooses
+  const dark = () => hand.evaluate(() => document.documentElement.classList.contains('dark'));
+  const day = await dark();
+  await hand.emulateMedia({ colorScheme: 'dark' });
+  const night = await hand
+    .waitForFunction(() => document.documentElement.classList.contains('dark'), null, {
+      timeout: 2000,
+    })
+    .then(
+      () => true,
+      () => false,
+    );
+  check(!day && night, `theme: as the computer, also when that changes (${day}, ${night})`);
+  await phone.close();
 
   // --- for who asks for less, everything is there at once
   const less = await open(maya.key(w.main), `/channels/${channel.id}`, { less: true });

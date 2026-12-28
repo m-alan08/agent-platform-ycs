@@ -149,6 +149,7 @@ async function start(link?: string) {
       AGENTYCS_SERVER: origin,
       AGENTYCS_DATA: join(dir, 'app'),
       AGENTYCS_DICTATE: join(bin, 'dictate'),
+      AGENTYCS_WINDOW: 'inset',
       DICTATE_SAYS: join(dir, 'dictate.json'),
     },
     timeout: 30_000,
@@ -258,6 +259,53 @@ try {
   await follow(first.link);
   await page.getByRole('heading', { name: 'Connect a repository' }).waitFor();
   check(page.url() === `${origin}/`, 'F8: the link signs the window in');
+
+  // --- the Mac's window: the page goes to the top, under its three buttons
+  const top = () =>
+    page.evaluate(() => {
+      const name = document.querySelector('aside > div')!;
+      const region = (e: Element, pseudo?: string) =>
+        getComputedStyle(e, pseudo).getPropertyValue('-webkit-app-region') ||
+        getComputedStyle(e, pseudo).getPropertyValue('app-region');
+      return {
+        how: document.documentElement.dataset.window,
+        name: name.getBoundingClientRect().top,
+        strip: region(document.documentElement, '::before'),
+        link: region(document.querySelector('aside a')!),
+        long: document.documentElement.scrollHeight - innerHeight,
+      };
+    });
+  await until('the window has its strip', async () => (await top()).strip === 'drag');
+  const inset = await top();
+  check(
+    inset.how === 'inset' && inset.name === 28 && inset.long === 0,
+    `window: room for the three buttons, and no more (${inset.name})`,
+  );
+  check(inset.link === 'no-drag', 'window: what can be pressed there is pressed');
+  await shot('app-window');
+  await app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()[0]!.webContents.send('window', 'full'),
+  );
+  await until('no room in full screen', async () => (await top()).name === 0);
+  check(true, 'window: in full screen the room is the page’s');
+  await app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()[0]!.webContents.send('window', 'inset'),
+  );
+  // An older server knows nothing of it.
+  const old = await page.evaluate(() => {
+    const meta = document.querySelector('meta[name=agentycs-window]')!;
+    const rule = document.createElement('style');
+    rule.textContent = ':root { --bar: 0px !important }';
+    document.head.append(rule);
+    const parent = meta.parentElement!;
+    meta.remove();
+    const at = document.querySelector('aside')!.getBoundingClientRect().top;
+    const long = document.documentElement.scrollHeight - innerHeight;
+    parent.append(meta);
+    rule.remove();
+    return { at, long };
+  });
+  check(old.at === 28 && old.long === 0, `window: an older server’s page goes down (${old.at})`);
   await button('Connect').click();
 
   // --- F9: the first AI

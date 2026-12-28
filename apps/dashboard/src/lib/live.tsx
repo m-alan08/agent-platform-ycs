@@ -175,14 +175,19 @@ export function warm(key: string, fetcher: () => Promise<unknown>) {
 /** Fetch with automatic refetch on live events. Keeps previous data while refetching. */
 export function useResource<T>(key: string | null, fetcher: () => Promise<T>): Resource<T> {
   const { version } = useLive();
-  const [got, setGot] = useState<{ key: string | null; data?: T | undefined; error: Error | null }>(
-    () => ({ key, data: keptOf<T>(key), error: null }),
-  );
+  const begin = () => ({ key, data: keptOf<T>(key), old: true, error: null });
+  const [got, setGot] = useState<{
+    key: string | null;
+    data?: T | undefined;
+    /** From before this page: nobody knows yet whether it is still so. */
+    old?: boolean;
+    error: Error | null;
+  }>(begin);
   const [nonce, setNonce] = useState(0);
   const fetcherRef = useRef(fetcher);
   fetcherRef.current = fetcher;
   // A new key starts clean, in the same moment: nothing from the previous one is seen under it.
-  const now = got.key === key ? got : { key, data: keptOf<T>(key), error: null };
+  const now = got.key === key ? got : begin();
   if (now !== got) setGot(now);
 
   const [gate] = useState(createGate);
@@ -202,7 +207,9 @@ export function useResource<T>(key: string | null, fetcher: () => Promise<T>): R
         // It is gone, or not this person's any more: what was kept of it goes too.
         const over = error.status === 404 || error.status === 403 || error.status === 401;
         if (over) kept.delete(key);
-        setGot((g) => ({ key, data: g.key === key ? g.data : undefined, error }));
+        setGot((g) =>
+          g.key === key && !(over && g.old) ? { ...g, error } : { key, data: undefined, error },
+        );
       },
     );
   }, [key, version, nonce, gate]);
@@ -239,7 +246,12 @@ export function usePaced<T>(key: string | null, fetcher: () => Promise<T>) {
             keep(key, data);
             setGot({ data, error: null });
           },
-          (error: Error) => !gone && setGot((g) => ({ ...g, error })),
+          (error: Error & { status?: number }) => {
+            if (gone) return;
+            const over = error.status === 404 || error.status === 403;
+            if (over) kept.delete(key);
+            setGot((g) => ({ data: over ? undefined : g.data, error }));
+          },
         ),
       2000,
     );

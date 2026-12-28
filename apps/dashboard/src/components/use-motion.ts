@@ -24,9 +24,12 @@ export function useSame(ref: RefObject<HTMLElement | null>, name: string) {
 }
 
 /** A message that has just been sent comes out of the box. */
-export function useLanding(ref: RefObject<HTMLElement | null>, text: string) {
+export function useLanding(ref: RefObject<HTMLElement | null>, text: string | null) {
   const first = useRef(text);
-  useLayoutEffect(() => (ref.current ? lands(ref.current, first.current) : undefined), [ref]);
+  useLayoutEffect(
+    () => (ref.current && first.current !== null ? lands(ref.current, first.current) : undefined),
+    [ref],
+  );
 }
 
 /** When what is in it changes, its height goes there smoothly. */
@@ -69,10 +72,14 @@ export function useRows(ref: RefObject<HTMLElement | null>) {
       const was = places.current.get(row);
       now.set(row, { top, shift: was?.shift ?? new Shift(row, undefined, SNAP) });
       if (was && was.top !== top) was.shift.push(was.top - top);
-      // Only one or two: more of them are a list that somebody asked for.
-      else if (!was && begun.current && rows.length - places.current.size <= 2)
-        row.classList.add('pop');
     }
+    // Only one or two: more of them are a list that somebody asked for.
+    const fresh = rows.filter((row) => !places.current.has(row));
+    if (begun.current && fresh.length <= 2)
+      for (const row of fresh) {
+        row.classList.add('pop');
+        row.addEventListener('animationend', () => row.classList.remove('pop'), { once: true });
+      }
     places.current = now;
     begun.current = rows.length > 0;
   });

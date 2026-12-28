@@ -282,8 +282,8 @@ export function Place({
             return asks;
           }}
         >
-          {loading && <Skeleton shape="lines" rows={6} className="px-3" />}
           {extra && row(extra)}
+          {loading && <Skeleton shape="lines" rows={6} className="px-3" />}
           {older === 'failed' && (
             <p className="px-5 py-2 text-ui text-muted">
               Older messages did not load.{' '}

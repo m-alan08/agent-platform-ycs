@@ -257,7 +257,7 @@ export function PageHeader({
   children?: React.ReactNode;
 }) {
   return (
-    <header className="sticky top-0 z-10 border-b border-line bg-bg/85 backdrop-blur">
+    <header className="sticky top-0 z-10 border-b border-line bg-bg">
       <div className="flex min-h-14 items-center gap-4 px-6 max-sm:px-4">
         <div className="min-w-0 flex-1">
           <h1 className="text-body font-semibold tracking-tight">{title}</h1>
@@ -287,7 +287,7 @@ export function Section({
     <section className={cx('min-w-0', className)}>
       <div className="mb-2 flex h-6 items-center gap-2">
         <h2 className="min-w-0 truncate text-xs font-semibold text-muted">{title}</h2>
-        {count !== undefined && <span className="font-mono text-2xs text-faint">{count}</span>}
+        {count !== undefined && <span className="text-2xs text-faint tabular-nums">{count}</span>}
         <div className="flex-1" />
         {action}
       </div>
@@ -447,7 +447,7 @@ export function Tabs<T extends string>({
           )}
           {t.label}
           {t.count !== undefined && t.count > 0 && (
-            <span className="font-mono text-2xs text-faint">{t.count}</span>
+            <span className="text-2xs text-faint tabular-nums">{t.count}</span>
           )}
         </button>
       ))}

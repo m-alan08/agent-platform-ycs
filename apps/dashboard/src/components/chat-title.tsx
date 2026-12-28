@@ -9,7 +9,7 @@ import { appName } from '@/lib/apps';
 import { useApp } from '@/lib/desktop';
 import { showEverything, useEverything } from '@/lib/everything';
 import { optimistically } from '@/lib/optimistic';
-import { Pop, afterClosing } from './pop';
+import { Pop, useDialog } from './pop';
 import { Check, usePending } from './ui';
 
 /** The name of a chat. For its owner it opens rename, pin and delete. */
@@ -205,25 +205,24 @@ export function ChatTitle({
           </button>
         )}
       </Pop>
-      {asking && (
-        <Confirm
-          title="Delete this chat?"
-          action="Delete"
-          pendingLabel="Deleting…"
-          onCancel={() => {
-            setAsking(false);
-            button.current?.focus();
-          }}
-          onConfirm={async () => {
-            await api.deleteChat(chat.id, `human:${chat.ownerId}`);
-            router.push('/');
-          }}
-        >
-          {shared
-            ? `The founder can still read it for ${DELETED_CHAT_DAYS} days. Then it is erased.`
-            : `It stays in Settings for ${DELETED_CHAT_DAYS} days. Then it is erased.`}
-        </Confirm>
-      )}
+      <Confirm
+        open={asking}
+        title="Delete this chat?"
+        action="Delete"
+        pendingLabel="Deleting…"
+        onCancel={() => {
+          setAsking(false);
+          button.current?.focus();
+        }}
+        onConfirm={async () => {
+          await api.deleteChat(chat.id, `human:${chat.ownerId}`);
+          router.push('/');
+        }}
+      >
+        {shared
+          ? `The founder can still read it for ${DELETED_CHAT_DAYS} days. Then it is erased.`
+          : `It stays in Settings for ${DELETED_CHAT_DAYS} days. Then it is erased.`}
+      </Confirm>
     </div>
   );
 }
@@ -255,6 +254,7 @@ function Name({ title, onDone }: { title: string; onDone: (title: string | null)
 
 /** A question before something that cannot be taken back. */
 export function Confirm({
+  open,
   title,
   action,
   pendingLabel,
@@ -262,6 +262,7 @@ export function Confirm({
   onConfirm,
   onCancel,
 }: {
+  open: boolean;
   title: string;
   action: string;
   pendingLabel: string;
@@ -269,17 +270,17 @@ export function Confirm({
   onConfirm: () => Promise<void>;
   onCancel: () => void;
 }) {
-  const ref = useRef<HTMLDialogElement>(null);
+  const { ref, there } = useDialog(open);
   const [state, run] = usePending();
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => ref.current?.showModal(), []);
+  if (!there) return null;
   const button =
     'h-9 rounded-full px-4 text-ui font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg hover:opacity-90 disabled:opacity-40 aria-disabled:opacity-60';
   return (
     <dialog
       ref={ref}
       aria-label={title}
-      onClose={() => afterClosing(onCancel)}
+      onClose={() => open && onCancel()}
       className="m-auto w-[min(400px,calc(100vw-32px))] rounded-2xl border border-line bg-panel p-5 text-fg backdrop:bg-black/40"
     >
       <h2 className="text-body font-medium">{title}</h2>
