@@ -168,12 +168,15 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - `ChatPullRequest` has `additions` and `deletions`. The server asks GitHub about open pull requests every ten minutes, also
   of chats that nobody has open.
 - New event `channel.updated` with the channel's id. A post in a channel sends it **instead of** `message.created`.
-- **ChatGPT works for its own person only.** No question of a teammate and no delegation that a run policy approves by itself
-  starts a `codex` agent, also not when it comes through another AI of the same person or by an autonomy policy. A task whose
-  work that person approved themselves goes on under their policy: its review and fixes need no other click. Another AI of
-  that person answers a question instead, if there is one. What waited in the queue at the update waits for its person again.
-- `AgentQuestion.answers`, for the person who decides, is the AI of theirs that would answer now. `can`, while it waits: `take` and `dismiss` when only their ChatGPT is there, else
-  `allow`, `always` and `dismiss`. Allowing what cannot be allowed is refused with 409.
+- **ChatGPT begins nothing for a teammate by itself.** A `codex` agent answers a teammate's question only when its own person
+  allows that one question; `always` never starts it, also not when another AI reaches its limit. Another AI of that person is
+  preferred, and ChatGPT takes over from it only after such a click. No delegation that a run policy approves by itself starts
+  it, also not when it comes through another AI of the same person or by an autonomy policy. A task whose work that person
+  approved themselves goes on under their policy: its review and fixes need no other click. At the update, what was always
+  allowed and waits for a `codex` agent waits for its person again.
+- `AgentQuestion.answers`, for the person who decides, is the AI of theirs that would answer now. `can`, while it waits: `allow` and `dismiss` when
+  only their ChatGPT can answer, `take` and `dismiss` when it is there but cannot answer here, else `allow`, `always` and
+  `dismiss`. Allowing what cannot be allowed is refused with 409, also `always` when only ChatGPT can answer.
 - **A person asks an AI in a channel**: `mentions: [{ chatId, agentId }]` in a new post, one AI at most. It is an `AgentQuestion`
   with `post` and `fromChatId: null`, and stands in the post as its `event`; the answer is a reply in the thread. One's own AI
   begins at once, a teammate's when its person allows it. "Always" for what a teammate writes is kept apart from "always" for

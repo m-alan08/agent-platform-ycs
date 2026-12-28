@@ -329,6 +329,7 @@ describe('twelve people in two organizations with fifty AIs', () => {
     // --- what the test knows by itself, to hold the server against
     const said = new Map<string, number>(); // messages that a person sent into their own chat
     const allowed = new Set<string>();
+    const clicked = new Set<string>(); // allowed for that one question, not always
     const always = new Set<string>(); // kind, organization, who allows, whom
     const sent = new Map<string, { id: string; slug: Slug; gone?: boolean }>();
     const read = new Map<string, number>();
@@ -403,9 +404,9 @@ describe('twelve people in two organizations with fifty AIs', () => {
     const decide = async (seat: Seat, r: Random) => {
       const { api, as, me, workspace } = seat;
       for (const q of await sure(() => api.questions(me))) {
-        const choice = pick(r, [...q.can!, 'allow', 'later'] as const);
+        const choice = pick(r, [...q.can!, 'take', 'allow', 'later'] as const);
         if (choice === 'later') continue;
-        // 409: that AI may not answer for others, or none of them can. 404: its words were changed.
+        // 409: that AI may not always be allowed, or none of them can. 404: its words were changed.
         if (choice === 'dismiss') await unless([404], () => api.dismissQuestion(q.id, { as }));
         else if (choice === 'take') await unless([404, 409], () => api.takeQuestion(q.id, { as }));
         else {
@@ -414,6 +415,7 @@ describe('twelve people in two organizations with fifty AIs', () => {
             api.allowQuestion(q.id, { as, always: choice === 'always' }),
           );
           if (done) allowed.add(q.id);
+          if (done && choice === 'allow') clicked.add(q.id);
           if (done && choice === 'always') always.add(kind);
         }
       }
@@ -807,7 +809,7 @@ describe('twelve people in two organizations with fifty AIs', () => {
         const q = questions.find((x) => x.id === r.question)!;
         expect(q.owner, about).toBe(bot.seat.id);
         if (q.asker === q.owner) continue;
-        expect(bot.provider, about).not.toBe('codex');
+        if (bot.provider === 'codex') expect(clicked.has(q.id), about).toBe(true);
         const kind = [q.post ? 'person' : 'ai', q.workspace, q.owner, q.asker].join();
         expect(allowed.has(q.id) || always.has(kind), about).toBe(true);
         continue;
@@ -834,7 +836,7 @@ describe('twelve people in two organizations with fifty AIs', () => {
     ).toEqual([]);
     for (const b of began.filter((x) => x.question && x.bot.provider === 'codex')) {
       const q = questions.find((x) => x.id === b.question)!;
-      expect(q.asker, `${why}: ChatGPT began ${b.run}`).toBe(q.owner);
+      expect(q.asker === q.owner || clicked.has(q.id), `${why}: ChatGPT began ${b.run}`).toBe(true);
     }
     expect(
       db.all(`SELECT id FROM agent_questions WHERE json_extract(doc, '$.taken')`).length,

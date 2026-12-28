@@ -851,5 +851,13 @@ export const MIGRATIONS: string[] = [
   INSERT INTO channel_reads (conversation_id, developer_id, seq)
     SELECT c.id, d.id, (SELECT max(seq) FROM channel_posts) FROM conversations c, developers d
       WHERE c.kind = 'channel' AND EXISTS (SELECT 1 FROM channel_posts);
+  -- Allowed with a click for that one question. Where the teammate is always allowed nothing tells
+  -- which click it was: then it is none, and ChatGPT asks its person again.
+  UPDATE agent_questions SET doc = json_set(doc, '$.clicked', json('true'))
+    WHERE state = 'allowed' AND from_owner_id != to_owner_id
+      AND json_extract(doc, '$.automatic') IS NULL
+      AND NOT EXISTS (SELECT 1 FROM question_always a JOIN projects p
+        ON p.id = agent_questions.project_id AND p.workspace_id = a.workspace_id
+        WHERE a.owner_id = to_owner_id AND a.teammate_id = from_owner_id);
   `,
 ];

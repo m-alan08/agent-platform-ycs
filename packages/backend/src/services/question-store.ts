@@ -26,6 +26,8 @@ interface QuestionDoc {
   held?: boolean;
   /** Nobody is asked about it: it starts as soon as an AI of the person can answer. */
   automatic?: boolean;
+  /** Its person clicked Allow for this very question. "Always allow" is no such click. */
+  clicked?: boolean;
   /** The run in which the asking AI was told how it ended. */
   toldIn?: string;
   answer?: string;
@@ -146,11 +148,11 @@ export const isOwn = (q: { fromOwnerId: string; toOwnerId: string | null }) =>
   q.fromOwnerId === q.toOwnerId;
 
 /**
- * Whether an AI of this provider may work for somebody else than its person. ChatGPT may not: its plan
- * is for that person alone. `own`: the person asks themselves. Asked wherever such work begins.
+ * Whether an AI of this provider may begin this work. ChatGPT begins nothing for a teammate by itself:
+ * `yes` is its person's own work, or their click for this very question. Asked wherever work begins.
  */
-export const mayAnswerFor = (provider: string, own: boolean): boolean =>
-  own || provider !== 'codex';
+export const mayAnswerFor = (provider: string, yes: boolean): boolean =>
+  yes || provider !== 'codex';
 
 export const providerOf = (ctx: Ctx, agentId: string): string =>
   ctx.db.get<{ provider: string }>(
@@ -163,7 +165,9 @@ export function mayAnswer(ctx: Ctx, r: Pick<Run, 'question' | 'agent'>): boolean
   if (!r.question) return true;
   const [q] = questionsWhere(ctx, 'id = ?', r.question.id);
   return (
-    !!q && stateNow(ctx, q) === 'allowed' && mayAnswerFor(providerOf(ctx, r.agent.id), isOwn(q))
+    !!q &&
+    stateNow(ctx, q) === 'allowed' &&
+    mayAnswerFor(providerOf(ctx, r.agent.id), isOwn(q) || !!q.clicked)
   );
 }
 

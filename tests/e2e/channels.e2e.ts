@@ -548,9 +548,9 @@ try {
   check(true, 'question: a real one, decided here');
 
   // --- a person asks a teammate's AI: its person decides, and it answers below
-  const claim = (b: typeof sams) =>
+  const claim = (b: typeof sams, can = ['files', 'questions']) =>
     b.call<{ run: { id: string; lease: { token: string } } | null }>('POST', '/runs/claim', {
-      ...{ as: b.as, workerId: 'e2e', can: ['files', 'questions'] },
+      ...{ as: b.as, workerId: 'e2e', can },
     });
   // Its own first message is still in line.
   const first = (await claim(mayas)).run!;
@@ -581,7 +581,8 @@ try {
   await thread(page).getByText('From $100.').waitFor();
   check(true, 'ask an AI: it answers in the thread');
   await page.keyboard.press('Escape');
-  // One AI at a time, and ChatGPT only by its own person.
+  // One AI at a time. A ChatGPT whose program cannot answer questions is only for its own person.
+  await done(sams, (await claim(sams, ['files'])).run!, 'Yes.');
   await box(page).pressSequentially('@sales');
   await list.getByRole('option').waitFor();
   await box(page).press('Enter');
@@ -601,6 +602,23 @@ try {
   shown = page;
   await feed(page).getByText('Taken into their own chat').waitFor();
   check(true, 'ask ChatGPT: its person takes the words into their own chat');
+  // One that can answers when its person allows that question, on their plan.
+  await claim(sams);
+  await say(maya, shop.id, '@ChatGPT, which rate?', {
+    mentions: [{ chatId: tax.id, agentId: sams.as.id }],
+  });
+  await sams2.goto(base + home, { waitUntil: 'domcontentloaded' });
+  const rate = feed(sams2).getByRole('article').filter({ hasText: 'which rate?' });
+  await rate.getByText('Your ChatGPT answers once, on your plan.').waitFor();
+  check(
+    (await rate.getByRole('button', { name: /^(Always|Use)/ }).count()) === 0,
+    'ask ChatGPT: allowed for one question, not always',
+  );
+  await rate.getByRole('button', { name: 'Allow Maya’s question', exact: true }).click();
+  await rate.getByText('Answering').waitFor();
+  await done(sams, (await claim(sams)).run!, 'Eight percent.');
+  await rate.getByRole('button', { name: '1 reply' }).waitFor();
+  check(true, 'ask ChatGPT: it answers in the thread');
   await sams2.context().close();
 
   // --- the old page

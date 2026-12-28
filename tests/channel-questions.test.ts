@@ -88,7 +88,7 @@ describe('a teammate’s AI', () => {
     ]);
   });
 
-  it('that is ChatGPT never runs for somebody else (E22)', async () => {
+  it('that is ChatGPT runs for somebody else only by a click for that question (E22)', async () => {
     const x = await acme('codex');
     const before = x.runs();
     for (const table of ['question_always', 'question_always_people'])
@@ -98,14 +98,26 @@ describe('a teammate’s AI', () => {
       );
     const { id } = await x.say(x.sam, '@ChatGPT which soup?', x.call(x.soup, x.anas));
     const { question } = (await x.see(x.ana, id)).event!;
-    expect(question).toMatchObject({ state: 'waiting', can: ['take', 'dismiss'] });
-    await expect(x.ana.api.allowQuestion(question!.id, { as: x.ana.as })).rejects.toMatchObject(
+    expect(question).toMatchObject({
+      ...{ state: 'waiting', can: ['allow', 'dismiss'] },
+      answers: { provider: 'codex' },
+    });
+    const as = x.ana.as;
+    await expect(x.ana.api.allowQuestion(question!.id, { as, always: true })).rejects.toMatchObject(
       status(409),
     );
     expect(await x.w.answer(x.anas)).toBeUndefined();
-    await x.ana.api.takeQuestion(question!.id, { as: x.ana.as });
-    expect((await x.see(x.sam, id)).event!.question).toMatchObject({ taken: true });
     expect(x.runs()).toBe(before);
+    await x.ana.api.allowQuestion(question!.id, { as });
+    expect(await x.w.answer(x.anas, { ok: { reply: 'Tomato.' } })).toBeDefined();
+    expect(await x.replies(id)).toEqual(['Tomato.']);
+    expect(x.runs()).toBe(before + 1);
+    // The next one waits again. She can also take it into her own chat.
+    const next = await x.say(x.sam, '@ChatGPT and now?', x.call(x.soup, x.anas));
+    expect(await x.w.answer(x.anas)).toBeUndefined();
+    await x.ana.api.takeQuestion((await x.see(x.ana, next.id)).event!.question!.id, { as });
+    expect((await x.see(x.sam, next.id)).event!.question).toMatchObject({ taken: true });
+    expect(x.runs()).toBe(before + 1);
     // In one's own channel post it is one's own plan.
     await x.say(x.ana, '@ChatGPT and you?', x.call(x.soup, x.anas));
     expect(await x.w.answer(x.anas, { ok: { reply: 'Fine.' } })).toBeDefined();

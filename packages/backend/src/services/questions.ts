@@ -47,7 +47,7 @@ import {
   goOnWith,
   isAnswering,
   nameOf,
-  onlyTheirOwn,
+  needsClick,
   readingOf,
 } from './chats';
 import { lacks } from './files';
@@ -229,9 +229,7 @@ export function endQuestionsIn(ctx: Ctx, channelId: string): void {
 
 const NOBODY = 'None of your AIs can answer this yet.';
 const nobody = (ctx: Ctx, q: Question) =>
-  onlyTheirOwn(ctx, q)
-    ? 'ChatGPT cannot answer for a teammate. Ask it in your own chat instead.'
-    : NOBODY;
+  needsClick(ctx, q) ? 'ChatGPT answers a teammate only when you allow that one question.' : NOBODY;
 
 /**
  * Nobody is asked about this one. It never fails: what no AI can answer now waits, where its person
@@ -298,7 +296,7 @@ function takeBack(ctx: Ctx, q: Question): void {
 
 function waitAgain(ctx: Ctx, q: Question): void {
   if (!q.held) stopAnswer(ctx, q);
-  const { automatic: _automatic, held: _held, ...asked } = q;
+  const { automatic: _automatic, clicked: _clicked, held: _held, ...asked } = q;
   changed(ctx, { ...asked, state: 'waiting' });
 }
 
@@ -360,10 +358,10 @@ export function allowQuestion(ctx: Ctx, id: string, input: unknown): AgentQuesti
 
 function allowNow(ctx: Ctx, q: Question, always: boolean): AgentQuestion {
   const { reason: _reason, automatic: _automatic, ...asked } = q;
-  const allowed: Question = { ...asked, state: 'allowed' };
+  const allowed: Question = { ...asked, state: 'allowed', ...(always ? {} : { clicked: true }) };
   const started = asPerson(ctx, q.toOwnerId!, q.projectId, () => {
     const c = chatRecord(ctx, q.toChatId!);
-    const ai = answererOf(ctx, q, c);
+    const ai = answererOf(ctx, allowed, c);
     if (!ai) return false;
     if (isAnswering(ctx, c)) allowed.held = true;
     else startAnswer(ctx, allowed, c, ai.id);
@@ -371,7 +369,7 @@ function allowNow(ctx: Ctx, q: Question, always: boolean): AgentQuestion {
   });
   if (started) return changed(ctx, allowed);
   // What is always allowed starts by itself as soon as one can.
-  if (always && !onlyTheirOwn(ctx, q))
+  if (always && !needsClick(ctx, q))
     return changed(ctx, { ...asked, automatic: true, reason: NOBODY });
   throw conflict(nobody(ctx, q));
 }
@@ -557,8 +555,9 @@ function step(ctx: Ctx, q: Question): boolean {
   if (failed || (cannot && run.status === 'queued')) {
     // Only the person can help. They see why, and can allow it again.
     stopAnswer(ctx, q);
+    const { clicked: _clicked, ...asked } = q;
     changed(ctx, {
-      ...q,
+      ...asked,
       ...(needsNoClick(ctx, q) ? { automatic: true } : {}),
       state: 'waiting',
       reason: failed
@@ -570,12 +569,12 @@ function step(ctx: Ctx, q: Question): boolean {
 }
 
 /**
- * Allowed before ChatGPT stopped answering for teammates, or while another AI was there: what no AI
- * is at work on goes back to its person.
+ * Always allowed, before ChatGPT needed a click for each question of a teammate or while another AI was
+ * there: what no AI is at work on goes back to its person.
  */
 function notTheirs(ctx: Ctx, q: Question): boolean {
   if (q.state !== 'allowed') return false;
-  if (q.held) return onlyTheirOwn(ctx, q);
+  if (q.held) return needsClick(ctx, q);
   const run = runOf(ctx, q);
   return (
     !!run &&

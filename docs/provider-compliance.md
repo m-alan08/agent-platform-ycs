@@ -114,11 +114,17 @@ From https://learn.chatgpt.com/docs/non-interactive-mode.md:
   - "Use this path only if you specifically need to run as your Codex account."
   - "Do not use this workflow for public or open-source repositories."
 
-Reported by the founder on 2026-12-28: OpenAI's support called it sharing when one person's AI uses another person's plan,
-outside "Sign in with ChatGPT". **The answer itself is not filed here yet**, so its exact words and date are open. Until it is, the
-product takes the strict reading (protocol 1.23.0): ChatGPT begins nothing for a teammate by itself. It answers no question of
-theirs, and a teammate's task needs its own person's click, which then covers the review and
-fixes of that task where they have set a policy for it.
+Reported by the founder on 2026-12-28, in two parts that seem to differ. First: OpenAI's support called it sharing when one
+person's AI uses another person's plan, outside "Sign in with ChatGPT". Later that day: OpenAI says it is fine as long as the
+person consents to it, because the AI then works on that person's behalf and nobody else controls their ChatGPT. **Both are the
+founder's own summary. The original answer with its exact words and date is still to be filed here**, so whether it covers this
+use is not verified. The published terms of "Sign in with ChatGPT", read only through a summary, say that another user's activity must
+not trigger requests to a person's account; whether they apply here is open too.
+
+What the product does (protocol 1.23.0): ChatGPT begins nothing for a teammate by itself. It answers a teammate's question only
+when its own person clicks Allow for that one question, on that person's plan. The click also covers ChatGPT when another AI of
+theirs was named and cannot go on. "Always allow" never starts it. A teammate's task needs its own person's click, which then
+covers the review and fixes of that task where they have set a policy for it.
 
 Not read yet: https://learn.chatgpt.com/docs/auth/ci-cd-auth and
 https://learn.chatgpt.com/docs/enterprise/access-tokens. Neither page read addresses third-party
