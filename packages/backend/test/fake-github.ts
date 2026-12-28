@@ -241,6 +241,7 @@ export class FakeGithub {
     state: p.state === 'open' ? 'open' : 'closed',
     merged_at: p.state === 'merged' ? new Date().toISOString() : null,
     head: { ref: p.head, sha: this.headOf(r, p.head) ?? '0'.repeat(40) },
+    ...{ additions: 64, deletions: 9 },
   });
 
   /** `git-http-backend`, for whoever has a token with the right to do that. */

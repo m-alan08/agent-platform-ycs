@@ -245,6 +245,9 @@ export const ChatPullRequest = z.object({
   number: z.number().int(),
   url: z.string(),
   state: z.enum(['open', 'merged', 'closed']),
+  /** (1.23.0) Lines, as GitHub counts them. */
+  additions: z.number().int().optional(),
+  deletions: z.number().int().optional(),
 });
 export type ChatPullRequest = z.infer<typeof ChatPullRequest>;
 

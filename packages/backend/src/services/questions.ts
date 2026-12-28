@@ -37,6 +37,7 @@ import {
   projectScope,
   requestScope,
 } from '@ycs/storage';
+import { tellQuestion } from './channel-events';
 import { aisOf, askedIn, chatRecord, goOnWith, isAnswering, nameOf, readingOf } from './chats';
 import { hasFiles, lacks } from './files';
 import { chooseModel, limitModel } from './models';
@@ -97,6 +98,7 @@ function changed(ctx: Ctx, q: Question): AgentQuestion {
   saveQuestion(ctx, q);
   for (const id of [q.fromChatId, q.toChatId])
     if (id) ctx.emit('task.updated', q.projectId, chatRecord(ctx, id).taskId);
+  tellQuestion(ctx, q);
   return view(ctx, q);
 }
 

@@ -49,6 +49,7 @@ import {
   type NextMessage,
 } from '@ycs/protocol';
 import { assertNoSecrets, notifyActor } from '@ycs/messaging';
+import { tellClashes } from './channel-events';
 import { CANCEL_REQUESTED } from './autonomy';
 import { activeClaimForTask } from './claims';
 import {
@@ -1548,14 +1549,17 @@ export function workSeen(ctx: Ctx, runId: string, files: string[]): void {
 const ownerOfChat = (ctx: Ctx) => (id: string) => person(ctx)(chatRecord(ctx, id).ownerId);
 
 /** Which lines its worker saw it change. Says whether it is to stop, and ask. */
-export const workReported = (ctx: Ctx, runId: string, input: unknown): ReportWorkResponse =>
-  reportWork(
+export function workReported(ctx: Ctx, runId: string, input: unknown): ReportWorkResponse {
+  const out = reportWork(
     ctx,
     runId,
     input,
     (run) => chatRecord(ctx, run.chatId!),
     (files) => workSeen(ctx, runId, files),
   );
+  tellClashes(ctx, chatRecord(ctx, getRunRecord(ctx, runId).chatId!));
+  return out;
+}
 
 /** Its person says what an AI does that stopped because of a teammate's. */
 export function answerOverlap(ctx: Ctx, id: string, input: unknown): ChatDetail {
@@ -1577,6 +1581,7 @@ export function workEnded(ctx: Ctx, runId: string): void {
   // While it waits for its person, what it changed waits with it.
   const over = !isPaused(ctx, run.id) && !versionOf(ctx, c).runs.some((r) => r.followed);
   ctx.db.tx(() => noteWork(ctx, c, changedIn(ctx, c), person(ctx), over));
+  tellClashes(ctx, c);
 }
 
 /**

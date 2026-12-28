@@ -27,7 +27,7 @@ import type { AppModule, ModuleDeps } from '../module';
 import { CHECK_EVERY_MS, checkAccess } from './access';
 import { Github, GithubError } from './github';
 import { privateHeaders, sendPage } from './page';
-import { pushRoutes } from './pushes';
+import { checkPullRequests, pushRoutes } from './pushes';
 import {
   type Caller,
   completeSignIn,
@@ -329,10 +329,12 @@ export function identityModule(deps: ModuleDeps): AppModule {
   // --- the access check
 
   let checking = false;
+  const turn = new Map<string, number>();
   const timer = setInterval(() => {
     if (checking) return;
     checking = true;
     checkAccess(ctx, github)
+      .then(() => checkPullRequests(ctx, github, turn))
       .catch((e: unknown) => console.error('[ycs] access check failed', e))
       .finally(() => (checking = false));
   }, CHECK_EVERY_MS);

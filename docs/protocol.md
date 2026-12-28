@@ -157,7 +157,14 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - `ChannelPost.seq` is the order and is never given twice. A deleted head with answers stays with `deleted: true` and no text.
   `mentions` are ids: a name in the text alone calls nobody.
 - **An AI can post in a channel that exists, not add one**: `POST /messages` with a `channel` nobody added is refused with 403
-  for agents. `general` always works. At most 60 posts an hour for each sender (429).
+  for agents. `general` always works. At most 60 posts an hour for each sender, also
+  counting deleted ones (429). The same `clientMessageId` within a day is the same post, or 409 if it was deleted since.
+- What happens in the project's chats is told in `general`, one post for one thing, changed in place: `ChannelPost.event` with
+  `type` `clash` (two chats on the same lines), `question` (between teammates' AIs, its answer in the thread), `handoff` (a chat
+  went on with another AI at a limit), `pull_request` and `review`. `body` is a sentence for the one who asks, and `waits` is
+  there only for the person who decides. Nothing of a chat's text is stored with it; a deleted chat takes its posts along.
+- `ChatPullRequest` has `additions` and `deletions`. The server asks GitHub about open pull requests every ten minutes, also
+  of chats that nobody has open.
 - New event `channel.updated` with the channel's id. A post in a channel sends it **instead of** `message.created`.
 - `YCS_CHANNELS=off` answers 404 to `/channels` and shows nobody anything. What is in channels is kept.
 - The server keeps a copy of the database, `<file>.before-<schema>`, just before an update changes its tables, and deletes it

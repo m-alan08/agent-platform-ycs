@@ -23,6 +23,8 @@ import {
   startFakeGithub,
 } from '../packages/backend/test/fake-github';
 import { startServer } from '../packages/backend/test/helpers';
+import { checkPullRequests } from '../packages/backend/src/identity/pushes';
+import { savePullRequest } from '../packages/backend/src/services/pushes';
 
 type Step = NonNullable<ConstructorParameters<typeof SimulatedExecutor>[0]>[number];
 let gh: FakeGithub;
@@ -488,6 +490,50 @@ describe('a pull request', () => {
     expect((await x.branch(x.chat.id))!.canOpen).toBe(true);
     await x.me.openPullRequest(x.chat.id, { as: x.as });
     expect(x.repo.pulls).toHaveLength(2);
+  });
+
+  it('is told in the channel, also merged ones that nobody looks at (channels F9, E43, E49)', async () => {
+    const x = await ready();
+    const turn = new Map<string, number>();
+    const { ctx } = s.app;
+    const { Github } = await import('../packages/backend/src/identity/github');
+    const github = new Github(gh.options().github, ctx.now);
+    const look = () => checkPullRequests(ctx, github, turn);
+    const posts = async () => {
+      const [p] = (await x.me.channels(`human:${x.as.id}`)).projects;
+      return (await x.me.posts(p!.channels[0]!.id, { as: `human:${x.as.id}` })).posts;
+    };
+    await x.me.openPullRequest(x.chat.id, { as: x.as });
+    const { number } = x.repo.pulls[0]!;
+    const [opened] = await posts();
+    expect(opened).toMatchObject({
+      author: { kind: 'ai', id: x.mac.id },
+      event: {
+        type: 'pull_request',
+        state: 'open',
+        about: [{ chat: { id: x.chat.id } }],
+        pullRequest: { number, additions: 64, deletions: 9 },
+      },
+    });
+    await look();
+    x.repo.pulls[0]!.state = 'merged';
+    gh.fail = () => 500;
+    await look();
+    expect((await posts())[0]!.event!.state).toBe('open');
+    gh.fail = () => undefined;
+    await look();
+    const now = await posts();
+    expect(now.map((p) => [p.id, p.event!.state])).toEqual([[opened!.id, 'merged']]);
+    expect((await x.branch(x.chat.id))!.pullRequest!.state).toBe('merged');
+    // Another one of the same chat is another line. One for a chat that is gone is none.
+    await x.me.sendToChat(x.chat.id, { as: x.as, text: 'Now c' });
+    await x.mac.work([write('c.txt', 'c\n')]);
+    await x.me.openPullRequest(x.chat.id, { as: x.as });
+    expect(await posts()).toHaveLength(2);
+    const pr = { number: 9, url: 'https://github.com/a/b/pull/9', state: 'open' as const };
+    await x.me.deleteChat(x.chat.id, `human:${x.as.id}`);
+    savePullRequest(ctx, x.chat.id, 'any', pr, 'c'.repeat(40));
+    expect(await posts()).toEqual([]);
   });
 
   it('E34: is one for two clicks, or the one that is there; on the repository’s own branch', async () => {

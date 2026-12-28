@@ -344,6 +344,7 @@ export function createApp(opts: AppOptions) {
   const routes: Route[] = [];
   const modules: AppModule[] = [];
   const authRequired = opts.auth === 'required';
+  if (opts.channels === 'off') ctx.quiet = true;
   const runsOn = (opts.managedRuns ?? (authRequired ? 'off' : 'on')) === 'on';
   // Disabling managed runs revokes every live lease, so no worker continues (1.7.1).
   const suspended = runsOn ? 0 : suspendLeasedRuns(ctx);
@@ -1720,13 +1721,17 @@ export function createApp(opts: AppOptions) {
     try {
       eraseUnsent(ctx);
       eraseOldChats(ctx);
-      forgetBeforeUpdate(opts.dbPath, Date.now() - 7 * 24 * 3_600_000);
       if (runsOn) {
         afterRestart(ctx);
         settleQuestions(ctx);
       }
     } catch (e) {
       console.warn(`[ycs] erasing: ${(e as Error).message}`);
+    }
+    try {
+      forgetBeforeUpdate(opts.dbPath, Date.now() - 7 * 24 * 3_600_000);
+    } catch (e) {
+      console.warn(`[ycs] erasing an old copy: ${(e as Error).message}`);
     }
   };
   tidy();

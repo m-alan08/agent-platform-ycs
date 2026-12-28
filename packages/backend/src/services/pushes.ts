@@ -2,9 +2,10 @@
  * (1.16.0) The changes of a chat on GitHub. An answer's changes wait here until the worker that has
  * them pushes them to the chat's own branch; the server never sees the code and never pushes.
  */
-import type { ChatBranch, ChatPullRequest, PushJob, PushProblem, Run } from '@ycs/protocol';
+import type { Chat, ChatBranch, ChatPullRequest, PushJob, PushProblem, Run } from '@ycs/protocol';
 import { PushChatRequest, ReportPushRequest } from '@ycs/protocol';
-import { type Ctx, assertActor, conflict, iso, notFound, projectScope } from '@ycs/storage';
+import { type Ctx, assertActor, conflict, doc, iso, notFound, projectScope } from '@ycs/storage';
+import { clashesOver, tellPullRequest } from './channel-events';
 import { ownChat } from './chats';
 import { releaseClaimsForTask } from './claims';
 import { MERGED } from './overlaps';
@@ -310,7 +311,9 @@ export function savePullRequest(
 ): void {
   const next = JSON.stringify({ ...pr, commit } satisfies SavedPullRequest);
   ctx.db.tx(() => {
-    if (branchOf(ctx, chatId, name)?.pull_request === next) return;
+    // Deleted while GitHub was asked.
+    const chat = doc<Chat>(ctx.db.get('SELECT doc FROM chats WHERE id = ?', chatId));
+    if (!chat || branchOf(ctx, chatId, name)?.pull_request === next) return;
     ctx.db.run(
       'UPDATE chat_branches SET pull_request = ? WHERE chat_id = ? AND name = ?',
       next,
@@ -319,10 +322,17 @@ export function savePullRequest(
     );
     // What is merged is everybody's: nobody has to look out for it in this chat any more.
     if (pr.state === 'merged') {
-      const c = ctx.db.get<{ task_id: string }>('SELECT task_id FROM chats WHERE id = ?', chatId);
-      if (c) releaseClaimsForTask(ctx, c.task_id, MERGED);
+      releaseClaimsForTask(ctx, chat.taskId, MERGED);
       letGo(ctx, chatId);
+      clashesOver(ctx, chat.projectId, chatId);
     }
+    const pushed = ctx.db.get<{ a: string }>(
+      `SELECT agent_id AS a FROM run_pushes WHERE chat_id = ? AND branch = ?
+        ORDER BY rowid DESC LIMIT 1`,
+      chatId,
+      name,
+    );
+    tellPullRequest(ctx, chat, pushed?.a, pr);
     told(ctx, chatId);
   });
 }

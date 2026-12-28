@@ -76,7 +76,7 @@ export function channelFor(ctx: Ctx, projectId: string, key: string, as: ActorRe
     throw conflict('This channel is archived.');
   const hour = new Date(ctx.now().getTime() - 3_600_000).toISOString();
   const sent = ctx.db.get<{ n: number }>(
-    'SELECT count(*) AS n FROM channel_posts WHERE sender = ? AND created_at > ?',
+    'SELECT count(*) AS n FROM channel_sends WHERE sender = ? AND created_at > ?',
     actorKey(as),
     hour,
   )!.n;
@@ -121,6 +121,16 @@ export function numberPost(ctx: Ctx, m: Message): void {
     actorKey(m.from),
     m.createdAt,
   );
+  if (m.from.kind !== 'system') {
+    ctx.db.run(
+      'DELETE FROM channel_sends WHERE created_at < ?',
+      new Date(ctx.now().getTime() - 24 * 3_600_000).toISOString(),
+    );
+    ctx.db.run(
+      'INSERT INTO channel_sends (post_id, sender, client_id, created_at) VALUES (?, ?, ?, ?)',
+      ...[m.id, actorKey(m.from), m.clientMessageId ?? null, m.createdAt],
+    );
+  }
   if (root)
     for (const { sender } of ctx.db.all<{ sender: string }>(
       `SELECT DISTINCT sender FROM channel_posts
@@ -146,6 +156,14 @@ export function setMentions(ctx: Ctx, m: Message, mentions: PostMention[]): void
   ctx.db.run(
     'UPDATE channel_posts SET mentions = ? WHERE id = ?',
     mentions.length ? JSON.stringify(mentions) : null,
+    m.id,
+  );
+  // Taken back before they looked. Who wrote in the thread hears of it anyway.
+  ctx.db.run(
+    `DELETE FROM channel_notices WHERE post_id = ?1 AND seen_at IS NULL AND NOT EXISTS (
+       SELECT 1 FROM channel_posts r JOIN channel_posts p ON p.id = ?1
+        WHERE p.root_id IS NOT NULL AND (r.id = p.root_id OR r.root_id = p.root_id)
+          AND r.deleted_at IS NULL AND r.sender = 'human:' || channel_notices.developer_id)`,
     m.id,
   );
   for (const x of mentions) if ('personId' in x) notice(ctx, m, x.personId);

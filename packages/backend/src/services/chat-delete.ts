@@ -25,6 +25,7 @@ import {
   notFound,
   projectScope,
 } from '@ycs/storage';
+import { eraseChatPosts } from './channel-events';
 import { forgetNext, latestRun, ownChat, stopChat, wholeChat } from './chats';
 import { forgetFollowed } from './followed';
 import { isFounder, keepForFounder } from './files';
@@ -100,6 +101,7 @@ export function deleteChat(ctx: Ctx, id: string, as: ActorRef): { ok: true } {
 function eraseWork(ctx: Ctx, c: Chat, runs: Run[]): void {
   const { db } = ctx;
   eraseWorkOf(ctx, c.id);
+  eraseChatPosts(ctx, c.id, c.taskId);
   for (const r of runs) {
     dropLive(ctx, r.id);
     // What its person answered, too.

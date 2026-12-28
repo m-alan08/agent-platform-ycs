@@ -787,7 +787,16 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX channel_posts_channel ON channel_posts (conversation_id, root_id, seq);
   CREATE INDEX channel_posts_thread ON channel_posts (root_id, seq);
-  CREATE INDEX channel_posts_sender ON channel_posts (sender, created_at);
+  CREATE INDEX channel_posts_time ON channel_posts (conversation_id, created_at);
+  -- What somebody sent in the last day, also what they have deleted since: for the limit, and so that
+  -- a post that is sent twice is there once.
+  CREATE TABLE channel_sends (
+    post_id TEXT PRIMARY KEY,
+    sender TEXT NOT NULL,
+    client_id TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX channel_sends_sender ON channel_sends (sender, created_at);
   CREATE TABLE channel_post_chats (
     post_id TEXT NOT NULL REFERENCES channel_posts(id) ON DELETE CASCADE,
     chat_id TEXT NOT NULL,
@@ -820,19 +829,23 @@ export const MIGRATIONS: string[] = [
     created_at TEXT NOT NULL,
     PRIMARY KEY (workspace_id, owner_id, teammate_id)
   );
+  CREATE TABLE answers_before (id TEXT PRIMARY KEY, parent TEXT);
+  INSERT INTO answers_before (id, parent)
+    SELECT m.id, p.id FROM messages m JOIN conversations c ON c.id = m.conversation_id
+      LEFT JOIN messages p ON p.id = json_extract(m.doc, '$.inReplyTo')
+        AND p.conversation_id = m.conversation_id AND p.rowid < m.rowid
+      WHERE c.kind = 'channel';
+  CREATE INDEX answers_before_parent ON answers_before (parent);
   INSERT INTO channel_posts (id, conversation_id, root_id, sender, created_at)
-    WITH RECURSIVE up(id, top, depth) AS (
-      SELECT m.id, m.id, 0 FROM messages m JOIN conversations c ON c.id = m.conversation_id
-        WHERE c.kind = 'channel'
+    WITH RECURSIVE down(id, top) AS (
+      SELECT id, id FROM answers_before WHERE parent IS NULL
       UNION ALL
-      SELECT up.id, p.id, up.depth + 1 FROM up
-        JOIN messages t ON t.id = up.top
-        JOIN messages p ON p.id = json_extract(t.doc, '$.inReplyTo')
-          AND p.conversation_id = t.conversation_id AND p.rowid < t.rowid
+      SELECT a.id, down.top FROM down JOIN answers_before a ON a.parent = down.id
     )
-    SELECT m.id, m.conversation_id, NULLIF(u.top, m.id), m.sender, m.created_at
-      FROM (SELECT id, top, max(depth) FROM up GROUP BY id) u JOIN messages m ON m.id = u.id
+    SELECT m.id, m.conversation_id, NULLIF(d.top, m.id), m.sender, m.created_at
+      FROM down d JOIN messages m ON m.id = d.id
       ORDER BY m.created_at, m.rowid;
+  DROP TABLE answers_before;
   INSERT INTO channel_reads (conversation_id, developer_id, seq)
     SELECT c.id, d.id, (SELECT max(seq) FROM channel_posts) FROM conversations c, developers d
       WHERE c.kind = 'channel' AND EXISTS (SELECT 1 FROM channel_posts);

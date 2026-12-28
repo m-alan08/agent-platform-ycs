@@ -190,7 +190,9 @@ describe('a question between two AIs', () => {
       expect(repliesIn(await x.chat(c))).toMatchObject([
         { text: 'It is 81.', agentName: 'MayaBot', owner: { name: 'Maya' } },
       ]);
-    expect(await x.client.listMessages({ project: 'shop' })).toEqual([]);
+    // The channel tells of it; nobody's AI gets a message.
+    const sent = await x.client.listMessages({ project: 'shop' });
+    expect(sent.filter((m) => m.to)).toEqual([]);
 
     // The chat that asked goes on by itself, and its AI may not ask again.
     const next = await x.answer(x.claude.id, { ok: { reply: 'The proxy points to 81.' } });

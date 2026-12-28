@@ -1,0 +1,485 @@
+/**
+ * (1.23.0) What happens in the chats of a project, told in the project's own channel: one post for one
+ * thing, changed in place. Only fields that are named here are kept; no text of a chat, no title.
+ * Telling must never stop the work: a failure is logged and leaves nothing behind.
+ */
+import {
+  type AgentQuestion,
+  type Agent,
+  type Chat,
+  type ChatNamed,
+  type ChatPullRequest,
+  type Handoff,
+  type OverlapChoice,
+  type PostAuthor,
+  type PostEvent,
+  type ReviewRequest,
+  AUTO_CHANNEL,
+  actorKey,
+  redactSecrets,
+} from '@ycs/protocol';
+import { type Ctx, doc, iso } from '@ycs/storage';
+import { type PostRow, erasePost, sendMessage } from '@ycs/messaging';
+import type { Names } from './channels';
+import { type Meeting, meetingsOf } from './overlaps';
+import { type Question, isOwn } from './question-store';
+
+type Stored =
+  | {
+      type: 'clash';
+      state: 'open' | 'settled' | 'over';
+      chats: [string, string];
+      files: string[];
+      by?: string;
+      choice?: OverlapChoice | 'nobody';
+    }
+  | { type: 'question'; questionId: string }
+  | {
+      type: 'pull_request';
+      state: ChatPullRequest['state'];
+      chat: string;
+      agentId?: string;
+      number: number;
+      url: string;
+      additions?: number;
+      deletions?: number;
+    }
+  | { type: 'handoff'; chat: string; from: string; to: string }
+  | {
+      type: 'review';
+      state: 'open' | 'approved' | 'changes' | 'commented' | 'cancelled';
+      reviewId: string;
+      by: string;
+      reviewer: string;
+      findings?: number;
+    };
+
+const SYSTEM = { kind: 'system' as const, id: 'system' };
+
+/** One post for `key`. It is written, or changed where it stands. */
+function tell(
+  ctx: Ctx,
+  projectId: string,
+  key: string,
+  event: Stored,
+  chats: Array<string | null | undefined>,
+): void {
+  quietly(ctx, () => {
+    const row = byKey(ctx, key);
+    const next = JSON.stringify(event);
+    if (row) {
+      if (row.event === next) return;
+      ctx.db.run('UPDATE channel_posts SET event = ? WHERE id = ?', next, row.id);
+      ctx.emit('channel.updated', projectId, row.conversation_id);
+      return;
+    }
+    const { message } = sendMessage(ctx, {
+      ...{ project: projectId, as: SYSTEM, channel: AUTO_CHANNEL, via: 'system:channel' },
+      ...{ kind: 'status_update', body: PLAIN[event.type] },
+    });
+    ctx.db.run(
+      'UPDATE channel_posts SET event = ?, event_key = ? WHERE id = ?',
+      next,
+      key,
+      message.id,
+    );
+    about(ctx, message.id, chats);
+  });
+}
+
+/** Where only the text is read, as in `ycs messages`. */
+const PLAIN: Record<Stored['type'], string> = {
+  clash: 'Two chats changed the same lines.',
+  question: 'An AI asked another one something.',
+  pull_request: 'A pull request was opened.',
+  handoff: 'An AI reached its limit and another one went on.',
+  review: 'A review was asked for.',
+};
+
+function about(ctx: Ctx, postId: string, chats: Array<string | null | undefined>): void {
+  for (const id of new Set(chats))
+    if (id)
+      ctx.db.run(
+        'INSERT INTO channel_post_chats (post_id, chat_id) VALUES (?, ?) ON CONFLICT DO NOTHING',
+        postId,
+        id,
+      );
+}
+
+function quietly(ctx: Ctx, fn: () => void): void {
+  if (ctx.quiet) return;
+  try {
+    ctx.db.tx(() => ctx.db.attempt(fn));
+  } catch (e) {
+    console.warn(`[ycs] channel: ${(e as Error).message}`);
+  }
+}
+
+const byKey = (ctx: Ctx, key: string) =>
+  ctx.db.get<PostRow>('SELECT * FROM channel_posts WHERE event_key = ?', key);
+
+// --- two chats on the same lines
+
+const pair = (a: string, b: string) => `clash:${[a, b].sort().join('|')}`;
+type Clash = Extract<Stored, { type: 'clash' }>;
+
+/** The clashes of this chat that are not over. */
+const clashesOf = (ctx: Ctx, chatId: string) =>
+  ctx.db
+    .all<PostRow>(
+      `SELECT p.* FROM channel_posts p JOIN channel_post_chats h ON h.post_id = p.id
+        WHERE h.chat_id = ? AND p.event_key LIKE 'clash:%'`,
+      chatId,
+    )
+    .map((row) => ({ row, event: JSON.parse(row.event!) as Clash }));
+
+/** As it is now: new ones are told, and those that no longer meet are over. */
+export function tellClashes(ctx: Ctx, c: Chat): void {
+  if (!c.repository) return;
+  const now = meetingsOf(ctx, c).filter((m): m is Meeting & { chat: Chat } =>
+    Boolean(m.chat && m.clashes.length),
+  );
+  for (const m of now) {
+    const key = pair(c.id, m.chat.id);
+    const was = byKey(ctx, key);
+    const files = m.clashes.filter((f) => redactSecrets(f).text === f).slice(0, 10);
+    const event: Clash = was
+      ? { ...(JSON.parse(was.event!) as Clash), files }
+      : { type: 'clash', state: 'open', chats: [c.id, m.chat.id], files };
+    if (files.length) tell(ctx, c.projectId, key, event, event.chats);
+  }
+  const meets = new Set(now.map((m) => m.chat.id));
+  for (const { row, event } of clashesOf(ctx, c.id))
+    if (!event.chats.some((id) => meets.has(id))) over(ctx, c.projectId, row, event);
+}
+
+/** Its key is free again: when the two meet another time, that is another post. */
+function over(ctx: Ctx, projectId: string, row: PostRow, event: Clash): void {
+  quietly(ctx, () => {
+    ctx.db.run(
+      'UPDATE channel_posts SET event = ?, event_key = ? WHERE id = ?',
+      JSON.stringify({ ...event, state: 'over' }),
+      `over:${row.id}`,
+      row.id,
+    );
+    ctx.emit('channel.updated', projectId, row.conversation_id);
+  });
+}
+
+/** What this chat did is merged: it is everybody's now. */
+export function clashesOver(ctx: Ctx, projectId: string, chatId: string): void {
+  for (const { row, event } of clashesOf(ctx, chatId)) over(ctx, projectId, row, event);
+}
+
+/** Its person has chosen, or said nothing in time. */
+export function clashSettled(
+  ctx: Ctx,
+  projectId: string,
+  chats: [string, string],
+  choice: NonNullable<Clash['choice']>,
+  by: string | undefined,
+): void {
+  const row = byKey(ctx, pair(...chats));
+  if (!row) return;
+  const { by: _by, ...event } = JSON.parse(row.event!) as Clash;
+  const now: Clash = { ...event, state: 'settled', choice, ...(by ? { by } : {}) };
+  tell(ctx, projectId, row.event_key!, now, []);
+}
+
+// --- the rest
+
+/** Between teammates only. What one person's own chats ask each other stays in them. */
+export function tellQuestion(ctx: Ctx, q: Question): void {
+  if (q.state === 'not_sent' || isOwn(q)) return;
+  const key = `question:${q.id}`;
+  const there = byKey(ctx, key);
+  if (!there)
+    tell(ctx, q.projectId, key, { type: 'question', questionId: q.id }, [q.fromChatId, q.toChatId]);
+  // Its state is read from the question itself.
+  else ctx.emit('channel.updated', q.projectId, there.conversation_id);
+  if (q.state === 'answered' && q.answer) tellAnswer(ctx, q, key);
+}
+
+/** In its thread, by the AI that answered. */
+function tellAnswer(ctx: Ctx, q: Question, key: string): void {
+  const head = byKey(ctx, key);
+  const answered = `answer:${q.id}`;
+  if (!head || head.deleted_at || byKey(ctx, answered)) return;
+  quietly(ctx, () => {
+    const { key: channel } = ctx.db.get<{ key: string }>(
+      'SELECT key FROM conversations WHERE id = ?',
+      head.conversation_id,
+    )!;
+    const { message } = sendMessage(ctx, {
+      ...{ project: q.projectId, as: SYSTEM, channel, via: 'system:channel' },
+      ...{ kind: 'status_update', body: redactSecrets(q.answer!).text, inReplyTo: head.id },
+    });
+    ctx.db.run(
+      'UPDATE channel_posts SET sender = ?, event_key = ? WHERE id = ?',
+      `agent:${q.answeredBy}`,
+      answered,
+      message.id,
+    );
+    about(ctx, message.id, [q.fromChatId, q.toChatId]);
+  });
+}
+
+export function tellPullRequest(
+  ctx: Ctx,
+  c: Pick<Chat, 'id' | 'projectId'>,
+  agentId: string | undefined,
+  pr: ChatPullRequest,
+): void {
+  tell(
+    ctx,
+    c.projectId,
+    `pr:${c.id}:${pr.number}`,
+    {
+      ...{ type: 'pull_request', state: pr.state, chat: c.id, number: pr.number, url: pr.url },
+      ...(agentId ? { agentId } : {}),
+      ...(pr.additions === undefined ? {} : { additions: pr.additions }),
+      ...(pr.deletions === undefined ? {} : { deletions: pr.deletions }),
+    },
+    [c.id],
+  );
+}
+
+/** Of a chat. Work outside chats is its person's alone. Its last one of a day counts. */
+export function tellHandoff(ctx: Ctx, h: Handoff): void {
+  const chat = ctx.db.get<{ id: string }>('SELECT id FROM chats WHERE task_id = ?', h.taskId);
+  if (!chat || !h.to) return;
+  tell(
+    ctx,
+    h.projectId,
+    `handoff:${chat.id}:${iso(ctx).slice(0, 10)}`,
+    { type: 'handoff', chat: chat.id, from: h.from.id, to: h.to.id },
+    [chat.id],
+  );
+}
+
+export function tellReview(
+  ctx: Ctx,
+  r: ReviewRequest,
+  state: Extract<Stored, { type: 'review' }>['state'],
+  findings?: number,
+): void {
+  const chat = r.taskId
+    ? ctx.db.get<{ id: string }>('SELECT id FROM chats WHERE task_id = ?', r.taskId)?.id
+    : undefined;
+  tell(
+    ctx,
+    r.projectId,
+    `review:${r.id}`,
+    {
+      ...{ type: 'review', state, reviewId: r.id },
+      ...{ by: actorKey(r.requestedBy), reviewer: actorKey(r.reviewer) },
+      ...(findings ? { findings } : {}),
+    },
+    [chat],
+  );
+}
+
+/** A deleted chat leaves nothing here. What people wrote below its lines is theirs and stays. */
+export function eraseChatPosts(ctx: Ctx, chatId: string, taskId: string): void {
+  const posts = ctx.db.all<{ id: string; conversation_id: string }>(
+    `SELECT id, conversation_id FROM channel_posts WHERE sender NOT LIKE 'human:%' AND (
+       id IN (SELECT post_id FROM channel_post_chats WHERE chat_id = ?)
+       OR id IN (SELECT id FROM messages WHERE task_id = ? AND recipient IS NULL))
+     ORDER BY root_id IS NULL, seq`,
+    chatId,
+    taskId,
+  );
+  for (const p of posts) erasePost(ctx, p.id);
+  // A person's own words that were sent from there: the message goes with its task.
+  for (const p of ctx.db.all<{ id: string; conversation_id: string }>(
+    'SELECT p.id, p.conversation_id FROM channel_posts p JOIN messages m ON m.id = p.id WHERE m.task_id = ?',
+    taskId,
+  )) {
+    erasePost(ctx, p.id);
+    posts.push(p);
+  }
+  ctx.db.run('DELETE FROM channel_post_chats WHERE chat_id = ?', chatId);
+  for (const id of new Set(posts.map((p) => p.conversation_id)))
+    ctx.emit(
+      'channel.updated',
+      ctx.db.get<{ p: string }>('SELECT project_id AS p FROM conversations WHERE id = ?', id)!.p,
+      id,
+    );
+}
+
+// --- as people see it
+
+/** A chat by its title, which is read now and stored nowhere here. */
+function chatNamed(
+  ctx: Ctx,
+  id: string,
+): (ChatNamed & { ownerId: string; ai?: string }) | undefined {
+  const c = doc<Chat>(ctx.db.get('SELECT doc FROM chats WHERE id = ?', id));
+  if (!c) return undefined;
+  const alike = ctx.db.get(
+    `SELECT 1 AS x FROM chats WHERE project_id = ? AND owner_id = ? AND id != ?
+       AND json_extract(doc, '$.title') = ? LIMIT 1`,
+    c.projectId,
+    c.ownerId,
+    id,
+    c.title,
+  );
+  const assignee = ctx.db.get<{ a: string | null }>(
+    'SELECT assignee AS a FROM tasks WHERE id = ?',
+    c.taskId,
+  )?.a;
+  const ai = assignee?.startsWith('agent:') ? assignee.slice(6) : undefined;
+  const machine =
+    alike && ai
+      ? doc<Agent>(ctx.db.get('SELECT doc FROM agents WHERE id = ?', ai))?.machine
+      : undefined;
+  return {
+    ...{ id, title: c.title, ownerId: c.ownerId },
+    ...(ai ? { ai } : {}),
+    ...(machine ? { computer: machine } : {}),
+  };
+}
+
+const waitsUntil = (ctx: Ctx, chats: string[], me: string) =>
+  ctx.db.get<{ until: string | null }>(
+    `SELECT p.until FROM chat_pauses p JOIN chats c ON c.id = p.chat_id
+      WHERE p.state = 'open' AND c.owner_id = ?1 AND p.chat_id IN (?2, ?3) AND p.other_id IN (?2, ?3)`,
+    me,
+    ...(chats as [string, string]),
+  );
+
+/** How many decisions wait for this person in a project, by channel. `auto`: the project's own. */
+export function waitingFor(
+  ctx: Ctx,
+  projectId: string,
+  me: string,
+  questions: Question[],
+): (channelId: string, auto: boolean) => number {
+  const pauses = ctx.db.get<{ n: number }>(
+    `SELECT count(*) AS n FROM chat_pauses p JOIN chats c ON c.id = p.chat_id
+      WHERE p.state = 'open' AND c.owner_id = ? AND c.project_id = ?`,
+    me,
+    projectId,
+  )!.n;
+  const at = questions.map((q) => byKey(ctx, `question:${q.id}`)?.conversation_id);
+  return (channelId, auto) => at.filter((c) => c === channelId).length + (auto ? pauses : 0);
+}
+
+type Shown = { author: PostAuthor; body: string; event: PostEvent } | undefined;
+
+/** An event as it is now, for `me`. Undefined: nothing of it is left. */
+export function eventView(
+  ctx: Ctx,
+  r: Pick<PostRow, 'event'>,
+  me: string,
+  names: Names,
+  questionOf: (id: string) => AgentQuestion | undefined,
+  projectId: string,
+): Shown {
+  const e = JSON.parse(r.event!) as Stored;
+  const side = (chatId: string | null | undefined, agentId?: string) => {
+    const c = chatId ? chatNamed(ctx, chatId) : undefined;
+    const ai = agentId ?? c?.ai;
+    const author: PostAuthor = ai
+      ? names.ai(ai)
+      : c
+        ? { kind: 'person', id: c.ownerId, name: names.person(c.ownerId) }
+        : { kind: 'app', id: 'agentycs', name: 'Agentycs' };
+    const { ownerId: _owner, ai: _ai, ...chat } = c ?? { ownerId: '', id: '', title: '' };
+    return { author, ...(c ? { chat } : {}) };
+  };
+  const whose = (a: PostAuthor) => (a.owner ? `${a.owner.name}'s ${a.name}` : a.name);
+  const repository = (chatId: string) => {
+    const { n } = ctx.db.get<{ n: number }>(
+      'SELECT count(*) AS n FROM repositories WHERE project_id = ?',
+      projectId,
+    )!;
+    const name =
+      n > 1
+        ? doc<Chat>(ctx.db.get('SELECT doc FROM chats WHERE id = ?', chatId))?.repository
+        : undefined;
+    return name ? { repository: name } : {};
+  };
+  switch (e.type) {
+    case 'clash': {
+      const [a, b] = [side(e.chats[0]), side(e.chats[1])];
+      const waits = e.state === 'open' ? waitsUntil(ctx, e.chats, me) : undefined;
+      return {
+        author: a.author,
+        body: `Changed the same lines as ${whose(b.author)} in ${e.files.join(', ')}.`,
+        event: {
+          ...{ type: e.type, state: e.state, about: [a, b], files: e.files },
+          ...repository(e.chats[0]),
+          ...(e.choice
+            ? {
+                settled: {
+                  choice: e.choice,
+                  ...(e.by ? { by: names.person(e.by) } : {}),
+                },
+              }
+            : {}),
+          ...(waits ? { waits: waits.until ? { until: waits.until } : {} } : {}),
+        },
+      };
+    }
+    case 'question': {
+      const q = questionOf(e.questionId);
+      if (!q) return undefined;
+      const [a, b] = [side(q.fromChatId, askedBy(ctx, q.id)), side(q.toChatId)];
+      return {
+        author: a.author,
+        body: q.text,
+        event: {
+          ...{ type: e.type, state: q.state, about: [a, b], question: q },
+          ...(q.state === 'waiting' && q.toOwner?.id === me ? { waits: {} } : {}),
+        },
+      };
+    }
+    case 'pull_request': {
+      const a = side(e.chat, e.agentId);
+      return {
+        author: a.author,
+        body: `Pull request ${e.number}`,
+        event: {
+          ...{ type: e.type, state: e.state, about: [a], ...repository(e.chat) },
+          pullRequest: {
+            ...{ number: e.number, url: e.url },
+            ...(e.additions === undefined ? {} : { additions: e.additions }),
+            ...(e.deletions === undefined ? {} : { deletions: e.deletions }),
+          },
+        },
+      };
+    }
+    case 'handoff': {
+      const [a, b] = [side(e.chat, e.from), side(e.chat, e.to)];
+      return {
+        author: a.author,
+        body: `Reached its limit. ${b.author.name} goes on.`,
+        event: { type: e.type, state: 'done', about: [a, b] },
+      };
+    }
+    case 'review': {
+      const [a, b] = [{ author: names.author(e.by) }, { author: names.author(e.reviewer) }];
+      const n = e.findings ?? 0;
+      return {
+        author: a.author,
+        body: {
+          open: `Asks ${whose(b.author)} for a review.`,
+          approved: `${whose(b.author)} approved it.`,
+          changes: `${whose(b.author)} wants changes${n ? `: ${n} ${n === 1 ? 'finding' : 'findings'}` : ''}.`,
+          commented: `${whose(b.author)} looked at it${n ? `: ${n} ${n === 1 ? 'finding' : 'findings'}` : ''}.`,
+          cancelled: 'The review was called off.',
+        }[e.state],
+        event: {
+          ...{ type: e.type, state: e.state, about: [a, b], reviewId: e.reviewId },
+        },
+      };
+    }
+  }
+}
+
+const askedBy = (ctx: Ctx, id: string) =>
+  ctx.db.get<{ a: string | null }>(
+    `SELECT json_extract(doc, '$.askedBy') AS a FROM agent_questions WHERE id = ?`,
+    id,
+  )?.a ?? undefined;

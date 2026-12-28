@@ -27,7 +27,7 @@ export function forgetBeforeUpdate(dbPath: string, olderThan: number): void {
   if (dbPath === ':memory:' || !existsSync(dirname(dbPath))) return;
   for (const f of readdirSync(dirname(dbPath)))
     if (
-      /^\.before-\d+(\.part)?$/.test(f.slice(basename(dbPath).length)) &&
+      /^\.before-\d+(\.\d+\.part(-journal)?)?$/.test(f.slice(basename(dbPath).length)) &&
       f.startsWith(basename(dbPath))
     ) {
       const path = join(dirname(dbPath), f);
@@ -96,21 +96,38 @@ export class Db {
     if (current && current < MIGRATIONS.length) this.keepBefore(current);
     for (let v = current; v < MIGRATIONS.length; v++) {
       this.tx(() => {
+        // Another process that opened it at the same time was first.
+        if (this.version() > v) return;
         this.raw.exec(MIGRATIONS[v]!);
         this.raw.exec(`PRAGMA user_version = ${v + 1}`);
       });
     }
   }
 
+  private version(raw = this.raw): number {
+    return (raw.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+  }
+
   /** The way back. Without room for it the update does not begin. */
   private keepBefore(schema: number) {
     if (this.path === ':memory:') return;
     const to = beforeUpdatePath(this.path, schema);
-    const part = `${to}.part`;
-    rmSync(part, { force: true });
-    makePrivateFile(part);
-    this.raw.prepare('VACUUM INTO ?').run(part);
-    renameSync(part, to);
+    const part = `${to}.${process.pid}.part`;
+    const clear = () => {
+      for (const f of [part, `${part}-journal`]) rmSync(f, { force: true });
+    };
+    clear();
+    try {
+      makePrivateFile(part);
+      this.raw.prepare('VACUUM INTO ?').run(part);
+      const copy = new DatabaseSync(part, { readOnly: true });
+      const has = this.version(copy);
+      copy.close();
+      // Updated meanwhile by another process, which made the copy.
+      if (has === schema) renameSync(part, to);
+    } finally {
+      clear();
+    }
   }
 
   run(sql: string, ...params: SqlValue[]) {

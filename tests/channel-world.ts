@@ -1,7 +1,11 @@
 /** People of one organization with several projects and AIs, on a server with sign-in, for channels. */
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { newId } from '../packages/protocol/src';
 import { addMember, createWorkspace, issueCredential } from '../packages/storage/src';
 import { YcsClient } from '../packages/client/src';
+import { SimulatedExecutor, runWorker } from '../packages/client/src/runtime';
 import { startServer } from '../packages/backend/test/helpers';
 
 export async function channelWorld(extra: Parameters<typeof startServer>[2] = {}) {
@@ -87,15 +91,33 @@ export async function channelWorld(extra: Parameters<typeof startServer>[2] = {}
     });
     return { agent, as: { kind: 'agent' as const, id: agent.id }, api: p.agent(agent.id) };
   };
+  type Bot = Awaited<ReturnType<typeof bot>>;
+  const work = mkdtempSync(join(tmpdir(), 'ycs-channel-world-'));
+  /** The AI's worker does one answer, as `steps` say. What it was given, or undefined: nothing to do. */
+  const answer = async (
+    b: Bot,
+    ...steps: NonNullable<ConstructorParameters<typeof SimulatedExecutor>[0]>
+  ) => {
+    const executor = new SimulatedExecutor(steps.length ? steps : undefined);
+    await runWorker({
+      ...{ client: b.api, agentId: b.agent.id, workerId: 'w', executor },
+      ...{ workRoot: join(work, 'runs'), worktreeRoot: join(work, 'trees') },
+      ...{ leaseSeconds: 10, exitWhenIdle: true, maxRuns: 1 },
+    });
+    return executor.calls[0];
+  };
+  const chat = async (p: Person, b: Bot, projectSlug: string, text: string) =>
+    (await p.api.startChat({ as: p.as, project: projectSlug, text, agentId: b.agent.id })).chat;
   /** The channel that a project has by itself. */
   const auto = async (p: Person, projectId: string) =>
     (await p.api.channels(p.me)).projects.find((x) => x.id === projectId)!.channels[0]!;
   return {
-    ...{ s, db, main, org, person, share, project, bot, auto, now },
+    ...{ s, db, main, org, person, share, project, bot, auto, now, answer, chat },
     advance: (ms: number) => void (ahead += ms),
     async close() {
       await s.close();
       s.cleanup();
+      rmSync(work, { recursive: true, force: true });
     },
   };
 }

@@ -32,7 +32,7 @@ export const MAX_POSTS_PER_HOUR = 60;
 export const visibleName = (s: string): string =>
   s
     .normalize('NFC')
-    .replace(/[\p{C}\p{Default_Ignorable_Code_Point}]/gu, '')
+    .replace(/[\p{C}\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
     .replace(/[\p{Z}\s]+/gu, ' ')
     .trim();
 
@@ -134,7 +134,7 @@ export type ChatNamed = z.infer<typeof ChatNamed>;
 /**
  * Something that happened. Its post changes in place. An unknown `type` or `state` shows as its text.
  * `clash`: open, settled, over. `question`: as `AgentQuestion.state`. `pull_request`: open, merged,
- * closed. `review`: open, approved, changes. `handoff`: done.
+ * closed. `review`: open, approved, changes, commented, cancelled. `handoff`: done.
  */
 export const PostEvent = z.object({
   type: z.string().max(40),
@@ -145,10 +145,23 @@ export const PostEvent = z.object({
   /** Only in a project with several. */
   repository: z.string().optional(),
   question: AgentQuestion.optional(),
-  pullRequest: z.object({ number: z.number().int(), url: z.string() }).optional(),
+  pullRequest: z
+    .object({
+      number: z.number().int(),
+      url: z.string(),
+      additions: z.number().int().optional(),
+      deletions: z.number().int().optional(),
+    })
+    .optional(),
   reviewId: ReviewRequestId.optional(),
   /** Who decided, and what. */
-  settled: z.object({ by: z.string().optional(), choice: z.string().optional() }).optional(),
+  settled: z
+    .object({
+      by: z.string().optional(),
+      /** `OverlapChoice`, or `nobody`: ten minutes passed. */
+      choice: z.string().optional(),
+    })
+    .optional(),
   /** The caller can decide this now. For a clash until then; without a word it goes on by itself. */
   waits: z.object({ until: Timestamp.optional() }).optional(),
 });

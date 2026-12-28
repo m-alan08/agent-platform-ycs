@@ -1,5 +1,13 @@
 /** Channels, phase 1: who sees them, posts, threads, what is new, and the update of a real database. */
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, utimesSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  utimesSync,
+} from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -173,7 +181,7 @@ describe('who sees what', () => {
     removeMember(w.db, w.main, ana.id, w.now());
     await expect(ana.api.channels(ana.me)).rejects.toMatchObject(status(401));
     const { posts } = await sam.api.posts(general.id, { as: sam.me });
-    expect(posts[0]).toMatchObject({ body: 'from Ana', author: { name: 'Ana' } });
+    expect(posts[0]).toMatchObject({ body: 'from Ana', author: { name: 'Ana (ana)' } });
     expect((await sam.api.channels(sam.me)).team.map((p) => p.name)).toEqual(['Sam', 'Fay']);
     // An owner has every project, also one nobody shared with them.
     expect((await fay.api.channels(fay.me)).projects).toHaveLength(2);
@@ -210,11 +218,20 @@ describe('who sees what', () => {
       w.person('samy', { name: 'S\u200bam' }),
       w.person('bot9', { name: 'Agentycs\u202e' }),
       w.person('none', { name: '\u2066\u2069' }),
+      w.person('dots', { name: 'Sam\u2800' }),
+      w.person('like', { name: 'Fay (fay)' }),
+      w.person('left', { name: 'Kim' }),
     ];
     w.share(shop.id, ...more);
     for (const p of more) await p.api.post(general.id, { as: p.as, body: p.handle });
     const { posts } = await sam.api.posts(general.id, { as: sam.me });
-    expect(posts.map((p) => p.author.name)).toEqual(['Sam (samy)', 'Agentycs (bot9)', 'none']);
+    expect(posts.map((p) => p.author.name)).toEqual([
+      ...['Sam (samy)', 'Agentycs (bot9)', 'none', 'Sam (dots)', 'Fay (fay) (like)', 'Kim'],
+    ]);
+    // Who has left cannot be taken for somebody of the same name who is here.
+    w.db.tx(() => removeMember(w.db, w.main, more.at(-1)!.id, w.now()));
+    const after = await sam.api.posts(general.id, { as: sam.me });
+    expect(after.posts.at(-1)!.author.name).toBe('Kim (left)');
     expect((await sam.api.channels(sam.me)).team[0]!.name).toBe('Sam (sam)');
   });
 });
@@ -245,6 +262,32 @@ describe('posts', () => {
     const older = await sam.api.posts(general.id, { as: sam.me, before: posts[0]!.seq });
     expect(older.posts.at(-1)!.seq).toBeLessThan(posts[0]!.seq);
     expect([older.posts.length, older.more]).toEqual([41, false]);
+  });
+
+  it('that were sent, and deleted since, are not sent again and still count (E34, E47)', async () => {
+    const { sam, ana, general, say } = await team();
+    const head = await say(ana, 'Head');
+    const answer = { inReplyTo: head.id, clientMessageId: 'try-0002' };
+    const one = await say(sam, 'Yes', answer);
+    await ana.api.deletePost(general.id, head.id, ana.me);
+    expect((await say(sam, 'Yes', answer)).id).toBe(one.id);
+    await sam.api.deletePost(general.id, one.id, sam.me);
+    await expect(say(sam, 'Yes', answer)).rejects.toMatchObject(status(409));
+    for (let i = 1; i < 60; i++) {
+      const p = await say(sam, `${i}`);
+      await sam.api.deletePost(general.id, p.id, sam.me);
+    }
+    await expect(say(sam, 'too much')).rejects.toMatchObject(status(429));
+  });
+
+  it('show the subject that `ycs post` gave them, once', async () => {
+    const { sam, general } = await team();
+    const more = { project: 'shop', as: sam.as, channel: 'general' };
+    await sam.api.sendMessage({ ...more, subject: 'Release', body: 'On Friday' });
+    const [p] = (await sam.api.posts(general.id, { as: sam.me })).posts;
+    expect(p!.body).toBe('Release\n\nOn Friday');
+    const now = await sam.api.editPost(general.id, p!.id, { as: sam.as, body: p!.body });
+    expect(now.body).toBe(p!.body);
   });
 
   it('make threads; an answer to an answer joins its head (E52)', async () => {
@@ -301,6 +344,34 @@ describe('posts', () => {
     await expect(say(sam, '@?', call(newId('developer')))).rejects.toMatchObject(status(400));
     await say(sam, '@Ana @Ana', { mentions: [...call(ana.id).mentions, ...call(ana.id).mentions] });
     expect((await w.auto(ana, shop.id)).forYou).toBe(1);
+    // Taken back before they looked, except where they hear of it anyway.
+    const { posts } = await sam.api.posts(await w.auto(sam, shop.id).then((c) => c.id), {
+      as: sam.me,
+    });
+    const last = posts.at(-1)!;
+    const edit = (id: string, body: string) =>
+      sam.api.editPost(last.channelId, id, { as: sam.as, body });
+    await edit(last.id, 'nobody');
+    expect((await w.auto(ana, shop.id)).forYou).toBe(0);
+    await say(ana, 'I am here', { inReplyTo: last.id });
+    const reply = await say(sam, '@Ana', { ...call(ana.id), inReplyTo: last.id });
+    await edit(reply.id, 'nobody');
+    expect((await w.auto(ana, shop.id)).forYou).toBe(1);
+  });
+
+  it('call only AIs of this organization, of people who are still there (E17, E29)', async () => {
+    const { w, sam, ana, shop, say } = await team();
+    const bot = await w.bot(ana, 'shop');
+    const chat = await w.chat(ana, bot, 'shop', 'Soup');
+    const call = (agentId: string) => ({ mentions: [{ chatId: chat.id, agentId }] });
+    const other = w.org('rival');
+    w.db.run('UPDATE agents SET workspace_id = ? WHERE id = ?', other, bot.agent.id);
+    await expect(say(sam, '@', call(bot.agent.id))).rejects.toMatchObject(status(400));
+    w.db.run('UPDATE agents SET workspace_id = ? WHERE id = ?', w.main, bot.agent.id);
+    w.db.run('DELETE FROM project_access WHERE developer_id = ?', ana.id);
+    await expect(say(sam, '@', call(bot.agent.id))).rejects.toMatchObject(status(400));
+    w.share(shop.id, ana);
+    await say(sam, '@', call(bot.agent.id));
   });
 
   it('of an AI go to channels that exist, and call nobody (D11)', async () => {
@@ -350,6 +421,23 @@ describe('what is new', () => {
     w.advance(1000);
     await say(sam, 'New');
     expect((await w.auto(joe, general.projectId)).unread).toBe(true);
+  });
+
+  it('is not what was written while somebody had no access (E39)', async () => {
+    const { w, sam, ana, general, say } = await team();
+    const head = await say(ana, 'Mine');
+    await ana.api.channelMine(general.id, { as: ana.as, read: head.seq });
+    w.db.run('DELETE FROM project_access WHERE developer_id = ?', ana.id);
+    w.advance(1000);
+    await say(sam, 'Away');
+    await say(sam, 'To you', { inReplyTo: head.id });
+    w.advance(1000);
+    w.share(general.projectId, ana);
+    expect(await w.auto(ana, general.projectId)).toMatchObject({ unread: false, forYou: 0 });
+    w.advance(1000);
+    await say(sam, 'Back', { inReplyTo: head.id });
+    // An answer in a thread is loud for who wrote there, and for nobody else.
+    expect(await w.auto(ana, general.projectId)).toMatchObject({ unread: false, forYou: 1 });
   });
 
   it('is never numbered twice, also after compacting (E37)', async () => {
@@ -429,6 +517,19 @@ describe('the update of a database from before', () => {
     expect([existsSync(copy), existsSync(path)]).toEqual([false, true]);
   });
 
+  it('is as quick for one long thread, each answering the one before', () => {
+    const { d, path, put } = old();
+    d.exec('BEGIN');
+    for (let i = 0; i < 4_000; i++) put(`m${i}`, 'cnv_g', 10, i ? `m${i - 1}` : undefined);
+    d.exec('COMMIT');
+    d.close();
+    const begun = performance.now();
+    const db = new Db(path);
+    expect(performance.now() - begun).toBeLessThan(3_000);
+    expect(db.get(`SELECT count(*) AS n FROM channel_posts WHERE root_id = 'm0'`)!.n).toBe(3_999);
+    db.close();
+  }, 60_000);
+
   it('works without any post, and does not begin when no copy can be made (E54)', () => {
     const { d, path } = old();
     d.close();
@@ -436,6 +537,8 @@ describe('the update of a database from before', () => {
     const blocked = beforeUpdatePath(path, at);
     mkdirSync(join(blocked, 'full'), { recursive: true });
     expect(() => new Db(path)).toThrow();
+    // What was begun does not take the room that is missing.
+    expect(readdirSync(join(blocked, '..')).filter((f) => f.includes('part'))).toEqual([]);
     const same = new DatabaseSync(path);
     expect(same.prepare('PRAGMA user_version').get()).toEqual({ user_version: at });
     same.close();
