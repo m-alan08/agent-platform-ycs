@@ -21,7 +21,7 @@ Stated plainly so nobody mistakes intent for capability.
 - Copies of a night: what was written since the last one is lost with the server's disk. They are not locked with a key
   of their own: whoever may read the bucket reads the chats. A copy was fetched back from the real bucket and was whole.
 - "Update" was tried on a Mac with the real release, on a second copy of 0.2.0: load, check, change, and back when the new one
-  does not start. Not yet: a click on it in the running app, which needs a version after 0.3.0. macOS may ask
+  does not start. macOS may ask
   whether Agentycs may change apps, and for the microphone again after each update, because our signature names nobody.
 - On 2026-12-28 a person clicked "Update" in the installed 0.3.0: 0.3.1 opened by itself with its four AIs and left nothing behind.
 
