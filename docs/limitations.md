@@ -19,8 +19,9 @@ Stated plainly so nobody mistakes intent for capability.
 ## Copies and updates
 
 - Copies of a night: what was written since the last one is lost with the server's disk. They are not locked with a key
-  of their own: whoever may read the bucket reads the chats. Tried with a stand-in for the bucket.
-- "Update" in the app was tried on Linux with stand-ins for `ditto`, `codesign` and `open`, not yet on a Mac. macOS may ask
+  of their own: whoever may read the bucket reads the chats. A copy was fetched back from the real bucket and was whole.
+- "Update" was tried on a Mac with the real release, on a second copy of 0.2.0: load, check, change, and back when the new one
+  does not start. Not yet: a click on it in the running app, which needs a version after 0.3.0. macOS may ask
   whether Agentycs may change apps, and for the microphone again after each update, because our signature names nobody.
 
 ## Overlapping work
