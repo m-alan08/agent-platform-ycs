@@ -23,6 +23,7 @@ Stated plainly so nobody mistakes intent for capability.
 - "Update" was tried on a Mac with the real release, on a second copy of 0.2.0: load, check, change, and back when the new one
   does not start. Not yet: a click on it in the running app, which needs a version after 0.3.0. macOS may ask
   whether Agentycs may change apps, and for the microphone again after each update, because our signature names nobody.
+- On 2026-12-28 a person clicked "Update" in the installed 0.3.0: 0.3.1 opened by itself with its four AIs and left nothing behind.
 
 ## Overlapping work
 
