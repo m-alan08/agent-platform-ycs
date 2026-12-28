@@ -29,7 +29,12 @@ import {
   type ExecuteInput,
   type ExecutorError,
 } from '../packages/client/src/runtime';
-import { CallBudget, liveExecutors, programPath } from '../examples/acceptance/calls';
+import {
+  CallBudget,
+  liveExecutors,
+  programPath,
+  signInProblem,
+} from '../examples/acceptance/calls';
 
 let dir: string;
 let work: string;
@@ -562,6 +567,45 @@ describe('stopping the harness', () => {
         });
     } finally {
       child.kill('SIGKILL');
+    }
+  });
+});
+
+describe('the sign-in, before anything starts', () => {
+  const claudeSays = (status: object) =>
+    signInProblem('claude', standIn('claude', `echo '${JSON.stringify(status)}'`));
+  const inHours = (h: number) => new Date(Date.now() + h * 3_600_000).toISOString();
+
+  it('is asked of the program itself', () => {
+    expect(claudeSays({ loggedIn: true, loginExpiresAt: inHours(48) })).toBeNull();
+    // Not every kind of sign-in has an end.
+    expect(claudeSays({ loggedIn: true, loginExpiresAt: null })).toBeNull();
+    expect(signInProblem('codex', standIn('codex', 'echo "Logged in using ChatGPT"'))).toBeNull();
+    expect(started('claude').map((l) => l.trim())).toEqual(
+      Array(2).fill(expect.stringMatching(/^start \d+ auth status$/)),
+    );
+    expect(started('codex').map((l) => l.trim())).toEqual([
+      expect.stringMatching(/^start \d+ login status$/),
+    ]);
+  });
+
+  it('is missing when the program says so, says nothing, or it ends too soon', () => {
+    expect(claudeSays({ loggedIn: false, loginExpiresAt: null })).toBe('not signed in');
+    expect(claudeSays({ loggedIn: true, loginExpiresAt: inHours(-1) })).toContain('ends at');
+    expect(claudeSays({ loggedIn: true, loginExpiresAt: inHours(1) })).toContain('ends at');
+    expect(claudeSays({})).toBe('not signed in');
+    expect(signInProblem('claude', standIn('claude', 'echo hello'))).toContain('not understood');
+    expect(signInProblem('claude', standIn('claude', 'exit 1'))).toBe('not signed in');
+    expect(signInProblem('codex', standIn('codex', 'exit 1'))).toBe('not signed in');
+  });
+
+  it('is that of a run: a token of this terminal does not count', () => {
+    const body = 'printf \'{"loggedIn":%s}\' "${CLAUDE_CODE_OAUTH_TOKEN:-false}"';
+    process.env.CLAUDE_CODE_OAUTH_TOKEN = 'true';
+    try {
+      expect(signInProblem('claude', standIn('claude', body))).toBe('not signed in');
+    } finally {
+      delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
     }
   });
 });

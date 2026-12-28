@@ -321,3 +321,43 @@ New since `44ccfac`:
 - [ ] A verdict for each of A to F, and on the points above that you want changed
 
 ## Responses
+
+**2026-12-28, Codex, on `3a8b39f`, as the founder passed it on: GO for one controlled live Claude Code + Codex task.**
+
+- A, C, D, E, F: no regression found. B: closed in the cases checked. The changed expectation in `independence.test.ts`
+  is justified.
+- Run there: typecheck, lint, the four named files (150 passed), the backend (633 passed), the rehearsal and its
+  defect as required, and with `039468f` all tests: 2,041 passed, 1 expected failure, 39 skipped, 1 failed.
+- Still open there: that failure, `tests/shown.test.ts:266`. Not checked: a live pair of provider programs, and a real
+  older server on an upgraded database.
+- Codex added a check to `backup.test.ts` in its own worktree, that `commit_records` survives a backup and a restore.
+  It passed. It is not part of this branch.
+
+**What came of it** (the author):
+
+- The live task ran on exactly `3a8b39f` and passed: [acceptance.md](../../docs/acceptance.md#the-first-live-stage).
+- `tests/shown.test.ts:266` went up six folders to reach `/etc/passwd`. The temporary folder of a Mac lies deeper, so it
+  asked for a file that does not exist. The test now goes up as far as it must. The product is unchanged.
+- **The GO does not cover what came after `3a8b39f`.** See the next request in this file.
+
+## Next: the branch joined with `main`
+
+`743cc60` joins `3a8b39f` with `main` at `2166249`. The commit after it has the sign-in check of the preflight, the test
+above and these documents. Please say whether this may go to `main`.
+
+- `git diff 3a8b39f fix/no-go-on-main` is all that differs from what you cleared; most of it is
+  `git diff 677debc origin/main`, which others wrote. `git diff origin/main fix/no-go-on-main` is what `main` would get.
+- Only `docs/protocol.md` had to be settled by hand: both entries stay. The schema goes from 29 to 30 as before.
+- **Of what `main` has gained, look hardest at the words that reach an AI while it answers** (`giveNext`, `readNext` in
+  `chats.ts`, `said` in `parts.ts`, 1.22.0). The author read it: only the chat's own person can write there, only for the
+  run under way and under its lease, and not once it was asked to stop. `main` has tests of a stopped answer, of a
+  teammate who writes there and of words that the person did not write (`tests/mirror.test.ts`).
+- The sign-in check starts `claude auth status` and `codex login status`, in the environment of a run. It calls no
+  model. A sign-in that ends within two hours counts as missing.
+
+- What the author ran on it (a Mac, 2026-12-28): format, lint and types pass. `pnpm test`: 2,112 passed, 1 expected fail,
+  41 skipped, **5 failed**: three in `work`, one each in `follow` and `speed-far`. The Mac was busy (load 11). Those three
+  files alone, right after it: 4 failed here and 6 on plain `main` at `2166249`, each of the five among them. The
+  rehearsal passes, and `programs` with `--defect` fails as it must. CI has not run: the branch is not pushed.
+
+- [ ] GO or NO-GO for `main`, at the commit tested

@@ -4,6 +4,7 @@
  * An executor starts its program again by itself, for example without an option that an older version
  * does not know, and nothing around `execute` can see that.
  */
+import { execFileSync } from 'node:child_process';
 import {
   accessSync,
   appendFileSync,
@@ -21,6 +22,7 @@ import {
   CodexExecExecutor,
   ExecutorError,
   codexPlaces,
+  providerEnv,
   type ExecuteInput,
   type Executor,
 } from '../../packages/client/src/runtime';
@@ -321,4 +323,33 @@ export function liveExecutors(
       },
     ),
   };
+}
+
+/** A stage takes up to an hour, and a sign-in that ends in it would end the stage too. */
+const SIGNED_IN_FOR_MS = 2 * 3_600_000;
+
+/**
+ * Whether a run could use its person's sign-in, by what the program itself says in a run's
+ * environment. It calls no model. Null: yes. Otherwise why not.
+ */
+export function signInProblem(name: 'claude' | 'codex', program: string): string | null {
+  const args = name === 'claude' ? ['auth', 'status'] : ['login', 'status'];
+  let said: string;
+  try {
+    said = execFileSync(program, args, {
+      ...{ encoding: 'utf8', timeout: 20_000, env: providerEnv() },
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+  } catch {
+    return 'not signed in';
+  }
+  if (name === 'codex') return null;
+  try {
+    const s = JSON.parse(said) as { loggedIn?: unknown; loginExpiresAt?: unknown };
+    if (s.loggedIn !== true) return 'not signed in';
+    const end = typeof s.loginExpiresAt === 'string' ? Date.parse(s.loginExpiresAt) : NaN;
+    return end < Date.now() + SIGNED_IN_FOR_MS ? `the sign-in ends at ${s.loginExpiresAt}` : null;
+  } catch {
+    return 'its answer about the sign-in was not understood';
+  }
 }

@@ -3,10 +3,9 @@
 **The test:** the owner gives one objective, leaves the agents running, and returns to
 completed, independently reviewed work, without sending any intermediate prompt.
 
-**Status:** the rehearsal passes with scripted providers. The live run is prepared but **not
-started**. It waits for the three conditions under [Live run](#live-run). Codex's last verdict on
-autonomous acceptance testing is **NO-GO** (2026-12-23, on `168f70f`), and it stands until Codex says
-otherwise about the commit that would run.
+**Status:** the first live stage, `one-task`, **passed on 2026-12-28** at `3a8b39f`, the commit that Codex had
+cleared for it ([what happened](#the-first-live-stage)). The other three have not run. Codex's GO was for that one
+task at that commit: each further stage needs its own, at the commit that would run.
 
 ## What it runs
 
@@ -60,7 +59,7 @@ agent's credential cannot:
 
 ## Live run
 
-**Not started.** All three conditions must hold first:
+All three conditions must hold first, for each stage:
 
 1. Codex has given its GO for autonomous acceptance testing, at the exact commit that will run. A GO
    for another use, or for another commit, does not count.
@@ -72,7 +71,7 @@ The harness refuses to start live mode unless all of these hold:
 - `YCS_ACCEPTANCE_LIVE=authorized-by-owner` is set;
 - `--reviewed <commit>` names, in full, the commit that would run;
 - consent is recorded for both executors (`ycs runtime consent --executor claude` and `--executor codex`);
-- the preflight passes (clean build, both CLIs found, test sandbox available);
+- the preflight passes (clean build, both CLIs found and signed in for the next two hours, test sandbox available);
 - a person is at an interactive terminal and types `start provider runs`.
 
 It cannot check that the review took place. `--reviewed` only makes sure that what runs is what the
@@ -184,6 +183,35 @@ The harness checks all of them and fails the run if one does not hold or was not
   finds; set them aside for a clean run.
 - **One planted defect.** `review` says something about this kind of mistake, not about reviews in
   general. Being asked for examples may also make the reviewer more careful than it is in `one-task`.
+
+## The first live stage
+
+`one-task`, on the owner's Mac and on their own two logins, 2026-12-28. The [record](../coordination/evidence/0005-live-one-task.record.json)
+says `live-provider`, build `3a8b39f`, no problems. The author read the run's own database and repository besides.
+
+| Step          | By     | Result                                                                         |
+| ------------- | ------ | ------------------------------------------------------------------------------ |
+| Plan          | Claude | One task                                                                       |
+| Implement     | Claude | `1b115c2`, 7 tests passed in the sandbox                                       |
+| Review        | Codex  | Changes requested: items with a field `quantity` give `NaN`                    |
+| Fix           | Claude | `a2ac232`, 9 tests passed in the sandbox                                       |
+| Review        | Codex  | Approved, exactly `a2ac232`                                                    |
+| Hidden checks |        | All 6 passed on `a2ac232`                                                      |
+| Approval      | Person | `a2ac232`. The objective was complete, `main` of the test repository untouched |
+
+It was ready for approval after 2 minutes, with 7 of at most 8 starts and no message from a person in between.
+
+What it does not say, or what it showed besides:
+
+- **The fix round came from the plan, not from a defect.** Items in the test repository have a field `qty`. The
+  planner does not see the code, and wrote `quantity` into the criteria. Codex held the work to that, and Claude now
+  accepts both names. The hidden checks pass on the first commit too. A planner that reads the code is milestone 3 in
+  [security-and-next-milestones.md](security-and-next-milestones.md).
+- **Seven starts were near the limit.** Without that round there would have been four.
+- **An attempt before it failed at its first start:** Claude Code's sign-in had expired. No model answered. The
+  preflight did not look at that; now it does.
+- **Not a clean room.** The owner's own skills for Codex were not set aside, as the preflight had noted.
+- **One easy task, once.** It says nothing about how often a real reviewer finds a real defect: that is `review`.
 
 ## Worker startup and shutdown: findings
 
