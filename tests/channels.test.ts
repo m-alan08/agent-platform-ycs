@@ -383,7 +383,7 @@ describe('posts', () => {
     await send('general');
     const { posts } = await ana.api.posts(general.id, { as: ana.me });
     expect(posts[0]!.author).toMatchObject({ kind: 'ai', owner: { name: 'Sam' } });
-    expect(await w.auto(ana, general.projectId)).toMatchObject({ unread: true, forYou: 0 });
+    expect(await w.auto(ana, general.projectId)).toMatchObject({ unread: false, forYou: 0 });
   });
 });
 

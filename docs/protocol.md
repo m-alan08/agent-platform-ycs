@@ -154,6 +154,8 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   channels, and the team with its AIs; `projectIds` for who is not in all of them), `POST /channels`, `PATCH /channels/:conversationId` (name, archived),
   `GET /channels/:conversationId/posts?before&limit&q`, `POST` there, `GET /channels/:conversationId/posts/:postId` (its thread),
   `PATCH` and `DELETE` of one's own, `PUT /channels/:conversationId/mine` (`read`, `muted`, `seen`).
+- Quiet unless it is for you: `Channel.unread` counts only what other people write, `forYou` what waits for the caller,
+  mentions them or answers them, and `next` is the oldest post of those.
 - `ChannelPost.seq` is the order and is never given twice. A deleted head with answers stays with `deleted: true` and no text.
   `mentions` are ids: a name in the text alone calls nobody.
 - **An AI can post in a channel that exists, not add one**: `POST /messages` with a `channel` nobody added is refused with 403

@@ -204,10 +204,12 @@ export const Channel = z.object({
   auto: z.boolean(),
   archived: z.boolean(),
   muted: z.boolean(),
-  /** Something new, by others. */
+  /** Another person wrote something new. What AIs do and what happens in chats is quiet. */
   unread: z.boolean(),
   /** How much waits for the caller, mentions them or answers them. */
   forYou: z.number().int(),
+  /** The oldest post of these. */
+  next: MessageId.optional(),
   /** The caller may rename and archive it. */
   yours: z.boolean(),
 });

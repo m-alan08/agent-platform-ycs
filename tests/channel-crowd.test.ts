@@ -686,7 +686,11 @@ describe('twelve people in two organizations with fifty AIs', () => {
         const waits = c.all.filter((p) => p.event?.waits);
         expect(c.forYou, `${about}: for you`).toBe(loud.length + waits.length);
         const upTo = read.get(`${seat.place} ${slug}`) ?? 0;
-        const unread = c.heads.some((p) => !p.deleted && !mine(p) && p.seq > upTo);
+        const unread = c.heads.some(
+          (p) => p.author.kind === 'person' && !p.deleted && !mine(p) && p.seq > upTo,
+        );
+        const next = [...loud, ...waits].sort((a, b) => a.seq - b.seq)[0]?.id;
+        expect(c.next, `${about}: next for you`).toBe(next);
         expect(c.unread, `${about}: unread`).toBe(unread);
       }
     }

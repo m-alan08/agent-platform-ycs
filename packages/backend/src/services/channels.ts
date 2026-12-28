@@ -215,6 +215,17 @@ function channelView(ctx: Ctx, c: Place, me: string): Channel {
   const { seq, before, muted } = readOf(ctx, c, me);
   const conv = JSON.parse(c.doc) as Conversation;
   const auto = c.key === AUTO_CHANNEL;
+  const forMe = [
+    ...waitingHere(ctx, c.project_id, me).filter((r) => r.conversation_id === c.id),
+    ...ctx.db.all<{ id: string; seq: number }>(
+      `SELECT p.id, p.seq FROM channel_notices n JOIN channel_posts p ON p.id = n.post_id
+        WHERE n.developer_id = ? AND n.conversation_id = ? AND n.seen_at IS NULL AND p.seq > ?`,
+      me,
+      c.id,
+      before,
+    ),
+  ];
+  const next = forMe.sort((a, b) => a.seq - b.seq)[0];
   return {
     id: c.id,
     projectId: c.project_id,
@@ -225,20 +236,13 @@ function channelView(ctx: Ctx, c: Place, me: string): Channel {
     muted,
     unread: !!ctx.db.get(
       `SELECT 1 AS x FROM channel_posts WHERE conversation_id = ? AND root_id IS NULL AND seq > ?
-         AND sender != ? AND deleted_at IS NULL LIMIT 1`,
+         AND sender LIKE 'human:%' AND sender != ? AND deleted_at IS NULL LIMIT 1`,
       c.id,
       seq,
       `human:${me}`,
     ),
-    forYou:
-      waitingHere(ctx, c.project_id, me)(c.id, auto) +
-      ctx.db.get<{ n: number }>(
-        `SELECT count(*) AS n FROM channel_notices n JOIN channel_posts p ON p.id = n.post_id
-          WHERE n.developer_id = ? AND n.conversation_id = ? AND n.seen_at IS NULL AND p.seq > ?`,
-        me,
-        c.id,
-        before,
-      )!.n,
+    forYou: forMe.length,
+    ...(next ? { next: next.id } : {}),
     yours: !auto && (isOwner() || conv.participants.some((a) => a.id === me)),
   };
 }

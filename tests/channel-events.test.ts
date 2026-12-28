@@ -54,6 +54,12 @@ describe('two chats on the same lines', () => {
     // Only she can decide.
     expect((await clashes(t.adam))[0]!.event!.waits).toBeUndefined();
     expect([(await channelOf(t.maya)).forYou, (await channelOf(t.adam)).forYou]).toEqual([1, 0]);
+    // It says who stopped and who decides, and the channel leads her there.
+    expect(post!.body).toMatch(/changed the same lines in \S+\. .+ stopped until you decide\.$/);
+    expect((await clashes(t.adam))[0]!.body).toMatch(/ stopped until maya decides\.$/);
+    expect((await channelOf(t.maya)).next).toBe(post!.id);
+    expect(await channelOf(t.adam)).toMatchObject({ unread: false });
+    expect((await channelOf(t.adam)).next).toBeUndefined();
     const { id } = await channelOf(t.maya);
     const thread = await t.adam.client.thread(id, post!.id, { as: `human:${t.adam.as.id}` });
     expect(thread.tellAis).toEqual({ on: true });
@@ -272,7 +278,7 @@ describe('limits and reviews', () => {
     await w.answer(sams, limit);
     const [p] = await posts();
     expect(p).toMatchObject({
-      body: 'Reached its limit. Gemini goes on.',
+      body: "I reached my limit. Sam's Gemini goes on with “My secret plan”.",
       event: {
         type: 'handoff',
         about: [{ author: { id: sams.agent.id } }, { author: { id: other.agent.id } }],
@@ -296,7 +302,7 @@ describe('limits and reviews', () => {
       });
     const r = await ask();
     expect((await posts())[0]).toMatchObject({
-      body: "Asks Ana's Claude for a review.",
+      body: "I asked Ana's Claude to check my work.",
       event: { type: 'review', state: 'open', reviewId: r.id },
     });
     await anas.api.submitReviewResult(r.id, {
@@ -306,7 +312,7 @@ describe('limits and reviews', () => {
     const all = await posts(ana);
     expect(all).toHaveLength(1);
     expect(all[0]).toMatchObject({
-      body: "Ana's Claude wants changes: 1 finding.",
+      body: 'Your Claude checked my work and wants a change.',
       event: { state: 'changes' },
     });
     expect(JSON.stringify(all)).not.toContain('hidden');

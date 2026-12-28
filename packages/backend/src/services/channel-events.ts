@@ -382,31 +382,35 @@ function chatNamed(
 const PAUSES = `chat_pauses p JOIN chats c ON c.id = p.chat_id
   JOIN runs r ON r.id = p.run_id AND r.status = 'queued'`;
 
-const waitsUntil = (ctx: Ctx, chats: string[], me: string) =>
-  ctx.db.get<{ until: string | null }>(
-    `SELECT p.until FROM ${PAUSES}
-      WHERE p.state = 'open' AND c.owner_id = ?1 AND p.chat_id IN (?2, ?3) AND p.other_id IN (?2, ?3)`,
+/** Which of two chats waits for its person. What waits for the reader comes first. */
+const pausesOf = (ctx: Ctx, chats: string[], me: string) =>
+  ctx.db.get<{ chat: string; owner: string; until: string | null }>(
+    `SELECT p.chat_id AS chat, c.owner_id AS owner, p.until FROM ${PAUSES}
+      WHERE p.state = 'open' AND p.chat_id IN (?2, ?3) AND p.other_id IN (?2, ?3)
+      ORDER BY c.owner_id != ?1 LIMIT 1`,
     me,
     ...(chats as [string, string]),
   );
 
-/** How many decisions wait for this person in a project, by channel. `auto`: the project's own. */
+/** What waits for a decision of this person in a project: where, and the post it stands in. */
 export function waitingFor(
   ctx: Ctx,
   projectId: string,
   me: string,
   questions: Question[],
-): (channelId: string, auto: boolean) => number {
-  const pauses = ctx.db.get<{ n: number }>(
-    `SELECT count(*) AS n FROM ${PAUSES}
-      WHERE p.state = 'open' AND c.owner_id = ? AND c.project_id = ?`,
-    me,
-    projectId,
-  )!.n;
-  const at = questions.map(
-    (q) => (q.postId ? postRow(ctx, q.postId) : byKey(ctx, `question:${q.id}`))?.conversation_id,
+): Array<Pick<PostRow, 'id' | 'seq' | 'conversation_id'>> {
+  const pauses = ctx.db
+    .all<{ chat: string; other: string }>(
+      `SELECT p.chat_id AS chat, p.other_id AS other FROM ${PAUSES}
+        WHERE p.state = 'open' AND c.owner_id = ? AND c.project_id = ?`,
+      me,
+      projectId,
+    )
+    .map((p) => byKey(ctx, pair(p.chat, p.other)));
+  const asked = questions.map((q) =>
+    q.postId ? postRow(ctx, q.postId) : byKey(ctx, `question:${q.id}`),
   );
-  return (channelId, auto) => at.filter((c) => c === channelId).length + (auto ? pauses : 0);
+  return [...pauses, ...asked].filter((r) => r !== undefined);
 }
 
 type Shown = { author: PostAuthor; body: string; event: PostEvent } | undefined;
@@ -432,7 +436,12 @@ export function eventView(
     const { ownerId: _owner, ai: _ai, ...chat } = c ?? { ownerId: '', id: '', title: '' };
     return { author, ...(c ? { chat } : {}) };
   };
-  const whose = (a: PostAuthor) => (a.owner ? `${a.owner.name}'s ${a.name}` : a.name);
+  /** As the AI would say it to the reader. */
+  const whose = (a: PostAuthor) =>
+    a.owner ? `${a.owner.id === me ? 'your' : `${a.owner.name}'s`} ${a.name}` : a.name;
+  const upper = (s: string) => s.slice(0, 1).toUpperCase() + s.slice(1);
+  const titled = (s: ReturnType<typeof side>) =>
+    'chat' in s && s.chat ? `“${s.chat.title}”` : 'This work';
   const repository = (chatId: string) => {
     const { n } = ctx.db.get<{ n: number }>(
       'SELECT count(*) AS n FROM repositories WHERE project_id = ?',
@@ -447,10 +456,15 @@ export function eventView(
   switch (e.type) {
     case 'clash': {
       const [a, b] = [side(e.chats[0]), side(e.chats[1])];
-      const waits = e.state === 'open' ? waitsUntil(ctx, e.chats, me) : undefined;
+      const paused = e.state === 'open' ? pausesOf(ctx, e.chats, me) : undefined;
+      const waits = paused?.owner === me ? paused : undefined;
+      const files = [...new Set(e.files.map((f) => f.slice(f.lastIndexOf('/') + 1)))];
+      const stopped =
+        paused &&
+        ` ${paused.chat === e.chats[0] ? 'I' : upper(whose(b.author))} stopped until ${waits ? 'you decide' : `${names.person(paused.owner)} decides`}.`;
       return {
         author: a.author,
-        body: `Changed the same lines as ${whose(b.author)} in ${e.files.join(', ')}.`,
+        body: `${upper(whose(b.author))} and I changed the same lines in ${files.join(', ')}.${stopped ?? ''}`,
         event: {
           ...{ type: e.type, state: e.state, about: [a, b], files: e.files },
           ...repository(e.chats[0]),
@@ -483,7 +497,7 @@ export function eventView(
       const a = side(e.chat, e.agentId);
       return {
         author: a.author,
-        body: `Pull request ${e.number}`,
+        body: `${titled(a)} ${{ open: 'is ready', merged: 'is merged', closed: 'was closed without merging' }[e.state]}.`,
         event: {
           ...{ type: e.type, state: e.state, about: [a], ...repository(e.chat) },
           pullRequest: {
@@ -498,7 +512,7 @@ export function eventView(
       const [a, b] = [side(e.chat, e.from), side(e.chat, e.to)];
       return {
         author: a.author,
-        body: `Reached its limit. ${b.author.name} goes on.`,
+        body: `I reached my limit. ${upper(whose(b.author))} goes on${b.chat ? ` with ${titled(b)}` : ''}.`,
         event: { type: e.type, state: 'done', about: [a, b] },
       };
     }
@@ -508,11 +522,11 @@ export function eventView(
       return {
         author: a.author,
         body: {
-          open: `Asks ${whose(b.author)} for a review.`,
-          approved: `${whose(b.author)} approved it.`,
-          changes: `${whose(b.author)} wants changes${n ? `: ${n} ${n === 1 ? 'finding' : 'findings'}` : ''}.`,
-          commented: `${whose(b.author)} looked at it${n ? `: ${n} ${n === 1 ? 'finding' : 'findings'}` : ''}.`,
-          cancelled: 'The review was called off.',
+          open: `I asked ${whose(b.author)} to check my work.`,
+          approved: `${upper(whose(b.author))} checked my work and approved it.`,
+          changes: `${upper(whose(b.author))} checked my work and wants ${n > 1 ? `${n} changes` : 'a change'}.`,
+          commented: `${upper(whose(b.author))} checked my work${n ? ` and left ${n} ${n === 1 ? 'note' : 'notes'}` : ''}.`,
+          cancelled: 'My work is no longer being checked.',
         }[e.state],
         event: {
           ...{ type: e.type, state: e.state, about: [a, b], reviewId: e.reviewId },
