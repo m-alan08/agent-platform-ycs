@@ -1,0 +1,317 @@
+/**
+ * How things move, in real Chrome against an ISOLATED server: what opens comes out of its button and
+ * goes back, a message leaves the box and lands, a new chat turns into a chat, going to another one
+ * never empties the page, a thread comes from the side, posts make room, and nothing moves for who
+ * asks for less. Each check looks at every picture that was drawn. The dashboard must already run
+ * (default http://127.0.0.1:3317). Usage: pnpm test:e2e:motion
+ */
+import { type Page, chromium } from 'playwright-core';
+import { channelWorld } from '../channel-world';
+
+const base = (process.env.YCS_DASHBOARD_URL ?? 'http://127.0.0.1:3317').replace(
+  '127.0.0.1',
+  'localhost',
+);
+const failures: string[] = [];
+const check = (ok: boolean, msg: string) => {
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${msg}`);
+  if (!ok) failures.push(msg);
+};
+const w = await channelWorld();
+const browser = await chromium.launch({
+  ...(process.env.YCS_E2E_CHROME_PATH
+    ? { executablePath: process.env.YCS_E2E_CHROME_PATH }
+    : { channel: 'chrome' }),
+  headless: true,
+});
+const errors: string[] = [];
+const open = async (token: string, path: string, more: { width?: number; less?: boolean } = {}) => {
+  const context = await browser.newContext({
+    viewport: { width: more.width ?? 1280, height: 800 },
+    reducedMotion: more.less ? 'reduce' : 'no-preference',
+  });
+  await context.addInitScript('globalThis.__name = (f) => f');
+  await context.addInitScript(
+    ([apiUrl, t]) => localStorage.setItem('ycs.connection', JSON.stringify({ apiUrl, token: t })),
+    [w.s.url, token] as const,
+  );
+  const page = await context.newPage();
+  page.setDefaultTimeout(15_000);
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto(base + path, { waitUntil: 'domcontentloaded' });
+  return page;
+};
+
+interface Seen {
+  t: number;
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+  opacity: number;
+}
+/** Where the first of `css` is, in every picture that is drawn. Null: it was not there. */
+const watch = (page: Page, css: string) =>
+  page.evaluate((selector) => {
+    const all: Array<Seen | null> = [];
+    const look = (t: number) => {
+      const el = [...document.querySelectorAll<HTMLElement>(selector)].findLast((e) =>
+        e.checkVisibility(),
+      );
+      const r = el?.getBoundingClientRect();
+      all.push(
+        r
+          ? {
+              ...{ t, top: r.top, left: r.left, width: r.width, height: r.height },
+              opacity: Number(getComputedStyle(el!).opacity),
+            }
+          : null,
+      );
+      if (Object.is((window as { watched?: unknown }).watched, all)) requestAnimationFrame(look);
+    };
+    (window as { watched?: unknown }).watched = all;
+    requestAnimationFrame(look);
+  }, css);
+const watched = (page: Page) =>
+  page.evaluate(() => {
+    const all = (window as { watched?: unknown }).watched as Array<Seen | null>;
+    (window as { watched?: unknown }).watched = undefined;
+    return all;
+  });
+/** Every place on the way, without those that repeat. */
+const way = (all: Array<Seen | null>, of: 'top' | 'left' | 'width' | 'height') =>
+  all.flatMap((x) => (x ? [x[of]] : [])).filter((x, i, xs) => !i || Math.abs(x - xs[i - 1]!) > 0.4);
+/** It goes from one end to the other by many small steps, and turns nowhere on the way. */
+const glides = (xs: number[], from: number) => {
+  if (xs.length < 6) return false;
+  const all = xs.at(-1)! - xs[0]!;
+  const steps = xs.slice(1).map((x, i) => x - xs[i]!);
+  return (
+    Math.abs(all) >= from &&
+    steps.every((d) => d * Math.sign(all) > -2) &&
+    Math.max(...steps.map(Math.abs)) < Math.abs(all) * 0.6
+  );
+};
+const show = (xs: number[]) => xs.map(Math.round).join(' ');
+
+try {
+  const maya = w.person('maya', { name: 'Maya', role: 'owner' });
+  const sam = w.person('sam', { name: 'Sam' });
+  const shop = await w.project(maya, 'shop', sam);
+  const ai = await w.bot(maya, 'shop', { name: 'Claude' });
+  const first = await w.chat(maya, ai, 'shop', 'Discount over $100');
+  await w.answer(ai, { ok: { reply: 'Carts over $100 get 10% off now.' } });
+  const second = await w.chat(maya, ai, 'shop', 'Faster search');
+  await w.answer(ai, { ok: { reply: 'Search answers in 40 ms now.' } });
+  const channel = await w.auto(maya, shop.id);
+  const say = (body: string, more: object = {}) =>
+    sam.api.post(channel.id, { as: sam.as, body, ...more });
+  for (let i = 0; i < 24; i++) await say(`Post number ${i}`);
+  const root = await say('Who takes the emails?');
+  await say('I do.', { inReplyTo: root.id });
+  const page = await open(maya.key(w.main), `/chats/${first.id}`);
+  const box = page.getByPlaceholder('Reply');
+  await page.getByText('10% off now').waitFor();
+  const notice = page.getByRole('button', { name: 'Got it' });
+  if (await notice.count()) await notice.click();
+  await page.waitForTimeout(700);
+
+  // --- a menu comes out of its button and goes back into it
+  const model = page.getByRole('button', { name: /^Model/ });
+  await watch(page, '.floats');
+  await model.click();
+  await page.getByRole('dialog', { name: 'Model' }).waitFor();
+  await page.waitForTimeout(550);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(400);
+  let seen = await watched(page);
+  const menu = seen.flatMap((x) => (x ? [x] : []));
+  check(menu.length > 0 && menu[0]!.opacity < 0.7, 'menu: it fades in');
+  const widest = Math.max(...menu.map((x) => x.width));
+  check(
+    menu[0]!.width < widest * 0.97 && menu.at(-1)!.width < widest * 0.99,
+    `menu: it grows and shrinks back (${show(way(seen, 'width'))})`,
+  );
+  check(seen.at(-1) === null, 'menu: then it is gone');
+  await model.click();
+  await page.waitForTimeout(60);
+  await model.click();
+  await page.waitForTimeout(40);
+  await model.click();
+  check(
+    (await page.getByRole('dialog', { name: 'Model' }).count()) === 1,
+    'menu: pressed three times quickly it is open',
+  );
+  await page.waitForTimeout(500);
+  check(
+    await page.evaluate(() => {
+      const m = document.querySelector<HTMLElement>('.floats')!;
+      return !m.inert && getComputedStyle(m).opacity === '1';
+    }),
+    'menu: and can be used',
+  );
+  await page.keyboard.press('Escape');
+
+  // --- a message leaves the box and lands
+  await box.fill('Does it count for gift cards too?');
+  const from = (await box.boundingBox())!.y;
+  await watch(page, '[data-testid=sending], #chat .group');
+  await box.press('Enter');
+  await page.waitForTimeout(900);
+  seen = await watched(page);
+  let path = way(seen, 'top');
+  // The one before is the last of them until this one is there.
+  path = path.slice(path.findIndex((y) => Math.abs(y - from) < 40));
+  check(glides(path, 20), `message: from the box to its place (${show(path)})`);
+  await w.answer(ai, { ok: { reply: 'No. Gift cards keep their full price.' } });
+  await page.getByText('Gift cards keep').waitFor();
+
+  // --- another chat: nothing is empty on the way there
+  const side = page.getByRole('navigation', { name: 'Primary' });
+  const other = side.getByRole('link', { name: 'Faster search' });
+  await other.hover();
+  await page.waitForTimeout(250);
+  await page.evaluate(() => {
+    const all: string[] = [];
+    const look = () => {
+      const main = document.getElementById('main')!;
+      const chat = main.querySelector('#chat');
+      const skeleton = [...main.querySelectorAll('[data-testid=skeleton]')].some(
+        (s) => getComputedStyle(s).visibility !== 'hidden',
+      );
+      all.push(
+        `${skeleton ? 'skeleton ' : ''}${chat ? '' : 'empty '}${main.querySelector('[data-composer]') ? '' : 'nobox '}${Number(getComputedStyle(main.firstElementChild!).opacity) < 1 ? 'faded' : ''}`.trim(),
+      );
+      if (Object.is((window as { looked?: unknown }).looked, all)) requestAnimationFrame(look);
+    };
+    (window as { looked?: unknown }).looked = all;
+    requestAnimationFrame(look);
+  });
+  await other.click();
+  await page.getByText('40 ms now').waitFor();
+  await side.getByRole('link', { name: 'Discount over $100' }).click();
+  await page.getByText('Gift cards keep').waitFor();
+  await other.click();
+  await page.getByText('40 ms now').waitFor();
+  const states = await page.evaluate(() => {
+    const all = (window as { looked?: unknown }).looked as string[];
+    (window as { looked?: unknown }).looked = undefined;
+    return [...new Set(all)];
+  });
+  check(
+    states.every((x) => !x),
+    `another chat: never empty, no skeleton, not faded (${states.filter(Boolean).join(', ') || 'none'})`,
+  );
+
+  // --- the mark in the sidebar goes along
+  await watch(page, 'nav a[aria-current] > [aria-hidden]:first-child');
+  await side.getByRole('link', { name: 'New chat' }).click();
+  await page.getByLabel('Describe a task').waitFor();
+  await page.waitForTimeout(600);
+  path = way(await watched(page), 'top');
+  // First it gives way under the press.
+  path = path.slice(path.indexOf(Math.max(...path)));
+  check(glides(path, 60), `sidebar: the mark goes to the next place (${show(path)})`);
+
+  // --- a new chat: the box goes down, and the chat is there without a cut
+  const task = page.getByLabel('Describe a task');
+  await page.locator('button[aria-label="Send"]').waitFor();
+  await task.fill('Explain the build');
+  await page.waitForTimeout(300);
+  await watch(page, '[data-composer]');
+  await task.press('Enter');
+  await page.waitForURL('**/chats/cht_*');
+  await page.waitForTimeout(900);
+  seen = await watched(page);
+  path = way(seen, 'top');
+  check(!seen.includes(null), 'new chat: the box is there all the time');
+  check(glides(path, 200), `new chat: the box goes down (${show(path)})`);
+  await w.answer(ai, { ok: { reply: 'It builds.' } });
+  await page.getByText('It builds.').waitFor();
+
+  // --- a channel: a post makes room, and not under the eyes of who reads older ones
+  await page.getByRole('region', { name: 'Channels' }).getByRole('link', { name: /shop/ }).click();
+  const feed = page.getByRole('log', { name: 'Messages' });
+  await feed.getByText('Who takes the emails?').waitFor();
+  // It begins at what is new.
+  await feed.evaluate((el) => (el.scrollTop = el.scrollHeight));
+  await page.waitForTimeout(700);
+  const line = `[data-id="${root.id}"]`;
+  await watch(page, line);
+  await say('A new one');
+  await feed.getByText('A new one').waitFor();
+  await page.waitForTimeout(800);
+  path = way(await watched(page), 'top');
+  check(glides(path, 30), `channel: the others make room (${show(path)})`);
+  await feed.evaluate((el) => (el.scrollTop -= 200));
+  await page.waitForTimeout(200);
+  await watch(page, line);
+  await say('One more');
+  await page.getByRole('button', { name: 'New messages' }).waitFor();
+  await page.waitForTimeout(400);
+  path = way(await watched(page), 'top');
+  check(path.length === 1, `channel: nothing moves for who reads older ones (${show(path)})`);
+
+  // --- a thread comes from the side and goes back there
+  const replies = feed.locator(line).getByRole('button', { name: '1 reply' });
+  await watch(page, '[data-own-screen]');
+  await replies.click();
+  await page.getByRole('log', { name: 'Replies' }).getByText('I do.').waitFor();
+  await page.waitForTimeout(700);
+  const inn = way(await watched(page), 'left');
+  check(glides(inn, 200), `thread: in from the side (${show(inn)})`);
+  await watch(page, '[data-own-screen]');
+  await page.getByRole('button', { name: 'Close thread' }).click();
+  await page.waitForTimeout(800);
+  seen = await watched(page);
+  const out = way(seen, 'left');
+  check(glides(out, 200) && seen.at(-1) === null, `thread: and back out (${show(out)})`);
+
+  // --- what folds opens in height
+  await page.goto(base + '/settings', { waitUntil: 'domcontentloaded' });
+  const fold = page.locator('#main details:not([data-menu])').first();
+  await fold.waitFor();
+  await page.waitForTimeout(500);
+  await watch(page, '#main details:not([data-menu])');
+  const last = page.locator('#main details:not([data-menu])').last();
+  await last.locator('summary').first().click();
+  await page.waitForTimeout(800);
+  path = way(await watched(page), 'height');
+  check(glides(path, 20), `fold: opens in height (${show(path)})`);
+  await page.context().close();
+
+  // --- for who asks for less, everything is there at once
+  const less = await open(maya.key(w.main), `/channels/${channel.id}`, { less: true });
+  const quiet = less.getByRole('log', { name: 'Messages' });
+  await quiet.getByText('One more').waitFor();
+  await less.waitForTimeout(500);
+  await watch(less, '[data-own-screen]');
+  await quiet.locator(line).getByRole('button', { name: '1 reply' }).click();
+  await less.getByRole('log', { name: 'Replies' }).getByText('I do.').waitFor();
+  await less.waitForTimeout(300);
+  path = way(await watched(less), 'left');
+  check(path.length === 1, `less motion: the thread is just there (${show(path)})`);
+  await less.getByRole('button', { name: 'Close thread' }).click();
+  await less.waitForTimeout(80);
+  check((await less.locator('[data-own-screen]').count()) === 0, 'less motion: and just gone');
+  await less.goto(base + `/chats/${second.id}`, { waitUntil: 'domcontentloaded' });
+  const reply = less.getByPlaceholder('Reply');
+  await reply.fill('And on a phone?');
+  await less.waitForTimeout(300);
+  await reply.press('Enter');
+  await less.waitForTimeout(100);
+  const running = await less.evaluate(
+    () => document.getAnimations().filter((a) => a.playState === 'running').length,
+  );
+  check(running === 0, `less motion: nothing moves when a message is sent (${running})`);
+  check(!errors.length, `no errors on the page (${errors.join('; ')})`);
+} finally {
+  await browser.close();
+  await w.close();
+}
+if (failures.length) {
+  console.error(`\n${failures.length} failure(s)`);
+  process.exit(1);
+}
+console.log('\nAll motion checks passed');
+process.exit(0);

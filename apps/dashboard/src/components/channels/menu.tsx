@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { cx } from '@/lib/format';
+import { Pop } from '../pop';
 
 export interface Option {
   label: string;
@@ -58,48 +59,49 @@ export function Options({
       >
         {button}
       </button>
-      {open && (
-        <span
-          role="menu"
-          aria-label={label}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape' || e.key === 'Tab') {
-              if (e.key === 'Escape') e.preventDefault();
-              e.stopPropagation(); // the thread behind it stays
-              return close();
-            }
-            const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
-            if (!step) return;
-            e.preventDefault();
-            const all = [...e.currentTarget.querySelectorAll<HTMLElement>('[role=menuitem]')];
-            const at = all.indexOf(document.activeElement as HTMLElement);
-            all.at((at + step) % all.length)?.focus();
-          }}
-          className={cx(
-            'absolute top-full z-20 mt-1 flex w-40 flex-col rounded-xl border border-line bg-panel p-1 text-start text-fg shadow-lg',
-            end ? 'right-0' : 'left-0',
-          )}
-        >
-          {options.map((o) => (
-            <button
-              key={o.label}
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                if (o.leaves) setOpen(false);
-                else close();
-                o.act();
-              }}
-              className={cx(
-                'flex h-9 w-full items-center rounded-lg px-3 text-ui font-normal hover:bg-raised focus-visible:bg-raised focus-visible:-outline-offset-2',
-                o.bad && 'text-bad',
-              )}
-            >
-              {o.label}
-            </button>
-          ))}
-        </span>
-      )}
+      <Pop
+        as="span"
+        open={open}
+        from={end ? 'top right' : 'top left'}
+        role="menu"
+        aria-label={label}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape' || e.key === 'Tab') {
+            if (e.key === 'Escape') e.preventDefault();
+            e.stopPropagation(); // the thread behind it stays
+            return close();
+          }
+          const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+          if (!step) return;
+          e.preventDefault();
+          const all = [...e.currentTarget.querySelectorAll<HTMLElement>('[role=menuitem]')];
+          const at = all.indexOf(document.activeElement as HTMLElement);
+          all.at((at + step) % all.length)?.focus();
+        }}
+        className={cx(
+          'absolute top-full z-20 mt-1 flex w-40 flex-col rounded-xl border border-line bg-panel p-1 text-start text-fg shadow-lg',
+          end ? 'right-0' : 'left-0',
+        )}
+      >
+        {options.map((o) => (
+          <button
+            key={o.label}
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              if (o.leaves) setOpen(false);
+              else close();
+              o.act();
+            }}
+            className={cx(
+              'flex h-9 w-full items-center rounded-lg px-3 text-ui font-normal hover:bg-raised focus-visible:bg-raised focus-visible:-outline-offset-2',
+              o.bad && 'text-bad',
+            )}
+          >
+            {o.label}
+          </button>
+        ))}
+      </Pop>
     </span>
   );
 }

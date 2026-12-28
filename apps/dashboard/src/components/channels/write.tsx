@@ -17,7 +17,9 @@ import {
 } from '@/lib/channels';
 import { cx } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
+import { leaves } from '@/lib/motion';
 import { useAttention } from '../attention';
+import { Pop } from '../pop';
 import { Button } from '../ui';
 import { useChannels } from './data';
 import { SmallFace } from './faces';
@@ -112,7 +114,10 @@ export function Writer({
     const sent = now.current;
     setError(null);
     if (first) setBusy(true);
-    else write(NOTHING);
+    else {
+      leaves(sent.text.trim(), box.current);
+      write(NOTHING);
+    }
     try {
       await onSend(sent);
     } catch (e) {
@@ -163,7 +168,7 @@ export function Writer({
         void send();
       }}
     >
-      {found.length > 0 && <People id={`${id}-people`} all={found} chosen={chosen!} onUse={pick} />}
+      <People id={`${id}-people`} all={found} chosen={chosen} onUse={pick} />
       <div
         data-composer
         className={cx(
@@ -275,7 +280,7 @@ function People({
 }: {
   id: string;
   all: Someone[];
-  chosen: Someone;
+  chosen: Someone | undefined;
   onUse: (s: Someone) => void;
 }) {
   const list = useRef<HTMLUListElement>(null);
@@ -283,7 +288,10 @@ function People({
     list.current?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' });
   }, [chosen]);
   return (
-    <ul
+    <Pop
+      as="ul"
+      open={all.length > 0}
+      from="bottom left"
       ref={list}
       id={id}
       role="listbox"
@@ -295,13 +303,13 @@ function People({
           key={s.key}
           id={`${id}-${s.key}`}
           role="option"
-          aria-selected={s.key === chosen.key}
+          aria-selected={s.key === chosen?.key}
           // The box keeps the cursor.
           onPointerDown={(e) => e.preventDefault()}
           onClick={() => onUse(s)}
           className={cx(
             'flex min-h-9 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 hover:bg-raised',
-            s.key === chosen.key && 'bg-raised',
+            s.key === chosen?.key && 'bg-raised',
           )}
         >
           <SmallFace of={s.author} />
@@ -309,6 +317,6 @@ function People({
           {s.title && <span className="min-w-0 truncate text-muted">{s.title}</span>}
         </li>
       ))}
-    </ul>
+    </Pop>
   );
 }

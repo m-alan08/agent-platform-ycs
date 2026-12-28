@@ -17,6 +17,7 @@ import {
 import { cx } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { pace } from '@/lib/updates';
+import { Grow } from '../pop';
 import { Skeleton } from '../skeleton';
 import { Button, Switch } from '../ui';
 import { setSent, useChannels, useSent, useStable } from './data';
@@ -307,7 +308,9 @@ export function Place({
               <div key={`fold:${r.id}`}>
                 {before(r.lines[0]!)}
                 <Updates fold={r} open={open} onToggle={() => toggle(r.lines, !open)} />
-                {open && r.lines.map((l) => <div key={l.post.id}>{row(l.post)}</div>)}
+                <Grow open={open}>
+                  {open && r.lines.map((l) => <div key={l.post.id}>{row(l.post)}</div>)}
+                </Grow>
               </div>
             );
           })}

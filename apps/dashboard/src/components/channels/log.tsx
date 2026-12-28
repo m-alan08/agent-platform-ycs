@@ -10,8 +10,13 @@ import {
 } from 'react';
 import type { ChannelPost } from '@ycs/protocol';
 import { type Kept, withNewest, withPage, withPost } from '@/lib/channels';
-import { onChannel, useLive } from '@/lib/live';
+import { keep, keptOf, onChannel, useLive } from '@/lib/live';
+import { Shift } from '@/lib/motion';
+import { CLOSE_MS } from '../pop';
 import { useChannels, useStable } from './data';
+
+/** So many stay for coming back. */
+const LEFT = 50;
 
 /**
  * The posts of a channel or a thread: the newest page first, older ones on request, and everything
@@ -22,10 +27,12 @@ export function usePosts(
   channelId: string,
   rank: number,
   load: (before?: number) => Promise<Kept>,
+  /** It may begin with what was there when it was left. */
+  again = false,
 ) {
   const { turns } = useChannels();
   const { connection } = useLive();
-  const [kept, setKept] = useState<Kept>();
+  const [kept, setKept] = useState(() => (again ? keptOf<Kept>(key) : undefined));
   const [error, setError] = useState<(Error & { status?: number }) | null>(null);
   /** So much came that the pages do not meet: shown when the reader goes to the end. */
   const [ahead, setAhead] = useState<Kept>();
@@ -34,6 +41,11 @@ export function usePosts(
   loadRef.current = load;
   const keptRef = useRef(kept);
   keptRef.current = kept;
+  useEffect(() => {
+    if (!kept) return;
+    const posts = kept.posts.slice(-LEFT);
+    keep(key, { posts, more: kept.more || posts.length < kept.posts.length });
+  }, [key, kept]);
   /** Whether the reader is at the end. */
   const at = useRef({ end: true });
   const newestFrom = useRef(0);
@@ -211,14 +223,21 @@ export function Log({
   /** What is on the screen, and where. The first of it that is still there afterwards stays there. */
   const anchors = useRef<Array<{ row: Element; top: number }>>([]);
   const pages = useRef(PAGES);
+  /** Until when something opens where the reader looks. */
+  const held = useRef(0);
+  const shift = useRef<Shift>(null);
   const tell = useRef({ onLook, onTop });
   tell.current = { onLook, onTop };
 
   const look = useCallback(() => {
     const el = box.current;
     if (!el || !begun.current || !el.clientHeight) return;
-    end.current = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR;
-    const { top, bottom } = el.getBoundingClientRect();
+    const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR;
+    end.current = atEnd && performance.now() > held.current;
+    const place = el.getBoundingClientRect();
+    // Where the rows stand, not where they are seen on their way there.
+    const way = shift.current?.left ?? 0;
+    const [top, bottom] = [place.top + way, place.bottom + way];
     const seen: Look['seen'] = [];
     const there: Look['there'] = [];
     anchors.current = [];
@@ -233,35 +252,47 @@ export function Log({
     }
     // On a phone a thread covers the channel.
     if (getComputedStyle(el).visibility === 'hidden') return;
-    tell.current.onLook({ end: end.current, seen, there });
+    tell.current.onLook({ end: atEnd, seen, there });
     if (el.scrollTop < EARLY && pages.current > 0 && tell.current.onTop()) pages.current--;
   }, []);
 
-  const settle = useCallback(() => {
-    const el = box.current;
-    if (!el) return;
-    if (!begun.current) {
-      if (!el.querySelector('[data-seq]')) return;
-      begun.current = true;
-      const fresh = el.querySelector<HTMLElement>('[data-fresh]');
-      if (fresh) {
-        el.scrollTop += fresh.getBoundingClientRect().top - el.getBoundingClientRect().top - NEAR;
-        return look();
+  /** `news`: something was added or taken away, and it is seen to move. */
+  const settle = useCallback(
+    (news = false) => {
+      const el = box.current;
+      if (!el) return;
+      if (!begun.current) {
+        if (!el.querySelector('[data-seq]')) return;
+        begun.current = true;
+        const fresh = el.querySelector<HTMLElement>('[data-fresh]');
+        if (fresh) {
+          el.scrollTop += fresh.getBoundingClientRect().top - el.getBoundingClientRect().top - NEAR;
+          return look();
+        }
       }
-    }
-    const kept = anchors.current.find((a) => a.row.isConnected);
-    if (end.current) el.scrollTop = el.scrollHeight;
-    else if (kept)
-      el.scrollTop +=
-        kept.row.getBoundingClientRect().top - el.getBoundingClientRect().top - kept.top;
-    look();
-  }, [look]);
+      const kept = anchors.current.find((a) => a.row.isConnected);
+      const way = shift.current?.left ?? 0;
+      const from = () =>
+        kept!.row.getBoundingClientRect().top - el.getBoundingClientRect().top - way - kept!.top;
+      if (end.current) {
+        el.scrollTop = el.scrollHeight;
+        // The others make room.
+        const by = news && kept ? -from() : 0;
+        if (Math.abs(by) >= 1 && Math.abs(by) < el.clientHeight * 0.6) {
+          shift.current ??= new Shift(inner.current!);
+          shift.current.push(by);
+        }
+      } else if (kept) el.scrollTop += from();
+      look();
+    },
+    [look],
+  );
 
   // After every change of what is in it, before it is drawn.
-  useLayoutEffect(settle);
+  useLayoutEffect(() => settle(true));
   useEffect(() => {
     // And when a row, the box below or the window changes its size.
-    const watch = new ResizeObserver(settle);
+    const watch = new ResizeObserver(() => settle());
     watch.observe(box.current!);
     watch.observe(inner.current!);
     document.addEventListener('visibilitychange', look);
@@ -276,11 +307,13 @@ export function Log({
   useImperativeHandle(ref, () => ({
     toEnd: () => {
       end.current = true;
+      held.current = 0;
       settle();
     },
     /** Something opens where the reader looks: also at the end, that is where they stay. */
     hold: () => {
       end.current = false;
+      held.current = performance.now() + CLOSE_MS;
     },
   }));
   const moved = () => {

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { setFinding } from '@/lib/everything';
 import { hitsIn } from '@/lib/keys';
+import { Pop } from './pop';
 
 const BLOCK = 'p,li,pre,summary,h1,h2,h3,h4,h5,h6,td,th,div,blockquote';
 
@@ -28,7 +29,34 @@ function piecesOf(root: Element) {
 }
 
 /** Finds text in the chat on screen, also in steps that are closed: they are open meanwhile. */
-export function FindBar({ again, onClose }: { again: number; onClose: () => void }) {
+export function FindBar({
+  open,
+  again,
+  onClose,
+}: {
+  open: boolean;
+  again: number;
+  onClose: () => void;
+}) {
+  return (
+    <Pop
+      open={open}
+      from="top right"
+      role="search"
+      className="fixed top-16 right-4 z-30 flex max-w-[calc(100vw-32px)] items-center gap-1 rounded-full border border-line bg-panel py-1 pr-1 pl-4 text-ui shadow-lg"
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape') return;
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }}
+    >
+      <Find again={again} onClose={onClose} />
+    </Pop>
+  );
+}
+
+function Find({ again, onClose }: { again: number; onClose: () => void }) {
   const input = useRef<HTMLInputElement>(null);
   const [typed, setTyped] = useState('');
   const [found, setFound] = useState<Range[]>([]);
@@ -105,16 +133,7 @@ export function FindBar({ again, onClose }: { again: number; onClose: () => void
     </svg>
   );
   return (
-    <div
-      role="search"
-      className="fixed top-16 right-4 z-30 flex max-w-[calc(100vw-32px)] items-center gap-1 rounded-full border border-line bg-panel py-1 pr-1 pl-4 text-ui shadow-lg"
-      onKeyDown={(e) => {
-        if (e.key !== 'Escape') return;
-        e.preventDefault();
-        e.stopPropagation();
-        onClose();
-      }}
-    >
+    <>
       <input
         ref={input}
         aria-label="Find in this chat"
@@ -153,6 +172,6 @@ export function FindBar({ again, onClose }: { again: number; onClose: () => void
       <button type="button" aria-label="Close" onClick={onClose} className={button}>
         {icon('M6 6l12 12M18 6L6 18')}
       </button>
-    </div>
+    </>
   );
 }

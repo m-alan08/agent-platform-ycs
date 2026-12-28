@@ -19,3 +19,20 @@ Reuse `List`, `Fold` and `Menu` from `apps/dashboard/src/components/ui.tsx`: a l
 and choices few people need.
 
 Example: the dashboard's Connect page (`apps/dashboard/src/app/connect/page.tsx`).
+
+## Motion
+
+Like Apple's own apps: things come from where they were asked for and go back there. Never a cut, and
+never a wait.
+
+1. **It answers somebody or shows what changed.** Nothing moves for decoration.
+2. **What happens all the time does not move:** another page, a list that loads, text being written. The
+   page that was seen before is there at once (`useResource` keeps it), without grey shapes.
+3. **In and out are the same way**, and halfway it can be turned round. No click waits for a movement.
+4. **Two springs, no other curve:** `--spring` for what has a way to go, `--snap` for what answers a press
+   (`globals.css`, the same numbers in `lib/motion.ts`). Nothing takes longer than 0.55 s.
+5. **"Reduce motion" means none.** Everything is in the media query, or asks `still()`.
+6. Only `transform` and `opacity` move, and the height of what folds.
+
+Reuse `Pop` (what floats), `Grow` (what opens in height), `Mark` (what marks the chosen one) from
+`components/pop.tsx`, and the hooks in `components/use-motion.ts`.

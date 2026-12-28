@@ -12,6 +12,9 @@ import { commandsFor } from '@/lib/commands';
 import { pastedFile } from '@/lib/files';
 import { cx } from '@/lib/format';
 import { mentionAt, withFile } from '@/lib/mentions';
+import { leaves } from '@/lib/motion';
+import { Grow, Pop } from './pop';
+import { useNews } from './use-motion';
 import { useIdentity } from '@/lib/identity';
 
 /** One box, one button. What can be chosen sits inside it. */
@@ -126,6 +129,8 @@ export function Composer({
   };
   const speech = useDictation(id, setText, names);
   const speaks = speech.state !== 'off';
+  const icon = stops && !speaks ? 'stop' : 'send';
+  const turned = useNews(icon);
   const over = useDrop((files) => void attached.add(files));
 
   const act = async () => {
@@ -146,6 +151,7 @@ export function Composer({
       else {
         const sent = said;
         const files = attached.files.map((f) => f.sent!);
+        leaves(sent.trim(), document.getElementById(id));
         draft.empty();
         const giveBack = attached.take();
         try {
@@ -179,11 +185,11 @@ export function Composer({
           over ? 'border-fg' : 'border-line-strong',
         )}
       >
-        {offered.length > 0 && (
-          <Commands id={`${id}-commands`} all={offered} chosen={chosen!} onUse={use} />
-        )}
-        {files.length > 0 && <Files id={`${id}-files`} all={files} chosen={file!} onUse={name} />}
-        <AttachedFiles of={attached} />
+        <Commands id={`${id}-commands`} all={offered} chosen={chosen} onUse={use} />
+        <Files id={`${id}-files`} all={files} chosen={file} onUse={name} />
+        <Grow open={attached.files.length > 0}>
+          <AttachedFiles of={attached} />
+        </Grow>
         <label htmlFor={id} className="sr-only">
           {label}
         </label>
@@ -290,12 +296,17 @@ export function Composer({
           )}
           <button
             type="submit"
-            aria-label={stops && !speaks ? 'Stop' : 'Send'}
+            aria-label={icon === 'stop' ? 'Stop' : 'Send'}
             disabled={!ready && !(speaks && !disabled && !busy)}
             className="flex size-9 shrink-0 items-center justify-center rounded-full bg-fg text-bg transition-opacity hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg disabled:opacity-25"
           >
-            <svg viewBox="0 0 24 24" aria-hidden className="size-4 fill-none stroke-current">
-              {stops && !speaks ? (
+            <svg
+              key={icon}
+              viewBox="0 0 24 24"
+              aria-hidden
+              className={cx('size-4 fill-none stroke-current', turned && 'pop')}
+            >
+              {icon === 'stop' ? (
                 <rect x="6" y="6" width="12" height="12" rx="2" className="fill-current" />
               ) : (
                 <path
@@ -332,7 +343,7 @@ function Files({
 }: {
   id: string;
   all: string[];
-  chosen: string;
+  chosen: string | undefined;
   onUse: (path: string) => void;
 }) {
   const list = useRef<HTMLUListElement>(null);
@@ -340,7 +351,13 @@ function Files({
     list.current?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' });
   }, [chosen]);
   return (
-    <ul ref={list} id={id} role="listbox" aria-label="Files" className={offers}>
+    <Pop
+      as="ul"
+      open={all.length > 0}
+      from="bottom left"
+      {...{ ref: list, id, role: 'listbox', className: offers }}
+      aria-label="Files"
+    >
       {all.map((path, i) => (
         <li
           key={path}
@@ -362,7 +379,7 @@ function Files({
           </span>
         </li>
       ))}
-    </ul>
+    </Pop>
   );
 }
 
@@ -377,7 +394,7 @@ function Commands({
 }: {
   id: string;
   all: AgentCommand[];
-  chosen: AgentCommand;
+  chosen: AgentCommand | undefined;
   onUse: (c: AgentCommand) => void;
 }) {
   const list = useRef<HTMLUListElement>(null);
@@ -385,7 +402,13 @@ function Commands({
     list.current?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' });
   }, [chosen]);
   return (
-    <ul ref={list} id={id} role="listbox" aria-label="Commands" className={offers}>
+    <Pop
+      as="ul"
+      open={all.length > 0}
+      from="bottom left"
+      {...{ ref: list, id, role: 'listbox', className: offers }}
+      aria-label="Commands"
+    >
       {all.map((c) => (
         <li
           key={c.name}
@@ -404,7 +427,7 @@ function Commands({
           <span className="min-w-0 truncate text-muted">{c.hint}</span>
         </li>
       ))}
-    </ul>
+    </Pop>
   );
 }
 

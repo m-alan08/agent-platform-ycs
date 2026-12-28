@@ -19,6 +19,7 @@ import { useIdentity } from '@/lib/identity';
 import { Confirm } from '../chat-title';
 import { Prose } from '../prose';
 import { Button, Dot } from '../ui';
+import { useHeight, useLanding } from '../use-motion';
 import { useTeam } from './data';
 import { EventBody, Label } from './event';
 import { Face, SmallFace } from './faces';
@@ -39,8 +40,10 @@ function Folded({ children }: { children: React.ReactNode }) {
     watch.observe(el);
     return () => watch.disconnect();
   }, [children, open]);
+  const all = useRef<HTMLDivElement>(null);
+  useHeight(all);
   return (
-    <>
+    <div ref={all}>
       <div
         ref={ref}
         // The keyboard may reach a link below the fold.
@@ -66,7 +69,7 @@ function Folded({ children }: { children: React.ReactNode }) {
           {open ? 'Show less' : 'Show more'}
         </button>
       )}
-    </>
+    </div>
   );
 }
 
@@ -186,6 +189,7 @@ export const Post = memo(function Post({
   };
   const [asking, setAsking] = useState(false);
   const root = useRef<HTMLDivElement>(null);
+  useHeight(root);
   const as = { kind: 'human' as const, id: me ?? '' };
   const e = post.event;
   const outcome = post.deleted ? null : outcomeOf(e, me);
@@ -384,27 +388,33 @@ export function OnTheWay({
   onDrop: () => void;
 }) {
   const { me } = useIdentity();
+  const ref = useRef<HTMLDivElement>(null);
+  useLanding(ref, sent.draft.text.trim());
   if (!me) return null;
   return (
-    <Frame {...{ size, at: sent.at, author: { kind: 'person', id: me.id, name: me.displayName } }}>
-      <div className={cx(!sent.failed && 'text-muted')}>
-        <Folded>
-          <Prose text={sent.draft.text.trim()} />
-        </Folded>
-      </div>
-      {sent.failed && (
-        <div role="alert" className="mt-1 flex flex-wrap items-center gap-2 text-ui">
-          <span className="min-w-0 break-words text-bad">
-            {sent.reason ? `Not sent. ${sent.reason}` : 'Not sent'}
-          </span>
-          <Button size="sm" onClick={onRetry}>
-            Try again
-          </Button>
-          <Button size="sm" variant="ghost" onClick={onDrop}>
-            Discard
-          </Button>
+    <div ref={ref}>
+      <Frame
+        {...{ size, at: sent.at, author: { kind: 'person', id: me.id, name: me.displayName } }}
+      >
+        <div className={cx(!sent.failed && 'text-muted')}>
+          <Folded>
+            <Prose text={sent.draft.text.trim()} />
+          </Folded>
         </div>
-      )}
-    </Frame>
+        {sent.failed && (
+          <div role="alert" className="mt-1 flex flex-wrap items-center gap-2 text-ui">
+            <span className="min-w-0 break-words text-bad">
+              {sent.reason ? `Not sent. ${sent.reason}` : 'Not sent'}
+            </span>
+            <Button size="sm" onClick={onRetry}>
+              Try again
+            </Button>
+            <Button size="sm" variant="ghost" onClick={onDrop}>
+              Discard
+            </Button>
+          </div>
+        )}
+      </Frame>
+    </div>
   );
 }

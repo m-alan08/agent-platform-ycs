@@ -7,6 +7,7 @@ import { useIdentity } from '@/lib/identity';
 import { actOf, isElsewhere, isMac, isTaken, neighbour } from '@/lib/keys';
 import { useAttention } from './attention';
 import { FindBar } from './find-bar';
+import { afterClosing } from './pop';
 
 /** The Stop of the chat on screen. */
 let stopNow: (() => void) | undefined;
@@ -84,9 +85,12 @@ export function Keys() {
   return (
     <>
       {open === 'keys' && <KeyList onClose={() => setOpen(null)} />}
-      {open === 'find' && chat && (
-        <FindBar key={chat} again={again} onClose={() => setOpen(null)} />
-      )}
+      <FindBar
+        key={chat}
+        open={open === 'find' && !!chat}
+        again={again}
+        onClose={() => setOpen(null)}
+      />
     </>
   );
 }
@@ -120,7 +124,7 @@ function KeyList({ onClose }: { onClose: () => void }) {
     <dialog
       ref={ref}
       aria-label="Shortcuts"
-      onClose={onClose}
+      onClose={() => afterClosing(onClose)}
       onClick={(e) => e.target === e.currentTarget && ref.current?.close()}
       className="m-auto w-[min(360px,calc(100vw-32px))] rounded-2xl border border-line bg-panel p-0 text-fg backdrop:bg-black/40"
     >

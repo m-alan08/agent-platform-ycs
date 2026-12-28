@@ -8,7 +8,9 @@ import { api } from '@/lib/api';
 import { type ChannelGroup, aiState, fewOf, groupsOf, isConnected, others } from '@/lib/channels';
 import { cx } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
+import { Grow, Here } from '../pop';
 import { Button, Dot, Input, Select, usePending } from '../ui';
+import { useNews, useRows } from '../use-motion';
 import { useChannels } from './data';
 import { AiFace, PersonFace } from './faces';
 import { Icon, PLUS } from './menu';
@@ -53,7 +55,7 @@ export function ChannelList() {
           <Icon d={PLUS} className="size-3.5" />
         </button>
       </div>
-      {adding && (
+      <Grow open={adding}>
         <NewChannel
           projects={view.projects}
           onDone={() => {
@@ -61,7 +63,7 @@ export function ChannelList() {
             plus.current?.focus();
           }}
         />
-      )}
+      </Grow>
       <Groups groups={groupsOf(view)} path={path} />
     </section>
   );
@@ -86,10 +88,12 @@ function Groups({ groups, path }: { groups: ChannelGroup[]; path: string }) {
 
 function Rows({ group: g, path }: { group: ChannelGroup; path: string }) {
   const [shown, button] = useFew(g.rows, ({ channel: c }) => isNews(c) || path === pathOf(c));
+  const list = useRef<HTMLUListElement>(null);
+  useRows(list);
   return (
     <div>
       {g.title && <h3 className="truncate px-2 pt-2 pb-0.5 text-2xs text-muted">{g.title}</h3>}
-      <ul>
+      <ul ref={list}>
         {shown.map(({ channel: c, name }) => {
           const active = path === pathOf(c);
           const unread = c.unread && !c.muted;
@@ -99,25 +103,19 @@ function Rows({ group: g, path }: { group: ChannelGroup; path: string }) {
                 href={pathOf(c)}
                 aria-current={active ? 'page' : undefined}
                 className={cx(
-                  'flex h-8 items-center gap-2 rounded-lg px-2 text-ui',
-                  active ? 'bg-raised' : 'hover:bg-raised/70 hover:text-fg',
+                  'relative isolate flex h-8 items-center gap-2 rounded-lg px-2 text-ui',
+                  !active && 'hover:bg-raised/70 hover:text-fg',
                   unread ? 'font-semibold text-fg' : active ? 'font-medium' : 'text-muted',
                   c.muted && !active && 'text-faint',
                 )}
               >
+                {active && <Here />}
                 <span aria-hidden className="w-4 shrink-0 text-center font-normal text-muted">
                   #
                 </span>
                 <span className="min-w-0 flex-1 truncate">{name}</span>
                 {c.muted && <span className="sr-only">, muted</span>}
-                {c.forYou > 0 ? (
-                  <span className="shrink-0 rounded-full bg-fg px-1.5 text-2xs font-semibold text-bg tabular-nums">
-                    {c.forYou > 99 ? '99+' : c.forYou}
-                    <span className="sr-only"> for you</span>
-                  </span>
-                ) : (
-                  unread && <Dot tone="info" label="New" />
-                )}
+                <News forYou={c.forYou} unread={unread} />
               </Link>
             </li>
           );
@@ -125,6 +123,24 @@ function Rows({ group: g, path }: { group: ChannelGroup; path: string }) {
       </ul>
       {button}
     </div>
+  );
+}
+
+/** How many are for this person, or that there is something. It jumps when there is more. */
+function News({ forYou, unread }: { forYou: number; unread: boolean }) {
+  const news = useNews(forYou || unread);
+  if (!forYou) return unread && <Dot tone="info" label="New" />;
+  return (
+    <span
+      key={forYou}
+      className={cx(
+        'shrink-0 rounded-full bg-fg px-1.5 text-2xs font-semibold text-bg tabular-nums',
+        news && 'pop',
+      )}
+    >
+      {forYou > 99 ? '99+' : forYou}
+      <span className="sr-only"> for you</span>
+    </span>
   );
 }
 
@@ -290,7 +306,7 @@ function Person({
       >
         {line}
       </button>
-      {open && <div className="pb-1 pl-5">{children()}</div>}
+      <Grow open={open}>{open && <div className="pb-1 pl-5">{children()}</div>}</Grow>
     </>
   );
 }

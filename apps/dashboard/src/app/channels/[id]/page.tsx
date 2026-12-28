@@ -9,6 +9,7 @@ import { Header, Search, useName } from '@/components/channels/header';
 import { type Look, usePosts } from '@/components/channels/log';
 import { CROSS, Icon, iconButton } from '@/components/channels/menu';
 import { Place, useReading } from '@/components/channels/place';
+import { CLOSE_MS, useStay } from '@/components/pop';
 import { Skeleton } from '@/components/skeleton';
 import { Button } from '@/components/ui';
 import { api } from '@/lib/api';
@@ -67,11 +68,20 @@ const Failed = ({ error, onRetry }: { error: string | undefined; onRetry: () => 
 const pathOf = (id: string, thread?: string) =>
   `/channels/${id}${thread ? `?thread=${encodeURIComponent(thread)}` : ''}`;
 
+const isUnseen = (c: Channel) => c.unread || c.forYou > 0;
+
 function ChannelView({ id, as }: { id: string; as: string }) {
   const { view, put, open } = useChannels();
   const { sessionEnded } = useIdentity();
   const thread = useSearchParams().get('thread');
   const [read, setRead] = useState<number>();
+  // The one that was there when the page came does not come in, nor does another in its place.
+  const [shown, setShown] = useState({ thread, still: !!thread });
+  if (shown.thread !== thread) setShown({ thread, still: !!shown.thread && !!thread });
+  const goes = useStay(!!thread, CLOSE_MS);
+  const lastThread = useRef(thread);
+  if (thread) lastThread.current = thread;
+  const seen = thread ?? (goes ? lastThread.current : null);
   const [channel, setChannel] = useState<Channel>();
   const [searching, setSearching] = useState(false);
   const known = view?.projects.flatMap((p) => p.channels).find((c) => c.id === id);
@@ -94,14 +104,21 @@ function ChannelView({ id, as }: { id: string; as: string }) {
     },
     [put],
   );
-  const posts = usePosts(`feed:${id}`, id, 1, async (before) => {
-    const page = await api.posts(id, { as, ...(before ? { before } : {}) });
-    heard(page.channel);
-    // Where "New" stands is said once: reading on does not move it. What comes while they look is not.
-    const news = page.posts.some((p) => p.seq > page.read && isNews(p));
-    if (!before) setRead((r) => r ?? (news ? page.read : Infinity));
-    return page;
-  });
+  const posts = usePosts(
+    `feed:${id}:${as}`,
+    id,
+    1,
+    async (before) => {
+      const page = await api.posts(id, { as, ...(before ? { before } : {}) });
+      heard(page.channel);
+      // Where "New" stands is said once: reading on does not move it. What comes while they look is not.
+      const news = page.posts.some((p) => p.seq > page.read && isNews(p));
+      if (!before) setRead((r) => r ?? (news ? page.read : Infinity));
+      return page;
+      // With something new it begins there, and that is not known yet.
+    },
+    !!known && !isUnseen(known),
+  );
   const report = useReading(id);
   const root = useRef<HTMLElement>(null);
 
@@ -154,7 +171,7 @@ function ChannelView({ id, as }: { id: string; as: string }) {
     // Its line may be gone, or hidden behind what was found.
     const line = `[data-opens="${CSS.escape(was)}"]`;
     for (const el of document.querySelectorAll<HTMLElement>(`${line}, [role=log], [type=search]`)) {
-      if (!el.checkVisibility() || el.closest('nav')) continue;
+      if (!el.checkVisibility() || el.closest('nav,[inert]')) continue;
       if (!el.matches(line) && document.querySelector(line)?.checkVisibility()) continue;
       return el.focus({ preventScroll: true });
     }
@@ -183,11 +200,11 @@ function ChannelView({ id, as }: { id: string; as: string }) {
   if (posts.error?.status === 404) return <NotThere />;
 
   return (
-    <div data-fills className="relative flex h-full">
+    <div data-fills className="relative flex h-full overflow-x-clip">
       <section
         ref={root}
         aria-label={`# ${name}`}
-        className={cx('flex min-w-0 flex-1 flex-col', thread && 'max-lg:invisible')}
+        className={cx('flex min-w-0 flex-1 flex-col', 'covered', thread && 'max-lg:invisible')}
       >
         {searching ? (
           <Search
@@ -236,8 +253,17 @@ function ChannelView({ id, as }: { id: string; as: string }) {
           />
         </div>
       </section>
-      {thread && (
-        <Thread key={thread} channel={now} postId={thread} {...{ as, report }} onClose={close} />
+      {seen && (
+        <Thread
+          key={seen}
+          channel={now}
+          postId={seen}
+          {...{ as, report }}
+          going={!thread}
+          still={shown.still}
+          first={posts.kept?.posts.find((p) => p.id === seen && !p.rootId)}
+          onClose={close}
+        />
       )}
     </div>
   );
@@ -273,16 +299,25 @@ function Thread({
   postId,
   as,
   report,
+  going,
+  still,
+  first,
   onClose,
 }: {
   channel: Channel;
   postId: string;
   as: string;
   report: ReturnType<typeof useReading>;
+  /** It is on its way out. */
+  going: boolean;
+  /** Its first post, as the channel has it. */
+  first: ChannelPost | undefined;
+  /** It is there at once. */
+  still: boolean;
   onClose: () => void;
 }) {
   const { put } = useChannels();
-  const [head, setHead] = useState<ChannelPost>();
+  const [head, setHead] = useState(first);
   const [tellAis, setTellAis] = useState<PostThread['tellAis']>();
   const name = useName(channel);
   const posts = usePosts(`thread:${postId}`, channel.id, 0, async (before) => {
@@ -305,8 +340,10 @@ function Thread({
       ref={root}
       tabIndex={-1}
       data-own-screen
+      {...(going ? { inert: true, 'aria-hidden': true, 'data-closing': true } : {})}
+      data-begun={still || undefined}
       aria-label={head ? threadTitle(head) : 'Thread'}
-      className="flex flex-col bg-bg focus:outline-none max-lg:absolute max-lg:inset-0 max-lg:z-10 lg:w-[340px] lg:shrink-0 lg:border-l lg:border-line 2xl:w-[420px]"
+      className="slides flex flex-col bg-bg focus:outline-none max-lg:absolute max-lg:inset-0 max-lg:z-10 lg:w-[340px] lg:shrink-0 lg:border-l lg:border-line 2xl:w-[420px]"
     >
       <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-5 max-lg:px-2">
         <button

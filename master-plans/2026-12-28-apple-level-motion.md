@@ -1,5 +1,3 @@
-> **DRAFT: not confirmed. Do not implement.**
-
 # Master Plan: Apple-level animations and finish
 
 ## Unverified
@@ -14,7 +12,9 @@
 
 Agentycs moves the way Apple's own apps do: things come from where they were asked for, leave the same way, can be turned round halfway, and never make anybody wait. Type, spacing and the Mac window then match that level. For everybody who uses the dashboard or the Mac app, and for a call with an investor in mid to late January.
 
-Done when M1 to M12 work in the browser suites and on the Mac, all existing suites pass, and before/after videos were shown. **Tier M**: many screens, no new dependency, no data change.
+The user on 2026-12-28, after confirming: "our current design is decent but the animations are where we are lacking like the small stuff that makes it look like a slideshow is bad". So the look stays; hard cuts go first (M13), and phase 4 stays small.
+
+Done when M1 to M13 work in the browser suites and on the Mac, all existing suites pass, and before/after videos were shown. **Tier M**: many screens, no new dependency, no data change.
 
 ## References
 
@@ -48,20 +48,21 @@ What Apple says, and what follows here:
 
 ### The animations
 
-| ID  | What moves                                           | How                                                                                          |
-| --- | ---------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| M1  | Every button, row and card on press                  | Smaller at once on press (no delay), springs back on release                                 |
-| M2  | A message being sent (chat, channel, thread)         | Leaves the box as a bubble and lands in its place, as in Messages                            |
-| M3  | The first message of a new chat                      | The box glides from the middle to the bottom while the title fades                           |
-| M4  | Menus, choices, the @ list                           | Grow out of the button that opened them, shrink back into it                                 |
-| M5  | A thread beside a channel                            | Slides in from the right while the channel makes room; closes the same way                   |
-| M6  | Folds: "4 updates", steps, thinking, settings        | Open in height with the arrow; what is below moves along                                     |
-| M7  | A new post or a new answer                           | What is there moves up to make room, then it comes in. Only when the reader is at the bottom |
-| M8  | Allow, Dismiss, "Answering...", the answer           | One card that changes its size and content in place, nothing jumps                           |
-| M9  | A file card or picture that opens                    | Grows from its card to the preview, returns to it on close                                   |
-| M10 | The phone's drawer and thread                        | Follow the finger, go on with its speed, open or close by where it was heading               |
-| M11 | Chats in the sidebar that move (new, pinned, newest) | Glide to the new place; a number pops once when it rises                                     |
-| M12 | Dictation bars, switches, tabs, checks               | Bars with a spring, the tab's line slides, the switch's knob stretches a little on press     |
+| ID  | What moves                                           | How                                                                                                                                         |
+| --- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| M1  | Every button, row and card on press                  | Smaller at once on press (no delay), springs back on release                                                                                |
+| M2  | A message being sent (chat, channel, thread)         | Leaves the box as a bubble and lands in its place, as in Messages                                                                           |
+| M3  | The first message of a new chat                      | The box glides from the middle to the bottom while the title fades                                                                          |
+| M4  | Menus, choices, the @ list                           | Grow out of the button that opened them, shrink back into it                                                                                |
+| M5  | A thread beside a channel                            | Slides in from the right while the channel makes room; closes the same way                                                                  |
+| M6  | Folds: "4 updates", steps, thinking, settings        | Open in height with the arrow; what is below moves along                                                                                    |
+| M7  | A new post or a new answer                           | What is there moves up to make room, then it comes in. Only when the reader is at the bottom                                                |
+| M8  | Allow, Dismiss, "Answering...", the answer           | One card that changes its size and content in place, nothing jumps                                                                          |
+| M9  | A file card or picture that opens                    | Grows from its card to the preview, returns to it on close                                                                                  |
+| M10 | The phone's drawer and thread                        | Follow the finger, go on with its speed, open or close by where it was heading                                                              |
+| M11 | Chats in the sidebar that move (new, pinned, newest) | Glide to the new place; a number pops once when it rises                                                                                    |
+| M12 | Dictation bars, switches, tabs, checks               | Bars with a spring, the tab's line slides, the switch's knob stretches a little on press                                                    |
+| M13 | Going to another chat, channel or page               | What was seen before is there at once, no empty page and no grey shapes. Sidebar, header and box stay; the mark in the sidebar glides along |
 
 ### Rules and finish
 

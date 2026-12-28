@@ -9,7 +9,7 @@ import { channelsIn } from '@/lib/channels';
 import { isBusy } from '@/lib/chats';
 import { cx } from '@/lib/format';
 import { IdentityProvider, useIdentity } from '@/lib/identity';
-import { LiveProvider, useLive, useResource } from '@/lib/live';
+import { LiveProvider, useLive, useResource, warm } from '@/lib/live';
 import { Choice } from './composer';
 import { startSignIn, useArrival } from '@/lib/signin';
 import { SigningIn } from './signing-in';
@@ -27,7 +27,9 @@ import { Keys } from './keys';
 import { Questions } from './questions';
 import { SignIn } from './sign-in';
 import { Skeleton } from './skeleton';
+import { CLOSE_MS, Here, useStay } from './pop';
 import { Dot } from './ui';
+import { useRows } from './use-motion';
 
 /** Everything behind the chats: one click away, and open while one of them is on screen. */
 const MORE = [
@@ -116,10 +118,11 @@ function Identity() {
       aria-label="Settings"
       aria-current={path.startsWith('/settings') ? 'page' : undefined}
       className={cx(
-        'flex items-center gap-2.5 rounded-lg px-2 py-2 text-ui hover:bg-raised',
-        path.startsWith('/settings') ? 'bg-raised font-medium text-fg' : 'text-muted',
+        'relative isolate flex items-center gap-2.5 rounded-lg px-2 py-2 text-ui',
+        path.startsWith('/settings') ? 'font-medium text-fg' : 'text-muted hover:bg-raised',
       )}
     >
+      {path.startsWith('/settings') && <Here />}
       {state === 'on' && me ? (
         <PersonFace id={me.id} name={me.displayName} />
       ) : (
@@ -143,10 +146,11 @@ function NavItem({ href, label }: { href: string; label: string }) {
       href={href}
       aria-current={active ? 'page' : undefined}
       className={cx(
-        'flex h-8 items-center gap-2.5 rounded-lg px-2 text-ui',
-        active ? 'bg-raised font-medium text-fg' : 'text-muted hover:bg-raised/70 hover:text-fg',
+        'relative isolate flex h-8 items-center gap-2.5 rounded-lg px-2 text-ui',
+        active ? 'font-medium text-fg' : 'text-muted hover:bg-raised/70 hover:text-fg',
       )}
     >
+      {active && <Here />}
       <NavIcon label={label} />
       {label}
     </Link>
@@ -159,8 +163,10 @@ const SHOWN = 8;
 function ChatLinks({ chats, team }: { chats: ChatListItem[]; team?: boolean }) {
   const path = usePathname();
   const { me } = useIdentity();
+  const list = useRef<HTMLUListElement>(null);
+  useRows(list);
   return (
-    <ul>
+    <ul ref={list}>
       {chats.map((c) => {
         const active = path === `/chats/${c.id}`;
         const unread = c.unread && c.ownerId === me?.id;
@@ -169,11 +175,13 @@ function ChatLinks({ chats, team }: { chats: ChatListItem[]; team?: boolean }) {
             <Link
               href={`/chats/${c.id}`}
               aria-current={active ? 'page' : undefined}
+              onPointerEnter={() => warm(`chat:${c.id}:`, () => api.getChat(c.id))}
               className={cx(
-                'flex h-8 items-center gap-2 rounded-lg px-2 text-ui',
-                active ? 'bg-raised font-medium' : 'hover:bg-raised/70',
+                'relative isolate flex h-8 items-center gap-2 rounded-lg px-2 text-ui',
+                active ? 'font-medium' : 'hover:bg-raised/70',
               )}
             >
+              {active && <Here />}
               <span className={cx('min-w-0 flex-1 truncate', unread && 'font-semibold')}>
                 {c.title}
               </span>
@@ -504,6 +512,7 @@ function MobileBar() {
   const path = usePathname();
   const ref = useRef<HTMLDialogElement>(null);
   const [open, setOpen] = useState(false);
+  const there = useStay(open, CLOSE_MS);
   useEffect(() => {
     if (open) ref.current?.showModal();
     else ref.current?.close();
@@ -542,7 +551,7 @@ function MobileBar() {
         }}
         className="drawer m-0 h-dvh max-h-none w-[280px] bg-side text-fg backdrop:bg-black/40"
       >
-        {open && (
+        {there && (
           <div className="flex h-full flex-col pt-3">
             <SidebarContent />
           </div>

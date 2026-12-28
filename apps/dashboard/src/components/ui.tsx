@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { forwardRef, useEffect, useRef, useState } from 'react';
 import { cx } from '@/lib/format';
+import { Mark } from './pop';
 
 type Tone = 'neutral' | 'ok' | 'warn' | 'bad' | 'info' | 'accent' | 'claude' | 'codex';
 const toneCls: Record<Tone, string> = {
@@ -349,7 +350,7 @@ export function Menu({
   children: React.ReactNode;
 }) {
   return (
-    <details className="relative">
+    <details data-menu className="relative">
       <summary className="flex h-8 cursor-pointer list-none items-center gap-1.5 rounded-md border border-line-strong bg-panel px-3 text-ui font-medium hover:bg-raised focus-visible:outline-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
         {label}
         {active && <Dot tone="info" label="in use" />}
@@ -373,7 +374,7 @@ export const Switch = ({ on, onChange }: { on: boolean; onChange: (on: boolean) 
     />
     <span
       aria-hidden
-      className="pointer-events-none absolute top-0.5 left-0.5 size-3.5 rounded-full bg-bg transition-transform peer-checked:translate-x-3.5"
+      className="pointer-events-none absolute top-0.5 left-0.5 size-3.5 knob rounded-full bg-bg peer-checked:translate-x-3.5"
     />
   </span>
 );
@@ -437,10 +438,13 @@ export function Tabs<T extends string>({
           aria-selected={value === t.id}
           onClick={() => onChange(t.id)}
           className={cx(
-            'flex h-10 shrink-0 items-center gap-1.5 border-b-2 px-2 text-ui transition-colors',
-            value === t.id ? 'border-fg text-fg' : 'border-transparent text-muted hover:text-fg',
+            'relative flex h-10 shrink-0 items-center gap-1.5 px-2 text-ui',
+            value === t.id ? 'text-fg' : 'text-muted hover:text-fg',
           )}
         >
+          {value === t.id && (
+            <Mark group="tab" className="absolute inset-x-0 bottom-0 h-0.5 bg-fg" />
+          )}
           {t.label}
           {t.count !== undefined && t.count > 0 && (
             <span className="font-mono text-2xs text-faint">{t.count}</span>

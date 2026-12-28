@@ -13,6 +13,7 @@ import {
   when,
 } from '@/lib/chats';
 import { cx } from '@/lib/format';
+import { Grow, Pop } from './pop';
 
 type Model = NonNullable<ChatAi['models']>[number];
 
@@ -85,7 +86,9 @@ export function ModelMenu({
     close();
   };
   const move = (e: React.KeyboardEvent) => {
-    const items = [...root.current!.querySelectorAll<HTMLElement>('[role=dialog] button')];
+    const items = [...root.current!.querySelectorAll<HTMLElement>('[role=dialog] button')].filter(
+      (b) => !b.closest('[inert]'),
+    );
     const i = items.indexOf(document.activeElement as HTMLElement);
     const unfolded = items[i]?.getAttribute('aria-expanded');
     if (e.key === 'ArrowRight' && unfolded === 'false') return items[i]!.click();
@@ -146,152 +149,152 @@ export function ModelMenu({
           <path d="M6 9l6 6 6-6" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       </button>
-      {open && (
-        <div
-          role="dialog"
-          aria-label="Model"
-          style={{ maxHeight: Math.min(place.height, 460) }}
-          className={cx(
-            'absolute left-2 z-20 w-72 max-w-[calc(100%-1rem)] flex flex-col overflow-hidden rounded-xl border border-line bg-panel p-1.5 text-ui shadow-lg',
-            place.below ? 'top-full mt-1.5' : 'bottom-13',
-          )}
-        >
-          {asking ? (
-            <div className="p-2.5">
-              <p className="font-medium">{asking.model.name} costs extra</p>
-              {asking.model.description && (
-                <p className="mt-1 text-muted">{asking.model.description}</p>
-              )}
-              <div className="mt-3 flex gap-2">
-                <button
-                  type="button"
-                  className="h-8 rounded-full bg-fg px-3.5 font-medium text-bg hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg"
-                  onClick={() => {
-                    onChange({ agentId: asking.ai.id, model: asking.model.id, extraCostOk: true });
-                    close();
-                  }}
-                >
-                  Use {asking.model.name}
-                </button>
-                <button
-                  type="button"
-                  data-cancel
-                  className="h-8 rounded-full px-3.5 hover:bg-raised focus-visible:outline-2 focus-visible:outline-fg"
-                  onClick={() => setAsking(null)}
-                >
-                  Cancel
-                </button>
-              </div>
+      <Pop
+        open={open}
+        from={place.below ? 'top left' : 'bottom left'}
+        role="dialog"
+        aria-label="Model"
+        style={{ maxHeight: Math.min(place.height, 460) }}
+        className={cx(
+          'absolute left-2 z-20 w-72 max-w-[calc(100%-1rem)] flex flex-col overflow-hidden rounded-xl border border-line bg-panel p-1.5 text-ui shadow-lg',
+          place.below ? 'top-full mt-1.5' : 'bottom-13',
+        )}
+      >
+        {asking ? (
+          <div className="p-2.5">
+            <p className="font-medium">{asking.model.name} costs extra</p>
+            {asking.model.description && (
+              <p className="mt-1 text-muted">{asking.model.description}</p>
+            )}
+            <div className="mt-3 flex gap-2">
+              <button
+                type="button"
+                className="h-8 rounded-full bg-fg px-3.5 font-medium text-bg hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg"
+                onClick={() => {
+                  onChange({ agentId: asking.ai.id, model: asking.model.id, extraCostOk: true });
+                  close();
+                }}
+              >
+                Use {asking.model.name}
+              </button>
+              <button
+                type="button"
+                data-cancel
+                className="h-8 rounded-full px-3.5 hover:bg-raised focus-visible:outline-2 focus-visible:outline-fg"
+                onClick={() => setAsking(null)}
+              >
+                Cancel
+              </button>
             </div>
-          ) : (
-            <>
-              <div role="radiogroup" aria-label="Model" className="min-h-0 overflow-y-auto">
-                <Row
-                  name="Auto"
-                  checked={!ai}
-                  onClick={() => {
-                    onChange(null);
-                    close();
-                  }}
-                />
-                {ais.map((a) => {
-                  const note = usageNote(a.usage);
-                  if (!a.models?.length)
-                    return (
-                      <Row
-                        key={a.id}
-                        name={a.name}
-                        note={note}
-                        checked={a === ai}
-                        onClick={() => pick(a)}
-                      />
-                    );
-                  const here = at.ai === a.id;
-                  const row = (m: Model) => (
-                    <Row
-                      key={m.id}
-                      name={m.name}
-                      title={m.description}
-                      note={
-                        m.limitedUntil && Date.parse(m.limitedUntil) > Date.now()
-                          ? `back ${when(m.limitedUntil)}`
-                          : m.extraCost
-                            ? 'Extra cost'
-                            : ''
-                      }
-                      checked={a === ai && !!model && sameModel(m, model)}
-                      onClick={() => pick(a, m)}
-                    />
-                  );
+          </div>
+        ) : (
+          <>
+            <div role="radiogroup" aria-label="Model" className="min-h-0 overflow-y-auto">
+              <Row
+                name="Auto"
+                checked={!ai}
+                onClick={() => {
+                  onChange(null);
+                  close();
+                }}
+              />
+              {ais.map((a) => {
+                const note = usageNote(a.usage);
+                if (!a.models?.length)
                   return (
-                    <Unfold
+                    <Row
                       key={a.id}
                       name={a.name}
                       note={note}
-                      open={here}
-                      onToggle={() => setAt(here ? {} : { ai: a.id })}
-                    >
-                      {familiesOf(a.models).map((f) =>
-                        f.models.length === 1 ? (
-                          row(f.models[0]!)
-                        ) : (
-                          <Unfold
-                            key={f.name}
-                            name={f.name}
-                            open={at.family === f.name}
-                            onToggle={() =>
-                              setAt({ ai: a.id, family: at.family === f.name ? undefined : f.name })
-                            }
-                          >
-                            {f.models.map(row)}
-                          </Unfold>
-                        ),
-                      )}
-                    </Unfold>
+                      checked={a === ai}
+                      onClick={() => pick(a)}
+                    />
                   );
-                })}
-              </div>
-              {ai && model && model.efforts.length > 0 && (
-                <div
-                  role="radiogroup"
-                  aria-label="Effort"
-                  className="mt-1.5 shrink-0 border-t border-line pt-2"
-                >
-                  <p className="px-2.5 pb-1 text-xs text-muted">Effort</p>
-                  <div className="flex flex-wrap gap-1 px-1.5 pb-1">
-                    {model.efforts.map((level) => {
-                      const checked = (value?.effort ?? model.defaultEffort) === level;
-                      return (
-                        <button
-                          key={level}
-                          type="button"
-                          role="radio"
-                          aria-checked={checked}
-                          onClick={() => {
-                            onChange({
-                              agentId: ai.id,
-                              model: model.id,
-                              effort: level,
-                              ...(model.extraCost && { extraCostOk: true }),
-                            });
-                            close();
-                          }}
-                          className={cx(
-                            'h-7 rounded-full px-2.5 hover:bg-raised focus-visible:outline-2 focus-visible:outline-fg',
-                            checked ? 'bg-raised font-medium' : 'text-muted',
-                          )}
+                const here = at.ai === a.id;
+                const row = (m: Model) => (
+                  <Row
+                    key={m.id}
+                    name={m.name}
+                    title={m.description}
+                    note={
+                      m.limitedUntil && Date.parse(m.limitedUntil) > Date.now()
+                        ? `back ${when(m.limitedUntil)}`
+                        : m.extraCost
+                          ? 'Extra cost'
+                          : ''
+                    }
+                    checked={a === ai && !!model && sameModel(m, model)}
+                    onClick={() => pick(a, m)}
+                  />
+                );
+                return (
+                  <Unfold
+                    key={a.id}
+                    name={a.name}
+                    note={note}
+                    open={here}
+                    onToggle={() => setAt(here ? {} : { ai: a.id })}
+                  >
+                    {familiesOf(a.models).map((f) =>
+                      f.models.length === 1 ? (
+                        row(f.models[0]!)
+                      ) : (
+                        <Unfold
+                          key={f.name}
+                          name={f.name}
+                          open={at.family === f.name}
+                          onToggle={() =>
+                            setAt({ ai: a.id, family: at.family === f.name ? undefined : f.name })
+                          }
                         >
-                          {effortName(level)}
-                        </button>
-                      );
-                    })}
-                  </div>
+                          {f.models.map(row)}
+                        </Unfold>
+                      ),
+                    )}
+                  </Unfold>
+                );
+              })}
+            </div>
+            {ai && model && model.efforts.length > 0 && (
+              <div
+                role="radiogroup"
+                aria-label="Effort"
+                className="mt-1.5 shrink-0 border-t border-line pt-2"
+              >
+                <p className="px-2.5 pb-1 text-xs text-muted">Effort</p>
+                <div className="flex flex-wrap gap-1 px-1.5 pb-1">
+                  {model.efforts.map((level) => {
+                    const checked = (value?.effort ?? model.defaultEffort) === level;
+                    return (
+                      <button
+                        key={level}
+                        type="button"
+                        role="radio"
+                        aria-checked={checked}
+                        onClick={() => {
+                          onChange({
+                            agentId: ai.id,
+                            model: model.id,
+                            effort: level,
+                            ...(model.extraCost && { extraCostOk: true }),
+                          });
+                          close();
+                        }}
+                        className={cx(
+                          'h-7 rounded-full px-2.5 hover:bg-raised focus-visible:outline-2 focus-visible:outline-fg',
+                          checked ? 'bg-raised font-medium' : 'text-muted',
+                        )}
+                      >
+                        {effortName(level)}
+                      </button>
+                    );
+                  })}
                 </div>
-              )}
-            </>
-          )}
-        </div>
-      )}
+              </div>
+            )}
+          </>
+        )}
+      </Pop>
     </div>
   );
 }
@@ -331,11 +334,14 @@ function Unfold({
           <path d="M6 9l6 6 6-6" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       </button>
-      {open && (
-        <div role="group" aria-label={name} className="ml-2.5 border-l border-line pl-1.5">
-          {children}
-        </div>
-      )}
+      <Grow
+        open={open}
+        role="group"
+        aria-label={name}
+        className="ml-2.5 border-l border-line pl-1.5"
+      >
+        {children}
+      </Grow>
     </>
   );
 }
