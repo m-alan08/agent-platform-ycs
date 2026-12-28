@@ -163,7 +163,7 @@ const overlaps = (page: Page) =>
     return found;
   });
 const look = async (page: Page, name: string) => {
-  await page.waitForTimeout(150);
+  await page.waitForTimeout(600); // what opens has opened
   const extra = await page.evaluate(() =>
     [document.documentElement, document.getElementById('main')!, document.querySelector('dialog')]
       .filter((e) => !!e)
@@ -328,7 +328,11 @@ try {
   const ben = await person('ben', 'dark');
   await ben.page.goto(base);
   await ben.page.getByRole('button', { name: 'Continue with GitHub' }).click();
-  await ben.page.getByRole('heading', { name: 'What are we building?' }).waitFor();
+  // Without an AI the page to connect one follows soon.
+  await ben.page
+    .getByRole('heading', { name: /^(What are we building\?|Connect your AI)$/ })
+    .first()
+    .waitFor();
   await signInClaude(ben.page);
   await newChat(ben.page, 'ASK Which price is it now?');
   const bens = await answer(ben.page, 1);

@@ -679,6 +679,7 @@ setTimeout(() => { try { top.location = '${away}/t'; } catch {} location = '${aw
   // On a phone it covers the chat.
   await page.setViewportSize({ width: 360, height: 740 });
   await opened('notes.md');
+  await page.waitForTimeout(600); // it grows out of its card
   const room = await panel.boundingBox();
   check(room?.width === 360 && room.height === 740, 'preview: the whole screen on a phone');
   await panel.getByRole('button', { name: 'Close' }).click();

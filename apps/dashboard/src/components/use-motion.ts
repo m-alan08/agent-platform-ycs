@@ -66,9 +66,11 @@ export function useRows(ref: RefObject<HTMLElement | null>) {
   const begun = useRef(false);
   useLayoutEffect(() => {
     const rows = ref.current ? [...ref.current.children] : [];
+    const first = ref.current?.offsetTop ?? 0;
     const now = new Map<Element, { top: number; shift: Shift }>();
     for (const row of rows as HTMLElement[]) {
-      const top = row.offsetTop;
+      // In the list: when the list itself moves, its heading does too.
+      const top = row.offsetTop - first;
       const was = places.current.get(row);
       now.set(row, { top, shift: was?.shift ?? new Shift(row, undefined, SNAP) });
       if (was && was.top !== top) was.shift.push(was.top - top);

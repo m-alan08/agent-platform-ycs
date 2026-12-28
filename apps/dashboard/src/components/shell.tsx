@@ -529,14 +529,16 @@ function MobileBar() {
   const ref = useRef<HTMLDialogElement>(null);
   const [open, setOpen] = useState(false);
   const there = useStay(open, CLOSE_MS);
+  const pulled = useRef(false);
   useEffect(() => {
-    if (open) ref.current?.showModal();
-    else ref.current?.close();
+    if (!open) return ref.current?.close();
+    ref.current?.showModal();
+    // A finger pulled it in: nothing in it was chosen yet.
+    if (pulled.current) ref.current?.focus();
   }, [open]);
   useEffect(() => setOpen(false), [path]);
   // It follows the finger, and goes to where that was heading.
   const small = useSmall();
-  const pulled = useRef(false);
   useDrag(small, {
     begin: (at, way) => {
       if (open ? way > 0 || !at.closest('.drawer') : way < 0 || !at.closest('#main,[data-app-bar]'))
@@ -569,7 +571,10 @@ function MobileBar() {
         type="button"
         aria-label={asked ? 'Menu, a question waits' : news ? 'Menu, something is new' : 'Menu'}
         className={cx(iconButton, 'relative')}
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          pulled.current = false;
+          setOpen(true);
+        }}
       >
         <NavIcon label="Menu" />
         {(asked || news) && (
@@ -585,12 +590,13 @@ function MobileBar() {
       <dialog
         ref={ref}
         aria-label="Menu"
+        tabIndex={-1}
         onClose={() => setOpen(false)}
         // A click beside the drawer, or on the page that is already open.
         onClick={(e) => {
           if (e.target === e.currentTarget || (e.target as Element).closest('a')) setOpen(false);
         }}
-        className="drawer m-0 h-dvh max-h-none w-[280px] bg-side text-fg backdrop:bg-black/40"
+        className="drawer m-0 outline-none h-dvh max-h-none w-[280px] bg-side text-fg backdrop:bg-black/40"
       >
         {there && (
           <div className="flex h-full flex-col pt-[max(0.75rem,var(--bar))]">
