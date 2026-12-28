@@ -110,6 +110,30 @@ describe('a run that somebody with no part in the task asks for', () => {
     expect((await ask(w.maya, made.data.id)).data.status).toBe('awaiting_approval');
   });
 
+  it('starts at once when Alan begins it himself, and goes back to no approval', async () => {
+    w = await loopWorld();
+    const made = await w.maya.call('POST', '/tasks', {
+      ...{ as: w.maya.ref, project: 'core', title: 'For Alan', assignee: w.impl.ref },
+    });
+    expect((await ask(w.alan, made.data.id)).data.status).toBe('queued');
+    expect((await w.claim(w.impl))?.status).toBe('running');
+  });
+
+  it('once approved, does not begin anew with what its person wrote since', async () => {
+    w = await loopWorld();
+    const made = await w.maya.call('POST', '/tasks', {
+      ...{ as: w.maya.ref, project: 'core', title: 'For Alan', assignee: w.impl.ref },
+    });
+    const { id } = made.data;
+    const asked = await ask(w.maya, id, { mode: 'implement', workspace });
+    await w.alan.call('POST', `/runs/${asked.data.id}/approve`, { as: w.alan.ref });
+    const run = (await w.claim(w.impl))!;
+    await w.complete(w.impl, run, { error: { kind: 'other', message: 'broke' } }, 'failed');
+    await w.maya.call('PATCH', `/tasks/${id}`, { as: w.maya.ref, description: 'Something else' });
+    const again = await ask(w.rev, id, { mode: 'implement', workspace });
+    expect(again.data.status).toBe('awaiting_approval');
+  });
+
   it('still stops the loop when Alan or an AI of his cancels it', async () => {
     for (const who of ['alan', 'rev'] as const) {
       const id = await ordinary();

@@ -626,6 +626,8 @@ function checkMentions(ctx: Ctx, c: Place, mentions: PostMention[]): PostMention
 
 const MAX_BEFORE = 3_000;
 
+const inOneLine = (body: string) => body.replace(/\s+/g, ' ').slice(0, 1_000);
+
 /** What the thread is about, for an AI that is asked in it. Newest last, and only as much as fits. */
 export function threadBefore(ctx: Ctx, postId: string): string {
   const r = postRow(ctx, postId);
@@ -642,7 +644,7 @@ export function threadBefore(ctx: Ctx, postId: string): string {
   const lines: string[] = [];
   for (const x of rows) {
     const p = postView(ctx, x, c, '', names);
-    const line = `- ${p.author.name}: ${p.body.replace(/\s+/g, ' ').slice(0, 1_000)}`;
+    const line = `- ${p.author.name}: ${inOneLine(p.body)}`;
     if ((room -= line.length) < 0) break;
     lines.push(line);
   }
@@ -652,6 +654,29 @@ export function threadBefore(ctx: Ctx, postId: string): string {
   return all.length
     ? `Earlier in this thread of the team's channel:\n${all.join('\n')}\n\nThe question:\n`
     : '';
+}
+
+/** What an AI was told of a post goes with it: everybody in the project can read its runs. */
+function eraseFromRuns(ctx: Ctx, r: PostRow): void {
+  const { body } = doc<Message>(ctx.db.get('SELECT doc FROM messages WHERE id = ?', r.id))!;
+  for (const x of ctx.db.all<{ id: string; text: string; own: number }>(
+    `SELECT r.id, json_extract(r.doc, '$.question.text') AS text, q.post_id = ?2 AS own
+       FROM agent_questions q JOIN runs r ON r.task_id = q.task_id
+      WHERE q.post_id IN (SELECT id FROM channel_posts WHERE id = ?1 OR root_id = ?1)
+        AND json_type(r.doc, '$.question') IS NOT NULL`,
+    r.root_id ?? r.id,
+    r.id,
+  )) {
+    const text = x.own
+      ? 'Deleted'
+      : x.text.replaceAll(`: ${inOneLine(body)}\n`, () => ': Deleted\n');
+    if (text !== x.text)
+      ctx.db.run(
+        `UPDATE runs SET doc = json_set(doc, '$.question.text', ?) WHERE id = ?`,
+        text,
+        x.id,
+      );
+  }
 }
 
 /** Below a clash that is not over, and nowhere else. */
@@ -753,6 +778,7 @@ export function deletePost(
       throw forbidden('Only who wrote it, or an owner, can delete it.');
     if (!r.deleted_at) {
       endQuestionOf(ctx, postId);
+      eraseFromRuns(ctx, r);
       erasePost(ctx, postId);
       ctx.emit('channel.updated', c.project_id, id);
     }

@@ -567,6 +567,29 @@ describe('a pull request', () => {
     expect(g(x.repo.dir!, 'diff', '--name-only', 'main', name)).toBe('c.txt');
   });
 
+  it('stays the one of the chat when changes were taken back after it was opened', async () => {
+    const x = await world();
+    const mac = await x.computer('mac');
+    const { chat } = await x.start('Add b', mac.id);
+    await mac.work([
+      {
+        error: 'usage_limit',
+        message: 'usage limit reached',
+        retryAfterSeconds: 3600,
+        writeFiles: [{ path: 'a.txt', content: 'other\n' }],
+      },
+    ]);
+    await x.me.openPullRequest(chat.id, { as: x.as });
+    const { name } = (await x.branch(chat.id))!;
+    clock += 3_700_000;
+    await mac.work([write('a.txt', 'one\ntwo\nthree\n')]);
+    await x.me.sendToChat(chat.id, { as: x.as, text: 'Now c' });
+    await mac.work([write('c.txt', 'c\n')]);
+    expect(await x.branch(chat.id)).toMatchObject({ name, state: 'pushed', canOpen: false });
+    expect(g(x.repo.dir!, 'diff', '--name-only', 'main', name)).toBe('c.txt');
+    expect(x.repo.pulls).toHaveLength(1);
+  });
+
   it('is asked about in rounds that a silent GitHub does not hold up, and late answers change nothing', async () => {
     const x = await ready();
     const { ctx } = s.app;

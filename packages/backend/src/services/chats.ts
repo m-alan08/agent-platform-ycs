@@ -1490,8 +1490,11 @@ function toldTo(ctx: Ctx, c: Chat, agentId: string, handoff?: Handoff, without?:
   const all = versionOf(ctx, c);
   const version = { ...all, runs: all.runs.filter((r) => r.id !== without) };
   const { runs } = version;
-  const saved = (r: Run) =>
-    draftOf(r) ?? (changesOf(r.result?.workspace)?.branch ? r.result!.workspace : undefined);
+  // Also when it took back what it had pushed: a pull request of that branch may be open.
+  const saved = (r: Run) => {
+    const ws = r.result?.workspace;
+    return draftOf(r) ?? (ws?.branch && ws.commit && ws.commit !== ws.baseCommit ? ws : undefined);
+  };
   const from = runs.findLast(saved);
   const base = from && saved(from);
   const entries = forItsAi(c, entriesOf(ctx, c, version));

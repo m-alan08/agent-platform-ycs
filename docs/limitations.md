@@ -20,6 +20,10 @@ Stated plainly so nobody mistakes intent for capability.
 
 - A teammate's ChatGPT answers nobody in a channel. Its person can take the question into their own chat, or approve a run of
   a task by a click on that very run.
+- "Create pull request" is still offered when a later answer undid what an earlier one had pushed, and when an AI that may use git
+  threw its saved work away with `git reset`. GitHub then says that there is nothing to open.
+- An answer that waits for a busy AI goes out with the text the question had when it was asked, also when its own person
+  changed the post since.
 - One AI for each post. A question ends after 7 days. An AI that answers in a channel can ask nobody and post nowhere else.
 - What happens while `YCS_CHANNELS=off` is not told later, also not the answers to questions asked in a thread before.
 - Open pull requests are asked about every ten minutes, at most 200 in a round. What becomes of a closed one is seen when its

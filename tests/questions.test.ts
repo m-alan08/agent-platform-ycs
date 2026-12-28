@@ -1325,8 +1325,10 @@ describe('news between people', () => {
     const call = await x.answer(x.annBot, { ok: { reply: 'ok', questions } });
     expect(call!.prompt).toContain('Menu');
     expect(call!.prompt).not.toContain('Merger');
-    // An address that the asking person cannot reach is refused before anything is stored.
-    expect(x.db.all('SELECT * FROM agent_questions')).toEqual([]);
+    // A chat that the asking person cannot reach is to them as if there were none, and nobody is asked.
+    expect(x.db.all('SELECT state, to_chat_id, to_owner_id FROM agent_questions')).toEqual([
+      { state: 'not_sent', to_chat_id: null, to_owner_id: null },
+    ]);
     expect(JSON.stringify(await x.ann.api.listChats())).not.toContain('Merger');
     expect(await x.fay.api.questions(`human:${x.fay.id}`)).toEqual([]);
   });

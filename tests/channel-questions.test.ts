@@ -218,6 +218,28 @@ describe('a teammate’s AI', () => {
     expect(JSON.stringify(left)).not.toContain('Soup');
   });
 
+  it('is told of posts whose text goes from its runs too when they are deleted', async () => {
+    const x = await acme();
+    const head = await x.say(x.sam, 'The code is 4711');
+    const asked = await x.say(x.sam, 'Is 4711 right for the soup?', {
+      ...x.call(x.soup, x.anas),
+      inReplyTo: head.id,
+    });
+    const q =
+      (await x.see(x.ana, head.id)) &&
+      x.w.db.get<{ id: string }>('SELECT id FROM agent_questions')!;
+    await x.ana.api.allowQuestion(q.id, { as: x.ana.as });
+    expect((await x.w.answer(x.anas, { ok: { reply: 'Yes.' } }))!.prompt).toContain(
+      'The code is 4711',
+    );
+    const told = async () => JSON.stringify(await x.fay.api.listRuns({ project: 'shop' }));
+    await x.sam.api.deletePost(x.general.id, head.id, x.sam.me);
+    expect(await told()).not.toContain('The code is 4711');
+    expect(await told()).toContain('Is 4711 right');
+    await x.sam.api.deletePost(x.general.id, asked.id, x.sam.me);
+    expect(await told()).not.toContain('4711');
+  });
+
   it('is asked by a new post only, once (E19, E24, E27)', async () => {
     const x = await acme();
     const plain = await x.say(x.sam, '@Claude `@Claude` > @everyone');

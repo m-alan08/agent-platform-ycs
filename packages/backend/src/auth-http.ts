@@ -149,7 +149,8 @@ export function guardReferences(db: Db, p: Principal, body: unknown, ofRun = fal
       if (row && !(ids ??= accessibleProjectIds(db, p)!).has(row.project_id))
         throw notFound(record.kind, v);
     } else if (Array.isArray(v)) v.forEach(visit);
-    else if (v && typeof v === 'object')
+    // The bytes of a file name no record, and there are millions of them.
+    else if (v && typeof v === 'object' && !(v instanceof Uint8Array))
       for (const [k, x] of Object.entries(v))
         if (ofRun && ADDRESSED.includes(k) && Array.isArray(x))
           visit(x.map((m: object) => ({ ...m, chatId: undefined })));

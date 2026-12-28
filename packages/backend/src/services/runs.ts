@@ -528,7 +528,10 @@ export function createRun(
     const byAutonomy =
       !byOwner &&
       !held &&
-      (byItself || saidYes(ctx, task.id, agent.developerId)) &&
+      // A yes to work goes on to its review and to the fixes, which keep to the approved text. Not to
+      // work that is begun anew with what the task says by now.
+      (byItself ||
+        ((mode === 'review' || !!source.platform) && saidYes(ctx, task.id, agent.developerId))) &&
       !source.waits &&
       (mode === 'implement' || mode === 'review') &&
       autonomyApproves(ctx, task.projectId, agent.id, mode, req.workspace, req.as);
@@ -611,13 +614,15 @@ export function createRun(
 const ownWork = (ctx: Ctx, by: ActorRef, taskId: string, agent: ActorRef): boolean =>
   sameSide(ctx, by, agent) && sameSide(ctx, workOwner(ctx, taskId) ?? agent, agent);
 
+/** They started this one in person, or approved it. */
+const theirClick = (r: Run): boolean =>
+  (r.requestedBy.kind === 'human' && r.requestedBy.id === r.ownerId) ||
+  r.history.some((h) => h.from === 'awaiting_approval' && h.to === 'queued');
+
 /** Their person approved work on this task with a click of their own: its review and fixes go with it. */
 const saidYes = (ctx: Ctx, taskId: string, ownerId: string): boolean =>
   docs<Run>(ctx.db.all('SELECT doc FROM runs WHERE task_id = ?', taskId)).some(
-    (r) =>
-      r.ownerId === ownerId &&
-      r.mode !== 'review' &&
-      r.history.some((h) => h.from === 'awaiting_approval' && h.to === 'queued'),
+    (r) => r.ownerId === ownerId && r.mode !== 'review' && theirClick(r),
   );
 
 /**
@@ -626,7 +631,7 @@ const saidYes = (ctx: Ctx, taskId: string, ownerId: string): boolean =>
  */
 function wantsYes(ctx: Ctx, r: Run): boolean {
   if (r.chatId || r.question || r.status === 'running') return false;
-  if (r.history.some((h) => h.from === 'awaiting_approval' && h.to === 'queued')) return false;
+  if (theirClick(r)) return false;
   return (
     !mayAnswerFor(providerOf(ctx, r.agent.id), ownWork(ctx, r.requestedBy, r.taskId, r.agent)) &&
     !(r.mode && r.mode !== 'task' && saidYes(ctx, r.taskId, r.ownerId))
