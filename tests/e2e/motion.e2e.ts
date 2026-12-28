@@ -397,6 +397,84 @@ try {
   check(!day && night, `theme: as the computer, also when that changes (${day}, ${night})`);
   await phone.close();
 
+  // --- a slow computer, an old browser, a long message, much at once: the end is always right
+  const slow = await open(maya.key(w.main), `/channels/${channel.id}`);
+  const all = slow.getByRole('log', { name: 'Messages' });
+  await all.getByText('One more').waitFor();
+  await slow.waitForTimeout(500);
+  await slow.context().setOffline(true);
+  await slow.waitForTimeout(300);
+  for (let i = 0; i < 8; i++) await say(`While away ${i}`);
+  await watch(slow, line);
+  await slow.context().setOffline(false);
+  await all.getByText('While away 7').waitFor({ timeout: 40_000 });
+  await slow.waitForTimeout(600);
+  path = way(await watched(slow), 'top');
+  check(path.length <= 2, `many at once: nothing slides (${show(path)})`);
+  await (
+    await slow.context().newCDPSession(slow)
+  ).send('Emulation.setCPUThrottlingRate', {
+    rate: 4,
+  });
+  const names = ['Faster search', 'Discount over', 'Faster search', 'Discount over'];
+  for (const name of names)
+    await slow
+      .getByRole('link', { name: new RegExp(name) })
+      .first()
+      .click({ force: true });
+  await slow.waitForURL(`**/chats/${first.id}`);
+  const long = slow.getByPlaceholder('Reply');
+  await long.fill(`Long\n${'and longer\n'.repeat(80)}the end`);
+  await long.press('Enter');
+  // Left in the middle of the way, and back again.
+  await slow
+    .getByRole('link', { name: /Faster search/ })
+    .first()
+    .click();
+  await slow
+    .getByRole('link', { name: /Discount over/ })
+    .first()
+    .click();
+  await slow.waitForTimeout(1500);
+  const stuck = await slow.evaluate(
+    () =>
+      [...document.querySelectorAll<HTMLElement>('#chat *')].filter(
+        (e) =>
+          e.getAnimations().some((x) => x.playState === 'running' && !('animationName' in x)) ||
+          /matrix/.test(getComputedStyle(e).transform),
+      ).length,
+  );
+  check(stuck === 0, `slow, long, left halfway: all is where it belongs (${stuck})`);
+  await slow.context().close();
+  const plain = await open(maya.key(w.main), '/download');
+  await plain.addInitScript(() => {
+    CSS.supports = () => false;
+  });
+  // As a browser reads the styles that knows neither of the three.
+  await plain.route(/\.css/, async (r) => {
+    const answer = await r.fetch();
+    const css = (await answer.text())
+      .replaceAll('@starting-style', '@unknown-style')
+      .replaceAll('::details-content', '::unknown-content')
+      .replace(/linear\([^)]*%[^)]*\)/g, 'unknown()');
+    await r.fulfill({ response: answer, body: css });
+  });
+  await plain.goto(`${base}/channels/${channel.id}`, { waitUntil: 'domcontentloaded' });
+  const old = plain.getByRole('log', { name: 'Messages' });
+  await old.locator(line).getByRole('button', { name: '1 reply' }).click();
+  await plain.waitForTimeout(700);
+  const shownThread = await plain.evaluate(() => {
+    const t = document.querySelector('[data-own-screen]')!;
+    return getComputedStyle(t).opacity === '1' && t.getBoundingClientRect().right <= innerWidth;
+  });
+  await plain.getByRole('button', { name: 'Close thread' }).click();
+  await plain.waitForTimeout(700);
+  check(
+    shownThread && (await plain.locator('[data-own-screen]').count()) === 0,
+    'an older browser: a thread opens and closes',
+  );
+  await plain.context().close();
+
   // --- for who asks for less, everything is there at once
   const less = await open(maya.key(w.main), `/channels/${channel.id}`, { less: true });
   const quiet = less.getByRole('log', { name: 'Messages' });

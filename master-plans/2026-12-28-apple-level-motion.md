@@ -1,5 +1,13 @@
 # Master Plan: Apple-level animations and finish
 
+## State on 2026-12-28
+
+Built: phases 1 to 5, except the icon, which the user picks. App 0.4.0 is not released, nothing is merged.
+
+- Measured: 200 posts on the page of a channel with 500, no picture over 20 ms when one comes or is sent (N2, in the cloud container).
+- N3 missed: 10 KB more JavaScript, compressed, instead of 6. No dependency was added.
+- On the Mac the app's suite passes up to dictation. There the fresh test build waits, most likely for a person to allow the microphone. How the three buttons stand on the page has to be looked at by a person.
+
 ## Unverified
 
 | Claim                                                                                                 | What would verify it                                  |

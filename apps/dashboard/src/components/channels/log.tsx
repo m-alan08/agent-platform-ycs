@@ -220,6 +220,8 @@ export function Log({
   const inner = useRef<HTMLDivElement>(null);
   const end = useRef(true);
   const begun = useRef(false);
+  /** The newest that was there at the last change. */
+  const newest = useRef(0);
   /** What is on the screen, and where. The first of it that is still there afterwards stays there. */
   const anchors = useRef<Array<{ row: Element; top: number }>>([]);
   const pages = useRef(PAGES);
@@ -270,6 +272,12 @@ export function Log({
           return look();
         }
       }
+      const seqs = [...el.querySelectorAll<HTMLElement>('[data-seq]')].map((x) =>
+        Number(x.dataset.seq),
+      );
+      // Much at once, as after sleep, just stands there.
+      const few = seqs.filter((n) => n > newest.current).length <= 3;
+      newest.current = Math.max(newest.current, ...seqs.slice(-1));
       const kept = anchors.current.find((a) => a.row.isConnected);
       const way = shift.current?.left ?? 0;
       const from = () =>
@@ -277,7 +285,7 @@ export function Log({
       if (end.current) {
         el.scrollTop = el.scrollHeight;
         // The others make room.
-        const by = news && kept ? -from() : 0;
+        const by = news && few && kept ? -from() : 0;
         if (Math.abs(by) >= 1 && Math.abs(by) < el.clientHeight * 0.6) {
           shift.current ??= new Shift(inner.current!);
           shift.current.push(by);
