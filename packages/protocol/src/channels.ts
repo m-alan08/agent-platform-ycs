@@ -215,6 +215,8 @@ export const ChannelPerson = z.object({
   id: DeveloperId,
   name: z.string(),
   you: z.boolean(),
+  /** The projects they share with the caller. Absent: all of them. */
+  projectIds: z.array(ProjectId).optional(),
   ais: z.array(
     z.object({
       id: AgentId,

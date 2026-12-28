@@ -1190,6 +1190,42 @@ describe('a teammate’s ChatGPT', () => {
     expect(await delegated(claude, x.bobBot)).toEqual(['queued']);
   });
 
+  it('starts nothing of a teammate through one’s own other AI, nor what waited before', async () => {
+    const x = await shared('codex');
+    const claude = await x.bot(x.bob, 'bob', 'claude');
+    const ref = (b: typeof claude) => ({ kind: 'agent' as const, id: b.agent.id });
+    const autoApprove = [ref(claude), ref(x.annBot)];
+    await x.bob.api.setRunPolicy(x.bobBot.agent.id, { as: x.bob.as, autoApprove });
+    // Ann's work reaches Bob's Claude, which passes it on to his ChatGPT.
+    const task = await x.ann.api.createTask({
+      ...{ project: 'lab', as: x.ann.as, title: 'Look into it', assignee: ref(claude) },
+    });
+    await claude.api.assignTask(task.id, { as: ref(claude), assignee: ref(x.bobBot) });
+    await claude.api.sendMessage({
+      ...{ project: 'lab', as: ref(claude), to: ref(x.bobBot), kind: 'delegation' },
+      ...{ taskId: task.id, body: 'Please do it' },
+    });
+    const run = async () =>
+      (await x.bob.api.listRuns({ project: 'lab' })).find((r) => r.taskId === task.id)!;
+    expect((await run()).status).toBe('awaiting_approval');
+    // Approved by itself before the update, and still in the queue: it goes back to him.
+    const { id } = await run();
+    const queued = {
+      status: 'queued',
+      history: [{ at: (await run()).createdAt, from: null, to: 'queued', attempt: 0 }],
+    };
+    x.db.run(
+      `UPDATE runs SET status = 'queued', doc = json_patch(doc, ?) WHERE id = ?`,
+      JSON.stringify(queued),
+      id,
+    );
+    expect(await x.answer(x.bobBot)).toBeUndefined();
+    expect((await run()).status).toBe('awaiting_approval');
+    // His own click is a yes to this one.
+    await x.bob.api.approveRun(id, { as: x.bob.as });
+    expect(await x.answer(x.bobBot)).toBeDefined();
+  });
+
   it('still answers another chat of its own person', async () => {
     const x = await shared('codex');
     const { chat } = await x.bob.api.startChat({ as: x.bob.as, project: 'lab', text: 'Shop' });

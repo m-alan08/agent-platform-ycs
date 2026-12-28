@@ -1152,6 +1152,10 @@ function partOf(e: ChatEntry): string | null {
   }
 }
 
+/** What this chat was asked and no AI of its person has answered: they decide whether one reads it. */
+const forItsAi = (c: Chat, entries: ChatEntry[]) =>
+  entries.filter((e) => e.type !== 'question' || e.toChatId !== c.id || e.state === 'answered');
+
 /** The chat as text, one entry of it per part. */
 const linesOf = (entries: ChatEntry[]) => entries.flatMap((e) => partOf(e) ?? []);
 
@@ -1196,7 +1200,7 @@ export function filesForRun(ctx: Ctx, runId: string): RunFiles {
   const chatId = run.chatId ?? run.question?.chatId;
   if (!chatId) return { files: [], transcript: '', addresses: [] };
   const c = chatRecord(ctx, chatId);
-  const entries = entriesOf(ctx, c);
+  const entries = forItsAi(c, entriesOf(ctx, c));
   // An answer for a teammate knows this chat and nothing else about its person.
   const person = run.question ? undefined : memoryFor(ctx, c.ownerId);
   const project = run.question ? '' : guideOf(ctx, c.projectId).instructions;
@@ -1469,7 +1473,7 @@ function toldTo(ctx: Ctx, c: Chat, agentId: string, handoff?: Handoff, without?:
     draftOf(r) ?? (changesOf(r.result?.workspace)?.branch ? r.result!.workspace : undefined);
   const from = runs.findLast(saved);
   const base = from && saved(from);
-  const entries = entriesOf(ctx, c, version);
+  const entries = forItsAi(c, entriesOf(ctx, c, version));
   const beside = besideOf(ctx, c);
   // What a run to be told anew was told already, it is told again.
   const fresh = untold(
@@ -2244,7 +2248,7 @@ export function readingOf(ctx: Ctx, c: Chat): { lines: string[]; branch: string 
   const work = version.runs
     .map((r) => draftOf(r) ?? r.result?.workspace)
     .findLast((ws) => changesOf(ws)?.branch);
-  return { lines: linesOf(entriesOf(ctx, c, version)), branch: work?.branch };
+  return { lines: linesOf(forItsAi(c, entriesOf(ctx, c, version))), branch: work?.branch };
 }
 
 /** An answer is under way in this chat, or about to start. Not one that waits for a computer that is off. */

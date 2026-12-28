@@ -305,7 +305,7 @@ export function someonesOf(
   me: string | undefined,
 ): Someone[] {
   const people = team
-    .filter((p) => p.id !== me)
+    .filter((p) => p.id !== me && (p.projectIds?.includes(projectId) ?? true))
     .map((p) => ({
       key: p.id,
       name: p.name,

@@ -51,7 +51,7 @@ import {
   upsertConversation,
 } from '@ycs/messaging';
 import { aiName, aisOf, canDecide, nameOf } from './chats';
-import { askFromPost, endQuestionOf } from './questions';
+import { askFromPost, askAnew, endQuestionOf, endQuestionsIn } from './questions';
 import { askedView, eventView, waitingFor } from './channel-events';
 import { inProject, questionView, questionsWhere, stateNow } from './question-store';
 
@@ -282,11 +282,23 @@ function team(ctx: Ctx, me: string): ChannelPerson[] {
       ...(p ? [p.workspaceId, me, ...scope.params] : []),
     )
     .map((r) => r.id);
+  // Owners are in every project. Of the others only what the caller sees themselves.
+  const some = new Map<string, string[]>();
+  if (p)
+    for (const r of ctx.db.all<{ person: string; project: string }>(
+      `SELECT a.developer_id AS person, a.project_id AS project FROM project_access a
+         JOIN workspace_members m ON m.developer_id = a.developer_id AND m.workspace_id = ?
+        WHERE m.role != 'owner' AND ${scope.sql}`,
+      p.workspaceId,
+      ...scope.params,
+    ))
+      some.set(r.person, [...(some.get(r.person) ?? []), r.project]);
   return ids
     .map((id) => ({
       id,
       name: names.person(id),
       you: id === me,
+      ...(some.has(id) ? { projectIds: some.get(id)! } : {}),
       ais: aisOf(ctx, id)
         .filter((a) => a.answers || a.connection === 'online')
         .map((a) => ({
@@ -366,6 +378,7 @@ export function updateChannel(ctx: Ctx, id: string, input: unknown): Channel {
       const conv = { ...(JSON.parse(c.doc) as Conversation), title: `#${req.name}` };
       ctx.db.run('UPDATE conversations SET doc = ? WHERE id = ?', JSON.stringify(conv), id);
     }
+    if (req.archived) endQuestionsIn(ctx, id);
     if (req.archived !== undefined)
       ctx.db.run(
         'UPDATE conversations SET archived_at = ? WHERE id = ?',
@@ -424,7 +437,9 @@ const POST = `SELECT p.*, m.doc FROM channel_posts p LEFT JOIN messages m ON m.i
 type Row = PostRow & { doc: string | null };
 
 const questionAs = (ctx: Ctx, where: string, id: string) =>
-  questionsWhere(ctx, where, id).map((q) => questionView(ctx, q, nameOf, canDecide))[0];
+  questionsWhere(ctx, where, id)
+    .map((q) => questionView(ctx, q, nameOf, canDecide))
+    .at(-1);
 
 function postView(ctx: Ctx, r: Row, c: Place, me: string, names: Names): ChannelPost {
   const m = r.deleted_at || !r.doc ? undefined : (JSON.parse(r.doc) as Message);
@@ -601,8 +616,10 @@ function checkMentions(ctx: Ctx, c: Place, mentions: PostMention[]): PostMention
 const MAX_BEFORE = 3_000;
 
 /** What the thread is about, for an AI that is asked in it. Newest last, and only as much as fits. */
-function threadBefore(ctx: Ctx, c: Place, r: PostRow): string {
-  if (!r.root_id) return '';
+export function threadBefore(ctx: Ctx, postId: string): string {
+  const r = postRow(ctx, postId);
+  if (!r?.root_id) return '';
+  const c = placeOf(ctx, r.conversation_id);
   const names = namesOf(ctx);
   const rows = ctx.db.all<Row>(
     `${POST} WHERE (p.id = ?1 OR p.root_id = ?1) AND p.seq < ?2 AND p.deleted_at IS NULL
@@ -618,9 +635,11 @@ function threadBefore(ctx: Ctx, c: Place, r: PostRow): string {
     if ((room -= line.length) < 0) break;
     lines.push(line);
   }
-  const [head, ...rest] = lines;
-  return head
-    ? `Earlier in this thread of the team's channel:\n${[head, ...rest.reverse()].join('\n')}\n\nThe question:\n`
+  // The first post comes first, unless it was deleted. The others are the newest that fit.
+  const head = rows[0]?.root_id === null ? lines.splice(0, 1) : [];
+  const all = [...head, ...lines.reverse()];
+  return all.length
+    ? `Earlier in this thread of the team's channel:\n${all.join('\n')}\n\nThe question:\n`
     : '';
 }
 
@@ -674,10 +693,7 @@ export function post(
       if (called)
         askFromPost(
           ctx,
-          {
-            ...{ id: message.id, projectId: c.project_id, text: message.body },
-            before: threadBefore(ctx, c, postRow(ctx, message.id)!),
-          },
+          { id: message.id, projectId: c.project_id, text: message.body },
           me,
           called.chatId,
         );
@@ -696,7 +712,7 @@ export function editPost(ctx: Ctx, id: string, postId: string, input: unknown): 
     if (r.sender !== `human:${me}`) throw forbidden('Only who wrote it can change it.');
     if (c.archived_at) throw conflict('This channel is archived.');
     assertNoSecrets({ body: req.body });
-    // An AI is asked once, when it is posted. A change neither asks nor takes it back.
+    // An AI is asked when it is posted. A change asks no other one, and takes nothing back.
     const asked = (JSON.parse(r.mentions ?? '[]') as PostMention[]).filter((x) => 'chatId' in x);
     const people = req.mentions.filter((x) => 'personId' in x);
     const mentions = [...checkMentions(ctx, c, people), ...asked];
@@ -706,6 +722,7 @@ export function editPost(ctx: Ctx, id: string, postId: string, input: unknown): 
     ctx.db.run('UPDATE messages SET doc = ? WHERE id = ?', JSON.stringify(m), postId);
     ctx.db.run('UPDATE channel_posts SET edited_at = ? WHERE id = ?', iso(ctx), postId);
     setMentions(ctx, m, mentions);
+    askAnew(ctx, postId, req.body);
     ctx.emit('channel.updated', c.project_id, id);
     return postView(ctx, rowIn(ctx, c, postId), c, me, namesOf(ctx));
   });

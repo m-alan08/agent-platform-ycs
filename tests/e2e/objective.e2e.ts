@@ -380,24 +380,27 @@ try {
   // 6. The founder looks at one person's chats.
   const sidebar = ann.page.getByRole('navigation', { name: 'Primary' });
   const team = sidebar.getByRole('region', { name: 'Team' });
-  await sidebar.getByRole('combobox', { name: 'Whose chats' }).selectOption({ label: LONG });
+  const person = (at: typeof sidebar) =>
+    at.getByRole('region', { name: 'Team' }).getByRole('button', { name: new RegExp(LONG) });
+  await person(sidebar).click();
   await team.getByRole('link', { name: /Which price is it now/ }).waitFor();
   check((await team.getByRole('link').count()) === 1, '6: the founder sees that person’s chats');
   await look(ann.page, 'whose-chats-1280');
   await sidebar.getByRole('searchbox', { name: 'Search chats' }).fill('price');
+  await sidebar.getByRole('combobox', { name: 'Whose chats' }).selectOption({ label: LONG });
   const found = sidebar.getByRole('list', { name: 'Chats found' });
   await found.getByRole('link', { name: /Which price is it now/ }).waitFor();
-  check((await found.getByRole('link').count()) === 1, '6: search takes the same choice');
+  check((await found.getByRole('link').count()) === 1, '6: search can be for one person');
   await look(ann.page, 'whose-search-1280');
   await sidebar.getByRole('combobox', { name: 'Whose chats' }).selectOption({ label: 'Everyone' });
   await found.getByRole('link', { name: /Which price does the shop show/ }).waitFor();
   check((await found.getByRole('link').count()) === 2, '6: and finds everybody’s without one');
   await sidebar.getByRole('searchbox', { name: 'Search chats' }).fill('');
-  // On a phone the menu has its own choice.
+  // On a phone the menu has the same list.
   await ann.page.setViewportSize({ width: 360, height: 760 });
   await ann.page.getByRole('button', { name: 'Menu' }).click();
   const menu = ann.page.getByRole('dialog', { name: 'Menu' });
-  await menu.getByRole('combobox', { name: 'Whose chats' }).selectOption({ label: LONG });
+  await person(menu).click();
   await menu.getByRole('link', { name: /Which price is it now/ }).waitFor();
   await look(ann.page, 'whose-chats-360');
   await menu.getByRole('link', { name: /Which price is it now/ }).click();

@@ -81,6 +81,13 @@ const team: ChannelPerson[] = [
   },
 ];
 
+it('offers only people of this project', () => {
+  const away = { id: 'leo', name: 'Leo', you: false, projectIds: ['p2'], ais: [] };
+  const names = (projectId: string) =>
+    someonesOf([...team, away], [], projectId, 'maya').map((s) => s.name);
+  expect([names('p1'), names('p2')]).toEqual([['Sam'], ['Sam', 'Leo']]);
+});
+
 describe('the sidebar', () => {
   it('names a project with one channel by the project', () => {
     const [shop, lab] = groupsOf(view(['shop', [channel('c1')]], ['lab', [channel('c2')]]));

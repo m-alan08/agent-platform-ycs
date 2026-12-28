@@ -38,6 +38,7 @@ import {
   requestScope,
 } from '@ycs/storage';
 import { tellQuestion } from './channel-events';
+import { threadBefore } from './channels';
 import {
   answerersOf,
   askedIn,
@@ -56,6 +57,7 @@ import {
   type Question,
   allowAlways,
   automaticToday,
+  forgetQuestion,
   isOpen,
   isOwn,
   mayAnswer,
@@ -177,7 +179,7 @@ export function deliverQuestions(ctx: Ctx, run: Run): void {
  */
 export function askFromPost(
   ctx: Ctx,
-  post: { id: string; projectId: string; text: string; before: string },
+  post: { id: string; projectId: string; text: string },
   me: string,
   chatId: string,
 ): void {
@@ -188,17 +190,39 @@ export function askFromPost(
     ...{ projectId: post.projectId, postId: post.id, fromChatId: null, toChatId: c.id },
     ...{ fromOwnerId: me, toOwnerId: c.ownerId, taskId: null },
     ...{ state: reason ? 'not_sent' : 'waiting', at: iso(ctx), text: post.text },
-    ...(post.before ? { before: post.before } : {}),
     ...(reason ? { reason } : {}),
   };
   changed(ctx, q);
   if (!reason && needsNoClick(ctx, q)) changed(ctx, startByItself(ctx, q));
 }
 
-/** Its post was deleted. An answer that is there stays. */
+/** Its post was changed. What nobody has decided is asked anew, so that they allow what they see. */
+export function askAnew(ctx: Ctx, postId: string, text: string): void {
+  const [q] = questionsWhere(ctx, `post_id = ? AND state = 'waiting'`, postId);
+  if (!q || q.text === text) return;
+  if (q.taskId) end(ctx, q, 'expired');
+  else forgetQuestion(ctx, q.id);
+  askFromPost(ctx, { id: postId, projectId: q.projectId, text }, q.fromOwnerId, q.toChatId!);
+}
+
+/** Its post was deleted, and what it said goes with it. An answer that is there stays. */
 export function endQuestionOf(ctx: Ctx, postId: string): void {
-  for (const q of questionsWhere(ctx, 'post_id = ?', postId))
-    if (isOpen(q.state)) end(ctx, q, 'expired');
+  for (const q of questionsWhere(ctx, 'post_id = ?', postId)) {
+    const erased = { ...q, text: 'Deleted' };
+    if (isOpen(q.state)) end(ctx, erased, 'expired');
+    else changed(ctx, erased);
+  }
+}
+
+/** Nobody can read an answer in this channel any more. */
+export function endQuestionsIn(ctx: Ctx, channelId: string): void {
+  for (const q of questionsWhere(
+    ctx,
+    `state IN ('waiting', 'allowed')
+       AND post_id IN (SELECT id FROM channel_posts WHERE conversation_id = ?)`,
+    channelId,
+  ))
+    end(ctx, q, 'expired');
 }
 
 // --- without a click
@@ -454,7 +478,11 @@ function startAnswer(ctx: Ctx, q: Question, c: Chat, agentId: string): void {
     },
     {
       chat: {
-        question: { id: q.id, chatId: c.id, text: (q.before ?? '') + q.text },
+        question: {
+          id: q.id,
+          chatId: c.id,
+          text: (q.postId ? threadBefore(ctx, q.postId) : '') + q.text,
+        },
         ...(c.repository
           ? { workspace: { repository: c.repository, ...(branch ? { baseRef: branch } : {}) } }
           : {}),

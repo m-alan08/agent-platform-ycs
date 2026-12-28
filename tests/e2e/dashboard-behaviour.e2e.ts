@@ -278,7 +278,9 @@ try {
   // The other person sees it under Team, and cannot write in it.
   await page.evaluate((id) => localStorage.setItem('ycs.me', id), mate.developerId);
   await page.goto(base + '/', { waitUntil: 'domcontentloaded' });
-  await page.getByRole('region', { name: 'Team' }).getByText('Explain the build').click();
+  const others = page.getByRole('region', { name: 'Team' });
+  await others.getByRole('button', { name: /Owner/ }).click();
+  await others.getByText('Explain the build').click();
   await page.getByText('Only Owner can write here.').waitFor({ timeout: 15000 });
   check((await page.getByLabel('Reply').count()) === 0, 'chat: a teammate reads, and cannot write');
   await page.evaluate((id) => localStorage.setItem('ycs.me', id), human.id);

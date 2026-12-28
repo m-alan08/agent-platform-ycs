@@ -17,8 +17,6 @@ const DAY_MS = 24 * 3_600_000;
 /** What stands in the document. Everything that names another record is a column. */
 interface QuestionDoc {
   text: string;
-  /** What stands before it in the thread, for the AI that answers. */
-  before?: string;
   /** The AI that asks, the run it asked in, and the message that one answered. A person: none. */
   askedBy?: string;
   runId?: string;
@@ -116,6 +114,10 @@ export function saveQuestion(ctx: Ctx, q: Question): Question {
   return q;
 }
 
+/** As if it had never been asked: nothing has begun for it. */
+export const forgetQuestion = (ctx: Ctx, id: string) =>
+  ctx.db.run('DELETE FROM agent_questions WHERE id = ?', id);
+
 // --- who may be asked
 
 export const workspaceOf = (ctx: Ctx, projectId: string) =>
@@ -150,15 +152,19 @@ export const isOwn = (q: { fromOwnerId: string; toOwnerId: string | null }) =>
 export const mayAnswerFor = (provider: string, own: boolean): boolean =>
   own || provider !== 'codex';
 
-/** Whether the AI of this run may give the answer it was started for. */
+export const providerOf = (ctx: Ctx, agentId: string): string =>
+  ctx.db.get<{ provider: string }>(
+    `SELECT json_extract(doc, '$.provider') AS provider FROM agents WHERE id = ?`,
+    agentId,
+  )!.provider;
+
+/** Whether the AI of this run may give the answer it was started for, and somebody still waits for it. */
 export function mayAnswer(ctx: Ctx, r: Pick<Run, 'question' | 'agent'>): boolean {
   if (!r.question) return true;
   const [q] = questionsWhere(ctx, 'id = ?', r.question.id);
-  const { provider } = ctx.db.get<{ provider: string }>(
-    `SELECT json_extract(doc, '$.provider') AS provider FROM agents WHERE id = ?`,
-    r.agent.id,
-  )!;
-  return mayAnswerFor(provider, !!q && isOwn(q));
+  return (
+    !!q && stateNow(ctx, q) === 'allowed' && mayAnswerFor(providerOf(ctx, r.agent.id), isOwn(q))
+  );
 }
 
 /** What a teammate writes and what their AIs ask are allowed apart: neither stands for the other. */

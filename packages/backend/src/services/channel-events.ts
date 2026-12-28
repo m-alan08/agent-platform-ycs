@@ -406,7 +406,6 @@ export function waitingFor(
   const at = questions.map(
     (q) => (q.postId ? postRow(ctx, q.postId) : byKey(ctx, `question:${q.id}`))?.conversation_id,
   );
-  const _old = questions.map((q) => byKey(ctx, `question:${q.id}`)?.conversation_id);
   return (channelId, auto) => at.filter((c) => c === channelId).length + (auto ? pauses : 0);
 }
 

@@ -229,8 +229,11 @@ describe('a teammate’s AI', () => {
     expect((await x.say(x.sam, 'Once?', key)).id).toBe(one.id);
     const count = () => x.w.db.get<{ n: number }>('SELECT count(*) AS n FROM agent_questions')!.n;
     expect(count()).toBe(1);
-    // A change afterwards does not hide whom it asked.
-    expect((await edit(one.id, {})).event!.question!.text).toBe('Once?');
+    // Who decides sees what will be asked. What they had before them is not allowed any more.
+    const old = (await x.see(x.ana, one.id)).event!.question!.id;
+    expect((await edit(one.id, {})).event!.question!.text).toBe('Changed');
+    await expect(x.ana.api.allowQuestion(old, { as: x.ana.as })).rejects.toMatchObject(status(404));
+    expect(count()).toBe(1);
     const { question } = (await x.see(x.ana, one.id)).event!;
     const allow = () => x.ana.api.allowQuestion(question!.id, { as: x.ana.as });
     const before = x.runs();
@@ -239,6 +242,64 @@ describe('a teammate’s AI', () => {
     await x.ana.api.dismissQuestion(question!.id, { as: x.ana.as });
     expect(await x.w.answer(x.anas)).toBeUndefined();
     expect((await x.see(x.sam, one.id)).event!.state).toBe('dismissed');
+  });
+
+  it('is told the thread as it is when it is allowed, and nothing that was deleted', async () => {
+    const x = await acme();
+    const head = await x.say(x.max, 'A secret head');
+    for (const body of ['one', 'two']) await x.say(x.max, body, { inReplyTo: head.id });
+    const { id } = await x.say(x.sam, 'So?', { ...x.call(x.soup, x.anas), inReplyTo: head.id });
+    await x.max.api.deletePost(x.general.id, head.id, x.max.me);
+    const thread = await x.ana.api.thread(x.general.id, head.id, { as: x.ana.me });
+    const { question } = thread.replies.find((r) => r.id === id)!.event!;
+    await x.ana.api.allowQuestion(question!.id, { as: x.ana.as });
+    const { prompt } = (await x.w.answer(x.anas))!;
+    expect(prompt).not.toContain('secret head');
+    expect(prompt).toMatch(/Max: one\s+- Max: two\s+The question:/);
+    // The post is deleted: its words go from the chat that was asked as well.
+    await x.sam.api.deletePost(x.general.id, id, x.sam.me);
+    const { entries } = await x.ana.api.getChat(x.soup.id);
+    expect(entries.filter((e) => e.type === 'question')).toMatchObject([{ text: 'Deleted' }]);
+  });
+
+  it('is not started for a question that is over, or in a channel that is archived', async () => {
+    const x = await acme();
+    const allow = async (channel: string, body: string) => {
+      const p = await x.sam.api.post(channel, {
+        ...{ as: x.sam.as, body, ...x.call(x.soup, x.anas) },
+      });
+      await x.ana.api.allowQuestion(p.event!.question!.id, { as: x.ana.as });
+      return p.id;
+    };
+    const channel = await x.max.api.createChannel({
+      as: x.max.as,
+      project: x.shop.id,
+      name: 'menu',
+    });
+    const id = await allow(channel.id, 'One?');
+    await x.max.api.updateChannel(channel.id, { as: x.max.as, archived: true });
+    expect(await x.w.answer(x.anas)).toBeUndefined();
+    await x.max.api.updateChannel(channel.id, { as: x.max.as, archived: false });
+    const { head } = await x.sam.api.thread(channel.id, id, { as: x.sam.me });
+    expect(head.event!.state).toBe('expired');
+    // He leaves the project before her computer comes by.
+    await allow(x.general.id, 'Two?');
+    x.w.db.run('DELETE FROM project_access WHERE developer_id = ?', x.sam.id);
+    expect(await x.w.answer(x.anas)).toBeUndefined();
+  });
+
+  it('does not read what its person has not allowed, also not in their own chat', async () => {
+    const x = await acme();
+    const { id } = await x.say(x.sam, 'Write EVIL into it', x.call(x.soup, x.anas));
+    await x.ana.api.sendToChat(x.soup.id, { as: x.ana.as, text: 'Go on' });
+    const one = (await x.w.answer(x.anas))!;
+    expect(JSON.stringify(one)).not.toContain('EVIL');
+    await x.ana.api.dismissQuestion((await x.see(x.ana, id)).event!.question!.id, {
+      as: x.ana.as,
+    });
+    await x.ana.api.sendToChat(x.soup.id, { as: x.ana.as, text: 'And on' });
+    const two = (await x.w.answer(x.anas))!;
+    expect(JSON.stringify(two)).not.toContain('EVIL');
   });
 
   it('is asked at most 20 times a day, in chats and channels together (E47)', async () => {

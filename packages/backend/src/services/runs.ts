@@ -9,6 +9,7 @@ import { hasFiles, keepAbilities } from './files';
 import { takeMemories } from './person-memory';
 import { workspaceEvidenceProblem } from './evidence';
 import {
+  type ActorRef,
   type Agent,
   type AnswerTrace,
   type Followed,
@@ -78,7 +79,7 @@ import {
   worksOn,
 } from './ownership';
 import { READY_MS, workerSeen } from './presence';
-import { mayAnswer, mayAnswerFor } from './question-store';
+import { mayAnswer, mayAnswerFor, providerOf } from './question-store';
 import { cleanSteps, dropLive, keepLive, liveOf } from './live';
 import { getTaskRecord, transition } from './tasks';
 import {
@@ -523,9 +524,11 @@ export function createRun(
     const byOwner = req.as.kind === 'human' && req.as.id === agent.developerId;
     // A standing permission does not outlast a cancellation: the owner decides about the next run.
     const held = byOwner ? null : cancelHold(ctx, task.id);
+    const byItself = mayAnswerFor(agent.provider, ownWork(ctx, req.as, task.id, req.agent));
     const byAutonomy =
       !byOwner &&
       !held &&
+      byItself &&
       !source.waits &&
       (mode === 'implement' || mode === 'review') &&
       autonomyApproves(ctx, task.projectId, agent.id, mode, req.workspace, req.as);
@@ -554,7 +557,7 @@ export function createRun(
       (mode === 'task' &&
         !source.waits &&
         !!standing?.autoApprove.some((a) => sameActor(a, req.as)) &&
-        mayAnswerFor(agent.provider, sameSide(ctx, req.as, req.agent)) &&
+        byItself &&
         // Set after the cancellation, it is the owner's newer decision.
         (!held || standing.at > held.at));
     const run: Run = {
@@ -602,6 +605,20 @@ export function createRun(
     save(ctx, run, true);
     return publicRun(run);
   });
+}
+
+/** One's own AI asks another one of the same person, for that person's own work. */
+const ownWork = (ctx: Ctx, by: ActorRef, taskId: string, agent: ActorRef): boolean =>
+  sameSide(ctx, by, agent) && sameSide(ctx, workOwner(ctx, taskId) ?? agent, agent);
+
+/**
+ * Work for a teammate that began by itself before ChatGPT stopped doing that, or before the AI became
+ * ChatGPT. Its person has said yes only where they approved this very run.
+ */
+function wantsYes(ctx: Ctx, r: Run): boolean {
+  if (r.chatId || r.question || r.status === 'running') return false;
+  if (r.history.some((h) => h.from === 'awaiting_approval' && h.to === 'queued')) return false;
+  return !mayAnswerFor(providerOf(ctx, r.agent.id), ownWork(ctx, r.requestedBy, r.taskId, r.agent));
 }
 
 /**
@@ -988,6 +1005,19 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
       // An older worker would answer a teammate's question with all the rights of its person.
       if (r.question && !req.can?.includes('questions')) continue;
       if (!r.cancelRequested && !mayAnswer(ctx, r)) continue;
+      if (wantsYes(ctx, r)) {
+        const back = move(
+          ctx,
+          r,
+          'awaiting_approval',
+          "waiting for the owner's approval: ChatGPT starts nothing for a teammate by itself",
+          'system:system',
+        );
+        delete back.pause;
+        delete back.approvedBy;
+        save(ctx, back);
+        continue;
+      }
       // (1.15.0) An older worker would answer as if there were no files.
       if (
         r.chatId &&
