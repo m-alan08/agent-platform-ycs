@@ -103,6 +103,9 @@ export function glide(
   return a;
 }
 
+/** Stands where it belongs, whatever moved it. */
+export const settle = (el: Element) => gliding.get(el)?.cancel();
+
 /** It goes into `to` and is gone there: the card it came out of. Null: that is not seen any more. */
 export function goInto(el: HTMLElement, to: Spot | null) {
   if (still()) return;

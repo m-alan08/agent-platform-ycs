@@ -14,10 +14,13 @@ export interface Drag {
   end: (to: number) => void;
 }
 
-/** What moves sideways itself keeps the finger. */
+/** What moves sideways itself keeps the finger, also a short piece of code: the browser asks no one. */
 const scrolls = (at: Element | null) => {
   for (let e = at; e && e !== document.body; e = e.parentElement)
-    if (e.scrollWidth > e.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(e).overflowX))
+    if (
+      e.matches('.overflow-x-auto') ||
+      (e.scrollWidth > e.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(e).overflowX))
+    )
       return true;
   return false;
 };
@@ -57,7 +60,13 @@ export function useDrag(on: boolean, drag: Drag) {
     };
     const up = (e: PointerEvent) => {
       if (e.pointerId !== from?.id) return;
-      const x = (e.type === 'pointercancel' ? last.at(-1)?.x : e.clientX) ?? from.x;
+      // The system took the finger: as if nothing had been.
+      if (e.type === 'pointercancel') {
+        from = null;
+        if (pulls) now.current.end(0);
+        return;
+      }
+      const x = e.clientX;
       const first = last[0];
       const speed =
         first && e.timeStamp - last.at(-1)!.t < 80 && last.at(-1)!.t > first.t

@@ -20,6 +20,14 @@ html[data-window=inset]::before {
 html[data-window=inset] :is(a, button, input, textarea, select, summary, label, [role=button], [role=menuitem], [role=tab], [role=option], dialog, [role=dialog], [role=menu]) {
   -webkit-app-region: no-drag;
 }
+html[data-window=inset] aside[role=dialog]::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: ${BAR}px;
+  pointer-events: none;
+  -webkit-app-region: drag;
+}
 html[data-window=inset]:not(:has(meta[name=agentycs-window])) body {
   box-sizing: border-box;
   padding-top: ${BAR}px;

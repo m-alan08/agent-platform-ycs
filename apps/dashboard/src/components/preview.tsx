@@ -5,7 +5,7 @@ import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState
 import { api } from '@/lib/api';
 import { download } from '@/lib/files';
 import { cx } from '@/lib/format';
-import { type Spot, glide, goInto } from '@/lib/motion';
+import { type Spot, glide, goInto, settle } from '@/lib/motion';
 import { changesIn } from '@/lib/preview';
 import { FileView } from './file-view';
 import { CLOSE_MS, useStay } from './pop';
@@ -109,6 +109,7 @@ function Panel({
     const el = panel.current!;
     if (going) return goInto(el, card.current());
     const from = card.current();
+    settle(el);
     if (from) glide(el, from, { fade: true });
   }, [going]);
   return (
@@ -118,7 +119,7 @@ function Panel({
       role="dialog"
       aria-label={name}
       onKeyDown={(e) => e.key === 'Escape' && onClose()}
-      className="fixed inset-0 z-30 flex flex-col border-line bg-bg lg:left-auto lg:w-[46vw] lg:border-s"
+      className="fixed inset-0 z-30 flex flex-col border-line bg-bg max-lg:pt-(--bar) lg:left-auto lg:w-[46vw] lg:border-s"
     >
       <header className="flex h-14 shrink-0 items-center gap-1 border-b border-line ps-5 pe-3">
         <h2 className="min-w-0 flex-1 truncate text-body font-medium" title={name}>

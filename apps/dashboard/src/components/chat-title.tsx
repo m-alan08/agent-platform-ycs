@@ -273,6 +273,10 @@ export function Confirm({
   const { ref, there } = useDialog(open);
   const [state, run] = usePending();
   const [error, setError] = useState<string | null>(null);
+  // An answer to the last question is none to this one.
+  useEffect(() => {
+    if (open) setError(null);
+  }, [open]);
   if (!there) return null;
   const button =
     'h-9 rounded-full px-4 text-ui font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg hover:opacity-90 disabled:opacity-40 aria-disabled:opacity-60';
@@ -302,7 +306,10 @@ export function Confirm({
           type="button"
           aria-disabled={state !== 'idle' || undefined}
           className={`${button} bg-bad text-bg`}
-          onClick={() => void run(onConfirm, (e) => setError(e.message))}
+          onClick={() => {
+            setError(null);
+            void run(onConfirm, (e) => setError(e.message));
+          }}
         >
           <span aria-live="polite">{state === 'pending' ? pendingLabel : action}</span>
         </button>

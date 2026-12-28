@@ -34,6 +34,10 @@ export function followTheme() {
 }
 
 export function setTheme(theme: Theme) {
-  localStorage.setItem('ycs.theme', theme);
   applyTheme(theme);
+  try {
+    localStorage.setItem('ycs.theme', theme);
+  } catch {
+    // until the page is loaded again
+  }
 }

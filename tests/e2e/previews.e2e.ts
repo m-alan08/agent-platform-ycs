@@ -323,6 +323,23 @@ try {
         !(await panel.count()),
       `${at} it goes back into its card (${went.map((x) => Math.round(x[1]!)).join(' ')})`,
     );
+    // Its card is not there: it fades, and opened again at once it is whole.
+    const reopen = page.getByRole('button', { name: 'Open one.pdf', exact: true });
+    await reopen.click();
+    await panel.waitFor();
+    await page.evaluate(`(window.chat = document.getElementById('chat')).id = ''`);
+    await panel.getByRole('button', { name: 'Close' }).click();
+    await reopen.evaluate((b: HTMLElement) => b.click());
+    await page.waitForTimeout(700);
+    check(
+      await panel.evaluate(
+        (e) => getComputedStyle(e).opacity === '1' && e.getBoundingClientRect().right <= innerWidth,
+      ),
+      `${at} opened again at once it is there`,
+    );
+    await panel.getByRole('button', { name: 'Close' }).click();
+    await page.waitForTimeout(700);
+    await page.evaluate(`window.chat.id = 'chat'`);
     await opened('thirty.pdf');
     await panel.locator('canvas').first().waitFor();
     check((await panel.getByRole('group').count()) === 30, `${at} there is room for all 30 pages`);

@@ -356,6 +356,31 @@ try {
     (await hand.locator('[data-own-screen]').count()) === 0 && !hand.url().includes('thread='),
     'phone: pulled away it is closed',
   );
+  // Asked for again while it still leaves.
+  await posts.locator(line).getByRole('button', { name: '1 reply' }).tap();
+  await hand.waitForTimeout(700);
+  await pull(80, 330);
+  await touch('touchEnd');
+  await hand.waitForFunction(() => !location.search.includes('thread='));
+  await posts
+    .locator(line)
+    .getByRole('button', { name: '1 reply' })
+    .evaluate((b: HTMLElement) => b.click());
+  await hand.waitForTimeout(900);
+  check((await left('[data-own-screen]')) === 0, 'phone: asked for again at once it comes back');
+  await hand.goBack();
+  await hand.waitForTimeout(700);
+  // A flick is not a wish for the menu.
+  await touch('touchStart', 60);
+  await touch('touchMove', 75);
+  await touch('touchMove', 80);
+  await hand.waitForTimeout(120);
+  await touch('touchEnd');
+  await hand.waitForTimeout(800);
+  check(
+    (await hand.locator('dialog.drawer[open]').count()) === 0,
+    'phone: a very short pull opens no menu',
+  );
 
   // --- the colours are those of the computer until somebody chooses
   const dark = () => hand.evaluate(() => document.documentElement.classList.contains('dark'));

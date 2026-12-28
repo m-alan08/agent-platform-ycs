@@ -553,7 +553,10 @@ function MobileBar() {
     end: (to) => {
       const stays = (pulled.current ? -DRAWER : 0) + to > -DRAWER / 2;
       hold(ref.current, null);
-      if (!stays) ref.current?.close();
+      if (stays) return;
+      // It may not be open yet, after a short pull.
+      ref.current?.close();
+      setOpen(false);
     },
   });
   const { questions, unread } = useAttention();

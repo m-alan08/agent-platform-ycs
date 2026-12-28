@@ -3,7 +3,7 @@
 import type { Channel, ChannelPost, PostThread } from '@ycs/protocol';
 import { useParams, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
-import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useChannels } from '@/components/channels/data';
 import { Header, Search, useName } from '@/components/channels/header';
 import { type Look, usePosts } from '@/components/channels/log';
@@ -342,8 +342,10 @@ function Thread({
       } else behind()?.style.removeProperty('visibility');
     },
   });
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (going) behind()?.style.removeProperty('visibility');
+    // Asked for again while it was leaving.
+    else hold(root.current, null);
   }, [going]);
   const [tellAis, setTellAis] = useState<PostThread['tellAis']>();
   const name = useName(channel);

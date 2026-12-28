@@ -35,4 +35,10 @@ never a wait.
 6. Only `transform` and `opacity` move, and the height of what folds.
 
 Reuse `Pop` (what floats), `Grow` (what opens in height), `Mark` (what marks the chosen one) from
-`components/pop.tsx`, and the hooks in `components/use-motion.ts`.
+`components/pop.tsx`, and the hooks in `components/use-motion.ts`. On a phone, `useDrag` lets a finger pull what covers the page.
+
+## Look
+
+Apple's devices show Apple's own font, all others Inter. Colours follow the computer until somebody
+chooses. Surfaces are solid: no glass. The Mac app's window has no bar of its own: whatever stands at its
+top leaves `--bar` free for the three buttons.
