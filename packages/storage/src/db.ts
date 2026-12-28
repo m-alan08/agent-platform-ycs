@@ -1,5 +1,15 @@
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, statSync } from 'node:fs';
-import { dirname } from 'node:path';
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+} from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { MIGRATIONS } from './schema';
 
@@ -8,6 +18,22 @@ export type Row = Record<string, SqlValue>;
 
 /** Written by `backup restore` before it touches the database; removed when it finishes. */
 export const restoreIntentPath = (dbPath: string) => `${dbPath}.restore-intent`;
+
+/** Where the database lies as it was before an update changed its tables. */
+export const beforeUpdatePath = (dbPath: string, schema: number) => `${dbPath}.before-${schema}`;
+
+/** Such copies hold what people have deleted since: they go after a week. */
+export function forgetBeforeUpdate(dbPath: string, olderThan: number): void {
+  if (dbPath === ':memory:' || !existsSync(dirname(dbPath))) return;
+  for (const f of readdirSync(dirname(dbPath)))
+    if (
+      /^\.before-\d+(\.part)?$/.test(f.slice(basename(dbPath).length)) &&
+      f.startsWith(basename(dbPath))
+    ) {
+      const path = join(dirname(dbPath), f);
+      if (statSync(path).mtimeMs < olderThan) rmSync(path);
+    }
+}
 
 /**
  * The database holds credential hashes, messages and membership: only its owner may read it.
@@ -67,12 +93,24 @@ export class Db {
         `${this.path} has schema ${current}, newer than this build (${MIGRATIONS.length}). Use a build at least as new, or restore a backup made by this build.`,
       );
     }
+    if (current && current < MIGRATIONS.length) this.keepBefore(current);
     for (let v = current; v < MIGRATIONS.length; v++) {
       this.tx(() => {
         this.raw.exec(MIGRATIONS[v]!);
         this.raw.exec(`PRAGMA user_version = ${v + 1}`);
       });
     }
+  }
+
+  /** The way back. Without room for it the update does not begin. */
+  private keepBefore(schema: number) {
+    if (this.path === ':memory:') return;
+    const to = beforeUpdatePath(this.path, schema);
+    const part = `${to}.part`;
+    rmSync(part, { force: true });
+    makePrivateFile(part);
+    this.raw.prepare('VACUUM INTO ?').run(part);
+    renameSync(part, to);
   }
 
   run(sql: string, ...params: SqlValue[]) {

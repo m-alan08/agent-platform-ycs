@@ -25,6 +25,7 @@ export async function startServer(
     publicHosts?: string[];
     trustProxy?: boolean;
     managedRuns?: 'on' | 'off';
+    channels?: 'on' | 'off';
   } = {},
 ): Promise<TestServer & { app: ReturnType<typeof createApp> }> {
   const dir = dbPath ? null : mkdtempSync(join(tmpdir(), 'ycs-test-'));

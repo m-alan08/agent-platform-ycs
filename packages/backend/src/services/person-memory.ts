@@ -128,12 +128,13 @@ export function updatePersonMemory(ctx: Ctx, personId: string, input: unknown): 
       (req.questions ?? now.questions) ? 1 : 0,
     );
     if (req.askAgain)
-      ctx.db.run(
-        'DELETE FROM question_always WHERE workspace_id = ? AND owner_id = ? AND teammate_id = ?',
-        here(),
-        personId,
-        req.askAgain,
-      );
+      for (const table of ['question_always', 'question_always_people'])
+        ctx.db.run(
+          `DELETE FROM ${table} WHERE workspace_id = ? AND owner_id = ? AND teammate_id = ?`,
+          here(),
+          personId,
+          req.askAgain,
+        );
     return personMemory(ctx, personId);
   });
 }

@@ -1,0 +1,615 @@
+/** (1.23.0) Channels as people see them. For people only: AIs post through `/messages`. */
+import {
+  type ActorRef,
+  type Agent,
+  type Channel,
+  type ChannelPost,
+  type ChannelsView,
+  type Conversation,
+  type Developer,
+  type PostMention,
+  type Message,
+  type PostAuthor,
+  type PostThread,
+  type PostsPage,
+  type Project,
+  type ChannelPerson,
+  AUTO_CHANNEL,
+  ChannelMineRequest,
+  CreateChannelRequest,
+  EditPostRequest,
+  PostRequest,
+  PostsQuery,
+  UpdateChannelRequest,
+  newId,
+  visibleName,
+} from '@ycs/protocol';
+import {
+  type Ctx,
+  assertActor,
+  conflict,
+  currentPrincipal,
+  doc,
+  docs,
+  forbidden,
+  invalid,
+  iso,
+  notFound,
+  parseActorKey,
+  projectScope,
+  resolveProject,
+} from '@ycs/storage';
+import {
+  type PostRow,
+  assertNoSecrets,
+  autoChannel,
+  erasePost,
+  getMessage,
+  postRow,
+  sendMessage,
+  setMentions,
+  upsertConversation,
+} from '@ycs/messaging';
+import { aiName, aisOf } from './chats';
+import { inProject } from './question-store';
+
+interface Place {
+  id: string;
+  project_id: string;
+  key: string;
+  archived_at: string | null;
+  doc: string;
+}
+
+const COLUMNS = 'c.id, c.project_id, c.key, c.archived_at, c.doc';
+
+// --- who asks
+
+function person(ctx: Ctx, as: ActorRef): string {
+  if (as.kind !== 'human') throw forbidden('Channels are read and written here by people.');
+  assertActor(ctx, as);
+  return as.id;
+}
+const viewer = (ctx: Ctx, query: { as?: string }): string => {
+  if (!query.as) throw invalid('as is required: human:<id>');
+  return person(ctx, parseActorKey(query.as));
+};
+
+/** The same answer for one elsewhere as for none. */
+function placeOf(ctx: Ctx, id: string): Place {
+  const scope = projectScope(ctx.db, 'c.project_id');
+  const c = ctx.db.get<Place>(
+    `SELECT ${COLUMNS} FROM conversations c WHERE c.id = ? AND c.kind = 'channel' AND ${scope.sql}`,
+    id,
+    ...scope.params,
+  );
+  if (!c) throw notFound('channel', id);
+  return c;
+}
+
+const isOwner = () => {
+  const p = currentPrincipal();
+  return !p || p.role === 'owner';
+};
+
+// --- names
+
+/** Two who look alike, or like Agentycs itself, are told apart by the name they signed in with. */
+export function namesOf(ctx: Ctx) {
+  const p = currentPrincipal();
+  const look = (d: Developer) => visibleName(d.displayName) || d.handle;
+  const all = docs<Developer>(
+    p
+      ? ctx.db.all(
+          `SELECT d.doc FROM developers d JOIN workspace_members m ON m.developer_id = d.id
+            WHERE m.workspace_id = ?`,
+          p.workspaceId,
+        )
+      : ctx.db.all('SELECT doc FROM developers'),
+  );
+  const folded = (s: string) => s.normalize('NFKC').toLowerCase();
+  const seen = new Map<string, number>([
+    ['agentycs', 1],
+    ['system', 1],
+  ]);
+  for (const d of all) seen.set(folded(look(d)), (seen.get(folded(look(d))) ?? 0) + 1);
+  const people = new Map<string, string>();
+  const ais = new Map<string, Agent | undefined>();
+  const personName = (id: string): string => {
+    let name = people.get(id);
+    if (name === undefined) {
+      const d = doc<Developer>(ctx.db.get('SELECT doc FROM developers WHERE id = ?', id));
+      name = !d
+        ? 'Somebody'
+        : (seen.get(folded(look(d))) ?? 0) > 1
+          ? `${look(d)} (${d.handle})`
+          : look(d);
+      people.set(id, name);
+    }
+    return name;
+  };
+  const ai = (id: string): PostAuthor => {
+    if (!ais.has(id))
+      ais.set(id, doc<Agent>(ctx.db.get('SELECT doc FROM agents WHERE id = ?', id)));
+    const a = ais.get(id);
+    if (!a) return { kind: 'ai', id, name: 'An AI' };
+    return {
+      ...{ kind: 'ai', id, name: visibleName(aiName(a)) || 'An AI', provider: a.provider },
+      ...(a.app ? { app: a.app } : {}),
+      owner: { id: a.developerId, name: personName(a.developerId) },
+    };
+  };
+  return {
+    person: personName,
+    ai,
+    /** Of `messages.sender`. */
+    author(sender: string): PostAuthor {
+      const [kind, id] = sender.split(':') as [string, string];
+      return kind === 'agent'
+        ? ai(id)
+        : kind === 'human'
+          ? { kind: 'person', id, name: personName(id) }
+          : { kind: 'app', id: 'agentycs', name: 'Agentycs' };
+    },
+  };
+}
+export type Names = ReturnType<typeof namesOf>;
+
+/** As the repository is called now, also after it was renamed on GitHub. */
+function projectName(ctx: Ctx, id: string): string {
+  const p = ctx.db.get<{ doc: string; full: string | null }>(
+    'SELECT doc, github_full_name AS full FROM projects WHERE id = ?',
+    id,
+  )!;
+  return p.full?.split('/').at(-1) || (JSON.parse(p.doc) as Project).name;
+}
+
+// --- what is new
+
+/** What is older than their access counts as read. */
+const accessSince = (ctx: Ctx, projectId: string, me: string): string =>
+  !currentPrincipal()
+    ? ''
+    : (ctx.db.get<{ at: string }>(
+        `SELECT coalesce(
+           (SELECT created_at FROM project_access WHERE project_id = ?1 AND developer_id = ?2),
+           (SELECT m.created_at FROM workspace_members m JOIN projects p ON p.workspace_id = m.workspace_id
+             WHERE p.id = ?1 AND m.developer_id = ?2), '') AS at`,
+        projectId,
+        me,
+      )?.at ?? '');
+
+function readOf(ctx: Ctx, c: Place, me: string): { seq: number; muted: boolean } {
+  const mine = ctx.db.get<{ seq: number; muted: number }>(
+    'SELECT seq, muted FROM channel_reads WHERE conversation_id = ? AND developer_id = ?',
+    c.id,
+    me,
+  );
+  if (mine) return { seq: mine.seq, muted: !!mine.muted };
+  const old = ctx.db.get<{ seq: number | null }>(
+    'SELECT max(seq) AS seq FROM channel_posts WHERE conversation_id = ? AND created_at <= ?',
+    c.id,
+    accessSince(ctx, c.project_id, me),
+  );
+  return { seq: old?.seq ?? 0, muted: false };
+}
+
+function channelView(ctx: Ctx, c: Place, me: string): Channel {
+  const { seq, muted } = readOf(ctx, c, me);
+  const conv = JSON.parse(c.doc) as Conversation;
+  const auto = c.key === AUTO_CHANNEL;
+  return {
+    id: c.id,
+    projectId: c.project_id,
+    projectName: projectName(ctx, c.project_id),
+    name: conv.title.replace(/^#/, ''),
+    auto,
+    archived: !!c.archived_at,
+    muted,
+    unread: !!ctx.db.get(
+      `SELECT 1 AS x FROM channel_posts WHERE conversation_id = ? AND root_id IS NULL AND seq > ?
+         AND sender != ? AND deleted_at IS NULL LIMIT 1`,
+      c.id,
+      seq,
+      `human:${me}`,
+    ),
+    forYou: ctx.db.get<{ n: number }>(
+      `SELECT count(*) AS n FROM channel_notices
+        WHERE developer_id = ? AND conversation_id = ? AND seen_at IS NULL`,
+      me,
+      c.id,
+    )!.n,
+    yours: !auto && (isOwner() || conv.participants.some((a) => a.id === me)),
+  };
+}
+
+export function listChannels(ctx: Ctx, query: { as?: string }): ChannelsView {
+  const me = viewer(ctx, query);
+  const scope = projectScope(ctx.db, 'id');
+  const projects = ctx.db
+    .all<{ id: string }>(`SELECT id FROM projects WHERE ${scope.sql}`, ...scope.params)
+    .map((p) => ({ id: p.id, name: projectName(ctx, p.id) }))
+    .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  return {
+    projects: projects.map((p) => {
+      autoChannel(ctx, p.id);
+      const channels = ctx.db
+        .all<Place>(
+          `SELECT ${COLUMNS} FROM conversations c
+            WHERE c.project_id = ? AND c.kind = 'channel' AND c.archived_at IS NULL`,
+          p.id,
+        )
+        .map((c) => channelView(ctx, c, me));
+      channels.sort((a, b) => +b.auto - +a.auto || a.name.localeCompare(b.name));
+      return { ...p, channels };
+    }),
+    team: team(ctx, me),
+  };
+}
+
+/** Everybody the caller shares a project with, themselves first. */
+function team(ctx: Ctx, me: string): ChannelPerson[] {
+  const p = currentPrincipal();
+  const names = namesOf(ctx);
+  const scope = projectScope(ctx.db, 'a.project_id');
+  const ids = ctx.db
+    .all<{ id: string }>(
+      p
+        ? `SELECT m.developer_id AS id FROM workspace_members m WHERE m.workspace_id = ?
+             AND (m.role = 'owner' OR m.developer_id = ? OR EXISTS (
+               SELECT 1 FROM project_access a WHERE a.developer_id = m.developer_id AND ${scope.sql}))`
+        : 'SELECT id FROM developers',
+      ...(p ? [p.workspaceId, me, ...scope.params] : []),
+    )
+    .map((r) => r.id);
+  return ids
+    .map((id) => ({
+      id,
+      name: names.person(id),
+      you: id === me,
+      ais: aisOf(ctx, id)
+        .filter((a) => a.answers || a.connection === 'online')
+        .map((a) => ({
+          ...{
+            id: a.id,
+            name: visibleName(a.name),
+            provider: a.provider,
+            connection: a.connection,
+          },
+          ...(a.app ? { app: a.app } : {}),
+          ...(a.usage ? { usage: a.usage.state } : {}),
+          ...(a.out ? { out: true } : {}),
+        })),
+    }))
+    .sort((a, b) => +b.you - +a.you || a.name.localeCompare(b.name));
+}
+
+// --- the channels themselves
+
+/** The short name that `ycs post` uses. */
+function slugOf(name: string): string {
+  const s = name
+    .normalize('NFKD')
+    .toLowerCase()
+    .replace(/\p{M}/gu, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return s.length < 2 ? `channel-${newId('conversation').slice(-6).toLowerCase()}` : s;
+}
+
+function assertFree(ctx: Ctx, projectId: string, name: string, not?: string): void {
+  const same = (s: string) => s.normalize('NFKC').toLowerCase();
+  const names = ctx.db
+    .all<{ id: string; doc: string }>(
+      `SELECT id, doc FROM conversations WHERE project_id = ? AND kind = 'channel'`,
+      projectId,
+    )
+    .filter((c) => c.id !== not)
+    .map((c) => same((JSON.parse(c.doc) as Conversation).title.replace(/^#/, '')));
+  if (names.includes(same(name)) || same(name) === AUTO_CHANNEL)
+    throw conflict('There is a channel with this name.');
+}
+
+export function createChannel(ctx: Ctx, input: unknown): Channel {
+  const req = CreateChannelRequest.parse(input);
+  return ctx.db.tx(() => {
+    const me = person(ctx, req.as);
+    const project = resolveProject(ctx, req.project);
+    assertNoSecrets({ name: req.name });
+    assertFree(ctx, project.id, req.name);
+    const taken = (key: string) =>
+      !!ctx.db.get(
+        `SELECT 1 AS x FROM conversations WHERE project_id = ? AND kind = 'channel' AND key = ?`,
+        project.id,
+        key,
+      );
+    const base = slugOf(req.name);
+    let key = base;
+    for (let n = 2; taken(key); n++) key = `${base}-${n}`;
+    const c = upsertConversation(ctx, project.id, 'channel', key, `#${req.name}`, [req.as]);
+    ctx.emit('channel.updated', project.id, c.id);
+    return channelView(ctx, placeOf(ctx, c.id), me);
+  });
+}
+
+export function updateChannel(ctx: Ctx, id: string, input: unknown): Channel {
+  const req = UpdateChannelRequest.parse(input);
+  return ctx.db.tx(() => {
+    const me = person(ctx, req.as);
+    const c = placeOf(ctx, id);
+    const now = channelView(ctx, c, me);
+    if (now.auto) throw conflict('This channel comes with the project and stays.');
+    if (!now.yours) throw forbidden('Only who added it, or an owner, can change a channel.');
+    if (req.name !== undefined) {
+      assertNoSecrets({ name: req.name });
+      assertFree(ctx, c.project_id, req.name, id);
+      const conv = { ...(JSON.parse(c.doc) as Conversation), title: `#${req.name}` };
+      ctx.db.run('UPDATE conversations SET doc = ? WHERE id = ?', JSON.stringify(conv), id);
+    }
+    if (req.archived !== undefined)
+      ctx.db.run(
+        'UPDATE conversations SET archived_at = ? WHERE id = ?',
+        req.archived ? iso(ctx) : null,
+        id,
+      );
+    ctx.emit('channel.updated', c.project_id, id);
+    return channelView(ctx, placeOf(ctx, id), me);
+  });
+}
+
+/** What one person has read, and whether they want to hear of it. Never backwards. */
+export function updateMine(ctx: Ctx, id: string, input: unknown): Channel {
+  const req = ChannelMineRequest.parse(input);
+  return ctx.db.tx(() => {
+    const me = person(ctx, req.as);
+    const c = placeOf(ctx, id);
+    const was = readOf(ctx, c, me);
+    const last =
+      ctx.db.get<{ seq: number | null }>(
+        'SELECT max(seq) AS seq FROM channel_posts WHERE conversation_id = ?',
+        id,
+      )?.seq ?? 0;
+    const seq = Math.max(was.seq, Math.min(req.read ?? 0, last));
+    const muted = req.muted ?? was.muted;
+    ctx.db.run(
+      `INSERT INTO channel_reads (conversation_id, developer_id, seq, muted) VALUES (?, ?, ?, ?)
+       ON CONFLICT(conversation_id, developer_id) DO UPDATE SET seq = excluded.seq, muted = excluded.muted`,
+      id,
+      me,
+      seq,
+      +muted,
+    );
+    let seen = 0;
+    if (req.seen?.length)
+      seen = Number(
+        ctx.db.run(
+          `UPDATE channel_notices SET seen_at = ? WHERE developer_id = ? AND conversation_id = ?
+             AND seen_at IS NULL AND post_id IN (SELECT value FROM json_each(?))`,
+          iso(ctx),
+          me,
+          id,
+          JSON.stringify(req.seen),
+        ).changes,
+      );
+    // Their other windows. Nothing changed, nothing said: a page that is open reports often.
+    if (seq !== was.seq || muted !== was.muted || seen)
+      ctx.emit('channel.updated', c.project_id, id);
+    return channelView(ctx, c, me);
+  });
+}
+
+// --- posts
+
+const POST = `SELECT p.*, m.doc FROM channel_posts p LEFT JOIN messages m ON m.id = p.id`;
+type Row = PostRow & { doc: string | null };
+
+function postView(ctx: Ctx, r: Row, c: Place, me: string, names: Names): ChannelPost {
+  const m = r.deleted_at || !r.doc ? undefined : (JSON.parse(r.doc) as Message);
+  const mentions = r.mentions ? (JSON.parse(r.mentions) as PostMention[]) : [];
+  const replies =
+    r.root_id === null
+      ? ctx.db.get<{ n: number; at: string | null }>(
+          'SELECT count(*) AS n, max(created_at) AS at FROM channel_posts WHERE root_id = ?',
+          r.id,
+        )!
+      : { n: 0, at: null };
+  return {
+    ...{ id: r.id, seq: r.seq, channelId: c.id, projectId: c.project_id, rootId: r.root_id },
+    author: names.author(r.sender),
+    body: m?.body ?? '',
+    at: r.created_at,
+    ...(r.edited_at && m ? { editedAt: r.edited_at } : {}),
+    ...(m ? {} : { deleted: true }),
+    ...(mentions.length
+      ? {
+          mentions: mentions.map((x) => ({
+            mention: x,
+            name: 'personId' in x ? names.person(x.personId) : names.ai(x.agentId).name,
+          })),
+        }
+      : {}),
+    ...(replies.n
+      ? {
+          replies: {
+            count: replies.n,
+            lastAt: replies.at!,
+            faces: ctx.db
+              .all<{ sender: string }>(
+                `SELECT sender FROM channel_posts WHERE root_id = ? GROUP BY sender
+                  ORDER BY max(seq) DESC LIMIT 3`,
+                r.id,
+              )
+              .map((x) => names.author(x.sender)),
+          },
+        }
+      : {}),
+    ...(ctx.db.get(
+      `SELECT 1 AS x FROM channel_notices n JOIN channel_posts p ON p.id = n.post_id
+        WHERE (p.id = ?1 OR p.root_id = ?1) AND n.developer_id = ?2 AND n.seen_at IS NULL LIMIT 1`,
+      r.id,
+      me,
+    )
+      ? { forYou: true }
+      : {}),
+    ...(r.sender === `human:${me}` && m ? { mine: true } : {}),
+  };
+}
+
+export function listPosts(ctx: Ctx, id: string, query: { as?: string }): PostsPage {
+  const me = viewer(ctx, query);
+  const q = PostsQuery.parse(query);
+  const c = placeOf(ctx, id);
+  const where = ['p.conversation_id = ?'];
+  const params: Array<string | number> = [id];
+  if (q.q) {
+    where.push(`p.deleted_at IS NULL AND json_extract(m.doc, '$.body') LIKE ? ESCAPE '\\'`);
+    params.push(`%${q.q.replace(/[\\%_]/g, '\\$&')}%`);
+  } else where.push('p.root_id IS NULL');
+  if (q.before) {
+    where.push('p.seq < ?');
+    params.push(q.before);
+  }
+  const rows = ctx.db.all<Row>(
+    `${POST} WHERE ${where.join(' AND ')} ORDER BY p.seq DESC LIMIT ?`,
+    ...params,
+    q.limit + 1,
+  );
+  const names = namesOf(ctx);
+  return {
+    channel: channelView(ctx, c, me),
+    posts: rows
+      .slice(0, q.limit)
+      .reverse()
+      .map((r) => postView(ctx, r, c, me, names)),
+    more: rows.length > q.limit,
+    read: readOf(ctx, c, me).seq,
+  };
+}
+
+/** A post of this channel, whatever the address says. */
+function rowIn(ctx: Ctx, c: Place, postId: string): Row {
+  const r = ctx.db.get<Row>(`${POST} WHERE p.id = ? AND p.conversation_id = ?`, postId, c.id);
+  if (!r) throw notFound('post', postId);
+  return r;
+}
+
+export function getThread(
+  ctx: Ctx,
+  id: string,
+  postId: string,
+  query: { as?: string },
+): PostThread {
+  const me = viewer(ctx, query);
+  const q = PostsQuery.parse(query);
+  const c = placeOf(ctx, id);
+  const asked = rowIn(ctx, c, postId);
+  const head = asked.root_id ? rowIn(ctx, c, asked.root_id) : asked;
+  const rows = ctx.db.all<Row>(
+    `${POST} WHERE p.root_id = ? AND p.seq < ? ORDER BY p.seq DESC LIMIT ?`,
+    head.id,
+    q.before ?? Number.MAX_SAFE_INTEGER,
+    q.limit + 1,
+  );
+  const names = namesOf(ctx);
+  return {
+    channel: channelView(ctx, c, me),
+    head: postView(ctx, head, c, me, names),
+    replies: rows
+      .slice(0, q.limit)
+      .reverse()
+      .map((r) => postView(ctx, r, c, me, names)),
+    more: rows.length > q.limit,
+  };
+}
+
+/** Only who can read it can be called. An AI is called in one of its person's chats here. */
+function checkMentions(ctx: Ctx, c: Place, mentions: PostMention[]): PostMention[] {
+  const seen = new Set<string>();
+  return mentions.filter((x) => {
+    const key = JSON.stringify(x);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    if ('personId' in x) {
+      if (
+        !ctx.db.get('SELECT 1 AS x FROM developers WHERE id = ?', x.personId) ||
+        !inProject(ctx, x.personId, c.project_id)
+      )
+        throw invalid('Somebody you mention is not in this channel.');
+      return true;
+    }
+    const ok = ctx.db.get(
+      `SELECT 1 AS x FROM chats h JOIN agents a ON a.developer_id = h.owner_id
+        WHERE h.id = ? AND h.project_id = ? AND a.id = ?`,
+      x.chatId,
+      c.project_id,
+      x.agentId,
+    );
+    if (!ok) throw invalid('That chat is not there any more.');
+    return true;
+  });
+}
+
+export function post(
+  ctx: Ctx,
+  id: string,
+  input: unknown,
+): { post: ChannelPost; duplicate: boolean } {
+  const req = PostRequest.parse(input);
+  return ctx.db.tx(() => {
+    const me = person(ctx, req.as);
+    const c = placeOf(ctx, id);
+    const mentions = checkMentions(ctx, c, req.mentions);
+    if (req.inReplyTo && rowIn(ctx, c, req.inReplyTo).deleted_at)
+      throw conflict('This post was deleted.');
+    const { message, duplicate } = sendMessage(ctx, {
+      ...{ project: c.project_id, as: req.as, channel: c.key, body: req.body, via: 'dashboard' },
+      ...(req.inReplyTo ? { inReplyTo: req.inReplyTo } : {}),
+      ...(req.clientMessageId ? { clientMessageId: req.clientMessageId } : {}),
+    });
+    if (message.conversationId !== id) throw conflict('This was sent to another channel already.');
+    if (!duplicate) setMentions(ctx, message, mentions);
+    return { post: postView(ctx, rowIn(ctx, c, message.id), c, me, namesOf(ctx)), duplicate };
+  });
+}
+
+export function editPost(ctx: Ctx, id: string, postId: string, input: unknown): ChannelPost {
+  const req = EditPostRequest.parse(input);
+  return ctx.db.tx(() => {
+    const me = person(ctx, req.as);
+    const c = placeOf(ctx, id);
+    const r = rowIn(ctx, c, postId);
+    if (r.deleted_at) throw conflict('This post was deleted.');
+    if (r.sender !== `human:${me}`) throw forbidden('Only who wrote it can change it.');
+    if (c.archived_at) throw conflict('This channel is archived.');
+    assertNoSecrets({ body: req.body });
+    const mentions = checkMentions(ctx, c, req.mentions);
+    const m = { ...getMessage(ctx, postId), body: req.body };
+    ctx.db.run('UPDATE messages SET doc = ? WHERE id = ?', JSON.stringify(m), postId);
+    ctx.db.run('UPDATE channel_posts SET edited_at = ? WHERE id = ?', iso(ctx), postId);
+    setMentions(ctx, m, mentions);
+    ctx.emit('channel.updated', c.project_id, id);
+    return postView(ctx, rowIn(ctx, c, postId), c, me, namesOf(ctx));
+  });
+}
+
+export function deletePost(
+  ctx: Ctx,
+  id: string,
+  postId: string,
+  query: { as?: string },
+): { ok: true } {
+  return ctx.db.tx(() => {
+    const me = viewer(ctx, query);
+    const c = placeOf(ctx, id);
+    const r = rowIn(ctx, c, postId);
+    if (r.sender !== `human:${me}` && !(isOwner() && !r.event_key))
+      throw forbidden('Only who wrote it, or an owner, can delete it.');
+    if (!r.deleted_at) {
+      erasePost(ctx, postId);
+      ctx.emit('channel.updated', c.project_id, id);
+    }
+    return { ok: true };
+  });
+}
+
+export { postRow };

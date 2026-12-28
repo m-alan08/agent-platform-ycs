@@ -62,6 +62,7 @@ const ENTITY_TABLE: Record<string, string> = {
   objectiveId: 'objectives',
   chatId: 'chats',
   questionId: 'agent_questions',
+  conversationId: 'conversations',
 };
 
 /** Check every path parameter that names a protected entity before the handler runs. */

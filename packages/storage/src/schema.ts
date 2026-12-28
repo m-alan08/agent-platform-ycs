@@ -765,4 +765,76 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX chat_refs_wanted ON chat_refs (run_id) WHERE wanted = 1;
   `,
+  // (1.23.0) Channels. A post is a message; here is its number, which is never given twice, and its
+  // thread. The row outlives its text, so that a thread keeps its head. Old posts count as read.
+  `
+  ALTER TABLE conversations ADD COLUMN archived_at TEXT;
+  ALTER TABLE agent_questions ADD COLUMN post_id TEXT;
+  CREATE TABLE channel_posts (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    conversation_id TEXT NOT NULL REFERENCES conversations(id),
+    root_id TEXT,
+    sender TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    edited_at TEXT,
+    deleted_at TEXT,
+    mentions TEXT,
+    tell_ais INTEGER NOT NULL DEFAULT 0,
+    -- What it tells of, and the key that keeps it to one post.
+    event_key TEXT UNIQUE,
+    event TEXT
+  );
+  CREATE INDEX channel_posts_channel ON channel_posts (conversation_id, root_id, seq);
+  CREATE INDEX channel_posts_thread ON channel_posts (root_id, seq);
+  CREATE INDEX channel_posts_sender ON channel_posts (sender, created_at);
+  CREATE TABLE channel_post_chats (
+    post_id TEXT NOT NULL REFERENCES channel_posts(id) ON DELETE CASCADE,
+    chat_id TEXT NOT NULL,
+    PRIMARY KEY (post_id, chat_id)
+  );
+  CREATE INDEX channel_post_chats_chat ON channel_post_chats (chat_id);
+  CREATE TABLE channel_reads (
+    conversation_id TEXT NOT NULL REFERENCES conversations(id),
+    developer_id TEXT NOT NULL REFERENCES developers(id),
+    seq INTEGER NOT NULL DEFAULT 0,
+    muted INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (conversation_id, developer_id)
+  );
+  -- Who is mentioned in it, or wrote in its thread.
+  CREATE TABLE channel_notices (
+    post_id TEXT NOT NULL REFERENCES channel_posts(id) ON DELETE CASCADE,
+    developer_id TEXT NOT NULL REFERENCES developers(id),
+    conversation_id TEXT NOT NULL REFERENCES conversations(id),
+    seen_at TEXT,
+    PRIMARY KEY (post_id, developer_id)
+  );
+  CREATE INDEX channel_notices_new ON channel_notices (developer_id, conversation_id)
+    WHERE seen_at IS NULL;
+  -- Whose own words may ask a person's AIs without a click. Apart from question_always, which is
+  -- about what their AIs ask: neither stands for the other.
+  CREATE TABLE question_always_people (
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+    owner_id TEXT NOT NULL REFERENCES developers(id),
+    teammate_id TEXT NOT NULL REFERENCES developers(id),
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, owner_id, teammate_id)
+  );
+  INSERT INTO channel_posts (id, conversation_id, root_id, sender, created_at)
+    WITH RECURSIVE up(id, top, depth) AS (
+      SELECT m.id, m.id, 0 FROM messages m JOIN conversations c ON c.id = m.conversation_id
+        WHERE c.kind = 'channel'
+      UNION ALL
+      SELECT up.id, p.id, up.depth + 1 FROM up
+        JOIN messages t ON t.id = up.top
+        JOIN messages p ON p.id = json_extract(t.doc, '$.inReplyTo')
+          AND p.conversation_id = t.conversation_id AND p.rowid < t.rowid
+    )
+    SELECT m.id, m.conversation_id, NULLIF(u.top, m.id), m.sender, m.created_at
+      FROM (SELECT id, top, max(depth) FROM up GROUP BY id) u JOIN messages m ON m.id = u.id
+      ORDER BY m.created_at, m.rowid;
+  INSERT INTO channel_reads (conversation_id, developer_id, seq)
+    SELECT c.id, d.id, (SELECT max(seq) FROM channel_posts) FROM conversations c, developers d
+      WHERE c.kind = 'channel' AND EXISTS (SELECT 1 FROM channel_posts);
+  `,
 ];

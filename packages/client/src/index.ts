@@ -70,6 +70,16 @@ import type {
   ActorRef,
   AddMemoryRequest,
   AgentQuestion,
+  Channel,
+  ChannelMineRequest,
+  ChannelPost,
+  ChannelsView,
+  CreateChannelRequest,
+  EditPostRequest,
+  PostRequest,
+  PostThread,
+  PostsPage,
+  UpdateChannelRequest,
   AllowQuestionRequest,
   QuestionActionRequest,
   SeenChatRequest,
@@ -521,6 +531,9 @@ export class YcsClient {
   questions = (as: string) => this.request<AgentQuestion[]>('GET', `/questions${qs({ as })}`);
   allowQuestion = (questionId: string, body: AllowQuestionRequest) =>
     this.request<AgentQuestion>('POST', `/questions/${enc(questionId)}/allow`, body);
+  /** (1.23.0) Its person asks their own AI instead: the text is theirs to change and send. */
+  takeQuestion = (questionId: string, body: QuestionActionRequest) =>
+    this.request<AgentQuestion>('POST', `/questions/${enc(questionId)}/take`, body);
   dismissQuestion = (questionId: string, body: QuestionActionRequest) =>
     this.request<AgentQuestion>('POST', `/questions/${enc(questionId)}/dismiss`, body);
 
@@ -605,6 +618,24 @@ export class YcsClient {
     this.request<Message>('POST', `/messages/${enc(messageId)}/ack`, body);
   fail = (messageId: string, body: FailMessageRequest) =>
     this.request<Message>('POST', `/messages/${enc(messageId)}/fail`, body);
+  // channels, for people (1.23.0). `as`: "human:<id>".
+  channels = (as: string) => this.request<ChannelsView>('GET', `/channels${qs({ as })}`);
+  createChannel = (body: CreateChannelRequest) => this.request<Channel>('POST', '/channels', body);
+  updateChannel = (id: string, body: UpdateChannelRequest) =>
+    this.request<Channel>('PATCH', `/channels/${enc(id)}`, body);
+  /** What one person has read there, and whether they want to hear of it. */
+  channelMine = (id: string, body: ChannelMineRequest) =>
+    this.request<Channel>('PUT', `/channels/${enc(id)}/mine`, body);
+  posts = (id: string, q: { as: string; before?: number; limit?: number; q?: string }) =>
+    this.request<PostsPage>('GET', `/channels/${enc(id)}/posts${qs(q)}`);
+  post = (id: string, body: PostRequest) =>
+    this.request<ChannelPost>('POST', `/channels/${enc(id)}/posts`, body);
+  thread = (id: string, postId: string, q: { as: string; before?: number; limit?: number }) =>
+    this.request<PostThread>('GET', `/channels/${enc(id)}/posts/${enc(postId)}${qs(q)}`);
+  editPost = (id: string, postId: string, body: EditPostRequest) =>
+    this.request<ChannelPost>('PATCH', `/channels/${enc(id)}/posts/${enc(postId)}`, body);
+  deletePost = (id: string, postId: string, as: string) =>
+    this.request<{ ok: true }>('DELETE', `/channels/${enc(id)}/posts/${enc(postId)}${qs({ as })}`);
   listConversations = (q: { project?: string } = {}) =>
     this.request<ConversationSummary[]>('GET', `/conversations${qs(q)}`);
 

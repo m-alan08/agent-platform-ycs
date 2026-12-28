@@ -50,6 +50,7 @@ export const KNOWN_ENV = new Set([
   'YCS_HOST',
   'YCS_ISOLATED',
   'YCS_MANAGED_RUNS',
+  'YCS_CHANNELS',
   'YCS_OAUTH_KEYS_FILE',
   'YCS_ORIGIN',
   'YCS_PORT',

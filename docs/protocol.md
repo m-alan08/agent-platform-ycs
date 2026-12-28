@@ -147,6 +147,22 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.23.0 (additive: channels, where people and their AIs talk beside the chats)
+
+- Every project has a channel by itself, `general`, made when it is first needed. People add more. Posts are messages with
+  `to: null`; `/messages` still writes them. For people (`as=human:<id>`): `GET /channels` (the sidebar: projects with their
+  channels, and the team with its AIs), `POST /channels`, `PATCH /channels/:conversationId` (name, archived),
+  `GET /channels/:conversationId/posts?before&limit&q`, `POST` there, `GET /channels/:conversationId/posts/:postId` (its thread),
+  `PATCH` and `DELETE` of one's own, `PUT /channels/:conversationId/mine` (`read`, `muted`, `seen`).
+- `ChannelPost.seq` is the order and is never given twice. A deleted head with answers stays with `deleted: true` and no text.
+  `mentions` are ids: a name in the text alone calls nobody.
+- **An AI can post in a channel that exists, not add one**: `POST /messages` with a `channel` nobody added is refused with 403
+  for agents. `general` always works. At most 60 posts an hour for each sender (429).
+- New event `channel.updated` with the channel's id. A post in a channel sends it **instead of** `message.created`.
+- `YCS_CHANNELS=off` answers 404 to `/channels` and shows nobody anything. What is in channels is kept.
+- The server keeps a copy of the database, `<file>.before-<schema>`, just before an update changes its tables, and deletes it
+  after a week. Without room for it the update does not begin.
+
 ### 1.22.0 (additive: an AI reads what is written during its answer, files by name, and the app's own calls)
 
 - `POST /runs/:id/orders { takesMore: true }`: this program can be told more while it answers. An order `say { n, id, text }` is

@@ -131,6 +131,7 @@ export function loadConfig(input: NodeJS.ProcessEnv = process.env) {
   // unless its operator turns them on explicitly (1.7.0).
   const managedRuns =
     choice(env, 'YCS_MANAGED_RUNS', ['on', 'off']) ?? (auth === 'required' ? 'off' : 'on');
+  const channels = choice(env, 'YCS_CHANNELS', ['on', 'off']) ?? 'on';
   const host = env.YCS_HOST ?? '127.0.0.1';
   const loopback = ['127.0.0.1', 'localhost', '::1'].includes(host);
   if (!loopback && auth !== 'required') {
@@ -164,6 +165,7 @@ export function loadConfig(input: NodeJS.ProcessEnv = process.env) {
     auth,
     trustProxy: choice(env, 'YCS_TRUST_PROXY', ['1', '0']) === '1',
     managedRuns,
+    channels,
     /** Host names the TLS proxy forwards (e.g. ycs.example.ts.net). Only used with auth required. */
     publicHosts: [
       ...(env.YCS_PUBLIC_HOSTS ?? '')

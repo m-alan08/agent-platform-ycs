@@ -92,6 +92,7 @@ import {
   currentPrincipal,
   doc,
   forbidden,
+  forgetBeforeUpdate,
   founderNotice,
   getWorkspace,
   issueCredential,
@@ -223,6 +224,17 @@ import {
   updateOwnSettings,
 } from './services/questions';
 import { pauseWanted } from './services/pauses';
+import {
+  createChannel,
+  deletePost,
+  editPost,
+  getThread,
+  listChannels,
+  listPosts,
+  post as postInChannel,
+  updateChannel,
+  updateMine,
+} from './services/channels';
 import { nextShow, reportRefs, showRef, waitsToShow } from './services/shown';
 import { teamOverview } from './services/team';
 import { reportModels } from './services/models';
@@ -268,6 +280,8 @@ export interface AppOptions {
    * messaging, tasks, reviews and approvals work as usual.
    */
   managedRuns?: 'on' | 'off';
+  /** (1.23.0) 'off' hides channels and tells nothing there. What is in them is kept. */
+  channels?: 'on' | 'off';
   now?: () => Date;
   /**
    * (1.11.0) The GitHub App people sign in with. With it (and auth required) people join by
@@ -682,6 +696,34 @@ export function createApp(opts: AppOptions) {
     failMessage(ctx, params.messageId!, body),
   );
   route('GET', '/conversations', ({ query }) => listConversations(ctx, pid(query)));
+  // --- channels (1.23.0). Switched off they are kept, and nobody is shown them.
+  if (opts.channels !== 'off') {
+    route('GET', '/channels', ({ query }) => listChannels(ctx, query));
+    route('POST', '/channels', ({ body }) => createChannel(ctx, body), 201);
+    route('PATCH', '/channels/:conversationId', ({ params, body }) =>
+      updateChannel(ctx, params.conversationId!, body),
+    );
+    route('PUT', '/channels/:conversationId/mine', ({ params, body }) =>
+      updateMine(ctx, params.conversationId!, body),
+    );
+    route('GET', '/channels/:conversationId/posts', ({ params, query }) =>
+      listPosts(ctx, params.conversationId!, query),
+    );
+    route('POST', '/channels/:conversationId/posts', ({ params, body, res }) => {
+      const out = postInChannel(ctx, params.conversationId!, body);
+      res.statusCode = out.duplicate ? 200 : 201;
+      return out.post;
+    });
+    route('GET', '/channels/:conversationId/posts/:postId', ({ params, query }) =>
+      getThread(ctx, params.conversationId!, params.postId!, query),
+    );
+    route('PATCH', '/channels/:conversationId/posts/:postId', ({ params, body }) =>
+      editPost(ctx, params.conversationId!, params.postId!, body),
+    );
+    route('DELETE', '/channels/:conversationId/posts/:postId', ({ params, query }) =>
+      deletePost(ctx, params.conversationId!, params.postId!, query),
+    );
+  }
   // --- tasks
   route('POST', '/tasks', ({ body }) => createTask(ctx, body), 201);
   route('GET', '/tasks', ({ query }) => listTasks(ctx, query));
@@ -1678,6 +1720,7 @@ export function createApp(opts: AppOptions) {
     try {
       eraseUnsent(ctx);
       eraseOldChats(ctx);
+      forgetBeforeUpdate(opts.dbPath, Date.now() - 7 * 24 * 3_600_000);
       if (runsOn) {
         afterRestart(ctx);
         settleQuestions(ctx);

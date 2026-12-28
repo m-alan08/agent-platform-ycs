@@ -5,9 +5,12 @@ import type { StreamEventType } from '@ycs/protocol';
  * named events that are subscribed to by name, so one missing here is one the dashboard never
  * notices. Written as a record so that a new event type fails the typecheck until it is added.
  * Not "chat.live" and "chat.parts": they come many times a second and must not make every page fetch
- * everything again. The open chat listens to them itself.
+ * everything again. The open chat listens to them itself, and so do channels to "channel.updated".
  */
-const EVENTS: Record<Exclude<StreamEventType, 'hello' | 'chat.live' | 'chat.parts'>, true> = {
+const EVENTS: Record<
+  Exclude<StreamEventType, 'hello' | 'chat.live' | 'chat.parts' | 'channel.updated'>,
+  true
+> = {
   'agent.registered': true,
   'session.updated': true,
   'activity.recorded': true,

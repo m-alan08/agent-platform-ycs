@@ -47,6 +47,15 @@ export const AgentQuestion = z.object({
   reason: z.string().optional(),
   /** (1.17.0) Its person was not asked: they always allow this teammate, or both chats are theirs. */
   automatic: z.boolean().optional(),
+  /** (1.23.0) A person asked it in a channel: there is no chat it comes from. The answer goes there. */
+  post: z.object({ channelId: idOf('conversation'), postId: idOf('message') }).optional(),
+  /**
+   * (1.23.0) What its person can do while it waits. `take`: they put the text in their own message box
+   * and send it, or not. Absent from older servers: allow, always and dismiss.
+   */
+  can: z.array(z.enum(['allow', 'always', 'take', 'dismiss'])).optional(),
+  /** (1.23.0) Dismissed because its person took it into their own chat. */
+  taken: z.boolean().optional(),
   at: Timestamp,
 });
 export type AgentQuestion = z.infer<typeof AgentQuestion>;
@@ -64,6 +73,8 @@ export const QUESTION_ROUTES = {
   /** Those that wait for this person. */
   list: 'GET /questions?as=',
   allow: 'POST /questions/:questionId/allow',
+  /** (1.23.0) Its person asks their own AI, in their own words. Answers with the question. */
+  take: 'POST /questions/:questionId/take',
   /** Also stops an answer that is under way. */
   dismiss: 'POST /questions/:questionId/dismiss',
 } as const;

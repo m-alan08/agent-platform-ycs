@@ -34,6 +34,8 @@ let them go to a bucket too (below). Keep `ycs.sqlite.github-app.json` and `ycs.
 else yourself: without those two everybody has to connect again, and they never go to the bucket. Back up the
 volume at the host as well.
 
+Just before an update changes the tables, the server also keeps `<YCS_DB>.before-<n>` beside the database, for a week.
+
 To go back to one: stop the service, then `pnpm --filter @ycs/backend backup restore <file>` with `YCS_DB` set.
 
 ### In a bucket
