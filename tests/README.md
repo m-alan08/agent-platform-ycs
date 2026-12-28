@@ -2,11 +2,13 @@
 
 Cross-package integration tests (core). Package-level tests live in `packages/*/test`.
 
-Tests never touch real user state. `setup/isolate-user-state.ts` points the per-user files at a
-throwaway directory before every test, and `setup/guard-user-state.ts` fails the run if
-`~/.config/ycs`, the managed worktrees, provider configuration, or this checkout's `.ycs/` or
-`data/` changed meanwhile. Processes a test starts find those files through the OS account, not
-`$HOME`: run them only with commands that do not write there.
+Tests never touch real user state. `setup/isolate-user-state.ts` keeps the per-user files in a
+throwaway directory for the whole run: a test may set files of its own, and undoing that (`null`)
+leads back to that directory, also for a test that still runs after its time limit.
+`setup/guard-user-state.ts` fails the run if `~/.config/ycs`, the managed worktrees, provider
+configuration, or this checkout's `.ycs/` or `data/` changed meanwhile. Processes a test starts find
+those files through the OS account, not `$HOME`: run them only with commands that do not write there,
+or load `setup/own-home.ts` into them first, as `setup/fake-docker.mjs` does.
 
 ## In a browser
 
