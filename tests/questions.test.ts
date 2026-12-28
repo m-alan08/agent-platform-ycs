@@ -661,8 +661,9 @@ describe('a question ends', () => {
   });
 });
 
+type Provider = 'claude-code' | 'codex';
 /** An organization: Fay owns it, Ann and Bob work in one project, Cat in none, Eve elsewhere. */
-async function shared() {
+async function shared(bobsAi: Provider = 'claude-code') {
   let ahead = 0;
   s = await startServer(undefined, () => new Date(Date.now() + (ahead += 5)), {
     auth: 'required',
@@ -711,11 +712,17 @@ async function shared() {
       p.id,
       now,
     );
-  const bot = async (p: typeof ann, handle: string, key = 'bot', project = 'lab') => {
+  const bot = async (
+    p: typeof ann,
+    handle: string,
+    key = 'bot',
+    project = 'lab',
+    provider: Provider = 'claude-code',
+  ) => {
     const { agent } = await p.api.register({
       agent: {
         agentKey: `${handle}:${key}`,
-        provider: 'codex',
+        provider,
         displayName: `${handle}${key}`,
         origin: 'test_client',
         capabilities: ['managed_runs'],
@@ -726,7 +733,7 @@ async function shared() {
     return { agent, api: p.agent(agent.id) };
   };
   const annBot = await bot(ann, 'ann');
-  const bobBot = await bot(bob, 'bob');
+  const bobBot = await bot(bob, 'bob', 'bot', 'lab', bobsAi);
   const work = (dir = mkdtempSync(join(tmpdir(), 'ycs-questions-test-')));
   const answer = async (b: typeof annBot, ...steps: Steps) => {
     const executor = new SimulatedExecutor(steps.length ? steps : undefined);
@@ -1003,6 +1010,244 @@ describe('always allowing a teammate', () => {
     await x.bob.api.startChat({ as: x.bob.as, project: 'lab', text: 'My own work' });
     expect((await x.answer(x.bobBot))!.prompt).toContain('My own work');
     expect((await x.answer(x.bobBot))!.closed).toBe(true);
+  });
+});
+
+describe('a teammate’s ChatGPT', () => {
+  type World = Awaited<ReturnType<typeof shared>>;
+  const all = ['allow', 'always', 'dismiss'];
+  const own = ['take', 'dismiss'];
+  const sorry = {
+    status: 409,
+    message: expect.stringContaining('ChatGPT cannot answer for a teammate') as string,
+  };
+  const inChat = async (p: World['ann'], id: string) => last(questionsIn(await p.api.getChat(id)));
+  /** As if this AI had been a ChatGPT all along: allowed on a server from before the rule. */
+  const wasChatGPT = (x: World) =>
+    x.db.run(
+      `UPDATE agents SET doc = json_set(doc, '$.provider', 'codex') WHERE id = ?`,
+      x.bobBot.agent.id,
+    );
+  const alwaysBefore = (x: World) =>
+    x.db.run(
+      `INSERT INTO question_always (workspace_id, owner_id, teammate_id, created_at)
+       VALUES (?, ?, ?, '2026-12-01T00:00:00.000Z')`,
+      x.ws.id,
+      x.bob.id,
+      x.ann.id,
+    );
+
+  it('is offered to its person alone, and cannot be allowed, once or always', async () => {
+    const x = await shared('codex');
+    const [id, q] = await x.asking();
+    expect(q.state).toBe('waiting');
+    expect(await x.waiting()).toMatchObject([{ id: q.id, can: own }]);
+    expect(await inChat(x.bob, x.bobs.chat.id)).toMatchObject({ can: own });
+    for (const p of [x.ann, x.fay]) expect(await inChat(p, id)).not.toHaveProperty('can');
+    for (const always of [false, true])
+      await expect(x.bob.api.allowQuestion(q.id, { as: x.bob.as, always })).rejects.toMatchObject(
+        sorry,
+      );
+    expect(await x.questionRuns()).toEqual([]);
+    expect(x.db.all('SELECT * FROM question_always')).toEqual([]);
+    expect(await x.answer(x.bobBot)).toBeUndefined();
+    expect(await x.waiting()).toHaveLength(1);
+    const dismissed = await x.bob.api.dismissQuestion(q.id, { as: x.bob.as });
+    expect(dismissed.state).toBe('dismissed');
+    expect(dismissed).not.toHaveProperty('can');
+    expect(dismissed).not.toHaveProperty('taken');
+  });
+
+  it('is not what other AIs are: those can be allowed, while the question waits', async () => {
+    const x = await shared();
+    const [id, q] = await x.asking();
+    expect(await x.waiting()).toMatchObject([{ can: all }]);
+    expect(await inChat(x.ann, id)).not.toHaveProperty('can');
+    expect(await x.bob.api.allowQuestion(q.id, { as: x.bob.as })).not.toHaveProperty('can');
+    expect(await inChat(x.bob, x.bobs.chat.id)).not.toHaveProperty('can');
+  });
+
+  it('leaves it to another AI of the same person, also in its own chat', async () => {
+    const x = await shared('codex');
+    const claude = await x.bot(x.bob, 'bob', 'claude');
+    const [id, q] = await x.asking();
+    expect(await x.waiting()).toMatchObject([{ can: all }]);
+    await x.bob.api.allowQuestion(q.id, { as: x.bob.as });
+    expect((await x.questionRuns()).map((r) => r.agent.id)).toEqual([claude.agent.id]);
+    expect(await x.answer(x.bobBot)).toBeUndefined();
+    await x.answer(claude, { ok: { reply: 'Tomato.' } });
+    expect(repliesIn(await x.ann.api.getChat(id))).toMatchObject([{ agentName: 'bobclaude' }]);
+  });
+
+  it('does not take over from another AI that is at its limit', async () => {
+    const x = await shared();
+    const chatGPT = await x.bot(x.bob, 'bob', 'gpt', 'lab', 'codex');
+    await x.answer(chatGPT); // its computer is on
+    const [, q] = await x.asking();
+    await x.bob.api.allowQuestion(q.id, { as: x.bob.as });
+    await x.answer(x.bobBot, { error: 'usage_limit', retryAfterSeconds: 3600 });
+    expect(await x.answer(chatGPT)).toBeUndefined();
+    expect((await x.questionRuns()).map((r) => r.agent.id)).toEqual([x.bobBot.agent.id]);
+    x.advance(2 * HOUR);
+    expect((await x.answer(x.bobBot, { ok: { reply: 'Leek.' } }))!.closed).toBe(true);
+  });
+
+  it('does not start by itself, whatever was always allowed; another AI then does', async () => {
+    const x = await shared('codex');
+    alwaysBefore(x);
+    const [, q] = await x.asking();
+    expect(q.state).toBe('waiting');
+    expect(await x.answer(x.bobBot)).toBeUndefined();
+    expect(await x.questionRuns()).toEqual([]);
+    expect(await x.waiting()).toMatchObject([{ can: own, reason: sorry.message }]);
+    const claude = await x.bot(x.bob, 'bob', 'claude');
+    expect((await x.answer(claude, { ok: { reply: 'Leek.' } }))!.closed).toBe(true);
+    expect(await x.waiting()).toEqual([]);
+  });
+
+  for (const how of ['queued', 'paused', 'held', 'left by its computer'] as const)
+    it(`gives back at the update what was ${how}, once`, async () => {
+      const x = await shared();
+      alwaysBefore(x);
+      if (how === 'held')
+        await x.bob.api.sendToChat(x.bobs.chat.id, { as: x.bob.as, text: 'Another soup' });
+      const [id, q] = await x.asking();
+      expect(q.state).toBe('allowed');
+      const claim = () =>
+        x.bobBot.api.claimRun({
+          as: { kind: 'agent', id: x.bobBot.agent.id },
+          workerId: 'gone',
+          leaseSeconds: 10,
+          can: ['files', 'questions'],
+        });
+      if (how === 'paused') await x.answer(x.bobBot, { error: 'usage_limit' });
+      if (how === 'left by its computer') {
+        expect((await claim()).run?.question).toBeDefined();
+        x.advance(HOUR);
+      }
+      wasChatGPT(x);
+      settleQuestions(s.app.ctx);
+      const back = await x.waiting();
+      expect(back).toMatchObject([{ id: q.id, state: 'waiting', can: own }]);
+      settleQuestions(s.app.ctx);
+      expect(await x.waiting()).toEqual(back);
+      expect((await x.questionRuns()).map((r) => r.status)).toEqual(
+        how === 'held' ? [] : ['cancelled'],
+      );
+      expect((await claim()).run?.question).toBeUndefined();
+      expect((await inChat(x.ann, id)).state).toBe('waiting');
+    });
+
+  it('is not given such a run by a claim either', async () => {
+    const x = await shared();
+    const [, q] = await x.asking();
+    await x.bob.api.allowQuestion(q.id, { as: x.bob.as });
+    wasChatGPT(x);
+    expect(await x.answer(x.bobBot)).toBeUndefined();
+    expect(await x.waiting()).toMatchObject([{ id: q.id, can: own }]);
+  });
+
+  it('does not go on with another model', async () => {
+    const x = await shared();
+    const [, q] = await x.asking();
+    await x.bob.api.allowQuestion(q.id, { as: x.bob.as });
+    const as = { kind: 'agent' as const, id: x.bobBot.agent.id };
+    const can = ['files', 'questions'];
+    const { run } = await x.bobBot.api.claimRun({ as, workerId: 'w', leaseSeconds: 60, can });
+    wasChatGPT(x);
+    await x.bobBot.api.completeRun(run!.id, {
+      as,
+      leaseToken: run!.lease!.token,
+      outcome: 'failed',
+      errorKind: 'usage_limit',
+      message: 'limit',
+      modelLimit: true,
+    });
+    expect(await x.questionRuns()).toHaveLength(1);
+    expect(await x.waiting()).toMatchObject([{ id: q.id, can: own }]);
+  });
+
+  it('starts no delegation of a teammate by itself, only those of its person’s AIs', async () => {
+    const x = await shared('codex');
+    const claude = await x.bot(x.bob, 'bob', 'claude');
+    const ref = (b: typeof claude) => ({ kind: 'agent' as const, id: b.agent.id });
+    const delegated = async (from: typeof claude, to: typeof claude) => {
+      const autoApprove = [ref(from)];
+      await x.bob.api.setRunPolicy(to.agent.id, { as: x.bob.as, autoApprove });
+      const as = ref(from);
+      const task = await from.api.createTask({
+        ...{ project: 'lab', as, title: 'Look into it', assignee: ref(to) },
+      });
+      await from.api.sendMessage({
+        ...{ project: 'lab', as, to: ref(to), kind: 'delegation', taskId: task.id },
+        body: 'Please do it',
+      });
+      const runs = await x.bob.api.listRuns({ project: 'lab' });
+      return runs.filter((r) => r.taskId === task.id).map((r) => r.status);
+    };
+    expect(await delegated(x.annBot, x.bobBot)).toEqual(['awaiting_approval']);
+    expect(await delegated(x.annBot, claude)).toEqual(['queued']);
+    expect(await delegated(claude, x.bobBot)).toEqual(['queued']);
+  });
+
+  it('still answers another chat of its own person', async () => {
+    const x = await shared('codex');
+    const { chat } = await x.bob.api.startChat({ as: x.bob.as, project: 'lab', text: 'Shop' });
+    const questions = [{ chatId: x.bobs.chat.id, text: 'Which soup?' }];
+    await x.answer(x.bobBot, { ok: { reply: 'I wait.', questions } });
+    expect(await inChat(x.bob, chat.id)).toMatchObject({ state: 'allowed', automatic: true });
+    expect((await x.answer(x.bobBot, { ok: { reply: 'Leek.' } }))!.closed).toBe(true);
+    expect(repliesIn(await x.bob.api.getChat(chat.id))).toMatchObject([{ text: 'Leek.' }]);
+  });
+});
+
+describe('taking a question into one’s own chat', () => {
+  it('ends it, starts nothing, and is told to the chat that asked', async () => {
+    const x = await shared('codex');
+    const [id, q] = await x.asking();
+    const take = () => x.bob.api.takeQuestion(q.id, { as: x.bob.as });
+    const taken = await take();
+    expect(taken).toMatchObject({ id: q.id, state: 'dismissed', taken: true, text: q.text });
+    expect(taken).not.toHaveProperty('can');
+    expect(await take()).toEqual(taken); // a second click
+    expect(await x.waiting()).toEqual([]);
+    expect(await x.questionRuns()).toEqual([]);
+    for (const b of [x.bobBot, x.annBot]) expect(await x.answer(b)).toBeUndefined();
+    const { entries } = await x.ann.api.getChat(id);
+    expect(last(questionsIn({ entries } as ChatDetail))).toMatchObject({ taken: true });
+    await expect(x.bob.api.allowQuestion(q.id, { as: x.bob.as })).rejects.toMatchObject({
+      status: 409,
+    });
+    await x.ann.api.sendToChat(id, { as: x.ann.as, text: 'So?' });
+    expect((await x.answer(x.annBot))!.prompt).toContain('Which soup? [Taken into their own chat]');
+  });
+
+  it('is for the person asked alone', async () => {
+    const x = await shared('codex');
+    const [, q] = await x.asking();
+    const bot = { kind: 'agent' as const, id: x.bobBot.agent.id };
+    for (const [api, as] of [
+      [x.ann.api, x.ann.as],
+      [x.ann.api, x.bob.as],
+      [x.fay.api, x.fay.as],
+      [x.bobBot.api, x.bob.as],
+      [x.bobBot.api, bot],
+    ] as const)
+      await expect(api.takeQuestion(q.id, { as })).rejects.toMatchObject({ status: 403 });
+    expect(await x.waiting()).toHaveLength(1);
+  });
+
+  it('is only for one that waits', async () => {
+    const x = await shared();
+    const as = x.bob.as;
+    const over = { status: 409 };
+    const [, dismissed] = await x.asking();
+    await x.bob.api.dismissQuestion(dismissed.id, { as });
+    await expect(x.bob.api.takeQuestion(dismissed.id, { as })).rejects.toMatchObject(over);
+    const [, allowed] = await x.asking();
+    await x.bob.api.allowQuestion(allowed.id, { as });
+    await expect(x.bob.api.takeQuestion(allowed.id, { as })).rejects.toMatchObject(over);
+    expect((await x.answer(x.bobBot, { ok: { reply: 'Leek.' } }))!.closed).toBe(true);
   });
 });
 

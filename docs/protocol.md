@@ -166,6 +166,19 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - `ChatPullRequest` has `additions` and `deletions`. The server asks GitHub about open pull requests every ten minutes, also
   of chats that nobody has open.
 - New event `channel.updated` with the channel's id. A post in a channel sends it **instead of** `message.created`.
+- **ChatGPT works for its own person only.** No question of a teammate and no delegation that a run policy approves by itself
+  starts a `codex` agent. Another AI of the same person answers instead, if there is one. What waited in the queue at the
+  update waits for its person again.
+- `AgentQuestion.can`, for the person who decides, while it waits: `take` and `dismiss` when only their ChatGPT is there, else
+  `allow`, `always` and `dismiss`. Allowing what cannot be allowed is refused with 409.
+- **A person asks an AI in a channel**: `mentions: [{ chatId, agentId }]` in a new post, one AI at most. It is an `AgentQuestion`
+  with `post` and `fromChatId: null`, and stands in the post as its `event`; the answer is a reply in the thread. One's own AI
+  begins at once, a teammate's when its person allows it. "Always" for what a teammate writes is kept apart from "always" for
+  what their AIs ask. Edits, names in the text and what AIs write ask nobody. `not_sent` with `reason` keeps the post.
+- `tellAis: true` on a reply below a clash: the AIs of both chats read it when they next begin, as information. It stands in both
+  chats as an `agent_message` with `channelId`. It starts nothing.
+- `POST /questions/:id/take`: its person asks their own AI themselves. Nothing starts. The question is `dismissed` with
+  `taken: true`.
 - `YCS_CHANNELS=off` answers 404 to `/channels` and shows nobody anything. What is in channels is kept.
 - The server keeps a copy of the database, `<file>.before-<schema>`, just before an update changes its tables, and deletes it
   after a week. Without room for it the update does not begin.

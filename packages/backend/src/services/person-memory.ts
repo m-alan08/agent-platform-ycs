@@ -87,8 +87,10 @@ function alwaysOf(ctx: Ctx, personId: string): PersonMemory['always'] {
   if (p && p.developerId !== personId) return null;
   return ctx.db.all<{ id: string; name: string }>(
     `SELECT d.id, json_extract(d.doc, '$.displayName') AS name
-     FROM question_always a JOIN developers d ON d.id = a.teammate_id
-     WHERE a.workspace_id = ? AND a.owner_id = ? ORDER BY name, d.id`,
+     FROM developers d WHERE d.id IN (
+       SELECT teammate_id FROM question_always WHERE workspace_id = ?1 AND owner_id = ?2
+       UNION SELECT teammate_id FROM question_always_people WHERE workspace_id = ?1 AND owner_id = ?2)
+     ORDER BY name, d.id`,
     here(),
     personId,
   );

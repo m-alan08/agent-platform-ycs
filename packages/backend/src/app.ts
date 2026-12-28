@@ -221,6 +221,7 @@ import {
   listQuestions,
   questionWithModel,
   settleQuestions,
+  takeQuestion,
   updateOwnSettings,
 } from './services/questions';
 import { pauseWanted } from './services/pauses';
@@ -951,6 +952,9 @@ export function createApp(opts: AppOptions) {
     'POST',
     '/questions/:questionId/allow',
     ({ params, body }) => (runsAllowed(), allowQuestion(ctx, params.questionId!, body)),
+  );
+  route('POST', '/questions/:questionId/take', ({ params, body }) =>
+    takeQuestion(ctx, params.questionId!, body),
   );
   route('POST', '/questions/:questionId/dismiss', ({ params, body }) =>
     dismissQuestion(ctx, params.questionId!, body),

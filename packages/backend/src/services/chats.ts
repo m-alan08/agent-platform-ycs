@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import {
   type ActorRef,
   type Agent,
+  type AgentQuestion,
   BesideRequest,
   type BesideResponse,
   type ReportWorkResponse,
@@ -105,6 +106,8 @@ import {
   afterRun,
   endedUntold,
   inProject,
+  isOwn,
+  mayAnswerFor,
   questionEntries,
   saveQuestion,
   wasRead,
@@ -529,13 +532,24 @@ export function deliverTeamMessages(ctx: Ctx, run: Run): void {
   );
 }
 
-/** What other AIs wrote to the one of this chat, oldest first. */
+/**
+ * What other AIs wrote to the one of this chat, and what people wrote for it below a clash of it in a
+ * channel, oldest first. All of it is information, and starts nothing.
+ */
 const newsOf = (ctx: Ctx, c: Chat) =>
   docs<Message>(
     ctx.db.all(
-      `SELECT doc FROM messages WHERE task_id = ? AND sender LIKE 'agent:%' AND recipient LIKE 'agent:%'
-       ORDER BY created_at, rowid`,
+      `SELECT doc FROM (
+         SELECT doc, created_at, rowid AS n FROM messages
+          WHERE task_id = ? AND sender LIKE 'agent:%' AND recipient LIKE 'agent:%'
+         UNION ALL
+         SELECT m.doc, m.created_at, m.rowid FROM channel_post_chats h
+           JOIN channel_posts p ON p.root_id = h.post_id AND p.tell_ais = 1 AND p.deleted_at IS NULL
+           JOIN messages m ON m.id = p.id
+          WHERE h.chat_id = ?)
+       ORDER BY created_at, n`,
       c.taskId,
+      c.id,
     ),
   ).filter((m) => m.kind !== 'handoff');
 
@@ -690,6 +704,18 @@ export function entriesOf(ctx: Ctx, c: Chat, version = versionOf(ctx, c)): ChatE
       continue;
     const after = received ? afterRun(runs, m.createdAt) : undefined;
     if (after) late.add(m.id);
+    if (m.from.kind === 'human') {
+      const from = { id: m.from.id, name: nameOf(ctx, 'human', m.from.id) };
+      out.push({
+        ...{ type: 'agent_message', id: m.id, fromName: from.name, fromOwner: from },
+        ...{
+          toName: 'both AIs',
+          toOwner: { id: c.ownerId, name: nameOf(ctx, 'human', c.ownerId) },
+        },
+        ...{ text: m.body, channelId: m.conversationId, at: after ?? m.createdAt },
+      });
+      continue;
+    }
     out.push({
       type: 'agent_message',
       id: m.id,
@@ -704,7 +730,7 @@ export function entriesOf(ctx: Ctx, c: Chat, version = versionOf(ctx, c)): ChatE
   for (const e of out)
     if ((e.type === 'answer' || e.type === 'agent_message') && files.has(e.id))
       e.files = files.get(e.id)!;
-  out.push(...questionEntries(ctx, c.id, version, nameOf));
+  out.push(...questionEntries(ctx, c.id, version, nameOf, canDecide));
   // The clock can stand still: what a message caused comes after it.
   const rank = { message: 0, switch: 1, agent_message: 2, answer: 3, question: 4, reply: 5 };
   const rankOf = (e: ChatEntry) =>
@@ -861,6 +887,31 @@ export function aisOf(ctx: Ctx, developerId: string): ChatAi[] {
         ? { ...x.ai, name: `${x.ai.name} (${x.machine})` }
         : x.ai,
     );
+}
+
+/** The AIs of the person asked that can answer this question, best first. */
+export function answerersOf(ctx: Ctx, q: Question): ChatAi[] {
+  const c = chatRecord(ctx, q.toChatId!);
+  return aisOf(ctx, c.ownerId).filter(
+    (a) =>
+      a.answers &&
+      mayAnswerFor(a.provider, isOwn(q)) &&
+      a.projectIds.includes(c.projectId) &&
+      !lacks(ctx, a.id, 'questions') &&
+      !(hasFiles(ctx, c) && lacks(ctx, a.id, 'files')),
+  );
+}
+
+/** Nobody but an AI that may not answer for others is there: its person can only ask it themselves. */
+export const onlyTheirOwn = (ctx: Ctx, q: Question): boolean =>
+  !answerersOf(ctx, q).length &&
+  aisOf(ctx, q.toOwnerId!).some((a) => !mayAnswerFor(a.provider, isOwn(q)));
+
+/** Without sign-in the server does not know who reads. */
+export function canDecide(ctx: Ctx, q: Question): AgentQuestion['can'] {
+  const p = currentPrincipal();
+  if (p && (p.kind !== 'human' || p.developerId !== q.toOwnerId)) return undefined;
+  return onlyTheirOwn(ctx, q) ? ['take', 'dismiss'] : ['allow', 'always', 'dismiss'];
 }
 
 export function chatOptions(ctx: Ctx, as: string | undefined): ChatOptions {
@@ -1061,14 +1112,14 @@ const named = (files: ChatFile[] | undefined) =>
   files ? ` [Files: ${oneLine(files.map((f) => f.name).join(', '))}]` : '';
 
 function questionLine(e: Extract<ChatEntry, { type: 'question' }>): string {
-  const asks = oneLine(`${e.fromName} (${e.fromOwner.name})`);
+  const asks = oneLine(e.post ? e.fromOwner.name : `${e.fromName} (${e.fromOwner.name})`);
   if (e.state === 'not_sent')
     return `This question of ${asks} was not sent. ${oneLine(e.reason ?? '')} It was: ${quoted(e.text)}`;
   const became = {
     waiting: ' [No answer yet]',
     allowed: ' [No answer yet]',
     answered: '',
-    dismissed: ' [Not answered: declined]',
+    dismissed: e.taken ? ' [Taken into their own chat]' : ' [Not answered: declined]',
     expired: ' [Not answered]',
   }[e.state];
   const whom =
@@ -1089,6 +1140,8 @@ function partOf(e: ChatEntry): string | null {
     case 'answer':
       return `${(e.said ?? []).map((s) => `Person: ${s}\n\n`).join('')}[AI] ${oneLine(e.agentName)}${e.unfinished ? ' (cut off)' : ''}: ${quoted(e.text)}${named(e.files)}`;
     case 'agent_message':
+      if (e.channelId)
+        return `[AI message] Not an AI but ${oneLine(e.fromOwner.name)} wrote in the team's channel, for the AIs whose work meets there: ${quoted(e.text)}`;
       return `[AI message] ${oneLine(`${e.fromName} (${e.fromOwner.name}) to ${e.toName}`)}: ${quoted(e.text)}${named(e.files)}`;
     case 'question':
       return `[AI message] ${questionLine(e)}`;

@@ -78,6 +78,7 @@ import {
   worksOn,
 } from './ownership';
 import { READY_MS, workerSeen } from './presence';
+import { mayAnswer, mayAnswerFor } from './question-store';
 import { cleanSteps, dropLive, keepLive, liveOf } from './live';
 import { getTaskRecord, transition } from './tasks';
 import {
@@ -553,6 +554,7 @@ export function createRun(
       (mode === 'task' &&
         !source.waits &&
         !!standing?.autoApprove.some((a) => sameActor(a, req.as)) &&
+        mayAnswerFor(agent.provider, sameSide(ctx, req.as, req.agent)) &&
         // Set after the cancellation, it is the owner's newer decision.
         (!held || standing.at > held.at));
     const run: Run = {
@@ -985,6 +987,7 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
       if (r.chatId && otherAtWork(ctx, r)) continue;
       // An older worker would answer a teammate's question with all the rights of its person.
       if (r.question && !req.can?.includes('questions')) continue;
+      if (!r.cancelRequested && !mayAnswer(ctx, r)) continue;
       // (1.15.0) An older worker would answer as if there were no files.
       if (
         r.chatId &&

@@ -170,8 +170,10 @@ const answered = (x: Person, id: string, n: number) =>
 
 const mine: Array<{ id: string; name: string }> = [];
 for (const ai of ais) mine.push(await bot(ann, ai));
-// Another one than the first, where there is one.
-const his = await bot(bob, ais[1] ?? ais[0]!);
+// Another one than the first, where there is one. Not ChatGPT: it answers for no teammate.
+const others = ais.filter((a) => a !== 'codex');
+const answers = others.find((a) => a !== ais[0]) ?? others[0];
+const his = await bot(bob, answers ?? 'codex');
 const place = { project: 'shop', repository: 'shop-web' };
 
 for (const ai of mine)
@@ -200,6 +202,7 @@ for (const ai of mine)
   });
 
 await part(`every AI asks ${his.name}, who is asked once`, async () => {
+  if (!answers) return console.log('     left out: ChatGPT answers for no teammate');
   const b = await bob.api.startChat({
     ...{ as: bob.as, ...place, agentId: his.id },
     text: 'In config.json change the port to 9417. Nothing else. The shop opens at 7 in the morning.',

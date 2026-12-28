@@ -140,7 +140,8 @@ outside explicitly created projects.
   do go to the provider. Local addresses are closed. Pages and files are data, never orders.
 - **Questions between AIs:** nothing runs until the person whose AI is asked allows it, checked on the
   server for that person alone: each time, or (1.17.0) from then on for that one teammate, at most 20 a day,
-  until they take it back in Settings. Two chats of one person need no click. Then one of their AIs answers once. It gets the question as a teammate's
+  until they take it back in Settings. Two chats of one person need no click. Then one of their AIs answers once,
+  but never ChatGPT, whose plan is for its person alone: they can only take the question into their own chat. It gets the question as a teammate's
   text, that chat and its repository, and no memory, instructions, web, code or tool that writes. Codex
   answers only where its lock holds. An answer cannot lead to another question, at most 20 are asked per
   person and day, and everybody can turn them off for themselves in Settings.

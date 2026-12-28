@@ -769,7 +769,9 @@ export const MIGRATIONS: string[] = [
   // thread. The row outlives its text, so that a thread keeps its head. Old posts count as read.
   `
   ALTER TABLE conversations ADD COLUMN archived_at TEXT;
+  -- The post in which a person asked it. No chat asked it then.
   ALTER TABLE agent_questions ADD COLUMN post_id TEXT;
+  CREATE INDEX agent_questions_post ON agent_questions (post_id) WHERE post_id IS NOT NULL;
   CREATE TABLE channel_posts (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     id TEXT NOT NULL UNIQUE,

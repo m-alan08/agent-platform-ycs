@@ -19,7 +19,7 @@ import {
   redactSecrets,
 } from '@ycs/protocol';
 import { type Ctx, doc, iso } from '@ycs/storage';
-import { type PostRow, erasePost, sendMessage } from '@ycs/messaging';
+import { type PostRow, erasePost, postRow, sendMessage } from '@ycs/messaging';
 import type { Names } from './channels';
 import { type Meeting, meetingsOf } from './overlaps';
 import { type Question, isOwn } from './question-store';
@@ -190,6 +190,13 @@ export function clashSettled(
 
 /** Between teammates only. What one person's own chats ask each other stays in them. */
 export function tellQuestion(ctx: Ctx, q: Question): void {
+  if (q.postId) {
+    const post = postRow(ctx, q.postId);
+    if (!post) return;
+    ctx.emit('channel.updated', q.projectId, post.conversation_id);
+    if (q.state === 'answered' && q.answer) tellAnswer(ctx, q, post);
+    return;
+  }
   if (q.state === 'not_sent' || isOwn(q)) return;
   const key = `question:${q.id}`;
   const there = byKey(ctx, key);
@@ -197,12 +204,11 @@ export function tellQuestion(ctx: Ctx, q: Question): void {
     tell(ctx, q.projectId, key, { type: 'question', questionId: q.id }, [q.fromChatId, q.toChatId]);
   // Its state is read from the question itself.
   else ctx.emit('channel.updated', q.projectId, there.conversation_id);
-  if (q.state === 'answered' && q.answer) tellAnswer(ctx, q, key);
+  if (q.state === 'answered' && q.answer) tellAnswer(ctx, q, byKey(ctx, key));
 }
 
 /** In its thread, by the AI that answered. */
-function tellAnswer(ctx: Ctx, q: Question, key: string): void {
-  const head = byKey(ctx, key);
+function tellAnswer(ctx: Ctx, q: Question, head: PostRow | undefined): void {
   const answered = `answer:${q.id}`;
   if (!head || head.deleted_at || byKey(ctx, answered)) return;
   quietly(ctx, () => {
@@ -361,7 +367,10 @@ export function waitingFor(
     me,
     projectId,
   )!.n;
-  const at = questions.map((q) => byKey(ctx, `question:${q.id}`)?.conversation_id);
+  const at = questions.map(
+    (q) => (q.postId ? postRow(ctx, q.postId) : byKey(ctx, `question:${q.id}`))?.conversation_id,
+  );
+  const _old = questions.map((q) => byKey(ctx, `question:${q.id}`)?.conversation_id);
   return (channelId, auto) => at.filter((c) => c === channelId).length + (auto ? pauses : 0);
 }
 
@@ -476,6 +485,38 @@ export function eventView(
       };
     }
   }
+}
+
+/** What a person asked an AI in their own post, as it stands. Without `q` that chat was deleted. */
+export function askedView(
+  ctx: Ctx,
+  q: AgentQuestion | undefined,
+  mention: { chatId: string; agentId: string },
+  author: PostAuthor,
+  me: string,
+  names: Names,
+): PostEvent {
+  const chat = q?.toChatId ? chatNamed(ctx, q.toChatId) : undefined;
+  return {
+    ...{ type: 'question', state: q?.state ?? 'gone' },
+    about: [
+      { author },
+      {
+        author: names.ai(mention.agentId),
+        ...(chat
+          ? {
+              chat: {
+                id: chat.id,
+                title: chat.title,
+                ...(chat.computer ? { computer: chat.computer } : {}),
+              },
+            }
+          : {}),
+      },
+    ],
+    ...(q ? { question: q } : {}),
+    ...(q?.state === 'waiting' && q.toOwner?.id === me ? { waits: {} } : {}),
+  };
 }
 
 const askedBy = (ctx: Ctx, id: string) =>

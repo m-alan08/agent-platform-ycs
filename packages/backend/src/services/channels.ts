@@ -50,8 +50,9 @@ import {
   setMentions,
   upsertConversation,
 } from '@ycs/messaging';
-import { aiName, aisOf, nameOf } from './chats';
-import { eventView, waitingFor } from './channel-events';
+import { aiName, aisOf, canDecide, nameOf } from './chats';
+import { askFromPost, endQuestionOf } from './questions';
+import { askedView, eventView, waitingFor } from './channel-events';
 import { inProject, questionView, questionsWhere, stateNow } from './question-store';
 
 interface Place {
@@ -422,20 +423,29 @@ export function updateMine(ctx: Ctx, id: string, input: unknown): Channel {
 const POST = `SELECT p.*, m.doc FROM channel_posts p LEFT JOIN messages m ON m.id = p.id`;
 type Row = PostRow & { doc: string | null };
 
+const questionAs = (ctx: Ctx, where: string, id: string) =>
+  questionsWhere(ctx, where, id).map((q) => questionView(ctx, q, nameOf, canDecide))[0];
+
 function postView(ctx: Ctx, r: Row, c: Place, me: string, names: Names): ChannelPost {
   const m = r.deleted_at || !r.doc ? undefined : (JSON.parse(r.doc) as Message);
   const shown =
     m && r.event
-      ? eventView(
-          ctx,
-          r,
-          me,
-          names,
-          (id) => questionsWhere(ctx, 'id = ?', id).map((q) => questionView(ctx, q, nameOf))[0],
-          c.project_id,
-        )
+      ? eventView(ctx, r, me, names, (id) => questionAs(ctx, 'id = ?', id), c.project_id)
       : undefined;
   const mentions = r.mentions ? (JSON.parse(r.mentions) as PostMention[]) : [];
+  const called = mentions.find((x) => 'chatId' in x);
+  const event =
+    shown?.event ??
+    (called && m
+      ? askedView(
+          ctx,
+          questionAs(ctx, 'post_id = ?', r.id),
+          called,
+          names.author(r.sender),
+          me,
+          names,
+        )
+      : undefined);
   const replies =
     r.root_id === null
       ? ctx.db.get<{ n: number; at: string | null }>(
@@ -447,7 +457,7 @@ function postView(ctx: Ctx, r: Row, c: Place, me: string, names: Names): Channel
     ...{ id: r.id, seq: r.seq, channelId: c.id, projectId: c.project_id, rootId: r.root_id },
     author: shown?.author ?? names.author(r.sender),
     body: shown?.body ?? [m?.subject, m?.body].filter(Boolean).join('\n\n'),
-    ...(shown ? { event: shown.event } : {}),
+    ...(event ? { event } : {}),
     at: r.created_at,
     ...(r.edited_at && m ? { editedAt: r.edited_at } : {}),
     ...(m ? {} : { deleted: true }),
@@ -560,6 +570,8 @@ export function getThread(
 /** Only who can read it can be called. An AI is called in one of its person's chats here. */
 function checkMentions(ctx: Ctx, c: Place, mentions: PostMention[]): PostMention[] {
   const seen = new Set<string>();
+  if (new Set(mentions.flatMap((x) => ('chatId' in x ? [x.chatId] : []))).size > 1)
+    throw invalid('Ask one AI at a time.');
   return mentions.filter((x) => {
     const key = JSON.stringify(x);
     if (seen.has(key)) return false;
@@ -584,6 +596,42 @@ function checkMentions(ctx: Ctx, c: Place, mentions: PostMention[]): PostMention
       throw invalid('That chat is not there any more.');
     return true;
   });
+}
+
+const MAX_BEFORE = 3_000;
+
+/** What the thread is about, for an AI that is asked in it. Newest last, and only as much as fits. */
+function threadBefore(ctx: Ctx, c: Place, r: PostRow): string {
+  if (!r.root_id) return '';
+  const names = namesOf(ctx);
+  const rows = ctx.db.all<Row>(
+    `${POST} WHERE (p.id = ?1 OR p.root_id = ?1) AND p.seq < ?2 AND p.deleted_at IS NULL
+      ORDER BY p.root_id IS NOT NULL, p.seq DESC LIMIT 20`,
+    r.root_id,
+    r.seq,
+  );
+  let room = MAX_BEFORE;
+  const lines: string[] = [];
+  for (const x of rows) {
+    const p = postView(ctx, x, c, '', names);
+    const line = `- ${p.author.name}: ${p.body.replace(/\s+/g, ' ').slice(0, 1_000)}`;
+    if ((room -= line.length) < 0) break;
+    lines.push(line);
+  }
+  const [head, ...rest] = lines;
+  return head
+    ? `Earlier in this thread of the team's channel:\n${[head, ...rest.reverse()].join('\n')}\n\nThe question:\n`
+    : '';
+}
+
+/** Below a clash that is not over, and nowhere else. */
+function tellAis(ctx: Ctx, r: PostRow): void {
+  const head = r.root_id ? postRow(ctx, r.root_id) : undefined;
+  const event = head?.event
+    ? (JSON.parse(head.event) as { type: string; state: string })
+    : undefined;
+  if (event?.type === 'clash' && event.state !== 'over')
+    ctx.db.run('UPDATE channel_posts SET tell_ais = 1 WHERE id = ?', r.id);
 }
 
 export function post(
@@ -619,7 +667,21 @@ export function post(
       ...(req.clientMessageId ? { clientMessageId: req.clientMessageId } : {}),
     });
     if (message.conversationId !== id) throw conflict('This was sent to another channel already.');
-    if (!duplicate) setMentions(ctx, message, mentions);
+    if (!duplicate) {
+      setMentions(ctx, message, mentions);
+      if (req.tellAis) tellAis(ctx, postRow(ctx, message.id)!);
+      const called = mentions.find((x) => 'chatId' in x);
+      if (called)
+        askFromPost(
+          ctx,
+          {
+            ...{ id: message.id, projectId: c.project_id, text: message.body },
+            before: threadBefore(ctx, c, postRow(ctx, message.id)!),
+          },
+          me,
+          called.chatId,
+        );
+    }
     return { post: postView(ctx, rowIn(ctx, c, message.id), c, me, namesOf(ctx)), duplicate };
   });
 }
@@ -634,7 +696,10 @@ export function editPost(ctx: Ctx, id: string, postId: string, input: unknown): 
     if (r.sender !== `human:${me}`) throw forbidden('Only who wrote it can change it.');
     if (c.archived_at) throw conflict('This channel is archived.');
     assertNoSecrets({ body: req.body });
-    const mentions = checkMentions(ctx, c, req.mentions);
+    // An AI is asked once, when it is posted. A change neither asks nor takes it back.
+    const asked = (JSON.parse(r.mentions ?? '[]') as PostMention[]).filter((x) => 'chatId' in x);
+    const people = req.mentions.filter((x) => 'personId' in x);
+    const mentions = [...checkMentions(ctx, c, people), ...asked];
     // They saw its subject as its first line, and may have changed it.
     const { subject: _subject, ...was } = getMessage(ctx, postId);
     const m = { ...was, body: req.body };
@@ -659,6 +724,7 @@ export function deletePost(
     if (r.sender !== `human:${me}` && !(isOwner() && !r.event_key))
       throw forbidden('Only who wrote it, or an owner, can delete it.');
     if (!r.deleted_at) {
+      endQuestionOf(ctx, postId);
       erasePost(ctx, postId);
       ctx.emit('channel.updated', c.project_id, id);
     }

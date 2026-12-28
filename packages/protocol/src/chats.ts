@@ -220,6 +220,8 @@ export const ChatEntry = z.discriminatedUnion('type', [
     /** (1.13.0) The person whose agent it is for. */
     toOwner: z.object({ id: DeveloperId, name: z.string() }),
     text: z.string(),
+    /** (1.23.0) The person in `fromOwner` wrote it themselves, in this channel, for the AIs of a clash. */
+    channelId: idOf('conversation').optional(),
     /** (1.15.0) What it passed on. */
     files: z.array(ChatFile).optional(),
     at: Timestamp,

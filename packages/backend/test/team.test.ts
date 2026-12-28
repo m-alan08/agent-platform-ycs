@@ -75,7 +75,7 @@ async function world() {
     }>('POST', '/agents/register', {
       agent: {
         agentKey: key,
-        provider: 'codex',
+        provider: 'claude-code',
         displayName: key,
         origin: 'test_client',
         capabilities: ['managed_runs'],
