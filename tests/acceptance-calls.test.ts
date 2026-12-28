@@ -187,6 +187,27 @@ describe('the cap on starts of the providers', () => {
     expect({ used: b.used, refused: b.refused }).toEqual({ used: 5, refused: 20 });
   });
 
+  // As the mkdir of uutils (Ubuntu 26.04) can, when two make one folder at the same moment.
+  it('holds when mkdir says it made a folder that another one made', async () => {
+    const b = budgetOf(2);
+    const guard = b.guard('claude', standIn('claude', 'exit 0'));
+    const lying = join(bins, 'mkdir');
+    writeFileSync(lying, '#!/bin/sh\n/bin/mkdir "$@" 2>/dev/null\nexit 0\n', { mode: 0o700 });
+    const copy = join(dir, 'guard');
+    writeFileSync(copy, readFileSync(guard, 'utf8').replaceAll('/bin/mkdir', `"${lying}"`), {
+      mode: 0o700,
+    });
+    const codes = [];
+    for (let i = 0; i < 4; i++)
+      codes.push(
+        await new Promise((r) =>
+          spawn(copy, [], { stdio: 'ignore', detached: true }).on('close', r),
+        ),
+      );
+    expect(codes).toEqual([0, 0, 77, 77]);
+    expect(started('claude')).toHaveLength(2);
+  });
+
   it('starts nothing for a worker that only looks for work', async () => {
     const [claude, codex] = [standIn('claude', 'exit 0'), codexThat('exit 0')];
     const b = budgetOf(5);

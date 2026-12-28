@@ -29,10 +29,12 @@ import {
 export const shellWord = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
 /**
- * Starts of the providers' programs in one stage, all of them together. Each one takes a numbered
- * folder that nobody else can take, so there are never more than `max`, whoever asks, how often and
- * from which process. The folder is the only record: nothing gives a start back, and once one is
- * missing from it nobody can say how many there were, so nothing starts any more.
+ * Starts of the providers' programs in one stage, all of them together. Each one claims a number
+ * that nobody else can claim, so there are never more than `max`, whoever asks, how often and from
+ * which process. The claim is a file that is only made if it is not there (O_EXCL); that `mkdir`
+ * made a folder says nothing, as some report success for one that another process made. The numbered
+ * folders are the record: nothing gives a start back, and once one is missing nobody can say how
+ * many there were, so nothing starts any more.
  */
 export class CallBudget {
   /** Starts per run: one that is replayed from its checkpoint must not start its provider again. */
@@ -127,7 +129,9 @@ export class CallBudget {
   private take(name: string): boolean {
     for (let n = 1; n <= this.max; n++)
       try {
-        mkdirSync(join(this.dir, String(n)));
+        // The folder first: who goes on to a later number must find this one.
+        mkdirSync(join(this.dir, String(n)), { recursive: true });
+        writeFileSync(join(this.dir, `${n}.claim`), '', { flag: 'wx' });
         writeFileSync(join(this.dir, String(n), 'start'), `0 ${name}\n`);
         return true;
       } catch (e) {
@@ -207,7 +211,10 @@ while [ "$n" -le ${this.max} ]; do
     : > "$dir/stopped"
     break
   fi
-  if /bin/mkdir "$dir/$n" 2>/dev/null; then
+  # The folder first: who goes on to a later number must find this one.
+  /bin/mkdir "$dir/$n" 2>/dev/null
+  # noclobber: of all who try, the shell lets one make the file.
+  if (set -C; : > "$dir/$n.claim") 2>/dev/null; then
     echo "$$ ${name}" > "$dir/$n/start" || exit 77
     (
       trap '' TERM
