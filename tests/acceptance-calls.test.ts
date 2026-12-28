@@ -187,6 +187,21 @@ describe('the cap on starts of the providers', () => {
     expect({ used: b.used, refused: b.refused }).toEqual({ used: 5, refused: 20 });
   });
 
+  it('holds where mkdir gives one folder to several at once, as in Ubuntu 26.04', async () => {
+    const program = standIn('claude', 'exit 0');
+    const b = budgetOf(3);
+    const guard = b.guard('claude', program);
+    writeFileSync(guard, readFileSync(guard, 'utf8').replace('/bin/mkdir ', '/bin/mkdir -p '));
+    const start = () =>
+      new Promise<number | null>((r) =>
+        spawn(guard, [], { stdio: 'ignore', detached: true }).on('close', r),
+      );
+    const codes = await Promise.all(Array.from({ length: 12 }, start));
+    expect(codes.filter((c) => c === 0)).toHaveLength(3);
+    expect(started('claude')).toHaveLength(3);
+    expect({ used: b.used, refused: b.refused }).toEqual({ used: 3, refused: 9 });
+  });
+
   it('starts nothing for a worker that only looks for work', async () => {
     const [claude, codex] = [standIn('claude', 'exit 0'), codexThat('exit 0')];
     const b = budgetOf(5);

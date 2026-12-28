@@ -83,6 +83,8 @@ execFileSync(
   ],
   { cwd: root, stdio: ['ignore', 'ignore', 'inherit'] },
 );
+// pnpm's own note: it names the home folder of whoever built the app.
+rmSync(join(toolkit, 'node_modules', '.modules.yaml'), { force: true });
 
 // Node of its own: the workers run on it, and so does what an AI writes for a chat.
 const bin = join(run, 'node', 'bin', 'node');
