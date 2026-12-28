@@ -88,26 +88,42 @@ const SAID: Array<[said: string, written?: string, names?: string[]]> = [
   ['Is there a webhook for failed payments?', undefined, ['webhook']],
   ['Center the button with C S S.', 'Center the button with CSS.', ['CSS']],
 ];
-/** From here on not looked at either: written after the rules of 0.3.1 and before those that followed. */
-const NEW =
-  SAID.push(
-    ['Store the session in PostgreSQL and not in a file.', undefined, ['PostgreSQL']],
-    ['Why is the webhook called twice?', undefined, ['webhook']],
-    ['Build a Docker image for the server.', undefined, ['Docker']],
-    ['The J SON file is not valid.', 'The JSON file is not valid.', ['JSON']],
-    ['Log in with OAuth and keep the token.', undefined, ['OAuth']],
-    ['Move this script from JavaScript to Python.', undefined, ['JavaScript']],
-    ['Write a test with Playwright for the login page.', undefined, ['Playwright']],
-    ['Ask Claude and Gemini to compare both plans.', undefined, ['Claude', 'Gemini']],
-    ['Run N P M install in the web folder.', 'Run npm install in the web folder.', ['npm']],
-    ['Put the A P I key into the settings.', 'Put the API key into the settings.', ['API']],
-    ['Open localhost and look at the menu.', undefined, ['localhost']],
-    ['Use Tailwind for the colors of the buttons.', undefined, ['Tailwind']],
-    ['Book a table for four people on Saturday evening.'],
-    ['My doctor said that I should walk more, so make me a plan.'],
-    ['Which of these two offers is better over three years?'],
-    ['Write a short speech for the birthday of my mother.'],
-  ) - 16;
+SAID.push(
+  ['Store the session in PostgreSQL and not in a file.', undefined, ['PostgreSQL']],
+  ['Why is the webhook called twice?', undefined, ['webhook']],
+  ['Build a Docker image for the server.', undefined, ['Docker']],
+  ['The J SON file is not valid.', 'The JSON file is not valid.', ['JSON']],
+  ['Log in with OAuth and keep the token.', undefined, ['OAuth']],
+  ['Move this script from JavaScript to Python.', undefined, ['JavaScript']],
+  ['Write a test with Playwright for the login page.', undefined, ['Playwright']],
+  ['Ask Claude and Gemini to compare both plans.', undefined, ['Claude', 'Gemini']],
+  ['Run N P M install in the web folder.', 'Run npm install in the web folder.', ['npm']],
+  ['Put the A P I key into the settings.', 'Put the API key into the settings.', ['API']],
+  ['Open localhost and look at the menu.', undefined, ['localhost']],
+  ['Use Tailwind for the colors of the buttons.', undefined, ['Tailwind']],
+  ['Book a table for four people on Saturday evening.'],
+  ['My doctor said that I should walk more, so make me a plan.'],
+  ['Which of these two offers is better over three years?'],
+  ['Write a short speech for the birthday of my mother.'],
+);
+/** Written after the last rule in words.ts. Once a rule is made from one of them, they prove nothing: write others. */
+const NEW = SAID.length;
+SAID.push(
+  ['Add OAuth to the settings page.', undefined, ['OAuth']],
+  ['Send the order to our webhook.', undefined, ['webhook']],
+  ['Move the data from SQLite to PostgreSQL.', undefined, ['SQLite', 'PostgreSQL']],
+  ['Does the Docker image start on my Mac?', undefined, ['Docker']],
+  ['Save the answer as JSON.', undefined, ['JSON']],
+  ['Start it on localhost first.', undefined, ['localhost']],
+  ['The README is too long.', undefined, ['README']],
+  ['Update N P M and try again.', 'Update npm and try again.', ['npm']],
+  ['Make the site faster on Vercel.', undefined, ['Vercel']],
+  ['Ask Codex to review the middleware.', undefined, ['Codex', 'middleware']],
+  ['Rewrite the component in TypeScript.', undefined, ['TypeScript']],
+  ['Open the pull request on GitHub.', undefined, ['pull request', 'GitHub']],
+  ['Jason sent me a list of local shops, please sort it.'],
+  ['How much water should I drink on a hot day?'],
+);
 /** What the app would give it: the usual terms, and names of the chat's repository. */
 const NAMES = [
   'getUser',
