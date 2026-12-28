@@ -334,28 +334,29 @@ await part('a channel', async () => {
     const r = await reply(ann, p.id);
     ok(/9002/.test(r.body), `it answers in the thread ${t()}: ${short(r.body)}`);
   }
-  const chatgpt = mine.find((a) => a.name === 'ann-codex');
-  if (chatgpt) {
-    const chat = await start(ann, chatgpt.id, 'The shop opens at 7. Reply with one word: noted');
-    await answered(ann, chat, 1);
+  // Fay has nothing but ChatGPT. Where a person has another AI, that one answers a teammate instead.
+  if (ais.includes('codex')) {
+    const chatgpt = await bot(fay, 'codex');
+    const chat = await start(fay, chatgpt.id, 'The shop opens at 7. Reply with one word: noted');
+    await answered(fay, chat, 1);
     const runs = async () => (await fay.api.listRuns({ project: 'shop' })).length;
     const before = await runs();
     const p = await post(bob, 'When does the shop open?', chat, chatgpt.id);
-    const { question } = (await seen(ann, p.id)).head.event!;
-    ok(question!.can?.join() === 'take,dismiss', 'Ann’s ChatGPT cannot be allowed for Bob');
+    const { question } = (await seen(fay, p.id)).head.event!;
+    ok(question!.can?.join() === 'take,dismiss', 'Fay’s ChatGPT cannot be allowed for Bob');
     ok(
-      await ann.api.allowQuestion(question!.id, { as: ann.as }).then(
+      await fay.api.allowQuestion(question!.id, { as: fay.as }).then(
         () => false,
         () => true,
       ),
       'also not by asking the server directly',
     );
-    await ann.api.takeQuestion(question!.id, { as: ann.as });
+    await fay.api.takeQuestion(question!.id, { as: fay.as });
     ok((await runs()) === before, 'and it did not start');
     const t = timer();
-    const own = await post(ann, 'When does the shop open? Only the hour.', chat, chatgpt.id);
-    const r = await reply(ann, own.id);
-    ok(/7/.test(r.body), `for Ann herself it answers ${t()}: ${short(r.body)}`);
+    const own = await post(fay, 'When does the shop open? Only the hour.', chat, chatgpt.id);
+    const r = await reply(fay, own.id);
+    ok(/7/.test(r.body), `for Fay herself it answers ${t()}: ${short(r.body)}`);
   }
 });
 
