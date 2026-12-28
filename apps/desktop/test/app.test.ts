@@ -258,6 +258,32 @@ describe('the AIs of this computer', () => {
     await until(() => log.includes('Claude: up'));
   });
 
+  it('answers when its person said yes and then stopped the rest', async () => {
+    const first = setUp(STAYS);
+    await first.a.connect('claude', false);
+    await first.a.close();
+    rmSync(join(dir, 'agreed.json'));
+
+    let looks = 0;
+    const { a, log } = setUp(STAYS, {
+      connector: {
+        way: (ai) => ({
+          ...wayOf(ai),
+          find: () => '/bin/true',
+          signedIn: () => {
+            // While it looks whether the maker's sign-in is there, after the yes.
+            if (++looks === 1) void a.cancel('claude');
+            return Promise.resolve('yes' as const);
+          },
+        }),
+      },
+    });
+    expect((await a.list()).claude).toEqual({ state: 'off' });
+    expect(await a.connect('claude', false)).toEqual({ state: 'off' });
+    expect((await a.list()).claude).toEqual({ state: 'connected' });
+    await until(() => log.includes('Claude: up'));
+  });
+
   it('asks about their own setup once, keeps the answer, and asks anew after a disconnect', async () => {
     const asks = (q: object) => `console.log('@asks ' + ${JSON.stringify(JSON.stringify(q))});`;
     const trust = { right: 'trust:p/shop:1', repository: 'acme/shop\nyes', files: ['.mcp.json'] };

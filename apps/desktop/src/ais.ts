@@ -439,8 +439,9 @@ export class Ais {
 
   async connect(ai: AppAi, again: boolean): Promise<ConnectState> {
     const s = await this.connector.connect(ai, { again });
-    // It may have its key already, and only have waited for the person's yes.
-    if (s.state === 'connected' && hasConsent(ai))
+    // It may have its key already, and only have waited for the person's yes. That yes stays, also when
+    // they stopped what came after it.
+    if ([s, await this.connector.look(ai)].some((x) => x.state === 'connected') && hasConsent(ai))
       for (const f of this.files.all(this.o.apiUrl)) if (f.ai === ai) this.run(f);
     return s;
   }
