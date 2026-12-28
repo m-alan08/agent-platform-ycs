@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { type Page, type Route, chromium } from 'playwright-core';
+import { type Locator, type Page, type Route, chromium } from 'playwright-core';
 import { createApp } from '../../packages/backend/src/app';
 import {
   type AgentQuestion,
@@ -1692,6 +1692,14 @@ try {
         (window as unknown as { hear: (d: object) => void }).hear({ is: 'text', done: '', now }),
       words,
     );
+  /** What a box says, once the page has drawn it. */
+  const says = async (b: Locator, text: string) => {
+    for (const end = Date.now() + 5000; (await b.inputValue()) !== text;) {
+      if (Date.now() > end) return false;
+      await new Promise((go) => setTimeout(go, 20));
+    }
+    return true;
+  };
   const callsOf = (p: Page) =>
     p.evaluate(() => (window as unknown as { calls: string[] }).calls.join());
   await attempt('dictation: in a channel, a thread and a changed post, one at a time', async () => {
@@ -1703,12 +1711,12 @@ try {
     await p.getByRole('button', { name: 'Dictate' }).click();
     await p.getByRole('button', { name: 'Stop dictating' }).waitFor();
     await hears(p, 'Is the');
-    if ((await box(p).inputValue()) !== 'Hi! Is the') return false;
+    if (!(await says(box(p), 'Hi! Is the'))) return false;
     await shot(p, 'dictation-1280-light');
     // Enter waits for the last words.
     await box(p).press('Enter');
     await feed(p).getByText('Hi! Is the sales tax right now').waitFor();
-    if ((await box(p).inputValue()) !== '') return false;
+    if (!(await says(box(p), ''))) return false;
 
     // In a thread the key is for the box that has the cursor.
     await p.goto(`${base}/channels/${c.id}?thread=${root.id}`, { waitUntil: 'domcontentloaded' });
@@ -1718,18 +1726,18 @@ try {
     await reply.press('Control+m');
     await p.getByRole('button', { name: 'Stop dictating' }).waitFor();
     await hears(p, 'The photos');
-    if ((await reply.inputValue()) !== 'The photos') return false;
+    if (!(await says(reply, 'The photos'))) return false;
     if ((await box(p).inputValue()) !== '' || (await callsOf(p)) !== 'dictate') return false;
     // The other box begins: what was said here stays here.
     await p.getByRole('button', { name: 'Dictate', exact: true }).first().click();
     await p.getByRole('button', { name: 'Stop dictating' }).waitFor();
     await hears(p, 'Lunch?');
-    if ((await box(p).inputValue()) !== 'Lunch?') return false;
+    if (!(await says(box(p), 'Lunch?'))) return false;
     if ((await reply.inputValue()) !== 'The photos') return false;
     if ((await p.getByRole('button', { name: 'Stop dictating' }).count()) !== 1) return false;
     // Escape: as it was before.
     await box(p).press('Escape');
-    if ((await box(p).inputValue()) !== '') return false;
+    if (!(await says(box(p), ''))) return false;
 
     const mine = feed(p).getByRole('article').filter({ hasText: 'Hi! Is the sales tax' });
     await mine.hover();
@@ -1756,7 +1764,7 @@ try {
     await p.getByRole('button', { name: 'Stop dictating' }).waitFor();
     await hears(p, 'The photos of the shop');
     await shot(p, 'dictation-360-light');
-    const ok = (await reply.inputValue()) === 'The photos of the shop' && (await wide(p)) <= 0;
+    const ok = (await says(reply, 'The photos of the shop')) && (await wide(p)) <= 0;
     await p.context().close();
     return ok;
   });
@@ -1769,11 +1777,11 @@ try {
     await edit.press('Control+m');
     await p.getByRole('button', { name: 'Stop dictating' }).waitFor();
     await hears(p, 'Is it');
-    const said = await edit.inputValue();
+    const said = await says(edit, 'Thanks. Is it');
     await edit.press('Escape');
-    const back = await edit.inputValue();
+    const back = await says(edit, 'Thanks.');
     await p.context().close();
-    return said === 'Thanks. Is it' && back === 'Thanks.';
+    return said && back;
   });
 
   // --- an older server
