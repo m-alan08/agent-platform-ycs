@@ -286,6 +286,7 @@ try {
       ).join(';') === 'https://example.com/tea,_blank',
       `${at} its web link opens a new tab, and its script link is none`,
     );
+    await page.waitForTimeout(600); // it has grown out of its card
     const room = await panel.boundingBox();
     check(
       width > 1000 ? room!.width < width / 2 : room!.width === width,
@@ -293,19 +294,17 @@ try {
     );
     await shot(page, `pdf-${width}`);
     // It goes back into its card.
-    const card = (await cardOf(page, 'one.pdf').boundingBox())!;
-    await page.evaluate(() => {
-      const all: number[][] = [];
-      (window as { went?: unknown }).went = all;
-      const el = document.querySelector('[role=dialog]')!;
-      const look = () => {
+    // As text: the names of functions inside would be the test's own.
+    await page.evaluate(`{
+      const all = (window.went = []);
+      const el = document.querySelector('[role=dialog]');
+      requestAnimationFrame(function look() {
         if (!el.isConnected) return;
         const r = el.getBoundingClientRect();
         all.push([r.left, r.width]);
         requestAnimationFrame(look);
-      };
-      look();
-    });
+      });
+    }`);
     await page.keyboard.press('Escape');
     check(
       await page
@@ -314,12 +313,13 @@ try {
       `${at} Escape closes it, and the keyboard is where it was`,
     );
     await page.waitForTimeout(700);
+    const place = (await cardOf(page, 'one.pdf').boundingBox())!;
     const went = await page.evaluate(() => (window as { went?: unknown }).went as number[][]);
-    const last = went.at(-1)!;
+    const end = went.at(-1)!;
     check(
       went.length > 8 &&
-        Math.abs(last[0]! - card.x) < 40 &&
-        last[1]! < card.width + 60 &&
+        Math.abs(end[0]! - place.x) < 40 &&
+        end[1]! < place.width + 60 &&
         !(await panel.count()),
       `${at} it goes back into its card (${went.map((x) => Math.round(x[1]!)).join(' ')})`,
     );

@@ -1673,6 +1673,7 @@ try {
   const before404 = old.getByRole('navigation', { name: 'Primary' });
   await before404.getByRole('region', { name: 'Team' }).getByText('Sales tax').waitFor();
   await before404.locator('summary').click();
+  await before404.getByRole('link', { name: 'Messages' }).waitFor();
   check(
     (await before404.getByRole('link', { name: 'Messages' }).count()) === 1 &&
       (await old.getByRole('region', { name: 'Channels' }).count()) === 0,
