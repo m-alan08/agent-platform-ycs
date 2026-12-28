@@ -254,6 +254,11 @@ export const ActivityEvent = z.object({
   correlationId: CorrelationId.optional(),
   /** (Unreleased) As in `EvidenceRef`, for a commit. */
   firstRecorded: FirstRecorded.optional(),
+  /** (Unreleased) As in `EvidenceRef`. An edit of files counts all the same: it adds no work. */
+  duringRunId: z
+    .string()
+    .regex(/^run_[0-9A-HJKMNP-TV-Z]{26}$/)
+    .optional(),
 });
 export type ActivityEvent = z.infer<typeof ActivityEvent>;
 
@@ -522,10 +527,18 @@ export const EvidenceRef = z.object({
   test: TestOutcome.optional(),
   provenance: Provenance,
   /**
-   * (Unreleased) Both set by the backend, never by the caller. The managed run whose worker recorded
+   * (Unreleased) All set by the backend, never by the caller. The managed run whose worker recorded
    * this: it counts for the task unless that run was stopped or failed.
    */
   workerRunId: z
+    .string()
+    .regex(/^run_[0-9A-HJKMNP-TV-Z]{26}$/)
+    .optional(),
+  /**
+   * The agent itself recorded this, not under a lease, while this run of it on the task was under way,
+   * or after it was stopped and before the agent had the task again. It counts like that of the run.
+   */
+  duringRunId: z
     .string()
     .regex(/^run_[0-9A-HJKMNP-TV-Z]{26}$/)
     .optional(),

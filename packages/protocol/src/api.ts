@@ -464,6 +464,8 @@ export const SubmitReviewResultRequest = z.object({
   findings: ListOf(ReviewFinding, 100).default([]),
   evidenceIds: ListOf(EvidenceId, 50).default([]),
   via: Via.default('api'),
+  /** (Unreleased) As in `UpdateTaskRequest`, of a review run. */
+  leaseToken: z.string().min(1).optional(),
 });
 export type SubmitReviewResultRequest = z.input<typeof SubmitReviewResultRequest>;
 

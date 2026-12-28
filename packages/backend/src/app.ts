@@ -153,7 +153,7 @@ import {
   cancelReview,
   resolveFinding,
   createHandoff,
-  createReview,
+  requestReview,
   getReview,
   listEvidence,
   listReviews,
@@ -768,7 +768,7 @@ export function createApp(opts: AppOptions) {
     'POST',
     '/reviews',
     ({ body }) => {
-      const review = createReview(ctx, body);
+      const review = requestReview(ctx, body);
       // A managed reviewer with a named commit gets a review run (its owner still approves it).
       // The review stands either way: a run that cannot be requested is not a failed review.
       if (runsOn) optionally('review run', () => requestRunForReview(ctx, review));

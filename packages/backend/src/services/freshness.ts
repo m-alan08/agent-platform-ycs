@@ -88,29 +88,59 @@ export function firstRecord(ctx: Ctx, projectId: string, sha: string): FirstReco
 }
 
 /**
- * The task's evidence that speaks for its work. A worker records its commit and its tests before it
- * reports the run, so they are there also when the run was stopped meanwhile, or when its success was
- * refused. They are kept, and nothing is built on them. Only a failed test still counts, unless it
- * is about a commit of such a run: stopping a run must not hide what is wrong with the current one.
+ * The task's evidence and events that speak for its work. A worker records its commit and its tests
+ * before it reports the run, so they are there also when the run was stopped meanwhile, or when its
+ * success was refused; and the agent or its hooks can report while a run goes on, or after it was
+ * stopped (`duringRunId`). They are kept, and nothing is built on them. Only a failed test still counts,
+ * unless it is about a commit of such a run: stopping a run must not hide what is wrong with the current
+ * one. An edit of files counts too: it adds no work, it only says that the commit may not be all.
  */
-export function countedEvidence(ctx: Ctx, taskId: string): EvidenceRef[] {
+export function countedRecords(
+  ctx: Ctx,
+  taskId: string,
+): { evidence: EvidenceRef[]; events: Array<{ seq: number; event: ActivityEvent }> } {
+  const runs = docs<Run>(ctx.db.all('SELECT doc FROM runs WHERE task_id = ?', taskId));
   const over = new Set<string>();
-  for (const r of docs<Run>(ctx.db.all('SELECT doc FROM runs WHERE task_id = ?', taskId)))
-    if (r.cancelRequested || r.status === 'cancelled' || r.status === 'failed') {
-      over.add(r.id);
-      // Recorded before evidence named its run.
-      for (const id of r.result?.workspace?.evidenceIds ?? []) over.add(id);
-    }
-  const all = docs<EvidenceRef>(
+  for (const r of runs)
+    if (r.cancelRequested || r.status === 'cancelled' || r.status === 'failed') over.add(r.id);
+  // Recorded before evidence named its run: with every run that lists it, and one that stands is enough.
+  const listedBy = (id: string) =>
+    runs.filter((r) => r.result?.workspace?.evidenceIds?.includes(id));
+  const evidence = docs<EvidenceRef>(
     ctx.db.all('SELECT doc FROM evidence WHERE task_id = ? ORDER BY recorded_at', taskId),
   );
-  const left = (e: EvidenceRef) => over.has(e.id) || (!!e.workerRunId && over.has(e.workerRunId));
-  const commits = all.filter((e) => e.kind === 'commit' && left(e)).map((e) => e.ref);
+  const events = ctx.db
+    .all<{ seq: number; doc: string }>(
+      `SELECT rowid AS seq, doc FROM events WHERE task_id = ?
+         AND type IN ('commit_created', 'files_changed', 'test_run') ORDER BY rowid`,
+      taskId,
+    )
+    .map((row) => ({ seq: row.seq, event: JSON.parse(row.doc) as ActivityEvent }));
+  const left = (e: { id: string; workerRunId?: string; duringRunId?: string }) => {
+    const run = e.workerRunId ?? e.duringRunId;
+    if (run) return over.has(run);
+    const listed = listedBy(e.id);
+    return listed.length > 0 && listed.every((r) => over.has(r.id));
+  };
+  const commits = [
+    ...evidence.filter((e) => e.kind === 'commit' && left(e)).map((e) => e.ref),
+    ...events.flatMap(({ event: e }) =>
+      e.data.type === 'commit_created' && left(e) ? [e.data.sha] : [],
+    ),
+  ];
   const objects = (t: TestOutcome | undefined) =>
     !!t &&
     (t.failed > 0 || t.exitCode !== 0) &&
     !commits.some((c) => t.commit && sameSha(c, t.commit));
-  return all.filter((e) => !left(e) || objects(e.test));
+  return {
+    evidence: evidence.filter((e) => !left(e) || objects(e.test)),
+    events: events.filter(
+      ({ event: e }) =>
+        !left(e) ||
+        e.data.type === 'files_changed' ||
+        (e.data.type === 'test_run' && objects(e.data.test)),
+    ),
+  };
 }
 
 /**
@@ -165,25 +195,22 @@ export function taskChanges(ctx: Ctx, taskId: string): Change[] {
       source: `run ${r.id}`,
     });
   }
-  for (const e of countedEvidence(ctx, taskId))
+  const { evidence, events } = countedRecords(ctx, taskId);
+  for (const e of evidence)
     if (e.kind === 'commit' && SHA.test(e.ref))
       out.push({
         ...{ at: e.recordedAt, sha: e.ref, by: e.provenance.reportedBy, source: 'evidence' },
         ...(e.firstRecorded ? { first: e.firstRecorded } : {}),
       });
-  for (const row of ctx.db.all<{ seq: number; doc: string }>(
-    "SELECT rowid AS seq, doc FROM events WHERE task_id = ? AND type IN ('commit_created','files_changed') ORDER BY rowid",
-    taskId,
-  )) {
-    const e = JSON.parse(row.doc) as ActivityEvent;
+  for (const { seq, event: e } of events) {
     const by: ActorRef = { kind: 'agent', id: e.agentId };
-    const recorded = { at: e.receivedAt, seq: row.seq, by };
+    const recorded = { at: e.receivedAt, seq, by };
     if (e.data.type === 'commit_created')
       out.push({
         ...{ ...recorded, sha: e.data.sha, source: 'commit event' },
         ...(e.firstRecorded ? { first: e.firstRecorded } : {}),
       });
-    else if (e.provenance.source === 'observed')
+    else if (e.data.type === 'files_changed' && e.provenance.source === 'observed')
       out.push({ ...recorded, source: 'observed file edit' });
   }
   const implementers = docs<Handoff>(

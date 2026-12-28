@@ -28,7 +28,7 @@ import { listHandoffs } from '@ycs/memory';
 import { activeClaimForTask, releaseClaimsForTask } from './claims';
 import {
   approvalCurrent,
-  countedEvidence,
+  countedRecords,
   implementationHead,
   judgedOwnTask,
   reviewFreshness,
@@ -51,6 +51,7 @@ import {
   projectScope,
 } from '@ycs/storage';
 import { approvalCounts, assertMayAssign, assertMayUpdate } from './ownership';
+import { assertNotStopped, goesOn, heldBackBy } from './after-stop';
 import { REASSIGNED, leaseLost, revokeTaskRuns, stopRunsForTasks } from './runs';
 
 const passed = (t: TestOutcome) => t.failed === 0 && t.exitCode === 0;
@@ -85,12 +86,13 @@ export function verificationFor(
   );
 
   const observedTests: Array<{ at: string; ok: boolean; outcome: TestOutcome }> = [];
-  for (const e of events) {
+  const counted = countedRecords(ctx, task.id);
+  for (const { event: e } of counted.events) {
     if (e.data.type === 'test_run' && e.provenance.source === 'observed') {
       observedTests.push({ at: e.receivedAt, ok: passed(e.data.test), outcome: e.data.test });
     }
   }
-  for (const ev of countedEvidence(ctx, task.id)) {
+  for (const ev of counted.evidence) {
     if (ev.kind === 'test_run' && ev.test && ev.provenance.source === 'observed') {
       observedTests.push({ at: ev.recordedAt, ok: passed(ev.test), outcome: ev.test });
     }
@@ -412,6 +414,8 @@ export function updateTask(ctx: Ctx, id: string, input: unknown): Task {
         throw forbidden('a former managed task agent cannot change state after ownership changes');
     }
     assertMayUpdate(ctx, task, req);
+    if (!req.leaseToken && (req.via === 'worker' || goesOn(req.state)))
+      assertNotStopped(ctx, task.id, req.as, req.via);
     assertNoSecrets({
       title: req.title,
       description: req.description,
@@ -502,17 +506,22 @@ export function assignTask(
     if (!sameActor(prev, req.assignee) && prev?.kind === 'agent')
       revokeTaskRuns(ctx, id, prev.id, REASSIGNED);
     const next: Task = { ...task, assignee: req.assignee, updatedAt: iso(ctx) };
+    // To the agent that had it when it was stopped: on record, because that lets it go on.
+    const again =
+      req.as.kind === 'human' &&
+      sameActor(prev, req.assignee) &&
+      !!heldBackBy(ctx, id, req.assignee);
     saveTask(ctx, next);
     // Scope belongs to an owner: a new owner declares its own.
     if (!sameActor(prev, req.assignee)) releaseClaimsForTask(ctx, id, 'task reassigned');
-    if (next.state === 'assigned' && !sameActor(prev, req.assignee)) {
+    if (next.state === 'assigned' && (again || !sameActor(prev, req.assignee))) {
       addHistory(
         ctx,
         next,
         req.as,
         'assigned',
         'assigned',
-        req.note ?? `reassigned to ${actorKey(req.assignee)}`,
+        req.note ?? `${again ? 'given again' : 'reassigned'} to ${actorKey(req.assignee)}`,
       );
       ctx.emit('task.updated', next.projectId, id);
     } else {

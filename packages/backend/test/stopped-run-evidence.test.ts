@@ -4,6 +4,7 @@
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ChatDetail, EvidenceRef, Run } from '@ycs/protocol';
+import { countedRecords } from '../src/services/freshness';
 import { type LoopWorld, REPO, loopWorld, sha } from './loop-world';
 
 let w: LoopWorld;
@@ -123,6 +124,53 @@ describe('what the worker of a stopped run recorded', () => {
       expect(evidence.map((e) => e.kind)).toContain('commit');
       for (const e of evidence) expect(e.workerRunId).toBe(run.id);
     }
+  });
+
+  it('but the answer that goes on from it has recorded it itself, and stopping one takes back no other', async () => {
+    w = await loopWorld();
+    const { chat } = (
+      await w.alan.call<ChatDetail>('POST', '/chats', {
+        ...{ as: w.alan.ref, project: 'core', repository: REPO, agentId: w.impl.ref.id },
+        text: 'Fix it',
+      })
+    ).data;
+    // Each of them ends at the same commit: the second kept what the first left, the third added nothing.
+    for (const [i, stopped] of [true, false, true].entries()) {
+      if (i)
+        await w.alan.call('POST', `/chats/${chat.id}/messages`, { as: w.alan.ref, text: 'Go on' });
+      const run = (await w.claim(w.impl))!;
+      if (stopped) await w.alan.call('POST', `/chats/${chat.id}/stop`, { as: w.alan.ref });
+      const end = await w.impl.call<Run>('POST', `/runs/${run.id}/complete`, {
+        ...{ as: w.impl.ref, leaseToken: run.lease!.token, outcome: 'succeeded', settle: true },
+        result: w.made('src/pay.ts', sha('a'), run.id),
+      });
+      expect(end.data.status).toBe(stopped ? 'cancelled' : 'succeeded');
+      expect((await verified(run.taskId)).latestCommit).toBe(i ? sha('a') : null);
+    }
+  });
+
+  it('nor does it take along what another run had recorded before evidence named its run', async () => {
+    w = await loopWorld();
+    const taskId = await newTask();
+    const first = await start(taskId);
+    const [made] = await recordWork(first, sha('a'));
+    const result = (run: Run) => {
+      const r = w.made('src/pay.ts', sha('a'), run.id);
+      return { ...r, workspace: { ...r.workspace, evidenceIds: [made!.id] } };
+    };
+    await w.complete(w.impl, first, result(first));
+    // As an earlier version stored it, without the run.
+    w.db.run(
+      "UPDATE evidence SET doc = json_remove(doc, '$.workerRunId') WHERE task_id = ?",
+      taskId,
+    );
+    const second = await start(taskId);
+    await stop(second);
+    await w.complete(w.impl, second, result(second));
+    const { evidence } = await w.task(taskId);
+    const counted = countedRecords(w.s.app.ctx, taskId).evidence.map((e) => e.id);
+    expect(evidence.map((e) => e.id)).toContain(made!.id);
+    expect(counted).toContain(made!.id);
   });
 
   it('but a failed test of the current commit still counts', async () => {

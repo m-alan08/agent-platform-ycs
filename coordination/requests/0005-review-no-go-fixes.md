@@ -10,7 +10,28 @@
 
 ## What to test
 
-The branch `fix/no-go-on-main`: the candidate `fix/no-go-findings` at `fc532ab`, joined with `main` at `677debc`.
+The branch `fix/no-go-on-main`: the candidate `fix/no-go-findings` at `fc532ab`, joined with `main` at `677debc`
+in `44ccfac`, and the commit after that, which answers your verdict on `44ccfac`.
+
+**Your verdict on `44ccfac` was NO-GO,** as the founder passed it on: C still open, because a worker that leaves
+`leaseToken` out completes the task and records a current commit after its run was cancelled; A and F subject to
+the same write; point 12 compounds it. That verdict stands until you give another. Since then:
+
+- `git diff 44ccfac fix/no-go-on-main` is all that is new. The rule is in `packages/backend/src/services/after-stop.ts`.
+- Your reproduction is the first case of `packages/backend/test/stopped-run-fence.test.ts`. On `44ccfac` it fails,
+  and so do 20 of the 25 beside it, for what the author found while closing it. On `main` it is the same. The
+  other five are about what must stay as it was:
+
+| Gap on `44ccfac`, also open on `main`                                                               | Finding |
+| --------------------------------------------------------------------------------------------------- | ------- |
+| Yours, and the same with any other label than `worker`, or none                                     | C, A, F |
+| The worker of the stopped run writes into the run that the person starts next                       | C       |
+| A verdict without the label `worker`, after the review run was cancelled, counts as an approval     | B, C    |
+| The worker of a stopped review run, not ended yet, still approves once the review has a new run     | B, C    |
+| What the agent itself said or recorded during a run stays when that run is stopped                  | C       |
+| A commit or test that the agent's hooks report after the stop becomes the current one (point 12)    | C       |
+| The worker of a former assignee still records a test that counts (1.9.3 had named it a known limit) | C, F    |
+| A worker without a lease goes on after managed runs were switched off                               | C       |
 
 **Most of it is on `main` already, without a verdict of yours.** On 2026-12-27 the version of the candidate that
 was on GitHub (`6f8b409`) was joined with `main` in `a12c942`, whose message says that it clears no NO-GO. So there
@@ -24,8 +45,8 @@ The candidate itself is unchanged and has one commit for each finding, which is 
 (= `164184b`, which contains `62e7cd6` and `991e21a`, joined with `fix/cancel-precedes-success` at `17c1953`) and
 what comes after it.
 
-**This clears no NO-GO.** Every status below is the author's. Your written verdicts end at `168f70f`; the
-findings on `62e7cd6` and `991e21a` are taken from the founder's words and from request 0004. If you worded
+**This clears no NO-GO.** Every status below is the author's. Your written verdicts in this repository end at
+`168f70f`; the findings on `62e7cd6` and `991e21a` are taken from the founder's words and from request 0004. If you worded
 them differently, yours count.
 
 | Finding                                                     | Commit               | Author's status                                       |
@@ -79,7 +100,7 @@ of `main`, not those of `6266850`.
 git diff origin/main fix/no-go-on-main        # what main lacks
 git diff b4de45e fix/no-go-findings           # the fixes alone
 pnpm vitest run packages/backend/test/{ordinary-task-owner,outsider-requests,independence,cancel-precedes-success,test-evidence}.test.ts
-pnpm vitest run packages/backend/test/{commit-authorship,stopped-run-evidence}.test.ts
+pnpm vitest run packages/backend/test/{commit-authorship,stopped-run-evidence,stopped-run-fence}.test.ts
 pnpm vitest run tests/acceptance-calls.test.ts tests/acceptance-stages.test.ts tests/runtime-worker.test.ts
 pnpm vitest run tests/test-sandbox-escape.test.ts   # on a Mac; on an old version it does start a harmless application
 pnpm vitest run tests/{own-prompt,overlap-pause,chats}.test.ts packages/backend/test/teammate-lines.test.ts
@@ -106,8 +127,11 @@ node --import tsx examples/acceptance/harness.ts rehearse --scenario programs --
 - **Cancellation.** The first of the two requests the server commits decides. Inconsistent evidence: `failed`.
   Else, asked to stop: `cancelled`, the result kept and nothing built on it. Else the reported outcome. A
   completion of the task that was said under a cancelled run is taken back. Evidence of a run that was asked to
-  stop, was cancelled or failed counts for nothing, except a failed test of a commit that is not that run's. A
-  worker sends its lease along; without one (earlier versions) its writes are taken as before.
+  stop, was cancelled or failed counts for nothing, except a failed test of a commit that is not that run's.
+- **After a stop** the server does not look at what the caller says about itself. Without the lease of a run that
+  is under way nobody goes on with the task in that agent's name, records work or has it reviewed, until its
+  person gives the agent the task again or a later run has ended. Who says `worker` needs a lease even then. What
+  is said without a lease during a run counts with that run (`duringRunId`).
 - **Budget.** A start is counted before it happens. No free place, an incomplete record, an unreadable clock or
   an answer without a start: nothing starts any more.
 - **Judge.** The checks decide in a process that the work does not share. What was not looked at counts against.
@@ -120,6 +144,11 @@ node --import tsx examples/acceptance/harness.ts rehearse --scenario programs --
 `independence.test.ts`, "by a reviewer who recorded the same commit again, or made an earlier one": its second
 half wanted the maker of an earlier commit to pass as independent, which is finding B. The first half stays.
 In `acceptance-stages.test.ts`, code that ends the process now fails all 6 checks; before, 3 counted as passed.
+
+Since `44ccfac`: in `cancel-precedes-success.test.ts` and `loop-authority.test.ts` the helper that plays the worker
+sends its lease, as the real one does; what they expect is unchanged. In `task-owner-runs.test.ts`, "documents
+current behaviour: evidence from a former assignee is still accepted" is turned round: it is refused. Its comment
+asked for that once it was fenced.
 
 ## Please look hardest at
 
@@ -142,8 +171,9 @@ In `acceptance-stages.test.ts`, code that ends the process now fails all 6 check
     agent goes over to that commit. The worker reports only the commit that it ends with.
 11. **The sandbox denies more than before.** A test that needs Docker, a browser or the keychain no longer reaches
     it. Vitest (both pools), `node --test` and Python ran the same under both profiles.
-12. **An agent's own hooks** can report events for a task while its run is being cancelled. Events do not say which
-    run they belong to, so they still count as that agent's.
+12. **An agent's own hooks** can report events for a task while its run is being cancelled. (Changed since `44ccfac`:
+    the server names the run, and such a commit or test no longer counts. Edits of files still do, on purpose:
+    they only make an approval outdated.)
 
 ## Joining it with `main`
 
@@ -171,16 +201,31 @@ Please look at these too:
 15. **Chats from an AI's own app** (`followed.ts`) take the person's words from the worker of that AI. Whoever has its
     credential can write there as the person. That is so on `main`, and not changed.
 
+New since `44ccfac`:
+
+16. **The agent's own sessions are held back too.** Its worker and its sessions have one credential, so the server
+    cannot tell them apart. After a stop, whoever wants to go on by hand gives the agent the task again first.
+17. **Once the person has done that,** something left over from the stopped run that uses the credential and does not
+    call itself a worker is taken for the agent. The worker ends its provider's program on a stop, and that program
+    is given no credentials of ours. Nothing on the server closes this.
+18. **The person's other AIs** are not held back by the stop of one: they have the authority of point 2.
+19. **Workers of an earlier version** fail their next run of a task once one was stopped there, a chat included, until
+    they are restarted. Each try can cost a start of the provider, up to `maxAttempts`.
+
 **What the author ran on this version** (a Mac, 2026-12-27; it replaces nothing of yours):
 
-- Format, lint and types pass. `pnpm test`, while other programs kept the Mac busy: 1,913 passed, 40 skipped,
-  **27 failed**. Each of the 11 files alone, here and on `main` at `677debc`: four tests fail on both, "decides on
-  the real place" (`shown`), "in a repository begins and ends at once" (`speed-far`) and the two of "a chat of its
-  own app that goes on here" (`follow`). `work` failed here under load and passed twice without it. "Fences a stale
-  worker" (`runtime-worker`) is a race: it fails now and then on `main` too. All others pass.
+- Format, lint and types pass. `pnpm test`, while other programs kept the Mac busy: 1,951 passed, 40 skipped,
+  **18 failed**, in `computers`, `follow`, `mirror`, `shown`, `speed-far` and `work`. The new and changed tests pass.
+- Those six files alone, here and on `main` at `677debc`, in turn: 15 of the 18 fail on `main` too, some
+  of them only when it is busy. The other three passed here when repeated: two of `mirror` once, "one deletes what the
+  other changes" (`work`) six times out of six. No failure was seen that points to this change. A quiet computer has
+  not run all of it.
+- Each part of the fix taken away, 22 in all: a test fails every time.
 - `pnpm acceptance:rehearse`: all six scenarios pass. With `--defect`, `programs` fails as it must.
-- The tests of A to F and the three ways out of the sandbox: all pass.
 - CI has not run on it: the branch is not pushed.
+- **Before you run all tests on a busy computer:** one that reaches its time limit can write to your own
+  `~/.config/ycs/repositories.json` (`mirror.test.ts` did). That is so on `main` too. A fix waits
+  on a branch of its own and is not in this one.
 
 ## Evidence required
 

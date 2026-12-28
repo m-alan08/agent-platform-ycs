@@ -331,6 +331,47 @@ describe('implement runs', () => {
     expect(approval).toMatchObject({ approvedBy: { kind: 'human', id: x.human.id } });
   });
 
+  it('a cancelled run and a cancelled review leave the next ones to their workers', async () => {
+    const x = await setup();
+    /** Somebody else's worker takes the run and is stopped by the owner. */
+    const stopped = async (as: { kind: 'agent'; id: string }) => {
+      const { run } = await x.client.claimRun({ as, workerId: 'stopped' });
+      await x.client.cancelRun(run!.id, { as: x.human });
+      const end = { as, leaseToken: run!.lease!.token!, outcome: 'cancelled' as const };
+      expect((await x.client.completeRun(run!.id, end)).status).toBe('cancelled');
+      return run!;
+    };
+    const first = await x.implement();
+    expect((await stopped(first.agent)).id).toBe(first.id);
+
+    const second = await x.implement();
+    const w = x.worker([{ ok: { writeFile: { path: 'src/math.js', content: MATH_FIXED } } }]);
+    expect(await runWorker(w.opts)).toMatchObject({ succeeded: 1 });
+    const { commit } = (await x.client.getRun(second.id)).result!.workspace!;
+    expect((await x.client.getTask(x.task.id)).task).toMatchObject({
+      ...{ state: 'completed', verification: { latestCommit: commit } },
+    });
+
+    const review = await x.client.createReview({
+      ...{ project: P, as: x.human, reviewer: x.reviewer, taskId: x.task.id, repository: REPO },
+      ...{ commit: commit!, requirements: 'Check the fix.' },
+    });
+    await stopped(x.reviewer);
+    await x.client.createRun({
+      ...{ as: x.human, taskId: x.task.id, agent: x.reviewer, mode: 'review' },
+      workspace: { repository: REPO, commit: commit!, reviewRequestId: review.id },
+    });
+    const findings = [{ severity: 'major' as const, summary: 'add a test' }];
+    const rw = x.worker(
+      [{ ok: { summary: 'Not yet.', review: { verdict: 'request_changes', findings } } }],
+      x.reviewer.id,
+    );
+    expect(await runWorker(rw.opts)).toMatchObject({ succeeded: 1 });
+    expect((await x.client.getReview(review.id)).results.map((r) => r.verdict)).toEqual([
+      'request_changes',
+    ]);
+  });
+
   it('corrective cycle: a human rejects reviewed work, a new run sees the reason and findings; every attempt stays on record', async () => {
     const x = await setup();
     const first = await x.implement();

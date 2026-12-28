@@ -34,6 +34,8 @@ import {
   projectScope,
 } from '@ycs/storage';
 import { assertMayApprove, assertMayTest, assertWorksOn, personOf } from './ownership';
+import { assertNotStopped, duringRun, stopOf } from './after-stop';
+import { leaseLost } from './runs';
 import { assignTask, getTaskRecord, transition, verifiedWorkerRun } from './tasks';
 import {
   firstRecord,
@@ -121,9 +123,13 @@ export function recordEvidence(ctx: Ctx, input: unknown): EvidenceRef {
       assertMayTest(ctx, task.id, req.as);
     if (req.kind === 'test_run' && !req.test)
       throw invalid('test_run evidence requires a "test" outcome');
+    const work = req.kind === 'commit' || req.kind === 'test_run' || req.source === 'observed';
+    if (task && !req.leaseToken && (req.via === 'worker' || work))
+      assertNotStopped(ctx, task.id, req.as, req.via);
     const workerRunId = task
       ? verifiedWorkerRun(ctx, task.id, req.as, req.via, req.leaseToken)
       : undefined;
+    const during = task && !workerRunId ? duringRun(ctx, task.id, req.as) : null;
     const first = req.kind === 'commit' ? firstRecord(ctx, project.id, req.ref) : null;
     const source = req.source ?? (req.as.kind === 'human' ? 'human_entered' : 'agent_reported');
     if (source === 'human_entered' && req.as.kind !== 'human')
@@ -139,6 +145,7 @@ export function recordEvidence(ctx: Ctx, input: unknown): EvidenceRef {
       ...(req.test ? { test: req.test } : {}),
       provenance: { source, reportedBy: req.as, via: req.via },
       ...(workerRunId ? { workerRunId } : {}),
+      ...(during ? { duringRunId: during } : {}),
       ...(first && !sameActor(first.by, req.as) ? { firstRecorded: first } : {}),
       recordedAt: req.taskId ? recordedStamp(ctx, req.taskId) : iso(ctx),
     };
@@ -417,6 +424,15 @@ export function createReview(ctx: Ctx, input: unknown): ReviewRequest {
   });
 }
 
+/** Somebody asks for a review over the API. The server's own steps ask with `createReview`. */
+export function requestReview(ctx: Ctx, input: unknown): ReviewRequest {
+  const { taskId, as, via } = CreateReviewRequest.parse(input);
+  return ctx.db.tx(() => {
+    if (taskId) assertNotStopped(ctx, taskId, as, via);
+    return createReview(ctx, input);
+  });
+}
+
 /**
  * A review run delivers one verdict. A worker that lost its lease may still try to deliver its own
  * after another worker did, or after the run was cancelled or given up: the verdict already
@@ -427,17 +443,40 @@ function workerVerdict(ctx: Ctx, reviewId: string): ReviewResult | undefined {
     ctx.db.all('SELECT doc FROM review_results WHERE review_id = ? ORDER BY created_at', reviewId),
   ).find((r) => r.provenance.via === 'worker');
   if (earlier) return earlier;
-  const runs = docs<Run>(
-    ctx.db.all(
-      "SELECT doc FROM runs WHERE json_extract(doc, '$.workspace.reviewRequestId') = ?",
-      reviewId,
-    ),
-  );
+  const runs = reviewRuns(ctx, reviewId);
   if (runs.length && runs.every((r) => r.cancelRequested || ENDED.includes(r.status)))
     throw invalid('the review run was cancelled or has ended; its verdict is not taken');
   return undefined;
 }
 const ENDED = ['succeeded', 'failed', 'cancelled'];
+
+const reviewRuns = (ctx: Ctx, reviewId: string): Run[] =>
+  docs<Run>(
+    ctx.db.all(
+      "SELECT doc FROM runs WHERE json_extract(doc, '$.workspace.reviewRequestId') = ?",
+      reviewId,
+    ),
+  );
+
+/**
+ * Once a run of this review was stopped, only the lease of another one brings its verdict: what comes
+ * without can be that of the stopped one, whatever it calls itself.
+ */
+function assertVerdictOf(ctx: Ctx, reviewId: string, leaseToken: string | undefined): void {
+  const runs = reviewRuns(ctx, reviewId);
+  if (leaseToken) {
+    // One that was asked to stop has its lease until its worker ends.
+    if (
+      !runs.some(
+        (r) => r.status === 'running' && !r.cancelRequested && r.lease?.token === leaseToken,
+      )
+    )
+      throw leaseLost();
+  } else if (runs.some(stopOf))
+    throw invalid(
+      'a run of this review was cancelled, so its reviewer does not answer it any more. Ask for the review again.',
+    );
+}
 
 export function submitReviewResult(ctx: Ctx, reviewId: string, input: unknown): ReviewResult {
   const req = SubmitReviewResultRequest.parse(input);
@@ -446,10 +485,11 @@ export function submitReviewResult(ctx: Ctx, reviewId: string, input: unknown): 
     if (!sameActor(review.reviewer, req.as))
       throw forbidden('only the assigned reviewer may submit results');
     if (review.status === 'cancelled') throw invalid('review was cancelled');
-    if (req.via === 'worker') {
+    if (req.via === 'worker' || req.leaseToken) {
       const earlier = workerVerdict(ctx, review.id);
       if (earlier) return earlier;
     }
+    assertVerdictOf(ctx, review.id, req.leaseToken);
     assertNoSecrets({
       summary: req.summary,
       findings: req.findings.map((f) => f.summary).join('\n'),

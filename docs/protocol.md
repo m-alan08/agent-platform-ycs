@@ -147,7 +147,7 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
-### Unreleased (additive: `EvidenceRef.workerRunId`, `firstRecorded`, `leaseToken` on two requests)
+### Unreleased (additive: `EvidenceRef.workerRunId`, `duringRunId`, `firstRecorded`, `leaseToken` on three requests; stricter after a cancellation)
 
 - **A commit has one maker in the whole project.** A reviewer who had recorded it for another task, or for
   none, could approve it once the implementer recorded it too. Evidence and `commit_created` events now carry
@@ -161,8 +161,28 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   unless it is about a commit of that run.
 - **A worker says which run it speaks for.** `PATCH /tasks/:id` and `POST /evidence` take an optional
   `leaseToken`, and answer 409 (`lease_lost`) when that run is over or somebody else's. A worker whose computer
-  slept could complete the task of a run that had been cancelled. Without the field both work as before, so
-  workers of an earlier version still can; an older server ignores it.
+  slept could complete the task of a run that had been cancelled. `POST /reviews/:id/results` takes it too, for
+  a review run. An older server ignores the field.
+- **A cancellation holds without the lease too.** Whoever left `leaseToken` out could still complete the task of
+  a cancelled run and record its commit. The server now goes by its own records, not by `via` or the version of
+  the caller. Once a run that an agent had begun on a task was stopped, these answer 409 in that agent's name
+  without a lease: moving the task to `in_progress`, `review_requested` or `completed`, recording a commit, a test
+  or anything `observed`, and asking for a review.
+  - It ends when the task's person, or the person whose AI it is, gives the agent the task again (with
+    `POST /tasks/:id/assign`, also to the same agent, or with a state), or once a later run of the agent has ended.
+    While that run goes on, only its lease counts: nothing else tells it from the stopped one. An agent whose run
+    ended only because the task went elsewhere may also get it back from whoever has it.
+  - `via: "worker"` always needs a lease after a stop (`lease_lost`), and a run that is under way.
+  - A review of which a run was cancelled takes no verdict without the lease of another run. Ask for it again.
+  - Notes, giving the task up and `blocked` stay open to the agent, and so does everything to its person and
+    their other AIs. A run that never began holds nothing back.
+- **What an agent or its hooks say during a run goes with that run.** `EvidenceRef.duringRunId` and
+  `ActivityEvent.duringRunId` (set by the server) name the run of that agent that was under way, or the stopped
+  one that holds it back. Such a commit or test counts for nothing once that run was stopped or failed, and a
+  completion that the agent itself had said is taken back when the run is cancelled. `POST /events` still takes
+  late events. Edits of files go on making an approval outdated.
+- **Workers of an earlier version** go on as before until a run of the task is stopped. After that the server
+  refuses what they send without a lease, and their next run of that task fails: restart them.
 
 ### 1.21.0 (additive: files and marks in an answer show as in the AI's own app, and an answer begins and ends at once)
 
@@ -767,7 +787,7 @@ Task ownership fences managed runs (`codex/task-lifecycle-fencing`).
   stayed `running` until its deadline. The claim's response is unchanged; a run is ended once,
   so a later claim repeats nothing. Claims take candidates oldest first, so a dead run is ended
   when a claim of that agent reaches it.
-- **Unchanged (known limit):** a former assignee can still record evidence (including
+- **Unchanged (known limit, closed after 1.21.0):** a former assignee can still record evidence (including
   `observed` test runs, which count in `task.verification`), send messages and edit other task
   fields. The tests pin this behaviour so that tightening it later is deliberate.
 

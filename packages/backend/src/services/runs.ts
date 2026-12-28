@@ -60,6 +60,7 @@ import {
   getAutonomyPolicy,
   policyWorkspace,
 } from './autonomy';
+import { saidDuring } from './after-stop';
 import { activeClaimForTask, activeClaims } from './claims';
 import { recordedStamp } from './freshness';
 import {
@@ -314,8 +315,9 @@ function move(ctx: Ctx, r: Run, to: RunStatus, note?: string, by?: string, at = 
 /**
  * A run that ends after it was asked to stop leaves no completed task behind. Its worker says that
  * the task is done just before it reports the run, so a request can fall in between, or come first
- * and not have reached it. Only what was said under this very run is taken back, never what another
- * run or the agent itself has said since, nor what a person has verified.
+ * and not have reached it. Only what was said under this very run is taken back, also by the agent
+ * itself before the request, never what another run or the agent has said since, nor what a person has
+ * verified.
  */
 function takeBackCompletion(ctx: Ctx, run: Run): void {
   const task = getTaskRecord(ctx, run.taskId);
@@ -323,7 +325,7 @@ function takeBackCompletion(ctx: Ctx, run: Run): void {
   const last = docs<TaskHistoryEntry>(
     ctx.db.all('SELECT doc FROM task_history WHERE task_id = ? ORDER BY seq DESC', task.id),
   ).find((h) => h.from !== h.to);
-  if (last?.workerRunId !== run.id) return;
+  if (!last || (last.workerRunId !== run.id && !saidDuring(run, last))) return;
   const by = { kind: 'system', id: 'system' } as const;
   transition(ctx, task, 'in_progress', by, `run ${run.id} was cancelled, so it completed nothing`);
 }
@@ -1196,7 +1198,8 @@ export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
     if (evidence) {
       const why = `bad_output: inconsistent workspace evidence: ${evidence}`.slice(0, 200);
       base = { ...base, lastError: { kind: 'bad_output', message: why, at: now } };
-      next = move(ctx, base, 'failed', why);
+      // It was asked to stop all the same, and that holds however it ended.
+      next = move(ctx, base, 'failed', r.cancelRequested ? `${CANCEL_REQUESTED}; ${why}` : why);
     } else if (r.cancelRequested || req.outcome === 'cancelled')
       // Asked to stop comes before what the worker says it did: a success reported afterwards is kept
       // with the run (`result`), and nothing is built on it.

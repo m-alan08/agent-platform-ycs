@@ -9,6 +9,7 @@ import {
   sameActor,
 } from '@ycs/protocol';
 import { type Ctx, docs, iso, projectScope } from '@ycs/storage';
+import { duringRun } from './after-stop';
 import { getSession } from './agents';
 import { firstRecord, recordedStamp } from './freshness';
 import { assertMayTest, assertWorksOn } from './ownership';
@@ -72,6 +73,7 @@ export function ingestEvents(ctx: Ctx, input: unknown): IngestEventsResponse {
         const { data, redacted } = redact(e.data);
         const first =
           data.type === 'commit_created' ? firstRecord(ctx, session.projectId, data.sha) : null;
+        const during = e.taskId ? duringRun(ctx, e.taskId, by) : null;
         const source = data.type === 'note' ? 'agent_reported' : (e.source ?? 'agent_reported');
         const ev: ActivityEvent = {
           schemaVersion: 1,
@@ -88,6 +90,7 @@ export function ingestEvents(ctx: Ctx, input: unknown): IngestEventsResponse {
           redacted,
           ...(e.correlationId ? { correlationId: e.correlationId } : {}),
           ...(first && !sameActor(first.by, by) ? { firstRecorded: first } : {}),
+          ...(during ? { duringRunId: during } : {}),
         };
         ctx.db.run(
           'INSERT INTO events (id, session_id, event_key, agent_id, project_id, task_id, type, occurred_at, doc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',

@@ -1724,6 +1724,7 @@ async function reviewSideEffects(
       findings: output.review!.findings,
       evidenceIds: [evidenceId],
       via: 'worker',
+      leaseToken,
     });
   await phase('reviewed');
   return {};

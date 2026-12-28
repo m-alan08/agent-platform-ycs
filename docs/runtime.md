@@ -50,6 +50,10 @@ awaiting_approval ───────────► queued ──────
   prior managed task run, including one that was never claimed, cannot change that task's state
   after ownership moves, regardless of the `via` label on the request. Human updates and ordinary
   agent assertions without a prior task execution keep their existing behavior.
+- **After a cancellation** nobody goes on with the task in the agent's name without the lease of a run that is
+  under way, whatever the request says about itself, until its person gives the agent the task again
+  (`ycs task assign <task> --to <agent>`) or a later run has ended (`services/after-stop.ts`). The agent's own
+  sessions get `409` too, with that command in the message.
 - **Heartbeat.** The worker extends the lease every third of its length (default lease 120 s) and
   learns whether cancellation was requested.
 - **Checkpoint.** The provider's session id (`claude --resume`, `codex exec resume`) and a step note.
@@ -430,13 +434,14 @@ What this does not protect against:
 
 ## Evidence
 
-| Property                                                                                        | Test                                             |
-| ----------------------------------------------------------------------------------------------- | ------------------------------------------------ |
-| Approval gate, policy, fencing, retries, limits, cancel, worker-lost                            | `packages/backend/test/runs.test.ts`             |
-| Keyed side effects, crash at each phase, stale worker, usage-limit resume with session, outages | `tests/runtime-worker.test.ts`                   |
-| Real worker process killed with SIGKILL and recovered                                           | `tests/runtime-crash.test.ts`                    |
-| Identity, ownership, project isolation, revocation on a shared server                           | `tests/runtime-auth.test.ts`                     |
-| Executor flags, credential stripping, prompt framing, error classification                      | `packages/client/test/runtime-executors.test.ts` |
+| Property                                                                                        | Test                                              |
+| ----------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| Approval gate, policy, fencing, retries, limits, cancel, worker-lost                            | `packages/backend/test/runs.test.ts`              |
+| A cancellation holds without a lease, under any label                                           | `packages/backend/test/stopped-run-fence.test.ts` |
+| Keyed side effects, crash at each phase, stale worker, usage-limit resume with session, outages | `tests/runtime-worker.test.ts`                    |
+| Real worker process killed with SIGKILL and recovered                                           | `tests/runtime-crash.test.ts`                     |
+| Identity, ownership, project isolation, revocation on a shared server                           | `tests/runtime-auth.test.ts`                      |
+| Executor flags, credential stripping, prompt framing, error classification                      | `packages/client/test/runtime-executors.test.ts`  |
 
 What was observed with real providers is recorded in [implementation-status.md](implementation-status.md).
 
