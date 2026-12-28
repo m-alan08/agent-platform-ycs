@@ -1175,7 +1175,6 @@ async function processRun(
           const draft = await capture(`Unfinished: ${task.title}`);
           if (draft.commit && draft.commit !== draft.baseCommit) checkpoint.workspace = draft;
           else if (draft.changedFiles.length) notKept.push('The unfinished changes.');
-          else delete checkpoint.workspace;
         };
       if (run.chatId && mode === 'implement')
         watch = watchWork({

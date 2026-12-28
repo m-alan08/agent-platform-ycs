@@ -51,6 +51,9 @@ export function makePrivateFile(path: string): string | null {
   }
 }
 
+/** The database gave up all that was written since the transaction began, as on a full disk. */
+export class TransactionLost extends Error {}
+
 /** Thin synchronous wrapper over node:sqlite with migrations and transactions. */
 export class Db {
   readonly raw: DatabaseSync;
@@ -179,7 +182,12 @@ export class Db {
       this.raw.exec('RELEASE attempt');
       return out;
     } catch (e) {
-      this.raw.exec('ROLLBACK TO attempt; RELEASE attempt');
+      try {
+        this.raw.exec('ROLLBACK TO attempt; RELEASE attempt');
+      } catch {
+        // SQLite has ended the whole transaction by itself: nobody may go on as if it were there.
+        throw new TransactionLost((e as Error).message);
+      }
       throw e;
     }
   }

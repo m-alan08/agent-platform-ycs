@@ -42,7 +42,7 @@ const LATELY_MS = 7 * 24 * 3_600_000;
 const NAMES_MS = 2 * 60_000;
 
 /** How many open pull requests are asked about in one round. */
-const PULLS_AT_ONCE = 100;
+const PULLS_IN_A_ROUND = 200;
 
 /** The project's repository, as GitHub has it now. */
 function openRepository(ctx: Ctx, github: Github, projectId: string): Promise<OpenedRepository> {
@@ -244,7 +244,8 @@ export function pushRoutes({ ctx, route, me }: ModuleDeps, github: Github): void
     if (saved && saved.state !== 'merged' && !asked.has(c.id)) {
       asked.set(c.id, now);
       try {
-        save(ctx, c.id, name, await github.pullRequest(await open(c.projectId), saved.number));
+        const now = await github.pullRequest(await open(c.projectId), saved.number);
+        save(ctx, c.id, name, now, saved.number);
       } catch (e) {
         if (!(e instanceof GithubError)) throw e; // what is known stays on the screen
       }
@@ -269,18 +270,25 @@ export async function checkPullRequests(ctx: Ctx, github: Github, turn: Map<stri
   for (const key of turn.keys()) if (!known.has(key)) turn.delete(key);
   open.sort((a, b) => (turn.get(a.key) ?? 0) - (turn.get(b.key) ?? 0));
   const repos = new Map<string, Promise<OpenedRepository>>();
-  for (const r of open.slice(0, PULLS_AT_ONCE)) {
-    if (github.stopping) return;
-    turn.set(r.key, ctx.now().getTime());
-    try {
-      if (!repos.has(r.project)) repos.set(r.project, openRepository(ctx, github, r.project));
-      const { number } = JSON.parse(r.pr) as { number: number };
-      const now = await github.pullRequest(await repos.get(r.project)!, number);
-      if (!github.stopping) save(ctx, r.chat, r.name, now);
-    } catch (e) {
-      if (!(e instanceof GithubError || e instanceof AppError)) throw e; // asked again next time
+  const round = open.slice(0, PULLS_IN_A_ROUND);
+  let silent = 0;
+  const askNext = async (): Promise<void> => {
+    // GitHub does not answer now: the rest is asked in the next round.
+    for (let r; silent < 3 && !github.stopping && (r = round.shift());) {
+      turn.set(r.key, ctx.now().getTime());
+      try {
+        if (!repos.has(r.project)) repos.set(r.project, openRepository(ctx, github, r.project));
+        const { number } = JSON.parse(r.pr) as { number: number };
+        const now = await github.pullRequest(await repos.get(r.project)!, number);
+        if (!github.stopping) save(ctx, r.chat, r.name, now, number);
+        silent = 0;
+      } catch (e) {
+        if (!(e instanceof GithubError || e instanceof AppError)) throw e;
+        if (e instanceof GithubError && (e.status === null || e.status >= 500)) silent += 1;
+      }
     }
-  }
+  };
+  await Promise.all(Array.from({ length: 5 }, askNext));
 }
 
 const save = (
@@ -288,4 +296,5 @@ const save = (
   chatId: string,
   name: string,
   { commit, ...pr }: Awaited<ReturnType<Github['pullRequest']>>,
-) => savePullRequest(ctx, chatId, name, pr, commit);
+  asked?: number,
+) => savePullRequest(ctx, chatId, name, pr, commit, asked);

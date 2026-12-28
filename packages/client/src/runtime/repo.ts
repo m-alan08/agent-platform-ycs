@@ -579,9 +579,14 @@ export async function captureAndCommit(
     if (staged) await git(['commit', '-q', '--no-verify', '-m', message], wt.dir);
     commit = (await git(['rev-parse', 'HEAD'], wt.dir)).trim();
   } else if (head !== wt.baseCommit) {
-    if (allChanged.length) commit = head;
-    // It took back all that was saved before, as when its person says "leave it": nothing is left.
-    else await git(['reset', '-q', '--soft', wt.baseCommit], wt.dir);
+    // It took back all that was saved before, as when its person says "leave it". What was saved may
+    // be on GitHub already, so that is a commit as well.
+    if (
+      !allChanged.length &&
+      (await git(['diff', '--cached', '--name-only', 'HEAD'], wt.dir)).trim()
+    )
+      await git(['commit', '-q', '--no-verify', '-m', message], wt.dir);
+    commit = (await git(['rev-parse', 'HEAD'], wt.dir)).trim();
   }
   const target = commit ?? null;
   const diffArgs = target ? [wt.baseCommit, target] : ['--cached', wt.baseCommit];

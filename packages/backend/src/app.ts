@@ -92,6 +92,7 @@ import {
   currentPrincipal,
   doc,
   forbidden,
+  TransactionLost,
   forgetBeforeUpdate,
   founderNotice,
   getWorkspace,
@@ -176,6 +177,7 @@ import {
   answerOverlap,
   tellNow,
   besideNow,
+  settleClashes,
   workEnded,
   workReported,
   workSeen,
@@ -572,6 +574,7 @@ export function createApp(opts: AppOptions) {
       try {
         db.attempt(followUp);
       } catch (e) {
+        if (e instanceof TransactionLost) throw e; // the end was not kept either
         console.warn(`[ycs] ${what}: ${(e as Error).message}`);
       }
     };
@@ -1728,6 +1731,7 @@ export function createApp(opts: AppOptions) {
       if (runsOn) {
         afterRestart(ctx);
         settleQuestions(ctx);
+        settleClashes(ctx);
       }
     } catch (e) {
       console.warn(`[ycs] erasing: ${(e as Error).message}`);

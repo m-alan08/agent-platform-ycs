@@ -329,12 +329,19 @@ export function identityModule(deps: ModuleDeps): AppModule {
   // --- the access check
 
   let checking = false;
+  /** By itself: however long GitHub takes for this, access is checked in time. */
+  let asking = false;
   const turn = new Map<string, number>();
   const timer = setInterval(() => {
+    if (!asking) {
+      asking = true;
+      checkPullRequests(ctx, github, turn)
+        .catch((e: unknown) => console.error('[ycs] pull requests', e))
+        .finally(() => (asking = false));
+    }
     if (checking) return;
     checking = true;
     checkAccess(ctx, github)
-      .then(() => checkPullRequests(ctx, github, turn))
       .catch((e: unknown) => console.error('[ycs] access check failed', e))
       .finally(() => (checking = false));
   }, CHECK_EVERY_MS);

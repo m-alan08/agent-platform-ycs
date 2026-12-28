@@ -2,7 +2,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ChannelPost } from '../packages/protocol/src';
 import { postRow } from '../packages/messaging/src';
+import { TransactionLost } from '../packages/storage/src';
 import { savePullRequest } from '../packages/backend/src/services/pushes';
+import { settleClashes } from '../packages/backend/src/services/chats';
 import { OTHER, REPO, team, until } from './fixtures/two-people';
 import { type ChannelWorld, channelWorld } from './channel-world';
 
@@ -68,7 +70,7 @@ describe('two chats on the same lines', () => {
       t.maya.client.answerOverlap(hers, { as: t.maya.as, choice: 'leave' }),
     ).rejects.toThrow('not waiting for you any more');
 
-    // She takes hers back: they no longer meet. When they do again, it is told again.
+    // She takes hers back: they no longer meet. When they do again, it goes on in the same thread.
     const again = await t.maya.begins();
     again.puts(FILE, 12, 'line 12');
     again.ends();
@@ -76,7 +78,61 @@ describe('two chats on the same lines', () => {
     await until(async () => (await clashes(t.maya))[0]!.event!.state === 'over');
     await t.maya.say(hers, 'Once more');
     (await t.maya.begins()).puts(FILE, 11, 'hers 11');
-    await until(async () => (await clashes(t.maya)).length === 2);
+    await until(async () => (await clashes(t.maya))[0]!.event!.state === 'open');
+    expect((await clashes(t.maya)).map((p) => p.id)).toEqual([post!.id]);
+    expect((await clashes(t.maya))[0]!.event!.settled).toBeUndefined();
+    first.ends();
+  }, 40_000);
+
+  it('are another post when they begin again after a day, and end when nobody goes on', async () => {
+    let ahead = 0;
+    const t = await team({ lookMs, now: () => new Date(Date.now() + ahead) });
+    const { his, first, hers } = await clash(t);
+    const [post] = await until(async () => {
+      const c = await clashes(t.maya);
+      return c[0]?.event?.waits && c;
+    });
+    // The other one takes its lines back: she need not wait or decide any more.
+    first.puts(FILE, 10, 'line 10', 'line 11', 'line 12');
+    const again = await t.maya.begins();
+    expect((await channelOf(t.maya)).forYou).toBe(0);
+    expect((await clashes(t.maya))[0]!.event!.state).toBe('over');
+    first.ends();
+    again.ends();
+    await Promise.all([t.adam.over(his), t.maya.over(hers)]);
+    ahead = 25 * 3_600_000;
+    await t.adam.say(his, 'Once more');
+    (await t.adam.begins()).puts(FILE, 12, 'his 12');
+    await t.maya.say(hers, 'Once more');
+    (await t.maya.begins()).puts(FILE, 11, 'hers 11', 'hers 12');
+    const [, two] = await until(async () => {
+      const c = await clashes(t.maya);
+      return c.length === 2 && c;
+    });
+    expect([two!.id === post!.id, two!.event!.state]).toEqual([false, 'open']);
+    // Both are done, and a week goes by: nothing reports it, and yet it is over.
+    const ended = async () => {
+      for (const p of [t.adam, t.maya]) for (const x of p.ai.turns) x.ends();
+      const all = await Promise.all([t.adam.look(his), t.maya.look(hers)]);
+      if (all[0].pause) await t.adam.client.stopChat(his, { as: t.adam.as });
+      if (all[1].pause) await t.maya.client.stopChat(hers, { as: t.maya.as });
+      return all.every((d) => ['done', 'stopped'].includes(d.chat.status.state));
+    };
+    await until(ended);
+    ahead += 8 * 24 * 3_600_000;
+    settleClashes(t.s.app.ctx);
+    expect((await clashes(t.maya))[1]!.event!.state).toBe('over');
+  }, 40_000);
+
+  it('ask nobody any more when the chat that waits is stopped', async () => {
+    const t = await team({ lookMs });
+    const { first, hers } = await clash(t);
+    await until(async () => (await clashes(t.maya))[0]?.event?.waits);
+    expect((await channelOf(t.maya)).forYou).toBe(1);
+    await t.maya.client.stopChat(hers, { as: t.maya.as });
+    expect((await clashes(t.maya))[0]!.event!.waits).toBeUndefined();
+    expect((await channelOf(t.maya)).forYou).toBe(0);
+    expect(t.s.app.db.all('SELECT * FROM chat_pauses')).toEqual([]);
     first.ends();
   }, 40_000);
 
@@ -254,6 +310,26 @@ describe('limits and reviews', () => {
       event: { state: 'changes' },
     });
     expect(JSON.stringify(all)).not.toContain('hidden');
+  });
+
+  it('that find no room take the whole step back, not half of it', async () => {
+    const { w } = await acme();
+    const { db } = w.s.app;
+    db.raw.exec('CREATE TABLE filler (x TEXT)');
+    const pages = db.raw.prepare('PRAGMA page_count').get() as { page_count: number };
+    db.raw.exec(`PRAGMA max_page_count = ${pages.page_count + 12}`);
+    const body = 'x'.repeat(7_000);
+    const step = () =>
+      db.tx(() => {
+        db.run('INSERT INTO filler (x) VALUES (?)', 'before');
+        for (let i = 0; i < 20; i++)
+          db.attempt(() => db.run('INSERT INTO filler (x) VALUES (?)', body));
+      });
+    expect(step).toThrow(TransactionLost);
+    expect(db.all('SELECT x FROM filler')).toEqual([]);
+    db.raw.exec('PRAGMA max_page_count = 100000');
+    db.tx(() => db.run('INSERT INTO filler (x) VALUES (?)', 'after'));
+    expect(db.all('SELECT x FROM filler')).toHaveLength(1);
   });
 
   it('that cannot be told stop nothing (E53)', async () => {

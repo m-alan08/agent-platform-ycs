@@ -536,6 +536,98 @@ describe('a pull request', () => {
     expect(await posts()).toEqual([]);
   });
 
+  it('is not offered for changes that were taken back after they were pushed', async () => {
+    const x = await world();
+    const mac = await x.computer('mac');
+    const { chat } = await x.start('Add b', mac.id);
+    // At its limit in the middle: what is there is pushed, and it goes on later.
+    await mac.work([
+      {
+        error: 'usage_limit',
+        message: 'usage limit reached',
+        retryAfterSeconds: 3600,
+        writeFiles: [{ path: 'a.txt', content: 'other\n' }],
+      },
+    ]);
+    const b = (await x.branch(chat.id))!;
+    expect(b.state).toBe('pushed');
+    expect(g(x.repo.dir!, 'show', `${b.name}:a.txt`)).toBe('other');
+    clock = 3_700_000;
+    await mac.work([write('a.txt', 'one\ntwo\nthree\n')]);
+    const d = await x.me.getChat(chat.id);
+    expect(d.chat.status.state).toBe('done');
+    expect(d.entries.at(-1)).toMatchObject({ type: 'answer', changes: null, problem: null });
+    expect(d.branch).toBeUndefined();
+    expect(g(x.repo.dir!, 'show', `${b.name}:a.txt`)).toBe('one\ntwo\nthree');
+    // What comes next is offered again.
+    await x.me.sendToChat(chat.id, { as: x.as, text: 'Now c' });
+    await mac.work([write('c.txt', 'c\n')]);
+    expect(await x.branch(chat.id)).toMatchObject({ state: 'pushed', canOpen: true });
+    const name = (await x.branch(chat.id))!.name;
+    expect(g(x.repo.dir!, 'diff', '--name-only', 'main', name)).toBe('c.txt');
+  });
+
+  it('is asked about in rounds that a silent GitHub does not hold up, and late answers change nothing', async () => {
+    const x = await ready();
+    const { ctx } = s.app;
+    await x.me.openPullRequest(x.chat.id, { as: x.as });
+    const { name } = (await x.branch(x.chat.id))!;
+    const saved = () =>
+      JSON.parse(
+        ctx.db.get<{ p: string }>(
+          'SELECT pull_request AS p FROM chat_branches WHERE name = ?',
+          name,
+        )!.p,
+      ) as { number: number; state: string };
+    const { number } = saved();
+    const url = 'https://github.com/a/b/pull/2';
+    const later = { number: number + 1, url, state: 'open' as const };
+    savePullRequest(ctx, x.chat.id, name, later, 'c'.repeat(40));
+    const late = { number, url, state: 'closed' as const };
+    savePullRequest(ctx, x.chat.id, name, late, 'c'.repeat(40), number);
+    expect(saved()).toMatchObject({ number: number + 1, state: 'open' });
+    savePullRequest(ctx, x.chat.id, name, { ...later, state: 'merged' }, 'c'.repeat(40));
+    savePullRequest(ctx, x.chat.id, name, later, 'c'.repeat(40), number + 1);
+    expect(saved().state).toBe('merged');
+
+    // Many of them, and nobody answers: three in a row are enough to know.
+    const add = ctx.db.raw.prepare(
+      'INSERT INTO chat_branches (chat_id, name, pull_request) VALUES (?, ?, ?)',
+    );
+    for (let i = 0; i < 40; i++)
+      add.run(x.chat.id, `more-${i}`, JSON.stringify({ ...later, number: 50 + i, commit: 'c' }));
+    let asked = 0;
+    gh.fail = (what) => (what.includes('/pulls/') ? ((asked += 1), 500) : undefined);
+    const { Github } = await import('../packages/backend/src/identity/github');
+    const github = new Github(gh.options().github, ctx.now);
+    const turn = new Map<string, number>();
+    await checkPullRequests(ctx, github, turn);
+    expect(asked).toBeLessThan(10);
+    const first = [...turn.keys()];
+    clock = 1000;
+    await checkPullRequests(ctx, github, turn);
+    // The next round begins with others.
+    expect([...turn.keys()].length).toBeGreaterThan(first.length);
+  });
+
+  it('that was open before there were channels is no news until something becomes of it', async () => {
+    const x = await ready();
+    await x.me.openPullRequest(x.chat.id, { as: x.as });
+    const { ctx } = s.app;
+    ctx.db.run('DELETE FROM channel_posts');
+    ctx.db.run(
+      `UPDATE chat_branches SET pull_request = json_remove(pull_request, '$.additions', '$.deletions')`,
+    );
+    const { Github } = await import('../packages/backend/src/identity/github');
+    const github = new Github(gh.options().github, ctx.now);
+    const posts = () => ctx.db.all('SELECT id FROM channel_posts').length;
+    await checkPullRequests(ctx, github, new Map());
+    expect(posts()).toBe(0);
+    x.repo.pulls[0]!.state = 'merged';
+    await checkPullRequests(ctx, github, new Map());
+    expect(posts()).toBe(1);
+  });
+
   it('E34: is one for two clicks, or the one that is there; on the repository’s own branch', async () => {
     const x = await ready();
     g(x.repo.dir!, 'branch', '-m', 'main', 'trunk');

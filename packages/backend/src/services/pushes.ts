@@ -55,7 +55,8 @@ export function markForPush(ctx: Ctx, run: Run): void {
     return;
   if (run.status === 'queued') return; // it goes on by itself
   const known = rowOf(ctx, run.id);
-  if (known?.commit_id === ws.commit) return;
+  // Nothing is left of its changes. That matters where they are on GitHub already.
+  if (known?.commit_id === ws.commit || (!known && !ws.changedFiles.length)) return;
   if (
     !ctx.db.get(
       'SELECT 1 AS x FROM projects WHERE id = ? AND github_repo_id IS NOT NULL',
@@ -275,17 +276,36 @@ const savedPullRequest = (ctx: Ctx, r: PushRow) => {
   return saved ? (JSON.parse(saved) as SavedPullRequest) : undefined;
 };
 
+/** The only answer that pushed to this branch has taken back what it did. */
+function takenBack(ctx: Ctx, r: PushRow): boolean {
+  const run = getRunRecord(ctx, r.run_id);
+  const ws = run.status === 'succeeded' ? run.result?.workspace : undefined;
+  return (
+    !!ws?.commit &&
+    !ws.changedFiles.length &&
+    !ctx.db.get(
+      'SELECT 1 AS x FROM run_pushes WHERE chat_id = ? AND branch = ? AND run_id <> ?',
+      ...[r.chat_id, r.branch, r.run_id],
+    )
+  );
+}
+
 /** How the changes of one version of a chat stand on GitHub. */
 export function branchOfVersion(ctx: Ctx, runs: Run[]): ChatBranch | undefined {
   const r = newestPush(ctx, runs);
   if (!r) return undefined;
   const pr = savedPullRequest(ctx, r);
+  const nothing = takenBack(ctx, r);
+  if (nothing && !pr) return undefined;
   return {
     name: r.branch,
     state: r.state === 'replaced' ? 'waiting' : r.state,
     ...(r.problem ? { problem: r.problem } : {}),
     ...(pr ? { pullRequest: { number: pr.number, url: pr.url, state: pr.state } } : {}),
-    canOpen: r.state === 'pushed' && (!pr || (pr.state !== 'open' && pr.commit !== r.commit_id)),
+    canOpen:
+      !nothing &&
+      r.state === 'pushed' &&
+      (!pr || (pr.state !== 'open' && pr.commit !== r.commit_id)),
   };
 }
 
@@ -308,12 +328,17 @@ export function savePullRequest(
   name: string,
   pr: ChatPullRequest,
   commit: string,
+  /** Which one GitHub was asked about. Another one, or its end, may have been saved since. */
+  asked?: number,
 ): void {
   const next = JSON.stringify({ ...pr, commit } satisfies SavedPullRequest);
   ctx.db.tx(() => {
     // Deleted while GitHub was asked.
     const chat = doc<Chat>(ctx.db.get('SELECT doc FROM chats WHERE id = ?', chatId));
-    if (!chat || branchOf(ctx, chatId, name)?.pull_request === next) return;
+    const saved = branchOf(ctx, chatId, name)?.pull_request;
+    if (!chat || saved === next) return;
+    const was = saved ? (JSON.parse(saved) as SavedPullRequest) : undefined;
+    if (asked !== undefined && (was?.number !== asked || was.state === 'merged')) return;
     ctx.db.run(
       'UPDATE chat_branches SET pull_request = ? WHERE chat_id = ? AND name = ?',
       next,
@@ -332,7 +357,9 @@ export function savePullRequest(
       chatId,
       name,
     );
-    tellPullRequest(ctx, chat, pushed?.a, pr);
+    // One from before there were channels is no news as long as nothing becomes of it.
+    const news = was?.number !== pr.number || was.state !== pr.state;
+    tellPullRequest(ctx, chat, pushed?.a, pr, news);
     told(ctx, chatId);
   });
 }

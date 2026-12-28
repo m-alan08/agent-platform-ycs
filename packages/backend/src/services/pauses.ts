@@ -227,13 +227,15 @@ export function pauseOver(ctx: Ctx, run: Run, name: (chatId: string) => string):
   if (isPaused(ctx, run.id)) settle(ctx, getRunRecord(ctx, run.id), 'nobody', name);
 }
 
-/** The other chat is merged or gone: those who wait because of it need not. */
-export function letGo(ctx: Ctx, otherId: string): void {
+/** The other chat is merged or gone: those who wait because of it need not. `chatId`: only this one. */
+export function letGo(ctx: Ctx, otherId: string, chatId?: string): void {
+  const which = `other_id = ?1 AND (?2 IS NULL OR chat_id = ?2) AND state IN ('wanted', 'open')`;
   const rows = ctx.db.all<{ run_id: string }>(
-    `SELECT run_id FROM chat_pauses WHERE other_id = ? AND state IN ('wanted', 'open')`,
+    `SELECT run_id FROM chat_pauses WHERE ${which}`,
     otherId,
+    chatId ?? null,
   );
-  ctx.db.run(`DELETE FROM chat_pauses WHERE other_id = ? AND state IN ('wanted', 'open')`, otherId);
+  ctx.db.run(`DELETE FROM chat_pauses WHERE ${which}`, otherId, chatId ?? null);
   for (const { run_id } of rows) if (!isPaused(ctx, run_id)) runSooner(ctx, run_id);
 }
 

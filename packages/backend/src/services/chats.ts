@@ -50,7 +50,7 @@ import {
   type NextMessage,
 } from '@ycs/protocol';
 import { assertNoSecrets, notifyActor } from '@ycs/messaging';
-import { tellClashes } from './channel-events';
+import { clashingChats, tellClashes } from './channel-events';
 import { CANCEL_REQUESTED } from './autonomy';
 import { activeClaimForTask } from './claims';
 import {
@@ -99,7 +99,7 @@ import {
   modelsWithLimits,
 } from './models';
 import { MERGED, type Meeting, meetingsOf, noteWork } from './overlaps';
-import { answerPause, isPaused, pauseOf, pauseOver, reportWork, runEnded } from './pauses';
+import { answerPause, isPaused, letGo, pauseOf, pauseOver, reportWork, runEnded } from './pauses';
 import { branchOfVersion } from './pushes';
 import {
   type Question,
@@ -422,7 +422,7 @@ export function chatPeople(ctx: Ctx): ChatPerson[] {
 }
 
 function changesOf(ws: RunWorkspaceResult | undefined) {
-  if (!ws?.commit || ws.commit === ws.baseCommit) return null;
+  if (!ws?.commit || ws.commit === ws.baseCommit || !ws.changedFiles.length) return null;
   const count = (word: string) => Number(new RegExp(`(\\d+) ${word}`).exec(ws.diffStat)?.[1] ?? 0);
   // A line of a file has a sign or a space before it, so this is only what git says itself.
   const deleted = ws.diffTruncated ? 0 : (ws.diff?.match(/^deleted file mode \d+$/gm)?.length ?? 0);
@@ -1601,6 +1601,22 @@ export function workSeen(ctx: Ctx, runId: string, files: string[]): void {
 
 const ownerOfChat = (ctx: Ctx) => (id: string) => person(ctx)(chatRecord(ctx, id).ownerId);
 
+/** The channel hears where this chat meets others now. Who waits for one it no longer meets need not. */
+function meetAgain(ctx: Ctx, c: Chat): void {
+  for (const other of tellClashes(ctx, c)) {
+    letGo(ctx, other, c.id);
+    letGo(ctx, c.id, other);
+  }
+}
+
+/** Also those that ended by themselves: nobody went on for a week, or was there to see it. */
+export function settleClashes(ctx: Ctx): void {
+  for (const id of clashingChats(ctx)) {
+    const c = doc<Chat>(ctx.db.get('SELECT doc FROM chats WHERE id = ?', id));
+    if (c) ctx.db.tx(() => meetAgain(ctx, c));
+  }
+}
+
 /** Which lines its worker saw it change. Says whether it is to stop, and ask. */
 export function workReported(ctx: Ctx, runId: string, input: unknown): ReportWorkResponse {
   const out = reportWork(
@@ -1610,7 +1626,7 @@ export function workReported(ctx: Ctx, runId: string, input: unknown): ReportWor
     (run) => chatRecord(ctx, run.chatId!),
     (files) => workSeen(ctx, runId, files),
   );
-  tellClashes(ctx, chatRecord(ctx, getRunRecord(ctx, runId).chatId!));
+  meetAgain(ctx, chatRecord(ctx, getRunRecord(ctx, runId).chatId!));
   return out;
 }
 
@@ -1634,7 +1650,7 @@ export function workEnded(ctx: Ctx, runId: string): void {
   // While it waits for its person, what it changed waits with it.
   const over = !isPaused(ctx, run.id) && !versionOf(ctx, c).runs.some((r) => r.followed);
   ctx.db.tx(() => noteWork(ctx, c, changedIn(ctx, c), person(ctx), over));
-  tellClashes(ctx, c);
+  meetAgain(ctx, c);
 }
 
 /**
@@ -2085,7 +2101,7 @@ export function stopChat(ctx: Ctx, id: string, input: unknown): ChatDetail {
     if (last?.followed && last.status === 'running' && !isLapsed(ctx, last))
       throw invalid('Stop it in its own app.');
     if (last && !['succeeded', 'failed', 'cancelled'].includes(last.status))
-      cancelRun(ctx, last.id, { as: req.as, note: 'stopped in the chat' });
+      runEnded(ctx, cancelRun(ctx, last.id, { as: req.as, note: 'stopped in the chat' }));
     return getChat(ctx, c.id);
   });
 }

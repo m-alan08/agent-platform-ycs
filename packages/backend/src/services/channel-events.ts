@@ -18,7 +18,7 @@ import {
   actorKey,
   redactSecrets,
 } from '@ycs/protocol';
-import { type Ctx, doc, iso } from '@ycs/storage';
+import { type Ctx, TransactionLost, doc, iso } from '@ycs/storage';
 import { type PostRow, erasePost, postRow, sendMessage } from '@ycs/messaging';
 import type { Names } from './channels';
 import { type Meeting, meetingsOf } from './overlaps';
@@ -32,6 +32,7 @@ type Stored =
       files: string[];
       by?: string;
       choice?: OverlapChoice | 'nobody';
+      overAt?: string;
     }
   | { type: 'question'; questionId: string }
   | {
@@ -63,9 +64,12 @@ function tell(
   key: string,
   event: Stored,
   chats: Array<string | null | undefined>,
+  /** False: only what is told already is changed. */
+  isNew = true,
 ): void {
   quietly(ctx, () => {
     const row = byKey(ctx, key);
+    if (!row && !isNew) return;
     const next = JSON.stringify(event);
     if (row) {
       if (row.event === next) return;
@@ -111,6 +115,7 @@ function quietly(ctx: Ctx, fn: () => void): void {
   try {
     ctx.db.tx(() => ctx.db.attempt(fn));
   } catch (e) {
+    if (e instanceof TransactionLost) throw e;
     console.warn(`[ycs] channel: ${(e as Error).message}`);
   }
 }
@@ -131,40 +136,65 @@ const clashesOf = (ctx: Ctx, chatId: string) =>
         WHERE h.chat_id = ? AND p.event_key LIKE 'clash:%'`,
       chatId,
     )
-    .map((row) => ({ row, event: JSON.parse(row.event!) as Clash }));
+    .map((row) => ({ row, event: JSON.parse(row.event!) as Clash }))
+    .filter(({ event }) => event.state !== 'over');
 
-/** As it is now: new ones are told, and those that no longer meet are over. */
-export function tellClashes(ctx: Ctx, c: Chat): void {
-  if (!c.repository) return;
+/** One chat of each clash that is not over. */
+export const clashingChats = (ctx: Ctx): string[] =>
+  ctx.db
+    .all<{ id: string }>(
+      `SELECT DISTINCT json_extract(event, '$.chats[0]') AS id FROM channel_posts
+        WHERE event_key LIKE 'clash:%' AND json_extract(event, '$.state') != 'over'`,
+    )
+    .map((r) => r.id);
+
+/** Two that meet again within a day go on in the same thread. */
+const SAME_CLASH_MS = 24 * 3_600_000;
+
+/** As it is now: new ones are told, and those that no longer meet are over. Returns the others of these. */
+export function tellClashes(ctx: Ctx, c: Chat): string[] {
+  if (!c.repository) return [];
   const now = meetingsOf(ctx, c).filter((m): m is Meeting & { chat: Chat } =>
     Boolean(m.chat && m.clashes.length),
   );
   for (const m of now) {
     const key = pair(c.id, m.chat.id);
-    const was = byKey(ctx, key);
+    const row = byKey(ctx, key);
+    const was = row && (JSON.parse(row.event!) as Clash);
     const files = m.clashes.filter((f) => redactSecrets(f).text === f).slice(0, 10);
-    const event: Clash = was
-      ? { ...(JSON.parse(was.event!) as Clash), files }
-      : { type: 'clash', state: 'open', chats: [c.id, m.chat.id], files };
-    if (files.length) tell(ctx, c.projectId, key, event, event.chats);
+    if (!files.length) continue;
+    const begins: Clash = { type: 'clash', state: 'open', chats: [c.id, m.chat.id], files };
+    const long =
+      was?.overAt && ctx.now().getTime() - Date.parse(was.overAt) >= SAME_CLASH_MS && row;
+    // Its key is free again.
+    if (long)
+      quietly(ctx, () =>
+        ctx.db.run(
+          'UPDATE channel_posts SET event_key = ? WHERE id = ?',
+          `over:${long.id}`,
+          long.id,
+        ),
+      );
+    const event =
+      !was || long
+        ? begins
+        : was.state === 'over'
+          ? { ...begins, chats: was.chats }
+          : { ...was, files };
+    tell(ctx, c.projectId, key, event, event.chats);
   }
   const meets = new Set(now.map((m) => m.chat.id));
-  for (const { row, event } of clashesOf(ctx, c.id))
-    if (!event.chats.some((id) => meets.has(id))) over(ctx, c.projectId, row, event);
+  const ended: string[] = [];
+  for (const { row, event } of clashesOf(ctx, c.id)) {
+    if (event.chats.some((id) => meets.has(id))) continue;
+    over(ctx, c.projectId, row, event);
+    ended.push(event.chats.find((id) => id !== c.id)!);
+  }
+  return ended;
 }
 
-/** Its key is free again: when the two meet another time, that is another post. */
-function over(ctx: Ctx, projectId: string, row: PostRow, event: Clash): void {
-  quietly(ctx, () => {
-    ctx.db.run(
-      'UPDATE channel_posts SET event = ?, event_key = ? WHERE id = ?',
-      JSON.stringify({ ...event, state: 'over' }),
-      `over:${row.id}`,
-      row.id,
-    );
-    ctx.emit('channel.updated', projectId, row.conversation_id);
-  });
-}
+const over = (ctx: Ctx, projectId: string, row: PostRow, event: Clash) =>
+  tell(ctx, projectId, row.event_key!, { ...event, state: 'over', overAt: iso(ctx) }, []);
 
 /** What this chat did is merged: it is everybody's now. */
 export function clashesOver(ctx: Ctx, projectId: string, chatId: string): void {
@@ -235,6 +265,7 @@ export function tellPullRequest(
   c: Pick<Chat, 'id' | 'projectId'>,
   agentId: string | undefined,
   pr: ChatPullRequest,
+  isNew: boolean,
 ): void {
   tell(
     ctx,
@@ -247,6 +278,7 @@ export function tellPullRequest(
       ...(pr.deletions === undefined ? {} : { deletions: pr.deletions }),
     },
     [c.id],
+    isNew,
   );
 }
 
@@ -346,9 +378,13 @@ function chatNamed(
   };
 }
 
+/** Those that somebody can still decide: the answer waits, and was not stopped. */
+const PAUSES = `chat_pauses p JOIN chats c ON c.id = p.chat_id
+  JOIN runs r ON r.id = p.run_id AND r.status = 'queued'`;
+
 const waitsUntil = (ctx: Ctx, chats: string[], me: string) =>
   ctx.db.get<{ until: string | null }>(
-    `SELECT p.until FROM chat_pauses p JOIN chats c ON c.id = p.chat_id
+    `SELECT p.until FROM ${PAUSES}
       WHERE p.state = 'open' AND c.owner_id = ?1 AND p.chat_id IN (?2, ?3) AND p.other_id IN (?2, ?3)`,
     me,
     ...(chats as [string, string]),
@@ -362,7 +398,7 @@ export function waitingFor(
   questions: Question[],
 ): (channelId: string, auto: boolean) => number {
   const pauses = ctx.db.get<{ n: number }>(
-    `SELECT count(*) AS n FROM chat_pauses p JOIN chats c ON c.id = p.chat_id
+    `SELECT count(*) AS n FROM ${PAUSES}
       WHERE p.state = 'open' AND c.owner_id = ? AND c.project_id = ?`,
     me,
     projectId,
