@@ -71,7 +71,9 @@ Stated plainly so nobody mistakes intent for capability.
 
 ## The app compared with the makers' own (1.22.0)
 
-- Dictation gets 95 of 100 words and 90 of 100 technical names right, measured with voices of macOS and not with people.
+- Dictation, measured with voices of macOS and not with people: in sentences that its rules were made from, 95 of 100 words and
+  92 of 100 technical names are right. In sentences new to it: 82 of 100 words and 58 of 100 names, and more rules did not
+  change that. Names of programs must be looked over before sending.
 - Dictation is for the Mac app on macOS 26 or newer, and there is no talking with an AI by voice.
 - What is written during an answer is read by Claude and ChatGPT at their next step. Gemini and Grok read it after the answer.
 - "@" lists the files on the repository's main branch on GitHub, not those that a chat has just made. Of a very large repository
