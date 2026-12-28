@@ -38,6 +38,12 @@ describe('F3: names are written as in code', () => {
     ['Install it within PM and go on.', '', 'Install it with npm and go on.'],
     ['Replace used steak with a reducer.', '', 'Replace useState with a reducer.'],
     ['Fix the wealth cal back now.', '', 'Fix the OAuth callback now.'],
+    ['Build a Jocker image.', '', 'Build a Docker image.'],
+    ['Keep it in post-Gur SQL and go on.', '', 'Keep it in PostgreSQL and go on.'],
+    ['The J-Sun file and the Jason object.', '', 'The JSON file and the JSON object.'],
+    ['The wed hook is called.', '', 'The webhook is called.'],
+    ['Log in with O off and go on.', '', 'Log in with OAuth and go on.'],
+    ['Run and PM install now.', '', 'Run npm install now.'],
     // Between the same words, less must sound alike.
     [
       'Is there a web for failed payment?',
@@ -61,6 +67,9 @@ describe('F3: names are written as in code', () => {
     'Öffne die Datei und lies sie vor.',
     'The doctor said that we used steak in the recipe.',
     'Finish it within PM hours.',
+    'Jason and Anna file their taxes.',
+    'I live with often tired people and post great recipes.',
+    'Put it on the local list of shops.',
   ])('leaves other words alone: %s', (said) => expect(written(said, '', NAMES)).toBe(said));
 
   it('puts a name in only where something like it was said', () => {
