@@ -1508,7 +1508,7 @@ export function createApp(opts: AppOptions) {
     return requestScope.run(principal, () => {
       bindActor(principal, q.body, q.query);
       guardParams(db, principal, q.params);
-      guardReferences(db, principal, q.body);
+      guardReferences(db, principal, q.body, path.startsWith('/runs/'));
       if (path === '/inbox') guardInbox(db, principal, q.query);
       if (r.method === 'POST' && path === '/events') guardEventSessions(db, principal, q.body);
       const out = r.handler(q);
