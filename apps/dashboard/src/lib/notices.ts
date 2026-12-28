@@ -1,8 +1,10 @@
 /**
- * Notices of the system, for a question that comes while no window of the dashboard is looked at.
+ * Notices of the system, for a question that comes while no window of the dashboard is looked at, and
+ * for a chat that is ready or needs its person while they look at something else.
  * The browser is asked once, on a click. What it or the person refuses is not asked for again.
  */
-import type { AgentQuestion } from '@ycs/protocol';
+import type { AgentQuestion, ChatListItem } from '@ycs/protocol';
+import { theApp } from './desktop';
 import { asks } from './chats';
 
 const ON = 'ycs.notices';
@@ -15,11 +17,14 @@ export type Notices = 'on' | 'off' | 'refused' | 'impossible';
 export function noticesNow(): Notices {
   if (typeof Notification === 'undefined' || !window.isSecureContext) return 'impossible';
   if (Notification.permission === 'denied') return 'refused';
-  return Notification.permission === 'granted' && localStorage.getItem(ON) === '1' ? 'on' : 'off';
+  // Who installed the app gets them, until they say no. macOS asks them once.
+  const on = localStorage.getItem(ON) ?? (theApp() ? '1' : '0');
+  return Notification.permission === 'granted' && on === '1' ? 'on' : 'off';
 }
 
 /** Never asked for so far: the only time the button stands beside the questions. */
-export const neverAsked = () => noticesNow() === 'off' && localStorage.getItem(ON) === null;
+export const neverAsked = () =>
+  !theApp() && noticesNow() === 'off' && localStorage.getItem(ON) === null;
 
 export async function switchNotices(on: boolean): Promise<Notices> {
   // Also when the question is closed without an answer: it does not come back by itself.
@@ -37,6 +42,12 @@ const known = (): string[] => {
   }
 };
 
+const front = (n: Notification) => {
+  void theApp()?.front?.();
+  window.focus();
+  n.close();
+};
+
 /** One window at a time, so that two of them never tell of the same question. */
 const alone = (fn: () => void) =>
   navigator.locks ? navigator.locks.request(KNOWN, fn).then(() => {}) : Promise.resolve(fn());
@@ -51,13 +62,76 @@ export function notice(questions: AgentQuestion[], open: (q: AgentQuestion) => v
     for (const q of news)
       try {
         const n = new Notification(asks(q, true), { body: q.text.slice(0, 200), tag: q.id });
-        n.onclick = () => {
-          window.focus();
-          n.close();
-          open(q);
-        };
+        n.onclick = () => (front(n), open(q));
       } catch {
         // Some phones have notices only for installed apps. The count in the title is there.
       }
   });
 }
+
+export type News = 'ready' | 'failed' | 'asks';
+
+const newsOf = (c: ChatListItem): News | 'busy' | null => {
+  const { state, asks: asked, paused } = c.status;
+  if (asked || paused) return 'asks';
+  if (state === 'queued' || state === 'working') return 'busy';
+  if (state === 'done') return 'ready';
+  return state === 'stopped' ? null : 'failed';
+};
+/** How each chat of this person stands. One that is answered in the AI's own app is that app's to tell. */
+export const standing = (chats: ChatListItem[], me: string) =>
+  new Map(chats.filter((c) => c.ownerId === me && !c.from).map((c) => [c.id, newsOf(c)]));
+
+/** What has come since: an answer that ended, or a question. */
+export const cameSince = (before: ReturnType<typeof standing>, now: ReturnType<typeof standing>) =>
+  [...now].flatMap(([id, is]) => {
+    const was = before.get(id);
+    const news = is === 'asks' ? was !== 'asks' : was === 'busy' || was === 'asks';
+    return is && is !== 'busy' && was !== undefined && news ? [{ id, is }] : [];
+  });
+
+const SAYS: Record<News, string> = {
+  ready: 'Answer ready',
+  failed: 'No answer',
+  asks: 'Needs your answer',
+};
+/** More than this at once are one notice. */
+const TOGETHER = 3;
+
+/** What to say: the chat's name and how it stands, never what is written in it. */
+export const wordsOf = (news: Array<{ id: string; is: News; title: string }>) =>
+  news.length > TOGETHER
+    ? [
+        {
+          title: `${news.length} chats ${news.every((n) => n.is === 'ready') ? 'are ready' : 'have news'}`,
+          body: '',
+          id: news[0]!.id,
+        },
+      ]
+    : news.map((n) => ({ title: n.title, body: SAYS[n.is], id: n.id }));
+
+/** Once in all windows, and only for chats that nobody looks at. */
+export function chatNotice(
+  news: Array<{ id: string; is: News; title: string; at: string }>,
+  open: (id: string) => void,
+) {
+  return alone(() => {
+    const before = known();
+    const key = (n: (typeof news)[number]) => `${n.id}:${n.is}:${n.at}`;
+    const fresh = news.filter((n) => !before.includes(key(n)));
+    if (!fresh.length) return;
+    localStorage.setItem(KNOWN, JSON.stringify([...before, ...fresh.map(key)].slice(-KEPT)));
+    if (noticesNow() !== 'on') return;
+    for (const w of wordsOf(fresh))
+      try {
+        const n = new Notification(w.title, { body: w.body, tag: w.id });
+        n.onclick = () => (front(n), open(w.id));
+      } catch {
+        // As above.
+      }
+  });
+}
+
+/** A window that has this chat before somebody's eyes says so to the others. */
+export const looksAt = (path: string, id: string) =>
+  path === `/chats/${id}` && !document.hidden && document.hasFocus();

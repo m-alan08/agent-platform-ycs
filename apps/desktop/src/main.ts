@@ -19,15 +19,21 @@ import {
   powerSaveBlocker,
   session,
   shell,
+  systemPreferences,
 } from 'electron';
 import { APP_LINK, type AppAi, type AppBridge } from '@ycs/protocol';
 import { YcsClient } from '@ycs/client';
 import { shellPath } from '@ycs/client/connect';
 import { AIS, Ais } from './ais';
 import { type Call, mayAsk, serverOf } from './bridge';
+import { Dictating } from './dictation';
+import { type Ready, appOf, goHome, mayEnd, prepare, replaceable, settle } from './replace';
 import { isNewer, newerVersion } from './update';
+import { UPDATE_KEY } from './update-key';
 
 declare const BUILT_FOR: string;
+/** This build may be driven by a test. */
+declare const FOR_TESTS: boolean;
 const DAY = 24 * 3_600_000;
 
 const SERVER = serverOf(process.env.AGENTYCS_SERVER ?? BUILT_FOR);
@@ -51,6 +57,19 @@ const log = (line: string) => void out.write(`${new Date().toISOString()} ${line
 const run = join(app.isPackaged ? process.resourcesPath : join(__dirname, '..'), 'run');
 const node = join(run, 'node', 'bin', 'node');
 const worker = join(run, 'packages', 'client', 'src', 'runtime', 'worker.mjs');
+
+const dictating = new Dictating({
+  program: (FOR_TESTS && process.env.AGENTYCS_DICTATE) || join(run, 'dictate'),
+  chosen: join(state, 'dictation.json'),
+  own: () => app.getPreferredSystemLanguages()[0] ?? 'en-US',
+  // macOS asks the person, once. Its helper is part of this app and has the same answer.
+  mayListen: () =>
+    process.platform === 'darwin'
+      ? systemPreferences.askForMediaAccess('microphone')
+      : Promise.resolve(true),
+  say: (d) => win?.webContents.send('dictation', d),
+  log,
+});
 
 let win: BrowserWindow | null = null;
 let ses: Session;
@@ -147,7 +166,21 @@ function openWindow(path = '/') {
     if (main && code !== -3 && ours(url)) offline();
   });
   page.on('render-process-gone', () => !w.isDestroyed() && void w.loadURL(last));
+  // Nobody is left to read it.
+  page.on('did-start-navigation', (e) => e.isMainFrame && !e.isSameDocument && dictating.drop());
+  page.on('render-process-gone', () => dictating.drop());
+  // Its notices go on, as those of other apps do.
+  w.on('close', (e) => {
+    if (process.platform !== 'darwin' || quitting || FOR_TESTS) return;
+    e.preventDefault();
+    dictating.drop();
+    if (w.isFullScreen()) {
+      w.once('leave-full-screen', () => w.hide());
+      w.setFullScreen(false);
+    } else w.hide();
+  });
   w.on('closed', () => {
+    dictating.drop();
     clearTimeout(waiting);
     if (win === w) win = null;
   });
@@ -165,7 +198,8 @@ async function ask(q: { title: string; text: string; more?: string; yes: string;
       defaultId: 0,
       cancelId: 1,
     };
-    const { response } = await (win
+    // Hidden, it would have the question out of sight.
+    const { response } = await (win?.isVisible()
       ? dialog.showMessageBox(win, options)
       : dialog.showMessageBox(options));
     if (response !== 2) return response === 0;
@@ -245,6 +279,26 @@ const calls: { [K in Call]: (...args: unknown[]) => ReturnType<Required<AppBridg
     ),
   openIn: async (ai, session) =>
     isAi(ai) && typeof session === 'string' ? ais.openIn(ai, session) : 'missing',
+  dictates: () => dictating.languages(),
+  dictationLanguage: async (l) => void (typeof l === 'string' && (await dictating.choose(l))),
+  dictate: async (names) => {
+    // Only for somebody who looks at it.
+    if (win?.isFocused() || FOR_TESTS)
+      await dictating.start(
+        Array.isArray(names) ? names.filter((x): x is string => typeof x === 'string') : [],
+      );
+    else win?.webContents.send('dictation', { is: 'end', why: 'stopped' });
+  },
+  dictated: async (how) => (how === 'drop' ? dictating.drop() : dictating.stop()),
+  microphoneSettings: () =>
+    shell.openExternal(
+      'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone',
+    ),
+  waiting: async (n) =>
+    void app.setBadgeCount(
+      Number.isInteger(n) && (n as number) > 0 ? Math.min(n as number, 999) : 0,
+    ),
+  front: async () => show(),
   startsAtLogin: async (on) => {
     if (typeof on === 'boolean') app.setLoginItemSettings({ openAtLogin: on });
     return app.getLoginItemSettings().openAtLogin;
@@ -270,24 +324,63 @@ async function needsGit() {
 
 // --- updates
 
+const installed = appOf(app.getPath('exe'));
+const updates = app.isPackaged && !process.env.AGENTYCS_DATA;
+
+/** Puts the new version in place of this one and opens it. Where that cannot be: the page to load it from. */
+let updating = false;
+async function update(version: string | null) {
+  if (!version || !replaceable(installed, UPDATE_KEY)) return shell.openExternal(DOWNLOAD);
+  if (updating) return;
+  updating = true;
+  try {
+    const ready = await prepare({
+      version,
+      mine: app.getVersion(),
+      app: installed,
+      key: UPDATE_KEY,
+      loaded: (part) => win?.setProgressBar(part),
+    });
+    // Somebody quits already: then not now.
+    if (quitting) return void (await ready.drop());
+    quitting = true;
+    await quit(ready);
+  } catch (e) {
+    log(`update: ${(e as Error).message}`);
+    await didNotUpdate();
+  } finally {
+    updating = false;
+    win?.setProgressBar(-1);
+  }
+}
+const didNotUpdate = async () => {
+  const text = 'You can download the new version instead.';
+  if (await ask({ title: 'The update did not work', text, yes: 'Download', no: 'Later' }))
+    await shell.openExternal(DOWNLOAD);
+};
+
 async function lookForUpdate() {
+  if (updating) return;
   const mine = app.getVersion();
-  const minimum = (await client.health().catch(() => null))?.app?.minimum;
+  const [newer, server] = await Promise.all([
+    updates ? newerVersion(mine) : null,
+    client.health().catch(() => null),
+  ]);
+  const yes = newer && replaceable(installed, UPDATE_KEY) ? 'Update' : 'Download';
+  const minimum = server?.app?.minimum;
   if (minimum && isNewer(minimum, mine)) {
     const { response } = await dialog.showMessageBox({
       message: 'This version is too old',
       detail: 'Your team’s server needs a newer Agentycs.',
-      buttons: ['Download', 'Quit'],
+      buttons: [yes, 'Quit'],
       defaultId: 0,
       cancelId: 1,
     });
-    if (response === 0) await shell.openExternal(DOWNLOAD);
+    if (response === 0) await update(newer);
     return app.quit();
   }
-  if (!app.isPackaged || process.env.AGENTYCS_DATA) return;
-  const newer = await newerVersion(mine);
-  if (newer && (await ask({ title: `Agentycs ${newer} is there`, text: '', yes: 'Download' })))
-    await shell.openExternal(DOWNLOAD);
+  if (newer && (await ask({ title: `Agentycs ${newer} is there`, text: '', yes, no: 'Later' })))
+    await update(newer);
 }
 
 // --- from start to end
@@ -327,6 +420,7 @@ const openAt = (path: string) => {
 
 async function start() {
   await app.whenReady();
+  if (updates && goHome(installed)) return app.exit(0);
   // One from the Dock gets almost none, and the AIs' programs are found through it.
   const path = await shellPath().catch(() => null);
   process.env.PATH = [
@@ -335,9 +429,15 @@ async function start() {
     .filter(Boolean)
     .join(':');
   ses = session.fromPartition('persist:agentycs');
-  const allowed = (what: string) => what === 'clipboard-sanitized-write' || what === 'fullscreen';
-  ses.setPermissionRequestHandler((_, what, done) => done(allowed(what)));
-  ses.setPermissionCheckHandler((_, what) => allowed(what));
+  // The window is only ever at our server's address, and nothing in a frame may ask.
+  const allowed = (what: string, from: string, top: boolean) =>
+    what === 'clipboard-sanitized-write' ||
+    what === 'fullscreen' ||
+    (what === 'notifications' && top && ours(from));
+  ses.setPermissionRequestHandler((_, what, done, d) =>
+    done(allowed(what, d.requestingUrl, d.isMainFrame)),
+  );
+  ses.setPermissionCheckHandler((_, what, from, d) => allowed(what, from, d.isMainFrame));
   let awake: number | undefined;
   ais = new Ais({
     apiUrl: `${SERVER}/v1`,
@@ -370,24 +470,21 @@ async function start() {
   openWindow();
   ais.start();
   app.on('activate', show);
-  void lookForUpdate();
+  if (updates && (await settle(installed).catch((e: Error) => log(`update: ${e.message}`))))
+    void didNotUpdate();
+  else void lookForUpdate();
   setInterval(() => void lookForUpdate(), DAY).unref();
 }
 
-async function quit() {
-  const names = ais?.answering() ?? [];
-  if (
-    names.length &&
-    !(await ask({
-      title: `${names[0]} is answering`,
-      text: 'It stops when you quit.',
-      yes: 'Quit',
-    }))
-  ) {
+/** `next`: the new version that is opened afterwards. */
+async function quit(next?: Ready) {
+  if (!(await mayEnd(ais?.answering() ?? [], ask, next))) {
     quitting = false;
     return;
   }
+  dictating.drop();
   await Promise.race([ais?.close(), new Promise((r) => setTimeout(r, 10_000))]);
+  next?.go();
   app.exit(0);
 }
 

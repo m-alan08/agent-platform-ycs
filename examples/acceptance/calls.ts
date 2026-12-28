@@ -128,7 +128,7 @@ export class CallBudget {
     for (let n = 1; n <= this.max; n++)
       try {
         mkdirSync(join(this.dir, String(n)));
-        writeFileSync(join(this.dir, String(n), 'start'), `0 ${name}\n`);
+        writeFileSync(join(this.dir, String(n), 'start'), `0 ${name}\n`, { flag: 'wx' });
         return true;
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
@@ -207,8 +207,8 @@ while [ "$n" -le ${this.max} ]; do
     : > "$dir/stopped"
     break
   fi
-  if /bin/mkdir "$dir/$n" 2>/dev/null; then
-    echo "$$ ${name}" > "$dir/$n/start" || exit 77
+  # The file decides, not the folder: the mkdir of Ubuntu 26.04 gives one folder to two at once.
+  if /bin/mkdir "$dir/$n" 2>/dev/null && (set -C; echo "$$ ${name}" > "$dir/$n/start") 2>/dev/null; then
     (
       trap '' TERM
       while /bin/sleep 1; do

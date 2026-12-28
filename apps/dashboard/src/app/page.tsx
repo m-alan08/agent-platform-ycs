@@ -107,6 +107,7 @@ export default function NewChatPage() {
           me={me?.id}
           label="Describe a task"
           rows={2}
+          filesOf={place?.repository ? place.projectId : undefined}
           disabled={!me || !place || !ais.length}
           onSend={async (text, fileIds, files) => {
             const sent = { text, files, seen: new Set<string>() };

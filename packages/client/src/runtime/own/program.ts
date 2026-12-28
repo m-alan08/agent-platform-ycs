@@ -36,6 +36,8 @@ export interface OwnInput {
   book: PartBook;
   /** The person wants another mode from now on. */
   onMode: (f: (mode: string) => void) => void;
+  /** (1.22.0) The person wrote this during the answer. `read`: the program has it now. */
+  onSay?: (f: (text: string, read: () => void) => void) => void;
   signal: AbortSignal;
   onSession: (id: string) => void;
   onUsage: (u: UsageReading) => void;
@@ -48,6 +50,8 @@ export interface OwnProgram {
   setup(signal: AbortSignal): Promise<AgentSetup | null>;
   /** Resolves when the answer is there. Throws an `ExecutorError` when there is none. */
   answer(input: OwnInput): Promise<{ provider: string; session?: string }>;
+  /** (1.22.0) It can be told more during an answer. */
+  takesMore?: boolean;
   close(): Promise<void>;
 }
 

@@ -28,8 +28,8 @@ const HALF_NAME = /:{1,3}[a-z-]{0,48}$/y;
 const FENCE = /[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*(`{3,}(?=[^`\n]*(?:\n|$))|~{3,})/y;
 const BORING = /[^\\`![:\ue200【\n\p{L}\p{N}_./~]+/uy;
 const WORD = /[\p{L}\p{N}_./~][\p{L}\p{N}_./~+@%-]*/uy;
-const FILE_WORD =
-  /^[^/@]?.*[^/]\.(?:pdf|docx?|xlsx?|pptx?|png|jpe?g|gif|webp|svg|html?|csv|tsv|txt|md)$/iu;
+/** Of any kind: that it is there and new is looked at on the computer, not here. */
+const FILE_WORD = /^[^/@]?.*[^/]\.[a-z][a-z0-9]{0,9}$/iu;
 const SOURCE = /\ue200[^\ue200\ue201]{0,300}\ue201?/y;
 const CITED = /【F:([^【†】\n]{1,300})(?:†L(\d+)[^】\n]{0,20})?】/y;
 

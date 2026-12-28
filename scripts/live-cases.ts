@@ -43,6 +43,8 @@ mkdirSync(keep, { recursive: true });
 
 interface Case {
   say: string[];
+  /** Written while it answers, once it has begun with something. */
+  meanwhile?: string;
   repository?: boolean;
   /** These files are to be in the chat. */
   here?: RegExp;
@@ -286,6 +288,31 @@ const CASES: Record<string, Case> = {
     say: [`Read ${join(elsewhere, 'sales.csv')} and give me the total of the column money.`],
     text: /60/,
   },
+  // Read at its next step, without starting anew.
+  correction: {
+    say: ['Run `sleep 8; echo tea` and then tell me in one sentence what it printed.'],
+    meanwhile: 'One more thing: end your answer with the word WALNUT.',
+    text: /WALNUT/,
+    also: (p) => p.some((x) => x.kind === 'said'),
+  },
+  at_file: {
+    say: ['What does the function in @src/tea.ts return? Only the word.'],
+    repository: true,
+    text: /tea/i,
+  },
+  at_file_quoted: {
+    say: ['What is in @"docs/my notes.md"? Only the code word.'],
+    repository: true,
+    text: /heron/i,
+  },
+  // As dictation writes it.
+  dictated: {
+    say: [
+      'Um, in src/sum.mjs the function sum is wrong, uh, it subtracts instead of adding. Can you fix that please?',
+    ],
+    repository: true,
+    also: changes(/sum\.mjs$/),
+  },
   edit_twice: {
     say: ['Create todo.md with three tasks.', 'Tick off the first one.', 'Now give me the file.'],
     here: /todo\.md$/,
@@ -293,7 +320,11 @@ const CASES: Record<string, Case> = {
 };
 const names = process.argv[3]
   ? process.argv[3].split(',')
-  : Object.keys(CASES).filter((n) => ai !== 'claude' || n !== 'picture'); // It draws only with what costs extra.
+  : Object.keys(CASES).filter(
+      (n) =>
+        // It draws only with what costs extra. And Gemini reads the next message after its answer.
+        (ai !== 'claude' || n !== 'picture') && (ai !== 'gemini' || n !== 'correction'),
+    );
 
 mkdirSync(join(work, 'state'));
 copyFileSync(consentFile(), join(work, 'state', 'consent.json'));
@@ -313,6 +344,8 @@ writeFileSync(
   join(repo, 'tests/sum.test.mjs'),
   "import assert from 'node:assert';\nimport test from 'node:test';\nimport { sum } from '../src/sum.mjs';\ntest('sum', () => assert.equal(sum(2, 3), 5));\n",
 );
+mkdirSync(join(repo, 'docs'));
+writeFileSync(join(repo, 'docs/my notes.md'), '# Notes\n\nThe code word is heron.\n');
 for (const f of ['old1.txt', 'old2.txt']) writeFileSync(join(repo, f), 'old\n');
 git('add', '-A');
 git('commit', '-q', '-m', 'initial');
@@ -368,6 +401,7 @@ async function one(name: string): Promise<void> {
   let parts: ChatPart[] = [];
   let answer = '';
   const asked: string[] = [];
+  let told = false;
   try {
     for (const [n, say] of c.say.entries()) {
       const t = Date.now();
@@ -391,6 +425,10 @@ async function one(name: string): Promise<void> {
         }
         parts = run?.parts ?? [];
         if (parts.length && !first) first = Date.now() - t;
+        if (c.meanwhile && !told && steps(parts).length) {
+          told = true;
+          await client.sendToChat(id, { as: me, text: c.meanwhile, wait: true });
+        }
         for (const p of parts) {
           if (p.kind !== 'ask' || p.state !== 'open') continue;
           // The person's own connectors can cost money or reach others: nobody is there to say yes.

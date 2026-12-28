@@ -655,7 +655,11 @@ function setupFrom(r: Json, mode?: string): AgentSetup {
 const SAYS_IDLE = { CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1' };
 const LINES = ['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'];
 
+/** After the end of an answer, for what it was told and did not read. */
+const UNREAD_MS = 5_000;
+
 export class OwnClaude implements OwnProgram {
+  readonly takesMore = true;
   private waiting = new WarmPrograms();
   /** This version does not know everything that we ask for. */
   private plain = false;
@@ -778,6 +782,19 @@ export class OwnClaude implements OwnProgram {
       control({ subtype: 'set_permission_mode', mode: m });
     };
     input.onMode((m) => begun && toMode(m));
+    /** What it was told during the answer and has not read yet, by the id of the line. */
+    const told = new Map<string, () => void>();
+    let closed = false;
+    let gaveUp = false;
+    let unread: ReturnType<typeof setTimeout> | undefined;
+    const tell = (text: string, read: () => void) => {
+      if (closed || stopping) return;
+      const uuid = randomUUID();
+      told.set(uuid, read);
+      send({ type: 'user', uuid, message: { role: 'user', content: [{ type: 'text', text }] } });
+    };
+    const early: Array<[string, () => void]> = [];
+    input.onSay?.((text, read) => (begun ? tell(text, read) : void early.push([text, read])));
     const stop = () => {
       stopping = true;
       // It ends its turn itself, so that its session stays whole.
@@ -820,6 +837,7 @@ export class OwnClaude implements OwnProgram {
           content: [{ type: 'text', text: input.session ? input.prompt : input.whole }],
         },
       });
+      for (const [text, read] of early.splice(0)) tell(text, read);
     };
 
     let result: Json | null = null;
@@ -848,12 +866,19 @@ export class OwnClaude implements OwnProgram {
         if (m.type === 'control_request') return void asked(m);
         if (m.type === 'control_cancel_request') return void input.book.withdraw(str(m.request_id));
         if (m.type === 'user' && m.isReplay && m.uuid === mine) heard = true;
+        if (m.type === 'user' && m.isReplay && told.has(str(m.uuid))) {
+          told.get(str(m.uuid))!();
+          told.delete(str(m.uuid));
+          // It came at the very end: the answer goes on with it.
+          result = null;
+          clearTimeout(unread);
+        }
         if (m.type === 'system' && m.subtype === 'background_tasks_changed')
           // A server that it started goes on for as long as the program does.
           background = list(m.tasks).filter((t) => t.task_type !== 'local_bash').length;
         if (m.type === 'system' && m.subtype === 'session_state_changed') {
           tellsState = true;
-          if (m.state === 'idle' && result) return true;
+          if (m.state === 'idle' && result && !told.size) return true;
         }
         if (m.type === 'assistant' && !m.parent_tool_use_id) {
           const id = ModelId.safeParse(obj(m.message).model).data;
@@ -869,12 +894,23 @@ export class OwnClaude implements OwnProgram {
         if (m.type !== 'result') return undefined;
         result = m;
         if (m.is_error || stopping) return true;
+        if (told.size) {
+          // It reads them next. If not, they are sent as a message of their own.
+          clearTimeout(unread);
+          unread = setTimeout(() => {
+            gaveUp = true;
+            ended.abort();
+          }, UNREAD_MS);
+          return undefined;
+        }
         // Helpers in the background still work, and it goes on when they are done.
         return tellsState || background ? undefined : true;
       },
     );
+    closed = true;
     input.signal.removeEventListener('abort', stop);
     clearTimeout(stopTimer);
+    clearTimeout(unread);
     result = result as Json | null;
     const failed = async (text: string): Promise<never> => {
       await program.stop();
@@ -894,12 +930,12 @@ export class OwnClaude implements OwnProgram {
       await program.stop();
       throw new ExecutorError('cancelled', 'cancelled');
     }
-    if ('value' in r && result && !result.is_error) {
+    if (('value' in r || gaveUp) && result && !result.is_error) {
       // The answer of a command, such as /usage, is only here.
       if (!reader.said && str(result.result).trim())
         input.book.set({ id: 'result', kind: 'text', text: str(result.result) });
       // Its own app must find it free.
-      if (input.theirs) await program.stop();
+      if (input.theirs || gaveUp) await program.stop();
       else await this.waiting.keep(input.chatId, key, session ?? '', program, true);
       return { provider: 'claude-own', ...(session ? { session } : {}) };
     }

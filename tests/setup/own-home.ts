@@ -1,10 +1,10 @@
 /**
- * Loaded into a stand-in cloud computer (fake-docker.mjs) before its own program. The list of
- * repositories is found through the OS account, which in a real container belongs to one person.
- * Here all of them share the account of whoever runs the tests, whose real list stays untouched.
+ * Loaded into a stand-in cloud computer (fake-docker.mjs) before its own program. The settings of its
+ * person are found through the OS account, which in a real container belongs to one person. Here all
+ * of them share the account of whoever runs the tests, whose real settings stay untouched.
  */
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { setRepoAllowlistFile } from '../../packages/client/src/runtime/repo';
+import { setUserFolderForTests } from '../../packages/client/src/user-folder';
 
-setRepoAllowlistFile(join(homedir(), '.config', 'ycs', 'repositories.json'));
+setUserFolderForTests(join(homedir(), '.config', 'ycs'));

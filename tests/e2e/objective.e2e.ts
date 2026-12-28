@@ -469,7 +469,6 @@ try {
   await browser.close();
   mac.abort();
   await working.catch(() => {});
-  setRepoAllowlistFile(null);
   for (const c of app.db.all<{ id: string; uid: number }>('SELECT id, uid FROM computers'))
     await provider.remove({ ...c, folder: '' }).catch(() => {});
   app.server.closeAllConnections();

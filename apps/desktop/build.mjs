@@ -1,6 +1,7 @@
 /**
  * node build.mjs bundle             into dist/, to start with Electron from here
  * node build.mjs package [--linux] [--for-tests]  the app itself, into release/ (macOS: .dmg, Apple silicon)
+ * With the .dmg comes Agentycs.zip, the same app for the button "Update"; sign-update.mjs signs it.
  *
  * AGENTYCS_SERVER is the address of the server that the app is for.
  */
@@ -39,7 +40,11 @@ await Promise.all([
     target: 'node22',
     external: ['electron'],
     // CommonJS has no import.meta, and only what the worker does looks at it.
-    define: { BUILT_FOR: JSON.stringify(server), 'import.meta.url': '"file:///"' },
+    define: {
+      BUILT_FOR: JSON.stringify(server),
+      FOR_TESTS: String(forTests || what === 'bundle'),
+      'import.meta.url': '"file:///"',
+    },
   }),
   build({
     ...common,
@@ -78,6 +83,8 @@ execFileSync(
   ],
   { cwd: root, stdio: ['ignore', 'ignore', 'inherit'] },
 );
+// pnpm's own note: it names the home folder of whoever built the app.
+rmSync(join(toolkit, 'node_modules', '.modules.yaml'), { force: true });
 
 // Node of its own: the workers run on it, and so does what an AI writes for a chat.
 const bin = join(run, 'node', 'bin', 'node');
@@ -106,6 +113,17 @@ if (what === 'package' && !linux) {
     `${name}/LICENSE`,
   ]);
 } else cpSync(process.execPath, bin);
+
+// Speech into words. Only a Mac has what it needs; without it there is no microphone in the box.
+if (process.platform === 'darwin')
+  execFileSync(
+    'swiftc',
+    [
+      ...['-parse-as-library', '-swift-version', '5', '-O', '-target', 'arm64-apple-macos13.0'],
+      ...[join(here, 'speech/dictate.swift'), '-o', join(run, 'dictate')],
+    ],
+    { stdio: ['ignore', 'inherit', 'inherit'] },
+  );
 
 if (what === 'package') {
   const builder = createRequire(import.meta.url)('electron-builder');
@@ -149,10 +167,29 @@ if (what === 'package') {
         hardenedRuntime: false,
         gatekeeperAssess: false,
         minimumSystemVersion: '13.0',
-        extendInfo: { NSHumanReadableCopyright: '' },
+        extendInfo: {
+          NSHumanReadableCopyright: '',
+          NSMicrophoneUsageDescription:
+            'To write down what you dictate. The sound stays on this Mac.',
+        },
       },
       dmg: { title: 'Agentycs' },
       linux: { icon: 'icons/icon.png', category: 'Development' },
     },
   });
+  if (!forTests) {
+    // Apple's own packer keeps the signature. That it does is looked at here, and not at people's.
+    const zip = join(here, 'release', 'Agentycs.zip');
+    const look = join(here, 'release', 'look');
+    for (const old of [zip, `${zip}.sig`, look]) rmSync(old, { recursive: true, force: true });
+    const app = join(here, 'release', 'mac-arm64', 'Agentycs.app');
+    execFileSync('/usr/bin/ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', app, zip]);
+    execFileSync('/usr/bin/ditto', ['-x', '-k', zip, look]);
+    execFileSync(
+      '/usr/bin/codesign',
+      ['--verify', '--deep', '--strict', join(look, 'Agentycs.app')],
+      { stdio: 'inherit' },
+    );
+    rmSync(look, { recursive: true });
+  }
 }

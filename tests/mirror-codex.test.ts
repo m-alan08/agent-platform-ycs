@@ -631,6 +631,21 @@ describe.skipIf(!CODEX)('the real Codex', () => {
     );
   }, 60_000);
 
+  it('F7: reads what is written during its answer', async () => {
+    const x = await real([
+      [calls('exec_command', { cmd: 'sleep 2; echo on', yield_time_ms: 10_000 })],
+      (body: string) => [writes(body.includes('USE TEA') ? 'Tea.' : 'What?')],
+    ]);
+    const { chat } = await x.start('Go');
+    await x.until(async () => of(await x.parts(chat.id), 'tool').length > 0);
+    await x.client.sendToChat(chat.id, { as: x.adam, text: 'USE TEA', wait: true });
+    const d = await x.over(chat.id);
+    expect(d.entries.map((e) => e.type)).toEqual(['message', 'answer']);
+    expect(d.entries.at(-1)).toMatchObject({ said: ['USE TEA'], text: 'Tea.' });
+    expect(d.next).toBeUndefined();
+    expect(JSON.stringify(x.api.bodies.at(-1)).split('USE TEA')).toHaveLength(2);
+  }, 60_000);
+
   it('plans, asks, and does it when its person says so', async () => {
     const questions = [
       {

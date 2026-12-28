@@ -437,3 +437,12 @@ summary:active {
     background-position: -50% 0;
   }
 }
+
+/* Found in a chat, and the one that is looked at. */
+::highlight(ycs-found) {
+  background: color-mix(in oklab, var(--accent) 30%, transparent);
+}
+::highlight(ycs-found-now) {
+  background: var(--accent);
+  color: var(--bg);
+}

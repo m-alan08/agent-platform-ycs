@@ -179,6 +179,8 @@ export const ChatEntry = z.discriminatedUnion('type', [
     thinkingSeconds: z.number().int().optional(),
     /** (1.19.0) It has parts to show in place of `text`: `GET /chats/:chatId/parts`. */
     hasParts: z.boolean().optional(),
+    /** (1.22.0) What its person wrote while it was given, and the AI read. */
+    said: z.array(z.string()).optional(),
     /** (1.14.0) It was stopped or cut off: `text` is what there was, maybe nothing. */
     unfinished: z.boolean().optional(),
     /** (1.15.0) What it made for the person. */
@@ -262,6 +264,8 @@ export type ChatBranch = z.infer<typeof ChatBranch>;
 export const NextMessage = z.object({
   text: z.string(),
   files: z.array(ChatFile),
+  /** (1.22.0) On its way to the AI that answers, and not to be taken back. */
+  given: z.array(z.string()).optional(),
 });
 export type NextMessage = z.infer<typeof NextMessage>;
 

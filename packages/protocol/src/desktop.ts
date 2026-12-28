@@ -39,6 +39,35 @@ export type AppAis = Partial<Record<AppAi, ConnectState>>;
 /** Whether the chats of the AI's own app are shown. `odd`: a newer version of it is not understood. */
 export type AppFollows = Partial<Record<AppAi, 'on' | 'off' | 'odd'>>;
 
+/** (1.22.0) Why dictation ended. `stopped`: as wanted. */
+export type DictationEnd =
+  | 'stopped'
+  /** Nothing was heard for a minute, or it went on for ten. */
+  | 'silent'
+  | 'long'
+  /** The person said no to macOS. */
+  | 'refused'
+  | 'no-microphone'
+  /** It was there, and is gone. */
+  | 'lost'
+  /** The language is not on this computer yet, and could not be loaded. */
+  | 'no-language'
+  | 'failed';
+
+/** What was heard so far, always all of it: `done` stands, `now` may still change. Never any sound. */
+export type Dictation =
+  | { is: 'loading' }
+  | { is: 'listening' }
+  | { is: 'level'; level: number }
+  | { is: 'text'; done: string; now: string }
+  | { is: 'end'; why: DictationEnd };
+
+export interface DictationLanguages {
+  /** Of what is chosen, or the computer's own. */
+  language: string;
+  languages: string[];
+}
+
 export interface AppBridge {
   version: string;
   ais: () => Promise<AppAis>;
@@ -63,5 +92,19 @@ export interface AppBridge {
   bringIn?: (ai: AppAi, ids: string[]) => Promise<boolean>;
   /** In the AI's own app. `copied`: a command for a terminal, since it has no window. */
   openIn?: (ai: AppAi, session: string) => Promise<'opened' | 'copied' | 'missing'>;
+  /** (1.22.0) Null: this computer cannot do it. */
+  dictates?: () => Promise<DictationLanguages | null>;
+  dictationLanguage?: (language: string) => Promise<void>;
+  /** From the microphone into words, on this computer. `names`: of the work, which it could not know. */
+  dictate?: (names: string[]) => Promise<void>;
+  /** `drop`: nothing more comes of it. */
+  dictated?: (how: 'stop' | 'drop') => Promise<void>;
+  /** Where the person allows the microphone. */
+  microphoneSettings?: () => Promise<void>;
+  /** (1.22.0) So many wait for the person: the number on the app's sign. */
+  waiting?: (n: number) => Promise<void>;
+  /** (1.22.0) The window in front, after a click on a notice. */
+  front?: () => Promise<void>;
+  onDictation?: (f: (d: Dictation) => void) => () => void;
   onChange: (f: (ais: AppAis) => void) => () => void;
 }

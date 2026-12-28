@@ -240,6 +240,50 @@ describe('the AIs of this computer', () => {
     expect(third.log).toEqual([]);
   });
 
+  it('answers again after a newer version asked for a new yes', async () => {
+    const first = setUp(STAYS);
+    await first.a.connect('claude', false);
+    await first.a.close();
+    // What the person agreed to was less than this version does.
+    const agreed = join(dir, 'agreed.json');
+    const was = JSON.parse(readFileSync(agreed, 'utf8')) as { claude: { version: number } };
+    was.claude.version--;
+    writeFileSync(agreed, JSON.stringify(was));
+
+    const { a, log } = setUp(STAYS);
+    a.start();
+    expect((await a.list()).claude).toEqual({ state: 'off' });
+    expect(log).toEqual([]);
+    await a.connect('claude', false);
+    await until(() => log.includes('Claude: up'));
+  });
+
+  it('answers when its person said yes and then stopped the rest', async () => {
+    const first = setUp(STAYS);
+    await first.a.connect('claude', false);
+    await first.a.close();
+    rmSync(join(dir, 'agreed.json'));
+
+    let looks = 0;
+    const { a, log } = setUp(STAYS, {
+      connector: {
+        way: (ai) => ({
+          ...wayOf(ai),
+          find: () => '/bin/true',
+          signedIn: () => {
+            // While it looks whether the maker's sign-in is there, after the yes.
+            if (++looks === 1) void a.cancel('claude');
+            return Promise.resolve('yes' as const);
+          },
+        }),
+      },
+    });
+    expect((await a.list()).claude).toEqual({ state: 'off' });
+    expect(await a.connect('claude', false)).toEqual({ state: 'off' });
+    expect((await a.list()).claude).toEqual({ state: 'connected' });
+    await until(() => log.includes('Claude: up'));
+  });
+
   it('asks about their own setup once, keeps the answer, and asks anew after a disconnect', async () => {
     const asks = (q: object) => `console.log('@asks ' + ${JSON.stringify(JSON.stringify(q))});`;
     const trust = { right: 'trust:p/shop:1', repository: 'acme/shop\nyes', files: ['.mcp.json'] };

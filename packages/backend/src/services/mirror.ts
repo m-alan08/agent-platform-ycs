@@ -16,6 +16,7 @@ import {
   type Run,
   type RunOrder,
   RunOrdersRequest,
+  SAID,
   type RunOrdersResponse,
   SetChatModeRequest,
   changePart,
@@ -33,7 +34,15 @@ import {
   notFound,
 } from '@ycs/storage';
 import { getAgent } from './agents';
-import { chatRecord, chatRunsNow, ownChat, runsOfVersion, saveChat } from './chats';
+import {
+  chatRecord,
+  chatRunsNow,
+  giveNext,
+  ownChat,
+  runsOfVersion,
+  readNext,
+  saveChat,
+} from './chats';
 import { keepSteps, peopleOnly } from './live';
 import { assertMode, closeParts, listedParts, partOf, put, reportOf, setupOf, tell } from './parts';
 import { withRefs } from './ref-states';
@@ -72,7 +81,14 @@ export function reportParts(ctx: Ctx, id: string, input: unknown): ReportPartsRe
       const was = get(pid);
       let next = changePart(was, c);
       if (!next) return { ok: true, took: false, ...stop };
-      if (!was && ++count > MAX_PARTS) continue;
+      // Words of its person: only those that were given to it, as they were written, and once.
+      if (next.kind === 'said' || was?.kind === 'said') {
+        if (was || next.kind !== 'said') continue;
+        const text = readNext(ctx, run, pid.slice(SAID.length));
+        if (text === undefined || !pid.startsWith(SAID)) continue;
+        next = { id: pid, kind: 'said', at: next.at, text };
+      }
+      if (!was && ++count > MAX_PARTS && next.kind !== 'said') continue;
       // What its person has answered here is not open again because the worker does not know it yet.
       if (next.kind === 'ask' && next.state === 'open' && was?.kind === 'ask' && was.answer)
         next = was;
@@ -191,6 +207,11 @@ export function ordersFor(ctx: Ctx, id: string, input: unknown): RunOrdersRespon
   const req = RunOrdersRequest.parse(input);
   assertActor(ctx, req.as);
   const run = held(ctx, id, req.as, req.leaseToken);
+  if (req.takesMore)
+    ctx.db.tx(() => {
+      const say = giveNext(ctx, run);
+      if (say) order(ctx, run, { kind: 'say', ...say });
+    });
   return {
     orders: ctx.db
       .all<{ n: number; doc: string }>(
@@ -198,7 +219,9 @@ export function ordersFor(ctx: Ctx, id: string, input: unknown): RunOrdersRespon
         id,
         req.after,
       )
-      .map((o) => ({ n: o.n, ...(JSON.parse(o.doc) as object) }) as RunOrder),
+      .map((o) => ({ n: o.n, ...(JSON.parse(o.doc) as object) }) as RunOrder)
+      // One that began it anew with an older app would not know what this is.
+      .filter((o) => o.kind !== 'say' || req.takesMore),
     cancelRequested: !!run.cancelRequested,
   };
 }

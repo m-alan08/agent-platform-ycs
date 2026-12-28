@@ -16,6 +16,14 @@ Stated plainly so nobody mistakes intent for capability.
   automatic notice: it checks explicitly. No workaround (polling loop, terminal injection) is implemented,
   by design.
 
+## Copies and updates
+
+- Copies of a night: what was written since the last one is lost with the server's disk. They are not locked with a key
+  of their own: whoever may read the bucket reads the chats. A copy was fetched back from the real bucket and was whole.
+- "Update" was tried on a Mac with the real release, on a second copy of 0.2.0: load, check, change, and back when the new one
+  does not start. Not yet: a click on it in the running app, which needs a version after 0.3.0. macOS may ask
+  whether Agentycs may change apps, and for the microphone again after each update, because our signature names nobody.
+
 ## Overlapping work
 
 - **Until the server and the app are updated to 1.20.0, only the AI that starts second hears of the other chat**, and only at its start.
@@ -61,6 +69,14 @@ Stated plainly so nobody mistakes intent for capability.
 - Claude calls the format of its files internal. If a new version changes it, the Connect page asks for an update.
 - What was changed in the person's own folder is not handed to the next AI when one takes over.
 - "Open in" opens ChatGPT and Claude. For Gemini and Grok it copies a command, because they have no window.
+
+## The app compared with the makers' own (1.22.0)
+
+- Dictation gets 95 of 100 words and 90 of 100 technical names right, measured with voices of macOS and not with people.
+- Dictation is for the Mac app on macOS 26 or newer, and there is no talking with an AI by voice.
+- What is written during an answer is read by Claude and ChatGPT at their next step. Gemini and Grok read it after the answer.
+- "@" lists the files on the repository's main branch on GitHub, not those that a chat has just made. Of a very large repository
+  GitHub lists only a part.
 
 ## Chats (1.12.0)
 

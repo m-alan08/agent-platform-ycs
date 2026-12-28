@@ -1074,6 +1074,7 @@ const realPath = (p: string) => {
 };
 
 export class OwnCodex implements OwnProgram {
+  readonly takesMore = true;
   private waiting = new WarmPrograms<KeptCodex>();
   /** What a new thread showed about the person's hooks: one that goes on does not say it. */
   private wrappers = new Set<string>();
@@ -1167,6 +1168,44 @@ export class OwnCodex implements OwnProgram {
     };
     input.signal.addEventListener('abort', stop, { once: true });
 
+    const add = (text: string) =>
+      line.call('turn/steer', {
+        threadId: thread!.id,
+        expectedTurnId: turnId,
+        input: [{ type: 'text', text, text_elements: [] }],
+      });
+    /** Told during the answer, one after the other. What it does not take is sent when it is over. */
+    const early: Array<[text: string, read: () => void]> = [];
+    /** Taken, and read once it shows them among its items. */
+    const taken: typeof early = [];
+    let adding = false;
+    const tell = async () => {
+      if (adding) return;
+      adding = true;
+      while (early.length && thread && turnId && !stopping) {
+        const next = early[0]!;
+        taken.push(next);
+        if (!(await add(next[0]).catch(() => null))) {
+          taken.splice(taken.indexOf(next), 1);
+          break;
+        }
+        early.shift();
+      }
+      adding = false;
+    };
+    const shows = (item: Json) => {
+      if (item.type !== 'userMessage') return;
+      const text = list(item.content)
+        .map((c) => str(c.text))
+        .join('');
+      const i = taken.findIndex(([t]) => t === text);
+      if (i >= 0) taken.splice(i, 1)[0]![1]();
+    };
+    input.onSay?.((text, read) => {
+      early.push([text, read]);
+      void tell();
+    });
+
     const asked = (method: string, id: unknown, p: Json) => {
       const askId = `ask:${tag}:${String(id)}`;
       const a = askOfCodex(method, p, reader?.changes);
@@ -1184,14 +1223,7 @@ export class OwnCodex implements OwnProgram {
         program.send({ id, result: a.reply(answer) });
         const no = a.part.options?.find((o) => o.id === answer.option)?.kind === 'no';
         // Its answer has no room for a reason.
-        if (no && answer.note && thread && turnId)
-          void line
-            .maybe('turn/steer', {
-              threadId: thread.id,
-              expectedTurnId: turnId,
-              input: [{ type: 'text', text: answer.note, text_elements: [] }],
-            })
-            .catch(() => {});
+        if (no && answer.note && thread && turnId) void add(answer.note).catch(() => {});
       });
     };
 
@@ -1215,10 +1247,14 @@ export class OwnCodex implements OwnProgram {
           return undefined;
         }
         const mine = !!thread && p.threadId === thread.id;
-        if (mine && method === 'turn/started') turnId ||= str(obj(p.turn).id);
+        if (mine && method === 'turn/started') {
+          turnId ||= str(obj(p.turn).id);
+          void tell();
+        }
         if (mine && method === 'model/rerouted' && str(p.toModel))
           input.onModel((model = str(p.toModel)));
         if (mine && method === 'error' && !p.willRetry) lastError = obj(p.error);
+        if (mine && method === 'item/started') shows(obj(p.item));
         reader?.read(method, p);
         if (mine && method === 'turn/completed') {
           const f = done;

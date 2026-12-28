@@ -26,6 +26,8 @@ export interface FakeRepo {
   /** Account id → role. */
   people: Map<number, FakeRole>;
   defaultBranch: string;
+  /** Names of its files, where no `dir` has them. */
+  files?: string[];
   /** The bare repository that git pushes to. */
   dir?: string;
   pulls: FakePull[];
@@ -455,6 +457,23 @@ export class FakeGithub {
     if (of) {
       const r = this.pulls(what, of, url, body, token.rights);
       return send(r.status, r.body);
+    }
+    const tree = /^\/repos\/([^/]+\/[^/]+)\/git\/trees\/([^/]+)$/.exec(path);
+    const inIt = tree && may.find((r) => this.fullName(r) === decodeURIComponent(tree[1]!));
+    if (inIt) {
+      if (!token.rights.contents) return refuse(403, 'Resource not accessible by integration');
+      const paths =
+        inIt.files ??
+        execFileSync('git', ['ls-tree', '-r', '--name-only', '-z', inIt.defaultBranch], {
+          cwd: inIt.dir,
+        })
+          .toString()
+          .split('\0')
+          .filter(Boolean);
+      return send(200, {
+        tree: [{ path: 'src', type: 'tree' }, ...paths.map((p) => ({ path: p, type: 'blob' }))],
+        truncated: false,
+      });
     }
     const at = /^\/repos\/([^/]+\/[^/]+)\/collaborators(?:\/([^/]+)\/permission)?$/.exec(path);
     const repo = at && may.find((r) => this.fullName(r) === decodeURIComponent(at[1]!));
