@@ -50,6 +50,7 @@ import {
 } from '@ycs/protocol';
 import { assertNoSecrets, notifyActor } from '@ycs/messaging';
 import { CANCEL_REQUESTED } from './autonomy';
+import { type Cause, inOrder, stampIn } from './chat-order';
 import { activeClaimForTask } from './claims';
 import {
   type Ctx,
@@ -101,10 +102,11 @@ import { answerPause, isPaused, pauseOf, pauseOver, reportWork, runEnded } from 
 import { branchOfVersion } from './pushes';
 import {
   type Question,
-  afterRun,
+  askedAt,
   endedUntold,
   inProject,
   questionEntries,
+  runDuring,
   saveQuestion,
   wasRead,
   whyNotAsk,
@@ -357,7 +359,8 @@ export function seenChat(ctx: Ctx, id: string, input: unknown): { ok: true } {
     if (as.kind !== 'human' || as.id !== c.ownerId)
       throw forbidden('only the person who started a chat can mark it as seen');
     const unread = isUnread(ctx, c);
-    ctx.db.run('UPDATE chats SET seen_at = ? WHERE id = ?', iso(ctx), c.id);
+    // Not before what they saw, or it would stay new.
+    ctx.db.run('UPDATE chats SET seen_at = ? WHERE id = ?', stampIn(ctx, c), c.id);
     if (unread) ctx.emit('task.updated', c.projectId, c.taskId);
     return { ok: true };
   });
@@ -522,6 +525,7 @@ export function deliverTeamMessages(ctx: Ctx, run: Run): void {
         clientMessageId: TEAM(run.id, i),
         requiresAck: false,
         via: 'chat',
+        at: stampIn(ctx, c, to),
       });
       if (sent && files && !known) copyFiles(ctx, c.id, files, to, sent.id);
     }),
@@ -541,7 +545,7 @@ const newsOf = (ctx: Ctx, c: Chat) =>
 /** What came to this chat, in any version of it, and no AI of it has been told yet. */
 function untold(ctx: Ctx, c: Chat, runs = chatRuns(ctx, c)) {
   return {
-    news: newsOf(ctx, c).filter((m) => !runs.some((r) => wasRead(r) && r.createdAt > m.createdAt)),
+    news: newsOf(ctx, c).filter((m) => !runs.some((r) => wasRead(r) && askedAt(r) > m.createdAt)),
     questions: endedUntold(ctx, c.id, runs),
   };
 }
@@ -562,11 +566,11 @@ export function entriesOf(ctx: Ctx, c: Chat, version = versionOf(ctx, c)): ChatE
   const handoffs = docs<Handoff>(
     ctx.db.all('SELECT doc FROM handoffs WHERE task_id = ? ORDER BY created_at, rowid', c.taskId),
   );
-  const sent = runs.flatMap((r) => sentBy(ctx, r));
+  const sent = new Map(runs.flatMap((r) => sentBy(ctx, r).map((m) => [m, r.id] as const)));
   const files = filesByMessage(
     ctx,
     c.id,
-    sent.map((m) => m.id),
+    [...sent.keys()].map((m) => m.id),
   );
   const out: ChatEntry[] = path.map((m) => {
     const attached = files.get(m.filesOf ?? m.id);
@@ -675,21 +679,14 @@ export function entriesOf(ctx: Ctx, c: Chat, version = versionOf(ctx, c)): ChatE
         at: r.history.findLast((x) => x.to === 'succeeded')?.at ?? r.updatedAt,
       });
   });
-  const brought = new Set(path.flatMap((m) => m.brought ?? []));
-  /** News that came during an answer, which did not know it. */
-  const late = new Set<string>();
-  for (const m of [...newsOf(ctx, c), ...sent]) {
-    const received = !sent.includes(m);
+  const causes = new Map<ChatEntry, Cause>();
+  for (const m of [...newsOf(ctx, c), ...sent.keys()]) {
+    const by = sent.get(m);
+    const along = path.find((x) => x.brought?.includes(m.id))?.id;
     // It came to the version that was the newest then, unless another one was told.
-    if (
-      received &&
-      !brought.has(m.id) &&
-      !shown.has(all.findLast((x) => x.at <= m.createdAt)?.id ?? '')
-    )
-      continue;
-    const after = received ? afterRun(runs, m.createdAt) : undefined;
-    if (after) late.add(m.id);
-    out.push({
+    if (!by && !along && !shown.has(all.findLast((x) => x.at <= m.createdAt)?.id ?? '')) continue;
+    const during = by || along ? undefined : runDuring(runs, m.createdAt);
+    const e: ChatEntry = {
       type: 'agent_message',
       id: m.id,
       fromName: agentName(m.from.id),
@@ -697,46 +694,19 @@ export function entriesOf(ctx: Ctx, c: Chat, version = versionOf(ctx, c)): ChatE
       toName: agentName(m.to!.id),
       toOwner: ownerOf(ctx, m.to!.id),
       text: m.body,
-      at: after ?? m.createdAt,
-    });
+      at: during?.end ?? m.createdAt,
+    };
+    causes.set(e, { by, along, during: during?.id });
+    out.push(e);
   }
   for (const e of out)
     if ((e.type === 'answer' || e.type === 'agent_message') && files.has(e.id))
       e.files = files.get(e.id)!;
-  out.push(...questionEntries(ctx, c.id, version, nameOf));
-  // The clock can stand still: what a message caused comes after it.
-  const rank = { message: 0, switch: 1, agent_message: 2, answer: 3, question: 4, reply: 5 };
-  const rankOf = (e: ChatEntry) =>
-    e.type === 'answer' && e.unfinished ? 0.5 : late.has(e.id) ? 3.5 : rank[e.type];
-  const place = new Map(out.map((e) => [e, { at: e.at, rank: rankOf(e) }]));
-  // A message comes after the answers before it and before its own, whatever the clock said. It can be
-  // set back, and the end of an answer may be recorded a little ahead of it.
-  let before = { at: '', rank: 0 };
-  for (const e of inTurn(out, path, runs)) {
-    const own = place.get(e)!;
-    if (own.at < before.at || (own.at === before.at && own.rank <= before.rank))
-      place.set(e, { at: before.at, rank: before.rank + 0.01 });
-    before = place.get(e)!;
+  for (const [e, cause] of questionEntries(ctx, c.id, version, nameOf)) {
+    causes.set(e, cause);
+    out.push(e);
   }
-  return out.sort((a, b) => {
-    const [x, y] = [place.get(a)!, place.get(b)!];
-    return x.at.localeCompare(y.at) || x.rank - y.rank;
-  });
-}
-
-/** Each message with what its runs left, as one led to the other. */
-function inTurn(entries: ChatEntry[], path: Written[], runs: Run[]): ChatEntry[] {
-  const of = new Map<string, ChatEntry[]>(path.map((m) => [m.id, []]));
-  const left = new Map<string, ChatEntry[]>(runs.map((r) => [r.id, []]));
-  for (const e of entries) if (e.type === 'switch' || e.type === 'answer') left.get(e.id)?.push(e);
-  // As in `versionOf`: a run that goes on for another one has the same message.
-  let asked = path[0]?.id ?? '';
-  for (const r of runs) {
-    if (r.idempotencyKey?.startsWith(ASKED)) asked = r.idempotencyKey.slice(ASKED.length);
-    of.get(asked)?.push(...(left.get(r.id) ?? []));
-  }
-  const messages = entries.filter((e) => e.type === 'message');
-  return messages.flatMap((m) => [m, ...of.get(m.id)!]);
+  return inOrder(out, path, runs, causes);
 }
 
 export function getChat(ctx: Ctx, id: string, at?: string): ChatDetail {
@@ -1404,8 +1374,7 @@ function ownTurn(
   if (usable) {
     const at = entries.findLastIndex((e) => e.id === last.id);
     // Without an answer to see, it is what came after the message that it had.
-    const from =
-      at >= 0 ? at : entries.findLastIndex((e) => e.type === 'message' && e.at <= last.createdAt);
+    const from = at >= 0 ? at : entries.findIndex((e) => e.id === askedIn(ctx, last).messageId);
     news = earlier.filter((e) => entries.indexOf(e) > from || o.isNew(e));
   }
   const notes = o.handoff && notesOf(o.handoff);
@@ -1521,6 +1490,7 @@ function requestAnswer(ctx: Ctx, c: Chat, agentId: string, key: string, handoff?
         ...(followUp ? { followUp } : {}),
         own,
       },
+      at: stampIn(ctx, c),
     },
   );
   for (const q of told) saveQuestion(ctx, { ...q, toldIn: run.id });
@@ -1676,7 +1646,7 @@ export function addMessage(
   c: Chat,
   message: Pick<ChatMessage, 'text' | 'retryOf' | 'filesOf' | 'once'> & { parentId: string | null },
   files: ChatFile[],
-  at = iso(ctx),
+  at = stampIn(ctx, c),
 ): string {
   const m: ChatMessage = {
     id: newId('chatMessage'),

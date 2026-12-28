@@ -178,6 +178,12 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - **A chat is in the order in which one thing led to another.** `ChatDetail.entries` went by the clock alone. A message
   sent in the same millisecond in which the answer before it ended came before that answer, and its AI was told to go on
   with the last message instead of getting the new one.
+  - What an answer asked or told a teammate's AI stands between that answer and what came next. The answer to a question
+    stands after the question, and before the message whose AI was told it.
+  - What comes into a chat (messages, questions, their answers, news from teammates' AIs) has a later time than all that is
+    there, also within one millisecond or after the clock was set back. News with an earlier time counted as read, so no
+    AI was told, and opening the chat did not mark news with a later one as seen. `createdAt` of a run stays what the
+    clock said.
 - **A worker says which run it speaks for.** `PATCH /tasks/:id` and `POST /evidence` take an optional
   `leaseToken`, and answer 409 (`lease_lost`) when that run is over or somebody else's. A worker whose computer
   slept could complete the task of a run that had been cancelled. `POST /reviews/:id/results` takes it too, for

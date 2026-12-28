@@ -156,7 +156,12 @@ export function expireMessages(ctx: Ctx): number {
   return rows.length;
 }
 
-export function sendMessage(ctx: Ctx, input: unknown): { message: Message; duplicate: boolean } {
+/** `at`: the time to record, when the clock alone is not enough. Never from a request. */
+export function sendMessage(
+  ctx: Ctx,
+  input: unknown,
+  at?: string,
+): { message: Message; duplicate: boolean } {
   const req = SendSchema.parse(input);
   return ctx.db.tx(() => {
     const project = resolveProject(ctx, req.project);
@@ -216,7 +221,7 @@ export function sendMessage(ctx: Ctx, input: unknown): { message: Message; dupli
         )
       : upsertConversation(ctx, project.id, 'channel', req.channel!, `#${req.channel}`, []);
 
-    const now = iso(ctx);
+    const now = at ?? iso(ctx);
     const message: Message = {
       schemaVersion: 1,
       id: newId('message'),
@@ -280,16 +285,21 @@ export function notifyActor(
     to: ActorRef;
     subject: string;
     tail?: string;
+    at?: string | undefined;
   },
 ): Message | null {
-  const { tail = '', subject, body, ...rest } = input;
+  const { tail = '', subject, body, at, ...rest } = input;
   if (sameActor(rest.as, rest.to)) return null;
   const room = BODY_MAX - tail.length;
-  return sendMessage(ctx, {
-    ...rest,
-    subject: subject.length > SUBJECT_MAX ? `${subject.slice(0, SUBJECT_MAX - 1)}…` : subject,
-    body: (body.length > room ? body.slice(0, room - SHORTENED.length) + SHORTENED : body) + tail,
-  }).message;
+  return sendMessage(
+    ctx,
+    {
+      ...rest,
+      subject: subject.length > SUBJECT_MAX ? `${subject.slice(0, SUBJECT_MAX - 1)}…` : subject,
+      body: (body.length > room ? body.slice(0, room - SHORTENED.length) + SHORTENED : body) + tail,
+    },
+    at,
+  ).message;
 }
 
 /**

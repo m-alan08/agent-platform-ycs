@@ -700,6 +700,78 @@ describe('news and what others do', () => {
 });
 
 describe('with teammates', () => {
+  it('keeps edited and repeated answers attached to their messages with a stationary clock', async () => {
+    const x = await setup();
+    const { chat } = await x.start('First', { agentId: x.claude.id });
+    await x.answer(x.claude.id, { ok: { reply: 'One' } });
+    await x.client.sendToChat(chat.id, { as: x.adam, text: 'Second', agentId: x.codex.id });
+    await x.answer(x.codex.id, { ok: { reply: 'Two' } });
+    const second = message(await x.client.getChat(chat.id), -1);
+    await x.client.sendToChat(chat.id, { as: x.adam, retryOf: second.id, agentId: x.codex.id });
+    await x.answer(x.codex.id, { ok: { reply: 'Two again' } });
+    await x.client.sendToChat(chat.id, {
+      as: x.adam,
+      text: 'Second edited',
+      editOf: second.id,
+      agentId: x.claude.id,
+    });
+    await x.answer(x.claude.id, { ok: { reply: 'Three' } });
+    const at = '2026-12-23T09:00:00.000Z';
+    s.app.db.run(
+      "UPDATE chat_messages SET doc = json_set(doc, '$.at', ?) WHERE chat_id = ?",
+      at,
+      chat.id,
+    );
+    const entries = (await x.client.getChat(chat.id)).entries;
+    expect(entries.filter((e) => 'text' in e).map((e) => e.text)).toEqual([
+      'First',
+      'One',
+      'Second edited',
+      'Three',
+    ]);
+  });
+  it('keeps a question with its second message when the clock goes back', async () => {
+    const x = await setup();
+    const theirs = await x.client.startChat({ as: x.mayaRef, project: 'shop', text: 'Theirs' });
+    const { chat } = await x.start('First', { agentId: x.claude.id });
+    await x.answer(x.claude.id, { ok: { reply: 'First answer' } });
+    await x.client.sendToChat(chat.id, { as: x.adam, text: 'Second' });
+    await x.answer(x.claude.id, {
+      ok: { reply: 'Second answer', questions: [{ chatId: theirs.chat.id, text: 'Need input?' }] },
+    });
+    const first = (await x.client.getChat(chat.id)).entries.find((e) => e.type === 'message')!;
+    s.app.db.run(
+      'UPDATE agent_questions SET created_at = ? WHERE from_chat_id = ?',
+      first.at,
+      chat.id,
+    );
+    const entries = (await x.client.getChat(chat.id)).entries;
+    const labels = entries.map((e) =>
+      e.type === 'question' ? 'question' : 'text' in e ? e.text : e.type,
+    );
+    expect(labels.indexOf('question')).toBeGreaterThan(labels.indexOf('Second'));
+  });
+  it('keeps a teammate message with its second answer when the clock goes back', async () => {
+    const x = await setup();
+    const theirs = await x.client.startChat({ as: x.mayaRef, project: 'shop', text: 'Theirs' });
+    const { chat } = await x.start('First', { agentId: x.claude.id });
+    await x.answer(x.claude.id, { ok: { reply: 'First answer' } });
+    await x.client.sendToChat(chat.id, { as: x.adam, text: 'Second' });
+    await x.answer(x.claude.id, {
+      ok: { reply: 'Second answer', teamMessages: [{ chatId: theirs.chat.id, text: 'Heads up' }] },
+    });
+    const first = (await x.client.getChat(chat.id)).entries.find((e) => e.type === 'message')!;
+    s.app.db.run(
+      "UPDATE messages SET created_at = ?, doc = json_set(doc, '$.createdAt', ?) WHERE client_message_id LIKE 'run-%-team-%'",
+      first.at,
+      first.at,
+    );
+    const entries = (await x.client.getChat(chat.id)).entries;
+    const labels = entries.map((e) =>
+      e.type === 'agent_message' ? 'team' : 'text' in e ? e.text : e.type,
+    );
+    expect(labels.indexOf('team')).toBeGreaterThan(labels.indexOf('Second'));
+  });
   it('each AI is told what the others’ are doing in the same repository', async () => {
     const x = await setup();
     await x.client.startChat({

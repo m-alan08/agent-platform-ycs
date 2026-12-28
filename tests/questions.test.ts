@@ -20,6 +20,7 @@ import {
   parsePlain,
 } from '../packages/client/src/runtime';
 import { afterRestart } from '../packages/backend/src/services/after-answer';
+import { stampIn } from '../packages/backend/src/services/chat-order';
 import { settleQuestions } from '../packages/backend/src/services/questions';
 import { startServer } from '../packages/backend/test/helpers';
 
@@ -1179,6 +1180,271 @@ describe('replies while the chat goes on', () => {
     expect(call!.prompt).not.toContain('You cannot ask again now.');
     await edit('Another way');
     expect((await x.answer(x.claude.id))!.prompt).not.toContain('Reply one.');
+  });
+});
+
+describe('whatever the clock does', () => {
+  /** Everything that a chat can hold, one after the other, and what its AI was told each time. */
+  const busy = async (tick: (x: Awaited<ReturnType<typeof setup>>) => void) => {
+    const x = await setup();
+    const told: string[] = [];
+    const codex = await x.ai('Codex', 'Adam');
+    const { chat } = await x.client.startChat({
+      as: x.adam,
+      project: 'shop',
+      text: 'First',
+      repository: REPO,
+      agentId: x.claude.id,
+    });
+    const id = chat.id;
+    const does = async (agentId: string, ok: object) => {
+      tick(x);
+      // What was asked for before the clock was set back begins only when it is that late again.
+      s.app.db.run("UPDATE runs SET run_at = '2026-01-01T00:00:00.000Z' WHERE status = 'queued'");
+      const call = await x.answer(agentId, { ok: { reply: 'ok', ...ok } });
+      told.push(call!.prompt);
+      tick(x);
+    };
+    const says = async (text: string, agentId: string) => {
+      tick(x);
+      await x.client.sendToChat(id, { as: x.adam, text, agentId });
+      tick(x);
+    };
+    const tells = (chatId: string, text: string) => ({ teamMessages: [{ chatId, text }] });
+    const asks = (text: string) => ({ questions: [{ chatId: x.asked, text }] });
+    await does(x.claude.id, { reply: 'One', ...asks('Port?'), ...tells(x.asked, 'I start') });
+    // Maya's AI answers, and Adam's goes on with that.
+    const [q] = await x.waiting();
+    await x.allow(q!.id);
+    await does(x.maya.id, { reply: 'It is 81.' });
+    await does(x.claude.id, { reply: 'One more' });
+    // Hers tells his something of its own accord.
+    await x.client.sendToChat(x.asked, { as: x.mayaRef, text: 'And you?' });
+    await does(x.maya.id, tells(id, 'The host moved'));
+    await says('Second', codex.id);
+    await does(codex.id, { reply: 'Two', ...asks('Host?') });
+    const [again] = await x.waiting();
+    await x.allow(again!.id);
+    await says('Third', x.claude.id);
+    // The answer comes before that of his own AI, which did not know it.
+    const ran = (await x.client.listRuns({ project: 'shop' })).length;
+    await does(x.maya.id, { reply: 'It is shop.test.' });
+    await does(x.claude.id, { reply: 'Three' });
+    await says('Fourth', x.claude.id);
+    await does(x.claude.id, { reply: 'Four' });
+    expect(await x.client.listRuns({ project: 'shop' })).toHaveLength(ran + 1);
+    return { ...x, id, codex, told };
+  };
+  const read = (d: ChatDetail) =>
+    d.entries.map((e) => ('text' in e ? e.text : e.type === 'switch' ? `to ${e.toName}` : ''));
+  const MINE = [
+    ...['First', 'One', 'I start', 'Port?', 'It is 81.', 'One more', 'The host moved'],
+    ...['Second', 'to Codex', 'Two', 'Host?'],
+    ...['Third', 'to Claude', 'Three', 'It is shop.test.', 'Fourth', 'Four'],
+  ];
+  const HERS = [
+    ...['Move the port', 'The port is 81 now.', 'I start', 'Port?', 'It is 81.'],
+    ...['And you?', 'ok', 'The host moved', 'Host?', 'It is shop.test.'],
+  ];
+
+  it.each<[string, ((n: number) => number) | null]>([
+    ['goes on', () => 0],
+    ['stands still', null],
+    ['goes back an hour each time', () => -HOUR],
+    ['jumps back and ahead', (n) => (n % 2 ? -3 : 2) * HOUR],
+    ['jumps ahead and back', (n) => (n % 2 ? 3 : -2) * HOUR],
+  ])('a chat stays in order, and its AIs are told everything once, when it %s', async (_, by) => {
+    let n = 0;
+    const still = new Date('2026-12-23T12:00:00Z');
+    const x = await busy((y) => {
+      if (by) y.advance(by((n += 1)));
+      else s.app.ctx.now = () => still;
+    });
+    expect(read(await x.chat(x.id))).toEqual(MINE);
+    expect(read(await x.chat(x.asked))).toEqual(HERS);
+    const [, , goesOn, , second, , third, fourth] = x.told;
+    expect(goesOn).toContain('Another AI has answered your question');
+    // The last word is that of the person again.
+    for (const p of [second, third, fourth]) expect(p).not.toContain('Another AI has answered');
+    expect(second).toContain('The host moved');
+    expect(second!.indexOf('The host moved')).toBeLessThan(second!.indexOf('Person: Second'));
+    expect(third).not.toContain('It is shop.test.');
+    expect(fourth).toContain('It is shop.test.');
+    expect(fourth!.indexOf('It is shop.test.')).toBeLessThan(fourth!.indexOf('Person: Fourth'));
+    // A warm program hears only what it does not know, and that once.
+    await x.client.sendToChat(x.id, { as: x.adam, text: 'Fifth' });
+    const next = (await x.client.listRuns({ project: 'shop' })).find((r) => r.status === 'queued');
+    expect(next!.followUp!.text).toMatch(/The chat:\n\nPerson: Fifth$/);
+  });
+
+  it('news goes along with an edited message, and is unread until it is seen, when it was set back', async () => {
+    const x = await setup();
+    const { id, question, detail } = await x.asking();
+    const unread = async () => !!(await x.client.listChats()).find((c) => c.id === id)!.unread;
+    x.advance(-HOUR);
+    await x.client.seenChat(id, { as: x.adam });
+    expect(await unread()).toBe(false);
+    x.advance(-HOUR);
+    await x.allow(question.id);
+    s.app.db.run("UPDATE runs SET run_at = '2026-01-01T00:00:00.000Z' WHERE status = 'queued'");
+    await x.answer(x.maya.id, { ok: { reply: 'It is 81.' } });
+    expect(await unread()).toBe(true);
+    await x.client.stopChat(id, { as: x.adam }); // before anybody read it
+    x.advance(-HOUR);
+    await x.client.seenChat(id, { as: x.adam });
+    expect(await unread()).toBe(false);
+    // One that her AI sends by itself, not with an answer.
+    const { taskId } = (await x.chat(id)).chat;
+    await x.client.sendMessage({
+      project: 'shop',
+      as: { kind: 'agent', id: x.maya.id },
+      to: { kind: 'agent', id: x.claude.id },
+      kind: 'status_update',
+      body: 'The host moved',
+      taskId,
+    });
+    expect(await unread()).toBe(true);
+    const edit = async (text: string) => {
+      x.advance(-HOUR);
+      const editOf = detail.entries[0]!.id;
+      await x.client.sendToChat(id, { as: x.adam, text, editOf });
+      s.app.db.run("UPDATE runs SET run_at = '2026-01-01T00:00:00.000Z' WHERE status = 'queued'");
+      const call = await x.answer(x.claude.id, { ok: { reply: `${text}: done` } });
+      const d = await x.chat(id);
+      const said = last(d.entries.filter((e) => e.type === 'message'));
+      return { prompt: call!.prompt, now: read(d), id: said.id };
+    };
+    const first = await edit('Another way');
+    expect(first.now).toEqual([
+      ...['Which port does the shop use?', 'It is 81.', 'The host moved'],
+      ...['Another way', 'Another way: done'],
+    ]);
+    for (const news of ['The host moved', 'It is 81.']) expect(first.prompt).toContain(news);
+    expect((await edit('A third way')).now).toEqual(['A third way', 'A third way: done']);
+    // It came with that message, whatever its own time says.
+    const db = s.app.db;
+    const far = '2027-01-01T00:00:00.000Z';
+    db.run("UPDATE messages SET created_at = ?1, doc = json_set(doc, '$.createdAt', ?1)", far);
+    db.run("UPDATE agent_questions SET created_at = ?1, doc = json_set(doc, '$.endedAt', ?1)", far);
+    const again = read(await x.client.getChat(id, first.id));
+    expect(again.toSorted()).toEqual(first.now.toSorted());
+    expect(again.slice(3)).toEqual(['Another way', 'Another way: done']);
+    expect(again.indexOf('It is 81.')).toBeGreaterThan(
+      again.indexOf('Which port does the shop use?'),
+    );
+  });
+
+  it('a chat that began after it was set back can ask and tell one from before', async () => {
+    const x = await setup();
+    const { id } = await x.asking();
+    const before = read(await x.chat(id));
+    x.advance(-3 * HOUR);
+    const begun = async (ok: object) => {
+      const { chat } = await x.client.startChat({
+        as: x.mayaRef,
+        project: 'shop',
+        text: 'A new one',
+        repository: REPO,
+        agentId: x.maya.id,
+      });
+      await x.answer(x.maya.id, { ok: { reply: 'ok', ...ok } });
+      expect(read(await x.chat(chat.id)).slice(0, 2)).toEqual(['A new one', 'ok']);
+      return read(await x.chat(id));
+    };
+    const asked = [...before, 'Which proxy?'];
+    expect(await begun({ questions: [{ chatId: id, text: 'Which proxy?' }] })).toEqual(asked);
+    const news = { teamMessages: [{ chatId: id, text: 'The host moved' }] };
+    expect(await begun(news)).toEqual([...asked, 'The host moved']);
+    await x.client.sendToChat(id, { as: x.adam, text: 'Go on' });
+    const runs = await x.client.listRuns({ project: 'shop' });
+    const next = runs.find((r) => r.chatId === id && r.status === 'queued');
+    expect(next!.followUp!.text).toContain('The host moved');
+  });
+
+  it('what comes into a chat is later than everything there', async () => {
+    const x = await busy(() => {});
+    const db = s.app.db;
+    const { chat } = await x.chat(x.id);
+    const stamp = () => db.tx(() => stampIn(s.app.ctx, chat));
+    // Each of them once, as if it had come before the clock was set back.
+    const newest = {
+      'a message': "chat_messages SET doc = json_set(doc, '$.at', ?1) WHERE chat_id = ?2",
+      'a step of a run':
+        "runs SET doc = json_set(doc, '$.history[0].at', ?1) WHERE json_extract(doc, '$.chatId') = ?2",
+      'a question': 'agent_questions SET created_at = ?1 WHERE from_chat_id = ?2',
+      'an answer to one':
+        "agent_questions SET doc = json_set(doc, '$.endedAt', ?1) WHERE from_chat_id = ?2",
+      'a look at it': 'chats SET seen_at = ?1 WHERE id = ?2',
+      'news to it':
+        'messages SET created_at = ?1 WHERE task_id = (SELECT task_id FROM chats WHERE id = ?2)',
+      'news from it':
+        'messages SET created_at = ?1 WHERE task_id <> (SELECT task_id FROM chats WHERE id = ?2)',
+    };
+    let at = Date.parse(stamp());
+    for (const [what, sql] of Object.entries(newest)) {
+      at += HOUR;
+      const { changes } = db.run(`UPDATE ${sql}`, new Date(at).toISOString(), x.id);
+      expect([what, Number(changes) > 0]).toEqual([what, true]);
+      expect([what, Date.parse(stamp()) - at]).toEqual([what, 1]);
+    }
+  });
+
+  it('what is known to have led to something stands before it, also with times from before', async () => {
+    const x = await busy(() => {});
+    const db = s.app.db;
+    const at = (h: number) => new Date(Date.parse('2026-12-23T09:00:00Z') + h * HOUR).toISOString();
+    let seed = 7;
+    const some = () => at((seed = (seed * 48_271) % 2_147_483_647) % 50);
+    const rows = (table: string) => db.all<{ id: number }>(`SELECT rowid AS id FROM ${table}`);
+    const write = (time: () => string) => {
+      const set = (sql: string, table: string, times: number) => {
+        for (const r of rows(table)) db.run(sql, ...Array.from({ length: times }, time), r.id);
+      };
+      set(
+        "UPDATE chat_messages SET doc = json_set(doc, '$.at', ?) WHERE rowid = ?",
+        ...(['chat_messages', 1] as const),
+      );
+      set('UPDATE agent_questions SET created_at = ? WHERE rowid = ?', 'agent_questions', 1);
+      set(
+        "UPDATE agent_questions SET doc = json_set(doc, '$.endedAt', ?) WHERE rowid = ?",
+        'agent_questions',
+        1,
+      );
+      set(
+        "UPDATE messages SET created_at = ?1, doc = json_set(doc, '$.createdAt', ?1) WHERE rowid = ?2",
+        'messages',
+        1,
+      );
+      for (const r of db.all<{ id: string; doc: string }>('SELECT id, doc FROM runs')) {
+        const run = JSON.parse(r.doc) as Run;
+        for (const h of run.history) h.at = time();
+        db.run(
+          'UPDATE runs SET doc = ? WHERE id = ?',
+          JSON.stringify({ ...run, createdAt: time() }),
+          r.id,
+        );
+      }
+    };
+    // Only the time says during which answer something came from a teammate's AI.
+    const known = (all: string[]) =>
+      all.filter((e) => !['The host moved', 'It is shop.test.'].includes(e));
+    const inTurn = (all: string[], ...some: string[]) => {
+      const places = some.map((e) => all.indexOf(e));
+      expect(places).not.toContain(-1);
+      expect(places).toEqual(places.toSorted((m, n) => m - n));
+    };
+    for (const time of [() => at(0), ...Array.from({ length: 40 }, () => some)]) {
+      write(time);
+      const [mine, hers] = [read(await x.chat(x.id)), read(await x.chat(x.asked))];
+      inTurn(mine, 'Host?', 'It is shop.test.', 'Fourth');
+      inTurn(hers, 'Port?', 'It is 81.');
+      inTurn(hers, 'Host?', 'It is shop.test.');
+      inTurn(hers, 'Move the port', 'The port is 81 now.', 'And you?', 'ok', 'The host moved');
+      // What one answer told and asked is of one moment.
+      const now = known(mine);
+      expect(now.slice(2, 4).toSorted()).toEqual(['I start', 'Port?']);
+      expect(now.toSpliced(2, 2, 'I start', 'Port?')).toEqual(known(MINE));
+    }
   });
 });
 

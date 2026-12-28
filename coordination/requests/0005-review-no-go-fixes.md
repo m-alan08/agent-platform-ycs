@@ -364,7 +364,8 @@ describes gaps that are open on `main`, which pushing it would publish.
 - **A regression of this branch, found by a test of `main` that failed now and then:** when a message was sent in the
   millisecond in which the answer before it ended, its AI got "Go on with my last message" without the message.
   In a test that provokes it, that was 3 of 177 messages on `main` and 20 of 177 on `0520a46`, because the end of a run is
-  now recorded later than everything before it. The order of a chat no longer depends on the clock: 0 of 177.
+  now recorded later than everything before it. Now it is 0 of 177. (This said that the order of a chat no longer depends
+  on the clock. That held for messages and answers only, see below.)
 - The two claims have their evidence: [details of the run](../evidence/0005-live-one-task.details.md).
 - Each part of this was taken out by itself, and each time a test failed.
 
@@ -384,6 +385,52 @@ so the branch should go up only when it can be merged as soon as CI has passed.
 four files alone, right after it: 5 failed here and 5 on plain `main` at `2166249`. All four of `work` and the one of
 `speed-far` failed on `main` too, then; the one of `follow` had failed there earlier the same day; the one of `computers`
 passes here alone. The rehearsal passes, and `programs` with `--defect` fails as it must. CI has not run.
+
+**2026-12-28, Codex, on `5b8d67d`, as the founder passed it on: NO-GO for pushing and merging. GO for the live stage
+`review` at that exact commit.** Its three findings above are closed, and A to F too. Open:
+
+4. The order of a chat ties only answers and changes of the AI to their messages. A question and a message to a
+   teammate's AI go by the clock, so after it was set back they stand before the message that led to them, also in
+   what later AIs are told.
+
+It did not test a change of the model or an answered question with a clock that was set back, nor a real worker or server
+of 1.22.0.
+
+**What the author did about it.** Both cases reproduce with your tests, which are in this branch. The cause was wider than
+the two:
+
+- **What led to what is now looked up for everything where it is recorded** (`inOrder` in the new `chat-order.ts`): the
+  run that asked or told something, the run that was told an answer, the message that something came along with.
+- **What comes from outside has only its time:** a teammate's message, a question to this chat, the moment of an answer. So
+  the time itself had to become an order (`stampIn`): later than everything in the chats that show it. Without that,
+  news that came after the clock was set back counted as read, and no AI was ever told. That is so on `main` too.
+- The times that waiting is measured by stay those of the clock: `createdAt` and `runAt` of a run. Its place in the chat is
+  the time of its first step (`askedAt`).
+- The tests go through a chat with everything in it (two AIs, questions both ways, news, edits) while the clock stands still,
+  goes back or jumps, and once more with 40 sets of random times in the database. They fail on `5b8d67d`.
+- Each of 30 parts of this was taken out by itself, and a test failed for 29. No test holds the other one: `askedAt` in
+  `endedUntold`. A question whose answer an AI was told has the run noted (`toldIn`), so there the time decides only for one
+  that was declined, or ran out, in another version of the chat.
+
+**Please look hardest at**
+
+- `chat-order.ts`, and who calls `stampIn`: `addMessage`, `requestAnswer`, `deliverTeamMessages`, `deliverQuestions`, `end`
+  in `questions.ts`, `seenChat`, `POST /messages` and `tellBoth` in `overlaps.ts`.
+- `createRun` in `runs.ts`: the first step of a run in a chat can be later than the clock. `cancelHold` compares it. The time
+  can only have become later by this, never earlier.
+- In chats from before, what came from outside keeps the time that it has. Where the clock had been set back then, it can
+  stand in the wrong place.
+- A run that was asked for before the clock was set back begins only when it is that late again (`runAt`). That is so on
+  `main`, for every run, and stays.
+
+**Before it is pushed:** the tests and this file describe what is open on `main`. The fixes cannot be published without them,
+so the branch should go up only when it can be merged as soon as CI has passed.
+
+**What the author ran on it** (a Mac, 2026-12-28): format, lint and types pass. `pnpm test`: 2,147 passed, 1 expected fail,
+41 skipped, **6 failed**, with a load of 11 to 13: three in `work`, one each in `follow`, `speed-far` and `dictation` (desktop
+app). Those four files alone, right after it: only the one in `speed-far` fails, and it fails with the product code of
+`5b8d67d` too, with the same times (1.4 s for both, then 0.9 s for both; the limit is 0.5 s). The rehearsal passes, and
+`programs` with `--defect` fails as it must. In the test that provokes lost messages: 0 of 177. CI has not run.
 
 - [ ] GO or NO-GO for `main`, at the commit tested
 - [ ] GO or NO-GO for the live stage `review`, at the same commit

@@ -437,6 +437,35 @@ describe('an answer of an AI’s own program', () => {
     expect(entries.map((e) => 'text' in e && e.text)).toEqual(['Q1', 'A1', 'Q2', 'A2', 'Q3', 'A3']);
   });
 
+  it.each([
+    ['goes on', 1_000],
+    ['goes back an hour', -3_600_000],
+  ])('is not told again what it had before it was stopped, when the clock %s', async (_, by) => {
+    let t = Date.parse('2026-12-23T09:00:00Z');
+    const reply = ({ book }: OwnInput) => book.set({ id: 'a', kind: 'text', text: 'Yes.' });
+    const silent = ({ signal }: OwnInput) =>
+      new Promise<void>((r) => signal.addEventListener('abort', () => r()));
+    const executor = new Scripted([reply, silent, reply]);
+    const x = await setup(executor, {}, () => new Date(t));
+    const { chat } = await x.start('First');
+    await x.over(chat.id);
+    t += by;
+    await x.say(chat.id, 'Second');
+    await x.until(async () => executor.inputs.length === 2);
+    await x.client.stopChat(chat.id, { as: x.adam });
+    await x.until(
+      async () => (await x.client.listRuns({ project: 'shop' }))[0]?.status !== 'running',
+    );
+    t += 1_000;
+    await x.say(chat.id, 'Third');
+    await x.over(chat.id);
+    expect(executor.inputs.map((i) => [i.session, i.prompt])).toEqual([
+      [undefined, 'First'],
+      ['ses-1', 'Second'],
+      ['ses-1', 'Third'],
+    ]);
+  });
+
   it('F7: takes no words of its person that they did not write', async () => {
     const x = await setup(
       new Scripted([

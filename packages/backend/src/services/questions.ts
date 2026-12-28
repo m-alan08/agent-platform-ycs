@@ -32,12 +32,12 @@ import {
   doc,
   forbidden,
   invalid,
-  iso,
   notFound,
   projectScope,
   requestScope,
 } from '@ycs/storage';
 import { aisOf, askedIn, chatRecord, goOnWith, isAnswering, nameOf, readingOf } from './chats';
+import { stampIn } from './chat-order';
 import { hasFiles, lacks } from './files';
 import { chooseModel, limitModel } from './models';
 import { updatePersonMemory } from './person-memory';
@@ -144,7 +144,7 @@ export function deliverQuestions(ctx: Ctx, run: Run): void {
         toOwnerId: reason ? null : to!.ownerId,
         taskId: null,
         state: reason ? 'not_sent' : 'waiting',
-        at: iso(ctx),
+        at: stampIn(ctx, c, ...(reason ? [] : [to!])),
         text: redactSecrets(text).text,
         askedBy: run.agent.id,
         runId: run.id,
@@ -411,7 +411,8 @@ function end(
   answer?: Pick<Question, 'answer' | 'answeredBy'>,
 ): AgentQuestion {
   if (state !== 'answered') stopAnswer(ctx, q);
-  return changed(ctx, { ...q, ...answer, state, endedAt: iso(ctx) });
+  const chats = [q.fromChatId, q.toChatId].flatMap((id) => (id ? chatRecord(ctx, id) : []));
+  return changed(ctx, { ...q, ...answer, state, endedAt: stampIn(ctx, ...chats) });
 }
 
 function stopAnswer(ctx: Ctx, q: Question): void {

@@ -447,12 +447,12 @@ export function requestRun(ctx: Ctx, input: unknown): Run {
 /**
  * `source` is set by the server's own code only, never from a request: the chat that asked, or
  * `platform` for a next step the server itself decided on (an objective, the review loop), and
- * `waits` for one that no standing permission covers.
+ * `waits` for one that no standing permission covers. `at`: its place in the order of its chat.
  */
 export function createRun(
   ctx: Ctx,
   input: unknown,
-  source: { chat?: FromChat; platform?: true; waits?: boolean } = {},
+  source: { chat?: FromChat; platform?: true; waits?: boolean; at?: string } = {},
 ): Run {
   const req = CreateRunRequest.parse(input);
   return ctx.db.tx(() => {
@@ -584,7 +584,9 @@ export function createRun(
       ...(req.idempotencyKey ? { idempotencyKey: req.idempotencyKey } : {}),
       history: [
         {
-          at: byOwner ? decisionStamp(ctx, { taskId: task.id }) : now,
+          at: [byOwner ? decisionStamp(ctx, { taskId: task.id }) : now, source.at ?? '']
+            .sort()
+            .at(-1)!,
           from: null,
           to: approved ? 'queued' : 'awaiting_approval',
           attempt: 0,
