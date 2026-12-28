@@ -171,6 +171,13 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   evidence stays readable, now with the run it came from (`EvidenceRef.workerRunId`, set by the server), and
   counts for nothing when that run was asked to stop, was cancelled or failed. Only a failed test still counts,
   unless it is about a commit of that run.
+- **An answer that was asked to stop is told nothing more.** `POST /runs/:runId/orders` then has no `orders`, also none
+  from before, only `cancelRequested`; up to 1.22.0 it sent both, and the worker passed on what its person had written.
+  A part `said:<id>` that comes after the stop is left out: what the AI had not said to have read by then goes with the
+  next message, as its person was shown.
+- **A chat is in the order in which one thing led to another.** `ChatDetail.entries` went by the clock alone. A message
+  sent in the same millisecond in which the answer before it ended came before that answer, and its AI was told to go on
+  with the last message instead of getting the new one.
 - **A worker says which run it speaks for.** `PATCH /tasks/:id` and `POST /evidence` take an optional
   `leaseToken`, and answer 409 (`lease_lost`) when that run is over or somebody else's. A worker whose computer
   slept could complete the task of a run that had been cancelled. `POST /reviews/:id/results` takes it too, for

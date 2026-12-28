@@ -599,6 +599,40 @@ describe('the sign-in, before anything starts', () => {
     expect(signInProblem('codex', standIn('codex', 'exit 1'))).toBe('not signed in');
   });
 
+  it('fails closed when a reported expiry cannot be parsed', () => {
+    expect(claudeSays({ loggedIn: true, loginExpiresAt: 'not-a-date' })).not.toBeNull();
+  });
+
+  it.each([
+    ['is missing', {}],
+    ['is empty', { loginExpiresAt: '' }],
+    ['is a number', { loginExpiresAt: 4_000_000_000_000 }],
+    ['is a list', { loginExpiresAt: ['2999-01-01T00:00:00Z'] }],
+    ['is a day that does not exist', { loginExpiresAt: '2999-13-45T00:00:00Z' }],
+    ['is the 30th of February', { loginExpiresAt: '2999-02-30T00:00:00Z' }],
+    ['has no time zone', { loginExpiresAt: '2999-01-01T00:00:00' }],
+    ['is in another form', { loginExpiresAt: '2999-01-01T00:00:00+00:00' }],
+    ['has more behind it', { loginExpiresAt: '2999-01-01T00:00:00Z (or not)' }],
+    ['has a second line', { loginExpiresAt: '2999-01-01T00:00:00Z\nx' }],
+  ])('is not taken for granted when its end %s', (_, more) => {
+    expect(claudeSays({ loggedIn: true, ...more })).toBe(
+      'its answer about the sign-in was not understood',
+    );
+  });
+
+  it('does not repeat arbitrary sign-in output in a preflight error', () => {
+    const expiry = `${new Date(Date.now() + 3_600_000).toUTCString()} (PRIVATE_SENTINEL)`;
+    expect(claudeSays({ loggedIn: true, loginExpiresAt: expiry })).not.toContain(
+      'PRIVATE_SENTINEL',
+    );
+    const loud = 'echo PRIVATE_SENTINEL; echo PRIVATE_SENTINEL >&2; exit';
+    for (const name of ['claude', 'codex'] as const)
+      for (const code of [0, 1])
+        expect(signInProblem(name, standIn(name, `${loud} ${code}`)) ?? '').not.toContain(
+          'PRIVATE_SENTINEL',
+        );
+  });
+
   it('is that of a run: a token of this terminal does not count', () => {
     const body = 'printf \'{"loggedIn":%s}\' "${CLAUDE_CODE_OAUTH_TOKEN:-false}"';
     process.env.CLAUDE_CODE_OAUTH_TOKEN = 'true';

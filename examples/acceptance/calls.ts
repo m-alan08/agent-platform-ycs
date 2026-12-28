@@ -327,6 +327,8 @@ export function liveExecutors(
 
 /** A stage takes up to an hour, and a sign-in that ends in it would end the stage too. */
 const SIGNED_IN_FOR_MS = 2 * 3_600_000;
+const UTC = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,9})?Z$/;
+const NOT_UNDERSTOOD = 'its answer about the sign-in was not understood';
 
 /**
  * Whether a run could use its person's sign-in, by what the program itself says in a run's
@@ -347,9 +349,16 @@ export function signInProblem(name: 'claude' | 'codex', program: string): string
   try {
     const s = JSON.parse(said) as { loggedIn?: unknown; loginExpiresAt?: unknown };
     if (s.loggedIn !== true) return 'not signed in';
-    const end = typeof s.loginExpiresAt === 'string' ? Date.parse(s.loginExpiresAt) : NaN;
-    return end < Date.now() + SIGNED_IN_FOR_MS ? `the sign-in ends at ${s.loginExpiresAt}` : null;
+    // It says so itself where a sign-in has no end.
+    if (s.loginExpiresAt === null) return null;
+    const until = typeof s.loginExpiresAt === 'string' ? s.loginExpiresAt : '';
+    const end = UTC.test(until) ? Date.parse(until) : NaN;
+    // In our words: nothing that the program wrote is repeated.
+    const at = Number.isNaN(end) ? '' : new Date(end).toISOString();
+    // The second: a day that does not exist, such as the 30th of February.
+    if (!at || at.slice(0, 19) !== until.slice(0, 19)) return NOT_UNDERSTOOD;
+    return end < Date.now() + SIGNED_IN_FOR_MS ? `the sign-in ends at ${at}` : null;
   } catch {
-    return 'its answer about the sign-in was not understood';
+    return NOT_UNDERSTOOD;
   }
 }

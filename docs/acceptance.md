@@ -199,13 +199,14 @@ says `live-provider`, build `3a8b39f`, no problems. The author read the run's ow
 | Hidden checks |        | All 6 passed on `a2ac232`                                                      |
 | Approval      | Person | `a2ac232`. The objective was complete, `main` of the test repository untouched |
 
-It was ready for approval after 2 minutes, with 7 of at most 8 starts and no message from a person in between.
+It was ready for approval after 1 minute 51 seconds ([times](../coordination/evidence/0005-live-one-task.details.md)), with 7 of at most 8 starts and no message from a person in between.
 
 What it does not say, or what it showed besides:
 
 - **The fix round came from the plan, not from a defect.** Items in the test repository have a field `qty`. The
   planner does not see the code, and wrote `quantity` into the criteria. Codex held the work to that, and Claude now
-  accepts both names. The hidden checks pass on the first commit too. A planner that reads the code is milestone 3 in
+  accepts both names. The hidden checks pass on the first commit too: the author ran them on it
+  afterwards, which the record does not show ([details](../coordination/evidence/0005-live-one-task.details.md)). A planner that reads the code is milestone 3 in
   [security-and-next-milestones.md](security-and-next-milestones.md).
 - **Seven starts were near the limit.** Without that round there would have been four.
 - **An attempt before it failed at its first start:** Claude Code's sign-in had expired. No model answered. The

@@ -134,6 +134,13 @@ export function ownAnswer(o: OwnRunOptions) {
     again: (id) => book.again(id),
     log: (l) => o.log(`${run.id}: ${l}`),
   });
+  // From here on it is told nothing more, and reads nothing more: that is for the next answer.
+  let stopped = false;
+  const isStopped = () => stopped || o.signal.aborted;
+  const stop = () => {
+    stopped = true;
+    o.onCancel();
+  };
   const book: PartBook = new PartBook({
     names: named,
     places,
@@ -141,7 +148,7 @@ export function ownAnswer(o: OwnRunOptions) {
     log: (l) => o.log(`${run.id}: ${l}`),
     send: async (r) => {
       const res = await client.reportParts(run.id, { as, leaseToken: token, seq: ++seq, ...r });
-      if (res.cancelRequested) o.onCancel();
+      if (res.cancelRequested) stop();
       return res;
     },
   });
@@ -162,6 +169,8 @@ export function ownAnswer(o: OwnRunOptions) {
           { as, leaseToken: token, after, waitSeconds: 25, ...more },
           over.signal,
         );
+        // Before its orders: a server up to 1.22.0 sends both.
+        if (r.cancelRequested) return stop();
         for (const order of r.orders) {
           after = order.n;
           if (order.kind === 'answer') book.answer(order);
@@ -169,13 +178,16 @@ export function ownAnswer(o: OwnRunOptions) {
           else if (order.kind === 'say' && !given.has(order.id)) {
             given.add(order.id);
             const id = SAID + order.id;
-            const tell = () =>
-              say?.(order.text, () => book.set({ id, kind: 'said', text: order.text }));
+            const read = () => {
+              if (!isStopped()) book.set({ id, kind: 'said', text: order.text });
+            };
+            const tell = () => {
+              if (!isStopped()) say?.(order.text, read);
+            };
             if (say) tell();
             else early.push(tell);
           }
         }
-        if (r.cancelRequested) return o.onCancel();
         wait = 500;
         // A server that does not hold the request.
         if (!r.orders.length && Date.now() - began < 200)

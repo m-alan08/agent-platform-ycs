@@ -708,7 +708,35 @@ export function entriesOf(ctx: Ctx, c: Chat, version = versionOf(ctx, c)): ChatE
   const rank = { message: 0, switch: 1, agent_message: 2, answer: 3, question: 4, reply: 5 };
   const rankOf = (e: ChatEntry) =>
     e.type === 'answer' && e.unfinished ? 0.5 : late.has(e.id) ? 3.5 : rank[e.type];
-  return out.sort((a, b) => a.at.localeCompare(b.at) || rankOf(a) - rankOf(b));
+  const place = new Map(out.map((e) => [e, { at: e.at, rank: rankOf(e) }]));
+  // A message comes after the answers before it and before its own, whatever the clock said. It can be
+  // set back, and the end of an answer may be recorded a little ahead of it.
+  let before = { at: '', rank: 0 };
+  for (const e of inTurn(out, path, runs)) {
+    const own = place.get(e)!;
+    if (own.at < before.at || (own.at === before.at && own.rank <= before.rank))
+      place.set(e, { at: before.at, rank: before.rank + 0.01 });
+    before = place.get(e)!;
+  }
+  return out.sort((a, b) => {
+    const [x, y] = [place.get(a)!, place.get(b)!];
+    return x.at.localeCompare(y.at) || x.rank - y.rank;
+  });
+}
+
+/** Each message with what its runs left, as one led to the other. */
+function inTurn(entries: ChatEntry[], path: Written[], runs: Run[]): ChatEntry[] {
+  const of = new Map<string, ChatEntry[]>(path.map((m) => [m.id, []]));
+  const left = new Map<string, ChatEntry[]>(runs.map((r) => [r.id, []]));
+  for (const e of entries) if (e.type === 'switch' || e.type === 'answer') left.get(e.id)?.push(e);
+  // As in `versionOf`: a run that goes on for another one has the same message.
+  let asked = path[0]?.id ?? '';
+  for (const r of runs) {
+    if (r.idempotencyKey?.startsWith(ASKED)) asked = r.idempotencyKey.slice(ASKED.length);
+    of.get(asked)?.push(...(left.get(r.id) ?? []));
+  }
+  const messages = entries.filter((e) => e.type === 'message');
+  return messages.flatMap((m) => [m, ...of.get(m.id)!]);
 }
 
 export function getChat(ctx: Ctx, id: string, at?: string): ChatDetail {
@@ -1911,8 +1939,12 @@ export function giveNext(ctx: Ctx, run: Run): { id: string; text: string } | nul
   return say;
 }
 
-/** The AI has read it. What was written, or undefined: that was not given to it. */
+/**
+ * The AI has read it. What was written, or undefined: that was not given to it, or it was asked to stop
+ * before it said so. Then it is sent as the next message, as its person was shown when they stopped it.
+ */
 export function readNext(ctx: Ctx, run: Run, id: string): string | undefined {
+  if (run.cancelRequested) return undefined;
   const next = nextOf(ctx, run.chatId!);
   const say = next?.given?.runId === run.id && next.given.says.find((s) => s.id === id);
   if (!say) return undefined;

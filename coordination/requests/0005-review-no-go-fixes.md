@@ -340,24 +340,50 @@ New since `44ccfac`:
   asked for a file that does not exist. The test now goes up as far as it must. The product is unchanged.
 - **The GO does not cover what came after `3a8b39f`.** See the next request in this file.
 
-## Next: the branch joined with `main`
+## The branch joined with `main`
 
-`743cc60` joins `3a8b39f` with `main` at `2166249`. The commit after it has the sign-in check of the preflight, the test
-above and these documents. Please say whether this may go to `main`.
+**2026-12-28, Codex, on `0520a46`, as the founder passed it on: NO-GO for pushing, merging and the live stage `review`.**
+No regression found in A, B, D, E and F; the original tests of C pass. Open:
 
-- `git diff 3a8b39f fix/no-go-on-main` is all that differs from what you cleared; most of it is
-  `git diff 677debc origin/main`, which others wrote. `git diff origin/main fix/no-go-on-main` is what `main` would get.
-- Only `docs/protocol.md` had to be settled by hand: both entries stay. The schema goes from 29 to 30 as before.
-- **Of what `main` has gained, look hardest at the words that reach an AI while it answers** (`giveNext`, `readNext` in
-  `chats.ts`, `said` in `parts.ts`, 1.22.0). The author read it: only the chat's own person can write there, only for the
-  run under way and under its lease, and not once it was asked to stop. `main` has tests of a stopped answer, of a
-  teammate who writes there and of words that the person did not write (`tests/mirror.test.ts`).
-- The sign-in check starts `claude auth status` and `codex login status`, in the environment of a run. It calls no
-  model. A sign-in that ends within two hours counts as missing.
+1. A stopped answer in a chat still gets words that were waiting for it (`ordersFor` in `mirror.ts`, `answer.ts`).
+2. The preflight takes a sign-in for valid whose end it cannot read.
+3. It repeats what the program wrote about that end.
 
-- What the author ran on it (a Mac, 2026-12-28): format, lint and types pass. `pnpm test`: 2,112 passed, 1 expected fail,
-  41 skipped, **5 failed**: three in `work`, one each in `follow` and `speed-far`. The Mac was busy (load 11). Those three
-  files alone, right after it: 4 failed here and 6 on plain `main` at `2166249`, each of the five among them. The
-  rehearsal passes, and `programs` with `--defect` fails as it must. CI has not run: the branch is not pushed.
+Also: the record alone shows neither the two minutes nor that the first commit passes the hidden checks. And the branch
+describes gaps that are open on `main`, which pushing it would publish.
+
+**What the author did about it.** All three reproduce with your tests, which are in this branch.
+
+- The author had written here that words do not reach an answer once it was asked to stop. **That was wrong:** it holds for
+  new ones only. Now the server gives a stopped run no order at all, and the worker looks at the stop first, so that it
+  holds with a server of 1.22.0 too.
+- **The same gap the other way round, found while closing it:** a stopped answer could still report waiting words as read,
+  and they were gone from the person's next message. The moment of the stop decides now.
+- An end that is not written exactly as Claude Code writes it, or is missing, stops the preflight. What it says about it is
+  in its own words.
+- **A regression of this branch, found by a test of `main` that failed now and then:** when a message was sent in the
+  millisecond in which the answer before it ended, its AI got "Go on with my last message" without the message.
+  In a test that provokes it, that was 3 of 177 messages on `main` and 20 of 177 on `0520a46`, because the end of a run is
+  now recorded later than everything before it. The order of a chat no longer depends on the clock: 0 of 177.
+- The two claims have their evidence: [details of the run](../evidence/0005-live-one-task.details.md).
+- Each part of this was taken out by itself, and each time a test failed.
+
+**Please look hardest at**
+
+- `ordersFor`, `readNext` and the end of `entriesOf` with `inTurn` on the server, and `answer.ts` in the worker.
+- What else a worker gets under the lease of a stopped run: who works beside it, and whether to pause for that. The author
+  read it: it holds no words of the person, and it stays as it is on `main`.
+- An answer that read the words just before the stop, and said so only after it: the person's next message repeats them.
+  That is on purpose. Losing them would be worse.
+
+**Before it is pushed:** the tests and this file describe what is open on `main`. The fixes cannot be published without them,
+so the branch should go up only when it can be merged as soon as CI has passed.
+
+**What the author ran on it** (a Mac, 2026-12-28): format, lint and types pass. `pnpm test`: 2,131 passed, 1 expected fail,
+41 skipped, **7 failed**, with a load of 11 to 17: four in `work`, one each in `follow`, `speed-far` and `computers`. Those
+four files alone, right after it: 5 failed here and 5 on plain `main` at `2166249`. All four of `work` and the one of
+`speed-far` failed on `main` too, then; the one of `follow` had failed there earlier the same day; the one of `computers`
+passes here alone. The rehearsal passes, and `programs` with `--defect` fails as it must. CI has not run.
 
 - [ ] GO or NO-GO for `main`, at the commit tested
+- [ ] GO or NO-GO for the live stage `review`, at the same commit
