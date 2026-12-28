@@ -189,6 +189,8 @@ export const ChannelPost = z.object({
   /** It mentions the caller or answers them, and they have not seen it. */
   forYou: z.boolean().optional(),
   mine: z.boolean().optional(),
+  /** Of the caller's own post, for a day: what they sent it with. */
+  clientMessageId: z.string().optional(),
 });
 export type ChannelPost = z.infer<typeof ChannelPost>;
 

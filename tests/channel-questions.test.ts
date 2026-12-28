@@ -227,6 +227,9 @@ describe('a teammate’s AI', () => {
     const key = { clientMessageId: 'ask-0001', ...x.call(x.soup, x.anas) };
     const one = await x.say(x.sam, 'Once?', key);
     expect((await x.say(x.sam, 'Once?', key)).id).toBe(one.id);
+    // Who sent it recognises it, and nobody else learns how.
+    expect((await x.see(x.sam, one.id)).clientMessageId).toBe('ask-0001');
+    expect(await x.see(x.ana, one.id)).not.toHaveProperty('clientMessageId');
     const count = () => x.w.db.get<{ n: number }>('SELECT count(*) AS n FROM agent_questions')!.n;
     expect(count()).toBe(1);
     // Who decides sees what will be asked. What they had before them is not allowed any more.
@@ -242,6 +245,23 @@ describe('a teammate’s AI', () => {
     await x.ana.api.dismissQuestion(question!.id, { as: x.ana.as });
     expect(await x.w.answer(x.anas)).toBeUndefined();
     expect((await x.see(x.sam, one.id)).event!.state).toBe('dismissed');
+  });
+
+  it('that answers instead of their ChatGPT is named before its person decides', async () => {
+    const x = await acme('codex');
+    const other = await x.w.bot(x.ana, 'shop', { key: 'claude', name: 'Claude' });
+    // Its worker says what it can.
+    await x.w.answer(other);
+    const { id } = await x.say(x.sam, 'Which soup?', x.call(x.soup, x.anas));
+    const { question } = (await x.see(x.ana, id)).event!;
+    expect(question).toMatchObject({
+      ...{ can: ['allow', 'always', 'dismiss'] },
+      answers: { name: 'Claude', provider: 'claude-code' },
+    });
+    expect((await x.see(x.sam, id)).event!.question).not.toHaveProperty('answers');
+    await x.ana.api.allowQuestion(question!.id, { as: x.ana.as });
+    expect(await x.w.answer(x.anas)).toBeUndefined();
+    expect(await x.w.answer(other)).toBeDefined();
   });
 
   it('is told the thread as it is when it is allowed, and nothing that was deleted', async () => {

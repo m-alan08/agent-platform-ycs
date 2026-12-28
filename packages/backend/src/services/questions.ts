@@ -12,7 +12,6 @@ import {
   type AgentQuestion,
   AllowQuestionRequest,
   type Chat,
-  type ChatAi,
   type Run,
   type Task,
   MAX_QUESTIONS,
@@ -40,6 +39,7 @@ import {
 import { tellQuestion } from './channel-events';
 import { threadBefore } from './channels';
 import {
+  answererOf,
   answerersOf,
   askedIn,
   canDecide,
@@ -410,22 +410,6 @@ export function takeQuestion(ctx: Ctx, id: string, input: unknown): AgentQuestio
 }
 
 // --- answering
-
-/**
- * Which of the person's AIs answers: the one of this chat while it has room, else the best other one.
- * They are sorted: room under the limit first, then whose computer is on.
- */
-function answererOf(
-  ctx: Ctx,
-  q: Question,
-  c: Chat,
-  mayTry: (a: ChatAi) => boolean = () => true,
-): ChatAi | undefined {
-  const able = answerersOf(ctx, q).filter(mayTry);
-  const own = getTaskRecord(ctx, c.taskId).assignee?.id;
-  const same = able.find((a) => a.id === own && a.ready && a.usage?.state !== 'limited');
-  return same ?? able[0];
-}
 
 /** `q` is saved by the caller. */
 function startAnswer(ctx: Ctx, q: Question, c: Chat, agentId: string): void {

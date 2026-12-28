@@ -5,6 +5,7 @@
  */
 import { z } from 'zod';
 import { ActorRef, DeveloperId, ProjectId, Timestamp, idOf } from './common';
+import { AgentProvider } from './entities';
 
 export const QuestionId = idOf('question');
 export const MAX_QUESTION = 1_000;
@@ -54,6 +55,8 @@ export const AgentQuestion = z.object({
    * and send it, or not. Absent from older servers: allow, always and dismiss.
    */
   can: z.array(z.enum(['allow', 'always', 'take', 'dismiss'])).optional(),
+  /** (1.23.0) For its person, while it waits: the AI of theirs that would answer now. */
+  answers: z.object({ name: z.string(), provider: AgentProvider }).optional(),
   /** (1.23.0) Dismissed because its person took it into their own chat. */
   taken: z.boolean().optional(),
   at: Timestamp,

@@ -902,16 +902,37 @@ export function answerersOf(ctx: Ctx, q: Question): ChatAi[] {
   );
 }
 
+/**
+ * Which of the person's AIs answers: the one of this chat while it has room, else the best other one.
+ * They are sorted: room under the limit first, then whose computer is on.
+ */
+export function answererOf(
+  ctx: Ctx,
+  q: Question,
+  c: Chat,
+  mayTry: (a: ChatAi) => boolean = () => true,
+): ChatAi | undefined {
+  const able = answerersOf(ctx, q).filter(mayTry);
+  const own = getTaskRecord(ctx, c.taskId).assignee?.id;
+  const same = able.find((a) => a.id === own && a.ready && a.usage?.state !== 'limited');
+  return same ?? able[0];
+}
+
 /** Nobody but an AI that may not answer for others is there: its person can only ask it themselves. */
 export const onlyTheirOwn = (ctx: Ctx, q: Question): boolean =>
   !answerersOf(ctx, q).length &&
   aisOf(ctx, q.toOwnerId!).some((a) => !mayAnswerFor(a.provider, isOwn(q)));
 
 /** Without sign-in the server does not know who reads. */
-export function canDecide(ctx: Ctx, q: Question): AgentQuestion['can'] {
+export function canDecide(ctx: Ctx, q: Question): Pick<AgentQuestion, 'can' | 'answers'> {
   const p = currentPrincipal();
-  if (p && (p.kind !== 'human' || p.developerId !== q.toOwnerId)) return undefined;
-  return onlyTheirOwn(ctx, q) ? ['take', 'dismiss'] : ['allow', 'always', 'dismiss'];
+  if (p && (p.kind !== 'human' || p.developerId !== q.toOwnerId)) return {};
+  if (onlyTheirOwn(ctx, q)) return { can: ['take', 'dismiss'] };
+  const ai = answererOf(ctx, q, chatRecord(ctx, q.toChatId!));
+  return {
+    can: ['allow', 'always', 'dismiss'],
+    ...(ai ? { answers: { name: ai.name, provider: ai.provider } } : {}),
+  };
 }
 
 export function chatOptions(ctx: Ctx, as: string | undefined): ChatOptions {

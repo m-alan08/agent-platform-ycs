@@ -319,12 +319,11 @@ export function stateNow(ctx: Ctx, q: Question): QuestionState {
 
 type NameOf = (ctx: Ctx, kind: 'agent' | 'human', id: string) => string;
 /** What the reader can do about it, if it is theirs to decide. */
-type CanOf = (ctx: Ctx, q: Question) => AgentQuestion['can'];
+type CanOf = (ctx: Ctx, q: Question) => Pick<AgentQuestion, 'can' | 'answers'>;
 
 export function questionView(ctx: Ctx, q: Question, nameOf: NameOf, canOf: CanOf): AgentQuestion {
   const person = (id: string) => ({ id, name: nameOf(ctx, 'human', id) });
   const state = stateNow(ctx, q);
-  const can = state === 'waiting' ? canOf(ctx, q) : undefined;
   const channel = q.postId
     ? ctx.db.get<{ id: string }>(
         'SELECT conversation_id AS id FROM channel_posts WHERE id = ?',
@@ -343,7 +342,7 @@ export function questionView(ctx: Ctx, q: Question, nameOf: NameOf, canOf: CanOf
     state,
     ...(q.reason && ['waiting', 'not_sent'].includes(state) ? { reason: q.reason } : {}),
     ...(q.automatic && state !== 'waiting' ? { automatic: true } : {}),
-    ...(can ? { can } : {}),
+    ...(state === 'waiting' ? canOf(ctx, q) : {}),
     ...(q.taken ? { taken: true } : {}),
     ...(channel ? { post: { channelId: channel, postId: q.postId! } } : {}),
     at: q.at,

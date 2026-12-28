@@ -468,7 +468,14 @@ function postView(ctx: Ctx, r: Row, c: Place, me: string, names: Names): Channel
           r.id,
         )!
       : { n: 0, at: null };
+  const sent =
+    r.sender === `human:${me}` &&
+    ctx.db.get<{ id: string | null }>(
+      'SELECT client_id AS id FROM channel_sends WHERE post_id = ?',
+      r.id,
+    )?.id;
   return {
+    ...(sent ? { clientMessageId: sent } : {}),
     ...{ id: r.id, seq: r.seq, channelId: c.id, projectId: c.project_id, rootId: r.root_id },
     author: shown?.author ?? names.author(r.sender),
     body: shown?.body ?? [m?.subject, m?.body].filter(Boolean).join('\n\n'),
