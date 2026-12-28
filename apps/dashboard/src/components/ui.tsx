@@ -361,6 +361,23 @@ export function Menu({
   );
 }
 
+/** On or off, at once. Inside a label, which is its name. */
+export const Switch = ({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) => (
+  <span className="relative inline-flex h-4.5 w-8 shrink-0">
+    <input
+      type="checkbox"
+      role="switch"
+      checked={on}
+      onChange={(e) => onChange(e.target.checked)}
+      className="peer absolute inset-0 cursor-pointer appearance-none rounded-full bg-faint checked:bg-ok"
+    />
+    <span
+      aria-hidden
+      className="pointer-events-none absolute top-0.5 left-0.5 size-3.5 rounded-full bg-bg transition-transform peer-checked:translate-x-3.5"
+    />
+  </span>
+);
+
 export function Empty({ title, children }: { title: string; children?: React.ReactNode }) {
   return (
     <div className="flex flex-col items-center justify-center gap-1 px-6 py-10 text-center">

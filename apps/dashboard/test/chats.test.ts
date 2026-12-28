@@ -212,6 +212,10 @@ describe('questions between AIs', () => {
       'Not sent. Maya takes no questions.',
     );
     expect(now('answered')).toBeNull();
+    expect(became({ ...q, state: 'dismissed' } as typeof q, false)).toBe('Dismissed');
+    const taken = { ...q, state: 'dismissed', taken: true } as typeof q;
+    expect(became(taken, false)).toBe('Taken into their own chat');
+    expect(became(taken, true)).toBe('Taken into your own chat');
   });
 
   it('keeps the buttons of an answer with that answer', () => {

@@ -26,6 +26,13 @@ const LiveContext = createContext<LiveState>({
 
 const liveTexts = new Set<(chatId: string) => void>();
 const liveParts = new Set<(chatId: string, e: ChatPartsEvent) => void>();
+const liveChannels = new Set<(channelId: string) => void>();
+
+/** Something in a channel changed: who shows channels asks for it. */
+export function onChannel(hear: (channelId: string) => void): () => void {
+  liveChannels.add(hear);
+  return () => void liveChannels.delete(hear);
+}
 
 /** After a lost connection. */
 const RETRY_MS = 2_500;
@@ -106,6 +113,10 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
         const e = JSON.parse(raw.data) as StreamEvent;
         if (e.entityId && e.data)
           for (const hear of liveParts) hear(e.entityId, e.data as ChatPartsEvent);
+      }) as EventListener);
+      es.addEventListener('channel.updated', ((raw: MessageEvent<string>) => {
+        const id = (JSON.parse(raw.data) as StreamEvent).entityId;
+        if (id) for (const hear of liveChannels) hear(id);
       }) as EventListener);
       for (const t of LIVE_EVENTS) es.addEventListener(t, onEvent as EventListener);
     };

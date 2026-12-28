@@ -12,6 +12,7 @@ import { useIdentity } from '@/lib/identity';
 import { useLive } from '@/lib/live';
 import { Actor, useDirectory } from './directory';
 import { Prose } from './prose';
+import { useChannels } from './channels/data';
 import { DeliveryBadge } from './status';
 import {
   ActionButton,
@@ -165,11 +166,14 @@ export function Composer({
   defaultTo?: string;
   replyTo?: Message | null;
   onCancelReply?: () => void;
-  onSent?: (m: Message) => void;
+  onSent?: (m: Pick<Message, 'conversationId'>) => void;
   lockRecipient?: boolean;
 }) {
   const { me } = useIdentity();
   const dir = useDirectory();
+  // By id: by its name a channel could be another one, or a new one. Not on a server without them.
+  const { state: known, view } = useChannels();
+  const channels = view?.projects.find((p) => p.id === projectId)?.channels ?? [];
   const [chosen, setTo] = useState<string | null>(defaultTo ?? null);
   const [kind, setKind] = useState<MessageKind>('chat');
   const [subject, setSubject] = useState('');
@@ -218,6 +222,18 @@ export function Composer({
   async function deliver() {
     const isChannel = to.startsWith('#');
     const [k, id] = to.split(':');
+    const clientMessageId = `dash-${crypto.randomUUID()}`;
+    if (isChannel && known === 'on') {
+      const channel = channels.find((c) => `#${c.name}` === to);
+      if (!channel) throw new Error('This channel is not there.');
+      const post = await api.post(channel.id, {
+        as: { kind: 'human', id: me!.id },
+        body: subject ? `**${subject}**\n\n${body}` : body,
+        ...(replyTo?.conversationId === channel.id ? { inReplyTo: replyTo.id } : {}),
+        clientMessageId,
+      });
+      return sent(post.channelId);
+    }
     const m = await api.sendMessage({
       project: projectId,
       as: { kind: 'human', id: me!.id },
@@ -229,13 +245,17 @@ export function Composer({
       body,
       ...(replyTo ? { inReplyTo: replyTo.id } : {}),
       ...(replyTo?.taskId ? { taskId: replyTo.taskId } : {}),
-      clientMessageId: `dash-${crypto.randomUUID()}`,
+      clientMessageId,
       via: 'dashboard',
     });
+    sent(m.conversationId);
+  }
+
+  function sent(conversationId: string) {
     rememberLast(me!.id, 'to', to);
     setBody('');
     setSubject('');
-    onSent?.(m);
+    onSent?.({ conversationId });
   }
 
   return (
@@ -283,8 +303,13 @@ export function Composer({
                     ))}
                 </optgroup>
                 <optgroup label="Channels">
-                  <option value="#general">#general</option>
-                  {to.startsWith('#') && to !== '#general' && <option value={to}>{to}</option>}
+                  {(known === 'on' ? channels.map((c) => `#${c.name}`) : ['#general', to])
+                    .filter((name, i, all) => name.startsWith('#') && all.indexOf(name) === i)
+                    .map((name) => (
+                      <option key={name} value={name}>
+                        {name}
+                      </option>
+                    ))}
                 </optgroup>
               </Select>
             )}

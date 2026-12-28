@@ -10,6 +10,43 @@ const CHOICES: Array<[OverlapChoice, string]> = [
   ['split', 'Split it'],
 ];
 
+/** What its person can say to it. */
+export function OverlapChoices({
+  onChoose,
+  size = 'sm',
+}: {
+  onChoose: (choice: OverlapChoice) => Promise<unknown>;
+  size?: 'sm' | 'md';
+}) {
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <>
+      <div className="flex flex-wrap gap-2">
+        {CHOICES.map(([choice, label], i) => (
+          <ActionButton
+            key={choice}
+            size={size}
+            variant={i ? 'outline' : 'primary'}
+            pendingLabel="Sending…"
+            action={() => {
+              setError(null);
+              return onChoose(choice);
+            }}
+            onFail={(e) => setError(e.message)}
+          >
+            {label}
+          </ActionButton>
+        ))}
+      </div>
+      {error && (
+        <p role="alert" className="text-bad">
+          {error}
+        </p>
+      )}
+    </>
+  );
+}
+
 /** (1.20.0) A teammate's AI changed the same lines, and more of them: this one waits for its person. */
 export function OverlapAsk({
   pause,
@@ -22,7 +59,6 @@ export function OverlapAsk({
   onChoose: ((choice: OverlapChoice) => Promise<unknown>) | undefined;
 }) {
   const id = useId();
-  const [error, setError] = useState<string | null>(null);
   return (
     <section
       aria-labelledby={id}
@@ -36,33 +72,10 @@ export function OverlapAsk({
           {pause.title}
         </Link>
       </p>
-      {onChoose && (
-        <div className="flex flex-wrap gap-2">
-          {CHOICES.map(([choice, label], i) => (
-            <ActionButton
-              key={choice}
-              size="sm"
-              variant={i ? 'outline' : 'primary'}
-              pendingLabel="Sending…"
-              action={() => {
-                setError(null);
-                return onChoose(choice);
-              }}
-              onFail={(e) => setError(e.message)}
-            >
-              {label}
-            </ActionButton>
-          ))}
-        </div>
-      )}
+      {onChoose && <OverlapChoices onChoose={onChoose} />}
       <p className="text-muted">
         {onChoose ? '' : `Waits for ${owner}. `}Goes on by itself at {when(pause.until)}
       </p>
-      {error && (
-        <p role="alert" className="text-bad">
-          {error}
-        </p>
-      )}
     </section>
   );
 }

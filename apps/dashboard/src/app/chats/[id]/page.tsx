@@ -624,7 +624,18 @@ function Entry({
     return (
       <div className="border-l-2 border-line-strong pl-4">
         <p className="mb-1 text-ui text-muted">
-          {whose(e.fromOwner, e.fromName)} to {whose(e.toOwner, e.toName)}
+          {e.channelId ? (
+            // They wrote it themselves, there.
+            <>
+              {e.fromOwner.name} in{' '}
+              <Link href={`/channels/${e.channelId}`} className="underline hover:text-fg">
+                the channel
+              </Link>
+            </>
+          ) : (
+            whose(e.fromOwner, e.fromName)
+          )}{' '}
+          to {whose(e.toOwner, e.toName)}
         </p>
         <Prose text={e.text} />
         {e.files && <MadeFiles files={e.files} runId={e.id} />}

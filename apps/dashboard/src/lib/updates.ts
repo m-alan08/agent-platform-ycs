@@ -89,6 +89,89 @@ export function pace(ask: () => Promise<unknown>, ms: number) {
   };
 }
 
+/** How much longer something waits for each step that others go before it. */
+const STEP = 2;
+
+/**
+ * Several things that are asked for at once take turns: one request every `ms` for all of them. Who
+ * has a smaller `rank` goes first, but nobody waits for ever. While nobody looks only `always` ones
+ * are asked for, every `hiddenMs`.
+ */
+export function takeTurns(ms: number, hiddenMs: number) {
+  interface Asked {
+    ask: () => Promise<unknown>;
+    rank: number;
+    always: boolean;
+    /** Since when it is wanted. */
+    since: number | null;
+  }
+  const all = new Map<string, Asked>();
+  let on = true;
+  let busy = false;
+  let last = -Infinity;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const due = (a: Asked) => a.since! + a.rank * STEP * ms;
+  const next = () => {
+    if (busy || timer) return;
+    const [first] = [...all.values()]
+      .filter((a) => a.since !== null && (on || a.always))
+      .sort((a, b) => due(a) - due(b));
+    if (!first) return;
+    const gap = on ? ms : hiddenMs;
+    const wait = Math.min(gap, last + gap - Date.now());
+    if (wait > 0) {
+      timer = setTimeout(() => {
+        timer = null;
+        next();
+      }, wait);
+      return;
+    }
+    first.since = null;
+    busy = true;
+    last = Date.now();
+    void first
+      .ask()
+      .catch(() => {})
+      .finally(() => {
+        busy = false;
+        next();
+      });
+  };
+  return {
+    /** Undone by what it returns. */
+    join(key: string, ask: () => Promise<unknown>, rank: number, always = false) {
+      const mine: Asked = { ask, rank, always, since: null };
+      all.set(key, mine);
+      return () => {
+        if (all.get(key) === mine) all.delete(key);
+      };
+    },
+    want(key: string) {
+      const a = all.get(key);
+      if (!a) return;
+      a.since ??= Date.now();
+      next();
+    },
+    /** Somebody asked by themselves, for a page they opened. The others wait their turn. */
+    asked() {
+      last = Date.now();
+    },
+    turn(to: boolean) {
+      if (on === to) return;
+      on = to;
+      if (timer) clearTimeout(timer);
+      timer = null;
+      next();
+    },
+    stop() {
+      if (timer) clearTimeout(timer);
+      timer = null;
+      all.clear();
+    },
+  };
+}
+export type Turns = ReturnType<typeof takeTurns>;
+
 /**
  * Decides whether an answer may still be shown. A refetch does not discard the request before it:
  * on a slow connection that would throw every answer away while changes keep arriving. An answer

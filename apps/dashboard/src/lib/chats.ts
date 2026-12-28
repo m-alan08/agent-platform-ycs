@@ -95,11 +95,13 @@ export const someOf = (files: string[]) =>
 const isOwn = (q: AgentQuestion) => q.fromOwner.id === q.toOwner?.id;
 
 export const asks = (q: AgentQuestion, received: boolean) =>
-  isOwn(q)
-    ? `${q.fromName} asks ${received ? 'from ' : ''}another chat`
-    : received
-      ? `${q.fromOwner.name}’s ${q.fromName} asks`
-      : `${q.fromName} asks ${q.toOwner?.name ?? 'a teammate'}`;
+  q.post // a person did, in a channel
+    ? `${q.fromOwner.name} asks${received ? '' : ` ${q.toOwner?.name ?? 'a teammate'}`}`
+    : isOwn(q)
+      ? `${q.fromName} asks ${received ? 'from ' : ''}another chat`
+      : received
+        ? `${q.fromOwner.name}’s ${q.fromName} asks`
+        : `${q.fromName} asks ${q.toOwner?.name ?? 'a teammate'}`;
 
 /** What has become of a question. Nothing once its answer stands below. */
 export function became(q: AgentQuestion, decides: boolean): string | null {
@@ -113,6 +115,7 @@ export function became(q: AgentQuestion, decides: boolean): string | null {
         ? 'Your AI is answering'
         : `${isOwn(q) ? 'Your' : `${q.toOwner?.name ?? 'A teammate'}’s`} AI is answering`;
     case 'dismissed':
+      if (q.taken) return `Taken into ${decides ? 'your' : 'their'} own chat`;
       return 'Dismissed';
     case 'expired':
       return 'Not answered';

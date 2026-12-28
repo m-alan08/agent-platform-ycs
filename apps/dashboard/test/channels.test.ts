@@ -1,0 +1,376 @@
+import type {
+  AgentQuestion,
+  Channel,
+  ChannelPerson,
+  ChannelPost,
+  ChannelsView,
+  ChatListItem,
+  PostAuthor,
+  PostEvent,
+} from '@ycs/protocol';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  type Draft,
+  type Sent,
+  NOTHING,
+  aiState,
+  authorName,
+  channelName,
+  dayOf,
+  draftOf,
+  goesOn,
+  groupsOf,
+  hueOf,
+  isRefused,
+  isThere,
+  labelOf,
+  linesOf,
+  louder,
+  loudOf,
+  mentionsOf,
+  offered,
+  others,
+  outcomeOf,
+  rewritten,
+  someonesOf,
+  threadTitle,
+  together,
+  typedAt,
+  waitingChat,
+  withChannel,
+  withNewest,
+  withPage,
+  withPost,
+  withSomeone,
+} from '../src/lib/channels';
+import { wordsOfChannels } from '../src/lib/notices';
+import { takeTurns } from '../src/lib/updates';
+
+const channel = (id: string, more: Partial<Channel> = {}): Channel => ({
+  ...{ id, projectId: 'p1', projectName: 'shop', name: 'general', auto: true, archived: false },
+  ...{ muted: false, unread: false, forYou: 0, yours: false },
+  ...more,
+});
+const view = (...projects: Array<[string, Channel[]]>): ChannelsView => ({
+  projects: projects.map(([name, channels], i) => ({ id: `p${i + 1}`, name, channels })),
+  team: [],
+});
+const maya: PostAuthor = { kind: 'person', id: 'maya', name: 'Maya' };
+const samsAi: PostAuthor = {
+  ...{ kind: 'ai', id: 'a-sam', name: 'ChatGPT', provider: 'codex' },
+  owner: { id: 'sam', name: 'Sam' },
+};
+const priyasAi: PostAuthor = {
+  ...{ kind: 'ai', id: 'a-priya', name: 'Claude', provider: 'claude-code' },
+  owner: { id: 'priya', name: 'Priya' },
+};
+const post = (seq: number, more: Partial<ChannelPost> = {}): ChannelPost => ({
+  ...{ id: `m${seq}`, seq, channelId: 'c1', projectId: 'p1', rootId: null, author: maya },
+  ...{ body: `Post ${seq}`, at: new Date(2026, 11, 28, 10, seq).toISOString() },
+  ...more,
+});
+const event = (more: Partial<PostEvent>): PostEvent => ({
+  ...{ type: 'clash', state: 'open', about: [] },
+  ...more,
+});
+const team: ChannelPerson[] = [
+  { id: 'maya', name: 'Maya', you: true, ais: [] },
+  {
+    ...{ id: 'sam', name: 'Sam', you: false },
+    ais: [{ id: 'a-sam', name: 'ChatGPT', provider: 'codex', connection: 'online' }],
+  },
+];
+
+describe('the sidebar', () => {
+  it('names a project with one channel by the project', () => {
+    const [shop, lab] = groupsOf(view(['shop', [channel('c1')]], ['lab', [channel('c2')]]));
+    expect(shop).toMatchObject({ title: undefined, rows: [{ name: 'shop' }] });
+    expect(lab!.title).toBeUndefined();
+  });
+  it('groups by project once one has two, its own channel first', () => {
+    const extra = channel('c3', { auto: false, name: 'checkout' });
+    const groups = groupsOf(view(['shop', [extra, channel('c1')]], ['lab', [channel('c2')]]));
+    expect(groups.map((g) => [g.title, g.rows.map((r) => r.name)])).toEqual([
+      ['shop', ['general', 'checkout']],
+      ['lab', ['general']],
+    ]);
+    expect(channelName(extra, false)).toBe('checkout');
+  });
+  it('takes one channel from another answer, and an archived one away', () => {
+    const v = view(['shop', [channel('c1', { unread: true })]]);
+    expect(withChannel(v, channel('c1')).projects[0]!.channels[0]!.unread).toBe(false);
+    expect(withChannel(v, channel('c9')).projects[0]!.channels).toHaveLength(2);
+    expect(withChannel(v, channel('c1', { archived: true })).projects[0]!.channels).toEqual([]);
+    expect(withChannel(v, channel('c9', { archived: true }))).toEqual(v);
+  });
+  it('says how an AI is', () => {
+    const ai = team[1]!.ais[0]!;
+    expect(aiState(ai)).toBe('ChatGPT');
+    expect(aiState({ ...ai, usage: 'limited' })).toBe('ChatGPT, at its limit');
+    expect(aiState({ ...ai, connection: 'offline' })).toBe('ChatGPT, not connected');
+    expect(aiState({ ...ai, out: true })).toBe('ChatGPT, signed out');
+  });
+  it('keeps the chats of who is not on the team any more', () => {
+    const gone = { id: 'leo', name: 'Leo' };
+    expect(others(team, [gone, gone, { id: 'sam', name: 'Sam' }], 'maya')).toEqual([gone]);
+  });
+  it('gives a small team different colours', () => {
+    const ids = ['d', 'a', 'c', 'b'];
+    expect(new Set(ids.map((id) => hueOf(id, ids))).size).toBe(4);
+    expect(hueOf('x', [])).toBe(hueOf('x', []));
+  });
+});
+
+describe('the feed', () => {
+  const now = new Date(2026, 11, 28, 12);
+  it('lets one person go on without saying the name again', () => {
+    expect(goesOn(post(1), post(2))).toBe(true);
+    expect(goesOn(undefined, post(2))).toBe(false);
+    expect(goesOn(post(1), post(9))).toBe(false); // eight minutes later
+    expect(goesOn(post(1), post(2, { author: samsAi }))).toBe(false);
+    expect(goesOn(post(1), post(2, { body: 'x'.repeat(500) }))).toBe(false);
+    expect(goesOn(post(1, { event: event({}) }), post(2))).toBe(false);
+    const replies = { count: 1, faces: [], lastAt: post(1).at };
+    expect(goesOn(post(1, { replies }), post(2))).toBe(false);
+  });
+  it('says the day once, and where the new ones begin', () => {
+    const before = new Date(2026, 11, 27, 10).toISOString();
+    const lines = linesOf(
+      [post(1, { at: before }), post(2), post(3, { mine: true }), post(4)],
+      2,
+      now,
+    );
+    expect(lines.map((l) => l.day)).toEqual(['Yesterday', 'Today', undefined, undefined]);
+    expect(lines.map((l) => l.fresh)).toEqual([false, false, false, true]);
+    expect(lines[3]!.goesOn).toBe(false);
+    expect(linesOf([post(1)], undefined, now)[0]!.fresh).toBe(false);
+    expect(dayOf(new Date(2025, 0, 2).toISOString(), now)).toContain('2025');
+  });
+  it('puts pages together', () => {
+    const kept = { posts: [post(1), post(2), post(3)], more: true };
+    const page = { posts: [post(3, { body: 'New' }), post(4)], more: true };
+    const next = withNewest(kept, page, false)!;
+    expect(next.posts.map((p) => p.seq)).toEqual([1, 2, 3, 4]);
+    expect(next.posts[2]!.body).toBe('New');
+    // At the end older ones go, and come again when they are wanted.
+    expect(withNewest(kept, page, true)).toBe(page);
+    // One that is not there any more goes.
+    expect(withNewest(kept, { posts: [post(2)], more: true }, false)!.posts).toHaveLength(2);
+    // They do not meet.
+    expect(withNewest(kept, { posts: [post(7)], more: true }, false)).toBeNull();
+    expect(withNewest(kept, { posts: [], more: false }, false)!.posts).toEqual([]);
+  });
+  it('puts an older page in its place', () => {
+    const kept = { posts: [post(5), post(6)], more: true };
+    const older = withPage(kept, { posts: [post(3), post(4)], more: false }, 5);
+    expect(older).toMatchObject({ more: false });
+    expect(older.posts.map((p) => p.seq)).toEqual([3, 4, 5, 6]);
+    // The same page again, without one that was deleted.
+    const again = withPage(older, { posts: [post(4)], more: true }, 5);
+    expect(again.posts.map((p) => p.seq)).toEqual([3, 4, 5, 6]);
+    const all = withPage(older, { posts: [post(4)], more: false }, 5);
+    expect(all.posts.map((p) => p.seq)).toEqual([4, 5, 6]);
+  });
+  it('puts one post in its place', () => {
+    const kept = { posts: [post(1), post(3)], more: false };
+    expect(withPost(kept, post(2)).posts.map((p) => p.seq)).toEqual([1, 2, 3]);
+    expect(withPost(kept, post(3, { body: 'x' })).posts[1]!.body).toBe('x');
+  });
+});
+
+describe('what happened', () => {
+  const asked = (more: Partial<AgentQuestion> = {}) =>
+    ({ state: 'waiting', toOwner: { id: 'sam', name: 'Sam' }, ...more }) as AgentQuestion;
+  it('has a label, or none when it is not known', () => {
+    expect(labelOf(event({}), 'maya')).toEqual({ text: 'Same lines', tone: 'warn' });
+    expect(labelOf(event({ type: 'handoff' }), 'maya')?.tone).toBe('info');
+    expect(labelOf(event({ type: 'pull_request' }), 'maya')?.text).toBe('Done');
+    expect(labelOf(event({ type: 'party' }), 'maya')).toBeNull();
+    expect(labelOf(undefined, 'maya')).toBeNull();
+    const q = event({ type: 'question', about: [{ author: priyasAi }, { author: samsAi }] });
+    expect(labelOf(q, 'maya')?.text).toBe('Asks Sam’s ChatGPT');
+    expect(labelOf(q, 'sam')?.text).toBe('Asks your ChatGPT');
+    expect(labelOf(event({ type: 'question', question: asked() }), 'x')?.text).toBe(
+      'Asks Sam’s AI',
+    );
+  });
+  it('says how it ended and who decided', () => {
+    expect(outcomeOf(event({}))).toBeNull();
+    expect(outcomeOf(event({ state: 'settled', settled: { by: 'Sam' } }))).toBe('Settled by Sam');
+    expect(outcomeOf(event({ state: 'settled', settled: { choice: 'nobody' } }))).toBe(
+      'Went on by itself',
+    );
+    expect(outcomeOf(event({ type: 'review', state: 'approved' }))).toBe('Approved');
+    const q = (question: AgentQuestion, more = {}) =>
+      outcomeOf(event({ type: 'question', question, ...more }));
+    expect(q(asked())).toBe('Waiting for Sam');
+    expect(q(asked(), { waits: {} })).toBeNull();
+    expect(q(asked({ state: 'dismissed' }), { settled: { by: 'Sam' } })).toBe('Dismissed by Sam');
+    expect(q(asked({ state: 'dismissed', taken: true }))).toBe('Taken into their own chat');
+    expect(q(asked({ state: 'not_sent', reason: 'It is full.' }))).toBe('Not sent. It is full.');
+    expect(outcomeOf(event({ type: 'question', state: 'gone' }))).toBe('Not there any more');
+    expect(q(asked({ state: 'expired' }))).toBe('Not answered');
+  });
+  it('names its thread', () => {
+    const files = ['src/cart.js'];
+    expect(threadTitle(post(1, { event: event({ files }) }))).toBe('Same lines in cart.js');
+    expect(threadTitle(post(1))).toBe('Thread');
+    expect(authorName(samsAi)).toBe('Sam’s ChatGPT');
+  });
+  it('is decided for one’s own chat', () => {
+    const chat = { id: 'cht_1', title: 'Tax' };
+    const e = event({ about: [{ author: priyasAi }, { author: samsAi, chat }], waits: {} });
+    expect(waitingChat(e, 'sam')).toBe(chat);
+    expect(waitingChat(e, 'maya')).toBeUndefined();
+    const { waits: _, ...over } = e;
+    expect(waitingChat(over, 'sam')).toBeUndefined();
+  });
+});
+
+describe('who is meant', () => {
+  const chat = (id: string, title: string, projectId = 'p1') =>
+    ({ id, title, projectId, ownerId: 'sam', ownerName: 'Sam', status: {} }) as ChatListItem;
+  const all = someonesOf(
+    team,
+    [chat('c1', 'Tax'), chat('c2', 'Photos'), chat('c3', 'X', 'p2')],
+    'p1',
+    'maya',
+  );
+  const write = (d: Draft, text: string) => rewritten(d, text);
+  const say = (before: string, name: string, after = '') => {
+    const d = write(NOTHING, `${before}@${after}`);
+    return withSomeone(
+      d,
+      before.length + 1,
+      all.find((s) => s.key === name)!,
+    ).draft;
+  };
+
+  it('offers people, then the chats of AIs in this project', () => {
+    expect(all.map((s) => [s.name, s.title])).toEqual([
+      ['Sam', undefined],
+      ['Sam’s ChatGPT', 'Tax'],
+      ['Sam’s ChatGPT', 'Photos'],
+    ]);
+    expect(offered(all, "sam's").map((s) => s.key)).toEqual(['c1', 'c2']);
+    expect(offered(all, 'photo').map((s) => s.key)).toEqual(['c2']);
+    expect(offered(all, 'sam how are')).toEqual([]);
+    expect(offered(all, ' ')).toEqual([]);
+  });
+  it('looks at an "@" that begins a word', () => {
+    expect(typedAt('Hi @sa', 6)).toEqual({ from: 3, typed: 'sa' });
+    expect(typedAt('me@sa', 5)).toBeNull();
+    expect(typedAt('@a\nb', 4)).toBeNull();
+  });
+  it('puts the name in and keeps the id', () => {
+    const d = say('Hi ', 'c2', ', look');
+    expect(d.text).toBe('Hi @Sam’s ChatGPT , look');
+    expect(mentionsOf(d)).toEqual([{ chatId: 'c2', agentId: 'a-sam' }]);
+  });
+  it('moves with the text, and goes with its name', () => {
+    const d = say('Hi ', 'sam');
+    const moved = write(d, `Well. ${d.text}`);
+    expect(moved.picked[0]!.from).toBe(9);
+    expect(mentionsOf(write(moved, moved.text.replace('Sam', 'Sm')))).toEqual([]);
+    expect(mentionsOf(write(d, 'Hi @Samuel'))).toEqual([]);
+    expect(mentionsOf(write(d, `${d.text}and all`))).toHaveLength(1);
+    expect(mentionsOf(write(d, ''))).toEqual([]);
+  });
+  it('tells two chats of one AI apart by their place', () => {
+    const one = say('', 'c1');
+    const typing = write(one, `${one.text}@`);
+    const two = withSomeone(typing, typing.text.length, all[2]!).draft;
+    expect(mentionsOf(two)).toHaveLength(2);
+    // The first name goes: the second one stays.
+    expect(mentionsOf(rewritten(two, two.text.slice(one.text.length), 0))).toEqual([
+      { chatId: 'c2', agentId: 'a-sam' },
+    ]);
+  });
+  it('finds them again in a post that is changed', () => {
+    const mentions = [
+      { name: 'Sam', mention: { personId: 'sam' } },
+      { name: 'ChatGPT', mention: { chatId: 'c1', agentId: 'a-sam' } },
+    ];
+    const body = 'Hi @Sam and @Sam’s ChatGPT';
+    expect(mentionsOf(draftOf(post(1, { body, mentions }), team))).toHaveLength(2);
+    expect(draftOf(post(1, { body, mentions }), []).picked[1]!.text).toBe('@Sam’s ChatGPT');
+    expect(draftOf(post(1, { body: 'Hi', mentions }), team).picked).toEqual([]);
+  });
+  it('comes back above what was written since', () => {
+    const back = together(say('Hi ', 'sam'), say('And ', 'sam'));
+    for (const p of back.picked) expect(back.text.startsWith(p.text, p.from)).toBe(true);
+    expect(back.picked).toHaveLength(2);
+  });
+});
+
+describe('on its way', () => {
+  const sent = { draft: { text: 'Hello ', picked: [] }, after: 3 } as unknown as Sent;
+  it('is there once the server has it', () => {
+    expect(isThere(sent, [post(4, { body: 'Hello', mine: true })])).toBe(true);
+    expect(isThere(sent, [post(2, { body: 'Hello', mine: true })])).toBe(false);
+    expect(isThere(sent, [post(4, { body: 'Hello' })])).toBe(false);
+  });
+  it('is refused, or only lost', () => {
+    expect([400, 409, 429].map((status) => isRefused({ status }))).toEqual([true, true, true]);
+    expect([0, 408, 502, undefined].map((status) => isRefused({ status }))).toEqual(
+      Array(4).fill(false),
+    );
+  });
+});
+
+describe('news', () => {
+  const v = (forYou: number) => view(['shop', [channel('c1', { forYou })]]);
+  const q = { id: 'q1', projectId: 'p1' } as AgentQuestion;
+  it('tells of more, not of the same or less', () => {
+    const of = (a: number, b: number) =>
+      louder(loudOf(v(a), [], [], 'me'), loudOf(v(b), [], [], 'me'), v(b).projects[0]!.channels)
+        .news;
+    expect([of(0, 1), of(1, 1), of(2, 1)].map((n) => n.length)).toEqual([1, 0, 0]);
+  });
+  it('leaves out a question that told of itself, before or after its channel', () => {
+    const c = (n: number) => v(n).projects[0]!.channels;
+    const start = loudOf(v(0), [], [], 'me');
+    expect(louder(start, loudOf(v(1), [q], [], 'me'), c(1)).news).toEqual([]);
+    const first = louder(start, loudOf(v(0), [q], [], 'me'), c(0));
+    const then = louder(first.told, loudOf(v(1), [q], [], 'me'), c(1));
+    expect(then.news).toEqual([]);
+    expect(louder(then.told, loudOf(v(2), [q], [], 'me'), c(2)).news).toHaveLength(1);
+  });
+  it('is one notice when there are more than three', () => {
+    const news = [1, 2, 3, 4].map((n) => ({ id: `c${n}`, name: 'x', forYou: 1 }));
+    expect(wordsOfChannels(news.slice(1))).toHaveLength(3);
+    expect(wordsOfChannels(news).map((w) => w.title)).toEqual(['4 channels have news for you']);
+  });
+});
+
+describe('taking turns', () => {
+  it('asks one thing every two seconds, the thread first, and nobody waits for ever', async () => {
+    vi.useFakeTimers();
+    const asked: string[] = [];
+    const turns = takeTurns(2000, 10_000);
+    const names = ['side', 'feed', 'thread'];
+    names.forEach((name, i) =>
+      turns.join(name, () => Promise.resolve(asked.push(name)), 2 - i, name === 'side'),
+    );
+    const all = () => names.forEach((n) => turns.want(n));
+    // A change every tenth of a second, for twenty seconds.
+    turns.want('thread');
+    for (let i = 0; i < 200; i++) {
+      all();
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    expect(asked.length).toBeLessThanOrEqual(11);
+    expect(asked[0]).toBe('thread');
+    expect(new Set(asked).size).toBe(3);
+    // Nobody looks: only the sidebar, for the notices, and seldom.
+    turns.turn(false);
+    asked.length = 0;
+    for (let i = 0; i < 200; i++) {
+      all();
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    expect(asked).toEqual(['side', 'side']);
+    turns.stop();
+    vi.useRealTimers();
+  });
+});

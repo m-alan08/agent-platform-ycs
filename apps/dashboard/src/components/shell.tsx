@@ -5,6 +5,7 @@ import { usePathname } from 'next/navigation';
 import { type ChatHit, type ChatListItem, CHATS_PAGE } from '@ycs/protocol';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
+import { channelsIn } from '@/lib/channels';
 import { isBusy } from '@/lib/chats';
 import { cx } from '@/lib/format';
 import { IdentityProvider, useIdentity } from '@/lib/identity';
@@ -17,6 +18,9 @@ import { useChanged } from '@/lib/optimistic';
 import { remember } from '@/lib/recents';
 import { useRecent } from './recents';
 import { DirectoryProvider } from './directory';
+import { ChannelsProvider, useChannels } from './channels/data';
+import { PersonFace } from './channels/faces';
+import { ChannelList, TeamList } from './channels/sidebar';
 import { FounderNotice, OrganizationSwitcher } from './organizations';
 import { AttentionProvider, useAttention } from './attention';
 import { Keys } from './keys';
@@ -104,6 +108,7 @@ function DemoNotice() {
 
 function Identity() {
   const { me } = useIdentity();
+  const { state } = useChannels();
   const path = usePathname();
   return (
     <Link
@@ -115,12 +120,16 @@ function Identity() {
         path.startsWith('/settings') ? 'bg-raised font-medium text-fg' : 'text-muted',
       )}
     >
-      <span
-        aria-hidden
-        className="flex size-5 items-center justify-center rounded-full bg-fg text-2xs font-semibold text-bg"
-      >
-        {(me?.displayName ?? '?').slice(0, 1).toUpperCase()}
-      </span>
+      {state === 'on' && me ? (
+        <PersonFace id={me.id} name={me.displayName} />
+      ) : (
+        <span
+          aria-hidden
+          className="flex size-5 items-center justify-center rounded-full bg-fg text-2xs font-semibold text-bg"
+        >
+          {(me?.displayName ?? '?').slice(0, 1).toUpperCase()}
+        </span>
+      )}
       <span className="min-w-0 flex-1 truncate">{me?.displayName ?? 'Settings'}</span>
       <NavIcon label="Settings" />
     </Link>
@@ -216,6 +225,22 @@ function Chats({
         </button>
       )}
     </section>
+  );
+}
+
+function ChatsOfTeammate({ chats }: { chats: ChatListItem[] }) {
+  const [all, setAll] = useState(false);
+  if (!chats.length)
+    return <p className="flex h-8 items-center px-2 text-ui text-muted">No chats</p>;
+  return (
+    <>
+      <ChatLinks chats={all ? chats : chats.slice(0, SHOWN)} />
+      {!all && chats.length > SHOWN && (
+        <button type="button" onClick={() => setAll(true)} className={more}>
+          Show all {chats.length}
+        </button>
+      )}
+    </>
   );
 }
 
@@ -316,8 +341,15 @@ function Found({ hits, me }: { hits: ChatHit[]; me: string | undefined }) {
 function SidebarContent() {
   const path = usePathname();
   const { me, auth } = useIdentity();
-  // Alone on one computer there is no team to show.
-  const pages = MORE.filter((n) => n.href !== '/team' || auth === 'required');
+  const { state } = useChannels();
+  const channels = state === 'on';
+  const pages = MORE.filter(
+    (n) =>
+      // Alone on one computer there is no team to show.
+      (n.href !== '/team' || auth === 'required') &&
+      // What people write to each other has its own place.
+      (n.href !== '/messages' || !channels),
+  );
   const person = usePerson();
   const search = useSearch(person.chosen);
   const { chats } = useAttention();
@@ -390,14 +422,29 @@ function SidebarContent() {
                 )}
               </>
             )
-          ) : !chats.data && chats.loading ? (
+          ) : (!chats.data && chats.loading) || state === 'unknown' ? (
             <Skeleton shape="lines" rows={5} className="pt-9" />
           ) : (
             <>
               <Questions />
+              {channels && (
+                <>
+                  <ChannelList />
+                  <TeamList chats={team} people={person.others}>
+                    {(id, theirs) =>
+                      // The founder can ask for all of them, page by page.
+                      person.others.some((p) => p.id === id) ? (
+                        <ChatsOf owner={id} />
+                      ) : (
+                        <ChatsOfTeammate chats={theirs} />
+                      )
+                    }
+                  </TeamList>
+                </>
+              )}
               <Chats title="Pinned" chats={mine.filter((c) => c.pinned)} />
               <Chats title="Yours" chats={mine.filter((c) => !c.pinned)} />
-              {person.chosen ? (
+              {channels ? null : person.chosen ? (
                 <section aria-label="Team" className="pt-4">
                   {whose}
                   <ChatsOf key={person.chosen} owner={person.chosen} />
@@ -409,7 +456,7 @@ function SidebarContent() {
           )}
         </div>
         <div className="max-h-[55%] shrink-0 space-y-0.5 overflow-y-auto px-2 pt-2">
-          <details open={MORE.some((n) => isActive(n.href, path))} className="group">
+          <details open={pages.some((n) => isActive(n.href, path))} className="group">
             <summary className="flex h-8 cursor-pointer list-none items-center gap-2.5 rounded-lg px-2 text-ui text-muted hover:bg-raised/70 hover:text-fg [&::-webkit-details-marker]:hidden">
               <span
                 aria-hidden
@@ -462,17 +509,19 @@ function MobileBar() {
   }, [open]);
   useEffect(() => setOpen(false), [path]);
   const { questions, unread } = useAttention();
+  const forYou = channelsIn(useChannels().view).some((c) => c.forYou > 0);
   const asked = !!questions.data?.length;
+  const news = unread || forYou;
   return (
-    <div className="flex h-12 shrink-0 items-center justify-between px-2 md:hidden">
+    <div data-app-bar className="flex h-12 shrink-0 items-center justify-between px-2 md:hidden">
       <button
         type="button"
-        aria-label={asked ? 'Menu, a question waits' : unread ? 'Menu, something is new' : 'Menu'}
+        aria-label={asked ? 'Menu, a question waits' : news ? 'Menu, something is new' : 'Menu'}
         className={cx(iconButton, 'relative')}
         onClick={() => setOpen(true)}
       >
         <NavIcon label="Menu" />
-        {(asked || unread) && (
+        {(asked || news) && (
           <span className="absolute top-1 right-1 flex">
             <Dot tone="info" />
           </span>
@@ -552,20 +601,22 @@ export function Shell({ children }: { children: React.ReactNode }) {
           <SigningIn />
           <SignedIn>
             <AttentionProvider>
-              <Keys />
-              <div className="flex min-h-dvh">
-                <Sidebar />
-                <div className="flex h-dvh min-w-0 flex-1 flex-col">
-                  <MobileBar />
-                  <DemoNotice />
-                  <FounderNotice />
-                  <SessionEnded />
-                  {/* It scrolls by itself, so notices above it never push a page off the screen. */}
-                  <main id="main" className="relative min-h-0 flex-1 overflow-y-auto">
-                    {children}
-                  </main>
+              <ChannelsProvider>
+                <Keys />
+                <div className="flex min-h-dvh">
+                  <Sidebar />
+                  <div className="flex h-dvh min-w-0 flex-1 flex-col">
+                    <MobileBar />
+                    <DemoNotice />
+                    <FounderNotice />
+                    <SessionEnded />
+                    {/* It scrolls by itself, so notices above it never push a page off the screen. */}
+                    <main id="main" className="relative min-h-0 flex-1 overflow-y-auto">
+                      {children}
+                    </main>
+                  </div>
                 </div>
-              </div>
+              </ChannelsProvider>
             </AttentionProvider>
           </SignedIn>
         </DirectoryProvider>

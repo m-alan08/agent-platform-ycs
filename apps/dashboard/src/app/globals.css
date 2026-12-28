@@ -64,6 +64,21 @@
   --claude: #c2410c;
   --codex: #0f766e;
   --gemini: #1d4ed8;
+  /* On a wash of themselves: labels, and the faces of people and AIs. */
+  --tag-warn: #92400e;
+  --tag-info: #1d4ed8;
+  --tag-ok: #166534;
+  --tag-accent: #4338ca;
+  --face-claude: #9a3412;
+  --face-codex: #115e59;
+  --face-gemini: #1e40af;
+  --face-0: #4f43bd;
+  --face-1: #93285d;
+  --face-2: #17653c;
+  --face-3: #725000;
+  --face-4: #0c5c70;
+  --face-5: #8f3817;
+  --wash: 14%;
   --shade: rgb(66 62 40 / 0.14);
   color-scheme: light;
   accent-color: var(--fg);
@@ -88,6 +103,20 @@
   --claude: #fb923c;
   --codex: #2dd4bf;
   --gemini: #93c5fd;
+  --tag-warn: #fbbf24;
+  --tag-info: #60a5fa;
+  --tag-ok: #4ade80;
+  --tag-accent: #a5a2ff;
+  --face-claude: #fb923c;
+  --face-codex: #2dd4bf;
+  --face-gemini: #93c5fd;
+  --face-0: #b9b0ff;
+  --face-1: #f5a3cb;
+  --face-2: #86dba8;
+  --face-3: #e8c95a;
+  --face-4: #7fd3e6;
+  --face-5: #f7b08a;
+  --wash: 22%;
   --shade: rgb(8 8 4 / 0.5);
   color-scheme: dark;
 }
@@ -127,6 +156,29 @@ p {
 #main {
   overflow-x: hidden;
   scrollbar-gutter: stable;
+}
+
+/* A page that has its own parts that scroll fills the window. */
+#main:has(> [data-fills]) {
+  overflow: hidden;
+  scrollbar-gutter: auto;
+}
+/* On a phone a thread is a screen of its own. */
+@media (width < 48rem) {
+  body:has([data-own-screen]) [data-app-bar] {
+    display: none;
+  }
+}
+
+/* One colour (`--c`) on a wash of itself. Solid, so that it reads the same on every row. */
+@utility washed {
+  color: var(--c);
+  background-color: color-mix(in srgb, var(--c) var(--wash), var(--bg));
+}
+@utility tagged {
+  color: var(--c);
+  background-color: color-mix(in srgb, var(--c) 10%, var(--bg));
+  border-color: color-mix(in srgb, var(--c) 32%, var(--bg));
 }
 
 /* One ring for the keyboard. In `base`, so that a component can still say otherwise. */

@@ -6,7 +6,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { DictateButton, DictationNote, useDictation } from '@/components/dictate';
 import { AddFiles, AttachedFiles, useAttachments } from '@/components/files';
 import { api } from '@/lib/api';
-import { onPut } from '@/lib/box';
+import { draftKey, onPut } from '@/lib/box';
 import { useResource } from '@/lib/live';
 import { commandsFor } from '@/lib/commands';
 import { pastedFile } from '@/lib/files';
@@ -413,7 +413,7 @@ function Commands({
  * leaves this page and comes back to it.
  */
 function useDraft(me: string | undefined) {
-  const key = `ycs.draft:${me}:${usePathname()}`;
+  const key = draftKey(me, usePathname());
   const [text, setText] = useState('');
   useEffect(() => {
     if (me) setText((t) => t || (sessionStorage.getItem(key) ?? ''));
