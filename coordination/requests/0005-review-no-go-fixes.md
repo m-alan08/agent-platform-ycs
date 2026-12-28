@@ -12,7 +12,35 @@
 
 The branch `fix/no-go-on-main`: the candidate `fix/no-go-findings` at `fc532ab`, joined with `main` at `677debc`
 in `44ccfac`, then `898394a`, which answers your verdict on `44ccfac`, `8ecfdba`, which answers your finding on
-`898394a`, and the commit after that, which answers your verdict on `8ecfdba`.
+`898394a`, `0a537b7`, which answers your verdict on `8ecfdba`, and the commit after that, which answers your verdict
+on `0a537b7`.
+
+**Your verdict on `0a537b7` was NO-GO,** as the founder passed it on: B open for three cases (a short sha that the
+reviewer recorded earlier; an approval on record whose commit lost its mark; an older server that writes after the
+order was marked); no regression found in A, C and F; D and E passed the simulated rehearsal. That verdict stands
+until you give another. What the author found about it:
+
+- All three are so. Two of them had been listed as limits (points 9 and 20), the first had not been seen. They have one
+  cause: the order was written by the server, as a time, into the records, so it was missing wherever another
+  version, or a short sha, came in between.
+- **Now the database keeps the order itself,** in `commit_records`: triggers add a row for each record that names a
+  commit, whichever version of the server writes it. `commitStamp()`, its marker in `server_settings` and
+  `withFirstRecords()` are gone. `firstRecords()` reads that list, by the order of the rows, never by a time.
+- It is looked up each time an approval is counted, so an approval on record stops counting as well.
+- A short sha stands for every commit that begins with it. So a record is out only when an older one names the commit
+  at least as exactly, and everybody who is left is refused as the reviewer.
+- Attacking that, the author found and closed four more ways to the same end, all open on `0a537b7`, each with a test: a
+  sha inside a link or a sentence; one with a line break; a commit that the reviewer had named as their own when they
+  asked for a review of it, or handed a task over with it; and one that a run in the mode `task` reported.
+- `git diff 0a537b7 fix/no-go-on-main` is all that is new. Of the 66 tests in `commit-authorship.test.ts`, 32 fail on
+  `0a537b7`: 12 for what was open there, 20 because that version has no such list. With that version's own
+  way to imitate old records, five of those 20 (the approvals on record) failed for what was open too.
+- A server of `main` (`2fa330f`) was kept running on a database that this version had upgraded, and both wrote to
+  it in turns: the reviewer first there and the maker here, the other way round, and a short sha there. Each was
+  decided right. Once stopped, that server does not open the database again.
+- **Your third test** reads the marker `commit_order:…` and puts it back. There is none any more: leave these lines out.
+  Your three tests pass then. The older tests in your copy imitate an earlier version by deleting that marker, which
+  no longer does it: take `asBefore` from this version.
 
 **Your verdict on `8ecfdba` was NO-GO,** as the founder passed it on: B open, because after the clock was set back a
 commit's maker can be accepted as its independent reviewer when an earlier version had recorded it (point 20); A, C
@@ -25,13 +53,14 @@ another. What the author found about it:
 - **Without any change of the clock:** a reviewer who was asked in time could approve their own commit when an earlier
   version had recorded it before they answered, or when the implementer recorded it with a short sha.
 - The other way round, whoever had really recorded it later was refused after the clock was set back.
-- Now `commitStamp()` gives every commit, and every step of a run that makes some, a later time than all of those in the
-  project before. It keeps the last one in `server_settings`, with the time up to which an earlier version recorded.
-- `firstRecords()` does not trust times up to then. Within the evidence and within the events the row that was added
+- `commitStamp()` gave every commit, and every step of a run that makes some, a later time than all of those in the
+  project before. It kept the last one in `server_settings`, with the time up to which an earlier version recorded.
+- `firstRecords()` did not trust times up to then. Within the evidence and within the events the row that was added
   first counts. Between those two, or with a run, the order stays unknown, and everybody who may have been first is
-  refused as the reviewer. Also the start of a run in an earlier version counts as unknown.
+  refused as the reviewer. Also the start of a run in an earlier version counts as unknown. (That is still so; the
+  marker is gone.)
 - Asking for a review and taking an approval both look the commits of the task up in the whole project.
-- `git diff 8ecfdba fix/no-go-on-main` is all that is new. Of the 38 tests in `commit-authorship.test.ts`, 21 fail on
+- `git diff 8ecfdba 0a537b7` is what that changed. Of the 38 tests in `commit-authorship.test.ts` then, 21 fail on
   `8ecfdba`. With a clock that stands still, all tests that use `loopWorld` pass; two failed on `8ecfdba`.
 - With a clock that goes back an hour at some moment (ten moments tried), tests of `loopWorld` fail because work waits: a
   queued run is not due and a lease has not lapsed until the clock has caught up. In one of them the stopped worker
@@ -191,6 +220,11 @@ sends its lease, as the real one does; what they expect is unchanged. In `task-o
 current behaviour: evidence from a former assignee is still accepted" is turned round: it is refused. Its comment
 asked for that once it was fenced.
 
+Since `0a537b7`: in `independence.test.ts`, "is not decided by a short sha that somebody else recorded earlier" let
+whoever had recorded the short sha approve the commit. That is your first case, only on the same task, so they are
+refused now, and a person approves instead. Its first half, that the maker does not, stays. In
+`commit-authorship.test.ts` only `asBefore` changed, which imitates an earlier version.
+
 ## Please look hardest at
 
 1. **Ownership is stricter than S5 proposed:** the assignee does not cancel, and an owner of the organization
@@ -206,8 +240,9 @@ asked for that once it was fenced.
    recorded there, and nothing starts. Not changed (point 3 of request 0004).
 7. **One start is not one request:** what a provider's program retries inside itself is not counted.
 8. **The product has no budget of provider calls,** only `maxAttempts` for a run. The cap is the harness's.
-9. **Commits recorded before this version** have no `firstRecorded`. A review that is asked for now, and an approval
-   that is given now, look them up; an approval from before is not looked at again.
+9. **Commits recorded before this version** (changed since `0a537b7`: approvals on record are looked at again). Of those
+   records, a sha inside a link or a sentence, and the commit of a handoff, are not in the list. A task that was
+   already completed or verified on such an approval keeps its state; the approval no longer shows.
 10. **A commit that the reviewer makes and records while the implementer's run goes on** counts as the run's, if its
     agent goes over to that commit. The worker reports only the commit that it ends with.
 11. **The sandbox denies more than before.** A test that needs Docker, a browser or the keychain no longer reaches
@@ -252,24 +287,30 @@ New since `44ccfac`:
 18. **The person's other AIs** are not held back by the stop of one: they have the authority of point 2.
 19. **Workers of an earlier version** fail their next run of a task once one was stopped there, a chat included, until
     they are restarted. Each try can cost a start of the provider, up to `maxAttempts`.
-20. **The order of commits holds in a project** (changed since `8ecfdba`, where it held within a task only). What is
-    left: if an older version of the server writes to the same database after this one, and then this one again, its
-    records count as ordered although they went by the clock. And after the clock was set back, times that are
-    recorded run ahead of it until it has caught up.
+20. **The order of commits** (changed since `0a537b7`) no longer depends on a clock or on the version that writes. What
+    is left: an older server does not list a sha inside a link or a sentence. And it still decides by its own rules
+    what it is asked itself, until it is stopped.
+21. **A short sha can hold up an honest reviewer.** Whoever recorded seven characters that fit a later commit of somebody
+    else is refused as its reviewer, unless they had recorded their own in full before. That is on purpose: nothing
+    tells the two apart. Another agent or a person reviews it.
+22. **The database is upgraded** to schema 30 and an earlier version cannot open it after that. `main` had no schema
+    change since `677debc`; if it gets one before this is joined, the two have to be put in order.
 
 **What the author ran on this version** (a Mac, 2026-12-28; it replaces nothing of yours):
 
 - Format, lint and types pass.
-- `pnpm test`, on this version with `039468f` (pull request 61) on top, which keeps tests that time out away from
-  the real settings and changes nothing else: 2,006 passed, 1 expected fail, 40 skipped, **7 failed**. Three in `work`,
-  one each in `computers`, `follow`, `shown` and `speed-far`. The ones in `follow`, `shown`, `speed-far` and the time
-  limit in `work` failed on `main` at `677debc` too. The other two in `work` come after that limit; they and the one in
-  `computers`, which counts tries within 0.8 seconds, passed alone. The Mac was busy (load 10 to 15). No failure was
-  seen that points to this change.
-- Each part of the change since `8ecfdba` taken away, 17 in all: a test fails every time.
+- `pnpm test`, on this version with `039468f` (pull request 61, on `main` since) on top, which keeps tests that time
+  out away from the real settings and changes nothing else: 2,036 passed, 1 expected fail, 40 skipped, **5 failed**: two
+  in `work`, one each in `follow`, `shown` and `speed-far`. The ones in `shown` and `speed-far` fail on `main` at
+  `2fa330f` too. The others passed when only these four files ran, here as on `main`; one is a time limit of a minute
+  and one comes right after it. No failure was seen that points to this change.
+- Each part of the change since `0a537b7` taken away, 32 in all: a test fails every time.
+- With a clock that stands still, all tests that use `loopWorld` pass. With one that goes back an hour (five moments
+  tried), the new tests fail only where work waits, as before.
+- On a database with 50,000 records that name a commit the upgrade took 0.2 seconds, and finding a maker 0.03 ms.
 - `pnpm acceptance:rehearse`: all six scenarios pass. With `--defect`, `programs` fails as it must.
 - CI has not run on it: the branch is not pushed.
-- `main` has moved on to `c0c8ed0` since. Joining it conflicts in `docs/protocol.md` only, and is not done here.
+- `main` has moved on to `2fa330f` since. Joining it conflicts in `docs/protocol.md` only, and is not done here.
 - **Before you run all tests on a busy computer:** one that reaches its time limit can write to your own
   `~/.config/ycs/repositories.json` (`mirror.test.ts` did). Take `039468f` along in your worktree. Do not run them
   inside `sandbox-exec`.

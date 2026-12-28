@@ -765,4 +765,87 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX chat_refs_wanted ON chat_refs (run_id) WHERE wanted = 1;
   `,
+  // (Unreleased) Who named which commit, in the order in which it was added. The database keeps it itself,
+  // so it holds for every version that writes here, and whatever the clock does. `earlier` was there before
+  // this table: then only `n` within one source tells an order, and nothing for runs, which end later than
+  // they are added. An empty `sha` is the start of a run. A handoff names whatever is checked out, so those
+  // from before are left out: nothing would tell that they came later.
+  `
+  CREATE TABLE commit_records (
+    n INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id TEXT NOT NULL,
+    sha TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    at TEXT NOT NULL,
+    source TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    earlier INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX commit_records_sha ON commit_records (project_id, sha);
+  CREATE INDEX commit_records_source ON commit_records (source_id, sha);
+
+  CREATE VIEW commit_sources AS SELECT * FROM (
+    SELECT 'evidence' AS source, id, rowid AS added, project_id,
+        lower(trim(json_extract(doc, '$.ref'), char(9, 10, 13, 32))) AS sha,
+        json_extract(doc, '$.provenance.reportedBy.kind') || ':' ||
+          json_extract(doc, '$.provenance.reportedBy.id') AS actor,
+        recorded_at AS at
+      FROM evidence WHERE kind = 'commit'
+    UNION ALL SELECT 'events', id, rowid, project_id, lower(json_extract(doc, '$.data.sha')),
+        'agent:' || agent_id, coalesce(json_extract(doc, '$.receivedAt'), occurred_at)
+      FROM events WHERE type = 'commit_created'
+    UNION ALL SELECT 'reviews', id, rowid, project_id, lower(json_extract(doc, '$.commit')),
+        json_extract(doc, '$.implementer.kind') || ':' || json_extract(doc, '$.implementer.id'),
+        created_at
+      FROM reviews WHERE json_extract(doc, '$.implementer.id') = json_extract(doc, '$.requestedBy.id')
+    UNION ALL SELECT 'handoffs', id, rowid, project_id, lower(json_extract(doc, '$.commit')),
+        json_extract(doc, '$.from.kind') || ':' || json_extract(doc, '$.from.id'), created_at
+      FROM handoffs
+    UNION ALL SELECT 'runs', id, rowid, project_id,
+        lower(json_extract(doc, '$.result.workspace.commit')), 'agent:' || agent_id,
+        coalesce(json_extract(doc, '$.updatedAt'), created_at)
+      FROM runs WHERE coalesce(json_extract(doc, '$.mode'), 'task') NOT IN ('review', 'plan')
+        AND json_extract(doc, '$.result.workspace.commit')
+          IS NOT json_extract(doc, '$.result.workspace.baseCommit')
+  ) WHERE length(sha) BETWEEN 7 AND 40 AND sha NOT GLOB '*[^0-9a-f]*';
+
+  INSERT INTO commit_records (project_id, sha, actor, at, source, source_id, earlier)
+    SELECT project_id, sha, actor, at, source, id, 1 FROM commit_sources
+      WHERE source != 'handoffs' ORDER BY source, added;
+
+  CREATE TRIGGER evidence_commit AFTER INSERT ON evidence WHEN new.kind = 'commit' BEGIN
+    INSERT INTO commit_records (project_id, sha, actor, at, source, source_id)
+      SELECT project_id, sha, actor, at, source, id FROM commit_sources
+        WHERE source = 'evidence' AND id = new.id;
+  END;
+  CREATE TRIGGER events_commit AFTER INSERT ON events WHEN new.type = 'commit_created' BEGIN
+    INSERT INTO commit_records (project_id, sha, actor, at, source, source_id)
+      SELECT project_id, sha, actor, at, source, id FROM commit_sources
+        WHERE source = 'events' AND id = new.id;
+  END;
+  CREATE TRIGGER reviews_commit AFTER INSERT ON reviews WHEN json_extract(new.doc, '$.commit') IS NOT NULL BEGIN
+    INSERT INTO commit_records (project_id, sha, actor, at, source, source_id)
+      SELECT project_id, sha, actor, at, source, id FROM commit_sources
+        WHERE source = 'reviews' AND id = new.id;
+  END;
+  CREATE TRIGGER handoffs_commit AFTER INSERT ON handoffs WHEN json_extract(new.doc, '$.commit') IS NOT NULL BEGIN
+    INSERT INTO commit_records (project_id, sha, actor, at, source, source_id)
+      SELECT project_id, sha, actor, at, source, id FROM commit_sources
+        WHERE source = 'handoffs' AND id = new.id;
+  END;
+  CREATE TRIGGER runs_commit AFTER UPDATE OF doc ON runs WHEN json_extract(new.doc, '$.result.workspace.commit') IS NOT NULL BEGIN
+    INSERT INTO commit_records (project_id, sha, actor, at, source, source_id)
+      SELECT project_id, sha, actor, at, source, id FROM commit_sources
+        WHERE source = 'runs' AND id = new.id
+          AND NOT EXISTS (SELECT 1 FROM commit_records r
+            WHERE r.source_id = new.id AND r.sha = commit_sources.sha);
+  END;
+  CREATE TRIGGER runs_began AFTER UPDATE OF status ON runs
+    WHEN new.status = 'running' AND json_extract(new.doc, '$.mode') = 'implement'
+      AND NOT EXISTS (SELECT 1 FROM json_each(old.doc, '$.history')
+        WHERE json_extract(value, '$.to') = 'running') BEGIN
+    INSERT INTO commit_records (project_id, sha, actor, at, source, source_id)
+      SELECT new.project_id, '', 'agent:' || new.agent_id, new.run_at, 'runs', new.id;
+  END;
+  `,
 ];

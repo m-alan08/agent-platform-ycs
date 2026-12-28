@@ -62,7 +62,7 @@ import {
 } from './autonomy';
 import { heldBackBy, saidDuring } from './after-stop';
 import { activeClaimForTask, activeClaims } from './claims';
-import { commitStamp, recordedStamp } from './freshness';
+import { recordedStamp } from './freshness';
 import {
   endedObjectiveOf,
   objectiveAllowsReview,
@@ -294,8 +294,7 @@ function decisionStamp(ctx: Ctx, of: { taskId: string } | { agentId: string }): 
 }
 
 function move(ctx: Ctx, r: Run, to: RunStatus, note?: string, by?: string): Run {
-  const at =
-    r.mode === 'implement' ? commitStamp(ctx, r.projectId, r.taskId) : recordedStamp(ctx, r.taskId);
+  const at = recordedStamp(ctx, r.taskId);
   const next: Run = {
     ...r,
     status: to,

@@ -10,7 +10,7 @@ import {
 import { type Ctx, docs, iso, projectScope } from '@ycs/storage';
 import { duringRun } from './after-stop';
 import { getSession } from './agents';
-import { commitStamp, recordedBefore, recordedStamp } from './freshness';
+import { recordedBefore, recordedStamp } from './freshness';
 import { assertMayTest, assertWorksOn } from './ownership';
 
 function redact(data: ActivityData): { data: ActivityData; redacted: boolean } {
@@ -85,12 +85,7 @@ export function ingestEvents(ctx: Ctx, input: unknown): IngestEventsResponse {
           agentId: session.agentId,
           // Stored in UTC: timelines sort this column as text, and clients may use any offset.
           occurredAt: new Date(e.occurredAt).toISOString(),
-          receivedAt:
-            data.type === 'commit_created'
-              ? commitStamp(ctx, session.projectId, e.taskId)
-              : e.taskId
-                ? recordedStamp(ctx, e.taskId)
-                : iso(ctx),
+          receivedAt: e.taskId ? recordedStamp(ctx, e.taskId) : iso(ctx),
           data,
           provenance: { source, reportedBy: by, via: req.via },
           redacted,

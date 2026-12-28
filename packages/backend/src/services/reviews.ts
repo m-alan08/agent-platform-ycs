@@ -38,11 +38,10 @@ import { assertNotStopped, duringRun, stopOf } from './after-stop';
 import { leaseLost } from './runs';
 import { assignTask, getTaskRecord, transition, verifiedWorkerRun } from './tasks';
 import {
-  type Change,
-  commitStamp,
+  judgedOwnTask,
   firstRecords,
   implementationHead,
-  judgedOwnTask,
+  recordNamed,
   recordedBefore,
   recordedStamp,
   reviewFreshness,
@@ -50,7 +49,6 @@ import {
   reviewsOwnWork,
   sameSha,
   taskChanges,
-  withFirstRecords,
   workOn,
   workedBefore,
 } from './freshness';
@@ -152,12 +150,7 @@ export function recordEvidence(ctx: Ctx, input: unknown): EvidenceRef {
       ...(workerRunId ? { workerRunId } : {}),
       ...(during ? { duringRunId: during } : {}),
       ...(first ? { firstRecorded: first } : {}),
-      recordedAt:
-        req.kind === 'commit'
-          ? commitStamp(ctx, project.id, req.taskId)
-          : req.taskId
-            ? recordedStamp(ctx, req.taskId)
-            : iso(ctx),
+      recordedAt: req.taskId ? recordedStamp(ctx, req.taskId) : iso(ctx),
     };
     ctx.db.run(
       'INSERT INTO evidence (id, project_id, task_id, kind, recorded_at, doc) VALUES (?, ?, ?, ?, ?, ?)',
@@ -168,6 +161,7 @@ export function recordEvidence(ctx: Ctx, input: unknown): EvidenceRef {
       ev.recordedAt,
       JSON.stringify(ev),
     );
+    if (ev.kind === 'commit') recordNamed(ctx, ev, req.as);
     ctx.emit('evidence.recorded', project.id, ev.id);
     if (req.taskId) ctx.emit('task.updated', project.id, req.taskId);
     return ev;
@@ -341,7 +335,7 @@ export function createReview(ctx: Ctx, input: unknown): ReviewRequest {
     // The request's own word about the implementer is not enough: the records must not contradict it.
     // A person may still ask the assignee to review a commit that nobody has recorded yet.
     if (task) {
-      const changes = withFirstRecords(ctx, project.id, taskChanges(ctx, task.id));
+      const changes = taskChanges(ctx, task.id);
       const others = changes.some(
         (c) =>
           c.sha &&
@@ -489,16 +483,17 @@ function assertVerdictOf(ctx: Ctx, reviewId: string, leaseToken: string | undefi
 }
 
 /**
- * Asked for before this version, of a commit that earlier versions recorded: only the whole project
- * tells that its reviewer made it, and nobody looks there again. Where the task's own records tell it,
- * the verdict is kept and does not count.
+ * Asked for in an earlier version, which did not see that its reviewer had recorded a commit of the task
+ * before. They hear it at once. What was recorded since is known when a review is asked for; a verdict
+ * that turns out to be on own work after that is kept, and does not count.
  */
 function assertNotOwnWork(ctx: Ctx, review: ReviewRequest, said: string): void {
   if (!review.taskId) return;
   const changes = taskChanges(ctx, review.taskId);
-  const own = (known: Change[]) =>
-    reviewsOwnWork(review, known) || judgedOwnTask(ctx, review, said, known);
-  if (!own(changes) && own(withFirstRecords(ctx, review.projectId, changes)))
+  const before = changes.some((c) =>
+    c.first?.some((f) => !f.n && sameActor(f.by, review.reviewer)),
+  );
+  if (before && judgedOwnTask(ctx, review, said, changes))
     throw invalid(
       'reviewer must be independent of the implementer: they recorded a commit of this task before, or nothing tells who was first. Ask another agent or a person.',
     );

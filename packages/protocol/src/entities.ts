@@ -544,7 +544,8 @@ export const EvidenceRef = z.object({
     .optional(),
   /**
    * Who had recorded this commit before, and when, for whatever in the project: somebody else. Or who may
-   * have, where the records of an earlier version leave it open.
+   * have, where a short sha or the records of an earlier version leave it open. Only as it was known then: the
+   * server looks it up again whenever it counts an approval.
    */
   firstRecorded: FirstRecorded.optional(),
   recordedAt: Timestamp,
