@@ -194,7 +194,6 @@ try {
   await browser.close();
   stop.abort();
   await Promise.all(workers);
-  setRepoAllowlistFile(null);
   app.server.closeAllConnections();
   await app.close();
   await gh.close();

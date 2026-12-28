@@ -7,9 +7,9 @@
  * environment set by a repository) cannot redirect credentials. It holds URLs only, no secrets.
  */
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { LocalSession } from './session';
+import { userFolder } from './user-folder';
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 
@@ -45,7 +45,7 @@ export function setTrustFileForTests(path: string | null): void {
  * YCS_CREDENTIALS_FILE: both are environment variables a launch configuration could set.
  */
 export function trustFile(): string {
-  return trustFileOverride ?? join(userInfo().homedir, '.config', 'ycs', 'trusted-servers.json');
+  return trustFileOverride ?? join(userFolder(), 'trusted-servers.json');
 }
 
 export function listTrustedServers(): string[] {

@@ -35,6 +35,7 @@ import {
   redactedTail,
 } from '@ycs/protocol';
 import { testCounts } from '../cli-parse';
+import { userFolder } from '../user-folder';
 import { AGENT_CONFIG } from './agent-config';
 import { ExecutorError, baseEnv } from './executor';
 
@@ -59,7 +60,7 @@ export function setRepoAllowlistFile(path: string | null): void {
   allowlistOverride = path;
 }
 export function repoAllowlistFile(): string {
-  return allowlistOverride ?? join(userInfo().homedir, '.config', 'ycs', 'repositories.json');
+  return allowlistOverride ?? join(userFolder(), 'repositories.json');
 }
 export function defaultWorktreeRoot(): string {
   return join(userInfo().homedir, '.local', 'share', 'ycs', 'worktrees');
