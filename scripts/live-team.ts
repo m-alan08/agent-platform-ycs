@@ -304,10 +304,26 @@ await part('a channel', async () => {
     start(ann, mine[0]!.id, same(9001)),
     start(bob, his.id, same(9002)),
   ]);
-  await Promise.all([answered(ann, hers, 1), answered(bob, bobs, 1)]);
-  const all = async () => (await ann.api.posts(at, { as: `human:${ann.id}` })).posts;
-  const clashes = (await all()).filter((p) => p.event?.type === 'clash');
+  // Who comes second stops and waits for its person, who lets it go on.
+  let waited = '';
+  await until('both answers', async () => {
+    const both = [
+      { x: ann, d: await ann.api.getChat(hers) },
+      { x: bob, d: await bob.api.getChat(bobs) },
+    ];
+    for (const { x, d } of both)
+      if (d.pause && !waited) {
+        waited = x.handle;
+        const post = (await x.api.posts(at, { as: `human:${x.id}` })).posts.at(-1);
+        ok(!!post?.event?.waits, `${x.handle} decides in the channel: ${short(post?.body ?? '')}`);
+        await x.api.answerOverlap(d.chat.id, { as: x.as, choice: 'go_on' });
+      }
+    return both.every(({ d }) => d.chat.status.state === 'done');
+  });
+  const { posts } = await ann.api.posts(at, { as: `human:${ann.id}` });
+  const clashes = posts.filter((p) => p.event?.type === 'clash');
   ok(clashes.length === 1, `one post says that they meet: ${short(clashes[0]?.body ?? '')}`);
+  if (waited) ok(clashes[0]?.event?.settled?.by === waited, `and that ${waited} has settled it`);
 
   if (answers) {
     const t = timer();
