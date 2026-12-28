@@ -1,5 +1,6 @@
 'use client';
 
+import { MAX_POST } from '@ycs/protocol';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   type Draft,
@@ -19,6 +20,7 @@ import { cx } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { leaves } from '@/lib/motion';
 import { useAttention } from '../attention';
+import { DictateButton, DictationNote, useDictation } from '../dictate';
 import { Pop } from '../pop';
 import { Button } from '../ui';
 import { useChannels } from './data';
@@ -49,6 +51,7 @@ export function Writer({
   place,
   first,
   focused,
+  names,
   onSend,
   onCancel,
 }: {
@@ -58,6 +61,8 @@ export function Writer({
   first?: Draft;
   /** It takes the focus when it comes. */
   focused: boolean;
+  /** Names of the work, for dictation to know. */
+  names?: () => string[];
   /** Rejects when the server refused it: then the words come back, with the reason. */
   onSend: (d: Draft) => Promise<void>;
   onCancel?: () => void;
@@ -108,9 +113,26 @@ export function Writer({
 
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const ready = !busy && !!draft.text.trim() && !!me;
+  const speech = useDictation(
+    id,
+    (text, at) => {
+      write(rewritten(now.current, text, at));
+      setClosed(true);
+    },
+    names,
+    MAX_POST,
+  );
+  const speaks = speech.state !== 'off';
+  const ending = useRef(false);
+  const ready = !busy && (!!draft.text.trim() || speaks) && !!me;
   const send = async () => {
-    if (!ready) return;
+    if (!ready || ending.current) return;
+    if (speaks) {
+      ending.current = true;
+      await speech.finish();
+      ending.current = false;
+      if (!now.current.text.trim()) return;
+    }
     const sent = now.current;
     setError(null);
     if (first) setBusy(true);
@@ -145,6 +167,7 @@ export function Writer({
   const found = typed && draft.picked.length < MOST_MENTIONS ? offered(some, typed.typed) : [];
   const chosen = found[Math.min(at, found.length - 1)];
   const pick = (s: Someone) => {
+    speech.leave();
     const next = withSomeone(now.current, cursor, s);
     const el = box.current!;
     // Written as if typed, so that it can be undone.
@@ -174,16 +197,18 @@ export function Writer({
         data-composer
         className={cx(
           'flex items-end gap-2 border border-line-strong bg-panel focus-within:border-faint focus-within:ring-2 focus-within:ring-accent/30',
-          !first ? 'rounded-2xl py-1.5 pr-1.5 pl-4' : 'mt-1 rounded-2xl px-3 py-1.5',
+          !first ? 'rounded-2xl py-1.5 pr-1.5 pl-4' : 'mt-1 rounded-2xl py-1.5 pr-1.5 pl-3',
         )}
       >
         <textarea
           ref={box}
+          id={id}
           rows={1}
           aria-label={label}
           placeholder={first ? undefined : label}
           value={draft.text}
           onChange={(e) => {
+            speech.leave();
             write(rewritten(now.current, e.target.value, e.target.selectionStart));
             setCursor(e.target.selectionStart);
             setAt(0);
@@ -202,6 +227,11 @@ export function Writer({
             : {})}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing) return;
+            if (speaks && e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              return speech.drop();
+            }
             if (chosen) {
               const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
               if (step) {
@@ -229,6 +259,7 @@ export function Writer({
           }}
           className="field-sizing-content block max-h-[35dvh] min-h-8 min-w-0 flex-1 resize-none bg-transparent py-1 text-body leading-6 placeholder:text-muted focus:outline-none max-sm:text-base"
         />
+        <DictateButton of={speech} disabled={!me || busy} small />
         {!first && (
           <button
             type="submit"
@@ -247,10 +278,16 @@ export function Writer({
           </button>
         )}
       </div>
-      {error && (
+      {error ? (
         <p role="alert" className="mt-1.5 px-1 text-xs text-bad">
           {error}
         </p>
+      ) : (
+        (speech.problem || speech.state === 'loading') && (
+          <p role="alert" className="mt-1.5 px-1 text-xs text-muted">
+            <DictationNote of={speech} />
+          </p>
+        )
       )}
       {first && (
         <div className="mt-2 flex gap-2">
@@ -258,7 +295,7 @@ export function Writer({
             type="submit"
             size="sm"
             variant="primary"
-            disabled={!draft.text.trim()}
+            disabled={!draft.text.trim() && !speaks}
             state={busy ? 'pending' : 'idle'}
             pendingLabel="Saving…"
           >

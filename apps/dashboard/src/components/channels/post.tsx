@@ -14,6 +14,7 @@ import {
   repliesText,
   timeOf,
 } from '@/lib/channels';
+import { namesIn } from '@/lib/dictation';
 import { cx } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { Confirm } from '../chat-title';
@@ -263,6 +264,7 @@ export const Post = memo(function Post({
             place={place}
             first={editing}
             focused={editing !== begun}
+            names={() => namesIn([post.body])}
             onCancel={() => {
               endEdit();
               refocus();

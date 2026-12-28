@@ -14,6 +14,7 @@ import {
   mentionsOf,
   stillOut,
 } from '@/lib/channels';
+import { namesIn } from '@/lib/dictation';
 import { cx } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { pace } from '@/lib/updates';
@@ -350,6 +351,7 @@ export function Place({
           )}
           <Writer
             {...{ label, place, projectId: channel.projectId, focused: !!focused && writable }}
+            names={() => namesIn(posts.map((p) => p.body))}
             onSend={send}
           />
         </div>

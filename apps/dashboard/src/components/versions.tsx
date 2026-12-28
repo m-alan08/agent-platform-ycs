@@ -1,8 +1,10 @@
 'use client';
 
 import type { ChatVersions } from '@ycs/protocol';
-import { useState } from 'react';
+import { useId, useState } from 'react';
+import { namesIn } from '@/lib/dictation';
 import { cx } from '@/lib/format';
+import { DictateButton, DictationNote, useDictation } from './dictate';
 
 const small =
   'flex h-7 items-center justify-center rounded-lg px-1.5 text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-accent disabled:pointer-events-none disabled:opacity-40';
@@ -75,13 +77,18 @@ export function EditMessage({
   const [draft, setDraft] = useState(text);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const ready = !sending && (!!draft.trim() || empty);
+  const id = useId();
+  const speech = useDictation(id, setDraft, () => namesIn([text]));
+  const speaks = speech.state !== 'off';
+  const ready = !sending && (!!draft.trim() || empty || speaks);
   const send = async () => {
     if (!ready) return;
     setSending(true);
     setError(null);
     try {
-      await onSend(draft);
+      const said = speaks ? await speech.finish() : draft;
+      if (!said.trim() && !empty) return setSending(false);
+      await onSend(said);
     } catch (e) {
       setError((e as Error).message);
       setSending(false);
@@ -91,24 +98,39 @@ export function EditMessage({
     <div className="w-full rounded-2xl bg-raised px-4 py-3">
       <textarea
         autoFocus
+        id={id}
         aria-label="Edit message"
         value={draft}
-        onChange={(e) => setDraft(e.target.value)}
+        onChange={(e) => {
+          speech.leave();
+          setDraft(e.target.value);
+        }}
         onFocus={(e) => e.target.setSelectionRange(text.length, text.length)}
         onKeyDown={(e) => {
-          if (e.key === 'Escape') onCancel();
+          if (e.key === 'Escape') {
+            if (!speaks) return onCancel();
+            e.stopPropagation();
+            return speech.drop();
+          }
           if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
           e.preventDefault();
           void send();
         }}
         className="field-sizing-content block max-h-[40dvh] w-full resize-none bg-transparent focus-visible:outline-2 focus-visible:outline-accent"
       />
-      {error && (
+      {error ? (
         <p role="alert" className="pt-1 text-ui text-bad">
           {error}
         </p>
+      ) : (
+        (speech.problem || speech.state === 'loading') && (
+          <p role="alert" className="pt-1 text-xs text-muted">
+            <DictationNote of={speech} />
+          </p>
+        )
       )}
       <div className="flex justify-end gap-2 pt-2 text-ui">
+        <DictateButton of={speech} disabled={sending} small />
         <button
           type="button"
           onClick={onCancel}

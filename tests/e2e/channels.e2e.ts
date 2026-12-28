@@ -1662,6 +1662,120 @@ try {
   check((await wide(z)) <= 0, '200 % zoom: nothing leaves the screen');
   await z.context().close();
 
+  // --- dictation. The app's side of it is a stand-in, which says what the test tells it to.
+  const bridge = `
+    const calls = (window.calls = []);
+    const all = new Set();
+    const tell = (d) => all.forEach((f) => f(d));
+    window.hear = (d) => tell(d);
+    window.agentycs = new Proxy({
+      dictates: async () => ({ language: 'en-US', languages: ['en-US'] }),
+      dictate: async () => { calls.push('dictate'); setTimeout(() => tell({ is: 'listening' })); },
+      dictated: async (how) => {
+        calls.push(how);
+        if (how === 'stop') setTimeout(() => {
+          tell({ is: 'text', done: 'Is the sales tax right now', now: '' });
+          tell({ is: 'end', why: 'stopped' });
+        });
+      },
+      onDictation: (f) => { all.add(f); return () => all.delete(f); },
+      onChange: () => () => {},
+    }, { get: (o, k) => o[k] ?? (async () => undefined) });`;
+  const speaking = async (width?: number) => {
+    const p = await open(maya, '/download', 'light', width);
+    await p.context().addInitScript(bridge);
+    return p;
+  };
+  const hears = (p: Page, words: string) =>
+    p.evaluate(
+      (now) =>
+        (window as unknown as { hear: (d: object) => void }).hear({ is: 'text', done: '', now }),
+      words,
+    );
+  const callsOf = (p: Page) =>
+    p.evaluate(() => (window as unknown as { calls: string[] }).calls.join());
+  await attempt('dictation: in a channel, a thread and a changed post, one at a time', async () => {
+    const c = await fresh();
+    const root = await say(sam, c.id, 'What is left?');
+    const p = await speaking();
+    await p.goto(`${base}/channels/${c.id}`, { waitUntil: 'domcontentloaded' });
+    await box(p).fill('Hi!');
+    await p.getByRole('button', { name: 'Dictate' }).click();
+    await p.getByRole('button', { name: 'Stop dictating' }).waitFor();
+    await hears(p, 'Is the');
+    if ((await box(p).inputValue()) !== 'Hi! Is the') return false;
+    await shot(p, 'dictation-1280-light');
+    // Enter waits for the last words.
+    await box(p).press('Enter');
+    await feed(p).getByText('Hi! Is the sales tax right now').waitFor();
+    if ((await box(p).inputValue()) !== '') return false;
+
+    // In a thread the key is for the box that has the cursor.
+    await p.goto(`${base}/channels/${c.id}?thread=${root.id}`, { waitUntil: 'domcontentloaded' });
+    const reply = p.getByRole('textbox', { name: /^Reply/ });
+    await reply.focus();
+    await p.getByRole('button', { name: 'Dictate' }).nth(1).waitFor();
+    await reply.press('Control+m');
+    await p.getByRole('button', { name: 'Stop dictating' }).waitFor();
+    await hears(p, 'The photos');
+    if ((await reply.inputValue()) !== 'The photos') return false;
+    if ((await box(p).inputValue()) !== '' || (await callsOf(p)) !== 'dictate') return false;
+    // The other box begins: what was said here stays here.
+    await p.getByRole('button', { name: 'Dictate', exact: true }).first().click();
+    await p.getByRole('button', { name: 'Stop dictating' }).waitFor();
+    await hears(p, 'Lunch?');
+    if ((await box(p).inputValue()) !== 'Lunch?') return false;
+    if ((await reply.inputValue()) !== 'The photos') return false;
+    if ((await p.getByRole('button', { name: 'Stop dictating' }).count()) !== 1) return false;
+    // Escape: as it was before.
+    await box(p).press('Escape');
+    if ((await box(p).inputValue()) !== '') return false;
+
+    const mine = feed(p).getByRole('article').filter({ hasText: 'Hi! Is the sales tax' });
+    await mine.hover();
+    await mine.getByRole('button', { name: 'Your message' }).click();
+    await p.getByRole('menuitem', { name: 'Edit' }).click();
+    const edit = p.getByRole('textbox', { name: 'Edit' });
+    await edit.fill('Done.');
+    await edit.press('Control+m');
+    await p.getByRole('button', { name: 'Stop dictating' }).waitFor();
+    await p.getByRole('button', { name: 'Save' }).click();
+    await feed(p).getByText('Done. Is the sales tax right now').waitFor();
+    await p.context().close();
+    return true;
+  });
+  await attempt('dictation: the key works in a thread that covers a phone', async () => {
+    const c = await fresh();
+    const root = await say(sam, c.id, 'What is left?');
+    const p = await speaking(360);
+    await p.goto(`${base}/channels/${c.id}?thread=${root.id}`, { waitUntil: 'domcontentloaded' });
+    const reply = p.getByRole('textbox', { name: /^Reply/ });
+    await reply.focus();
+    await p.getByRole('button', { name: 'Dictate' }).last().waitFor();
+    await reply.press('Control+m');
+    await p.getByRole('button', { name: 'Stop dictating' }).waitFor();
+    await hears(p, 'The photos of the shop');
+    await shot(p, 'dictation-360-light');
+    const ok = (await reply.inputValue()) === 'The photos of the shop' && (await wide(p)) <= 0;
+    await p.context().close();
+    return ok;
+  });
+  await attempt('dictation: in a message of a chat that is written anew', async () => {
+    const p = await speaking();
+    await p.goto(`${base}/chats/${own.id}`, { waitUntil: 'domcontentloaded' });
+    await p.getByRole('button', { name: 'Edit message' }).last().click();
+    const edit = p.getByRole('textbox', { name: 'Edit message' });
+    await edit.fill('Thanks.');
+    await edit.press('Control+m');
+    await p.getByRole('button', { name: 'Stop dictating' }).waitFor();
+    await hears(p, 'Is it');
+    const said = await edit.inputValue();
+    await edit.press('Escape');
+    const back = await edit.inputValue();
+    await p.context().close();
+    return said === 'Thanks. Is it' && back === 'Thanks.';
+  });
+
   // --- an older server
   const old = await open(maya, '/download');
   await old.route(/\/v1\/channels/, (r) =>
