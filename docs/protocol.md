@@ -151,7 +151,7 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 - Every project has a channel by itself, `general`, made when it is first needed. People add more. Posts are messages with
   `to: null`; `/messages` still writes them. For people (`as=human:<id>`): `GET /channels` (the sidebar: projects with their
-  channels, and the team with its AIs), `POST /channels`, `PATCH /channels/:conversationId` (name, archived),
+  channels, and the team with its AIs; `projectIds` for who is not in all of them), `POST /channels`, `PATCH /channels/:conversationId` (name, archived),
   `GET /channels/:conversationId/posts?before&limit&q`, `POST` there, `GET /channels/:conversationId/posts/:postId` (its thread),
   `PATCH` and `DELETE` of one's own, `PUT /channels/:conversationId/mine` (`read`, `muted`, `seen`).
 - `ChannelPost.seq` is the order and is never given twice. A deleted head with answers stays with `deleted: true` and no text.
@@ -167,14 +167,16 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   of chats that nobody has open.
 - New event `channel.updated` with the channel's id. A post in a channel sends it **instead of** `message.created`.
 - **ChatGPT works for its own person only.** No question of a teammate and no delegation that a run policy approves by itself
-  starts a `codex` agent. Another AI of the same person answers instead, if there is one. What waited in the queue at the
-  update waits for its person again.
+  starts a `codex` agent, also not when it comes through another AI of the same person or by an autonomy policy. Another AI of
+  that person answers a question instead, if there is one. What waited in the queue at the update waits for its person again.
 - `AgentQuestion.can`, for the person who decides, while it waits: `take` and `dismiss` when only their ChatGPT is there, else
   `allow`, `always` and `dismiss`. Allowing what cannot be allowed is refused with 409.
 - **A person asks an AI in a channel**: `mentions: [{ chatId, agentId }]` in a new post, one AI at most. It is an `AgentQuestion`
   with `post` and `fromChatId: null`, and stands in the post as its `event`; the answer is a reply in the thread. One's own AI
   begins at once, a teammate's when its person allows it. "Always" for what a teammate writes is kept apart from "always" for
-  what their AIs ask. Edits, names in the text and what AIs write ask nobody. `not_sent` with `reason` keeps the post.
+  what their AIs ask. Names in the text and what AIs write ask nobody. `not_sent` with `reason` keeps the post. While nobody has
+  decided, an edit asks the same AI anew with the new words, under a new question id. Deleting the post or archiving the channel
+  ends the question. What a chat was asked and nobody allowed is in no prompt.
 - `tellAis: true` on a reply below a clash: the AIs of both chats read it when they next begin, as information. It stands in both
   chats as an `agent_message` with `channelId`. It starts nothing.
 - `POST /questions/:id/take`: its person asks their own AI themselves. Nothing starts. The question is `dismissed` with

@@ -114,6 +114,11 @@ From https://learn.chatgpt.com/docs/non-interactive-mode.md:
   - "Use this path only if you specifically need to run as your Codex account."
   - "Do not use this workflow for public or open-source repositories."
 
+Reported by the founder on 2026-12-28: OpenAI's support called it sharing when one person's AI uses another person's plan,
+outside "Sign in with ChatGPT". **The answer itself is not filed here yet**, so its exact words and date are open. Until it is, the
+product takes the strict reading (protocol 1.23.0): ChatGPT begins nothing for a teammate by itself. It answers no question of
+theirs, and a run of a teammate's task needs its own person's click each time.
+
 Not read yet: https://learn.chatgpt.com/docs/auth/ci-cd-auth and
 https://learn.chatgpt.com/docs/enterprise/access-tokens. Neither page read addresses third-party
 orchestration, sharing a login across people, or commercial use.
@@ -205,8 +210,9 @@ the brackets first. An answer counts only in writing, and is filed here with its
 > to charge teams for the app, not for ChatGPT.
 >
 > 1. May a person on Plus, Pro or Business use their plan through our app in this way?
-> 2. A teammate's AI can ask a person's Codex a question, which that person allows, once or always for that teammate. It
->    uses their plan. Is that allowed?
+> 2. Today a teammate cannot ask a person's Codex anything. Could that person allow it, once or always for that teammate? It
+>    would use their plan. Now a person can only approve, one by one, that their Codex works on a teammate's task. Is that
+>    allowed?
 > 3. We read the usage that the app server reports, and go on with the person's next AI near the limit. Is that allowed?
 > 4. If the person switches it on, our app shows the team the chats that Codex lists through its app server. Is that allowed?
 > 5. Your page on ChatGPT-managed sign-in in CI says not to use it for public or open-source repositories. Does that apply

@@ -3,7 +3,9 @@
  * repository, all deleted at the end. It uses the plans of whoever runs it, so only AIs that this
  * person agreed to (`ycs add`) take part, and only a person starts it:
  *
- *   node_modules/.bin/tsx scripts/live-team.ts [claude,gemini,grok,codex,cursor]
+ *   node_modules/.bin/tsx scripts/live-team.ts [claude,gemini,grok,codex,cursor] [channel]
+ *
+ * With `channel` only the part about the channel runs, with seven short answers at most.
  */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -142,7 +144,9 @@ const until = async <T>(what: string, f: () => Promise<T | undefined | false>, m
   }
   throw new Error(`waited too long: ${what}`);
 };
+const only = process.argv[3];
 const part = async (what: string, f: () => Promise<void>) => {
+  if (only && !what.includes(only)) return;
   console.log(`\n${what}`);
   await f().catch((e: Error) => ok(false, e.message));
 };
@@ -278,6 +282,66 @@ if (mine.length > 1)
       );
     }
   });
+
+await part('a channel', async () => {
+  const { projects } = await ann.api.channels(`human:${ann.id}`);
+  const at = projects[0]!.channels[0]!.id;
+  const post = (x: Person, body: string, chatId?: string, agentId?: string) =>
+    x.api.post(at, {
+      ...{ as: x.as, body },
+      ...(chatId ? { mentions: [{ chatId, agentId: agentId! }] } : {}),
+    });
+  const seen = (x: Person, id: string) => x.api.thread(at, id, { as: `human:${x.id}` });
+  const reply = (x: Person, id: string) =>
+    until('an answer in the thread', async () => (await seen(x, id)).replies[0]);
+  const start = async (x: Person, agentId: string, text: string) =>
+    (await x.api.startChat({ ...{ as: x.as, ...place, agentId }, text })).chat.id;
+
+  // Both change the same line, at the same time.
+  const same = (port: number) =>
+    `In config.json change the port to ${port}. Nothing else. Reply with one short sentence.`;
+  const [hers, bobs] = await Promise.all([
+    start(ann, mine[0]!.id, same(9001)),
+    start(bob, his.id, same(9002)),
+  ]);
+  await Promise.all([answered(ann, hers, 1), answered(bob, bobs, 1)]);
+  const all = async () => (await ann.api.posts(at, { as: `human:${ann.id}` })).posts;
+  const clashes = (await all()).filter((p) => p.event?.type === 'clash');
+  ok(clashes.length === 1, `one post says that they meet: ${short(clashes[0]?.body ?? '')}`);
+
+  if (answers) {
+    const t = timer();
+    const p = await post(ann, 'Which port did you set? Only the number.', bobs, his.id);
+    ok(p.event?.state === 'waiting', 'Bob’s AI waits for Bob');
+    const { question } = (await seen(bob, p.id)).head.event!;
+    await bob.api.allowQuestion(question!.id, { as: bob.as });
+    const r = await reply(ann, p.id);
+    ok(/9002/.test(r.body), `it answers in the thread ${t()}: ${short(r.body)}`);
+  }
+  const chatgpt = mine.find((a) => a.name === 'ann-codex');
+  if (chatgpt) {
+    const chat = await start(ann, chatgpt.id, 'The shop opens at 7. Reply with one word: noted');
+    await answered(ann, chat, 1);
+    const runs = async () => (await fay.api.listRuns({ project: 'shop' })).length;
+    const before = await runs();
+    const p = await post(bob, 'When does the shop open?', chat, chatgpt.id);
+    const { question } = (await seen(ann, p.id)).head.event!;
+    ok(question!.can?.join() === 'take,dismiss', 'Ann’s ChatGPT cannot be allowed for Bob');
+    ok(
+      await ann.api.allowQuestion(question!.id, { as: ann.as }).then(
+        () => false,
+        () => true,
+      ),
+      'also not by asking the server directly',
+    );
+    await ann.api.takeQuestion(question!.id, { as: ann.as });
+    ok((await runs()) === before, 'and it did not start');
+    const t = timer();
+    const own = await post(ann, 'When does the shop open? Only the hour.', chat, chatgpt.id);
+    const r = await reply(ann, own.id);
+    ok(/7/.test(r.body), `for Ann herself it answers ${t()}: ${short(r.body)}`);
+  }
+});
 
 await part('the founder', async () => {
   const chats = await fay.api.listChats();

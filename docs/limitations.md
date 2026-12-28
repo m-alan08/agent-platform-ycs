@@ -1,4 +1,4 @@
-# Known limitations (as of 2026-12-26)
+# Known limitations (as of 2026-12-28)
 
 Stated plainly so nobody mistakes intent for capability.
 
@@ -15,6 +15,18 @@ Stated plainly so nobody mistakes intent for capability.
   No `notify` option is exposed, and the hook event names and payloads were not verified. So Codex has no
   automatic notice: it checks explicitly. No workaround (polling loop, terminal injection) is implemented,
   by design.
+
+## Channels (1.23.0)
+
+- A teammate's ChatGPT answers nobody in a channel. Its person can take the question into their own chat, or approve a run of
+  a task by a click on that very run.
+- One AI for each post. A question ends after 7 days. An AI that answers in a channel can ask nobody and post nowhere else.
+- What happens while `YCS_CHANNELS=off` is not told later, also not the answers to questions asked in a thread before.
+- Open pull requests are asked about every ten minutes, at most 200 in a round. What becomes of a closed one is seen when its
+  chat is opened.
+- What people write is not encrypted between them: the server, and whoever keeps it, can read it. Everybody in the project
+  reads all of its channels. There are no private ones.
+- No files in posts, no reactions, and search finds words in posts of one channel only.
 
 ## Copies and updates
 
