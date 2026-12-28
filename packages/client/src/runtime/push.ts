@@ -3,11 +3,12 @@
  * to git's own question for a password and is in no file, no address and no environment.
  */
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { PushJob, PushProblem, PushToken } from '@ycs/protocol';
 import { ExecutorError, proxyEnv } from './executor';
+import { oneAtATime } from './one-at-a-time';
 import { type AllowedRepository, allowRepository, discardCheckout, git, gitEnv } from './repo';
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
@@ -209,7 +210,8 @@ export const cloneName = (projectId: string, repository: string) => `${projectId
 /**
  * The repository on a computer where nobody has cloned it: made on first use, then brought up to
  * date. Every commit of the default branch, because later ones are compared with old ones and nothing
- * can be asked for then. Without submodules, and large files (LFS) stay pointers.
+ * can be asked for then. Without submodules, and large files (LFS) stay pointers. The AIs of one computer
+ * are a program each and share it: one of them does it, and those that waited take what is there then.
  */
 export async function cloneRepository(
   projectId: string,
@@ -219,6 +221,24 @@ export async function cloneRepository(
 ): Promise<AllowedRepository> {
   const name = cloneName(projectId, repository);
   const path = join(root, name.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^\.+/, '_'));
+  const asked = Date.now();
+  return oneAtATime(
+    `${path}.lock`,
+    async () => {
+      if (changedAt(join(path, '.git', 'ycs-ready')) < asked) await bringUpToDate(path, t);
+      return allowRepository(name, path, { baseBranch: t.defaultBranch });
+    },
+    CLONE_MS,
+  );
+}
+
+/** 0: it is not there. */
+const changedAt = (file: string) => statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0;
+
+async function bringUpToDate(path: string, t: PushToken): Promise<void> {
+  // Left by a git that was ended in the middle. Nobody else changes these two for so long.
+  for (const f of ['config.lock', 'index.lock'].map((f) => join(path, '.git', f)))
+    if (Date.now() - changedAt(f) > CLONE_MS) rmSync(f, { force: true });
   const ready = existsSync(join(path, '.git', 'ycs-ready'));
   if (!ready) {
     rmSync(path, { recursive: true, force: true }); // half a clone, from before
@@ -245,5 +265,4 @@ export async function cloneRepository(
   // Nobody works in this checkout: answers have worktrees of their own.
   await git(['checkout', '--quiet', '--force', '-B', t.defaultBranch, at], path);
   writeFileSync(join(path, '.git', 'ycs-ready'), '');
-  return allowRepository(name, path, { baseBranch: t.defaultBranch });
 }

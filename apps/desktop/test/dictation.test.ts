@@ -34,6 +34,21 @@ describe('F3: names are written as in code', () => {
     ['Open run end dot ts.', '', 'Open run-end.ts.'],
     ['Run V test again.', 'Run the test again', 'Run vitest again.'],
     ['Cars, the J-Song is wrong.', '', 'Cars, the JSON is wrong.'],
+    ['Start the doctor container.', '', 'Start the Docker container.'],
+    ['Install it within PM and go on.', '', 'Install it with npm and go on.'],
+    ['Replace used steak with a reducer.', '', 'Replace useState with a reducer.'],
+    ['Fix the wealth cal back now.', '', 'Fix the OAuth callback now.'],
+    // Between the same words, less must sound alike.
+    [
+      'Is there a web for failed payment?',
+      'Is there a webhook for failed payments?',
+      'Is there a webhook for failed payment?',
+    ],
+    [
+      "Convert this from Java's scripted now.",
+      'Convert this from JavaScript now',
+      'Convert this from JavaScript now.',
+    ],
   ])('%s', (said, second, right) => expect(written(said, second, NAMES)).toBe(right));
 
   it.each([
@@ -44,10 +59,15 @@ describe('F3: names are written as in code', () => {
     'We need to change. Log it.',
     '',
     'Öffne die Datei und lies sie vor.',
+    'The doctor said that we used steak in the recipe.',
+    'Finish it within PM hours.',
   ])('leaves other words alone: %s', (said) => expect(written(said, '', NAMES)).toBe(said));
 
   it('puts a name in only where something like it was said', () => {
     expect(written('Send it to Anna.', 'localhost Send it to Anna')).toBe('Send it to Anna.');
+    expect(written('Is there a table for two?', 'Is there a webhook for two')).toBe(
+      'Is there a table for two?',
+    );
     expect(alike('', 'a')).toBe(0);
     expect(alike('abc', 'abc')).toBe(1);
   });

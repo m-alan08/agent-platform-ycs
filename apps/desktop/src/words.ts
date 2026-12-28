@@ -69,6 +69,10 @@ const HEARD: Array<[RegExp, string]> = [
     /\b(?:o|oh)[ -]?(?:auth|off)\b(?= (?:call|token|flow|login|sign|scope|app|provider|client|server))/gi,
     'OAuth',
   ],
+  [/\bwealth cal(?:l)?[ -]?back(s?)\b/gi, 'OAuth callback$1'],
+  [/\bdoctor (container|image|compose|file)(s?)\b/gi, 'Docker $1$2'],
+  [/\bwithin PM\b(?= (?:and|or|then|to|in)\b|[.,;:!?]|$)/g, 'with npm'],
+  [/\b(replace|call|import|a|an) used? steak\b/gi, '$1 useState'],
   [/\blocal host\b/gi, 'localhost'],
   [/\b(on|to|at|from|the|with) locke(?:l|lh|lf|h)?(?:ist|ost|urst)\b/gi, '$1 localhost'],
   [/\ba rejects\b/gi, 'a regex'],
@@ -186,6 +190,7 @@ function take(text: string, second: string, names: string[]): string {
         ).length;
       if (count(words, words.length) > count(heard, h)) continue;
       const at = Math.round((h / heard.length) * words.length);
+      const [before, after] = [heard[h - 1]?.bare, heard[h + parts]?.bare];
       let best: { i: number; n: number; how: number } | undefined;
       for (let i = Math.max(0, at - 3); i < Math.min(words.length, at + 4); i++)
         for (let n = 1; n <= 3 && i + n <= words.length; n++) {
@@ -196,7 +201,11 @@ function take(text: string, second: string, names: string[]): string {
               .map((w) => w.bare)
               .join(''),
           );
-          if (how >= (n > 1 ? 0.8 : 0.65) && how > (best?.how ?? 0)) best = { i, n, how };
+          // Both heard the same words around it.
+          const between =
+            !!before && !!after && words[i - 1]?.bare === before && words[i + n]?.bare === after;
+          const enough = between ? 0.4 : n > 1 ? 0.8 : 0.65;
+          if (how >= enough && how > (best?.how ?? 0)) best = { i, n, how };
         }
       if (best) now = put(now, words, best.i, best.n, name);
     }

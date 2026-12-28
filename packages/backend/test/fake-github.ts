@@ -198,6 +198,13 @@ export class FakeGithub {
     execFileSync('git', ['config', 'http.receivepack', 'true'], { cwd: dir });
     repo.dir = dir;
   }
+  /** What the server gives a computer to get this repository with. */
+  readToken(repo: FakeRepo): string {
+    const token = this.secret('ghs');
+    const installation = this.installations.find((i) => i.account === repo.owner)!;
+    this.appTokens.set(token, { installation, repos: [repo.id], rights: { contents: 'read' } });
+    return token;
+  }
 
   // --- HTTP
 
