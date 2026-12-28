@@ -107,7 +107,6 @@ import {
   endedUntold,
   inProject,
   isOwn,
-  mayAnswerFor,
   questionEntries,
   saveQuestion,
   wasRead,
@@ -889,22 +888,16 @@ export function aisOf(ctx: Ctx, developerId: string): ChatAi[] {
     );
 }
 
-/** Not without its person's click for this very question. */
-const needsYes = (q: Question, a: ChatAi) => !mayAnswerFor(a.provider, isOwn(q));
-
-/** The AIs of the person asked that can answer this question, best first, ChatGPT last for a teammate. */
+/** The AIs of the person asked that can answer this question, best first. */
 export function answerersOf(ctx: Ctx, q: Question): ChatAi[] {
   const c = chatRecord(ctx, q.toChatId!);
-  return aisOf(ctx, c.ownerId)
-    .filter(
-      (a) =>
-        a.answers &&
-        (q.clicked || !needsYes(q, a)) &&
-        a.projectIds.includes(c.projectId) &&
-        !lacks(ctx, a.id, 'questions') &&
-        !(hasFiles(ctx, c) && lacks(ctx, a.id, 'files')),
-    )
-    .sort((x, y) => Number(needsYes(q, x)) - Number(needsYes(q, y)));
+  return aisOf(ctx, c.ownerId).filter(
+    (a) =>
+      a.answers &&
+      a.projectIds.includes(c.projectId) &&
+      !lacks(ctx, a.id, 'questions') &&
+      !(hasFiles(ctx, c) && lacks(ctx, a.id, 'files')),
+  );
 }
 
 /**
@@ -919,30 +912,20 @@ export function answererOf(
 ): ChatAi | undefined {
   const able = answerersOf(ctx, q).filter(mayTry);
   const own = getTaskRecord(ctx, c.taskId).assignee?.id;
-  const same = able.find(
-    (a) =>
-      a.id === own &&
-      a.ready &&
-      a.usage?.state !== 'limited' &&
-      needsYes(q, a) === needsYes(q, able[0]!),
-  );
+  const same = able.find((a) => a.id === own && a.ready && a.usage?.state !== 'limited');
   return same ?? able[0];
 }
-
-/** Only their ChatGPT could answer it, and its person has not clicked Allow for it. */
-export const needsClick = (ctx: Ctx, q: Question): boolean =>
-  !answerersOf(ctx, q).length && !!answerersOf(ctx, { ...q, clicked: true }).length;
 
 /** Without sign-in the server does not know who reads. */
 export function canDecide(ctx: Ctx, q: Question): Pick<AgentQuestion, 'can' | 'answers'> {
   const p = currentPrincipal();
   if (p && (p.kind !== 'human' || p.developerId !== q.toOwnerId)) return {};
-  const ai = answererOf(ctx, { ...q, clicked: true }, chatRecord(ctx, q.toChatId!));
+  const ai = answererOf(ctx, q, chatRecord(ctx, q.toChatId!));
   // Their ChatGPT is there, but cannot answer here: they can only ask it themselves.
-  if (!ai && aisOf(ctx, q.toOwnerId!).some((a) => needsYes(q, a)))
+  if (!ai && !isOwn(q) && aisOf(ctx, q.toOwnerId!).some((a) => a.provider === 'codex'))
     return { can: ['take', 'dismiss'] };
   return {
-    can: ai && needsYes(q, ai) ? ['allow', 'dismiss'] : ['allow', 'always', 'dismiss'],
+    can: ['allow', 'always', 'dismiss'],
     ...(ai ? { answers: { name: ai.name, provider: ai.provider } } : {}),
   };
 }

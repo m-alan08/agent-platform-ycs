@@ -517,32 +517,6 @@ describe('the update of a database from before', () => {
     expect([existsSync(copy), existsSync(path)]).toEqual([false, true]);
   });
 
-  it('tells a click for one question from a teammate who is always allowed', () => {
-    const { d, path } = old();
-    const ask = (id: string, from: string, state: string, doc: object) =>
-      d
-        .prepare(
-          `INSERT INTO agent_questions (id, project_id, from_owner_id, to_owner_id, state, created_at, doc)
-           VALUES (?, 'prj_1', ?, 'dev_1', ?, '1', ?)`,
-        )
-        .run(id, from, state, JSON.stringify(doc));
-    d.exec(`INSERT INTO workspaces (id, slug, name, created_at) VALUES ('wsp_1', 'acme', 'Acme', '1');
-      UPDATE projects SET workspace_id = 'wsp_1';
-      INSERT INTO developers (id, handle, doc) VALUES ('dev_2', 'ana', '{}'), ('dev_3', 'max', '{}');
-      INSERT INTO question_always (workspace_id, owner_id, teammate_id, created_at)
-        VALUES ('wsp_1', 'dev_1', 'dev_2', '1');`);
-    ask('click', 'dev_3', 'allowed', { text: 'a' });
-    ask('waits', 'dev_3', 'waiting', { text: 'b' });
-    ask('by-itself', 'dev_3', 'allowed', { text: 'c', automatic: true });
-    ask('always', 'dev_2', 'allowed', { text: 'd' });
-    d.close();
-    const db = new Db(path);
-    expect(
-      db.all(`SELECT id FROM agent_questions WHERE json_extract(doc, '$.clicked')`),
-    ).toMatchObject([{ id: 'click' }]);
-    db.close();
-  });
-
   it('is as quick for one long thread, each answering the one before', () => {
     const { d, path, put } = old();
     d.exec('BEGIN');

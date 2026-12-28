@@ -121,10 +121,13 @@ founder's own summary. The original answer with its exact words and date is stil
 use is not verified. The published terms of "Sign in with ChatGPT", read only through a summary, say that another user's activity must
 not trigger requests to a person's account; whether they apply here is open too.
 
-What the product does (protocol 1.23.0): ChatGPT begins nothing for a teammate by itself. It answers a teammate's question only
-when its own person clicks Allow for that one question, on that person's plan. The click also covers ChatGPT when another AI of
-theirs was named and cannot go on. "Always allow" never starts it. A teammate's task needs its own person's click, which then
-covers the review and fixes of that task where they have set a policy for it.
+The founder explained the second part the same day: the person's permission is the consent, and with it the person is asking
+their own ChatGPT to answer.
+
+What the product does (protocol 1.23.0): ChatGPT answers a teammate's question on its own person's plan only when that person
+has allowed it, for that question or always for that teammate, and they can take "always" back in Settings. Without that it
+does nothing for a teammate. A teammate's task needs its own person's click, which then covers the review and fixes of that
+task where they have set a policy for it.
 
 Not read yet: https://learn.chatgpt.com/docs/auth/ci-cd-auth and
 https://learn.chatgpt.com/docs/enterprise/access-tokens. Neither page read addresses third-party
@@ -217,9 +220,8 @@ the brackets first. An answer counts only in writing, and is filed here with its
 > to charge teams for the app, not for ChatGPT.
 >
 > 1. May a person on Plus, Pro or Business use their plan through our app in this way?
-> 2. Today a teammate cannot ask a person's Codex anything. Could that person allow it, once or always for that teammate? It
->    would use their plan. Now a person can only approve, one by one, that their Codex works on a teammate's task. Is that
->    allowed?
+> 2. A teammate can ask a person's Codex a question. It answers only if that person allows it, once or always for that
+>    teammate, and uses their plan. A teammate's task needs their approval one by one. Is that allowed?
 > 3. We read the usage that the app server reports, and go on with the person's next AI near the limit. Is that allowed?
 > 4. If the person switches it on, our app shows the team the chats that Codex lists through its app server. Is that allowed?
 > 5. Your page on ChatGPT-managed sign-in in CI says not to use it for public or open-source repositories. Does that apply

@@ -602,7 +602,7 @@ try {
   shown = page;
   await feed(page).getByText('Taken into their own chat').waitFor();
   check(true, 'ask ChatGPT: its person takes the words into their own chat');
-  // One that can answers when its person allows that question, on their plan.
+  // One that can answer does when its person allows it, on their plan.
   await claim(sams);
   await say(maya, shop.id, '@ChatGPT, which rate?', {
     mentions: [{ chatId: tax.id, agentId: sams.as.id }],
@@ -611,8 +611,8 @@ try {
   const rate = feed(sams2).getByRole('article').filter({ hasText: 'which rate?' });
   await rate.getByText('Your ChatGPT answers once, on your plan.').waitFor();
   check(
-    (await rate.getByRole('button', { name: /^(Always|Use)/ }).count()) === 0,
-    'ask ChatGPT: allowed for one question, not always',
+    (await rate.getByRole('button', { name: 'Always allow Maya’s questions' }).count()) === 1,
+    'ask ChatGPT: once or always, like any other',
   );
   await rate.getByRole('button', { name: 'Allow Maya’s question', exact: true }).click();
   await rate.getByText('Answering').waitFor();

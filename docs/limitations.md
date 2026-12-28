@@ -18,8 +18,8 @@ Stated plainly so nobody mistakes intent for capability.
 
 ## Channels (1.23.0)
 
-- A teammate's ChatGPT answers only when its person clicks Allow for that one question, never by "Always allow". A task needs
-  their click on that very run. OpenAI's own words on this are not filed yet ([provider-compliance.md](provider-compliance.md)).
+- A teammate's ChatGPT works on a task only by its person's click on that very run, also where a policy would start another AI.
+  OpenAI's own words on answering for a teammate are not filed yet ([provider-compliance.md](provider-compliance.md)).
 - "Create pull request" is still offered when a later answer undid what an earlier one had pushed, and when an AI that may use git
   threw its saved work away with `git reset`. GitHub then says that there is nothing to open.
 - An answer that waits for a busy AI goes out with the text the question had when it was asked, also when its own person

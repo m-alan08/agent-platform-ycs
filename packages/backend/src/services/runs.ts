@@ -79,7 +79,7 @@ import {
   worksOn,
 } from './ownership';
 import { READY_MS, workerSeen } from './presence';
-import { mayAnswer, mayAnswerFor, providerOf } from './question-store';
+import { mayAnswer } from './question-store';
 import { cleanSteps, dropLive, keepLive, liveOf } from './live';
 import { getTaskRecord, transition } from './tasks';
 import {
@@ -524,7 +524,7 @@ export function createRun(
     const byOwner = req.as.kind === 'human' && req.as.id === agent.developerId;
     // A standing permission does not outlast a cancellation: the owner decides about the next run.
     const held = byOwner ? null : cancelHold(ctx, task.id);
-    const byItself = mayAnswerFor(agent.provider, ownWork(ctx, req.as, task.id, req.agent));
+    const byItself = agent.provider !== 'codex' || ownWork(ctx, req.as, task.id, req.agent);
     const byAutonomy =
       !byOwner &&
       !held &&
@@ -633,7 +633,8 @@ function wantsYes(ctx: Ctx, r: Run): boolean {
   if (r.chatId || r.question || r.status === 'running') return false;
   if (theirClick(r)) return false;
   return (
-    !mayAnswerFor(providerOf(ctx, r.agent.id), ownWork(ctx, r.requestedBy, r.taskId, r.agent)) &&
+    agentRecord(ctx, r.agent.id).provider === 'codex' &&
+    !ownWork(ctx, r.requestedBy, r.taskId, r.agent) &&
     !(r.mode && r.mode !== 'task' && saidYes(ctx, r.taskId, r.ownerId))
   );
 }

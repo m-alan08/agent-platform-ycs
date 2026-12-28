@@ -51,8 +51,8 @@ export const AgentQuestion = z.object({
   /** (1.23.0) A person asked it in a channel: there is no chat it comes from. The answer goes there. */
   post: z.object({ channelId: idOf('conversation'), postId: idOf('message') }).optional(),
   /**
-   * (1.23.0) What its person can do while it waits. Without `always` when ChatGPT would answer: it needs
-   * a click for each question. `take`: they put the text in their own message box and send it, or not.
+   * (1.23.0) What its person can do while it waits. `take`, where their ChatGPT cannot answer for others:
+   * they put the text in their own message box and send it, or not.
    * Absent from older servers: allow, always and dismiss.
    */
   can: z.array(z.enum(['allow', 'always', 'take', 'dismiss'])).optional(),

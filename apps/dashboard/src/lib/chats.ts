@@ -103,7 +103,7 @@ export const asks = (q: AgentQuestion, received: boolean) =>
         ? `${q.fromOwner.name}’s ${q.fromName} asks`
         : `${q.fromName} asks ${q.toOwner?.name ?? 'a teammate'}`;
 
-/** Of a person whose ChatGPT was asked it is another AI that answers. */
+/** At a limit it is another AI of theirs that answers. */
 export const answersOnce = (q: AgentQuestion) =>
   `Your ${q.answers?.name ?? 'AI'} answers once, on your plan.`;
 

@@ -88,39 +88,39 @@ describe('a teammate’s AI', () => {
     ]);
   });
 
-  it('that is ChatGPT runs for somebody else only by a click for that question (E22)', async () => {
+  it('that is ChatGPT asks its person like any other, once or always (E22)', async () => {
     const x = await acme('codex');
     const before = x.runs();
-    for (const table of ['question_always', 'question_always_people'])
-      x.w.db.run(
-        `INSERT INTO ${table} (workspace_id, owner_id, teammate_id, created_at) VALUES (?, ?, ?, ?)`,
-        ...([x.w.main, x.ana.id, x.sam.id, x.w.now()] as const),
-      );
+    const as = x.ana.as;
     const { id } = await x.say(x.sam, '@ChatGPT which soup?', x.call(x.soup, x.anas));
     const { question } = (await x.see(x.ana, id)).event!;
     expect(question).toMatchObject({
-      ...{ state: 'waiting', can: ['allow', 'dismiss'] },
+      ...{ state: 'waiting', can: ['allow', 'always', 'dismiss'] },
       answers: { provider: 'codex' },
     });
-    const as = x.ana.as;
-    await expect(x.ana.api.allowQuestion(question!.id, { as, always: true })).rejects.toMatchObject(
-      status(409),
-    );
     expect(await x.w.answer(x.anas)).toBeUndefined();
     expect(x.runs()).toBe(before);
     await x.ana.api.allowQuestion(question!.id, { as });
     expect(await x.w.answer(x.anas, { ok: { reply: 'Tomato.' } })).toBeDefined();
     expect(await x.replies(id)).toEqual(['Tomato.']);
-    expect(x.runs()).toBe(before + 1);
     // The next one waits again. She can also take it into her own chat.
     const next = await x.say(x.sam, '@ChatGPT and now?', x.call(x.soup, x.anas));
     expect(await x.w.answer(x.anas)).toBeUndefined();
     await x.ana.api.takeQuestion((await x.see(x.ana, next.id)).event!.question!.id, { as });
     expect((await x.see(x.sam, next.id)).event!.question).toMatchObject({ taken: true });
     expect(x.runs()).toBe(before + 1);
-    // In one's own channel post it is one's own plan.
-    await x.say(x.ana, '@ChatGPT and you?', x.call(x.soup, x.anas));
-    expect(await x.w.answer(x.anas, { ok: { reply: 'Fine.' } })).toBeDefined();
+    // Always: that teammate's next one begins at once, nobody else's.
+    const third = await x.say(x.sam, '@ChatGPT and then?', x.call(x.soup, x.anas));
+    const asked = (await x.see(x.ana, third.id)).event!.question!;
+    await x.ana.api.allowQuestion(asked.id, { as, always: true });
+    await x.w.answer(x.anas, { ok: { reply: 'Leek.' } });
+    const fourth = await x.say(x.sam, '@ChatGPT once more?', x.call(x.soup, x.anas));
+    await x.w.answer(x.anas, { ok: { reply: 'Bean.' } });
+    expect(await x.replies(fourth.id)).toEqual(['Bean.']);
+    const other = await x.say(x.max, '@ChatGPT me too?', x.call(x.soup, x.anas));
+    expect((await x.see(x.ana, other.id)).event!.state).toBe('waiting');
+    expect(await x.w.answer(x.anas)).toBeUndefined();
+    expect(x.runs()).toBe(before + 3);
   });
 
   it('is allowed for what a teammate writes apart from what their AIs ask', async () => {
@@ -281,11 +281,14 @@ describe('a teammate’s AI', () => {
     expect((await x.see(x.sam, one.id)).event!.state).toBe('dismissed');
   });
 
-  it('that answers instead of their ChatGPT is named before its person decides', async () => {
+  it('that answers instead of one at its limit is named before its person decides', async () => {
     const x = await acme('codex');
     const other = await x.w.bot(x.ana, 'shop', { key: 'claude', name: 'Claude' });
     // Its worker says what it can.
     await x.w.answer(other);
+    await x.anas.api.reportUsage(x.anas.as.id, {
+      ...{ limited: true, resetsAt: new Date(Date.now() + 3_600_000).toISOString() },
+    });
     const { id } = await x.say(x.sam, 'Which soup?', x.call(x.soup, x.anas));
     const { question } = (await x.see(x.ana, id)).event!;
     expect(question).toMatchObject({
