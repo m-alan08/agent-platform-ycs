@@ -36,6 +36,16 @@ export const partsOf = (ctx: Ctx, runId: string) =>
 export const hasParts = (ctx: Ctx, runId: string) =>
   !!ctx.db.get('SELECT 1 AS x FROM chat_parts WHERE run_id = ? LIMIT 1', runId);
 
+/** (1.22.0) What its person wrote during it, in order. */
+export const saidIn = (ctx: Ctx, runId: string): string[] =>
+  ctx.db
+    .all<{ text: string }>(
+      `SELECT json_extract(doc, '$.text') AS text FROM chat_parts
+       WHERE run_id = ? AND json_extract(doc, '$.kind') = 'said' ORDER BY n`,
+      runId,
+    )
+    .map((x) => x.text);
+
 /** It waits for its person. */
 export const asksNow = (ctx: Ctx, runId: string) =>
   !!ctx.db.get(

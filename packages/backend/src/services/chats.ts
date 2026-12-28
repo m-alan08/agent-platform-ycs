@@ -3,6 +3,7 @@
  * every message is a run of it, so limits, handoffs, approvals and access work as they always do.
  * Nothing here calls a model: the runs are executed by the worker on the person's own computer.
  */
+import { randomUUID } from 'node:crypto';
 import {
   type ActorRef,
   type Agent,
@@ -85,7 +86,7 @@ import {
 import { guideOf } from './guides';
 import { liveOf, peopleOnly } from './live';
 import { presence } from './presence';
-import { asksNow, assertMode, hasParts, setupOf } from './parts';
+import { asksNow, assertMode, hasParts, saidIn, setupOf } from './parts';
 import { memoryFor, rememberedIn } from './person-memory';
 import {
   chooseModel,
@@ -617,10 +618,12 @@ export function entriesOf(ctx: Ctx, c: Chat, version = versionOf(ctx, c)): ChatE
         at: r.createdAt,
       });
     const model = modelName(ctx, r.agent.id, r.trace?.model);
+    const said = saidIn(ctx, r.id);
     const how = {
       ...(model ? { model } : {}),
       ...(r.trace?.hasThinking ? { hasThinking: true } : {}),
       ...(hasParts(ctx, r.id) ? { hasParts: true } : {}),
+      ...(said.length ? { said } : {}),
       ...(r.trace?.thinkingSeconds !== undefined
         ? { thinkingSeconds: r.trace.thinkingSeconds }
         : {}),
@@ -1083,7 +1086,7 @@ function partOf(e: ChatEntry): string | null {
     case 'message':
       return `Person: ${e.text}${named(e.files)}`;
     case 'answer':
-      return `[AI] ${oneLine(e.agentName)}${e.unfinished ? ' (cut off)' : ''}: ${quoted(e.text)}${named(e.files)}`;
+      return `${(e.said ?? []).map((s) => `Person: ${s}\n\n`).join('')}[AI] ${oneLine(e.agentName)}${e.unfinished ? ' (cut off)' : ''}: ${quoted(e.text)}${named(e.files)}`;
     case 'agent_message':
       return `[AI message] ${oneLine(`${e.fromName} (${e.fromOwner.name}) to ${e.toName}`)}: ${quoted(e.text)}${named(e.files)}`;
     case 'question':
@@ -1776,19 +1779,31 @@ export function sendToChat(ctx: Ctx, id: string, input: unknown): ChatDetail {
     if (busy && !req.wait)
       throw new AppError('conflict', 'Wait for the answer, or stop it first.', 409);
     // What waited goes along with what is written now.
-    const next = req.editOf || req.retryOf || req.once ? null : nextOf(ctx, id);
+    const kept = req.editOf || req.retryOf || req.once ? null : nextOf(ctx, id);
+    // What the AI has on its way stays apart from it, as long as that AI answers.
+    const given = busy && kept?.given?.runId === last.id ? kept.given : undefined;
+    const next = kept && (given ? kept : gathered(kept));
     const said = next ? { ...req, ...together(next, req) } : req;
     if (said.text.length > MAX_CHAT_TEXT || (said.fileIds?.length ?? 0) > MAX_FILES_PER_MESSAGE)
       throw invalid('That is too much for one message, with what waits already.');
     if (busy) {
       const { text, fileIds = [], agentId } = said;
       unsentFiles(ctx, req.as.id, fileIds);
-      withChoice(ctx, c, req);
+      const picks = ({ picks }: Chat) => JSON.stringify(req.agentId && picks?.[req.agentId]);
+      // Another model, or another AI, is for the next answer.
+      const waits = kept?.waits || picks(withChoice(ctx, c, req)) !== picks(c);
       ctx.db.run(
         'INSERT OR REPLACE INTO chat_next (chat_id, doc) VALUES (?, ?)',
         id,
-        JSON.stringify({ text, fileIds, ...(agentId ? { agentId } : {}) } satisfies Next),
+        JSON.stringify({
+          ...{ text, fileIds },
+          ...(agentId ? { agentId } : {}),
+          ...(given ? { given } : {}),
+          ...(waits ? { waits } : {}),
+        } satisfies Next),
       );
+      // Its worker may take it at once.
+      ctx.emit('run.updated', c.projectId, last.id);
       ctx.emit('task.updated', c.projectId, c.taskId);
     } else say(ctx, c, said);
     return getChat(ctx, id);
@@ -1822,6 +1837,15 @@ interface Next {
   text: string;
   fileIds: string[];
   agentId?: string;
+  /** (1.22.0) For the next answer, not for the one under way. */
+  waits?: boolean;
+  /** (1.22.0) Handed to the worker of this run, which has not said yet that the AI read it. */
+  given?: { runId: string; says: Array<{ id: string; text: string }> };
+}
+/** All of it, in the order in which it was written: the answer that it was given to is over. */
+function gathered({ given, ...next }: Next): Next {
+  const text = [...(given?.says.map((s) => s.text) ?? []), next.text].filter(Boolean).join('\n\n');
+  return { ...next, text };
 }
 const nextOf = (ctx: Ctx, chatId: string) =>
   doc<Next>(ctx.db.get('SELECT doc FROM chat_next WHERE chat_id = ?', chatId));
@@ -1834,11 +1858,76 @@ const together = (next: Next, req: { text: string; fileIds?: string[] | undefine
   fileIds: [...next.fileIds, ...(req.fileIds ?? [])],
 });
 
+const keepNext = (ctx: Ctx, chatId: string, next: Next) =>
+  next.text || next.fileIds.length || next.given?.says.length
+    ? void ctx.db.run(
+        'INSERT OR REPLACE INTO chat_next (chat_id, doc) VALUES (?, ?)',
+        chatId,
+        JSON.stringify(next),
+      )
+    : forgetNext(ctx, chatId);
+
+/** What waits, and what its AI has on its way when that still answers. */
+function apart(ctx: Ctx, c: Chat, next: Next): { next: Next; given?: Next['given'] } {
+  const last = next.given && latestRun(ctx, c);
+  return last && last.id === next.given!.runId && isUnderWay(ctx, last)
+    ? { next, given: next.given }
+    : { next: gathered(next) };
+}
+
 /** For its owner alone: it is not said yet. */
 function waitingIn(ctx: Ctx, c: Chat): NextMessage | undefined {
   if (!asItsOwner(c)) return undefined;
-  const next = nextOf(ctx, c.id);
-  return next && { text: next.text, files: filesNamed(ctx, next.fileIds) };
+  const kept = nextOf(ctx, c.id);
+  if (!kept) return undefined;
+  const { next, given } = apart(ctx, c, kept);
+  return {
+    text: next.text,
+    files: filesNamed(ctx, next.fileIds),
+    ...(given ? { given: given.says.map((s) => s.text) } : {}),
+  };
+}
+
+/**
+ * (1.22.0) What its person wrote goes to the AI in the middle of its answer. With files, as a command,
+ * or for another AI or model it waits for the end.
+ */
+export function giveNext(ctx: Ctx, run: Run): { id: string; text: string } | null {
+  const kept = run.chatId && !run.question && !run.cancelRequested ? nextOf(ctx, run.chatId) : null;
+  if (!kept || !run.own || run.followed) return null;
+  const c = chatRecord(ctx, run.chatId!);
+  if (latestRun(ctx, c)?.id !== run.id) return null;
+  const { next, given } = apart(ctx, c, kept);
+  const { text, fileIds, agentId, waits } = next;
+  if (!text.trim() || text.trimStart().startsWith('/') || fileIds.length || waits) return null;
+  if (agentId && agentId !== run.agent.id) return null;
+  const say = { id: randomUUID(), text };
+  keepNext(ctx, c.id, {
+    text: '',
+    fileIds,
+    given: { runId: run.id, says: [...(given?.says ?? []), say] },
+  });
+  ctx.emit('task.updated', c.projectId, c.taskId);
+  return say;
+}
+
+/** The AI has read it. What was written, or undefined: that was not given to it. */
+export function readNext(ctx: Ctx, run: Run, id: string): string | undefined {
+  const next = nextOf(ctx, run.chatId!);
+  const say = next?.given?.runId === run.id && next.given.says.find((s) => s.id === id);
+  if (!say) return undefined;
+  const says = next.given!.says.filter((s) => s !== say);
+  const { given: _given, ...rest } = next;
+  keepNext(ctx, run.chatId!, says.length ? { ...rest, given: { runId: run.id, says } } : rest);
+  ctx.db.run(
+    'INSERT INTO chat_texts (chat_id, entry_id, text) VALUES (?, ?, ?)',
+    run.chatId!,
+    `${run.id}:${id}`,
+    say.text,
+  );
+  const c = chatRecord(ctx, run.chatId!);
+  ctx.emit('task.updated', c.projectId, c.taskId);
+  return say.text;
 }
 
 /** Back into the box. */
@@ -1846,9 +1935,12 @@ export function takeNext(ctx: Ctx, id: string, as: ActorRef): NextMessage {
   return ctx.db.tx(() => {
     assertActor(ctx, as);
     const c = ownChat(ctx, id, as);
-    const next = nextOf(ctx, id);
-    if (!next) throw new AppError('conflict', 'It was sent already.', 409);
-    forgetNext(ctx, id);
+    const kept = nextOf(ctx, id);
+    const { next, given } = kept ? apart(ctx, c, kept) : {};
+    if (!next || (!next.text && !next.fileIds.length))
+      throw new AppError('conflict', 'It was sent already.', 409);
+    if (given) keepNext(ctx, id, { text: '', fileIds: [], given });
+    else forgetNext(ctx, id);
     ctx.emit('task.updated', c.projectId, c.taskId);
     return { text: next.text, files: filesNamed(ctx, next.fileIds) };
   });
@@ -1856,8 +1948,9 @@ export function takeNext(ctx: Ctx, id: string, as: ActorRef): NextMessage {
 
 /** The answer has ended: what its person wrote meanwhile is sent now. */
 export function sendNext(ctx: Ctx, chatId: string | undefined): void {
-  const next = chatId && nextOf(ctx, chatId);
-  if (!next) return;
+  const kept = chatId && nextOf(ctx, chatId);
+  if (!kept) return;
+  const { waits: _waits, given: _given, ...next } = gathered(kept);
   const c = chatRecord(ctx, chatId);
   const last = latestRun(ctx, c);
   // It goes on with another AI, or waits for a limit or a sign-in.

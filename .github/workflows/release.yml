@@ -11,7 +11,8 @@ permissions:
 jobs:
   mac:
     name: Agentycs.dmg
-    runs-on: macos-15
+    # The speech helper needs the SDK of macOS 26.
+    runs-on: macos-26
     permissions:
       contents: write
     steps:
@@ -34,10 +35,19 @@ jobs:
         env:
           # Which server the app is for. The repository variable of this name, if there is one, comes first.
           AGENTYCS_SERVER: ${{ vars.AGENTYCS_SERVER || 'https://agentycs-production.up.railway.app' }}
-      - name: A draft with the file and its checksum
+      - name: Sign the file for the button "Update"
+        # Without the key there is none: people download the new version instead.
+        run: |
+          if [ -n "$AGENTYCS_UPDATE_KEY" ]; then node apps/desktop/sign-update.mjs
+          else echo "::warning::No AGENTYCS_UPDATE_KEY: this release cannot be installed with \"Update\""; fi
+        env:
+          AGENTYCS_UPDATE_KEY: ${{ secrets.AGENTYCS_UPDATE_KEY }}
+      - name: A draft with the files and their checksum
         working-directory: apps/desktop/release
         run: |
           shasum -a 256 Agentycs.dmg > Agentycs.dmg.sha256
-          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Agentycs ${GITHUB_REF_NAME#v}" --notes "" Agentycs.dmg Agentycs.dmg.sha256
+          files=(Agentycs.dmg Agentycs.dmg.sha256)
+          if [ -f Agentycs.zip.sig ]; then files+=(Agentycs.zip Agentycs.zip.sig); fi
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Agentycs ${GITHUB_REF_NAME#v}" --notes "" "${files[@]}"
         env:
           GH_TOKEN: ${{ github.token }}

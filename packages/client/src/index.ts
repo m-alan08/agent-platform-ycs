@@ -449,6 +449,9 @@ export class YcsClient {
     this.request<{ ok: true }>('POST', `/chats/${enc(chatId)}/asks/${enc(askId)}`, body);
   showRef = (chatId: string, body: ShowRefRequest) =>
     this.request<{ ok: true; away?: true }>('POST', `/chats/${enc(chatId)}/refs/show`, body);
+  /** (1.22.0) Files of the project's repository on GitHub, by a part of their name. */
+  fileNames = (project: string, q: string) =>
+    this.request<{ files: string[] }>('GET', `/projects/${enc(project)}/file-names${qs({ q })}`);
   takeNext = (chatId: string, as: ActorRef) =>
     this.request<NextMessage>('DELETE', `/chats/${enc(chatId)}/next${qs({ as: actorKey(as) })}`);
   setChatMode = (chatId: string, body: SetChatModeRequest) =>

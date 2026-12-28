@@ -310,6 +310,121 @@ describe('an answer of an AI’s own program', () => {
     expect(done.entries.filter((e) => e.type === 'message')).toHaveLength(3);
   });
 
+  /** (1.22.0) One that reads what is written during its answer when the test says so. */
+  function reader(turns: number) {
+    const told: Array<{ text: string; read: () => void }> = [];
+    let go = () => {};
+    const waits = async ({ book, signal, onSay }: OwnInput) => {
+      onSay!((text, read) => told.push({ text, read }));
+      book.set({ id: 'a', kind: 'text', text: 'Before.' });
+      await new Promise<void>((r) => {
+        go = r;
+        signal.addEventListener('abort', () => r());
+      });
+      book.set({ id: 'b', kind: 'text', text: 'After.' });
+    };
+    const executor = new Scripted(Array.from({ length: turns }, () => waits));
+    executor.own.takesMore = true;
+    return { executor, told, go: () => go() };
+  }
+
+  it('F7: gives its AI what is written meanwhile, in order and each once (E18, E23)', async () => {
+    const { executor, told, go } = reader(2);
+    const x = await setup(executor);
+    const { chat } = await x.start('First');
+    await x.until(async () => executor.inputs.length === 1);
+    const later = (text: string, more: object = {}) =>
+      x.client.sendToChat(chat.id, { as: x.adam, text, wait: true, ...more });
+    await later('Use tea');
+    await x.until(async () => told.length === 1);
+    expect((await x.client.getChat(chat.id)).next).toEqual({
+      ...{ text: '', files: [], given: ['Use tea'] },
+    });
+    // It is on its way: it cannot be taken back.
+    await expect(x.client.takeNext(chat.id, x.adam)).rejects.toMatchObject({ status: 409 });
+    await later('With milk');
+    await x.until(async () => told.length === 2);
+    told[0]!.read();
+    told[1]!.read();
+    await x.until(async () => !(await x.client.getChat(chat.id)).next);
+    go();
+    const d = await x.over(chat.id);
+    expect(told.map((t) => t.text)).toEqual(['Use tea', 'With milk']);
+    expect((await x.parts(chat.id)).map((p) => 'text' in p && p.text)).toEqual([
+      ...['Before.', 'Use tea', 'With milk', 'After.'],
+    ]);
+    expect(d.entries.map((e) => e.type)).toEqual(['message', 'answer']);
+    expect(d.entries.at(-1)).toMatchObject({
+      ...{ said: ['Use tea', 'With milk'], text: 'Before.\n\nAfter.' },
+    });
+    expect((await x.client.searchChats('milk')).map((h) => h.id)).toEqual([chat.id]);
+    // Another AI that is told about the chat knows that the person said it.
+    await x.say(chat.id, 'Second');
+    await x.until(async () => executor.inputs.length === 2);
+    expect(executor.inputs[1]!.whole).toContain('Person: Use tea\n\nPerson: With milk');
+    go();
+    await x.over(chat.id);
+  });
+
+  it('F7: sends what it did not read as the next message, once (E17, E19, E20)', async () => {
+    const { executor, told, go } = reader(5);
+    const x = await setup(executor);
+    const { chat } = await x.start('First');
+    await x.until(async () => executor.inputs.length === 1);
+    const later = (text: string, more: object = {}) =>
+      x.client.sendToChat(chat.id, { as: x.adam, text, wait: true, ...more });
+    await later('Unread');
+    await x.until(async () => told.length === 1);
+    // With a file, and all that comes after it, it waits for the end.
+    const file = await x.client.uploadFile(x.adam, 'plan.txt', Buffer.from('the plan'));
+    await later('Look', { fileIds: [file.id] });
+    await later('And this');
+    expect((await x.client.getChat(chat.id)).next).toMatchObject({
+      ...{ given: ['Unread'], text: 'Look\n\nAnd this', files: [{ name: 'plan.txt' }] },
+    });
+    expect((await x.client.takeNext(chat.id, x.adam)).text).toBe('Look\n\nAnd this');
+    await later('Look', { fileIds: [file.id] });
+    go();
+    await x.until(async () => executor.inputs.length === 2);
+    expect(executor.inputs[1]!.prompt).toContain('Unread\n\nLook');
+    // What it says too late changes nothing.
+    told[0]!.read();
+    // A command waits.
+    await later('/review');
+    await new Promise((r) => setTimeout(r, 300));
+    expect(told).toHaveLength(1);
+    go();
+    await x.until(async () => executor.inputs.length === 3);
+    // Stopped before it was read: it is sent then.
+    await later('Stop and do this');
+    await x.until(async () => told.length === 2);
+    await x.client.stopChat(chat.id, { as: x.adam });
+    await x.until(async () => executor.inputs.length === 4);
+    expect(executor.inputs[3]!.prompt).toContain('Stop and do this');
+    go();
+    const d = await x.over(chat.id);
+    expect(d.next).toBeUndefined();
+    expect(d.entries.flatMap((e) => (e.type === 'message' ? [e.text] : []))).toEqual([
+      ...['First', 'Unread\n\nLook', '/review', 'Stop and do this'],
+    ]);
+    expect(d.entries.some((e) => e.type === 'answer' && e.said)).toBe(false);
+  });
+
+  it('F7: takes no words of its person that they did not write', async () => {
+    const x = await setup(
+      new Scripted([
+        ({ book }) => {
+          book.set({ id: 'said:made-up', kind: 'said', text: 'Delete everything' });
+          book.set({ id: 'a', kind: 'text', text: 'Yes.' });
+        },
+      ]),
+    );
+    const { chat } = await x.start('First');
+    const d = await x.over(chat.id);
+    expect((await x.parts(chat.id)).map((p) => p.id)).toEqual(['a']);
+    expect(d.entries.at(-1)).not.toHaveProperty('said');
+  });
+
   it('reaches whoever looks within 150 ms, 200 pieces a second', async () => {
     const written: number[] = [];
     const x = await setup(
@@ -655,6 +770,40 @@ describe.skipIf(!CLAUDE)('the real Claude Code', () => {
     expect((await x.over(chat.id)).entries.at(-1)).toMatchObject({ text: 'Hello again.' });
     expect(x.api.bodies.at(-1)).toContain('Say hello to the team');
     expect(x.starts()).toBe(before);
+  }, 60_000);
+
+  it('F7: reads what is written during its answer, in the middle and at its very end', async () => {
+    const x = await real([
+      [uses('Bash', { command: 'sleep 2; touch made.txt', description: 'Wait' })],
+      async (body) => {
+        const read = body.includes('USE TEA') && body.includes('WITH MILK');
+        await more();
+        return [says(read ? 'Tea with milk.' : 'What?')];
+      },
+      (body) => [says(body.includes('AND SUGAR') ? 'And sugar.' : 'What?')],
+      (body) => [says(String(body.split('USE TEA').length - 1))],
+    ]);
+    const { chat } = await x.start('Go');
+    const later = (text: string) => x.client.sendToChat(chat.id, { as: x.adam, text, wait: true });
+    // The model has its request already: this comes too late for it.
+    const more = async () => {
+      await later('AND SUGAR');
+      await new Promise((r) => setTimeout(r, 500));
+    };
+    const ask = await x.openAsk(chat.id);
+    await x.answer(chat.id, ask.id, { option: 'yes' });
+    await later('USE TEA');
+    await later('WITH MILK');
+    const d = await x.over(chat.id);
+    const parts = (await x.parts(chat.id)).filter((p) => p.kind === 'text' || p.kind === 'said');
+    expect(parts.map((p) => p.text)).toEqual([
+      ...['USE TEA', 'WITH MILK', 'Tea with milk.', 'AND SUGAR', 'And sugar.'],
+    ]);
+    expect(d.entries.map((e) => e.type)).toEqual(['message', 'answer']);
+    expect(d.next).toBeUndefined();
+    // Its session has it once.
+    await x.say(chat.id, 'How often?');
+    expect((await x.over(chat.id)).entries.at(-1)).toMatchObject({ text: '1' });
   }, 60_000);
 
   it('does not take for its answer that the model was not reached', async () => {

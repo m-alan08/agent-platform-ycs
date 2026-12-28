@@ -20,6 +20,7 @@ import { BranchChanges, Changes } from '@/components/branch';
 import { ChatTitle } from '@/components/chat-title';
 import { Composer } from '@/components/composer';
 import { Copy } from '@/components/copy';
+import { StopKey } from '@/components/keys';
 import { MadeFiles, SentFiles } from '@/components/files';
 import { Elapsed } from '@/components/live-steps';
 import { ModelMenu } from '@/components/model-menu';
@@ -35,6 +36,7 @@ import { ActionButton, Dot, ErrorNote, usePending } from '@/components/ui';
 import { EditMessage, SmallButton, Versions } from '@/components/versions';
 import { appName } from '@/lib/apps';
 import { api } from '@/lib/api';
+import { namesIn } from '@/lib/dictation';
 import {
   type Pick,
   drawer,
@@ -150,7 +152,7 @@ function ChatView({ id }: { id: string }) {
   }, []);
   useEffect(() => {
     if (count && atEnd.current) end.current?.scrollIntoView({ block: 'end' });
-  }, [count, state, ready, live, sending, parts]);
+  }, [count, state, ready, live, sending, parts, detail]);
   const landed = sending && arrived(entries, sending)?.id;
   useEffect(() => {
     if (!landed) return;
@@ -245,6 +247,9 @@ function ChatView({ id }: { id: string }) {
 
   return (
     <div className="flex grow flex-col">
+      {own && isBusy(chat.status) && !elsewhere && (
+        <StopKey stop={() => void stop().catch(() => {})} />
+      )}
       <header className="sticky top-0 z-10 flex h-14 items-center gap-3 bg-bg px-6 max-sm:px-4">
         <ChatTitle
           chat={changed(chat)}
@@ -260,7 +265,10 @@ function ChatView({ id }: { id: string }) {
         {chat.from && <p className="shrink-0 text-ui text-muted">In {appName(chat.from.app)}</p>}
       </header>
 
-      <div className="mx-auto w-full max-w-[720px] flex-1 space-y-7 px-4 pt-4 pb-10 text-body leading-[1.65]">
+      <div
+        id="chat"
+        className="mx-auto w-full max-w-[720px] flex-1 space-y-7 px-4 pt-4 pb-10 text-body leading-[1.65]"
+      >
         {entries.map((e, i) => (
           <Fragment key={e.id + e.type}>
             <Entry
@@ -392,6 +400,9 @@ function ChatView({ id }: { id: string }) {
               onSend={post}
               back={back}
               commandsOf={writer?.id}
+              filesOf={chat.repository ? chat.projectId : undefined}
+              onEmptyUp={() => entries.findLast((e) => e.type === 'message')?.text}
+              names={() => namesIn(entries.flatMap((e) => ('text' in e && e.text ? [e.text] : [])))}
               note={project && readers(project, auth === 'required')}
             >
               {options.data && (
@@ -423,8 +434,22 @@ function ChatView({ id }: { id: string }) {
 function Later({ message, onBack }: { message: NextMessage; onBack: () => Promise<void> }) {
   const [state, run] = usePending();
   const [error, setError] = useState<string | null>(null);
+  const waits = !!message.text || message.files.length > 0;
   return (
     <div className="flex flex-col items-end gap-2">
+      {message.given?.map((text, i) => (
+        <p
+          key={i}
+          className="max-w-[85%] rounded-3xl bg-raised px-4 py-2.5 break-words whitespace-pre-wrap"
+        >
+          {text}
+        </p>
+      ))}
+      {!!message.given?.length && (
+        <p role="status" className="text-xs text-muted">
+          Read at the next step
+        </p>
+      )}
       {message.files.length > 0 && (
         <SentFiles files={message.files} className="max-w-[85%] justify-end" />
       )}
@@ -433,17 +458,19 @@ function Later({ message, onBack }: { message: NextMessage; onBack: () => Promis
           {message.text}
         </p>
       )}
-      <p className="flex items-center gap-2 text-xs text-muted">
-        Sent after this answer
-        <button
-          type="button"
-          disabled={state !== 'idle'}
-          onClick={() => void run(onBack, (e) => setError(e.message))}
-          className="text-fg underline focus-visible:outline-2 focus-visible:outline-fg"
-        >
-          Edit
-        </button>
-      </p>
+      {waits && (
+        <p className="flex items-center gap-2 text-xs text-muted">
+          Sent after this answer
+          <button
+            type="button"
+            disabled={state !== 'idle'}
+            onClick={() => void run(onBack, (e) => setError(e.message))}
+            className="text-fg underline focus-visible:outline-2 focus-visible:outline-fg"
+          >
+            Edit
+          </button>
+        </p>
+      )}
       {error && (
         <p role="alert" className="text-xs text-bad">
           {error}

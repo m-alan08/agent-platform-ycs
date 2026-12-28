@@ -5,7 +5,7 @@
 import { homedir } from 'node:os';
 import { realpathSync } from 'node:fs';
 import { join, sep } from 'node:path';
-import { type AgentSetup, MAX_ANSWER, type Run, type RunOutput } from '@ycs/protocol';
+import { type AgentSetup, MAX_ANSWER, SAID, type Run, type RunOutput } from '@ycs/protocol';
 import { type YcsClient, YcsApiError } from '../../index';
 import type { ChatFiles } from '../chat-files';
 import { ExecutorError } from '../executor';
@@ -145,6 +145,10 @@ export function ownAnswer(o: OwnRunOptions) {
   });
   const over = new AbortController();
   let toMode: ((mode: string) => void) | undefined;
+  let say: ((text: string, read: () => void) => void) | undefined;
+  const early: Array<() => void> = [];
+  const given = new Set<string>();
+  const more = o.program.takesMore ? { takesMore: true } : {};
   const orders = async () => {
     let after = 0;
     let wait = 500;
@@ -153,13 +157,21 @@ export function ownAnswer(o: OwnRunOptions) {
         const began = Date.now();
         const r = await client.runOrders(
           run.id,
-          { as, leaseToken: token, after, waitSeconds: 25 },
+          { as, leaseToken: token, after, waitSeconds: 25, ...more },
           over.signal,
         );
         for (const order of r.orders) {
           after = order.n;
           if (order.kind === 'answer') book.answer(order);
-          else toMode?.(order.mode);
+          else if (order.kind === 'mode') toMode?.(order.mode);
+          else if (order.kind === 'say' && !given.has(order.id)) {
+            given.add(order.id);
+            const id = SAID + order.id;
+            const tell = () =>
+              say?.(order.text, () => book.set({ id, kind: 'said', text: order.text }));
+            if (say) tell();
+            else early.push(tell);
+          }
         }
         if (r.cancelRequested) return o.onCancel();
         wait = 500;
@@ -218,6 +230,10 @@ export function ownAnswer(o: OwnRunOptions) {
         scratch: join(o.scratch, 'own'),
         book,
         onMode: (f) => (toMode = f),
+        onSay: (f) => {
+          say = f;
+          for (const tell of early.splice(0)) tell();
+        },
         signal: o.signal,
         onSession: o.onSession,
         onUsage: o.onUsage,

@@ -23,7 +23,7 @@ export function stretches(parts: ChatPart[]): Stretch[] {
       steps.push(p);
       continue;
     }
-    if (p.kind === 'text' || p.kind === 'ask') steps = undefined;
+    if (p.kind === 'text' || p.kind === 'ask' || p.kind === 'said') steps = undefined;
     out.push({ part: p });
   }
   return out;

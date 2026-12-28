@@ -178,9 +178,27 @@ const third = async ({ book }: OwnInput) => {
   copyFileSync('tests/fixtures/previews/one.pdf', tea);
   book.set({ id: 'named', kind: 'text', text: NAMED });
 };
-const turns: Array<(i: OwnInput) => unknown> = [first, second, third, fourth];
+/** Told something while it works. */
+const fifth = async ({ book, onSay }: OwnInput) => {
+  book.set({ id: 's1', kind: 'text', text: 'I make the tea.' });
+  onSay?.((text, read) => {
+    void step().then(() => {
+      read();
+      book.set({ id: 's2', kind: 'text', text: `Understood: ${text}` });
+      last();
+    });
+  });
+  await new Promise<void>((r) => (last = r));
+};
+let last: () => void = () => {};
+const turns: Array<(i: OwnInput) => unknown> = [first, second, third, fourth, fifth];
+/** Earlier turns are played by a program that cannot be told anything. */
+let gives = false;
 class Played extends SimulatedExecutor {
   own: OwnProgram = {
+    get takesMore() {
+      return gives;
+    },
     setup: () =>
       Promise.resolve({
         own: true,
@@ -441,6 +459,11 @@ try {
   await menu();
   await client.sendToChat(chat.id, { as: adam, text: 'Now an essay' });
   const essay = main.getByRole('button', { name: 'Open world_war_ii_essay.pdf' });
+  // What is shown live gives way to the answer.
+  while ((await client.getChat(chat.id)).chat.status.state !== 'done')
+    await page.waitForTimeout(100);
+  await main.getByText('Shall I make it shorter?').waitFor();
+  await page.waitForTimeout(500);
   // It is drawn once it is near.
   await essay.scrollIntoViewIfNeeded();
   await main
@@ -458,6 +481,30 @@ try {
     .scrollIntoViewIfNeeded();
   await narrow.waitForTimeout(500);
   await shot('essay-360', narrow);
+  gives = true;
+  await client.sendToChat(chat.id, { as: adam, text: 'Make tea' });
+  check(await seen(page, 'I make the tea.'), 'it is at work again');
+  const later = main.getByRole('textbox', { name: 'Reply' });
+  await later.fill('With milk, please');
+  await later.press('Enter');
+  check(await seen(page, 'Read at the next step'), 'a correction goes to it at once');
+  await page.waitForTimeout(500);
+  const told = await main.getByText('Read at the next step').boundingBox();
+  const under = await main.locator('[data-composer]').boundingBox();
+  check(told!.y + told!.height <= under!.y, 'which is seen above the box');
+  await shot('correction');
+  await shot('correction-360', narrow);
+  go();
+  check(await seen(page, 'Understood: With milk, please'), 'and it goes on with it');
+  await main.getByText('Read at the next step').waitFor({ state: 'detached' });
+  const words = await main.innerText();
+  check(
+    words.indexOf('I make the tea.') <
+      words.lastIndexOf('With milk, please', words.indexOf('Understood')) &&
+      words.split('With milk, please').length === 3,
+    'it stands once, where it was read',
+  );
+  await shot('correction-read');
   check(!errors.length, `no errors on the pages ${errors.join(' ')}`);
 } finally {
   go();

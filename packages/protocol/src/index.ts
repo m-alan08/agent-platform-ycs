@@ -24,3 +24,4 @@ export * from './questions';
 export * from './clash';
 export * from './chats';
 export * from './computers';
+export * from './file-names';

@@ -6,10 +6,20 @@ import {
   type PushToken,
   type Run,
   CloneTokenRequest,
+  filesLike,
   OpenPullRequestRequest,
   PushTokenRequest,
 } from '@ycs/protocol';
-import { AppError, type Ctx, assertActor, conflict, forbidden, invalid, iso } from '@ycs/storage';
+import {
+  AppError,
+  type Ctx,
+  assertActor,
+  conflict,
+  forbidden,
+  invalid,
+  iso,
+  resolveProject,
+} from '@ycs/storage';
 import type { ModuleDeps } from '../module';
 import { chatRecord, chatRunsNow, ownChat } from '../services/chats';
 import {
@@ -28,7 +38,10 @@ const ASK_AGAIN_MS = 10_000;
 /** A repository that an agent has not worked in for this long is not kept up to date for it. */
 const LATELY_MS = 7 * 24 * 3_600_000;
 
-export function pushRoutes({ ctx, route }: ModuleDeps, github: Github): void {
+/** Names of files are asked for again after this. */
+const NAMES_MS = 2 * 60_000;
+
+export function pushRoutes({ ctx, route, me }: ModuleDeps, github: Github): void {
   /** The project's repository, as GitHub has it now. */
   const open = (projectId: string): Promise<OpenedRepository> => {
     const p = ctx.db.get<{
@@ -66,6 +79,33 @@ export function pushRoutes({ ctx, route }: ModuleDeps, github: Github): void {
     console.warn(`[ycs] ${e.message}`);
     throw new AppError('internal_error', NO_ANSWER, 502);
   };
+
+  /** Per project and person, because the rights are theirs. Nothing of it is stored. */
+  const names = new Map<string, { until: number; files: Promise<string[]> }>();
+  route('GET', '/projects/:project/file-names', async ({ params, query }) => {
+    const project = resolveProject(ctx, params.project!);
+    const p = me();
+    if (p.kind !== 'human') throw forbidden('only for people');
+    const now = Date.now();
+    for (const [k, v] of names) if (v.until < now) names.delete(k);
+    const key = `${project.id}:${p.developerId}`;
+    let known = names.get(key);
+    if (!known) {
+      const files = (async () => {
+        const repo = await open(project.id);
+        if (!(await pusher(repo, p.developerId))) throw forbidden('no access to the repository');
+        return github.filesOf(repo);
+      })();
+      known = { until: now + NAMES_MS, files };
+      names.set(key, known);
+      files.catch(() => names.delete(key));
+    }
+    try {
+      return { files: filesLike(await known.files, (query.q ?? '').slice(0, 200)) };
+    } catch (e) {
+      return noAnswer(e);
+    }
+  });
 
   route('POST', '/agents/:agentId/clone-token', async ({ params, body }): Promise<PushToken> => {
     const { as, projectId, repository } = CloneTokenRequest.parse(body);
