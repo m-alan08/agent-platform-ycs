@@ -117,7 +117,8 @@ From https://learn.chatgpt.com/docs/non-interactive-mode.md:
 Reported by the founder on 2026-12-28: OpenAI's support called it sharing when one person's AI uses another person's plan,
 outside "Sign in with ChatGPT". **The answer itself is not filed here yet**, so its exact words and date are open. Until it is, the
 product takes the strict reading (protocol 1.23.0): ChatGPT begins nothing for a teammate by itself. It answers no question of
-theirs, and a run of a teammate's task needs its own person's click each time.
+theirs, and a teammate's task needs its own person's click, which then covers the review and
+fixes of that task where they have set a policy for it.
 
 Not read yet: https://learn.chatgpt.com/docs/auth/ci-cd-auth and
 https://learn.chatgpt.com/docs/enterprise/access-tokens. Neither page read addresses third-party

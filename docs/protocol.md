@@ -167,7 +167,8 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   of chats that nobody has open.
 - New event `channel.updated` with the channel's id. A post in a channel sends it **instead of** `message.created`.
 - **ChatGPT works for its own person only.** No question of a teammate and no delegation that a run policy approves by itself
-  starts a `codex` agent, also not when it comes through another AI of the same person or by an autonomy policy. Another AI of
+  starts a `codex` agent, also not when it comes through another AI of the same person or by an autonomy policy. A task whose
+  work that person approved themselves goes on under their policy: its review and fixes need no other click. Another AI of
   that person answers a question instead, if there is one. What waited in the queue at the update waits for its person again.
 - `AgentQuestion.can`, for the person who decides, while it waits: `take` and `dismiss` when only their ChatGPT is there, else
   `allow`, `always` and `dismiss`. Allowing what cannot be allowed is refused with 409.

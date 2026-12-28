@@ -380,9 +380,9 @@ try {
   // 6. The founder looks at one person's chats.
   const sidebar = ann.page.getByRole('navigation', { name: 'Primary' });
   const team = sidebar.getByRole('region', { name: 'Team' });
-  const person = (at: typeof sidebar) =>
+  const row = (at: typeof sidebar) =>
     at.getByRole('region', { name: 'Team' }).getByRole('button', { name: new RegExp(LONG) });
-  await person(sidebar).click();
+  await row(sidebar).click();
   await team.getByRole('link', { name: /Which price is it now/ }).waitFor();
   check((await team.getByRole('link').count()) === 1, '6: the founder sees that person’s chats');
   await look(ann.page, 'whose-chats-1280');
@@ -400,7 +400,7 @@ try {
   await ann.page.setViewportSize({ width: 360, height: 760 });
   await ann.page.getByRole('button', { name: 'Menu' }).click();
   const menu = ann.page.getByRole('dialog', { name: 'Menu' });
-  await person(menu).click();
+  await row(menu).click();
   await menu.getByRole('link', { name: /Which price is it now/ }).waitFor();
   await look(ann.page, 'whose-chats-360');
   await menu.getByRole('link', { name: /Which price is it now/ }).click();

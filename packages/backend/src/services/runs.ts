@@ -528,7 +528,7 @@ export function createRun(
     const byAutonomy =
       !byOwner &&
       !held &&
-      byItself &&
+      (byItself || saidYes(ctx, task.id, agent.developerId)) &&
       !source.waits &&
       (mode === 'implement' || mode === 'review') &&
       autonomyApproves(ctx, task.projectId, agent.id, mode, req.workspace, req.as);
@@ -611,6 +611,15 @@ export function createRun(
 const ownWork = (ctx: Ctx, by: ActorRef, taskId: string, agent: ActorRef): boolean =>
   sameSide(ctx, by, agent) && sameSide(ctx, workOwner(ctx, taskId) ?? agent, agent);
 
+/** Their person approved work on this task with a click of their own: its review and fixes go with it. */
+const saidYes = (ctx: Ctx, taskId: string, ownerId: string): boolean =>
+  docs<Run>(ctx.db.all('SELECT doc FROM runs WHERE task_id = ?', taskId)).some(
+    (r) =>
+      r.ownerId === ownerId &&
+      r.mode !== 'review' &&
+      r.history.some((h) => h.from === 'awaiting_approval' && h.to === 'queued'),
+  );
+
 /**
  * Work for a teammate that began by itself before ChatGPT stopped doing that, or before the AI became
  * ChatGPT. Its person has said yes only where they approved this very run.
@@ -618,7 +627,10 @@ const ownWork = (ctx: Ctx, by: ActorRef, taskId: string, agent: ActorRef): boole
 function wantsYes(ctx: Ctx, r: Run): boolean {
   if (r.chatId || r.question || r.status === 'running') return false;
   if (r.history.some((h) => h.from === 'awaiting_approval' && h.to === 'queued')) return false;
-  return !mayAnswerFor(providerOf(ctx, r.agent.id), ownWork(ctx, r.requestedBy, r.taskId, r.agent));
+  return (
+    !mayAnswerFor(providerOf(ctx, r.agent.id), ownWork(ctx, r.requestedBy, r.taskId, r.agent)) &&
+    !(r.mode && r.mode !== 'task' && saidYes(ctx, r.taskId, r.ownerId))
+  );
 }
 
 /**
