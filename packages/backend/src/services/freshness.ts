@@ -144,10 +144,12 @@ export function countedRecords(
 }
 
 /**
- * The time to record on a change, approval, review result or test of a task: now, but always later
- * than everything recorded for that task before, the work on it included. The wall clock alone is not an order: it can be
- * stepped back (NTP, a restored machine), and an edit made after an approval would then carry an
- * earlier time and leave the approval current. Call it inside the transaction that inserts.
+ * The time to record on a change, approval, review result or test of a task, and on each step in its
+ * history and in that of its runs: now, but always later than everything recorded for that task before.
+ * The wall clock alone is not an order: several requests fall into one millisecond, and it can be stepped
+ * back (NTP, a restored machine). An edit made after an approval would then carry an earlier time and
+ * leave the approval current, and giving a task to an agent again would not count as after its stop.
+ * Call it inside the transaction that inserts.
  */
 export function recordedStamp(ctx: Ctx, taskId: string): string {
   const last = ctx.db.get<{ at: string | null }>(
@@ -158,6 +160,8 @@ export function recordedStamp(ctx: Ctx, taskId: string): string {
        UNION ALL SELECT max(rr.created_at) FROM review_results rr
          JOIN reviews r ON r.id = rr.review_id WHERE r.task_id = ?1
        UNION ALL SELECT max(json_extract(doc, '$.updatedAt')) FROM runs WHERE task_id = ?1
+       UNION ALL SELECT max(json_extract(h.value, '$.at'))
+         FROM runs r, json_each(r.doc, '$.history') h WHERE r.task_id = ?1
        UNION ALL SELECT max(json_extract(doc, '$.at')) FROM task_history WHERE task_id = ?1
        UNION ALL SELECT max(created_at) FROM work_claims WHERE task_id = ?1)`,
     taskId,

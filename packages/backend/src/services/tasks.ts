@@ -31,6 +31,7 @@ import {
   countedRecords,
   implementationHead,
   judgedOwnTask,
+  recordedStamp,
   reviewFreshness,
   reviewSuperseded,
   reviewsOwnWork,
@@ -199,7 +200,7 @@ export function addHistory(
 ) {
   const entry: TaskHistoryEntry = {
     taskId: task.id,
-    at: iso(ctx),
+    at: recordedStamp(ctx, task.id),
     by,
     from,
     to,

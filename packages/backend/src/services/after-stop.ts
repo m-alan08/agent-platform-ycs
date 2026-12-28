@@ -27,23 +27,25 @@ function sinceStart(r: Run) {
 }
 
 interface Stop {
-  /** When it was first asked to stop. */
+  /** When it was asked to stop. */
   at: number;
   /** The server ended it because the task went elsewhere: nobody wanted the work to stop. */
   takenAway: boolean;
 }
 
 /**
- * Null: it was not stopped, or it had never begun, so nobody is at it. The server's own request leaves
- * no entry, and counts as made just now until the run has ended.
+ * Null: it was not stopped, or it had never begun, so nobody is at it. A request without an entry is one
+ * of the server from an earlier version, and counts as made just now until the run has ended.
  */
 export function stopOf(r: Run): Stop | null {
-  const asked = sinceStart(r)?.then.find(
-    (h) =>
-      h.to === 'cancelled' ||
-      // Those two notes are the server's; others can be the worker's or a person's.
-      ((h.to === 'running' || h.to === 'failed') && h.note?.startsWith(CANCEL_REQUESTED)),
-  );
+  const then = sinceStart(r)?.then ?? [];
+  // The notes of those two are the server's; others can be the worker's or a person's.
+  const requested = (h: Run['history'][number], to: Run['status']) =>
+    h.to === to && !!h.note?.startsWith(CANCEL_REQUESTED);
+  // The latest request, as a person can ask after the server did; else the end that shows one.
+  const asked =
+    then.findLast((h) => requested(h, 'running')) ??
+    then.find((h) => h.to === 'cancelled' || requested(h, 'failed'));
   if (asked)
     return {
       at: Date.parse(asked.at),

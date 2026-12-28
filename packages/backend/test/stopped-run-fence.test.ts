@@ -68,6 +68,10 @@ const hook = (taskId: string, data: object) =>
   });
 const hookCommit = (taskId: string, c: string) =>
   hook(taskId, { type: 'commit_created', sha: sha(c) });
+const signOfLife = (run: Run) =>
+  w.impl.call('POST', `/runs/${run.id}/heartbeat`, {
+    ...{ as: w.impl.ref, ...token(run), leaseSeconds: 60 },
+  });
 const giveBack = (taskId: string) =>
   w.alan.call('POST', `/tasks/${taskId}/assign`, { as: w.alan.ref, assignee: w.impl.ref });
 const facts = async (taskId: string) => {
@@ -158,6 +162,89 @@ describe('without its lease, an agent whose run was cancelled', () => {
       expect((await commit(run.taskId, 'b', how)).status).toBe(409);
     }
     expect((await facts(run.taskId)).latestCommit).toBeNull();
+  });
+
+  it.each(['was cancelled', 'ran out of time'])(
+    'goes on when it got the task back before its worker had stopped: the objective %s',
+    async (how) => {
+      w = await loopWorld();
+      const o = await w.objective();
+      const run = (await w.claim(w.impl))!;
+      await say(run.taskId, 'in_progress', token(run));
+      if (how === 'was cancelled')
+        await w.alan.call('POST', `/objectives/${o.id}/cancel`, { as: w.alan.ref });
+      else {
+        w.later(30 * 24 * 3_600_000);
+        expect((await signOfLife(run)).data).toMatchObject({ cancelRequested: true });
+      }
+      const asked = (await w.runs()).find((r) => r.id === run.id)!;
+      expect(asked).toMatchObject({ status: 'running', cancelRequested: true });
+      expect(asked.history.at(-1)).toMatchObject({ to: 'running', by: 'system:system' });
+      expect((await commit(run.taskId, 'b')).status).toBe(409);
+      expect((await giveBack(run.taskId)).status).toBe(200);
+      await w.complete(w.impl, run, {}, 'cancelled');
+      expect((await commit(run.taskId, 'b')).status).toBe(201);
+      expect((await commit(run.taskId, 'c', { via: 'worker' })).status).toBe(409);
+    },
+  );
+
+  it('keeps the request of a person on record that came after the one of the server', async () => {
+    w = await loopWorld();
+    const o = await w.objective();
+    const run = (await w.claim(w.impl))!;
+    await w.alan.call('POST', `/objectives/${o.id}/cancel`, { as: w.alan.ref });
+    const by = async () => (await w.runs()).find((r) => r.id === run.id)!.history.at(-1)!.by;
+    expect(await by()).toBe('system:system');
+    for (let i = 0; i < 2; i++) {
+      await stop(run);
+      expect(await by()).toBe(`human:${w.alan.ref.id}`);
+    }
+    const { history } = (await w.runs()).find((r) => r.id === run.id)!;
+    expect(history.filter((h) => h.note?.startsWith('cancel requested'))).toHaveLength(2);
+  });
+
+  it.each(['the server', 'a person'])(
+    'is held back again when a person stops it once more after giving the task back: %s had first',
+    async (who) => {
+      w = await loopWorld();
+      const o = await w.objective();
+      const run = (await w.claim(w.impl))!;
+      if (who === 'a person') await stop(run);
+      else await w.alan.call('POST', `/objectives/${o.id}/cancel`, { as: w.alan.ref });
+      expect((await giveBack(run.taskId)).status).toBe(200);
+      expect((await say(run.taskId, 'in_progress')).status).toBe(200);
+      await stop(run);
+      const refused = async () => {
+        expect((await say(run.taskId, 'completed')).status).toBe(409);
+        expect((await commit(run.taskId, 'b')).status).toBe(409);
+      };
+      await refused();
+      // Pressed again without a reason: no new entry.
+      const steps = async () => (await w.runs()).find((r) => r.id === run.id)!.history.length;
+      const before = await steps();
+      await stop(run);
+      expect(await steps()).toBe(before);
+      await w.complete(w.impl, run, {}, 'cancelled');
+      await refused();
+      expect((await giveBack(run.taskId)).status).toBe(200);
+      expect((await commit(run.taskId, 'b')).status).toBe(201);
+    },
+  );
+
+  it('is held back too when an earlier version had asked it to stop, which left no entry', async () => {
+    w = await loopWorld();
+    const o = await w.objective();
+    const run = (await w.claim(w.impl))!;
+    await say(run.taskId, 'in_progress', token(run));
+    await w.alan.call('POST', `/objectives/${o.id}/cancel`, { as: w.alan.ref });
+    w.db.run("UPDATE runs SET doc = json_remove(doc, '$.history[#-1]') WHERE id = ?", run.id);
+    expect((await commit(run.taskId, 'b')).status).toBe(409);
+    const end = await w.complete(w.impl, run, w.made('elsewhere/x.ts', sha('a'), run.id));
+    expect(end.data.status).toBe('failed');
+    expect(end.data.history.filter((h) => h.to === 'running')).toHaveLength(1);
+    expect((await commit(run.taskId, 'b')).status).toBe(409);
+    expect((await giveBack(run.taskId)).status).toBe(200);
+    expect((await commit(run.taskId, 'b')).status).toBe(201);
   });
 
   it('records nothing for a task that went to another agent, until it has it again', async () => {
@@ -342,6 +429,76 @@ describe('what the cancellation leaves alone', () => {
       expect(theirs.status).toBe(201);
     }
     expect((await say(taskId, 'cancelled')).status).toBe(200);
+  });
+});
+
+/**
+ * What came first is a matter of order, not of the clock (Codex's finding on 898394a): several requests
+ * can fall into one millisecond, and a clock can be set back.
+ */
+describe.each([
+  ['stands still', () => w.freeze()],
+  ['is set back meanwhile', () => w.later(-3_600_000)],
+])('when the clock %s', (_, clock) => {
+  it.each([
+    ['at once', false],
+    ['once its worker has ended', true],
+  ])('a person gives the task back %s, and the agent goes on', async (_when, ended) => {
+    w = await loopWorld();
+    const taskId = await newTask();
+    const run = await start(taskId);
+    clock();
+    await stop(run);
+    expect((await signOfLife(run)).status).toBe(200);
+    if (ended) await w.complete(w.impl, run, {}, 'cancelled');
+    expect((await say(taskId, 'in_progress')).status).toBe(409);
+    expect((await giveBack(taskId)).status).toBe(200);
+    if (!ended) await w.complete(w.impl, run, {}, 'cancelled');
+    expect((await say(taskId, 'in_progress')).status).toBe(200);
+    expect((await commit(taskId, 'b')).status).toBe(201);
+    expect((await say(taskId, 'completed')).status).toBe(200);
+    expect(await facts(taskId)).toMatchObject({ state: 'completed', latestCommit: sha('b') });
+  });
+
+  it('a new run that has ended lets it go on too', async () => {
+    w = await loopWorld();
+    const taskId = await newTask();
+    const run = await start(taskId);
+    clock();
+    await stop(run);
+    await w.complete(w.impl, run, {}, 'cancelled');
+    const next = await start(taskId);
+    await w.complete(w.impl, next, w.made('src/pay.ts', sha('b'), next.id));
+    expect((await commit(taskId, 'c')).status).toBe(201);
+  });
+
+  it('what a person had said before the stop does not lift it', async () => {
+    w = await loopWorld();
+    const taskId = await newTask();
+    const run = await start(taskId);
+    await w.alan.call('PATCH', `/tasks/${taskId}`, { as: w.alan.ref, state: 'in_progress' });
+    clock();
+    await stop(run);
+    const refused = async () => {
+      expect((await say(taskId, 'completed')).status).toBe(409);
+      expect((await commit(taskId, 'b')).status).toBe(409);
+      expect(await facts(taskId)).toMatchObject({ latestCommit: null, evidence: 0 });
+    };
+    await refused();
+    await w.complete(w.impl, run, {}, 'cancelled');
+    await refused();
+  });
+
+  it('what the agent said during the run ends with it', async () => {
+    w = await loopWorld();
+    const taskId = await newTask();
+    const run = await start(taskId);
+    clock();
+    await say(taskId, 'in_progress');
+    expect((await say(taskId, 'completed')).status).toBe(200);
+    await stop(run);
+    await w.complete(w.impl, run, {}, 'cancelled');
+    expect((await facts(taskId)).state).toBe('in_progress');
   });
 });
 

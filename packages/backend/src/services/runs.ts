@@ -60,7 +60,7 @@ import {
   getAutonomyPolicy,
   policyWorkspace,
 } from './autonomy';
-import { saidDuring } from './after-stop';
+import { heldBackBy, saidDuring } from './after-stop';
 import { activeClaimForTask, activeClaims } from './claims';
 import { recordedStamp } from './freshness';
 import {
@@ -280,9 +280,10 @@ export function reportLive(
 }
 
 /**
- * The time to record on a cancellation, or on the owner's decision to run: now, but always later
- * than anything in the history of the task's (or agent's) runs, because `cancelHold` compares them
- * and the wall clock can stand still or be set back. Call it inside the transaction that saves.
+ * The time to record on the owner's decision to run, when it makes a run or sets the policy: now, but
+ * always later than anything in the history of the task's (or agent's) runs, because `cancelHold`
+ * compares them and the wall clock can stand still or be set back. Call it inside the transaction that
+ * saves. Every later step of a run has `recordedStamp`.
  */
 function decisionStamp(ctx: Ctx, of: { taskId: string } | { agentId: string }): string {
   const [column, id] = 'taskId' in of ? ['task_id', of.taskId] : ['agent_id', of.agentId];
@@ -292,7 +293,8 @@ function decisionStamp(ctx: Ctx, of: { taskId: string } | { agentId: string }): 
   return new Date(Math.max(ctx.now().getTime(), last + 1)).toISOString();
 }
 
-function move(ctx: Ctx, r: Run, to: RunStatus, note?: string, by?: string, at = iso(ctx)): Run {
+function move(ctx: Ctx, r: Run, to: RunStatus, note?: string, by?: string): Run {
+  const at = recordedStamp(ctx, r.taskId);
   const next: Run = {
     ...r,
     status: to,
@@ -751,14 +753,7 @@ export function approveRun(ctx: Ctx, id: string, input: unknown): Run {
     if (!isOwner(r, req.as)) throw forbidden("only the managed agent's owner can approve its runs");
     if (r.status !== 'awaiting_approval') throw invalid(`run is ${r.status}`);
     const next = {
-      ...move(
-        ctx,
-        r,
-        'queued',
-        req.note ?? 'approved by the owner',
-        actorKey(req.as),
-        decisionStamp(ctx, r),
-      ),
+      ...move(ctx, r, 'queued', req.note ?? 'approved by the owner', actorKey(req.as)),
       approvedBy: req.as,
       runAt: iso(ctx),
     };
@@ -786,10 +781,12 @@ export function cancelRun(ctx: Ctx, id: string, input: unknown): Run {
     if (!allowed) throw forbidden('only the owner, the requester or the agent can cancel a run');
     if (TERMINAL.includes(r.status)) throw invalid(`run is already ${r.status}`);
     const live = leased(ctx, r);
-    // Who asked, and when, is recorded at once: the worker may still report something else.
-    const at = decisionStamp(ctx, r);
-    const again = r.history.some((h) => h.note?.startsWith(CANCEL_REQUESTED));
-    if (live && r.cancelRequested && again) return publicRun(r); // asked already
+    // Who asked, and when, is recorded at once: the worker may still report something else. Pressing it
+    // again is no new decision, unless the agent was given the task back in between.
+    const again =
+      r.history.some((h) => h.note?.startsWith(CANCEL_REQUESTED) && h.by !== 'system:system') &&
+      (r.mode === 'review' || !!heldBackBy(ctx, r.taskId, r.agent));
+    if (live && r.cancelRequested && again) return publicRun(r);
     const next: Run = live
       ? {
           ...move(
@@ -798,11 +795,10 @@ export function cancelRun(ctx: Ctx, id: string, input: unknown): Run {
             'running',
             `${CANCEL_REQUESTED}${req.note ? `: ${req.note}` : ''}`,
             actorKey(req.as),
-            at,
           ),
           cancelRequested: true,
         }
-      : move(ctx, r, 'cancelled', req.note ?? 'cancelled', actorKey(req.as), at);
+      : move(ctx, r, 'cancelled', req.note ?? 'cancelled', actorKey(req.as));
     if (!live) {
       delete next.lease;
       delete next.cancelRequested;
@@ -831,7 +827,6 @@ export function resumeRun(ctx: Ctx, id: string, input: unknown): Run {
       'queued',
       req.note ?? 'resumed',
       actorKey(req.as),
-      isOwner(r, req.as) ? decisionStamp(ctx, r) : iso(ctx),
     );
     delete next.pause;
     save(ctx, next);
@@ -1146,7 +1141,7 @@ export function heartbeatRun(ctx: Ctx, id: string, input: unknown) {
     // (1.9.0) Past its objective's deadline, or once that or its task ended, a running run is asked
     // to stop.
     const stopNow = !r.cancelRequested && !!runStopped(ctx, r.taskId);
-    save(ctx, stopNow ? { ...next, cancelRequested: true } : next);
+    save(ctx, stopNow ? askToStop(ctx, next, runStopped(ctx, r.taskId)!) : next);
     return {
       cancelRequested: !!r.cancelRequested || stopNow,
       ...(r.limitReached ? { limitReached: true } : {}),
@@ -1327,6 +1322,12 @@ export function saveBeforeHandover(
   return true;
 }
 
+/** The server asks a run to stop that is under way. When it did is on record, as for a person's request. */
+const askToStop = (ctx: Ctx, r: Run, why: string): Run => ({
+  ...move(ctx, r, 'running', `${CANCEL_REQUESTED}: ${why}`, 'system:system'),
+  cancelRequested: true,
+});
+
 /**
  * (1.9.0) Stop every open run of these tasks: queued, paused or awaiting runs are cancelled now,
  * running ones are asked to stop at their next heartbeat. Used when an objective ends.
@@ -1342,8 +1343,9 @@ export function stopRunsForTasks(ctx: Ctx, taskIds: readonly string[], note: str
       ),
     );
     for (const r of open) {
-      if (leased(ctx, r)) save(ctx, { ...r, cancelRequested: true, updatedAt: iso(ctx) });
-      else {
+      if (leased(ctx, r)) {
+        if (!r.cancelRequested) save(ctx, askToStop(ctx, r, note));
+      } else {
         const next = move(ctx, r, 'cancelled', note, 'system:system');
         delete next.lease;
         delete next.cancelRequested;

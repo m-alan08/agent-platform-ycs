@@ -11,15 +11,33 @@
 ## What to test
 
 The branch `fix/no-go-on-main`: the candidate `fix/no-go-findings` at `fc532ab`, joined with `main` at `677debc`
-in `44ccfac`, and the commit after that, which answers your verdict on `44ccfac`.
+in `44ccfac`, then `898394a`, which answers your verdict on `44ccfac`, and the commit after that, which answers your
+finding on `898394a`.
+
+**Your finding on `898394a`, as the founder passed it on:** `givenAgain()` wants an assignment later than the stop, the
+stop can be a millisecond ahead of the clock, and assignments go by the clock. So a task that is given back at once
+leaves the agent held back, and the same can happen to a quick new run. You read the code and the tests and ran
+none, and gave no verdict on A to F. What the author found about it:
+
+- It is so, and it also went the other way: after the clock was set back, an assignment from **before** the stop
+  counted as later and lifted it. The agent could then complete the task and record a commit without a lease.
+- It had one more hole: a person who cancelled a run, gave the task back, and cancelled the same run again while its
+  worker was still stopping was told that it is asked already, and the agent went on. That now counts as a new stop.
+- Now one function, `recordedStamp()`, gives the time of each step in the history of a task and of each later step of
+  its runs, always later than everything recorded for that task before. A stop by the server, when an objective or a
+  task ends, is in the run's history as well; before, it had a time only once the worker had ended.
+- `git diff 898394a fix/no-go-on-main` is all that is new. Of the 42 tests in `stopped-run-fence.test.ts`, 14 fail on
+  `898394a`, one of them only because that version left no entry of the server's stop. Ten let the clock stand still
+  or set it back; eight of those fail there.
+- With a clock that stands still in all tests that use `loopWorld`, 10 failed on `898394a`. Two still do; see point 20.
 
 **Your verdict on `44ccfac` was NO-GO,** as the founder passed it on: C still open, because a worker that leaves
 `leaseToken` out completes the task and records a current commit after its run was cancelled; A and F subject to
 the same write; point 12 compounds it. That verdict stands until you give another. Since then:
 
-- `git diff 44ccfac fix/no-go-on-main` is all that is new. The rule is in `packages/backend/src/services/after-stop.ts`.
+- `git diff 44ccfac fix/no-go-on-main` is all that came since. The rule is in `packages/backend/src/services/after-stop.ts`.
 - Your reproduction is the first case of `packages/backend/test/stopped-run-fence.test.ts`. On `44ccfac` it fails,
-  and so do 20 of the 25 beside it, for what the author found while closing it. On `main` it is the same. The
+  and so did 20 of the 25 beside it in `898394a`, for what the author found while closing it. On `main` it is the same. The
   other five are about what must stay as it was:
 
 | Gap on `44ccfac`, also open on `main`                                                               | Finding |
@@ -211,21 +229,27 @@ New since `44ccfac`:
 18. **The person's other AIs** are not held back by the stop of one: they have the authority of point 2.
 19. **Workers of an earlier version** fail their next run of a task once one was stopped there, a chat included, until
     they are restarted. Each try can cost a start of the provider, up to `maxAttempts`.
+20. **The order holds within a task.** Who recorded a commit first in the project (finding B) still goes by the
+    server's clock across tasks. Within one millisecond the reviewer is refused, which is the safe side. If the
+    clock was set back between the two records, a reviewer who had recorded the commit earlier for something else
+    could count as independent of it. Nobody but whoever runs the server can set its clock.
 
-**What the author ran on this version** (a Mac, 2026-12-27; it replaces nothing of yours):
+**What the author ran on this version** (a Mac, 2026-12-28; it replaces nothing of yours):
 
-- Format, lint and types pass. `pnpm test`, while other programs kept the Mac busy: 1,951 passed, 40 skipped,
-  **18 failed**, in `computers`, `follow`, `mirror`, `shown`, `speed-far` and `work`. The new and changed tests pass.
-- Those six files alone, here and on `main` at `677debc`, in turn: 15 of the 18 fail on `main` too, some
-  of them only when it is busy. The other three passed here when repeated: two of `mirror` once, "one deletes what the
-  other changes" (`work`) six times out of six. No failure was seen that points to this change. A quiet computer has
-  not run all of it.
-- Each part of the fix taken away, 22 in all: a test fails every time.
+- Format, lint and types pass.
+- `pnpm test`, on this version with `039468f` (pull request 61) on top, which keeps tests that time out away from
+  the real settings and changes nothing else: 1,978 passed, 1 expected fail, 40 skipped, **9 failed**. Three in `follow`,
+  three in `work`, one each in `mirror`, `shown` and `speed-far`. Eight of them failed on `main` at `677debc` too, some
+  only when the Mac is busy. The ninth, "one deletes what the other changes" (`work`), comes after a test there that
+  reaches its time limit, and passed three times out of three alone. No failure was seen that points to this change.
+- An earlier full run is not counted: it ran inside a sandbox, in which tests that need one of their own cannot start.
+- Each part of the change since `898394a` taken away, 12 in all: a test fails every time.
 - `pnpm acceptance:rehearse`: all six scenarios pass. With `--defect`, `programs` fails as it must.
 - CI has not run on it: the branch is not pushed.
+- `main` has moved on to `c0c8ed0` since. Joining it conflicts in `docs/protocol.md` only, and is not done here.
 - **Before you run all tests on a busy computer:** one that reaches its time limit can write to your own
-  `~/.config/ycs/repositories.json` (`mirror.test.ts` did). That is so on `main` too. A fix waits
-  on a branch of its own and is not in this one.
+  `~/.config/ycs/repositories.json` (`mirror.test.ts` did). Take `039468f` along in your worktree. Do not run them
+  inside `sandbox-exec`.
 
 ## Evidence required
 

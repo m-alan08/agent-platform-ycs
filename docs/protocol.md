@@ -172,6 +172,11 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
     `POST /tasks/:id/assign`, also to the same agent, or with a state), or once a later run of the agent has ended.
     While that run goes on, only its lease counts: nothing else tells it from the stopped one. An agent whose run
     ended only because the task went elsewhere may also get it back from whoever has it.
+  - What came first is a matter of order, not of the clock: each step in the history of a task, and each of its runs
+    after they were asked for, has a later `at` than everything recorded for that task before, also within one
+    millisecond or after the clock was set back. A stop by the server is in the run's history too by
+    `system:system`. Cancelling a run again that is still stopping is a new stop when the agent got the task back
+    in between.
   - `via: "worker"` always needs a lease after a stop (`lease_lost`), and a run that is under way.
   - A review of which a run was cancelled takes no verdict without the lease of another run. Ask for it again.
   - Notes, giving the task up and `blocked` stay open to the agent, and so does everything to its person and
