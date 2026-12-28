@@ -542,7 +542,10 @@ export const EvidenceRef = z.object({
     .string()
     .regex(/^run_[0-9A-HJKMNP-TV-Z]{26}$/)
     .optional(),
-  /** Who had recorded this commit before, and when, for whatever in the project: somebody else. */
+  /**
+   * Who had recorded this commit before, and when, for whatever in the project: somebody else. Or who may
+   * have, where the records of an earlier version leave it open.
+   */
   firstRecorded: FirstRecorded.optional(),
   recordedAt: Timestamp,
 });

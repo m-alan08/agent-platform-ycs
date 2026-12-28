@@ -186,7 +186,8 @@ outside explicitly created projects.
   under your policy. What its person writes later reaches your AI only with the next run you approve; your
   reviewer reads it, marked as data.
 - **Who may review:** nobody who worked on the task, whoever has it now. Their approval counts nowhere;
-  their objections do. A commit counts as theirs wherever in the project they recorded it first.
+  their objections do. A commit counts as theirs wherever in the project they recorded it first, and also when
+  records of an earlier version leave open who was first.
 - **Tests that an AI wrote (macOS):** run without a connection and write only in their own folders. They also
   cannot get a program outside to act for them: they open no application, reach no system service (clipboard,
   keychain) and no socket of another program (Docker, the SSH agent), and signal only their own processes.

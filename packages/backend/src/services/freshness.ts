@@ -43,10 +43,10 @@ export interface Change {
   by?: ActorRef;
   /** A managed implement run made this commit, so `by` is its author. */
   byRun?: true;
-  /** When that run was started. */
+  /** When that run was started. Not there when an earlier version started it, by the wall clock. */
   began?: string;
   /** Who had recorded this commit before `by` did, outside this task too. */
-  first?: FirstRecord;
+  first?: FirstRecord[];
   /** `by` handed this task over, or received it that way: they are one of its implementers. */
   byImplementer?: true;
   source: string;
@@ -61,31 +61,105 @@ export const sameSha = (a: string, b: string) => {
 };
 
 /**
- * Who recorded this commit first in the project, whatever for: as far as the records tell, its maker.
- * Asked when it is recorded again. A short sha elsewhere can mean another commit, so it does not count.
+ * What came first among the commits of a project and the runs that make them, across its tasks. `last` is
+ * the latest time given to one of them. What earlier versions recorded is not later than `since`: they
+ * went by the wall clock, which can have been set back, so these times alone tell no order.
  */
-export function firstRecord(ctx: Ctx, projectId: string, sha: string): FirstRecord | null {
-  if (!SHA.test(sha.toLowerCase())) return null;
-  const row = ctx.db.get<{ who: string; at: string }>(
-    `SELECT who, at FROM (
-       SELECT json_extract(doc, '$.receivedAt') AS at,
+interface CommitOrder {
+  since: string;
+  last: string;
+}
+const orderKey = (projectId: string) => `commit_order:${projectId}`;
+
+function commitOrder(ctx: Ctx, projectId: string): CommitOrder | null {
+  const row = ctx.db.get<{ value: string }>(
+    'SELECT value FROM server_settings WHERE key = ?',
+    orderKey(projectId),
+  );
+  return row ? (JSON.parse(row.value) as CommitOrder) : null;
+}
+
+/**
+ * The time to record on a commit, and on each step of a run that makes some: as `recordedStamp`, and
+ * later than every such time in the project before. Call it inside the transaction that saves.
+ */
+export function commitStamp(ctx: Ctx, projectId: string, taskId?: string): string {
+  const own = taskId ? recordedStamp(ctx, taskId) : ctx.now().toISOString();
+  const known = commitOrder(ctx, projectId);
+  const since =
+    known?.since ??
+    ctx.db.get<{ at: string | null }>(
+      `SELECT max(at) AS at FROM (
+         SELECT max(json_extract(doc, '$.receivedAt')) AS at
+           FROM events WHERE project_id = ?1 AND type = 'commit_created'
+         UNION ALL SELECT max(recorded_at) FROM evidence WHERE project_id = ?1 AND kind = 'commit'
+         UNION ALL SELECT max(json_extract(doc, '$.updatedAt')) FROM runs WHERE project_id = ?1
+         UNION ALL SELECT max(json_extract(h.value, '$.at'))
+           FROM runs r, json_each(r.doc, '$.history') h WHERE r.project_id = ?1)`,
+      projectId,
+    )?.at ??
+    new Date(0).toISOString();
+  const after = Date.parse(known?.last ?? since) + 1;
+  const last = new Date(Math.max(Date.parse(own), after)).toISOString();
+  ctx.db.run(
+    `INSERT INTO server_settings (key, value) VALUES (?, ?)
+     ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+    orderKey(projectId),
+    JSON.stringify({ since, last } satisfies CommitOrder),
+  );
+  return last;
+}
+
+/**
+ * Who recorded this commit first in the project, whatever for: as far as the records tell, its maker.
+ * More than one when earlier versions recorded it for several and nothing tells who was first: in one
+ * table that is the row that was added first, between two of them it stays open. A short sha elsewhere
+ * can mean another commit, so it does not count.
+ */
+export function firstRecords(ctx: Ctx, projectId: string, sha: string): FirstRecord[] {
+  if (!SHA.test(sha.toLowerCase())) return [];
+  const rows = ctx.db.all<{ source: string; who: string; at: string }>(
+    `SELECT source, who, at FROM (
+       SELECT 'event' AS source, rowid AS n, json_extract(doc, '$.receivedAt') AS at,
               json_extract(doc, '$.provenance.reportedBy') AS who,
               json_extract(doc, '$.data.sha') AS sha
          FROM events WHERE project_id = ?1 AND type = 'commit_created'
-       UNION ALL SELECT recorded_at, json_extract(doc, '$.provenance.reportedBy'),
+       UNION ALL SELECT 'evidence', rowid, recorded_at, json_extract(doc, '$.provenance.reportedBy'),
               lower(json_extract(doc, '$.ref'))
          FROM evidence WHERE project_id = ?1 AND kind = 'commit'
-       UNION ALL SELECT json_extract(doc, '$.updatedAt'), json_extract(doc, '$.agent'),
-              json_extract(doc, '$.result.workspace.commit')
+       UNION ALL SELECT id, 0, coalesce(
+                (SELECT max(json_extract(h.value, '$.at')) FROM json_each(runs.doc, '$.history') h
+                  WHERE json_extract(h.value, '$.to') IN ('succeeded', 'failed', 'cancelled')),
+                json_extract(doc, '$.updatedAt')),
+              json_extract(doc, '$.agent'), json_extract(doc, '$.result.workspace.commit')
          FROM runs WHERE project_id = ?1 AND json_extract(doc, '$.mode') = 'implement'
           AND json_extract(doc, '$.result.workspace.commit')
               IS NOT json_extract(doc, '$.result.workspace.baseCommit'))
-      WHERE length(sha) = 40 AND substr(sha, 1, length(?2)) = ?2 ORDER BY at LIMIT 1`,
+      WHERE length(sha) = 40 AND substr(sha, 1, length(?2)) = ?2 ORDER BY source, n`,
     projectId,
     sha.toLowerCase(),
   );
-  return row ? { by: JSON.parse(row.who) as ActorRef, at: row.at } : null;
+  const since = commitOrder(ctx, projectId)?.since;
+  const unordered = rows.filter((r) => !since || r.at <= since);
+  const first = unordered.length
+    ? unordered.filter((r, i) => r.source !== unordered[i - 1]?.source)
+    : rows;
+  const byTime = first
+    .map((r) => ({ by: JSON.parse(r.who) as ActorRef, at: r.at }))
+    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  return unordered.length
+    ? byTime.filter((r, i) => byTime.findIndex((x) => sameActor(x.by, r.by)) === i)
+    : byTime.slice(0, 1);
 }
+
+/** Who had recorded this commit before `by` does so now. Null: nobody, or they were first themself. */
+export const recordedBefore = (
+  ctx: Ctx,
+  projectId: string,
+  sha: string,
+  by: ActorRef,
+): FirstRecord | null =>
+  firstRecords(ctx, projectId, sha).find((f) => !sameActor(f.by, by)) ?? null;
 
 /**
  * The task's evidence and events that speak for its work. A worker records its commit and its tests
@@ -189,10 +263,11 @@ export function taskChanges(ctx: Ctx, taskId: string): Change[] {
       ),
     );
     const began = r.history.find((h) => h.to === 'running')?.at;
+    const ordered = commitOrder(ctx, r.projectId);
     out.push({
       at: r.updatedAt,
       sha: ws.commit,
-      ...(began ? { began } : {}),
+      ...(began && ordered && began > ordered.since ? { began } : {}),
       ...(repo ? { repositoryId: repo.id } : {}),
       by: { kind: 'agent', id: r.agent.id },
       byRun: true,
@@ -204,7 +279,7 @@ export function taskChanges(ctx: Ctx, taskId: string): Change[] {
     if (e.kind === 'commit' && SHA.test(e.ref))
       out.push({
         ...{ at: e.recordedAt, sha: e.ref, by: e.provenance.reportedBy, source: 'evidence' },
-        ...(e.firstRecorded ? { first: e.firstRecorded } : {}),
+        ...(e.firstRecorded ? { first: [e.firstRecorded] } : {}),
       });
   for (const { seq, event: e } of events) {
     const by: ActorRef = { kind: 'agent', id: e.agentId };
@@ -212,7 +287,7 @@ export function taskChanges(ctx: Ctx, taskId: string): Change[] {
     if (e.data.type === 'commit_created')
       out.push({
         ...{ ...recorded, sha: e.data.sha, source: 'commit event' },
-        ...(e.firstRecorded ? { first: e.firstRecorded } : {}),
+        ...(e.firstRecorded ? { first: [e.firstRecorded] } : {}),
       });
     else if (e.data.type === 'files_changed' && e.provenance.source === 'observed')
       out.push({ ...recorded, source: 'observed file edit' });
@@ -223,6 +298,20 @@ export function taskChanges(ctx: Ctx, taskId: string): Change[] {
   for (const c of out)
     if (c.by && implementers.some((a) => sameActor(a, c.by!))) c.byImplementer = true;
   return out.sort(compareChanges);
+}
+
+/**
+ * The same with what the whole project tells about each commit, for what earlier versions recorded
+ * without `firstRecorded`. It reads every record of a commit, so it is for a decision, not for a list.
+ */
+export function withFirstRecords(ctx: Ctx, projectId: string, changes: Change[]): Change[] {
+  const known = new Map<string, FirstRecord[]>();
+  return changes.map((c) => {
+    if (!c.sha) return c;
+    const found = known.get(c.sha) ?? firstRecords(ctx, projectId, c.sha);
+    known.set(c.sha, found);
+    return { ...c, first: [...(c.first ?? []), ...found] };
+  });
 }
 
 /**
@@ -331,8 +420,8 @@ export function reviewFreshness(r: ReviewRequest, changes: Change[]): Freshness 
 export function reviewsOwnWork(
   r: { commit?: string | undefined; reviewer: ActorRef },
   changes: Change[],
-  /** Of `r.commit`, looked up now: for one that nobody has recorded here, or not with its first record. */
-  elsewhere?: FirstRecord | null,
+  /** Of `r.commit`, looked up now: nobody may have recorded it here. */
+  elsewhere: FirstRecord[] = [],
 ): boolean {
   const commits = changes.filter((c) => c.sha);
   const own = (sha: string) => makersOf(commits, sha).some((by) => sameActor(by, r.reviewer));
@@ -345,17 +434,19 @@ export function reviewsOwnWork(
     : commits.some((c) => own(c.sha!));
 }
 
-function makersOf(commits: Change[], sha: string, elsewhere?: FirstRecord | null): ActorRef[] {
+function makersOf(commits: Change[], sha: string, elsewhere: FirstRecord[] = []): ActorRef[] {
   const same = commits.filter((c) => sameSha(c.sha!, sha));
   const full = same.filter((c) => FULL_SHA.test(c.sha!.toLowerCase()));
+  const known = full.length ? full : same;
   const runs = full.filter((c) => c.byRun);
   // A run cannot have made what was on record before it began: its agent went over to that commit.
   // What somebody records while it works is the run's own, or they could take it away from its maker.
+  // Where the order is unknown it counts as before: somebody else can review it, its maker cannot.
   const before = (f: FirstRecord) =>
-    runs.every((r) => !!r.began && Date.parse(f.at) <= Date.parse(r.began));
+    runs.every((r) => !r.began || Date.parse(f.at) <= Date.parse(r.began));
   return [
-    ...(runs.length ? runs : (full.length ? full : same).slice(0, 1)).map((c) => c.by),
-    ...[elsewhere, ...full.map((c) => c.first)].map((f) => (f && before(f) ? f.by : undefined)),
+    ...(runs.length ? runs : known.slice(0, 1)).map((c) => c.by),
+    ...[...elsewhere, ...known.flatMap((c) => c.first ?? [])].filter(before).map((f) => f.by),
   ].filter((by) => !!by);
 }
 

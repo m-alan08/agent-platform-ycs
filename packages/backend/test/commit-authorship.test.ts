@@ -3,7 +3,7 @@
  * without a task, or by a run elsewhere. The task that is reviewed need not know about it.
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import type { ReviewRequest } from '@ycs/protocol';
+import type { EvidenceRef, ReviewRequest } from '@ycs/protocol';
 import { type LoopWorld, REPO, loopWorld, sha } from './loop-world';
 
 let w: LoopWorld;
@@ -133,6 +133,148 @@ describe('a commit that the reviewer made elsewhere', () => {
   );
 });
 
+const HOUR = 3_600_000;
+/**
+ * Everything so far as earlier versions left it: they named nobody as the first and kept no order, and
+ * what was recorded for this task has the time of a clock that had been set back by an hour.
+ */
+const asBefore = (taskId: string, by = HOUR) => {
+  const back = (at: string) => new Date(Date.parse(at) - by).toISOString();
+  for (const table of ['evidence', 'events', 'runs'])
+    for (const { id, doc } of w.db.all<{ id: string; doc: string }>(
+      `SELECT id, doc FROM ${table} WHERE task_id = ?`,
+      taskId,
+    )) {
+      const d = JSON.parse(doc) as Record<string, unknown> & { history?: Array<{ at: string }> };
+      for (const k of ['recordedAt', 'receivedAt', 'updatedAt'])
+        if (typeof d[k] === 'string') d[k] = back(d[k]);
+      for (const h of d.history ?? []) h.at = back(h.at);
+      w.db.run(`UPDATE ${table} SET doc = ? WHERE id = ?`, JSON.stringify(d), id);
+      if (table === 'evidence')
+        w.db.run('UPDATE evidence SET recorded_at = ? WHERE id = ?', d.recordedAt as string, id);
+    }
+  for (const table of ['evidence', 'events'])
+    w.db.run(`UPDATE ${table} SET doc = json_remove(doc, '$.firstRecorded')`);
+  w.db.run("DELETE FROM server_settings WHERE key LIKE 'commit_order:%'");
+};
+
+describe('a commit that the reviewer made before the clock was set back', () => {
+  it.each(MADE)('is not reviewed by them: recorded %s', async (_, made) => {
+    w = await loopWorld();
+    const taskId = await taskOf(w.impl, 'Pay page');
+    await made(sha('c'));
+    w.later(-HOUR);
+    await commits(w.impl, taskId, sha('c'));
+    expect((await ask(taskId, sha('c'))).status).toBe(400);
+  });
+
+  it('nor when a run of the implementer went over to it', async () => {
+    w = await loopWorld();
+    const taskId = await taskOf(w.impl, 'Pay page');
+    await commits(w.rev, null, sha('c'));
+    w.later(-HOUR);
+    const run = await implementing(taskId);
+    await w.complete(w.impl, run, w.made('src/x.ts', sha('c'), run.id));
+    expect(await w.claim(w.rev)).toBeNull();
+    expect((await w.task(taskId)).reviews).toEqual([]);
+    expect((await w.told()).map((m) => m.body).join('\n')).toContain('independent');
+  });
+
+  it.each(MADE)('nor when a third agent recorded it in between: %s', async (_, made) => {
+    w = await loopWorld();
+    const taskId = await taskOf(w.impl, 'Pay page');
+    await made(sha('c'));
+    w.later(-HOUR);
+    await commits(w.mimpl, null, sha('c'));
+    w.later(-HOUR);
+    await commits(w.impl, taskId, sha('c'));
+    expect((await ask(taskId, sha('c'))).status).toBe(400);
+  });
+});
+
+describe('a commit that the reviewer made and the implementer recorded in short', () => {
+  it.each(['before the verdict', 'after it'])('is not approved by them: %s', async (when) => {
+    w = await loopWorld();
+    const taskId = await taskOf(w.impl, 'Pay page');
+    const review = await ask(taskId, sha('c'));
+    expect(review.status).toBe(201);
+    if (when === 'after it') expect((await approve(review.data.id)).status).toBe(201);
+    await commits(w.rev, null, sha('c'));
+    await commits(w.impl, taskId, 'c'.repeat(8));
+    if (when !== 'after it') expect((await approve(review.data.id)).status).toBe(201);
+    expect(await verdictOn(taskId)).toBeNull();
+  });
+});
+
+describe('a commit that the reviewer made, in the records of an earlier version', () => {
+  it.each(MADE)('is not reviewed by them: recorded %s', async (_, made) => {
+    w = await loopWorld();
+    const taskId = await taskOf(w.impl, 'Pay page');
+    await made(sha('c'));
+    await commits(w.impl, taskId, sha('c'));
+    asBefore(taskId);
+    expect((await ask(taskId, sha('c'))).status).toBe(400);
+    // Nor once somebody records it again with this version, and that names them.
+    await commits(w.impl, taskId, sha('c'));
+    expect((await ask(taskId, sha('c'))).status).toBe(400);
+    const last = w.db.get<{ doc: string }>('SELECT doc FROM evidence ORDER BY rowid DESC LIMIT 1')!;
+    expect((JSON.parse(last.doc) as EvidenceRef).firstRecorded?.by).toEqual(w.rev.ref);
+  });
+
+  it.each(['before that', 'since'])(
+    'nor when a run of the implementer, which began %s, went over to it',
+    async (began) => {
+      w = await loopWorld();
+      const taskId = await taskOf(w.impl, 'Pay page');
+      await commits(w.rev, null, sha('c'));
+      if (began === 'since') {
+        asBefore(taskId);
+        w.later(-HOUR);
+      }
+      const run = await implementing(taskId);
+      if (began === 'before that') asBefore(taskId);
+      await w.complete(w.impl, run, w.made('src/x.ts', sha('c'), run.id));
+      expect(await w.claim(w.rev)).toBeNull();
+      expect((await w.task(taskId)).reviews).toEqual([]);
+    },
+  );
+
+  it.each(['c', 'd'])(
+    'nor is their approval of %s taken, asked for in that version',
+    async (on) => {
+      w = await loopWorld();
+      const taskId = await taskOf(w.impl, 'Pay page');
+      const review = await ask(taskId, sha(on));
+      expect(review.status).toBe(201);
+      await commits(w.rev, null, sha('c'));
+      await commits(w.impl, taskId, sha('c'));
+      // What the implementer has built on it.
+      if (on === 'd') await commits(w.impl, taskId, sha('d'));
+      asBefore(taskId);
+      const res = await approve(review.data.id);
+      expect(res.status).toBe(400);
+      expect(res.error!.message).toContain('independent');
+      expect(await verdictOn(taskId)).toBeNull();
+      // They may still say what is wrong with it.
+      const objects = await w.rev.call('POST', `/reviews/${review.data.id}/results`, {
+        ...{ as: w.rev.ref, verdict: 'request_changes', summary: 'no' },
+        findings: [{ severity: 'major', summary: 'Wrong.' }],
+      });
+      expect(objects.status).toBe(201);
+    },
+  );
+
+  it('nor is what the implementer has built on it in the same task', async () => {
+    w = await loopWorld();
+    const taskId = await taskOf(w.impl, 'Pay page');
+    await commits(w.rev, null, sha('c'));
+    await commits(w.impl, taskId, sha('c'));
+    asBefore(taskId);
+    await commits(w.impl, taskId, sha('d'));
+    expect((await ask(taskId, sha('d'))).status).toBe(400);
+  });
+});
+
 describe('a commit that somebody else made', () => {
   it('stays theirs when the reviewer records it later, for whatever', async () => {
     w = await loopWorld();
@@ -154,6 +296,43 @@ describe('a commit that somebody else made', () => {
     await commits(w.impl, taskId, sha('c'));
     await w.complete(w.impl, run, w.made('src/x.ts', sha('c'), run.id));
     await w.verdict('approve');
+    expect(await verdictOn(taskId)).toBe('approve');
+  });
+
+  it('stays theirs when the clock was set back before the reviewer recorded it', async () => {
+    w = await loopWorld();
+    const taskId = await taskOf(w.impl, 'Pay page');
+    await commits(w.impl, taskId, sha('c'));
+    w.later(-HOUR);
+    await commits(w.rev, null, sha('c'));
+    await reports(w.rev, sha('c'));
+    const review = await ask(taskId, sha('c'));
+    expect(review.status).toBe(201);
+    expect((await approve(review.data.id)).status).toBe(201);
+    expect(await verdictOn(taskId)).toBe('approve');
+  });
+
+  it('nor does the clock take it from the run that made it', async () => {
+    w = await loopWorld();
+    const taskId = await taskOf(w.impl, 'Pay page');
+    const run = await implementing(taskId);
+    w.later(-HOUR);
+    await commits(w.rev, null, sha('c'));
+    await w.complete(w.impl, run, w.made('src/x.ts', sha('c'), run.id));
+    await w.verdict('approve');
+    expect(await verdictOn(taskId)).toBe('approve');
+  });
+
+  it('is theirs in the records of an earlier version as well when they were added first', async () => {
+    w = await loopWorld();
+    const taskId = await taskOf(w.impl, 'Pay page');
+    await commits(w.impl, taskId, sha('c'));
+    await commits(w.rev, null, sha('c'));
+    // The implementer's has the later time.
+    asBefore(taskId, -HOUR);
+    const review = await ask(taskId, sha('c'));
+    expect(review.status).toBe(201);
+    expect((await approve(review.data.id)).status).toBe(201);
     expect(await verdictOn(taskId)).toBe('approve');
   });
 

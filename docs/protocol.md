@@ -154,6 +154,11 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   `firstRecorded` (set by the server: who and when) when somebody else had recorded the commit before, whatever
   for, and that person or agent does not review it. A commit that a managed run made stays that run's when it
   was first recorded after the run had begun. What was recorded before this version has no such mark.
+  - Who was first is a matter of order here too: a commit, and each step of a run that makes some, has a later
+    time than all of those in the project before, also after the clock was set back.
+  - Earlier versions went by the clock. Of what they recorded, only the order within the evidence and within the
+    events is relied on. Where that does not tell who was first, nobody who may have been reviews the commit: asking
+    them answers 400, and so does their approval of a review that was asked for before.
 - **Nothing is built on what a stopped run left.** A worker records its commit and its tests before it reports
   the run, so the commit of a cancelled run became the task's `latestCommit`, and its test the latest one. Such
   evidence stays readable, now with the run it came from (`EvidenceRef.workerRunId`, set by the server), and

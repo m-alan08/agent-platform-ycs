@@ -6,12 +6,11 @@ import {
   IngestEventsRequest,
   newId,
   redactSecrets,
-  sameActor,
 } from '@ycs/protocol';
 import { type Ctx, docs, iso, projectScope } from '@ycs/storage';
 import { duringRun } from './after-stop';
 import { getSession } from './agents';
-import { firstRecord, recordedStamp } from './freshness';
+import { commitStamp, recordedBefore, recordedStamp } from './freshness';
 import { assertMayTest, assertWorksOn } from './ownership';
 
 function redact(data: ActivityData): { data: ActivityData; redacted: boolean } {
@@ -72,7 +71,9 @@ export function ingestEvents(ctx: Ctx, input: unknown): IngestEventsResponse {
         if (e.taskId && e.data.type === 'test_run') assertMayTest(ctx, e.taskId, by);
         const { data, redacted } = redact(e.data);
         const first =
-          data.type === 'commit_created' ? firstRecord(ctx, session.projectId, data.sha) : null;
+          data.type === 'commit_created'
+            ? recordedBefore(ctx, session.projectId, data.sha, by)
+            : null;
         const during = e.taskId ? duringRun(ctx, e.taskId, by) : null;
         const source = data.type === 'note' ? 'agent_reported' : (e.source ?? 'agent_reported');
         const ev: ActivityEvent = {
@@ -84,12 +85,17 @@ export function ingestEvents(ctx: Ctx, input: unknown): IngestEventsResponse {
           agentId: session.agentId,
           // Stored in UTC: timelines sort this column as text, and clients may use any offset.
           occurredAt: new Date(e.occurredAt).toISOString(),
-          receivedAt: e.taskId ? recordedStamp(ctx, e.taskId) : iso(ctx),
+          receivedAt:
+            data.type === 'commit_created'
+              ? commitStamp(ctx, session.projectId, e.taskId)
+              : e.taskId
+                ? recordedStamp(ctx, e.taskId)
+                : iso(ctx),
           data,
           provenance: { source, reportedBy: by, via: req.via },
           redacted,
           ...(e.correlationId ? { correlationId: e.correlationId } : {}),
-          ...(first && !sameActor(first.by, by) ? { firstRecorded: first } : {}),
+          ...(first ? { firstRecorded: first } : {}),
           ...(during ? { duringRunId: during } : {}),
         };
         ctx.db.run(

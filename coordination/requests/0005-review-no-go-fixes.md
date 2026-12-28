@@ -11,8 +11,31 @@
 ## What to test
 
 The branch `fix/no-go-on-main`: the candidate `fix/no-go-findings` at `fc532ab`, joined with `main` at `677debc`
-in `44ccfac`, then `898394a`, which answers your verdict on `44ccfac`, and the commit after that, which answers your
-finding on `898394a`.
+in `44ccfac`, then `898394a`, which answers your verdict on `44ccfac`, `8ecfdba`, which answers your finding on
+`898394a`, and the commit after that, which answers your verdict on `8ecfdba`.
+
+**Your verdict on `8ecfdba` was NO-GO,** as the founder passed it on: B open, because after the clock was set back a
+commit's maker can be accepted as its independent reviewer when an earlier version had recorded it (point 20); A, C
+and F fixed for what you looked at; D and E passed the simulated rehearsal. That verdict stands until you give
+another. What the author found about it:
+
+- It is so, and your test passes now. The author had listed it as a limit of old records with a clock that was set back.
+  It was more than that. **With new records too,** a reviewer was accepted after the clock was set back when a run of
+  the implementer went over to their commit, or when a third agent had recorded it in between.
+- **Without any change of the clock:** a reviewer who was asked in time could approve their own commit when an earlier
+  version had recorded it before they answered, or when the implementer recorded it with a short sha.
+- The other way round, whoever had really recorded it later was refused after the clock was set back.
+- Now `commitStamp()` gives every commit, and every step of a run that makes some, a later time than all of those in the
+  project before. It keeps the last one in `server_settings`, with the time up to which an earlier version recorded.
+- `firstRecords()` does not trust times up to then. Within the evidence and within the events the row that was added
+  first counts. Between those two, or with a run, the order stays unknown, and everybody who may have been first is
+  refused as the reviewer. Also the start of a run in an earlier version counts as unknown.
+- Asking for a review and taking an approval both look the commits of the task up in the whole project.
+- `git diff 8ecfdba fix/no-go-on-main` is all that is new. Of the 38 tests in `commit-authorship.test.ts`, 21 fail on
+  `8ecfdba`. With a clock that stands still, all tests that use `loopWorld` pass; two failed on `8ecfdba`.
+- With a clock that goes back an hour at some moment (ten moments tried), tests of `loopWorld` fail because work waits: a
+  queued run is not due and a lease has not lapsed until the clock has caught up. In one of them the stopped worker
+  was still heard under its own lease; its run ended as cancelled, and nothing it said counted.
 
 **Your finding on `898394a`, as the founder passed it on:** `givenAgain()` wants an assignment later than the stop, the
 stop can be a millisecond ahead of the clock, and assignments go by the clock. So a task that is given back at once
@@ -26,10 +49,10 @@ none, and gave no verdict on A to F. What the author found about it:
 - Now one function, `recordedStamp()`, gives the time of each step in the history of a task and of each later step of
   its runs, always later than everything recorded for that task before. A stop by the server, when an objective or a
   task ends, is in the run's history as well; before, it had a time only once the worker had ended.
-- `git diff 898394a fix/no-go-on-main` is all that is new. Of the 42 tests in `stopped-run-fence.test.ts`, 14 fail on
+- `git diff 898394a 8ecfdba` is what that changed. Of the 42 tests in `stopped-run-fence.test.ts`, 14 fail on
   `898394a`, one of them only because that version left no entry of the server's stop. Ten let the clock stand still
   or set it back; eight of those fail there.
-- With a clock that stands still in all tests that use `loopWorld`, 10 failed on `898394a`. Two still do; see point 20.
+- With a clock that stands still in all tests that use `loopWorld`, 10 failed on `898394a` and two on `8ecfdba`.
 
 **Your verdict on `44ccfac` was NO-GO,** as the founder passed it on: C still open, because a worker that leaves
 `leaseToken` out completes the task and records a current commit after its run was cancelled; A and F subject to
@@ -183,8 +206,8 @@ asked for that once it was fenced.
    recorded there, and nothing starts. Not changed (point 3 of request 0004).
 7. **One start is not one request:** what a provider's program retries inside itself is not counted.
 8. **The product has no budget of provider calls,** only `maxAttempts` for a run. The cap is the harness's.
-9. **Commits recorded before this version** have no `firstRecorded`. A review that is asked for now looks them up;
-   an approval from before is not looked at again.
+9. **Commits recorded before this version** have no `firstRecorded`. A review that is asked for now, and an approval
+   that is given now, look them up; an approval from before is not looked at again.
 10. **A commit that the reviewer makes and records while the implementer's run goes on** counts as the run's, if its
     agent goes over to that commit. The worker reports only the commit that it ends with.
 11. **The sandbox denies more than before.** A test that needs Docker, a browser or the keychain no longer reaches
@@ -229,21 +252,21 @@ New since `44ccfac`:
 18. **The person's other AIs** are not held back by the stop of one: they have the authority of point 2.
 19. **Workers of an earlier version** fail their next run of a task once one was stopped there, a chat included, until
     they are restarted. Each try can cost a start of the provider, up to `maxAttempts`.
-20. **The order holds within a task.** Who recorded a commit first in the project (finding B) still goes by the
-    server's clock across tasks. Within one millisecond the reviewer is refused, which is the safe side. If the
-    clock was set back between the two records, a reviewer who had recorded the commit earlier for something else
-    could count as independent of it. Nobody but whoever runs the server can set its clock.
+20. **The order of commits holds in a project** (changed since `8ecfdba`, where it held within a task only). What is
+    left: if an older version of the server writes to the same database after this one, and then this one again, its
+    records count as ordered although they went by the clock. And after the clock was set back, times that are
+    recorded run ahead of it until it has caught up.
 
 **What the author ran on this version** (a Mac, 2026-12-28; it replaces nothing of yours):
 
 - Format, lint and types pass.
 - `pnpm test`, on this version with `039468f` (pull request 61) on top, which keeps tests that time out away from
-  the real settings and changes nothing else: 1,978 passed, 1 expected fail, 40 skipped, **9 failed**. Three in `follow`,
-  three in `work`, one each in `mirror`, `shown` and `speed-far`. Eight of them failed on `main` at `677debc` too, some
-  only when the Mac is busy. The ninth, "one deletes what the other changes" (`work`), comes after a test there that
-  reaches its time limit, and passed three times out of three alone. No failure was seen that points to this change.
-- An earlier full run is not counted: it ran inside a sandbox, in which tests that need one of their own cannot start.
-- Each part of the change since `898394a` taken away, 12 in all: a test fails every time.
+  the real settings and changes nothing else: 2,006 passed, 1 expected fail, 40 skipped, **7 failed**. Three in `work`,
+  one each in `computers`, `follow`, `shown` and `speed-far`. The ones in `follow`, `shown`, `speed-far` and the time
+  limit in `work` failed on `main` at `677debc` too. The other two in `work` come after that limit; they and the one in
+  `computers`, which counts tries within 0.8 seconds, passed alone. The Mac was busy (load 10 to 15). No failure was
+  seen that points to this change.
+- Each part of the change since `8ecfdba` taken away, 17 in all: a test fails every time.
 - `pnpm acceptance:rehearse`: all six scenarios pass. With `--defect`, `programs` fails as it must.
 - CI has not run on it: the branch is not pushed.
 - `main` has moved on to `c0c8ed0` since. Joining it conflicts in `docs/protocol.md` only, and is not done here.

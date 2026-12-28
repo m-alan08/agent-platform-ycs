@@ -38,14 +38,19 @@ import { assertNotStopped, duringRun, stopOf } from './after-stop';
 import { leaseLost } from './runs';
 import { assignTask, getTaskRecord, transition, verifiedWorkerRun } from './tasks';
 import {
-  firstRecord,
+  type Change,
+  commitStamp,
+  firstRecords,
   implementationHead,
+  judgedOwnTask,
+  recordedBefore,
   recordedStamp,
   reviewFreshness,
   reviewSuperseded,
   reviewsOwnWork,
   sameSha,
   taskChanges,
+  withFirstRecords,
   workOn,
   workedBefore,
 } from './freshness';
@@ -130,7 +135,7 @@ export function recordEvidence(ctx: Ctx, input: unknown): EvidenceRef {
       ? verifiedWorkerRun(ctx, task.id, req.as, req.via, req.leaseToken)
       : undefined;
     const during = task && !workerRunId ? duringRun(ctx, task.id, req.as) : null;
-    const first = req.kind === 'commit' ? firstRecord(ctx, project.id, req.ref) : null;
+    const first = req.kind === 'commit' ? recordedBefore(ctx, project.id, req.ref, req.as) : null;
     const source = req.source ?? (req.as.kind === 'human' ? 'human_entered' : 'agent_reported');
     if (source === 'human_entered' && req.as.kind !== 'human')
       throw invalid('human_entered evidence must come from a human');
@@ -146,8 +151,13 @@ export function recordEvidence(ctx: Ctx, input: unknown): EvidenceRef {
       provenance: { source, reportedBy: req.as, via: req.via },
       ...(workerRunId ? { workerRunId } : {}),
       ...(during ? { duringRunId: during } : {}),
-      ...(first && !sameActor(first.by, req.as) ? { firstRecorded: first } : {}),
-      recordedAt: req.taskId ? recordedStamp(ctx, req.taskId) : iso(ctx),
+      ...(first ? { firstRecorded: first } : {}),
+      recordedAt:
+        req.kind === 'commit'
+          ? commitStamp(ctx, project.id, req.taskId)
+          : req.taskId
+            ? recordedStamp(ctx, req.taskId)
+            : iso(ctx),
     };
     ctx.db.run(
       'INSERT INTO evidence (id, project_id, task_id, kind, recorded_at, doc) VALUES (?, ?, ?, ?, ?, ?)',
@@ -331,7 +341,7 @@ export function createReview(ctx: Ctx, input: unknown): ReviewRequest {
     // The request's own word about the implementer is not enough: the records must not contradict it.
     // A person may still ask the assignee to review a commit that nobody has recorded yet.
     if (task) {
-      const changes = taskChanges(ctx, task.id);
+      const changes = withFirstRecords(ctx, project.id, taskChanges(ctx, task.id));
       const others = changes.some(
         (c) =>
           c.sha &&
@@ -339,7 +349,7 @@ export function createReview(ctx: Ctx, input: unknown): ReviewRequest {
           c.by &&
           !sameActor(c.by, req.reviewer),
       );
-      const elsewhere = req.commit ? firstRecord(ctx, project.id, req.commit) : null;
+      const elsewhere = req.commit ? firstRecords(ctx, project.id, req.commit) : [];
       if (
         reviewsOwnWork(req, changes, elsewhere) ||
         (req.as.kind === 'agent' && sameActor(task.assignee, req.reviewer) && !others)
@@ -478,6 +488,22 @@ function assertVerdictOf(ctx: Ctx, reviewId: string, leaseToken: string | undefi
     );
 }
 
+/**
+ * Asked for before this version, of a commit that earlier versions recorded: only the whole project
+ * tells that its reviewer made it, and nobody looks there again. Where the task's own records tell it,
+ * the verdict is kept and does not count.
+ */
+function assertNotOwnWork(ctx: Ctx, review: ReviewRequest, said: string): void {
+  if (!review.taskId) return;
+  const changes = taskChanges(ctx, review.taskId);
+  const own = (known: Change[]) =>
+    reviewsOwnWork(review, known) || judgedOwnTask(ctx, review, said, known);
+  if (!own(changes) && own(withFirstRecords(ctx, review.projectId, changes)))
+    throw invalid(
+      'reviewer must be independent of the implementer: they recorded a commit of this task before, or nothing tells who was first. Ask another agent or a person.',
+    );
+}
+
 export function submitReviewResult(ctx: Ctx, reviewId: string, input: unknown): ReviewResult {
   const req = SubmitReviewResultRequest.parse(input);
   return ctx.db.tx(() => {
@@ -505,6 +531,7 @@ export function submitReviewResult(ctx: Ctx, reviewId: string, input: unknown): 
         throw notFound('evidence', e);
     }
     const now = review.taskId ? recordedStamp(ctx, review.taskId) : iso(ctx);
+    if (req.verdict === 'approve') assertNotOwnWork(ctx, review, now);
     const result: ReviewResult = {
       schemaVersion: 1,
       id: newId('reviewResult'),
