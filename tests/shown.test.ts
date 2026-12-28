@@ -110,6 +110,22 @@ describe('a file that an AI just made', () => {
     expect(ref).toMatchObject({ name: 'Übersicht (2) 🎉.pdf' });
   });
 
+  it('shows when its AI only says the name, whatever kind of file it is', async () => {
+    const { x, chat, turn } = await started();
+    const { workdir } = turn.own!;
+    put(join(workdir, 'cities.json'), Buffer.from('["Oslo"]'));
+    put(join(workdir, 'fib.py'), Buffer.from('print(1)'));
+    say(
+      turn,
+      'Saved as `cities.json`. I wrote fib.py and ran it. See example.com, Node.js, `x.y`.',
+    );
+    turn.ends();
+    const refs = await state(x, chat, ['here', 'here']);
+    expect(refs.map((r) => r.name)).toEqual(['cities.json', 'fib.py']);
+    const [part] = await texts(x, chat);
+    expect(part!.text).toContain('See example.com, Node.js, `x.y`.');
+  });
+
   it('is kept once, however often it is named', async () => {
     const { x, chat, turn } = await started();
     const at = put(join(dir, 'a.pdf'));
