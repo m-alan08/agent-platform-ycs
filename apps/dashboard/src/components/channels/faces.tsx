@@ -16,7 +16,7 @@ function markOf({ provider, app, kind }: Pick<PostAuthor, 'provider' | 'app' | '
 const SIZES = {
   xs: 'size-4 rounded text-[0.5625rem]',
   sm: 'size-5 rounded text-2xs',
-  md: 'size-[1.875rem] rounded-md text-body',
+  md: 'size-[1.875rem] rounded-lg text-body',
   lg: 'size-[2.125rem] rounded-lg text-lg',
 };
 type Size = keyof typeof SIZES;

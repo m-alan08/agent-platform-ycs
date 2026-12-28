@@ -33,5 +33,7 @@ export const clock = (iso: string) =>
 export const shortId = (id: string) => (id.length > 12 ? `${id.slice(0, 4)}…${id.slice(-6)}` : id);
 
 export const humanize = (s: string) => s.replace(/_/g, ' ');
+/** The same, where it stands by itself: on a badge, over a list, in a menu. */
+export const label = (s: string) => humanize(s).replace(/^./, (c) => c.toUpperCase());
 
 export const cx = (...c: Array<string | false | null | undefined>) => c.filter(Boolean).join(' ');

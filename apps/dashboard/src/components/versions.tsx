@@ -5,7 +5,7 @@ import { useState } from 'react';
 import { cx } from '@/lib/format';
 
 const small =
-  'flex h-7 items-center justify-center rounded-md px-1.5 text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-fg disabled:pointer-events-none disabled:opacity-40';
+  'flex h-7 items-center justify-center rounded-lg px-1.5 text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-accent disabled:pointer-events-none disabled:opacity-40';
 
 export function SmallButton({
   label,
@@ -88,7 +88,7 @@ export function EditMessage({
     }
   };
   return (
-    <div className="w-full rounded-3xl bg-raised px-4 py-3">
+    <div className="w-full rounded-2xl bg-raised px-4 py-3">
       <textarea
         autoFocus
         aria-label="Edit message"
@@ -112,7 +112,7 @@ export function EditMessage({
         <button
           type="button"
           onClick={onCancel}
-          className="h-8 rounded-full px-3 hover:bg-line focus-visible:outline-2 focus-visible:outline-fg"
+          className="h-8 rounded-lg px-3 hover:bg-line focus-visible:outline-2 focus-visible:outline-accent"
         >
           Cancel
         </button>
@@ -120,7 +120,7 @@ export function EditMessage({
           type="button"
           disabled={!ready}
           onClick={() => void send()}
-          className="h-8 rounded-full bg-fg px-3.5 font-medium text-bg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg disabled:opacity-40"
+          className="h-8 rounded-lg bg-fg px-3.5 font-medium text-bg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-40"
         >
           <span aria-live="polite">{sending ? 'Sending…' : 'Send'}</span>
         </button>

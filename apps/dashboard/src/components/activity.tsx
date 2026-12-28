@@ -2,7 +2,7 @@
 
 import type { ActivityEvent, ActorRef, Message } from '@ycs/protocol';
 import Link from 'next/link';
-import { cx, humanize, relTime } from '@/lib/format';
+import { cx, label, relTime } from '@/lib/format';
 import { useLive } from '@/lib/live';
 import { Actor } from './directory';
 import { DeliveryBadge, ProvenanceBadge } from './status';
@@ -117,7 +117,7 @@ export function MessageRow({ m }: { m: Message }) {
           <DeliveryBadge state={m.delivery.state} />
         </div>
         <div className="mt-0.5 flex items-center gap-2">
-          {m.kind !== 'chat' && <Badge>{humanize(m.kind)}</Badge>}
+          {m.kind !== 'chat' && <Badge>{label(m.kind)}</Badge>}
           <span className="min-w-0 flex-1 truncate text-xs text-muted">
             {m.subject ?? m.body.slice(0, 120)}
           </span>

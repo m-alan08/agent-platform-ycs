@@ -231,7 +231,7 @@ function ChannelView({ id, as }: { id: string; as: string }) {
           {posts.error && !sessionEnded && (
             <div
               role="alert"
-              className="flex flex-wrap items-center gap-3 border-b border-line px-5 py-2 text-ui"
+              className="flex flex-wrap items-center gap-3 border-b border-line px-6 py-2 text-ui"
             >
               <span className="text-bad">{posts.error.message}</span>
               <Button size="sm" onClick={posts.reload}>
@@ -285,7 +285,7 @@ function Nothing({ project }: { project: string }) {
       {alone && invites && (
         <Link
           href={auth === 'off' ? '/settings' : '/projects'}
-          className="flex h-8 items-center rounded-md border border-line-strong bg-panel px-3 font-medium text-fg hover:bg-raised"
+          className="flex h-8 items-center rounded-lg border border-line-strong bg-panel px-3 font-medium text-fg hover:bg-raised"
         >
           Invite
         </Link>
@@ -373,7 +373,7 @@ function Thread({
       aria-label={head ? threadTitle(head) : 'Thread'}
       className="slides flex flex-col bg-bg focus:outline-none max-lg:absolute max-lg:inset-0 max-lg:z-10 lg:w-[340px] lg:shrink-0 lg:border-l lg:border-line 2xl:w-[420px]"
     >
-      <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-5 max-lg:px-2">
+      <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-6 max-lg:px-2">
         <button
           type="button"
           aria-label="Back"
@@ -402,7 +402,7 @@ function Thread({
       ) : (
         <>
           {posts.error && (
-            <div role="alert" className="flex flex-wrap items-center gap-3 px-5 py-2 text-ui">
+            <div role="alert" className="flex flex-wrap items-center gap-3 px-6 py-2 text-ui">
               <span className="text-bad">{posts.error.message}</span>
               <Button size="sm" onClick={posts.reload}>
                 Try again

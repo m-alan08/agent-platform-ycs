@@ -50,7 +50,7 @@ export function ChannelList() {
           aria-label="Add a channel"
           aria-expanded={adding}
           onClick={() => setAdding(!adding)}
-          className="mr-1 flex size-6 items-center justify-center rounded-md text-muted hover:bg-raised hover:text-fg"
+          className="mr-1 flex size-6 items-center justify-center rounded-lg text-muted hover:bg-raised hover:text-fg"
         >
           <Icon d={PLUS} className="size-3.5" />
         </button>

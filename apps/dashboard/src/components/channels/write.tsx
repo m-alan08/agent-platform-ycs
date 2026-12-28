@@ -174,7 +174,7 @@ export function Writer({
         data-composer
         className={cx(
           'flex items-end gap-2 border border-line-strong bg-panel focus-within:border-faint focus-within:ring-2 focus-within:ring-accent/30',
-          !first ? 'rounded-[1.5rem] py-1.5 pr-1.5 pl-4.5' : 'mt-1 rounded-xl px-3 py-1.5',
+          !first ? 'rounded-2xl py-1.5 pr-1.5 pl-4' : 'mt-1 rounded-2xl px-3 py-1.5',
         )}
       >
         <textarea
@@ -234,7 +234,7 @@ export function Writer({
             type="submit"
             aria-label="Send"
             aria-disabled={!ready || undefined}
-            className="flex size-8 shrink-0 items-center justify-center rounded-full bg-fg text-bg hover:opacity-85"
+            className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-fg text-bg hover:opacity-85 aria-disabled:opacity-25"
           >
             <svg viewBox="0 0 24 24" aria-hidden className="size-4 fill-none stroke-current">
               <path

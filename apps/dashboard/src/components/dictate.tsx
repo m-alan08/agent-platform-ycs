@@ -212,7 +212,7 @@ export function DictateButton({ of, disabled }: { of: Dictates; disabled?: boole
         onMouseDown={(e) => e.preventDefault()}
         onClick={of.toggle}
         className={cx(
-          'flex size-9 shrink-0 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg disabled:opacity-25',
+          'flex size-9 shrink-0 items-center justify-center rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-25',
           on ? 'bg-accent/25 text-fg' : 'text-muted hover:bg-raised hover:text-fg',
         )}
       >

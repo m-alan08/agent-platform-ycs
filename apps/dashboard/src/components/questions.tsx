@@ -200,7 +200,7 @@ export function Questions() {
       </div>
       <ul className="space-y-2">
         {data.map((q) => (
-          <li key={q.id} className="space-y-2 rounded-lg bg-raised/70 p-2">
+          <li key={q.id} className="space-y-2 rounded-xl bg-raised/70 p-2">
             <Link href={`/chats/${q.toChatId}`} className="block text-ui hover:underline">
               <span className="block truncate text-xs text-muted">{asks(q, true)}</span>
               <span className="line-clamp-3 break-words">{q.text}</span>

@@ -45,7 +45,7 @@ export function Header({
   return (
     <header
       ref={root}
-      className="relative flex h-14 shrink-0 items-center gap-3 border-b border-line px-5 max-sm:px-4"
+      className="relative flex h-14 shrink-0 items-center gap-3 border-b border-line px-6 max-sm:px-4"
     >
       {naming ? (
         <>
@@ -115,7 +115,7 @@ export function Header({
       {error && (
         <p
           role="alert"
-          className="absolute top-full left-5 z-10 rounded-md bg-panel px-2 py-1 text-ui text-bad shadow-lg"
+          className="absolute top-full left-6 z-10 rounded-lg bg-panel px-2 py-1 text-ui text-bad shadow-lg"
         >
           {error}
         </p>
@@ -208,7 +208,7 @@ export function Search({
       }}
     >
       <h1 className="sr-only">Search in {c.name}</h1>
-      <div className="flex h-14 shrink-0 items-center gap-2 border-b border-line pr-3 pl-5 max-sm:pl-4">
+      <div className="flex h-14 shrink-0 items-center gap-2 border-b border-line pr-3 pl-6 max-sm:pl-4">
         <Icon
           d="M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM16.5 16.5 21 21"
           className="size-4 text-muted"

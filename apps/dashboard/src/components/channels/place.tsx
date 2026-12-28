@@ -285,7 +285,7 @@ export function Place({
           {extra && row(extra)}
           {loading && <Skeleton shape="lines" rows={6} className="px-3" />}
           {older === 'failed' && (
-            <p className="px-5 py-2 text-ui text-muted">
+            <p className="px-6 py-2 text-ui text-muted">
               Older messages did not load.{' '}
               <button type="button" className="underline" onClick={() => void from.loadOlder()}>
                 Try again
@@ -327,7 +327,7 @@ export function Place({
         </Log>
         {news && (
           <Button
-            className="absolute bottom-3 left-1/2 -translate-x-1/2 !rounded-full shadow-lg"
+            className="absolute bottom-3 left-1/2 -translate-x-1/2 shadow-lg"
             onClick={() => {
               from.catchUp();
               log.current?.toEnd();
@@ -340,7 +340,7 @@ export function Place({
       {(writable || left) && (
         <div
           ref={boxRef}
-          className={cx('shrink-0 pt-1 pb-4', size === 'feed' ? 'px-5' : 'px-4', 'max-sm:px-3')}
+          className={cx('shrink-0 pt-1 pb-4', size === 'feed' ? 'px-6' : 'px-4', 'max-sm:px-3')}
         >
           {tellAis && (
             <label className="mb-2 flex w-fit cursor-pointer items-center gap-2 pl-1 text-ui text-muted">
@@ -361,7 +361,7 @@ export function Place({
 const Rule = ({ fresh, children }: { fresh?: boolean; children: React.ReactNode }) => (
   <div
     {...(fresh ? { 'data-fresh': true } : {})}
-    className="flex items-center gap-3 px-5 py-1.5 text-xs max-sm:px-4"
+    className="flex items-center gap-3 px-6 py-1.5 text-xs max-sm:px-4"
   >
     <span aria-hidden className={cx('h-px flex-1', fresh ? 'bg-info/50' : 'bg-line')} />
     {children}

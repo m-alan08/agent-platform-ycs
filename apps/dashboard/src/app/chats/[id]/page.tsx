@@ -264,7 +264,7 @@ function ChatView({ id }: { id: string }) {
       {own && isBusy(chat.status) && !elsewhere && (
         <StopKey stop={() => void stop().catch(() => {})} />
       )}
-      <header className="sticky top-0 z-10 flex h-14 items-center gap-3 bg-bg px-6 max-sm:px-4">
+      <header className="sticky top-0 z-10 flex h-14 items-center gap-3 border-b border-line bg-bg px-6 max-sm:px-4">
         <ChatTitle
           chat={changed(chat)}
           own={own}
@@ -281,7 +281,7 @@ function ChatView({ id }: { id: string }) {
 
       <div
         id="chat"
-        className="mx-auto w-full max-w-[720px] flex-1 space-y-7 px-4 pt-4 pb-10 text-body leading-[1.65]"
+        className="mx-auto w-full max-w-[720px] flex-1 space-y-7 px-4 pt-6 pb-10 text-body leading-[1.65]"
       >
         {entries.map((e, i) => (
           <Fragment key={e.id + e.type}>
@@ -461,18 +461,18 @@ function Opening({ id }: { id: string }) {
   const chat = useAttention().chats.data?.find((c) => c.id === id);
   return (
     <div className="flex grow flex-col">
-      <header className="flex h-14 items-center bg-bg px-6 max-sm:px-4">
-        <h1 className={chat ? 'min-w-0 truncate text-body font-medium' : 'sr-only'}>
+      <header className="flex h-14 items-center border-b border-line bg-bg px-6 max-sm:px-4">
+        <h1 className={chat ? 'min-w-0 truncate text-body font-semibold' : 'sr-only'}>
           {chat?.title ?? 'Chat'}
         </h1>
       </header>
-      <div className="mx-auto w-full max-w-[720px] flex-1 px-4 pt-4">
+      <div className="mx-auto w-full max-w-[720px] flex-1 px-4 pt-6">
         <Skeleton shape="chat" rows={2} />
       </div>
       {chat && chat.ownerId === me?.id && (
         <div aria-hidden className="sticky bottom-0 bg-bg px-4 pb-4">
           <div className="mx-auto max-w-[720px]">
-            <div className="h-[94px] rounded-3xl border border-line-strong bg-panel shadow-sm" />
+            <div className="h-[94px] rounded-2xl border border-line-strong bg-panel shadow-sm" />
             <p className="invisible mt-2 text-xs">.</p>
           </div>
         </div>
@@ -491,7 +491,7 @@ function Later({ message, onBack }: { message: NextMessage; onBack: () => Promis
       {message.given?.map((text, i) => (
         <p
           key={i}
-          className="max-w-[85%] rounded-3xl bg-raised px-4 py-2.5 break-words whitespace-pre-wrap"
+          className="max-w-[85%] rounded-2xl bg-raised px-4 py-2.5 break-words whitespace-pre-wrap"
         >
           {text}
         </p>
@@ -505,7 +505,7 @@ function Later({ message, onBack }: { message: NextMessage; onBack: () => Promis
         <SentFiles files={message.files} className="max-w-[85%] justify-end" />
       )}
       {message.text && (
-        <p className="max-w-[85%] rounded-3xl bg-raised px-4 py-2.5 break-words whitespace-pre-wrap text-muted">
+        <p className="max-w-[85%] rounded-2xl bg-raised px-4 py-2.5 break-words whitespace-pre-wrap text-muted">
           {message.text}
         </p>
       )}
@@ -516,7 +516,7 @@ function Later({ message, onBack }: { message: NextMessage; onBack: () => Promis
             type="button"
             disabled={state !== 'idle'}
             onClick={() => void run(onBack, (e) => setError(e.message))}
-            className="text-fg underline focus-visible:outline-2 focus-visible:outline-fg"
+            className="text-fg underline focus-visible:outline-2 focus-visible:outline-accent"
           >
             Edit
           </button>
@@ -615,7 +615,7 @@ function Entry({
       <div ref={sent} className="group flex flex-col items-end gap-2">
         {e.files && <SentFiles files={e.files} className="max-w-[85%] justify-end" />}
         {e.text && (
-          <p className="max-w-[85%] rounded-3xl bg-raised px-4 py-2.5 break-words whitespace-pre-wrap">
+          <p className="max-w-[85%] rounded-2xl bg-raised px-4 py-2.5 break-words whitespace-pre-wrap">
             {e.text}
           </p>
         )}
@@ -746,7 +746,7 @@ function RememberedLine({
           type="button"
           aria-disabled={state === 'pending' || undefined}
           onClick={() => void run(onForget, (e) => setError(e.message))}
-          className="py-1 text-fg underline focus-visible:outline-2 focus-visible:outline-fg"
+          className="py-1 text-fg underline focus-visible:outline-2 focus-visible:outline-accent"
         >
           {state === 'pending' ? 'Undoing…' : 'Undo'}
         </button>
@@ -856,13 +856,13 @@ function Switch({ text, summary }: { text: string; summary: string | null }) {
   return (
     <details>
       <summary
-        className={`${line} cursor-pointer list-none rounded hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-fg [&::-webkit-details-marker]:hidden`}
+        className={`${line} cursor-pointer list-none rounded hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-accent [&::-webkit-details-marker]:hidden`}
       >
         <span className="text-center decoration-line-strong underline-offset-4 hover:underline">
           {text}
         </span>
       </summary>
-      <div className="mt-4 rounded-2xl bg-raised/60 px-5 py-4 text-ui leading-relaxed">
+      <div className="mt-4 rounded-xl bg-raised/60 px-5 py-4 text-ui leading-relaxed">
         <Prose text={summary} />
       </div>
     </details>

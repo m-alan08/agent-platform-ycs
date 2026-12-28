@@ -43,7 +43,7 @@ export function FindBar({
       open={open}
       from="top right"
       role="search"
-      className="fixed top-16 right-4 z-30 flex max-w-[calc(100vw-32px)] items-center gap-1 rounded-full border border-line bg-panel py-1 pr-1 pl-4 text-ui shadow-lg"
+      className="fixed top-16 right-4 z-30 flex max-w-[calc(100vw-32px)] items-center gap-1 rounded-xl border border-line bg-panel py-1 pr-1 pl-4 text-ui shadow-lg"
       onKeyDown={(e) => {
         if (e.key !== 'Escape') return;
         e.preventDefault();
@@ -126,7 +126,7 @@ function Find({ again, onClose }: { again: number; onClose: () => void }) {
 
   const go = (step: number) => found.length && setAt((now + step + found.length) % found.length);
   const button =
-    'flex size-8 items-center justify-center rounded-full text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-fg disabled:opacity-40';
+    'flex size-8 items-center justify-center rounded-lg text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-40';
   const icon = (d: string) => (
     <svg viewBox="0 0 24 24" aria-hidden className="size-4 fill-none stroke-current stroke-2">
       <path d={d} strokeLinecap="round" strokeLinejoin="round" />

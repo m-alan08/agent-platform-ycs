@@ -161,7 +161,7 @@ function FilePanel({ file, onClose, ...moves }: Moves & { file: ChatFile; onClos
           <button
             type="button"
             onClick={again}
-            className="text-fg underline focus-visible:outline-2 focus-visible:outline-fg"
+            className="text-fg underline focus-visible:outline-2 focus-visible:outline-accent"
           >
             Try again
           </button>
@@ -235,7 +235,7 @@ function IconButton({ label, children, ...p }: { label: string } & React.Compone
       type="button"
       aria-label={label}
       {...p}
-      className="flex size-9 shrink-0 items-center justify-center rounded-full text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-fg"
+      className="flex size-9 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-accent"
     >
       <svg
         viewBox="0 0 24 24"

@@ -74,7 +74,7 @@ function Folded({ children }: { children: React.ReactNode }) {
 }
 
 export type Size = 'feed' | 'thread';
-const row = 'gap-4 px-5 max-sm:gap-3.5 max-sm:px-4';
+const row = 'gap-4 px-6 max-sm:gap-3.5 max-sm:px-4';
 /** On a phone a thread has the size of the feed. */
 const SIZE: Record<Size, { face: string; text: string }> = {
   feed: { face: 'w-[2.125rem]', text: 'text-body' },
@@ -152,7 +152,7 @@ function Frame({
 }
 
 const quietButton =
-  'flex h-7 items-center justify-center rounded-md bg-bg px-1.5 text-xs text-muted opacity-0 group-hover/post:opacity-100 hover:bg-raised hover:text-fg focus-visible:opacity-100 aria-expanded:opacity-100';
+  'flex h-7 items-center justify-center rounded-lg bg-bg px-1.5 text-xs text-muted opacity-0 group-hover/post:opacity-100 hover:bg-raised hover:text-fg focus-visible:opacity-100 aria-expanded:opacity-100';
 
 /** In a long channel only those that changed are drawn again: give it the same functions. */
 export const Post = memo(function Post({

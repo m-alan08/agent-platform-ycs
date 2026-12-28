@@ -33,7 +33,7 @@ export function Copy({
       aria-label={result || label}
       onClick={() => void copy()}
       className={cx(
-        'inline-flex h-7 items-center gap-1.5 rounded-md px-1.5 text-xs text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-fg',
+        'inline-flex h-7 items-center gap-1.5 rounded-lg px-1.5 text-xs text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-accent',
         className,
       )}
     >

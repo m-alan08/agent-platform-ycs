@@ -7,7 +7,7 @@ import { findSecrets } from '@ycs/protocol';
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '@/lib/api';
-import { clock, cx, humanize, relTime } from '@/lib/format';
+import { clock, cx, humanize, label, relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { useLive } from '@/lib/live';
 import { Actor, useDirectory } from './directory';
@@ -51,7 +51,7 @@ export function MessageBubble({ m, onReply }: { m: Message; onReply?: (m: Messag
         <Actor actor={m.from} />
         <span className="text-faint">→</span>
         {m.to ? <Actor actor={m.to} /> : <span className="text-muted">channel</span>}
-        {m.kind !== 'chat' && <Badge>{humanize(m.kind)}</Badge>}
+        {m.kind !== 'chat' && <Badge>{label(m.kind)}</Badge>}
         {m.taskId && (
           <Link href={`/tasks?id=${m.taskId}`}>
             <Badge tone="accent">Task</Badge>
@@ -355,7 +355,7 @@ export function Composer({
           >
             {KINDS.map((k) => (
               <option key={k} value={k}>
-                {humanize(k)}
+                {label(k)}
               </option>
             ))}
           </Select>

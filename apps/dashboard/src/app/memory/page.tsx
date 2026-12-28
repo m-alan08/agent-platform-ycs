@@ -19,7 +19,7 @@ import {
   usePending,
 } from '@/components/ui';
 import { api } from '@/lib/api';
-import { humanize, relTime } from '@/lib/format';
+import { label, relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
 
@@ -78,7 +78,7 @@ export default function MemoryPage() {
             <option value="">Everything</option>
             {KINDS.map((k) => (
               <option key={k} value={k}>
-                {humanize(k)}
+                {label(k)}
               </option>
             ))}
           </Select>
@@ -116,7 +116,7 @@ export default function MemoryPage() {
               >
                 {KINDS.map((k) => (
                   <option key={k} value={k}>
-                    {humanize(k)}
+                    {label(k)}
                   </option>
                 ))}
               </Select>
@@ -161,7 +161,7 @@ export default function MemoryPage() {
                   <summary className="flex cursor-pointer list-none items-center gap-3 px-4 py-3 hover:bg-raised/50 [&::-webkit-details-marker]:hidden">
                     <span className="min-w-0 flex-1 truncate font-medium">{d.title}</span>
                     {d.status !== 'active' && <Badge>{d.status}</Badge>}
-                    <span className="shrink-0 text-xs text-muted">{humanize(d.kind)}</span>
+                    <span className="shrink-0 text-xs text-muted">{label(d.kind)}</span>
                   </summary>
                   <div className="px-4 pb-3">
                     <p className="leading-relaxed break-words whitespace-pre-wrap">{d.body}</p>

@@ -66,7 +66,7 @@ export function OverlapAsk({
   return (
     <section
       aria-labelledby={id}
-      className="space-y-3 rounded-2xl border border-line-strong px-4 py-3.5 text-ui"
+      className="space-y-3 rounded-xl border border-line-strong px-4 py-3.5 text-ui"
     >
       <h2 id={id} className="font-medium break-words">
         {pause.ownerName}’s AI changed the same lines of {someOf(pause.files)}

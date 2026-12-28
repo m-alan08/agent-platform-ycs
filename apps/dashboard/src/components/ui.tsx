@@ -113,7 +113,7 @@ const buttonClass = ({
   className,
 }: Pick<BtnProps, 'variant' | 'size' | 'className'>) =>
   cx(
-    'inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-progress aria-disabled:opacity-60',
+    'inline-flex items-center justify-center gap-1.5 rounded-lg font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-progress aria-disabled:opacity-60',
     size === 'sm' ? 'h-7 px-2.5 text-xs' : 'h-8 px-3 text-ui',
     // A button's words stay on one line, unless it is made for long ones.
     !className?.includes('whitespace-') && 'whitespace-nowrap',
@@ -199,7 +199,7 @@ export const Check = ({ className }: { className?: string }) => (
 );
 
 const field =
-  'rounded-md border border-line-strong bg-panel px-2.5 text-ui text-fg placeholder:text-faint focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 aria-invalid:border-bad';
+  'rounded-lg border border-line-strong bg-panel px-2.5 text-ui text-fg placeholder:text-faint focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 aria-invalid:border-bad';
 export const Input = forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>(
   function Input({ className, ...p }, ref) {
     return (
@@ -297,7 +297,7 @@ export function Section({
 }
 
 export function Panel({ children, className }: { children: React.ReactNode; className?: string }) {
-  return <div className={cx('rounded-lg border border-line bg-panel', className)}>{children}</div>;
+  return <div className={cx('rounded-xl border border-line bg-panel', className)}>{children}</div>;
 }
 
 /** Rows with nothing around them: a name, a state, a button. */
@@ -325,9 +325,9 @@ export function Fold({
     <details
       open={open}
       onToggle={(e) => e.currentTarget.open && onOpen?.()}
-      className="group rounded-lg border border-line bg-panel"
+      className="group rounded-xl border border-line bg-panel"
     >
-      <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg px-4 py-2.5 text-ui font-medium hover:bg-raised/50 focus-visible:outline-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
+      <summary className="flex cursor-pointer list-none items-center gap-2 rounded-xl px-4 py-2.5 text-ui font-medium hover:bg-raised/50 focus-visible:outline-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
         {title}
         {!!count && <span className="text-xs font-normal text-faint">{count}</span>}
         <span aria-hidden className="ml-auto text-faint transition-transform group-open:rotate-90">
@@ -351,7 +351,7 @@ export function Menu({
 }) {
   return (
     <details data-menu className="relative">
-      <summary className="flex h-8 cursor-pointer list-none items-center gap-1.5 rounded-md border border-line-strong bg-panel px-3 text-ui font-medium hover:bg-raised focus-visible:outline-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
+      <summary className="flex h-8 cursor-pointer list-none items-center gap-1.5 rounded-lg border border-line-strong bg-panel px-3 text-ui font-medium hover:bg-raised focus-visible:outline-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
         {label}
         {active && <Dot tone="info" label="in use" />}
       </summary>
@@ -398,7 +398,7 @@ export function Mono({
   title?: string;
 }) {
   return (
-    <span title={title} className={cx('font-mono text-[12px] text-muted', className)}>
+    <span title={title} className={cx('font-mono text-xs text-muted', className)}>
       {children}
     </span>
   );
@@ -480,7 +480,7 @@ export function ErrorNote({ error }: { error: Error | null }) {
   return (
     <div
       role="alert"
-      className="m-6 rounded-md border border-bad/30 bg-bad/5 px-3 py-2 text-ui text-bad"
+      className="m-6 rounded-xl border border-bad/30 bg-bad/5 px-3 py-2 text-ui text-bad"
     >
       {error.message}
     </div>

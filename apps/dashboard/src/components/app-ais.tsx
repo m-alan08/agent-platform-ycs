@@ -257,7 +257,7 @@ function Earlier({ app, ai, onDone }: { app: AppBridge; ai: AppAi; onDone: () =>
     >
       <ul
         aria-label="Earlier chats"
-        className="max-h-64 overflow-y-auto rounded-lg border border-line"
+        className="max-h-64 overflow-y-auto rounded-xl border border-line"
       >
         {all.map((c) => (
           <li key={c.id}>

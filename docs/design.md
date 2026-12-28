@@ -42,3 +42,15 @@ Reuse `Pop` (what floats), `Grow` (what opens in height), `Mark` (what marks the
 Apple's devices show Apple's own font, all others Inter. Colours follow the computer until somebody
 chooses. Surfaces are solid: no glass. The Mac app's window has no bar of its own: whatever stands at its
 top leaves `--bar` free for the three buttons.
+
+Corners are soft, neither sharp nor bubbly, and there are four sizes (`tests/look.test.ts` holds them):
+
+| Class          | Size  | For                                                                        |
+| -------------- | ----- | -------------------------------------------------------------------------- |
+| `rounded`      | 4 px  | What stands in a line of text: tags, code, links                           |
+| `rounded-lg`   | 8 px  | What one presses or types in: buttons, also with only an icon, rows, boxes |
+| `rounded-xl`   | 12 px | What holds things: cards, menus, code blocks, notices                      |
+| `rounded-2xl`  | 16 px | The message box, a person's message, windows on top of the page            |
+| `rounded-full` |       | Faces, dots, counts, switches and progress. Never a button                 |
+
+Whatever has the keyboard's focus shows it in the accent colour.

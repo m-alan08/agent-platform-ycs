@@ -13,7 +13,7 @@ export function OnItsWay({ message }: { message: Sending }) {
         <SentFiles files={message.files} className="max-w-[85%] justify-end" />
       )}
       {message.text && (
-        <p className="max-w-[85%] rounded-3xl bg-raised px-4 py-2.5 break-words whitespace-pre-wrap">
+        <p className="max-w-[85%] rounded-2xl bg-raised px-4 py-2.5 break-words whitespace-pre-wrap">
           {message.text}
         </p>
       )}

@@ -24,7 +24,7 @@ import {
   LastUsed,
 } from './ui';
 import { api } from '@/lib/api';
-import { humanize, relTime } from '@/lib/format';
+import { humanize, label, relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
 import { type RecordKind, actorRecord, evidenceRecord, testVerdict } from '@/lib/records';
@@ -178,7 +178,7 @@ export function RunWorkspaceView({ run }: { run: Run }) {
           <div className="flex items-center gap-2">
             <KindBadge kind="agent" />
             <Badge tone={review.verdict === 'approve' ? 'ok' : 'warn'}>
-              {humanize(review.verdict)}
+              {label(review.verdict)}
             </Badge>
           </div>
           <ul className="space-y-1 text-xs">
@@ -426,7 +426,7 @@ export function RequestImplementation({ task, claimPaths }: { task: Task; claimP
         >
           Start
         </ActionButton>
-        {done && <span className="text-xs text-muted">{humanize(done.status)}</span>}
+        {done && <span className="text-xs text-muted">{label(done.status)}</span>}
         {error && <span className="text-xs text-bad">{error}</span>}
       </div>
     </div>

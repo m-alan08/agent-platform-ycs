@@ -24,7 +24,7 @@ export function SigningIn() {
     <dialog
       ref={ref}
       aria-labelledby="signing-in"
-      className="m-auto w-[calc(100%-2rem)] max-w-sm rounded-xl border border-line bg-panel p-6 text-center text-fg backdrop:bg-black/50"
+      className="m-auto w-[calc(100%-2rem)] max-w-sm rounded-2xl border border-line bg-panel p-6 text-center text-fg backdrop:bg-black/50"
     >
       <div className="flex flex-col items-center gap-5">
         <h2 id="signing-in" className="text-lg font-medium">

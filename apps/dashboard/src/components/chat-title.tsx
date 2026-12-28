@@ -72,7 +72,7 @@ export function ChatTitle({
     button.current?.focus();
   };
 
-  const name = 'min-w-0 truncate text-body font-medium';
+  const name = 'min-w-0 truncate text-body font-semibold';
   if (!own && !hasParts) return <h1 className={name}>{chat.title}</h1>;
   if (naming)
     return (
@@ -98,7 +98,7 @@ export function ChatTitle({
           aria-haspopup="menu"
           aria-expanded={open}
           onClick={() => setOpen(!open)}
-          className="-mx-2 flex min-w-0 items-center gap-1.5 rounded-lg px-2 py-1 hover:bg-raised focus-visible:outline-2 focus-visible:outline-fg"
+          className="-mx-2 flex min-w-0 items-center gap-1.5 rounded-lg px-2 py-1 hover:bg-raised focus-visible:outline-2 focus-visible:outline-accent"
         >
           <span className={name}>{chat.title}</span>
           <svg
@@ -247,7 +247,7 @@ function Name({ title, onDone }: { title: string; onDone: (title: string | null)
         if (e.key === 'Enter') end(e.currentTarget.value.trim());
         if (e.key === 'Escape') end(null);
       }}
-      className="-mx-2 h-8 w-full max-w-md min-w-0 rounded-lg bg-raised px-2 text-body font-medium focus:outline-2 focus:outline-fg max-sm:text-base"
+      className="-mx-2 h-8 w-full max-w-md min-w-0 rounded-lg bg-raised px-2 text-body font-semibold focus:outline-2 focus:outline-accent max-sm:text-base"
     />
   );
 }
@@ -279,7 +279,7 @@ export function Confirm({
   }, [open]);
   if (!there) return null;
   const button =
-    'h-9 rounded-full px-4 text-ui font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg hover:opacity-90 disabled:opacity-40 aria-disabled:opacity-60';
+    'h-9 rounded-lg px-4 text-ui font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent hover:opacity-90 disabled:opacity-40 aria-disabled:opacity-60';
   return (
     <dialog
       ref={ref}

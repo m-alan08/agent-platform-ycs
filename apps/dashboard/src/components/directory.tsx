@@ -126,7 +126,7 @@ export function OriginBadge({ origin }: { origin?: DataOrigin }) {
           : 'Transport test client, not a working agent'
       }
     >
-      {origin === 'demo' ? 'demo' : 'test client'}
+      {origin === 'demo' ? 'Demo' : 'Test client'}
     </Badge>
   );
 }

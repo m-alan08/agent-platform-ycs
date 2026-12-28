@@ -506,7 +506,7 @@ function Sidebar() {
 }
 
 const iconButton =
-  'flex size-9 items-center justify-center rounded-full text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-accent';
+  'flex size-9 items-center justify-center rounded-lg text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-accent';
 
 /** As wide as the drawer is below. */
 const DRAWER = 280;
