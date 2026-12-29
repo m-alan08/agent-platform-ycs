@@ -6,7 +6,7 @@ needs a new download.
 
 ## For the person
 
-Download it from `<server>/download`, open it, sign in with GitHub, press Connect beside an AI. No command is needed.
+Download it from the front page of the server (or `<server>/download`), open it, sign in with GitHub, press Connect beside an AI. No command is needed.
 The maker's own program is installed if it is missing, and the maker's own page takes the sign-in. The app asks once,
 in a dialog of its own, whether that AI may answer here. Closing the window hides it: the AIs go on and notices still come. Quitting stops them.
 

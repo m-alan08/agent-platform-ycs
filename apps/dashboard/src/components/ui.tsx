@@ -101,7 +101,7 @@ export function usePending() {
 
 type BtnProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: 'primary' | 'ghost' | 'outline' | 'danger';
-  size?: 'sm' | 'md';
+  size?: 'sm' | 'md' | 'lg';
   state?: Pending;
   /** What the button says while the server is asked, and once it has agreed. */
   pendingLabel?: string;
@@ -114,7 +114,11 @@ const buttonClass = ({
 }: Pick<BtnProps, 'variant' | 'size' | 'className'>) =>
   cx(
     'inline-flex items-center justify-center gap-1.5 rounded-lg font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-progress aria-disabled:opacity-60',
-    size === 'sm' ? 'h-7 px-2.5 text-xs' : 'h-8 px-3 text-ui',
+    size === 'sm'
+      ? 'h-7 px-2.5 text-xs'
+      : size === 'lg'
+        ? 'h-11 px-5 text-body'
+        : 'h-8 px-3 text-ui',
     // A button's words stay on one line, unless it is made for long ones.
     !className?.includes('whitespace-') && 'whitespace-nowrap',
     variant === 'primary' && 'bg-fg text-bg hover:opacity-90',

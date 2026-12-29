@@ -1,5 +1,3 @@
-> **DRAFT: not confirmed. Do not implement.**
-
 # Master Plan: a front page to download Agentycs or use it in the browser
 
 ## Unverified

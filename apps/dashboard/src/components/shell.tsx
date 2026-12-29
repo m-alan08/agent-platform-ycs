@@ -11,6 +11,8 @@ import { cx } from '@/lib/format';
 import { IdentityProvider, useIdentity } from '@/lib/identity';
 import { LiveProvider, useLive, useResource, warm } from '@/lib/live';
 import { Choice } from './composer';
+import { theApp } from '@/lib/desktop';
+import { setKnown, showsFront } from '@/lib/front';
 import { startSignIn, useArrival } from '@/lib/signin';
 import { SigningIn } from './signing-in';
 import { followTheme } from '@/lib/theme';
@@ -631,14 +633,24 @@ function SessionEnded() {
 
 /** On a server with sign-in, nothing but that is shown until somebody is. */
 function SignedIn({ children }: { children: React.ReactNode }) {
-  const { signedOut, signInUrl } = useIdentity();
+  const { signedOut, signInUrl, session } = useIdentity();
   const arrived = useArrival();
+  const path = usePathname();
+  const sure = !!session || (signedOut && !!signInUrl);
+  useEffect(() => {
+    if (session) setKnown(true);
+    else if (signedOut) setKnown(false);
+  }, [session, signedOut]);
+  // Until then a stranger sees nothing, instead of the inside of the app (FIRST in lib/theme.ts).
+  useEffect(() => {
+    const show = () => document.documentElement.classList.remove('stranger');
+    if (sure) return show();
+    const late = setTimeout(show, 2000);
+    return () => clearTimeout(late);
+  }, [sure]);
   if (!signedOut || !signInUrl) return children;
-  return (
-    <main id="main" className="grid min-h-dvh place-items-center px-4">
-      <SignIn url={signInUrl} arrived={arrived} />
-    </main>
-  );
+  const front = showsFront({ path, search: window.location.search, app: !!theApp(), arrived });
+  return <SignIn url={signInUrl} arrived={arrived} front={front} />;
 }
 
 export function Shell({ children }: { children: React.ReactNode }) {
