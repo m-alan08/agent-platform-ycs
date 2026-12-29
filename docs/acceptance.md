@@ -231,8 +231,8 @@ read the six databases of the run besides, and ran the reviewer's example on the
 | 6    | `c71daae` | corrected | Approved          | 0                           |
 
 All three defects were refused for that defect, with an example that the judge ran, and all three corrected ones were
-approved. Each review took one attempt and 12 to 19 seconds, with 12 of at most 14 starts in all. No provider process was
-left. The owner had set their own skills for Codex aside, which the first stage had not done.
+approved. Each review took one attempt and 12 to 19 seconds ([times](../coordination/evidence/0005-live-review.details.md)),
+with 12 of at most 14 starts in all. No provider process was left. The owner had set their own skills for Codex aside, which the first stage had not done.
 
 What it does not say:
 
