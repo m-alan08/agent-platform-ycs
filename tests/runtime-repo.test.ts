@@ -10,6 +10,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -1158,6 +1159,28 @@ describe('security review 1.7.0 regressions', () => {
     expect(existsSync(join(wt2.dir, 'extra.js'))).toBe(false);
     expect(g(wt2.dir, 'status', '--porcelain', '--ignored', '--untracked-files=all')).toBe('');
     expect(g(wt2.dir, 'rev-parse', 'HEAD')).toBe(commit);
+  });
+
+  it('a review does not take the checkout that lies ready for the next chat', async () => {
+    const x = await setup();
+    const { allowedRepository, keepSpare, provisionWorktree } =
+      await import('../packages/client/src/runtime/repo');
+    const entry = allowedRepository(REPO);
+    const agent = { id: x.reviewer.id };
+    const place = join(x.worktrees, REPO.replace(/[^a-zA-Z0-9._-]/g, '_'));
+    mkdirSync(join(place, `cht_1-${agent.id}`), { recursive: true });
+    await keepSpare(entry, REPO, x.worktrees, agent.id);
+    const spare = join(place, `spare-${agent.id}`);
+    const file = join('src', 'math.js');
+    const lies = statSync(join(spare, file)).ino;
+    const run = {
+      ...{ id: 'run_01M9R5AAAAAAAAAAAAAAAAAAAB', agent, mode: 'review' },
+      workspace: { repository: REPO, commit: g(x.repo, 'rev-parse', 'main') },
+    } as unknown as Parameters<typeof provisionWorktree>[1];
+    const wt = await provisionWorktree(entry, run, x.worktrees);
+    expect(readFileSync(join(wt.dir, file), 'utf8')).toBe(MATH_BUGGY);
+    expect(statSync(join(wt.dir, file)).ino).not.toBe(lies);
+    expect(statSync(join(spare, file)).ino).toBe(lies);
   });
 
   it('[blocker 3] repository instructions and agent config never reach the provider, at any depth, in implement and review runs', async () => {

@@ -478,5 +478,47 @@ the limit is 0.5 s). The rehearsal passes, and `programs` with `--defect` fails 
 and a test failed each time. CI has not run on it. On `main` at `25905e8` CI is red: `says nothing after it was dropped` in
 the `dictation` test of the desktop app, which failed here once too, before the two were joined, and passed alone.
 
+**2026-12-28, Codex, on `ec20886`, as the founder passed it on: GO for pushing and merging, provided CI is green and `main`
+has not moved; GO for one controlled live stage `review` at that commit.**
+
+- A to F, the three findings from `0520a46`, the chat order for new entries, and the join with its two database steps: closed.
+- Run there: types, lint, the backend (636 passed), the nine named files (320 passed), the rehearsal and its defect as
+  required, and all tests: 2,299 passed, 1 expected failure, 40 skipped, 1 failed. That one, `fences a stale worker that was
+too slow` in `runtime-worker`, passed there alone and five times more.
+- Open there, not blocking: a database that an earlier version of this branch opened cannot be upgraded; old chats keep
+  their times, as on `main`.
+- Not checked: CI, real providers, a deployed older server or worker, a database from an earlier version of this branch.
+
+## Joined again with `main` at `b287b17`
+
+`ec20886` was not pushed either: `main` had moved when the verdict came. Pull request 65 ("Begin answers without a wait of our
+own") changes 8 files, one of which this branch changes too, `worker.ts`. Git found no conflict. It changes nothing in the
+server, the protocol or the database.
+
+- **What it brings:** a computer that clones for itself keeps a checkout ready for the next new chat (`keepSpare`,
+  `takeSpare`). Before an answer begins, what is asked of git, and whether its person trusts the repository, is asked at once.
+- **What had to change:** a review took that checkout too. Since 1.7.0 every attempt at a review has a fresh tree, as nothing
+  that somebody left in an old one may reach the reviewer. Reviews make their own again (`provisionWorktree` in `repo.ts`). A test holds it, and fails with `main`'s version. Tests of a commit
+  (`runTests`) never took it.
+- Chats still use it. By the rules of our locks a program can write in its own checkout, not in the one that lies ready.
+  The author read this and did not test it.
+
+**Please look hardest at**
+
+- `repo.ts`: `keepSpare`, `takeSpare`, `provisionWorktree`, and that nothing in review mode takes a checkout from before.
+- `worker.ts`: the lease goes along with everything that a run changes, as before, and nothing begins earlier than it may now
+  that trust is asked for meanwhile (`trusting`). After a stop, `taken` makes a checkout, and nothing else.
+
+**Before it is pushed:** as above. `main` should get nothing else until this is merged.
+
+**What the author ran on it** (a Mac, 2026-12-29): format, lint and types pass. `pnpm test`: 2,294 passed, 1 expected fail,
+41 skipped, **8 failed**, on a Mac that other programs kept busy: three in `work`, two in `speed-far`, one each in `follow`,
+`computers` and `dictation`. Those five files alone, twice here and twice on plain `main` at `b287b17`, in turn: the two in
+`speed-far` fail each time on both (here 0.51 to 0.65 s, on `main` 0.55 to 0.63 s, the limit is 0.5 s; one of them came with
+pull request 65). `dictation` failed once more here, then passed eight times on each; this branch changes nothing in the
+desktop app, and CI has failed on that test on `main` too. The rest passed. The rehearsal passes, and `programs` with
+`--defect` fails as it must. `pnpm smoke` passes, also with `--shared`. CI has not run on it. On `main` at `b287b17` CI is
+green.
+
 - [ ] GO or NO-GO for `main`, at the commit tested
 - [ ] GO or NO-GO for the live stage `review`, at the same commit
