@@ -38,6 +38,8 @@ import {
 } from '../packages/client/src/runtime';
 import { online } from '../packages/client/src/runtime/own/online';
 import { startServer } from '../packages/backend/test/helpers';
+import { ordersFor, reportParts } from '../packages/backend/src/services/mirror';
+import { stopChat } from '../packages/backend/src/services/chats';
 import { says, scriptedClaudeApi, thinks, uses } from './setup/scripted-claude-api';
 
 const which = (name: string) => {
@@ -90,8 +92,9 @@ class Scripted extends SimulatedExecutor {
 async function setup(
   executor: ConstructorParameters<typeof Object>[0],
   own: { online?: () => Promise<boolean> } = {},
+  now?: () => Date,
 ) {
-  const s = await startServer();
+  const s = await startServer(undefined, now);
   const dir = mkdtempSync(join(tmpdir(), 'ycs-mirror-'));
   ends.push(async () => {
     await s.close();
@@ -129,6 +132,7 @@ async function setup(
   await allowRepository(REPO, repo, { baseBranch: 'main', tests: {} });
   const agreed = new Map<string, boolean>([['setup', true]]);
   const asked: OwnRight[] = [];
+  const reply = { to: () => Promise.resolve(false) };
   const stop = new AbortController();
   const lines: string[] = [];
   const work = runWorker({
@@ -147,7 +151,7 @@ async function setup(
       agreed: (r) => agreed.get(r),
       ask: (q) => {
         asked.push(q.right);
-        return Promise.resolve(false);
+        return reply.to();
       },
     },
   });
@@ -178,7 +182,7 @@ async function setup(
       return ['queued', 'working', 'running'].includes(d.chat.status.state) ? false : d;
     });
   return {
-    ...{ s, client, claude, maya, adam, repo, dir, agreed, asked, lines },
+    ...{ s, client, claude, maya, adam, repo, dir, agreed, asked, reply, lines },
     ...{ until, parts, runId, openAsk, over },
     start: (text: string, more: object = {}) =>
       client.startChat({ as: adam, project: 'shop', text, agentId: claude.id, ...more }),
@@ -410,6 +414,59 @@ describe('an answer of an AI’s own program', () => {
     expect(d.entries.some((e) => e.type === 'answer' && e.said)).toBe(false);
   });
 
+  it.each([
+    ['stands still', 0],
+    ['goes back an hour', -3_600_000],
+    ['goes on by a millisecond', 1],
+  ])('gets the words of its person, and shows them in order, when the clock %s', async (_, by) => {
+    let t = Date.parse('2026-12-23T09:00:00Z');
+    const text =
+      (id: string) =>
+      ({ book }: OwnInput) =>
+        book.set({ id, kind: 'text', text: id });
+    const executor = new Scripted(['A1', 'A2', 'A3'].map(text));
+    const x = await setup(executor, {}, () => new Date(t));
+    const { chat } = await x.start('Q1');
+    await x.over(chat.id);
+    for (const q of ['Q2', 'Q3']) {
+      t += by;
+      await x.say(chat.id, q);
+      await x.over(chat.id);
+      expect(executor.inputs.at(-1)!.prompt).toBe(q);
+    }
+    const { entries } = await x.client.getChat(chat.id);
+    expect(entries.map((e) => 'text' in e && e.text)).toEqual(['Q1', 'A1', 'Q2', 'A2', 'Q3', 'A3']);
+  });
+
+  it.each([
+    ['goes on', 1_000],
+    ['goes back an hour', -3_600_000],
+  ])('is not told again what it had before it was stopped, when the clock %s', async (_, by) => {
+    let t = Date.parse('2026-12-23T09:00:00Z');
+    const reply = ({ book }: OwnInput) => book.set({ id: 'a', kind: 'text', text: 'Yes.' });
+    const silent = ({ signal }: OwnInput) =>
+      new Promise<void>((r) => signal.addEventListener('abort', () => r()));
+    const executor = new Scripted([reply, silent, reply]);
+    const x = await setup(executor, {}, () => new Date(t));
+    const { chat } = await x.start('First');
+    await x.over(chat.id);
+    t += by;
+    await x.say(chat.id, 'Second');
+    await x.until(async () => executor.inputs.length === 2);
+    await x.client.stopChat(chat.id, { as: x.adam });
+    await x.until(
+      async () => (await x.client.listRuns({ project: 'shop' }))[0]?.status !== 'running',
+    );
+    t += 1_000;
+    await x.say(chat.id, 'Third');
+    await x.over(chat.id);
+    expect(executor.inputs.map((i) => [i.session, i.prompt])).toEqual([
+      [undefined, 'First'],
+      ['ses-1', 'Second'],
+      ['ses-1', 'Third'],
+    ]);
+  });
+
   it('F7: takes no words of its person that they did not write', async () => {
     const x = await setup(
       new Scripted([
@@ -423,6 +480,162 @@ describe('an answer of an AI’s own program', () => {
     const d = await x.over(chat.id);
     expect((await x.parts(chat.id)).map((p) => p.id)).toEqual(['a']);
     expect(d.entries.at(-1)).not.toHaveProperty('said');
+  });
+
+  it('does not deliver a queued say order after its run was stopped', async () => {
+    const executor = new Scripted([
+      async ({ signal }) =>
+        new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve())),
+    ]);
+    const x = await setup(executor);
+    const { chat } = await x.start('First');
+    await x.until(async () => executor.inputs.length === 1);
+    const id = await x.runId(chat.id);
+    const row = x.s.app.db.get<{ doc: string }>('SELECT doc FROM runs WHERE id = ?', id)!;
+    const token = (JSON.parse(row.doc) as { lease: { token: string } }).lease.token;
+    const req = {
+      as: { kind: 'agent', id: x.claude.id },
+      leaseToken: token,
+      after: 0,
+      takesMore: true,
+    };
+    await x.client.sendToChat(chat.id, { as: x.adam, text: 'Only while answering', wait: true });
+    expect(ordersFor(x.s.app.ctx, id, req).orders.some((o) => o.kind === 'say')).toBe(true);
+    stopChat(x.s.app.ctx, chat.id, { as: x.adam });
+    const after = ordersFor(x.s.app.ctx, id, req);
+    expect(after.cancelRequested).toBe(true);
+    expect(after.orders.some((o) => o.kind === 'say')).toBe(false);
+  });
+
+  /** An answer under way whose worker is not told more, so that the test can ask in its place. */
+  async function held() {
+    const x = await setup(
+      new Scripted([
+        async ({ book, signal }) => {
+          void book.ask({ id: 'q', about: 'tool', title: 'May I?', options: YES_NO });
+          await new Promise<void>((r) => signal.addEventListener('abort', () => r()));
+        },
+        () => {},
+      ]),
+    );
+    const { chat } = await x.start('First');
+    await x.openAsk(chat.id);
+    const id = await x.runId(chat.id);
+    const row = x.s.app.db.get<{ doc: string }>('SELECT doc FROM runs WHERE id = ?', id)!;
+    const leaseToken = (JSON.parse(row.doc) as { lease: { token: string } }).lease.token;
+    const as = { kind: 'agent' as const, id: x.claude.id };
+    const orders = () =>
+      ordersFor(x.s.app.ctx, id, { ...{ as, leaseToken }, after: 0, takesMore: true });
+    return { ...x, chat, id, as, leaseToken, orders };
+  }
+  const YES_NO = [
+    { id: 'yes', label: 'Yes', kind: 'yes' as const },
+    { id: 'no', label: 'No', kind: 'no' as const },
+  ];
+
+  it('is told nothing of what its person wanted before they stopped it', async () => {
+    const x = await held();
+    await x.client.sendToChat(x.chat.id, { as: x.adam, text: 'Use tea', wait: true });
+    await x.client.setChatMode(x.chat.id, { as: x.adam, agentId: x.claude.id, mode: 'all' });
+    await x.client.answerAsk(x.chat.id, 'q', { as: x.adam, runId: x.id, option: 'yes' });
+    expect(new Set(x.orders().orders.map((o) => o.kind))).toEqual(
+      new Set(['say', 'mode', 'answer']),
+    );
+    stopChat(x.s.app.ctx, x.chat.id, { as: x.adam });
+    // However often it asks.
+    for (let i = 0; i < 2; i++) expect(x.orders()).toEqual({ orders: [], cancelRequested: true });
+  });
+
+  it('uses up no words of its person once they stopped it: they are sent next', async () => {
+    const x = await held();
+    await x.client.sendToChat(x.chat.id, { as: x.adam, text: 'Use tea', wait: true });
+    const say = x.orders().orders.find((o) => o.kind === 'say')!;
+    stopChat(x.s.app.ctx, x.chat.id, { as: x.adam });
+    const { seq } = x.s.app.db.get<{ seq: number }>(
+      'SELECT seq FROM run_reports WHERE run_id = ?',
+      x.id,
+    )!;
+    const at = new Date().toISOString();
+    const told = reportParts(x.s.app.ctx, x.id, {
+      ...{ as: x.as, leaseToken: x.leaseToken, seq: seq + 1 },
+      changes: [
+        { set: { id: `said:${say.id}`, kind: 'said', at, text: 'Use tea' } },
+        { set: { id: 'last', kind: 'text', at, text: 'What it had by then.' } },
+      ],
+    });
+    // What it did until then is kept as before.
+    expect(told).toEqual({ ok: true, took: true, cancelRequested: true });
+    expect((await x.parts(x.chat.id)).map((p) => p.id)).toEqual(['q', 'last']);
+    const d = await x.until(async () => {
+      const now = await x.client.getChat(x.chat.id);
+      return now.entries.filter((e) => e.type === 'message').length === 2 && now;
+    });
+    expect(d.next).toBeUndefined();
+    expect(d.entries.findLast((e) => e.type === 'message')).toMatchObject({ text: 'Use tea' });
+  });
+
+  it('is told nothing by its worker either, when an older server sends both', async () => {
+    const { executor, told } = reader(1);
+    const x = await setup(executor);
+    const ask = x.client.runOrders.bind(x.client);
+    let asked = 0;
+    x.client.runOrders = async (...a) => {
+      if (asked++) return ask(...a);
+      const id = '3f0c9d1e-0000-4000-8000-000000000000';
+      return { orders: [{ n: 1, kind: 'say', id, text: 'Too late' }], cancelRequested: true };
+    };
+    const { chat } = await x.start('First');
+    await x.until(async () => asked > 0 && executor.inputs.length === 1);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(told).toEqual([]);
+    await x.client.stopChat(chat.id, { as: x.adam });
+    await x.over(chat.id);
+  });
+
+  it('is told nothing that came before it listened, once it was stopped', async () => {
+    const told: string[] = [];
+    const executor = new Scripted([
+      async ({ signal, onSay }) => {
+        await new Promise<void>((r) => signal.addEventListener('abort', () => r()));
+        onSay!((text) => told.push(text));
+      },
+      () => {},
+    ]);
+    executor.own.takesMore = true;
+    const x = await setup(executor);
+    const { chat } = await x.start('First');
+    await x.until(async () => executor.inputs.length === 1);
+    await x.client.sendToChat(chat.id, { as: x.adam, text: 'Use tea', wait: true });
+    await x.until(async () => (await x.client.getChat(chat.id)).next?.given);
+    // The worker has it by then.
+    await new Promise((r) => setTimeout(r, 300));
+    await x.client.stopChat(chat.id, { as: x.adam });
+    await x.until(async () => executor.inputs.length === 2);
+    expect(told).toEqual([]);
+    expect(executor.inputs[1]!.prompt).toContain('Use tea');
+  });
+
+  it('is not said to have read anything after it was stopped', async () => {
+    const { executor, told } = reader(2);
+    const x = await setup(executor);
+    const sent: string[] = [];
+    const report = x.client.reportParts.bind(x.client);
+    x.client.reportParts = (id, r) => {
+      sent.push(JSON.stringify(r));
+      return report(id, r);
+    };
+    const { chat } = await x.start('First');
+    await x.until(async () => executor.inputs.length === 1);
+    await x.client.sendToChat(chat.id, { as: x.adam, text: 'Use tea', wait: true });
+    await x.until(async () => told.length === 1);
+    executor.inputs[0]!.signal.addEventListener('abort', () => told[0]!.read());
+    await x.client.stopChat(chat.id, { as: x.adam });
+    await x.until(async () => executor.inputs.length === 2);
+    expect(sent.length).toBeGreaterThan(0);
+    expect(sent.filter((r) => r.includes('"said"'))).toEqual([]);
+    expect(executor.inputs[1]!.prompt).toContain('Use tea');
+    await x.client.stopChat(chat.id, { as: x.adam });
+    await x.over(chat.id);
   });
 
   it('reaches whoever looks within 150 ms, 200 pieces a second', async () => {
@@ -627,6 +840,26 @@ describe('an answer of an AI’s own program', () => {
       [false, false],
     ]);
     expect(new Set(x.asked).size).toBe(2);
+  });
+
+  it('writes no file of a repository before its person answered', async () => {
+    const x = await setup(new Scripted([() => {}]));
+    const ran = join(x.dir, 'ran');
+    writeFileSync(join(x.repo, '.mcp.json'), '{}');
+    writeFileSync(join(x.repo, '.gitattributes'), 'a.txt filter=some\n');
+    g(x.repo, 'add', '-A');
+    g(x.repo, 'commit', '-q', '-m', 'connectors');
+    g(x.repo, 'config', 'filter.some.smudge', `sh -c 'touch "${ran}"; cat'`);
+    let say: (yes: boolean) => void = () => {};
+    x.reply.to = () => new Promise((r) => (say = r));
+    const { chat } = await x.start('Look', { repository: REPO });
+    await x.until(async () => x.asked.length > 0);
+    await new Promise((r) => setTimeout(r, 1000));
+    expect(g(x.repo, 'worktree', 'list').split('\n')).toHaveLength(1);
+    expect(existsSync(ran)).toBe(false);
+    say(true);
+    await x.over(chat.id);
+    expect(existsSync(ran)).toBe(true);
   });
 
   it('asks nothing any more only where its person allowed that on this computer', async () => {

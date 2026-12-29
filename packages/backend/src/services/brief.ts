@@ -58,7 +58,9 @@ export function settled(ctx: Ctx, runId: string, input: unknown): unknown {
   const { target, reason: why } = taskAfter(output, workspace, !!run.chatId);
   const reason = redactSecrets(why).text;
   const { state } = getTaskRecord(ctx, run.taskId);
-  const move = (change: object) => updateTask(ctx, run.taskId, { as, via: 'worker', ...change });
+  // Both name the run: what it did counts for nothing once it was stopped.
+  const from = { as, via: 'worker', leaseToken: req.leaseToken };
+  const move = (change: object) => updateTask(ctx, run.taskId, { ...from, ...change });
   if (target && state !== target && !(target === 'completed' && state === 'verified')) {
     if (state === 'assigned' || (state === 'blocked' && target === 'completed'))
       move({ state: 'in_progress' });
@@ -80,8 +82,7 @@ export function settled(ctx: Ctx, runId: string, input: unknown): unknown {
         e.ref,
       )?.id ??
       recordEvidence(ctx, {
-        ...{ project: run.projectId, as, taskId: run.taskId },
-        ...{ source: 'observed', via: 'worker' },
+        ...{ ...from, project: run.projectId, taskId: run.taskId, source: 'observed' },
         ...e,
         summary: redactSecrets(e.summary).text.slice(0, 200),
       }).id,

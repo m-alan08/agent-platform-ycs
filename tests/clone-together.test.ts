@@ -1,6 +1,14 @@
 /** The AIs of one computer are a program each, and share the copies of its repositories. */
 import { execFile, execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
@@ -73,6 +81,24 @@ it('four programs that want the same copy at once all get it whole', async () =>
   const path = join(dir, 'home', clone!.name);
   expect(g(path, 'status', '--porcelain')).toBe('');
   expect(readdirSync(path)).toHaveLength(301);
+}, 60_000);
+
+it('is brought up to date without a filter, as nobody is asked about it', async () => {
+  expect(await program(1)).toBe('good');
+  const [clone] = readdirSync(join(dir, 'home'), { withFileTypes: true }).filter((x) =>
+    x.isDirectory(),
+  );
+  const path = join(dir, 'home', clone!.name);
+  g(path, 'config', 'filter.other.smudge', `sh -c 'touch "${join(dir, 'ran')}"; cat'`);
+  const seed = join(dir, 'seed');
+  writeFileSync(join(seed, '.gitattributes'), '1.txt filter=other\n');
+  writeFileSync(join(seed, '1.txt'), 'new\n');
+  g(seed, 'add', '-A');
+  g(seed, 'commit', '-q', '-m', 'more');
+  g(seed, 'push', '-q', join(dir, 'github.git'), 'main');
+  expect(await program(2)).toBe('good');
+  expect(readFileSync(join(path, '1.txt'), 'utf8')).toBe('new\n');
+  expect(existsSync(join(dir, 'ran'))).toBe(false);
 }, 60_000);
 
 it('goes on where a program ended in the middle of git', async () => {

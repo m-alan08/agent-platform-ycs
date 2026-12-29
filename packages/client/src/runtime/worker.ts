@@ -1000,7 +1000,7 @@ async function processRun(
     const detail = brief ? undefined : await o.client.getTask(run.taskId);
     const task = brief?.task ?? detail!.task;
     const started = async () => {
-      starting = startTask(o, run, task);
+      starting = startTask(o, run, token, task);
       // The answer does not wait for it, but its end comes after it.
       if (brief) starting = starting.catch(() => {});
       else await starting;
@@ -1112,8 +1112,9 @@ async function processRun(
           'forbidden',
           `test "${ws.test}" is not allowlisted for ${ws.repository} on this machine`,
         );
-      const trusting = run.own ? trusts(entry) : Promise.resolve(false);
-      trusting.catch(() => {}); // awaited below
+      // First: git may run programs as it writes files, or looks at them.
+      const trusted = !!run.own && (await trusts(entry));
+      step('trust');
       // Nobody works in a clone of ours.
       const looked =
         mode === 'implement' && !o.cloneRoot ? checkoutStatus(entry.path) : Promise.resolve('');
@@ -1123,9 +1124,8 @@ async function processRun(
         run,
         o.worktreeRoot ?? defaultWorktreeRoot(),
         () => baseFromGithub(o, entry, run, token, ac.signal),
-        trusting,
+        trusted,
       );
-      const trusted = await trusting;
       log(
         `${run.id}: worktree ${wt.reused ? 'reused' : wt.ready ? 'lay ready' : 'created'}${wt.branch ? ` on ${wt.branch}` : ''}`,
       );
@@ -1272,7 +1272,7 @@ async function processRun(
       ? workspace
         ? { workspace }
         : {}
-      : await applySideEffects(o, run, output, provider, phase, workspace);
+      : await applySideEffects(o, run, token, output, provider, phase, workspace);
     await retrying(
       () =>
         o.client.completeRun(run.id, {
@@ -1381,7 +1381,7 @@ async function processRun(
   }
 }
 
-async function startTask(o: WorkerOptions, run: Run, task: Task) {
+async function startTask(o: WorkerOptions, run: Run, leaseToken: string, task: Task) {
   if (task.state !== 'assigned' && task.state !== 'blocked') return;
   try {
     await o.client.updateTask(run.taskId, {
@@ -1389,6 +1389,7 @@ async function startTask(o: WorkerOptions, run: Run, task: Task) {
       state: 'in_progress',
       note: `managed run ${run.id} started`,
       via: 'worker',
+      leaseToken,
     });
   } catch (e) {
     if (!(e instanceof YcsApiError && e.code === 'invalid_transition')) throw e;
@@ -1535,13 +1536,15 @@ async function reviewDiff(entry: AllowedRepository, wt: Worktree): Promise<strin
 async function applySideEffects(
   o: WorkerOptions,
   run: Run,
+  /** Goes along with what changes the task: the server refuses it once the run is over. */
+  leaseToken: string,
   output: RunOutput,
   provider: string,
   phase: (p: WorkerPhase) => Promise<void>,
   workspace?: RunWorkspaceResult,
 ): Promise<{ replyId?: string; workspace?: RunWorkspaceResult }> {
   const as = { kind: 'agent' as const, id: o.agentId };
-  if (run.mode === 'review') return reviewSideEffects(o, run, output, provider, phase);
+  if (run.mode === 'review') return reviewSideEffects(o, run, leaseToken, output, provider, phase);
   if (output.acknowledged) {
     // The run's own delegation, plus any other delegation about this task addressed to this agent
     // (e.g. the automatic "Task assigned" notice): the run is the agent's answer to all of them.
@@ -1574,13 +1577,16 @@ async function applySideEffects(
   const { target, reason, problem } = taskAfter(output, workspace, !!run.chatId);
   if (target && task.state !== target && !(target === 'completed' && task.state === 'verified')) {
     if (task.state === 'assigned' || (task.state === 'blocked' && target === 'completed'))
-      await o.client.updateTask(run.taskId, { as, state: 'in_progress', via: 'worker' });
+      await o.client.updateTask(run.taskId, {
+        ...{ as, state: 'in_progress', via: 'worker', leaseToken },
+      });
     await o.client.updateTask(run.taskId, {
       as,
       state: target,
       note: `managed run ${run.id}: ${reason.slice(0, 180)}`,
       ...(target === 'blocked' ? { blockedReason: reason.slice(0, 200) } : {}),
       via: 'worker',
+      leaseToken,
     });
   }
   await phase('task_updated');
@@ -1593,7 +1599,7 @@ async function applySideEffects(
         (
           await o.client.recordEvidence({
             ...{ project: run.projectId, as, taskId: run.taskId },
-            ...{ source: 'observed', via: 'worker' },
+            ...{ source: 'observed', via: 'worker', leaseToken },
             ...e,
           })
         ).id,
@@ -1665,6 +1671,7 @@ function workspaceReport(w: RunWorkspaceResult): string {
 async function reviewSideEffects(
   o: WorkerOptions,
   run: Run,
+  leaseToken: string,
   output: RunOutput,
   provider: string,
   phase: (p: WorkerPhase) => Promise<void>,
@@ -1712,6 +1719,7 @@ async function reviewSideEffects(
           ),
         source: 'observed',
         via: 'worker',
+        leaseToken,
       })
     ).id;
   await phase('evidence');
@@ -1729,6 +1737,7 @@ async function reviewSideEffects(
       findings: output.review!.findings,
       evidenceIds: [evidenceId],
       via: 'worker',
+      leaseToken,
     });
   await phase('reviewed');
   return {};

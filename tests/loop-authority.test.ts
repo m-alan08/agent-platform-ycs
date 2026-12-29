@@ -102,7 +102,9 @@ async function setup(o: { description?: string; now?: () => number } = {}) {
   /** A worker's report for a claimed implement run. */
   const report = async (run: Run, commit: string, exitCode = 0) => {
     if ((await client.getTask(taskId)).task.state === 'assigned')
-      await client.updateTask(taskId, { as: claude, state: 'in_progress' } as never);
+      await client.updateTask(taskId, {
+        ...{ as: claude, state: 'in_progress', via: 'worker', leaseToken: run.lease!.token },
+      } as never);
     return client.completeRun(run.id, {
       as: claude,
       leaseToken: run.lease!.token,

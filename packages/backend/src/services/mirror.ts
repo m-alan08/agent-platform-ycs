@@ -207,6 +207,8 @@ export function ordersFor(ctx: Ctx, id: string, input: unknown): RunOrdersRespon
   const req = RunOrdersRequest.parse(input);
   assertActor(ctx, req.as);
   const run = held(ctx, id, req.as, req.leaseToken);
+  // Once it was asked to stop, nothing its person wanted before reaches it, however often it asks.
+  if (run.cancelRequested) return { orders: [], cancelRequested: true };
   if (req.takesMore)
     ctx.db.tx(() => {
       const say = giveNext(ctx, run);
@@ -222,7 +224,7 @@ export function ordersFor(ctx: Ctx, id: string, input: unknown): RunOrdersRespon
       .map((o) => ({ n: o.n, ...(JSON.parse(o.doc) as object) }) as RunOrder)
       // One that began it anew with an older app would not know what this is.
       .filter((o) => o.kind !== 'say' || req.takesMore),
-    cancelRequested: !!run.cancelRequested,
+    cancelRequested: false,
   };
 }
 

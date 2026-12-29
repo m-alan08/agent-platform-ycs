@@ -29,7 +29,12 @@ import {
   type ExecuteInput,
   type ExecutorError,
 } from '../packages/client/src/runtime';
-import { CallBudget, liveExecutors, programPath } from '../examples/acceptance/calls';
+import {
+  CallBudget,
+  liveExecutors,
+  programPath,
+  signInProblem,
+} from '../examples/acceptance/calls';
 
 let dir: string;
 let work: string;
@@ -206,13 +211,16 @@ describe('the cap on starts of the providers', () => {
     const [claude, codex] = [standIn('claude', 'exit 0'), codexThat('exit 0')];
     const b = budgetOf(5);
     const x = live(b, { claude, codex });
+    const said: unknown[] = [];
     const client = {
       claimRun: () => Promise.resolve({ run: null }),
-      reportSetup: () => Promise.resolve({}),
+      reportSetup: (_: string, setup: unknown) => Promise.resolve(said.push(setup)),
     } as unknown as YcsClient;
     for (const executor of [x.claude, x.codex, x.claude, x.codex])
       await runWorker({ client, agentId: 'agt_a', workerId: 'w', executor, exitWhenIdle: true });
     await wait(300);
+    // Nor does it offer the person's own setup, whose programs nothing here would count.
+    expect(said).toEqual(Array(4).fill({ own: false, modes: [], commands: [] }));
     expect([...started('claude'), ...started('codex')]).toEqual([]);
     expect(b.used).toBe(0);
   });
@@ -559,6 +567,79 @@ describe('stopping the harness', () => {
         });
     } finally {
       child.kill('SIGKILL');
+    }
+  });
+});
+
+describe('the sign-in, before anything starts', () => {
+  const claudeSays = (status: object) =>
+    signInProblem('claude', standIn('claude', `echo '${JSON.stringify(status)}'`));
+  const inHours = (h: number) => new Date(Date.now() + h * 3_600_000).toISOString();
+
+  it('is asked of the program itself', () => {
+    expect(claudeSays({ loggedIn: true, loginExpiresAt: inHours(48) })).toBeNull();
+    // Not every kind of sign-in has an end.
+    expect(claudeSays({ loggedIn: true, loginExpiresAt: null })).toBeNull();
+    expect(signInProblem('codex', standIn('codex', 'echo "Logged in using ChatGPT"'))).toBeNull();
+    expect(started('claude').map((l) => l.trim())).toEqual(
+      Array(2).fill(expect.stringMatching(/^start \d+ auth status$/)),
+    );
+    expect(started('codex').map((l) => l.trim())).toEqual([
+      expect.stringMatching(/^start \d+ login status$/),
+    ]);
+  });
+
+  it('is missing when the program says so, says nothing, or it ends too soon', () => {
+    expect(claudeSays({ loggedIn: false, loginExpiresAt: null })).toBe('not signed in');
+    expect(claudeSays({ loggedIn: true, loginExpiresAt: inHours(-1) })).toContain('ends at');
+    expect(claudeSays({ loggedIn: true, loginExpiresAt: inHours(1) })).toContain('ends at');
+    expect(claudeSays({})).toBe('not signed in');
+    expect(signInProblem('claude', standIn('claude', 'echo hello'))).toContain('not understood');
+    expect(signInProblem('claude', standIn('claude', 'exit 1'))).toBe('not signed in');
+    expect(signInProblem('codex', standIn('codex', 'exit 1'))).toBe('not signed in');
+  });
+
+  it('fails closed when a reported expiry cannot be parsed', () => {
+    expect(claudeSays({ loggedIn: true, loginExpiresAt: 'not-a-date' })).not.toBeNull();
+  });
+
+  it.each([
+    ['is missing', {}],
+    ['is empty', { loginExpiresAt: '' }],
+    ['is a number', { loginExpiresAt: 4_000_000_000_000 }],
+    ['is a list', { loginExpiresAt: ['2999-01-01T00:00:00Z'] }],
+    ['is a day that does not exist', { loginExpiresAt: '2999-13-45T00:00:00Z' }],
+    ['is the 30th of February', { loginExpiresAt: '2999-02-30T00:00:00Z' }],
+    ['has no time zone', { loginExpiresAt: '2999-01-01T00:00:00' }],
+    ['is in another form', { loginExpiresAt: '2999-01-01T00:00:00+00:00' }],
+    ['has more behind it', { loginExpiresAt: '2999-01-01T00:00:00Z (or not)' }],
+    ['has a second line', { loginExpiresAt: '2999-01-01T00:00:00Z\nx' }],
+  ])('is not taken for granted when its end %s', (_, more) => {
+    expect(claudeSays({ loggedIn: true, ...more })).toBe(
+      'its answer about the sign-in was not understood',
+    );
+  });
+
+  it('does not repeat arbitrary sign-in output in a preflight error', () => {
+    const expiry = `${new Date(Date.now() + 3_600_000).toUTCString()} (PRIVATE_SENTINEL)`;
+    expect(claudeSays({ loggedIn: true, loginExpiresAt: expiry })).not.toContain(
+      'PRIVATE_SENTINEL',
+    );
+    const loud = 'echo PRIVATE_SENTINEL; echo PRIVATE_SENTINEL >&2; exit';
+    for (const name of ['claude', 'codex'] as const)
+      for (const code of [0, 1])
+        expect(signInProblem(name, standIn(name, `${loud} ${code}`)) ?? '').not.toContain(
+          'PRIVATE_SENTINEL',
+        );
+  });
+
+  it('is that of a run: a token of this terminal does not count', () => {
+    const body = 'printf \'{"loggedIn":%s}\' "${CLAUDE_CODE_OAUTH_TOKEN:-false}"';
+    process.env.CLAUDE_CODE_OAUTH_TOKEN = 'true';
+    try {
+      expect(signInProblem('claude', standIn('claude', body))).toBe('not signed in');
+    } finally {
+      delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
     }
   });
 });

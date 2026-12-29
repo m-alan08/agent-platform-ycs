@@ -155,7 +155,7 @@ import {
   cancelReview,
   resolveFinding,
   createHandoff,
-  createReview,
+  requestReview,
   getReview,
   listEvidence,
   listReviews,
@@ -201,6 +201,7 @@ import {
   getDeletedThinking,
   listDeletedChats,
 } from './services/chat-delete';
+import { stampAbout } from './services/chat-order';
 import { searchChats } from './services/chat-search';
 import { afterAnswer, afterRestart } from './services/after-answer';
 import {
@@ -684,7 +685,8 @@ export function createApp(opts: AppOptions) {
   route('GET', '/events', ({ query }) => listEvents(ctx, query));
   // --- messaging
   route('POST', '/messages', ({ body, res }) => {
-    const { message, duplicate } = sendMessage(ctx, body);
+    const about = (body as { taskId?: unknown } | undefined)?.taskId;
+    const { message, duplicate } = sendMessage(ctx, body, stampAbout(ctx, about));
     // Delegating to a managed agent requests a run (owner approval still applies).
     // The message is already stored: a run that cannot be requested is not a failed message.
     if (!duplicate && runsOn)
@@ -815,7 +817,7 @@ export function createApp(opts: AppOptions) {
     'POST',
     '/reviews',
     ({ body }) => {
-      const review = createReview(ctx, body);
+      const review = requestReview(ctx, body);
       // A managed reviewer with a named commit gets a review run (its owner still approves it).
       // The review stands either way: a run that cannot be requested is not a failed review.
       if (runsOn) optionally('review run', () => requestRunForReview(ctx, review));

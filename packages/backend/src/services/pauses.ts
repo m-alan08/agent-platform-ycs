@@ -18,6 +18,7 @@ import { type Ctx, assertActor, invalid } from '@ycs/storage';
 import { getRunRecord, held, rewriteRun, runSooner } from './runs';
 import { clashSettled } from './channel-events';
 import { type Meeting, meetingsOf, workIn } from './overlaps';
+import { oneLine } from './teammate-lines';
 
 interface Row {
   chat_id: string;
@@ -157,9 +158,10 @@ export function pauseOf(
 
 const WAITED = 'You were stopped because a teammate’s AI changed the same lines of';
 
+/** It stands where the person's words do, so no name in it may begin a line. */
 function decided(r: Row, choice: Row['state'], who: string): string {
-  const files = filesOf(r).slice(0, 10).join(', ');
-  const about = `${WAITED} ${files} (${who}, chat ${r.other_id}).`;
+  const files = oneLine(filesOf(r).slice(0, 10).join(', '));
+  const about = `${WAITED} ${files} (${oneLine(who)}, chat ${r.other_id}).`;
   switch (choice) {
     case 'leave':
       return `${about} Your person decided: leave these files to that AI. Take back what you changed in them, do the rest of what was asked without them, and say what you left.`;

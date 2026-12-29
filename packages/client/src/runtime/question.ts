@@ -72,6 +72,6 @@ export async function answerQuestion(
       ...(ws.baseRef && !branch ? { withoutChanges: true } : {}),
     });
   } finally {
-    await removeWorktree(entry, dir, true).catch(() => {}); // the next attempt starts anew anyway
+    await removeWorktree(entry, dir, { force: true }).catch(() => {}); // the next attempt starts anew anyway
   }
 }

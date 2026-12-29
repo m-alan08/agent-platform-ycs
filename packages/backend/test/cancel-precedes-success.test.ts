@@ -28,9 +28,10 @@ const beat = (run: Run, token = run.lease!.token) =>
   });
 const subjects = async () => (await w.told()).map((m) => m.subject);
 /** What the real worker does to the task just before it reports a success. */
-const claimsCompleted = async (taskId: string) => {
+const claimsCompleted = async (run: Run) => {
+  const lease = { as: w.impl.ref, via: 'worker', leaseToken: run.lease!.token };
   for (const state of ['in_progress', 'completed'])
-    await w.impl.call('PATCH', `/tasks/${taskId}`, { as: w.impl.ref, state, via: 'worker' });
+    await w.impl.call('PATCH', `/tasks/${run.taskId}`, { ...lease, state });
 };
 const reviewsOf = async (taskId: string) => (await w.task(taskId)).reviews;
 const reviewRuns = async () => (await w.runs()).filter((r) => r.mode === 'review');
@@ -173,7 +174,7 @@ describe('what stays as it was', () => {
   it('without a cancellation a success is a success, and the loop goes on', async () => {
     w = await loopWorld();
     const run = await held('implement');
-    await claimsCompleted(run.taskId);
+    await claimsCompleted(run);
     const done = await w.complete(w.impl, run, w.made('src/x.js', sha('a'), run.id));
     expect(done.data.status).toBe('succeeded');
     expect((await reviewsOf(run.taskId)).map((r) => r.commit)).toEqual([sha('a')]);
@@ -225,7 +226,7 @@ describe('nothing is built on a run that was cancelled', () => {
       w = await loopWorld();
       const run = await held('implement');
       await cancelRun(run.id);
-      await claimsCompleted(run.taskId);
+      await claimsCompleted(run);
       const result = w.made('src/x.js', sha('a'), run.id, exitCode);
       expect((await w.complete(w.impl, run, result)).data.status).toBe('cancelled');
       expect(await reviewsOf(run.taskId)).toEqual([]);
@@ -252,7 +253,7 @@ describe('nothing is built on a run that was cancelled', () => {
     expect((await w.task(run.taskId)).task.state).not.toBe('blocked');
     const claimed = (await w.claim(w.impl))!;
     expect(claimed.id).toBe(next.id);
-    await claimsCompleted(run.taskId);
+    await claimsCompleted(claimed);
     await w.complete(w.impl, claimed, w.made('src/x.js', sha('b'), next.id));
     expect((await reviewsOf(run.taskId)).map((r) => r.commit)).toEqual([sha('b')]);
   });
@@ -263,7 +264,7 @@ describe('nothing is built on a run that was cancelled', () => {
     await cancelRun(run.id);
     await ask(run.taskId, 'implement');
     const next = (await w.claim(w.impl))!;
-    await claimsCompleted(run.taskId);
+    await claimsCompleted(next);
     await w.complete(w.impl, next, w.made('src/x.js', sha('b'), next.id));
     const late = await w.complete(w.impl, run, w.made('src/x.js', sha('a'), run.id));
     expect(late.data.status).toBe('cancelled');
@@ -277,7 +278,7 @@ describe('nothing is built on a run that was cancelled', () => {
     w = await loopWorld();
     const first = await held('implement');
     await ask(first.taskId, 'implement');
-    await claimsCompleted(first.taskId);
+    await claimsCompleted(first);
     await w.complete(w.impl, first, w.made('src/x.js', sha('a'), first.id));
     const second = (await w.claim(w.impl))!;
     await w.verdict('approve');
@@ -375,7 +376,7 @@ describe('the task of a run that was cancelled', () => {
       await alone();
       const run = await held('task');
       if (order === 'cancelled before') await cancelRun(run.id);
-      await claimsCompleted(run.taskId);
+      await claimsCompleted(run);
       if (order === 'cancelled after') await cancelRun(run.id);
       expect((await w.complete(w.impl, run, DONE)).data.status).toBe('cancelled');
       expect(await stateOf(run.taskId)).toBe('in_progress');
@@ -391,7 +392,7 @@ describe('the task of a run that was cancelled', () => {
     const taskId = await aTask();
     await ask(taskId, 'task');
     const run = (await w.claim(w.impl, 30))!;
-    await claimsCompleted(taskId);
+    await claimsCompleted(run);
     await cancelRun(run.id);
     w.later(3_600_000);
     expect(await w.claim(w.impl)).toBeNull();
@@ -405,7 +406,7 @@ describe('the task of a run that was cancelled', () => {
     const taskId = await aTask();
     await ask(taskId, 'task');
     const run = (await w.claim(w.impl, 30))!;
-    await claimsCompleted(taskId);
+    await claimsCompleted(run);
     w.later(3_600_000);
     expect((await cancelRun(run.id)).data.status).toBe('cancelled');
     expect(await stateOf(taskId)).toBe('in_progress');
@@ -415,7 +416,7 @@ describe('the task of a run that was cancelled', () => {
     w = await loopWorld();
     await alone();
     const run = await held('implement');
-    await claimsCompleted(run.taskId);
+    await claimsCompleted(run);
     await cancelRun(run.id);
     const result = w.made('elsewhere/x.js', sha('a'), run.id);
     expect((await w.complete(w.impl, run, result)).data.status).toBe('failed');
@@ -426,7 +427,7 @@ describe('the task of a run that was cancelled', () => {
     w = await loopWorld();
     await alone();
     const run = await held('task');
-    await claimsCompleted(run.taskId);
+    await claimsCompleted(run);
     expect((await w.complete(w.impl, run, DONE)).data.status).toBe('succeeded');
     expect((await cancelRun(run.id)).status).toBe(400);
     expect(await stateOf(run.taskId)).toBe('completed');
@@ -436,7 +437,7 @@ describe('the task of a run that was cancelled', () => {
     const { id } = await ask(first.taskId, 'task');
     const second = (await w.claim(w.impl))!;
     expect(second.id).toBe(id);
-    await claimsCompleted(first.taskId);
+    await claimsCompleted(second);
     await w.complete(w.impl, second, DONE);
     expect((await w.complete(w.impl, first, DONE)).data.status).toBe('cancelled');
     expect(await stateOf(first.taskId)).toBe('completed');
@@ -445,7 +446,7 @@ describe('the task of a run that was cancelled', () => {
 
 describe('an objective', () => {
   const finish = async (run: Run, file: string, commit: string) => {
-    await claimsCompleted(run.taskId);
+    await claimsCompleted(run);
     return w.complete(w.impl, run, w.made(file, commit, run.id));
   };
 

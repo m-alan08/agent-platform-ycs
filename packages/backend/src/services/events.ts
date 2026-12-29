@@ -8,8 +8,9 @@ import {
   redactSecrets,
 } from '@ycs/protocol';
 import { type Ctx, docs, iso, projectScope } from '@ycs/storage';
+import { duringRun } from './after-stop';
 import { getSession } from './agents';
-import { recordedStamp } from './freshness';
+import { recordedBefore, recordedStamp } from './freshness';
 import { assertMayTest, assertWorksOn } from './ownership';
 
 function redact(data: ActivityData): { data: ActivityData; redacted: boolean } {
@@ -69,6 +70,11 @@ export function ingestEvents(ctx: Ctx, input: unknown): IngestEventsResponse {
           assertWorksOn(ctx, e.taskId, by, 'record changes for it');
         if (e.taskId && e.data.type === 'test_run') assertMayTest(ctx, e.taskId, by);
         const { data, redacted } = redact(e.data);
+        const first =
+          data.type === 'commit_created'
+            ? recordedBefore(ctx, session.projectId, data.sha, by)
+            : null;
+        const during = e.taskId ? duringRun(ctx, e.taskId, by) : null;
         const source = data.type === 'note' ? 'agent_reported' : (e.source ?? 'agent_reported');
         const ev: ActivityEvent = {
           schemaVersion: 1,
@@ -84,6 +90,8 @@ export function ingestEvents(ctx: Ctx, input: unknown): IngestEventsResponse {
           provenance: { source, reportedBy: by, via: req.via },
           redacted,
           ...(e.correlationId ? { correlationId: e.correlationId } : {}),
+          ...(first ? { firstRecorded: first } : {}),
+          ...(during ? { duringRunId: during } : {}),
         };
         ctx.db.run(
           'INSERT INTO events (id, session_id, event_key, agent_id, project_id, task_id, type, occurred_at, doc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',

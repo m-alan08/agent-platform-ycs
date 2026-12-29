@@ -34,6 +34,8 @@ try {
   g(repo, 'init', '-q', '-b', 'main');
   g(repo, 'config', 'user.name', 'o');
   g(repo, 'config', 'user.email', 'o@example.test');
+  // As in the app's own copies: with a filter that could run, no checkout lies ready.
+  for (const k of ['process', 'smudge', 'clean']) g(repo, 'config', `filter.lfs.${k}`, '');
   g(repo, 'add', '-A');
   g(repo, 'commit', '-qm', 'a');
   const entry = { path: repo, baseBranch: 'main', tests: {} } as unknown as AllowedRepository;
@@ -50,12 +52,8 @@ try {
       } as unknown as Run;
       const what = n ? 'next message' : chat ? 'new chat' : 'first chat there';
       const wt = await time(what, () =>
-        provisionWorktree(
-          entry,
-          run,
-          trees,
-          undefined,
-          whatItBrings(entry, baseRef ?? 'main').then(() => true),
+        whatItBrings(entry, baseRef ?? 'main').then(() =>
+          provisionWorktree(entry, run, trees, undefined, true),
         ),
       );
       writeFileSync(join(wt.dir, 'd1', '1.ts'), `${chat} ${n}\n`);

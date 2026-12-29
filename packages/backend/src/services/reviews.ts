@@ -35,9 +35,15 @@ import {
 } from '@ycs/storage';
 import { tellReview } from './channel-events';
 import { assertMayApprove, assertMayTest, assertWorksOn, personOf } from './ownership';
-import { assignTask, getTaskRecord, transition } from './tasks';
+import { assertNotStopped, duringRun, stopOf } from './after-stop';
+import { leaseLost } from './runs';
+import { assignTask, getTaskRecord, transition, verifiedWorkerRun } from './tasks';
 import {
+  judgedOwnTask,
+  firstRecords,
   implementationHead,
+  recordNamed,
+  recordedBefore,
   recordedStamp,
   reviewFreshness,
   reviewSuperseded,
@@ -121,6 +127,14 @@ export function recordEvidence(ctx: Ctx, input: unknown): EvidenceRef {
       assertMayTest(ctx, task.id, req.as);
     if (req.kind === 'test_run' && !req.test)
       throw invalid('test_run evidence requires a "test" outcome');
+    const work = req.kind === 'commit' || req.kind === 'test_run' || req.source === 'observed';
+    if (task && !req.leaseToken && (req.via === 'worker' || work))
+      assertNotStopped(ctx, task.id, req.as, req.via);
+    const workerRunId = task
+      ? verifiedWorkerRun(ctx, task.id, req.as, req.via, req.leaseToken)
+      : undefined;
+    const during = task && !workerRunId ? duringRun(ctx, task.id, req.as) : null;
+    const first = req.kind === 'commit' ? recordedBefore(ctx, project.id, req.ref, req.as) : null;
     const source = req.source ?? (req.as.kind === 'human' ? 'human_entered' : 'agent_reported');
     if (source === 'human_entered' && req.as.kind !== 'human')
       throw invalid('human_entered evidence must come from a human');
@@ -134,6 +148,9 @@ export function recordEvidence(ctx: Ctx, input: unknown): EvidenceRef {
       summary: req.summary,
       ...(req.test ? { test: req.test } : {}),
       provenance: { source, reportedBy: req.as, via: req.via },
+      ...(workerRunId ? { workerRunId } : {}),
+      ...(during ? { duringRunId: during } : {}),
+      ...(first ? { firstRecorded: first } : {}),
       recordedAt: req.taskId ? recordedStamp(ctx, req.taskId) : iso(ctx),
     };
     ctx.db.run(
@@ -145,6 +162,7 @@ export function recordEvidence(ctx: Ctx, input: unknown): EvidenceRef {
       ev.recordedAt,
       JSON.stringify(ev),
     );
+    if (ev.kind === 'commit') recordNamed(ctx, ev, req.as);
     ctx.emit('evidence.recorded', project.id, ev.id);
     if (req.taskId) ctx.emit('task.updated', project.id, req.taskId);
     return ev;
@@ -326,8 +344,9 @@ export function createReview(ctx: Ctx, input: unknown): ReviewRequest {
           c.by &&
           !sameActor(c.by, req.reviewer),
       );
+      const elsewhere = req.commit ? firstRecords(ctx, project.id, req.commit) : [];
       if (
-        reviewsOwnWork(req, changes) ||
+        reviewsOwnWork(req, changes, elsewhere) ||
         (req.as.kind === 'agent' && sameActor(task.assignee, req.reviewer) && !others)
       )
         throw invalid(
@@ -411,6 +430,15 @@ export function createReview(ctx: Ctx, input: unknown): ReviewRequest {
   });
 }
 
+/** Somebody asks for a review over the API. The server's own steps ask with `createReview`. */
+export function requestReview(ctx: Ctx, input: unknown): ReviewRequest {
+  const { taskId, as, via } = CreateReviewRequest.parse(input);
+  return ctx.db.tx(() => {
+    if (taskId) assertNotStopped(ctx, taskId, as, via);
+    return createReview(ctx, input);
+  });
+}
+
 /**
  * A review run delivers one verdict. A worker that lost its lease may still try to deliver its own
  * after another worker did, or after the run was cancelled or given up: the verdict already
@@ -421,17 +449,57 @@ function workerVerdict(ctx: Ctx, reviewId: string): ReviewResult | undefined {
     ctx.db.all('SELECT doc FROM review_results WHERE review_id = ? ORDER BY created_at', reviewId),
   ).find((r) => r.provenance.via === 'worker');
   if (earlier) return earlier;
-  const runs = docs<Run>(
-    ctx.db.all(
-      "SELECT doc FROM runs WHERE json_extract(doc, '$.workspace.reviewRequestId') = ?",
-      reviewId,
-    ),
-  );
+  const runs = reviewRuns(ctx, reviewId);
   if (runs.length && runs.every((r) => r.cancelRequested || ENDED.includes(r.status)))
     throw invalid('the review run was cancelled or has ended; its verdict is not taken');
   return undefined;
 }
 const ENDED = ['succeeded', 'failed', 'cancelled'];
+
+const reviewRuns = (ctx: Ctx, reviewId: string): Run[] =>
+  docs<Run>(
+    ctx.db.all(
+      "SELECT doc FROM runs WHERE json_extract(doc, '$.workspace.reviewRequestId') = ?",
+      reviewId,
+    ),
+  );
+
+/**
+ * Once a run of this review was stopped, only the lease of another one brings its verdict: what comes
+ * without can be that of the stopped one, whatever it calls itself.
+ */
+function assertVerdictOf(ctx: Ctx, reviewId: string, leaseToken: string | undefined): void {
+  const runs = reviewRuns(ctx, reviewId);
+  if (leaseToken) {
+    // One that was asked to stop has its lease until its worker ends.
+    if (
+      !runs.some(
+        (r) => r.status === 'running' && !r.cancelRequested && r.lease?.token === leaseToken,
+      )
+    )
+      throw leaseLost();
+  } else if (runs.some(stopOf))
+    throw invalid(
+      'a run of this review was cancelled, so its reviewer does not answer it any more. Ask for the review again.',
+    );
+}
+
+/**
+ * Asked for in an earlier version, which did not see that its reviewer had recorded a commit of the task
+ * before. They hear it at once. What was recorded since is known when a review is asked for; a verdict
+ * that turns out to be on own work after that is kept, and does not count.
+ */
+function assertNotOwnWork(ctx: Ctx, review: ReviewRequest, said: string): void {
+  if (!review.taskId) return;
+  const changes = taskChanges(ctx, review.taskId);
+  const before = changes.some((c) =>
+    c.first?.some((f) => !f.n && sameActor(f.by, review.reviewer)),
+  );
+  if (before && judgedOwnTask(ctx, review, said, changes))
+    throw invalid(
+      'reviewer must be independent of the implementer: they recorded a commit of this task before, or nothing tells who was first. Ask another agent or a person.',
+    );
+}
 
 export function submitReviewResult(ctx: Ctx, reviewId: string, input: unknown): ReviewResult {
   const req = SubmitReviewResultRequest.parse(input);
@@ -440,10 +508,11 @@ export function submitReviewResult(ctx: Ctx, reviewId: string, input: unknown): 
     if (!sameActor(review.reviewer, req.as))
       throw forbidden('only the assigned reviewer may submit results');
     if (review.status === 'cancelled') throw invalid('review was cancelled');
-    if (req.via === 'worker') {
+    if (req.via === 'worker' || req.leaseToken) {
       const earlier = workerVerdict(ctx, review.id);
       if (earlier) return earlier;
     }
+    assertVerdictOf(ctx, review.id, req.leaseToken);
     assertNoSecrets({
       summary: req.summary,
       findings: req.findings.map((f) => f.summary).join('\n'),
@@ -459,6 +528,7 @@ export function submitReviewResult(ctx: Ctx, reviewId: string, input: unknown): 
         throw notFound('evidence', e);
     }
     const now = review.taskId ? recordedStamp(ctx, review.taskId) : iso(ctx);
+    if (req.verdict === 'approve') assertNotOwnWork(ctx, review, now);
     const result: ReviewResult = {
       schemaVersion: 1,
       id: newId('reviewResult'),
