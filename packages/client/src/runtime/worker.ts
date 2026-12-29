@@ -395,7 +395,10 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
     }
   };
   const clones = o.cloneRoot
-    ? new Clones({ client: o.client, agentId: o.agentId, root: o.cloneRoot, log })
+    ? new Clones({
+        ...{ client: o.client, agentId: o.agentId, root: o.cloneRoot, log },
+        trees: o.worktreeRoot ?? defaultWorktreeRoot(),
+      })
     : undefined;
   if (!o.exitWhenIdle) clones?.keep(over.signal, o.freshMs);
   const chats = o.own && !o.exitWhenIdle ? o.executor.chats?.() : undefined;
@@ -410,6 +413,7 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
   try {
     return await work();
   } finally {
+    await clones?.close();
     clearInterval(relist);
     clearTimeout(usageTimer);
     clearTimeout(againTimer);
@@ -805,6 +809,8 @@ async function processRun(
   /** A chat without a repository: the files that it works with. */
   const workdir = join(workRoot, place);
   let folder: ChatFolder | undefined;
+  /** Puts a checkout there for the next new chat, once nobody waits for this answer. */
+  let taken: (() => unknown) | undefined;
   /** What it made for the person, and what the next answer goes on with, also when it was cut off. */
   const keepMade = async () => {
     if (!run.chatId) return;
@@ -1043,7 +1049,11 @@ async function processRun(
       const at = {
         workRoot,
         worktreeRoot: o.worktreeRoot ?? defaultWorktreeRoot(),
-        getRepository: () => repositoryOf(o, run, token, setup.clones),
+        getRepository: async () => {
+          const entry = await repositoryOf(o, run, token, setup.clones);
+          taken = () => setup.clones?.ready(run.workspace!.repository, entry);
+          return entry;
+        },
         getBase: (entry: AllowedRepository) => baseFromGithub(o, entry, run, token, ac.signal),
       };
       const res = await answerQuestion(run, files, at, execute);
@@ -1102,8 +1112,8 @@ async function processRun(
           'forbidden',
           `test "${ws.test}" is not allowlisted for ${ws.repository} on this machine`,
         );
-      const trusted = !!run.own && (await trusts(entry));
-      step('trust');
+      const trusting = run.own ? trusts(entry) : Promise.resolve(false);
+      trusting.catch(() => {}); // awaited below
       // Nobody works in a clone of ours.
       const looked =
         mode === 'implement' && !o.cloneRoot ? checkoutStatus(entry.path) : Promise.resolve('');
@@ -1113,11 +1123,13 @@ async function processRun(
         run,
         o.worktreeRoot ?? defaultWorktreeRoot(),
         () => baseFromGithub(o, entry, run, token, ac.signal),
-        trusted,
+        trusting,
       );
+      const trusted = await trusting;
       log(
-        `${run.id}: worktree ${wt.reused ? 'reused' : 'created'}${wt.branch ? ` on ${wt.branch}` : ''}`,
+        `${run.id}: worktree ${wt.reused ? 'reused' : wt.ready ? 'lay ready' : 'created'}${wt.branch ? ` on ${wt.branch}` : ''}`,
       );
+      if (!wt.reused) taken = () => setup.clones?.ready(ws.repository, entry);
       const before = await looked;
       if (mode === 'implement') await started();
       step('checkout');
@@ -1362,6 +1374,7 @@ async function processRun(
     }
     // Reported, so nobody needs these copies any more; they can be large.
     if (over) for (const d of [filesDir, outDir]) rmSync(d, { recursive: true, force: true });
+    void taken?.();
     clearInterval(timer);
     live.stop();
     o.signal?.removeEventListener('abort', onStop);

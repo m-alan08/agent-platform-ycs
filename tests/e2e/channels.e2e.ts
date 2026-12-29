@@ -1362,7 +1362,15 @@ try {
       await menu.click();
       await p.getByRole('menuitem', { name }).click();
     };
-    const at: string[] = [];
+    /** It moves there once the page has drawn, which takes longer on a busy computer. */
+    const comes = async (there: () => Promise<boolean>) => {
+      for (const end = Date.now() + 3000; !(await there());) {
+        if (Date.now() > end) return false;
+        await p.waitForTimeout(50);
+      }
+      return true;
+    };
+    const onMenu = () => comes(async () => (await focusOn(p)).startsWith(`# ${c.name}`));
     await choose('Search');
     await p.getByRole('searchbox', { name: 'Search in this channel' }).fill('needle');
     const hit = p.getByRole('list', { name: 'Found' }).getByRole('button');
@@ -1370,22 +1378,18 @@ try {
     await thread(p).getByText('Find the needle').waitFor();
     await p.getByRole('button', { name: 'Close thread' }).click();
     await thread(p).waitFor({ state: 'detached' });
-    await p.waitForTimeout(100);
-    if (!(await hit.evaluate((b) => b === document.activeElement))) return false;
+    if (!(await comes(() => hit.evaluate((b) => b === document.activeElement)))) return false;
     await p.getByRole('button', { name: 'Close search' }).click();
-    await p.waitForTimeout(100);
-    at.push(await focusOn(p));
+    if (!(await onMenu())) return false;
     await choose('Rename');
     await p.keyboard.press('Escape');
-    await p.waitForTimeout(100);
-    at.push(await focusOn(p));
+    if (!(await onMenu())) return false;
     await feed(p).getByRole('button', { name: 'Your message' }).focus();
     await p.keyboard.press('Enter');
     await p.getByRole('menuitem', { name: 'Delete' }).click();
     await p.getByRole('dialog').getByText('Delete', { exact: true }).click();
     await feed(p).getByText('Delete this', { exact: true }).waitFor({ state: 'detached' });
-    at.push(await focusOn(p));
-    return at[0]!.startsWith('# case') && at[1] === at[0] && at[2] === 'Messages';
+    return comes(async () => (await focusOn(p)) === 'Messages');
   });
   await attempt('too long: nothing is cut, and the reason is there', async () => {
     const p = await enter(await fresh());
