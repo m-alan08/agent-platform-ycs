@@ -597,5 +597,40 @@ twice here and twice on plain `main` at `b287b17`, in turn: 5 and 4 failed here,
 there too. The rehearsal passes, and `programs` with `--defect` fails as it must. `pnpm smoke` passes, also with `--shared`. Codex's
 two tests pass here. CI has not run on it.
 
+**2026-12-29, Codex, on `3f6423c`, as the founder passed it on: NO-GO for pushing, merging and the live stage `review`.**
+
+- A to F, the three findings from `0520a46`, the chat order, filters before the answer, and filters while git merges: closed.
+- Blocking: a checkout that lies ready was made when no filter was set up. Its person set one up later, and `makeRoom` then removed
+  the checkout with it. `main` has it too. It counts for the live stage as well, as a worker makes room before it begins.
+- Run there: types, lint, the backend (636 passed), the eight named files (296 passed), the rehearsal and its defect as required,
+  and all tests: 2,309 passed, 1 expected failure, 40 skipped, 1 failed, a matter of time in `private-key-redaction`, which passed
+  alone there and on `main`.
+- Not checked: CI, real providers, a deployed older worker, every setting that git can have for a whole computer, a live run.
+
+**What came of it** (the author): the rule is the other way round now, and holds at the time of use.
+
+- `removeWorktree` leaves git alone unless it is told that an AI worked there (`theirs`). `makeRoom` says so only for a chat's
+  checkout and for a run that changes files. So the one that lies ready, and whatever else there may be, is not.
+- The same could happen in a review: it kept the list of programs from its beginning, and compared its files with that list at its
+  end. `gitAlone` is asked again each time now. And while a checkout is made ready, both steps go without programs, not only the
+  look before them.
+- The test with all settings makes a review and a ready checkout before anything is set up, and uses and removes them after it.
+- To find what else there may be, the author noted every command of git that the product ran in 8 test files (217 tests, about
+  4,000 commands). Of those that write, compare or merge files, these run with the person's programs: work in the checkout of an AI,
+  its commit, the checkout in which that commit is tested, and the state of the person's own checkout before and after such a run.
+  All come after the answer. All others ran alone.
+
+**What the author ran on it** (a Mac, 2026-12-29): format, lint and types pass. `pnpm test`: 2,300 passed, 1 expected fail,
+41 skipped, **8 failed**, while the Mac was busy: four in `work`, two in `speed-far`, one each in `follow` and `dictation`. The first
+three files alone, twice here and twice on plain `main` at `b287b17`, in turn: only the two in `speed-far` fail here, and they fail on
+`main` too, which failed two in `work` as well. About `dictation` see below. The rehearsal passes, and `programs`
+with `--defect` fails as it must. `pnpm smoke` passes, also with `--shared`. Codex's three tests pass here. Each part of the fix was
+taken out by itself, and a test failed each time. CI has not run on it.
+
+**A test that fails by chance, on `main` too:** `says nothing after it was dropped` in `dictation.test.ts` waits for a state that lasts
+40 ms, and looks every 50. On plain `main` it failed alone in 2 of 14 runs, and it has failed in CI there. The state lasts 500 ms
+now: 0 of 14. Without the `drop` that it is about it still fails. Only the test changed, in a commit of its own, as a red check would
+hold the merge up when it has to follow the push at once.
+
 - [ ] GO or NO-GO for `main`, at the commit tested
 - [ ] GO or NO-GO for the live stage `review`, at the same commit

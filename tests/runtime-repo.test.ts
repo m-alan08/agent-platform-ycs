@@ -17,7 +17,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { YcsApiError, YcsClient } from '../packages/client/src';
 import {
   SimulatedCrash,
@@ -1194,7 +1194,7 @@ describe('security review 1.7.0 regressions', () => {
     // As new as this, git reads it again to compare.
     writeFileSync(file, MATH_BUGGY);
     await assertPristine(wt, commit);
-    await removeWorktree(entry, wt.dir, false, wt.plain);
+    await removeWorktree(entry, wt.dir);
 
     const place = join(x.worktrees, REPO.replace(/[^a-zA-Z0-9._-]/g, '_'));
     mkdirSync(join(place, `cht_1-${agent.id}`), { recursive: true });
@@ -1230,6 +1230,31 @@ describe('security review 1.7.0 regressions', () => {
     writeFileSync(join(x.repo, 'src', 'math.js'), `${MATH_BUGGY}\n// more\n`);
     g(x.repo, 'commit', '-q', '-m', 'more', '--', 'src/math.js');
 
+    // Some are made before their person sets anything up, and used and removed after it.
+    noLargeFiles(x.repo);
+    const place = join(x.worktrees, REPO.replace(/[^a-zA-Z0-9._-]/g, '_'));
+    const commit = (await R.git(['rev-parse', 'one'], x.repo)).trim();
+    const review = (id: string) =>
+      R.provisionWorktree(
+        entry,
+        {
+          ...{ id, agent, mode: 'review' },
+          workspace: { repository: REPO, commit },
+        } as unknown as Parameters<typeof R.provisionWorktree>[1],
+        x.worktrees,
+      );
+    /** As new as this, git reads it again to compare. */
+    const touch = (dir: string) => {
+      const file = join(dir, 'src', 'math.js');
+      writeFileSync(file, readFileSync(file));
+    };
+    const early = await review('run_01M9R5AAAAAAAAAAAAAAAAAAAE');
+    const again = await review('run_01M9R5AAAAAAAAAAAAAAAAAAAF');
+    mkdirSync(join(place, `cht_1-${agent.id}`), { recursive: true });
+    await keepSpare(entry, REPO, x.worktrees, agent.id);
+    const spare = join(place, `spare-${agent.id}`);
+    for (const d of [early.dir, again.dir, spare]) touch(d);
+
     const ran = join(x.worktrees, '..', 'ran');
     const note = (name: string) => `echo '${name}' >> '${ran}'; cat; exit 0; #`;
     const hooks = join(x.worktrees, '..', 'hooks');
@@ -1250,33 +1275,49 @@ describe('security review 1.7.0 regressions', () => {
     g(x.repo, 'config', 'merge.default', 'any');
     g(x.repo, 'config', 'core.hooksPath', hooks);
 
-    const place = join(x.worktrees, REPO.replace(/[^a-zA-Z0-9._-]/g, '_'));
-    const commit = (await R.git(['rev-parse', 'one'], x.repo)).trim();
-    const run = {
-      ...{ id: 'run_01M9R5AAAAAAAAAAAAAAAAAAAE', agent, mode: 'review' },
-      workspace: { repository: REPO, commit },
-    } as unknown as Parameters<typeof R.provisionWorktree>[1];
-    const file = join(place, run.id, 'src', 'math.js');
-    // As new as this, git reads it again to compare.
-    const touch = () => writeFileSync(file, readFileSync(file));
-    const wt = await R.provisionWorktree(entry, run, x.worktrees);
-    touch();
+    await R.assertPristine(early, commit);
+    const wt = await review('run_01M9R5AAAAAAAAAAAAAAAAAAAF');
+    touch(wt.dir);
     await R.assertPristine(wt, commit);
-    // One that was cut off goes when the disk is full.
+    // A full disk: those that were cut off go, and the one that lies ready. The chat's stays.
     const client = {
       getRun: async () => ({ mode: 'review', status: 'failed' }),
-      getChat: async () => ({}),
+      getChat: async () => ({ chat: { status: { state: 'working' } } }),
     };
-    touch();
-    expect(await R.makeRoom(client as never, x.worktrees, () => 0)).toEqual([wt.dir]);
-    mkdirSync(join(place, `cht_1-${agent.id}`), { recursive: true });
+    for (const d of [early.dir, wt.dir, spare]) touch(d);
+    const gone = await R.makeRoom(client as never, x.worktrees, () => 0);
+    expect(gone.sort()).toEqual([early.dir, wt.dir, spare].sort());
     await keepSpare(entry, REPO, x.worktrees, agent.id);
+    expect(existsSync(spare)).toBe(false);
     expect(await R.whatItBrings(entry, 'one')).toBe(null);
     const between = { trunk: 'main', a: 'one', b: 'two' };
     expect(await R.clashesBetween(x.repo, between)).toMatchObject([{ kind: 'lines' }]);
     const from = { ...wt, baseCommit: started, baseRef: 'main' };
     expect((await R.detectConflicts(entry, from, commit))?.files).toEqual(['src/math.js']);
     expect(existsSync(ran) ? readFileSync(ran, 'utf8') : '').toBe('');
+  });
+
+  it('starts no filter either that is set up while a checkout is made ready', async () => {
+    const x = await setup();
+    const { allowedRepository, keepSpare } = await import('../packages/client/src/runtime/repo');
+    const agent = x.reviewer.id;
+    writeFileSync(join(x.repo, '.gitattributes'), 'src/math.js filter=late\n');
+    g(x.repo, 'add', '.gitattributes');
+    g(x.repo, 'commit', '-qm', 'attributes');
+    noLargeFiles(x.repo);
+    const place = join(x.worktrees, REPO.replace(/[^a-zA-Z0-9._-]/g, '_'));
+    mkdirSync(join(place, `cht_1-${agent}`), { recursive: true });
+    const ready = keepSpare(allowedRepository(REPO), REPO, x.worktrees, agent);
+    const index = g(x.repo, 'rev-parse', '--path-format=absolute', '--git-common-dir');
+    const listed = join(index, 'worktrees', `spare-${agent}-new`, 'index');
+    await vi.waitFor(() => expect(existsSync(listed)).toBe(true), 10_000);
+    const ran = join(x.worktrees, '..', 'ran');
+    g(x.repo, 'config', 'filter.late.clean', `echo ran >> '${ran}'; cat`);
+    const file = join(place, `spare-${agent}-new`, 'src', 'math.js');
+    writeFileSync(file, readFileSync(file));
+    await ready;
+    expect(existsSync(join(place, `spare-${agent}`))).toBe(true);
+    expect(existsSync(ran)).toBe(false);
   });
 
   it('a review does not take the checkout that lies ready for the next chat', async () => {

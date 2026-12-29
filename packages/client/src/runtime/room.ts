@@ -2,7 +2,7 @@
 import { existsSync, readFileSync, readdirSync, statSync, statfsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { YcsClient } from '../index';
-import { SPARE, gitAlone, loadAllowlist, removeWorktree } from './repo';
+import { SPARE, loadAllowlist, removeWorktree } from './repo';
 
 /** Less than this is left on the disk: old worktrees go first. */
 const ROOM = 1024 ** 3;
@@ -31,8 +31,8 @@ export async function makeRoom(
   const gone: string[] = [];
   for (const w of all) {
     if (free() >= ROOM) break;
-    /** One of a review or a question, about which nobody was asked. */
-    let unasked = false;
+    /** An AI worked in it. Nobody was asked about any other: one of a review, or one that lies ready. */
+    let theirs = w.run.startsWith('cht_');
     const done = w.run.startsWith(SPARE)
       ? true // nobody's yet
       : w.run.startsWith('cht_')
@@ -43,7 +43,7 @@ export async function makeRoom(
           )
         : await client.getRun(w.run.replace(/-test$/, '')).then(
             (run) => {
-              unasked = run.mode !== 'implement';
+              theirs = run.mode === 'implement';
               return ['succeeded', 'failed', 'cancelled'].includes(run.status);
             },
             () => false,
@@ -56,7 +56,7 @@ export async function makeRoom(
         const at = /^gitdir: (.*)$/m.exec(readFileSync(join(w.dir, '.git'), 'utf8'))![1]!;
         const clone = dirname(dirname(dirname(at)));
         const entry = Object.values(loadAllowlist().repositories).find((r) => r.path === clone);
-        await removeWorktree(entry!, w.dir, false, unasked ? await gitAlone(clone) : []);
+        await removeWorktree(entry!, w.dir, { theirs });
       })
       .then(
         () => true,

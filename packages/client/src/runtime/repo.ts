@@ -262,8 +262,8 @@ export interface Worktree {
   startedOver?: boolean;
   /** It was made before anybody asked. */
   ready?: boolean;
-  /** Git starts no program for it (`gitAlone`). */
-  plain?: string[];
+  /** Nobody was asked about it: git starts no program for it (`gitAlone`). */
+  unasked?: boolean;
 }
 
 export async function discardCheckout(entry: AllowedRepository, dir: string) {
@@ -278,11 +278,13 @@ async function freshCheckout(
   dir: string,
   commit: string,
   baseRef: string,
-  plain?: string[],
+  unasked = false,
 ): Promise<Worktree> {
   if (existsSync(dir)) await discardCheckout(entry, dir);
-  await git(['worktree', 'add', '--detach', dir, commit], entry.path, { plain });
-  const wt = { dir, baseCommit: commit, baseRef, reused: false, plain };
+  await git(['worktree', 'add', '--detach', dir, commit], entry.path, {
+    plain: unasked ? await gitAlone(entry.path) : [],
+  });
+  const wt = { dir, baseCommit: commit, baseRef, reused: false, unasked };
   await isolateAgentConfig(wt);
   await assertPristine(wt, commit);
   return wt;
@@ -330,10 +332,14 @@ export async function keepSpare(
   // Under another name until it is whole: a chat may ask for it at any time.
   const making = `${spare}-new`;
   if (existsSync(making)) await discardCheckout(entry, making);
-  await git(['worktree', 'add', '--detach', making, entry.baseBranch], entry.path);
+  await git(['worktree', 'add', '--detach', making, entry.baseBranch], entry.path, {
+    plain: await gitAlone(entry.path),
+  });
   // Git reads every file again that is as new as its list of them. A moment later it need not.
   await new Promise((r) => setTimeout(r, 1100));
-  await git(['update-index', '-q', '--refresh'], making, { allowExit: [1] });
+  await git(['update-index', '-q', '--refresh'], making, {
+    ...{ allowExit: [1], plain: await gitAlone(making) },
+  });
   await git(['worktree', 'move', making, spare], entry.path);
 }
 
@@ -389,7 +395,7 @@ export async function provisionWorktree(
     // Never reuse a review checkout (1.7.0): whatever a crashed attempt left in it, modified,
     // staged, untracked or ignored, is discarded with it. Each attempt reviews a fresh tree, so
     // it does not take the one that lies ready either. Nobody is asked about it, so git runs nothing.
-    return freshCheckout(entry, dir, commit, baseRef, await gitAlone(entry.path));
+    return freshCheckout(entry, dir, commit, baseRef, true);
   }
   const branch = runBranch(run);
   const isBase = async (ref: string) =>
@@ -597,7 +603,8 @@ export async function assertPristine(wt: Worktree, commit: string): Promise<void
   const status = await git(
     ['status', '--porcelain=v1', '--ignored=matching', '--untracked-files=all'],
     wt.dir,
-    { plain: wt.plain },
+    // Asked for each time: its person may have set up another program since.
+    { plain: wt.unasked ? await gitAlone(wt.dir) : [] },
   );
   if (status.trim())
     throw new ExecutorError(
@@ -606,13 +613,18 @@ export async function assertPristine(wt: Worktree, commit: string): Promise<void
     );
 }
 
+/**
+ * Without `force` git compares its files first, and one with changes stays. It does so alone, unless an
+ * AI worked in it with its person's programs (`theirs`).
+ */
 export async function removeWorktree(
   entry: AllowedRepository,
   dir: string,
-  force = false,
-  plain?: string[],
+  o: { force?: boolean; theirs?: boolean } = {},
 ) {
-  await git(['worktree', 'remove', ...(force ? ['--force'] : []), dir], entry.path, { plain });
+  await git(['worktree', 'remove', ...(o.force ? ['--force'] : []), dir], entry.path, {
+    plain: o.theirs ? [] : await gitAlone(entry.path),
+  });
 }
 
 /** A file is in scope when it equals a declared file or lies under a declared directory ("dir/"). */
