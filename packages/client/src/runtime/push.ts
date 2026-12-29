@@ -9,7 +9,15 @@ import { join } from 'node:path';
 import type { PushJob, PushProblem, PushToken } from '@ycs/protocol';
 import { ExecutorError, proxyEnv } from './executor';
 import { oneAtATime } from './one-at-a-time';
-import { type AllowedRepository, allowRepository, discardCheckout, git, gitEnv } from './repo';
+import {
+  type AllowedRepository,
+  allowRepository,
+  discardCheckout,
+  git,
+  gitEnv,
+  noFilters,
+  noMergeDrivers,
+} from './repo';
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const TIMEOUT_MS = 120_000;
@@ -160,7 +168,9 @@ export async function pushChat(
         await moveTo(entry, job, theirs);
         return { pushed: theirs };
       }
-      const tree = await git(['merge-tree', '--write-tree', commit, theirs], cwd).catch(() => null);
+      const tree = await git(['merge-tree', '--write-tree', commit, theirs], cwd, {
+        plain: await noMergeDrivers(cwd),
+      }).catch(() => null);
       if (!tree) return { problem: 'conflict' };
       commit = (
         await git(
@@ -263,6 +273,8 @@ async function bringUpToDate(path: string, t: PushToken): Promise<void> {
     await git(['config', `filter.lfs.${k}`, ''], path);
   await git(['config', 'filter.lfs.required', 'false'], path);
   // Nobody works in this checkout: answers have worktrees of their own.
-  await git(['checkout', '--quiet', '--force', '-B', t.defaultBranch, at], path);
+  await git(['checkout', '--quiet', '--force', '-B', t.defaultBranch, at], path, {
+    plain: await noFilters(path),
+  });
   writeFileSync(join(path, '.git', 'ycs-ready'), '');
 }

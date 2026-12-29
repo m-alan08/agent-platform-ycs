@@ -65,6 +65,7 @@ import {
   defaultWorktreeRoot,
   detectConflicts,
   git,
+  noFilters,
   provisionWorktree,
   redact,
   removeWorktree,
@@ -1112,8 +1113,9 @@ async function processRun(
           'forbidden',
           `test "${ws.test}" is not allowlisted for ${ws.repository} on this machine`,
         );
-      const trusting = run.own ? trusts(entry) : Promise.resolve(false);
-      trusting.catch(() => {}); // awaited below
+      // First: git may run programs as it writes files, or looks at them.
+      const trusted = !!run.own && (await trusts(entry));
+      step('trust');
       // Nobody works in a clone of ours.
       const looked =
         mode === 'implement' && !o.cloneRoot ? checkoutStatus(entry.path) : Promise.resolve('');
@@ -1123,9 +1125,8 @@ async function processRun(
         run,
         o.worktreeRoot ?? defaultWorktreeRoot(),
         () => baseFromGithub(o, entry, run, token, ac.signal),
-        trusting,
+        trusted,
       );
-      const trusted = await trusting;
       log(
         `${run.id}: worktree ${wt.reused ? 'reused' : wt.ready ? 'lay ready' : 'created'}${wt.branch ? ` on ${wt.branch}` : ''}`,
       );
@@ -1404,7 +1405,7 @@ async function cleanupReviewTree(o: WorkerOptions, run: Run) {
       run.workspace!.repository.replace(/[^a-zA-Z0-9._-]/g, '_'),
       run.id,
     );
-    await removeWorktree(entry, dir);
+    await removeWorktree(entry, dir, false, await noFilters(entry.path));
   } catch {
     // Left in place; `ycs repo worktrees` lists it.
   }

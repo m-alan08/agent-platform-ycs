@@ -6,7 +6,7 @@
  * Reads commits only, changes nothing, and runs nothing from the repository. What it finds in names
  * and lines is a guess (`sure: false`); what git itself refuses to merge is not.
  */
-import { git } from './repo';
+import { git, noMergeDrivers } from './repo';
 
 export type ClashKind =
   /** Both changed the same lines. */
@@ -170,21 +170,28 @@ const commitOf = async (cwd: string, ref: string) =>
   (await git(['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`], cwd)).trim();
 
 /** Where the branch left the trunk. Null: it has nothing of its own, or what it had is in there. */
-async function ownStart(cwd: string, trunk: string, tip: string): Promise<string | null> {
+async function ownStart(
+  cwd: string,
+  trunk: string,
+  tip: string,
+  alone: string[],
+): Promise<string | null> {
   const start = (await git(['merge-base', trunk, tip], cwd, { allowExit: [1] })).trim();
   if (!start || start === tip) return null;
   // Also after "squash and merge", which leaves other commits with the same contents.
   const [tree, own] = await Promise.all([
-    git(['merge-tree', '--write-tree', '--no-messages', trunk, tip], cwd, { allowExit: [1] }),
+    git(['merge-tree', '--write-tree', '--no-messages', trunk, tip], cwd, {
+      ...{ allowExit: [1], plain: alone },
+    }),
     git(['rev-parse', `${trunk}^{tree}`], cwd),
   ]);
   return tree.trim() === own.trim() ? null : start;
 }
 
 /** What git cannot merge: which file, and whether both, one or none of them had it before. */
-async function refused(cwd: string, a: string, b: string) {
+async function refused(cwd: string, a: string, b: string, alone: string[]) {
   const out = await git(['merge-tree', '--write-tree', '--no-messages', '-z', a, b], cwd, {
-    allowExit: [1],
+    ...{ allowExit: [1], plain: alone },
   });
   const stages = new Map<string, Set<string>>();
   for (const e of out.split('\0').slice(1)) {
@@ -231,7 +238,8 @@ export async function clashesBetween(
   cwd: string,
   o: { trunk: string; a: string; b: string },
 ): Promise<Clash[]> {
-  const [trunk, tipA, tipB] = await Promise.all([
+  const [alone, trunk, tipA, tipB] = await Promise.all([
+    noMergeDrivers(cwd),
     commitOf(cwd, o.trunk),
     commitOf(cwd, o.a),
     commitOf(cwd, o.b),
@@ -239,8 +247,8 @@ export async function clashesBetween(
   const common = (await git(['merge-base', tipA, tipB], cwd, { allowExit: [1] })).trim();
   if (!common || common === tipA || common === tipB) return [];
   const [startA, startB] = await Promise.all([
-    ownStart(cwd, trunk, tipA),
-    ownStart(cwd, trunk, tipB),
+    ownStart(cwd, trunk, tipA, alone),
+    ownStart(cwd, trunk, tipB, alone),
   ]);
   if (!startA || !startB) return [];
   const [a, b] = await Promise.all([sideOf(cwd, startA, tipA), sideOf(cwd, startB, tipB)]);
@@ -266,7 +274,7 @@ export async function clashesBetween(
       ),
     );
   const [filesA, filesB] = [byName(a), byName(b)];
-  const stages = await refused(cwd, tipA, tipB);
+  const stages = await refused(cwd, tipA, tipB, alone);
   for (const [path, seen] of stages) {
     // Git names it as the one who moved it does.
     const x = filesA.get(path) ?? filesA.get(filesB.get(path)?.from ?? '');

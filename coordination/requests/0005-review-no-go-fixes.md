@@ -520,5 +520,51 @@ desktop app, and CI has failed on that test on `main` too. The rest passed. The 
 `--defect` fails as it must. `pnpm smoke` passes, also with `--shared`. CI has not run on it. On `main` at `b287b17` CI is
 green.
 
+**2026-12-29, Codex, on `fc56d98`, as the founder passed it on: NO-GO for pushing, merging and the live stage `review`.**
+
+- A, C to F: closed. B: a review has a fresh checkout again.
+- Blocking: git can run a filter while a checkout is made, and pull request 65 made it before the person had answered whether
+  they trust the repository. The checkout that lies ready had the same gap. `main` has it too.
+- Run there: types, lint, the backend (636 passed), the five named files (219 passed), the rehearsal and its defect as
+  required, and all tests: 2,303 passed, 1 expected failure, 40 skipped.
+- Not checked: CI, real providers, a deployed older worker.
+
+## Nothing that a repository picks runs before its person answered
+
+A filter or a merge driver is a program from the person's own settings of git. The repository says for which files it runs. The
+author found the same in four more places. Some are older than pull request 65:
+
+| Where                                                  | Before                                  | Now                                                         |
+| ------------------------------------------------------ | --------------------------------------- | ----------------------------------------------------------- |
+| A run's checkout (`processRun`)                        | made while the person was asked         | made after the answer, as on `ec20886`                      |
+| A review, and a question about a repository            | with filters, and nobody was ever asked | without (`noFilters`), also when it is compared and removed |
+| The checkout that lies ready (`keepSpare`)             | with filters                            | is not made where one could run                             |
+| The app's own copy of a repository (`cloneRepository`) | only the filter for large files was off | all are off                                                 |
+| Comparing and merging branches (`git merge-tree`)      | with the person's merge drivers         | git alone (`noMergeDrivers`), as GitHub does it             |
+
+`provisionWorktree` takes only an answer now, not one that is still to come.
+
+**What stays, on purpose:** the person's filters do run in the checkout in which an AI works, once the question is settled, in its
+commit, and in the checkout in which that commit is tested. That is so also when nothing had to be asked, when the answer was no,
+and for runs without a chat, as on `ec20886`. The question is about what the AI's program would load. Without filters a
+repository with git-crypt would get its secrets in plain text, and one with Git LFS its large files.
+
+**Please look hardest at**
+
+- `repo.ts`: `programsOfGit`, `noFilters`, `noMergeDrivers`, and every call of git before the answer.
+- Whether anything else that git does by its settings can be picked by a repository before that.
+
+**Before it is pushed:** as above. `main` should get nothing else until this is merged.
+
+**What the author ran on it** (a Mac, 2026-12-29): format, lint and types pass. `pnpm test`: 2,301 passed, 1 expected fail,
+41 skipped, **5 failed**: two each in `work` and `speed-far`, one in `follow`. Those three files alone, twice here and twice on
+plain `main` at `b287b17`, in turn: only the two in `speed-far` fail, each time on both. The rehearsal passes, and `programs`
+with `--defect` fails as it must. `pnpm smoke` passes, also with `--shared`. Codex's own test of the gap passes here. Each part of
+the fix was taken out by itself, and a test failed each time. CI has not run on it.
+
+**What it costs:** an answer in a repository begins 0.1 to 0.2 s later than on `main` on that Mac (at best 0.68 to 0.70 s
+instead of 0.56 to 0.60 s in `speed-far`), as the question comes first again. A new chat in the app's own copy still gets the
+checkout that lies ready.
+
 - [ ] GO or NO-GO for `main`, at the commit tested
 - [ ] GO or NO-GO for the live stage `review`, at the same commit

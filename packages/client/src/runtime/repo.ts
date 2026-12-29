@@ -171,12 +171,15 @@ export function gitEnv(): NodeJS.ProcessEnv {
 export function git(
   args: string[],
   cwd: string,
-  o: { allowExit?: number[]; timeoutMs?: number } = {},
+  o: { allowExit?: number[]; timeoutMs?: number; plain?: string[] } = {},
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn(
       'git',
-      ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...args],
+      [
+        ...['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...(o.plain ?? [])],
+        ...args,
+      ],
       {
         cwd,
         env: gitEnv(),
@@ -206,6 +209,44 @@ export function git(
   });
 }
 
+/**
+ * Git's settings with such names that are not empty. Their person made them, and each names a program.
+ * But the repository says for which files, and anybody who wrote a commit may have said so.
+ */
+async function programsOfGit(cwd: string, names: string): Promise<string[]> {
+  const known = await git(['config', '-z', '--get-regexp', names], cwd, { allowExit: [1] });
+  // Of the same name the last one counts.
+  const last = new Map<string, string>();
+  for (const l of known.split('\0').filter(Boolean)) {
+    const [key, ...value] = l.split('\n');
+    last.set(key!, value.join('\n'));
+  }
+  const some = [...last].flatMap(([key, value]) => (value ? [key] : []));
+  const odd = some.find((key) => key.includes('='));
+  if (odd)
+    throw new ExecutorError('forbidden', `git cannot be told to leave out ${odd.slice(0, 80)}`);
+  return some;
+}
+
+/** What git runs on files as it writes or compares them. */
+const filtersAt = (cwd: string) => programsOfGit(cwd, '^filter\\..*\\.(clean|smudge|process)$');
+
+/** With this as `plain` git runs none of them: files are as they are in the commit. */
+export async function noFilters(cwd: string): Promise<string[]> {
+  const names = new Set((await filtersAt(cwd)).map((key) => key.slice(0, key.lastIndexOf('.'))));
+  const off = ['clean=', 'smudge=', 'process=', 'required=false'];
+  return [...names].flatMap((name) => off.flatMap((o) => ['-c', `${name}.${o}`]));
+}
+
+/** With this as `plain` git merges every file as it does by itself, and as GitHub does. */
+export async function noMergeDrivers(cwd: string): Promise<string[]> {
+  const itself = 'git merge-file -q --marker-size=%L %A %O %B || exit 1';
+  return (await programsOfGit(cwd, '^merge\\..*\\.driver$')).flatMap((key) => [
+    '-c',
+    `${key}=${itself}`,
+  ]);
+}
+
 export const runBranch = (run: Pick<Run, 'id'>) => `ycs/${run.id.toLowerCase()}`;
 
 export interface Worktree {
@@ -221,6 +262,8 @@ export interface Worktree {
   startedOver?: boolean;
   /** It was made before anybody asked. */
   ready?: boolean;
+  /** Git runs no filter in it (`noFilters`). */
+  plain?: string[];
 }
 
 export async function discardCheckout(entry: AllowedRepository, dir: string) {
@@ -235,10 +278,11 @@ async function freshCheckout(
   dir: string,
   commit: string,
   baseRef: string,
+  plain?: string[],
 ): Promise<Worktree> {
   if (existsSync(dir)) await discardCheckout(entry, dir);
-  await git(['worktree', 'add', '--detach', dir, commit], entry.path);
-  const wt = { dir, baseCommit: commit, baseRef, reused: false };
+  await git(['worktree', 'add', '--detach', dir, commit], entry.path, { plain });
+  const wt = { dir, baseCommit: commit, baseRef, reused: false, plain };
   await isolateAgentConfig(wt);
   await assertPristine(wt, commit);
   return wt;
@@ -281,6 +325,8 @@ export async function keepSpare(
     if (await linkedTo(entry, spare)) return;
     await discardCheckout(entry, spare);
   }
+  // Nobody was asked yet, so nothing may run for it. Here that is rare: then each chat makes its own.
+  if ((await filtersAt(entry.path)).length) return;
   // Under another name until it is whole: a chat may ask for it at any time.
   const making = `${spare}-new`;
   if (existsSync(making)) await discardCheckout(entry, making);
@@ -322,10 +368,10 @@ export async function provisionWorktree(
   /** Gets a chat's earlier changes from GitHub when they were made on another computer. */
   getBase: () => Promise<'here' | 'gone' | 'elsewhere'> = () => Promise.resolve('elsewhere'),
   /**
-   * (1.19.0) Its person trusts what the repository tells and brings its agents: they find it. That is
-   * found out meanwhile, and nothing but git runs there before.
+   * (1.19.0) Its person trusts what the repository tells and brings its agents: they find it. Known
+   * before, as git may run programs on the files that it writes.
    */
-  trusts: boolean | Promise<boolean> = false,
+  trusted = false,
 ): Promise<Worktree> {
   const ws = run.workspace;
   if (!ws) throw new ExecutorError('forbidden', 'run has no workspace');
@@ -342,8 +388,8 @@ export async function provisionWorktree(
     ).trim();
     // Never reuse a review checkout (1.7.0): whatever a crashed attempt left in it, modified,
     // staged, untracked or ignored, is discarded with it. Each attempt reviews a fresh tree, so
-    // it does not take the one that lies ready either.
-    return freshCheckout(entry, dir, commit, baseRef);
+    // it does not take the one that lies ready either. Nobody is asked about it, so git runs nothing.
+    return freshCheckout(entry, dir, commit, baseRef, await noFilters(entry.path));
   }
   const branch = runBranch(run);
   const isBase = async (ref: string) =>
@@ -368,7 +414,7 @@ export async function provisionWorktree(
       if (stays) {
         await git(['checkout', '-q', '-b', branch], dir);
         const wt = { ...{ dir, branch, baseCommit: base, baseRef }, ...{ reused: true, stays } };
-        await ((await trusts) ? showAgentConfig(wt) : isolateAgentConfig(wt));
+        await (trusted ? showAgentConfig(wt) : isolateAgentConfig(wt));
         return wt;
       }
       await discardCheckout(entry, dir);
@@ -386,7 +432,7 @@ export async function provisionWorktree(
       ...{ dir, branch, baseCommit, baseRef, reused: true, stays },
       ...(startedOver ? { startedOver } : {}),
     };
-    await ((await trusts) ? showAgentConfig(wt) : isolateAgentConfig(wt));
+    await (trusted ? showAgentConfig(wt) : isolateAgentConfig(wt));
     return wt;
   }
   const [exists, there] = await Promise.all([isBase(`refs/heads/${branch}`), isBase(baseRef)]);
@@ -416,7 +462,7 @@ export async function provisionWorktree(
     ...(startedOver ? { startedOver } : {}),
     ...(ready ? { ready } : {}),
   };
-  await ((await trusts) ? showAgentConfig(wt) : isolateAgentConfig(wt));
+  await (trusted ? showAgentConfig(wt) : isolateAgentConfig(wt));
   return wt;
 }
 
@@ -551,6 +597,7 @@ export async function assertPristine(wt: Worktree, commit: string): Promise<void
   const status = await git(
     ['status', '--porcelain=v1', '--ignored=matching', '--untracked-files=all'],
     wt.dir,
+    { plain: wt.plain },
   );
   if (status.trim())
     throw new ExecutorError(
@@ -559,8 +606,13 @@ export async function assertPristine(wt: Worktree, commit: string): Promise<void
     );
 }
 
-export async function removeWorktree(entry: AllowedRepository, dir: string, force = false) {
-  await git(['worktree', 'remove', ...(force ? ['--force'] : []), dir], entry.path);
+export async function removeWorktree(
+  entry: AllowedRepository,
+  dir: string,
+  force = false,
+  plain?: string[],
+) {
+  await git(['worktree', 'remove', ...(force ? ['--force'] : []), dir], entry.path, { plain });
 }
 
 /** A file is in scope when it equals a declared file or lies under a declared directory ("dir/"). */
@@ -710,7 +762,7 @@ export async function detectConflicts(
     // -z: names as they are, not quoted.
     ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', tip, commit],
     entry.path,
-    { allowExit: [1] },
+    { allowExit: [1], plain: await noMergeDrivers(entry.path) },
   );
   const files = out.split('\0').filter(Boolean).slice(1);
   return files.length ? { tip, files: files.slice(0, 500) } : undefined;

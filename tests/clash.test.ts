@@ -3,7 +3,7 @@
  * quiet matter as much as the ones that are found.
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -65,6 +65,31 @@ async function found(a: Files, b: Files) {
 }
 
 describe('what git itself cannot merge', () => {
+  it('is found by git alone, whatever program its person merges such files with', async () => {
+    const ran = join(dir, '.git', 'ran');
+    commit({
+      '.gitattributes': 'src/*.ts merge=Own.One\n*.png merge=Own.One\n',
+      'a.png': 'a\0a',
+    });
+    g('config', 'merge.Own.One.driver', `touch '${ran}'; exit 0`);
+    expect(
+      await found(
+        { 'src/long.ts': lines(60, { 10: 'one way to do it' }), 'a.png': 'b\0b' },
+        { 'src/long.ts': lines(60, { 10: 'another way to do it' }), 'a.png': 'c\0c' },
+      ),
+    ).toEqual([
+      ['lines', 'a.png'],
+      ['lines', 'src/long.ts'],
+    ]);
+    branch('c', { 'src/long.ts': lines(60, { 40: 'far from the other' }) });
+    // What everybody has went on as well.
+    commit({ 'src/long.ts': lines(60, { 55: 'far from both' }) });
+    expect(short(await clashesBetween(dir, { trunk: 'main', a: 'a', b: 'c' }))).toEqual([
+      ['same_file', 'src/long.ts'],
+    ]);
+    expect(existsSync(ran)).toBe(false);
+  });
+
   it('the same lines', async () => {
     expect(
       await found(

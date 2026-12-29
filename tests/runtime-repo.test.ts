@@ -9,6 +9,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -501,6 +502,10 @@ describe('implement runs', () => {
 
   it('detects conflicts with work that landed on the base branch meanwhile', async () => {
     const x = await setup();
+    // Git alone says so, not a program that the owner merges with.
+    const ran = join(x.worktrees, '..', 'ran');
+    g(x.repo, 'config', 'merge.default', 'own');
+    g(x.repo, 'config', 'merge.own.driver', `touch '${ran}'; exit 0`);
     const run = await x.implement();
     const w = x.worker([{ ok: { writeFile: { path: 'src/math.js', content: MATH_FIXED } } }]);
     // While the agent works, the owner commits a different fix to main (only that file).
@@ -513,6 +518,7 @@ describe('implement runs', () => {
     await runWorker(w.opts);
     const ws = (await x.client.getRun(run.id)).result!.workspace!;
     expect(ws.conflicts?.files).toEqual(['src/math.js']);
+    expect(existsSync(ran)).toBe(false);
     expect((await x.client.getTask(x.task.id)).task.state).toBe('blocked');
     // The owner's other uncommitted work is untouched.
     expect(readFileSync(join(x.repo, 'README.md'), 'utf8')).toContain('work in progress');
@@ -1161,6 +1167,52 @@ describe('security review 1.7.0 regressions', () => {
     expect(g(wt2.dir, 'rev-parse', 'HEAD')).toBe(commit);
   });
 
+  /** As in a clone of ours. Whoever runs the tests may have git's program for large files. */
+  const noLargeFiles = (repo: string) => {
+    for (const k of ['clean', 'smudge', 'process']) g(repo, 'config', `filter.lfs.${k}`, '');
+  };
+
+  it('runs no filter for a review, and keeps no checkout ready where one could run', async () => {
+    const x = await setup();
+    const { allowedRepository, assertPristine, keepSpare, provisionWorktree, removeWorktree } =
+      await import('../packages/client/src/runtime/repo');
+    const ran = join(x.worktrees, '..', 'ran');
+    const filter = (as: string) => `sh -c 'echo ${as} >> "${ran}"; cat; echo ${as}'`;
+    writeFileSync(join(x.repo, '.gitattributes'), 'src/math.js filter=Some.One\n');
+    g(x.repo, 'add', '-A');
+    g(x.repo, 'commit', '-qm', 'attributes');
+    g(x.repo, 'config', 'filter.Some.One.smudge', filter('smudge'));
+    g(x.repo, 'config', 'filter.Some.One.clean', filter('clean'));
+    g(x.repo, 'config', 'filter.Some.One.required', 'true');
+    noLargeFiles(x.repo);
+    const entry = allowedRepository(REPO);
+    const agent = { id: x.reviewer.id };
+    type Asked = Parameters<typeof provisionWorktree>[1];
+    const commit = g(x.repo, 'rev-parse', 'main');
+    const review = {
+      ...{ id: 'run_01M9R5AAAAAAAAAAAAAAAAAAAC', agent, mode: 'review' },
+      workspace: { repository: REPO, commit },
+    } as unknown as Asked;
+    const wt = await provisionWorktree(entry, review, x.worktrees);
+    const file = join(wt.dir, 'src', 'math.js');
+    expect(readFileSync(file, 'utf8')).toBe(MATH_BUGGY);
+    // As new as this, git reads it again to compare.
+    writeFileSync(file, MATH_BUGGY);
+    await assertPristine(wt, commit);
+    await removeWorktree(entry, wt.dir, false, wt.plain);
+
+    const place = join(x.worktrees, REPO.replace(/[^a-zA-Z0-9._-]/g, '_'));
+    mkdirSync(join(place, `cht_1-${agent.id}`), { recursive: true });
+    await keepSpare(entry, REPO, x.worktrees, agent.id);
+    expect(readdirSync(place)).toEqual([`cht_1-${agent.id}`]);
+    expect(existsSync(ran)).toBe(false);
+
+    // Work on it goes through what its person set up, as in their own checkout.
+    const work = { ...review, id: 'run_01M9R5AAAAAAAAAAAAAAAAAAAD', mode: 'implement' } as Asked;
+    const own = await provisionWorktree(entry, work, x.worktrees);
+    expect(readFileSync(join(own.dir, 'src', 'math.js'), 'utf8')).toBe(`${MATH_BUGGY}smudge\n`);
+  });
+
   it('a review does not take the checkout that lies ready for the next chat', async () => {
     const x = await setup();
     const { allowedRepository, keepSpare, provisionWorktree } =
@@ -1169,6 +1221,7 @@ describe('security review 1.7.0 regressions', () => {
     const agent = { id: x.reviewer.id };
     const place = join(x.worktrees, REPO.replace(/[^a-zA-Z0-9._-]/g, '_'));
     mkdirSync(join(place, `cht_1-${agent.id}`), { recursive: true });
+    noLargeFiles(x.repo);
     await keepSpare(entry, REPO, x.worktrees, agent.id);
     const spare = join(place, `spare-${agent.id}`);
     const file = join('src', 'math.js');

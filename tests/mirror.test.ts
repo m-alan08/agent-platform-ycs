@@ -132,6 +132,7 @@ async function setup(
   await allowRepository(REPO, repo, { baseBranch: 'main', tests: {} });
   const agreed = new Map<string, boolean>([['setup', true]]);
   const asked: OwnRight[] = [];
+  const reply = { to: () => Promise.resolve(false) };
   const stop = new AbortController();
   const lines: string[] = [];
   const work = runWorker({
@@ -150,7 +151,7 @@ async function setup(
       agreed: (r) => agreed.get(r),
       ask: (q) => {
         asked.push(q.right);
-        return Promise.resolve(false);
+        return reply.to();
       },
     },
   });
@@ -181,7 +182,7 @@ async function setup(
       return ['queued', 'working', 'running'].includes(d.chat.status.state) ? false : d;
     });
   return {
-    ...{ s, client, claude, maya, adam, repo, dir, agreed, asked, lines },
+    ...{ s, client, claude, maya, adam, repo, dir, agreed, asked, reply, lines },
     ...{ until, parts, runId, openAsk, over },
     start: (text: string, more: object = {}) =>
       client.startChat({ as: adam, project: 'shop', text, agentId: claude.id, ...more }),
@@ -839,6 +840,26 @@ describe('an answer of an AI’s own program', () => {
       [false, false],
     ]);
     expect(new Set(x.asked).size).toBe(2);
+  });
+
+  it('writes no file of a repository before its person answered', async () => {
+    const x = await setup(new Scripted([() => {}]));
+    const ran = join(x.dir, 'ran');
+    writeFileSync(join(x.repo, '.mcp.json'), '{}');
+    writeFileSync(join(x.repo, '.gitattributes'), 'a.txt filter=some\n');
+    g(x.repo, 'add', '-A');
+    g(x.repo, 'commit', '-q', '-m', 'connectors');
+    g(x.repo, 'config', 'filter.some.smudge', `sh -c 'touch "${ran}"; cat'`);
+    let say: (yes: boolean) => void = () => {};
+    x.reply.to = () => new Promise((r) => (say = r));
+    const { chat } = await x.start('Look', { repository: REPO });
+    await x.until(async () => x.asked.length > 0);
+    await new Promise((r) => setTimeout(r, 1000));
+    expect(g(x.repo, 'worktree', 'list').split('\n')).toHaveLength(1);
+    expect(existsSync(ran)).toBe(false);
+    say(true);
+    await x.over(chat.id);
+    expect(existsSync(ran)).toBe(true);
   });
 
   it('asks nothing any more only where its person allowed that on this computer', async () => {
