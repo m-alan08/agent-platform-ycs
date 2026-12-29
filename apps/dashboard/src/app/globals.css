@@ -320,6 +320,11 @@ p {
   --bar: 28px;
 }
 
+/* Not known yet whether this is a stranger, who gets the front page. See `SignedIn`. */
+.stranger body {
+  visibility: hidden;
+}
+
 /* Settings of Inter alone. */
 .apple,
 .apple body {

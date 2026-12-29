@@ -291,10 +291,15 @@ try {
   // 1. Nothing installed: GitHub, a computer in the cloud, Claude on it, an answer.
   const ann = await person('ann', 'light');
   await ann.page.goto(base);
+  await ann.page.getByRole('link', { name: 'Use in browser' }).first().click();
   await ann.page.getByRole('button', { name: 'Continue with GitHub' }).click();
   await ann.page.getByRole('heading', { name: 'Connect a repository' }).waitFor();
   await ann.page.getByRole('button', { name: 'Connect', exact: true }).click();
-  await ann.page.getByRole('heading', { name: 'What are we building?' }).waitFor();
+  // Without an AI the page to connect one follows soon.
+  await ann.page
+    .getByRole('heading', { name: /^(What are we building\?|Connect your AI)$/ })
+    .first()
+    .waitFor();
   await signInClaude(ann.page);
   await newChat(ann.page, 'Which price does the shop show?');
   const first = await answer(ann.page, 1);
@@ -327,6 +332,7 @@ try {
   // 4. A teammate, whom GitHub already lets in, asks about Ann's chat.
   const ben = await person('ben', 'dark');
   await ben.page.goto(base);
+  await ben.page.getByRole('link', { name: 'Use in browser' }).first().click();
   await ben.page.getByRole('button', { name: 'Continue with GitHub' }).click();
   // Without an AI the page to connect one follows soon.
   await ben.page

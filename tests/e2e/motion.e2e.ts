@@ -160,8 +160,9 @@ try {
   await page.waitForTimeout(900);
   seen = await watched(page);
   let path = way(seen, 'top');
-  // The one before is the last of them until this one is there.
-  path = path.slice(path.findIndex((y) => Math.abs(y - from) < 40));
+  // The one before, far above, is the last of them until this one is there. This one goes 40 px a
+  // frame, so its first picture can be that far from the box.
+  path = path.slice(path.findIndex((y) => Math.abs(y - from) < 100));
   check(glides(path, 20), `message: from the box to its place (${show(path)})`);
   await w.answer(ai, { ok: { reply: 'No. Gift cards keep their full price.' } });
   await page.getByText('Gift cards keep').waitFor();
@@ -421,7 +422,8 @@ try {
     await slow
       .getByRole('link', { name: new RegExp(name) })
       .first()
-      .click({ force: true });
+      // Not by force: that aims at where the row was, and rows slide.
+      .click();
   await slow.waitForURL(`**/chats/${first.id}`);
   const long = slow.getByPlaceholder('Reply');
   await long.fill(`Long\n${'and longer\n'.repeat(80)}the end`);

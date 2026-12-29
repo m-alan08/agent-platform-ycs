@@ -1479,6 +1479,8 @@ try {
     await edit.waitFor();
     if ((await edit.inputValue()) !== 'Other words') return false;
     await edit.press('Enter');
+    // While it is being saved the words are still in the box, which counts as text too.
+    await edit.waitFor({ state: 'detached' });
     await feed(p).getByText('Other words').waitFor();
     await p.reload({ waitUntil: 'domcontentloaded' });
     await feed(p).getByText('Other words').waitFor();

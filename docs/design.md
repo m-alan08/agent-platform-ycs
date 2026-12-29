@@ -25,7 +25,9 @@ Example: the dashboard's Connect page (`apps/dashboard/src/app/connect/page.tsx`
 Like Apple's own apps: things come from where they were asked for and go back there. Never a cut, and
 never a wait.
 
-1. **It answers somebody or shows what changed.** Nothing moves for decoration.
+1. **It answers somebody or shows what changed.** Nothing moves for decoration. The front page
+   is the exception: its picture is led by the scroll bar (`components/landing/film.ts`), and rests
+   within five seconds after somebody moved.
 2. **What happens all the time does not move:** another page, a list that loads, text being written. The
    page that was seen before is there at once (`useResource` keeps it), without grey shapes.
 3. **In and out are the same way**, and halfway it can be turned round. No click waits for a movement.

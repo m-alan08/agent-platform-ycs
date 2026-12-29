@@ -1,4 +1,5 @@
 import { useRouter } from 'next/navigation';
+import { setKnown } from './front';
 import { forgetLast } from './last';
 import { forgetRecents } from './recents';
 import { useEffect, useRef, useState } from 'react';
@@ -37,6 +38,7 @@ export async function signOut() {
   sessionStorage.clear(); // what was being written is theirs
   forgetRecents();
   forgetLast();
+  setKnown(false);
   window.location.assign('/');
 }
 

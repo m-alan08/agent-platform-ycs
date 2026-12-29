@@ -1,0 +1,190 @@
+/*
+ * The front page. It looks the same whatever the computer's theme is: black inside the bubble, white
+ * around it. Without a script, without WebGL or with "Reduce motion" the scenes stand below each other.
+ */
+.front {
+  --display: 'Mona Sans Variable', var(--font-sans);
+  background: #fff;
+  color: #000;
+  font-family: var(--display);
+  font-feature-settings: normal;
+  -webkit-font-smoothing: antialiased;
+  color-scheme: light;
+}
+.front h1,
+.front h2 {
+  font-stretch: 112%;
+  font-weight: 640;
+  letter-spacing: -0.045em;
+  line-height: 0.94;
+  text-wrap: balance;
+}
+.front :is(a, button):focus-visible {
+  outline: 2px solid #5b8cff;
+  outline-offset: 3px;
+}
+
+/* White on black, black on white, wherever it is. */
+.front-bar {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 10;
+  mix-blend-mode: difference;
+  color: #fff;
+  pointer-events: none;
+}
+.front-bar[data-live]:not([data-turns]) {
+  mix-blend-mode: normal;
+}
+.front-bar > * {
+  pointer-events: auto;
+}
+
+.front-pill {
+  display: inline-flex;
+  height: 3.25rem;
+  align-items: center;
+  padding-inline: 1.6rem;
+  border-radius: 0.5rem;
+  background: #fff;
+  color: #000;
+  font-size: 1.0625rem;
+  font-weight: 600;
+  font-stretch: 104%;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+.front-pill[data-dark] {
+  background: #000;
+  color: #fff;
+}
+.front-link {
+  display: inline-flex;
+  height: 3.25rem;
+  align-items: center;
+  font-size: 1.0625rem;
+  font-weight: 560;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.35em;
+  white-space: nowrap;
+}
+.front-link:hover {
+  text-decoration-thickness: 2px;
+}
+
+.stage canvas {
+  display: none;
+}
+.stage-window {
+  background: #000;
+  color: #fff;
+}
+.scene {
+  position: relative;
+  min-height: 100svh;
+}
+.scene[data-scene='4'] {
+  background: #fff;
+  color: #000;
+}
+.disc {
+  display: block;
+  flex: none;
+  border-radius: 9999px;
+  aspect-ratio: 1;
+}
+
+.stage[data-live] {
+  height: 560svh;
+}
+.stage[data-live] .stage-window {
+  position: sticky;
+  top: 0;
+  height: 100svh;
+  overflow: clip;
+}
+.stage[data-live] canvas {
+  display: block;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.stage[data-live] .scene {
+  position: absolute;
+  inset: 0;
+  min-height: 0;
+  background: none;
+  will-change: transform, opacity;
+}
+/* The canvas draws them now. */
+.stage[data-live] :is(.disc, [data-bubble] > *) {
+  visibility: hidden;
+}
+
+/* What is said comes when the dot that says it is there. */
+.stage[data-live] [data-from] {
+  opacity: 0;
+  transform: translate3d(0, 0.6rem, 0);
+  transition:
+    opacity 0.25s,
+    transform var(--spring-ms) var(--spring);
+}
+.stage[data-live] [data-from][data-on] {
+  opacity: 1;
+  transform: none;
+}
+
+/*
+ * The letters. `film.ts` says how far their scene has come (`--in`) and gone (`--out`), both 0 to 1; each
+ * letter follows the one before it. Without the film they are simply there.
+ */
+.front-letter,
+.front-line {
+  --late: calc(var(--i) / var(--n) * 0.7);
+  --there: clamp(0, var(--in, 1) * 1.7 - var(--late), 1);
+  --gone: clamp(0, var(--out, 0) * 1.7 - var(--late), 1);
+  --wide: calc(var(--there) * (1 - var(--gone)));
+}
+.stage[data-live] .front-letter {
+  font-stretch: calc(75% + 37% * var(--wide));
+  font-weight: calc(250 + 390 * var(--wide));
+}
+/* The hero's come by themselves, once, as the wave goes through the dots. */
+@keyframes front-letter {
+  from {
+    font-stretch: 75%;
+    font-weight: 250;
+    opacity: 0.25;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  h1 .front-letter {
+    animation: front-letter 0.9s cubic-bezier(0.25, 1, 0.5, 1) backwards;
+    animation-delay: calc(var(--i) * 28ms + 120ms);
+  }
+}
+
+/* The lines of the file draw themselves, and are written. */
+.front-line {
+  position: relative;
+}
+.front-line::before,
+.front-line:last-child::after {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 1px;
+  background: rgb(255 255 255 / 0.2);
+  transform: scaleX(var(--there));
+  transform-origin: 0 0;
+}
+.front-line:last-child::after {
+  inset: auto 0 0;
+}
+.front-line code {
+  font: inherit;
+  white-space: pre;
+  clip-path: inset(0 calc(100% - 100% * var(--there)) 0 0);
+}

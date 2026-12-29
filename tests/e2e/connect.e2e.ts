@@ -90,9 +90,20 @@ const look = async (page: Page, name: string) => {
   if (shots) await page.screenshot({ path: join(shots, `${name}.png`), fullPage: true });
 };
 /** A browser of somebody who is signed in to GitHub. */
-async function person(login: string, o: { width: number; dark: boolean }) {
+async function person(
+  login: string,
+  o: {
+    width: number;
+    height?: number;
+    dark: boolean;
+    userAgent?: string;
+    reducedMotion?: 'reduce';
+  },
+) {
   const context = await browser.newContext({
-    viewport: { width: o.width, height: 800 },
+    viewport: { width: o.width, height: o.height ?? 800 },
+    ...(o.userAgent ? { userAgent: o.userAgent } : {}),
+    ...(o.reducedMotion ? { reducedMotion: o.reducedMotion } : {}),
   });
   await context.addInitScript(
     (t) => localStorage.setItem('ycs.theme', t),
@@ -195,6 +206,234 @@ try {
   await fay.page.getByText('Press Ctrl').waitFor();
   const selected = await fay.page.evaluate(() => getSelection()?.toString());
   check(selected === `${origin}/mcp`, 'E47: with the clipboard blocked the address is selected');
+
+  // Strangers. What was on the screen, picture by picture, from the first one on.
+  const watched = async (page: Page) => {
+    // tsx names the functions that go to the page with a helper of its own.
+    await page.addInitScript('globalThis.__name = (f) => f');
+    await page.addInitScript(() => {
+      const seen = new Set<string>();
+      Object.assign(window, { seen });
+      const look = () => {
+        const shown = (q: string) =>
+          [...document.querySelectorAll(q)].some((e) =>
+            e.checkVisibility({ visibilityProperty: true }),
+          );
+        if (shown('aside, [data-app-bar]')) seen.add('app');
+        if (shown('a[href="/sign-in"]')) seen.add('front');
+        requestAnimationFrame(look);
+      };
+      requestAnimationFrame(look);
+    });
+  };
+  const seen = (page: Page) =>
+    page.evaluate(() => [...(window as unknown as { seen: Set<string> }).seen].join());
+  const front = (page: Page) => page.getByRole('heading', { name: 'Get your AIs talking.' });
+  const link = (page: Page, name: string) => page.getByRole('link', { name, exact: true });
+  const MAC =
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/140.0.0.0 Safari/537.36';
+  const above = async (page: Page, name: string) => {
+    const box = (await link(page, name).first().boundingBox())!;
+    return box.y + box.height <= page.viewportSize()!.height;
+  };
+  {
+    const { page, context } = await person('ann', {
+      width: 1280,
+      height: 720,
+      dark: false,
+      userAgent: MAC,
+    });
+    const hosts = new Set<string>();
+    page.on('request', (r) => hosts.add(new URL(r.url()).origin));
+    await watched(page);
+    await page.addInitScript(() => {
+      const gl = WebGL2RenderingContext.prototype;
+      const draw = gl.drawArrays;
+      Object.assign(window, { draws: 0 });
+      gl.drawArrays = function (...a) {
+        (window as unknown as { draws: number }).draws++;
+        draw.apply(this, a);
+      };
+    });
+    await page.goto(base);
+    await front(page).waitFor();
+    await until(async () => (await seen(page)).includes('front'));
+    check(
+      (await seen(page)) === 'front',
+      'front E1: a stranger sees the front page and nothing else',
+    );
+    check(
+      [...hosts].every((h) => h === base || h === origin || h === 'null'),
+      'front N1: it asks nobody but us',
+    );
+    check(
+      (await link(page, 'Download for Mac').first().getAttribute('href')) ===
+        'https://github.com/m-alan08/agent-platform-ycs/releases/latest/download/Agentycs.dmg',
+      'front E13: the button is the newest app',
+    );
+    await page.getByText('Needs an M1 or newer, and macOS 13.').waitFor();
+    check(
+      (await above(page, 'Download for Mac')) && (await above(page, 'Use in browser')),
+      'front N2: both ways in are on the first screen',
+    );
+
+    // The film: led by the scroll bar, drawn by the graphics card, and never endless.
+    const draws = () => page.evaluate(() => (window as unknown as { draws: number }).draws);
+    const to = (scene: number) =>
+      page.evaluate((k) => {
+        const stage = document.querySelector<HTMLElement>('.stage')!;
+        scrollTo(0, ((stage.offsetHeight - innerHeight) * k) / 4);
+      }, scene);
+    const seenScenes = () =>
+      page.evaluate(() =>
+        [...document.querySelectorAll<HTMLElement>('[data-scene]')]
+          .filter((s) => Number(getComputedStyle(s).opacity) > 0.95)
+          .map((s) => s.dataset.scene)
+          .join(),
+      );
+    const scene = async (k: number, words: string) => {
+      await to(k);
+      await until(async () => (await seenScenes()) === String(k));
+      await page
+        .getByText(words)
+        .or(page.getByRole('heading', { name: words }))
+        .first()
+        .waitFor();
+      if (shots) await page.waitForTimeout(700);
+      if (shots) await page.screenshot({ path: join(shots, `front-scene-${k}.png`) });
+    };
+    check(
+      await page.evaluate(() => !!document.querySelector('.stage[data-live]')),
+      'front F7: the film is there',
+    );
+    if (shots) await page.waitForTimeout(1800);
+    await scene(0, 'Needs an M1 or newer, and macOS 13.');
+    await page.waitForTimeout(6500);
+    const rest = await draws();
+    await page.waitForTimeout(700);
+    check(
+      rest > 10 && (await draws()) === rest,
+      'front E16: untouched it comes to rest within seconds',
+    );
+    await page.mouse.move(300, 300);
+    await until(async () => (await draws()) > rest);
+    check(true, 'front E16: and wakes when somebody moves');
+    await scene(1, 'Alone, every AI is its own world.');
+    await scene(2, 'In cart.ts, after the discount. Both pages use it.');
+    await scene(3, 'Sam’s Gemini waits');
+    await scene(4, 'All in one chat.');
+    check(true, 'front F7: each scene comes with its words, and only those');
+    await scene(0, 'Your AIs run on your Mac while Agentycs is open.');
+    // By keyboard: a button of a scene that is not there brings it.
+    await link(page, 'Use in browser').last().focus();
+    await until(async () => (await seenScenes()) === '4');
+    check(true, 'front E17: the keyboard leads to the last scene too');
+    // As with text at 200 %.
+    await page.evaluate(() => scrollTo(0, 0));
+    await page.addStyleTag({ content: 'html { font-size: 200% }' });
+    await page.waitForTimeout(400);
+    check(await above(page, 'Download for Mac'), 'front E18: the button is in sight (200 %)');
+    await look(page, 'front-1280-large-text');
+    await page.addStyleTag({ content: 'html { font-size: 350% !important }' });
+    await until(() => page.evaluate(() => !document.querySelector('[data-live]')));
+    check(true, 'front E18: letters too large for one window make it a page to read');
+
+    await page.goto(base);
+    await link(page, 'Use in browser').first().click();
+    await page.getByRole('button', { name: 'Continue with GitHub' }).waitFor();
+    await page.getByText('The founder can see everything people and their AIs do here').waitFor();
+    check(
+      page.url() === `${base}/sign-in`,
+      'front F6: the browser way tells who can read it first',
+    );
+    await context.close();
+  }
+  for (const [width, height, dark] of [
+    [360, 740, true],
+    [768, 1024, false],
+    [740, 360, true],
+    [1280, 720, true],
+  ] as const) {
+    const { page, context } = await person('ann', { width, height, dark, reducedMotion: 'reduce' });
+    await page.goto(base);
+    await front(page).waitFor();
+    check(
+      (await link(page, 'Download for Mac').count()) === 0 &&
+        (await page.getByText('The app is for Mac.').first().isVisible()),
+      `front E11: not on a Mac there is no download (${width})`,
+    );
+    check(await above(page, 'Use in browser'), `front E18: the button is in sight (${width})`);
+    check(
+      await page.evaluate(
+        () =>
+          !document.querySelector('[data-live]') &&
+          !document.querySelector('.front')!.getAnimations({ subtree: true }).length &&
+          [...document.querySelectorAll('[data-scene]')].every((e) =>
+            e.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
+          ),
+      ),
+      `front E15: with "Reduce motion" it is a page to read (${width})`,
+    );
+    await look(page, `front-${width}-${dark ? 'dark' : 'light'}`);
+    await context.close();
+  }
+  {
+    // A browser that cannot draw it, at the sizes where the film would play.
+    for (const [width, height] of [
+      [1280, 720],
+      [360, 740],
+      [740, 360],
+    ] as const) {
+      const { page, context } = await person('ann', { width, height, dark: false, userAgent: MAC });
+      await page.goto(base);
+      await page.locator('.stage[data-live]').waitFor();
+      await look(page, `front-live-${width}`);
+      check(
+        await above(page, 'Download for Mac'),
+        `front E18: the button is in sight (${width}, film)`,
+      );
+      await page.addInitScript(() => {
+        HTMLCanvasElement.prototype.getContext = () => null;
+      });
+      await page.reload();
+      await front(page).waitFor();
+      await page.waitForTimeout(300);
+      check(
+        await page.evaluate(() => !document.querySelector('[data-live]')),
+        `front: without graphics it is a page to read (${width})`,
+      );
+      await look(page, `front-plain-${width}`);
+      await context.close();
+    }
+  }
+  {
+    // The server is gone, and this browser runs no scripts: the address for everybody is still whole.
+    const context = await browser.newContext({ javaScriptEnabled: false });
+    const page = await context.newPage();
+    await context.route(`${origin}/**`, (r) => r.abort());
+    await page.goto(`${base}/download`);
+    await front(page).waitFor();
+    check(
+      (await link(page, 'Download for Mac').first().isVisible()) &&
+        (await page.getByText('press Open Anyway').isVisible()),
+      'front E8, N4: /download is whole without a server and without a script',
+    );
+    await context.close();
+  }
+  await watched(fay.page);
+  await fay.page.goto(base);
+  await newChat(fay.page);
+  await until(async () => (await seen(fay.page)).includes('app'));
+  check(!(await seen(fay.page)).includes('front'), 'front E2: who is signed in never sees it');
+  await fay.page.goto(`${base}/sign-in`);
+  await newChat(fay.page);
+  check(fay.page.url() === `${base}/`, 'front E9: signed in, /sign-in leads to the chats');
+  await fay.page.goto(`${base}/download`);
+  check(
+    (await link(fay.page, 'Open Agentycs').getAttribute('href')) === '/',
+    'front F3: at /download they get back to their chats',
+  );
+  await fay.page.goto(`${base}/connect`);
 
   // A member, on a wide screen.
   const ann = await person('ann', { width: 1280, dark: false });
@@ -331,6 +570,9 @@ try {
   };
   await signIn(eve.page);
   const install = await step('only the repositories you pick', 'Continue on GitHub', 'step-app');
+  await eve.page.goto(base);
+  await step('only the repositories you pick', 'Continue on GitHub', 'step-app-again');
+  check(true, 'front E3: in no team yet, the main address shows the next step');
   const tool = gh.repo('zed/a-tool-that-eve-may-only-read', { eve: 'pull', zed: 'admin' });
   await install.click();
   await eve.page.getByRole('link', { name: 'Install' }).click();
@@ -340,7 +582,7 @@ try {
   const ask = await step('Ask an admin of zed/a-tool', 'Check again', 'step-admin');
   const zed = await person('zed', { width: 1280, dark: true });
   gh.repo('zed/second', { zed: 'admin' });
-  await zed.page.goto(base);
+  await zed.page.goto(`${base}/sign-in`);
   await zed.page.getByRole('button', { name: 'Continue with GitHub' }).waitFor();
   await look(zed.page, 'signed-out-1280-dark');
   await signIn(zed.page);
@@ -382,7 +624,8 @@ try {
   const cookies = await eve.context.cookies(origin);
   await eve.page.goto(`${base}/settings`);
   await eve.page.getByRole('button', { name: 'Sign out: eve' }).click();
-  await eve.page.getByRole('button', { name: 'Continue with GitHub' }).waitFor();
+  await front(eve.page).waitFor();
+  await link(eve.page, 'Sign in').waitFor();
   const stolen = await fetch(`${origin}/v1/me`, {
     headers: { Origin: base, Cookie: cookies.map((c) => `${c.name}=${c.value}`).join('; ') },
   });

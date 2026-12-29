@@ -14,9 +14,9 @@ export const storedTheme = (): Theme => {
 
 /**
  * Runs before the first picture of the page, so that nothing flashes. As text, because it comes before
- * every other script. Apple's devices have Apple's font, for which Inter's own settings are wrong.
+ * every other script. Who may be a stranger here sees nothing until the server has said so. Apple's devices have Apple's font, for which Inter's own settings are wrong.
  */
-export const FIRST = `(function(){var c=document.documentElement.classList,t=null;try{t=localStorage.getItem('ycs.theme')}catch(e){}c.toggle('dark',t==='dark'||t!=='light'&&matchMedia('(prefers-color-scheme: dark)').matches);c.toggle('apple',/Mac|iPhone|iPad/.test(navigator.platform))})()`;
+export const FIRST = `(function(){var c=document.documentElement.classList,t=null,k=null;try{t=localStorage.getItem('ycs.theme');k=localStorage.getItem('ycs.known')}catch(e){}c.toggle('stranger',!k&&/^\\/(sign-in)?$/.test(location.pathname));c.toggle('dark',t==='dark'||t!=='light'&&matchMedia('(prefers-color-scheme: dark)').matches);c.toggle('apple',/Mac|iPhone|iPad/.test(navigator.platform))})()`;
 
 export function applyTheme(theme: Theme = storedTheme()) {
   const dark =

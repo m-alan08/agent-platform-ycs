@@ -7,6 +7,7 @@ import { api } from '@/lib/api';
 import { theApp } from '@/lib/desktop';
 import { useResource } from '@/lib/live';
 import { startSignIn } from '@/lib/signin';
+import { Landing } from './landing/landing';
 import { foundersSee } from './organizations';
 import { Skeleton } from './skeleton';
 import { Button, Select, usePending } from './ui';
@@ -26,13 +27,26 @@ export function Centered({ title, children }: { title: string; children: ReactNo
   );
 }
 
-/** One page with one button, and after it the one step that is still missing. */
-export function SignIn({ url, arrived }: { url: string; arrived: boolean }) {
+/** One page with one button, and after it the one step that is still missing. `front`: for strangers. */
+export function SignIn(p: { url: string; arrived: boolean; front: boolean }) {
   // Answers somebody who is signed in but in no organization yet.
   const list = useResource('github-repos', () => api.githubRepos());
   const refused = list.error instanceof YcsApiError && list.error.status === 401;
-  if (list.data && !refused) return <FirstStep list={list.data} url={url} />;
-  if (list.loading && !list.data) return <Skeleton shape="form" />;
+  if (p.front && !(list.data && !refused)) return list.loading ? null : <Landing />;
+  return (
+    <main id="main" className="grid min-h-dvh place-items-center px-4">
+      {list.data && !refused ? (
+        <FirstStep list={list.data} url={p.url} />
+      ) : list.loading && !list.data ? (
+        <Skeleton shape="form" />
+      ) : (
+        <WithGithub {...p} />
+      )}
+    </main>
+  );
+}
+
+function WithGithub({ url, arrived }: { url: string; arrived: boolean }) {
   return (
     <Centered title="Agentycs">
       <Button variant="primary" onClick={() => startSignIn(url)}>
