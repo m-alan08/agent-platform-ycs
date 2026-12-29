@@ -431,6 +431,19 @@ try {
     menus.every((d) => d < 1),
     `menus: begin where their button does (${menus.join(' and ')} px off)`,
   );
+  // On a filled button the ring lies around it, where it can be seen.
+  await page.locator('main h1 button[aria-haspopup=menu]').click();
+  await page.getByRole('menuitem', { name: 'Delete' }).click();
+  const remove = page.getByRole('dialog').getByRole('button', { name: 'Delete' });
+  await remove.waitFor();
+  for (let i = 0; i < 4 && !(await remove.evaluate((b) => b === document.activeElement)); i++)
+    await page.keyboard.press('Tab');
+  const around = await remove.evaluate((b) => {
+    const { outlineStyle, outlineOffset } = getComputedStyle(b);
+    return b === document.activeElement && outlineStyle === 'solid' ? outlineOffset : 'no ring';
+  });
+  await page.keyboard.press('Escape');
+  check(around === '2px', `ring: around the red Delete button, not on it (${around})`);
   const wrong: string[] = [];
   for (const path of ['/', '/tasks', '/settings']) {
     await page.goto(base + path, { waitUntil: 'domcontentloaded' });

@@ -182,7 +182,7 @@ p {
     outline-offset: -2px;
   }
   /* Around words, and around what is filled, there is no room inside. */
-  :is(.underline, .rounded, .bg-fg):focus-visible {
+  :is(.underline, .rounded, .bg-fg, .bg-bad, [type='checkbox']):focus-visible {
     outline-offset: 2px;
   }
   /*
