@@ -96,7 +96,8 @@ class Ai extends SimulatedExecutor {
     return SimulatedExecutor.prototype.execute.call(new SimulatedExecutor(), input);
   };
   private async answerOwn(i: OwnInput) {
-    i.onSession(i.session ?? `ses-${i.chatId}`);
+    // The real ones do not say it again when they go on in it.
+    if (!i.session) i.onSession(`ses-${i.chatId}`);
     let n = 0;
     const changes = (...files: string[]) => {
       for (const path of files) {
@@ -165,6 +166,8 @@ export async function team({
   now: clock = undefined as (() => Date) | undefined,
   /** How long a request of a worker takes on the way there and back. */
   farMs = 0,
+  /** What a worker's requests go through instead. */
+  fetch: through = undefined as typeof fetch | undefined,
 } = {}) {
   const s = await startServer(
     undefined,
@@ -232,7 +235,7 @@ export async function team({
     const token = credential?.token;
     const worker = new YcsClient({
       ...{ baseUrl: s.url, ...(token ? { token } : {}) },
-      ...(farMs ? { fetch: far(farMs) } : {}),
+      ...(through ? { fetch: through } : farMs ? { fetch: far(farMs) } : {}),
     });
     const as = { kind: 'human' as const, id: agent.developerId };
     const stop = new AbortController();

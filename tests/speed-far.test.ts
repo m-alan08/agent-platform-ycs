@@ -62,3 +62,28 @@ it('an AI that a teammate asks in a channel begins as soon', async () => {
   console.log(`in a channel: ${before.map(Math.round).join(', ')} ms before`);
   expect(Math.min(...before)).toBeLessThan(500);
 });
+
+it('an answer keeps its session, also when that is told after its end', async () => {
+  // On a fast computer the end of an answer overtakes what was told just before.
+  const { adam } = await team({
+    own: true,
+    fetch: async (url, init) => {
+      if (String(init?.body).includes('"step":1'))
+        await new Promise((r) => setTimeout(r, String(url).endsWith('/heartbeat') ? 500 : 0));
+      return fetch(url, init);
+    },
+  });
+  const id = await adam.ask('Hello');
+  (await adam.begins()).ends();
+  await adam.over(id);
+  await adam.say(id, 'The second');
+  (await adam.begins()).ends();
+  await adam.over(id);
+  await adam.say(id, 'The third');
+  const { own, prompt, ends } = await adam.begins();
+  ends();
+  expect(own!.session).toBe(`ses-${id}`);
+  // It knows the second already.
+  expect(prompt).toContain('The third');
+  expect(prompt).not.toContain('The second');
+});

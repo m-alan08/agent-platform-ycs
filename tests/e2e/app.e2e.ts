@@ -603,6 +603,8 @@ try {
     'F10: a private folder stays private',
   );
   await recent('Say hello').click();
+  // The chat before has such an answer too, and stays until this one is there.
+  await page.getByRole('heading', { level: 1, name: 'Say hello' }).waitFor();
   await page.getByText('Answered by').waitFor();
 
   // --- names of files, keys and finding (F9, F10)
