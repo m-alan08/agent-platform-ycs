@@ -647,5 +647,22 @@ test of the stopped run itself, from when its commit is the task's. A failed tes
 count. Six tests in `stopped-run-evidence.test.ts`; each part was taken out by itself, and a test failed each time. This is a commit
 after the one that Codex cleared, and it has not been reviewed.
 
-- [ ] GO or NO-GO for `main`, at the commit tested
-- [ ] GO or NO-GO for the live stage `review`, at the same commit
+**2026-12-29, Codex, on `264907f`, as the founder passed it on: GO for pushing and merging, if CI is green. GO for one controlled
+live stage `review` at that exact commit.** The gap in C is closed in the cases tested. Open, not blocking: `speed-far.test.ts` failed
+there in the full run and twice alone, and passed twice alone on `51cbd9f`.
+
+**The speed test** (the author): on one Mac, in turns, six runs of the file on `264907f` and on the merged `51cbd9f`. The case in a
+repository failed six of six on both. The one in a channel failed two of six on `264907f`, by 2 and 10 ms, and none on the other;
+alone it passed twelve of twelve on both, at 443 and 435 ms on average, where the limit is 500. CI passes.
+
+**The founder merged it** as `3aaea98`. `main` had moved before that, by one change that this review has not seen: `d1a2925`, "Send an
+answer's session with its end" (4 files, one of them no test: `packages/client/src/runtime/worker.ts`). `main` is `264907f` with that
+change and nothing else.
+
+**The live stage `review` passed on 2026-12-29** at `264907f`: three of three defects refused, three of three corrected ones approved,
+12 of at most 14 starts ([record](../evidence/0005-live-review.record.json), [what it does not say](../../docs/acceptance.md#the-second-live-stage)).
+
+- [x] GO or NO-GO for `main`: GO on `264907f`
+- [x] GO or NO-GO for the live stage `review`: GO on `264907f`, and it has run
+- [ ] The change that came to `main` beside it, `d1a2925`
+- [ ] GO or NO-GO for the live stage `whole`, at the commit that would run

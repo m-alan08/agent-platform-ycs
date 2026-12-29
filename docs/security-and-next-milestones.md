@@ -183,8 +183,9 @@ property, as its strict mode wants.
 ### The smallest experiment that answers this
 
 It uses the harness of [acceptance.md](acceptance.md): one owner, a loopback backend, a disposable
-repository. **Stage 1 passed on 2026-12-28** ([what happened](acceptance.md#the-first-live-stage)). Each further
-stage starts only with Codex's GO for it at the exact commit, and the owner's own go-ahead.
+repository. **Stage 1 passed on 2026-12-28** ([what happened](acceptance.md#the-first-live-stage)), **stage 2 on
+2026-12-29** ([what happened](acceptance.md#the-second-live-stage)). Each further stage starts only with Codex's GO for it
+at the exact commit, and the owner's own go-ahead.
 
 | Stage              | What runs                                                                                                                                  | Model runs, expected         | Stop at               | Passes when                                                                                                                              |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------- | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |

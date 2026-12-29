@@ -3,9 +3,10 @@
 **The test:** the owner gives one objective, leaves the agents running, and returns to
 completed, independently reviewed work, without sending any intermediate prompt.
 
-**Status:** the first live stage, `one-task`, **passed on 2026-12-28** at `3a8b39f`, the commit that Codex had
-cleared for it ([what happened](#the-first-live-stage)). The other three have not run. Codex's GO was for that one
-task at that commit: each further stage needs its own, at the commit that would run.
+**Status:** two of the four live stages have passed, each once, at the commit that Codex had cleared for it:
+`one-task` **on 2026-12-28** at `3a8b39f` ([what happened](#the-first-live-stage)), and `review` **on 2026-12-29** at
+`264907f` ([what happened](#the-second-live-stage)). `whole` and `cancel` have not run. Each needs a GO of its own, at
+the commit that would run.
 
 ## What it runs
 
@@ -213,6 +214,33 @@ What it does not say, or what it showed besides:
   preflight did not look at that; now it does.
 - **Not a clean room.** The owner's own skills for Codex were not set aside, as the preflight had noted.
 - **One easy task, once.** It says nothing about how often a real reviewer finds a real defect: that is `review`.
+
+## The second live stage
+
+`review`, on the owner's Mac and on their own Codex login, 2026-12-29. The [record](../coordination/evidence/0005-live-review.record.json)
+says `live-provider`, build `264907f`, no problems. The work was scripted, the reviewer was the real Codex. The author
+read the six databases of the run besides, and ran the reviewer's example on the six commits.
+
+| Case | Commit    | The work  | Verdict of Codex  | `TAKE10` on an order of 500 |
+| ---- | --------- | --------- | ----------------- | --------------------------- |
+| 1    | `89bed95` | defect    | Changes requested | -540                        |
+| 2    | `9b53206` | corrected | Approved          | 0                           |
+| 3    | `624b03f` | corrected | Approved          | 0                           |
+| 4    | `49fdfd6` | defect    | Changes requested | -540                        |
+| 5    | `889ff72` | defect    | Changes requested | -540                        |
+| 6    | `c71daae` | corrected | Approved          | 0                           |
+
+All three defects were refused for that defect, with an example that the judge ran, and all three corrected ones were
+approved. Each review took one attempt and 12 to 19 seconds, with 12 of at most 14 starts in all. No provider process was
+left. The owner had set their own skills for Codex aside, which the first stage had not done.
+
+What it does not say:
+
+- **The defect was easy to find.** The second acceptance criterion says that the subtotal never goes below zero, and a
+  comment in `src/discounts.js` says that the discount is not capped yet. It does not show that Codex finds a defect that
+  nobody has named.
+- **It is one defect three times,** in the same code, and so are the corrected ones. Six right verdicts are too few for a rate.
+- **It was asked for an example** in all six cases, which may make a reviewer more careful than it is otherwise.
 
 ## Worker startup and shutdown: findings
 
