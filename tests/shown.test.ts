@@ -279,7 +279,9 @@ describe('what never goes', () => {
     expect(judge('~/Desktop/old.pdf', at).state).toBe('coming');
     // New, but not in a place where an AI leaves what it makes.
     expect(judge(put(join(home, 'work/n.pdf')), at).state).toBe('ask');
-    expect(judge('../../../../../../etc/passwd', at).state).toBe('none');
+    // From wherever the temporary folder is: a Mac has it deeper than Linux.
+    const up = '../'.repeat(at.workdir.split('/').length);
+    expect(judge(`${up}etc/passwd`, at).state).toBe('none');
     const brain = '.gemini/antigravity-cli/brain';
     expect(judge(put(join(home, brain, '1/p.png')), at).state).toBe('coming');
     expect(judge(put(join(home, brain, '1/.system/log.txt')), at).state).toBe('none');

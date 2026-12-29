@@ -9,13 +9,15 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { YcsApiError, YcsClient } from '../packages/client/src';
 import {
   SimulatedCrash,
@@ -329,6 +331,47 @@ describe('implement runs', () => {
       note: 'merging by hand',
     });
     expect(approval).toMatchObject({ approvedBy: { kind: 'human', id: x.human.id } });
+  });
+
+  it('a cancelled run and a cancelled review leave the next ones to their workers', async () => {
+    const x = await setup();
+    /** Somebody else's worker takes the run and is stopped by the owner. */
+    const stopped = async (as: { kind: 'agent'; id: string }) => {
+      const { run } = await x.client.claimRun({ as, workerId: 'stopped' });
+      await x.client.cancelRun(run!.id, { as: x.human });
+      const end = { as, leaseToken: run!.lease!.token!, outcome: 'cancelled' as const };
+      expect((await x.client.completeRun(run!.id, end)).status).toBe('cancelled');
+      return run!;
+    };
+    const first = await x.implement();
+    expect((await stopped(first.agent)).id).toBe(first.id);
+
+    const second = await x.implement();
+    const w = x.worker([{ ok: { writeFile: { path: 'src/math.js', content: MATH_FIXED } } }]);
+    expect(await runWorker(w.opts)).toMatchObject({ succeeded: 1 });
+    const { commit } = (await x.client.getRun(second.id)).result!.workspace!;
+    expect((await x.client.getTask(x.task.id)).task).toMatchObject({
+      ...{ state: 'completed', verification: { latestCommit: commit } },
+    });
+
+    const review = await x.client.createReview({
+      ...{ project: P, as: x.human, reviewer: x.reviewer, taskId: x.task.id, repository: REPO },
+      ...{ commit: commit!, requirements: 'Check the fix.' },
+    });
+    await stopped(x.reviewer);
+    await x.client.createRun({
+      ...{ as: x.human, taskId: x.task.id, agent: x.reviewer, mode: 'review' },
+      workspace: { repository: REPO, commit: commit!, reviewRequestId: review.id },
+    });
+    const findings = [{ severity: 'major' as const, summary: 'add a test' }];
+    const rw = x.worker(
+      [{ ok: { summary: 'Not yet.', review: { verdict: 'request_changes', findings } } }],
+      x.reviewer.id,
+    );
+    expect(await runWorker(rw.opts)).toMatchObject({ succeeded: 1 });
+    expect((await x.client.getReview(review.id)).results.map((r) => r.verdict)).toEqual([
+      'request_changes',
+    ]);
   });
 
   it('corrective cycle: a human rejects reviewed work, a new run sees the reason and findings; every attempt stays on record', async () => {
@@ -1117,6 +1160,187 @@ describe('security review 1.7.0 regressions', () => {
     expect(existsSync(join(wt2.dir, 'extra.js'))).toBe(false);
     expect(g(wt2.dir, 'status', '--porcelain', '--ignored', '--untracked-files=all')).toBe('');
     expect(g(wt2.dir, 'rev-parse', 'HEAD')).toBe(commit);
+  });
+
+  /** As in a clone of ours. Whoever runs the tests may have git's program for large files. */
+  const noLargeFiles = (repo: string) => {
+    for (const k of ['clean', 'smudge', 'process']) g(repo, 'config', `filter.lfs.${k}`, '');
+  };
+
+  it('runs no filter for a review, and keeps no checkout ready where one could run', async () => {
+    const x = await setup();
+    const { allowedRepository, assertPristine, keepSpare, provisionWorktree, removeWorktree } =
+      await import('../packages/client/src/runtime/repo');
+    const ran = join(x.worktrees, '..', 'ran');
+    const filter = (as: string) => `sh -c 'echo ${as} >> "${ran}"; cat; echo ${as}'`;
+    writeFileSync(join(x.repo, '.gitattributes'), 'src/math.js filter=Some.One\n');
+    g(x.repo, 'add', '-A');
+    g(x.repo, 'commit', '-qm', 'attributes');
+    g(x.repo, 'config', 'filter.Some.One.smudge', filter('smudge'));
+    g(x.repo, 'config', 'filter.Some.One.clean', filter('clean'));
+    g(x.repo, 'config', 'filter.Some.One.required', 'true');
+    noLargeFiles(x.repo);
+    const entry = allowedRepository(REPO);
+    const agent = { id: x.reviewer.id };
+    type Asked = Parameters<typeof provisionWorktree>[1];
+    const commit = g(x.repo, 'rev-parse', 'main');
+    const review = {
+      ...{ id: 'run_01M9R5AAAAAAAAAAAAAAAAAAAC', agent, mode: 'review' },
+      workspace: { repository: REPO, commit },
+    } as unknown as Asked;
+    const wt = await provisionWorktree(entry, review, x.worktrees);
+    const file = join(wt.dir, 'src', 'math.js');
+    expect(readFileSync(file, 'utf8')).toBe(MATH_BUGGY);
+    // As new as this, git reads it again to compare.
+    writeFileSync(file, MATH_BUGGY);
+    await assertPristine(wt, commit);
+    await removeWorktree(entry, wt.dir);
+
+    const place = join(x.worktrees, REPO.replace(/[^a-zA-Z0-9._-]/g, '_'));
+    mkdirSync(join(place, `cht_1-${agent.id}`), { recursive: true });
+    await keepSpare(entry, REPO, x.worktrees, agent.id);
+    expect(readdirSync(place)).toEqual([`cht_1-${agent.id}`]);
+    expect(existsSync(ran)).toBe(false);
+
+    // Work on it goes through what its person set up, as in their own checkout.
+    const work = { ...review, id: 'run_01M9R5AAAAAAAAAAAAAAAAAAAD', mode: 'implement' } as Asked;
+    const own = await provisionWorktree(entry, work, x.worktrees);
+    expect(readFileSync(join(own.dir, 'src', 'math.js'), 'utf8')).toBe(`${MATH_BUGGY}smudge\n`);
+  });
+
+  it('starts nothing that is named in git’s settings where nobody was asked', async () => {
+    const x = await setup();
+    const R = await import('../packages/client/src/runtime');
+    const { keepSpare } = await import('../packages/client/src/runtime/repo');
+    const entry = R.allowedRepository(REPO);
+    const agent = { id: x.reviewer.id };
+    const on = (branch: string, text: string) => {
+      g(x.repo, 'checkout', '-q', '-b', branch, 'main');
+      writeFileSync(join(x.repo, 'src', 'math.js'), text);
+      g(x.repo, 'commit', '-q', '-m', branch, '--', 'src/math.js');
+      g(x.repo, 'checkout', '-q', 'main');
+    };
+    g(x.repo, 'checkout', '-q', '--', '.');
+    writeFileSync(join(x.repo, '.gitattributes'), '* filter=any merge=any diff=any\n');
+    g(x.repo, 'add', '.gitattributes');
+    g(x.repo, 'commit', '-q', '-m', 'attributes');
+    on('one', 'exports.add = (a, b) => b + a; // one\n');
+    on('two', 'exports.add = (a, b) => b - -a; // two\n');
+    const started = g(x.repo, 'rev-parse', 'main');
+    writeFileSync(join(x.repo, 'src', 'math.js'), `${MATH_BUGGY}\n// more\n`);
+    g(x.repo, 'commit', '-q', '-m', 'more', '--', 'src/math.js');
+
+    // Some are made before their person sets anything up, and used and removed after it.
+    noLargeFiles(x.repo);
+    const place = join(x.worktrees, REPO.replace(/[^a-zA-Z0-9._-]/g, '_'));
+    const commit = (await R.git(['rev-parse', 'one'], x.repo)).trim();
+    const review = (id: string) =>
+      R.provisionWorktree(
+        entry,
+        {
+          ...{ id, agent, mode: 'review' },
+          workspace: { repository: REPO, commit },
+        } as unknown as Parameters<typeof R.provisionWorktree>[1],
+        x.worktrees,
+      );
+    /** As new as this, git reads it again to compare. */
+    const touch = (dir: string) => {
+      const file = join(dir, 'src', 'math.js');
+      writeFileSync(file, readFileSync(file));
+    };
+    const early = await review('run_01M9R5AAAAAAAAAAAAAAAAAAAE');
+    const again = await review('run_01M9R5AAAAAAAAAAAAAAAAAAAF');
+    mkdirSync(join(place, `cht_1-${agent.id}`), { recursive: true });
+    await keepSpare(entry, REPO, x.worktrees, agent.id);
+    const spare = join(place, `spare-${agent.id}`);
+    for (const d of [early.dir, again.dir, spare]) touch(d);
+
+    const ran = join(x.worktrees, '..', 'ran');
+    const note = (name: string) => `echo '${name}' >> '${ran}'; cat; exit 0; #`;
+    const hooks = join(x.worktrees, '..', 'hooks');
+    mkdirSync(hooks);
+    for (const h of ['post-checkout', 'post-index-change', 'reference-transaction', 'pre-commit'])
+      writeFileSync(join(hooks, h), `#!/bin/sh\necho '${h}' >> '${ran}'\n`, { mode: 0o755 });
+    for (const k of [
+      ...['filter.any.clean', 'filter.any.smudge', 'filter.any.process', 'merge.any.driver'],
+      ...['diff.external', 'diff.any.command', 'diff.any.textconv', 'core.fsmonitor'],
+      ...['core.pager', 'core.editor', 'core.sshCommand', 'core.askPass', 'credential.helper'],
+      ...['core.alternateRefsCommand', 'gpg.program', 'gpg.ssh.program', 'trailer.any.command'],
+    ])
+      g(x.repo, 'config', k, note(k));
+    for (const k of ['filter.any.required', 'merge.renormalize', 'log.showSignature'])
+      g(x.repo, 'config', k, 'true');
+    for (const k of ['commit.gpgSign', 'merge.verifySignatures', 'submodule.recurse'])
+      g(x.repo, 'config', k, 'true');
+    g(x.repo, 'config', 'merge.default', 'any');
+    g(x.repo, 'config', 'core.hooksPath', hooks);
+
+    await R.assertPristine(early, commit);
+    const wt = await review('run_01M9R5AAAAAAAAAAAAAAAAAAAF');
+    touch(wt.dir);
+    await R.assertPristine(wt, commit);
+    // A full disk: those that were cut off go, and the one that lies ready. The chat's stays.
+    const client = {
+      getRun: async () => ({ mode: 'review', status: 'failed' }),
+      getChat: async () => ({ chat: { status: { state: 'working' } } }),
+    };
+    for (const d of [early.dir, wt.dir, spare]) touch(d);
+    const gone = await R.makeRoom(client as never, x.worktrees, () => 0);
+    expect(gone.sort()).toEqual([early.dir, wt.dir, spare].sort());
+    await keepSpare(entry, REPO, x.worktrees, agent.id);
+    expect(existsSync(spare)).toBe(false);
+    expect(await R.whatItBrings(entry, 'one')).toBe(null);
+    const between = { trunk: 'main', a: 'one', b: 'two' };
+    expect(await R.clashesBetween(x.repo, between)).toMatchObject([{ kind: 'lines' }]);
+    const from = { ...wt, baseCommit: started, baseRef: 'main' };
+    expect((await R.detectConflicts(entry, from, commit))?.files).toEqual(['src/math.js']);
+    expect(existsSync(ran) ? readFileSync(ran, 'utf8') : '').toBe('');
+  });
+
+  it('starts no filter either that is set up while a checkout is made ready', async () => {
+    const x = await setup();
+    const { allowedRepository, keepSpare } = await import('../packages/client/src/runtime/repo');
+    const agent = x.reviewer.id;
+    writeFileSync(join(x.repo, '.gitattributes'), 'src/math.js filter=late\n');
+    g(x.repo, 'add', '.gitattributes');
+    g(x.repo, 'commit', '-qm', 'attributes');
+    noLargeFiles(x.repo);
+    const place = join(x.worktrees, REPO.replace(/[^a-zA-Z0-9._-]/g, '_'));
+    mkdirSync(join(place, `cht_1-${agent}`), { recursive: true });
+    const ready = keepSpare(allowedRepository(REPO), REPO, x.worktrees, agent);
+    const index = g(x.repo, 'rev-parse', '--path-format=absolute', '--git-common-dir');
+    const listed = join(index, 'worktrees', `spare-${agent}-new`, 'index');
+    await vi.waitFor(() => expect(existsSync(listed)).toBe(true), 10_000);
+    const ran = join(x.worktrees, '..', 'ran');
+    g(x.repo, 'config', 'filter.late.clean', `echo ran >> '${ran}'; cat`);
+    const file = join(place, `spare-${agent}-new`, 'src', 'math.js');
+    writeFileSync(file, readFileSync(file));
+    await ready;
+    expect(existsSync(join(place, `spare-${agent}`))).toBe(true);
+    expect(existsSync(ran)).toBe(false);
+  });
+
+  it('a review does not take the checkout that lies ready for the next chat', async () => {
+    const x = await setup();
+    const { allowedRepository, keepSpare, provisionWorktree } =
+      await import('../packages/client/src/runtime/repo');
+    const entry = allowedRepository(REPO);
+    const agent = { id: x.reviewer.id };
+    const place = join(x.worktrees, REPO.replace(/[^a-zA-Z0-9._-]/g, '_'));
+    mkdirSync(join(place, `cht_1-${agent.id}`), { recursive: true });
+    noLargeFiles(x.repo);
+    await keepSpare(entry, REPO, x.worktrees, agent.id);
+    const spare = join(place, `spare-${agent.id}`);
+    const file = join('src', 'math.js');
+    const lies = statSync(join(spare, file)).ino;
+    const run = {
+      ...{ id: 'run_01M9R5AAAAAAAAAAAAAAAAAAAB', agent, mode: 'review' },
+      workspace: { repository: REPO, commit: g(x.repo, 'rev-parse', 'main') },
+    } as unknown as Parameters<typeof provisionWorktree>[1];
+    const wt = await provisionWorktree(entry, run, x.worktrees);
+    expect(readFileSync(join(wt.dir, file), 'utf8')).toBe(MATH_BUGGY);
+    expect(statSync(join(wt.dir, file)).ino).not.toBe(lies);
+    expect(statSync(join(spare, file)).ino).toBe(lies);
   });
 
   it('[blocker 3] repository instructions and agent config never reach the provider, at any depth, in implement and review runs', async () => {

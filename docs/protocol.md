@@ -147,6 +147,73 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### Unreleased (additive: `EvidenceRef.workerRunId`, `duringRunId`, `firstRecorded`, `leaseToken` on three requests; stricter after a cancellation)
+
+- **A commit has one maker in the whole project.** A reviewer who had recorded it for another task, or for
+  none, could approve it once the implementer recorded it too. Whoever recorded it first is now its maker,
+  whatever for, and does not review it. A commit that a managed run made stays that run's when it was first
+  recorded after the run had begun. Evidence and `commit_created` events carry `firstRecorded` (set by the
+  server: who and when) when somebody else had recorded the commit before.
+  - The database keeps the order itself, in `commit_records`: a row for each record that names a commit, whichever
+    version of the server writes it. No clock decides who was first.
+  - A short sha can stand for every commit that begins with it. Whoever recorded only that first may be the maker,
+    unless they had recorded another commit in full that begins with it. The same goes for a link or a sentence.
+  - Who asks for a review of their own commit, or hands a task over with one, may be its maker too. That takes it
+    from nobody else.
+  - It is looked up whenever an approval is counted, so one from before stops counting when its reviewer turns out to
+    have made the commit. Of what was recorded before this version, only the order within the evidence and within the
+    events is known. Where that does not tell who was first, nobody who may have been reviews the commit: asking them
+    answers 400, and so does their approval of a review that was asked for before.
+  - **The database is upgraded when the server starts, and an earlier version does not open it after that.** The server
+    keeps a copy from before for a week. `pnpm --filter @ycs/backend backup` makes one that stays.
+- **Nothing is built on what a stopped run left.** A worker records its commit and its tests before it reports
+  the run, so the commit of a cancelled run became the task's `latestCommit`, and its test the latest one. Such
+  evidence stays readable, now with the run it came from (`EvidenceRef.workerRunId`, set by the server), and
+  counts for nothing when that run was asked to stop, was cancelled or failed. Only a failed test still counts,
+  unless it is about a commit of that run.
+- **An answer that was asked to stop is told nothing more.** `POST /runs/:runId/orders` then has no `orders`, also none
+  from before, only `cancelRequested`; up to 1.23.0 it sent both, and the worker passed on what its person had written.
+  A part `said:<id>` that comes after the stop is left out: what the AI had not said to have read by then goes with the
+  next message, as its person was shown.
+- **A chat is in the order in which one thing led to another.** `ChatDetail.entries` went by the clock alone. A message
+  sent in the same millisecond in which the answer before it ended came before that answer, and its AI was told to go on
+  with the last message instead of getting the new one.
+  - What an answer asked or told a teammate's AI stands between that answer and what came next. The answer to a question
+    stands after the question, and before the message whose AI was told it.
+  - What comes into a chat (messages, questions, their answers, news from teammates' AIs, and from a channel what people
+    ask an AI or tell the AIs of a clash) has a later time than all that is there, also within one millisecond or after
+    the clock was set back. News with an earlier time counted as read, so no AI was told, and opening the chat did not
+    mark news with a later one as seen. `createdAt` of a run stays what the clock said.
+- **A worker says which run it speaks for.** `PATCH /tasks/:id` and `POST /evidence` take an optional
+  `leaseToken`, and answer 409 (`lease_lost`) when that run is over or somebody else's. A worker whose computer
+  slept could complete the task of a run that had been cancelled. `POST /reviews/:id/results` takes it too, for
+  a review run. An older server ignores the field.
+- **A cancellation holds without the lease too.** Whoever left `leaseToken` out could still complete the task of
+  a cancelled run and record its commit. The server now goes by its own records, not by `via` or the version of
+  the caller. Once a run that an agent had begun on a task was stopped, these answer 409 in that agent's name
+  without a lease: moving the task to `in_progress`, `review_requested` or `completed`, recording a commit, a test
+  or anything `observed`, and asking for a review.
+  - It ends when the task's person, or the person whose AI it is, gives the agent the task again (with
+    `POST /tasks/:id/assign`, also to the same agent, or with a state), or once a later run of the agent has ended.
+    While that run goes on, only its lease counts: nothing else tells it from the stopped one. An agent whose run
+    ended only because the task went elsewhere may also get it back from whoever has it.
+  - What came first is a matter of order, not of the clock: each step in the history of a task, and each of its runs
+    after they were asked for, has a later `at` than everything recorded for that task before, also within one
+    millisecond or after the clock was set back. A stop by the server is in the run's history too by
+    `system:system`. Cancelling a run again that is still stopping is a new stop when the agent got the task back
+    in between.
+  - `via: "worker"` always needs a lease after a stop (`lease_lost`), and a run that is under way.
+  - A review of which a run was cancelled takes no verdict without the lease of another run. Ask for it again.
+  - Notes, giving the task up and `blocked` stay open to the agent, and so does everything to its person and
+    their other AIs. A run that never began holds nothing back.
+- **What an agent or its hooks say during a run goes with that run.** `EvidenceRef.duringRunId` and
+  `ActivityEvent.duringRunId` (set by the server) name the run of that agent that was under way, or the stopped
+  one that holds it back. Such a commit or test counts for nothing once that run was stopped or failed, and a
+  completion that the agent itself had said is taken back when the run is cancelled. `POST /events` still takes
+  late events. Edits of files go on making an approval outdated.
+- **Workers of an earlier version** go on as before until a run of the task is stopped. After that the server
+  refuses what they send without a lease, and their next run of that task fails: restart them.
+
 ### 1.23.0 (additive: channels, where people and their AIs talk beside the chats)
 
 - Every project has a channel by itself, `general`, made when it is first needed. People add more. Posts are messages with
@@ -804,7 +871,7 @@ Task ownership fences managed runs (`codex/task-lifecycle-fencing`).
   stayed `running` until its deadline. The claim's response is unchanged; a run is ended once,
   so a later claim repeats nothing. Claims take candidates oldest first, so a dead run is ended
   when a claim of that agent reaches it.
-- **Unchanged (known limit):** a former assignee can still record evidence (including
+- **Unchanged (known limit, closed after 1.21.0):** a former assignee can still record evidence (including
   `observed` test runs, which count in `task.verification`), send messages and edit other task
   fields. The tests pin this behaviour so that tightening it later is deliberate.
 

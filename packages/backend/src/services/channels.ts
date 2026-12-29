@@ -5,6 +5,7 @@ import {
   type Channel,
   type ChannelPost,
   type ChannelsView,
+  type Chat,
   type Conversation,
   type Developer,
   type PostMention,
@@ -50,6 +51,7 @@ import {
   setMentions,
   upsertConversation,
 } from '@ycs/messaging';
+import { stampIn } from './chat-order';
 import { aiName, aisOf, canDecide, nameOf } from './chats';
 import { askFromPost, askAnew, endQuestionOf, endQuestionsIn } from './questions';
 import { askedView, eventView, waitingFor } from './channel-events';
@@ -679,14 +681,20 @@ function eraseFromRuns(ctx: Ctx, r: PostRow): void {
   }
 }
 
-/** Below a clash that is not over, and nowhere else. */
-function tellAis(ctx: Ctx, r: PostRow): void {
-  const head = r.root_id ? postRow(ctx, r.root_id) : undefined;
+/** The chats whose AIs read an answer to this post: below a clash that is not over, and nowhere else. */
+function toldBelow(ctx: Ctx, postId: string): Chat[] | undefined {
+  const r = postRow(ctx, postId);
+  const head = r?.root_id ? postRow(ctx, r.root_id) : r;
   const event = head?.event
     ? (JSON.parse(head.event) as { type: string; state: string })
     : undefined;
-  if (event?.type === 'clash' && event.state !== 'over')
-    ctx.db.run('UPDATE channel_posts SET tell_ais = 1 WHERE id = ?', r.id);
+  if (event?.type !== 'clash' || event.state === 'over') return undefined;
+  return docs<Chat>(
+    ctx.db.all(
+      `SELECT c.doc FROM channel_post_chats h JOIN chats c ON c.id = h.chat_id WHERE h.post_id = ?`,
+      head!.id,
+    ),
+  );
 }
 
 export function post(
@@ -716,15 +724,21 @@ export function post(
     const mentions = checkMentions(ctx, c, req.mentions);
     if (req.inReplyTo && rowIn(ctx, c, req.inReplyTo).deleted_at)
       throw conflict('This post was deleted.');
-    const { message, duplicate } = sendMessage(ctx, {
-      ...{ project: c.project_id, as: req.as, channel: c.key, body: req.body, via: 'dashboard' },
-      ...(req.inReplyTo ? { inReplyTo: req.inReplyTo } : {}),
-      ...(req.clientMessageId ? { clientMessageId: req.clientMessageId } : {}),
-    });
+    const told = req.tellAis && req.inReplyTo ? toldBelow(ctx, req.inReplyTo) : undefined;
+    const { message, duplicate } = sendMessage(
+      ctx,
+      {
+        ...{ project: c.project_id, as: req.as, channel: c.key, body: req.body, via: 'dashboard' },
+        ...(req.inReplyTo ? { inReplyTo: req.inReplyTo } : {}),
+        ...(req.clientMessageId ? { clientMessageId: req.clientMessageId } : {}),
+      },
+      // It comes into these chats too, so it is later than all that is there.
+      told && stampIn(ctx, ...told),
+    );
     if (message.conversationId !== id) throw conflict('This was sent to another channel already.');
     if (!duplicate) {
       setMentions(ctx, message, mentions);
-      if (req.tellAis) tellAis(ctx, postRow(ctx, message.id)!);
+      if (told) ctx.db.run('UPDATE channel_posts SET tell_ais = 1 WHERE id = ?', message.id);
       const called = mentions.find((x) => 'chatId' in x);
       if (called)
         askFromPost(

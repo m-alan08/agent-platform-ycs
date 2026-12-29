@@ -5,6 +5,7 @@ import {
   type HumanApproval,
   type ReviewRequest,
   type ReviewResult,
+  type Run,
   type Task,
   type TaskDetail,
   type TaskHistoryEntry,
@@ -27,8 +28,10 @@ import { listHandoffs } from '@ycs/memory';
 import { activeClaimForTask, releaseClaimsForTask } from './claims';
 import {
   approvalCurrent,
+  countedRecords,
   implementationHead,
   judgedOwnTask,
+  recordedStamp,
   reviewFreshness,
   reviewSuperseded,
   reviewsOwnWork,
@@ -49,7 +52,8 @@ import {
   projectScope,
 } from '@ycs/storage';
 import { approvalCounts, assertMayAssign, assertMayUpdate } from './ownership';
-import { REASSIGNED, revokeTaskRuns, stopRunsForTasks } from './runs';
+import { assertNotStopped, goesOn, heldBackBy } from './after-stop';
+import { REASSIGNED, leaseLost, revokeTaskRuns, stopRunsForTasks } from './runs';
 
 const passed = (t: TestOutcome) => t.failed === 0 && t.exitCode === 0;
 /** A command that ended well without running any test says nothing about the work. */
@@ -83,12 +87,13 @@ export function verificationFor(
   );
 
   const observedTests: Array<{ at: string; ok: boolean; outcome: TestOutcome }> = [];
-  for (const e of events) {
+  const counted = countedRecords(ctx, task.id);
+  for (const { event: e } of counted.events) {
     if (e.data.type === 'test_run' && e.provenance.source === 'observed') {
       observedTests.push({ at: e.receivedAt, ok: passed(e.data.test), outcome: e.data.test });
     }
   }
-  for (const ev of evidence) {
+  for (const ev of counted.evidence) {
     if (ev.kind === 'test_run' && ev.test && ev.provenance.source === 'observed') {
       observedTests.push({ at: ev.recordedAt, ok: passed(ev.test), outcome: ev.test });
     }
@@ -195,7 +200,7 @@ export function addHistory(
 ) {
   const entry: TaskHistoryEntry = {
     taskId: task.id,
-    at: iso(ctx),
+    at: recordedStamp(ctx, task.id),
     by,
     from,
     to,
@@ -322,7 +327,21 @@ export function verifiedWorkerRun(
   taskId: string,
   by: ActorRef,
   via: string | undefined,
+  leaseToken?: string,
 ): string | undefined {
+  // Its worker may not know yet that the run was stopped or went to another one, as after its
+  // computer slept. What it still says would be about a run that has ended.
+  if (leaseToken) {
+    const run = docs<Run>(
+      ctx.db.all(
+        "SELECT doc FROM runs WHERE task_id = ? AND agent_id = ? AND status = 'running'",
+        taskId,
+        by.id,
+      ),
+    ).find((r) => r.lease?.token === leaseToken);
+    if (!run) throw leaseLost();
+    return run.id;
+  }
   if (via !== 'worker' || by.kind !== 'agent') return undefined;
   const row = ctx.db.get<{ id: string }>(
     "SELECT id FROM runs WHERE task_id = ? AND agent_id = ? AND status = 'running' ORDER BY created_at DESC LIMIT 1",
@@ -380,6 +399,7 @@ export function updateTask(ctx: Ctx, id: string, input: unknown): Task {
   return ctx.db.tx(() => {
     assertActor(ctx, req.as);
     let task = getTaskRecord(ctx, id);
+    const workerRunId = verifiedWorkerRun(ctx, task.id, req.as, req.via, req.leaseToken);
     if (req.as.kind === 'agent' && req.state && !sameActor(task.assignee, req.as)) {
       // A worker and an interactive session use the same agent credential; `via` is caller data.
       // Fence a former managed task agent independently of that label, even if its run was not
@@ -395,6 +415,8 @@ export function updateTask(ctx: Ctx, id: string, input: unknown): Task {
         throw forbidden('a former managed task agent cannot change state after ownership changes');
     }
     assertMayUpdate(ctx, task, req);
+    if (!req.leaseToken && (req.via === 'worker' || goesOn(req.state)))
+      assertNotStopped(ctx, task.id, req.as, req.via);
     assertNoSecrets({
       title: req.title,
       description: req.description,
@@ -439,14 +461,7 @@ export function updateTask(ctx: Ctx, id: string, input: unknown): Task {
     }
     if (req.state) {
       const keepReason = req.state === 'blocked' ? task.blockedReason : undefined;
-      task = transition(
-        ctx,
-        task,
-        req.state,
-        req.as,
-        req.note,
-        verifiedWorkerRun(ctx, task.id, req.as, req.via),
-      );
+      task = transition(ctx, task, req.state, req.as, req.note, workerRunId);
       if (keepReason) {
         task.blockedReason = keepReason;
         saveTask(ctx, task);
@@ -492,17 +507,22 @@ export function assignTask(
     if (!sameActor(prev, req.assignee) && prev?.kind === 'agent')
       revokeTaskRuns(ctx, id, prev.id, REASSIGNED);
     const next: Task = { ...task, assignee: req.assignee, updatedAt: iso(ctx) };
+    // To the agent that had it when it was stopped: on record, because that lets it go on.
+    const again =
+      req.as.kind === 'human' &&
+      sameActor(prev, req.assignee) &&
+      !!heldBackBy(ctx, id, req.assignee);
     saveTask(ctx, next);
     // Scope belongs to an owner: a new owner declares its own.
     if (!sameActor(prev, req.assignee)) releaseClaimsForTask(ctx, id, 'task reassigned');
-    if (next.state === 'assigned' && !sameActor(prev, req.assignee)) {
+    if (next.state === 'assigned' && (again || !sameActor(prev, req.assignee))) {
       addHistory(
         ctx,
         next,
         req.as,
         'assigned',
         'assigned',
-        req.note ?? `reassigned to ${actorKey(req.assignee)}`,
+        req.note ?? `${again ? 'given again' : 'reassigned'} to ${actorKey(req.assignee)}`,
       );
       ctx.emit('task.updated', next.projectId, id);
     } else {

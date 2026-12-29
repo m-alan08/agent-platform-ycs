@@ -486,11 +486,9 @@ describe('task ownership fences managed runs', () => {
     });
   });
 
-  it('documents current behaviour: evidence from a former assignee is still accepted', async () => {
-    // Not an endorsement. The ownership fence covers runs and task state only; evidence, messages
-    // and other task edits are unchanged from before. A revoked worker stops at its next lease
-    // check, but a write already in flight, or a direct API call, is accepted and an "observed"
-    // test run counts in the task's verification summary. Tighten this here when it is fenced.
+  it('evidence from the worker of a former assignee is refused', async () => {
+    // Until 1.21.0 it was accepted, and an "observed" test run counted in the task's verification: a
+    // known limit that this test used to pin.
     s = await startServer();
     const ids = await bootstrap(s);
     const old = ref(ids.claude);
@@ -515,10 +513,8 @@ describe('task ownership fences managed runs', () => {
     expect((await s.call<{ status: string }>('GET', `/runs/${run.id}`)).data.status).toBe(
       'cancelled',
     );
-    const ev = await s.call<{ provenance: { source: string; reportedBy: { id: string } } }>(
-      'POST',
-      '/evidence',
-      {
+    for (const via of ['worker', 'api']) {
+      const ev = await s.call('POST', '/evidence', {
         project,
         as: old,
         taskId: task,
@@ -534,17 +530,16 @@ describe('task ownership fences managed runs', () => {
           durationMs: 1,
         },
         source: 'observed',
-        via: 'worker',
-      },
-    );
-    expect(ev.status).toBe(201);
-    expect(ev.data.provenance).toMatchObject({ source: 'observed', reportedBy: { id: old.id } });
+        via,
+      });
+      expect(ev.status).toBe(409);
+    }
     const detail = (
       await s.call<{ task: { verification: { latestObservedTest: string | null } } }>(
         'GET',
         `/tasks/${task}`,
       )
     ).data;
-    expect(detail.task.verification.latestObservedTest).toBe('passed');
+    expect(detail.task.verification.latestObservedTest).toBeNull();
   });
 });

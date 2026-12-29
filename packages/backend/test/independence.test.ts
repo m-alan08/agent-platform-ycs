@@ -98,8 +98,11 @@ describe('who made a commit', () => {
     await commit(t, who.claude, FULL);
     const own = { as: who.claude, implementer: who.codex, reviewer: who.claude, sha: FULL };
     expect((await review(t, own)).status).toBe(400);
-    const other = await review(t, { as: who.claude, reviewer: who.codex, sha: FULL });
-    await approve(other.data.id, who.codex);
+    // Nor is whoever recorded the short one independent: it can be this very commit.
+    const theirs = await review(t, { as: who.claude, reviewer: who.codex, sha: FULL });
+    expect(theirs.status).toBe(400);
+    const other = await review(t, { as: who.claude, reviewer: who.human, sha: FULL });
+    await approve(other.data.id, who.human);
     expect((await verification(t)).independentReview).toBe('approve');
   });
 

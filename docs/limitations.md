@@ -69,7 +69,9 @@ Stated plainly so nobody mistakes intent for capability.
   reports from. Its tasks elsewhere wait for a report from there, or from its person. The request to write
   a handoff at 80% is sent once, for the project that reported first.
 - Who worked on a task is known from its records: commits, state changes, runs, claims and observed edits. An
-  agent that worked without leaving any of them can still count as an independent reviewer.
+  agent that worked without leaving any of them can still count as an independent reviewer. So can the
+  maker of a commit that somebody else recorded first, or that both recorded before this was compared
+  across tasks.
 - Another member's AI can still write a note on a task, and a person's own AIs can change their person's
   task, also its criteria.
 - Unpushed work stays on the first agent's machine. The handoff says so; it does not move code.
@@ -210,4 +212,8 @@ Stated plainly so nobody mistakes intent for capability.
   internal tests only (founder decision 2026-12-13), not for external pilots (docs/runtime.md,
   "Provider policy"). The Agent SDK is not used with subscription logins.
 - Codex runs use the Codex CLI's saved ChatGPT login; OpenAI recommends that only on trusted machines.
+- An agent's worker and its own sessions share one credential. After a stop both are held back until its person gives
+  it the task again. From then on, something left over from the stopped run that uses the credential and does not
+  call itself a worker looks like the agent.
+- A worker from before this version fails its next run of a task once a run was stopped there. Restart it.
 - One Mac has answered through the hosted server (2026-12-25). Two people on two computers have not worked together yet.

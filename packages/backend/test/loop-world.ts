@@ -16,7 +16,8 @@ type Outcome = 'succeeded' | 'failed' | 'cancelled';
 
 export async function loopWorld() {
   let t = Date.parse('2026-12-24T09:00:00Z');
-  const s = await startServer(undefined, () => new Date((t += 1000)), {
+  let step = 1000;
+  const s = await startServer(undefined, () => new Date((t += step)), {
     ...{ auth: 'required', managedRuns: 'on' },
   });
   const { db } = s.app;
@@ -180,6 +181,8 @@ export async function loopWorld() {
     ...{ planning, planned, plan, objective, made, implement, verdict, open },
     /** Moves the server's clock. */
     later: (ms: number) => void (t += ms),
+    /** From now on it stands still. */
+    freeze: () => void (step = 0),
     close: async () => {
       await s.close().catch(() => {});
       s.cleanup();

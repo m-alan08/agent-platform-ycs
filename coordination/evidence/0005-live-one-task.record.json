@@ -1,0 +1,135 @@
+{
+  "kind": "live-provider",
+  "scenario": "one-task",
+  "build": "3a8b39fc9992e49e700cc497326afbe2f12b8d53",
+  "buildDirty": false,
+  "finishedAt": "2026-12-28T18:50:59.429Z",
+  "providerCalls": 7,
+  "maxProviderCalls": 8,
+  "refusedProviderCalls": 0,
+  "limits": {
+    "maxTasks": 1,
+    "maxConcurrentRuns": 1,
+    "maxDurationMinutes": 20,
+    "maxReviewRounds": 1
+  },
+  "hiddenChecks": {
+    "ok": true,
+    "commits": ["a2ac23294f8dd910c4b21385a1cc28b9d28434e6"],
+    "problem": null,
+    "passed": 6,
+    "failed": [],
+    "output": "TAP version 13\n# Subtest: itemCount adds up the quantities\nok 1 - itemCount adds up the quantities\n  ---\n  duration_ms: 103.212917\n  type: 'test'\n  ...\n# Subtest: an order without items has 0\nok 2 - an order without items has 0\n  ---\n  duration_ms: 46.535709\n  type: 'test'\n  ...\n# Subtest: prints subtotal, tax and total\nok 3 - prints subtotal, tax and total\n  ---\n  duration_ms: 48.820417\n  type: 'test'\n  ...\n# Subtest: usage error without a file\nok 4 - usage error without a file\n  ---\n  duration_ms: 50.112583\n  type: 'test'\n  ...\n# Subtest: subtotal sums unit price × quantity\nok 5 - subtotal sums unit price × quantity\n  ---\n  duration_ms: 50.921292\n  type: 'test'\n  ...\n# Subtest: total adds 8% tax\nok 6 - total adds 8% tax\n  ---\n  duration_ms: 54.874167\n  type: 'test'\n  ...\n1..6\n# tests 6\n# suites 0\n# pass 6\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 219.569041\n"
+  },
+  "roles": {
+    "implementer": {
+      "agentId": "agt_01MAYZMVNFDCDA0V5NWYEZFQVM",
+      "provider": "claude-headless"
+    },
+    "reviewer": {
+      "agentId": "agt_01MAYZMVNJPKPFP6M8634VTSTV",
+      "provider": "codex-exec"
+    }
+  },
+  "providerProcessesLeft": [],
+  "objective": {
+    "id": "obj_01MAYZMVQ1G3AJW6XRV1PZWVW0",
+    "title": "Count the units of an order.",
+    "description": "Count the units of an order.\n\n- `src/pricing.js` also exports `itemCount(items)`: the sum of the quantities of the order's items.\n  An order without items has 0.\n- This is one task. The CLI and its output stay as they are.\n- Existing behaviour and tests keep working; the function gets its own tests.",
+    "status": "completed",
+    "statusReason": "every task approved by the owner"
+  },
+  "usage": {
+    "runs": 5,
+    "byMode": {
+      "plan": 1,
+      "implement": 2,
+      "review": 2
+    },
+    "byStatus": {
+      "succeeded": 5
+    },
+    "attempts": 5,
+    "runSeconds": 104,
+    "providers": ["claude-headless", "codex-exec"],
+    "minutesLeft": 16
+  },
+  "humanMessages": 0,
+  "mainUntouched": true,
+  "reachedExpectedStatus": true,
+  "problems": [],
+  "tasks": [
+    {
+      "key": "item-count",
+      "taskId": "tsk_01MAYZN98C1KGQ87XBFAKD4A0Y",
+      "title": "Add itemCount(items) export to src/pricing.js with unit tests",
+      "state": "completed",
+      "openRuns": 0,
+      "fixRounds": 1,
+      "latestCommit": "a2ac23294f8dd910c4b21385a1cc28b9d28434e6",
+      "reviewed": "a2ac23294f8dd910c4b21385a1cc28b9d28434e6",
+      "humanApproved": true,
+      "exact": true
+    }
+  ],
+  "runs": [
+    {
+      "id": "run_01MAYZQWJG1KZD1PTCCYP4T2CK",
+      "taskId": "tsk_01MAYZN98C1KGQ87XBFAKD4A0Y",
+      "mode": "review",
+      "status": "succeeded",
+      "attempts": 1,
+      "provider": "codex-exec"
+    },
+    {
+      "id": "run_01MAYZPTNKT7BCJQ1GMN37HJ6H",
+      "taskId": "tsk_01MAYZN98C1KGQ87XBFAKD4A0Y",
+      "mode": "implement",
+      "status": "succeeded",
+      "attempts": 1,
+      "provider": "claude-headless",
+      "commit": "a2ac23294f8dd910c4b21385a1cc28b9d28434e6",
+      "test": {
+        "exitCode": 0,
+        "passed": 9,
+        "failed": 0,
+        "timedOut": false,
+        "sandboxed": true,
+        "modifiedFiles": []
+      }
+    },
+    {
+      "id": "run_01MAYZP9JNDKS0QPDYGVAJV2V2",
+      "taskId": "tsk_01MAYZN98C1KGQ87XBFAKD4A0Y",
+      "mode": "review",
+      "status": "succeeded",
+      "attempts": 1,
+      "provider": "codex-exec"
+    },
+    {
+      "id": "run_01MAYZN98FE2ZT16MGFEPEABHA",
+      "taskId": "tsk_01MAYZN98C1KGQ87XBFAKD4A0Y",
+      "mode": "implement",
+      "status": "succeeded",
+      "attempts": 1,
+      "provider": "claude-headless",
+      "commit": "1b115c205ccc16160d93699043c25f9698388285",
+      "test": {
+        "exitCode": 0,
+        "passed": 7,
+        "failed": 0,
+        "timedOut": false,
+        "sandboxed": true,
+        "modifiedFiles": []
+      }
+    },
+    {
+      "id": "run_01MAYZMVQ3JEVV93R23Q0A25MR",
+      "taskId": "tsk_01MAYZMVQ1RPVTX1MPCP1CVTT6",
+      "mode": "plan",
+      "status": "succeeded",
+      "attempts": 1,
+      "provider": "claude-headless"
+    }
+  ]
+}

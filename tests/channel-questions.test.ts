@@ -389,6 +389,84 @@ describe('without sign-in', () => {
   });
 });
 
+describe('what comes into a chat from a channel after the clock was set back', () => {
+  const HOUR = 3_600_000;
+
+  it('is the question after all that was there, and before what came next', async () => {
+    const x = await acme();
+    const ask = async (text: string) => {
+      const { id } = await x.say(x.sam, text, x.call(x.soup, x.anas));
+      const { question } = (await x.see(x.ana, id)).event!;
+      await x.ana.api.allowQuestion(question!.id, { as: x.ana.as });
+      await x.w.answer(x.anas, { ok: { reply: `Re: ${text}` } });
+    };
+    x.w.advance(-HOUR);
+    await ask('Which soup?');
+    x.w.advance(-HOUR);
+    await x.ana.api.sendToChat(x.soup.id, { as: x.ana.as, text: 'And bread' });
+    await x.w.answer(x.anas, { ok: { reply: 'With bread.' } });
+    x.w.advance(-HOUR);
+    await ask('Which bread?');
+    const { entries } = await x.ana.api.getChat(x.soup.id);
+    expect(entries.map((e) => 'text' in e && e.text)).toEqual([
+      ...['Soup', 'Tomato soup it is.', 'Which soup?', 'Re: Which soup?'],
+      ...['And bread', 'With bread.', 'Which bread?', 'Re: Which bread?'],
+    ]);
+  });
+
+  it('is what people tell the AIs below a clash, and each is told it once', async () => {
+    let ahead = 0;
+    const t = await pair({ lookMs: 100, now: () => new Date(Date.now() + ahead) });
+    const FILE = 'src/long.ts';
+    const his = await t.adam.ask('Opening hours');
+    const first = await t.adam.begins();
+    first.puts(FILE, 12, 'his 12');
+    first.ends();
+    await t.adam.over(his);
+    const hers = await t.maya.ask('Shipping costs');
+    const second = await t.maya.begins();
+    second.puts(FILE, 11, 'hers 11', 'hers 12');
+    const as = `human:${t.adam.as.id}`;
+    const { id } = (await t.client.channels(as)).projects[0]!.channels[0]!;
+    const head = await until(async () =>
+      (await t.client.posts(id, { as })).posts.find((p) => p.event?.type === 'clash'),
+    );
+    second.ends();
+    await t.maya.over(hers);
+    const NEWS = ['Maya keeps line 12.', 'Adam keeps line 10.', 'Nobody keeps line 11.'];
+    for (const body of NEWS) {
+      ahead -= HOUR;
+      await t.client.post(id, { as: t.adam.as, body, inReplyTo: head.id, tellAis: true });
+    }
+    /** What an AI that still knows the chat is told in this turn, and nothing else. */
+    const newIn = async (turn: { prompt: string }) =>
+      (await t.client.getRun(/Run: (run_\w+)/.exec(turn.prompt)![1]!)).followUp!.text;
+    for (const [p, chat] of [
+      [t.adam, his],
+      [t.maya, hers],
+    ] as const) {
+      ahead -= HOUR;
+      await p.say(chat, 'Go on');
+      const next = await p.begins();
+      const told = await newIn(next);
+      expect(NEWS.map((body) => told.split(body).length - 1)).toEqual([1, 1, 1]);
+      next.ends();
+      await p.over(chat);
+      const said = (await p.look(chat)).entries.map((e) => ('text' in e ? e.text : ''));
+      expect(said.slice(-5, -1)).toEqual([...NEWS, 'Go on']);
+      ahead -= HOUR;
+      await p.say(chat, 'And on');
+      const last = await p.begins();
+      const after = await newIn(last);
+      expect([after.includes('And on'), ...NEWS.map((body) => after.includes(body))]).toEqual([
+        ...[true, false, false, false],
+      ]);
+      last.ends();
+      await p.over(chat);
+    }
+  }, 60_000);
+});
+
 describe('"Tell the AIs" below a clash', () => {
   it('reaches both when they next begin, as information, and starts nothing (D8, E30)', async () => {
     const t = await pair({ lookMs: 100 });

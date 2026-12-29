@@ -31,13 +31,13 @@ import {
   doc,
   forbidden,
   invalid,
-  iso,
   notFound,
   projectScope,
   requestScope,
 } from '@ycs/storage';
 import { tellQuestion } from './channel-events';
 import { threadBefore } from './channels';
+import { stampIn } from './chat-order';
 import {
   answererOf,
   answerersOf,
@@ -158,7 +158,7 @@ export function deliverQuestions(ctx: Ctx, run: Run): void {
         toOwnerId: reason ? null : to!.ownerId,
         taskId: null,
         state: reason ? 'not_sent' : 'waiting',
-        at: iso(ctx),
+        at: stampIn(ctx, c, ...(reason ? [] : [to!])),
         text: redactSecrets(text).text,
         askedBy: run.agent.id,
         runId: run.id,
@@ -187,7 +187,7 @@ export function askFromPost(
     id: newId('question'),
     ...{ projectId: post.projectId, postId: post.id, fromChatId: null, toChatId: c.id },
     ...{ fromOwnerId: me, toOwnerId: c.ownerId, taskId: null },
-    ...{ state: reason ? 'not_sent' : 'waiting', at: iso(ctx), text: post.text },
+    ...{ state: reason ? 'not_sent' : 'waiting', at: stampIn(ctx, c), text: post.text },
     ...(reason ? { reason } : {}),
   };
   changed(ctx, q);
@@ -473,7 +473,8 @@ function end(
   answer?: Pick<Question, 'answer' | 'answeredBy'>,
 ): AgentQuestion {
   if (state !== 'answered') stopAnswer(ctx, q);
-  return changed(ctx, { ...q, ...answer, state, endedAt: iso(ctx) });
+  const chats = [q.fromChatId, q.toChatId].flatMap((id) => (id ? chatRecord(ctx, id) : []));
+  return changed(ctx, { ...q, ...answer, state, endedAt: stampIn(ctx, ...chats) });
 }
 
 function stopAnswer(ctx: Ctx, q: Question): void {

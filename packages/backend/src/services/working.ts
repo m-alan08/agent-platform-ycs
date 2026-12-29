@@ -9,6 +9,8 @@ import { type Ctx, docs, iso } from '@ycs/storage';
 export const ASKED = 'chat:';
 /** The note on a run that ended because its task went to another agent. */
 export const REASSIGNED = 'task reassigned';
+/** That one, and the others for which the server ends the runs of whoever had the task. */
+export const TAKEN_AWAY: readonly string[] = [REASSIGNED, 'task unassigned', 'task transferred'];
 
 /** Without any sign of life it may be tried again after this. */
 const AGAIN_MS = 10 * 60_000;

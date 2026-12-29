@@ -19,6 +19,7 @@ import {
 } from '@ycs/protocol';
 import { notifyActor } from '@ycs/messaging';
 import { type Ctx, docs, iso } from '@ycs/storage';
+import { stampAbout } from './chat-order';
 import { activeClaimForTask, activeClaims, saveClaim } from './claims';
 import { getTaskRecord } from './tasks';
 
@@ -228,6 +229,7 @@ function tellBoth(ctx: Ctx, c: Chat, task: Task, name: (id: string) => string) {
         requiresAck: false,
         clientMessageId: key,
         via: 'system:claims',
+        at: stampAbout(ctx, toTask),
       });
       ctx.emit('task.updated', c.projectId, toTask);
     };

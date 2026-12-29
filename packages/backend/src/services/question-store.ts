@@ -11,6 +11,7 @@ import {
   type Run,
 } from '@ycs/protocol';
 import { type Ctx, iso } from '@ycs/storage';
+import type { Cause } from './chat-order';
 
 const DAY_MS = 24 * 3_600_000;
 
@@ -353,51 +354,69 @@ export function questionEntries(
   },
   nameOf: NameOf,
   canOf: CanOf,
-): ChatEntry[] {
+): Array<[ChatEntry, Cause]> {
   const shown = new Set(path.map((m) => m.id));
-  // Answers to questions of another version, which came along with a message of this one.
-  const brought = new Set(path.flatMap((m) => m.brought ?? []));
-  const place = (q: Question, at: string) => {
-    if (brought.has(q.id)) return at; // before the message it came with
-    const later = afterRun(runs, at) ?? at;
-    return path[0] && later < path[0].at ? path[0].at : later;
+  const here = new Set(runs.map((r) => r.id));
+  /** By its time, unless it is known what it came from or with. */
+  const placed = (at: string, cause: Cause) => {
+    if (cause.by || cause.along) return { at, cause };
+    const during = runDuring(runs, at);
+    const later = during?.end ?? at;
+    return {
+      at: path[0] && later < path[0].at ? path[0].at : later,
+      cause: { ...cause, during: during?.id },
+    };
   };
-  return questionsWhere(ctx, 'from_chat_id = ?1 OR to_chat_id = ?1', chatId).flatMap((q) => {
-    const state = stateNow(ctx, q);
-    const newest = isOpen(state)
-      ? all.at(-1)
-      : (all.findLast((m) => m.at <= (q.endedAt ?? q.at)) ?? all[0]);
-    if (
-      !shown.has(q.fromChatId === chatId ? q.messageId! : (newest?.id ?? '')) &&
-      !brought.has(q.id)
-    )
-      return [];
-    return [
-      { type: 'question' as const, ...questionView(ctx, q, nameOf, canOf), at: place(q, q.at) },
-      ...(state === 'answered'
-        ? [
-            {
-              type: 'reply' as const,
-              id: q.id,
-              received: q.fromChatId === chatId,
-              agentName: nameOf(ctx, 'agent', q.answeredBy!),
-              owner: { id: q.toOwnerId!, name: nameOf(ctx, 'human', q.toOwnerId!) },
-              text: q.answer!,
-              at: place(q, q.endedAt!),
-            },
-          ]
-        : []),
-    ];
-  });
+  return questionsWhere(ctx, 'from_chat_id = ?1 OR to_chat_id = ?1', chatId).flatMap(
+    (q): Array<[ChatEntry, Cause]> => {
+      const state = stateNow(ctx, q);
+      const newest = isOpen(state)
+        ? all.at(-1)
+        : (all.findLast((m) => m.at <= (q.endedAt ?? q.at)) ?? all[0]);
+      const asked = q.fromChatId === chatId;
+      // The answer to a question of another version, which came along with a message of this one.
+      const along = path.find((m) => m.brought?.includes(q.id))?.id;
+      if (!shown.has(asked ? q.messageId! : (newest?.id ?? '')) && !along) return [];
+      const known = (runId: string | undefined) =>
+        asked && !along && runId && here.has(runId) ? runId : undefined;
+      const put = placed(q.at, { along, by: known(q.runId) });
+      const question: ChatEntry = {
+        type: 'question',
+        ...questionView(ctx, q, nameOf, canOf),
+        at: put.at,
+      };
+      if (state !== 'answered') return [[question, put.cause]];
+      const came = placed(q.endedAt!, { along, told: known(q.toldIn) });
+      const reply: ChatEntry = {
+        type: 'reply',
+        id: q.id,
+        received: asked,
+        agentName: nameOf(ctx, 'agent', q.answeredBy!),
+        owner: { id: q.toOwnerId!, name: nameOf(ctx, 'human', q.toOwnerId!) },
+        text: q.answer!,
+        at: came.at,
+      };
+      return [
+        [question, put.cause],
+        [reply, { ...came.cause, question }],
+      ];
+    },
+  );
 }
 
 /**
- * What comes while the chat's own AI answers stands after that answer, which did not know it: when
- * that was. Undefined when nothing was being answered.
+ * When a run was asked for, in the order of its chat (`stampIn`). `createdAt` is what the clock said,
+ * for how long it has waited. Only the last steps of a run are kept, so the first can be gone.
  */
-export function afterRun(runs: Run[], at: string): string | undefined {
-  const during = runs.find((r) => r.createdAt < at && (endOf(r) ?? '') > at);
-  return during && endOf(during);
+export const askedAt = (r: Run) => (r.history[0]?.from === null ? r.history[0].at : r.createdAt);
+
+/**
+ * What comes while the chat's own AI answers stands after that answer, which did not know it: the run,
+ * and when it ended. Undefined when nothing was being answered.
+ */
+export function runDuring(runs: Run[], at: string): { id: string; end: string } | undefined {
+  const r = runs.find((x) => askedAt(x) < at && (endOf(x) ?? '') >= at);
+  return r && { id: r.id, end: endOf(r)! };
 }
 
 const endOf = (r: Run) =>
@@ -409,7 +428,7 @@ export function endedUntold(ctx: Ctx, chatId: string, runs: Run[]): Question[] {
     (q) =>
       ['answered', 'dismissed', 'expired'].includes(stateNow(ctx, q)) &&
       !runs.some(
-        (r) => wasRead(r) && (r.id === q.toldIn || (!!q.endedAt && r.createdAt > q.endedAt)),
+        (r) => wasRead(r) && (r.id === q.toldIn || (!!q.endedAt && askedAt(r) > q.endedAt)),
       ),
   );
 }

@@ -106,6 +106,18 @@ describe('two people whose AIs do the same in different files', () => {
     expect(await adam.unread(his)).toBe(true);
   });
 
+  it('and it is new to them, also when the clock was set back since they looked', async () => {
+    const { s, client, adam, maya } = await team();
+    const his = await adam.ask('Build a password reset page');
+    await adam.begins();
+    await client.seenChat(his, { as: adam.as });
+    s.app.ctx.now = () => new Date(Date.now() - 3_600_000);
+    await maya.ask('Add password reset by email');
+    await maya.begins();
+    expect(await adam.sees(his)).toEqual([{ who: 'maya', files: [] }]);
+    expect(await adam.unread(his)).toBe(true);
+  });
+
   it.each([
     ['Build a password reset page', 'Add password reset by email', true],
     ['Add a discount code to the cart total', 'Round the cart total to cents', true],

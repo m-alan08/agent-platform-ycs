@@ -2395,7 +2395,7 @@ async function main() {
         const entry = R.allowedRepository(w.repo);
         // The branch (and any commit on it) is kept; only the checkout goes. Uncommitted changes
         // in it need --force, so nothing is discarded by accident.
-        await R.removeWorktree(entry, w.dir, !!o.force);
+        await R.removeWorktree(entry, w.dir, { force: !!o.force, theirs: true });
         return console.log(`Removed worktree ${w.dir} (branch kept).`);
       }
       return fail(

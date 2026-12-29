@@ -54,7 +54,15 @@ import {
   type Executor,
   type WorkerPhase,
 } from '../../packages/client/src/runtime';
-import { CALL_MINUTES, CALL_USD, CallBudget, liveExecutors, programPath, shellWord } from './calls';
+import {
+  CALL_MINUTES,
+  CALL_USD,
+  CallBudget,
+  liveExecutors,
+  programPath,
+  shellWord,
+  signInProblem,
+} from './calls';
 import {
   REVIEW_CASES,
   REVIEW_TASK,
@@ -1213,7 +1221,7 @@ function personalCodexFiles(): string[] {
 
 /**
  * What a live run needs on this machine. It calls no model: it starts the providers' programs only
- * for their version and options, and Codex's own command that tries its lock.
+ * for their version, options and sign-in, and Codex's own command that tries its lock.
  */
 async function preflight(): Promise<boolean> {
   const objectives = ownObjective
@@ -1229,6 +1237,15 @@ async function preflight(): Promise<boolean> {
   };
   const claude = ask('claude', '--version');
   const codex = ask(codexBin(), '--version');
+  const signIn = (
+    name: 'claude' | 'codex',
+    bin: string,
+    how: string,
+  ): [string, boolean, string] => {
+    const program = programPath(bin);
+    const problem = program ? signInProblem(name, program) : 'its program was not found';
+    return [`sign-in: ${name}`, !problem, problem ? `${problem}; ${how}` : 'on its own login'];
+  };
   const dirty = g(HERE, 'status', '--porcelain') !== '';
   const checks: Array<[string, boolean, string]> = [
     ...objectives.map((file): [string, boolean, string] => [
@@ -1254,6 +1271,8 @@ async function preflight(): Promise<boolean> {
       process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec'),
       'macOS sandbox-exec; without it, agent-written tests would run unsandboxed',
     ],
+    signIn('claude', 'claude', 'run `claude auth login`'),
+    signIn('codex', codexBin(), 'run `codex login`'),
     ['consent: claude', hasConsent('claude'), 'ycs runtime consent --executor claude'],
     ['consent: codex', hasConsent('codex'), 'ycs runtime consent --executor codex'],
   ];
