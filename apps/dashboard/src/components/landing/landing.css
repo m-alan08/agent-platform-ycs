@@ -1,0 +1,155 @@
+/*
+ * The front page. It looks the same whatever the computer's theme is: black inside the bubble, white
+ * around it. Without a script, without WebGL or with "Reduce motion" the scenes stand below each other.
+ */
+.front {
+  --display: 'Mona Sans Variable', var(--font-sans);
+  background: #fff;
+  color: #000;
+  font-family: var(--display);
+  font-feature-settings: normal;
+  -webkit-font-smoothing: antialiased;
+  color-scheme: light;
+}
+.front h1,
+.front h2 {
+  font-stretch: 112%;
+  font-weight: 640;
+  letter-spacing: -0.045em;
+  line-height: 0.94;
+  text-wrap: balance;
+}
+.front :is(a, button):focus-visible {
+  outline: 2px solid #5b8cff;
+  outline-offset: 3px;
+}
+
+/* White on black, black on white, wherever it is. */
+.front-bar {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 10;
+  mix-blend-mode: difference;
+  color: #fff;
+  pointer-events: none;
+}
+.front-bar[data-live] {
+  mix-blend-mode: normal;
+}
+.front-bar[data-outside] {
+  color: #000;
+}
+.front-bar > * {
+  pointer-events: auto;
+}
+
+.front-pill {
+  display: inline-flex;
+  height: 3.25rem;
+  align-items: center;
+  padding-inline: 1.6rem;
+  border-radius: 0.5rem;
+  background: #fff;
+  color: #000;
+  font-size: 1.0625rem;
+  font-weight: 600;
+  font-stretch: 104%;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+.front-pill[data-dark] {
+  background: #000;
+  color: #fff;
+}
+.front-link {
+  display: inline-flex;
+  height: 3.25rem;
+  align-items: center;
+  font-size: 1.0625rem;
+  font-weight: 560;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.35em;
+  white-space: nowrap;
+}
+.front-link:hover {
+  text-decoration-thickness: 2px;
+}
+
+.stage canvas {
+  display: none;
+}
+.stage-window {
+  background: #000;
+  color: #fff;
+}
+.scene {
+  position: relative;
+  min-height: 100svh;
+}
+.scene[data-scene='4'] {
+  background: #fff;
+  color: #000;
+}
+.disc {
+  display: block;
+  flex: none;
+  border-radius: 9999px;
+  aspect-ratio: 1;
+}
+
+.stage[data-live] {
+  height: 560svh;
+}
+.stage[data-live] .stage-window {
+  position: sticky;
+  top: 0;
+  height: 100svh;
+  overflow: clip;
+}
+.stage[data-live] canvas {
+  display: block;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.stage[data-live] .scene {
+  position: absolute;
+  inset: 0;
+  min-height: 0;
+  background: none;
+  will-change: transform, opacity;
+}
+/* The canvas draws them now. */
+.stage[data-live] :is(.disc, [data-bubble] > *) {
+  visibility: hidden;
+}
+
+/* What is said comes when the dot that says it is there. */
+.stage[data-live] [data-from] {
+  opacity: 0;
+  transform: translate3d(0, 0.6rem, 0);
+  transition:
+    opacity 0.25s,
+    transform var(--spring-ms) var(--spring);
+}
+.stage[data-live] [data-from][data-on] {
+  opacity: 1;
+  transform: none;
+}
+
+/* The headline breathes in once, letter by letter, as the wave goes through the dots. */
+@keyframes front-letter {
+  from {
+    font-stretch: 75%;
+    font-weight: 300;
+    opacity: 0.25;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .front-letter {
+    animation: front-letter 0.9s cubic-bezier(0.25, 1, 0.5, 1) backwards;
+    animation-delay: calc(var(--i) * 28ms + 120ms);
+  }
+}

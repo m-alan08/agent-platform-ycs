@@ -325,36 +325,6 @@ p {
   visibility: hidden;
 }
 
-/* The example on the front page. `--at` and `--until` are seconds from its beginning. */
-.demo [data-until] {
-  opacity: 0;
-}
-@keyframes demo-in {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-}
-@keyframes demo-out {
-  to {
-    opacity: 0;
-  }
-}
-@media (prefers-reduced-motion: no-preference) {
-  .demo [data-at] {
-    animation: demo-in var(--spring-ms) var(--spring) var(--at) backwards;
-  }
-  .demo [data-until] {
-    opacity: 1;
-    animation:
-      demo-in var(--spring-ms) var(--spring) var(--at) backwards,
-      demo-out var(--leave) var(--until) forwards;
-  }
-  .demo[data-paused] :is([data-at], [data-until]) {
-    animation-play-state: paused;
-  }
-}
-
 /* Settings of Inter alone. */
 .apple,
 .apple body {

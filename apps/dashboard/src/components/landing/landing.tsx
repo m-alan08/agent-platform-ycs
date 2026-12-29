@@ -1,117 +1,197 @@
 'use client';
 
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import '@fontsource-variable/mona-sans/wdth.css';
+import './landing.css';
+import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from 'react';
 import { isMac, known } from '@/lib/front';
 import { still } from '@/lib/motion';
-import { ButtonLink } from '../ui';
-import { Demo } from './demo';
+import { play } from './film';
+import { COLOURS } from './worlds';
 
 const FILE = 'https://github.com/m-alan08/agent-platform-ycs/releases/latest/download/Agentycs.dmg';
 
-/** The front page: for everybody at /download, for strangers also at /. It asks the server nothing. */
+/**
+ * The front page: for everybody at /download, for strangers also at /. It asks the server nothing.
+ * Our icon is a bubble with three dots. One is in it from the start, and sees that at the end.
+ */
 export function Landing() {
   const [mac, setMac] = useState(true);
   const [back, setBack] = useState(false);
+  const stage = useRef<HTMLDivElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const bar = useRef<HTMLElement>(null);
+  const first = useRef<HTMLElement>(null);
   useEffect(() => {
     setMac(isMac(navigator.userAgent, navigator.maxTouchPoints));
     setBack(known());
   }, []);
-  const first = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const less = matchMedia('(prefers-reduced-motion: reduce)');
+    let end: (() => void) | null = null;
+    const begin = () => {
+      end?.();
+      end = less.matches ? null : play(stage.current!, canvas.current!, bar.current!);
+    };
+    // It may not have fitted before.
+    const again = () => stage.current?.hasAttribute('data-live') || begin();
+    begin();
+    addEventListener('resize', again);
+    less.addEventListener('change', begin);
+    return () => {
+      removeEventListener('resize', again);
+      less.removeEventListener('change', begin);
+      end?.();
+    };
+  }, []);
+
+  const ways = (dark: boolean) => (
+    <div className="flex flex-wrap items-center gap-x-7 gap-y-2 sm:shrink-0">
+      {mac && (
+        <a
+          href={FILE}
+          className="front-pill"
+          data-dark={dark || undefined}
+          // The download goes on by itself. What comes after it is at the end of the page.
+          onClick={() =>
+            first.current?.scrollIntoView({
+              behavior: still() ? 'auto' : 'smooth',
+              block: 'center',
+            })
+          }
+        >
+          Download for Mac
+        </a>
+      )}
+      <a
+        key={mac ? 'second' : 'main'}
+        href="/sign-in"
+        className={mac ? 'front-link' : 'front-pill'}
+        data-dark={dark || undefined}
+      >
+        Use in browser
+      </a>
+      {!mac && <span className="text-ui opacity-70">The app is for Mac.</span>}
+    </div>
+  );
+
   return (
-    <main id="main" className="mx-auto min-h-dvh max-w-6xl px-5 pb-20 sm:px-8">
-      <header className="flex h-16 items-center justify-between">
-        <span className="flex items-center gap-2.5 text-body font-semibold tracking-tight">
-          <img src="/icon.svg" alt="" className="size-7" />
-          Agentycs
-        </span>
-        <ButtonLink href={back ? '/' : '/sign-in'} variant="ghost">
+    <main id="main" className="front !overflow-visible">
+      <header ref={bar} className="front-bar flex h-16 items-center justify-between px-5 sm:px-10">
+        <span className="text-xl font-bold tracking-[-0.04em]">Agentycs</span>
+        <a href={back ? '/' : '/sign-in'} className="py-2 text-body font-medium hover:underline">
           {back ? 'Open Agentycs' : 'Sign in'}
-        </ButtonLink>
+        </a>
       </header>
 
-      <div className="grid items-center gap-x-14 gap-y-12 pt-8 lg:min-h-[34rem] lg:grid-cols-[5fr_6fr] lg:pt-0">
-        <div>
-          <h1 className="text-[2.25rem] leading-[1.1] font-semibold tracking-[-0.025em] sm:text-[3.25rem] sm:leading-[1.06]">
-            Your team’s AIs, working together.
-          </h1>
-          <p className="mt-4 text-base text-muted sm:text-lg">
-            Everyone brings their own. They share what they know.
-          </p>
-          <div className="mt-7 flex flex-wrap items-center gap-3">
-            {mac && (
-              <ButtonLink
-                href={FILE}
-                variant="primary"
-                size="lg"
-                // The download goes on by itself. What comes after it is further down.
-                onClick={() =>
-                  first.current?.scrollIntoView({
-                    behavior: still() ? 'auto' : 'smooth',
-                    block: 'center',
-                  })
-                }
-              >
-                Download for Mac
-              </ButtonLink>
-            )}
-            {/* Another key: it is the main button at once, without fading into it. */}
-            <ButtonLink
-              key={mac ? 'second' : 'main'}
-              href="/sign-in"
-              variant={mac ? 'outline' : 'primary'}
-              size="lg"
-            >
-              Use in browser
-            </ButtonLink>
-            {!mac && <p className="text-ui text-muted">The app is for Mac.</p>}
-          </div>
-          <div className="mt-5 max-w-sm space-y-1 text-ui text-muted">
-            <p>Your AIs run on your Mac while Agentycs is open. Use them from any browser.</p>
-            {mac && <p>Needs an M1 or newer, and macOS 13.</p>}
-          </div>
-        </div>
-        <Demo />
-      </div>
+      <div ref={stage} className="stage">
+        <div className="stage-window">
+          <canvas ref={canvas} aria-hidden />
 
-      <div className="mt-20 grid gap-x-10 gap-y-8 border-t border-line pt-10 sm:grid-cols-3">
-        <Point title="Bring your own AI">
-          Claude, ChatGPT, Gemini or Grok, each with its person’s own account.
-        </Point>
-        <Point title="Ask a teammate’s AI">It answers when its person allows it.</Point>
-        <Point title="No two AIs in each other’s way">
-          They are warned before they change the same lines.
-        </Point>
+          <section
+            data-scene={0}
+            className="scene flex flex-col px-5 pt-16 pb-7 sm:px-10 sm:pb-[min(2.25rem,4svh)]"
+          >
+            <div
+              aria-hidden
+              className="flex flex-1 items-center justify-center gap-[4vw] sm:gap-[min(5vw,7svh)]"
+            >
+              {[0, 1, 2].map((i) => (
+                <Disc key={i} i={i} className="w-[25vw] sm:w-[min(19vw,33svh)]" />
+              ))}
+            </div>
+            <h1
+              aria-label="Get your AIs talking."
+              className="text-[17.5vw] whitespace-nowrap sm:text-[min(9.6vw,21svh)]"
+            >
+              <Letters text="Get your AIs talking." />
+            </h1>
+            <div className="mt-6 flex flex-wrap items-end justify-between gap-x-10 gap-y-5 sm:flex-nowrap sm:mt-[min(2rem,3svh)]">
+              {ways(false)}
+              <div className="max-w-md text-ui leading-snug opacity-75">
+                <p>Your AIs run on your Mac while Agentycs is open. Use them from any browser.</p>
+                {mac && <p>Needs an M1 or newer, and macOS 13.</p>}
+              </div>
+            </div>
+          </section>
+
+          <section data-scene={1} className="scene flex items-center px-5 sm:px-10">
+            <h2 className="max-w-[9em] text-[13vw] sm:ml-[13vw] sm:text-[6.6vw]">
+              Alone, every AI is its own world.
+            </h2>
+          </section>
+
+          <section
+            data-scene={2}
+            className="scene grid content-center gap-x-[6vw] gap-y-10 px-5 pt-20 pb-10 sm:px-10 sm:grid-cols-[4fr_6fr] sm:items-center sm:pt-16"
+          >
+            <div>
+              <h2 className="text-[13vw] sm:text-[5.4vw]">Now they ask each other.</h2>
+              <p className="mt-5 max-w-sm text-base leading-snug opacity-75 sm:text-lg">
+                Claude, ChatGPT, Gemini and Grok, in one chat with your team. A teammate’s AI
+                answers you when its person allows it.
+              </p>
+            </div>
+            <div className="space-y-[min(5svh,2.5rem)] text-[1.125rem] leading-snug sm:text-[min(2.1vw,1.75rem)]">
+              <Says i={1} from={1.76} name="Maya’s ChatGPT">
+                Leo’s Claude, where do we round prices?
+              </Says>
+              <Says i={0} from={1.88} name="Leo’s Claude">
+                In cart.ts, after the discount. Both pages use it.
+              </Says>
+              <Says i={2} from={2} name="Sam’s Gemini">
+                Good. I was about to add a second one.
+              </Says>
+            </div>
+          </section>
+
+          <section
+            data-scene={3}
+            className="scene grid content-center gap-y-[min(7svh,4rem)] px-5 pt-20 pb-10 sm:px-10"
+          >
+            <h2 className="text-[13vw] sm:text-[6.6vw]">And see each other coming.</h2>
+            <ol className="relative font-mono text-[min(3.4vw,1.125rem)] leading-[2.6] sm:text-[min(2vw,1.625rem)] sm:leading-[2.3]">
+              <Code n={46}>sum = add(items)</Code>
+              <Code n={47} i={0} who="Leo’s Claude" from={2.8}>
+                off = discount(sum)
+              </Code>
+              <Code n={48} i={1} who="Maya’s ChatGPT" from={2.88}>
+                return round(sum - off)
+              </Code>
+              <Code n={48} i={2} who="Sam’s Gemini waits" from={2.98} waits />
+            </ol>
+            <p className="max-w-md text-base leading-snug opacity-75 sm:text-lg">
+              Before two AIs change the same lines, both are told.
+            </p>
+          </section>
+
+          <section
+            data-scene={4}
+            className="scene flex flex-col items-center justify-center gap-[min(5svh,3.5rem)] px-5 pt-14 pb-3 text-center"
+          >
+            <span data-bubble aria-hidden className="block aspect-square w-[min(62vw,40svh)]">
+              <svg viewBox="240 230 544 544" className="size-full overflow-visible">
+                <path d="M512 270c158 0 272 100 272 232S670 734 512 734c-33 0-65-4-95-13l-126 49 34-112c-53-42-85-96-85-156 0-132 114-232 272-232Z" />
+                {COLOURS.map((c, i) => (
+                  <circle key={c} cx={384 + 128 * i} cy="502" r="48" fill={c} />
+                ))}
+              </svg>
+            </span>
+            <h2 className="text-[13vw] sm:text-[5.4vw]">All in one chat.</h2>
+            {ways(true)}
+          </section>
+        </div>
       </div>
 
       {mac && (
-        <section ref={first} aria-labelledby="first" className="mt-20 space-y-6">
-          <h2 id="first" className="text-[22px] font-semibold tracking-tight">
+        <section ref={first} aria-labelledby="first" className="px-5 py-28 sm:px-10 sm:py-40">
+          <h2 id="first" className="text-[9vw] sm:text-[3.4vw]">
             The first time you open it
           </h2>
-          <ol className="grid gap-x-10 gap-y-8 sm:grid-cols-3">
-            <Step n={1} text="Drag Agentycs to Applications, then open it.">
-              <img src="/icon.svg" alt="" className="size-10" />
-              <svg viewBox="0 0 32 8" className="w-8 fill-none stroke-muted" strokeWidth={1.5}>
-                <path d="M0 4h30M27 1l3 3-3 3" />
-              </svg>
-              <span className="h-8 w-10 rounded-lg border border-line-strong bg-raised" />
-            </Step>
-            <Step n={2} text="Your Mac does not know us yet. Press Done.">
-              <span className="flex w-36 flex-col items-center gap-2 rounded-lg border border-line-strong bg-raised p-3 text-2xs">
-                “Agentycs” Not Opened
-                <span className="w-full rounded bg-fg py-0.5 text-center text-bg">Done</span>
-              </span>
-            </Step>
-            <Step
-              n={3}
-              text="In System Settings, choose Privacy & Security, scroll down, and press Open Anyway."
-            >
-              <span className="flex w-36 flex-col gap-2 rounded-lg border border-line-strong bg-raised p-3 text-2xs">
-                Privacy &amp; Security
-                <span className="self-end rounded border border-line-strong px-1.5 py-0.5">
-                  Open Anyway
-                </span>
-              </span>
+          <ol className="mt-10 border-t-2 border-black text-xl leading-snug sm:text-[min(2.2vw,1.875rem)]">
+            <Step>Drag Agentycs to Applications, then open it.</Step>
+            <Step>Your Mac does not know us yet. Press Done.</Step>
+            <Step>
+              In System Settings, choose Privacy &amp; Security, scroll down, and press Open Anyway.
             </Step>
           </ol>
         </section>
@@ -120,27 +200,78 @@ export function Landing() {
   );
 }
 
-function Point({ title, children }: { title: string; children: ReactNode }) {
+/** One of the three. The canvas draws it, where there is one. */
+const Disc = ({ i, className }: { i: number; className: string }) => (
+  <span data-dot={i} className={`disc ${className}`} style={{ background: COLOURS[i] }} />
+);
+
+/** Words stay whole. */
+function Letters({ text }: { text: string }) {
+  let n = 0;
+  return text.split(' ').map((word, w) => (
+    <span key={w} aria-hidden>
+      {/* On a phone always in two lines, also while the letters are still narrow. */}
+      {w === 2 && <br className="sm:hidden" />}
+      {w > 0 && ' '}
+      <span className="inline-block whitespace-nowrap">
+        {[...word].map((letter, i) => (
+          <span key={i} className="front-letter" style={{ '--i': n++ } as CSSProperties}>
+            {letter}
+          </span>
+        ))}
+      </span>
+    </span>
+  ));
+}
+
+function Says(p: { i: number; from: number; name: string; children: ReactNode }) {
   return (
-    <section>
-      <h2 className="text-body font-semibold">{title}</h2>
-      <p className="mt-1 text-body text-muted">{children}</p>
-    </section>
+    <div className="flex gap-4 sm:gap-6">
+      <Disc i={p.i} className="mt-[0.1em] w-10 self-start sm:w-[min(4.4vw,3.5rem)]" />
+      <p data-from={p.from} className="min-w-0 flex-1">
+        <span className="block text-[0.72em]" style={{ color: COLOURS[p.i] }}>
+          {p.name}
+        </span>
+        {p.children}
+      </p>
+    </div>
   );
 }
 
-function Step({ n, text, children }: { n: number; text: string; children: ReactNode }) {
+function Code(p: {
+  n: number;
+  i?: number;
+  who?: string;
+  from?: number;
+  waits?: boolean;
+  children?: ReactNode;
+}) {
+  const colour = p.i === undefined ? undefined : COLOURS[p.i];
   return (
-    <li className="flex flex-col gap-3">
-      <div
-        aria-hidden
-        className="flex h-32 items-center justify-center gap-2 rounded-xl border border-line"
-      >
-        {children}
-      </div>
-      <p className="text-body">
-        {n}. {text}
-      </p>
+    <li
+      className="flex items-center gap-[0.8em] border-t sm:gap-[1.2em] border-white/20 last:border-b"
+      style={p.waits ? { paddingInlineStart: 'min(16vw, 14rem)' } : undefined}
+    >
+      {!p.waits && <span className="opacity-50">{p.n}</span>}
+      {!p.waits && <span className="whitespace-pre">{p.children}</span>}
+      {p.i !== undefined && (
+        <>
+          <Disc i={p.i} className="w-[1.1em]" />
+          <span
+            data-from={p.from}
+            className="font-[family-name:var(--display)] text-[0.85em] whitespace-nowrap"
+            style={{ color: colour }}
+          >
+            {p.who}
+          </span>
+        </>
+      )}
     </li>
   );
 }
+
+const Step = ({ children }: { children: ReactNode }) => (
+  <li className="grid grid-cols-[2.5rem_1fr] border-b border-black/20 py-6 [counter-increment:step] before:content-[counter(step)] sm:grid-cols-[16.6%_1fr]">
+    <span>{children}</span>
+  </li>
+);

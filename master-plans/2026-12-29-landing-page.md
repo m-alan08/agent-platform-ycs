@@ -1,5 +1,17 @@
 # Master Plan: a front page to download Agentycs or use it in the browser
 
+> **Changed on 2026-12-29, after the founder saw the first build** ("don't make it AI generative slop"). In force
+> now, in place of F7, F8, E15 to E17, E19, A1 and the demo in Architecture and phase 3:
+>
+> - The page is one take led by the scroll bar (`components/landing/film.ts`, drawn with WebGL in `worlds.ts`).
+>   It begins inside our icon: a black bubble with three dots. The dots are worlds apart, then speak in one
+>   chat, then stand at the lines they change, then the view draws back to the whole bubble on white.
+> - Headline: "Get your AIs talking." Font: Mona Sans (OFL), served by us; the one new package.
+> - Nothing plays longer than 5 s without somebody moving [S6], so there is no Pause button.
+> - "Reduce motion", no script, no WebGL, or letters too large for one window: the same words as a page to read.
+> - It looks the same whatever the computer's theme is.
+> - "They are warned before they change the same lines" stays the claim: the page does not say "never collide".
+
 ## Unverified
 
 | ID  | Claim                                                                                                     | What verifies it                                         |

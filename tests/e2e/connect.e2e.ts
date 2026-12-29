@@ -228,12 +228,12 @@ try {
   };
   const seen = (page: Page) =>
     page.evaluate(() => [...(window as unknown as { seen: Set<string> }).seen].join());
-  const front = (page: Page) => page.getByRole('heading', { name: /^Your team’s AIs/ });
+  const front = (page: Page) => page.getByRole('heading', { name: 'Get your AIs talking.' });
   const link = (page: Page, name: string) => page.getByRole('link', { name, exact: true });
   const MAC =
     'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/140.0.0.0 Safari/537.36';
   const above = async (page: Page, name: string) => {
-    const box = (await link(page, name).boundingBox())!;
+    const box = (await link(page, name).first().boundingBox())!;
     return box.y + box.height <= page.viewportSize()!.height;
   };
   {
@@ -246,6 +246,15 @@ try {
     const hosts = new Set<string>();
     page.on('request', (r) => hosts.add(new URL(r.url()).origin));
     await watched(page);
+    await page.addInitScript(() => {
+      const gl = WebGL2RenderingContext.prototype;
+      const draw = gl.drawArrays;
+      Object.assign(window, { draws: 0 });
+      gl.drawArrays = function (...a) {
+        (window as unknown as { draws: number }).draws++;
+        draw.apply(this, a);
+      };
+    });
     await page.goto(base);
     await front(page).waitFor();
     await until(async () => (await seen(page)).includes('front'));
@@ -258,73 +267,75 @@ try {
       'front N1: it asks nobody but us',
     );
     check(
-      (await link(page, 'Download for Mac').getAttribute('href')) ===
+      (await link(page, 'Download for Mac').first().getAttribute('href')) ===
         'https://github.com/m-alan08/agent-platform-ycs/releases/latest/download/Agentycs.dmg',
       'front E13: the button is the newest app',
     );
     await page.getByText('Needs an M1 or newer, and macOS 13.').waitFor();
     check(
-      await page.evaluate(() => {
-        const f = document.querySelector('figure')!.getBoundingClientRect();
-        return f.top >= 0 && f.bottom <= innerHeight;
-      }),
-      'front N2: the first screen has the example in full',
+      (await above(page, 'Download for Mac')) && (await above(page, 'Use in browser')),
+      'front N2: both ways in are on the first screen',
     );
 
-    // The example: what is seen of its last line says how far it is.
-    const last = () =>
-      page.evaluate(() => Number(getComputedStyle(document.querySelector('[data-last]')!).opacity));
-    const time = () =>
+    // The film: led by the scroll bar, drawn by the graphics card, and never endless.
+    const draws = () => page.evaluate(() => (window as unknown as { draws: number }).draws);
+    const to = (scene: number) =>
+      page.evaluate((k) => {
+        const stage = document.querySelector<HTMLElement>('.stage')!;
+        scrollTo(0, ((stage.offsetHeight - innerHeight) * k) / 4);
+      }, scene);
+    const seenScenes = () =>
       page.evaluate(() =>
-        Math.max(
-          ...document
-            .querySelector('.demo')!
-            .getAnimations({ subtree: true })
-            .map((a) => Number(a.currentTime)),
-        ),
+        [...document.querySelectorAll<HTMLElement>('[data-scene]')]
+          .filter((s) => Number(getComputedStyle(s).opacity) > 0.95)
+          .map((s) => s.dataset.scene)
+          .join(),
       );
-    const button = (name: string) => page.getByRole('button', { name, exact: true });
-    check((await last()) === 0, 'front F7: the example begins');
-    await button('Pause').click();
-    await button('Play').waitFor();
-    await page.waitForTimeout(100);
-    const held = await time();
-    await page.waitForTimeout(400);
-    check((await time()) === held, 'front E16: Pause holds it');
-    await button('Play').click();
-    await page.waitForTimeout(300);
-    check((await time()) > held, 'front E16: and it goes on from there');
-    const height = () => page.evaluate(() => document.querySelector('.demo')!.clientHeight);
-    const before = await height();
-    await page.evaluate(() => scrollTo(0, document.body.scrollHeight));
-    await page.setViewportSize({ width: 1280, height: 300 });
-    await page.evaluate(() => scrollTo(0, document.body.scrollHeight));
-    await page.waitForTimeout(200);
-    const out = await time();
-    await page.waitForTimeout(400);
-    check((await time()) === out, 'front E16: out of sight it waits');
-    await page.setViewportSize({ width: 1280, height: 720 });
-    await page.evaluate(() => scrollTo(0, 0));
-    await button('Play again').waitFor();
+    const scene = async (k: number, words: string) => {
+      await to(k);
+      await until(async () => (await seenScenes()) === String(k));
+      await page.getByText(words).first().waitFor();
+      if (shots) await page.waitForTimeout(700);
+      if (shots) await page.screenshot({ path: join(shots, `front-scene-${k}.png`) });
+    };
     check(
-      (await last()) === 1 && (await height()) === before,
-      'front N4: it ends, and nothing moved',
+      await page.evaluate(() => !!document.querySelector('.stage[data-live]')),
+      'front F7: the film is there',
     );
-    await look(page, 'front-1280-light');
-    await button('Play again').click();
-    await button('Pause').waitFor();
-    check((await last()) === 0, 'front F7: Play again begins anew');
+    if (shots) await page.waitForTimeout(1800);
+    await scene(0, 'Needs an M1 or newer, and macOS 13.');
+    await page.waitForTimeout(6500);
+    const rest = await draws();
+    await page.waitForTimeout(700);
     check(
-      await page.evaluate(() => !document.querySelector('.demo :is(a, button, input)')),
-      'front E17: nothing in it takes the focus',
+      rest > 10 && (await draws()) === rest,
+      'front E16: untouched it comes to rest within seconds',
     );
-    check(await tabTo(page, 'Pause'), 'front E17: Pause is reached by keyboard');
+    await page.mouse.move(300, 300);
+    await until(async () => (await draws()) > rest);
+    check(true, 'front E16: and wakes when somebody moves');
+    await scene(1, 'Alone, every AI is its own world.');
+    await scene(2, 'In cart.ts, after the discount. Both pages use it.');
+    await scene(3, 'Sam’s Gemini waits');
+    await scene(4, 'All in one chat.');
+    check(true, 'front F7: each scene comes with its words, and only those');
+    await scene(0, 'Your AIs run on your Mac while Agentycs is open.');
+    // By keyboard: a button of a scene that is not there brings it.
+    await link(page, 'Use in browser').last().focus();
+    await until(async () => (await seenScenes()) === '4');
+    check(true, 'front E17: the keyboard leads to the last scene too');
     // As with text at 200 %.
+    await page.evaluate(() => scrollTo(0, 0));
     await page.addStyleTag({ content: 'html { font-size: 200% }' });
+    await page.waitForTimeout(400);
+    check(
+      await page.evaluate(() => !document.querySelector('[data-live]')),
+      'front: letters too large for one window make it a page to read',
+    );
     await look(page, 'front-1280-large-text');
 
     await page.goto(base);
-    await link(page, 'Use in browser').click();
+    await link(page, 'Use in browser').first().click();
     await page.getByRole('button', { name: 'Continue with GitHub' }).waitFor();
     await page.getByText('The founder can see everything people and their AIs do here').waitFor();
     check(
@@ -344,20 +355,52 @@ try {
     await front(page).waitFor();
     check(
       (await link(page, 'Download for Mac').count()) === 0 &&
-        (await page.getByText('The app is for Mac.').isVisible()),
+        (await page.getByText('The app is for Mac.').first().isVisible()),
       `front E11: not on a Mac there is no download (${width})`,
     );
     check(await above(page, 'Use in browser'), `front E18: the button is in sight (${width})`);
     check(
-      (await page.evaluate(
+      await page.evaluate(
         () =>
-          getComputedStyle(document.querySelector('[data-last]')!).opacity +
-          document.querySelector('.demo')!.getAnimations({ subtree: true }).length,
-      )) === '10' && !(await page.getByRole('button').first().isVisible()),
-      `front E15: "Reduce motion" shows the end (${width})`,
+          !document.querySelector('[data-live]') &&
+          !document.querySelector('.front')!.getAnimations({ subtree: true }).length &&
+          [...document.querySelectorAll('[data-scene]')].every((e) =>
+            e.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
+          ),
+      ),
+      `front E15: with "Reduce motion" it is a page to read (${width})`,
     );
     await look(page, `front-${width}-${dark ? 'dark' : 'light'}`);
     await context.close();
+  }
+  {
+    // A browser that cannot draw it, at the sizes where the film would play.
+    for (const [width, height] of [
+      [1280, 720],
+      [360, 740],
+      [740, 360],
+    ] as const) {
+      const { page, context } = await person('ann', { width, height, dark: false, userAgent: MAC });
+      await page.goto(base);
+      await page.locator('.stage[data-live]').waitFor();
+      await look(page, `front-live-${width}`);
+      check(
+        await above(page, 'Download for Mac'),
+        `front E18: the button is in sight (${width}, film)`,
+      );
+      await page.addInitScript(() => {
+        HTMLCanvasElement.prototype.getContext = () => null;
+      });
+      await page.reload();
+      await front(page).waitFor();
+      await page.waitForTimeout(300);
+      check(
+        await page.evaluate(() => !document.querySelector('[data-live]')),
+        `front: without graphics it is a page to read (${width})`,
+      );
+      await look(page, `front-plain-${width}`);
+      await context.close();
+    }
   }
   {
     // The server is gone, and this browser runs no scripts: the address for everybody is still whole.
@@ -367,7 +410,7 @@ try {
     await page.goto(`${base}/download`);
     await front(page).waitFor();
     check(
-      (await link(page, 'Download for Mac').isVisible()) &&
+      (await link(page, 'Download for Mac').first().isVisible()) &&
         (await page.getByText('press Open Anyway').isVisible()),
       'front E8, N4: /download is whole without a server and without a script',
     );

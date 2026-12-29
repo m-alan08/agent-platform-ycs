@@ -1,5 +1,6 @@
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
+import { LAST, between, shown } from '../src/components/landing/film';
 import { isMac, showsFront } from '../src/lib/front';
 import { FIRST } from '../src/lib/theme';
 
@@ -49,5 +50,17 @@ describe('the front page', () => {
     expect(classes('/', { 'ycs.known': '1' })).not.toContain('stranger');
     expect(classes('/download', {})).not.toContain('stranger');
     expect(classes('/chats/cht_1', {})).not.toContain('stranger');
+  });
+
+  it('has the words of one scene at a time, while its dots rest', () => {
+    for (let p = 0; p <= LAST; p += 0.01) {
+      const seen = [0, 1, 2, 3, 4].filter((k) => shown(p, k) > 0);
+      expect(seen.length).toBeLessThanOrEqual(1);
+    }
+    for (let k = 0; k <= LAST; k++) {
+      expect(shown(k, k)).toBe(1);
+      expect(between(k, k)).toBe(0);
+      expect(between(k + 1, k, 0.09)).toBe(1);
+    }
   });
 });
