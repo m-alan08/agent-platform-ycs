@@ -759,7 +759,7 @@ async function processRun(
       output,
       ...(workspace ? { workspace } : {}),
     });
-    // The answer itself follows at once and says the same.
+    // The answer itself follows at once and says the same. It may even be there first.
     if (brief) return void saved.catch(() => {});
     await saved;
     if (lost) throw new ExecutorError('worker_lost', 'lease lost');
@@ -1286,7 +1286,10 @@ async function processRun(
             ...(fx.workspace ? { workspace: fx.workspace } : {}),
           }),
           ...trace(true),
-          ...(brief ? { settle: true } : {}),
+          // Without its session the next message would begin a new one, or tell it things twice.
+          ...(brief
+            ? { settle: true, checkpoint: redactDeep({ ...checkpoint, output: undefined }) }
+            : {}),
         }),
       o.signal,
     );
