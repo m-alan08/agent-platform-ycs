@@ -248,7 +248,10 @@ async function freshCheckout(
 
 /** Whether the checkout is still one of this repository, before git is asked anything in it. */
 async function linkedTo(entry: AllowedRepository, dir: string): Promise<boolean> {
-  const common = await git(['rev-parse', '--path-format=absolute', '--git-common-dir'], entry.path);
+  const plain = join(entry.path, '.git');
+  const common = lstatSync(plain, { throwIfNoEntry: false })?.isDirectory()
+    ? plain
+    : await git(['rev-parse', '--path-format=absolute', '--git-common-dir'], entry.path);
   try {
     const at = /^gitdir: (.*)$/m.exec(readFileSync(join(dir, '.git'), 'utf8'))![1]!;
     return dirname(realpathSync(at)) === join(realpathSync(common.trim()), 'worktrees');
@@ -320,8 +323,11 @@ export async function provisionWorktree(
   root: string,
   /** Gets a chat's earlier changes from GitHub when they were made on another computer. */
   getBase: () => Promise<'here' | 'gone' | 'elsewhere'> = () => Promise.resolve('elsewhere'),
-  /** (1.19.0) Its person trusts what the repository tells and brings its agents: they find it. */
-  trusted = false,
+  /**
+   * (1.19.0) Its person trusts what the repository tells and brings its agents: they find it. That is
+   * found out meanwhile, and nothing but git runs there before.
+   */
+  trusts: boolean | Promise<boolean> = false,
 ): Promise<Worktree> {
   const ws = run.workspace;
   if (!ws) throw new ExecutorError('forbidden', 'run has no workspace');
@@ -330,7 +336,7 @@ export async function provisionWorktree(
   const own = join(place, run.id);
   const dir = run.chatId && !existsSync(own) ? join(place, `${run.chatId}-${run.agent.id}`) : own;
   mkdirSync(place, { recursive: true });
-  const spare = join(place, `${SPARE}${run.agent.id}`);
+  const spare = run.agent ? join(place, `${SPARE}${run.agent.id}`) : '';
   let baseRef = ws.baseRef ?? entry.baseBranch;
   if (run.mode === 'review') {
     const commit = (
@@ -350,16 +356,23 @@ export async function provisionWorktree(
   let stays = false;
   if (run.chatId && existsSync(dir)) {
     const ours = await linkedTo(entry, dir);
-    const head = ours ? (await git(['rev-parse', '--abbrev-ref', 'HEAD'], dir)).trim() : '';
-    if (head !== branch) {
-      const base = await isBase(baseRef);
-      stays =
-        ours &&
-        !(await isBase(`refs/heads/${branch}`)) &&
-        (await git(['rev-parse', 'HEAD'], dir)).trim() === base &&
-        !(await checkoutStatus(dir)).trim();
-      if (stays) await git(['checkout', '-q', '-b', branch], dir);
-      else await discardCheckout(entry, dir);
+    // Somebody waits for each of these, so all are asked at once.
+    const [head, at, base, taken, changed] = await Promise.all([
+      ours ? git(['rev-parse', '--abbrev-ref', 'HEAD'], dir) : '',
+      ours ? git(['rev-parse', 'HEAD'], dir) : '',
+      isBase(baseRef),
+      isBase(`refs/heads/${branch}`),
+      ours ? checkoutStatus(dir) : '',
+    ]);
+    if (head.trim() !== branch) {
+      stays = ours && !taken && at.trim() === base && !changed.trim();
+      if (stays) {
+        await git(['checkout', '-q', '-b', branch], dir);
+        const wt = { ...{ dir, branch, baseCommit: base, baseRef }, ...{ reused: true, stays } };
+        await ((await trusts) ? showAgentConfig(wt) : isolateAgentConfig(wt));
+        return wt;
+      }
+      await discardCheckout(entry, dir);
     }
   }
   if (existsSync(dir)) {
@@ -374,18 +387,12 @@ export async function provisionWorktree(
       ...{ dir, branch, baseCommit, baseRef, reused: true, stays },
       ...(startedOver ? { startedOver } : {}),
     };
-    await (trusted ? showAgentConfig(wt) : isolateAgentConfig(wt));
+    await ((await trusts) ? showAgentConfig(wt) : isolateAgentConfig(wt));
     return wt;
   }
-  const exists = await git(
-    ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`],
-    entry.path,
-    {
-      allowExit: [1],
-    },
-  );
+  const [exists, there] = await Promise.all([isBase(`refs/heads/${branch}`), isBase(baseRef)]);
   let startedOver = false;
-  if (!(await isBase(baseRef))) {
+  if (!there) {
     if (!run.chatId) throw new ExecutorError('error', `no such branch or commit: ${baseRef}`);
     const got = await getBase();
     if (got === 'elsewhere')
@@ -399,18 +406,18 @@ export async function provisionWorktree(
     }
   }
   let ready = false;
-  if (exists.trim()) await git(['worktree', 'add', dir, branch], entry.path);
+  if (exists) await git(['worktree', 'add', dir, branch], entry.path);
   else {
     ready = !!run.chatId && (await takeSpare(entry, spare, dir, baseRef, branch));
     if (!ready) await git(['worktree', 'add', '-b', branch, dir, baseRef], entry.path);
   }
   const baseCommit = (await git(['merge-base', branch, baseRef], entry.path)).trim();
   const wt = {
-    ...{ dir, branch, baseCommit, baseRef, reused: !!exists.trim() },
+    ...{ dir, branch, baseCommit, baseRef, reused: !!exists },
     ...(startedOver ? { startedOver } : {}),
     ...(ready ? { ready } : {}),
   };
-  await (trusted ? showAgentConfig(wt) : isolateAgentConfig(wt));
+  await ((await trusts) ? showAgentConfig(wt) : isolateAgentConfig(wt));
   return wt;
 }
 
@@ -441,6 +448,11 @@ export function isAgentConfigPath(path: string): boolean {
 
 /** Every agent instruction or configuration path present in a worktree (not following links). */
 export function findAgentConfig(dir: string): string[] {
+  /** Of the folders above it, none is one of these. */
+  const isOne = (name: string, rel: string) =>
+    name.includes('\\')
+      ? isAgentConfigPath(rel)
+      : AGENT_FILES.has(name.toLowerCase()) || AGENT_DIRS.has(name.toLowerCase());
   const found: string[] = [];
   const walk = (d: string) => {
     for (const e of readdirSync(d, { withFileTypes: true })) {
@@ -449,7 +461,7 @@ export function findAgentConfig(dir: string): string[] {
       const rel = relative(dir, full).split(sep).join('/');
       // (1.15.0) A repository inside this one brings its own settings, and git runs programs named
       // there as soon as it looks at the files. Nothing we do needs one.
-      if (isAgentConfigPath(rel) || e.name.toLowerCase() === '.git') found.push(rel);
+      if (isOne(e.name, rel) || e.name.toLowerCase() === '.git') found.push(rel);
       else if (e.isDirectory()) walk(full);
     }
   };
@@ -576,14 +588,16 @@ export const MAX_CHANGED_FILES = 2000;
  * `.claude` with empty folders in it. Nothing in there can steer anybody, and without this the
  * person's whole change was refused because of it. One file or link inside, and it stays.
  */
-export function dropEmptyAgentDirs(dir: string): void {
+export function dropEmptyAgentDirs(dir: string): string[] {
   const empty = (d: string): boolean =>
     readdirSync(d, { withFileTypes: true }).every((e) => e.isDirectory() && empty(join(d, e.name)));
-  for (const rel of findAgentConfig(dir)) {
+  return findAgentConfig(dir).filter((rel) => {
     const full = join(dir, rel);
-    if (AGENT_DIRS.has(basename(rel).toLowerCase()) && lstatSync(full).isDirectory() && empty(full))
-      rmSync(full, { recursive: true });
-  }
+    if (!AGENT_DIRS.has(basename(rel).toLowerCase()) || !lstatSync(full).isDirectory()) return true;
+    if (!empty(full)) return true;
+    rmSync(full, { recursive: true });
+    return false;
+  });
 }
 
 /**
@@ -598,8 +612,7 @@ export async function captureAndCommit(
 ): Promise<Omit<RunWorkspaceResult, 'test' | 'conflicts' | 'mainCheckoutChanged' | 'evidenceIds'>> {
   // An agent may not plant instructions or configuration for later runs or reviewers (1.7.0):
   // such paths are never in scope. Checked before staging; nothing is committed.
-  dropEmptyAgentDirs(wt.dir);
-  const planted = findAgentConfig(wt.dir).filter(
+  const planted = dropEmptyAgentDirs(wt.dir).filter(
     // (1.19.0) With its person's own setup it may change these like any other file: they were asked.
     (f) => !o.own || basename(f).toLowerCase() === '.git',
   );

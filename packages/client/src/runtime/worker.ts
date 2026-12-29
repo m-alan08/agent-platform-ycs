@@ -1112,8 +1112,8 @@ async function processRun(
           'forbidden',
           `test "${ws.test}" is not allowlisted for ${ws.repository} on this machine`,
         );
-      const trusted = !!run.own && (await trusts(entry));
-      step('trust');
+      const trusting = run.own ? trusts(entry) : Promise.resolve(false);
+      trusting.catch(() => {}); // awaited below
       // Nobody works in a clone of ours.
       const looked =
         mode === 'implement' && !o.cloneRoot ? checkoutStatus(entry.path) : Promise.resolve('');
@@ -1123,8 +1123,9 @@ async function processRun(
         run,
         o.worktreeRoot ?? defaultWorktreeRoot(),
         () => baseFromGithub(o, entry, run, token, ac.signal),
-        trusted,
+        trusting,
       );
+      const trusted = await trusting;
       log(
         `${run.id}: worktree ${wt.reused ? 'reused' : wt.ready ? 'lay ready' : 'created'}${wt.branch ? ` on ${wt.branch}` : ''}`,
       );
