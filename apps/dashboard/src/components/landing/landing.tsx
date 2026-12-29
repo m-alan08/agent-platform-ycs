@@ -5,7 +5,7 @@ import './landing.css';
 import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from 'react';
 import { isMac, known } from '@/lib/front';
 import { still } from '@/lib/motion';
-import { play } from './film';
+import { play, SPEAKS } from './film';
 import { COLOURS } from './worlds';
 
 const FILE = 'https://github.com/m-alan08/agent-platform-ycs/releases/latest/download/Agentycs.dmg';
@@ -101,9 +101,9 @@ export function Landing() {
             </div>
             <h1
               aria-label="Get your AIs talking."
-              className="text-[17.5vw] whitespace-nowrap sm:text-[min(9.6vw,21svh)]"
+              className="text-[17.5vw] sm:text-[min(9.6vw,21svh)]"
             >
-              <Letters text="Get your AIs talking." />
+              <Letters text="Get your/AIs talking." />
             </h1>
             <div className="mt-6 flex flex-wrap items-end justify-between gap-x-10 gap-y-5 sm:flex-nowrap sm:mt-[min(2rem,3svh)]">
               {ways(false)}
@@ -115,30 +115,35 @@ export function Landing() {
           </section>
 
           <section data-scene={1} className="scene flex items-center px-5 sm:px-10">
-            <h2 className="max-w-[9em] text-[13vw] sm:ml-[13vw] sm:text-[6.6vw]">
-              Alone, every AI is its own world.
+            <h2
+              aria-label="Alone, every AI is its own world."
+              className="text-[13vw] sm:ml-[13vw] sm:text-[6.6vw]"
+            >
+              <Letters text="Alone, every/AI|is its/own world." />
             </h2>
           </section>
 
           <section
             data-scene={2}
-            className="scene grid content-center gap-x-[6vw] gap-y-10 px-5 pt-20 pb-10 sm:px-10 sm:grid-cols-[4fr_6fr] sm:items-center sm:pt-16"
+            className="scene grid content-center gap-x-[6vw] gap-y-10 px-5 pt-20 pb-10 sm:px-10 sm:grid-cols-[minmax(0,4fr)_minmax(0,6fr)] sm:items-center sm:pt-16"
           >
             <div>
-              <h2 className="text-[13vw] sm:text-[5.4vw]">Now they ask each other.</h2>
+              <h2 aria-label="Now they ask each other." className="text-[13vw] sm:text-[5.4vw]">
+                <Letters text="Now they ask+each other." />
+              </h2>
               <p className="mt-5 max-w-sm text-base leading-snug opacity-75 sm:text-lg">
                 Claude, ChatGPT, Gemini and Grok, in one chat with your team. A teammate’s AI
                 answers you when its person allows it.
               </p>
             </div>
             <div className="space-y-[min(5svh,2.5rem)] text-[1.125rem] leading-snug sm:text-[min(2.1vw,1.75rem)]">
-              <Says i={1} from={1.76} name="Maya’s ChatGPT">
+              <Says turn={0} name="Maya’s ChatGPT">
                 Leo’s Claude, where do we round prices?
               </Says>
-              <Says i={0} from={1.88} name="Leo’s Claude">
+              <Says turn={1} name="Leo’s Claude">
                 In cart.ts, after the discount. Both pages use it.
               </Says>
-              <Says i={2} from={2} name="Sam’s Gemini">
+              <Says turn={2} name="Sam’s Gemini">
                 Good. I was about to add a second one.
               </Says>
             </div>
@@ -148,7 +153,9 @@ export function Landing() {
             data-scene={3}
             className="scene grid content-center gap-y-[min(7svh,4rem)] px-5 pt-20 pb-10 sm:px-10"
           >
-            <h2 className="text-[13vw] sm:text-[6.6vw]">And see each other coming.</h2>
+            <h2 aria-label="And see each other coming." className="text-[13vw] sm:text-[6.6vw]">
+              <Letters text="And see each/other coming." />
+            </h2>
             <ol className="relative font-mono text-[min(3.4vw,1.125rem)] leading-[2.6] sm:text-[min(2vw,1.625rem)] sm:leading-[2.3]">
               <Code n={46}>sum = add(items)</Code>
               <Code n={47} i={0} who="Leo’s Claude" from={2.8}>
@@ -176,7 +183,9 @@ export function Landing() {
                 ))}
               </svg>
             </span>
-            <h2 className="text-[13vw] sm:text-[5.4vw]">All in one chat.</h2>
+            <h2 aria-label="All in one chat." className="text-[13vw] sm:text-[5.4vw]">
+              <Letters text="All in one chat." />
+            </h2>
             {ways(true)}
           </section>
         </div>
@@ -205,31 +214,37 @@ const Disc = ({ i, className }: { i: number; className: string }) => (
   <span data-dot={i} className={`disc ${className}`} style={{ background: COLOURS[i] }} />
 );
 
-/** Words stay whole. */
+/** One span a letter. A new line: `/` on a phone, `|` on anything wider, `+` on both. */
 function Letters({ text }: { text: string }) {
-  let n = 0;
-  return text.split(' ').map((word, w) => (
-    <span key={w} aria-hidden>
-      {/* On a phone always in two lines, also while the letters are still narrow. */}
-      {w === 2 && <br className="sm:hidden" />}
-      {w > 0 && ' '}
-      <span className="inline-block whitespace-nowrap">
-        {[...word].map((letter, i) => (
-          <span key={i} className="front-letter" style={{ '--i': n++ } as CSSProperties}>
+  const all = text.length;
+  return (
+    <span aria-hidden className="whitespace-nowrap" style={{ '--n': all } as CSSProperties}>
+      {[...text].map((letter, i) => {
+        if (letter === '+') return <br key={i} />;
+        if ('/|'.includes(letter))
+          return (
+            <span key={i}>
+              {' '}
+              <br className={letter === '/' ? 'sm:hidden' : 'max-sm:hidden'} />
+            </span>
+          );
+        return (
+          <span key={i} className="front-letter" style={{ '--i': i } as CSSProperties}>
             {letter}
           </span>
-        ))}
-      </span>
+        );
+      })}
     </span>
-  ));
+  );
 }
 
-function Says(p: { i: number; from: number; name: string; children: ReactNode }) {
+function Says(p: { turn: 0 | 1 | 2; name: string; children: ReactNode }) {
+  const { i, at } = SPEAKS[p.turn];
   return (
     <div className="flex gap-4 sm:gap-6">
-      <Disc i={p.i} className="mt-[0.1em] w-10 self-start sm:w-[min(4.4vw,3.5rem)]" />
-      <p data-from={p.from} className="min-w-0 flex-1">
-        <span className="block text-[0.72em]" style={{ color: COLOURS[p.i] }}>
+      <Disc i={i} className="mt-[0.1em] w-10 self-start sm:w-[min(4.4vw,3.5rem)]" />
+      <p data-from={at} className="min-w-0 flex-1">
+        <span className="block text-[0.72em]" style={{ color: COLOURS[i] }}>
           {p.name}
         </span>
         {p.children}
@@ -249,11 +264,17 @@ function Code(p: {
   const colour = p.i === undefined ? undefined : COLOURS[p.i];
   return (
     <li
-      className="flex items-center gap-[0.8em] border-t sm:gap-[1.2em] border-white/20 last:border-b"
-      style={p.waits ? { paddingInlineStart: 'min(16vw, 14rem)' } : undefined}
+      className="front-line flex items-center gap-[0.8em] sm:gap-[1.2em]"
+      style={
+        {
+          '--i': p.n - 46 + (p.waits ? 1 : 0),
+          '--n': 4,
+          paddingInlineStart: p.waits ? 'min(16vw, 14rem)' : undefined,
+        } as CSSProperties
+      }
     >
       {!p.waits && <span className="opacity-50">{p.n}</span>}
-      {!p.waits && <span className="whitespace-pre">{p.children}</span>}
+      {!p.waits && <code>{p.children}</code>}
       {p.i !== undefined && (
         <>
           <Disc i={p.i} className="w-[1.1em]" />

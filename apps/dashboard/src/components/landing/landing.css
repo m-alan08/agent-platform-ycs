@@ -33,11 +33,8 @@
   color: #fff;
   pointer-events: none;
 }
-.front-bar[data-live] {
+.front-bar[data-live]:not([data-turns]) {
   mix-blend-mode: normal;
-}
-.front-bar[data-outside] {
-  color: #000;
 }
 .front-bar > * {
   pointer-events: auto;
@@ -139,17 +136,55 @@
   transform: none;
 }
 
-/* The headline breathes in once, letter by letter, as the wave goes through the dots. */
+/*
+ * The letters. `film.ts` says how far their scene has come (`--in`) and gone (`--out`), both 0 to 1; each
+ * letter follows the one before it. Without the film they are simply there.
+ */
+.front-letter,
+.front-line {
+  --late: calc(var(--i) / var(--n) * 0.7);
+  --there: clamp(0, var(--in, 1) * 1.7 - var(--late), 1);
+  --gone: clamp(0, var(--out, 0) * 1.7 - var(--late), 1);
+  --wide: calc(var(--there) * (1 - var(--gone)));
+}
+.stage[data-live] .front-letter {
+  font-stretch: calc(75% + 37% * var(--wide));
+  font-weight: calc(250 + 390 * var(--wide));
+}
+/* The hero's come by themselves, once, as the wave goes through the dots. */
 @keyframes front-letter {
   from {
     font-stretch: 75%;
-    font-weight: 300;
+    font-weight: 250;
     opacity: 0.25;
   }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .front-letter {
+  h1 .front-letter {
     animation: front-letter 0.9s cubic-bezier(0.25, 1, 0.5, 1) backwards;
     animation-delay: calc(var(--i) * 28ms + 120ms);
   }
+}
+
+/* The lines of the file draw themselves, and are written. */
+.front-line {
+  position: relative;
+}
+.front-line::before,
+.front-line:last-child::after {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 1px;
+  background: rgb(255 255 255 / 0.2);
+  transform: scaleX(var(--there));
+  transform-origin: 0 0;
+}
+.front-line:last-child::after {
+  inset: auto 0 0;
+}
+.front-line code {
+  font: inherit;
+  white-space: pre;
+  clip-path: inset(0 calc(100% - 100% * var(--there)) 0 0);
 }

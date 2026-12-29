@@ -6,6 +6,8 @@
 > - The page is one take led by the scroll bar (`components/landing/film.ts`, drawn with WebGL in `worlds.ts`).
 >   It begins inside our icon: a black bubble with three dots. The dots are worlds apart, then speak in one
 >   chat, then stand at the lines they change, then the view draws back to the whole bubble on white.
+> - The movement comes from the scroll bar: headlines widen as they come and narrow as they go, dots that go fast
+>   are drawn out like drops, the lines of the file draw themselves, who speaks swells.
 > - Headline: "Get your AIs talking." Font: Mona Sans (OFL), served by us; the one new package.
 > - Nothing plays longer than 5 s without somebody moving [S6], so there is no Pause button.
 > - "Reduce motion", no script, no WebGL, or letters too large for one window: the same words as a page to read.

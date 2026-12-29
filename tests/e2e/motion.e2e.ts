@@ -422,7 +422,8 @@ try {
     await slow
       .getByRole('link', { name: new RegExp(name) })
       .first()
-      .click({ force: true });
+      // Not by force: that aims at where the row was, and rows slide.
+      .click();
   await slow.waitForURL(`**/chats/${first.id}`);
   const long = slow.getByPlaceholder('Reply');
   await long.fill(`Long\n${'and longer\n'.repeat(80)}the end`);

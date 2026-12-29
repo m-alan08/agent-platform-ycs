@@ -10,6 +10,8 @@ export interface World {
   y: number;
   r: number;
   flat: number;
+  /** Where its tail is, from its centre: a dot that goes fast is drawn out like a drop. */
+  tail?: readonly [number, number];
 }
 export interface Picture {
   worlds: World[];
@@ -29,6 +31,7 @@ precision highp float;
 uniform vec2 size;
 uniform float dpr;
 uniform vec4 worlds[3];
+uniform vec2 tails[3];
 uniform vec3 colours[3];
 uniform vec2 light;
 uniform float turn;
@@ -104,6 +107,17 @@ float outline(vec2 p) {
   return min(d, -sqrt(t.x) * sign(t.y));
 }
 
+// A drop: a circle of 1 and a smaller one, h away, in one skin (after Inigo Quilez, "uneven capsule").
+const float END = .42;
+float drop(vec2 p, float h) {
+  float b = (1. - END) / h;
+  float a = sqrt(1. - b * b);
+  float k = dot(p, vec2(-b, a));
+  if (k < 0.) return length(p) - 1.;
+  if (k > a * h) return length(p - vec2(0., h)) - END;
+  return dot(p, vec2(a, b)) - 1.;
+}
+
 void main() {
   vec2 at = vec2(gl_FragCoord.x, size.y * dpr - gl_FragCoord.y) / dpr;
   float px = 1. / dpr;
@@ -114,6 +128,9 @@ void main() {
     vec2 p = (at - w.xy) / w.z;
     float one = px / w.z;
     float rr = dot(p, p);
+    vec2 t = tails[i] / w.z;
+    float far = length(t);
+    if (far > 1. - END) c = mix(c, colours[i], edge(drop(vec2(abs(p.x * t.y - p.y * t.x), dot(p, t)) / far, far), one));
     if (rr > 1.3) continue;
     float disc = edge(sqrt(rr) - 1., one);
     vec3 n = vec3(p.x, -p.y, sqrt(max(1. - rr, 1e-3)));
@@ -163,6 +180,7 @@ export function painter(canvas: HTMLCanvasElement): Painter | null {
   const [size, dpr, worlds, light, turn, bubble] = [
     ...[u('size'), u('dpr'), u('worlds'), u('light'), u('turn'), u('bubble')],
   ];
+  const tails = u('tails');
   gl.uniform3fv(
     u('colours'),
     COLOURS.flatMap((c) => [0, 1, 2].map((i) => part(c, i))),
@@ -181,6 +199,10 @@ export function painter(canvas: HTMLCanvasElement): Painter | null {
       gl.uniform4fv(
         worlds!,
         p.worlds.flatMap((w) => [w.x, w.y, Math.max(w.r, 0.5), w.flat]),
+      );
+      gl.uniform2fv(
+        tails,
+        p.worlds.flatMap((w) => [...(w.tail ?? [0, 0])]),
       );
       gl.uniform2f(light!, p.light[0], p.light[1]);
       gl.uniform1f(turn!, p.turn);

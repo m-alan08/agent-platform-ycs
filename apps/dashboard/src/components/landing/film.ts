@@ -23,6 +23,13 @@ export const shown = (p: number, k: number) =>
     k === LAST ? 1 : clamp((k + 0.4 - p) / 0.14),
   );
 
+/** Who speaks when in scene 2: the dot, and how far the page has gone. `landing.tsx` shows the words then. */
+export const SPEAKS = [
+  { i: 1, at: 1.76 },
+  { i: 0, at: 1.88 },
+  { i: 2, at: 2 },
+] as const;
+
 /** For how long it goes on by itself after somebody moved: less than five seconds (WCAG 2.2.2). */
 const AWAKE_MS = 4500;
 
@@ -94,6 +101,8 @@ export function play(
   let before = 0;
   let awake = 0;
   let frame = 0;
+  /** The ends of the drops: they come after their dots. */
+  let ends: [number, number][] = [];
 
   const picture = (now: number): Picture => {
     const k = Math.min(LAST - 1, Math.floor(p));
@@ -114,10 +123,13 @@ export function play(
       };
       if (p < 1) {
         w.flat = Math.max(w.flat, 1 - cut);
-        // Somebody is typing.
-        const hop = Math.max(0, Math.sin(time * 3.4 - i * 0.75)) ** 3;
-        w.y -= hop * a.r * 0.2 * alive * clamp(1 - p * 3);
       }
+      // Somebody is typing: at the start, and at the end in the bubble.
+      const hop = Math.max(0, Math.sin(time * 3.4 - i * 0.75)) ** 3 * alive;
+      w.y -= hop * w.r * (0.2 * clamp(1 - p * 3) + 0.4 * clamp((p - 3.88) * 9));
+      // Who speaks swells for a moment.
+      const mine = SPEAKS.find((s) => s.i === i)!.at;
+      w.r *= 1 + 0.22 * Math.sin(Math.PI * clamp((p - mine + 0.03) / 0.09));
       return w;
     });
     // From inside the bubble to all of it, evenly for the eye: each moment by the same part.
@@ -150,10 +162,26 @@ export function play(
     time += dt * alive;
     turn += dt * 0.22 * alive;
     const shot = picture(now);
+    let drawn = false;
+    ends = shot.worlds.map((w, i) => {
+      const [x, y] = ends[i] ?? [w.x, w.y];
+      const late = Math.exp(-dt * 13);
+      return [mix(w.x, x, late), mix(w.y, y, late)];
+    });
+    shot.worlds.forEach((w, i) => {
+      const [x, y] = [ends[i]![0] - w.x, ends[i]![1] - w.y];
+      const long = Math.hypot(x, y);
+      const fit = Math.min(1, (w.r * 2.2) / (long || 1)) * clamp((w.flat - 0.7) * 4);
+      w.tail = [x * fit, y * fit];
+      if (long > 0.5) drawn = true;
+    });
     paint.draw(shot);
     scenes.forEach((s, k) => {
       const v = shown(p, k);
       s.style.opacity = String(v);
+      // The letters widen as they come and narrow as they go, one after the other.
+      s.style.setProperty('--in', (k === 0 ? 1 : clamp((p - k + 0.5) / 0.4)).toFixed(3));
+      s.style.setProperty('--out', (k === LAST ? 0 : clamp((p - k - 0.1) / 0.32)).toFixed(3));
       // Only unseen, not gone: a screen reader and the Tab key still find it.
       s.style.pointerEvents = v > 0.5 ? '' : 'none';
       // While the dots are at their places nothing moves away from them.
@@ -161,13 +189,9 @@ export function play(
       s.style.transform = `translate3d(0, ${(off * 18).toFixed(3)}vh, 0)`;
     });
     for (const l of lines) l.toggleAttribute('data-on', p >= Number(l.dataset.from));
-    // The name and the sign-in are on black until the edge of the bubble has passed them.
-    const b = shot.bubble;
-    bar.toggleAttribute(
-      'data-outside',
-      !!b && Math.hypot((b.x - 60) / b.a, (b.y - 32) / (b.a * 0.853)) > 1,
-    );
-    frame = p !== to || alive > 0 || now - began < 1700 ? requestAnimationFrame(step) : 0;
+    // From here on there is only black and white behind the name and the sign-in, and they turn with it.
+    bar.toggleAttribute('data-turns', p > LAST - 1);
+    frame = p !== to || drawn || alive > 0 || now - began < 1700 ? requestAnimationFrame(step) : 0;
   };
   const wake = () => {
     awake = performance.now() + AWAKE_MS;

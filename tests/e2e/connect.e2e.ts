@@ -294,7 +294,11 @@ try {
     const scene = async (k: number, words: string) => {
       await to(k);
       await until(async () => (await seenScenes()) === String(k));
-      await page.getByText(words).first().waitFor();
+      await page
+        .getByText(words)
+        .or(page.getByRole('heading', { name: words }))
+        .first()
+        .waitFor();
       if (shots) await page.waitForTimeout(700);
       if (shots) await page.screenshot({ path: join(shots, `front-scene-${k}.png`) });
     };
@@ -328,11 +332,11 @@ try {
     await page.evaluate(() => scrollTo(0, 0));
     await page.addStyleTag({ content: 'html { font-size: 200% }' });
     await page.waitForTimeout(400);
-    check(
-      await page.evaluate(() => !document.querySelector('[data-live]')),
-      'front: letters too large for one window make it a page to read',
-    );
+    check(await above(page, 'Download for Mac'), 'front E18: the button is in sight (200 %)');
     await look(page, 'front-1280-large-text');
+    await page.addStyleTag({ content: 'html { font-size: 350% !important }' });
+    await until(() => page.evaluate(() => !document.querySelector('[data-live]')));
+    check(true, 'front E18: letters too large for one window make it a page to read');
 
     await page.goto(base);
     await link(page, 'Use in browser').first().click();
