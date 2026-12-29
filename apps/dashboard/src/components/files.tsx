@@ -110,11 +110,7 @@ export function AttachedFiles({ of: a }: { of: Attachments }) {
             </span>
             <span className="block truncate text-xs text-muted" title={f.error}>
               {f.error ? (
-                <button
-                  type="button"
-                  onClick={() => a.retry(f)}
-                  className="text-bad underline focus-visible:outline-2 focus-visible:outline-accent"
-                >
+                <button type="button" onClick={() => a.retry(f)} className="text-bad underline">
                   Try again
                 </button>
               ) : f.sent ? (
@@ -132,7 +128,7 @@ export function AttachedFiles({ of: a }: { of: Attachments }) {
             type="button"
             aria-label={`Remove ${nameOf(f)}`}
             onClick={() => a.remove(f)}
-            className="ms-auto flex size-7 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-accent"
+            className="ms-auto flex size-7 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-raised hover:text-fg"
           >
             <svg viewBox="0 0 24 24" aria-hidden className="size-3.5 stroke-current stroke-2">
               <path d="M6 6l12 12M18 6L6 18" strokeLinecap="round" />
@@ -166,7 +162,7 @@ export function AddFiles({ to, disabled }: { to: Attachments; disabled?: boolean
         aria-label="Add files"
         disabled={disabled}
         onClick={() => input.current?.click()}
-        className="flex size-9 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-40"
+        className="flex size-9 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-raised hover:text-fg disabled:opacity-40"
       >
         <svg viewBox="0 0 24 24" aria-hidden className="size-5 stroke-current stroke-[1.8]">
           <path d="M12 5v14M5 12h14" strokeLinecap="round" />
@@ -222,7 +218,6 @@ function SentFile({ file }: { file: ChatFile }) {
       title={file.name}
       onClick={() => preview(file)}
       className={cx(
-        'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent',
         // A picture's room is there before the picture, so nothing moves when it arrives.
         file.kind === 'image'
           ? 'flex h-60 w-80 max-w-full items-center justify-center overflow-hidden rounded-xl bg-raised/50'

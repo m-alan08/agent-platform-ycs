@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { type ChatHit, type ChatListItem, CHATS_PAGE } from '@ycs/protocol';
 import { useEffect, useRef, useState } from 'react';
+import { followFocus } from '@/lib/ring';
 import { api } from '@/lib/api';
 import { channelsIn } from '@/lib/channels';
 import { isBusy } from '@/lib/chats';
@@ -207,8 +208,7 @@ function ChatLinks({ chats, team }: { chats: ChatListItem[]; team?: boolean }) {
   );
 }
 
-const more =
-  'h-8 rounded-lg px-2 text-xs text-muted hover:text-fg focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50';
+const more = 'h-8 rounded-lg px-2 text-xs text-muted hover:text-fg disabled:opacity-50';
 
 function Chats({
   title,
@@ -392,7 +392,7 @@ function SidebarContent() {
       <nav aria-label="Primary" className="flex min-h-0 flex-1 flex-col">
         <div className="px-2">
           <NavItem href="/" label="New chat" />
-          <label className="flex h-8 items-center gap-2.5 rounded-lg px-2 text-ui text-muted focus-within:bg-raised focus-within:ring-2 focus-within:ring-accent/40 hover:bg-raised/70">
+          <label className="mt-0.5 flex h-8 items-center gap-2.5 rounded-lg px-2 text-ui text-muted focus-within:bg-raised hover:bg-raised/70">
             <NavIcon label="Search" />
             <input
               type="search"
@@ -410,7 +410,7 @@ function SidebarContent() {
                 search.setText('');
                 recent.close(); // Escape means the list of chats again
               }}
-              className="w-full min-w-0 bg-transparent text-fg placeholder:text-muted focus:outline-none max-sm:text-base"
+              className="w-full min-w-0 bg-transparent text-fg placeholder:text-muted max-sm:text-base"
             />
           </label>
         </div>
@@ -508,7 +508,7 @@ function Sidebar() {
 }
 
 const iconButton =
-  'flex size-9 items-center justify-center rounded-lg text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-accent';
+  'flex size-9 items-center justify-center rounded-lg text-muted hover:bg-raised hover:text-fg';
 
 /** As wide as the drawer is below. */
 const DRAWER = 280;
@@ -655,6 +655,7 @@ function SignedIn({ children }: { children: React.ReactNode }) {
 
 export function Shell({ children }: { children: React.ReactNode }) {
   useEffect(followTheme, []);
+  useEffect(followFocus, []);
   // For everybody, also without a server that knows them.
   if (usePathname() === '/download') return children;
   return (

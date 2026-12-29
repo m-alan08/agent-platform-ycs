@@ -146,7 +146,7 @@ const Block = ({ text, label }: { text: string; label: string }) => (
     tabIndex={0}
     dir="ltr"
     aria-label={label}
-    className="max-h-80 overflow-auto rounded-xl bg-raised/70 px-4 py-3 font-mono text-xs leading-relaxed whitespace-pre-wrap text-fg [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-accent"
+    className="max-h-80 overflow-auto rounded-xl bg-raised/70 px-4 py-3 font-mono text-xs leading-relaxed whitespace-pre-wrap text-fg [overflow-wrap:anywhere]"
   >
     {text}
   </pre>
@@ -158,7 +158,7 @@ function Diff({ file: f }: { file: PartFile }) {
       tabIndex={0}
       dir="ltr"
       aria-label={`Changes in ${f.path}`}
-      className="max-h-96 overflow-auto rounded-xl bg-raised/70 py-3 font-mono text-xs leading-relaxed text-fg focus-visible:outline-2 focus-visible:outline-accent"
+      className="max-h-96 overflow-auto rounded-xl bg-raised/70 py-3 font-mono text-xs leading-relaxed text-fg"
     >
       {f.diff.split('\n').map((l, i) => (
         <span
@@ -391,7 +391,7 @@ function Question({
       {choices?.map((c) => (
         <label
           key={c.id}
-          className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-line px-3 py-2 has-checked:border-fg has-focus-visible:outline-2 has-focus-visible:outline-accent"
+          className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-line px-3 py-2 has-checked:border-fg has-focus-visible:outline-2 has-focus-visible:-outline-offset-2 has-focus-visible:outline-muted"
         >
           <input
             type={q.many ? 'checkbox' : 'radio'}

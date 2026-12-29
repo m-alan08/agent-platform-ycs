@@ -259,7 +259,7 @@ export function DictateButton({
         onClick={of.toggle}
         className={cx(
           small ? 'size-8' : 'size-9',
-          'flex shrink-0 items-center justify-center rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-25',
+          'flex shrink-0 items-center justify-center rounded-lg disabled:opacity-25',
           on ? 'bg-accent/25 text-fg' : 'text-muted hover:bg-raised hover:text-fg',
         )}
       >

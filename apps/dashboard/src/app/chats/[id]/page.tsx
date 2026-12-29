@@ -516,7 +516,7 @@ function Later({ message, onBack }: { message: NextMessage; onBack: () => Promis
             type="button"
             disabled={state !== 'idle'}
             onClick={() => void run(onBack, (e) => setError(e.message))}
-            className="text-fg underline focus-visible:outline-2 focus-visible:outline-accent"
+            className="text-fg underline"
           >
             Edit
           </button>
@@ -746,7 +746,7 @@ function RememberedLine({
           type="button"
           aria-disabled={state === 'pending' || undefined}
           onClick={() => void run(onForget, (e) => setError(e.message))}
-          className="py-1 text-fg underline focus-visible:outline-2 focus-visible:outline-accent"
+          className="py-1 text-fg underline"
         >
           {state === 'pending' ? 'Undoing…' : 'Undo'}
         </button>
@@ -856,7 +856,7 @@ function Switch({ text, summary }: { text: string; summary: string | null }) {
   return (
     <details>
       <summary
-        className={`${line} cursor-pointer list-none rounded hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-accent [&::-webkit-details-marker]:hidden`}
+        className={`${line} cursor-pointer list-none rounded hover:text-fg [&::-webkit-details-marker]:hidden`}
       >
         <span className="text-center decoration-line-strong underline-offset-4 hover:underline">
           {text}

@@ -172,20 +172,35 @@ p {
   border-color: color-mix(in srgb, var(--c) 32%, var(--bg));
 }
 
-/* One ring for the keyboard. In `base`, so that a component can still say otherwise. */
+/*
+ * One ring for the keyboard, here and nowhere else. It lies inside what has the focus, so that it covers no
+ * neighbour and nothing cuts it off. After a click there is none (`data-clicked`, `lib/ring.ts`).
+ */
 @layer base {
-  a:focus-visible,
-  button:focus-visible,
-  summary:focus-visible,
-  input:focus-visible,
-  select:focus-visible {
-    outline: 2px solid var(--accent);
+  :focus-visible {
+    outline: 2px solid var(--muted);
+    outline-offset: -2px;
+  }
+  /* Around words, and around what is filled, there is no room inside. */
+  :is(.underline, .rounded, .bg-fg):focus-visible {
     outline-offset: 2px;
+  }
+  /*
+   * None where one types, since the caret shows it and the edge of the box; none around whole parts of the
+   * page, which take it only so that reading goes on there; and none after a click.
+   */
+  :is(
+    textarea,
+    input:not([type='checkbox'], [type='radio'], [type='range'], [type='file'])
+  ):focus-visible,
+  :is(div, section, aside, main, dialog, h1, h2)[tabindex='-1']:focus-visible,
+  [data-clicked] :focus-visible {
+    outline: none;
   }
 }
 
 ::selection {
-  background: color-mix(in oklab, var(--accent) 30%, transparent);
+  background: color-mix(in oklab, var(--fg) 20%, transparent);
 }
 
 * {
@@ -288,7 +303,7 @@ p {
 }
 @keyframes flash-in {
   from {
-    background: color-mix(in oklab, var(--accent) 12%, transparent);
+    background: color-mix(in oklab, var(--fg) 8%, transparent);
   }
   to {
     background: transparent;
@@ -760,9 +775,9 @@ summary:active {
 
 /* Found in a chat, and the one that is looked at. */
 ::highlight(ycs-found) {
-  background: color-mix(in oklab, var(--accent) 30%, transparent);
+  background: color-mix(in oklab, var(--warn) 30%, transparent);
 }
 ::highlight(ycs-found-now) {
-  background: var(--accent);
+  background: var(--warn);
   color: var(--bg);
 }

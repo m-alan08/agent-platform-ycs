@@ -358,6 +358,78 @@ try {
   await page.waitForURL(`**/chats/${chatId}`, { timeout: 10000 });
   check(true, 'recent: Enter opens the chat');
 
+  // --- the ring: none after a click, one grey one for the keyboard, and it covers nobody
+  const ring = () =>
+    page.evaluate(() => {
+      const e = document.activeElement as HTMLElement;
+      const label = e.closest('label') ?? e;
+      const c = getComputedStyle(e);
+      const probe = document.body.appendChild(document.createElement('i'));
+      probe.style.color = 'var(--muted)';
+      const grey = getComputedStyle(probe).color;
+      probe.remove();
+      const box = e.getBoundingClientRect();
+      const out = Math.max(0, parseFloat(c.outlineOffset) + parseFloat(c.outlineWidth));
+      const near = [
+        ...document.querySelectorAll('a, button, input, select, textarea, summary'),
+      ].filter((o) => {
+        if (o === e || o.contains(e) || e.contains(o) || !o.checkVisibility()) return false;
+        const b = o.getBoundingClientRect();
+        return (
+          b.width > 2 &&
+          b.left < box.right + out - 0.5 &&
+          b.right > box.left - out + 0.5 &&
+          b.top < box.bottom + out - 0.5 &&
+          b.bottom > box.top - out + 0.5
+        );
+      });
+      return {
+        who: `${e.tagName} ${e.getAttribute('aria-label') ?? e.textContent?.slice(0, 24)}`,
+        types: e.matches('textarea, input:not([type=checkbox], [type=radio])'),
+        none: [c, getComputedStyle(label)].every(
+          (x) => x.outlineStyle === 'none' && x.boxShadow === 'none',
+        ),
+        grey: c.outlineStyle === 'solid' && c.outlineColor === grey,
+        over: near.map((o) => o.getAttribute('aria-label') ?? o.textContent?.slice(0, 24)).join(),
+      };
+    });
+  await page.goto(base + '/', { waitUntil: 'domcontentloaded' });
+  const finds = page.getByRole('searchbox', { name: 'Search chats' });
+  await finds.click();
+  await finds.pressSequentially('zz');
+  check((await ring()).none, 'ring: none around the search');
+  const [above, below] = [
+    (await page.getByRole('link', { name: 'New chat' }).first().boundingBox())!,
+    (await finds.locator('xpath=ancestor::label').boundingBox())!,
+  ];
+  check(below.y > above.y + above.height, 'ring: New chat and Search do not touch');
+  await finds.fill('');
+  await page.getByRole('link', { name: 'New chat' }).first().click();
+  const wrong: string[] = [];
+  for (const path of ['/', '/tasks', '/settings']) {
+    await page.goto(base + path, { waitUntil: 'domcontentloaded' });
+    await page.getByRole('searchbox', { name: 'Search chats' }).click();
+    await page.keyboard.type('z');
+    // A click, right after something was typed.
+    for (const b of (await page.locator('main button:visible:enabled').all()).slice(0, 4)) {
+      await b.click({ timeout: 2000 }).catch(() => {});
+      const r = await ring();
+      if (!r.none) wrong.push(`click ${path} ${r.who}`);
+      await page.keyboard.press('Escape');
+    }
+    await page.goto(base + path, { waitUntil: 'domcontentloaded' });
+    await page.getByRole('searchbox', { name: 'Search chats' }).waitFor();
+    await pause(500);
+    for (let i = 0; i < 30; i++) {
+      await page.keyboard.press('Tab');
+      const r = await ring();
+      if (r.who.startsWith('BODY')) continue;
+      if (r.types ? !r.none : !r.grey) wrong.push(`Tab ${path} ${r.who}`);
+      if (!r.types && r.over) wrong.push(`Tab ${path} ${r.who} lies over ${r.over}`);
+    }
+  }
+  check(!wrong.length, `ring: only for the keyboard, grey, over nobody (${wrong.join(' | ')})`);
+
   check(errors.length === 0, `no page errors${errors.length ? `: ${errors.join(' | ')}` : ''}`);
 } finally {
   await browser.close();

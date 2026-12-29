@@ -111,7 +111,7 @@ function Frame({
         'group/post relative flex',
         row,
         goesOn ? '-mt-1.5 pb-2.5' : 'py-2.5',
-        open && 'bg-accent/7',
+        open && 'bg-raised/60',
       )}
     >
       <span className={cx('flex shrink-0 justify-center self-start', s.face)}>
@@ -354,7 +354,7 @@ export function Updates({
         aria-expanded={open}
         onClick={onToggle}
         className={cx(
-          'flex min-h-8 w-full items-center text-left text-ui text-muted hover:text-fg focus-visible:-outline-offset-2',
+          'flex min-h-8 w-full items-center text-left text-ui text-muted hover:text-fg',
           row,
         )}
       >

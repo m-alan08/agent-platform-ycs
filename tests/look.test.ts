@@ -34,7 +34,13 @@ describe('the look of the dashboard', () => {
     );
   });
 
-  it('shows the keyboard focus in one colour', () => {
-    expect(where((t) => /\boutline-fg\b/.test(t))).toEqual([]);
+  it('has one ring for the keyboard, in globals.css', () => {
+    expect(
+      where((t) =>
+        /\bfocus(-visible|-within)?:!?(-?outline|ring)\b/.test(
+          t.replace(/has-\S+|\S+#1c1c1a\S+/g, ''),
+        ),
+      ),
+    ).toEqual([]);
   });
 });

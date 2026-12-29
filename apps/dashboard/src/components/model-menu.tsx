@@ -142,7 +142,7 @@ export function ModelMenu({
           });
           setOpen(true);
         }}
-        className="flex h-9 max-w-full min-w-0 items-center gap-1 rounded-lg px-2.5 text-ui text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-accent aria-expanded:bg-raised aria-expanded:text-fg"
+        className="flex h-9 max-w-full min-w-0 items-center gap-1 rounded-lg px-2.5 text-ui text-muted hover:bg-raised hover:text-fg aria-expanded:bg-raised aria-expanded:text-fg"
       >
         <span className="truncate">{pickName(value, ais)}</span>
         <svg viewBox="0 0 24 24" aria-hidden className="size-3.5 shrink-0 fill-none stroke-current">
@@ -169,7 +169,7 @@ export function ModelMenu({
             <div className="mt-3 flex gap-2">
               <button
                 type="button"
-                className="h-8 rounded-lg bg-fg px-3.5 font-medium text-bg hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                className="h-8 rounded-lg bg-fg px-3.5 font-medium text-bg hover:opacity-85"
                 onClick={() => {
                   onChange({ agentId: asking.ai.id, model: asking.model.id, extraCostOk: true });
                   close();
@@ -180,7 +180,7 @@ export function ModelMenu({
               <button
                 type="button"
                 data-cancel
-                className="h-8 rounded-lg px-3.5 hover:bg-raised focus-visible:outline-2 focus-visible:outline-accent"
+                className="h-8 rounded-lg px-3.5 hover:bg-raised"
                 onClick={() => setAsking(null)}
               >
                 Cancel
@@ -281,7 +281,7 @@ export function ModelMenu({
                           close();
                         }}
                         className={cx(
-                          'h-7 rounded-lg px-2.5 hover:bg-raised focus-visible:outline-2 focus-visible:outline-accent',
+                          'h-7 rounded-lg px-2.5 hover:bg-raised',
                           checked ? 'bg-raised font-medium' : 'text-muted',
                         )}
                       >
@@ -318,7 +318,7 @@ function Unfold({
         type="button"
         aria-expanded={open}
         onClick={onToggle}
-        className="flex w-full items-center gap-3 rounded-lg px-2.5 py-1.5 text-left hover:bg-raised focus-visible:outline-2 focus-visible:outline-accent"
+        className="flex w-full items-center gap-3 rounded-lg px-2.5 py-1.5 text-left hover:bg-raised"
       >
         <span className="min-w-0 truncate">{name}</span>
         {note && <span className="ml-auto shrink-0 text-xs text-muted">{note}</span>}
@@ -366,7 +366,7 @@ function Row({
       aria-checked={checked}
       title={title}
       onClick={onClick}
-      className="flex w-full items-center gap-3 rounded-lg px-2.5 py-1.5 text-left hover:bg-raised focus-visible:outline-2 focus-visible:outline-accent"
+      className="flex w-full items-center gap-3 rounded-lg px-2.5 py-1.5 text-left hover:bg-raised"
     >
       <span className="min-w-0 truncate">{name}</span>
       {note && <span className="ml-auto shrink-0 text-xs text-muted">{note}</span>}

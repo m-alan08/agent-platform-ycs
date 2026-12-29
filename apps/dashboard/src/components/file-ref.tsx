@@ -84,7 +84,7 @@ export function FileRef({ of, label, alone, place }: Props) {
 }
 
 const link =
-  'rounded text-start underline decoration-faint underline-offset-2 [overflow-wrap:anywhere] hover:decoration-fg focus-visible:outline-2 focus-visible:outline-accent';
+  'rounded text-start underline decoration-faint underline-offset-2 [overflow-wrap:anywhere] hover:decoration-fg';
 
 function Opens({ label, file }: { label: string; file: NonNullable<ChatRef['file']> }) {
   const open = usePreview();

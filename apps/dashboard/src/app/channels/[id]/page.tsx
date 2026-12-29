@@ -371,7 +371,7 @@ function Thread({
       {...(going ? { inert: true, 'aria-hidden': true, 'data-closing': true } : {})}
       data-begun={still || undefined}
       aria-label={head ? threadTitle(head) : 'Thread'}
-      className="slides flex flex-col bg-bg focus:outline-none max-lg:absolute max-lg:inset-0 max-lg:z-10 lg:w-[340px] lg:shrink-0 lg:border-l lg:border-line 2xl:w-[420px]"
+      className="slides flex flex-col bg-bg max-lg:absolute max-lg:inset-0 max-lg:z-10 lg:w-[340px] lg:shrink-0 lg:border-l lg:border-line 2xl:w-[420px]"
     >
       <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-6 max-lg:px-2">
         <button

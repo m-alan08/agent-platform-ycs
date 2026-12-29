@@ -52,7 +52,7 @@ export function Instructions({
         rows={3}
         placeholder={placeholder}
         onChange={(e) => setText(e.target.value)}
-        className="field-sizing-content block max-h-80 min-h-20 w-full resize-none rounded-lg border border-line bg-bg px-3 py-2 text-ui placeholder:text-muted focus:outline-2 focus:outline-accent max-sm:text-base"
+        className="field-sizing-content block max-h-80 min-h-20 w-full resize-none rounded-lg border border-line bg-bg px-3 py-2 text-ui placeholder:text-muted focus:border-faint max-sm:text-base"
       />
       <Alert>{error}</Alert>
       {text.trim() !== saved && (
@@ -70,7 +70,7 @@ function Remove({ label, onClick }: { label: string; onClick: () => void }) {
       type="button"
       aria-label={label}
       onClick={onClick}
-      className="flex size-7 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-accent"
+      className="flex size-7 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-raised hover:text-fg"
     >
       <svg viewBox="0 0 24 24" aria-hidden className="size-3.5 stroke-current stroke-2">
         <path d="M6 6l12 12M18 6L6 18" strokeLinecap="round" />

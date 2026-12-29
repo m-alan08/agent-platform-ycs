@@ -171,7 +171,7 @@ function Sheets({ blob, onSave }: Omit<Shown, 'file'>) {
               tabIndex={i === at ? 0 : -1}
               onClick={() => setAt(i)}
               className={cx(
-                'h-8 max-w-48 shrink-0 truncate rounded-lg px-2.5 text-ui focus-visible:outline-2 focus-visible:outline-accent',
+                'h-8 max-w-48 shrink-0 truncate rounded-lg px-2.5 text-ui',
                 i === at ? 'bg-raised font-medium' : 'text-muted hover:text-fg',
               )}
             >
@@ -187,7 +187,7 @@ function Sheets({ blob, onSave }: Omit<Shown, 'file'>) {
         {...(sheets.length > 1
           ? { role: 'tabpanel', 'aria-labelledby': `${id}-${at}` }
           : { role: 'region', 'aria-label': sheet.name })}
-        className="min-h-0 flex-1 overflow-auto focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+        className="min-h-0 flex-1 overflow-auto"
       >
         {sheet.rows.length ? (
           <Table rows={sheet.rows} />
@@ -322,11 +322,7 @@ function More({
   return (
     <p className="p-5 text-ui text-muted">
       {children}{' '}
-      <button
-        type="button"
-        onClick={onSave}
-        className="text-fg underline focus-visible:outline-2 focus-visible:outline-accent"
-      >
+      <button type="button" onClick={onSave} className="text-fg underline">
         {label}
       </button>
     </p>

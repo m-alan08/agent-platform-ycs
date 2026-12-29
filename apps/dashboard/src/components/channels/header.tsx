@@ -221,7 +221,7 @@ export function Search({
           maxLength={100}
           value={text}
           onChange={(e) => setText(e.target.value)}
-          className="h-8 min-w-0 flex-1 bg-transparent text-body placeholder:text-muted focus-visible:!outline-none max-sm:text-base"
+          className="h-8 min-w-0 flex-1 bg-transparent text-body placeholder:text-muted max-sm:text-base"
         />
         <button type="button" aria-label="Close search" onClick={onClose} className={iconButton}>
           <Icon d={CROSS} />

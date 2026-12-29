@@ -94,7 +94,7 @@ export function Options({
               o.act();
             }}
             className={cx(
-              'flex h-9 w-full items-center rounded-lg px-3 text-ui font-normal hover:bg-raised focus-visible:bg-raised focus-visible:-outline-offset-2',
+              'flex h-9 w-full items-center rounded-lg px-3 text-ui font-normal hover:bg-raised focus-visible:bg-raised',
               o.bad && 'text-bad',
             )}
           >
