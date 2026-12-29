@@ -41,24 +41,29 @@ const LATELY_MS = 7 * 24 * 3_600_000;
 /** Names of files are asked for again after this. */
 const NAMES_MS = 2 * 60_000;
 
+/** How many open pull requests are asked about in one round. */
+const PULLS_IN_A_ROUND = 200;
+
+/** The project's repository, as GitHub has it now. */
+function openRepository(ctx: Ctx, github: Github, projectId: string): Promise<OpenedRepository> {
+  const p = ctx.db.get<{
+    github_repo_id: number | null;
+    github_full_name: string;
+    github_installation_id: number;
+  }>(
+    'SELECT github_repo_id, github_full_name, github_installation_id FROM projects WHERE id = ?',
+    projectId,
+  );
+  if (!p?.github_repo_id) throw conflict('This project is not a repository on GitHub.');
+  return github.open({
+    id: p.github_repo_id,
+    fullName: p.github_full_name,
+    installationId: p.github_installation_id,
+  });
+}
+
 export function pushRoutes({ ctx, route, me }: ModuleDeps, github: Github): void {
-  /** The project's repository, as GitHub has it now. */
-  const open = (projectId: string): Promise<OpenedRepository> => {
-    const p = ctx.db.get<{
-      github_repo_id: number | null;
-      github_full_name: string;
-      github_installation_id: number;
-    }>(
-      'SELECT github_repo_id, github_full_name, github_installation_id FROM projects WHERE id = ?',
-      projectId,
-    );
-    if (!p?.github_repo_id) throw conflict('This project is not a repository on GitHub.');
-    return github.open({
-      id: p.github_repo_id,
-      fullName: p.github_full_name,
-      installationId: p.github_installation_id,
-    });
-  };
+  const open = (projectId: string) => openRepository(ctx, github, projectId);
   /** A project on GitHub is one repository, and others may have been added to it by hand. */
   const isOnGithub = (projectId: string, repository: string | undefined) =>
     !!repository &&
@@ -239,7 +244,8 @@ export function pushRoutes({ ctx, route, me }: ModuleDeps, github: Github): void
     if (saved && saved.state !== 'merged' && !asked.has(c.id)) {
       asked.set(c.id, now);
       try {
-        save(ctx, c.id, name, await github.pullRequest(await open(c.projectId), saved.number));
+        const now = await github.pullRequest(await open(c.projectId), saved.number);
+        save(ctx, c.id, name, now, saved.number);
       } catch (e) {
         if (!(e instanceof GithubError)) throw e; // what is known stays on the screen
       }
@@ -248,9 +254,47 @@ export function pushRoutes({ ctx, route, me }: ModuleDeps, github: Github): void
   });
 }
 
+/**
+ * (1.23.0) What became of open pull requests, also of chats that nobody looks at. The one that was
+ * asked about longest ago first, so that a great many of them each have their turn.
+ */
+export async function checkPullRequests(ctx: Ctx, github: Github, turn: Map<string, number>) {
+  const open = ctx.db
+    .all<{ chat: string; name: string; project: string; pr: string }>(
+      `SELECT b.chat_id AS chat, b.name, c.project_id AS project, b.pull_request AS pr
+         FROM chat_branches b JOIN chats c ON c.id = b.chat_id JOIN projects p ON p.id = c.project_id
+        WHERE json_extract(b.pull_request, '$.state') = 'open' AND p.github_state = 'ok'`,
+    )
+    .map((r) => ({ ...r, key: `${r.chat} ${r.name}` }));
+  const known = new Set(open.map((r) => r.key));
+  for (const key of turn.keys()) if (!known.has(key)) turn.delete(key);
+  open.sort((a, b) => (turn.get(a.key) ?? 0) - (turn.get(b.key) ?? 0));
+  const repos = new Map<string, Promise<OpenedRepository>>();
+  const round = open.slice(0, PULLS_IN_A_ROUND);
+  let silent = 0;
+  const askNext = async (): Promise<void> => {
+    // GitHub does not answer now: the rest is asked in the next round.
+    for (let r; silent < 3 && !github.stopping && (r = round.shift());) {
+      turn.set(r.key, ctx.now().getTime());
+      try {
+        if (!repos.has(r.project)) repos.set(r.project, openRepository(ctx, github, r.project));
+        const { number } = JSON.parse(r.pr) as { number: number };
+        const now = await github.pullRequest(await repos.get(r.project)!, number);
+        if (!github.stopping) save(ctx, r.chat, r.name, now, number);
+        silent = 0;
+      } catch (e) {
+        if (!(e instanceof GithubError || e instanceof AppError)) throw e;
+        if (e instanceof GithubError && (e.status === null || e.status >= 500)) silent += 1;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: 5 }, askNext));
+}
+
 const save = (
   ctx: Ctx,
   chatId: string,
   name: string,
   { commit, ...pr }: Awaited<ReturnType<Github['pullRequest']>>,
-) => savePullRequest(ctx, chatId, name, pr, commit);
+  asked?: number,
+) => savePullRequest(ctx, chatId, name, pr, commit, asked);

@@ -765,4 +765,91 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX chat_refs_wanted ON chat_refs (run_id) WHERE wanted = 1;
   `,
+  // (1.23.0) Channels. A post is a message; here is its number, which is never given twice, and its
+  // thread. The row outlives its text, so that a thread keeps its head. Old posts count as read.
+  `
+  ALTER TABLE conversations ADD COLUMN archived_at TEXT;
+  -- The post in which a person asked it. No chat asked it then.
+  ALTER TABLE agent_questions ADD COLUMN post_id TEXT;
+  CREATE INDEX agent_questions_post ON agent_questions (post_id) WHERE post_id IS NOT NULL;
+  CREATE TABLE channel_posts (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    conversation_id TEXT NOT NULL REFERENCES conversations(id),
+    root_id TEXT,
+    sender TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    edited_at TEXT,
+    deleted_at TEXT,
+    mentions TEXT,
+    tell_ais INTEGER NOT NULL DEFAULT 0,
+    -- What it tells of, and the key that keeps it to one post.
+    event_key TEXT UNIQUE,
+    event TEXT
+  );
+  CREATE INDEX channel_posts_channel ON channel_posts (conversation_id, root_id, seq);
+  CREATE INDEX channel_posts_thread ON channel_posts (root_id, seq);
+  CREATE INDEX channel_posts_time ON channel_posts (conversation_id, created_at);
+  -- What somebody sent in the last day, also what they have deleted since: for the limit, and so that
+  -- a post that is sent twice is there once.
+  CREATE TABLE channel_sends (
+    post_id TEXT PRIMARY KEY,
+    sender TEXT NOT NULL,
+    client_id TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX channel_sends_sender ON channel_sends (sender, created_at);
+  CREATE TABLE channel_post_chats (
+    post_id TEXT NOT NULL REFERENCES channel_posts(id) ON DELETE CASCADE,
+    chat_id TEXT NOT NULL,
+    PRIMARY KEY (post_id, chat_id)
+  );
+  CREATE INDEX channel_post_chats_chat ON channel_post_chats (chat_id);
+  CREATE TABLE channel_reads (
+    conversation_id TEXT NOT NULL REFERENCES conversations(id),
+    developer_id TEXT NOT NULL REFERENCES developers(id),
+    seq INTEGER NOT NULL DEFAULT 0,
+    muted INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (conversation_id, developer_id)
+  );
+  -- Who is mentioned in it, or wrote in its thread.
+  CREATE TABLE channel_notices (
+    post_id TEXT NOT NULL REFERENCES channel_posts(id) ON DELETE CASCADE,
+    developer_id TEXT NOT NULL REFERENCES developers(id),
+    conversation_id TEXT NOT NULL REFERENCES conversations(id),
+    seen_at TEXT,
+    PRIMARY KEY (post_id, developer_id)
+  );
+  CREATE INDEX channel_notices_new ON channel_notices (developer_id, conversation_id)
+    WHERE seen_at IS NULL;
+  -- Whose own words may ask a person's AIs without a click. Apart from question_always, which is
+  -- about what their AIs ask: neither stands for the other.
+  CREATE TABLE question_always_people (
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+    owner_id TEXT NOT NULL REFERENCES developers(id),
+    teammate_id TEXT NOT NULL REFERENCES developers(id),
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, owner_id, teammate_id)
+  );
+  CREATE TABLE answers_before (id TEXT PRIMARY KEY, parent TEXT);
+  INSERT INTO answers_before (id, parent)
+    SELECT m.id, p.id FROM messages m JOIN conversations c ON c.id = m.conversation_id
+      LEFT JOIN messages p ON p.id = json_extract(m.doc, '$.inReplyTo')
+        AND p.conversation_id = m.conversation_id AND p.rowid < m.rowid
+      WHERE c.kind = 'channel';
+  CREATE INDEX answers_before_parent ON answers_before (parent);
+  INSERT INTO channel_posts (id, conversation_id, root_id, sender, created_at)
+    WITH RECURSIVE down(id, top) AS (
+      SELECT id, id FROM answers_before WHERE parent IS NULL
+      UNION ALL
+      SELECT a.id, down.top FROM down JOIN answers_before a ON a.parent = down.id
+    )
+    SELECT m.id, m.conversation_id, NULLIF(d.top, m.id), m.sender, m.created_at
+      FROM down d JOIN messages m ON m.id = d.id
+      ORDER BY m.created_at, m.rowid;
+  DROP TABLE answers_before;
+  INSERT INTO channel_reads (conversation_id, developer_id, seq)
+    SELECT c.id, d.id, (SELECT max(seq) FROM channel_posts) FROM conversations c, developers d
+      WHERE c.kind = 'channel' AND EXISTS (SELECT 1 FROM channel_posts);
+  `,
 ];

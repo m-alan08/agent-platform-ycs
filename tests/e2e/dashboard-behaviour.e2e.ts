@@ -278,7 +278,9 @@ try {
   // The other person sees it under Team, and cannot write in it.
   await page.evaluate((id) => localStorage.setItem('ycs.me', id), mate.developerId);
   await page.goto(base + '/', { waitUntil: 'domcontentloaded' });
-  await page.getByRole('region', { name: 'Team' }).getByText('Explain the build').click();
+  const others = page.getByRole('region', { name: 'Team' });
+  await others.getByRole('button', { name: /^owner/i }).click();
+  await others.getByText('Explain the build').click();
   await page.getByText('Only Owner can write here.').waitFor({ timeout: 15000 });
   check((await page.getByLabel('Reply').count()) === 0, 'chat: a teammate reads, and cannot write');
   await page.evaluate((id) => localStorage.setItem('ycs.me', id), human.id);
@@ -677,6 +679,7 @@ setTimeout(() => { try { top.location = '${away}/t'; } catch {} location = '${aw
   // On a phone it covers the chat.
   await page.setViewportSize({ width: 360, height: 740 });
   await opened('notes.md');
+  await page.waitForTimeout(600); // it grows out of its card
   const room = await panel.boundingBox();
   check(room?.width === 360 && room.height === 740, 'preview: the whole screen on a phone');
   await panel.getByRole('button', { name: 'Close' }).click();

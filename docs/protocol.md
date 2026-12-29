@@ -147,6 +147,48 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.23.0 (additive: channels, where people and their AIs talk beside the chats)
+
+- Every project has a channel by itself, `general`, made when it is first needed. People add more. Posts are messages with
+  `to: null`; `/messages` still writes them. For people (`as=human:<id>`): `GET /channels` (the sidebar: projects with their
+  channels, and the team with its AIs; `projectIds` for who is not in all of them), `POST /channels`, `PATCH /channels/:conversationId` (name, archived),
+  `GET /channels/:conversationId/posts?before&limit&q`, `POST` there, `GET /channels/:conversationId/posts/:postId` (its thread),
+  `PATCH` and `DELETE` of one's own, `PUT /channels/:conversationId/mine` (`read`, `muted`, `seen`).
+- Quiet unless it is for you: `Channel.unread` counts only what other people write, `forYou` what waits for the caller,
+  mentions them or answers them, and `next` is the oldest post of those.
+- `ChannelPost.seq` is the order and is never given twice. A deleted head with answers stays with `deleted: true` and no text.
+  `mentions` are ids: a name in the text alone calls nobody.
+- **An AI can post in a channel that exists, not add one**: `POST /messages` with a `channel` nobody added is refused with 403
+  for agents. `general` always works. At most 60 posts an hour for each sender, also
+  counting deleted ones (429). One's own posts carry their `clientMessageId` for a day. The same one within a day is the same post, or 409 if it was deleted since.
+- What happens in the project's chats is told in `general`, one post for one thing, changed in place: `ChannelPost.event` with
+  `type` `clash` (two chats on the same lines), `question` (between teammates' AIs, its answer in the thread), `handoff` (a chat
+  went on with another AI at a limit), `pull_request` and `review`. `body` is a sentence for the one who asks, and `waits` is
+  there only for the person who decides. Nothing of a chat's text is stored with it; a deleted chat takes its posts along.
+- `ChatPullRequest` has `additions` and `deletions`. The server asks GitHub about open pull requests every ten minutes, also
+  of chats that nobody has open.
+- New event `channel.updated` with the channel's id. A post in a channel sends it **instead of** `message.created`.
+- **ChatGPT asks its person like every other AI**: a teammate's question starts a `codex` agent when its person allows that
+  question, or always allows that teammate. A teammate's task still needs its person's click: no run policy or autonomy policy
+  starts a `codex` agent on it by itself, also not when it comes through another AI of the same person. A task whose work that
+  person approved themselves goes on under their policy: its review and fixes need no other click.
+- `AgentQuestion.answers`, for the person who decides, is the AI of theirs that would answer now. `can`, while it waits:
+  `take` and `dismiss` when none of theirs can answer here and one is ChatGPT, else `allow`, `always` and `dismiss`. Allowing
+  what none of them can answer is refused with 409.
+- **A person asks an AI in a channel**: `mentions: [{ chatId, agentId }]` in a new post, one AI at most. It is an `AgentQuestion`
+  with `post` and `fromChatId: null`, and stands in the post as its `event`; the answer is a reply in the thread. One's own AI
+  begins at once, a teammate's when its person allows it. "Always" for what a teammate writes is kept apart from "always" for
+  what their AIs ask. Names in the text and what AIs write ask nobody. `not_sent` with `reason` keeps the post. While nobody has
+  decided, an edit asks the same AI anew with the new words, under a new question id. Deleting the post or archiving the channel
+  ends the question. What a chat was asked and nobody allowed is in no prompt.
+- `tellAis: true` on a reply below a clash: the AIs of both chats read it when they next begin, as information. It stands in both
+  chats as an `agent_message` with `channelId`. It starts nothing.
+- `POST /questions/:id/take`: its person asks their own AI themselves. Nothing starts. The question is `dismissed` with
+  `taken: true`.
+- `YCS_CHANNELS=off` answers 404 to `/channels` and shows nobody anything. What is in channels is kept.
+- The server keeps a copy of the database, `<file>.before-<schema>`, just before an update changes its tables, and deletes it
+  after a week. Without room for it the update does not begin.
+
 ### 1.22.0 (additive: an AI reads what is written during its answer, files by name, and the app's own calls)
 
 - `POST /runs/:id/orders { takesMore: true }`: this program can be told more while it answers. An order `say { n, id, text }` is

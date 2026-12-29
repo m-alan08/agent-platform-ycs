@@ -88,6 +88,42 @@ const SAID: Array<[said: string, written?: string, names?: string[]]> = [
   ['Is there a webhook for failed payments?', undefined, ['webhook']],
   ['Center the button with C S S.', 'Center the button with CSS.', ['CSS']],
 ];
+SAID.push(
+  ['Store the session in PostgreSQL and not in a file.', undefined, ['PostgreSQL']],
+  ['Why is the webhook called twice?', undefined, ['webhook']],
+  ['Build a Docker image for the server.', undefined, ['Docker']],
+  ['The J SON file is not valid.', 'The JSON file is not valid.', ['JSON']],
+  ['Log in with OAuth and keep the token.', undefined, ['OAuth']],
+  ['Move this script from JavaScript to Python.', undefined, ['JavaScript']],
+  ['Write a test with Playwright for the login page.', undefined, ['Playwright']],
+  ['Ask Claude and Gemini to compare both plans.', undefined, ['Claude', 'Gemini']],
+  ['Run N P M install in the web folder.', 'Run npm install in the web folder.', ['npm']],
+  ['Put the A P I key into the settings.', 'Put the API key into the settings.', ['API']],
+  ['Open localhost and look at the menu.', undefined, ['localhost']],
+  ['Use Tailwind for the colors of the buttons.', undefined, ['Tailwind']],
+  ['Book a table for four people on Saturday evening.'],
+  ['My doctor said that I should walk more, so make me a plan.'],
+  ['Which of these two offers is better over three years?'],
+  ['Write a short speech for the birthday of my mother.'],
+);
+/** Written after the last rule in words.ts. Once a rule is made from one of them, they prove nothing: write others. */
+const NEW = SAID.length;
+SAID.push(
+  ['Add OAuth to the settings page.', undefined, ['OAuth']],
+  ['Send the order to our webhook.', undefined, ['webhook']],
+  ['Move the data from SQLite to PostgreSQL.', undefined, ['SQLite', 'PostgreSQL']],
+  ['Does the Docker image start on my Mac?', undefined, ['Docker']],
+  ['Save the answer as JSON.', undefined, ['JSON']],
+  ['Start it on localhost first.', undefined, ['localhost']],
+  ['The README is too long.', undefined, ['README']],
+  ['Update N P M and try again.', 'Update npm and try again.', ['npm']],
+  ['Make the site faster on Vercel.', undefined, ['Vercel']],
+  ['Ask Codex to review the middleware.', undefined, ['Codex', 'middleware']],
+  ['Rewrite the component in TypeScript.', undefined, ['TypeScript']],
+  ['Open the pull request on GitHub.', undefined, ['pull request', 'GitHub']],
+  ['Jason sent me a list of local shops, please sort it.'],
+  ['How much water should I drink on a hot day?'],
+);
 /** What the app would give it: the usual terms, and names of the chat's repository. */
 const NAMES = [
   'getUser',
@@ -153,18 +189,25 @@ async function hear(file: string, language = 'en-US') {
     .map((l) => JSON.parse(l) as Record<string, string>);
   const last = (is: string) => lines.findLast((l) => l.is === is)?.done ?? '';
   const text = written(last('text'), last('names'), NAMES);
-  return { text: text.trim(), first, ms: performance.now() - begun, why: lines.at(-1)?.why };
+  return {
+    text: text.trim(),
+    second: last('names'),
+    first,
+    ms: performance.now() - begun,
+    why: lines.at(-1)?.why,
+  };
 }
 
 const work = mkdtempSync(join(tmpdir(), 'ycs-voice-'));
-const cases: Array<{ file: string; want: string; names: string[]; who: string }> = [];
+const cases: Array<{ file: string; want: string; names: string[]; who: string; isNew?: boolean }> =
+  [];
 await Promise.all(
   VOICES.map((who) =>
     (async () => {
       for (const [i, [said, written, names = []]] of SAID.entries()) {
         const file = join(work, `${who}-${i}.aiff`);
         await run('say', ['-v', who, '-o', file, said]);
-        cases.push({ file, want: written ?? said, names, who });
+        cases.push({ file, want: written ?? said, names, who, isNew: i >= NEW });
       }
     })(),
   ),
@@ -178,7 +221,9 @@ if (own && existsSync(own))
       who: 'a person',
     });
 
-const sums = new Map<string, { words: number; wrong: number; names: number; missed: number }>();
+type Sum = { words: number; wrong: number; names: number; missed: number };
+const sums = new Map<string, Sum>();
+const parts = new Map<string, Sum>();
 const times: number[] = [];
 const firsts: number[] = [];
 // Four at once hear the same, and it is over sooner. The times come from one at a time.
@@ -198,18 +243,21 @@ for (const [i, c] of cases.entries()) {
   const r = heard[i]!;
   const bad = wrong(plain(c.want), plain(r.text));
   const missed = c.names.filter((n) => !r.text.toLowerCase().includes(n.toLowerCase()));
-  const s = sums.get(c.who) ?? { words: 0, wrong: 0, names: 0, missed: 0 };
-  sums.set(c.who, {
-    words: s.words + plain(c.want).length,
-    wrong: s.wrong + bad,
-    names: s.names + c.names.length,
-    missed: s.missed + missed.length,
-  });
+  for (const [m, key] of [[sums, c.who] as const, [parts, c.isNew ? 'New' : 'Known'] as const]) {
+    const s = m.get(key) ?? { words: 0, wrong: 0, names: 0, missed: 0 };
+    m.set(key, {
+      words: s.words + plain(c.want).length,
+      wrong: s.wrong + bad,
+      names: s.names + c.names.length,
+      missed: s.missed + missed.length,
+    });
+  }
   if (bad || missed.length) console.log(`${c.who}: "${c.want}"\n   heard "${r.text}"`);
+  if (missed.length) console.log(`   for names "${r.second}"`);
 }
 rmSync(work, { recursive: true });
 const pc = (bad: number, of: number) => (of ? `${(100 - (100 * bad) / of).toFixed(1)} %` : '-');
-for (const [who, s] of sums)
+for (const [who, s] of [...sums, ...parts])
   console.log(`${who}: words ${pc(s.wrong, s.words)}, names ${pc(s.missed, s.names)}`);
 const all = [...sums.values()].reduce((a, b) => ({
   words: a.words + b.words,

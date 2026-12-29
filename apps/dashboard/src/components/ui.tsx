@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { forwardRef, useEffect, useRef, useState } from 'react';
 import { cx } from '@/lib/format';
+import { Mark } from './pop';
 
 type Tone = 'neutral' | 'ok' | 'warn' | 'bad' | 'info' | 'accent' | 'claude' | 'codex';
 const toneCls: Record<Tone, string> = {
@@ -112,7 +113,7 @@ const buttonClass = ({
   className,
 }: Pick<BtnProps, 'variant' | 'size' | 'className'>) =>
   cx(
-    'inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-progress aria-disabled:opacity-60',
+    'inline-flex items-center justify-center gap-1.5 rounded-lg font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-progress aria-disabled:opacity-60',
     size === 'sm' ? 'h-7 px-2.5 text-xs' : 'h-8 px-3 text-ui',
     // A button's words stay on one line, unless it is made for long ones.
     !className?.includes('whitespace-') && 'whitespace-nowrap',
@@ -198,7 +199,7 @@ export const Check = ({ className }: { className?: string }) => (
 );
 
 const field =
-  'rounded-md border border-line-strong bg-panel px-2.5 text-ui text-fg placeholder:text-faint focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 aria-invalid:border-bad';
+  'rounded-lg border border-line-strong bg-panel px-2.5 text-ui text-fg placeholder:text-faint focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20 aria-invalid:border-bad';
 export const Input = forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>(
   function Input({ className, ...p }, ref) {
     return (
@@ -256,7 +257,7 @@ export function PageHeader({
   children?: React.ReactNode;
 }) {
   return (
-    <header className="sticky top-0 z-10 border-b border-line bg-bg/85 backdrop-blur">
+    <header className="sticky top-0 z-10 border-b border-line bg-bg">
       <div className="flex min-h-14 items-center gap-4 px-6 max-sm:px-4">
         <div className="min-w-0 flex-1">
           <h1 className="text-body font-semibold tracking-tight">{title}</h1>
@@ -286,7 +287,7 @@ export function Section({
     <section className={cx('min-w-0', className)}>
       <div className="mb-2 flex h-6 items-center gap-2">
         <h2 className="min-w-0 truncate text-xs font-semibold text-muted">{title}</h2>
-        {count !== undefined && <span className="font-mono text-2xs text-faint">{count}</span>}
+        {count !== undefined && <span className="text-2xs text-faint tabular-nums">{count}</span>}
         <div className="flex-1" />
         {action}
       </div>
@@ -296,7 +297,7 @@ export function Section({
 }
 
 export function Panel({ children, className }: { children: React.ReactNode; className?: string }) {
-  return <div className={cx('rounded-lg border border-line bg-panel', className)}>{children}</div>;
+  return <div className={cx('rounded-xl border border-line bg-panel', className)}>{children}</div>;
 }
 
 /** Rows with nothing around them: a name, a state, a button. */
@@ -324,9 +325,9 @@ export function Fold({
     <details
       open={open}
       onToggle={(e) => e.currentTarget.open && onOpen?.()}
-      className="group rounded-lg border border-line bg-panel"
+      className="group rounded-xl border border-line bg-panel"
     >
-      <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg px-4 py-2.5 text-ui font-medium hover:bg-raised/50 focus-visible:outline-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
+      <summary className="flex cursor-pointer list-none items-center gap-2 rounded-xl px-4 py-2.5 text-ui font-medium hover:bg-raised/50 focus-visible:outline-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
         {title}
         {!!count && <span className="text-xs font-normal text-faint">{count}</span>}
         <span aria-hidden className="ml-auto text-faint transition-transform group-open:rotate-90">
@@ -349,8 +350,8 @@ export function Menu({
   children: React.ReactNode;
 }) {
   return (
-    <details className="relative">
-      <summary className="flex h-8 cursor-pointer list-none items-center gap-1.5 rounded-md border border-line-strong bg-panel px-3 text-ui font-medium hover:bg-raised focus-visible:outline-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
+    <details data-menu className="relative">
+      <summary className="flex h-8 cursor-pointer list-none items-center gap-1.5 rounded-lg border border-line-strong bg-panel px-3 text-ui font-medium hover:bg-raised focus-visible:outline-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
         {label}
         {active && <Dot tone="info" label="in use" />}
       </summary>
@@ -360,6 +361,23 @@ export function Menu({
     </details>
   );
 }
+
+/** On or off, at once. Inside a label, which is its name. */
+export const Switch = ({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) => (
+  <span className="relative inline-flex h-4.5 w-8 shrink-0">
+    <input
+      type="checkbox"
+      role="switch"
+      checked={on}
+      onChange={(e) => onChange(e.target.checked)}
+      className="peer absolute inset-0 cursor-pointer appearance-none rounded-full bg-faint checked:bg-ok"
+    />
+    <span
+      aria-hidden
+      className="pointer-events-none absolute top-0.5 left-0.5 size-3.5 knob rounded-full bg-bg peer-checked:translate-x-3.5"
+    />
+  </span>
+);
 
 export function Empty({ title, children }: { title: string; children?: React.ReactNode }) {
   return (
@@ -380,7 +398,7 @@ export function Mono({
   title?: string;
 }) {
   return (
-    <span title={title} className={cx('font-mono text-[12px] text-muted', className)}>
+    <span title={title} className={cx('font-mono text-xs text-muted', className)}>
       {children}
     </span>
   );
@@ -420,13 +438,16 @@ export function Tabs<T extends string>({
           aria-selected={value === t.id}
           onClick={() => onChange(t.id)}
           className={cx(
-            'flex h-10 shrink-0 items-center gap-1.5 border-b-2 px-2 text-ui transition-colors',
-            value === t.id ? 'border-fg text-fg' : 'border-transparent text-muted hover:text-fg',
+            'relative flex h-10 shrink-0 items-center gap-1.5 px-2 text-ui',
+            value === t.id ? 'text-fg' : 'text-muted hover:text-fg',
           )}
         >
+          {value === t.id && (
+            <Mark group="tab" className="absolute inset-x-0 bottom-0 h-0.5 bg-fg" />
+          )}
           {t.label}
           {t.count !== undefined && t.count > 0 && (
-            <span className="font-mono text-2xs text-faint">{t.count}</span>
+            <span className="text-2xs text-faint tabular-nums">{t.count}</span>
           )}
         </button>
       ))}
@@ -459,7 +480,7 @@ export function ErrorNote({ error }: { error: Error | null }) {
   return (
     <div
       role="alert"
-      className="m-6 rounded-md border border-bad/30 bg-bad/5 px-3 py-2 text-ui text-bad"
+      className="m-6 rounded-xl border border-bad/30 bg-bad/5 px-3 py-2 text-ui text-bad"
     >
       {error.message}
     </div>

@@ -1,4 +1,11 @@
-export { Db, makePrivateFile, restoreIntentPath } from './db';
+export {
+  Db,
+  TransactionLost,
+  beforeUpdatePath,
+  forgetBeforeUpdate,
+  makePrivateFile,
+  restoreIntentPath,
+} from './db';
 export type { Row, SqlValue } from './db';
 export { MIGRATIONS } from './schema';
 

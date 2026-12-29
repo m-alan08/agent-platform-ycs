@@ -1,7 +1,7 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Choice, Composer } from '@/components/composer';
 import { Modes } from '@/components/mode-choice';
 import { ModelMenu } from '@/components/model-menu';
@@ -9,10 +9,12 @@ import { OnItsWay } from '@/components/on-its-way';
 import { Centered } from '@/components/sign-in';
 import { Skeleton } from '@/components/skeleton';
 import { Button, ErrorNote } from '@/components/ui';
+import { useGlide, useSame } from '@/components/use-motion';
 import { api } from '@/lib/api';
 import { type Pick, readers, validPick } from '@/lib/chats';
+import { cx } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
-import { useResource } from '@/lib/live';
+import { keep, useResource } from '@/lib/live';
 import { type Sending, arrived, sendOnce } from '@/lib/optimistic';
 
 const PLACE = 'ycs.chat.place';
@@ -40,6 +42,17 @@ export default function NewChatPage() {
   /** Undefined: the one that the AI starts in. */
   const [mode, setMode] = useState<string>();
   const [sending, setSending] = useState<Sending | null>(null);
+  const box = useRef<HTMLDivElement>(null);
+  const moveBox = useGlide(box);
+  useSame(box, 'box');
+  const title = useRef<HTMLHeadingElement>(null);
+  const moveTitle = useGlide(title);
+  /** Sending makes it a chat at once: the box goes to where it is in one, and back if refused. */
+  const becomes = (to: Sending | null) => {
+    moveBox();
+    moveTitle();
+    setSending(to);
+  };
   // The chats from before, to recognise a new one when its reply got lost.
   const chats = useResource('chats', () => api.listChats());
   useEffect(() => {
@@ -92,90 +105,113 @@ export default function NewChatPage() {
       </div>
     );
   return (
-    <div className="flex min-h-full flex-col justify-center px-4 pt-10 pb-[18dvh]">
+    <div
+      className={cx(
+        'relative flex min-h-full flex-col',
+        !sending && 'justify-center px-4 pt-10 pb-[18dvh]',
+      )}
+    >
       <ErrorNote error={options.error} />
-      <h1 className="mb-7 text-center text-[26px] font-medium tracking-tight max-sm:text-[22px]">
+      <h1
+        ref={title}
+        className={cx(
+          'mb-7 text-center text-[26px] font-medium tracking-tight max-sm:text-[22px]',
+          // Where its place was, it goes away.
+          sending &&
+            'pointer-events-none absolute inset-x-0 top-[38dvh] opacity-0 [transition:opacity_0.15s]',
+        )}
+      >
         What are we building?
       </h1>
-      <div className="mx-auto w-full max-w-[680px]">
-        {sending && (
-          <div className="mb-4 text-body leading-[1.65]">
-            <OnItsWay message={sending} />
-          </div>
-        )}
-        <Composer
-          me={me?.id}
-          label="Describe a task"
-          rows={2}
-          filesOf={place?.repository ? place.projectId : undefined}
-          disabled={!me || !place || !ais.length}
-          onSend={async (text, fileIds, files) => {
-            const sent = { text, files, seen: new Set<string>() };
-            const before = chats.data && new Set(chats.data.map((c) => c.id));
-            setSending(sent);
-            try {
-              const id = await sendOnce(
-                async () => {
-                  const { chat } = await api.startChat({
-                    as: { kind: 'human', id: me!.id },
-                    project: place!.projectId,
-                    ...(place!.repository ? { repository: place!.repository } : {}),
-                    ...chosen,
-                    ...(ownMode ? { mode: ownMode } : {}),
-                    text,
-                    fileIds,
-                  });
-                  return chat.id;
-                },
-                async () => {
-                  if (!before) return null;
-                  for (const c of await api.listChats())
-                    if (c.ownerId === me!.id && !before.has(c.id))
-                      if (arrived((await api.getChat(c.id)).entries, sent)) return c.id;
-                  return null;
-                },
-              );
-              use(place!.key); // the next new chat starts there
-              router.push(`/chats/${id}`);
-            } catch (e) {
-              setSending(null);
-              throw e;
-            }
-          }}
-          commandsOf={(ais.find((a) => a.id === chosen?.agentId) ?? ais.find((a) => a.own))?.id}
-          note={place && readers(place.projectName, auth === 'required')}
-        >
-          {!options.data && !options.error && <Skeleton shape="lines" rows={1} className="w-28" />}
-          {options.data && (
-            <>
-              {place && (
-                <Choice label="Repository" value={place.key} onChange={(e) => use(e.target.value)}>
-                  {places.map((p) => (
-                    <option key={p.key} value={p.key}>
-                      {p.label}
-                    </option>
-                  ))}
-                </Choice>
-              )}
-              <ModelMenu
-                ais={ais}
-                value={chosen}
-                onChange={(p) => {
-                  localStorage.setItem(PICK, JSON.stringify(p));
-                  setPick(p);
-                  setMode(undefined);
-                }}
-              />
-              {!!modes?.modes.length && (
-                <Modes
-                  modes={modes.modes}
-                  value={ownMode ?? modes.mode ?? modes.modes[0]!.id}
-                  onChange={setMode}
+      {/* From here on as in app/chats/[id]/page.tsx, so that nothing moves when the chat is there. */}
+      {sending && (
+        <div className="mx-auto w-full max-w-[720px] flex-1 px-4 pt-18 pb-10 text-body leading-[1.65]">
+          <OnItsWay message={sending} />
+        </div>
+      )}
+      <div className={cx(sending && 'px-4 pb-4')}>
+        <div ref={box} className="mx-auto w-full max-w-[720px]">
+          <Composer
+            me={me?.id}
+            label="Describe a task"
+            rows={sending ? 1 : 2}
+            filesOf={place?.repository ? place.projectId : undefined}
+            disabled={!me || !place || !ais.length}
+            onSend={async (text, fileIds, files) => {
+              const sent = { text, files, seen: new Set<string>() };
+              const before = chats.data && new Set(chats.data.map((c) => c.id));
+              becomes(sent);
+              try {
+                const id = await sendOnce(
+                  async () => {
+                    const detail = await api.startChat({
+                      as: { kind: 'human', id: me!.id },
+                      project: place!.projectId,
+                      ...(place!.repository ? { repository: place!.repository } : {}),
+                      ...chosen,
+                      ...(ownMode ? { mode: ownMode } : {}),
+                      text,
+                      fileIds,
+                    });
+                    keep(`chat:${detail.chat.id}:`, detail);
+                    return detail.chat.id;
+                  },
+                  async () => {
+                    if (!before) return null;
+                    for (const c of await api.listChats())
+                      if (c.ownerId === me!.id && !before.has(c.id))
+                        if (arrived((await api.getChat(c.id)).entries, sent)) return c.id;
+                    return null;
+                  },
+                );
+                use(place!.key); // the next new chat starts there
+                router.push(`/chats/${id}`);
+              } catch (e) {
+                becomes(null);
+                throw e;
+              }
+            }}
+            commandsOf={(ais.find((a) => a.id === chosen?.agentId) ?? ais.find((a) => a.own))?.id}
+            note={place && readers(place.projectName, auth === 'required')}
+          >
+            {!options.data && !options.error && (
+              <Skeleton shape="lines" rows={1} className="w-28" />
+            )}
+            {options.data && (
+              <>
+                {place && !sending && (
+                  <Choice
+                    label="Repository"
+                    value={place.key}
+                    onChange={(e) => use(e.target.value)}
+                  >
+                    {places.map((p) => (
+                      <option key={p.key} value={p.key}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </Choice>
+                )}
+                <ModelMenu
+                  ais={ais}
+                  value={chosen}
+                  onChange={(p) => {
+                    localStorage.setItem(PICK, JSON.stringify(p));
+                    setPick(p);
+                    setMode(undefined);
+                  }}
                 />
-              )}
-            </>
-          )}
-        </Composer>
+                {!!modes?.modes.length && (
+                  <Modes
+                    modes={modes.modes}
+                    value={ownMode ?? modes.mode ?? modes.modes[0]!.id}
+                    onChange={setMode}
+                  />
+                )}
+              </>
+            )}
+          </Composer>
+        </div>
       </div>
     </div>
   );

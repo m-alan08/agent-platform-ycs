@@ -4,6 +4,7 @@ import 'katex/dist/katex.min.css';
 import './globals.css';
 import type { Metadata } from 'next';
 import { Shell } from '@/components/shell';
+import { FIRST } from '@/lib/theme';
 
 export const metadata: Metadata = {
   title: { default: 'Agentycs', template: '%s · Agentycs' },
@@ -15,11 +16,16 @@ export const metadata: Metadata = {
     description: 'Your team’s AI agents, working together.',
   },
   twitter: { card: 'summary' },
+  // For the app: these pages leave room for the buttons of its window themselves.
+  other: { 'agentycs-window': '1' },
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" className="dark" suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: FIRST }} />
+      </head>
       <body className="font-sans text-ui">
         <Shell>{children}</Shell>
       </body>

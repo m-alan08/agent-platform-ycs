@@ -23,7 +23,7 @@ import {
 } from '@/components/ui';
 import { api } from '@/lib/api';
 import { APP_NAME } from '@/lib/apps';
-import { humanize, relTime } from '@/lib/format';
+import { label, relTime } from '@/lib/format';
 import { useResource } from '@/lib/live';
 
 type Tab = 'timeline' | 'messages' | 'tasks' | 'evidence' | 'handoffs' | 'reviews';
@@ -172,14 +172,12 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
                               <Actor actor={it.r.requestedBy} link={false} />
                               <span className="text-faint"> → </span>
                               <Actor actor={it.r.reviewer} link={false} />
-                              <span className="ml-2 text-2xs text-faint">
-                                {humanize(it.r.status)}
-                              </span>
+                              <span className="ml-2 text-2xs text-faint">{label(it.r.status)}</span>
                             </>
                           ) : (
                             <>
                               <span className="text-muted">Review verdict · </span>
-                              <span className="font-medium">{humanize(it.res.verdict)}</span>
+                              <span className="font-medium">{label(it.res.verdict)}</span>
                               <span className="text-faint"> by </span>
                               <Actor actor={it.res.reviewer} link={false} />
                               <span className="ml-2 text-2xs text-faint">
@@ -239,7 +237,7 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
                 <ul className="divide-y divide-line">
                   {myEvidence.map((e) => (
                     <li key={e.id} className="flex items-center gap-3 px-4 py-2.5">
-                      <Badge>{humanize(e.kind)}</Badge>
+                      <Badge>{label(e.kind)}</Badge>
                       <Mono className="truncate">{e.ref}</Mono>
                       <span className="flex-1 truncate text-muted">{e.summary}</span>
                       <ProvenanceBadge source={e.provenance.source} />
@@ -281,7 +279,7 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
                         className="flex items-center gap-3 px-4 py-2.5 hover:bg-raised/50"
                       >
                         <Badge tone={r.status === 'completed' ? 'ok' : 'warn'}>
-                          {humanize(r.status)}
+                          {label(r.status)}
                         </Badge>
                         <span className="text-xs text-muted">
                           {r.reviewer.id === id ? 'Reviewer' : 'Implementer'}
@@ -289,7 +287,7 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
                         <span className="flex-1 truncate">{r.requirements.split('\n')[0]}</span>
                         {r.results.at(-1) && (
                           <Badge tone={r.results.at(-1)!.verdict === 'approve' ? 'ok' : 'warn'}>
-                            {humanize(r.results.at(-1)!.verdict)}
+                            {label(r.results.at(-1)!.verdict)}
                           </Badge>
                         )}
                       </Link>

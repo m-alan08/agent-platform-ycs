@@ -87,8 +87,10 @@ function alwaysOf(ctx: Ctx, personId: string): PersonMemory['always'] {
   if (p && p.developerId !== personId) return null;
   return ctx.db.all<{ id: string; name: string }>(
     `SELECT d.id, json_extract(d.doc, '$.displayName') AS name
-     FROM question_always a JOIN developers d ON d.id = a.teammate_id
-     WHERE a.workspace_id = ? AND a.owner_id = ? ORDER BY name, d.id`,
+     FROM developers d WHERE d.id IN (
+       SELECT teammate_id FROM question_always WHERE workspace_id = ?1 AND owner_id = ?2
+       UNION SELECT teammate_id FROM question_always_people WHERE workspace_id = ?1 AND owner_id = ?2)
+     ORDER BY name, d.id`,
     here(),
     personId,
   );
@@ -128,12 +130,13 @@ export function updatePersonMemory(ctx: Ctx, personId: string, input: unknown): 
       (req.questions ?? now.questions) ? 1 : 0,
     );
     if (req.askAgain)
-      ctx.db.run(
-        'DELETE FROM question_always WHERE workspace_id = ? AND owner_id = ? AND teammate_id = ?',
-        here(),
-        personId,
-        req.askAgain,
-      );
+      for (const table of ['question_always', 'question_always_people'])
+        ctx.db.run(
+          `DELETE FROM ${table} WHERE workspace_id = ? AND owner_id = ? AND teammate_id = ?`,
+          here(),
+          personId,
+          req.askAgain,
+        );
     return personMemory(ctx, personId);
   });
 }

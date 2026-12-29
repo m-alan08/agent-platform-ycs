@@ -9,7 +9,7 @@ import { Elapsed, StepList } from '@/components/live-steps';
 import { KindBadge, RunControls, RunWorkspaceView, runTone } from '@/components/runs';
 import { Badge, Empty, ErrorNote, List, Mono, PageHeader } from '@/components/ui';
 import { api } from '@/lib/api';
-import { humanize, relTime } from '@/lib/format';
+import { humanize, label, relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
 
@@ -35,7 +35,7 @@ function RunRow({
           <span className="min-w-0 flex-1 truncate font-medium">{title}</span>
           <span className="shrink-0 text-xs text-faint max-sm:hidden">{relTime(r.updatedAt)}</span>
           <Badge tone={runTone[r.status]}>
-            {waitsForMe ? 'Needs your approval' : humanize(r.status)}
+            {waitsForMe ? 'Needs your approval' : label(r.status)}
           </Badge>
         </summary>
         <div className="space-y-4 border-t border-line p-4">

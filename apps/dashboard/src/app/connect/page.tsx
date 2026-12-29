@@ -389,7 +389,7 @@ function Copyable({ text }: { text: string }) {
         tabIndex={0}
         role="group"
         aria-label="What to copy"
-        className="min-w-0 flex-1 overflow-x-auto rounded-md border border-line bg-raised/50 px-3 py-2 font-mono text-[12px] leading-relaxed"
+        className="min-w-0 flex-1 overflow-x-auto rounded-lg border border-line bg-raised/50 px-3 py-2 font-mono text-xs leading-relaxed"
       >
         <code ref={ref}>{text}</code>
       </pre>

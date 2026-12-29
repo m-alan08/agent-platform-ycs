@@ -186,8 +186,12 @@ try {
   await first.press('Enter');
   await page.getByTestId('sending').getByText('Explain the build').waitFor({ timeout: 1000 });
   check((await first.inputValue()) === '', 'optimistic: shown at once and the box is empty');
-  await pause(150);
-  check((await moved()).includes('rise'), 'motion: the message rises into place');
+  check(
+    await page
+      .getByTestId('sending')
+      .evaluate((e) => e.getAnimations().some((a) => a.playState === 'running')),
+    'motion: the message comes out of the box',
+  );
   await page.waitForURL('**/chats/cht_*', { timeout: 15000 });
   await stop();
   const chatId = page.url().split('/').at(-1)!;
@@ -288,8 +292,8 @@ try {
     ),
   );
   check(
-    rows.length > 0 && rows.every((n) => n === 'rise'),
-    `motion: rows come in (${rows.length})`,
+    rows.length > 0 && rows.every((n) => n === 'none'),
+    `motion: rows of a list are just there (${rows.length})`,
   );
   const done = await moved();
   check(

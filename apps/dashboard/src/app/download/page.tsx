@@ -31,11 +31,11 @@ export default function DownloadPage() {
         </h2>
         <ol className="grid gap-4 sm:grid-cols-3">
           <Step n={1} text="Drag Agentycs to Applications, then open it.">
-            <span className="size-9 rounded-lg bg-fg" />
+            <img src="/icon.svg" alt="" className="size-10" />
             <svg viewBox="0 0 32 8" className="w-8 fill-none stroke-muted" strokeWidth={1.5}>
               <path d="M0 4h30M27 1l3 3-3 3" />
             </svg>
-            <span className="h-8 w-10 rounded-md border border-line-strong bg-raised" />
+            <span className="h-8 w-10 rounded-lg border border-line-strong bg-raised" />
           </Step>
           <Step n={2} text="Your Mac does not know us yet. Press Done.">
             <span className="flex w-28 flex-col items-center gap-2 rounded-lg border border-line-strong bg-raised p-3 text-2xs">

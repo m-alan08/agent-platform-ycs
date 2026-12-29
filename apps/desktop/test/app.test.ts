@@ -234,7 +234,7 @@ describe('the AIs of this computer', () => {
     await until(() => second.log.includes('Claude: up'));
     await second.a.close();
     rmSync(join(dir, 'agreed.json'));
-    const third = setUp(STAYS);
+    const third = setUp(STAYS, { ask: () => Promise.resolve(false) });
     third.a.start();
     expect((await third.a.list()).claude).toEqual({ state: 'off' });
     expect(third.log).toEqual([]);
@@ -250,12 +250,29 @@ describe('the AIs of this computer', () => {
     was.claude.version--;
     writeFileSync(agreed, JSON.stringify(was));
 
-    const { a, log } = setUp(STAYS);
+    // Whoever opens it is asked, and need not find out why nobody answers.
+    const asked: string[] = [];
+    let yes = false;
+    const ask: AisOptions['ask'] = (q) => (asked.push(q.title), Promise.resolve(yes));
+    const no = setUp(STAYS, { ask });
+    no.a.start();
+    await until(() => asked.length === 1);
+    expect((await no.a.list()).claude).toEqual({ state: 'off' });
+    expect(no.log).toEqual([]);
+    await no.a.close();
+
+    yes = true;
+    const { a, log } = setUp(STAYS, { ask });
     a.start();
-    expect((await a.list()).claude).toEqual({ state: 'off' });
-    expect(log).toEqual([]);
-    await a.connect('claude', false);
     await until(() => log.includes('Claude: up'));
+    expect(asked).toEqual(['May Claude answer here?', 'May Claude answer here?']);
+    expect((await a.list()).claude).toEqual({ state: 'connected' });
+    await a.close();
+
+    const third = setUp(STAYS, { ask });
+    third.a.start();
+    await until(() => third.log.includes('Claude: up'));
+    expect(asked).toHaveLength(2);
   });
 
   it('answers when its person said yes and then stopped the rest', async () => {

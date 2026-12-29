@@ -1,6 +1,5 @@
 'use client';
 
-import { Skeleton } from '@/components/skeleton';
 import type {
   Chat,
   ChatAi,
@@ -15,7 +14,7 @@ import type {
 } from '@ycs/protocol';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { BranchChanges, Changes } from '@/components/branch';
 import { ChatTitle } from '@/components/chat-title';
 import { Composer } from '@/components/composer';
@@ -31,9 +30,12 @@ import { OverlapAsk } from '@/components/overlap-ask';
 import { OnItsWay } from '@/components/on-its-way';
 import { Prose } from '@/components/prose';
 import { QuestionEntry, ReplyEntry } from '@/components/questions';
+import { Skeleton } from '@/components/skeleton';
 import { Thinking } from '@/components/thinking';
 import { ActionButton, Dot, ErrorNote, usePending } from '@/components/ui';
+import { useLanding, useSame } from '@/components/use-motion';
 import { EditMessage, SmallButton, Versions } from '@/components/versions';
+import { useAttention } from '@/components/attention';
 import { appName } from '@/lib/apps';
 import { api } from '@/lib/api';
 import { namesIn } from '@/lib/dictation';
@@ -52,6 +54,7 @@ import {
 import { useApp } from '@/lib/desktop';
 import { useIdentity } from '@/lib/identity';
 import { useLiveAnswer, useParts, useResource } from '@/lib/live';
+import { Shift } from '@/lib/motion';
 import { type Sending, arrived, messageIds, sendOnce, useChanged } from '@/lib/optimistic';
 
 export default function ChatPage() {
@@ -150,8 +153,24 @@ function ChatView({ id }: { id: string }) {
     box.addEventListener('scroll', seen, { passive: true });
     return () => box.removeEventListener('scroll', seen);
   }, []);
-  useEffect(() => {
-    if (count && atEnd.current) end.current?.scrollIntoView({ block: 'end' });
+  const shift = useRef<Shift>(null);
+  const begun = useRef<{ at: number; what: string }>(null);
+  useLayoutEffect(() => {
+    if (!count || !atEnd.current) return;
+    const box = document.getElementById('main')!;
+    const before = box.scrollTop;
+    end.current?.scrollIntoView({ block: 'end' });
+    const by = box.scrollTop - before;
+    // What was there makes room for what comes. A chat that opens just stands there, also while the
+    // rest of it arrives.
+    const what = `${count} ${!!sending}`;
+    const was = begun.current;
+    const news = was && (was.what !== what || performance.now() - was.at > 1000);
+    if (news && by >= 1 && by < box.clientHeight * 0.6) {
+      shift.current ??= new Shift(document.getElementById('chat')!);
+      shift.current.push(by);
+    }
+    begun.current = { at: was?.at ?? performance.now(), what };
   }, [count, state, ready, live, sending, parts, detail]);
   const landed = sending && arrived(entries, sending)?.id;
   useEffect(() => {
@@ -171,12 +190,7 @@ function ChatView({ id }: { id: string }) {
         )}
       </>
     ) : (
-      <>
-        <h1 className="sr-only">Chat</h1>
-        <div className="mx-auto w-full max-w-[720px] px-4 pt-18">
-          <Skeleton shape="chat" rows={2} />
-        </div>
-      </>
+      <Opening id={id} />
     );
 
   const as = { kind: 'human' as const, id: me?.id ?? '' };
@@ -250,7 +264,7 @@ function ChatView({ id }: { id: string }) {
       {own && isBusy(chat.status) && !elsewhere && (
         <StopKey stop={() => void stop().catch(() => {})} />
       )}
-      <header className="sticky top-0 z-10 flex h-14 items-center gap-3 bg-bg px-6 max-sm:px-4">
+      <header className="sticky top-0 z-10 flex h-14 items-center gap-3 border-b border-line bg-bg px-6 max-sm:px-4">
         <ChatTitle
           chat={changed(chat)}
           own={own}
@@ -267,7 +281,7 @@ function ChatView({ id }: { id: string }) {
 
       <div
         id="chat"
-        className="mx-auto w-full max-w-[720px] flex-1 space-y-7 px-4 pt-4 pb-10 text-body leading-[1.65]"
+        className="mx-auto w-full max-w-[720px] flex-1 space-y-7 px-4 pt-6 pb-10 text-body leading-[1.65]"
       >
         {entries.map((e, i) => (
           <Fragment key={e.id + e.type}>
@@ -315,7 +329,7 @@ function ChatView({ id }: { id: string }) {
           </p>
         )}
         {(live || now) && (
-          <div className="rise">
+          <div>
             <p className="mb-1 text-ui">{chat.status.agentName}</p>
             {now ? (
               <Parts
@@ -390,7 +404,7 @@ function ChatView({ id }: { id: string }) {
       </div>
 
       <div className="sticky bottom-0 bg-bg px-4 pb-4" hidden={!!erasesAt}>
-        <div className="mx-auto max-w-[720px]">
+        <Writing>
           {own ? (
             <Composer
               me={me?.id}
@@ -423,9 +437,46 @@ function ChatView({ id }: { id: string }) {
               Only {chat.ownerName} can write here.
             </p>
           )}
-        </div>
+        </Writing>
       </div>
       <div ref={end} />
+    </div>
+  );
+}
+
+/** The place of the box. After a new chat's first message it is still on its way there. */
+function Writing({ children }: { children: React.ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useSame(ref, 'box');
+  return (
+    <div ref={ref} className="mx-auto max-w-[720px]">
+      {children}
+    </div>
+  );
+}
+
+/** Until it is there: its name, which the sidebar knows, and the box where it will be. */
+function Opening({ id }: { id: string }) {
+  const { me } = useIdentity();
+  const chat = useAttention().chats.data?.find((c) => c.id === id);
+  return (
+    <div className="flex grow flex-col">
+      <header className="flex h-14 items-center border-b border-line bg-bg px-6 max-sm:px-4">
+        <h1 className={chat ? 'min-w-0 truncate text-body font-semibold' : 'sr-only'}>
+          {chat?.title ?? 'Chat'}
+        </h1>
+      </header>
+      <div className="mx-auto w-full max-w-[720px] flex-1 px-4 pt-6">
+        <Skeleton shape="chat" rows={2} />
+      </div>
+      {chat && chat.ownerId === me?.id && (
+        <div aria-hidden className="sticky bottom-0 bg-bg px-4 pb-4">
+          <div className="mx-auto max-w-[720px]">
+            <div className="h-[94px] rounded-2xl border border-line-strong bg-panel shadow-sm" />
+            <p className="invisible mt-2 text-xs">.</p>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -440,7 +491,7 @@ function Later({ message, onBack }: { message: NextMessage; onBack: () => Promis
       {message.given?.map((text, i) => (
         <p
           key={i}
-          className="max-w-[85%] rounded-3xl bg-raised px-4 py-2.5 break-words whitespace-pre-wrap"
+          className="max-w-[85%] rounded-2xl bg-raised px-4 py-2.5 break-words whitespace-pre-wrap"
         >
           {text}
         </p>
@@ -454,7 +505,7 @@ function Later({ message, onBack }: { message: NextMessage; onBack: () => Promis
         <SentFiles files={message.files} className="max-w-[85%] justify-end" />
       )}
       {message.text && (
-        <p className="max-w-[85%] rounded-3xl bg-raised px-4 py-2.5 break-words whitespace-pre-wrap text-muted">
+        <p className="max-w-[85%] rounded-2xl bg-raised px-4 py-2.5 break-words whitespace-pre-wrap text-muted">
           {message.text}
         </p>
       )}
@@ -465,7 +516,7 @@ function Later({ message, onBack }: { message: NextMessage; onBack: () => Promis
             type="button"
             disabled={state !== 'idle'}
             onClick={() => void run(onBack, (e) => setError(e.message))}
-            className="text-fg underline focus-visible:outline-2 focus-visible:outline-fg"
+            className="text-fg underline focus-visible:outline-2 focus-visible:outline-accent"
           >
             Edit
           </button>
@@ -547,6 +598,8 @@ function Entry({
       </Changes>
     );
   const [editing, setEditing] = useState(false);
+  const sent = useRef<HTMLDivElement>(null);
+  useLanding(sent, e.type === 'message' ? e.text : null);
   if (e.type === 'message') {
     const news = newTeammates(entries, index);
     if (editing && onEdit)
@@ -559,10 +612,10 @@ function Entry({
         />
       );
     return (
-      <div className="group flex flex-col items-end gap-2">
+      <div ref={sent} className="group flex flex-col items-end gap-2">
         {e.files && <SentFiles files={e.files} className="max-w-[85%] justify-end" />}
         {e.text && (
-          <p className="max-w-[85%] rounded-3xl bg-raised px-4 py-2.5 break-words whitespace-pre-wrap">
+          <p className="max-w-[85%] rounded-2xl bg-raised px-4 py-2.5 break-words whitespace-pre-wrap">
             {e.text}
           </p>
         )}
@@ -624,7 +677,18 @@ function Entry({
     return (
       <div className="border-l-2 border-line-strong pl-4">
         <p className="mb-1 text-ui text-muted">
-          {whose(e.fromOwner, e.fromName)} to {whose(e.toOwner, e.toName)}
+          {e.channelId ? (
+            // They wrote it themselves, there.
+            <>
+              {e.fromOwner.name} in{' '}
+              <Link href={`/channels/${e.channelId}`} className="underline hover:text-fg">
+                the channel
+              </Link>
+            </>
+          ) : (
+            whose(e.fromOwner, e.fromName)
+          )}{' '}
+          to {whose(e.toOwner, e.toName)}
         </p>
         <Prose text={e.text} />
         {e.files && <MadeFiles files={e.files} runId={e.id} />}
@@ -682,7 +746,7 @@ function RememberedLine({
           type="button"
           aria-disabled={state === 'pending' || undefined}
           onClick={() => void run(onForget, (e) => setError(e.message))}
-          className="py-1 text-fg underline focus-visible:outline-2 focus-visible:outline-fg"
+          className="py-1 text-fg underline focus-visible:outline-2 focus-visible:outline-accent"
         >
           {state === 'pending' ? 'Undoing…' : 'Undo'}
         </button>
@@ -792,13 +856,13 @@ function Switch({ text, summary }: { text: string; summary: string | null }) {
   return (
     <details>
       <summary
-        className={`${line} cursor-pointer list-none rounded hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-fg [&::-webkit-details-marker]:hidden`}
+        className={`${line} cursor-pointer list-none rounded hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-accent [&::-webkit-details-marker]:hidden`}
       >
         <span className="text-center decoration-line-strong underline-offset-4 hover:underline">
           {text}
         </span>
       </summary>
-      <div className="mt-4 rounded-2xl bg-raised/60 px-5 py-4 text-ui leading-relaxed">
+      <div className="mt-4 rounded-xl bg-raised/60 px-5 py-4 text-ui leading-relaxed">
         <Prose text={summary} />
       </div>
     </details>

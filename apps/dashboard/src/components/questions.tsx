@@ -2,28 +2,47 @@
 
 import type { AgentQuestion, ChatEntry } from '@ycs/protocol';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { api } from '@/lib/api';
+import { leaveInBox } from '@/lib/box';
 import { asks, became } from '@/lib/chats';
+import { cx } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { NotifyMe, useAttention } from './attention';
 import { Prose } from './prose';
 import { Button, Dot, usePending } from './ui';
 
 /** The decisions, for the person whose AI is asked. Allowed: it can still be stopped. */
-function Decide({ question: q, onDecided }: { question: AgentQuestion; onDecided: () => void }) {
+export function Decide(p: { question: AgentQuestion; onDecided: () => void; size?: 'sm' | 'md' }) {
+  // One that was changed is another question: nothing said about the old one stays.
+  return <Decision key={p.question.id} {...p} />;
+}
+
+function Decision({
+  question: q,
+  onDecided,
+  size = 'sm',
+}: {
+  question: AgentQuestion;
+  onDecided: () => void;
+  size?: 'sm' | 'md';
+}) {
   const { me, auth } = useIdentity();
+  const router = useRouter();
   const [state, run] = usePending();
   const [pressed, setPressed] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   if (!me || me.id !== q.toOwner?.id) return null;
   // Without sign-in nobody can say who the teammate is.
   const always = auth === 'required' && q.fromOwner.id !== me.id;
+  const can = (q.can ?? ['allow', 'always', 'dismiss']).filter((c) => c !== 'always' || always);
   /** The pressed button says what it is doing; the others wait with it. */
   const decide = (
     what: typeof api.dismissQuestion,
     pendingLabel: string,
     more: { always?: boolean } = {},
+    then?: (q: AgentQuestion) => void,
   ) => ({
     state: pressed === pendingLabel ? state : ('idle' as const),
     pendingLabel,
@@ -33,49 +52,74 @@ function Decide({ question: q, onDecided }: { question: AgentQuestion; onDecided
       setError(null);
       void run(
         async () => {
-          await what(q.id, { as: { kind: 'human', id: me.id }, ...more });
+          const now = await what(q.id, { as: { kind: 'human', id: me.id }, ...more });
+          onDecided();
+          then?.(now);
+        },
+        (e) => {
+          if ((e as { status?: number }).status !== 404) return setError(e.message);
+          setError('This question was changed.');
           onDecided();
         },
-        (e) => setError(e.message),
       );
     },
   });
+  /** Their own chat has the words in its box, to be changed and sent, or not. */
+  const open = (now: AgentQuestion) => {
+    const path = now.toChatId ? `/chats/${now.toChatId}` : '/';
+    leaveInBox(me.id, path, now.text);
+    router.push(path);
+  };
   const from = `${q.fromOwner.name}’s question`;
   return (
     <>
-      <div className="flex flex-wrap gap-x-1 gap-y-2">
+      <div className={cx('flex flex-wrap gap-y-2', size === 'sm' ? 'gap-x-1' : 'gap-x-2')}>
         {q.state === 'waiting' ? (
           <>
-            <Button
-              size="sm"
-              variant="primary"
-              aria-label={`Allow ${from}`}
-              {...decide(api.allowQuestion, 'Allowing…')}
-            >
-              Allow
-            </Button>
-            {always && (
+            {can.includes('allow') && (
               <Button
-                size="sm"
+                size={size}
+                variant="primary"
+                aria-label={`Allow ${from}`}
+                {...decide(api.allowQuestion, 'Allowing…')}
+              >
+                Allow
+              </Button>
+            )}
+            {can.includes('take') && (
+              <Button
+                size={size}
+                variant={can.includes('allow') ? 'outline' : 'primary'}
+                aria-label={`Use ${from} in my chat`}
+                {...decide(api.takeQuestion, 'Opening…', {}, open)}
+              >
+                Use in my chat
+              </Button>
+            )}
+            {can.includes('always') && (
+              <Button
+                size={size}
                 aria-label={`Always allow ${q.fromOwner.name}’s questions`}
                 {...decide(api.allowQuestion, 'Always allowing…', { always: true })}
               >
                 Always allow
               </Button>
             )}
-            <Button
-              size="sm"
-              variant="ghost"
-              className="-mr-2" // all three fit in one row of the sidebar
-              aria-label={`Dismiss ${from}`}
-              {...decide(api.dismissQuestion, 'Dismissing…')}
-            >
-              Dismiss
-            </Button>
+            {can.includes('dismiss') && (
+              <Button
+                size={size}
+                variant="ghost"
+                className="-mr-2" // all three fit in one row of the sidebar
+                aria-label={`Dismiss ${from}`}
+                {...decide(api.dismissQuestion, 'Dismissing…')}
+              >
+                Dismiss
+              </Button>
+            )}
           </>
         ) : (
           <Button
-            size="sm"
+            size={size}
             aria-label={`Stop answering ${from}`}
             {...decide(api.dismissQuestion, 'Stopping…')}
           >
@@ -156,7 +200,7 @@ export function Questions() {
       </div>
       <ul className="space-y-2">
         {data.map((q) => (
-          <li key={q.id} className="space-y-2 rounded-lg bg-raised/70 p-2">
+          <li key={q.id} className="space-y-2 rounded-xl bg-raised/70 p-2">
             <Link href={`/chats/${q.toChatId}`} className="block text-ui hover:underline">
               <span className="block truncate text-xs text-muted">{asks(q, true)}</span>
               <span className="line-clamp-3 break-words">{q.text}</span>

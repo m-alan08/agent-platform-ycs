@@ -139,7 +139,7 @@ const block =
         <pre
           tabIndex={0}
           dir="ltr"
-          className="overflow-x-auto rounded-b-xl px-4 pb-3.5 font-mono text-ui leading-relaxed focus-visible:outline-2 focus-visible:outline-fg [&>code]:bg-transparent [&>code]:p-0 [&>code]:text-[1em]"
+          className="overflow-x-auto rounded-b-xl px-4 pb-3.5 font-mono text-ui leading-relaxed focus-visible:outline-2 focus-visible:outline-accent [&>code]:bg-transparent [&>code]:p-0 [&>code]:text-[1em]"
         >
           {children}
         </pre>
@@ -235,7 +235,7 @@ const shared: Components = {
     </details>
   ),
   summary: ({ children }) => (
-    <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg [&::-webkit-details-marker]:hidden">
+    <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
       <span className="min-w-0">{children}</span>
       <Arrow />
     </summary>
@@ -257,7 +257,7 @@ const shared: Components = {
       tabIndex={0}
       role="region"
       aria-label="Table"
-      className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-fg"
+      className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-accent"
     >
       <table className="w-full border-collapse text-[0.94em] [overflow-wrap:normal]">
         {children}

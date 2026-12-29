@@ -159,7 +159,9 @@ describe('a file on the server', () => {
     expect(await up(new Uint8Array())).toBe(400);
     expect(await up(new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 0, 1]))).toBe(400);
     expect(await up(new Uint8Array(MAX_FILE_BYTES + 1).fill(97))).toBe(413);
+    const began = Date.now();
     expect(await up(new Uint8Array(MAX_FILE_BYTES).fill(97))).toBe(200);
+    expect(Date.now() - began).toBeLessThan(10_000);
     const out = new YcsClient({ baseUrl: s.url });
     expect(await status(out.uploadFile(ann.as, 'x', bytes('x')))).toBe(401);
     expect(s.app.db.get('SELECT count(*) AS n FROM files')).toEqual({ n: 1 });

@@ -92,6 +92,8 @@ import {
   currentPrincipal,
   doc,
   forbidden,
+  TransactionLost,
+  forgetBeforeUpdate,
   founderNotice,
   getWorkspace,
   issueCredential,
@@ -175,6 +177,7 @@ import {
   answerOverlap,
   tellNow,
   besideNow,
+  settleClashes,
   workEnded,
   workReported,
   workSeen,
@@ -220,9 +223,21 @@ import {
   listQuestions,
   questionWithModel,
   settleQuestions,
+  takeQuestion,
   updateOwnSettings,
 } from './services/questions';
 import { pauseWanted } from './services/pauses';
+import {
+  createChannel,
+  deletePost,
+  editPost,
+  getThread,
+  listChannels,
+  listPosts,
+  post as postInChannel,
+  updateChannel,
+  updateMine,
+} from './services/channels';
 import { nextShow, reportRefs, showRef, waitsToShow } from './services/shown';
 import { teamOverview } from './services/team';
 import { reportModels } from './services/models';
@@ -268,6 +283,8 @@ export interface AppOptions {
    * messaging, tasks, reviews and approvals work as usual.
    */
   managedRuns?: 'on' | 'off';
+  /** (1.23.0) 'off' hides channels and tells nothing there. What is in them is kept. */
+  channels?: 'on' | 'off';
   now?: () => Date;
   /**
    * (1.11.0) The GitHub App people sign in with. With it (and auth required) people join by
@@ -330,6 +347,7 @@ export function createApp(opts: AppOptions) {
   const routes: Route[] = [];
   const modules: AppModule[] = [];
   const authRequired = opts.auth === 'required';
+  if (opts.channels === 'off') ctx.quiet = true;
   const runsOn = (opts.managedRuns ?? (authRequired ? 'off' : 'on')) === 'on';
   // Disabling managed runs revokes every live lease, so no worker continues (1.7.1).
   const suspended = runsOn ? 0 : suspendLeasedRuns(ctx);
@@ -556,6 +574,7 @@ export function createApp(opts: AppOptions) {
       try {
         db.attempt(followUp);
       } catch (e) {
+        if (e instanceof TransactionLost) throw e; // the end was not kept either
         console.warn(`[ycs] ${what}: ${(e as Error).message}`);
       }
     };
@@ -682,6 +701,34 @@ export function createApp(opts: AppOptions) {
     failMessage(ctx, params.messageId!, body),
   );
   route('GET', '/conversations', ({ query }) => listConversations(ctx, pid(query)));
+  // --- channels (1.23.0). Switched off they are kept, and nobody is shown them.
+  if (opts.channels !== 'off') {
+    route('GET', '/channels', ({ query }) => listChannels(ctx, query));
+    route('POST', '/channels', ({ body }) => createChannel(ctx, body), 201);
+    route('PATCH', '/channels/:conversationId', ({ params, body }) =>
+      updateChannel(ctx, params.conversationId!, body),
+    );
+    route('PUT', '/channels/:conversationId/mine', ({ params, body }) =>
+      updateMine(ctx, params.conversationId!, body),
+    );
+    route('GET', '/channels/:conversationId/posts', ({ params, query }) =>
+      listPosts(ctx, params.conversationId!, query),
+    );
+    route('POST', '/channels/:conversationId/posts', ({ params, body, res }) => {
+      const out = postInChannel(ctx, params.conversationId!, body);
+      res.statusCode = out.duplicate ? 200 : 201;
+      return out.post;
+    });
+    route('GET', '/channels/:conversationId/posts/:postId', ({ params, query }) =>
+      getThread(ctx, params.conversationId!, params.postId!, query),
+    );
+    route('PATCH', '/channels/:conversationId/posts/:postId', ({ params, body }) =>
+      editPost(ctx, params.conversationId!, params.postId!, body),
+    );
+    route('DELETE', '/channels/:conversationId/posts/:postId', ({ params, query }) =>
+      deletePost(ctx, params.conversationId!, params.postId!, query),
+    );
+  }
   // --- tasks
   route('POST', '/tasks', ({ body }) => createTask(ctx, body), 201);
   route('GET', '/tasks', ({ query }) => listTasks(ctx, query));
@@ -908,6 +955,9 @@ export function createApp(opts: AppOptions) {
     'POST',
     '/questions/:questionId/allow',
     ({ params, body }) => (runsAllowed(), allowQuestion(ctx, params.questionId!, body)),
+  );
+  route('POST', '/questions/:questionId/take', ({ params, body }) =>
+    takeQuestion(ctx, params.questionId!, body),
   );
   route('POST', '/questions/:questionId/dismiss', ({ params, body }) =>
     dismissQuestion(ctx, params.questionId!, body),
@@ -1458,7 +1508,7 @@ export function createApp(opts: AppOptions) {
     return requestScope.run(principal, () => {
       bindActor(principal, q.body, q.query);
       guardParams(db, principal, q.params);
-      guardReferences(db, principal, q.body);
+      guardReferences(db, principal, q.body, path.startsWith('/runs/'));
       if (path === '/inbox') guardInbox(db, principal, q.query);
       if (r.method === 'POST' && path === '/events') guardEventSessions(db, principal, q.body);
       const out = r.handler(q);
@@ -1681,9 +1731,15 @@ export function createApp(opts: AppOptions) {
       if (runsOn) {
         afterRestart(ctx);
         settleQuestions(ctx);
+        settleClashes(ctx);
       }
     } catch (e) {
       console.warn(`[ycs] erasing: ${(e as Error).message}`);
+    }
+    try {
+      forgetBeforeUpdate(opts.dbPath, Date.now() - 7 * 24 * 3_600_000);
+    } catch (e) {
+      console.warn(`[ycs] erasing an old copy: ${(e as Error).message}`);
     }
   };
   tidy();

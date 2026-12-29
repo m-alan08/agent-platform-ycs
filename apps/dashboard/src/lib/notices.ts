@@ -132,6 +132,38 @@ export function chatNotice(
   });
 }
 
+/** What to say of channels: which one, never what is written in it. */
+export const wordsOfChannels = (news: Array<{ id: string; name: string; forYou: number }>) =>
+  news.length > TOGETHER
+    ? [{ title: `${news.length} channels have news for you`, body: '', id: news[0]!.id }]
+    : news.map((n) => ({ title: `# ${n.name}`, body: `${n.forYou} for you`, id: n.id }));
+
+const MINUTE_MS = 60_000;
+
+/** Something in a channel waits for this person, mentions them or answers them. Once in all windows. */
+export function channelNotice(
+  news: Array<{ id: string; name: string; forYou: number }>,
+  open: (id: string) => void,
+) {
+  return alone(() => {
+    const before = known();
+    // Read and told of again later, the same number is news again.
+    const key = (n: (typeof news)[number]) =>
+      `${n.id}:${n.forYou}:${Math.floor(Date.now() / MINUTE_MS)}`;
+    const fresh = news.filter((n) => !before.includes(key(n)));
+    if (!fresh.length) return;
+    localStorage.setItem(KNOWN, JSON.stringify([...before, ...fresh.map(key)].slice(-KEPT)));
+    if (noticesNow() !== 'on') return;
+    for (const w of wordsOfChannels(fresh))
+      try {
+        const n = new Notification(w.title, { body: w.body, tag: w.id });
+        n.onclick = () => (front(n), open(w.id));
+      } catch {
+        // As above.
+      }
+  });
+}
+
 /** A window that has this chat before somebody's eyes says so to the others. */
-export const looksAt = (path: string, id: string) =>
-  path === `/chats/${id}` && !document.hidden && document.hasFocus();
+export const looksAt = (path: string, id: string, what: 'chats' | 'channels' = 'chats') =>
+  path === `/${what}/${id}` && !document.hidden && document.hasFocus();

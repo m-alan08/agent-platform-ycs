@@ -6,12 +6,15 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { DictateButton, DictationNote, useDictation } from '@/components/dictate';
 import { AddFiles, AttachedFiles, useAttachments } from '@/components/files';
 import { api } from '@/lib/api';
-import { onPut } from '@/lib/box';
+import { draftKey, onPut } from '@/lib/box';
 import { useResource } from '@/lib/live';
 import { commandsFor } from '@/lib/commands';
 import { pastedFile } from '@/lib/files';
 import { cx } from '@/lib/format';
 import { mentionAt, withFile } from '@/lib/mentions';
+import { leaves } from '@/lib/motion';
+import { Grow, Pop } from './pop';
+import { useNews } from './use-motion';
 import { useIdentity } from '@/lib/identity';
 
 /** One box, one button. What can be chosen sits inside it. */
@@ -126,6 +129,8 @@ export function Composer({
   };
   const speech = useDictation(id, setText, names);
   const speaks = speech.state !== 'off';
+  const icon = stops && !speaks ? 'stop' : 'send';
+  const turned = useNews(icon);
   const over = useDrop((files) => void attached.add(files));
 
   const act = async () => {
@@ -146,6 +151,7 @@ export function Composer({
       else {
         const sent = said;
         const files = attached.files.map((f) => f.sent!);
+        leaves(sent.trim(), document.getElementById(id));
         draft.empty();
         const giveBack = attached.take();
         try {
@@ -175,15 +181,15 @@ export function Composer({
       <div
         data-composer
         className={cx(
-          'relative rounded-3xl border bg-panel p-2 shadow-sm focus-within:border-faint focus-within:ring-2 focus-within:ring-accent/30',
+          'relative rounded-2xl border bg-panel p-2 shadow-sm focus-within:border-faint focus-within:ring-2 focus-within:ring-accent/30',
           over ? 'border-fg' : 'border-line-strong',
         )}
       >
-        {offered.length > 0 && (
-          <Commands id={`${id}-commands`} all={offered} chosen={chosen!} onUse={use} />
-        )}
-        {files.length > 0 && <Files id={`${id}-files`} all={files} chosen={file!} onUse={name} />}
-        <AttachedFiles of={attached} />
+        <Commands id={`${id}-commands`} all={offered} chosen={chosen} onUse={use} />
+        <Files id={`${id}-files`} all={files} chosen={file} onUse={name} />
+        <Grow open={attached.files.length > 0}>
+          <AttachedFiles of={attached} />
+        </Grow>
         <label htmlFor={id} className="sr-only">
           {label}
         </label>
@@ -281,7 +287,7 @@ export function Composer({
               type="button"
               aria-label="Stop"
               onClick={() => void stop()}
-              className="flex size-9 shrink-0 items-center justify-center rounded-full border border-line-strong hover:bg-raised focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg"
+              className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-line-strong hover:bg-raised focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
             >
               <svg viewBox="0 0 24 24" aria-hidden className="size-4 fill-current">
                 <rect x="6" y="6" width="12" height="12" rx="2" />
@@ -290,12 +296,17 @@ export function Composer({
           )}
           <button
             type="submit"
-            aria-label={stops && !speaks ? 'Stop' : 'Send'}
+            aria-label={icon === 'stop' ? 'Stop' : 'Send'}
             disabled={!ready && !(speaks && !disabled && !busy)}
-            className="flex size-9 shrink-0 items-center justify-center rounded-full bg-fg text-bg transition-opacity hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg disabled:opacity-25"
+            className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-fg text-bg transition-opacity hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-25"
           >
-            <svg viewBox="0 0 24 24" aria-hidden className="size-4 fill-none stroke-current">
-              {stops && !speaks ? (
+            <svg
+              key={icon}
+              viewBox="0 0 24 24"
+              aria-hidden
+              className={cx('size-4 fill-none stroke-current', turned && 'pop')}
+            >
+              {icon === 'stop' ? (
                 <rect x="6" y="6" width="12" height="12" rx="2" className="fill-current" />
               ) : (
                 <path
@@ -332,7 +343,7 @@ function Files({
 }: {
   id: string;
   all: string[];
-  chosen: string;
+  chosen: string | undefined;
   onUse: (path: string) => void;
 }) {
   const list = useRef<HTMLUListElement>(null);
@@ -340,7 +351,13 @@ function Files({
     list.current?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' });
   }, [chosen]);
   return (
-    <ul ref={list} id={id} role="listbox" aria-label="Files" className={offers}>
+    <Pop
+      as="ul"
+      open={all.length > 0}
+      from="bottom left"
+      {...{ ref: list, id, role: 'listbox', className: offers }}
+      aria-label="Files"
+    >
       {all.map((path, i) => (
         <li
           key={path}
@@ -350,7 +367,7 @@ function Files({
           onPointerDown={(e) => e.preventDefault()}
           onClick={() => onUse(path)}
           className={cx(
-            'flex min-h-9 cursor-pointer items-center gap-3 rounded-xl px-3 hover:bg-raised',
+            'flex min-h-9 cursor-pointer items-center gap-3 rounded-lg px-3 hover:bg-raised',
             path === chosen && 'bg-raised',
           )}
         >
@@ -362,7 +379,7 @@ function Files({
           </span>
         </li>
       ))}
-    </ul>
+    </Pop>
   );
 }
 
@@ -377,7 +394,7 @@ function Commands({
 }: {
   id: string;
   all: AgentCommand[];
-  chosen: AgentCommand;
+  chosen: AgentCommand | undefined;
   onUse: (c: AgentCommand) => void;
 }) {
   const list = useRef<HTMLUListElement>(null);
@@ -385,7 +402,13 @@ function Commands({
     list.current?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' });
   }, [chosen]);
   return (
-    <ul ref={list} id={id} role="listbox" aria-label="Commands" className={offers}>
+    <Pop
+      as="ul"
+      open={all.length > 0}
+      from="bottom left"
+      {...{ ref: list, id, role: 'listbox', className: offers }}
+      aria-label="Commands"
+    >
       {all.map((c) => (
         <li
           key={c.name}
@@ -396,7 +419,7 @@ function Commands({
           onPointerDown={(e) => e.preventDefault()}
           onClick={() => onUse(c)}
           className={cx(
-            'flex min-h-9 cursor-pointer items-center gap-3 rounded-xl px-3 hover:bg-raised',
+            'flex min-h-9 cursor-pointer items-center gap-3 rounded-lg px-3 hover:bg-raised',
             c === chosen && 'bg-raised',
           )}
         >
@@ -404,7 +427,7 @@ function Commands({
           <span className="min-w-0 truncate text-muted">{c.hint}</span>
         </li>
       ))}
-    </ul>
+    </Pop>
   );
 }
 
@@ -413,7 +436,7 @@ function Commands({
  * leaves this page and comes back to it.
  */
 function useDraft(me: string | undefined) {
-  const key = `ycs.draft:${me}:${usePathname()}`;
+  const key = draftKey(me, usePathname());
   const [text, setText] = useState('');
   useEffect(() => {
     if (me) setText((t) => t || (sessionStorage.getItem(key) ?? ''));
@@ -489,7 +512,7 @@ export function Choice({
       aria-label={label}
       {...p}
       className={cx(
-        'field-sizing-content h-9 min-w-0 cursor-pointer truncate rounded-full bg-transparent px-2 text-ui text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-fg [&_option]:bg-panel [&_option]:text-fg',
+        'field-sizing-content h-9 min-w-0 cursor-pointer truncate rounded-lg bg-transparent px-2 text-ui text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-accent [&_option]:bg-panel [&_option]:text-fg',
         className,
       )}
     />

@@ -559,12 +559,14 @@ function nextStep(ctx: Ctx, run: Run): void {
     // Partial work may come with a commit and a passing test: both are kept, neither is a result.
     const out = outcomeOf(run);
     if (out?.outcome !== 'completed') return escalate(ctx, p, task, offPolicy(p, run)!);
-    if (!ws?.commit) {
+    if (!ws?.commit || !ws.changedFiles.length) {
       const why = ws?.scopeViolations.length
         ? `changes outside the policy scope: ${ws.scopeViolations.slice(0, 10).join(', ')}`
         : ws?.changeLimitExceeded
           ? 'too many changed files'
-          : 'the run produced no commit';
+          : ws?.commit
+            ? 'nothing is left of its changes'
+            : 'the run produced no commit';
       return escalate(ctx, p, task, why);
     }
     const off = offPolicy(p, run);

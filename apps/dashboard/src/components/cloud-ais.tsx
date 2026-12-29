@@ -171,7 +171,7 @@ function SignIn({ c, onChange }: { c: Computer; onChange: (c: Computer) => void 
             href={s.url}
             target="_blank"
             rel="noreferrer"
-            className="inline-block text-fg underline focus-visible:outline-2 focus-visible:outline-fg"
+            className="inline-block text-fg underline focus-visible:outline-2 focus-visible:outline-accent"
           >
             Open Claude
           </a>

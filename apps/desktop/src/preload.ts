@@ -19,3 +19,21 @@ contextBridge.exposeInMainWorld('agentycs', {
     return () => void ipcRenderer.off('dictation', say);
   },
 } as AppBridge);
+
+// The page learns how its window looks before it is drawn.
+if (process.argv.includes('--inset')) {
+  let now = 'inset';
+  const mark = () => {
+    if (!document.documentElement) return false;
+    document.documentElement.dataset.window = now;
+    return true;
+  };
+  if (!mark()) {
+    const seen = new MutationObserver(() => mark() && seen.disconnect());
+    seen.observe(document, { childList: true });
+  }
+  ipcRenderer.on('window', (_, how: string) => {
+    now = how;
+    mark();
+  });
+}

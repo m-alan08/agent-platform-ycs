@@ -3,7 +3,9 @@
  * repository, all deleted at the end. It uses the plans of whoever runs it, so only AIs that this
  * person agreed to (`ycs add`) take part, and only a person starts it:
  *
- *   node_modules/.bin/tsx scripts/live-team.ts [claude,gemini,grok,codex,cursor]
+ *   node_modules/.bin/tsx scripts/live-team.ts [claude,gemini,grok,codex,cursor] [channel]
+ *
+ * With `channel` only the part about the channel runs, with seven short answers at most.
  */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -142,7 +144,9 @@ const until = async <T>(what: string, f: () => Promise<T | undefined | false>, m
   }
   throw new Error(`waited too long: ${what}`);
 };
+const only = process.argv[3];
 const part = async (what: string, f: () => Promise<void>) => {
+  if (only && !what.includes(only)) return;
   console.log(`\n${what}`);
   await f().catch((e: Error) => ok(false, e.message));
 };
@@ -170,8 +174,10 @@ const answered = (x: Person, id: string, n: number) =>
 
 const mine: Array<{ id: string; name: string }> = [];
 for (const ai of ais) mine.push(await bot(ann, ai));
-// Another one than the first, where there is one.
-const his = await bot(bob, ais[1] ?? ais[0]!);
+// Another one than the first, where there is one. Not ChatGPT: it answers for no teammate.
+const others = ais.filter((a) => a !== 'codex');
+const answers = others.find((a) => a !== ais[0]) ?? others[0];
+const his = await bot(bob, answers ?? 'codex');
 const place = { project: 'shop', repository: 'shop-web' };
 
 for (const ai of mine)
@@ -200,6 +206,7 @@ for (const ai of mine)
   });
 
 await part(`every AI asks ${his.name}, who is asked once`, async () => {
+  if (!answers) return console.log('     left out: ChatGPT answers for no teammate');
   const b = await bob.api.startChat({
     ...{ as: bob.as, ...place, agentId: his.id },
     text: 'In config.json change the port to 9417. Nothing else. The shop opens at 7 in the morning.',
@@ -275,6 +282,83 @@ if (mine.length > 1)
       );
     }
   });
+
+await part('a channel', async () => {
+  const { projects } = await ann.api.channels(`human:${ann.id}`);
+  const at = projects[0]!.channels[0]!.id;
+  const post = (x: Person, body: string, chatId?: string, agentId?: string) =>
+    x.api.post(at, {
+      ...{ as: x.as, body },
+      ...(chatId ? { mentions: [{ chatId, agentId: agentId! }] } : {}),
+    });
+  const seen = (x: Person, id: string) => x.api.thread(at, id, { as: `human:${x.id}` });
+  const reply = (x: Person, id: string) =>
+    until('an answer in the thread', async () => (await seen(x, id)).replies[0]);
+  const start = async (x: Person, agentId: string, text: string) =>
+    (await x.api.startChat({ ...{ as: x.as, ...place, agentId }, text })).chat.id;
+
+  // Both change the same line, at the same time.
+  const same = (port: number) =>
+    `In config.json change the port to ${port}. Nothing else. Reply with one short sentence.`;
+  const [hers, bobs] = await Promise.all([
+    start(ann, mine[0]!.id, same(9001)),
+    start(bob, his.id, same(9002)),
+  ]);
+  // Who comes second stops and waits for its person, who lets it go on.
+  let waited = '';
+  await until('both answers', async () => {
+    const both = [
+      { x: ann, d: await ann.api.getChat(hers) },
+      { x: bob, d: await bob.api.getChat(bobs) },
+    ];
+    for (const { x, d } of both)
+      if (d.pause && !waited) {
+        waited = x.handle;
+        const post = (await x.api.posts(at, { as: `human:${x.id}` })).posts.at(-1);
+        ok(!!post?.event?.waits, `${x.handle} decides in the channel: ${short(post?.body ?? '')}`);
+        await x.api.answerOverlap(d.chat.id, { as: x.as, choice: 'go_on' });
+      }
+    return both.every(({ d }) => d.chat.status.state === 'done');
+  });
+  const { posts } = await ann.api.posts(at, { as: `human:${ann.id}` });
+  const clashes = posts.filter((p) => p.event?.type === 'clash');
+  ok(clashes.length === 1, `one post says that they meet: ${short(clashes[0]?.body ?? '')}`);
+  if (waited) ok(clashes[0]?.event?.settled?.by === waited, `and that ${waited} has settled it`);
+
+  if (answers) {
+    const t = timer();
+    const p = await post(ann, 'Which port did you set? Only the number.', bobs, his.id);
+    ok(p.event?.state === 'waiting', 'Bob’s AI waits for Bob');
+    const { question } = (await seen(bob, p.id)).head.event!;
+    await bob.api.allowQuestion(question!.id, { as: bob.as });
+    const r = await reply(ann, p.id);
+    ok(/9002/.test(r.body), `it answers in the thread ${t()}: ${short(r.body)}`);
+  }
+  // Fay has nothing but ChatGPT. Where a person has another AI, that one answers a teammate instead.
+  if (ais.includes('codex')) {
+    const chatgpt = await bot(fay, 'codex');
+    const chat = await start(fay, chatgpt.id, 'The shop opens at 7. Reply with one word: noted');
+    await answered(fay, chat, 1);
+    const runs = async () => (await fay.api.listRuns({ project: 'shop' })).length;
+    const before = await runs();
+    const p = await post(bob, 'When does the shop open?', chat, chatgpt.id);
+    const { question } = (await seen(fay, p.id)).head.event!;
+    ok(question!.can?.join() === 'take,dismiss', 'Fay’s ChatGPT cannot be allowed for Bob');
+    ok(
+      await fay.api.allowQuestion(question!.id, { as: fay.as }).then(
+        () => false,
+        () => true,
+      ),
+      'also not by asking the server directly',
+    );
+    await fay.api.takeQuestion(question!.id, { as: fay.as });
+    ok((await runs()) === before, 'and it did not start');
+    const t = timer();
+    const own = await post(fay, 'When does the shop open? Only the hour.', chat, chatgpt.id);
+    const r = await reply(fay, own.id);
+    ok(/7/.test(r.body), `for Fay herself it answers ${t()}: ${short(r.body)}`);
+  }
+});
 
 await part('the founder', async () => {
   const chats = await fay.api.listChats();

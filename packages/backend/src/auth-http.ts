@@ -62,6 +62,7 @@ const ENTITY_TABLE: Record<string, string> = {
   objectiveId: 'objectives',
   chatId: 'chats',
   questionId: 'agent_questions',
+  conversationId: 'conversations',
 };
 
 /** Check every path parameter that names a protected entity before the handler runs. */
@@ -124,12 +125,18 @@ const RECORD_BY_PREFIX = new Map(
 );
 const RECORD_ID = /^([a-z]{3})_[0-9A-HJKMNP-TV-Z]{26}$/;
 
+/** In what an AI returns: messages and questions to the AIs of other chats. */
+const ADDRESSED = ['teamMessages', 'questions'];
+
 /**
  * Every record a request body names, at any depth, must be in a project the caller can access.
  * Handlers commit before the response is pruned, so this has to run first. Unknown ids are left
  * to the handler; an inaccessible one gives the same error as an unknown one.
+ *
+ * `ofRun`: whom an AI's answer is addressed to is left to the handler as well, which ignores what the
+ * AI cannot reach. The answer itself must not be lost for it.
  */
-export function guardReferences(db: Db, p: Principal, body: unknown): void {
+export function guardReferences(db: Db, p: Principal, body: unknown, ofRun = false): void {
   let ids: Set<string> | undefined;
   const visit = (v: unknown): void => {
     if (typeof v === 'string') {
@@ -142,7 +149,12 @@ export function guardReferences(db: Db, p: Principal, body: unknown): void {
       if (row && !(ids ??= accessibleProjectIds(db, p)!).has(row.project_id))
         throw notFound(record.kind, v);
     } else if (Array.isArray(v)) v.forEach(visit);
-    else if (v && typeof v === 'object') Object.values(v).forEach(visit);
+    // The bytes of a file name no record, and there are millions of them.
+    else if (v && typeof v === 'object' && !(v instanceof Uint8Array))
+      for (const [k, x] of Object.entries(v))
+        if (ofRun && ADDRESSED.includes(k) && Array.isArray(x))
+          visit(x.map((m: object) => ({ ...m, chatId: undefined })));
+        else visit(x);
   };
   visit(body);
 }

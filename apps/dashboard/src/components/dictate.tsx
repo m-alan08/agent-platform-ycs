@@ -2,7 +2,7 @@
 
 import { type Dictation, MAX_CHAT_TEXT } from '@ycs/protocol';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { type Place, WHY, withSpoken } from '@/lib/dictation';
+import { type Place, QUIET, WHY, heard, withSpoken } from '@/lib/dictation';
 import { useApp } from '@/lib/desktop';
 import { cx } from '@/lib/format';
 
@@ -10,11 +10,26 @@ import { cx } from '@/lib/format';
 const LAST_MS = 500;
 type State = 'off' | 'starting' | 'loading' | 'listening' | 'ending';
 
+/** The boxes of the page that can be spoken into, the newest last. One listens at a time. */
+interface Box {
+  id: string;
+  on: () => boolean;
+  toggle: () => void;
+  leave: () => void;
+}
+const boxes: Box[] = [];
+/** The one that ⌃M is for: it listens, or has the cursor, or came last. */
+const aimed = () =>
+  boxes.find((b) => b.on()) ??
+  boxes.find((b) => b.id === document.activeElement?.id) ??
+  boxes.at(-1);
+
 export interface Dictates {
   /** Whether this window can do it at all. */
   can: boolean;
   state: State;
-  level: number;
+  /** How loud it was in the last moments, the newest at the end. */
+  levels: number[];
   problem: { text: string; settings: boolean } | null;
   toggle: () => void;
   /** Ends it, and gives the whole text of the box. */
@@ -29,20 +44,24 @@ export interface Dictates {
 /** Dictation into one box, in the app (`dictate` in packages/protocol/src/desktop.ts). */
 export function useDictation(
   id: string,
-  set: (text: string) => void,
+  /** `at`: where the cursor stands then. */
+  set: (text: string, at?: number) => void,
   names?: () => string[],
+  max = MAX_CHAT_TEXT,
 ): Dictates {
   const app = useApp();
   const [can, setCan] = useState(false);
   const [state, setState] = useState<State>('off');
-  const [level, setLevel] = useState(0);
+  const [levels, setLevels] = useState(QUIET);
   const [problem, setProblem] = useState<Dictates['problem']>(null);
   const place = useRef<Place | null>(null);
   const text = useRef('');
   const ended = useRef<(() => void) | null>(null);
   const put = useRef(set);
+  const most = useRef(max);
   useEffect(() => {
     put.current = set;
+    most.current = max;
   });
   const box = useCallback(() => document.getElementById(id) as HTMLTextAreaElement | null, [id]);
 
@@ -56,7 +75,7 @@ export function useDictation(
   const over = useCallback(() => {
     place.current = null;
     setState('off');
-    setLevel(0);
+    setLevels(QUIET);
     ended.current?.();
     ended.current = null;
   }, []);
@@ -65,13 +84,13 @@ export function useDictation(
     if (!can || !app?.onDictation) return;
     const off = app.onDictation((d: Dictation) => {
       if (!place.current) return;
-      if (d.is === 'level') return setLevel(d.level);
+      if (d.is === 'level') return setLevels((all) => heard(all, d.level));
       if (d.is === 'loading') return setState('loading');
       if (d.is === 'listening') return setState((s) => (s === 'ending' ? s : 'listening'));
       if (d.is === 'text') {
-        const next = withSpoken(place.current, d.done + d.now, MAX_CHAT_TEXT);
+        const next = withSpoken(place.current, d.done + d.now, most.current);
         text.current = next.text;
-        put.current(next.text);
+        put.current(next.text, next.at);
         requestAnimationFrame(() => {
           const b = box();
           if (!b || document.activeElement !== b) return;
@@ -107,6 +126,8 @@ export function useDictation(
     if (state !== 'off') return drop();
     const b = box();
     if (!b || b.disabled) return;
+    // What was said into another box stays there.
+    for (const other of boxes) if (other.id !== id && other.on()) other.leave();
     b.focus();
     place.current = {
       before: b.value.slice(0, b.selectionStart),
@@ -143,28 +164,44 @@ export function useDictation(
   };
 
   // The same key as in ChatGPT's app, and wherever one is on this page.
-  const press = useRef(toggle);
+  const mine = useRef({ toggle, leave });
   useEffect(() => {
-    press.current = toggle;
+    mine.current = { toggle, leave };
   });
   useEffect(() => {
     if (!can) return;
+    const self: Box = {
+      id,
+      on: () => !!place.current,
+      toggle: () => mine.current.toggle(),
+      leave: () => mine.current.leave(),
+    };
+    boxes.push(self);
     const key = (e: KeyboardEvent) => {
       if (!e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.code !== 'KeyM' || e.repeat)
         return;
-      if (document.querySelector('dialog[open],[role=dialog],[role=menu],[role=alertdialog]'))
-        return;
+      if (aimed() !== self) return;
+      const over = document.querySelectorAll(
+        'dialog[open],[role=dialog],[role=menu],[role=alertdialog]',
+      );
+      // On a small window a thread is a dialog, with a box of its own.
+      if ([...over].some((d) => !d.contains(box()))) return;
+      // Whichever box comes next in line has the same key.
+      e.stopImmediatePropagation();
       e.preventDefault();
-      press.current();
+      self.toggle();
     };
     window.addEventListener('keydown', key);
-    return () => window.removeEventListener('keydown', key);
-  }, [can]);
+    return () => {
+      window.removeEventListener('keydown', key);
+      boxes.splice(boxes.indexOf(self), 1);
+    };
+  }, [can, id, box]);
 
   return {
     can,
     state,
-    level,
+    levels,
     problem,
     toggle,
     finish,
@@ -174,11 +211,43 @@ export function useDictation(
   };
 }
 
-export function DictateButton({ of, disabled }: { of: Dictates; disabled?: boolean }) {
+export function DictateButton({
+  of,
+  disabled,
+  small,
+}: {
+  of: Dictates;
+  disabled?: boolean;
+  /** In a box of one line. */
+  small?: boolean;
+}) {
   if (!of.can) return null;
   const on = of.state !== 'off';
   return (
     <>
+      {/* It moves with the voice, so that people see that they are heard. */}
+      {on && (
+        <span
+          aria-hidden
+          data-levels
+          className={cx(
+            'flex shrink-0 items-center gap-[3px] text-accent',
+            small ? 'h-8' : 'h-9',
+            of.state !== 'listening' && 'opacity-40',
+          )}
+        >
+          {of.levels.map((l, i) => (
+            <span
+              key={i}
+              className={cx(
+                'w-[3px] rounded-full bg-current transition-[height] duration-120 ease-out',
+                i < of.levels.length / 2 && 'max-sm:hidden',
+              )}
+              style={{ height: `${Math.round(3 + l * 21)}px` }}
+            />
+          ))}
+        </span>
+      )}
       <button
         type="button"
         aria-label={on ? 'Stop dictating' : 'Dictate'}
@@ -189,22 +258,12 @@ export function DictateButton({ of, disabled }: { of: Dictates; disabled?: boole
         onMouseDown={(e) => e.preventDefault()}
         onClick={of.toggle}
         className={cx(
-          'relative flex size-9 shrink-0 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg disabled:opacity-25',
-          on ? 'text-fg' : 'text-muted hover:bg-raised hover:text-fg',
+          small ? 'size-8' : 'size-9',
+          'flex shrink-0 items-center justify-center rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-25',
+          on ? 'bg-accent/25 text-fg' : 'text-muted hover:bg-raised hover:text-fg',
         )}
       >
-        {on && (
-          <span
-            aria-hidden
-            className="absolute inset-0 rounded-full bg-accent/25 transition-transform duration-100 motion-reduce:transition-none"
-            style={{ transform: `scale(${(0.8 + of.level * 0.45).toFixed(2)})` }}
-          />
-        )}
-        <svg
-          viewBox="0 0 24 24"
-          aria-hidden
-          className="relative size-[18px] fill-none stroke-current"
-        >
+        <svg viewBox="0 0 24 24" aria-hidden className="size-[18px] fill-none stroke-current">
           <rect x="9" y="3" width="6" height="11" rx="3" strokeWidth="1.8" />
           <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" strokeWidth="1.8" strokeLinecap="round" />
         </svg>

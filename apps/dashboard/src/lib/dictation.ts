@@ -23,6 +23,15 @@ export function withSpoken(
   return { text: head + right + after, at: head.length, full: fits.length < words.length };
 }
 
+/** The bars beside the microphone. */
+export const QUIET: number[] = Array.from({ length: 24 }, () => 0);
+
+/** The next one comes in at the end. A room that is only not silent is a row of dots. */
+export function heard(levels: number[], level: number): number[] {
+  const loud = Math.max(0, Math.min(1, (level - 0.2) / 0.7));
+  return [...levels.slice(1), loud];
+}
+
 export const WHY: Record<Exclude<DictationEnd, 'stopped'>, string> = {
   silent: 'Dictation stopped: nothing was heard for a minute.',
   long: 'Dictation stopped after 10 minutes.',

@@ -9,17 +9,18 @@ import { createWriteStream, mkdirSync, rmSync, statSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
 import {
-  BrowserWindow,
-  Menu,
-  type Session,
   app,
+  BrowserWindow,
   clipboard,
   dialog,
   ipcMain,
+  Menu,
+  nativeTheme,
   powerSaveBlocker,
   session,
   shell,
   systemPreferences,
+  type Session,
 } from 'electron';
 import { APP_LINK, type AppAi, type AppBridge } from '@ycs/protocol';
 import { YcsClient } from '@ycs/client';
@@ -27,6 +28,7 @@ import { shellPath } from '@ycs/client/connect';
 import { AIS, Ais } from './ais';
 import { type Call, mayAsk, serverOf } from './bridge';
 import { Dictating } from './dictation';
+import { INSET_CSS } from './inset';
 import { type Ready, appOf, goHome, mayEnd, prepare, replaceable, settle } from './replace';
 import { isNewer, newerVersion } from './update';
 import { UPDATE_KEY } from './update-key';
@@ -90,6 +92,8 @@ const client = new YcsClient({ baseUrl: `${SERVER}/v1`, fetch: asPerson });
 
 // --- the window
 
+/** Only a Mac has these windows. The test on Linux asks for the same page. */
+const INSET = process.platform === 'darwin' || process.env.AGENTYCS_WINDOW === 'inset';
 const ours = (url: string) => URL.parse(url)?.origin === SERVER;
 /** Everything else belongs in the person's browser. */
 const outside = (url: string) => {
@@ -110,13 +114,16 @@ function openWindow(path = '/') {
     minWidth: 360,
     minHeight: 480,
     title: 'Agentycs',
+    // Nothing white before the page is there.
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#0b0b0d' : '#ffffff',
+    ...(INSET ? { titleBarStyle: 'hiddenInset' as const } : {}),
     webPreferences: {
       session: ses,
       preload: join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
-      additionalArguments: [`--agentycs=${app.getVersion()}`],
+      additionalArguments: [`--agentycs=${app.getVersion()}`, ...(INSET ? ['--inset'] : [])],
     },
   });
   const w = win;
@@ -165,6 +172,16 @@ function openWindow(path = '/') {
     // -3: another address was opened meanwhile.
     if (main && code !== -3 && ours(url)) offline();
   });
+  if (INSET) {
+    // In full screen the three buttons are away, and their room is the page's.
+    const tell = () => page.send('window', w.isFullScreen() ? 'full' : 'inset');
+    page.on('dom-ready', () => {
+      tell();
+      void page.insertCSS(INSET_CSS).catch(() => {}); // the page is gone already
+    });
+    w.on('enter-full-screen', tell);
+    w.on('leave-full-screen', tell);
+  }
   page.on('render-process-gone', () => !w.isDestroyed() && void w.loadURL(last));
   // Nobody is left to read it.
   page.on('did-start-navigation', (e) => e.isMainFrame && !e.isSameDocument && dictating.drop());

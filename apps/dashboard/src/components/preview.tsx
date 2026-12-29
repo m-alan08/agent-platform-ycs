@@ -1,12 +1,14 @@
 'use client';
 
 import type { ChatFile, PartFile } from '@ycs/protocol';
-import { createContext, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { download } from '@/lib/files';
 import { cx } from '@/lib/format';
+import { type Spot, glide, goInto, settle } from '@/lib/motion';
 import { changesIn } from '@/lib/preview';
 import { FileView } from './file-view';
+import { CLOSE_MS, useStay } from './pop';
 import { Skeleton } from './skeleton';
 import { useContents } from './use-contents';
 
@@ -33,6 +35,10 @@ export const useChange = () => {
 /** A chat with room for one file beside it. On a phone the file covers the chat. */
 export function WithPreview({ children }: { children: React.ReactNode }) {
   const [shown, setShown] = useState<Shown | null>(null);
+  const there = useStay(!!shown, CLOSE_MS);
+  const last = useRef(shown);
+  if (shown) last.current = shown;
+  const seen = shown ?? (there ? last.current : null);
   const from = useRef<Element | null>(null);
   const open = (s: Shown) => {
     from.current = document.activeElement;
@@ -42,16 +48,29 @@ export function WithPreview({ children }: { children: React.ReactNode }) {
     setShown(null);
     if (from.current instanceof HTMLElement) from.current.focus();
   };
+  /** Where the card is that it came out of, if one still sees it. */
+  const spot = () => {
+    const card = from.current;
+    if (!card?.isConnected || !card.closest('#chat')) return null;
+    const r = card.getBoundingClientRect();
+    return r.width && r.bottom > 0 && r.top < innerHeight ? r : null;
+  };
   return (
     <Ctx value={open}>
       <div className={cx('flex min-h-full flex-col', shown && 'lg:pe-[46vw]')}>{children}</div>
-      {shown &&
-        ('file' in shown ? (
-          <FilePanel key={shown.file.id} file={shown.file} onClose={close} />
+      {seen &&
+        ('file' in seen ? (
+          <FilePanel
+            key={seen.file.id}
+            file={seen.file}
+            {...{ spot, going: !shown }}
+            onClose={close}
+          />
         ) : (
           <ChangePanel
-            key={`${shown.change.runId} ${shown.change.name}`}
-            {...shown.change}
+            key={`${seen.change.runId} ${seen.change.name}`}
+            {...seen.change}
+            {...{ spot, going: !shown }}
             onClose={close}
           />
         ))}
@@ -59,25 +78,48 @@ export function WithPreview({ children }: { children: React.ReactNode }) {
   );
 }
 
+interface Moves {
+  spot: () => Spot | null;
+  /** It is on its way out. */
+  going: boolean;
+}
+
 function Panel({
   name,
+  spot,
+  going,
   onSave,
   onClose,
   children,
-}: {
+}: Moves & {
   name: string;
   onSave?: () => void;
   onClose: () => void;
   children: React.ReactNode;
 }) {
   const closing = useRef<HTMLButtonElement>(null);
-  useEffect(() => closing.current?.focus(), []);
+  useEffect(() => closing.current?.focus({ preventScroll: true }), []);
+  // Out of the card, and back into it.
+  const panel = useRef<HTMLElement>(null);
+  const card = useRef(spot);
+  useLayoutEffect(() => {
+    card.current = spot;
+  });
+  useLayoutEffect(() => {
+    const el = panel.current!;
+    if (going) return goInto(el, card.current());
+    const from = card.current();
+    settle(el);
+    if (from) glide(el, from, { fade: true });
+  }, [going]);
   return (
     <aside
+      ref={panel}
+      {...(going ? { inert: true, 'aria-hidden': true } : {})}
       role="dialog"
       aria-label={name}
       onKeyDown={(e) => e.key === 'Escape' && onClose()}
-      className="fixed inset-0 z-30 flex flex-col border-line bg-bg lg:left-auto lg:w-[46vw] lg:border-s"
+      className="fixed inset-0 z-30 flex flex-col border-line bg-bg max-lg:pt-(--bar) lg:left-auto lg:w-[46vw] lg:border-s"
     >
       <header className="flex h-14 shrink-0 items-center gap-1 border-b border-line ps-5 pe-3">
         <h2 className="min-w-0 flex-1 truncate text-body font-medium" title={name}>
@@ -99,7 +141,7 @@ function Panel({
   );
 }
 
-function FilePanel({ file, onClose }: { file: ChatFile; onClose: () => void }) {
+function FilePanel({ file, onClose, ...moves }: Moves & { file: ChatFile; onClose: () => void }) {
   const { blob, failed, again } = useContents(file);
   const [notSaved, setNotSaved] = useState(false);
   const save = () => {
@@ -107,7 +149,7 @@ function FilePanel({ file, onClose }: { file: ChatFile; onClose: () => void }) {
     download(file).catch(() => setNotSaved(true));
   };
   return (
-    <Panel name={file.name} onSave={save} onClose={onClose}>
+    <Panel name={file.name} {...moves} onSave={save} onClose={onClose}>
       {notSaved && (
         <p role="alert" className="px-5 pt-4 text-ui text-bad">
           Could not download this file.
@@ -119,7 +161,7 @@ function FilePanel({ file, onClose }: { file: ChatFile; onClose: () => void }) {
           <button
             type="button"
             onClick={again}
-            className="text-fg underline focus-visible:outline-2 focus-visible:outline-fg"
+            className="text-fg underline focus-visible:outline-2 focus-visible:outline-accent"
           >
             Try again
           </button>
@@ -133,7 +175,13 @@ function FilePanel({ file, onClose }: { file: ChatFile; onClose: () => void }) {
   );
 }
 
-function ChangePanel({ chatId, runId, name, onClose }: Change & { onClose: () => void }) {
+function ChangePanel({
+  chatId,
+  runId,
+  name,
+  onClose,
+  ...moves
+}: Moves & Change & { onClose: () => void }) {
   const [files, setFiles] = useState<PartFile[] | 'failed' | null>(null);
   useEffect(() => {
     let gone = false;
@@ -146,7 +194,7 @@ function ChangePanel({ chatId, runId, name, onClose }: Change & { onClose: () =>
     };
   }, [chatId, runId, name]);
   return (
-    <Panel name={name} onClose={onClose}>
+    <Panel name={name} {...moves} onClose={onClose}>
       {!files ? (
         <Skeleton shape="lines" rows={6} className="p-5" />
       ) : files === 'failed' ? (
@@ -187,7 +235,7 @@ function IconButton({ label, children, ...p }: { label: string } & React.Compone
       type="button"
       aria-label={label}
       {...p}
-      className="flex size-9 shrink-0 items-center justify-center rounded-full text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-fg"
+      className="flex size-9 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-accent"
     >
       <svg
         viewBox="0 0 24 24"

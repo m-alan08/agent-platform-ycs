@@ -98,7 +98,8 @@ export function workspaceEvidenceProblem(
 
   // A commit means the worker found nothing to refuse; the server checks what it can see.
   if (ws.commit) {
-    if (total === 0) return 'a commit with no changed paths';
+    // Nothing is left of what was saved before. Then there is nothing to show either.
+    if (total === 0 && (ws.diffStat || ws.diff)) return 'a commit with no changed paths';
     if (total > MAX_COMMITTED_FILES || ws.changeLimitExceeded)
       return `a commit of ${total} changed paths (the limit is ${MAX_COMMITTED_FILES})`;
     if (vTotal > 0) return 'a commit despite scope violations';

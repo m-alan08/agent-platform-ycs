@@ -220,6 +220,8 @@ export const ChatEntry = z.discriminatedUnion('type', [
     /** (1.13.0) The person whose agent it is for. */
     toOwner: z.object({ id: DeveloperId, name: z.string() }),
     text: z.string(),
+    /** (1.23.0) The person in `fromOwner` wrote it themselves, in this channel, for the AIs of a clash. */
+    channelId: idOf('conversation').optional(),
     /** (1.15.0) What it passed on. */
     files: z.array(ChatFile).optional(),
     at: Timestamp,
@@ -245,6 +247,9 @@ export const ChatPullRequest = z.object({
   number: z.number().int(),
   url: z.string(),
   state: z.enum(['open', 'merged', 'closed']),
+  /** (1.23.0) Lines, as GitHub counts them. */
+  additions: z.number().int().optional(),
+  deletions: z.number().int().optional(),
 });
 export type ChatPullRequest = z.infer<typeof ChatPullRequest>;
 

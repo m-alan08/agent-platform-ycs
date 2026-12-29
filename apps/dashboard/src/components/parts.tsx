@@ -83,7 +83,7 @@ const Part = memo(
         return <Ask p={p} {...w} />;
       case 'said':
         return (
-          <p className="my-5 ms-auto w-fit max-w-[85%] rounded-3xl bg-raised px-4 py-2.5 break-words whitespace-pre-wrap">
+          <p className="my-5 ms-auto w-fit max-w-[85%] rounded-2xl bg-raised px-4 py-2.5 break-words whitespace-pre-wrap">
             <span className="sr-only">{w.mine ? 'You' : w.owner}: </span>
             {p.text}
           </p>
@@ -146,7 +146,7 @@ const Block = ({ text, label }: { text: string; label: string }) => (
     tabIndex={0}
     dir="ltr"
     aria-label={label}
-    className="max-h-80 overflow-auto rounded-xl bg-raised/70 px-4 py-3 font-mono text-xs leading-relaxed whitespace-pre-wrap text-fg [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-fg"
+    className="max-h-80 overflow-auto rounded-xl bg-raised/70 px-4 py-3 font-mono text-xs leading-relaxed whitespace-pre-wrap text-fg [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-accent"
   >
     {text}
   </pre>
@@ -158,7 +158,7 @@ function Diff({ file: f }: { file: PartFile }) {
       tabIndex={0}
       dir="ltr"
       aria-label={`Changes in ${f.path}`}
-      className="max-h-96 overflow-auto rounded-xl bg-raised/70 py-3 font-mono text-xs leading-relaxed text-fg focus-visible:outline-2 focus-visible:outline-fg"
+      className="max-h-96 overflow-auto rounded-xl bg-raised/70 py-3 font-mono text-xs leading-relaxed text-fg focus-visible:outline-2 focus-visible:outline-accent"
     >
       {f.diff.split('\n').map((l, i) => (
         <span
@@ -294,7 +294,7 @@ function Ask({ p, me, owner, chatId, runId }: { p: PartOf<'ask'> } & Where) {
   return (
     <section
       aria-labelledby={id}
-      className="space-y-3 rounded-2xl border border-line-strong px-4 py-3.5 text-ui"
+      className="space-y-3 rounded-xl border border-line-strong px-4 py-3.5 text-ui"
     >
       <h2 id={id} className="font-medium break-words">
         {p.title}
@@ -391,7 +391,7 @@ function Question({
       {choices?.map((c) => (
         <label
           key={c.id}
-          className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-line px-3 py-2 has-checked:border-fg has-focus-visible:outline-2 has-focus-visible:outline-fg"
+          className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-line px-3 py-2 has-checked:border-fg has-focus-visible:outline-2 has-focus-visible:outline-accent"
         >
           <input
             type={q.many ? 'checkbox' : 'radio'}

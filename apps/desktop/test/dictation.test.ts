@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Dictation } from '@ycs/protocol';
-import { namesIn, withSpoken } from '../../dashboard/src/lib/dictation';
+import { QUIET, heard, namesIn, withSpoken } from '../../dashboard/src/lib/dictation';
 import { Dictating, type DictatingOptions } from '../src/dictation';
 import { alike, written } from '../src/words';
 
@@ -34,6 +34,27 @@ describe('F3: names are written as in code', () => {
     ['Open run end dot ts.', '', 'Open run-end.ts.'],
     ['Run V test again.', 'Run the test again', 'Run vitest again.'],
     ['Cars, the J-Song is wrong.', '', 'Cars, the JSON is wrong.'],
+    ['Start the doctor container.', '', 'Start the Docker container.'],
+    ['Install it within PM and go on.', '', 'Install it with npm and go on.'],
+    ['Replace used steak with a reducer.', '', 'Replace useState with a reducer.'],
+    ['Fix the wealth cal back now.', '', 'Fix the OAuth callback now.'],
+    ['Build a Jocker image.', '', 'Build a Docker image.'],
+    ['Keep it in post-Gur SQL and go on.', '', 'Keep it in PostgreSQL and go on.'],
+    ['The J-Sun file and the Jason object.', '', 'The JSON file and the JSON object.'],
+    ['The wed hook is called.', '', 'The webhook is called.'],
+    ['Log in with O off and go on.', '', 'Log in with OAuth and go on.'],
+    ['Run and PM install now.', '', 'Run npm install now.'],
+    // Between the same words, less must sound alike.
+    [
+      'Is there a web for failed payment?',
+      'Is there a webhook for failed payments?',
+      'Is there a webhook for failed payment?',
+    ],
+    [
+      "Convert this from Java's scripted now.",
+      'Convert this from JavaScript now',
+      'Convert this from JavaScript now.',
+    ],
   ])('%s', (said, second, right) => expect(written(said, second, NAMES)).toBe(right));
 
   it.each([
@@ -44,10 +65,18 @@ describe('F3: names are written as in code', () => {
     'We need to change. Log it.',
     '',
     'Öffne die Datei und lies sie vor.',
+    'The doctor said that we used steak in the recipe.',
+    'Finish it within PM hours.',
+    'Jason and Anna file their taxes.',
+    'I live with often tired people and post great recipes.',
+    'Put it on the local list of shops.',
   ])('leaves other words alone: %s', (said) => expect(written(said, '', NAMES)).toBe(said));
 
   it('puts a name in only where something like it was said', () => {
     expect(written('Send it to Anna.', 'localhost Send it to Anna')).toBe('Send it to Anna.');
+    expect(written('Is there a table for two?', 'Is there a webhook for two')).toBe(
+      'Is there a table for two?',
+    );
     expect(alike('', 'a')).toBe(0);
     expect(alike('abc', 'abc')).toBe(1);
   });
@@ -69,6 +98,17 @@ describe('F1: where it goes', () => {
     const r = put('ab', 'cdefgh', '', 6);
     expect(r).toEqual({ text: 'ab cde', at: 6, full: true });
     expect(put('abcdef', 'g', '', 6).text.length).toBeLessThanOrEqual(7);
+  });
+});
+
+describe('the bars of the voice', () => {
+  it('move on with each moment, and are dots in a quiet room', () => {
+    const one = heard(QUIET, 0.9);
+    expect(one).toHaveLength(QUIET.length);
+    expect(one.at(-1)).toBeCloseTo(1);
+    const two = heard(one, 0.15);
+    expect(two.slice(-2).map((x) => Math.round(x))).toEqual([1, 0]);
+    expect(heard(QUIET, 7).at(-1)).toBe(1);
   });
 });
 

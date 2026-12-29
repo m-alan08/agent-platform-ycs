@@ -17,10 +17,10 @@ const DAY_MS = 24 * 3_600_000;
 /** What stands in the document. Everything that names another record is a column. */
 interface QuestionDoc {
   text: string;
-  /** The AI that asks, the run it asked in, and the message that one answered. */
-  askedBy: string;
-  runId: string;
-  messageId: string;
+  /** The AI that asks, the run it asked in, and the message that one answered. A person: none. */
+  askedBy?: string;
+  runId?: string;
+  messageId?: string;
   reason?: string;
   /** Allowed, and waiting until the chat's own answer is there, or an AI has room. */
   held?: boolean;
@@ -30,6 +30,8 @@ interface QuestionDoc {
   toldIn?: string;
   answer?: string;
   answeredBy?: string;
+  /** Dismissed because its person took it into their own chat. */
+  taken?: boolean;
   endedAt?: string;
 }
 export interface Question extends QuestionDoc {
@@ -40,6 +42,8 @@ export interface Question extends QuestionDoc {
   fromOwnerId: string;
   toOwnerId: string | null;
   taskId: string | null;
+  /** A person asked it in this post of a channel. */
+  postId?: string;
   state: QuestionState;
   at: string;
 }
@@ -52,6 +56,7 @@ interface Row {
   from_owner_id: string;
   to_owner_id: string | null;
   task_id: string | null;
+  post_id: string | null;
   state: QuestionState;
   created_at: string;
   doc: string;
@@ -69,6 +74,7 @@ export function questionsWhere(ctx: Ctx, where: string, ...params: Array<string 
       fromOwnerId: r.from_owner_id,
       toOwnerId: r.to_owner_id,
       taskId: r.task_id,
+      ...(r.post_id ? { postId: r.post_id } : {}),
       state: r.state,
       at: r.created_at,
     }));
@@ -83,13 +89,14 @@ export function saveQuestion(ctx: Ctx, q: Question): Question {
     fromOwnerId,
     toOwnerId,
     taskId,
+    postId,
     state,
     at,
     ...rest
   } = q;
   ctx.db.run(
     `INSERT INTO agent_questions (id, project_id, from_chat_id, to_chat_id, from_owner_id,
-       to_owner_id, task_id, state, created_at, doc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       to_owner_id, task_id, post_id, state, created_at, doc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET task_id = excluded.task_id, state = excluded.state,
        doc = excluded.doc`,
     id,
@@ -99,12 +106,17 @@ export function saveQuestion(ctx: Ctx, q: Question): Question {
     fromOwnerId,
     toOwnerId,
     taskId,
+    postId ?? null,
     state,
     at,
     JSON.stringify(rest satisfies QuestionDoc),
   );
   return q;
 }
+
+/** As if it had never been asked: nothing has begun for it. */
+export const forgetQuestion = (ctx: Ctx, id: string) =>
+  ctx.db.run('DELETE FROM agent_questions WHERE id = ?', id);
 
 // --- who may be asked
 
@@ -133,12 +145,22 @@ export function inProject(ctx: Ctx, personId: string, projectId: string): boolea
 export const isOwn = (q: { fromOwnerId: string; toOwnerId: string | null }) =>
   q.fromOwnerId === q.toOwnerId;
 
-/** From now on this person's AIs answer that teammate's without a click. Only where people sign in. */
+/** Whether the answer this run was started for is still allowed, and somebody waits for it. */
+export function mayAnswer(ctx: Ctx, r: Pick<Run, 'question'>): boolean {
+  if (!r.question) return true;
+  const [q] = questionsWhere(ctx, 'id = ?', r.question.id);
+  return !!q && stateNow(ctx, q) === 'allowed';
+}
+
+/** What a teammate writes and what their AIs ask are allowed apart: neither stands for the other. */
+const alwaysTable = (q: Question) => (q.postId ? 'question_always_people' : 'question_always');
+
+/** From now on this person's AIs answer that teammate without a click. Only where people sign in. */
 export function allowAlways(ctx: Ctx, q: Question): boolean {
   const workspace = workspaceOf(ctx, q.projectId);
   if (!workspace) return false;
   ctx.db.run(
-    `INSERT INTO question_always (workspace_id, owner_id, teammate_id, created_at)
+    `INSERT INTO ${alwaysTable(q)} (workspace_id, owner_id, teammate_id, created_at)
      VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`,
     workspace,
     q.toOwnerId,
@@ -153,7 +175,8 @@ export const needsNoClick = (ctx: Ctx, q: Question): boolean =>
   isOwn(q) ||
   (takesQuestions(ctx, q.toOwnerId!, q.projectId) &&
     !!ctx.db.get(
-      'SELECT 1 AS x FROM question_always WHERE workspace_id = ? AND owner_id = ? AND teammate_id = ?',
+      `SELECT 1 AS x FROM ${alwaysTable(q)}
+        WHERE workspace_id = ? AND owner_id = ? AND teammate_id = ?`,
       workspaceOf(ctx, q.projectId),
       q.toOwnerId,
       q.fromOwnerId,
@@ -224,6 +247,11 @@ export function whyNotAsk(
     )
   )
     return `${nameOf(to.ownerId)} already has a question from this chat.`;
+  return tooMany(ctx, from);
+}
+
+/** Of all that a person and their AIs ask teammates' AIs, in chats and in channels. */
+function tooMany(ctx: Ctx, from: Pick<Asking, 'ownerId' | 'projectId'>): string | null {
   const today = ctx.db.get<{ n: number }>(
     `SELECT count(*) AS n FROM agent_questions q JOIN projects p ON p.id = q.project_id
      WHERE q.from_owner_id = ? AND q.created_at > ? AND q.state != 'not_sent'
@@ -238,6 +266,26 @@ export function whyNotAsk(
     : null;
 }
 
+/** Why this person cannot ask that chat's AI in a channel. */
+export function whyNotAskThere(ctx: Ctx, me: string, to: Asking): string | null {
+  const own = to.ownerId === me;
+  // Without sign-in anybody could ask in anybody's name.
+  if (!own && !workspaceOf(ctx, to.projectId))
+    return 'Only on a shared server can a teammate’s AI be asked.';
+  if (!own && !takesQuestions(ctx, to.ownerId, to.projectId))
+    return 'This person takes no questions.';
+  if (
+    questionsWhere(
+      ctx,
+      'post_id IS NOT NULL AND from_owner_id = ? AND to_chat_id = ?',
+      me,
+      to.id,
+    ).some((q) => isOpen(stateNow(ctx, q)))
+  )
+    return 'It has not answered your last question yet.';
+  return own ? null : tooMany(ctx, { ownerId: me, projectId: to.projectId });
+}
+
 // --- what has become of it
 
 export const isOpen = (s: QuestionState) => s === 'waiting' || s === 'allowed';
@@ -247,7 +295,7 @@ export function stateNow(ctx: Ctx, q: Question): QuestionState {
   if (!isOpen(q.state)) return q.state;
   const late = ctx.now().getTime() - Date.parse(q.at) >= QUESTION_DAYS * DAY_MS;
   const there =
-    q.fromChatId &&
+    (q.fromChatId || q.postId) &&
     q.toChatId &&
     inProject(ctx, q.fromOwnerId, q.projectId) &&
     inProject(ctx, q.toOwnerId!, q.projectId);
@@ -255,22 +303,33 @@ export function stateNow(ctx: Ctx, q: Question): QuestionState {
 }
 
 type NameOf = (ctx: Ctx, kind: 'agent' | 'human', id: string) => string;
+/** What the reader can do about it, if it is theirs to decide. */
+type CanOf = (ctx: Ctx, q: Question) => Pick<AgentQuestion, 'can' | 'answers'>;
 
-export function questionView(ctx: Ctx, q: Question, nameOf: NameOf): AgentQuestion {
+export function questionView(ctx: Ctx, q: Question, nameOf: NameOf, canOf: CanOf): AgentQuestion {
   const person = (id: string) => ({ id, name: nameOf(ctx, 'human', id) });
   const state = stateNow(ctx, q);
+  const channel = q.postId
+    ? ctx.db.get<{ id: string }>(
+        'SELECT conversation_id AS id FROM channel_posts WHERE id = ?',
+        q.postId,
+      )?.id
+    : undefined;
   return {
     id: q.id,
     projectId: q.projectId,
     fromChatId: q.fromChatId,
     toChatId: q.toChatId,
-    fromName: nameOf(ctx, 'agent', q.askedBy),
+    fromName: q.askedBy ? nameOf(ctx, 'agent', q.askedBy) : nameOf(ctx, 'human', q.fromOwnerId),
     fromOwner: person(q.fromOwnerId),
     toOwner: q.toOwnerId ? person(q.toOwnerId) : null,
     text: q.text,
     state,
     ...(q.reason && ['waiting', 'not_sent'].includes(state) ? { reason: q.reason } : {}),
     ...(q.automatic && state !== 'waiting' ? { automatic: true } : {}),
+    ...(state === 'waiting' ? canOf(ctx, q) : {}),
+    ...(q.taken ? { taken: true } : {}),
+    ...(channel ? { post: { channelId: channel, postId: q.postId! } } : {}),
     at: q.at,
   };
 }
@@ -293,6 +352,7 @@ export function questionEntries(
     runs: Run[];
   },
   nameOf: NameOf,
+  canOf: CanOf,
 ): ChatEntry[] {
   const shown = new Set(path.map((m) => m.id));
   // Answers to questions of another version, which came along with a message of this one.
@@ -308,12 +368,12 @@ export function questionEntries(
       ? all.at(-1)
       : (all.findLast((m) => m.at <= (q.endedAt ?? q.at)) ?? all[0]);
     if (
-      !shown.has(q.fromChatId === chatId ? q.messageId : (newest?.id ?? '')) &&
+      !shown.has(q.fromChatId === chatId ? q.messageId! : (newest?.id ?? '')) &&
       !brought.has(q.id)
     )
       return [];
     return [
-      { type: 'question' as const, ...questionView(ctx, q, nameOf), at: place(q, q.at) },
+      { type: 'question' as const, ...questionView(ctx, q, nameOf, canOf), at: place(q, q.at) },
       ...(state === 'answered'
         ? [
             {

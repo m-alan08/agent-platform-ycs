@@ -9,6 +9,7 @@ import { hasFiles, keepAbilities } from './files';
 import { takeMemories } from './person-memory';
 import { workspaceEvidenceProblem } from './evidence';
 import {
+  type ActorRef,
   type Agent,
   type AnswerTrace,
   type Followed,
@@ -78,6 +79,7 @@ import {
   worksOn,
 } from './ownership';
 import { READY_MS, workerSeen } from './presence';
+import { mayAnswer } from './question-store';
 import { cleanSteps, dropLive, keepLive, liveOf } from './live';
 import { getTaskRecord, transition } from './tasks';
 import {
@@ -522,9 +524,14 @@ export function createRun(
     const byOwner = req.as.kind === 'human' && req.as.id === agent.developerId;
     // A standing permission does not outlast a cancellation: the owner decides about the next run.
     const held = byOwner ? null : cancelHold(ctx, task.id);
+    const byItself = agent.provider !== 'codex' || ownWork(ctx, req.as, task.id, req.agent);
     const byAutonomy =
       !byOwner &&
       !held &&
+      // A yes to work goes on to its review and to the fixes, which keep to the approved text. Not to
+      // work that is begun anew with what the task says by now.
+      (byItself ||
+        ((mode === 'review' || !!source.platform) && saidYes(ctx, task.id, agent.developerId))) &&
       !source.waits &&
       (mode === 'implement' || mode === 'review') &&
       autonomyApproves(ctx, task.projectId, agent.id, mode, req.workspace, req.as);
@@ -553,6 +560,7 @@ export function createRun(
       (mode === 'task' &&
         !source.waits &&
         !!standing?.autoApprove.some((a) => sameActor(a, req.as)) &&
+        byItself &&
         // Set after the cancellation, it is the owner's newer decision.
         (!held || standing.at > held.at));
     const run: Run = {
@@ -600,6 +608,35 @@ export function createRun(
     save(ctx, run, true);
     return publicRun(run);
   });
+}
+
+/** One's own AI asks another one of the same person, for that person's own work. */
+const ownWork = (ctx: Ctx, by: ActorRef, taskId: string, agent: ActorRef): boolean =>
+  sameSide(ctx, by, agent) && sameSide(ctx, workOwner(ctx, taskId) ?? agent, agent);
+
+/** They started this one in person, or approved it. */
+const theirClick = (r: Run): boolean =>
+  (r.requestedBy.kind === 'human' && r.requestedBy.id === r.ownerId) ||
+  r.history.some((h) => h.from === 'awaiting_approval' && h.to === 'queued');
+
+/** Their person approved work on this task with a click of their own: its review and fixes go with it. */
+const saidYes = (ctx: Ctx, taskId: string, ownerId: string): boolean =>
+  docs<Run>(ctx.db.all('SELECT doc FROM runs WHERE task_id = ?', taskId)).some(
+    (r) => r.ownerId === ownerId && r.mode !== 'review' && theirClick(r),
+  );
+
+/**
+ * Work for a teammate that began by itself before ChatGPT stopped doing that, or before the AI became
+ * ChatGPT. Its person has said yes only where they approved this very run.
+ */
+function wantsYes(ctx: Ctx, r: Run): boolean {
+  if (r.chatId || r.question || r.status === 'running') return false;
+  if (theirClick(r)) return false;
+  return (
+    agentRecord(ctx, r.agent.id).provider === 'codex' &&
+    !ownWork(ctx, r.requestedBy, r.taskId, r.agent) &&
+    !(r.mode && r.mode !== 'task' && saidYes(ctx, r.taskId, r.ownerId))
+  );
 }
 
 /**
@@ -985,6 +1022,20 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
       if (r.chatId && otherAtWork(ctx, r)) continue;
       // An older worker would answer a teammate's question with all the rights of its person.
       if (r.question && !req.can?.includes('questions')) continue;
+      if (!r.cancelRequested && !mayAnswer(ctx, r)) continue;
+      if (wantsYes(ctx, r)) {
+        const back = move(
+          ctx,
+          r,
+          'awaiting_approval',
+          "waiting for the owner's approval: ChatGPT starts nothing for a teammate by itself",
+          'system:system',
+        );
+        delete back.pause;
+        delete back.approvedBy;
+        save(ctx, back);
+        continue;
+      }
       // (1.15.0) An older worker would answer as if there were no files.
       if (
         r.chatId &&

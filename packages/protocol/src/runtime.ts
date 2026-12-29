@@ -279,9 +279,10 @@ export const Run = z.object({
   /**
    * This run answers a teammate's question about the chat `chatId` of its owner. It may only read: no
    * web, no code, no changes, no memory. Set by the server only; the worker must know `questions`.
+   * (1.23.0) Asked in a channel, `text` is a whole post and what stands before it in its thread.
    */
   question: z
-    .object({ id: QuestionId, chatId: idOf('chat'), text: z.string().max(MAX_QUESTION) })
+    .object({ id: QuestionId, chatId: idOf('chat'), text: z.string().max(20_000) })
     .optional(),
   /**
    * (1.16.0) This run answers a message that comes right after the answer `after`, by the same AI.
