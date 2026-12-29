@@ -26,6 +26,8 @@ export const StreamEventType = z.enum([
    * people only, and not repeated after a reconnect: read the parts anew then.
    */
   'chat.parts',
+  /** (1.23.0) Something in a channel, or what a person has read of it. `entityId` is the channel. */
+  'channel.updated',
 ]);
 export type StreamEventType = z.infer<typeof StreamEventType>;
 

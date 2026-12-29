@@ -11,7 +11,9 @@ import { Badge, Button, Empty, ErrorNote, PageHeader } from '@/components/ui';
 import { api } from '@/lib/api';
 import { cx, relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
-import { useResource } from '@/lib/live';
+import { onChannel, useResource } from '@/lib/live';
+import { coalesce } from '@/lib/updates';
+import { useChannels } from '@/components/channels/data';
 
 function MessagesInner() {
   const router = useRouter();
@@ -22,15 +24,35 @@ function MessagesInner() {
   const conversations = useResource(projectId ? `convs:${projectId}` : null, () =>
     api.listConversations({ project: projectId! }),
   );
+  // Posts in channels are not among the events that load everything again.
+  const { reload } = conversations;
+  useEffect(() => {
+    const soon = coalesce(reload, 2_000);
+    const leave = onChannel(soon.call);
+    return () => {
+      leave();
+      soon.cancel();
+    };
+  }, [reload]);
+  const { state } = useChannels();
+  const channels = state === 'on';
   const toParam = sp.get('to');
   // Open the most recent conversation by default so real history is visible immediately.
   const selected =
-    sp.get('c') ?? (sp.get('new') || toParam ? null : (conversations.data?.[0]?.id ?? null));
+    sp.get('c') ??
+    (sp.get('new') || toParam
+      ? null
+      : (conversations.data?.find((c) => c.kind === 'direct' || !channels)?.id ?? null));
   const [replyTo, setReplyTo] = useState<Message | null>(null);
-  const thread = useResource(selected ? `thread:${selected}` : null, () =>
+  const thread = useResource(selected && state !== 'unknown' ? `thread:${selected}` : null, () =>
     api.listMessages({ conversationId: selected!, limit: 500 }),
   );
   const conv = conversations.data?.find((c) => c.id === selected);
+  // An old address of a channel.
+  const elsewhere = channels && conv?.kind === 'channel' ? `/channels/${conv.id}` : null;
+  useEffect(() => {
+    if (elsewhere) router.replace(elsewhere);
+  }, [elsewhere, router]);
   useEffect(() => {
     setReplyTo(null);
   }, [selected]);
@@ -66,7 +88,13 @@ function MessagesInner() {
             {(conversations.data ?? []).map((c) => (
               <li key={c.id}>
                 <button
-                  onClick={() => router.push(`/messages?c=${c.id}`)}
+                  onClick={() =>
+                    router.push(
+                      channels && c.kind === 'channel'
+                        ? `/channels/${c.id}`
+                        : `/messages?c=${c.id}`,
+                    )
+                  }
                   aria-current={selected === c.id ? 'true' : undefined}
                   className={cx(
                     'block w-full border-b border-line px-4 py-3 text-left hover:bg-raised/60',

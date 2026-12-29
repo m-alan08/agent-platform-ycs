@@ -23,6 +23,9 @@ export function stampIn(ctx: Ctx, ...chats: Array<Pick<Chat, 'id' | 'taskId'>>):
          UNION ALL SELECT max(m.created_at) FROM runs r JOIN messages m
            ON m.sender = 'agent:' || r.agent_id AND m.client_message_id >= 'run-' || r.id || '-team-'
              AND m.client_message_id < 'run-' || r.id || '-team.' WHERE r.task_id = ?2
+         UNION ALL SELECT max(m.created_at) FROM channel_post_chats h
+           JOIN channel_posts p ON p.root_id = h.post_id AND p.tell_ais = 1
+           JOIN messages m ON m.id = p.id WHERE h.chat_id = ?1
          UNION ALL SELECT max(max(created_at, coalesce(json_extract(doc, '$.endedAt'), '')))
            FROM agent_questions WHERE from_chat_id = ?1 OR to_chat_id = ?1)`,
       c.id,
@@ -86,13 +89,21 @@ export function inOrder(
     if (compare(place.get(e)!, before) <= 0) place.set(e, shifted(before, NEXT));
     before = place.get(e)!;
   }
-  // The rest stands beside them: not before what it came from, nor after what already knew it.
-  for (const e of entries) {
+  // The rest stands beside them: not before what it came from, nor after what already knew it. Answers
+  // to questions come last, after all that the run said that asked.
+  const [replies, others] = [true, false].map((is) =>
+    entries.filter((e) => !!causes.get(e)?.question === is),
+  ) as [ChatEntry[], ChatEntry[]];
+  const saidWith = (question: ChatEntry) => {
+    const run = causes.get(question)?.by;
+    return run ? others.filter((e) => causes.get(e)?.by === run) : [question];
+  };
+  for (const e of [...others, ...replies]) {
     const cause = causes.get(e);
     if (!cause) continue;
     const { by, during, told, along, question } = cause;
     const after = spans.get(by ?? during ?? '');
-    const from = [question, after && line[after.end - 1]];
+    const from = [...(question ? saidWith(question) : []), after && line[after.end - 1]];
     const to = along
       ? line.find((x) => x.type === 'message' && x.id === along)
       : told
@@ -106,7 +117,7 @@ export function inOrder(
     if (to && compare(place.get(e)!, place.get(to)!) >= 0)
       place.set(e, shifted(place.get(to)!, -BESIDE));
   }
-  return entries.toSorted((a, b) => compare(place.get(a)!, place.get(b)!));
+  return [...others, ...replies].sort((a, b) => compare(place.get(a)!, place.get(b)!));
 }
 
 /** Each message with what its runs left, and where in this line each run begins and ends. */

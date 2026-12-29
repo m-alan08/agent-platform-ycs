@@ -35,6 +35,8 @@ export interface Ctx {
   db: Db;
   emit: Emit;
   now: () => Date;
+  /** Channels are switched off: nothing is told there. */
+  quiet?: boolean;
 }
 
 export const iso = (ctx: Ctx) => ctx.now().toISOString();

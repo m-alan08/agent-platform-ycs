@@ -7,7 +7,7 @@ import { Suspense, useState } from 'react';
 import { Actor } from '@/components/directory';
 import { ActionButton, Badge, Empty, ErrorNote, List, Mono, PageHeader } from '@/components/ui';
 import { api } from '@/lib/api';
-import { humanize, relTime } from '@/lib/format';
+import { label, relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
 
@@ -59,7 +59,7 @@ function Review({ r, open }: { r: ReviewDetail; open: boolean }) {
   const state = r.approvals.length ? (
     'Approved'
   ) : latest ? (
-    (verdict[latest.verdict] ?? humanize(latest.verdict))
+    (verdict[latest.verdict] ?? label(latest.verdict))
   ) : r.status === 'cancelled' ? (
     'Cancelled'
   ) : (
@@ -104,12 +104,10 @@ function Review({ r, open }: { r: ReviewDetail; open: boolean }) {
           </div>
           <p className="break-words whitespace-pre-wrap">{r.requirements}</p>
           {r.results.map((res) => (
-            <div key={res.id} className="rounded-md bg-raised/50 p-3">
+            <div key={res.id} className="rounded-xl bg-raised/50 p-3">
               <div className="flex flex-wrap items-center gap-2">
                 <Actor actor={res.reviewer} />
-                <Badge tone={res.verdict === 'approve' ? 'ok' : 'warn'}>
-                  {humanize(res.verdict)}
-                </Badge>
+                <Badge tone={res.verdict === 'approve' ? 'ok' : 'warn'}>{label(res.verdict)}</Badge>
               </div>
               <p className="mt-1.5 break-words whitespace-pre-wrap">{res.summary}</p>
               {res.findings.length > 0 && (

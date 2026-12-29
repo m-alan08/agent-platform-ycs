@@ -40,7 +40,7 @@ import {
   usePending,
 } from '@/components/ui';
 import { api } from '@/lib/api';
-import { cx, humanize, relTime } from '@/lib/format';
+import { cx, label, relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { useLive, useResource } from '@/lib/live';
 import { optimistically, useChanged } from '@/lib/optimistic';
@@ -158,10 +158,10 @@ function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
             void close(save, (x) => setError(x.message));
           }}
         >
-          <option value="">{humanize(t.state)}</option>
+          <option value="">{label(t.state)}</option>
           {TASK_TRANSITIONS[t.state].map((s) => (
             <option key={s} value={s} disabled={s === 'verified' && !isVerifiable(t.verification)}>
-              {humanize(s)}
+              {label(s)}
               {s === 'verified' && !isVerifiable(t.verification) ? ' (approve first)' : ''}
             </option>
           ))}
@@ -233,7 +233,7 @@ function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
               <div key={r.id} className="space-y-3 border-b border-line pb-5">
                 <div className="flex flex-wrap items-center gap-2">
                   <Actor actor={r.agent} />
-                  <Badge tone={runTone[r.status]}>{humanize(r.status)}</Badge>
+                  <Badge tone={runTone[r.status]}>{label(r.status)}</Badge>
                   {r.result?.provider === 'simulated' && <Badge tone="warn">simulated</Badge>}
                 </div>
                 {r.lastError && r.status !== 'succeeded' && (
@@ -272,7 +272,7 @@ function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
                   <Actor actor={r.reviewer} link={false} />
                   <span className="flex-1" />
                   <Badge tone={r.results.at(-1)?.verdict === 'approve' ? 'ok' : 'warn'}>
-                    {humanize(r.results.at(-1)?.verdict ?? r.status)}
+                    {label(r.results.at(-1)?.verdict ?? r.status)}
                   </Badge>
                 </Link>
                 {r.results.at(-1) && (
@@ -443,7 +443,7 @@ function TasksInner() {
               const items = rows([s]);
               return (
                 items.length > 0 && (
-                  <Section key={s} title={humanize(s)}>
+                  <Section key={s} title={label(s)}>
                     <List>{items}</List>
                   </Section>
                 )

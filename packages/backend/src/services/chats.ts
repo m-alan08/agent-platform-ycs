@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import {
   type ActorRef,
   type Agent,
+  type AgentQuestion,
   BesideRequest,
   type BesideResponse,
   type ReportWorkResponse,
@@ -49,6 +50,7 @@ import {
   type NextMessage,
 } from '@ycs/protocol';
 import { assertNoSecrets, notifyActor } from '@ycs/messaging';
+import { clashingChats, tellClashes } from './channel-events';
 import { CANCEL_REQUESTED } from './autonomy';
 import { type Cause, inOrder, stampIn } from './chat-order';
 import { activeClaimForTask } from './claims';
@@ -98,13 +100,14 @@ import {
   modelsWithLimits,
 } from './models';
 import { MERGED, type Meeting, meetingsOf, noteWork } from './overlaps';
-import { answerPause, isPaused, pauseOf, pauseOver, reportWork, runEnded } from './pauses';
+import { answerPause, isPaused, letGo, pauseOf, pauseOver, reportWork, runEnded } from './pauses';
 import { branchOfVersion } from './pushes';
 import {
   type Question,
   askedAt,
   endedUntold,
   inProject,
+  isOwn,
   questionEntries,
   runDuring,
   saveQuestion,
@@ -421,7 +424,7 @@ export function chatPeople(ctx: Ctx): ChatPerson[] {
 }
 
 function changesOf(ws: RunWorkspaceResult | undefined) {
-  if (!ws?.commit || ws.commit === ws.baseCommit) return null;
+  if (!ws?.commit || ws.commit === ws.baseCommit || !ws.changedFiles.length) return null;
   const count = (word: string) => Number(new RegExp(`(\\d+) ${word}`).exec(ws.diffStat)?.[1] ?? 0);
   // A line of a file has a sign or a space before it, so this is only what git says itself.
   const deleted = ws.diffTruncated ? 0 : (ws.diff?.match(/^deleted file mode \d+$/gm)?.length ?? 0);
@@ -532,13 +535,24 @@ export function deliverTeamMessages(ctx: Ctx, run: Run): void {
   );
 }
 
-/** What other AIs wrote to the one of this chat, oldest first. */
+/**
+ * What other AIs wrote to the one of this chat, and what people wrote for it below a clash of it in a
+ * channel, oldest first. All of it is information, and starts nothing.
+ */
 const newsOf = (ctx: Ctx, c: Chat) =>
   docs<Message>(
     ctx.db.all(
-      `SELECT doc FROM messages WHERE task_id = ? AND sender LIKE 'agent:%' AND recipient LIKE 'agent:%'
-       ORDER BY created_at, rowid`,
+      `SELECT doc FROM (
+         SELECT doc, created_at, rowid AS n FROM messages
+          WHERE task_id = ? AND sender LIKE 'agent:%' AND recipient LIKE 'agent:%'
+         UNION ALL
+         SELECT m.doc, m.created_at, m.rowid FROM channel_post_chats h
+           JOIN channel_posts p ON p.root_id = h.post_id AND p.tell_ais = 1 AND p.deleted_at IS NULL
+           JOIN messages m ON m.id = p.id
+          WHERE h.chat_id = ?)
+       ORDER BY created_at, n`,
       c.taskId,
+      c.id,
     ),
   ).filter((m) => m.kind !== 'handoff');
 
@@ -686,23 +700,37 @@ export function entriesOf(ctx: Ctx, c: Chat, version = versionOf(ctx, c)): ChatE
     // It came to the version that was the newest then, unless another one was told.
     if (!by && !along && !shown.has(all.findLast((x) => x.at <= m.createdAt)?.id ?? '')) continue;
     const during = by || along ? undefined : runDuring(runs, m.createdAt);
-    const e: ChatEntry = {
-      type: 'agent_message',
-      id: m.id,
-      fromName: agentName(m.from.id),
-      fromOwner: ownerOf(ctx, m.from.id),
-      toName: agentName(m.to!.id),
-      toOwner: ownerOf(ctx, m.to!.id),
-      text: m.body,
-      at: during?.end ?? m.createdAt,
-    };
+    const at = during?.end ?? m.createdAt;
+    const e: ChatEntry =
+      m.from.kind === 'human'
+        ? {
+            type: 'agent_message',
+            id: m.id,
+            fromName: nameOf(ctx, 'human', m.from.id),
+            fromOwner: { id: m.from.id, name: nameOf(ctx, 'human', m.from.id) },
+            toName: 'both AIs',
+            toOwner: { id: c.ownerId, name: nameOf(ctx, 'human', c.ownerId) },
+            text: m.body,
+            channelId: m.conversationId,
+            at,
+          }
+        : {
+            type: 'agent_message',
+            id: m.id,
+            fromName: agentName(m.from.id),
+            fromOwner: ownerOf(ctx, m.from.id),
+            toName: agentName(m.to!.id),
+            toOwner: ownerOf(ctx, m.to!.id),
+            text: m.body,
+            at,
+          };
     causes.set(e, { by, along, during: during?.id });
     out.push(e);
   }
   for (const e of out)
     if ((e.type === 'answer' || e.type === 'agent_message') && files.has(e.id))
       e.files = files.get(e.id)!;
-  for (const [e, cause] of questionEntries(ctx, c.id, version, nameOf)) {
+  for (const [e, cause] of questionEntries(ctx, c.id, version, nameOf, canDecide)) {
     causes.set(e, cause);
     out.push(e);
   }
@@ -858,6 +886,48 @@ export function aisOf(ctx: Ctx, developerId: string): ChatAi[] {
         ? { ...x.ai, name: `${x.ai.name} (${x.machine})` }
         : x.ai,
     );
+}
+
+/** The AIs of the person asked that can answer this question, best first. */
+export function answerersOf(ctx: Ctx, q: Question): ChatAi[] {
+  const c = chatRecord(ctx, q.toChatId!);
+  return aisOf(ctx, c.ownerId).filter(
+    (a) =>
+      a.answers &&
+      a.projectIds.includes(c.projectId) &&
+      !lacks(ctx, a.id, 'questions') &&
+      !(hasFiles(ctx, c) && lacks(ctx, a.id, 'files')),
+  );
+}
+
+/**
+ * Which of the person's AIs answers: the one of this chat while it has room, else the best other one.
+ * They are sorted: room under the limit first, then whose computer is on.
+ */
+export function answererOf(
+  ctx: Ctx,
+  q: Question,
+  c: Chat,
+  mayTry: (a: ChatAi) => boolean = () => true,
+): ChatAi | undefined {
+  const able = answerersOf(ctx, q).filter(mayTry);
+  const own = getTaskRecord(ctx, c.taskId).assignee?.id;
+  const same = able.find((a) => a.id === own && a.ready && a.usage?.state !== 'limited');
+  return same ?? able[0];
+}
+
+/** Without sign-in the server does not know who reads. */
+export function canDecide(ctx: Ctx, q: Question): Pick<AgentQuestion, 'can' | 'answers'> {
+  const p = currentPrincipal();
+  if (p && (p.kind !== 'human' || p.developerId !== q.toOwnerId)) return {};
+  const ai = answererOf(ctx, q, chatRecord(ctx, q.toChatId!));
+  // Their ChatGPT is there, but cannot answer here: they can only ask it themselves.
+  if (!ai && !isOwn(q) && aisOf(ctx, q.toOwnerId!).some((a) => a.provider === 'codex'))
+    return { can: ['take', 'dismiss'] };
+  return {
+    can: ['allow', 'always', 'dismiss'],
+    ...(ai ? { answers: { name: ai.name, provider: ai.provider } } : {}),
+  };
 }
 
 export function chatOptions(ctx: Ctx, as: string | undefined): ChatOptions {
@@ -1058,14 +1128,14 @@ const named = (files: ChatFile[] | undefined) =>
   files ? ` [Files: ${oneLine(files.map((f) => f.name).join(', '))}]` : '';
 
 function questionLine(e: Extract<ChatEntry, { type: 'question' }>): string {
-  const asks = oneLine(`${e.fromName} (${e.fromOwner.name})`);
+  const asks = oneLine(e.post ? e.fromOwner.name : `${e.fromName} (${e.fromOwner.name})`);
   if (e.state === 'not_sent')
     return `This question of ${asks} was not sent. ${oneLine(e.reason ?? '')} It was: ${quoted(e.text)}`;
   const became = {
     waiting: ' [No answer yet]',
     allowed: ' [No answer yet]',
     answered: '',
-    dismissed: ' [Not answered: declined]',
+    dismissed: e.taken ? ' [Taken into their own chat]' : ' [Not answered: declined]',
     expired: ' [Not answered]',
   }[e.state];
   const whom =
@@ -1086,6 +1156,8 @@ function partOf(e: ChatEntry): string | null {
     case 'answer':
       return `${(e.said ?? []).map((s) => `Person: ${s}\n\n`).join('')}[AI] ${oneLine(e.agentName)}${e.unfinished ? ' (cut off)' : ''}: ${quoted(e.text)}${named(e.files)}`;
     case 'agent_message':
+      if (e.channelId)
+        return `[AI message] Not an AI but ${oneLine(e.fromOwner.name)} wrote in the team's channel, for the AIs whose work meets there: ${quoted(e.text)}`;
       return `[AI message] ${oneLine(`${e.fromName} (${e.fromOwner.name}) to ${e.toName}`)}: ${quoted(e.text)}${named(e.files)}`;
     case 'question':
       return `[AI message] ${questionLine(e)}`;
@@ -1095,6 +1167,10 @@ function partOf(e: ChatEntry): string | null {
       return null;
   }
 }
+
+/** What this chat was asked and no AI of its person has answered: they decide whether one reads it. */
+const forItsAi = (c: Chat, entries: ChatEntry[]) =>
+  entries.filter((e) => e.type !== 'question' || e.toChatId !== c.id || e.state === 'answered');
 
 /** The chat as text, one entry of it per part. */
 const linesOf = (entries: ChatEntry[]) => entries.flatMap((e) => partOf(e) ?? []);
@@ -1140,7 +1216,7 @@ export function filesForRun(ctx: Ctx, runId: string): RunFiles {
   const chatId = run.chatId ?? run.question?.chatId;
   if (!chatId) return { files: [], transcript: '', addresses: [] };
   const c = chatRecord(ctx, chatId);
-  const entries = entriesOf(ctx, c);
+  const entries = forItsAi(c, entriesOf(ctx, c));
   // An answer for a teammate knows this chat and nothing else about its person.
   const person = run.question ? undefined : memoryFor(ctx, c.ownerId);
   const project = run.question ? '' : guideOf(ctx, c.projectId).instructions;
@@ -1408,11 +1484,14 @@ function toldTo(ctx: Ctx, c: Chat, agentId: string, handoff?: Handoff, without?:
   const all = versionOf(ctx, c);
   const version = { ...all, runs: all.runs.filter((r) => r.id !== without) };
   const { runs } = version;
-  const saved = (r: Run) =>
-    draftOf(r) ?? (changesOf(r.result?.workspace)?.branch ? r.result!.workspace : undefined);
+  // Also when it took back what it had pushed: a pull request of that branch may be open.
+  const saved = (r: Run) => {
+    const ws = r.result?.workspace;
+    return draftOf(r) ?? (ws?.branch && ws.commit && ws.commit !== ws.baseCommit ? ws : undefined);
+  };
   const from = runs.findLast(saved);
   const base = from && saved(from);
-  const entries = entriesOf(ctx, c, version);
+  const entries = forItsAi(c, entriesOf(ctx, c, version));
   const beside = besideOf(ctx, c);
   // What a run to be told anew was told already, it is told again.
   const fresh = untold(
@@ -1545,15 +1624,34 @@ export function workSeen(ctx: Ctx, runId: string, files: string[]): void {
 
 const ownerOfChat = (ctx: Ctx) => (id: string) => person(ctx)(chatRecord(ctx, id).ownerId);
 
+/** The channel hears where this chat meets others now. Who waits for one it no longer meets need not. */
+function meetAgain(ctx: Ctx, c: Chat): void {
+  for (const other of tellClashes(ctx, c)) {
+    letGo(ctx, other, c.id);
+    letGo(ctx, c.id, other);
+  }
+}
+
+/** Also those that ended by themselves: nobody went on for a week, or was there to see it. */
+export function settleClashes(ctx: Ctx): void {
+  for (const id of clashingChats(ctx)) {
+    const c = doc<Chat>(ctx.db.get('SELECT doc FROM chats WHERE id = ?', id));
+    if (c) ctx.db.tx(() => meetAgain(ctx, c));
+  }
+}
+
 /** Which lines its worker saw it change. Says whether it is to stop, and ask. */
-export const workReported = (ctx: Ctx, runId: string, input: unknown): ReportWorkResponse =>
-  reportWork(
+export function workReported(ctx: Ctx, runId: string, input: unknown): ReportWorkResponse {
+  const out = reportWork(
     ctx,
     runId,
     input,
     (run) => chatRecord(ctx, run.chatId!),
     (files) => workSeen(ctx, runId, files),
   );
+  meetAgain(ctx, chatRecord(ctx, getRunRecord(ctx, runId).chatId!));
+  return out;
+}
 
 /** Its person says what an AI does that stopped because of a teammate's. */
 export function answerOverlap(ctx: Ctx, id: string, input: unknown): ChatDetail {
@@ -1575,6 +1673,7 @@ export function workEnded(ctx: Ctx, runId: string): void {
   // While it waits for its person, what it changed waits with it.
   const over = !isPaused(ctx, run.id) && !versionOf(ctx, c).runs.some((r) => r.followed);
   ctx.db.tx(() => noteWork(ctx, c, changedIn(ctx, c), person(ctx), over));
+  meetAgain(ctx, c);
 }
 
 /**
@@ -2029,7 +2128,7 @@ export function stopChat(ctx: Ctx, id: string, input: unknown): ChatDetail {
     if (last?.followed && last.status === 'running' && !isLapsed(ctx, last))
       throw invalid('Stop it in its own app.');
     if (last && !['succeeded', 'failed', 'cancelled'].includes(last.status))
-      cancelRun(ctx, last.id, { as: req.as, note: 'stopped in the chat' });
+      runEnded(ctx, cancelRun(ctx, last.id, { as: req.as, note: 'stopped in the chat' }));
     return getChat(ctx, c.id);
   });
 }
@@ -2172,7 +2271,7 @@ export function readingOf(ctx: Ctx, c: Chat): { lines: string[]; branch: string 
   const work = version.runs
     .map((r) => draftOf(r) ?? r.result?.workspace)
     .findLast((ws) => changesOf(ws)?.branch);
-  return { lines: linesOf(entriesOf(ctx, c, version)), branch: work?.branch };
+  return { lines: linesOf(forItsAi(c, entriesOf(ctx, c, version))), branch: work?.branch };
 }
 
 /** An answer is under way in this chat, or about to start. Not one that waits for a computer that is off. */

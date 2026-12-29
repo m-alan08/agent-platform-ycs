@@ -9,6 +9,7 @@ import { appName } from '@/lib/apps';
 import { useApp } from '@/lib/desktop';
 import { showEverything, useEverything } from '@/lib/everything';
 import { optimistically } from '@/lib/optimistic';
+import { Pop, useDialog } from './pop';
 import { Check, usePending } from './ui';
 
 /** The name of a chat. For its owner it opens rename, pin and delete. */
@@ -71,7 +72,7 @@ export function ChatTitle({
     button.current?.focus();
   };
 
-  const name = 'min-w-0 truncate text-body font-medium';
+  const name = 'min-w-0 truncate text-body font-semibold';
   if (!own && !hasParts) return <h1 className={name}>{chat.title}</h1>;
   if (naming)
     return (
@@ -97,7 +98,7 @@ export function ChatTitle({
           aria-haspopup="menu"
           aria-expanded={open}
           onClick={() => setOpen(!open)}
-          className="-mx-2 flex min-w-0 items-center gap-1.5 rounded-lg px-2 py-1 hover:bg-raised focus-visible:outline-2 focus-visible:outline-fg"
+          className="-mx-2 flex min-w-0 items-center gap-1.5 rounded-lg px-2 py-1 hover:bg-raised focus-visible:outline-2 focus-visible:outline-accent"
         >
           <span className={name}>{chat.title}</span>
           <svg
@@ -119,110 +120,109 @@ export function ChatTitle({
           {note}
         </p>
       )}
-      {open && (
-        <div
-          role="menu"
-          aria-label="Chat"
-          onKeyDown={(e) => {
-            if (e.key === 'Escape' || e.key === 'Tab') return close();
-            const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
-            if (!step) return;
-            e.preventDefault();
-            const all = [...e.currentTarget.querySelectorAll<HTMLElement>('[role^=menuitem]')];
-            const at = all.indexOf(document.activeElement as HTMLElement);
-            all.at((at + step) % all.length)?.focus();
-          }}
-          className="absolute top-full left-0 z-20 mt-1 w-44 rounded-xl border border-line bg-panel p-1 shadow-lg"
-        >
-          {own && (
-            <>
-              {' '}
-              <button
-                type="button"
-                role="menuitem"
-                className={item}
-                onClick={() => {
-                  setOpen(false);
-                  setNaming(true);
-                }}
-              >
-                Rename
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                className={item}
-                onClick={() => {
-                  close();
-                  void change({ pinned: !chat.pinned });
-                }}
-              >
-                {chat.pinned ? 'Unpin' : 'Pin'}
-              </button>
-            </>
-          )}
-          {session && app?.openIn && (
+      <Pop
+        open={open}
+        from="top left"
+        role="menu"
+        aria-label="Chat"
+        onKeyDown={(e) => {
+          if (e.key === 'Escape' || e.key === 'Tab') return close();
+          const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+          if (!step) return;
+          e.preventDefault();
+          const all = [...e.currentTarget.querySelectorAll<HTMLElement>('[role^=menuitem]')];
+          const at = all.indexOf(document.activeElement as HTMLElement);
+          all.at((at + step) % all.length)?.focus();
+        }}
+        className="absolute top-full left-0 z-20 mt-1 w-44 rounded-xl border border-line bg-panel p-1 shadow-lg"
+      >
+        {own && (
+          <>
+            {' '}
+            <button
+              type="button"
+              role="menuitem"
+              className={item}
+              onClick={() => {
+                setOpen(false);
+                setNaming(true);
+              }}
+            >
+              Rename
+            </button>
             <button
               type="button"
               role="menuitem"
               className={item}
               onClick={() => {
                 close();
-                void openIn(session);
+                void change({ pinned: !chat.pinned });
               }}
             >
-              Open in {appName(session.app)}
+              {chat.pinned ? 'Unpin' : 'Pin'}
             </button>
-          )}
-          {hasParts && (
-            <button
-              type="button"
-              role="menuitemcheckbox"
-              aria-checked={everything}
-              className={`${item} justify-between`}
-              onClick={() => {
-                close();
-                showEverything(!everything);
-              }}
-            >
-              Show everything
-              {everything && <Check />}
-            </button>
-          )}
-          {own && (
-            <button
-              type="button"
-              role="menuitem"
-              className={`${item} text-bad`}
-              onClick={() => {
-                setOpen(false);
-                setAsking(true);
-              }}
-            >
-              Delete
-            </button>
-          )}
-        </div>
-      )}
-      {asking && (
-        <Confirm
-          title="Delete this chat?"
-          action="Delete"
-          pendingLabel="Deleting…"
-          onCancel={() => {
-            setAsking(false);
-            button.current?.focus();
-          }}
-          onConfirm={async () => {
-            await api.deleteChat(chat.id, `human:${chat.ownerId}`);
-            router.push('/');
-          }}
-        >
-          {shared
-            ? `The founder can still read it for ${DELETED_CHAT_DAYS} days. Then it is erased.`
-            : `It stays in Settings for ${DELETED_CHAT_DAYS} days. Then it is erased.`}
-        </Confirm>
-      )}
+          </>
+        )}
+        {session && app?.openIn && (
+          <button
+            type="button"
+            role="menuitem"
+            className={item}
+            onClick={() => {
+              close();
+              void openIn(session);
+            }}
+          >
+            Open in {appName(session.app)}
+          </button>
+        )}
+        {hasParts && (
+          <button
+            type="button"
+            role="menuitemcheckbox"
+            aria-checked={everything}
+            className={`${item} justify-between`}
+            onClick={() => {
+              close();
+              showEverything(!everything);
+            }}
+          >
+            Show everything
+            {everything && <Check />}
+          </button>
+        )}
+        {own && (
+          <button
+            type="button"
+            role="menuitem"
+            className={`${item} text-bad`}
+            onClick={() => {
+              setOpen(false);
+              setAsking(true);
+            }}
+          >
+            Delete
+          </button>
+        )}
+      </Pop>
+      <Confirm
+        open={asking}
+        title="Delete this chat?"
+        action="Delete"
+        pendingLabel="Deleting…"
+        onCancel={() => {
+          setAsking(false);
+          button.current?.focus();
+        }}
+        onConfirm={async () => {
+          await api.deleteChat(chat.id, `human:${chat.ownerId}`);
+          router.push('/');
+        }}
+      >
+        {shared
+          ? `The founder can still read it for ${DELETED_CHAT_DAYS} days. Then it is erased.`
+          : `It stays in Settings for ${DELETED_CHAT_DAYS} days. Then it is erased.`}
+      </Confirm>
     </div>
   );
 }
@@ -247,13 +247,14 @@ function Name({ title, onDone }: { title: string; onDone: (title: string | null)
         if (e.key === 'Enter') end(e.currentTarget.value.trim());
         if (e.key === 'Escape') end(null);
       }}
-      className="-mx-2 h-8 w-full max-w-md min-w-0 rounded-lg bg-raised px-2 text-body font-medium focus:outline-2 focus:outline-fg max-sm:text-base"
+      className="-mx-2 h-8 w-full max-w-md min-w-0 rounded-lg bg-raised px-2 text-body font-semibold focus:outline-2 focus:outline-accent max-sm:text-base"
     />
   );
 }
 
 /** A question before something that cannot be taken back. */
 export function Confirm({
+  open,
   title,
   action,
   pendingLabel,
@@ -261,6 +262,7 @@ export function Confirm({
   onConfirm,
   onCancel,
 }: {
+  open: boolean;
   title: string;
   action: string;
   pendingLabel: string;
@@ -268,17 +270,21 @@ export function Confirm({
   onConfirm: () => Promise<void>;
   onCancel: () => void;
 }) {
-  const ref = useRef<HTMLDialogElement>(null);
+  const { ref, there } = useDialog(open);
   const [state, run] = usePending();
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => ref.current?.showModal(), []);
+  // An answer to the last question is none to this one.
+  useEffect(() => {
+    if (open) setError(null);
+  }, [open]);
+  if (!there) return null;
   const button =
-    'h-9 rounded-full px-4 text-ui font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg hover:opacity-90 disabled:opacity-40 aria-disabled:opacity-60';
+    'h-9 rounded-lg px-4 text-ui font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent hover:opacity-90 disabled:opacity-40 aria-disabled:opacity-60';
   return (
     <dialog
       ref={ref}
       aria-label={title}
-      onClose={onCancel}
+      onClose={() => open && onCancel()}
       className="m-auto w-[min(400px,calc(100vw-32px))] rounded-2xl border border-line bg-panel p-5 text-fg backdrop:bg-black/40"
     >
       <h2 className="text-body font-medium">{title}</h2>
@@ -300,7 +306,10 @@ export function Confirm({
           type="button"
           aria-disabled={state !== 'idle' || undefined}
           className={`${button} bg-bad text-bg`}
-          onClick={() => void run(onConfirm, (e) => setError(e.message))}
+          onClick={() => {
+            setError(null);
+            void run(onConfirm, (e) => setError(e.message));
+          }}
         >
           <span aria-live="polite">{state === 'pending' ? pendingLabel : action}</span>
         </button>

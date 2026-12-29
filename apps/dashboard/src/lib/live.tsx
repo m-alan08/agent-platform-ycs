@@ -26,6 +26,13 @@ const LiveContext = createContext<LiveState>({
 
 const liveTexts = new Set<(chatId: string) => void>();
 const liveParts = new Set<(chatId: string, e: ChatPartsEvent) => void>();
+const liveChannels = new Set<(channelId: string) => void>();
+
+/** Something in a channel changed: who shows channels asks for it. */
+export function onChannel(hear: (channelId: string) => void): () => void {
+  liveChannels.add(hear);
+  return () => void liveChannels.delete(hear);
+}
 
 /** After a lost connection. */
 const RETRY_MS = 2_500;
@@ -107,6 +114,10 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
         if (e.entityId && e.data)
           for (const hear of liveParts) hear(e.entityId, e.data as ChatPartsEvent);
       }) as EventListener);
+      es.addEventListener('channel.updated', ((raw: MessageEvent<string>) => {
+        const id = (JSON.parse(raw.data) as StreamEvent).entityId;
+        if (id) for (const hear of liveChannels) hear(id);
+      }) as EventListener);
       for (const t of LIVE_EVENTS) es.addEventListener(t, onEvent as EventListener);
     };
     void connect();
@@ -133,47 +144,80 @@ export interface Resource<T> {
   reload: () => void;
 }
 
+/**
+ * What was on the screen last, so that going back to it shows it at once instead of an empty page. It
+ * is asked for anew all the same. Only in this window, and only for who is signed in now.
+ */
+const kept = new Map<string, unknown>();
+const KEPT = 60;
+export const forgetKept = () => kept.clear();
+export const keptOf = <T,>(key: string | null) =>
+  key === null ? undefined : (kept.get(key) as T | undefined);
+export function keep(key: string, data: unknown) {
+  kept.delete(key);
+  kept.set(key, data);
+  if (kept.size > KEPT) kept.delete(kept.keys().next().value!);
+}
+
+const warming = new Set<string>();
+/** Somebody is about to open it: then it is there when they do. */
+export function warm(key: string, fetcher: () => Promise<unknown>) {
+  if (kept.has(key) || warming.has(key)) return;
+  warming.add(key);
+  fetcher()
+    .then(
+      (data) => void (kept.has(key) || keep(key, data)),
+      () => {}, // the page itself says what is wrong
+    )
+    .finally(() => warming.delete(key));
+}
+
 /** Fetch with automatic refetch on live events. Keeps previous data while refetching. */
 export function useResource<T>(key: string | null, fetcher: () => Promise<T>): Resource<T> {
   const { version } = useLive();
-  const [data, setData] = useState<T | undefined>(undefined);
-  const [error, setError] = useState<Error | null>(null);
-  const [loading, setLoading] = useState(true);
+  const begin = () => ({ key, data: keptOf<T>(key), old: true, error: null });
+  const [got, setGot] = useState<{
+    key: string | null;
+    data?: T | undefined;
+    /** From before this page: nobody knows yet whether it is still so. */
+    old?: boolean;
+    error: Error | null;
+  }>(begin);
   const [nonce, setNonce] = useState(0);
   const fetcherRef = useRef(fetcher);
   fetcherRef.current = fetcher;
+  // A new key starts clean, in the same moment: nothing from the previous one is seen under it.
+  const now = got.key === key ? got : begin();
+  if (now !== got) setGot(now);
 
   const [gate] = useState(createGate);
-
-  // Declared before the fetch so that a new key starts clean: nothing from the previous one stays.
-  useEffect(() => {
-    setData(undefined);
-    setError(null);
-    setLoading(true);
-    return () => gate.close();
-  }, [key, gate]);
+  useEffect(() => () => gate.close(), [key, gate]);
 
   useEffect(() => {
     if (key === null) return;
     const mayShow = gate.start(key);
     fetcherRef.current().then(
-      (d) => {
+      (data) => {
         if (!mayShow()) return;
-        setData(d);
-        setError(null);
-        setLoading(false);
+        keep(key, data);
+        setGot({ key, data, error: null });
       },
-      (e: Error) => {
+      (error: Error & { status?: number }) => {
         if (!mayShow()) return;
-        setError(e);
-        setLoading(false);
+        // It is gone, or not this person's any more: what was kept of it goes too.
+        const over = error.status === 404 || error.status === 403 || error.status === 401;
+        if (over) kept.delete(key);
+        setGot((g) =>
+          g.key === key && !(over && g.old) ? { ...g, error } : { key, data: undefined, error },
+        );
       },
     );
   }, [key, version, nonce, gate]);
 
   const reload = useCallback(() => setNonce((n) => n + 1), []);
   // Without a key nothing is being fetched.
-  return { data, error, loading: key !== null && loading, reload };
+  const loading = key !== null && now.data === undefined && !now.error;
+  return { data: now.data, error: now.error, loading, reload };
 }
 
 /**
@@ -182,7 +226,10 @@ export function useResource<T>(key: string | null, fetcher: () => Promise<T>): R
  */
 export function usePaced<T>(key: string | null, fetcher: () => Promise<T>) {
   const { version } = useLive();
-  const [got, setGot] = useState<{ data?: T; error: Error | null }>({ error: null });
+  const [got, setGot] = useState<{ data?: T | undefined; error: Error | null }>(() => ({
+    data: keptOf<T>(key),
+    error: null,
+  }));
   const fetcherRef = useRef(fetcher);
   fetcherRef.current = fetcher;
   const wantRef = useRef<() => void>(() => {});
@@ -194,8 +241,17 @@ export function usePaced<T>(key: string | null, fetcher: () => Promise<T>) {
     const { want, turn } = pace(
       () =>
         fetcherRef.current().then(
-          (data) => !gone && setGot({ data, error: null }),
-          (error: Error) => !gone && setGot((g) => ({ ...g, error })),
+          (data) => {
+            if (gone) return;
+            keep(key, data);
+            setGot({ data, error: null });
+          },
+          (error: Error & { status?: number }) => {
+            if (gone) return;
+            const over = error.status === 404 || error.status === 403;
+            if (over) kept.delete(key);
+            setGot((g) => ({ data: over ? undefined : g.data, error }));
+          },
         ),
       2000,
     );

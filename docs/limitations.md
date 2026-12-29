@@ -1,4 +1,4 @@
-# Known limitations (as of 2026-12-26)
+# Known limitations (as of 2026-12-28)
 
 Stated plainly so nobody mistakes intent for capability.
 
@@ -16,13 +16,30 @@ Stated plainly so nobody mistakes intent for capability.
   automatic notice: it checks explicitly. No workaround (polling loop, terminal injection) is implemented,
   by design.
 
+## Channels (1.23.0)
+
+- A teammate's ChatGPT works on a task only by its person's click on that very run, also where a policy would start another AI.
+  OpenAI's own words on answering for a teammate are not filed yet ([provider-compliance.md](provider-compliance.md)).
+- "Create pull request" is still offered when a later answer undid what an earlier one had pushed, and when an AI that may use git
+  threw its saved work away with `git reset`. GitHub then says that there is nothing to open.
+- An answer that waits for a busy AI goes out with the text the question had when it was asked, also when its own person
+  changed the post since.
+- One AI for each post. A question ends after 7 days. An AI that answers in a channel can ask nobody and post nowhere else.
+- What happens while `YCS_CHANNELS=off` is not told later, also not the answers to questions asked in a thread before.
+- Open pull requests are asked about every ten minutes, at most 200 in a round. What becomes of a closed one is seen when its
+  chat is opened.
+- What people write is not encrypted between them: the server, and whoever keeps it, can read it. Everybody in the project
+  reads all of its channels. There are no private ones.
+- No files in posts, no reactions, and search finds words in posts of one channel only.
+
 ## Copies and updates
 
 - Copies of a night: what was written since the last one is lost with the server's disk. They are not locked with a key
   of their own: whoever may read the bucket reads the chats. A copy was fetched back from the real bucket and was whole.
 - "Update" was tried on a Mac with the real release, on a second copy of 0.2.0: load, check, change, and back when the new one
-  does not start. Not yet: a click on it in the running app, which needs a version after 0.3.0. macOS may ask
+  does not start. macOS may ask
   whether Agentycs may change apps, and for the microphone again after each update, because our signature names nobody.
+- On 2026-12-28 a person clicked "Update" in the installed 0.3.0: 0.3.1 opened by itself with its four AIs and left nothing behind.
 
 ## Overlapping work
 
@@ -72,7 +89,9 @@ Stated plainly so nobody mistakes intent for capability.
 
 ## The app compared with the makers' own (1.22.0)
 
-- Dictation gets 95 of 100 words and 90 of 100 technical names right, measured with voices of macOS and not with people.
+- Dictation, measured with voices of macOS and not with people: in sentences that its rules were made from, 95 of 100 words and
+  92 of 100 technical names are right. In sentences new to it: 82 of 100 words and 58 of 100 names, and more rules did not
+  change that. Names of programs must be looked over before sending.
 - Dictation is for the Mac app on macOS 26 or newer, and there is no talking with an AI by voice.
 - What is written during an answer is read by Claude and ChatGPT at their next step. Gemini and Grok read it after the answer.
 - "@" lists the files on the repository's main branch on GitHub, not those that a chat has just made. Of a very large repository

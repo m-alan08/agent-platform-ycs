@@ -234,6 +234,7 @@ function ThemeRow() {
           setTheme(next);
         }}
       >
+        <option value="auto">Same as computer</option>
         <option value="dark">Dark</option>
         <option value="light">Light</option>
       </Select>
@@ -458,13 +459,15 @@ function DeletedRow({ me }: { me: string | undefined }) {
           </li>
         ))}
       </ul>
-      {erasing && me && (
+      {me && (
         <Confirm
+          open={!!erasing}
           title="Erase this chat now?"
           action="Erase"
           pendingLabel="Erasing…"
           onCancel={() => setErasing(null)}
           onConfirm={async () => {
+            if (!erasing) return;
             await api.eraseDeletedChat(erasing.id, `human:${me}`);
             setErasing(null);
             reload();

@@ -169,7 +169,7 @@ export function ownAnswer(o: OwnRunOptions) {
           { as, leaseToken: token, after, waitSeconds: 25, ...more },
           over.signal,
         );
-        // Before its orders: a server up to 1.22.0 sends both.
+        // Before its orders: a server up to 1.23.0 sends both.
         if (r.cancelRequested) return stop();
         for (const order of r.orders) {
           after = order.n;

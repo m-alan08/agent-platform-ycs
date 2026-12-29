@@ -33,6 +33,7 @@ import {
   resolveProject,
   projectScope,
 } from '@ycs/storage';
+import { tellReview } from './channel-events';
 import { assertMayApprove, assertMayTest, assertWorksOn, personOf } from './ownership';
 import { assertNotStopped, duringRun, stopOf } from './after-stop';
 import { leaseLost } from './runs';
@@ -424,6 +425,7 @@ export function createReview(ctx: Ctx, input: unknown): ReviewRequest {
       via: req.via,
     });
     ctx.emit('review.created', project.id, r.id);
+    tellReview(ctx, r, 'open');
     return r;
   });
 }
@@ -611,6 +613,12 @@ export function submitReviewResult(ctx: Ctx, reviewId: string, input: unknown): 
     });
     ctx.emit('review.updated', review.projectId, review.id);
     if (review.taskId) ctx.emit('task.updated', review.projectId, review.taskId);
+    const verdicts = {
+      approve: 'approved',
+      request_changes: 'changes',
+      comment: 'commented',
+    } as const;
+    tellReview(ctx, review, verdicts[req.verdict], req.findings.length);
     return result;
   });
 }
@@ -654,6 +662,7 @@ export function cancelReview(ctx: Ctx, reviewId: string, input: unknown): Review
       via: req.via,
     });
     ctx.emit('review.updated', review.projectId, review.id);
+    tellReview(ctx, review, 'cancelled');
     return updated;
   });
 }

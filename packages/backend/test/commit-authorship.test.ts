@@ -433,6 +433,12 @@ describe('an approval that is on record already', () => {
 });
 
 describe('upgrading an existing database', () => {
+  it('comes after every step that others have made already', () => {
+    // Its number says which steps a database has: one that is put before another would be left out.
+    const channels = MIGRATIONS.findIndex((m) => m.includes('CREATE TABLE channel_posts'));
+    expect([channels, MIGRATIONS.indexOf(UPGRADE)]).toEqual([29, 30]);
+  });
+
   it('lists who named which commit, as far as that is on record', () => {
     const dir = mkdtempSync(join(tmpdir(), 'ycs-commits-'));
     try {

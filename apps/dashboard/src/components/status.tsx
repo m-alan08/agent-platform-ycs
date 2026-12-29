@@ -7,7 +7,7 @@ import type {
   TaskState,
   VerificationSummary,
 } from '@ycs/protocol';
-import { humanize } from '@/lib/format';
+import { label } from '@/lib/format';
 import { Badge, Dot } from './ui';
 
 export function ConnectionBadge({ state }: { state: ConnectionState | undefined }) {
@@ -79,9 +79,7 @@ const taskTone: Record<TaskState, 'neutral' | 'info' | 'accent' | 'warn' | 'ok' 
   cancelled: 'neutral',
 };
 export function TaskStateBadge({ state }: { state: TaskState }) {
-  return (
-    <Badge tone={taskTone[state]}>{state === 'verified' ? '✓ verified' : humanize(state)}</Badge>
-  );
+  return <Badge tone={taskTone[state]}>{state === 'verified' ? '✓ Verified' : label(state)}</Badge>;
 }
 
 export function ProvenanceBadge({ source }: { source: ProvenanceSource }) {
@@ -140,7 +138,7 @@ export function VerificationLadder({ v }: { v: VerificationSummary }) {
           : v.latestObservedTest === 'passed' && !testStale
             ? 'yes'
             : 'no',
-      detail: v.latestObservedTest ? `${humanize(v.latestObservedTest)}${testStale}` : 'Not run',
+      detail: v.latestObservedTest ? `${label(v.latestObservedTest)}${testStale}` : 'Not run',
     },
     {
       label: 'Review',
@@ -150,9 +148,7 @@ export function VerificationLadder({ v }: { v: VerificationSummary }) {
           : v.independentReview === 'approve' && !reviewStale
             ? 'yes'
             : 'no',
-      detail: v.independentReview
-        ? `${humanize(v.independentReview)}${reviewStale}`
-        : 'Not reviewed',
+      detail: v.independentReview ? `${label(v.independentReview)}${reviewStale}` : 'Not reviewed',
     },
     {
       label: 'Approved by a person',

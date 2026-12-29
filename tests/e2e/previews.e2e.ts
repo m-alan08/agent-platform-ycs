@@ -286,12 +286,25 @@ try {
       ).join(';') === 'https://example.com/tea,_blank',
       `${at} its web link opens a new tab, and its script link is none`,
     );
+    await page.waitForTimeout(600); // it has grown out of its card
     const room = await panel.boundingBox();
     check(
       width > 1000 ? room!.width < width / 2 : room!.width === width,
       `${at} it opens beside the chat, or over it on a phone`,
     );
     await shot(page, `pdf-${width}`);
+    // It goes back into its card.
+    // As text: the names of functions inside would be the test's own.
+    await page.evaluate(`{
+      const all = (window.went = []);
+      const el = document.querySelector('[role=dialog]');
+      requestAnimationFrame(function look() {
+        if (!el.isConnected) return;
+        const r = el.getBoundingClientRect();
+        all.push([r.left, r.width]);
+        requestAnimationFrame(look);
+      });
+    }`);
     await page.keyboard.press('Escape');
     check(
       await page
@@ -299,6 +312,34 @@ try {
         .evaluate((b) => b === document.activeElement),
       `${at} Escape closes it, and the keyboard is where it was`,
     );
+    await page.waitForTimeout(700);
+    const place = (await cardOf(page, 'one.pdf').boundingBox())!;
+    const went = await page.evaluate(() => (window as { went?: unknown }).went as number[][]);
+    const end = went.at(-1)!;
+    check(
+      went.length > 8 &&
+        Math.abs(end[0]! - place.x) < 40 &&
+        end[1]! < place.width + 60 &&
+        !(await panel.count()),
+      `${at} it goes back into its card (${went.map((x) => Math.round(x[1]!)).join(' ')})`,
+    );
+    // Its card is not there: it fades, and opened again at once it is whole.
+    const reopen = page.getByRole('button', { name: 'Open one.pdf', exact: true });
+    await reopen.click();
+    await panel.waitFor();
+    await page.evaluate(`(window.chat = document.getElementById('chat')).id = ''`);
+    await panel.getByRole('button', { name: 'Close' }).click();
+    await reopen.evaluate((b: HTMLElement) => b.click());
+    await page.waitForTimeout(700);
+    check(
+      await panel.evaluate(
+        (e) => getComputedStyle(e).opacity === '1' && e.getBoundingClientRect().right <= innerWidth,
+      ),
+      `${at} opened again at once it is there`,
+    );
+    await panel.getByRole('button', { name: 'Close' }).click();
+    await page.waitForTimeout(700);
+    await page.evaluate(`window.chat.id = 'chat'`);
     await opened('thirty.pdf');
     await panel.locator('canvas').first().waitFor();
     check((await panel.getByRole('group').count()) === 30, `${at} there is room for all 30 pages`);

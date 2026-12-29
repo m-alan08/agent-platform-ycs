@@ -198,6 +198,13 @@ export class FakeGithub {
     execFileSync('git', ['config', 'http.receivepack', 'true'], { cwd: dir });
     repo.dir = dir;
   }
+  /** What the server gives a computer to get this repository with. */
+  readToken(repo: FakeRepo): string {
+    const token = this.secret('ghs');
+    const installation = this.installations.find((i) => i.account === repo.owner)!;
+    this.appTokens.set(token, { installation, repos: [repo.id], rights: { contents: 'read' } });
+    return token;
+  }
 
   // --- HTTP
 
@@ -234,6 +241,7 @@ export class FakeGithub {
     state: p.state === 'open' ? 'open' : 'closed',
     merged_at: p.state === 'merged' ? new Date().toISOString() : null,
     head: { ref: p.head, sha: this.headOf(r, p.head) ?? '0'.repeat(40) },
+    ...{ additions: 64, deletions: 9 },
   });
 
   /** `git-http-backend`, for whoever has a token with the right to do that. */

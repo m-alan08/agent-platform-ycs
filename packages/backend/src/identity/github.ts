@@ -38,6 +38,9 @@ const PullRequest = z.object({
   /** Only when one is read by its number. */
   merged: z.boolean().optional(),
   merged_at: z.string().nullish(),
+  /** Not in a list. */
+  additions: z.number().int().optional(),
+  deletions: z.number().int().optional(),
   head: z.object({ sha: z.string() }),
 });
 const Permissions = z.object({ push: z.boolean(), admin: z.boolean() });
@@ -82,6 +85,8 @@ const pullRequestOf = (p: z.infer<typeof PullRequest>): GithubPullRequest => ({
   url: p.html_url,
   state: p.state === 'open' ? 'open' : p.merged || p.merged_at ? 'merged' : 'closed',
   commit: p.head.sha,
+  ...(p.additions === undefined ? {} : { additions: p.additions }),
+  ...(p.deletions === undefined ? {} : { deletions: p.deletions }),
 });
 const challengeOf = (verifier: string) => createHash('sha256').update(verifier).digest('base64url');
 const repoPath = (fullName: string) =>

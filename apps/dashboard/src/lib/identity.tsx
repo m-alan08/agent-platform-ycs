@@ -4,7 +4,7 @@ import type { Developer, Me } from '@ycs/protocol';
 import { YcsApiError } from '@ycs/client';
 import { createContext, useContext, useEffect, useState } from 'react';
 import { api } from './api';
-import { useResource } from './live';
+import { forgetKept, useResource } from './live';
 
 interface IdentityState {
   /** Shared server: identity is the authenticated developer and cannot be switched here. */
@@ -83,6 +83,7 @@ export function IdentityProvider({ children }: { children: React.ReactNode }) {
         developers,
         me,
         setMe: (id) => {
+          forgetKept();
           localStorage.setItem('ycs.me', id);
           setMeId(id);
         },

@@ -5,9 +5,12 @@ import type { StreamEventType } from '@ycs/protocol';
  * named events that are subscribed to by name, so one missing here is one the dashboard never
  * notices. Written as a record so that a new event type fails the typecheck until it is added.
  * Not "chat.live" and "chat.parts": they come many times a second and must not make every page fetch
- * everything again. The open chat listens to them itself.
+ * everything again. The open chat listens to them itself, and so do channels to "channel.updated".
  */
-const EVENTS: Record<Exclude<StreamEventType, 'hello' | 'chat.live' | 'chat.parts'>, true> = {
+const EVENTS: Record<
+  Exclude<StreamEventType, 'hello' | 'chat.live' | 'chat.parts' | 'channel.updated'>,
+  true
+> = {
   'agent.registered': true,
   'session.updated': true,
   'activity.recorded': true,
@@ -85,6 +88,89 @@ export function pace(ask: () => Promise<unknown>, ms: number) {
     },
   };
 }
+
+/** How much longer something waits for each step that others go before it. */
+const STEP = 2;
+
+/**
+ * Several things that are asked for at once take turns: one request every `ms` for all of them. Who
+ * has a smaller `rank` goes first, but nobody waits for ever. While nobody looks only `always` ones
+ * are asked for, every `hiddenMs`.
+ */
+export function takeTurns(ms: number, hiddenMs: number) {
+  interface Asked {
+    ask: () => Promise<unknown>;
+    rank: number;
+    always: boolean;
+    /** Since when it is wanted. */
+    since: number | null;
+  }
+  const all = new Map<string, Asked>();
+  let on = true;
+  let busy = false;
+  let last = -Infinity;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const due = (a: Asked) => a.since! + a.rank * STEP * ms;
+  const next = () => {
+    if (busy || timer) return;
+    const [first] = [...all.values()]
+      .filter((a) => a.since !== null && (on || a.always))
+      .sort((a, b) => due(a) - due(b));
+    if (!first) return;
+    const gap = on ? ms : hiddenMs;
+    const wait = Math.min(gap, last + gap - Date.now());
+    if (wait > 0) {
+      timer = setTimeout(() => {
+        timer = null;
+        next();
+      }, wait);
+      return;
+    }
+    first.since = null;
+    busy = true;
+    last = Date.now();
+    void first
+      .ask()
+      .catch(() => {})
+      .finally(() => {
+        busy = false;
+        next();
+      });
+  };
+  return {
+    /** Undone by what it returns. */
+    join(key: string, ask: () => Promise<unknown>, rank: number, always = false) {
+      const mine: Asked = { ask, rank, always, since: null };
+      all.set(key, mine);
+      return () => {
+        if (all.get(key) === mine) all.delete(key);
+      };
+    },
+    want(key: string) {
+      const a = all.get(key);
+      if (!a) return;
+      a.since ??= Date.now();
+      next();
+    },
+    /** Somebody asked by themselves, for a page they opened. The others wait their turn. */
+    asked() {
+      last = Date.now();
+    },
+    turn(to: boolean) {
+      if (on === to) return;
+      on = to;
+      if (timer) clearTimeout(timer);
+      timer = null;
+      next();
+    },
+    stop() {
+      if (timer) clearTimeout(timer);
+      timer = null;
+      all.clear();
+    },
+  };
+}
+export type Turns = ReturnType<typeof takeTurns>;
 
 /**
  * Decides whether an answer may still be shown. A refetch does not discard the request before it:

@@ -35,6 +35,10 @@ import {
   projectScope,
 } from '@ycs/storage';
 
+import { channelFor, numberPost, upsertConversation } from './channels';
+
+export * from './channels';
+
 /**
  * "Pending" = still needs the recipient: not yet retrieved, or retrieved but awaiting a requested
  * acknowledgement. Retrieved messages that asked for no acknowledgement are done (protocol 1.2.0).
@@ -73,43 +77,6 @@ const ACK_BY_DEFAULT: ReadonlySet<MessageKind> = new Set([
 ]);
 
 export type SendInput = z.output<typeof SendSchema>;
-
-function upsertConversation(
-  ctx: Ctx,
-  projectId: string,
-  kind: 'direct' | 'channel',
-  key: string,
-  title: string,
-  participants: ActorRef[],
-): Conversation {
-  const existing = doc<Conversation>(
-    ctx.db.get(
-      'SELECT doc FROM conversations WHERE project_id = ? AND kind = ? AND key = ?',
-      projectId,
-      kind,
-      key,
-    ),
-  );
-  if (existing) return existing;
-  const conv: Conversation = {
-    schemaVersion: 1,
-    id: newId('conversation'),
-    projectId,
-    kind,
-    title,
-    participants,
-    createdAt: iso(ctx),
-  };
-  ctx.db.run(
-    'INSERT INTO conversations (id, project_id, kind, key, doc) VALUES (?, ?, ?, ?, ?)',
-    conv.id,
-    projectId,
-    kind,
-    key,
-    JSON.stringify(conv),
-  );
-  return conv;
-}
 
 function actorLabel(ctx: Ctx, a: ActorRef): string {
   if (a.kind === 'system') return 'System';
@@ -219,7 +186,7 @@ export function sendMessage(
           `${actorLabel(ctx, req.as)} ↔ ${actorLabel(ctx, req.to)}`,
           [req.as, req.to],
         )
-      : upsertConversation(ctx, project.id, 'channel', req.channel!, `#${req.channel}`, []);
+      : channelFor(ctx, project.id, req.channel!, req.as);
 
     const now = at ?? iso(ctx);
     const message: Message = {
@@ -265,7 +232,11 @@ export function sendMessage(
       JSON.stringify(updatedConv),
       conv.id,
     );
-    ctx.emit('message.created', project.id, message.id);
+    if (req.to) ctx.emit('message.created', project.id, message.id);
+    else {
+      numberPost(ctx, message);
+      ctx.emit('channel.updated', project.id, conv.id);
+    }
     return { message, duplicate: false };
   });
 }

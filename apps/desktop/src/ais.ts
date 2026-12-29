@@ -146,16 +146,7 @@ export class Ais {
           text: `Its maker's own installer comes from ${new URL(installer).hostname}.`,
           yes: 'Install',
         }),
-      agree: async (ai) => {
-        const yes = await o.ask({
-          title: `May ${nameOf(ai)} answer here?`,
-          text: 'It uses your account and your plan on this computer. It works only in its own folders.',
-          more: consentText(ai),
-          yes: 'Allow',
-        });
-        if (yes) recordConsent(ai);
-        return yes;
-      },
+      agree: (ai) => this.agree(ai),
       registered: (ai) => !!this.fileOf(ai),
       register: (ai) => this.inTurn(() => this.register(ai)),
       unregister: (ai) =>
@@ -166,6 +157,28 @@ export class Ais {
       changed: () => void this.say(),
     };
     this.connector = new Connector(host, o.connector);
+  }
+
+  private async agree(ai: AppAi, why = ''): Promise<boolean> {
+    const yes = await this.o.ask({
+      title: `May ${nameOf(ai)} answer here?`,
+      text: `${why}It uses your account and your plan on this computer. It works only in its own folders.`,
+      more: consentText(ai),
+      yes: 'Allow',
+    });
+    if (yes) recordConsent(ai);
+    return yes;
+  }
+
+  /** A newer version may do more than its person agreed to. Without a question they only see that nobody answers. */
+  private async agreeAgain(ai: AppAi): Promise<void> {
+    // Not `fileOf`: the organization is not known yet when the app starts.
+    const mine = () => this.files.all(this.o.apiUrl).filter((f) => f.ai === ai);
+    if (this.closed || hasConsent(ai) || !mine().length) return;
+    if (!(await this.agree(ai, 'It needs your yes again. '))) return;
+    if (this.closed) return;
+    for (const f of mine()) this.run(f);
+    await this.say();
   }
 
   /** One at a time, and once for all organizations. */
@@ -188,7 +201,13 @@ export class Ais {
 
   /** Those that were connected before go on, whether or not somebody opens the window. */
   start(): void {
-    for (const f of this.files.all(this.o.apiUrl)) if (hasConsent(f.ai)) this.run(f);
+    const all = this.files.all(this.o.apiUrl);
+    for (const f of all) if (hasConsent(f.ai)) this.run(f);
+    for (const ai of new Set(all.map((f) => f.ai)))
+      if (!hasConsent(ai))
+        this.asking = this.asking
+          .then(() => this.agreeAgain(ai))
+          .catch((e: Error) => this.o.log(`not asked (${e.message})`));
   }
 
   private inTurn<T>(what: () => Promise<T>): Promise<T> {

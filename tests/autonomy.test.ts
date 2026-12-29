@@ -499,6 +499,18 @@ describe('evidence consistency at the completion boundary (1.9.2, Codex rvr on 0
     expect((await x.ownerMessages())[0]!.body).toContain('inconsistent workspace evidence');
   }, 60_000);
 
+  it('a commit with nothing left in it is not sent to a review', async () => {
+    const x = await setup();
+    const run = await forge(x, {
+      commit: sha('b'),
+      changedFiles: [],
+      protectedCheck: { checked: 0, hits: [], hitsTotal: 0 },
+    });
+    expect(run.status).toBe('succeeded');
+    expect((await x.runs()).filter((r) => r.mode === 'review')).toHaveLength(0);
+    expect((await x.ownerMessages())[0]!.body).toContain('nothing is left of its changes');
+  }, 60_000);
+
   it('a commit whose listed paths leave the run scope is refused, whatever the worker says', async () => {
     const x = await setup();
     const run = await forge(x, {

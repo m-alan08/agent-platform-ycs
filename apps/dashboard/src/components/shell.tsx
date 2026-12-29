@@ -5,25 +5,32 @@ import { usePathname } from 'next/navigation';
 import { type ChatHit, type ChatListItem, CHATS_PAGE } from '@ycs/protocol';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
+import { channelsIn } from '@/lib/channels';
 import { isBusy } from '@/lib/chats';
 import { cx } from '@/lib/format';
 import { IdentityProvider, useIdentity } from '@/lib/identity';
-import { LiveProvider, useLive, useResource } from '@/lib/live';
+import { LiveProvider, useLive, useResource, warm } from '@/lib/live';
 import { Choice } from './composer';
 import { startSignIn, useArrival } from '@/lib/signin';
 import { SigningIn } from './signing-in';
-import { applyTheme } from '@/lib/theme';
+import { followTheme } from '@/lib/theme';
 import { useChanged } from '@/lib/optimistic';
 import { remember } from '@/lib/recents';
 import { useRecent } from './recents';
 import { DirectoryProvider } from './directory';
+import { ChannelsProvider, useChannels } from './channels/data';
+import { PersonFace } from './channels/faces';
+import { ChannelList, TeamList } from './channels/sidebar';
 import { FounderNotice, OrganizationSwitcher } from './organizations';
 import { AttentionProvider, useAttention } from './attention';
 import { Keys } from './keys';
 import { Questions } from './questions';
 import { SignIn } from './sign-in';
 import { Skeleton } from './skeleton';
+import { CLOSE_MS, Here, useStay } from './pop';
 import { Dot } from './ui';
+import { hold, useDrag } from './use-drag';
+import { useRows } from './use-motion';
 
 /** Everything behind the chats: one click away, and open while one of them is on screen. */
 const MORE = [
@@ -104,6 +111,7 @@ function DemoNotice() {
 
 function Identity() {
   const { me } = useIdentity();
+  const { state } = useChannels();
   const path = usePathname();
   return (
     <Link
@@ -111,16 +119,21 @@ function Identity() {
       aria-label="Settings"
       aria-current={path.startsWith('/settings') ? 'page' : undefined}
       className={cx(
-        'flex items-center gap-2.5 rounded-lg px-2 py-2 text-ui hover:bg-raised',
-        path.startsWith('/settings') ? 'bg-raised font-medium text-fg' : 'text-muted',
+        'relative isolate flex items-center gap-2.5 rounded-lg px-2 py-2 text-ui',
+        path.startsWith('/settings') ? 'font-medium text-fg' : 'text-muted hover:bg-raised',
       )}
     >
-      <span
-        aria-hidden
-        className="flex size-5 items-center justify-center rounded-full bg-fg text-2xs font-semibold text-bg"
-      >
-        {(me?.displayName ?? '?').slice(0, 1).toUpperCase()}
-      </span>
+      {path.startsWith('/settings') && <Here />}
+      {state === 'on' && me ? (
+        <PersonFace id={me.id} name={me.displayName} />
+      ) : (
+        <span
+          aria-hidden
+          className="flex size-5 items-center justify-center rounded-full bg-fg text-2xs font-semibold text-bg"
+        >
+          {(me?.displayName ?? '?').slice(0, 1).toUpperCase()}
+        </span>
+      )}
       <span className="min-w-0 flex-1 truncate">{me?.displayName ?? 'Settings'}</span>
       <NavIcon label="Settings" />
     </Link>
@@ -134,10 +147,11 @@ function NavItem({ href, label }: { href: string; label: string }) {
       href={href}
       aria-current={active ? 'page' : undefined}
       className={cx(
-        'flex h-8 items-center gap-2.5 rounded-lg px-2 text-ui',
-        active ? 'bg-raised font-medium text-fg' : 'text-muted hover:bg-raised/70 hover:text-fg',
+        'relative isolate flex h-8 items-center gap-2.5 rounded-lg px-2 text-ui',
+        active ? 'font-medium text-fg' : 'text-muted hover:bg-raised/70 hover:text-fg',
       )}
     >
+      {active && <Here />}
       <NavIcon label={label} />
       {label}
     </Link>
@@ -150,8 +164,10 @@ const SHOWN = 8;
 function ChatLinks({ chats, team }: { chats: ChatListItem[]; team?: boolean }) {
   const path = usePathname();
   const { me } = useIdentity();
+  const list = useRef<HTMLUListElement>(null);
+  useRows(list);
   return (
-    <ul>
+    <ul ref={list}>
       {chats.map((c) => {
         const active = path === `/chats/${c.id}`;
         const unread = c.unread && c.ownerId === me?.id;
@@ -160,11 +176,13 @@ function ChatLinks({ chats, team }: { chats: ChatListItem[]; team?: boolean }) {
             <Link
               href={`/chats/${c.id}`}
               aria-current={active ? 'page' : undefined}
+              onPointerEnter={() => warm(`chat:${c.id}:`, () => api.getChat(c.id))}
               className={cx(
-                'flex h-8 items-center gap-2 rounded-lg px-2 text-ui',
-                active ? 'bg-raised font-medium' : 'hover:bg-raised/70',
+                'relative isolate flex h-8 items-center gap-2 rounded-lg px-2 text-ui',
+                active ? 'font-medium' : 'hover:bg-raised/70',
               )}
             >
+              {active && <Here />}
               <span className={cx('min-w-0 flex-1 truncate', unread && 'font-semibold')}>
                 {c.title}
               </span>
@@ -216,6 +234,22 @@ function Chats({
         </button>
       )}
     </section>
+  );
+}
+
+function ChatsOfTeammate({ chats }: { chats: ChatListItem[] }) {
+  const [all, setAll] = useState(false);
+  if (!chats.length)
+    return <p className="flex h-8 items-center px-2 text-ui text-muted">No chats</p>;
+  return (
+    <>
+      <ChatLinks chats={all ? chats : chats.slice(0, SHOWN)} />
+      {!all && chats.length > SHOWN && (
+        <button type="button" onClick={() => setAll(true)} className={more}>
+          Show all {chats.length}
+        </button>
+      )}
+    </>
   );
 }
 
@@ -316,8 +350,15 @@ function Found({ hits, me }: { hits: ChatHit[]; me: string | undefined }) {
 function SidebarContent() {
   const path = usePathname();
   const { me, auth } = useIdentity();
-  // Alone on one computer there is no team to show.
-  const pages = MORE.filter((n) => n.href !== '/team' || auth === 'required');
+  const { state } = useChannels();
+  const channels = state === 'on';
+  const pages = MORE.filter(
+    (n) =>
+      // Alone on one computer there is no team to show.
+      (n.href !== '/team' || auth === 'required') &&
+      // What people write to each other has its own place.
+      (n.href !== '/messages' || !channels),
+  );
   const person = usePerson();
   const search = useSearch(person.chosen);
   const { chats } = useAttention();
@@ -390,14 +431,30 @@ function SidebarContent() {
                 )}
               </>
             )
-          ) : !chats.data && chats.loading ? (
+          ) : (!chats.data && chats.loading) || state === 'unknown' ? (
             <Skeleton shape="lines" rows={5} className="pt-9" />
           ) : (
             <>
-              <Questions />
+              {/* On a channel's page they stand in the channel. */}
+              {!(channels && path.startsWith('/channels/')) && <Questions />}
+              {channels && (
+                <>
+                  <ChannelList />
+                  <TeamList chats={team} people={person.others}>
+                    {(id, theirs) =>
+                      // The founder can ask for all of them, page by page.
+                      person.others.some((p) => p.id === id) ? (
+                        <ChatsOf owner={id} />
+                      ) : (
+                        <ChatsOfTeammate chats={theirs} />
+                      )
+                    }
+                  </TeamList>
+                </>
+              )}
               <Chats title="Pinned" chats={mine.filter((c) => c.pinned)} />
               <Chats title="Yours" chats={mine.filter((c) => !c.pinned)} />
-              {person.chosen ? (
+              {channels ? null : person.chosen ? (
                 <section aria-label="Team" className="pt-4">
                   {whose}
                   <ChatsOf key={person.chosen} owner={person.chosen} />
@@ -409,7 +466,7 @@ function SidebarContent() {
           )}
         </div>
         <div className="max-h-[55%] shrink-0 space-y-0.5 overflow-y-auto px-2 pt-2">
-          <details open={MORE.some((n) => isActive(n.href, path))} className="group">
+          <details open={pages.some((n) => isActive(n.href, path))} className="group">
             <summary className="flex h-8 cursor-pointer list-none items-center gap-2.5 rounded-lg px-2 text-ui text-muted hover:bg-raised/70 hover:text-fg [&::-webkit-details-marker]:hidden">
               <span
                 aria-hidden
@@ -438,7 +495,7 @@ function SidebarContent() {
 
 function Sidebar() {
   return (
-    <aside className="sticky top-0 flex h-dvh w-[250px] shrink-0 flex-col border-r border-line bg-side max-md:hidden">
+    <aside className="sticky top-0 flex h-dvh w-[250px] shrink-0 flex-col pt-(--bar) border-r border-line bg-side max-md:hidden">
       <div className="flex h-14 shrink-0 items-center px-4 text-body font-semibold tracking-tight">
         Agentycs
       </div>
@@ -449,30 +506,78 @@ function Sidebar() {
 }
 
 const iconButton =
-  'flex size-9 items-center justify-center rounded-full text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-accent';
+  'flex size-9 items-center justify-center rounded-lg text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-accent';
+
+/** As wide as the drawer is below. */
+const DRAWER = 280;
+
+function useSmall() {
+  const [small, setSmall] = useState(false);
+  useEffect(() => {
+    const m = matchMedia('(width < 48rem)');
+    const look = () => setSmall(m.matches);
+    look();
+    m.addEventListener('change', look);
+    return () => m.removeEventListener('change', look);
+  }, []);
+  return small;
+}
 
 /** On a phone the sidebar is a drawer. A native dialog keeps the focus in it and closes on Escape. */
 function MobileBar() {
   const path = usePathname();
   const ref = useRef<HTMLDialogElement>(null);
   const [open, setOpen] = useState(false);
+  const there = useStay(open, CLOSE_MS);
+  const pulled = useRef(false);
   useEffect(() => {
-    if (open) ref.current?.showModal();
-    else ref.current?.close();
+    if (!open) return ref.current?.close();
+    ref.current?.showModal();
+    // A finger pulled it in: nothing in it was chosen yet.
+    if (pulled.current) ref.current?.focus();
   }, [open]);
   useEffect(() => setOpen(false), [path]);
+  // It follows the finger, and goes to where that was heading.
+  const small = useSmall();
+  useDrag(small, {
+    begin: (at, way) => {
+      if (open ? way > 0 || !at.closest('.drawer') : way < 0 || !at.closest('#main,[data-app-bar]'))
+        return false;
+      // A thread or a file covers the page: that is what goes first.
+      if (!open && document.querySelector('[data-own-screen],dialog[open],#main [role=dialog]'))
+        return false;
+      pulled.current = !open;
+      hold(ref.current, open ? 0 : -DRAWER);
+      setOpen(true);
+      return true;
+    },
+    move: (x) => hold(ref.current, Math.min(0, (pulled.current ? -DRAWER : 0) + x)),
+    end: (to) => {
+      const stays = (pulled.current ? -DRAWER : 0) + to > -DRAWER / 2;
+      hold(ref.current, null);
+      if (stays) return;
+      // It may not be open yet, after a short pull.
+      ref.current?.close();
+      setOpen(false);
+    },
+  });
   const { questions, unread } = useAttention();
+  const forYou = channelsIn(useChannels().view).some((c) => c.forYou > 0);
   const asked = !!questions.data?.length;
+  const news = unread || forYou;
   return (
-    <div className="flex h-12 shrink-0 items-center justify-between px-2 md:hidden">
+    <div data-app-bar className="flex h-12 shrink-0 items-center justify-between px-2 md:hidden">
       <button
         type="button"
-        aria-label={asked ? 'Menu, a question waits' : unread ? 'Menu, something is new' : 'Menu'}
+        aria-label={asked ? 'Menu, a question waits' : news ? 'Menu, something is new' : 'Menu'}
         className={cx(iconButton, 'relative')}
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          pulled.current = false;
+          setOpen(true);
+        }}
       >
         <NavIcon label="Menu" />
-        {(asked || unread) && (
+        {(asked || news) && (
           <span className="absolute top-1 right-1 flex">
             <Dot tone="info" />
           </span>
@@ -485,15 +590,16 @@ function MobileBar() {
       <dialog
         ref={ref}
         aria-label="Menu"
+        tabIndex={-1}
         onClose={() => setOpen(false)}
         // A click beside the drawer, or on the page that is already open.
         onClick={(e) => {
           if (e.target === e.currentTarget || (e.target as Element).closest('a')) setOpen(false);
         }}
-        className="drawer m-0 h-dvh max-h-none w-[280px] bg-side text-fg backdrop:bg-black/40"
+        className="drawer m-0 outline-none h-dvh max-h-none w-[280px] bg-side text-fg backdrop:bg-black/40"
       >
-        {open && (
-          <div className="flex h-full flex-col pt-3">
+        {there && (
+          <div className="flex h-full flex-col pt-[max(0.75rem,var(--bar))]">
             <SidebarContent />
           </div>
         )}
@@ -536,7 +642,7 @@ function SignedIn({ children }: { children: React.ReactNode }) {
 }
 
 export function Shell({ children }: { children: React.ReactNode }) {
-  useEffect(() => applyTheme(), []);
+  useEffect(followTheme, []);
   // For everybody, also without a server that knows them.
   if (usePathname() === '/download') return children;
   return (
@@ -552,20 +658,22 @@ export function Shell({ children }: { children: React.ReactNode }) {
           <SigningIn />
           <SignedIn>
             <AttentionProvider>
-              <Keys />
-              <div className="flex min-h-dvh">
-                <Sidebar />
-                <div className="flex h-dvh min-w-0 flex-1 flex-col">
-                  <MobileBar />
-                  <DemoNotice />
-                  <FounderNotice />
-                  <SessionEnded />
-                  {/* It scrolls by itself, so notices above it never push a page off the screen. */}
-                  <main id="main" className="relative min-h-0 flex-1 overflow-y-auto">
-                    {children}
-                  </main>
+              <ChannelsProvider>
+                <Keys />
+                <div className="flex min-h-dvh">
+                  <Sidebar />
+                  <div className="flex h-dvh min-w-0 flex-1 flex-col max-md:pt-(--bar)">
+                    <MobileBar />
+                    <DemoNotice />
+                    <FounderNotice />
+                    <SessionEnded />
+                    {/* It scrolls by itself, so notices above it never push a page off the screen. */}
+                    <main id="main" className="relative min-h-0 flex-1 overflow-y-auto">
+                      {children}
+                    </main>
+                  </div>
                 </div>
-              </div>
+              </ChannelsProvider>
             </AttentionProvider>
           </SignedIn>
         </DirectoryProvider>

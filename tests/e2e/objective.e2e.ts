@@ -163,7 +163,7 @@ const overlaps = (page: Page) =>
     return found;
   });
 const look = async (page: Page, name: string) => {
-  await page.waitForTimeout(150);
+  await page.waitForTimeout(600); // what opens has opened
   const extra = await page.evaluate(() =>
     [document.documentElement, document.getElementById('main')!, document.querySelector('dialog')]
       .filter((e) => !!e)
@@ -328,7 +328,11 @@ try {
   const ben = await person('ben', 'dark');
   await ben.page.goto(base);
   await ben.page.getByRole('button', { name: 'Continue with GitHub' }).click();
-  await ben.page.getByRole('heading', { name: 'What are we building?' }).waitFor();
+  // Without an AI the page to connect one follows soon.
+  await ben.page
+    .getByRole('heading', { name: /^(What are we building\?|Connect your AI)$/ })
+    .first()
+    .waitFor();
   await signInClaude(ben.page);
   await newChat(ben.page, 'ASK Which price is it now?');
   const bens = await answer(ben.page, 1);
@@ -380,24 +384,27 @@ try {
   // 6. The founder looks at one person's chats.
   const sidebar = ann.page.getByRole('navigation', { name: 'Primary' });
   const team = sidebar.getByRole('region', { name: 'Team' });
-  await sidebar.getByRole('combobox', { name: 'Whose chats' }).selectOption({ label: LONG });
+  const row = (at: typeof sidebar) =>
+    at.getByRole('region', { name: 'Team' }).getByRole('button', { name: new RegExp(LONG) });
+  await row(sidebar).click();
   await team.getByRole('link', { name: /Which price is it now/ }).waitFor();
   check((await team.getByRole('link').count()) === 1, '6: the founder sees that person’s chats');
   await look(ann.page, 'whose-chats-1280');
   await sidebar.getByRole('searchbox', { name: 'Search chats' }).fill('price');
+  await sidebar.getByRole('combobox', { name: 'Whose chats' }).selectOption({ label: LONG });
   const found = sidebar.getByRole('list', { name: 'Chats found' });
   await found.getByRole('link', { name: /Which price is it now/ }).waitFor();
-  check((await found.getByRole('link').count()) === 1, '6: search takes the same choice');
+  check((await found.getByRole('link').count()) === 1, '6: search can be for one person');
   await look(ann.page, 'whose-search-1280');
   await sidebar.getByRole('combobox', { name: 'Whose chats' }).selectOption({ label: 'Everyone' });
   await found.getByRole('link', { name: /Which price does the shop show/ }).waitFor();
   check((await found.getByRole('link').count()) === 2, '6: and finds everybody’s without one');
   await sidebar.getByRole('searchbox', { name: 'Search chats' }).fill('');
-  // On a phone the menu has its own choice.
+  // On a phone the menu has the same list.
   await ann.page.setViewportSize({ width: 360, height: 760 });
   await ann.page.getByRole('button', { name: 'Menu' }).click();
   const menu = ann.page.getByRole('dialog', { name: 'Menu' });
-  await menu.getByRole('combobox', { name: 'Whose chats' }).selectOption({ label: LONG });
+  await row(menu).click();
   await menu.getByRole('link', { name: /Which price is it now/ }).waitFor();
   await look(ann.page, 'whose-chats-360');
   await menu.getByRole('link', { name: /Which price is it now/ }).click();

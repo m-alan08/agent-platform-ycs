@@ -122,7 +122,7 @@ describe('refused: evidence that contradicts itself or the run', () => {
     ],
     [
       'a commit with no changes',
-      ws({ commit: sha('b'), changedFiles: [], ...check(0) }),
+      ws({ commit: sha('b'), changedFiles: [], diffStat: ' a.js | 1 +', ...check(0) }),
       'no changed paths',
     ],
     [
@@ -160,6 +160,14 @@ describe('refused: evidence that contradicts itself or the run', () => {
       "outside the run's scope",
     ],
   ])('%s', (_name, w, why) => expect(workspaceEvidenceProblem(w, run)).toContain(why));
+
+  it('a commit that takes back all that was saved before is one without a change to show', () =>
+    expect(
+      workspaceEvidenceProblem(
+        ws({ commit: sha('b'), changedFiles: [], diffStat: '', ...check(0) }),
+        run,
+      ),
+    ).toBeNull());
 
   it('an empty run scope (the worker commits nothing then) refuses any commit', () => {
     const w = ws({ commit: sha('b'), changedFiles: ['src/a.js'], ...check(1) });

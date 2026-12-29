@@ -382,7 +382,16 @@ try {
   }
   check(await seen(page, 'out of t1'), 'also when the answer is over');
   await main.locator('summary', { hasText: sum }).click();
-  check(!(await main.getByText('b.ts', { exact: true }).isVisible()), 'and closes');
+  // It takes half a second to close and to open.
+  const soon = (text: string, state: 'visible' | 'hidden') =>
+    main
+      .getByText(text, { exact: true })
+      .waitFor({ state, timeout: 2000 })
+      .then(
+        () => true,
+        () => false,
+      );
+  check(await soon('b.ts', 'hidden'), 'and closes');
   check(!(await main.getByText('ycs-ref').count()), 'no mark is raw');
   check((await main.getByText('tea.pdf').count()) === 2, 'a file is named, and stands below once');
   check(await seen(page, 'costs $5 and not $10 when'), 'money is money');
@@ -391,7 +400,7 @@ try {
   check(!(await main.getByText('two', { exact: true }).isVisible()), 'what folds is folded');
   await main.locator('summary', { hasText: 'How it works' }).focus();
   await page.keyboard.press('Enter');
-  check(await main.getByText('two', { exact: true }).isVisible(), 'and opens with the keyboard');
+  check(await soon('two', 'visible'), 'and opens with the keyboard');
   check(await seen(page, '<img src=x onerror=alert(1)>'), 'other HTML is text');
   check(await seen(page, 'greeting.ts:2'), 'a comment says where');
   await box.fill('Yes.');

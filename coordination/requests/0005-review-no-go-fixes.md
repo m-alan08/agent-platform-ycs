@@ -432,5 +432,51 @@ app). Those four files alone, right after it: only the one in `speed-far` fails,
 `5b8d67d` too, with the same times (1.4 s for both, then 0.9 s for both; the limit is 0.5 s). The rehearsal passes, and
 `programs` with `--defect` fails as it must. In the test that provokes lost messages: 0 of 177. CI has not run.
 
+**2026-12-28, Codex, on `e9d01e8`, as the founder passed it on: GO for pushing and merging into `main` once CI is green.
+GO for one controlled live stage `review` at that exact commit.** Neither holds for a later commit. A to F, its three
+findings on `0520a46` and the order of a chat are closed. Open, and no reason against merging: chats from before keep the
+times they have, and a run asked for before the clock was set back waits until it is that late again. It did not check CI,
+real providers, an older server or worker, nor `askedAt` in `endedUntold` by a test of its own.
+
+## Joined with `main` at `25905e8`
+
+`e9d01e8` was not pushed. While it was reviewed, `main` got channels (1.23.0, 38 commits, pull request 64). They change 13 of
+the files that this branch changes, so the verdict on `e9d01e8` does not cover the two together. Git found conflicts in 5
+files. What it would have joined without a word is worse:
+
+- **Both had added a step to the database under the same number, 30.** `main`'s step comes first now, as it is
+  published, and `commit_records` after it. The other way round, a database that `main` had upgraded would never have got
+  `commit_records`, and finding B would be open there. A test holds the order. A database that was opened by an earlier
+  version of this branch cannot be opened by this one: it has the other step. The author found none on the Mac used.
+- **Two new ways into a chat went by the clock**: what a person asks an AI in a channel (`askFromPost`), and what people
+  tell the AIs below a clash (`post` with `tellAis`). After the clock was set back no AI was told the second, as on `main`
+  today, and the first stood before all that was in the chat. Both have the time of `stampIn` now, and `stampIn` looks at
+  such posts too.
+- **A flaw of `e9d01e8` itself, small, in old chats only:** where the times are out of order, the answer to an AI's
+  question could stand before something else which that AI had said together with the question. The test with random times
+  had not met it in 40 sets; it does in 17 of 400. Answers now come after all that the run said that asked, and the test
+  goes through 400 sets.
+
+**Please look hardest at**
+
+- The two steps at the end of `packages/storage/src/schema.ts`, and an upgrade from each state that `main` has had.
+- `entriesOf` and `newsOf` in `chats.ts`, `post` and `toldBelow` in `channels.ts`, `askFromPost` in `questions.ts`.
+- `createRun` and `claimRun` in `runs.ts`: `main` lets no policy start ChatGPT on a teammate's task without a click of its
+  person (`saidYes`, `wantsYes`), and this branch lets no standing permission outlast a cancellation (`cancelHold`). Both
+  have to hold.
+- What `main` hides from an AI until its person allows it (`forItsAi`), in all that this branch gives to an AI.
+- Channels themselves were not reviewed here for A to F beyond that.
+
+**Before it is pushed:** as above. And `main` should get nothing else until this is merged, or the two have to be joined
+and reviewed once more.
+
+**What the author ran on it** (a Mac, 2026-12-28): format, lint and types pass. `pnpm test`: 2,295 passed, 1 expected fail,
+41 skipped, **4 failed**: two in `work`, one each in `follow` and `speed-far`. Those three files alone, twice here and twice
+on plain `main` at `25905e8`, in turn: only the one in `speed-far` fails, on both, with the same times (1.0 s each time;
+the limit is 0.5 s). The rehearsal passes, and `programs` with `--defect` fails as it must. `pnpm smoke` passes, also with
+`--shared`. In the test that provokes lost messages: 0 of 177. Each of the four changes to the order was taken out by itself,
+and a test failed each time. CI has not run on it. On `main` at `25905e8` CI is red: `says nothing after it was dropped` in
+the `dictation` test of the desktop app, which failed here once too, before the two were joined, and passed alone.
+
 - [ ] GO or NO-GO for `main`, at the commit tested
 - [ ] GO or NO-GO for the live stage `review`, at the same commit

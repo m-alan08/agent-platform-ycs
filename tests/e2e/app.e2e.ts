@@ -149,6 +149,7 @@ async function start(link?: string) {
       AGENTYCS_SERVER: origin,
       AGENTYCS_DATA: join(dir, 'app'),
       AGENTYCS_DICTATE: join(bin, 'dictate'),
+      AGENTYCS_WINDOW: 'inset',
       DICTATE_SAYS: join(dir, 'dictate.json'),
     },
     timeout: 30_000,
@@ -258,6 +259,7 @@ try {
   await follow(first.link);
   await page.getByRole('heading', { name: 'Connect a repository' }).waitFor();
   check(page.url() === `${origin}/`, 'F8: the link signs the window in');
+
   await button('Connect').click();
 
   // --- F9: the first AI
@@ -294,6 +296,55 @@ try {
   check((await agreed()) === 2, 'F4: asked once, and once more after the no');
 
   // --- a chat
+  // --- the Mac's window: the page goes to the top, under its three buttons
+  const top = () =>
+    page.evaluate(() => {
+      const name = document.querySelector('aside > div')!;
+      return {
+        how: document.documentElement.dataset.window,
+        name: name.getBoundingClientRect().top,
+        strip: getComputedStyle(document.documentElement, '::before').getPropertyValue(
+          '-webkit-app-region',
+        ),
+        link: getComputedStyle(document.querySelector('aside a')!).getPropertyValue(
+          '-webkit-app-region',
+        ),
+        long: document.documentElement.scrollHeight - innerHeight,
+      };
+    });
+  await page.locator('aside').first().waitFor({ state: 'attached' });
+  await until('the window has its strip', async () => (await top()).strip === 'drag');
+  const inset = await top();
+  check(
+    inset.how === 'inset' && inset.name === 28 && inset.long === 0,
+    `window: room for the three buttons, and no more (${inset.name})`,
+  );
+  check(inset.link === 'no-drag', 'window: what can be pressed there is pressed');
+  await shot('app-window');
+  await app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()[0]!.webContents.send('window', 'full'),
+  );
+  await until('no room in full screen', async () => (await top()).name === 0);
+  check(true, 'window: in full screen the room is the page’s');
+  await app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()[0]!.webContents.send('window', 'inset'),
+  );
+  // An older server knows nothing of it.
+  const old = await page.evaluate(() => {
+    const meta = document.querySelector('meta[name=agentycs-window]')!;
+    const rule = document.createElement('style');
+    rule.textContent = ':root { --bar: 0px !important }';
+    document.head.append(rule);
+    const parent = meta.parentElement!;
+    meta.remove();
+    const at = document.querySelector('aside')!.getBoundingClientRect().top;
+    const long = document.documentElement.scrollHeight - innerHeight;
+    parent.append(meta);
+    rule.remove();
+    return { at, long };
+  });
+  check(old.at === 28 && old.long === 0, `window: an older server’s page goes down (${old.at})`);
+
   await page.getByRole('link', { name: 'New chat' }).first().click();
   const box = page.getByRole('textbox', { name: 'Describe a task' });
 
@@ -312,7 +363,12 @@ try {
       .filter((l) => l.includes(join(bin, 'dictate')));
 
   spoken(
-    [HEARS, [30, { is: 'level', level: 0.6 }], [60, heard('', 'fix the')]],
+    [
+      HEARS,
+      [30, { is: 'level', level: 0.9 }],
+      [45, { is: 'level', level: 0.1 }],
+      [60, heard('', 'fix the')],
+    ],
     [heard('fix the pool request.'), ENDED],
   );
   await box.fill('Please  now');
@@ -320,9 +376,16 @@ try {
   await button('Dictate').click();
   await holds('Please fix the now');
   await shot('app-dictating');
+  const bars = page.locator('[data-levels] > span');
+  const tall = () => bars.evaluateAll((all) => all.map((x) => parseInt(x.style.height)));
+  check(
+    JSON.stringify((await tall()).slice(-3)) === '[3,24,3]',
+    'F1: the bars beside the microphone move with the voice',
+  );
   await button('Stop dictating').click();
   await quiet();
   await holds('Please fix the pull request. now');
+  check((await bars.count()) === 0, 'F1: and are gone when it ends');
   check(true, 'F1, E2: words come live at the cursor, and pressing again ends it');
   check(
     await box.evaluate((b: HTMLTextAreaElement) => document.activeElement === b),

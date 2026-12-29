@@ -1,22 +1,11 @@
 @import 'tailwindcss';
 
-/*
- * Inter as bundled has no slashed zero, so this one digit comes from the mono font, which does.
- */
-@font-face {
-  font-family: 'Slashed Zero';
-  src: url('../../node_modules/@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2')
-    format('woff2');
-  font-weight: 100 800;
-  unicode-range: U+0030;
-}
-
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-sans:
-    'Slashed Zero', 'Inter Variable', ui-sans-serif, system-ui, -apple-system, sans-serif;
-  --font-mono: 'JetBrains Mono Variable', ui-monospace, SFMono-Regular, Menlo, monospace;
+  /* Apple's own on Apple's devices, Inter everywhere else. */
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Inter Variable', system-ui, sans-serif;
+  --font-mono: ui-monospace, 'JetBrains Mono Variable', SFMono-Regular, Menlo, monospace;
   --text-2xs: 0.6875rem;
   --text-2xs--line-height: 1rem;
   --text-ui: 0.8125rem;
@@ -46,6 +35,8 @@
 }
 
 :root {
+  /* What the three buttons of the Mac app's window need at the top. */
+  --bar: 0px;
   --bg: #ffffff;
   --side: #f7f7f6;
   --panel: #ffffff;
@@ -64,6 +55,21 @@
   --claude: #c2410c;
   --codex: #0f766e;
   --gemini: #1d4ed8;
+  /* On a wash of themselves: labels, and the faces of people and AIs. */
+  --tag-warn: #92400e;
+  --tag-info: #1d4ed8;
+  --tag-ok: #166534;
+  --tag-accent: #4338ca;
+  --face-claude: #9a3412;
+  --face-codex: #115e59;
+  --face-gemini: #1e40af;
+  --face-0: #4f43bd;
+  --face-1: #93285d;
+  --face-2: #17653c;
+  --face-3: #725000;
+  --face-4: #0c5c70;
+  --face-5: #8f3817;
+  --wash: 14%;
   --shade: rgb(66 62 40 / 0.14);
   color-scheme: light;
   accent-color: var(--fg);
@@ -88,6 +94,20 @@
   --claude: #fb923c;
   --codex: #2dd4bf;
   --gemini: #93c5fd;
+  --tag-warn: #fbbf24;
+  --tag-info: #60a5fa;
+  --tag-ok: #4ade80;
+  --tag-accent: #a5a2ff;
+  --face-claude: #fb923c;
+  --face-codex: #2dd4bf;
+  --face-gemini: #93c5fd;
+  --face-0: #b9b0ff;
+  --face-1: #f5a3cb;
+  --face-2: #86dba8;
+  --face-3: #e8c95a;
+  --face-4: #7fd3e6;
+  --face-5: #f7b08a;
+  --wash: 22%;
   --shade: rgb(8 8 4 / 0.5);
   color-scheme: dark;
 }
@@ -96,7 +116,7 @@ html,
 body {
   background: var(--bg);
   color: var(--fg);
-  font-feature-settings: 'cv11', 'ss01', 'ss03', 'zero';
+  font-feature-settings: 'cv11', 'ss01', 'ss03';
   /* An opening quote hangs outside the text's edge, where the browser can do that. */
   hanging-punctuation: first last;
   /* A name or an address without a space breaks instead of making the page wider. */
@@ -127,6 +147,29 @@ p {
 #main {
   overflow-x: hidden;
   scrollbar-gutter: stable;
+}
+
+/* A page that has its own parts that scroll fills the window. */
+#main:has(> [data-fills]) {
+  overflow: hidden;
+  scrollbar-gutter: auto;
+}
+/* On a phone a thread is a screen of its own. */
+@media (width < 48rem) {
+  body:has([data-own-screen]) [data-app-bar] {
+    display: none;
+  }
+}
+
+/* One colour (`--c`) on a wash of itself. Solid, so that it reads the same on every row. */
+@utility washed {
+  color: var(--c);
+  background-color: color-mix(in srgb, var(--c) var(--wash), var(--bg));
+}
+@utility tagged {
+  color: var(--c);
+  background-color: color-mix(in srgb, var(--c) 10%, var(--bg));
+  border-color: color-mix(in srgb, var(--c) 32%, var(--bg));
 }
 
 /* One ring for the keyboard. In `base`, so that a component can still say otherwise. */
@@ -261,6 +304,52 @@ p {
   }
 }
 
+/*
+ * Up and down a finger scrolls. Sideways it pulls the menu or a thread, see use-drag.ts. Each thing
+ * that scrolls has to say so itself.
+ */
+@media (width < 64rem) {
+  #main,
+  .drawer,
+  :is(#main, .drawer) .overflow-y-auto {
+    touch-action: pan-y pinch-zoom;
+  }
+}
+
+[data-window='inset'] {
+  --bar: 28px;
+}
+
+/* Settings of Inter alone. */
+.apple,
+.apple body {
+  font-feature-settings: normal;
+}
+
+/* The same arrow for every choice. */
+select {
+  appearance: none;
+  padding-inline-end: 1.625rem;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2366665f' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  background-position: right 0.5rem center;
+  background-repeat: no-repeat;
+  background-size: 0.875rem;
+}
+.dark select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23a3a39d' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --line: #8c8c86;
+    --line-strong: #66665f;
+  }
+  .dark {
+    --line: #7a7a74;
+    --line-strong: #a3a39d;
+  }
+}
+
 /* Every button answers a press at once, before the server does. */
 button:not(:disabled):not([aria-disabled='true']):active,
 summary:active {
@@ -282,18 +371,159 @@ summary:active {
   border-inline-end-color: transparent;
 }
 
+/* What opens in height (`Grow`). */
+.unfolds {
+  display: grid;
+  grid-template-rows: 1fr;
+}
+.unfolds > div {
+  min-width: 0;
+  min-height: 0;
+}
+.unfolds:not([data-settled]) > div {
+  overflow: clip;
+}
+.unfolds[data-closing] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+
 /*
- * Motion that says what happened: something came, was done, is under way. None of it delays
- * anything, and none of it for people who ask for less.
+ * How things move (docs/design.md). The springs are those of lib/motion.ts, which a test compares.
+ * A browser that does not know `linear()` takes the plain curves.
+ */
+:root {
+  --spring: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --spring-ms: 517ms;
+  --snap: cubic-bezier(0.2, 0.9, 0.2, 1);
+  --snap-ms: 425ms;
+  /* On the way out. */
+  --leave: 180ms;
+  interpolate-size: allow-keywords;
+}
+@supports (transition-timing-function: linear(0, 1)) {
+  :root {
+    --spring: linear(
+      0,
+      0.0442,
+      0.143,
+      0.2622,
+      0.3823,
+      0.4934,
+      0.591,
+      0.6738,
+      0.7425,
+      0.7983,
+      0.8432,
+      0.8788,
+      0.9068,
+      0.9286,
+      0.9456,
+      0.9586,
+      0.9686,
+      0.9763,
+      0.9821,
+      0.9866,
+      0.9899,
+      0.9925,
+      0.9944,
+      0.9958,
+      0.9969,
+      0.9977,
+      0.9983,
+      0.9987,
+      1
+    );
+    --snap: linear(
+      0,
+      0.0422,
+      0.1409,
+      0.2649,
+      0.3941,
+      0.5162,
+      0.6248,
+      0.7171,
+      0.7928,
+      0.8529,
+      0.8993,
+      0.9342,
+      0.9595,
+      0.9775,
+      0.9896,
+      0.9975,
+      1.0023,
+      1.0049,
+      1.0061,
+      1.0063,
+      1.0059,
+      1.0052,
+      1.0044,
+      1.0036,
+      1.0029,
+      1.0022,
+      1.0017,
+      1.0012,
+      1
+    );
+  }
+}
+
+/*
+ * Something came from somewhere, went back there, was done, is under way. Nothing here delays
+ * anything, nothing moves on what is done all the time (another page, a list that loads, typing), and
+ * nothing moves for people who ask for less.
  */
 @media (prefers-reduced-motion: no-preference) {
+  /* Down at once, back on the spring. */
+  button {
+    transition:
+      transform var(--snap-ms) var(--snap),
+      color 0.12s,
+      background-color 0.12s,
+      border-color 0.12s,
+      opacity 0.12s;
+  }
   button:not(:disabled):not([aria-disabled='true']):active {
     transform: scale(0.94);
+    transition-duration: 0.06s;
   }
-  button {
-    transition-property: color, background-color, opacity, transform;
-    transition-duration: 0.12s;
+  /* What is as wide as its place moves by a hair. */
+  button.w-full:not(:disabled):not([aria-disabled='true']):active,
+  [role^='menuitem']:active,
+  summary:active,
+  nav a:active,
+  #main li > a:active {
+    transform: scale(0.985) !important;
+    transition-duration: 0.06s;
   }
+  a,
+  summary,
+  li,
+  label,
+  input,
+  textarea,
+  select {
+    transition:
+      transform var(--snap-ms) var(--snap),
+      color 0.12s,
+      background-color 0.12s,
+      border-color 0.12s,
+      box-shadow 0.12s,
+      opacity 0.12s;
+  }
+  /* An arrow turns with what it opens. */
+  summary svg,
+  summary > span[aria-hidden],
+  [aria-expanded] svg {
+    transition:
+      rotate var(--snap-ms) var(--snap),
+      transform var(--snap-ms) var(--snap);
+  }
+
+  .knob {
+    transition: translate var(--snap-ms) var(--snap);
+  }
+
   .spinner {
     animation: spin 0.7s linear infinite;
   }
@@ -301,20 +531,10 @@ summary:active {
     animation: draw 0.35s ease-out both;
   }
   .pop {
-    animation: pop 0.3s ease-out both;
+    animation: pop var(--snap-ms) var(--snap) both;
   }
-  .rise,
-  details[open] > :not(summary),
-  [role='listbox'],
-  dialog[open] {
-    animation: rise 0.22s ease-out both;
-  }
-  dialog[open].drawer {
-    animation: slide-in 0.22s ease-out both;
-  }
-  /* A page fades in. Opacity only, so that what is fixed or sticky in it stays put. */
-  #main > * {
-    animation: appear 0.25s ease-out;
+  .rise {
+    animation: rise var(--spring-ms) var(--spring) both;
   }
   [aria-invalid='true'] {
     animation: shake 0.3s ease-in-out;
@@ -322,6 +542,113 @@ summary:active {
   [data-tidied] {
     animation: flash-in 1.2s ease-out;
   }
+
+  /* Menus: out of their button, and back into it (`Pop`). */
+  .floats {
+    transition:
+      transform var(--snap-ms) var(--snap),
+      opacity 0.12s;
+  }
+  .floats[data-closing] {
+    opacity: 0;
+    transform: scale(0.92);
+    transition-duration: var(--leave);
+    transition-timing-function: ease-out;
+  }
+  @starting-style {
+    .floats {
+      opacity: 0;
+      transform: scale(0.86);
+    }
+  }
+
+  .unfolds {
+    transition:
+      grid-template-rows var(--spring-ms) var(--spring),
+      opacity 0.2s;
+  }
+  @starting-style {
+    .unfolds:not([data-begun]) {
+      grid-template-rows: 0fr;
+      opacity: 0;
+    }
+  }
+  /* The browser's own folds. A menu in one floats, and is not cut. */
+  details:not([data-menu])::details-content {
+    height: 0;
+    opacity: 0;
+    overflow: clip;
+    overflow-clip-margin: 4px;
+    transition:
+      height var(--spring-ms) var(--spring),
+      opacity 0.2s,
+      content-visibility var(--spring-ms);
+    transition-behavior: allow-discrete;
+  }
+  details[open]:not([data-menu])::details-content {
+    height: auto;
+    opacity: 1;
+  }
+  details[data-menu][open] > :not(summary) {
+    transform-origin: top right;
+    transition:
+      transform var(--snap-ms) var(--snap),
+      opacity 0.12s;
+  }
+  @starting-style {
+    details[data-menu][open] > :not(summary) {
+      opacity: 0;
+      transform: scale(0.86);
+    }
+  }
+
+  /* A question in the middle of the window. */
+  dialog,
+  dialog::backdrop {
+    opacity: 0;
+    transition:
+      transform var(--snap-ms) var(--snap),
+      opacity var(--leave),
+      display var(--leave),
+      overlay var(--leave);
+    transition-behavior: allow-discrete;
+  }
+  dialog[open],
+  dialog[open]::backdrop {
+    opacity: 1;
+  }
+  dialog:not(.drawer, [open]) {
+    transform: scale(0.96);
+  }
+  @starting-style {
+    dialog[open],
+    dialog[open]::backdrop {
+      opacity: 0;
+    }
+    dialog[open]:not(.drawer) {
+      transform: scale(0.94);
+    }
+  }
+  /* The menu of a phone, from its side. */
+  dialog.drawer,
+  dialog.drawer::backdrop {
+    transition-duration: var(--spring-ms);
+    transition-timing-function: var(--spring);
+  }
+  dialog.drawer {
+    opacity: 1;
+    transform: translateX(-100%);
+  }
+  dialog.drawer[open] {
+    transform: none;
+  }
+  @starting-style {
+    dialog.drawer[open] {
+      opacity: 1;
+      transform: translateX(-100%);
+    }
+  }
+
   /* A light passing over the shapes of what is coming. */
   .bone {
     background-image: linear-gradient(
@@ -336,47 +663,45 @@ summary:active {
   progress::-webkit-progress-value {
     transition: width 0.2s linear;
   }
-  /* Colour follows the pointer and the focus, it does not jump. */
-  a,
-  summary,
-  li,
-  label,
-  input,
-  textarea,
-  select {
-    transition:
-      color 0.15s,
-      background-color 0.15s,
-      border-color 0.15s,
-      box-shadow 0.15s,
-      opacity 0.15s;
-  }
-  summary:active,
-  nav a:active,
-  #main li > a:active {
-    transform: scale(0.98);
-  }
-  /*
-   * Rows fade in together, and a new one by itself. Never text being written: it would blink.
-   * `backwards`, so that no row is left as its own layer over a menu beside it.
-   */
-  ul.divide-y > li,
-  nav li,
-  ul[aria-label] > li {
-    animation: rise 0.22s ease-out backwards;
-  }
-  /* What opens in a page, and what has something to say. */
-  #main form,
+  /* Bad news, where nothing was. */
   [role='alert'] {
-    animation: rise 0.22s ease-out backwards;
+    transition: opacity 0.2s;
   }
-  [role='tab'] {
-    transition:
-      color 0.2s,
-      border-color 0.2s;
+  @starting-style {
+    [role='alert'] {
+      opacity: 0;
+    }
   }
-  dialog[open]::backdrop {
-    animation: appear 0.2s ease-out;
+}
+
+/* A thread comes in from its side, and goes back there. The channel has its room at once. */
+.slides[data-closing] {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  z-index: 10;
+  transform: translateX(100%);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .slides {
+    transition: transform var(--spring-ms) var(--spring);
+  }
+  @starting-style {
+    .slides:not([data-begun]) {
+      transform: translateX(100%);
+    }
+  }
+  /* It is seen until something has covered it. */
+  .covered {
+    transition: visibility var(--spring-ms);
+  }
+}
+/* For the others: there, and gone. */
+@media (prefers-reduced-motion: reduce) {
+  .slides[data-closing],
+  .floats[data-closing],
+  .unfolds[data-closing] {
+    display: none;
   }
 }
 @keyframes spin {
@@ -409,16 +734,6 @@ summary:active {
   from {
     opacity: 0;
     transform: translateY(8px);
-  }
-}
-@keyframes slide-in {
-  from {
-    transform: translateX(-100%);
-  }
-}
-@keyframes appear {
-  from {
-    opacity: 0;
   }
 }
 @keyframes shake {

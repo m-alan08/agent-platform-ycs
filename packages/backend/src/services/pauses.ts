@@ -16,6 +16,7 @@ import {
 } from '@ycs/protocol';
 import { type Ctx, assertActor, invalid } from '@ycs/storage';
 import { getRunRecord, held, rewriteRun, runSooner } from './runs';
+import { clashSettled } from './channel-events';
 import { type Meeting, meetingsOf, workIn } from './overlaps';
 import { oneLine } from './teammate-lines';
 
@@ -173,12 +174,19 @@ function decided(r: Row, choice: Row['state'], who: string): string {
   }
 }
 
-function settle(ctx: Ctx, run: Run, choice: Row['state'], name: (chatId: string) => string) {
+function settle(
+  ctx: Ctx,
+  run: Run,
+  choice: OverlapChoice | 'nobody',
+  name: (chatId: string) => string,
+  by?: string,
+) {
   const rows = ctx.db.all<Row>(
     `SELECT ${COLUMNS} FROM chat_pauses WHERE run_id = ? AND state = 'open'`,
     run.id,
   );
   if (!rows.length) return;
+  for (const r of rows) clashSettled(ctx, run.projectId, [r.chat_id, r.other_id], choice, by);
   const text = rows
     .map((r) => decided(r, choice, name(r.other_id)))
     .join('\n')
@@ -210,7 +218,7 @@ export function answerPause(
     const { chat, run } = own(req.as);
     if (!run || run.status !== 'queued' || !isPaused(ctx, run.id))
       throw invalid('It is not waiting for you any more.');
-    settle(ctx, run, req.choice, name);
+    settle(ctx, run, req.choice, name, chat.ownerId);
     runSooner(ctx, run.id);
     ctx.emit('task.updated', chat.projectId, chat.taskId);
   });
@@ -221,13 +229,15 @@ export function pauseOver(ctx: Ctx, run: Run, name: (chatId: string) => string):
   if (isPaused(ctx, run.id)) settle(ctx, getRunRecord(ctx, run.id), 'nobody', name);
 }
 
-/** The other chat is merged or gone: those who wait because of it need not. */
-export function letGo(ctx: Ctx, otherId: string): void {
+/** The other chat is merged or gone: those who wait because of it need not. `chatId`: only this one. */
+export function letGo(ctx: Ctx, otherId: string, chatId?: string): void {
+  const which = `other_id = ?1 AND (?2 IS NULL OR chat_id = ?2) AND state IN ('wanted', 'open')`;
   const rows = ctx.db.all<{ run_id: string }>(
-    `SELECT run_id FROM chat_pauses WHERE other_id = ? AND state IN ('wanted', 'open')`,
+    `SELECT run_id FROM chat_pauses WHERE ${which}`,
     otherId,
+    chatId ?? null,
   );
-  ctx.db.run(`DELETE FROM chat_pauses WHERE other_id = ? AND state IN ('wanted', 'open')`, otherId);
+  ctx.db.run(`DELETE FROM chat_pauses WHERE ${which}`, otherId, chatId ?? null);
   for (const { run_id } of rows) if (!isPaused(ctx, run_id)) runSooner(ctx, run_id);
 }
 

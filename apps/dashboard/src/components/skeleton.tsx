@@ -6,7 +6,7 @@ import { cx } from '@/lib/format';
 /** An answer that comes faster than this shows no skeleton, so nothing flashes. */
 const WAIT_MS = 150;
 
-const bar = 'bone rounded-md bg-raised';
+const bar = 'bone rounded-lg bg-raised';
 const widths = ['w-3/5', 'w-4/5', 'w-2/5', 'w-3/4', 'w-1/2'];
 
 /**
@@ -33,7 +33,7 @@ export function Skeleton({
       <span className="sr-only">Loading</span>
       <div aria-hidden>
         {shape === 'list' && (
-          <div className="divide-y divide-line rounded-lg border border-line bg-panel">
+          <div className="divide-y divide-line rounded-xl border border-line bg-panel">
             {each.map((i) => (
               <div key={i} className="flex h-12 items-center gap-3 px-4">
                 <div className={cx(bar, 'h-3', widths[i % widths.length])} />
@@ -51,7 +51,7 @@ export function Skeleton({
         {shape === 'chat' &&
           each.map((i) => (
             <div key={i} className="mb-7 space-y-3">
-              <div className={cx(bar, 'ml-auto h-11 w-3/5 rounded-3xl')} />
+              <div className={cx(bar, 'ml-auto h-11 w-3/5 rounded-2xl')} />
               <div className={cx(bar, 'h-3 w-16')} />
               <div className={cx(bar, 'h-3 w-full')} />
               <div className={cx(bar, 'h-3 w-4/5')} />

@@ -1,5 +1,15 @@
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, statSync } from 'node:fs';
-import { dirname } from 'node:path';
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+} from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { MIGRATIONS } from './schema';
 
@@ -8,6 +18,22 @@ export type Row = Record<string, SqlValue>;
 
 /** Written by `backup restore` before it touches the database; removed when it finishes. */
 export const restoreIntentPath = (dbPath: string) => `${dbPath}.restore-intent`;
+
+/** Where the database lies as it was before an update changed its tables. */
+export const beforeUpdatePath = (dbPath: string, schema: number) => `${dbPath}.before-${schema}`;
+
+/** Such copies hold what people have deleted since: they go after a week. */
+export function forgetBeforeUpdate(dbPath: string, olderThan: number): void {
+  if (dbPath === ':memory:' || !existsSync(dirname(dbPath))) return;
+  for (const f of readdirSync(dirname(dbPath)))
+    if (
+      /^\.before-\d+(\.\d+\.part(-journal)?)?$/.test(f.slice(basename(dbPath).length)) &&
+      f.startsWith(basename(dbPath))
+    ) {
+      const path = join(dirname(dbPath), f);
+      if (statSync(path).mtimeMs < olderThan) rmSync(path);
+    }
+}
 
 /**
  * The database holds credential hashes, messages and membership: only its owner may read it.
@@ -24,6 +50,9 @@ export function makePrivateFile(path: string): string | null {
     return `could not make ${path} private (0600): ${(e as Error).message}`;
   }
 }
+
+/** The database gave up all that was written since the transaction began, as on a full disk. */
+export class TransactionLost extends Error {}
 
 /** Thin synchronous wrapper over node:sqlite with migrations and transactions. */
 export class Db {
@@ -67,11 +96,40 @@ export class Db {
         `${this.path} has schema ${current}, newer than this build (${MIGRATIONS.length}). Use a build at least as new, or restore a backup made by this build.`,
       );
     }
+    if (current && current < MIGRATIONS.length) this.keepBefore(current);
     for (let v = current; v < MIGRATIONS.length; v++) {
       this.tx(() => {
+        // Another process that opened it at the same time was first.
+        if (this.version() > v) return;
         this.raw.exec(MIGRATIONS[v]!);
         this.raw.exec(`PRAGMA user_version = ${v + 1}`);
       });
+    }
+  }
+
+  private version(raw = this.raw): number {
+    return (raw.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+  }
+
+  /** The way back. Without room for it the update does not begin. */
+  private keepBefore(schema: number) {
+    if (this.path === ':memory:') return;
+    const to = beforeUpdatePath(this.path, schema);
+    const part = `${to}.${process.pid}.part`;
+    const clear = () => {
+      for (const f of [part, `${part}-journal`]) rmSync(f, { force: true });
+    };
+    clear();
+    try {
+      makePrivateFile(part);
+      this.raw.prepare('VACUUM INTO ?').run(part);
+      const copy = new DatabaseSync(part, { readOnly: true });
+      const has = this.version(copy);
+      copy.close();
+      // Updated meanwhile by another process, which made the copy.
+      if (has === schema) renameSync(part, to);
+    } finally {
+      clear();
     }
   }
 
@@ -124,7 +182,12 @@ export class Db {
       this.raw.exec('RELEASE attempt');
       return out;
     } catch (e) {
-      this.raw.exec('ROLLBACK TO attempt; RELEASE attempt');
+      try {
+        this.raw.exec('ROLLBACK TO attempt; RELEASE attempt');
+      } catch {
+        // SQLite has ended the whole transaction by itself: nobody may go on as if it were there.
+        throw new TransactionLost((e as Error).message);
+      }
       throw e;
     }
   }

@@ -12,7 +12,6 @@ import {
   type AgentQuestion,
   AllowQuestionRequest,
   type Chat,
-  type ChatAi,
   type Run,
   type Task,
   MAX_QUESTIONS,
@@ -36,15 +35,28 @@ import {
   projectScope,
   requestScope,
 } from '@ycs/storage';
-import { aisOf, askedIn, chatRecord, goOnWith, isAnswering, nameOf, readingOf } from './chats';
+import { tellQuestion } from './channel-events';
+import { threadBefore } from './channels';
 import { stampIn } from './chat-order';
-import { hasFiles, lacks } from './files';
+import {
+  answererOf,
+  answerersOf,
+  askedIn,
+  canDecide,
+  chatRecord,
+  goOnWith,
+  isAnswering,
+  nameOf,
+  readingOf,
+} from './chats';
+import { lacks } from './files';
 import { chooseModel, limitModel } from './models';
 import { updatePersonMemory } from './person-memory';
 import {
   type Question,
   allowAlways,
   automaticToday,
+  forgetQuestion,
   isOpen,
   isOwn,
   needsNoClick,
@@ -53,6 +65,7 @@ import {
   saveQuestion,
   stateNow,
   whyNotAsk,
+  whyNotAskThere,
   workspaceOf,
 } from './question-store';
 import { cancelRun, createRun, isLapsed, workerReady } from './runs';
@@ -66,7 +79,7 @@ const WAITED_MS = 60_000;
 const MAX_READING = 19_000;
 
 const human = (id: string) => ({ kind: 'human' as const, id });
-const view = (ctx: Ctx, q: Question) => questionView(ctx, q, nameOf);
+const view = (ctx: Ctx, q: Question) => questionView(ctx, q, nameOf, canDecide);
 
 /** The platform acts for a person, with exactly their own access, whoever's request it is. */
 function asPerson<T>(ctx: Ctx, personId: string, projectId: string, fn: () => T): T {
@@ -97,6 +110,7 @@ function changed(ctx: Ctx, q: Question): AgentQuestion {
   saveQuestion(ctx, q);
   for (const id of [q.fromChatId, q.toChatId])
     if (id) ctx.emit('task.updated', q.projectId, chatRecord(ctx, id).taskId);
+  tellQuestion(ctx, q);
   return view(ctx, q);
 }
 
@@ -157,6 +171,58 @@ export function deliverQuestions(ctx: Ctx, run: Run): void {
   });
 }
 
+/**
+ * A person asks in a channel. Their own AI answers at once, a teammate's when its person says so. The
+ * same answer as for an AI's question: once, only by reading, in the thread. Nothing goes on after it.
+ */
+export function askFromPost(
+  ctx: Ctx,
+  post: { id: string; projectId: string; text: string },
+  me: string,
+  chatId: string,
+): void {
+  const c = chatRecord(ctx, chatId);
+  const reason = whyNotAskThere(ctx, me, c);
+  const q: Question = {
+    id: newId('question'),
+    ...{ projectId: post.projectId, postId: post.id, fromChatId: null, toChatId: c.id },
+    ...{ fromOwnerId: me, toOwnerId: c.ownerId, taskId: null },
+    ...{ state: reason ? 'not_sent' : 'waiting', at: stampIn(ctx, c), text: post.text },
+    ...(reason ? { reason } : {}),
+  };
+  changed(ctx, q);
+  if (!reason && needsNoClick(ctx, q)) changed(ctx, startByItself(ctx, q));
+}
+
+/** Its post was changed. What nobody has decided is asked anew, so that they allow what they see. */
+export function askAnew(ctx: Ctx, postId: string, text: string): void {
+  const [q] = questionsWhere(ctx, `post_id = ? AND state = 'waiting'`, postId);
+  if (!q || q.text === text) return;
+  if (q.taskId) end(ctx, q, 'expired');
+  else forgetQuestion(ctx, q.id);
+  askFromPost(ctx, { id: postId, projectId: q.projectId, text }, q.fromOwnerId, q.toChatId!);
+}
+
+/** Its post was deleted, and what it said goes with it. An answer that is there stays. */
+export function endQuestionOf(ctx: Ctx, postId: string): void {
+  for (const q of questionsWhere(ctx, 'post_id = ?', postId)) {
+    const erased = { ...q, text: 'Deleted' };
+    if (isOpen(q.state)) end(ctx, erased, 'expired');
+    else changed(ctx, erased);
+  }
+}
+
+/** Nobody can read an answer in this channel any more. */
+export function endQuestionsIn(ctx: Ctx, channelId: string): void {
+  for (const q of questionsWhere(
+    ctx,
+    `state IN ('waiting', 'allowed')
+       AND post_id IN (SELECT id FROM channel_posts WHERE conversation_id = ?)`,
+    channelId,
+  ))
+    end(ctx, q, 'expired');
+}
+
 // --- without a click
 
 const NOBODY = 'None of your AIs can answer this yet.';
@@ -199,7 +265,7 @@ function whole<T>(ctx: Ctx, fn: () => T): T {
 /** Not one that could not start for it before: that needs its person. */
 function begin(ctx: Ctx, q: Question): Question {
   const c = chatRecord(ctx, q.toChatId!);
-  const ai = answererOf(ctx, c, (a) => !failedOn(ctx, q, a.id));
+  const ai = answererOf(ctx, q, c, (a) => !failedOn(ctx, q, a.id));
   if (!ai) throw conflict(NOBODY);
   q.state = 'allowed';
   if (isAnswering(ctx, c) || ai.usage?.state === 'limited') q.held = true;
@@ -220,8 +286,8 @@ function askAgain(ctx: Ctx, personId: string): void {
 function takeBack(ctx: Ctx, q: Question): void {
   if (q.state === 'allowed' && !q.held) {
     if (!['queued', 'paused'].includes(runOf(ctx, q)?.status ?? '')) return;
-    stopAnswer(ctx, q);
   }
+  if (!q.held) stopAnswer(ctx, q);
   const { automatic: _automatic, held: _held, ...asked } = q;
   changed(ctx, { ...asked, state: 'waiting' });
 }
@@ -287,7 +353,7 @@ function allowNow(ctx: Ctx, q: Question, always: boolean): AgentQuestion {
   const allowed: Question = { ...asked, state: 'allowed' };
   const started = asPerson(ctx, q.toOwnerId!, q.projectId, () => {
     const c = chatRecord(ctx, q.toChatId!);
-    const ai = answererOf(ctx, c);
+    const ai = answererOf(ctx, allowed, c);
     if (!ai) return false;
     if (isAnswering(ctx, c)) allowed.held = true;
     else startAnswer(ctx, allowed, c, ai.id);
@@ -300,7 +366,7 @@ function allowNow(ctx: Ctx, q: Question, always: boolean): AgentQuestion {
 }
 
 /** What else this teammate has asked and nobody has decided. */
-function allowOthers(ctx: Ctx, { id, fromOwnerId, toOwnerId }: Question): void {
+function allowOthers(ctx: Ctx, { id, fromOwnerId, toOwnerId, postId }: Question): void {
   for (const q of questionsWhere(
     ctx,
     `state = 'waiting' AND id != ? AND from_owner_id = ? AND to_owner_id = ?`,
@@ -308,7 +374,8 @@ function allowOthers(ctx: Ctx, { id, fromOwnerId, toOwnerId }: Question): void {
     fromOwnerId,
     toOwnerId,
   ))
-    if (stateNow(ctx, q) === 'waiting' && needsNoClick(ctx, q)) changed(ctx, startByItself(ctx, q));
+    if (!q.postId === !postId && stateNow(ctx, q) === 'waiting' && needsNoClick(ctx, q))
+      changed(ctx, startByItself(ctx, q));
 }
 
 export function dismissQuestion(ctx: Ctx, id: string, input: unknown): AgentQuestion {
@@ -318,29 +385,20 @@ export function dismissQuestion(ctx: Ctx, id: string, input: unknown): AgentQues
   });
 }
 
-// --- answering
-
-/**
- * Which of the person's AIs answers: the one of this chat while it has room, else the best other one.
- * They are sorted: room under the limit first, then whose computer is on.
- */
-function answererOf(
-  ctx: Ctx,
-  c: Chat,
-  mayTry: (a: ChatAi) => boolean = () => true,
-): ChatAi | undefined {
-  const able = aisOf(ctx, c.ownerId).filter(
-    (a) =>
-      a.answers &&
-      a.projectIds.includes(c.projectId) &&
-      !lacks(ctx, a.id, 'questions') &&
-      !(hasFiles(ctx, c) && lacks(ctx, a.id, 'files')) &&
-      mayTry(a),
-  );
-  const own = getTaskRecord(ctx, c.taskId).assignee?.id;
-  const same = able.find((a) => a.id === own && a.ready && a.usage?.state !== 'limited');
-  return same ?? able[0];
+/** Its person asks their own AI, in their own words. Nothing starts here. */
+export function takeQuestion(ctx: Ctx, id: string, input: unknown): AgentQuestion {
+  return ctx.db.tx(() => {
+    const q = decidedBy(ctx, id, input);
+    if (q.taken) return view(ctx, q); // a second click
+    const state = stateNow(ctx, q);
+    if (state === 'allowed') throw conflict('Your AI is answering this already.');
+    if (state !== 'waiting') throw over();
+    const { automatic: _automatic, ...asked } = q;
+    return end(ctx, { ...asked, taken: true }, 'dismissed');
+  });
 }
+
+// --- answering
 
 /** `q` is saved by the caller. */
 function startAnswer(ctx: Ctx, q: Question, c: Chat, agentId: string): void {
@@ -393,7 +451,11 @@ function startAnswer(ctx: Ctx, q: Question, c: Chat, agentId: string): void {
     },
     {
       chat: {
-        question: { id: q.id, chatId: c.id, text: q.text },
+        question: {
+          id: q.id,
+          chatId: c.id,
+          text: (q.postId ? threadBefore(ctx, q.postId) : '') + q.text,
+        },
         ...(c.repository
           ? { workspace: { repository: c.repository, ...(branch ? { baseRef: branch } : {}) } }
           : {}),
@@ -433,14 +495,14 @@ function step(ctx: Ctx, q: Question): boolean {
   const c = chatRecord(ctx, q.toChatId!);
   if (q.automatic && (q.held || q.state === 'waiting')) {
     if (!needsNoClick(ctx, q)) return (takeBack(ctx, q), false);
-    const ai = answererOf(ctx, c, (a) => !failedOn(ctx, q, a.id));
+    const ai = answererOf(ctx, q, c, (a) => !failedOn(ctx, q, a.id));
     if (!ai || ai.usage?.state === 'limited' || isAnswering(ctx, c)) return false;
     delete q.reason;
     changed(ctx, begin(ctx, q));
     return true;
   }
   if (q.held) {
-    const ai = isAnswering(ctx, c) ? undefined : answererOf(ctx, c);
+    const ai = isAnswering(ctx, c) ? undefined : answererOf(ctx, q, c);
     if (!ai) return false;
     startAnswer(ctx, q, c, ai.id);
     changed(ctx, q);
@@ -468,15 +530,11 @@ function step(ctx: Ctx, q: Question): boolean {
           !workerReady(ctx, run.agent.id))));
   if (run.status !== 'paused' && !gone) return false;
   // At its limit, not signed in, or its computer is off: another AI of the same person takes it.
-  const other = aisOf(ctx, c.ownerId).find(
+  const other = answerersOf(ctx, q).find(
     (a) =>
       a.id !== run.agent.id &&
-      a.answers &&
       (a.ready || cannot) &&
       a.usage?.state !== 'limited' &&
-      a.projectIds.includes(c.projectId) &&
-      !lacks(ctx, a.id, 'questions') &&
-      !(hasFiles(ctx, c) && lacks(ctx, a.id, 'files')) &&
       !failedOn(ctx, q, a.id),
   );
   if (other) {

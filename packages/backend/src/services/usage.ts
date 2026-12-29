@@ -35,6 +35,7 @@ import {
   requestScope,
   visibleDeveloperIds,
 } from '@ycs/storage';
+import { tellHandoff } from './channel-events';
 import { CONNECTION_RANK, getAgent, listSessions } from './agents';
 import { getAutonomyPolicy } from './autonomy';
 import { hasFiles, lacks } from './files';
@@ -441,6 +442,7 @@ function handOver(
       via: 'backend',
     });
   ctx.emit('handoff.created', h.projectId, h.id);
+  tellHandoff(ctx, h);
   return h;
 }
 
