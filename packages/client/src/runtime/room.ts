@@ -2,7 +2,7 @@
 import { existsSync, readFileSync, readdirSync, statSync, statfsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { YcsClient } from '../index';
-import { SPARE, loadAllowlist, removeWorktree } from './repo';
+import { SPARE, gitAlone, loadAllowlist, removeWorktree } from './repo';
 
 /** Less than this is left on the disk: old worktrees go first. */
 const ROOM = 1024 ** 3;
@@ -31,6 +31,8 @@ export async function makeRoom(
   const gone: string[] = [];
   for (const w of all) {
     if (free() >= ROOM) break;
+    /** One of a review or a question, about which nobody was asked. */
+    let unasked = false;
     const done = w.run.startsWith(SPARE)
       ? true // nobody's yet
       : w.run.startsWith('cht_')
@@ -40,18 +42,21 @@ export async function makeRoom(
             () => false,
           )
         : await client.getRun(w.run.replace(/-test$/, '')).then(
-            (run) => ['succeeded', 'failed', 'cancelled'].includes(run.status),
+            (run) => {
+              unasked = run.mode !== 'implement';
+              return ['succeeded', 'failed', 'cancelled'].includes(run.status);
+            },
             () => false,
           );
     if (!done) continue;
     // Without force: a worktree with changes that are in no commit stays.
     const ok = await Promise.resolve()
-      .then(() => {
+      .then(async () => {
         // Which clone it belongs to: `<clone>/.git/worktrees/<name>`.
         const at = /^gitdir: (.*)$/m.exec(readFileSync(join(w.dir, '.git'), 'utf8'))![1]!;
         const clone = dirname(dirname(dirname(at)));
         const entry = Object.values(loadAllowlist().repositories).find((r) => r.path === clone);
-        return removeWorktree(entry!, w.dir);
+        await removeWorktree(entry!, w.dir, false, unasked ? await gitAlone(clone) : []);
       })
       .then(
         () => true,

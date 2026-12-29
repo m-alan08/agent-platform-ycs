@@ -227,24 +227,24 @@ async function programsOfGit(cwd: string, names: string): Promise<string[]> {
     throw new ExecutorError('forbidden', `git cannot be told to leave out ${odd.slice(0, 80)}`);
   return some;
 }
+/** What it runs on files as it writes or compares them. */
+const FILTERS = 'filter\\..*\\.(clean|smudge|process)';
+/** What it merges files with. */
+const DRIVERS = 'merge\\..*\\.driver';
 
-/** What git runs on files as it writes or compares them. */
-const filtersAt = (cwd: string) => programsOfGit(cwd, '^filter\\..*\\.(clean|smudge|process)$');
-
-/** With this as `plain` git runs none of them: files are as they are in the commit. */
-export async function noFilters(cwd: string): Promise<string[]> {
-  const names = new Set((await filtersAt(cwd)).map((key) => key.slice(0, key.lastIndexOf('.'))));
-  const off = ['clean=', 'smudge=', 'process=', 'required=false'];
-  return [...names].flatMap((name) => off.flatMap((o) => ['-c', `${name}.${o}`]));
-}
-
-/** With this as `plain` git merges every file as it does by itself, and as GitHub does. */
-export async function noMergeDrivers(cwd: string): Promise<string[]> {
-  const itself = 'git merge-file -q --marker-size=%L %A %O %B || exit 1';
-  return (await programsOfGit(cwd, '^merge\\..*\\.driver$')).flatMap((key) => [
-    '-c',
-    `${key}=${itself}`,
-  ]);
+/**
+ * For wherever nobody was asked: with this as `plain` git starts none of these. It writes files as they
+ * are in the commit, and merges them as it does by itself, and as GitHub does. (A program that shows a
+ * difference is left out by `--no-ext-diff --no-textconv`.)
+ */
+export async function gitAlone(cwd: string): Promise<string[]> {
+  const off = (await programsOfGit(cwd, `^(${FILTERS}|${DRIVERS})$`)).flatMap((key) =>
+    key.startsWith('merge.')
+      ? [`${key}=git merge-file -q --marker-size=%L %A %O %B || exit 1`]
+      : [`${key}=`, `${key.slice(0, key.lastIndexOf('.'))}.required=false`],
+  );
+  // Else a merge puts every version of a file through the filters first.
+  return ['merge.renormalize=false', ...off].flatMap((o) => ['-c', o]);
 }
 
 export const runBranch = (run: Pick<Run, 'id'>) => `ycs/${run.id.toLowerCase()}`;
@@ -262,7 +262,7 @@ export interface Worktree {
   startedOver?: boolean;
   /** It was made before anybody asked. */
   ready?: boolean;
-  /** Git runs no filter in it (`noFilters`). */
+  /** Git starts no program for it (`gitAlone`). */
   plain?: string[];
 }
 
@@ -326,7 +326,7 @@ export async function keepSpare(
     await discardCheckout(entry, spare);
   }
   // Nobody was asked yet, so nothing may run for it. Here that is rare: then each chat makes its own.
-  if ((await filtersAt(entry.path)).length) return;
+  if ((await programsOfGit(entry.path, `^${FILTERS}$`)).length) return;
   // Under another name until it is whole: a chat may ask for it at any time.
   const making = `${spare}-new`;
   if (existsSync(making)) await discardCheckout(entry, making);
@@ -389,7 +389,7 @@ export async function provisionWorktree(
     // Never reuse a review checkout (1.7.0): whatever a crashed attempt left in it, modified,
     // staged, untracked or ignored, is discarded with it. Each attempt reviews a fresh tree, so
     // it does not take the one that lies ready either. Nobody is asked about it, so git runs nothing.
-    return freshCheckout(entry, dir, commit, baseRef, await noFilters(entry.path));
+    return freshCheckout(entry, dir, commit, baseRef, await gitAlone(entry.path));
   }
   const branch = runBranch(run);
   const isBase = async (ref: string) =>
@@ -762,7 +762,7 @@ export async function detectConflicts(
     // -z: names as they are, not quoted.
     ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', tip, commit],
     entry.path,
-    { allowExit: [1], plain: await noMergeDrivers(entry.path) },
+    { allowExit: [1], plain: await gitAlone(entry.path) },
   );
   const files = out.split('\0').filter(Boolean).slice(1);
   return files.length ? { tip, files: files.slice(0, 500) } : undefined;

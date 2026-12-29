@@ -6,7 +6,7 @@
  * Reads commits only, changes nothing, and runs nothing from the repository. What it finds in names
  * and lines is a guess (`sure: false`); what git itself refuses to merge is not.
  */
-import { git, noMergeDrivers } from './repo';
+import { git, gitAlone } from './repo';
 
 export type ClashKind =
   /** Both changed the same lines. */
@@ -239,7 +239,7 @@ export async function clashesBetween(
   o: { trunk: string; a: string; b: string },
 ): Promise<Clash[]> {
   const [alone, trunk, tipA, tipB] = await Promise.all([
-    noMergeDrivers(cwd),
+    gitAlone(cwd),
     commitOf(cwd, o.trunk),
     commitOf(cwd, o.a),
     commitOf(cwd, o.b),

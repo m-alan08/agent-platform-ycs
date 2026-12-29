@@ -502,10 +502,6 @@ describe('implement runs', () => {
 
   it('detects conflicts with work that landed on the base branch meanwhile', async () => {
     const x = await setup();
-    // Git alone says so, not a program that the owner merges with.
-    const ran = join(x.worktrees, '..', 'ran');
-    g(x.repo, 'config', 'merge.default', 'own');
-    g(x.repo, 'config', 'merge.own.driver', `touch '${ran}'; exit 0`);
     const run = await x.implement();
     const w = x.worker([{ ok: { writeFile: { path: 'src/math.js', content: MATH_FIXED } } }]);
     // While the agent works, the owner commits a different fix to main (only that file).
@@ -518,7 +514,6 @@ describe('implement runs', () => {
     await runWorker(w.opts);
     const ws = (await x.client.getRun(run.id)).result!.workspace!;
     expect(ws.conflicts?.files).toEqual(['src/math.js']);
-    expect(existsSync(ran)).toBe(false);
     expect((await x.client.getTask(x.task.id)).task.state).toBe('blocked');
     // The owner's other uncommitted work is untouched.
     expect(readFileSync(join(x.repo, 'README.md'), 'utf8')).toContain('work in progress');
@@ -1211,6 +1206,77 @@ describe('security review 1.7.0 regressions', () => {
     const work = { ...review, id: 'run_01M9R5AAAAAAAAAAAAAAAAAAAD', mode: 'implement' } as Asked;
     const own = await provisionWorktree(entry, work, x.worktrees);
     expect(readFileSync(join(own.dir, 'src', 'math.js'), 'utf8')).toBe(`${MATH_BUGGY}smudge\n`);
+  });
+
+  it('starts nothing that is named in git’s settings where nobody was asked', async () => {
+    const x = await setup();
+    const R = await import('../packages/client/src/runtime');
+    const { keepSpare } = await import('../packages/client/src/runtime/repo');
+    const entry = R.allowedRepository(REPO);
+    const agent = { id: x.reviewer.id };
+    const on = (branch: string, text: string) => {
+      g(x.repo, 'checkout', '-q', '-b', branch, 'main');
+      writeFileSync(join(x.repo, 'src', 'math.js'), text);
+      g(x.repo, 'commit', '-q', '-m', branch, '--', 'src/math.js');
+      g(x.repo, 'checkout', '-q', 'main');
+    };
+    g(x.repo, 'checkout', '-q', '--', '.');
+    writeFileSync(join(x.repo, '.gitattributes'), '* filter=any merge=any diff=any\n');
+    g(x.repo, 'add', '.gitattributes');
+    g(x.repo, 'commit', '-q', '-m', 'attributes');
+    on('one', 'exports.add = (a, b) => b + a; // one\n');
+    on('two', 'exports.add = (a, b) => b - -a; // two\n');
+    const started = g(x.repo, 'rev-parse', 'main');
+    writeFileSync(join(x.repo, 'src', 'math.js'), `${MATH_BUGGY}\n// more\n`);
+    g(x.repo, 'commit', '-q', '-m', 'more', '--', 'src/math.js');
+
+    const ran = join(x.worktrees, '..', 'ran');
+    const note = (name: string) => `echo '${name}' >> '${ran}'; cat; exit 0; #`;
+    const hooks = join(x.worktrees, '..', 'hooks');
+    mkdirSync(hooks);
+    for (const h of ['post-checkout', 'post-index-change', 'reference-transaction', 'pre-commit'])
+      writeFileSync(join(hooks, h), `#!/bin/sh\necho '${h}' >> '${ran}'\n`, { mode: 0o755 });
+    for (const k of [
+      ...['filter.any.clean', 'filter.any.smudge', 'filter.any.process', 'merge.any.driver'],
+      ...['diff.external', 'diff.any.command', 'diff.any.textconv', 'core.fsmonitor'],
+      ...['core.pager', 'core.editor', 'core.sshCommand', 'core.askPass', 'credential.helper'],
+      ...['core.alternateRefsCommand', 'gpg.program', 'gpg.ssh.program', 'trailer.any.command'],
+    ])
+      g(x.repo, 'config', k, note(k));
+    for (const k of ['filter.any.required', 'merge.renormalize', 'log.showSignature'])
+      g(x.repo, 'config', k, 'true');
+    for (const k of ['commit.gpgSign', 'merge.verifySignatures', 'submodule.recurse'])
+      g(x.repo, 'config', k, 'true');
+    g(x.repo, 'config', 'merge.default', 'any');
+    g(x.repo, 'config', 'core.hooksPath', hooks);
+
+    const place = join(x.worktrees, REPO.replace(/[^a-zA-Z0-9._-]/g, '_'));
+    const commit = (await R.git(['rev-parse', 'one'], x.repo)).trim();
+    const run = {
+      ...{ id: 'run_01M9R5AAAAAAAAAAAAAAAAAAAE', agent, mode: 'review' },
+      workspace: { repository: REPO, commit },
+    } as unknown as Parameters<typeof R.provisionWorktree>[1];
+    const file = join(place, run.id, 'src', 'math.js');
+    // As new as this, git reads it again to compare.
+    const touch = () => writeFileSync(file, readFileSync(file));
+    const wt = await R.provisionWorktree(entry, run, x.worktrees);
+    touch();
+    await R.assertPristine(wt, commit);
+    // One that was cut off goes when the disk is full.
+    const client = {
+      getRun: async () => ({ mode: 'review', status: 'failed' }),
+      getChat: async () => ({}),
+    };
+    touch();
+    expect(await R.makeRoom(client as never, x.worktrees, () => 0)).toEqual([wt.dir]);
+    mkdirSync(join(place, `cht_1-${agent.id}`), { recursive: true });
+    await keepSpare(entry, REPO, x.worktrees, agent.id);
+    expect(await R.whatItBrings(entry, 'one')).toBe(null);
+    const between = { trunk: 'main', a: 'one', b: 'two' };
+    expect(await R.clashesBetween(x.repo, between)).toMatchObject([{ kind: 'lines' }]);
+    const from = { ...wt, baseCommit: started, baseRef: 'main' };
+    expect((await R.detectConflicts(entry, from, commit))?.files).toEqual(['src/math.js']);
+    expect(existsSync(ran) ? readFileSync(ran, 'utf8') : '').toBe('');
   });
 
   it('a review does not take the checkout that lies ready for the next chat', async () => {

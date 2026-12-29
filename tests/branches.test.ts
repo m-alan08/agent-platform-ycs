@@ -9,6 +9,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -397,10 +398,14 @@ describe('E31: somebody else pushed to it', () => {
   it('is never overwritten', async () => {
     const x = await world();
     const mac = await x.computer('mac');
-    // Nor does a program decide that its person merges with.
+    // Nor does a program decide that its person merges with, and their filters run only where the AI works.
     const ran = join(dir, 'ran');
     g(mac.clone, 'config', 'merge.default', 'own');
-    g(mac.clone, 'config', 'merge.own.driver', `touch '${ran}'; exit 0`);
+    g(mac.clone, 'config', 'merge.own.driver', `echo merged >> '${ran}'; exit 0`);
+    g(mac.clone, 'config', 'merge.renormalize', 'true');
+    writeFileSync(join(mac.clone, '.git', 'info', 'attributes'), 'b.txt filter=own\n');
+    for (const k of ['clean', 'smudge'])
+      g(mac.clone, 'config', `filter.own.${k}`, `pwd >> '${ran}'; cat`);
     const { chat } = await x.start('Add b', mac.id);
     await mac.work([write('b.txt', 'b\n')]);
     const { name } = (await x.branch(chat.id))!;
@@ -410,7 +415,8 @@ describe('E31: somebody else pushed to it', () => {
     await mac.work([write('b.txt', 'mine\n')]);
     expect(await x.branch(chat.id)).toMatchObject({ state: 'failed', problem: 'conflict' });
     expect(g(x.repo.dir!, 'rev-parse', name)).toBe(before);
-    expect(existsSync(ran)).toBe(false);
+    const tree = realpathSync(join(dir, 'mac-trees', 'shop', `${chat.id}-${mac.id}`));
+    expect([...new Set(readFileSync(ran, 'utf8').trim().split('\n'))]).toEqual([tree]);
   });
 });
 

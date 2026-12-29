@@ -14,9 +14,8 @@ import {
   allowRepository,
   discardCheckout,
   git,
+  gitAlone,
   gitEnv,
-  noFilters,
-  noMergeDrivers,
 } from './repo';
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
@@ -169,7 +168,7 @@ export async function pushChat(
         return { pushed: theirs };
       }
       const tree = await git(['merge-tree', '--write-tree', commit, theirs], cwd, {
-        plain: await noMergeDrivers(cwd),
+        plain: await gitAlone(cwd),
       }).catch(() => null);
       if (!tree) return { problem: 'conflict' };
       commit = (
@@ -274,7 +273,7 @@ async function bringUpToDate(path: string, t: PushToken): Promise<void> {
   await git(['config', 'filter.lfs.required', 'false'], path);
   // Nobody works in this checkout: answers have worktrees of their own.
   await git(['checkout', '--quiet', '--force', '-B', t.defaultBranch, at], path, {
-    plain: await noFilters(path),
+    plain: await gitAlone(path),
   });
   writeFileSync(join(path, '.git', 'ycs-ready'), '');
 }

@@ -65,7 +65,7 @@ import {
   defaultWorktreeRoot,
   detectConflicts,
   git,
-  noFilters,
+  gitAlone,
   provisionWorktree,
   redact,
   removeWorktree,
@@ -1405,7 +1405,7 @@ async function cleanupReviewTree(o: WorkerOptions, run: Run) {
       run.workspace!.repository.replace(/[^a-zA-Z0-9._-]/g, '_'),
       run.id,
     );
-    await removeWorktree(entry, dir, false, await noFilters(entry.path));
+    await removeWorktree(entry, dir, false, await gitAlone(entry.path));
   } catch {
     // Left in place; `ycs repo worktrees` lists it.
   }
