@@ -170,7 +170,7 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   the run, so the commit of a cancelled run became the task's `latestCommit`, and its test the latest one. Such
   evidence stays readable, now with the run it came from (`EvidenceRef.workerRunId`, set by the server), and
   counts for nothing when that run was asked to stop, was cancelled or failed. Only a failed test still counts,
-  unless it is about a commit of that run.
+  unless it is about a commit that only such runs have recorded: once a run that stands has it too, it is the task's.
 - **An answer that was asked to stop is told nothing more.** `POST /runs/:runId/orders` then has no `orders`, also none
   from before, only `cancelRequested`; up to 1.23.0 it sent both, and the worker passed on what its person had written.
   A part `said:<id>` that comes after the stop is left out: what the AI had not said to have read by then goes with the

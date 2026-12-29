@@ -162,8 +162,9 @@ export function recordNamed(
  * before it reports the run, so they are there also when the run was stopped meanwhile, or when its
  * success was refused; and the agent or its hooks can report while a run goes on, or after it was
  * stopped (`duringRunId`). They are kept, and nothing is built on them. Only a failed test still counts,
- * unless it is about a commit of such a run: stopping a run must not hide what is wrong with the current
- * one. An edit of files counts too: it adds no work, it only says that the commit may not be all.
+ * unless it is about a commit that only such runs have: stopping a run must not hide what is wrong with
+ * the current one, whoever else had recorded that before. An edit of files counts too: it adds no work,
+ * it only says that the commit may not be all.
  */
 export function countedRecords(
   ctx: Ctx,
@@ -192,16 +193,22 @@ export function countedRecords(
     const listed = listedBy(e.id);
     return listed.length > 0 && listed.every((r) => over.has(r.id));
   };
-  const commits = [
-    ...evidence.filter((e) => e.kind === 'commit' && left(e)).map((e) => e.ref),
+  const commits = (which: (e: Parameters<typeof left>[0]) => boolean) => [
+    ...evidence.filter((e) => e.kind === 'commit' && which(e)).map((e) => e.ref),
     ...events.flatMap(({ event: e }) =>
-      e.data.type === 'commit_created' && left(e) ? [e.data.sha] : [],
+      e.data.type === 'commit_created' && which(e) ? [e.data.sha] : [],
     ),
   ];
-  const objects = (t: TestOutcome | undefined) =>
-    !!t &&
-    (t.failed > 0 || t.exitCode !== 0) &&
-    !commits.some((c) => t.commit && sameSha(c, t.commit));
+  const theirs = commits(left);
+  const standing = [
+    ...commits((e) => !left(e)),
+    ...runs.flatMap((r) => (r.status === 'succeeded' && madeCommit(r)) || []),
+  ];
+  const objects = (t: TestOutcome | undefined) => {
+    if (!t || (t.failed === 0 && t.exitCode === 0)) return false;
+    const about = (shas: string[]) => shas.some((c) => t.commit && sameSha(c, t.commit));
+    return !about(theirs) || about(standing);
+  };
   return {
     evidence: evidence.filter((e) => !left(e) || objects(e.test)),
     events: events.filter(
@@ -240,6 +247,12 @@ export function recordedStamp(ctx: Ctx, taskId: string): string {
   return new Date(last ? Math.max(now, Date.parse(last) + 1) : now).toISOString();
 }
 
+/** The commit with which a run changed the task's code, if it did. */
+function madeCommit(r: Run): string | null {
+  const ws = r.mode === 'implement' ? r.result?.workspace : undefined;
+  return ws?.commit && ws.commit !== ws.baseCommit && r.workspace ? ws.commit : null;
+}
+
 /** Every recorded change to the task's code, oldest first. */
 export function taskChanges(ctx: Ctx, taskId: string): Change[] {
   const out: Change[] = [];
@@ -249,13 +262,13 @@ export function taskChanges(ctx: Ctx, taskId: string): Change[] {
       taskId,
     ),
   )) {
-    const ws = r.result?.workspace;
-    if (!ws?.commit || ws.commit === ws.baseCommit || !r.workspace) continue;
+    const sha = madeCommit(r);
+    if (!sha) continue;
     const repo = doc<{ id: string }>(
       ctx.db.get(
         'SELECT doc FROM repositories WHERE project_id = ? AND name = ?',
         r.projectId,
-        r.workspace.repository,
+        r.workspace!.repository,
       ),
     );
     const began = ctx.db.get<{ n: number }>(
@@ -264,7 +277,7 @@ export function taskChanges(ctx: Ctx, taskId: string): Change[] {
     )?.n;
     out.push({
       at: r.updatedAt,
-      sha: ws.commit,
+      sha,
       ...(began ? { began } : {}),
       ...(repo ? { repositoryId: repo.id } : {}),
       by: { kind: 'agent', id: r.agent.id },
