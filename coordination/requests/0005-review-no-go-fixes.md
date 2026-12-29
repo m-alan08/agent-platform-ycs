@@ -632,5 +632,20 @@ taken out by itself, and a test failed each time. CI has not run on it.
 now: 0 of 14. Without the `drop` that it is about it still fails. Only the test changed, in a commit of its own, as a red check would
 hold the merge up when it has to follow the push at once.
 
+**2026-12-29, Codex, on `51cbd9f`, as the founder passed it on: GO for pushing and merging, if CI is green and `main` has not moved.
+GO for one controlled live stage `review` at that commit.** Nothing blocks. What it left open: another program on the same computer
+could change git's settings between `gitAlone` reading them and git starting; the files of a repository cannot.
+
+**2026-12-29, Codex's automatic review on GitHub, on `51cbd9f`: one finding (P2), about C.** A failed test under a stopped run does not
+count when it is about a commit that a stopped run recorded. That was so also when a run that stands had taken the commit over since.
+Then the task's current commit kept its earlier passing test, and a known failure was not seen. The author reproduced it through the
+server. It came with this branch: on `main` every test counts, also that of a stopped run.
+
+**What came of it** (the author): such a test is left out only while nobody but stopped runs has the commit. `countedRecords` looks at
+evidence, events and runs that stand. It holds as well when the run that tests the commit records it once more, and for the failed
+test of the stopped run itself, from when its commit is the task's. A failed test of what only a stopped run made still does not
+count. Six tests in `stopped-run-evidence.test.ts`; each part was taken out by itself, and a test failed each time. This is a commit
+after the one that Codex cleared, and it has not been reviewed.
+
 - [ ] GO or NO-GO for `main`, at the commit tested
 - [ ] GO or NO-GO for the live stage `review`, at the same commit

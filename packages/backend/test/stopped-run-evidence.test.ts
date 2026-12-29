@@ -187,6 +187,92 @@ describe('what the worker of a stopped run recorded', () => {
     expect((await verified(taskId)).latestObservedTest).toBe('failed');
   });
 
+  it.each(['its first run was stopped', 'the run that tests it records it again'])(
+    'also of one that a stopped run had recorded: %s',
+    async (which) => {
+      w = await loopWorld();
+      const taskId = await newTask();
+      const adopted = which === 'its first run was stopped';
+      if (adopted) {
+        const first = await start(taskId);
+        await recordWork(first, sha('a'));
+        await stop(first);
+        await w.complete(w.impl, first, w.made('src/pay.ts', sha('a'), first.id));
+      }
+      const second = await start(taskId);
+      await recordWork(second, sha('a'));
+      await w.complete(w.impl, second, w.made('src/pay.ts', sha('a'), second.id));
+      const good = { latestCommit: sha('a'), latestObservedTest: 'passed', testOutdated: false };
+      expect(await verified(taskId)).toMatchObject(good);
+
+      const third = await start(taskId);
+      const test = { command: 'x', passed: 2, failed: 1, exitCode: 1, commit: sha('a') };
+      if (adopted) await record(third, { kind: 'test_run', ref: 'again', test });
+      else await recordWork(third, sha('a'), 1);
+      await stop(third);
+      await w.complete(w.impl, third, DONE);
+      expect(await verified(taskId)).toMatchObject({ ...good, latestObservedTest: 'failed' });
+    },
+  );
+
+  it.each(['a run that succeeded', 'evidence', 'an event'])(
+    'and its own failed test counts from when its commit is the task’s: by %s',
+    async (how) => {
+      w = await loopWorld();
+      const taskId = await newTask();
+      const first = await start(taskId);
+      await recordWork(first, sha('a'), 1);
+      await stop(first);
+      await w.complete(w.impl, first, w.made('src/pay.ts', sha('a'), first.id));
+      expect(await verified(taskId)).toMatchObject({
+        latestCommit: null,
+        latestObservedTest: null,
+      });
+
+      if (how === 'an event') {
+        const say = (eventKey: string) =>
+          w.impl.call('POST', '/events', {
+            events: [
+              {
+                ...{ eventKey, sessionId: w.impl.session, taskId, source: 'observed' },
+                occurredAt: '2026-12-24T09:00:00Z',
+                data: { type: 'commit_created', sha: sha('a') },
+              },
+            ],
+          });
+        // It counts with the stopped run until its person gives the agent the task again.
+        await say('commit-before');
+        expect((await verified(taskId)).latestCommit).toBeNull();
+        await w.alan.call('POST', `/tasks/${taskId}/assign`, {
+          ...{ as: w.alan.ref, assignee: w.impl.ref },
+        });
+        await say('commit-again');
+      } else {
+        const second = await start(taskId);
+        if (how === 'evidence') await record(second, { kind: 'commit', ref: sha('a') });
+        else await w.complete(w.impl, second, w.made('src/pay.ts', sha('a'), second.id));
+      }
+      expect(await verified(taskId)).toMatchObject({
+        ...{ latestCommit: sha('a'), latestObservedTest: 'failed', testOutdated: false },
+      });
+    },
+  );
+
+  it('but not a failed test of what only it made', async () => {
+    w = await loopWorld();
+    const taskId = await newTask();
+    const first = await start(taskId);
+    await recordWork(first, sha('a'));
+    await w.complete(w.impl, first, w.made('src/pay.ts', sha('a'), first.id));
+    const second = await start(taskId);
+    await recordWork(second, sha('b'), 1);
+    await stop(second);
+    await w.complete(w.impl, second, w.made('src/pay.ts', sha('b'), second.id));
+    expect(await verified(taskId)).toMatchObject({
+      ...{ latestCommit: sha('a'), latestObservedTest: 'passed', testOutdated: false },
+    });
+  });
+
   it('cannot be approved by whoever made it once somebody else records it', async () => {
     w = await loopWorld();
     const taskId = await newTask();
