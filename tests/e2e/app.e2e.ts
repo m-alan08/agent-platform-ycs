@@ -626,7 +626,7 @@ try {
   check(!!(await field.inputValue()), 'F10: the arrow up brings the last message back');
   await field.fill('');
   const chatNow = page.url();
-  await page.keyboard.press('Control+f');
+  await page.keyboard.press('ControlOrMeta+f');
   const find = page.getByRole('textbox', { name: 'Find in this chat' });
   const found = page.getByRole('search').getByRole('status');
   await find.fill('answered BY');
@@ -636,20 +636,20 @@ try {
   await until('nothing', async () => (await found.textContent()) === '0');
   await find.press('Escape');
   check(!(await find.count()), 'F10: finding counts, and Escape ends it');
-  await page.keyboard.press('Control+Shift+BracketRight');
+  await page.keyboard.press('ControlOrMeta+Shift+BracketRight');
   await until('another chat', () => page.url() !== chatNow);
-  await page.keyboard.press('Control+Shift+BracketLeft');
+  await page.keyboard.press('ControlOrMeta+Shift+BracketLeft');
   await until('the chat again', () => page.url() === chatNow);
-  await page.keyboard.press('Control+/');
+  await page.keyboard.press('ControlOrMeta+/');
   const keys = page.getByRole('dialog', { name: 'Shortcuts' });
   await keys.waitFor();
   await shot('app-keys');
-  await page.keyboard.press('Control+Shift+BracketRight');
+  await page.keyboard.press('ControlOrMeta+Shift+BracketRight');
   await page.waitForTimeout(200);
   check(page.url() === chatNow, 'E30: an open dialog has the keys');
   await page.keyboard.press('Escape');
   await keys.waitFor({ state: 'detached' });
-  await page.keyboard.press('Control+k');
+  await page.keyboard.press('ControlOrMeta+k');
   check(
     await page
       .getByRole('textbox', { name: 'Search chats' })
