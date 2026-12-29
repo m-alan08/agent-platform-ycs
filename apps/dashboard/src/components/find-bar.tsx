@@ -126,7 +126,7 @@ function Find({ again, onClose }: { again: number; onClose: () => void }) {
 
   const go = (step: number) => found.length && setAt((now + step + found.length) % found.length);
   const button =
-    'flex size-8 items-center justify-center rounded-lg text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-40';
+    'flex size-8 items-center justify-center rounded-lg text-muted hover:bg-raised hover:text-fg disabled:opacity-40';
   const icon = (d: string) => (
     <svg viewBox="0 0 24 24" aria-hidden className="size-4 fill-none stroke-current stroke-2">
       <path d={d} strokeLinecap="round" strokeLinejoin="round" />
@@ -146,7 +146,7 @@ function Find({ again, onClose }: { again: number; onClose: () => void }) {
           e.preventDefault();
           go(e.shiftKey ? -1 : 1);
         }}
-        className="w-40 min-w-0 bg-transparent placeholder:text-muted focus:outline-none max-sm:text-base"
+        className="w-40 min-w-0 bg-transparent placeholder:text-muted max-sm:text-base"
       />
       <span role="status" className="shrink-0 px-1 text-xs text-muted tabular-nums">
         {typed.trim() && (found.length ? `${now + 1} of ${found.length}` : '0')}

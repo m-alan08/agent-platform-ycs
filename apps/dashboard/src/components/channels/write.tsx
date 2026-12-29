@@ -196,7 +196,7 @@ export function Writer({
       <div
         data-composer
         className={cx(
-          'flex items-end gap-2 border border-line-strong bg-panel focus-within:border-faint focus-within:ring-2 focus-within:ring-accent/30',
+          'flex items-end gap-2 border border-line-strong bg-panel focus-within:border-faint',
           !first ? 'rounded-2xl py-1.5 pr-1.5 pl-4' : 'mt-1 rounded-2xl py-1.5 pr-1.5 pl-3',
         )}
       >
@@ -257,7 +257,7 @@ export function Writer({
             e.preventDefault();
             void send();
           }}
-          className="field-sizing-content block max-h-[35dvh] min-h-8 min-w-0 flex-1 resize-none bg-transparent py-1 text-body leading-6 placeholder:text-muted focus:outline-none max-sm:text-base"
+          className="field-sizing-content block max-h-[35dvh] min-h-8 min-w-0 flex-1 resize-none bg-transparent py-1 text-body leading-6 placeholder:text-muted max-sm:text-base"
         />
         <DictateButton of={speech} disabled={!me || busy} small />
         {!first && (

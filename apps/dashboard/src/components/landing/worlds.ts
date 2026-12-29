@@ -187,8 +187,12 @@ export function painter(canvas: HTMLCanvasElement): Painter | null {
   );
   return {
     resize(width, height) {
-      // Three would cost a phone much, and nobody sees it.
-      const density = Math.min(devicePixelRatio || 1, 2);
+      // Three million points at most: more would cost much, and nobody sees it.
+      const density = Math.min(
+        devicePixelRatio || 1,
+        2,
+        Math.max(1, Math.sqrt(3e6 / (width * height))),
+      );
       canvas.width = Math.round(width * density);
       canvas.height = Math.round(height * density);
       gl.viewport(0, 0, canvas.width, canvas.height);

@@ -58,7 +58,7 @@ export function Line({
         if (open) onOpen?.();
       }}
     >
-      <summary className="flex w-fit max-w-full cursor-pointer list-none items-center gap-1.5 rounded hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
+      <summary className="flex w-fit max-w-full cursor-pointer list-none items-center gap-1.5 rounded hover:text-fg [&::-webkit-details-marker]:hidden">
         {children}
         <Arrow />
       </summary>

@@ -49,7 +49,7 @@ export function Thinking(
           if (e.currentTarget.open) void load();
         }}
       >
-        <summary className="flex w-fit max-w-full cursor-pointer list-none items-center gap-1.5 rounded hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
+        <summary className="flex w-fit max-w-full cursor-pointer list-none items-center gap-1.5 rounded hover:text-fg [&::-webkit-details-marker]:hidden">
           <span className={cx('min-w-0 truncate', working && 'live-pulse')}>
             {working
               ? 'Thinking'
@@ -75,7 +75,7 @@ export function Thinking(
         {open && (
           <div
             tabIndex={0}
-            className="mt-2.5 max-h-96 overflow-y-auto border-s-2 border-line ps-4 leading-relaxed focus-visible:outline-2 focus-visible:outline-accent"
+            className="mt-2.5 max-h-96 overflow-y-auto border-s-2 border-line ps-4 leading-relaxed"
           >
             {failed ? (
               'Could not load it. Close and open to try again.'

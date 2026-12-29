@@ -20,7 +20,7 @@
   text-wrap: balance;
 }
 .front :is(a, button):focus-visible {
-  outline: 2px solid #5b8cff;
+  outline: 2px solid currentColor;
   outline-offset: 3px;
 }
 
@@ -42,13 +42,13 @@
 
 .front-pill {
   display: inline-flex;
-  height: 3.25rem;
+  height: 2.75rem;
   align-items: center;
-  padding-inline: 1.6rem;
+  padding-inline: 1.25rem;
   border-radius: 0.5rem;
   background: #fff;
   color: #000;
-  font-size: 1.0625rem;
+  font-size: 0.9375rem;
   font-weight: 600;
   font-stretch: 104%;
   letter-spacing: -0.01em;
@@ -60,9 +60,9 @@
 }
 .front-link {
   display: inline-flex;
-  height: 3.25rem;
+  height: 2.75rem;
   align-items: center;
-  font-size: 1.0625rem;
+  font-size: 0.9375rem;
   font-weight: 560;
   text-decoration: underline;
   text-decoration-thickness: 1px;
@@ -96,7 +96,7 @@
 }
 
 .stage[data-live] {
-  height: 560svh;
+  height: 720svh;
 }
 .stage[data-live] .stage-window {
   position: sticky;
@@ -138,25 +138,33 @@
 
 /*
  * The letters. `film.ts` says how far their scene has come (`--in`) and gone (`--out`), both 0 to 1; each
- * letter follows the one before it. Without the film they are simply there.
+ * letter follows the one before it. Only moved and faded, so that no picture waits for the text to be laid
+ * out again. Without the film they are simply there.
  */
 .front-letter,
 .front-line {
-  --late: calc(var(--i) / var(--n) * 0.7);
-  --there: clamp(0, var(--in, 1) * 1.7 - var(--late), 1);
-  --gone: clamp(0, var(--out, 0) * 1.7 - var(--late), 1);
-  --wide: calc(var(--there) * (1 - var(--gone)));
+  --late: calc(var(--i) / var(--n) * 0.8);
+  --there: clamp(0, var(--in, 1) * 1.8 - var(--late), 1);
+  --gone: clamp(0, var(--out, 0) * 1.8 - var(--late), 1);
+}
+.front-letter {
+  display: inline-block;
+  white-space: pre;
 }
 .stage[data-live] .front-letter {
-  font-stretch: calc(75% + 37% * var(--wide));
-  font-weight: calc(250 + 390 * var(--wide));
+  --far: calc(1 - var(--there));
+  opacity: calc(var(--there) * (1 - var(--gone)));
+  transform: translate3d(
+    0,
+    calc((var(--far) * var(--far) - var(--gone) * var(--gone)) * 0.42em),
+    0
+  );
 }
 /* The hero's come by themselves, once, as the wave goes through the dots. */
 @keyframes front-letter {
   from {
-    font-stretch: 75%;
-    font-weight: 250;
-    opacity: 0.25;
+    opacity: 0;
+    transform: translate3d(0, 0.42em, 0);
   }
 }
 @media (prefers-reduced-motion: no-preference) {

@@ -158,7 +158,7 @@ function PdfPage({
           rel="noopener noreferrer nofollow"
           referrerPolicy="no-referrer"
           style={l.style}
-          className="absolute focus-visible:outline-2 focus-visible:outline-[#1c1c1a]"
+          className="absolute focus-visible:outline-[#1c1c1a]"
         />
       ))}
     </div>

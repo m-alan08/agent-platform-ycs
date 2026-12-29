@@ -9,25 +9,26 @@ const clamp = (x: number, a = 0, b = 1) => Math.min(b, Math.max(a, x));
 const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 export const ease = (t: number) => {
   const x = clamp(t);
-  return x < 0.5 ? 4 * x ** 3 : 1 - (-2 * x + 2) ** 3 / 2;
+  // Its speed too begins and ends at nothing, and in the middle it does not rush.
+  return x * x * x * (x * (6 * x - 15) + 10);
 };
 
 /** Scenes: 0 the start, 1 worlds apart, 2 in one chat, 3 in one file, 4 the bubble. */
 export const LAST = 4;
 /** How far it is from scene `k` to the next, 0 to 1. Around each scene it rests. */
-export const between = (p: number, k: number, late = 0) => ease((p - k - 0.22 - late) / 0.5);
+export const between = (p: number, k: number, late = 0) => ease((p - k - 0.13 - late) / 0.68);
 /** How much of the words of scene `k` is seen. They have gone before the next ones come. */
 export const shown = (p: number, k: number) =>
   Math.min(
-    k === 0 ? 1 : clamp((p - k + 0.46) / 0.18),
-    k === LAST ? 1 : clamp((k + 0.4 - p) / 0.14),
+    k === 0 ? 1 : clamp((p - k + 0.42) / 0.24),
+    k === LAST ? 1 : clamp((k + 0.42 - p) / 0.24),
   );
 
 /** Who speaks when in scene 2: the dot, and how far the page has gone. `landing.tsx` shows the words then. */
 export const SPEAKS = [
-  { i: 1, at: 1.76 },
-  { i: 0, at: 1.88 },
-  { i: 2, at: 2 },
+  { i: 1, at: 1.84 },
+  { i: 0, at: 1.94 },
+  { i: 2, at: 2.04 },
 ] as const;
 
 /** For how long it goes on by itself after somebody moved: less than five seconds (WCAG 2.2.2). */
@@ -73,9 +74,9 @@ export function play(
           { x: W * 0.8, y: H * 0.94, r: least * 0.46, flat: 0 },
         ]
       : [
-          { x: W * 0.34, y: H * 0.02, r: least * 0.32, flat: 0 },
-          { x: W * 0.8, y: H * 0.2, r: least * 0.13, flat: 0 },
-          { x: W * 0.9, y: H * 0.96, r: least * 0.52, flat: 0 },
+          { x: W * 0.34, y: H * 0.02, r: least * 0.24, flat: 0 },
+          { x: W * 0.8, y: H * 0.2, r: least * 0.1, flat: 0 },
+          { x: W * 0.9, y: H * 0.96, r: least * 0.4, flat: 0 },
         ];
     const b = spot(stage.querySelector<HTMLElement>('[data-bubble]')!);
     bubble = { x: b.x, y: b.y, a: b.r };
@@ -93,6 +94,7 @@ export function play(
     return clamp(-box.top / Math.max(1, box.height - innerHeight)) * LAST;
   };
   let p = goal();
+  let speed = 0;
   let light: [number, number] = [-0.65, -0.6];
   let aim: [number, number] = [-0.65, -0.6];
   let turn = 0;
@@ -155,7 +157,12 @@ export function play(
     const dt = clamp((now - before) / 1000, 0, 0.05);
     before = now;
     const to = goal();
-    p = Math.abs(to - p) < 0.0004 ? to : mix(p, to, 1 - Math.exp(-dt * 11));
+    // A spring without a bounce: where a wheel jumps, its speed still changes evenly.
+    const [away, damp] = [p - to, Math.exp(-dt * 12)];
+    const pull = speed + 12 * away;
+    p = to + (away + pull * dt) * damp;
+    speed = (speed - 12 * pull * dt) * damp;
+    if (Math.abs(p - to) < 0.0004 && Math.abs(speed) < 0.002) [p, speed] = [to, 0];
     const soft = 1 - Math.exp(-dt * 5);
     light = [mix(light[0], aim[0], soft), mix(light[1], aim[1], soft)];
     const alive = clamp((awake - now) / 900);
@@ -180,12 +187,13 @@ export function play(
       const v = shown(p, k);
       s.style.opacity = String(v);
       // The letters widen as they come and narrow as they go, one after the other.
-      s.style.setProperty('--in', (k === 0 ? 1 : clamp((p - k + 0.5) / 0.4)).toFixed(3));
-      s.style.setProperty('--out', (k === LAST ? 0 : clamp((p - k - 0.1) / 0.32)).toFixed(3));
+      s.style.setProperty('--in', (k === 0 ? 1 : clamp((p - k + 0.46) / 0.42)).toFixed(3));
+      s.style.setProperty('--out', (k === LAST ? 0 : clamp((p - k - 0.12) / 0.36)).toFixed(3));
       // Only unseen, not gone: a screen reader and the Tab key still find it.
       s.style.pointerEvents = v > 0.5 ? '' : 'none';
       // While the dots are at their places nothing moves away from them.
-      const off = Math.sign(k - p) * Math.max(0, Math.abs(k - p) - 0.24);
+      const far = Math.max(0, Math.abs(k - p) - 0.13);
+      const off = Math.sign(k - p) * far * far * 2;
       s.style.transform = `translate3d(0, ${(off * 18).toFixed(3)}vh, 0)`;
     });
     for (const l of lines) l.toggleAttribute('data-on', p >= Number(l.dataset.from));

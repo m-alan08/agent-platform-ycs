@@ -181,7 +181,7 @@ export function Composer({
       <div
         data-composer
         className={cx(
-          'relative rounded-2xl border bg-panel p-2 shadow-sm focus-within:border-faint focus-within:ring-2 focus-within:ring-accent/30',
+          'relative rounded-2xl border bg-panel p-2 shadow-sm focus-within:border-faint',
           over ? 'border-fg' : 'border-line-strong',
         )}
       >
@@ -276,7 +276,7 @@ export function Composer({
             e.preventDefault();
             if (!stops || speaks) void act();
           }}
-          className="field-sizing-content block max-h-[40dvh] w-full resize-none bg-transparent px-3 pt-2 pb-1 text-body leading-relaxed placeholder:text-muted focus:outline-none max-sm:text-base"
+          className="field-sizing-content block max-h-[40dvh] w-full resize-none bg-transparent px-3 pt-2 pb-1 text-body leading-relaxed placeholder:text-muted max-sm:text-base"
         />
         <div className="flex items-center gap-1">
           <AddFiles to={attached} disabled={!me} />
@@ -287,7 +287,7 @@ export function Composer({
               type="button"
               aria-label="Stop"
               onClick={() => void stop()}
-              className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-line-strong hover:bg-raised focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+              className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-line-strong hover:bg-raised"
             >
               <svg viewBox="0 0 24 24" aria-hidden className="size-4 fill-current">
                 <rect x="6" y="6" width="12" height="12" rx="2" />
@@ -298,7 +298,7 @@ export function Composer({
             type="submit"
             aria-label={icon === 'stop' ? 'Stop' : 'Send'}
             disabled={!ready && !(speaks && !disabled && !busy)}
-            className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-fg text-bg transition-opacity hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-25"
+            className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-fg text-bg transition-opacity hover:opacity-85 disabled:opacity-25"
           >
             <svg
               key={icon}
@@ -512,7 +512,7 @@ export function Choice({
       aria-label={label}
       {...p}
       className={cx(
-        'field-sizing-content h-9 min-w-0 cursor-pointer truncate rounded-lg bg-transparent px-2 text-ui text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-accent [&_option]:bg-panel [&_option]:text-fg',
+        'field-sizing-content h-9 min-w-0 cursor-pointer truncate rounded-lg bg-transparent px-2 text-ui text-muted hover:bg-raised hover:text-fg [&_option]:bg-panel [&_option]:text-fg',
         className,
       )}
     />

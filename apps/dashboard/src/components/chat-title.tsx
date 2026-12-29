@@ -88,9 +88,9 @@ export function ChatTitle({
       </>
     );
   const item =
-    'flex h-9 w-full items-center rounded-lg px-3 text-start text-ui hover:bg-raised focus-visible:bg-raised focus-visible:-outline-offset-2';
+    'flex h-9 w-full items-center rounded-lg px-3 text-start text-ui hover:bg-raised focus-visible:bg-raised';
   return (
-    <div ref={root} className="relative min-w-0">
+    <div ref={root} className="relative me-2 min-w-0">
       <h1 className="flex min-w-0">
         <button
           ref={button}
@@ -98,7 +98,7 @@ export function ChatTitle({
           aria-haspopup="menu"
           aria-expanded={open}
           onClick={() => setOpen(!open)}
-          className="-mx-2 flex min-w-0 items-center gap-1.5 rounded-lg px-2 py-1 hover:bg-raised focus-visible:outline-2 focus-visible:outline-accent"
+          className="-mx-2 flex min-w-0 items-center gap-1.5 rounded-lg px-2 py-1 hover:bg-raised"
         >
           <span className={name}>{chat.title}</span>
           <svg
@@ -134,7 +134,7 @@ export function ChatTitle({
           const at = all.indexOf(document.activeElement as HTMLElement);
           all.at((at + step) % all.length)?.focus();
         }}
-        className="absolute top-full left-0 z-20 mt-1 w-44 rounded-xl border border-line bg-panel p-1 shadow-lg"
+        className="absolute top-full -left-2 z-20 mt-1 w-44 rounded-xl border border-line bg-panel p-1 shadow-lg"
       >
         {own && (
           <>
@@ -247,7 +247,7 @@ function Name({ title, onDone }: { title: string; onDone: (title: string | null)
         if (e.key === 'Enter') end(e.currentTarget.value.trim());
         if (e.key === 'Escape') end(null);
       }}
-      className="-mx-2 h-8 w-full max-w-md min-w-0 rounded-lg bg-raised px-2 text-body font-semibold focus:outline-2 focus:outline-accent max-sm:text-base"
+      className="-mx-2 h-8 w-full max-w-md min-w-0 rounded-lg bg-raised px-2 text-body font-semibold max-sm:text-base"
     />
   );
 }
@@ -279,7 +279,7 @@ export function Confirm({
   }, [open]);
   if (!there) return null;
   const button =
-    'h-9 rounded-lg px-4 text-ui font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent hover:opacity-90 disabled:opacity-40 aria-disabled:opacity-60';
+    'h-9 rounded-lg px-4 text-ui font-medium hover:opacity-90 disabled:opacity-40 aria-disabled:opacity-60';
   return (
     <dialog
       ref={ref}

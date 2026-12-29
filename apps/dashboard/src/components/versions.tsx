@@ -7,7 +7,7 @@ import { cx } from '@/lib/format';
 import { DictateButton, DictationNote, useDictation } from './dictate';
 
 const small =
-  'flex h-7 items-center justify-center rounded-lg px-1.5 text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-accent disabled:pointer-events-none disabled:opacity-40';
+  'flex h-7 items-center justify-center rounded-lg px-1.5 text-muted hover:bg-raised hover:text-fg disabled:pointer-events-none disabled:opacity-40';
 
 export function SmallButton({
   label,
@@ -116,7 +116,7 @@ export function EditMessage({
           e.preventDefault();
           void send();
         }}
-        className="field-sizing-content block max-h-[40dvh] w-full resize-none bg-transparent focus-visible:outline-2 focus-visible:outline-accent"
+        className="field-sizing-content block max-h-[40dvh] w-full resize-none bg-transparent"
       />
       {error ? (
         <p role="alert" className="pt-1 text-ui text-bad">
@@ -131,18 +131,14 @@ export function EditMessage({
       )}
       <div className="flex justify-end gap-2 pt-2 text-ui">
         <DictateButton of={speech} disabled={sending} small />
-        <button
-          type="button"
-          onClick={onCancel}
-          className="h-8 rounded-lg px-3 hover:bg-line focus-visible:outline-2 focus-visible:outline-accent"
-        >
+        <button type="button" onClick={onCancel} className="h-8 rounded-lg px-3 hover:bg-line">
           Cancel
         </button>
         <button
           type="button"
           disabled={!ready}
           onClick={() => void send()}
-          className="h-8 rounded-lg bg-fg px-3.5 font-medium text-bg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-40"
+          className="h-8 rounded-lg bg-fg px-3.5 font-medium text-bg disabled:opacity-40"
         >
           <span aria-live="polite">{sending ? 'Sending…' : 'Send'}</span>
         </button>

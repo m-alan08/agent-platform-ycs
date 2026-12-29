@@ -158,11 +158,7 @@ function FilePanel({ file, onClose, ...moves }: Moves & { file: ChatFile; onClos
       {failed ? (
         <p role="alert" className="p-5 text-ui text-bad">
           Could not load this file.{' '}
-          <button
-            type="button"
-            onClick={again}
-            className="text-fg underline focus-visible:outline-2 focus-visible:outline-accent"
-          >
+          <button type="button" onClick={again} className="text-fg underline">
             Try again
           </button>
         </p>
@@ -235,7 +231,7 @@ function IconButton({ label, children, ...p }: { label: string } & React.Compone
       type="button"
       aria-label={label}
       {...p}
-      className="flex size-9 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-raised hover:text-fg focus-visible:outline-2 focus-visible:outline-accent"
+      className="flex size-9 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-raised hover:text-fg"
     >
       <svg
         viewBox="0 0 24 24"

@@ -350,7 +350,7 @@ export function Log({
         cancelAnimationFrame(frame.current);
         frame.current = requestAnimationFrame(look);
       }}
-      className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain [overflow-anchor:none] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+      className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain [overflow-anchor:none]"
     >
       <div ref={inner} className="pt-2 pb-3">
         {children}

@@ -57,7 +57,7 @@ function NoBeginning({ file, plays }: { file: ChatFile; plays: boolean }) {
           if (plays) open(file);
           else download(file).catch(() => setFailed(true));
         }}
-        className="flex h-10 w-full items-center gap-2 rounded-xl border border-line bg-panel px-3 text-start hover:border-line-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+        className="flex h-10 w-full items-center gap-2 rounded-xl border border-line bg-panel px-3 text-start hover:border-line-strong"
       >
         <svg
           viewBox="0 0 24 24"
@@ -96,7 +96,7 @@ function WithBeginning({ file }: { file: ChatFile }) {
               <button
                 type="button"
                 onClick={again}
-                className="relative z-10 rounded text-fg underline focus-visible:outline-2 focus-visible:outline-accent"
+                className="relative z-10 rounded text-fg underline"
               >
                 Try again
               </button>
@@ -120,7 +120,7 @@ const OpenOver = ({ name, onOpen }: { name: string; onOpen: () => void }) => (
     aria-label={`Open ${name}`}
     title={name}
     onClick={onOpen}
-    className="absolute inset-0 rounded-xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+    className="absolute inset-0 rounded-xl"
   />
 );
 

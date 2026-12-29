@@ -55,4 +55,5 @@ Corners are soft, neither sharp nor bubbly, and there are four sizes (`tests/loo
 | `rounded-2xl`  | 16 px | The message box, a person's message, windows on top of the page            |
 | `rounded-full` |       | Faces, dots, counts, switches and progress. Never a button                 |
 
-Whatever has the keyboard's focus shows it in the accent colour.
+One ring shows the keyboard's focus: grey, inside the edge, set in `globals.css` and nowhere else. A click
+shows none, and neither does a text field: there the caret and the edge of the box say it.
