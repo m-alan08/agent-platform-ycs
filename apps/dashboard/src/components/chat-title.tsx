@@ -90,7 +90,7 @@ export function ChatTitle({
   const item =
     'flex h-9 w-full items-center rounded-lg px-3 text-start text-ui hover:bg-raised focus-visible:bg-raised';
   return (
-    <div ref={root} className="relative min-w-0">
+    <div ref={root} className="relative me-2 min-w-0">
       <h1 className="flex min-w-0">
         <button
           ref={button}
@@ -134,7 +134,7 @@ export function ChatTitle({
           const at = all.indexOf(document.activeElement as HTMLElement);
           all.at((at + step) % all.length)?.focus();
         }}
-        className="absolute top-full left-0 z-20 mt-1 w-44 rounded-xl border border-line bg-panel p-1 shadow-lg"
+        className="absolute top-full -left-2 z-20 mt-1 w-44 rounded-xl border border-line bg-panel p-1 shadow-lg"
       >
         {own && (
           <>

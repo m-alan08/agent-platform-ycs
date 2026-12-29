@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
-import { chromium } from 'playwright-core';
+import { chromium, type Locator } from 'playwright-core';
 import { createApp } from '../../packages/backend/src/app';
 
 const base = process.env.YCS_DASHBOARD_URL ?? 'http://127.0.0.1:3317';
@@ -405,6 +405,32 @@ try {
   check(below.y > above.y + above.height, 'ring: New chat and Search do not touch');
   await finds.fill('');
   await page.getByRole('link', { name: 'New chat' }).first().click();
+  // A menu begins where its button does.
+  const edge = async (button: Locator, menu: Locator) => {
+    await button.click();
+    await pause(500);
+    const [a, b] = [(await button.boundingBox())!, (await menu.boundingBox())!];
+    await page.keyboard.press('Escape');
+    return Math.abs(a.x - b.x);
+  };
+  await page.goto(base + '/', { waitUntil: 'domcontentloaded' });
+  const menus = [
+    await edge(
+      page.getByRole('button', { name: /^Model/ }),
+      page.getByRole('dialog', { name: 'Model' }),
+    ),
+  ];
+  await page.locator('nav a[href^="/chats/"]').first().click();
+  menus.push(
+    await edge(
+      page.locator('main h1 button[aria-haspopup=menu]'),
+      page.getByRole('menu', { name: 'Chat' }),
+    ),
+  );
+  check(
+    menus.every((d) => d < 1),
+    `menus: begin where their button does (${menus.join(' and ')} px off)`,
+  );
   const wrong: string[] = [];
   for (const path of ['/', '/tasks', '/settings']) {
     await page.goto(base + path, { waitUntil: 'domcontentloaded' });

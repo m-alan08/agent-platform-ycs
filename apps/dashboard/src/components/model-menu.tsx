@@ -37,7 +37,7 @@ export function ModelMenu({
   /** The AI and the family that are unfolded. */
   const [at, setAt] = useState<{ ai?: string | undefined; family?: string | undefined }>({});
   const [asking, setAsking] = useState<{ ai: ChatAi; model: Model } | null>(null);
-  const [place, setPlace] = useState({ below: false, height: 400 });
+  const [place, setPlace] = useState({ below: false, height: 400, left: 8 });
   const root = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
 
@@ -130,7 +130,10 @@ export function ModelMenu({
           const page = document.getElementById('main')?.getBoundingClientRect();
           const above = box.top - (page?.top ?? 0) - 16;
           const below = (page?.bottom ?? window.innerHeight) - box.bottom - 28;
-          setPlace({ below: below > above, height: Math.max(above, below) });
+          // From its own button's edge, unless there is no room for all of it (w-72, and 8 px).
+          const frame = button.current!.offsetParent!.clientWidth;
+          const left = Math.max(8, Math.min(button.current!.offsetLeft, frame - 288 - 8));
+          setPlace({ below: below > above, height: Math.max(above, below), left });
           const first = ai ?? (ais.length === 1 ? ais[0] : undefined);
           setAt({
             ai: first?.id,
@@ -154,9 +157,9 @@ export function ModelMenu({
         from={place.below ? 'top left' : 'bottom left'}
         role="dialog"
         aria-label="Model"
-        style={{ maxHeight: Math.min(place.height, 460) }}
+        style={{ maxHeight: Math.min(place.height, 460), left: place.left }}
         className={cx(
-          'absolute left-2 z-20 w-72 max-w-[calc(100%-1rem)] flex flex-col overflow-hidden rounded-xl border border-line bg-panel p-1.5 text-ui shadow-lg',
+          'absolute z-20 w-72 max-w-[calc(100%-1rem)] flex flex-col overflow-hidden rounded-xl border border-line bg-panel p-1.5 text-ui shadow-lg',
           place.below ? 'top-full mt-1.5' : 'bottom-13',
         )}
       >
