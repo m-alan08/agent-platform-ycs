@@ -2,19 +2,22 @@
 import { existsSync, readFileSync, readdirSync, statSync, statfsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { YcsClient } from '../index';
-import { loadAllowlist, removeWorktree } from './repo';
+import { SPARE, loadAllowlist, removeWorktree } from './repo';
 
 /** Less than this is left on the disk: old worktrees go first. */
 const ROOM = 1024 ** 3;
+const freeAt = (root: string) => {
+  const d = statfsSync(root);
+  return d.bavail * d.bsize;
+};
+/** Whether there is enough for something that only saves time. */
+export const hasRoom = (root: string) => existsSync(root) && freeAt(root) >= 4 * ROOM;
 
 /** (E46) A full disk: worktrees of finished work go, the oldest first. Their branches stay. */
 export async function makeRoom(
   client: Pick<YcsClient, 'getRun' | 'getChat'>,
   root: string,
-  free: () => number = () => {
-    const d = statfsSync(root);
-    return d.bavail * d.bsize;
-  },
+  free: () => number = () => freeAt(root),
 ): Promise<string[]> {
   if (!existsSync(root) || free() >= ROOM) return [];
   const folders = (d: string) =>
@@ -28,16 +31,18 @@ export async function makeRoom(
   const gone: string[] = [];
   for (const w of all) {
     if (free() >= ROOM) break;
-    const done = w.run.startsWith('cht_')
-      ? // One for the whole chat: the next message makes it again from its branch.
-        await client.getChat(w.run.split('-')[0]!).then(
-          ({ chat }) => !['queued', 'working'].includes(chat.status.state),
-          () => false,
-        )
-      : await client.getRun(w.run.replace(/-test$/, '')).then(
-          (run) => ['succeeded', 'failed', 'cancelled'].includes(run.status),
-          () => false,
-        );
+    const done = w.run.startsWith(SPARE)
+      ? true // nobody's yet
+      : w.run.startsWith('cht_')
+        ? // One for the whole chat: the next message makes it again from its branch.
+          await client.getChat(w.run.split('-')[0]!).then(
+            ({ chat }) => !['queued', 'working'].includes(chat.status.state),
+            () => false,
+          )
+        : await client.getRun(w.run.replace(/-test$/, '')).then(
+            (run) => ['succeeded', 'failed', 'cancelled'].includes(run.status),
+            () => false,
+          );
     if (!done) continue;
     // Without force: a worktree with changes that are in no commit stays.
     const ok = await Promise.resolve()

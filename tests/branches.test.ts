@@ -3,7 +3,16 @@
  * that has a real git server. Every Edge Cases row of the plan for F12 to F14 is here.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -836,6 +845,68 @@ describe('a computer without a checkout (F23)', () => {
     clock += 8 * 24 * 3_600_000;
     await expect(ask(c.own, c.id)).rejects.toBeTruthy();
   });
+
+  it('has a checkout ready for the next new chat, and never one that somebody touched', async () => {
+    const w = await world();
+    const big = join(dir, 'big');
+    g(dir, 'clone', '-q', w.repo.dir!, big);
+    mkdirSync(join(big, 'many'));
+    for (let i = 0; i < 300; i++) writeFileSync(join(big, 'many', `${i}.txt`), `${i}\n`.repeat(50));
+    g(big, 'add', '-A');
+    g(big, '-c', 'user.name=o', '-c', 'user.email=o@example.test', 'commit', '-qm', 'many');
+    g(big, 'push', '-q', 'origin', 'HEAD:main');
+    const c = await w.computer('cloud');
+    setRepoAllowlistFile(join(dir, 'none.json'));
+    const stop = new AbortController();
+    const steps = ['b', 'c', 'd', 'e'].map((n) => write(`${n}.txt`, `${n}\n`));
+    const working = runWorker({
+      ...{ client: c.own, agentId: c.id, workerId: 'cloud', cloneRoot: join(dir, 'home') },
+      ...{ executor: new SimulatedExecutor(steps), signal: stop.signal, freshMs: 300 },
+      ...{ workRoot: join(dir, 'w'), worktreeRoot: join(dir, 't'), log: (l) => logged.push(l) },
+    });
+    const spare = join(dir, 't', 'shop', `spare-${c.id}`);
+    const there = () => vi.waitFor(() => expect(existsSync(spare)).toBe(true), 20_000);
+    const chat = async (name: string) => {
+      const { id } = (await w.start(`Add ${name}`, c.id)).chat;
+      await vi.waitFor(async () => expect((await w.branch(id))?.state).toBe('pushed'), 20_000);
+      return w
+        .files((await w.branch(id))!.name)
+        .filter((f) => !f.startsWith('many/'))
+        .join();
+    };
+    const how = () => logged.flatMap((l) => /worktree (lay ready|created)/.exec(l)?.[1] ?? []);
+    try {
+      expect(await chat('b')).toBe('a.txt,b.txt');
+      await there();
+      // What others merged since is in it.
+      w.others('main', 'new.txt', 'new\n');
+      const [clone] = readdirSync(join(dir, 'home'));
+      const tip = g(w.repo.dir!, 'rev-parse', 'main');
+      await vi.waitFor(
+        () => expect(g(join(dir, 'home', clone!), 'rev-parse', 'main')).toBe(tip),
+        20_000,
+      );
+      const file = statSync(join(spare, 'many', '7.txt')).ino;
+      expect(await chat('c')).toBe('a.txt,c.txt,new.txt');
+      expect(how()).toEqual(['created', 'lay ready']);
+      // The very same files: they were not written while somebody waited.
+      const trees = readdirSync(join(dir, 't', 'shop')).filter((d) => d.startsWith('cht_'));
+      const inodes = trees.map((d) => statSync(join(dir, 't', 'shop', d, 'many', '7.txt')).ino);
+      expect(inodes).toContain(file);
+      await there();
+      writeFileSync(join(spare, 'odd.txt'), 'odd\n');
+      expect(await chat('d')).toBe('a.txt,d.txt,new.txt');
+      expect(how()).toEqual(['created', 'lay ready', 'created']);
+      // It is no longer one of this repository.
+      await there();
+      writeFileSync(join(spare, '.git'), 'gitdir: /nowhere\n');
+      expect(await chat('e')).toBe('a.txt,e.txt,new.txt');
+      expect(how().at(-1)).toBe('created');
+    } finally {
+      stop.abort();
+      await working;
+    }
+  }, 60_000);
 
   it('gives a project with the same repository name nothing of another one', async () => {
     const w = await world();

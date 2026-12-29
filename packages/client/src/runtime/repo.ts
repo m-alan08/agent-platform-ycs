@@ -219,6 +219,8 @@ export interface Worktree {
   stays?: boolean;
   /** The branch it was to go on from is gone. */
   startedOver?: boolean;
+  /** It was made before anybody asked. */
+  ready?: boolean;
 }
 
 export async function discardCheckout(entry: AllowedRepository, dir: string) {
@@ -233,9 +235,11 @@ async function freshCheckout(
   dir: string,
   commit: string,
   baseRef: string,
+  spare?: string,
 ): Promise<Worktree> {
   if (existsSync(dir)) await discardCheckout(entry, dir);
-  await git(['worktree', 'add', '--detach', dir, commit], entry.path);
+  if (!spare || !(await takeSpare(entry, spare, dir, commit)))
+    await git(['worktree', 'add', '--detach', dir, commit], entry.path);
   const wt = { dir, baseCommit: commit, baseRef, reused: false };
   await isolateAgentConfig(wt);
   await assertPristine(wt, commit);
@@ -253,6 +257,62 @@ async function linkedTo(entry: AllowedRepository, dir: string): Promise<boolean>
   }
 }
 
+const placeOf = (root: string, repository: string) =>
+  join(root, repository.replace(/[^a-zA-Z0-9._-]/g, '_'));
+
+/** Its folder's name begins with this. */
+export const SPARE = 'spare-';
+
+/**
+ * Writing all files of a repository takes a second or more, and somebody waits for a new chat's first
+ * answer. So where this AI works, a checkout that nobody has used yet lies ready for the next chat.
+ */
+export async function keepSpare(
+  entry: AllowedRepository,
+  repository: string,
+  root: string,
+  agentId: string,
+): Promise<void> {
+  const place = placeOf(root, repository);
+  const spare = join(place, `${SPARE}${agentId}`);
+  if (!existsSync(place) || !readdirSync(place).some((d) => d.endsWith(`-${agentId}`))) return;
+  if (existsSync(spare)) {
+    if (await linkedTo(entry, spare)) return;
+    await discardCheckout(entry, spare);
+  }
+  // Under another name until it is whole: a chat may ask for it at any time.
+  const making = `${spare}-new`;
+  if (existsSync(making)) await discardCheckout(entry, making);
+  await git(['worktree', 'add', '--detach', making, entry.baseBranch], entry.path);
+  // Git reads every file again that is as new as its list of them. A moment later it need not.
+  await new Promise((r) => setTimeout(r, 1100));
+  await git(['update-index', '-q', '--refresh'], making, { allowExit: [1] });
+  await git(['worktree', 'move', making, spare], entry.path);
+}
+
+/** The one that lies ready becomes `dir`, at `ref`. Any doubt, and a new one is made. */
+async function takeSpare(
+  entry: AllowedRepository,
+  spare: string,
+  dir: string,
+  ref: string,
+  branch?: string,
+): Promise<boolean> {
+  if (!existsSync(spare) || !(await linkedTo(entry, spare))) return false;
+  try {
+    await git(['worktree', 'move', spare, dir], entry.path);
+    const all = ['status', '--porcelain=v1', '--untracked-files=all', '--ignored'];
+    if ((await git(all, dir)).trim()) throw new Error('somebody used it');
+    // Only what changed since it was made is written.
+    await git(['checkout', '-q', ...(branch ? ['-b', branch] : ['--detach']), ref], dir);
+    return true;
+  } catch {
+    await discardCheckout(entry, dir);
+    if (branch) await git(['branch', '-q', '-D', branch], entry.path, { allowExit: [1] });
+    return false;
+  }
+}
+
 /** Idempotent: a reclaimed attempt finds and reuses its worktree. */
 export async function provisionWorktree(
   entry: AllowedRepository,
@@ -265,11 +325,12 @@ export async function provisionWorktree(
 ): Promise<Worktree> {
   const ws = run.workspace;
   if (!ws) throw new ExecutorError('forbidden', 'run has no workspace');
-  const place = join(root, ws.repository.replace(/[^a-zA-Z0-9._-]/g, '_'));
+  const place = placeOf(root, ws.repository);
   // Runs from before 1.16.0 have one each.
   const own = join(place, run.id);
   const dir = run.chatId && !existsSync(own) ? join(place, `${run.chatId}-${run.agent.id}`) : own;
   mkdirSync(place, { recursive: true });
+  const spare = join(place, `${SPARE}${run.agent.id}`);
   let baseRef = ws.baseRef ?? entry.baseBranch;
   if (run.mode === 'review') {
     const commit = (
@@ -277,7 +338,7 @@ export async function provisionWorktree(
     ).trim();
     // Never reuse a review checkout (1.7.0): whatever a crashed attempt left in it, modified,
     // staged, untracked or ignored, is discarded with it. Each attempt reviews a fresh tree.
-    return freshCheckout(entry, dir, commit, baseRef);
+    return freshCheckout(entry, dir, commit, baseRef, spare);
   }
   const branch = runBranch(run);
   const isBase = async (ref: string) =>
@@ -337,14 +398,17 @@ export async function provisionWorktree(
       baseRef = entry.baseBranch;
     }
   }
+  let ready = false;
   if (exists.trim()) await git(['worktree', 'add', dir, branch], entry.path);
   else {
-    await git(['worktree', 'add', '-b', branch, dir, baseRef], entry.path);
+    ready = !!run.chatId && (await takeSpare(entry, spare, dir, baseRef, branch));
+    if (!ready) await git(['worktree', 'add', '-b', branch, dir, baseRef], entry.path);
   }
   const baseCommit = (await git(['merge-base', branch, baseRef], entry.path)).trim();
   const wt = {
     ...{ dir, branch, baseCommit, baseRef, reused: !!exists.trim() },
     ...(startedOver ? { startedOver } : {}),
+    ...(ready ? { ready } : {}),
   };
   await (trusted ? showAgentConfig(wt) : isolateAgentConfig(wt));
   return wt;

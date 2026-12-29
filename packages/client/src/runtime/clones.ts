@@ -8,7 +8,8 @@ import { join, sep } from 'node:path';
 import type { PushToken } from '@ycs/protocol';
 import { type YcsClient, YcsApiError } from '../index';
 import { cloneName, cloneRepository } from './push';
-import { type AllowedRepository, loadAllowlist } from './repo';
+import { type AllowedRepository, keepSpare, loadAllowlist } from './repo';
+import { hasRoom } from './room';
 
 /** As new as this, it is used as it is. */
 const NEW_MS = 10 * 60_000;
@@ -22,7 +23,14 @@ export class Clones {
   private timer: NodeJS.Timeout | undefined;
 
   constructor(
-    private o: { client: YcsClient; agentId: string; root: string; log: (l: string) => void },
+    private o: {
+      client: YcsClient;
+      agentId: string;
+      root: string;
+      log: (l: string) => void;
+      /** Where its chats have their checkouts. */
+      trees: string;
+    },
   ) {}
 
   /** An answer can begin with it as it is. */
@@ -63,7 +71,9 @@ export class Clones {
         const repository = rest.join('/');
         if (signal.aborted) return;
         if (!repository || !entry.path.startsWith(root) || !existsSync(entry.path)) continue;
-        if (this.unwanted.has(name) || this.asked(entry, everyMs / 2)) continue;
+        if (this.unwanted.has(name)) continue;
+        await this.ready(repository, entry);
+        if (this.asked(entry, everyMs / 2)) continue;
         await this.bring(projectId!, repository, () =>
           this.o.client.cloneToken(this.o.agentId, {
             as: { kind: 'agent', id: this.o.agentId },
@@ -85,6 +95,24 @@ export class Clones {
     };
     again(Math.min(1_000, everyMs));
     signal.addEventListener('abort', () => clearTimeout(this.timer), { once: true });
+  }
+
+  private making: Promise<void> = Promise.resolve();
+  /** One at a time: a checkout that lies ready for the next new chat there. */
+  ready(repository: string, entry: AllowedRepository): Promise<void> {
+    if (!this.keeping || this.over) return this.making;
+    return (this.making = this.making.then(async () => {
+      if (this.over || !hasRoom(this.o.trees)) return;
+      await keepSpare(entry, repository, this.o.trees, this.o.agentId).catch((e: unknown) =>
+        this.o.log(`${repository}: no checkout lies ready (${(e as Error).message})`),
+      );
+    }));
+  }
+  private over = false;
+  /** Git is not left in the middle of it. */
+  close(): Promise<void> {
+    this.over = true;
+    return this.making;
   }
 
   /** An answer worked in it, so it is worth keeping. */

@@ -39,3 +39,26 @@ it.each([
   // Two ways: the last words, and that it is over.
   expect(Math.min(...after)).toBeLessThan(2 * FAR);
 });
+
+it('an AI that a teammate asks in a channel begins as soon', async () => {
+  const { adam, maya, client } = await team({ own: true, signIn: true, farMs: FAR });
+  const hers = await maya.ask('Soup');
+  (await maya.begins()).ends();
+  await maya.over(hers);
+  const [p] = (await client.channels(`human:${adam.as.id}`)).projects;
+  const before: number[] = [];
+  for (let n = 0; n < 3; n++) {
+    await new Promise((r) => setTimeout(r, 2 * FAR));
+    const asked = performance.now();
+    const { event } = await adam.client.post(p!.channels[0]!.id, {
+      ...{ as: adam.as, body: `Which? ${n}` },
+      mentions: [{ chatId: hers, agentId: maya.agent.id }],
+    });
+    // Her yes to the first is for all from him.
+    if (!n) await maya.client.allowQuestion(event!.question!.id, { as: maya.as, always: true });
+    (await maya.begins()).ends();
+    before.push(performance.now() - asked);
+  }
+  console.log(`in a channel: ${before.map(Math.round).join(', ')} ms before`);
+  expect(Math.min(...before)).toBeLessThan(500);
+});
