@@ -238,11 +238,12 @@ describe('the helper', () => {
     yes(true);
     await starting;
     make();
-    says({ say: [LISTENS, [40, { is: 'text', done: 'late', now: '' }]] });
+    // Late enough that whoever waits for the first is there before the second.
+    says({ say: [LISTENS, [500, { is: 'text', done: 'late', now: '' }]] });
     await d.start([]);
     await until(() => last()?.is === 'listening');
     d.drop();
-    await new Promise((r) => setTimeout(r, 100));
+    await new Promise((r) => setTimeout(r, 700));
     expect(told).toEqual([{ is: 'listening' }]);
   });
 
