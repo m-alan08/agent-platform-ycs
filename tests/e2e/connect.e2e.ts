@@ -348,6 +348,43 @@ try {
     );
     await context.close();
   }
+  {
+    // A phone whose address bar has gone away: its window is higher than `svh` says, here by 100 px.
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 760 },
+      isMobile: true,
+      hasTouch: true,
+    });
+    await context.route('**/*.css*', async (route) => {
+      const response = await route.fetch();
+      const body = (await response.text()).replace(/([\d.]+)svh/g, 'calc($1 * (1vh - 1px))');
+      await route.fulfill({ response, body });
+    });
+    const page = await context.newPage();
+    await page.goto(`${base}/download`);
+    await page.locator('.stage[data-live]').waitFor();
+    const below: string[] = [];
+    for (const k of [0, 1, 2, 3, 4]) {
+      await page.evaluate((k) => {
+        const stage = document.querySelector<HTMLElement>('.stage')!;
+        scrollTo(0, ((stage.offsetHeight - innerHeight) * k) / 4);
+      }, k);
+      await page.waitForTimeout(1300);
+      below.push(
+        await page.evaluate(() => {
+          const gap =
+            innerHeight - document.querySelector('.stage-window')!.getBoundingClientRect().bottom;
+          return `${Math.round(gap)} ${getComputedStyle(document.body).backgroundColor}`;
+        }),
+      );
+    }
+    const [black, white] = ['0 rgb(0, 0, 0)', '0 rgb(255, 255, 255)'];
+    check(
+      below.join() === [black, black, black, black, white].join(),
+      `front E19: no strip below when a phone's bar goes away (${below.join(', ')})`,
+    );
+    await context.close();
+  }
   for (const [width, height, dark] of [
     [360, 740, true],
     [768, 1024, false],
