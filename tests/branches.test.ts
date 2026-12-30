@@ -919,6 +919,71 @@ describe('a computer without a checkout (F23)', () => {
     }
   }, 60_000);
 
+  it('answers a teammate from the checkout that lies ready, and clears up after the answer', async () => {
+    const w = await world();
+    const c = await w.computer('cloud');
+    const his = await w.start('Look around', c.id);
+    await c.work([{ ok: { reply: 'The port is 81.' } }]);
+    gh.allow(w.repo, 'maya', 'push');
+    const hers = await signIn(s.url.replace(/\/v1$/, ''), 'maya');
+    const maya = new YcsClient({ baseUrl: s.url, token: hers.token! });
+    const developer = (await maya.me()).developer!;
+    const bot = await w.computer('bot', { me: maya, developer, token: hers.token! });
+    setRepoAllowlistFile(join(dir, 'none.json'));
+    const stop = new AbortController();
+    const seen: Array<{ workdir: string; ino: number }> = [];
+    const executor = new SimulatedExecutor([
+      { ok: { reply: 'It is 81.' } },
+      { ok: { reply: 'Still 81.' } },
+    ]);
+    const execute = executor.execute.bind(executor);
+    executor.execute = (input) => {
+      seen.push({ workdir: input.workdir, ino: statSync(join(input.workdir, 'a.txt')).ino });
+      return execute(input);
+    };
+    const trees = join(dir, 't', 'shop');
+    const spare = join(trees, `spare-${c.id}`);
+    const ask = async (text: string) => {
+      setRepoAllowlistFile(join(dir, 'bot.json'));
+      await maya.startChat({
+        as: { kind: 'human', id: developer.id },
+        ...{ project: w.project, text: 'Set up the proxy', repository: 'shop', agentId: bot.id },
+      });
+      await bot.work([{ ok: { reply: 'I wait.', questions: [{ chatId: his.chat.id, text }] } }]);
+      setRepoAllowlistFile(join(dir, 'none.json'));
+      const [q] = await w.me.questions(`human:${w.as.id}`);
+      await w.me.allowQuestion(q!.id, { as: w.as });
+    };
+    const answer = async (text: string) =>
+      vi.waitFor(async () => {
+        const entries = (await w.me.getChat(his.chat.id)).entries;
+        expect(JSON.stringify(entries)).toContain(text);
+      }, 20_000);
+    await ask('Which port?');
+    const working = runWorker({
+      ...{ client: c.own, agentId: c.id, workerId: 'cloud', cloneRoot: join(dir, 'home') },
+      ...{ executor, signal: stop.signal, freshMs: 300, log: (l: string) => logged.push(l) },
+      ...{ workRoot: join(dir, 'w'), worktreeRoot: join(dir, 't') },
+    });
+    try {
+      await answer('It is 81.');
+      // It never had a chat in this copy, and still the next question need not wait.
+      await vi.waitFor(() => expect(existsSync(spare)).toBe(true), 20_000);
+      expect(existsSync(seen[0]!.workdir)).toBe(false);
+      const ready = statSync(join(spare, 'a.txt')).ino;
+      await ask('Still that one?');
+      await answer('Still 81.');
+      expect(seen[1]!.ino).toBe(ready);
+      expect(logged.filter((l) => /AI begins .*repository \d+, checkout \d+/.test(l))).toHaveLength(
+        2,
+      );
+      await vi.waitFor(() => expect(existsSync(seen[1]!.workdir)).toBe(false), 20_000);
+    } finally {
+      stop.abort();
+      await working;
+    }
+  }, 60_000);
+
   it('gives a project with the same repository name nothing of another one', async () => {
     const w = await world();
     const c = await w.computer('cloud');

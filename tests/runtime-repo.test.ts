@@ -1343,6 +1343,70 @@ describe('security review 1.7.0 regressions', () => {
     expect(statSync(join(spare, file)).ino).toBe(lies);
   });
 
+  it('a teammate’s question takes the checkout that lies ready, as clean as a new one', async () => {
+    const x = await setup();
+    const { allowedRepository, keepSpare, provisionWorktree } =
+      await import('../packages/client/src/runtime/repo');
+    writeFileSync(join(x.repo, 'AGENTS.md'), 'MARKER\n');
+    g(x.repo, 'add', '-A');
+    g(x.repo, 'commit', '-qm', 'instructions');
+    const entry = allowedRepository(REPO);
+    const agent = { id: x.reviewer.id };
+    const place = join(x.worktrees, REPO.replace(/[^a-zA-Z0-9._-]/g, '_'));
+    mkdirSync(place, { recursive: true });
+    noLargeFiles(x.repo);
+    const spare = join(place, `spare-${agent.id}`);
+    // It never worked here, so none lies ready, until it has read this repository for somebody.
+    await keepSpare(entry, REPO, x.worktrees, agent.id);
+    expect(existsSync(spare)).toBe(false);
+    const lying = async () => {
+      await keepSpare(entry, REPO, x.worktrees, agent.id, true);
+      return statSync(join(spare, 'src', 'math.js')).ino;
+    };
+    const asked = (n: string) => {
+      const run = {
+        ...{ id: `run_01M9R5AAAAAAAAAAAAAAAAAA${n}`, agent, mode: 'review', question: {} },
+        workspace: { repository: REPO, commit: g(x.repo, 'rev-parse', 'main') },
+      } as unknown as Parameters<typeof provisionWorktree>[1];
+      return provisionWorktree(entry, run, x.worktrees);
+    };
+    const file = (wt: { dir: string }) => statSync(join(wt.dir, 'src', 'math.js')).ino;
+
+    const first = await lying();
+    // What was merged since is in it, and a program of its person's git does not run for it.
+    writeFileSync(join(x.repo, 'new.txt'), 'new\n');
+    writeFileSync(join(x.repo, '.gitattributes'), '*.txt filter=mine\n');
+    g(x.repo, 'add', '-A');
+    g(x.repo, 'commit', '-qm', 'new');
+    const ran = join(x.worktrees, 'ran');
+    g(x.repo, 'config', 'filter.mine.smudge', `touch ${ran}; cat`);
+    g(x.repo, 'config', 'filter.mine.clean', `touch ${ran}; cat`);
+    const wt = await asked('C');
+    expect(file(wt)).toBe(first);
+    expect(readFileSync(join(wt.dir, 'new.txt'), 'utf8')).toBe('new\n');
+    expect(existsSync(join(wt.dir, 'AGENTS.md'))).toBe(false);
+    expect(g(wt.dir, 'rev-parse', 'HEAD')).toBe(g(x.repo, 'rev-parse', 'main'));
+    expect(existsSync(ran)).toBe(false);
+    g(x.repo, 'config', '--remove-section', 'filter.mine');
+
+    // Nor does it for a new one, as a review gets.
+    const review = {
+      ...{ id: 'run_01M9R5AAAAAAAAAAAAAAAAAAAE', agent, mode: 'review' },
+      workspace: { repository: REPO, commit: g(x.repo, 'rev-parse', 'main') },
+    } as unknown as Parameters<typeof provisionWorktree>[1];
+    g(x.repo, 'config', 'filter.mine.clean', `touch ${ran}; cat`);
+    await provisionWorktree(entry, review, x.worktrees);
+    expect(existsSync(ran)).toBe(false);
+    g(x.repo, 'config', '--remove-section', 'filter.mine');
+
+    // Somebody touched the next one: a new one is made.
+    const second = await lying();
+    writeFileSync(join(spare, 'odd.txt'), 'odd\n');
+    const other = await asked('D');
+    expect(file(other)).not.toBe(second);
+    expect(existsSync(join(other.dir, 'odd.txt'))).toBe(false);
+  });
+
   it('[blocker 3] repository instructions and agent config never reach the provider, at any depth, in implement and review runs', async () => {
     const x = await setup();
     // Inert markers committed to the repository, as in Codex's measurement.
