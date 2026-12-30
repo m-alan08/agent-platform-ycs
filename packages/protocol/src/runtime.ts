@@ -60,8 +60,61 @@ export const RunErrorKind = z.enum([
   'forbidden',
   /** (1.20.0) A teammate's AI changed the same lines: its person is asked. It goes on by itself later. */
   'overlap',
+  /** Per-run wall-clock timeout exceeded. Not retried. */
+  'timeout',
+  /** Per-run resource or spending budget exceeded. Not retried. */
+  'budget_exceeded',
 ]);
 export type RunErrorKind = z.infer<typeof RunErrorKind>;
+
+/** Optional per-run resource and spending caps enforced by the server on heartbeat/complete. */
+export const RunBudget = z.object({
+  maxTokens: z.number().int().positive().max(100_000_000).optional(),
+  maxCostUsd: z.number().positive().max(100_000).optional(),
+  maxSteps: z.number().int().positive().max(100_000).optional(),
+});
+export type RunBudget = z.infer<typeof RunBudget>;
+
+/** Observed per-run resource consumption reported by the worker. */
+export const RunUsage = z.object({
+  tokens: z.number().int().min(0).optional(),
+  costUsd: z.number().min(0).optional(),
+  steps: z.number().int().min(0).optional(),
+});
+export type RunUsage = z.infer<typeof RunUsage>;
+
+/** Structured, append-only execution log entry for a run. */
+export const RunEventLevel = z.enum(['debug', 'info', 'warn', 'error']);
+export type RunEventLevel = z.infer<typeof RunEventLevel>;
+
+export const RunEvent = z.object({
+  seq: z.number().int().positive(),
+  runId: RunId,
+  projectId: ProjectId,
+  at: Timestamp,
+  level: RunEventLevel,
+  event: z.string().min(1).max(80),
+  attempt: z.number().int().min(0),
+  workerId: z.string().max(120).optional(),
+  message: z.string().max(500).optional(),
+  data: z.record(z.string(), z.unknown()).optional(),
+});
+export type RunEvent = z.infer<typeof RunEvent>;
+
+/** Observed health status of a managed-run worker process. */
+export const WorkerHealthStatus = z.enum(['healthy', 'degraded', 'offline']);
+export type WorkerHealthStatus = z.infer<typeof WorkerHealthStatus>;
+
+export const WorkerHealth = z.object({
+  agentId: AgentId,
+  workerId: z.string().min(1).max(120),
+  status: WorkerHealthStatus,
+  lastSeenAt: Timestamp,
+  activeRuns: z.number().int().min(0),
+  lastError: z.string().max(300).optional(),
+  lastErrorAt: Timestamp.optional(),
+});
+export type WorkerHealth = z.infer<typeof WorkerHealth>;
 
 /** Structured output a managed agent returns. The worker, not the agent, writes it to YCS. */
 export const RunOutput = z.object({
@@ -335,6 +388,19 @@ export const Run = z.object({
       workspace: RunWorkspaceResult.optional(),
     })
     .optional(),
+  /** Owner-configured per-run wall-clock timeout in seconds (checked on heartbeat and reaper). */
+  timeoutSeconds: z
+    .number()
+    .int()
+    .min(1)
+    .max(7 * 24 * 3600)
+    .optional(),
+  /** Computed deadline for the current run execution once claimed/started. */
+  deadlineAt: Timestamp.optional(),
+  /** Optional resource/spending limits enforced by the server. */
+  budget: RunBudget.optional(),
+  /** Observed resource consumption accumulated across heartbeats/completion. */
+  usage: RunUsage.optional(),
   approvedBy: ActorRef.optional(),
   idempotencyKey: z.string().min(1).max(200).optional(),
   history: ListOf(RunHistoryEntry, 200),
@@ -353,6 +419,15 @@ export const CreateRunRequest = z.object({
   /** Required for implement and review runs. `overlaps` is computed by the server. */
   workspace: RunWorkspace.omit({ overlaps: true }).optional(),
   maxAttempts: z.number().int().min(1).max(10).default(3),
+  /** Optional per-run wall-clock execution timeout in seconds. */
+  timeoutSeconds: z
+    .number()
+    .int()
+    .min(1)
+    .max(7 * 24 * 3600)
+    .optional(),
+  /** Optional per-run resource/spending limits. */
+  budget: RunBudget.optional(),
   /** Same key → same run (duplicate submissions create nothing). */
   idempotencyKey: z.string().min(1).max(200).optional(),
   via: z.string().max(64).optional(),
@@ -363,6 +438,8 @@ export const ClaimRunRequest = z.object({
   as: z.object({ kind: z.literal('agent'), id: AgentId }),
   workerId: z.string().min(1).max(120),
   leaseSeconds: z.number().int().min(10).max(3600).default(120),
+  /** Optional per-agent concurrency cap enforced atomically at claim time. */
+  maxConcurrent: z.number().int().min(1).max(100).optional(),
   /** (1.15.0) What this worker can do. One that cannot fetch files gets no chat that has some. */
   can: z.array(z.string().max(20)).max(20).optional(),
   /** (1.16.0) How long the server may hold this request until there is a run. */
@@ -375,6 +452,8 @@ export const RunHeartbeatRequest = z.object({
   leaseToken: z.string().min(1),
   leaseSeconds: z.number().int().min(10).max(3600).default(120),
   checkpoint: RunCheckpoint.omit({ at: true }).optional(),
+  /** Observed cumulative usage reported during execution. */
+  usage: RunUsage.optional(),
 });
 export type RunHeartbeatRequest = z.input<typeof RunHeartbeatRequest>;
 
@@ -391,6 +470,8 @@ export const CompleteRunRequest = z.object({
     .max(7 * 24 * 3600)
     .optional(),
   checkpoint: RunCheckpoint.omit({ at: true }).optional(),
+  /** Observed final usage reported on completion. */
+  usage: RunUsage.optional(),
   result: z
     .object({
       output: RunOutput.optional(),
@@ -614,6 +695,9 @@ export const RunHeartbeatResponse = z.object({
   limitReached: z.boolean().optional(),
   /** (1.20.0) Save the changes so far and end the run with `overlap`. */
   pause: z.boolean().optional(),
+  /** True when the run exceeded its configured timeout or budget and must stop immediately. */
+  timeoutExceeded: z.boolean().optional(),
+  budgetExceeded: z.boolean().optional(),
   expiresAt: Timestamp,
 });
 export type RunHeartbeatResponse = z.infer<typeof RunHeartbeatResponse>;
@@ -622,10 +706,13 @@ export const RUN_ROUTES = {
   create: 'POST /runs',
   list: 'GET /runs?project=&status=&agent=',
   get: 'GET /runs/:runId',
+  events: 'GET /runs/:runId/events',
   approve: 'POST /runs/:runId/approve',
+  pause: 'POST /runs/:runId/pause',
   cancel: 'POST /runs/:runId/cancel',
   resume: 'POST /runs/:runId/resume',
   claim: 'POST /runs/claim',
+  workers: 'GET /workers',
   autonomy: 'PUT|GET /agents/:agentId/autonomy',
   heartbeat: 'POST /runs/:runId/heartbeat',
   complete: 'POST /runs/:runId/complete',

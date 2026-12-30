@@ -31,6 +31,8 @@ import {
   heartbeatRun,
   reportLive,
   listRuns,
+  pauseRun,
+  reapExpiredRuns,
   requestRun,
   requestRunForDelegation,
   requestRunForHandoff,
@@ -150,6 +152,8 @@ import {
 } from './services/agents';
 import { RESERVED_KEYS, addOwnAi, enlistOwnAis, removeOwnAi } from './services/own-agents';
 import { ingestEvents, listEvents } from './services/events';
+import { listRunEvents } from './services/run-events';
+import { listWorkerHealth } from './services/worker-health';
 import {
   approve,
   cancelReview,
@@ -1174,10 +1178,24 @@ export function createApp(opts: AppOptions) {
     ({ params, body }) => (runsAllowed(), reportPush(ctx, params.runId!, body)),
   );
   route('GET', '/runs/:runId', ({ params }) => getRun(ctx, params.runId!));
+  route('GET', '/runs/:runId/events', ({ params, query }) =>
+    listRunEvents(ctx, params.runId!, {
+      ...(query.since ? { sinceSeq: Number(query.since) } : {}),
+      ...(query.limit ? { limit: Number(query.limit) } : {}),
+    }),
+  );
+  route('GET', '/workers', ({ query }) =>
+    listWorkerHealth(ctx, query.agent ? { agentId: query.agent.replace(/^agent:/, '') } : {}),
+  );
   route(
     'POST',
     '/runs/:runId/approve',
     ({ params, body }) => (runsAllowed(), approveRun(ctx, params.runId!, body)),
+  );
+  route(
+    'POST',
+    '/runs/:runId/pause',
+    ({ params, body }) => (runsAllowed(), pauseRun(ctx, params.runId!, body)),
   );
   route('POST', '/runs/:runId/cancel', ({ params, body }) => {
     const run = cancelRun(ctx, params.runId!, body);
@@ -1725,12 +1743,36 @@ export function createApp(opts: AppOptions) {
     deadlineTimer.unref();
   }
   armDeadline();
+  /** Run post-end follow-up hooks safely for reaped runs without propagating failures. */
+  const followUpEnded = (ended: string[]) => {
+    for (const id of ended) {
+      optionally('overlaps', () => workEnded(ctx, id));
+      for (const [name, step] of [
+        ['autonomy', afterImplementRun],
+        ['autonomy', afterReviewRun],
+        ['autonomy', afterImplementCancelled],
+        ['objective', afterObjectiveRun],
+      ] as const)
+        optionally(name, () => step(ctx, getRunRecord(ctx, id)));
+    }
+  };
+  /** Reap expired leases whose runs are cancelled, timed out, or out of attempts. */
+  const reap = () => {
+    if (!runsOn) return;
+    try {
+      const ended = reapExpiredRuns(ctx);
+      if (ended.length) followUpEnded(ended);
+    } catch (e) {
+      console.warn(`[ycs] reaper: ${(e as Error).message}`);
+    }
+  };
   /** What time or a stop left to do: now, for a server that was off, and every hour. */
   const tidy = () => {
     try {
       eraseUnsent(ctx);
       eraseOldChats(ctx);
       if (runsOn) {
+        reap();
         afterRestart(ctx);
         settleQuestions(ctx);
         settleClashes(ctx);
@@ -1747,6 +1789,8 @@ export function createApp(opts: AppOptions) {
   tidy();
   const tidyTimer = setInterval(tidy, 3_600_000);
   tidyTimer.unref();
+  const reapTimer = setInterval(reap, 60_000);
+  reapTimer.unref();
   /** Idempotent shutdown: stop accepting, drop open (incl. SSE) connections, close the DB. */
   const close = () =>
     new Promise<void>((resolve) => {
@@ -1754,6 +1798,7 @@ export function createApp(opts: AppOptions) {
       closed = true;
       if (deadlineTimer) clearTimeout(deadlineTimer);
       clearInterval(tidyTimer);
+      clearInterval(reapTimer);
       for (const m of modules) m.close?.();
       server.close(() => {
         db.close();

@@ -55,9 +55,11 @@ import type {
   CreateRunRequest,
   Run,
   RunActionRequest,
+  RunEvent,
   RunHeartbeatRequest,
   RunHeartbeatResponse,
   RunPolicy,
+  WorkerHealth,
   AutonomyPolicy,
   Objective,
   ObjectiveDetail,
@@ -693,8 +695,14 @@ export class YcsClient {
   listRuns = (q: { project: string; status?: string; agent?: string }) =>
     this.request<Run[]>('GET', `/runs${qs(q)}`);
   getRun = (runId: string) => this.request<Run>('GET', `/runs/${enc(runId)}`);
+  listRunEvents = (runId: string, q: { since?: number; limit?: number } = {}) =>
+    this.request<RunEvent[]>('GET', `/runs/${enc(runId)}/events${qs(q)}`);
+  listWorkerHealth = (q: { agent?: string } = {}) =>
+    this.request<WorkerHealth[]>('GET', `/workers${qs(q)}`);
   approveRun = (runId: string, body: RunActionRequest) =>
     this.request<Run>('POST', `/runs/${enc(runId)}/approve`, body);
+  pauseRun = (runId: string, body: RunActionRequest) =>
+    this.request<Run>('POST', `/runs/${enc(runId)}/pause`, body);
   cancelRun = (runId: string, body: RunActionRequest) =>
     this.request<Run>('POST', `/runs/${enc(runId)}/cancel`, body);
   resumeRun = (runId: string, body: RunActionRequest) =>
