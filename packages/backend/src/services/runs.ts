@@ -83,6 +83,7 @@ import { READY_MS, workerSeen } from './presence';
 import { mayAnswer } from './question-store';
 import { cleanSteps, dropLive, keepLive, liveOf } from './live';
 import { getTaskRecord, transition } from './tasks';
+import { currentUsage, usedText } from './usage';
 import {
   LIMIT_AGAIN_MS,
   MAY_START,
@@ -903,7 +904,8 @@ export function setRunPolicy(ctx: Ctx, agentId: string, input: unknown): RunPoli
  *
  * (1.9.3) A run this claim ends because its worker was lost (a pending cancel, or the last attempt
  * used up) is added to `ended`, so the caller can run the same follow-up steps as a worker's
- * result, after this transaction commits.
+ * result, after this transaction commits. So is a run of an objective that has to wait for its
+ * agent's limit.
  */
 /** (1.16.0) Its worker is there, or comes when it is needed. */
 export const workerReady = (ctx: Ctx, agentId: string): boolean =>
@@ -956,6 +958,47 @@ export function rewriteRun(
         }
       : {}),
   });
+}
+
+/**
+ * Work on an objective goes on without anybody watching, so it leaves the rest of a plan to its
+ * person. Where a chat moves to another agent, its tasks do not (see usage.ts): they wait for the
+ * reset. Not a run whose answer is there already, as that asks nothing more of the provider, nor
+ * one that a person resumed: it is their plan, and it goes on until the provider itself refuses.
+ */
+function waitsAtLimit(ctx: Ctx, r: Run): boolean {
+  if (r.checkpoint?.output || !objectiveTaskOf(ctx, r.taskId)) return false;
+  const pause = r.history.findLast((h) => h.from === 'paused' || h.to === 'paused');
+  return !(pause?.to === 'queued' && pause.by?.startsWith('human:'));
+}
+
+/** The limit that keeps this run from starting now, or null. */
+function limitOf(ctx: Ctx, r: Run) {
+  if (!waitsAtLimit(ctx, r)) return null;
+  const usage = currentUsage(ctx, r.agent.id);
+  if (usage?.state !== 'limited') return null;
+  // Nobody knows when it is over, and this one has waited its hour: only trying can tell.
+  if (!usage.resetsAt && r.status === 'paused' && !r.pause?.until) return null;
+  return usage;
+}
+
+/** An agent reached its limit: its runs under way for an objective are asked to save and stop. */
+export function stopAtLimit(
+  ctx: Ctx,
+  agentId: string,
+  usage: { resetsAt: string | null },
+  covers: (projectId: string) => boolean,
+): void {
+  const running = docs<Run>(
+    ctx.db.all(
+      "SELECT doc FROM runs WHERE agent_id = ? AND status = 'running' AND lease_expires_at >= ?",
+      agentId,
+      iso(ctx),
+    ),
+  );
+  for (const r of running)
+    if (!r.chatId && !r.limitReached && covers(r.projectId) && waitsAtLimit(ctx, r))
+      save(ctx, { ...r, limitReached: { until: usage.resetsAt } });
 }
 
 export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run: Run | null } {
@@ -1072,6 +1115,30 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
           continue;
         }
       }
+      const limit = limitOf(ctx, r);
+      if (limit) {
+        const reason = `its agent ${usedText(limit)}`;
+        const waits = move(
+          ctx,
+          {
+            ...r,
+            pause: {
+              kind: 'usage_limit',
+              reason,
+              ...(limit.resetsAt ? { until: limit.resetsAt } : {}),
+            },
+            lastError: { kind: 'usage_limit', message: reason, at: now },
+          },
+          'paused',
+          `usage_limit: ${reason}`,
+          'system:system',
+        );
+        delete waits.lease;
+        delete waits.limitReached;
+        save(ctx, waits);
+        ended.push(waits.id);
+        continue;
+      }
       const expiresAt = new Date(Date.parse(now) + req.leaseSeconds * 1000).toISOString();
       const claimed: Run = {
         ...move(
@@ -1086,6 +1153,8 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
         lease: { workerId: req.workerId, token: ulid(), expiresAt },
       };
       delete claimed.pause;
+      // Asked of a worker that is gone. That limit is over, or the run would wait.
+      if (!claimed.chatId) delete claimed.limitReached;
       // A new attempt writes a new answer.
       delete claimed.trace;
       dropLive(ctx, claimed.id);

@@ -54,6 +54,7 @@ import {
 } from './autonomy';
 import { MANAGED_RUNS, MAX_INSTRUCTIONS, createRun, openRunCount, stopRunsForTasks } from './runs';
 import { createTask, getTaskRecord, transition, verificationFor } from './tasks';
+import { currentUsage, isShortWait, usedText } from './usage';
 
 const SYSTEM = { kind: 'system', id: 'system' } as const;
 /**
@@ -91,7 +92,50 @@ function outOfTime(ctx: Ctx, o: Objective, waitedFor: string[]): string {
   const open = [...new Set(waitedFor)]
     .map((id) => getTaskRecord(ctx, id))
     .filter((t) => !ownerApproved(ctx, t));
-  return `the duration limit of ${o.limits.maxDurationMinutes} minutes was reached${open.length ? `; it waited for you about ${open.map((t) => t.title).join(', ')}` : ''}`;
+  const limits = new Map(
+    atLimit(ctx, o).map((r) => [
+      r.agent.id,
+      `; it waited for the limit of ${agentDoc(ctx, r.agent.id).displayName}${r.pause?.until ? `, which resets ${r.pause.until}` : ''}`,
+    ]),
+  );
+  return `the duration limit of ${o.limits.maxDurationMinutes} minutes was reached${open.length ? `; it waited for you about ${open.map((t) => t.title).join(', ')}` : ''}${[...limits.values()].join('')}`;
+}
+
+/** Its runs that wait until an agent may use its plan again. */
+const atLimit = (ctx: Ctx, o: Objective): Run[] =>
+  allTaskIds(o)
+    .flatMap((id) =>
+      docs<Run>(ctx.db.all("SELECT doc FROM runs WHERE task_id = ? AND status = 'paused'", id)),
+    )
+    .filter((r) => r.pause?.kind === 'usage_limit');
+
+/**
+ * This run waits for its agent's limit now. It goes on by itself, but that can take hours, or longer
+ * than the objective has: its owner hears of it once, however many runs wait for the same.
+ */
+function tellLimit(ctx: Ctx, o: Objective, r: Run): void {
+  if (r.status !== 'paused' || r.pause?.kind !== 'usage_limit') return;
+  const { until } = r.pause;
+  const pauses = r.history.filter((h) => h.to === 'paused');
+  // It waited already: until a reset that was put off, or for its next try an hour later.
+  if (pauses.at(-1)?.from === 'paused' || (!until && pauses.length > 1)) return;
+  if (isShortWait(ctx, until)) return;
+  // Two can begin to wait in the same claim: the first of them speaks for both.
+  const began = (x: Run) => `${x.history.findLast((h) => h.to === 'paused')?.at} ${x.id}`;
+  if (atLimit(ctx, o).some((x) => x.agent.id === r.agent.id && began(x) < began(r))) return;
+  const usage = currentUsage(ctx, r.agent.id);
+  const { displayName } = agentDoc(ctx, r.agent.id);
+  const goesOn = !until
+    ? 'Nobody knows when it resets, so it is tried again every hour.'
+    : until < o.deadline
+      ? `It goes on by itself after ${until}.`
+      : `It resets only after the deadline of the objective, ${o.deadline}, which stops then.`;
+  tell(
+    ctx,
+    o,
+    'Waits for a limit',
+    `${displayName} ${usage?.state === 'limited' ? usedText(usage) : 'hit its limit'}, so its work on **${o.title}** (\`${o.id}\`) waits. Nothing is lost. ${goesOn}\n\nTo use the rest of the plan for it, resume the run: \`ycs run resume ${r.id} --as-human <you>\`.`,
+  );
 }
 
 function agentDoc(ctx: Ctx, id: string): Agent {
@@ -654,6 +698,7 @@ export function afterObjectiveRun(ctx: Ctx, run: Run): void {
   const owned = objectiveTaskOf(ctx, run.taskId);
   if (!owned) return;
   const o = owned.objective;
+  tellLimit(ctx, o, run);
   if (run.mode === 'plan') {
     if (o.status !== 'planning') return;
     ctx.db.tx(() => {

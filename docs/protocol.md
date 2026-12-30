@@ -322,6 +322,17 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   autonomy policy never goes to that policy's reviewer, nor to a managed agent without a policy in the project; a managed receiver that
   has one gets an `implement` run request, not a `task` run. These rules look at every agent the task was
   handed to or from before. Chats are not affected: they save their changes and move on.
+- **An objective stops at the limit of a plan**, instead of using it up until the provider refuses. Once an agent is
+  `limited` (98 % of its 5-hour window, a week that is used up, or a refusal), the answer to the next heartbeat of its
+  runs for an objective has `limitReached: true` (1.13.0), unless the limit resets within 15 minutes. The run is then
+  `paused` with `pause.kind: usage_limit` and `pause.until`, keeps its worktree, session and attempt, and is claimed again
+  after the reset. A claim gives out no other run of an objective for that agent: it pauses it in the same way, unless its
+  output is already saved. A run that its owner resumed goes on until the provider refuses; one that an AI resumed
+  waits. The owner is told once for each wait, and a deadline that passes meanwhile names it. As before, a report
+  counts only in the projects that its credential covers. No schema change. Runs outside an objective go on as before.
+- **Workers report the usage of a plan during runs in a repository and planning runs too**, not only in chats
+  (`POST /agents/:id/usage`), as far as the provider's program tells it on the way. A server from before this does
+  not stop the run for it. Codex is asked outside the folder that the run works in.
 - **An objective alone starts the runs of its tasks.** An agent covered by an autonomy or run policy could
   request them too, also with a `delegation` message, and so start a task before the one it depends on was
   reviewed, exceed `maxConcurrentRuns`, or use the whole policy scope instead of the task's. `POST /runs`

@@ -3,9 +3,10 @@
  * the agent, but a credential for one project is no authority over the agent's work in another.
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import type { ReportUsageResponse, Run, Task } from '@ycs/protocol';
+import type { Message, ReportUsageResponse, Run, Task } from '@ycs/protocol';
 import { newId } from '@ycs/protocol';
 import { createWorkspace, addMember, issueCredential } from '@ycs/storage';
+import { addRepository } from '../src/services/workspace';
 import { startServer } from './helpers';
 
 let s: Awaited<ReturnType<typeof startServer>>;
@@ -135,6 +136,56 @@ describe('a usage report with a credential for one project', () => {
       s.cleanup();
     }
   });
+});
+
+it('a report with a credential for another project ends no work of an objective', async () => {
+  const w = await world();
+  const maker = await w.register('alan:maker', 'lab');
+  const project = 'lab';
+  const { id: projectId } = w.db.get<{ id: string }>(
+    'SELECT id FROM projects WHERE slug = ?',
+    project,
+  )!;
+  addRepository(s.app.ctx, projectId, { name: 'web', defaultBranch: 'main' });
+  const policy = { repository: 'web', reviewer: w.core.ref, scope: ['src/'], test: 'unit' };
+  expect(
+    (
+      await w.alan.call('PUT', `/agents/${maker.ref.id}/autonomy`, {
+        ...{ as: w.alan.ref, project, ...policy },
+      })
+    ).status,
+  ).toBe(200);
+  const made = await w.alan.call('POST', '/objectives', {
+    ...{ as: w.alan.ref, project, title: 'Tidy', description: 'Tidy up.', planner: w.core.ref },
+  });
+  expect(made.status).toBe(201);
+  const { run } = (
+    await w.lab.call<{ run: Run }>('POST', '/runs/claim', {
+      ...{ as: w.core.ref, workerId: 'w1', leaseSeconds: 60 },
+    })
+  ).data;
+  expect(run.mode).toBe('plan');
+  const stops = async () =>
+    (
+      await w.lab.call<{ limitReached?: boolean }>('POST', `/runs/${run.id}/heartbeat`, {
+        ...{ as: w.core.ref, leaseToken: run.lease!.token, leaseSeconds: 60 },
+      })
+    ).data.limitReached;
+  await w.report(w.core, { limited: true });
+  expect(await stops()).toBeUndefined();
+  await w.report(w.lab, { limited: true });
+  expect(await stops()).toBe(true);
+  // The person hears of it, though it is the worker's credential that says so.
+  const ended = await w.lab.call<Run>('POST', `/runs/${run.id}/complete`, {
+    ...{ as: w.core.ref, leaseToken: run.lease!.token, outcome: 'failed' },
+    ...{ errorKind: 'usage_limit', message: 'stopped at its limit' },
+  });
+  expect(ended.data.status).toBe('paused');
+  const { data } = await w.alan.call<Message[]>(
+    'GET',
+    `/messages?participant=human:${w.alan.ref.id}`,
+  );
+  expect(data.map((m) => m.subject)).toContain('Waits for a limit: Tidy');
 });
 
 describe('a worker that asks for work with a credential for one project', () => {

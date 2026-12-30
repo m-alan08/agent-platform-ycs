@@ -44,13 +44,16 @@ import { objectiveTaskOf } from './objectives';
 import { onlyAsked } from './ownership';
 import { handoffBody, insertHandoff } from './reviews';
 import { presence } from './presence';
-import { MANAGED_RUNS, saveBeforeHandover, workerReady } from './runs';
+import { MANAGED_RUNS, saveBeforeHandover, stopAtLimit, workerReady } from './runs';
 import { assignTask, getTaskRecord } from './tasks';
 import { isOut, itWorks, triedInVain } from './working';
 
 const SYSTEM = { kind: 'system', id: 'system' } as const;
 /** A managed run that resumes within this time is not handed over. */
 const SHORT_WAIT_MS = 15 * 60_000;
+/** (1.10.0) Over in minutes: that is worth no handoff, no stop and no message. */
+export const isShortWait = (ctx: Ctx, until: string | null | undefined): boolean =>
+  !!until && Date.parse(until) - ctx.now().getTime() <= SHORT_WAIT_MS;
 /** Work an agent still has in hand. A task under review waits for its reviewer, not for it. */
 const IN_HAND = "('assigned','in_progress','blocked')";
 
@@ -127,6 +130,8 @@ export function reportUsage(ctx: Ctx, agentId: string, input: unknown): ReportUs
       const usage = saveUsage(ctx, agentId, before, redactDeep(current));
       const out: ReportUsageResponse = { usage, warnedTaskIds: [], handoffs: [] };
       if (usage.state === 'ok') return out;
+      if (usage.state === 'limited' && !isShortWait(ctx, usage.resetsAt))
+        stopAtLimit(ctx, agentId, usage, coveredBy(ctx, p));
       for (const task of tasksInHand(ctx, agentId, p)) {
         if (usage.state === 'limited') {
           const h = handOver(ctx, agent, task, usage, p);
@@ -175,7 +180,7 @@ export function usageFromRun(ctx: Ctx, run: Run): ReportUsageResponse | null {
         ? run.pause?.until
         : null;
   if (until === null) return null;
-  if (until && Date.parse(until) - ctx.now().getTime() <= SHORT_WAIT_MS) return null;
+  if (isShortWait(ctx, until)) return null;
   const before = currentUsage(ctx, run.agent.id);
   const out = reportUsage(ctx, run.agent.id, {
     limited: true,
@@ -193,7 +198,8 @@ export function usageFromRun(ctx: Ctx, run: Run): ReportUsageResponse | null {
     !told &&
     run.mode === 'implement' &&
     task.assignee?.id === run.agent.id &&
-    !isChat(ctx, task.id)
+    !isChat(ctx, task.id) &&
+    !objectiveTaskOf(ctx, task.id) // its owner hears of the objective (see objectives.ts)
   )
     notifyActor(ctx, {
       project: run.projectId,
@@ -309,6 +315,12 @@ function staysWithItsRun(ctx: Ctx, t: Task, agentId: string): boolean {
   return runs.some((r) => OPEN_RUN.includes(r.status)) || (t.state === 'blocked' && !!runs.length);
 }
 
+/** The projects that a report with this credential may change something in. */
+function coveredBy(ctx: Ctx, p: Principal | undefined): (projectId: string) => boolean {
+  const allowed = p ? accessibleProjectIds(ctx.db, { ...p, kind: 'agent' }) : null;
+  return (id) => !allowed || allowed.has(id);
+}
+
 /**
  * The agent's open tasks that this report may move. The limit is the agent's, but on a shared server
  * the authority is the caller's: only projects its credential covers and its person still has access
@@ -318,7 +330,7 @@ function staysWithItsRun(ctx: Ctx, t: Task, agentId: string): boolean {
  * does an answer to a teammate's question (see questions.ts).
  */
 function tasksInHand(ctx: Ctx, agentId: string, p: Principal | undefined): Task[] {
-  const allowed = p ? accessibleProjectIds(ctx.db, { ...p, kind: 'agent' }) : null;
+  const covers = coveredBy(ctx, p);
   return docs<Task>(
     ctx.db.all(
       `SELECT doc FROM tasks WHERE assignee = ? AND state IN ${IN_HAND}
@@ -327,14 +339,11 @@ function tasksInHand(ctx: Ctx, agentId: string, p: Principal | undefined): Task[
       `agent:${agentId}`,
     ),
   ).filter(
-    (t) =>
-      (!allowed || allowed.has(t.projectId)) &&
-      !objectiveTaskOf(ctx, t.id) &&
-      !staysWithItsRun(ctx, t, agentId),
+    (t) => covers(t.projectId) && !objectiveTaskOf(ctx, t.id) && !staysWithItsRun(ctx, t, agentId),
   );
 }
 
-const usedText = (u: AgentUsage) =>
+export const usedText = (u: AgentUsage) =>
   (u.usedPercent === null
     ? 'hit its limit'
     : `has used ${Math.floor(u.usedPercent)}% of its limit`) +
@@ -381,8 +390,7 @@ function handOver(
   const to = findReceiver(ctx, agent, task, p, chat);
   // Nobody could take it the first time: it is passed on once somebody can.
   if (recent.some((h) => h.trigger === 'usage_limit' && (h.to || !to))) return null;
-  const soon =
-    !!usage.resetsAt && Date.parse(usage.resetsAt) - ctx.now().getTime() <= SHORT_WAIT_MS;
+  const soon = isShortWait(ctx, usage.resetsAt);
   // Its worker reports back once the changes are saved, and then this runs again.
   if (chat && to && saveBeforeHandover(ctx, task.id, usage, soon)) return null;
   const written = recent.find((h) => !h.to);

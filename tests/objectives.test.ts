@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { YcsClient } from '../packages/client/src';
 import {
+  SimulatedCrash,
   SimulatedExecutor,
   allowRepository,
   runWorker,
@@ -48,6 +49,7 @@ const TEST = [
 ].join('\n');
 
 type Step = ConstructorParameters<typeof SimulatedExecutor>[0][number];
+type OnPhase = NonNullable<Parameters<typeof runWorker>[0]['onPhase']>;
 type Planned = {
   key: string;
   title: string;
@@ -106,12 +108,13 @@ async function setup() {
     test: 'unit',
     protectedPaths: ['src/secret/'],
   });
-  const work = (agentId: string, step: Step) =>
+  const work = (agentId: string, step: Step | SimulatedExecutor, onPhase?: OnPhase) =>
     runWorker({
       client,
       agentId,
       workerId: `w-${agentId}`,
-      executor: new SimulatedExecutor([step]),
+      executor: step instanceof SimulatedExecutor ? step : new SimulatedExecutor([step]),
+      ...(onPhase ? { onPhase } : {}),
       worktreeRoot: join(dir, 'worktrees'),
       leaseSeconds: 30,
       exitWhenIdle: true,
@@ -1762,5 +1765,270 @@ describe('what an objective is waiting for (1.9.2, client-side)', () => {
     st = stalledRuns(await x.runs(), new Date(t0 + 3 * 60_000));
     expect(st).toMatchObject([{ mode: 'plan', kind: 'lease_lapsed', minutes: 2 }]);
     expect(st[0]!.why).toContain('(gone) stopped heartbeating');
+  }, 60_000);
+});
+
+describe('an objective at the limit of a plan', () => {
+  const HOUR = 3_600_000;
+  /** Of the clock that `setup` starts with. */
+  const at = (ms: number) => new Date(Date.parse('2026-12-14T09:00:00Z') + ms).toISOString();
+  const RESET = at(2 * HOUR);
+  const full = (usedPercent = 98, resetsAt = RESET, kind: 'five_hour' | 'week' = 'five_hour') => ({
+    usedPercent,
+    windows: [{ kind, usedPercent, resetsAt }],
+  });
+  /** It reports this while it answers. Without a stop it is done a moment later. */
+  const reports = (usage: ReturnType<typeof full>, more: object = {}) =>
+    ({ hangMs: 1500, usage, ...more }) as Step;
+  const fix: Step = { ok: { writeFile: { path: 'src/math.js', content: FIXED } } };
+  const WAITS = 'Waits for a limit: Arithmetic helpers';
+
+  type X = Awaited<ReturnType<typeof setup>>;
+  const begin = async (keys = ['a'], limits: Record<string, number> = {}) => {
+    const x = await setup();
+    const obj = await x.create(limits);
+    const tasks = keys.map((key) => x.task({ key, scope: [key === 'a' ? 'src/' : `src/${key}/`] }));
+    await x.work(x.rev.id, x.plan(tasks));
+    return { x, obj };
+  };
+  const runOf = async (x: X, mode: string) => (await x.runs()).filter((r) => r.mode === mode);
+  const waits = async (x: X) => (await x.ownerMessages()).filter((m) => m.subject === WAITS);
+  const report = async (agent: { id: string }, body: object) =>
+    expect((await s.call('POST', `/agents/${agent.id}/usage`, body)).status).toBe(200);
+  const claim = async (agent: { kind: 'agent'; id: string }) =>
+    (
+      await s.call<{ run: { id: string; lease: { token: string } } | null }>(
+        'POST',
+        '/runs/claim',
+        { as: agent, workerId: 'by-hand', leaseSeconds: 30 },
+      )
+    ).data.run;
+  const beat = async (agent: object, run: { id: string; lease: { token: string } }) =>
+    (
+      await s.call<{ limitReached?: boolean }>('POST', `/runs/${run.id}/heartbeat`, {
+        ...{ as: agent, leaseToken: run.lease.token, leaseSeconds: 30 },
+      })
+    ).data;
+
+  it('an implementation stops on the way, keeps what it has, and goes on after the reset', async () => {
+    const { x, obj } = await begin();
+    const half = { path: 'src/half.js', content: '// written before the limit\n' };
+    const sim = new SimulatedExecutor([reports(full(), { writeFiles: [half] }), fix]);
+    expect(await x.work(x.claude.id, sim)).toMatchObject({ succeeded: 0, failed: 1 });
+    const [run] = await runOf(x, 'implement');
+    expect(run).toMatchObject({
+      status: 'paused',
+      attempts: 0,
+      pause: { kind: 'usage_limit', until: RESET },
+      checkpoint: { providerSessionId: `sim-${run!.id}` },
+    });
+    expect(run!.limitReached).toBeUndefined();
+    expect((await x.client.getTask(run!.taskId)).task).toMatchObject({
+      assignee: x.claude,
+      state: 'in_progress',
+    });
+    expect((await x.client.getObjective(obj.id)).objective.status).toBe('running');
+    // Until then nothing is asked of the provider.
+    x.advance(2 * HOUR - 60_000);
+    expect(await x.work(x.claude.id, sim)).toMatchObject({ claimed: 0 });
+    expect(sim.calls).toHaveLength(1);
+    x.advance(61_000);
+    expect(await x.work(x.claude.id, sim)).toMatchObject({ succeeded: 1 });
+    expect(sim.calls[1]!.sessionId).toBe(`sim-${run!.id}`);
+    const done = await x.client.getRun(run!.id);
+    expect(done).toMatchObject({ status: 'succeeded', attempts: 1 });
+    expect(done.result!.workspace!.changedFiles.sort()).toEqual(['src/half.js', 'src/math.js']);
+    expect(done.result!.workspace!.test).toMatchObject({ exitCode: 0 });
+  }, 60_000);
+
+  it('so do a plan and a review', async () => {
+    const x = await setup();
+    const obj = await x.create({ maxDurationMinutes: 600 });
+    const plan = x.plan([x.task({ key: 'a' })]);
+    expect(await x.work(x.rev.id, new SimulatedExecutor([reports(full()), plan]))).toMatchObject({
+      failed: 1,
+    });
+    expect((await runOf(x, 'plan'))[0]).toMatchObject({ status: 'paused', attempts: 0 });
+    expect((await x.client.getObjective(obj.id)).objective.status).toBe('planning');
+    x.advance(2 * HOUR + 1000);
+    await x.work(x.rev.id, plan);
+    await x.work(x.claude.id, fix);
+    const later = at(4 * HOUR);
+    const review = new SimulatedExecutor([reports(full(99, later)), x.approve]);
+    expect(await x.work(x.rev.id, review)).toMatchObject({ failed: 1 });
+    expect((await runOf(x, 'review'))[0]).toMatchObject({
+      status: 'paused',
+      pause: { kind: 'usage_limit', until: later },
+    });
+    // It is the reviewer's limit. The work itself is neither reviewed nor given up.
+    expect((await x.client.getObjective(obj.id)).objective.status).toBe('running');
+    x.advance(2 * HOUR);
+    expect(await x.work(x.rev.id, review)).toMatchObject({ succeeded: 1 });
+    expect((await x.client.getObjective(obj.id)).objective.status).toBe('ready_for_approval');
+  }, 60_000);
+
+  it('nothing of it is started at the limit, other work is, and the owner hears once', async () => {
+    const { x } = await begin(['a', 'b'], { maxConcurrentRuns: 2 });
+    await report(x.claude, full());
+    const other = await x.client.createTask({
+      ...{ project: P, as: x.human, title: 'Beside it', assignee: x.claude },
+    });
+    const asked = await x.client.createRun({
+      ...{ as: x.human, taskId: other.id, agent: x.claude, mode: 'implement' },
+      workspace: { repository: REPO, scope: ['src/c/'], test: 'unit' },
+    });
+    expect((await claim(x.claude))?.id).toBe(asked.id);
+    expect(await claim(x.claude)).toBeNull();
+    const its = (await runOf(x, 'implement')).filter((r) => r.id !== asked.id);
+    expect(its).toHaveLength(2);
+    for (const r of its)
+      expect(r).toMatchObject({
+        ...{ status: 'paused', attempts: 0 },
+        pause: { kind: 'usage_limit', until: RESET },
+      });
+    const told = await waits(x);
+    expect(told).toHaveLength(1);
+    expect(told[0]!.body).toContain('has used 98% of its limit');
+    expect(told[0]!.body).toContain(RESET);
+    expect(told[0]!.body).not.toContain('deadline');
+    x.advance(2 * HOUR + 1000);
+    const next = [(await claim(x.claude))?.id, (await claim(x.claude))?.id];
+    // The run beside it lost its worker meanwhile, and comes first or not.
+    expect(its.map((r) => r.id).filter((id) => next.includes(id)).length).toBeGreaterThan(0);
+    expect(await waits(x)).toHaveLength(1);
+  }, 60_000);
+
+  it('a limit that outlasts the deadline is named, before and at the end', async () => {
+    const { x, obj } = await begin(['a'], { maxDurationMinutes: 60 });
+    await report(x.claude, full());
+    expect(await claim(x.claude)).toBeNull();
+    const [told] = await waits(x);
+    expect(told!.body).toContain(`after the deadline of the objective, ${obj.deadline}`);
+    x.advance(61 * 60_000);
+    expect(expireOverdueObjectives(s.app.ctx)).toBe(1);
+    const { objective } = await x.client.getObjective(obj.id);
+    expect(objective.status).toBe('blocked');
+    expect(objective.statusReason).toMatch(
+      /waited for the limit of .+, which resets 2026-12-14T11/,
+    );
+  }, 60_000);
+
+  it('its owner can let it go on all the same, their AI cannot', async () => {
+    const { x } = await begin();
+    await x.work(x.claude.id, new SimulatedExecutor([reports(full()), fix]));
+    const [run] = await runOf(x, 'implement');
+    expect(run!.status).toBe('paused');
+    await x.client.resumeRun(run!.id, { as: x.rev });
+    expect(await claim(x.claude)).toBeNull();
+    expect((await x.client.getRun(run!.id)).status).toBe('paused');
+    await x.client.resumeRun(run!.id, { as: x.human });
+    // The numbers have not changed, and the provider still answers.
+    const sim = new SimulatedExecutor([reports(full(99)), { error: 'usage_limit' }]);
+    await x.work(x.claude.id, sim);
+    expect(sim.calls).toHaveLength(2);
+    // Refused by the provider itself: what the owner said was about the pause before.
+    expect((await x.client.getRun(run!.id)).status).toBe('paused');
+    x.advance(30 * 60_000);
+    expect(await claim(x.claude)).toBeNull();
+  }, 60_000);
+
+  it('a limit that resets in minutes ends nothing that is under way, and starts nothing', async () => {
+    const { x } = await begin(['a', 'b'], { maxConcurrentRuns: 2 });
+    const soon = at(10 * 60_000);
+    expect(
+      await x.work(x.claude.id, new SimulatedExecutor([reports(full(98, soon)), fix])),
+    ).toMatchObject({ succeeded: 1 });
+    expect(await claim(x.claude)).toBeNull();
+    expect((await runOf(x, 'implement')).map((r) => r.status).sort()).toEqual([
+      'paused',
+      'succeeded',
+    ]);
+    expect(await waits(x)).toEqual([]);
+    x.advance(10 * 60_000 + 1000);
+    expect(await claim(x.claude)).not.toBeNull();
+  }, 60_000);
+
+  it('a week is used until it is gone, like in a chat', async () => {
+    const { x } = await begin();
+    const sim = new SimulatedExecutor([reports(full(99, at(50 * HOUR), 'week')), fix]);
+    expect(await x.work(x.claude.id, sim)).toMatchObject({ succeeded: 1 });
+  }, 60_000);
+
+  it('an answer that is there already is handed in without the provider', async () => {
+    const { x } = await begin();
+    await expect(
+      x.work(x.claude.id, fix, (phase) => {
+        if (phase === 'executed') throw new SimulatedCrash('killed');
+      }),
+    ).rejects.toBeInstanceOf(SimulatedCrash);
+    await report(x.claude, full());
+    x.advance(31_000);
+    const sim = new SimulatedExecutor([fix]);
+    expect(await x.work(x.claude.id, sim)).toMatchObject({ succeeded: 1 });
+    expect(sim.calls).toEqual([]);
+  }, 60_000);
+
+  it('a worker that is lost at the limit leaves a run that waits, and is not stopped again', async () => {
+    const { x } = await begin(['a'], { maxDurationMinutes: 600 });
+    const held = (await claim(x.claude))!;
+    expect((await beat(x.claude, held)).limitReached).toBeUndefined();
+    await report(x.claude, full());
+    expect((await beat(x.claude, held)).limitReached).toBe(true);
+    x.advance(31_000);
+    expect(await claim(x.claude)).toBeNull();
+    const waiting = await x.client.getRun(held.id);
+    expect(waiting).toMatchObject({ status: 'paused', pause: { until: RESET } });
+    expect(waiting.lease).toBeUndefined();
+    x.advance(2 * HOUR);
+    const again = (await claim(x.claude))!;
+    expect(again.id).toBe(held.id);
+    expect((await beat(x.claude, again)).limitReached).toBeUndefined();
+    // The same when it was lost until the limit was over.
+    await report(x.claude, full(98, at(4 * HOUR)));
+    expect((await beat(x.claude, again)).limitReached).toBe(true);
+    x.advance(2 * HOUR);
+    expect((await beat(x.claude, (await claim(x.claude))!)).limitReached).toBeUndefined();
+  }, 60_000);
+
+  it('without a reset time it is tried every hour, and the owner hears once', async () => {
+    const { x } = await begin(['a'], { maxDurationMinutes: 600 });
+    await report(x.claude, { limited: true });
+    expect(await claim(x.claude)).toBeNull();
+    x.advance(59 * 60_000);
+    expect(await claim(x.claude)).toBeNull();
+    for (let i = 0; i < 2; i++) {
+      x.advance(HOUR);
+      const run = (await claim(x.claude))!;
+      await x.client.completeRun(run.id, {
+        ...{ as: x.claude, leaseToken: run.lease.token, outcome: 'failed' },
+        errorKind: 'usage_limit',
+      });
+      expect(await claim(x.claude)).toBeNull();
+    }
+    const told = await waits(x);
+    expect(told).toHaveLength(1);
+    expect(told[0]!.body).toContain('every hour');
+    expect((await x.ownerMessages()).some((m) => m.subject?.startsWith('Paused at'))).toBe(false);
+  }, 60_000);
+
+  it('a refusal by the provider is told once too, as a wait of the objective', async () => {
+    const { x } = await begin();
+    await x.work(x.claude.id, { error: 'usage_limit' });
+    expect((await runOf(x, 'implement'))[0]!.pause).toMatchObject({ kind: 'usage_limit' });
+    const told = (await x.ownerMessages()).map((m) => m.subject);
+    expect(told).toEqual(['Plan accepted: Arithmetic helpers', WAITS]);
+  }, 60_000);
+
+  it('a run outside an objective goes on until its provider refuses, as before', async () => {
+    const x = await setup();
+    const t = await x.client.createTask({
+      ...{ project: P, as: x.human, title: 'On its own', assignee: x.claude },
+    });
+    await x.client.createRun({
+      ...{ as: x.human, taskId: t.id, agent: x.claude, mode: 'implement' },
+      workspace: { repository: REPO, scope: ['src/'], test: 'unit' },
+    });
+    const sim = new SimulatedExecutor([reports(full()), fix]);
+    expect(await x.work(x.claude.id, sim)).toMatchObject({ succeeded: 1 });
   }, 60_000);
 });
