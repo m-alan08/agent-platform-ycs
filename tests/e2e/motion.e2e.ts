@@ -17,7 +17,7 @@ const check = (ok: boolean, msg: string) => {
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${msg}`);
   if (!ok) failures.push(msg);
 };
-const w = await channelWorld();
+const w = await channelWorld({ allowedOrigins: [base] });
 const browser = await chromium.launch({
   ...(process.env.YCS_E2E_CHROME_PATH
     ? { executablePath: process.env.YCS_E2E_CHROME_PATH }

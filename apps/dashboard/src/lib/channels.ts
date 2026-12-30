@@ -10,37 +10,60 @@ import type {
   PostAuthor,
   PostEvent,
   CallMention,
+  Project,
 } from '@ycs/protocol';
 import { someOf } from './chats';
 
 // --- the sidebar
 
-/** Once a project has two, every project stands with its own. */
-export const isGrouped = (view: ChannelsView) => view.projects.some((p) => p.channels.length > 1);
+/** With several projects each one is a section, and its channels stand under its name. */
+export const isGrouped = (view: ChannelsView) => view.projects.length > 1;
 
-/** What a channel is called: a project with one is that one. */
+/** What a channel is called: alone, the project's own one is the project. */
 export const channelName = (c: Pick<Channel, 'name' | 'projectName' | 'auto'>, grouped: boolean) =>
   c.auto && !grouped ? c.projectName : c.name;
 
 export interface ChannelGroup {
   id: string;
-  /** None while every project has one. */
-  title: string | undefined;
+  /** Another one than those of all others, where that can be known. */
+  name: string;
   rows: Array<{ channel: Channel; name: string }>;
 }
 
-export function groupsOf(view: ChannelsView): ChannelGroup[] {
+const same = (name: string) => name.toLowerCase();
+/** The projects that another one is called like. */
+export const namesakes = (view: ChannelsView) =>
+  view.projects.filter((p) =>
+    view.projects.some((o) => o.id !== p.id && same(o.name) === same(p.name)),
+  );
+
+/** In the order of the server, by name: what is new does not move them. `known`: to tell namesakes apart. */
+export function groupsOf(
+  view: ChannelsView,
+  known: Array<Pick<Project, 'id' | 'slug' | 'github'>> = [],
+): ChannelGroup[] {
   const grouped = isGrouped(view);
-  return view.projects
-    .filter((p) => p.channels.length)
-    .map((p) => ({
+  const twice = new Set(namesakes(view).map((p) => p.id));
+  return view.projects.map((p) => {
+    const more = twice.has(p.id) ? known.find((k) => k.id === p.id) : undefined;
+    return {
       id: p.id,
-      title: grouped ? p.name : undefined,
+      name: more ? (more.github?.fullName ?? more.slug) : p.name,
       rows: [...p.channels]
         .sort((a, b) => Number(b.auto) - Number(a.auto))
         .map((channel) => ({ channel, name: channelName(channel, grouped) })),
-    }));
+    };
+  });
 }
+
+/** What calls for a look. A muted channel does so only when something is for the person. */
+export const hasNews = (c: Channel) => c.forYou > 0 || (c.unread && !c.muted);
+
+/** What is new in some channels together, as it stands at one. */
+export const newsOf = (channels: Channel[]) => ({
+  forYou: channels.reduce((n, c) => n + c.forYou, 0),
+  unread: channels.some((c) => c.unread && !c.muted),
+});
 
 export const channelsIn = (view: ChannelsView | undefined) =>
   view?.projects.flatMap((p) => p.channels) ?? [];

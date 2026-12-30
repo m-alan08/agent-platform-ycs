@@ -21,13 +21,17 @@ import {
   foldedOf,
   goesOn,
   groupsOf,
+  hasNews,
   hueOf,
+  isGrouped,
   isRefused,
   labelOf,
   linesOf,
   louder,
   loudOf,
   mentionsOf,
+  namesakes,
+  newsOf,
   offered,
   others,
   outcomeOf,
@@ -92,19 +96,48 @@ it('offers only people of this project', () => {
 });
 
 describe('the sidebar', () => {
-  it('names a project with one channel by the project', () => {
-    const [shop, lab] = groupsOf(view(['shop', [channel('c1')]], ['lab', [channel('c2')]]));
-    expect(shop).toMatchObject({ title: undefined, rows: [{ name: 'shop' }] });
-    expect(lab!.title).toBeUndefined();
+  const drawn = (groups: ReturnType<typeof groupsOf>) =>
+    groups.map((g) => [g.name, g.rows.map((r) => r.name)]);
+  it('names the only channel of the only project by the project', () => {
+    expect(isGrouped(view(['shop', [channel('c1')]]))).toBe(false);
+    expect(drawn(groupsOf(view(['shop', [channel('c1')]])))).toEqual([['shop', ['shop']]]);
   });
-  it('groups by project once one has two, its own channel first', () => {
+  it('makes each of several projects a section, also with one channel, its own one first', () => {
     const extra = channel('c3', { auto: false, name: 'checkout' });
-    const groups = groupsOf(view(['shop', [extra, channel('c1')]], ['lab', [channel('c2')]]));
-    expect(groups.map((g) => [g.title, g.rows.map((r) => r.name)])).toEqual([
-      ['shop', ['general', 'checkout']],
+    const v = view(['lab', [channel('c2')]], ['shop', [extra, channel('c1')]], ['tea', []]);
+    expect(isGrouped(v)).toBe(true);
+    expect(drawn(groupsOf(v))).toEqual([
       ['lab', ['general']],
+      ['shop', ['general', 'checkout']],
+      ['tea', []],
     ]);
     expect(channelName(extra, false)).toBe('checkout');
+  });
+  it('does not move a section when something is new in it', () => {
+    const v = view(['lab', [channel('c1')]], ['shop', [channel('c2', { forYou: 3 })]]);
+    expect(groupsOf(v).map((g) => g.name)).toEqual(['lab', 'shop']);
+  });
+  it('tells two projects of the same name apart by their owner', () => {
+    const v = view(['Shop', []], ['shop', []], ['tea', []]);
+    const repo = (id: string, slug: string, fullName?: string) => ({
+      ...{ id, slug },
+      ...(fullName ? { github: { fullName, state: 'ok' as const, checkedAt: '' } } : {}),
+    });
+    const names = (known: ReturnType<typeof repo>[]) => groupsOf(v, known).map((g) => g.name);
+    const all = [repo('p1', 'shop', 'acme/Shop'), repo('p2', 'shop-2'), repo('p3', 't', 'x/tea')];
+    expect(names(all)).toEqual(['acme/Shop', 'shop-2', 'tea']);
+    expect(names([])).toEqual(['Shop', 'shop', 'tea']);
+    expect(namesakes(v).map((p) => p.id)).toEqual(['p1', 'p2']);
+  });
+  it('adds up what is new in a folded one, without what is muted', () => {
+    const muted = channel('c1', { muted: true, unread: true });
+    expect(hasNews(muted)).toBe(false);
+    expect(newsOf([muted])).toEqual({ forYou: 0, unread: false });
+    expect(newsOf([muted, channel('c2', { unread: true })])).toEqual({ forYou: 0, unread: true });
+    // What is for the person also counts there, as it does at its row.
+    const mine = [channel('c2', { forYou: 2 }), channel('c3', { muted: true, forYou: 1 })];
+    expect(hasNews(mine[1]!)).toBe(true);
+    expect(newsOf(mine).forYou).toBe(3);
   });
   it('takes one channel from another answer, and an archived one away', () => {
     const v = view(['shop', [channel('c1', { unread: true })]]);
