@@ -3,10 +3,11 @@
 **The test:** the owner gives one objective, leaves the agents running, and returns to
 completed, independently reviewed work, without sending any intermediate prompt.
 
-**Status:** two of the four live stages have passed, each once, at the commit that Codex had cleared for it:
-`one-task` **on 2026-12-28** at `3a8b39f` ([what happened](#the-first-live-stage)), and `review` **on 2026-12-29** at
-`264907f` ([what happened](#the-second-live-stage)). `whole` and `cancel` have not run. Each needs a GO of its own, at
-the commit that would run.
+**Status:** three of the four live stages have passed, each once, at the commit that Codex had cleared for it:
+`one-task` **on 2026-12-28** at `3a8b39f` ([what happened](#the-first-live-stage)), and **on 2026-12-29** `review` at
+`264907f` ([what happened](#the-second-live-stage)) and `whole` at `9a09863` ([what happened](#the-third-live-stage)).
+So the test above has been passed once, with the bundled objective. `cancel` has not run, and `whole` is to pass twice in a
+row. Each further run needs a GO of its own, at the commit that would run.
 
 ## What it runs
 
@@ -241,6 +242,40 @@ What it does not say:
   nobody has named.
 - **It is one defect three times,** in the same code, and so are the corrected ones. Six right verdicts are too few for a rate.
 - **It was asked for an example** in all six cases, which may make a reviewer more careful than it is otherwise.
+
+## The third live stage
+
+`whole`, on the owner's Mac and on their own two logins, 2026-12-29. The [record](../coordination/evidence/0005-live-whole.record.json)
+says `live-provider`, build `9a09863`, no problems. The author read the run's own database and repository besides.
+
+| Step          | By     | Result                                                                                             |
+| ------------- | ------ | -------------------------------------------------------------------------------------------------- |
+| Plan          | Claude | Three tasks, one after another: the codes, the pricing, the option with its documentation          |
+| Task 1        | Claude | `c338b87`, 11 tests passed in the sandbox                                                          |
+| Review        | Codex  | Changes requested: a subtotal that is below zero already stays below zero                          |
+| Fix           | Claude | `2060516`, 12 tests passed in the sandbox                                                          |
+| Review        | Codex  | Approved, exactly `2060516`                                                                        |
+| Task 2        | Claude | `40f073a`, 18 tests passed in the sandbox                                                          |
+| Review        | Codex  | Approved, exactly `40f073a`                                                                        |
+| Task 3        | Claude | `0463e4a`, 22 tests passed in the sandbox                                                          |
+| Review        | Codex  | Approved, exactly `0463e4a`                                                                        |
+| Hidden checks |        | All 17 passed on `0463e4a`, which contains the others                                              |
+| Approval      | Person | The three commits, one by one. The objective was complete, `main` of the test repository untouched |
+
+It was ready for approval after 3 minutes 54 seconds ([times](../coordination/evidence/0005-live-whole.details.md)), with
+13 of at most 25 starts and no message from a person in between. No provider process was left. The author also compared 937
+calls of the finished program with a calculation of their own, and none was wrong.
+
+What it does not say:
+
+- **It is one run,** of an objective that was written for this test, in a small repository. Milestone 2 asks for two in a row.
+- **Nothing ran at the same time.** Each task waited for the one before it. Two at a time, which the limits allow, was not
+  seen live.
+- **Nothing went wrong on the way.** No worker was stopped (`--crash` was not given), no plan reached its limit, and
+  every run took one attempt.
+- **The fix round was about a small thing.** An order gets there only with a negative price, and the hidden checks pass
+  without the fix too. That a reviewer stops a defect that matters is what `review` looked at.
+- **The planner did not see the code,** and its criteria fitted this time. In `one-task` they did not.
 
 ## Worker startup and shutdown: findings
 

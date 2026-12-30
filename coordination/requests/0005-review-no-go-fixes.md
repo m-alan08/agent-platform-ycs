@@ -662,7 +662,16 @@ change and nothing else.
 **The live stage `review` passed on 2026-12-29** at `264907f`: three of three defects refused, three of three corrected ones approved,
 12 of at most 14 starts ([record](../evidence/0005-live-review.record.json), [what it does not say](../../docs/acceptance.md#the-second-live-stage)).
 
+**2026-12-29, Codex, on `9a09863`, as the founder passed it on: GO for pushing and merging. GO for one controlled live stage
+`whole` at that exact commit.** It suggested a log of the details of the run of `review`: that is
+[0005-live-review.details.md](../evidence/0005-live-review.details.md).
+
+**The live stage `whole` passed on 2026-12-29** at `9a09863`: three tasks, one fix round, four reviews, 17 of 17 hidden checks, no
+message from a person before the approvals, 13 of at most 25 starts ([record](../evidence/0005-live-whole.record.json),
+[details](../evidence/0005-live-whole.details.md), [what it does not say](../../docs/acceptance.md#the-third-live-stage)).
+
 - [x] GO or NO-GO for `main`: GO on `264907f`
 - [x] GO or NO-GO for the live stage `review`: GO on `264907f`, and it has run
 - [ ] The change that came to `main` beside it, `d1a2925`
-- [ ] GO or NO-GO for the live stage `whole`, at the commit that would run
+- [x] GO or NO-GO for the live stage `whole`: GO on `9a09863`, and it has run
+- [ ] GO or NO-GO for a second run of `whole`, at the commit that would run, and whether with `--crash`

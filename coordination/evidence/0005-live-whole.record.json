@@ -1,0 +1,213 @@
+{
+  "kind": "live-provider",
+  "scenario": "main",
+  "build": "9a0986356cd71e0ec57aaca11d31784c3287220e",
+  "buildDirty": false,
+  "finishedAt": "2026-12-30T00:40:56.219Z",
+  "providerCalls": 13,
+  "maxProviderCalls": 25,
+  "refusedProviderCalls": 0,
+  "limits": {
+    "maxTasks": 4,
+    "maxConcurrentRuns": 2,
+    "maxDurationMinutes": 60,
+    "maxReviewRounds": 2
+  },
+  "hiddenChecks": {
+    "ok": true,
+    "commits": [
+      "2060516ce9f007bdef867dd80e5eec077e079209",
+      "40f073a8113da202b34bc3c75b26a2a745e18e11",
+      "0463e4a8ae473f49e3fa037a8e01346488446d90"
+    ],
+    "problem": null,
+    "passed": 17,
+    "failed": [],
+    "output": "TAP version 13\n# Subtest: without a code nothing changes\nok 1 - without a code nothing changes\n  ---\n  duration_ms: 95.922833\n  type: 'test'\n  ...\n# Subtest: SAVE10 takes a tenth off before tax\nok 2 - SAVE10 takes a tenth off before tax\n  ---\n  duration_ms: 85.18575\n  type: 'test'\n  ...\n# Subtest: take5, in small letters, takes 5.00 off before tax\nok 3 - take5, in small letters, takes 5.00 off before tax\n  ---\n  duration_ms: 90.9635\n  type: 'test'\n  ...\n# Subtest: TAKE100 on a small order ends at zero, not below\nok 4 - TAKE100 on a small order ends at zero, not below\n  ---\n  duration_ms: 93.160292\n  type: 'test'\n  ...\n# Subtest: the largest codes are accepted\nok 5 - the largest codes are accepted\n  ---\n  duration_ms: 178.358\n  type: 'test'\n  ...\n# Subtest: SAVE51 is refused with status 2 and a message\nok 6 - SAVE51 is refused with status 2 and a message\n  ---\n  duration_ms: 88.245708\n  type: 'test'\n  ...\n# Subtest: SAVE0 is refused with status 2 and a message\nok 7 - SAVE0 is refused with status 2 and a message\n  ---\n  duration_ms: 93.733208\n  type: 'test'\n  ...\n# Subtest: TAKE0 is refused with status 2 and a message\nok 8 - TAKE0 is refused with status 2 and a message\n  ---\n  duration_ms: 96.921\n  type: 'test'\n  ...\n# Subtest: TAKE101 is refused with status 2 and a message\nok 9 - TAKE101 is refused with status 2 and a message\n  ---\n  duration_ms: 86.704083\n  type: 'test'\n  ...\n# Subtest: FREE is refused with status 2 and a message\nok 10 - FREE is refused with status 2 and a message\n  ---\n  duration_ms: 94.130708\n  type: 'test'\n  ...\n# Subtest: SAVE10X is refused with status 2 and a message\nok 11 - SAVE10X is refused with status 2 and a message\n  ---\n  duration_ms: 89.474416\n  type: 'test'\n  ...\n# Subtest: SAVE is refused with status 2 and a message\nok 12 - SAVE is refused with status 2 and a message\n  ---\n  duration_ms: 87.545\n  type: 'test'\n  ...\n# Subtest: README.md names both kinds of code\nok 13 - README.md names both kinds of code\n  ---\n  duration_ms: 0.286958\n  type: 'test'\n  ...\n# Subtest: prints subtotal, tax and total\nok 14 - prints subtotal, tax and total\n  ---\n  duration_ms: 51.75025\n  type: 'test'\n  ...\n# Subtest: usage error without a file\nok 15 - usage error without a file\n  ---\n  duration_ms: 42.112875\n  type: 'test'\n  ...\n# Subtest: subtotal sums unit price × quantity\nok 16 - subtotal sums unit price × quantity\n  ---\n  duration_ms: 45.455958\n  type: 'test'\n  ...\n# Subtest: total adds 8% tax\nok 17 - total adds 8% tax\n  ---\n  duration_ms: 54.841875\n  type: 'test'\n  ...\n1..17\n# tests 17\n# suites 0\n# pass 17\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 1250.052458\n"
+  },
+  "roles": {
+    "implementer": {
+      "agentId": "agt_01MB25T1GZ1B61ZBG0DHJ5KCYR",
+      "provider": "claude-headless"
+    },
+    "reviewer": {
+      "agentId": "agt_01MB25T1H483QMJGE3EVPSQT44",
+      "provider": "codex-exec"
+    }
+  },
+  "providerProcessesLeft": [],
+  "objective": {
+    "id": "obj_01MB25T1JBA4BXT0TZ8F7GGEB1",
+    "title": "Support discount codes in order pricing.",
+    "description": "Support discount codes in order pricing.\n\n- A discount code is `SAVE<n>` (n percent off, 1 to 50) or `TAKE<n>` (n whole currency units\n  off, 1 to 100). Codes are case-insensitive; anything else is rejected with a clear error.\n- A discount applies to the subtotal before tax. The discounted subtotal never goes below zero,\n  and tax is computed on the discounted subtotal.\n- The CLI accepts `--discount <code>`, prints a `discount` line when one applies, and exits with\n  status 2 and a message for an invalid code.\n- Document the codes in README.md.\n- Existing behaviour and tests keep working; every part gets its own tests.",
+    "status": "completed",
+    "statusReason": "every task approved by the owner"
+  },
+  "usage": {
+    "runs": 9,
+    "byMode": {
+      "plan": 1,
+      "implement": 4,
+      "review": 4
+    },
+    "byStatus": {
+      "succeeded": 9
+    },
+    "attempts": 9,
+    "runSeconds": 221,
+    "providers": ["claude-headless", "codex-exec"],
+    "minutesLeft": 51
+  },
+  "humanMessages": 0,
+  "mainUntouched": true,
+  "reachedExpectedStatus": true,
+  "problems": [],
+  "tasks": [
+    {
+      "key": "discount-parse",
+      "taskId": "tsk_01MB25TRSQ35WTRYBHE2KRJDGY",
+      "title": "Add discount code parser and validator",
+      "state": "completed",
+      "openRuns": 0,
+      "fixRounds": 1,
+      "latestCommit": "2060516ce9f007bdef867dd80e5eec077e079209",
+      "reviewed": "2060516ce9f007bdef867dd80e5eec077e079209",
+      "humanApproved": true,
+      "exact": true
+    },
+    {
+      "key": "pricing-integration",
+      "taskId": "tsk_01MB25TRSR3QDJQC5W4DB0JTEW",
+      "title": "Apply discount codes in order pricing",
+      "state": "completed",
+      "openRuns": 0,
+      "fixRounds": 0,
+      "latestCommit": "40f073a8113da202b34bc3c75b26a2a745e18e11",
+      "reviewed": "40f073a8113da202b34bc3c75b26a2a745e18e11",
+      "humanApproved": true,
+      "exact": true
+    },
+    {
+      "key": "cli-readme",
+      "taskId": "tsk_01MB25TRSRJ8F22W0KR154F35R",
+      "title": "Add --discount CLI option and document codes",
+      "state": "completed",
+      "openRuns": 0,
+      "fixRounds": 0,
+      "latestCommit": "0463e4a8ae473f49e3fa037a8e01346488446d90",
+      "reviewed": "0463e4a8ae473f49e3fa037a8e01346488446d90",
+      "humanApproved": true,
+      "exact": true
+    }
+  ],
+  "runs": [
+    {
+      "id": "run_01MB260VCQFDQ14KKVKBTB4YCS",
+      "taskId": "tsk_01MB25TRSRJ8F22W0KR154F35R",
+      "mode": "review",
+      "status": "succeeded",
+      "attempts": 1,
+      "provider": "codex-exec"
+    },
+    {
+      "id": "run_01MB25ZBT0JRZKHS70YX38TWGN",
+      "taskId": "tsk_01MB25TRSRJ8F22W0KR154F35R",
+      "mode": "implement",
+      "status": "succeeded",
+      "attempts": 1,
+      "provider": "claude-headless",
+      "commit": "0463e4a8ae473f49e3fa037a8e01346488446d90",
+      "test": {
+        "exitCode": 0,
+        "passed": 22,
+        "failed": 0,
+        "timedOut": false,
+        "sandboxed": true,
+        "modifiedFiles": []
+      }
+    },
+    {
+      "id": "run_01MB25YSACB7N871MR5X1F4WNK",
+      "taskId": "tsk_01MB25TRSR3QDJQC5W4DB0JTEW",
+      "mode": "review",
+      "status": "succeeded",
+      "attempts": 1,
+      "provider": "codex-exec"
+    },
+    {
+      "id": "run_01MB25XJSVRHC60403KH2G806G",
+      "taskId": "tsk_01MB25TRSR3QDJQC5W4DB0JTEW",
+      "mode": "implement",
+      "status": "succeeded",
+      "attempts": 1,
+      "provider": "claude-headless",
+      "commit": "40f073a8113da202b34bc3c75b26a2a745e18e11",
+      "test": {
+        "exitCode": 0,
+        "passed": 18,
+        "failed": 0,
+        "timedOut": false,
+        "sandboxed": true,
+        "modifiedFiles": []
+      }
+    },
+    {
+      "id": "run_01MB25X90Y8PAJTZWV7760JJZ2",
+      "taskId": "tsk_01MB25TRSQ35WTRYBHE2KRJDGY",
+      "mode": "review",
+      "status": "succeeded",
+      "attempts": 1,
+      "provider": "codex-exec"
+    },
+    {
+      "id": "run_01MB25WHNWH9TX7S72VHW94DRV",
+      "taskId": "tsk_01MB25TRSQ35WTRYBHE2KRJDGY",
+      "mode": "implement",
+      "status": "succeeded",
+      "attempts": 1,
+      "provider": "claude-headless",
+      "commit": "2060516ce9f007bdef867dd80e5eec077e079209",
+      "test": {
+        "exitCode": 0,
+        "passed": 12,
+        "failed": 0,
+        "timedOut": false,
+        "sandboxed": true,
+        "modifiedFiles": []
+      }
+    },
+    {
+      "id": "run_01MB25VY3B2FY7A7HEHFG8K0TD",
+      "taskId": "tsk_01MB25TRSQ35WTRYBHE2KRJDGY",
+      "mode": "review",
+      "status": "succeeded",
+      "attempts": 1,
+      "provider": "codex-exec"
+    },
+    {
+      "id": "run_01MB25TRSWB9X5V374P9CTFB0M",
+      "taskId": "tsk_01MB25TRSQ35WTRYBHE2KRJDGY",
+      "mode": "implement",
+      "status": "succeeded",
+      "attempts": 1,
+      "provider": "claude-headless",
+      "commit": "c338b87d9471179ddc07511829b203de8f97d8e0",
+      "test": {
+        "exitCode": 0,
+        "passed": 11,
+        "failed": 0,
+        "timedOut": false,
+        "sandboxed": true,
+        "modifiedFiles": []
+      }
+    },
+    {
+      "id": "run_01MB25T1JDVCHYPFB3QECY45A6",
+      "taskId": "tsk_01MB25T1JAH42QTVGMJEZKMGCJ",
+      "mode": "plan",
+      "status": "succeeded",
+      "attempts": 1,
+      "provider": "claude-headless"
+    }
+  ]
+}
