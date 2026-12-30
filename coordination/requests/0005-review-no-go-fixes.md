@@ -684,9 +684,18 @@ at again. GO for a second controlled run of `whole` at `9a09863`, with `--crash`
 scenario `programs` was made to stop its worker too. It passed twice: a second attempt, one start of the provider for that run,
 one commit. No model was called.
 
+**The second run of `whole` passed on 2026-12-29** at `9a09863`, with `--crash`: two tasks, one fix round, three reviews, 17 of 17
+hidden checks, no message from a person before the approvals, 10 of at most 25 starts. The run whose worker was stopped had two
+attempts and one start of Claude ([record](../evidence/0005-live-whole-2.record.json),
+[details](../evidence/0005-live-whole-2.details.md), [what it does not say](../../docs/acceptance.md#the-third-live-stage)).
+
+**Found by it:** the work approved in the first run accepts an invalid code that a valid one follows. Codex refused the same fault in
+the second run. It is a fault in the test shop's code, not in YCS, but it shows how far one approval goes.
+
 - [x] GO or NO-GO for `main`: GO on `264907f`
 - [x] GO or NO-GO for the live stage `review`: GO on `264907f`, and it has run
 - [ ] The change that came to `main` beside it, `d1a2925`: when a worker is stopped, by the second run
 - [x] GO or NO-GO for the live stage `whole`: GO on `9a09863`, and it has run
 - [x] GO or NO-GO for a second run of `whole`: GO on `9a09863`, with `--crash`
-- [ ] The second run of `whole`
+- [x] The second run of `whole`: passed at `9a09863`
+- [ ] Whether milestone 2 is done, and GO or NO-GO for the live stage `cancel`

@@ -40,6 +40,8 @@ All of it on `0463e4a`, after the run:
   `SAVE50` and from `TAKE1` to `TAKE100`, in mixed case, on six orders; the orders without a code, compared with the program
   before the change; and 28 codes that are none, among them other digits and letters that look alike. None was wrong.
 - `SAVE010` is taken for `SAVE10`. The objective does not say whether it should be.
+- Found only after the second run: `--discount SAVE99 --discount SAVE10` is accepted, though the first code is invalid. See
+  `0005-live-whole-2.details.md`.
 
 ## What the fix round was about
 

@@ -165,16 +165,16 @@ may suggest a skill. It never enables one.**
 
 ## 4. From objective to approval: the weakest links
 
-| Step         | How it works                                                                  | Proof                    | Weak point                                                                                                                                                                            |
-| ------------ | ----------------------------------------------------------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Objective    | Owner only; limits are fixed at creation                                      | Live                     | No limit on tokens or cost                                                                                                                                                            |
-| **Planning** | One run returns tasks; the server checks count, order, scope, protected paths | Live, two plans          | **Missing.** The planner cannot see the repository: plan runs refuse one (`runs.ts:322`) and start in an empty folder (`worker.ts:316`). Runs start without the owner seeing the plan |
-| Scheduling   | A task starts after its dependency's approving review, from its branch        | Live, one chain of three | One dependency per task. Two tasks at a time were not seen live                                                                                                                       |
-| Worker       | Own worktree, no commands for Claude, a sandbox for Codex, no credentials     | Live, one chain of three | Plan usage is reported for chats only (`worker.ts`, `onUsage`), so an objective runs until the provider refuses                                                                       |
-| Tests        | The allowlisted test, in a sandbox, on a fresh checkout of the commit         | Live                     | An implementer may edit tests inside its scope. Only the reviewer would notice                                                                                                        |
-| **Review**   | Another agent, pinned to the commit                                           | Live                     | How often a real reviewer catches a real defect is unknown: stage 2 was one easy defect, three times                                                                                  |
-| Corrections  | Up to `maxReviewRounds`, then stops for the owner                             | Live, two rounds         | The stop after the last round was only rehearsed                                                                                                                                      |
-| Approval     | The owner approves exact commits; nothing is merged                           | Live                     | S2                                                                                                                                                                                    |
+| Step         | How it works                                                                  | Proof                         | Weak point                                                                                                                                                                            |
+| ------------ | ----------------------------------------------------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Objective    | Owner only; limits are fixed at creation                                      | Live                          | No limit on tokens or cost                                                                                                                                                            |
+| **Planning** | One run returns tasks; the server checks count, order, scope, protected paths | Live, three plans             | **Missing.** The planner cannot see the repository: plan runs refuse one (`runs.ts:322`) and start in an empty folder (`worker.ts:316`). Runs start without the owner seeing the plan |
+| Scheduling   | A task starts after its dependency's approving review, from its branch        | Live, chains of three and two | One dependency per task. Two tasks at a time were not seen live                                                                                                                       |
+| Worker       | Own worktree, no commands for Claude, a sandbox for Codex, no credentials     | Live, chains of three and two | Plan usage is reported for chats only (`worker.ts`, `onUsage`), so an objective runs until the provider refuses                                                                       |
+| Tests        | The allowlisted test, in a sandbox, on a fresh checkout of the commit         | Live                          | An implementer may edit tests inside its scope. Only the reviewer would notice                                                                                                        |
+| **Review**   | Another agent, pinned to the commit                                           | Live                          | How often a real reviewer catches a real defect is unknown: stage 2 was one easy defect, three times. In stage 3 the same fault was refused in one run and approved in the other      |
+| Corrections  | Up to `maxReviewRounds`, then stops for the owner                             | Live, three rounds            | The stop after the last round was only rehearsed                                                                                                                                      |
+| Approval     | The owner approves exact commits; nothing is merged                           | Live                          | S2                                                                                                                                                                                    |
 
 Checked without calling a model: both installed CLIs list every option the workers pass (Claude Code
 2.1.346, Codex 0.180.0-alpha.5.1), and the three schemas for Codex close every object and require every
@@ -184,9 +184,9 @@ property, as its strict mode wants.
 
 It uses the harness of [acceptance.md](acceptance.md): one owner, a loopback backend, a disposable
 repository. **Stage 1 passed on 2026-12-28** ([what happened](acceptance.md#the-first-live-stage)), **stage 2 on
-2026-12-29** ([what happened](acceptance.md#the-second-live-stage)), and **stage 3 on 2026-12-29, once**
-([what happened](acceptance.md#the-third-live-stage)), without the kill on purpose that the table of failures below has for
-it. Each further run starts only with Codex's GO for it at the exact commit, and the owner's own go-ahead.
+2026-12-29** ([what happened](acceptance.md#the-second-live-stage)), and **stage 3 on 2026-12-29, twice in a
+row** ([what happened](acceptance.md#the-third-live-stage)), the second time with the kill on purpose that the table of failures
+below has for it. Each further run starts only with Codex's GO for it at the exact commit, and the owner's own go-ahead.
 
 | Stage              | What runs                                                                                                                                  | Model runs, expected                         | Stop at               | Passes when                                                                                                                              |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------- | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
@@ -234,8 +234,8 @@ In this order. Each ends with evidence, not with code.
    - Report plan usage in objective runs too, so that they stop at 95 % like chats.
    - **Done when** stage 3 passes twice in a row and stage 2 found 3 of 3 defects. If it fails, the report
      names the step that failed, and that step is the next work.
-   - **So far** (2026-12-29): stage 2 found 3 of 3, and stage 3 passed once. Open: stage 3 a second time, the owner's
-     cancellation, and plan usage in objective runs.
+   - **So far** (2026-12-29): stage 2 found 3 of 3, and stage 3 passed twice in a row. That is what "done when" asks for.
+     Still open: the owner's cancellation, from the table of failures, and plan usage in objective runs.
 3. **Plans that know the code, then two people.**
    - The planner gets a read-only checkout at the base commit, as reviews already do. The owner sees
      tasks, assumptions and open questions, and starts them. This changes `packages/protocol`, so it is announced.
