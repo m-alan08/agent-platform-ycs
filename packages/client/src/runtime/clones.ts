@@ -99,14 +99,19 @@ export class Clones {
 
   private making: Promise<void> = Promise.resolve();
   /** One at a time: a checkout that lies ready for the next new chat there. */
-  ready(repository: string, entry: AllowedRepository): Promise<void> {
+  ready(repository: string, entry: AllowedRepository, worked = false): Promise<void> {
     if (!this.keeping || this.over) return this.making;
     return (this.making = this.making.then(async () => {
       if (this.over || !hasRoom(this.o.trees)) return;
-      await keepSpare(entry, repository, this.o.trees, this.o.agentId).catch((e: unknown) =>
+      await keepSpare(entry, repository, this.o.trees, this.o.agentId, worked).catch((e: unknown) =>
         this.o.log(`${repository}: no checkout lies ready (${(e as Error).message})`),
       );
     }));
+  }
+  /** Beside the answers: a checkout that was only read goes, and the next one lies ready. */
+  instead(repository: string, entry: AllowedRepository, drop: () => Promise<void>): Promise<void> {
+    this.making = this.making.then(drop);
+    return this.ready(repository, entry, true);
   }
   private over = false;
   /** Git is not left in the middle of it. */

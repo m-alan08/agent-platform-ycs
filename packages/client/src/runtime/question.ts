@@ -25,6 +25,9 @@ export async function answerQuestion(
     worktreeRoot: string;
     getRepository: () => Promise<AllowedRepository>;
     getBase: (entry: AllowedRepository) => Promise<unknown>;
+    /** Removes the checkout once the answer is on its way. Without it, before. */
+    later?: ((entry: AllowedRepository, drop: () => Promise<void>) => void) | undefined;
+    step: (name: string) => void;
   },
   execute: (input: Asked) => Promise<ExecuteResult>,
 ): Promise<ExecuteResult> {
@@ -49,6 +52,7 @@ export async function answerQuestion(
     }
   }
   const entry = await o.getRepository();
+  o.step('repository');
   // The chat's own changes may be on another computer: then from GitHub, else what everybody has is read.
   const here = async () =>
     ws.baseRef &&
@@ -60,18 +64,25 @@ export async function answerQuestion(
     await o.getBase(entry);
     branch = await here();
   }
-  // Like a review: a fresh checkout of one commit, without a branch, and gone afterwards.
+  // Like a review: a checkout of one commit, without a branch, and gone afterwards.
   const { dir } = await provisionWorktree(
     entry,
     { ...run, mode: 'review', workspace: { ...ws, commit: branch || entry.baseBranch } },
     o.worktreeRoot,
   );
+  o.step('checkout');
+  // The next attempt starts anew anyway.
+  const drop = () => removeWorktree(entry, dir, { force: true }).catch(() => {});
   try {
-    return await ask(dir, {
+    const res = await ask(dir, {
       repository: ws.repository,
       ...(ws.baseRef && !branch ? { withoutChanges: true } : {}),
     });
-  } finally {
-    await removeWorktree(entry, dir, { force: true }).catch(() => {}); // the next attempt starts anew anyway
+    if (o.later) o.later(entry, drop);
+    else await drop();
+    return res;
+  } catch (e) {
+    await drop(); // another attempt may use the same place
+    throw e;
   }
 }

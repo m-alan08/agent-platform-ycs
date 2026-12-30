@@ -1076,12 +1076,15 @@ async function processRun(
       const at = {
         workRoot,
         worktreeRoot: o.worktreeRoot ?? defaultWorktreeRoot(),
-        getRepository: async () => {
-          const entry = await repositoryOf(o, run, token, setup.clones);
-          taken = () => setup.clones?.ready(run.workspace!.repository, entry);
-          return entry;
-        },
+        getRepository: () => repositoryOf(o, run, token, setup.clones),
         getBase: (entry: AllowedRepository) => baseFromGithub(o, entry, run, token, ac.signal),
+        // Thousands of files, and somebody waits for the answer.
+        later:
+          setup.clones &&
+          ((entry: AllowedRepository, drop: () => Promise<void>) => {
+            taken = () => setup.clones!.instead(run.workspace!.repository, entry, drop);
+          }),
+        step,
       };
       const res = await answerQuestion(run, files, at, execute);
       ({ output, provider } = res);
