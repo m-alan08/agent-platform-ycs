@@ -48,10 +48,10 @@ describe('who has not joined', () => {
     const fay = await connect('fay', shop());
     const ask = () => fay.call<Joining>('GET', `/projects/${fay.projectId}/joining`);
     expect((await ask()).data).toEqual({
-      repositories: [{ name: 'acme/shop', accessUrl: page('acme/shop'), waiting: ['ann', 'bob'] }],
+      repository: { name: 'acme/shop', accessUrl: page('acme/shop'), waiting: ['ann', 'bob'] },
     });
     await enter('ann');
-    expect((await ask()).data.repositories[0]!.waiting).toEqual(['bob']);
+    expect((await ask()).data.repository!.waiting).toEqual(['bob']);
   });
 
   it('knows people by their number: a login that passed to somebody else is not them', async () => {
@@ -61,7 +61,7 @@ describe('who has not joined', () => {
     gh.account('ann').login = 'ann-old';
     gh.allow(repo, 'ann', 'push');
     const { data } = await fay.call<Joining>('GET', '/projects/shop/joining');
-    expect(data.repositories[0]!.waiting).toEqual(['ann', 'bob']);
+    expect(data.repository!.waiting).toEqual(['ann', 'bob']);
   });
 
   it('E4: no bots, nobody who may only read, nobody who was only invited', async () => {
@@ -72,7 +72,7 @@ describe('who has not joined', () => {
     // Invited on GitHub and not accepted: GitHub does not list them, and neither do we.
     gh.account('ivy');
     const { data } = await fay.call<Joining>('GET', `/projects/${fay.projectId}/joining`);
-    expect(data.repositories[0]!.waiting).toEqual([]);
+    expect(data.repository!.waiting).toEqual([]);
   });
 
   it('reads every page of a long list', async () => {
@@ -80,7 +80,7 @@ describe('who has not joined', () => {
     for (let i = 0; i < 130; i++) gh.allow(repo, `dev-${i}`, 'push');
     const fay = await connect('fay', repo);
     const { data } = await fay.call<Joining>('GET', `/projects/${fay.projectId}/joining`);
-    expect(data.repositories[0]!.waiting).toHaveLength(132);
+    expect(data.repository!.waiting).toHaveLength(132);
   });
 
   it.each([
@@ -93,7 +93,7 @@ describe('who has not joined', () => {
     const r = await fay.call<Joining>('GET', `/projects/${fay.projectId}/joining`);
     expect(r).toMatchObject({ status: 200 });
     expect(r.data).toEqual({
-      repositories: [{ name: 'acme/shop', accessUrl: page('acme/shop') }],
+      repository: { name: 'acme/shop', accessUrl: page('acme/shop') },
     });
   });
 
@@ -106,7 +106,7 @@ describe('who has not joined', () => {
     const r = await fay.call<Joining>('GET', `/projects/${fay.projectId}/joining`);
     expect(Date.now() - began).toBeLessThan(6_000);
     expect(r.data).toEqual({
-      repositories: [{ name: 'acme/shop', accessUrl: page('acme/shop') }],
+      repository: { name: 'acme/shop', accessUrl: page('acme/shop') },
     });
     go();
   });
@@ -115,38 +115,25 @@ describe('who has not joined', () => {
     const repo = shop();
     const fay = await connect('fay', repo);
     const ask = async () =>
-      (await fay.call<Joining>('GET', `/projects/${fay.projectId}/joining`)).data.repositories;
+      (await fay.call<Joining>('GET', `/projects/${fay.projectId}/joining`)).data.repository;
     gh.rename(repo, 'store');
-    expect(await ask()).toEqual([
-      { name: 'acme/store', accessUrl: page('acme/store'), waiting: ['ann', 'bob'] },
-    ]);
+    expect(await ask()).toEqual({
+      ...{ name: 'acme/store', accessUrl: page('acme/store'), waiting: ['ann', 'bob'] },
+    });
     gh.transfer(repo, 'elsewhere');
-    expect(await ask()).toEqual([{ name: 'elsewhere/store', accessUrl: page('elsewhere/store') }]);
+    expect(await ask()).toEqual({ name: 'elsewhere/store', accessUrl: page('elsewhere/store') });
   });
 
-  it('E3: no repository on GitHub, and several', async () => {
+  it('E3: only the repository that people join through', async () => {
     const fay = await connect('fay', shop());
-    const make = (slug: string, ...remotes: Array<string | undefined>) =>
-      fay.call('POST', '/projects', {
-        ...{ slug, name: slug },
-        repositories: remotes.map((remoteUrl, i) => ({
-          name: `r${i}`,
-          ...(remoteUrl ? { remoteUrl } : {}),
-        })),
-      });
-    await make('none', undefined, 'https://gitlab.com/acme/x', 'https://github.com.evil.dev/a/b');
-    expect((await fay.call<Joining>('GET', '/projects/none/joining')).data).toEqual({
-      repositories: [],
+    await fay.call('POST', '/projects', {
+      ...{ slug: 'none', name: 'none' },
+      repositories: [{ name: 'api', remoteUrl: 'https://github.com/acme/api' }],
     });
-    await make(
-      'two',
-      'https://github.com/acme/web.git',
-      'ssh://git@github.com/acme/api',
-      'https://github.com/Acme/Web',
-    );
-    const two = (await fay.call<Joining>('GET', '/projects/two/joining')).data.repositories;
-    expect(two.map((r) => r.accessUrl)).toEqual([page('acme/web'), page('acme/api')]);
-    expect(two.every((r) => !('waiting' in r))).toBe(true);
+    // Access to it would let nobody into this project.
+    expect((await fay.call<Joining>('GET', '/projects/none/joining')).data).toEqual({
+      repository: null,
+    });
   });
 
   it('E5: a member is refused, and for another organization it is not there', async () => {
@@ -180,7 +167,7 @@ describe('who has not joined', () => {
       repositories: [{ name: 'home', remoteUrl: 'https://github.com/acme/home' }],
     });
     expect((await free.call<Joining>('GET', '/projects/home/joining')).data).toEqual({
-      repositories: [{ name: 'acme/home', accessUrl: page('acme/home') }],
+      repository: null,
     });
     await free.close();
     free.cleanup();

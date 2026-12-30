@@ -175,8 +175,8 @@ function Adding({ channel }: { channel: Channel }) {
       gone = true;
     };
   }, [channel.projectId]);
-  const repositories = typeof got === 'object' ? got.repositories : [];
-  const waiting = [...new Set(repositories.flatMap((r) => r.waiting ?? []))];
+  const repository = typeof got === 'object' ? got.repository : undefined;
+  const waiting = repository?.waiting ?? [];
   return (
     <div className="space-y-3 px-3 pt-1 pb-3" aria-busy={got === 'busy'}>
       {waiting.length > 0 && (
@@ -199,22 +199,21 @@ function Adding({ channel }: { channel: Channel }) {
         </section>
       )}
       <CopyLink id={channel.id} />
-      {repositories.map((r) => (
+      {repository && (
         <ButtonLink
-          key={r.name}
-          href={r.accessUrl}
+          href={repository.accessUrl}
           target="_blank"
           rel="noreferrer"
-          title={r.name}
-          className="w-full min-w-0"
+          title={repository.name}
+          className="w-full"
         >
-          <span className="truncate">
-            {repositories.length > 1 ? `Add to ${r.name}` : 'Add on GitHub'}
-          </span>
+          Add on GitHub
         </ButtonLink>
-      ))}
-      {typeof got === 'object' && !repositories.length && (
-        <p className="text-xs text-muted">This project has no GitHub repository.</p>
+      )}
+      {repository === null && (
+        <p className="text-xs text-muted">
+          This project is not connected to GitHub, so nobody new can join it.
+        </p>
       )}
     </div>
   );

@@ -1019,7 +1019,7 @@ try {
   const panel = (p: Page) => p.getByRole('dialog', { name: 'People' });
   const peopleButton = (p: Page) => p.getByRole('main').getByRole('button', { name: /^\d+ pe/ });
   const page1 = (name: string) => `https://github.com/${name}/settings/access`;
-  let joining: Joining | null = { repositories: [] };
+  let joining: Joining | null = { repository: null };
   let asks = 0;
   const pretendJoining = (p: Page) =>
     p.route(/\/projects\/[^/]+\/joining$/, (r) => {
@@ -1036,7 +1036,7 @@ try {
   await invite.focus();
   await t.keyboard.press('Enter');
   await panel(t).getByText('Only you', { exact: true }).waitFor();
-  await panel(t).getByText('This project has no GitHub repository.').waitFor();
+  await panel(t).getByText('not connected to GitHub').waitFor();
   check(
     (await panel(t).getByRole('button', { name: 'Add people' }).getAttribute('aria-expanded')) ===
       'true' &&
@@ -1073,12 +1073,10 @@ try {
   ] as const) {
     const at = `${width}-${theme}`;
     joining = {
-      repositories: [
-        {
-          ...{ name: 'acme/checkout', accessUrl: page1('acme/checkout') },
-          waiting: ['bob-builder', 'a-login-that-is-as-long-as-github-lets-it-be'],
-        },
-      ],
+      repository: {
+        ...{ name: 'acme/checkout', accessUrl: page1('acme/checkout') },
+        waiting: ['bob-builder', 'a-login-that-is-as-long-as-github-lets-it-be'],
+      },
     };
     const p = await scenic(theme, width);
     await pretendJoining(p);
@@ -1164,7 +1162,7 @@ try {
     await p.context().close();
   }
   {
-    // Sixty people, several repositories, and a server that does not know the question.
+    // Sixty people, GitHub without an answer, and a server that does not know the question.
     view.team = [
       ...everybody,
       ...Array.from({ length: 56 }, (_, i) => ({
@@ -1172,7 +1170,7 @@ try {
       })),
     ];
     joining = {
-      repositories: ['acme/web', 'acme/api'].map((name) => ({ name, accessUrl: page1(name) })),
+      repository: { name: 'acme/web', accessUrl: page1('acme/web') },
     };
     const p = await scenic('light', 360);
     await pretendJoining(p);
@@ -1189,11 +1187,10 @@ try {
       'people E1: sixty scroll, also by keyboard, and adding stays in reach',
     );
     await panel(p).getByRole('button', { name: 'Add people' }).click();
-    await panel(p).getByRole('link', { name: 'Add to acme/api' }).waitFor();
+    await panel(p).getByRole('link', { name: 'Add on GitHub' }).waitFor();
     check(
-      (await panel(p).getByRole('link', { name: 'Add to acme/web' }).count()) === 1 &&
-        (await panel(p).getByText('not here yet').count()) === 0,
-      'people E2, E3: one button for each repository, and no names when GitHub says none',
+      (await panel(p).getByText('not here yet').count()) === 0,
+      'people E2: the button without names when GitHub says none',
     );
     await shot(p, 'people-sixty-360-light');
     joining = null;
@@ -1205,7 +1202,7 @@ try {
     check(
       (await panel(p).getByRole('button', { name: 'Copy link' }).isVisible()) &&
         (await panel(p).getByRole('alert').count()) === 0 &&
-        (await panel(p).getByText('no GitHub repository').count()) === 0,
+        (await panel(p).getByText('not connected to GitHub').count()) === 0,
       'people N3: an older server: the link stays, and nothing is claimed',
     );
     await p.context().close();

@@ -15,8 +15,8 @@ export type JoiningRepository = z.infer<typeof JoiningRepository>;
 
 /** For the founder only. */
 export const Joining = z.object({
-  /** Those on GitHub. The first is the one that people join through, when there is one. */
-  repositories: z.array(JoiningRepository),
+  /** The one on GitHub that people join through. Null: nobody can join this project by themselves. */
+  repository: JoiningRepository.nullable(),
 });
 export type Joining = z.infer<typeof Joining>;
 

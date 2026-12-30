@@ -1,5 +1,5 @@
 /** Who could be in a project and is not yet, and in which organization a channel is (1.24.0). */
-import type { ChannelOrganization, Joining, Repository } from '@ycs/protocol';
+import type { ChannelOrganization, Joining } from '@ycs/protocol';
 import {
   type Ctx,
   accessibleProjectIds,
@@ -14,8 +14,6 @@ import { type Github, GITHUB_WEB, GithubError } from './github';
 
 /** Somebody looks at a list that is open. Without an answer by then it comes without names. */
 const PATIENCE_MS = 3_000;
-const ON_GITHUB =
-  /^(?:https?|ssh|git):\/\/(?:[^@/]+@)?(?:www\.)?github\.com\/([\w-]+\/[\w.-]+?)(?:\.git)?\/?$/i;
 
 interface Connected {
   github_repo_id: number | null;
@@ -33,25 +31,15 @@ export async function joining(ctx: Ctx, github: Github | null, slugOrId: string)
       WHERE p.id = ? AND p.github_repo_id IS NOT NULL`,
     project.id,
   );
-  const listed = ctx.db
-    .all<{ doc: string }>(
-      'SELECT doc FROM repositories WHERE project_id = ? ORDER BY rowid',
-      project.id,
-    )
-    // A connected project begins with that repository, perhaps under an earlier name.
-    .slice(link ? 1 : 0)
-    .flatMap((r) => ON_GITHUB.exec((JSON.parse(r.doc) as Repository).remoteUrl ?? '')?.[1] ?? []);
-  const asked = link && github ? await waitingFor(ctx, github, project.id, link) : null;
-  const first = asked?.name ?? link?.github_full_name;
-  const names = new Map<string, string>();
-  for (const name of [...(first ? [first] : []), ...listed])
-    if (!names.has(name.toLowerCase())) names.set(name.toLowerCase(), name);
+  // Access to any other repository of the project lets nobody in here.
+  if (!link || !github) return { repository: null };
+  const asked = await waitingFor(ctx, github, project.id, link);
+  const name = asked?.name ?? link.github_full_name;
   return {
-    repositories: [...names.values()].map((name) => ({
-      name,
-      accessUrl: `${GITHUB_WEB}/${name}/settings/access`,
-      ...(name === first && asked?.waiting ? { waiting: asked.waiting } : {}),
-    })),
+    repository: {
+      ...{ name, accessUrl: `${GITHUB_WEB}/${name}/settings/access` },
+      ...(asked?.waiting ? { waiting: asked.waiting } : {}),
+    },
   };
 }
 
