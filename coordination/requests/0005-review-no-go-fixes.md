@@ -708,12 +708,19 @@ a polite end. Twice, both processes were gone about 6 seconds after the cancella
 committed. No model was called. The stage would also pass if the run were cancelled before its program started, so the live run is
 only worth something if `provider-calls` has two starts and the history of the run says `running` before `cancelled`.
 
+**The live stage `cancel` passed on 2026-12-29** at `9a09863`, with 2 of at most 4 starts. The model was answering when the
+cancellation came, by Claude Code's own log, and the run was over 1.8 seconds later. Nothing was committed and nothing kept running
+([record](../evidence/0005-live-cancel.record.json), [details](../evidence/0005-live-cancel.details.md),
+[what it does not say](../../docs/acceptance.md#the-fourth-live-stage)).
+
 - [x] GO or NO-GO for `main`: GO on `264907f`
 - [x] GO or NO-GO for the live stage `review`: GO on `264907f`, and it has run
-- [ ] The change that came to `main` beside it, `d1a2925`: a worker stopped while the model answers, one that finishes late, a cancelled run
+- [ ] The change that came to `main` beside it, `d1a2925`: a worker that dies while the model answers, one that finishes late. A run cancelled
+      while the model answers has been seen since, in `cancel`
 - [x] GO or NO-GO for the live stage `whole`: GO on `9a09863`, and it has run
 - [x] GO or NO-GO for a second run of `whole`: GO on `9a09863`, with `--crash`
 - [x] The second run of `whole`: passed at `9a09863`
 - [x] Whether milestone 2 is done: not yet
 - [x] GO or NO-GO for the live stage `cancel`: GO on `9a09863`
-- [ ] The live stage `cancel`
+- [x] The live stage `cancel`: passed at `9a09863`
+- [ ] Plan usage in objective runs, the last open point of milestone 2

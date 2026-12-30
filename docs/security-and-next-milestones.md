@@ -186,7 +186,7 @@ It uses the harness of [acceptance.md](acceptance.md): one owner, a loopback bac
 repository. **Stage 1 passed on 2026-12-28** ([what happened](acceptance.md#the-first-live-stage)), **stage 2 on
 2026-12-29** ([what happened](acceptance.md#the-second-live-stage)), and **stage 3 on 2026-12-29, twice in a
 row** ([what happened](acceptance.md#the-third-live-stage)), the second time with the kill on purpose that the table of failures
-below has for it. Each further run starts only with Codex's GO for it at the exact commit, and the owner's own go-ahead.
+below has for it. **The owner's cancellation passed on 2026-12-29** ([what happened](acceptance.md#the-fourth-live-stage)). Each further run starts only with Codex's GO for it at the exact commit, and the owner's own go-ahead.
 
 | Stage              | What runs                                                                                                                                  | Model runs, expected                         | Stop at               | Passes when                                                                                                                              |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------- | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
@@ -235,8 +235,8 @@ In this order. Each ends with evidence, not with code.
    - **Done when** all of these hold: stage 2 found 3 of 3 defects, stage 3 passed twice in a row, the owner's
      cancellation passed live, and objective runs report plan usage and stop at 95 %. If one fails, the report
      names the step that failed, and that step is the next work.
-   - **So far** (2026-12-29): stage 2 found 3 of 3, and stage 3 passed twice in a row. **Not done:** the owner's
-     cancellation has not run live, and objective runs do not report plan usage yet.
+   - **So far** (2026-12-29): stage 2 found 3 of 3, and stage 3 passed twice in a row, and the owner's cancellation passed live.
+     **Not done:** objective runs do not report plan usage yet.
 3. **Plans that know the code, then two people.**
    - The planner gets a read-only checkout at the base commit, as reviews already do. The owner sees
      tasks, assumptions and open questions, and starts them. This changes `packages/protocol`, so it is announced.

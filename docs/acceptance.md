@@ -3,11 +3,12 @@
 **The test:** the owner gives one objective, leaves the agents running, and returns to
 completed, independently reviewed work, without sending any intermediate prompt.
 
-**Status:** three of the four live stages have passed, each at the commit that Codex had cleared for it:
+**Status:** all four live stages have passed, each at the commit that Codex had cleared for it:
 `one-task` **on 2026-12-28** at `3a8b39f` ([what happened](#the-first-live-stage)), and **on 2026-12-29** `review` at
 `264907f` ([what happened](#the-second-live-stage)) and `whole` at `9a09863`, twice in a row, the second time with the worker
-stopped on purpose ([what happened](#the-third-live-stage)). So the test above has been passed twice, with the bundled
-objective. `cancel` has not run. Each further run needs a GO of its own, at the commit that would run.
+stopped on purpose ([what happened](#the-third-live-stage)), and `cancel` at `9a09863`
+([what happened](#the-fourth-live-stage)). So the test above has been passed twice, with the bundled objective. Each further run
+needs a GO of its own, at the commit that would run.
 
 ## What it runs
 
@@ -313,6 +314,22 @@ What the two together do not say:
 - **Nothing ran at the same time** in either run.
 - **The worker was stopped at one point only,** when its work was saved and not yet handed over. A stop while Claude is at
   work was not tried live.
+
+## The fourth live stage
+
+`cancel`, on the owner's Mac and on their own login of Claude, 2026-12-29. The [record](../coordination/evidence/0005-live-cancel.record.json)
+says `live-provider`, build `9a09863`, no problems. Codex was not started.
+
+Claude planned two tasks and began with the first. The harness cancelled the objective as its owner while the model was
+answering, and 1.8 seconds later the run was `cancelled` ([times](../coordination/evidence/0005-live-cancel.details.md)). Nothing was
+committed, no run stayed open, the second task never began, and no process was left. It took 2 of at most 4 starts.
+
+What it does not say:
+
+- **It was stopped at one point,** two seconds into the first task, before Claude had changed a file. A cancellation during a
+  change of files, a test, a commit or a review was not tried live.
+- **The harness cancelled,** with the owner's credential, not a person at a screen.
+- **Nothing came late.** An old worker that hands over its work after the cancellation was not seen live.
 
 ## Worker startup and shutdown: findings
 
