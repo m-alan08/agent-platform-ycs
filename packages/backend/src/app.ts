@@ -66,6 +66,7 @@ import {
   API_PREFIX,
   LEASE_HEADER,
   RefKeys,
+  SendMessageRequest,
   MAX_FILE_BYTES,
   PROTOCOL_VERSION,
   filesOfPart,
@@ -167,7 +168,14 @@ import {
   recordEvidence,
   submitReviewResult,
 } from './services/reviews';
-import { assignTask, createTask, getTaskDetail, listTasks, updateTask } from './services/tasks';
+import {
+  assertRunGoesOn,
+  assignTask,
+  createTask,
+  getTaskDetail,
+  listTasks,
+  updateTask,
+} from './services/tasks';
 import {
   chatOptions,
   continueWithModel,
@@ -697,8 +705,9 @@ export function createApp(opts: AppOptions) {
   route('GET', '/events', ({ query }) => listEvents(ctx, query));
   // --- messaging
   route('POST', '/messages', ({ body, res }) => {
-    const about = (body as { taskId?: unknown } | undefined)?.taskId;
-    const { message, duplicate } = sendMessage(ctx, body, stampAbout(ctx, about));
+    const { leaseToken, ...req } = SendMessageRequest.parse(body);
+    if (leaseToken) assertRunGoesOn(ctx, { ...req, leaseToken });
+    const { message, duplicate } = sendMessage(ctx, req, stampAbout(ctx, req.taskId));
     // Delegating to a managed agent requests a run (owner approval still applies).
     // The message is already stored: a run that cannot be requested is not a failed message.
     if (!duplicate && runsOn)

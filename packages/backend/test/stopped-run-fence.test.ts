@@ -339,6 +339,36 @@ describe('a worker that sends no lease', () => {
   });
 });
 
+describe('a worker’s message about its run', () => {
+  const tell = (taskId: string | undefined, how: object) =>
+    w.impl.call('POST', '/messages', {
+      ...{ as: w.impl.ref, project: 'core', to: w.alan.ref, taskId, body: 'Run completed' },
+      ...how,
+    });
+
+  it('comes while the run is its own, and names the task', async () => {
+    w = await loopWorld();
+    const taskId = await newTask();
+    const run = await start(taskId);
+    const sent = await tell(taskId, token(run));
+    expect(sent.status).toBe(201);
+    expect(JSON.stringify(sent.data)).not.toContain(run.lease!.token!);
+    expect((await tell(await newTask(), token(run))).status).toBe(409);
+    expect((await tell(undefined, token(run))).status).toBe(409);
+    expect((await tell(taskId, { leaseToken: 'another' })).status).toBe(409);
+  });
+
+  it.each(Object.entries(STOPS))('does not come from a run %s', async (_, end) => {
+    w = await loopWorld();
+    const taskId = await newTask();
+    const run = await start(taskId);
+    await end(run);
+    expect(await tell(taskId, token(run))).toMatchObject({ status: 409 });
+    // What the agent says by itself is not about the run.
+    expect((await tell(taskId, {})).status).toBe(201);
+  });
+});
+
 describe('the run that the person starts next', () => {
   it('takes nothing from the stopped one, and its own worker goes on', async () => {
     w = await loopWorld();

@@ -197,6 +197,38 @@ describe('managed-run worker', () => {
     },
   );
 
+  it.each(['stopped', 'slept', 'slept as it sent it'] as const)(
+    'sends no message about a run that was cancelled just before (%s)',
+    async (how) => {
+      const x = await setup();
+      const cancel = async () => {
+        if (how !== 'stopped') x.advance(11_000);
+        await x.client.cancelRun(x.run.id, { as: x.human });
+      };
+      const client = new YcsClient({ baseUrl: s.url });
+      const send = client.sendMessage;
+      if (how === 'slept as it sent it')
+        client.sendMessage = async (m) => {
+          await cancel();
+          return send(m);
+        };
+      const stats = await runWorker({
+        ...{ ...x.base, client, workerId: 'w1', executor: new SimulatedExecutor([{ ok: {} }]) },
+        onPhase: async (p) => {
+          if (p === 'evidence' && how !== 'slept as it sent it') await cancel();
+        },
+      });
+      expect(stats).toMatchObject({
+        succeeded: 0,
+        [how === 'stopped' ? 'cancelled' : 'leaseLost']: 1,
+      });
+      const fx = await sideEffects(x.client, x.task.id, x.run.id);
+      expect(fx.replies).toEqual([]);
+      expect(fx.task.state).toBe('in_progress');
+      expect((await x.client.getRun(x.run.id)).status).toBe('cancelled');
+    },
+  );
+
   it('fences a stale worker that was too slow: it performs no side effects', async () => {
     const x = await setup();
     const slow = new SimulatedExecutor([

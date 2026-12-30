@@ -1302,7 +1302,7 @@ async function processRun(
       ? workspace
         ? { workspace }
         : {}
-      : await applySideEffects(o, run, token, output, provider, phase, workspace);
+      : await applySideEffects(o, run, token, output, provider, phase, authorized, workspace);
     await retrying(
       () =>
         o.client.completeRun(run.id, {
@@ -1574,6 +1574,7 @@ async function applySideEffects(
   output: RunOutput,
   provider: string,
   phase: (p: WorkerPhase) => Promise<void>,
+  authorized: () => Promise<void>,
   workspace?: RunWorkspaceResult,
 ): Promise<{ replyId?: string; workspace?: RunWorkspaceResult }> {
   const as = { kind: 'agent' as const, id: o.agentId };
@@ -1643,6 +1644,8 @@ async function applySideEffects(
   // The chat shows the answer itself; a message about it would only be a second copy.
   if (run.chatId || run.question) return ws ? { workspace: ws } : {};
 
+  // The rest is taken back when the run was stopped meanwhile, and a message is not.
+  await authorized();
   const reply = await o.client.sendMessage({
     project: run.projectId,
     as,
@@ -1670,6 +1673,7 @@ async function applySideEffects(
     ...(run.messageId ? { inReplyTo: run.messageId } : {}),
     clientMessageId: `run-${run.id}-reply`,
     via: 'worker',
+    leaseToken,
   });
   await phase('replied');
   return { replyId: reply.id, ...(ws ? { workspace: ws } : {}) };

@@ -147,7 +147,7 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
-### Unreleased (additive: `EvidenceRef.workerRunId`, `duringRunId`, `firstRecorded`, `leaseToken` on three requests; stricter after a cancellation)
+### Unreleased (additive: `EvidenceRef.workerRunId`, `duringRunId`, `firstRecorded`, `leaseToken` on four requests; stricter after a cancellation)
 
 - **A commit has one maker in the whole project.** A reviewer who had recorded it for another task, or for
   none, could approve it once the implementer recorded it too. Whoever recorded it first is now its maker,
@@ -188,6 +188,8 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   `leaseToken`, and answer 409 (`lease_lost`) when that run is over or somebody else's. A worker whose computer
   slept could complete the task of a run that had been cancelled. `POST /reviews/:id/results` takes it too, for
   a review run. An older server ignores the field.
+  - So does `POST /messages`, with `taskId`. A message cannot be taken back, so it is refused as soon as the run was
+    asked to stop: its person could read "Run completed" about a run that they had cancelled.
 - **A cancellation holds without the lease too.** Whoever left `leaseToken` out could still complete the task of
   a cancelled run and record its commit. The server now goes by its own records, not by `via` or the version of
   the caller. Once a run that an agent had begun on a task was stopped, these answer 409 in that agent's name
