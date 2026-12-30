@@ -12,18 +12,16 @@ import {
   groupsOf,
   hasNews,
   isConnected,
-  namesakes,
   newsOf,
   others,
 } from '@/lib/channels';
 import { foldedBy, rememberFolded } from '@/lib/folded';
 import { cx } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
-import { useResource } from '@/lib/live';
 import { Grow, Here } from '../pop';
 import { Button, Dot, Input, Select, usePending } from '../ui';
 import { useNews, useRows } from '../use-motion';
-import { useChannels } from './data';
+import { useChannels, useNamesakes } from './data';
 import { AiFace, PersonFace } from './faces';
 import { Icon, PLUS } from './menu';
 
@@ -61,9 +59,7 @@ const TOP = 'top';
 
 function Channels({ view, me }: { view: ChannelsView; me: string }) {
   const path = usePathname();
-  const twice = namesakes(view).length > 0;
-  const known = useResource(twice ? 'projects' : null, () => api.listProjects()).data;
-  const groups = groupsOf(view, known);
+  const groups = groupsOf(view, useNamesakes(view));
   /** Where the form is open: at the top, or in this project. Only one is. */
   const [adding, setAdding] = useState<string | null>(null);
   const [folded, setFolded] = useState(() => foldedBy(me));

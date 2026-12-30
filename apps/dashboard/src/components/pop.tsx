@@ -1,6 +1,6 @@
 'use client';
 
-import { createElement, useEffect, useRef, useState } from 'react';
+import { createElement, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { cx } from '@/lib/format';
 import { still } from '@/lib/motion';
 import { useMark } from './use-motion';
@@ -26,7 +26,8 @@ export function useStay(open: boolean, ms = LEAVE_MS): boolean {
 export function useDialog(open: boolean) {
   const ref = useRef<HTMLDialogElement>(null);
   const there = useStay(open);
-  useEffect(() => {
+  // At once: closing gives the focus back, and what happens next may want it elsewhere.
+  useLayoutEffect(() => {
     if (open && !ref.current?.open) ref.current?.showModal();
     if (!open) ref.current?.close();
   }, [open]);

@@ -180,8 +180,8 @@ function Adding({ channel }: { channel: Channel }) {
   return (
     <div className="space-y-3 px-3 pt-1 pb-3" aria-busy={got === 'busy'}>
       {waiting.length > 0 && (
-        <section aria-label="Can push, not here yet">
-          <h3 className="text-xs text-muted">Can push, not here yet</h3>
+        <section aria-label="On GitHub, not here yet">
+          <h3 className="text-xs text-muted">On GitHub, not here yet</h3>
           <div
             {...(waiting.length > FIT
               ? { tabIndex: 0, role: 'group', 'aria-label': 'Not here yet' }

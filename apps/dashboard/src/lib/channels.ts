@@ -37,23 +37,31 @@ export const namesakes = (view: ChannelsView) =>
     view.projects.some((o) => o.id !== p.id && same(o.name) === same(p.name)),
   );
 
-/** In the order of the server, by name: what is new does not move them. `known`: to tell namesakes apart. */
-export function groupsOf(
-  view: ChannelsView,
-  known: Array<Pick<Project, 'id' | 'slug' | 'github'>> = [],
-): ChannelGroup[] {
+type Known = Array<Pick<Project, 'id' | 'slug' | 'github'>>;
+/** What a project is called where several stand. `known`: to tell namesakes apart. */
+export function projectName(view: ChannelsView, id: string, known: Known = []) {
+  const more = namesakes(view).some((p) => p.id === id) && known.find((k) => k.id === id);
+  return more
+    ? (more.github?.fullName ?? more.slug)
+    : (view.projects.find((p) => p.id === id)?.name ?? '');
+}
+
+/** What a channel is called away from the sidebar, where no section says which project it is of. */
+export const wholeName = (view: ChannelsView, c: Channel, known?: Known) =>
+  isGrouped(view)
+    ? `${projectName(view, c.projectId, known) || c.projectName}/${c.name}`
+    : channelName(c, false);
+
+/** In the order of the server, by name: what is new does not move them. */
+export function groupsOf(view: ChannelsView, known?: Known): ChannelGroup[] {
   const grouped = isGrouped(view);
-  const twice = new Set(namesakes(view).map((p) => p.id));
-  return view.projects.map((p) => {
-    const more = twice.has(p.id) ? known.find((k) => k.id === p.id) : undefined;
-    return {
-      id: p.id,
-      name: more ? (more.github?.fullName ?? more.slug) : p.name,
-      rows: [...p.channels]
-        .sort((a, b) => Number(b.auto) - Number(a.auto))
-        .map((channel) => ({ channel, name: channelName(channel, grouped) })),
-    };
-  });
+  return view.projects.map((p) => ({
+    id: p.id,
+    name: projectName(view, p.id, known),
+    rows: [...p.channels]
+      .sort((a, b) => Number(b.auto) - Number(a.auto))
+      .map((channel) => ({ channel, name: channelName(channel, grouped) })),
+  }));
 }
 
 /** What calls for a look. A muted channel does so only when something is for the person. */

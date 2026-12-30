@@ -43,6 +43,7 @@ import {
   together,
   typedAt,
   waitingChat,
+  wholeName,
   withChannel,
   withNewest,
   withPage,
@@ -128,6 +129,13 @@ describe('the sidebar', () => {
     expect(names(all)).toEqual(['acme/Shop', 'shop-2', 'tea']);
     expect(names([])).toEqual(['Shop', 'shop', 'tea']);
     expect(namesakes(v).map((p) => p.id)).toEqual(['p1', 'p2']);
+  });
+  it('says in a notice which repository a channel is of', () => {
+    const c = channel('c1', { name: 'general', auto: true, projectId: 'p1', projectName: 'shop' });
+    expect(wholeName(view(['shop', [c]]), c)).toBe('shop');
+    expect(wholeName(view(['shop', [c]], ['tea', []]), c)).toBe('shop/general');
+    const known = [{ id: 'p1', slug: 'shop-1' }];
+    expect(wholeName(view(['shop', [c]], ['shop', []]), c, known)).toBe('shop-1/general');
   });
   it('adds up what is new in a folded one, without what is muted', () => {
     const muted = channel('c1', { muted: true, unread: true });

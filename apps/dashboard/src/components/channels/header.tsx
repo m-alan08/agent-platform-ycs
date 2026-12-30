@@ -3,11 +3,11 @@
 import type { Channel, ChannelPost } from '@ycs/protocol';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
-import { authorName, channelName, dayOf, isGrouped, timeOf } from '@/lib/channels';
+import { authorName, channelName, dayOf, isGrouped, projectName, timeOf } from '@/lib/channels';
 import { useIdentity } from '@/lib/identity';
 import { Skeleton } from '../skeleton';
 import { Button } from '../ui';
-import { useChannels } from './data';
+import { useChannels, useNamesakes } from './data';
 import { SmallFace } from './faces';
 import { CROSS, Icon, Options, iconButton } from './menu';
 import { PeopleButton } from './people';
@@ -34,6 +34,7 @@ export function Header({
   const { me } = useIdentity();
   const { view, put, reload } = useChannels();
   const name = useName(c)!;
+  const known = useNamesakes(view);
   const [naming, setNaming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const root = useRef<HTMLElement>(null);
@@ -107,7 +108,7 @@ export function Header({
             c.archived && 'Archived',
             c.muted && 'Muted',
             // Which "general" it is.
-            view && isGrouped(view) && c.projectName,
+            view && isGrouped(view) && projectName(view, c.projectId, known),
           ]
             .filter(Boolean)
             .join(', ')}

@@ -2,6 +2,7 @@
 
 import type { ChannelPost, PostAuthor } from '@ycs/protocol';
 import { memo, useLayoutEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { api } from '@/lib/api';
 import {
   type Draft,
@@ -324,7 +325,7 @@ export const Post = memo(function Post({
         onConfirm={async () => {
           await api.deletePost(post.channelId, post.id, `human:${as.id}`);
           const log = root.current?.closest<HTMLElement>('[role=log]');
-          setAsking(false);
+          flushSync(() => setAsking(false));
           onGone();
           // Its button goes with it.
           requestAnimationFrame(() => log?.focus({ preventScroll: true }));

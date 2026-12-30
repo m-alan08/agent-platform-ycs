@@ -51,26 +51,26 @@ their AIs do that in the browser at 360 and 1280 px, and once with a real Gemini
 
 ## Edge Cases
 
-| ID  | For    | Case                                                       | What happens                                                                                               | Test                |
-| --- | ------ | ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------- |
-| E1  | F1     | Alone; 60 people; a person without an AI                   | "Only you"; the list scrolls; the person stands without marks                                              | e2e                 |
-| E2  | F2     | GitHub refuses the list, is slow, or is down               | Link and GitHub button stay, no names                                                                      | `team-adding`       |
-| E3  | F2     | Project without a repository, or several                   | No GitHub button, a line says why; one button for each repository                                          | `team-adding`       |
-| E4  | F2     | Bots, reading access only, pending GitHub invitations      | Not listed                                                                                                 | `team-adding`       |
-| E5  | N1     | A member, or another organization, asks for the list       | Refused; not found                                                                                         | `team-adding`       |
-| E6  | F5     | Somebody without push access opens the link                | The sign-in says what is missing and whom to ask                                                           | connect e2e         |
-| E7  | F5     | Already signed in; signed in to another organization       | The channel opens; the organization changes first                                                          | connect e2e         |
-| E8  | F6     | Two AIs of one person; same names; own AI; ten people      | One row each, with the person's name; own ones first                                                       | unit, e2e           |
-| E9  | F6     | AI at its limit, signed out, computer off                  | Offered with its state; the question waits and says why                                                    | `channel-questions` |
-| E10 | F7     | A teammate's AI without a chat                             | Its person is asked; Dismiss leaves nothing behind in their chats                                          | `channel-questions` |
-| E11 | F7     | Asked twice, or by two people at once                      | One place for its answers, not two; the usual limits                                                       | `channel-questions` |
-| E12 | F7     | The AI is removed, or its person leaves, while asked       | "Not there any more"                                                                                       | `channel-questions` |
-| E13 | F6, N1 | An AI of another project or organization, forged           | Refused                                                                                                    | `channel-access`    |
-| E14 | F7     | The place for its answers in lists, search, founder's view | Not shown as a chat                                                                                        | `channel-questions` |
-| E15 | F7     | An AI other than ChatGPT, Claude: Gemini, Grok             | The same                                                                                                   | `channel-questions` |
-| E16 | F1, F2 | Phone, keyboard, screen reader, dark, long names           | A sheet at 360 px; Escape gives the focus back                                                             | e2e, `ux`           |
-| E17 | F9     | One repository; 30 repositories; two with the same name    | No sections; those with something new first, the rest behind "Show all"; the owner's name tells them apart | unit, e2e           |
-| E18 | F10    | Folded with a mention inside; storage switched off         | The number stands at the section; everything is unfolded                                                   | e2e                 |
+| ID  | For    | Case                                                       | What happens                                                                                                                                   | Test                |
+| --- | ------ | ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
+| E1  | F1     | Alone; 60 people; a person without an AI                   | "Only you"; the list scrolls; the person stands without marks                                                                                  | e2e                 |
+| E2  | F2     | GitHub refuses the list, is slow, or is down               | Link and GitHub button stay, no names                                                                                                          | `team-adding`       |
+| E3  | F2     | Project without a repository, or several                   | No GitHub button, a line says why; one button for each repository                                                                              | `team-adding`       |
+| E4  | F2     | Bots, reading access only, pending GitHub invitations      | Not listed                                                                                                                                     | `team-adding`       |
+| E5  | N1     | A member, or another organization, asks for the list       | Refused; not found                                                                                                                             | `team-adding`       |
+| E6  | F5     | Somebody without push access opens the link                | The sign-in says what is missing and whom to ask                                                                                               | connect e2e         |
+| E7  | F5     | Already signed in; signed in to another organization       | The channel opens; the organization changes first                                                                                              | connect e2e         |
+| E8  | F6     | Two AIs of one person; same names; own AI; ten people      | One row each, with the person's name; own ones first                                                                                           | unit, e2e           |
+| E9  | F6     | AI at its limit, signed out, computer off                  | Offered with its state; the question waits and says why                                                                                        | `channel-questions` |
+| E10 | F7     | A teammate's AI without a chat                             | Its person is asked; Dismiss leaves nothing behind in their chats                                                                              | `channel-questions` |
+| E11 | F7     | Asked twice, or by two people at once                      | One place for its answers, not two; the usual limits                                                                                           | `channel-questions` |
+| E12 | F7     | The AI is removed, or its person leaves, while asked       | "Not there any more"                                                                                                                           | `channel-questions` |
+| E13 | F6, N1 | An AI of another project or organization, forged           | Refused                                                                                                                                        | `channel-access`    |
+| E14 | F7     | The place for its answers in lists, search, founder's view | Not shown as a chat                                                                                                                            | `channel-questions` |
+| E15 | F7     | An AI other than ChatGPT, Claude: Gemini, Grok             | The same                                                                                                                                       | `channel-questions` |
+| E16 | F1, F2 | Phone, keyboard, screen reader, dark, long names           | A sheet at 360 px; Escape gives the focus back                                                                                                 | e2e, `ux`           |
+| E17 | F9     | One repository; 30 repositories; two with the same name    | No sections; in the order of their names, beyond eight those with something new, the rest behind "Show all"; the owner's name tells them apart | unit, e2e           |
+| E18 | F10    | Folded with a mention inside; storage switched off         | The number stands at the section; everything is unfolded                                                                                       | e2e                 |
 
 ## Architecture
 

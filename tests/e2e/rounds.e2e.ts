@@ -123,8 +123,12 @@ async function round(n: number) {
   const join = (p: Person) =>
     maya.call('POST', `/projects/${project}/access`, { developer: p.handle });
   await join(sam);
+  // Now and then among other repositories.
+  if (n % 3 === 0)
+    for (const other of ['api', 'zoo'])
+      await maya.call('POST', '/projects', { slug: `${other}-${n}`, name: other });
   const { projects } = await maya.call<ChannelsView>('GET', `/channels?as=human:${maya.id}`);
-  const channel = projects[0]!.channels[0]!;
+  const channel = projects.find((p) => p.name === project)!.channels[0]!;
   const home = `/channels/${channel.id}`;
   const pages = new Map<Person, Page>([
     [maya, await open(maya, home)],
