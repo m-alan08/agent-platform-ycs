@@ -58,6 +58,9 @@ awaiting_approval ───────────► queued ──────
   learns whether cancellation was requested.
 - **Checkpoint.** The provider's session id (`claude --resume`, `codex exec resume`) and a step note.
   A reclaimed run resumes the provider session instead of starting from nothing.
+- **Cancelling.** A running attempt hears of it at its next heartbeat, so the worker sends one at least every
+  10 seconds, however long the lease is. The provider or test is then told to stop, and is ended 5 seconds
+  later if it is still there. While the backend cannot be reached the worker hears nothing and works on.
 - **Outcome classification** (patterned on Atlas):
 
   | Provider result             | Run becomes                          | Attempt counted? | Notes                                          |

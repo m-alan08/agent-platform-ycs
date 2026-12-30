@@ -189,6 +189,11 @@ const isLeaseLost = (e: unknown) =>
 export const isAuthorityRevoked = (e: unknown) =>
   e instanceof YcsApiError && (e.status === 401 || e.status === 403);
 
+/**
+ * A run hears only at a sign of life that it was stopped, and until then its AI works on and uses up
+ * the plan. So it gives one this often, however long its lease is.
+ */
+const BEAT_MAX_MS = 10_000;
 /** A request for work that ended after this long was being held. */
 const HELD_MS = 5_000;
 const MODELS_EVERY_MS = 6 * 3_600_000;
@@ -714,9 +719,7 @@ async function processRun(
   };
   o.signal?.addEventListener('abort', onStop, { once: true });
   if (o.signal?.aborted) onStop(); // it arrived while the claim was in flight
-  // In a chat the person, or the next AI, may be waiting for it to notice that it was stopped.
-  const beatMs = (leaseSeconds * 1000) / 3;
-  const timer = setInterval(() => void beat(), run.chatId ? Math.min(beatMs, 10_000) : beatMs);
+  const timer = setInterval(() => void beat(), Math.min((leaseSeconds * 1000) / 3, BEAT_MAX_MS));
   timer.unref?.();
   const phase = async (p: WorkerPhase) => {
     await o.onPhase?.(p, run);
