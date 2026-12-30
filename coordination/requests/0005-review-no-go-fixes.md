@@ -692,10 +692,28 @@ attempts and one start of Claude ([record](../evidence/0005-live-whole-2.record.
 **Found by it:** the work approved in the first run accepts an invalid code that a valid one follows. Codex refused the same fault in
 the second run. It is a fault in the test shop's code, not in YCS, but it shows how far one approval goes.
 
+**2026-12-29, Codex, on `9b2dbaf`, as the founder passed it on: GO for pushing and merging, once the tip of `main` and CI are looked
+at again. GO for one controlled live run of `cancel` at exactly `9a09863`, at most 4 starts. Milestone 2 is not done.**
+
+- Checked there: the record, the database, the commits and the ten starts of the second run, and a trial merge with `03e1dbb`. Both
+  finished programs were run with the two codes: the first run's takes them, the second's refuses.
+- Two passes of the harness's criteria are no proof that approved work is right for input that nobody tried.
+- Milestone 2 also needs the owner's cancellation and plan usage in objective runs. Its "done when" left them out and names them now.
+- `d1a2925`: the stopped worker is useful, limited evidence. Not tested: a worker stopped while the model answers, an old worker that
+  finishes late, and a cancelled run.
+
+**`cancel` with real executors** (the author): the rehearsal has it only with scripted AIs. In a copy outside the repository, the
+scenario `programs` was made to cancel, with a stand-in that had changed files, had started a process of its own and did not listen to
+a polite end. Twice, both processes were gone about 6 seconds after the cancellation, the run was `cancelled`, and nothing was
+committed. No model was called. The stage would also pass if the run were cancelled before its program started, so the live run is
+only worth something if `provider-calls` has two starts and the history of the run says `running` before `cancelled`.
+
 - [x] GO or NO-GO for `main`: GO on `264907f`
 - [x] GO or NO-GO for the live stage `review`: GO on `264907f`, and it has run
-- [ ] The change that came to `main` beside it, `d1a2925`: when a worker is stopped, by the second run
+- [ ] The change that came to `main` beside it, `d1a2925`: a worker stopped while the model answers, one that finishes late, a cancelled run
 - [x] GO or NO-GO for the live stage `whole`: GO on `9a09863`, and it has run
 - [x] GO or NO-GO for a second run of `whole`: GO on `9a09863`, with `--crash`
 - [x] The second run of `whole`: passed at `9a09863`
-- [ ] Whether milestone 2 is done, and GO or NO-GO for the live stage `cancel`
+- [x] Whether milestone 2 is done: not yet
+- [x] GO or NO-GO for the live stage `cancel`: GO on `9a09863`
+- [ ] The live stage `cancel`

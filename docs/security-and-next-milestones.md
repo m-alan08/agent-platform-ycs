@@ -232,10 +232,11 @@ In this order. Each ends with evidence, not with code.
 2. **Prove one objective with real providers.**
    - The four stages above, at the commit Codex cleared.
    - Report plan usage in objective runs too, so that they stop at 95 % like chats.
-   - **Done when** stage 3 passes twice in a row and stage 2 found 3 of 3 defects. If it fails, the report
+   - **Done when** all of these hold: stage 2 found 3 of 3 defects, stage 3 passed twice in a row, the owner's
+     cancellation passed live, and objective runs report plan usage and stop at 95 %. If one fails, the report
      names the step that failed, and that step is the next work.
-   - **So far** (2026-12-29): stage 2 found 3 of 3, and stage 3 passed twice in a row. That is what "done when" asks for.
-     Still open: the owner's cancellation, from the table of failures, and plan usage in objective runs.
+   - **So far** (2026-12-29): stage 2 found 3 of 3, and stage 3 passed twice in a row. **Not done:** the owner's
+     cancellation has not run live, and objective runs do not report plan usage yet.
 3. **Plans that know the code, then two people.**
    - The planner gets a read-only checkout at the base commit, as reviews already do. The owner sees
      tasks, assumptions and open questions, and starts them. This changes `packages/protocol`, so it is announced.
