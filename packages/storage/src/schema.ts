@@ -935,4 +935,31 @@ export const MIGRATIONS: string[] = [
       SELECT new.project_id, '', 'agent:' || new.agent_id, new.run_at, 'runs', new.id;
   END;
   `,
+  // Durable execution observability: append-only structured run event ledger and per-worker health.
+  `
+  CREATE TABLE run_events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    at TEXT NOT NULL,
+    level TEXT NOT NULL CHECK (level IN ('debug','info','warn','error')),
+    event TEXT NOT NULL,
+    attempt INTEGER NOT NULL,
+    worker_id TEXT,
+    message TEXT,
+    data TEXT
+  );
+  CREATE INDEX run_events_run ON run_events (run_id, seq);
+  CREATE INDEX run_events_project ON run_events (project_id, seq);
+
+  CREATE TABLE worker_health (
+    agent_id TEXT NOT NULL REFERENCES agents(id),
+    worker_id TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    last_error TEXT,
+    last_error_at TEXT,
+    PRIMARY KEY (agent_id, worker_id)
+  );
+  CREATE INDEX worker_health_seen ON worker_health (last_seen_at);
+  `,
 ];
