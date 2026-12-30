@@ -4,6 +4,7 @@ import type { AgentQuestion, ChatListItem } from '@ycs/protocol';
 import { usePathname, useRouter } from 'next/navigation';
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
+import { placeOf } from '@/lib/chats';
 import { theApp } from '@/lib/desktop';
 import { useIdentity } from '@/lib/identity';
 import { type Resource, useResource } from '@/lib/live';
@@ -76,7 +77,7 @@ function useTitle(count: number) {
 function useNotices(questions: AgentQuestion[] | undefined) {
   const router = useRouter();
   useEffect(() => {
-    if (questions?.length) void notice(questions, (q) => router.push(`/chats/${q.toChatId}`));
+    if (questions?.length) void notice(questions, (q) => router.push(placeOf(q)));
   }, [questions, router]);
 }
 

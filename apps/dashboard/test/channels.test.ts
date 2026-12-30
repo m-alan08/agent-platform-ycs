@@ -276,6 +276,31 @@ describe('who is meant', () => {
     expect(offered(all, 'sam how are')).toEqual([]);
     expect(offered(all, ' ')).toEqual([]);
   });
+  it('offers each AI that can be asked here, one’s own first, with or without a chat', () => {
+    const ai = (id: string, name: string, more: object = {}) => ({
+      ...{ id, name, provider: 'other' as const, connection: 'online' as const },
+      ...{ answersIn: ['p1'], ...more },
+    });
+    const people = [
+      {
+        id: 'sam',
+        name: 'Sam',
+        you: false,
+        ais: [ai('g', 'Gemini'), ai('x', 'Grok', { answersIn: ['p2'] })],
+      },
+      { id: 'maya', name: 'Maya', you: true, ais: [ai('c', 'Claude', { connection: 'offline' })] },
+    ];
+    const found = someonesOf(people, [chat('c1', 'Tax')], 'p1', 'maya');
+    expect(found.map((s) => [s.key, s.name, s.title])).toEqual([
+      ['sam', 'Sam', undefined],
+      ['c', 'Maya’s Claude', 'not connected'],
+      ['g', 'Sam’s Gemini', undefined],
+      ['c1', 'Sam’s Gemini', 'Tax'],
+    ]);
+    const gemini = found.find((s) => s.key === 'g')!;
+    const d = withSomeone({ text: '@Gem', picked: [] }, 4, gemini).draft;
+    expect(mentionsOf(d)).toEqual([{ agentId: 'g' }]);
+  });
   it('looks at an "@" that begins a word', () => {
     expect(typedAt('Hi @sa', 6)).toEqual({ from: 3, typed: 'sa' });
     expect(typedAt('me@sa', 5)).toBeNull();

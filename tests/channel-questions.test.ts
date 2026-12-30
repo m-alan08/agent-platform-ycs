@@ -467,6 +467,125 @@ describe('what comes into a chat from a channel after the clock was set back', (
   }, 60_000);
 });
 
+describe('an AI that has no chat here (1.24.0)', () => {
+  const alone = (b: { agent: { id: string } }) => ({ mentions: [{ agentId: b.agent.id }] });
+
+  it('is offered where it can be asked, and nowhere else', async () => {
+    const x = await acme();
+    const lab = await x.w.project(x.fay, 'lab');
+    const fays = await x.w.bot(x.fay, 'lab');
+    const seen = async (p: typeof x.sam) =>
+      Object.fromEntries(
+        (await p.api.channels(p.me)).team.flatMap((t) => t.ais.map((a) => [a.id, a.answersIn])),
+      );
+    expect(await seen(x.max)).toEqual({
+      [x.sams.agent.id]: [x.shop.id],
+      [x.anas.agent.id]: [x.shop.id],
+      // Max does not have the lab, and does not hear of it.
+      [fays.agent.id]: undefined,
+    });
+    expect((await seen(x.fay))[fays.agent.id]).toEqual([lab.id]);
+    await expect(x.say(x.max, '@Claude hi', alone(fays))).rejects.toMatchObject(status(400));
+    const other = x.w.person('gus', { role: 'owner', workspaceId: x.w.org('globex') });
+    await x.w.project(other, 'g-lab');
+    const guss = await x.w.bot(other, 'g-lab');
+    await expect(x.say(x.sam, '@Claude hi', alone(guss))).rejects.toMatchObject(status(400));
+  });
+
+  it('answers its own person at once, and leaves no chat behind', async () => {
+    const x = await acme();
+    const { id } = await x.say(x.sam, '@Claude what is this?', alone(x.sams));
+    const given = await x.w.answer(x.sams, { ok: { reply: 'A shop.' } });
+    expect(given!.readOnly).toBe(true);
+    expect(await x.replies(id)).toEqual(['A shop.']);
+    const { event } = await x.see(x.sam, id);
+    expect(event).toMatchObject({ state: 'answered', question: { toChatId: null } });
+    expect(event!.about.some((a) => a.chat)).toBe(false);
+    for (const p of [x.sam, x.fay, x.ana]) {
+      expect((await p.api.listChats()).map((c) => c.id)).toEqual([x.soup.id]);
+      expect(await p.api.searchChats('Asked')).toEqual([]);
+    }
+    expect(await x.sam.api.listChats({ owner: x.sam.id })).toEqual([]);
+    // In the thread it knows what was said. A new post begins anew.
+    await x.say(x.sam, '@Claude and why?', { ...alone(x.sams), inReplyTo: id });
+    expect((await x.w.answer(x.sams, { ok: { reply: 'Shoes.' } }))!.prompt).toContain('A shop.');
+    await x.say(x.sam, '@Claude new one?', alone(x.sams));
+    expect((await x.w.answer(x.sams, { ok: { reply: 'Yes.' } }))!.prompt).not.toContain('A shop.');
+  });
+
+  it('is a teammate’s: nothing runs before its person says so, and Dismiss ends it', async () => {
+    const x = await acme();
+    const before = x.runs();
+    const { id } = await x.say(x.ana, '@Claude which one?', alone(x.sams));
+    expect(x.runs()).toBe(before);
+    expect(await x.w.answer(x.sams)).toBeUndefined();
+    const q = (await x.see(x.sam, id)).event!.question!;
+    expect(q).toMatchObject({ state: 'waiting', can: ['allow', 'always', 'dismiss'] });
+    for (const p of [x.ana, x.fay, x.max])
+      await expect(p.api.allowQuestion(q.id, { as: p.as })).rejects.toMatchObject(status(403));
+    await x.sam.api.dismissQuestion(q.id, { as: x.sam.as });
+    expect((await x.see(x.ana, id)).event!.state).toBe('dismissed');
+    expect(x.runs()).toBe(before);
+    expect(await x.sam.api.listChats({ owner: x.sam.id })).toEqual([]);
+    const again = await x.say(x.ana, '@Claude please?', alone(x.sams));
+    const next = (await x.see(x.sam, again.id)).event!.question!;
+    await x.sam.api.allowQuestion(next.id, { as: x.sam.as });
+    await x.w.answer(x.sams, { ok: { reply: 'This one.' } });
+    expect(await x.replies(again.id)).toEqual(['This one.']);
+  });
+
+  it('reads the code of its project, where there is one', async () => {
+    const x = await acme();
+    await x.fay.api.createProject({
+      ...{ slug: 'site', name: 'site', repositories: [{ name: 'acme/site' }] },
+    });
+    const fays = await x.w.bot(x.fay, 'site');
+    const site = (await x.fay.api.listProjects()).find((p) => p.slug === 'site')!;
+    const channel = await x.w.auto(x.fay, site.id);
+    await x.fay.api.post(channel.id, { as: x.fay.as, body: '@Claude where?', ...alone(fays) });
+    const [run] = await x.fay.api.listRuns({ project: 'site' });
+    expect(run).toMatchObject({ workspace: { repository: 'acme/site' }, question: {} });
+  });
+
+  it('has one place, whoever asks, and two people at once both get an answer', async () => {
+    const x = await acme();
+    const posts = await Promise.all([
+      x.say(x.ana, '@Claude one?', alone(x.sams)),
+      x.say(x.max, '@Claude two?', alone(x.sams)),
+    ]);
+    expect(x.w.db.all('SELECT * FROM channel_ais')).toHaveLength(1);
+    for (const { id } of posts) {
+      const q = (await x.see(x.sam, id)).event!.question!;
+      await x.sam.api.allowQuestion(q.id, { as: x.sam.as });
+    }
+    await x.w.answer(x.sams, { ok: { reply: 'Yes.' } });
+    await x.w.answer(x.sams, { ok: { reply: 'Yes.' } });
+    for (const { id } of posts) expect(await x.replies(id)).toEqual(['Yes.']);
+  });
+
+  it('answers itself when it was named, not another AI of the same person', async () => {
+    const x = await acme();
+    const gemini = await x.w.bot(x.sam, 'shop', { provider: 'other', key: 'g', name: 'Gemini' });
+    const { id } = await x.say(x.sam, '@Gemini hi', alone(gemini));
+    expect(await x.w.answer(x.sams)).toBeUndefined();
+    await x.w.answer(gemini, { ok: { reply: 'Hello from Gemini.' } });
+    expect(await x.replies(id)).toEqual(['Hello from Gemini.']);
+    await expect(
+      x.say(x.sam, '@Gemini @Claude', {
+        mentions: [{ agentId: gemini.agent.id }, { agentId: x.sams.agent.id }],
+      }),
+    ).rejects.toMatchObject(status(400));
+  });
+
+  it('is not asked any more once its person has left', async () => {
+    const x = await acme();
+    const { id } = await x.say(x.ana, '@Claude which?', alone(x.sams));
+    x.w.db.run('DELETE FROM project_access WHERE developer_id = ?', x.sam.id);
+    expect((await x.see(x.ana, id)).event!.state).toBe('expired');
+    await expect(x.say(x.ana, '@Claude so?', alone(x.sams))).rejects.toMatchObject(status(400));
+  });
+});
+
 describe('"Tell the AIs" below a clash', () => {
   it('reaches both when they next begin, as information, and starts nothing (D8, E30)', async () => {
     const t = await pair({ lookMs: 100 });

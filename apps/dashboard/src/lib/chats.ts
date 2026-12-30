@@ -242,3 +242,7 @@ export function drawer(ais: ChatAi[]): ChatAi | string {
 /** "4 files removed" when nothing else happened. */
 export const changed = (c: ChatChanges) =>
   `${c.files} ${c.files === 1 ? 'file' : 'files'} ${c.deleted && c.deleted === c.files ? 'removed' : 'changed'}`;
+
+/** Where a question that waits can be read: the chat it is about, or the channel it was asked in. */
+export const placeOf = (q: AgentQuestion) =>
+  q.toChatId ? `/chats/${q.toChatId}` : q.post ? `/channels/${q.post.channelId}` : '/';

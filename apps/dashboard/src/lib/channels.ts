@@ -9,7 +9,7 @@ import type {
   ChatNamed,
   PostAuthor,
   PostEvent,
-  PostMention,
+  CallMention,
 } from '@ycs/protocol';
 import { someOf } from './chats';
 
@@ -73,14 +73,15 @@ type Ai = ChannelPerson['ais'][number];
 /** It would answer if somebody asked now, but for its limit. */
 export const isConnected = (a: Ai) => a.connection === 'online' && !a.out;
 
-export const aiState = (a: Ai) =>
+const stateOf = (a: Ai) =>
   a.out
-    ? `${a.name}, signed out`
+    ? 'signed out'
     : a.connection !== 'online'
-      ? `${a.name}, not connected`
+      ? 'not connected'
       : a.usage === 'limited'
-        ? `${a.name}, at its limit`
-        : a.name;
+        ? 'at its limit'
+        : undefined;
+export const aiState = (a: Ai) => [a.name, stateOf(a)].filter(Boolean).join(', ');
 
 /** Who has chats here and is not on the team (any more): their chats stay within reach. */
 export const others = (
@@ -366,11 +367,11 @@ export interface Someone {
   name: string;
   /** Which of their chats. */
   title?: string;
-  mention: PostMention;
+  mention: CallMention;
   author: PostAuthor;
 }
 
-/** People, then the chats of their AIs in this project. */
+/** People, then every AI that can be asked in this project, then the chats of those AIs. */
 export function someonesOf(
   team: ChannelPerson[],
   chats: ChatListItem[],
@@ -385,22 +386,38 @@ export function someonesOf(
       mention: { personId: p.id },
       author: { kind: 'person' as const, id: p.id, name: p.name },
     }));
-  const ais = chats
+  const authorOf = (owner: ChannelPerson, ai: Ai): PostAuthor => ({
+    ...{ kind: 'ai', id: ai.id, name: ai.name, provider: ai.provider },
+    ...(ai.app ? { app: ai.app } : {}),
+    owner: { id: owner.id, name: owner.name },
+  });
+  // One's own first.
+  const ais = [...team]
+    .sort((a, b) => +(b.id === me) - +(a.id === me))
+    .flatMap((owner) =>
+      owner.ais
+        .filter((a) => a.answersIn?.includes(projectId))
+        .map((ai): Someone => {
+          const author = authorOf(owner, ai);
+          const state = stateOf(ai);
+          return {
+            ...{ key: ai.id, name: authorName(author), mention: { agentId: ai.id }, author },
+            ...(state ? { title: state } : {}),
+          };
+        }),
+    );
+  const its = chats
     .filter((c) => c.projectId === projectId)
     .flatMap((c) => {
       const owner = team.find((p) => p.id === c.ownerId);
       const agentId = c.agentId ?? c.status.agentId;
       const ai = owner?.ais.find((a) => a.id === agentId) ?? owner?.ais[0];
       if (!owner || !ai) return [];
-      const author: PostAuthor = {
-        ...{ kind: 'ai', id: ai.id, name: ai.name, provider: ai.provider },
-        ...(ai.app ? { app: ai.app } : {}),
-        owner: { id: owner.id, name: owner.name },
-      };
+      const author = authorOf(owner, ai);
       const mention = { chatId: c.id, agentId: ai.id };
       return [{ key: c.id, name: authorName(author), title: c.title, mention, author }];
     });
-  return [...people, ...ais];
+  return [...people, ...ais, ...its];
 }
 
 /** "@" and what was typed since, right before the cursor. Names have spaces. */
@@ -430,7 +447,7 @@ export interface Picked {
   from: number;
   /** With the "@". */
   text: string;
-  mention: PostMention;
+  mention: CallMention;
 }
 export interface Draft {
   text: string;
@@ -490,7 +507,7 @@ export function withSomeone(d: Draft, cursor: number, s: Pick<Someone, 'name' | 
 
 /** Each once, as the server takes them. */
 export const MOST_MENTIONS = 10;
-export const mentionsOf = (d: Draft): PostMention[] => [
+export const mentionsOf = (d: Draft): CallMention[] => [
   ...new Map(d.picked.map((p) => [JSON.stringify(p.mention), p.mention])).values(),
 ];
 

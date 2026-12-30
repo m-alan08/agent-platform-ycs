@@ -23,6 +23,8 @@ import {
   redactSecrets,
 } from '@ycs/protocol';
 import {
+  iso,
+  resolveProject,
   type Ctx,
   AppError,
   assertActor,
@@ -39,6 +41,8 @@ import { tellQuestion } from './channel-events';
 import { threadBefore } from './channels';
 import { stampIn } from './chat-order';
 import {
+  NOTHING_YET,
+  saveChat,
   answererOf,
   answerersOf,
   askedIn,
@@ -68,6 +72,7 @@ import {
   whyNotAskThere,
   workspaceOf,
 } from './question-store';
+import { keepPlace, placeOfAi } from './channel-ais';
 import { cancelRun, createRun, isLapsed, workerReady } from './runs';
 import { assignTask, createTask, getTaskRecord, transition, updateTask } from './tasks';
 
@@ -192,6 +197,43 @@ export function askFromPost(
   };
   changed(ctx, q);
   if (!reason && needsNoClick(ctx, q)) changed(ctx, startByItself(ctx, q));
+}
+
+/**
+ * Where this AI answers when it is asked in a channel by its name alone. Everybody who asks it in this
+ * project shares it. It is its person's, like every chat, and only they decide about it.
+ */
+export function placeFor(ctx: Ctx, projectId: string, agentId: string): string {
+  const there = placeOfAi(ctx, projectId, agentId);
+  if (there) return there;
+  const { developer_id: owner } = ctx.db.get<{ developer_id: string }>(
+    'SELECT developer_id FROM agents WHERE id = ?',
+    agentId,
+  )!;
+  return asPerson(ctx, owner, projectId, () => {
+    const now = iso(ctx);
+    const title = `Asked in ${resolveProject(ctx, projectId).name}`;
+    const task = createTask(ctx, {
+      project: projectId,
+      as: human(owner),
+      title,
+      assignee: { kind: 'agent', id: agentId },
+      notifyAssignee: false,
+      via: 'chat',
+    });
+    const id = newId('chat');
+    // With several nobody has said which one is meant.
+    const [repository, another] = ctx.db.all<{ name: string }>(
+      'SELECT name FROM repositories WHERE project_id = ? LIMIT 2',
+      projectId,
+    );
+    saveChat(ctx, {
+      ...{ schemaVersion: 1, id, projectId, taskId: task.id, ownerId: owner, title },
+      ...{ repository: (!another && repository?.name) || null, createdAt: now, updatedAt: now },
+    });
+    keepPlace(ctx, projectId, agentId, id);
+    return id;
+  });
 }
 
 /** Its post was changed. What nobody has decided is asked anew, so that they allow what they see. */
@@ -445,7 +487,7 @@ function startAnswer(ctx: Ctx, q: Question, c: Chat, agentId: string): void {
       as,
       taskId: task.id,
       agent,
-      instructions: kept.join('\n\n'),
+      instructions: kept.join('\n\n') || NOTHING_YET,
       idempotencyKey: `question:${q.id}:${tries}`,
       via: 'chat',
     },

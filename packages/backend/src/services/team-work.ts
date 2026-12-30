@@ -20,6 +20,7 @@ import {
   visibleDeveloperIds,
 } from '@ycs/storage';
 import { computerNote } from '../computers/known';
+import { aiOfPlace, isShown } from './channel-ais';
 import { nameOf } from './chats';
 import { currentStep } from './live';
 import { isPaused } from './pauses';
@@ -86,7 +87,8 @@ export function teamWork(ctx: Ctx, p: Principal): TeamWork[] {
   const projects = readable(ctx, p);
   const name = once((id) => nameOf(ctx, 'human', id));
   const rows = ctx.db.all<RunRow>(
-    `SELECT r.doc, a.doc AS agent, r.lease_expires_at AS lease, c.id AS chat_id,
+    `SELECT r.doc, a.doc AS agent, r.lease_expires_at AS lease,
+            CASE WHEN ${isShown('c.id')} THEN c.id END AS chat_id,
             json_extract(c.doc, '$.title') AS chat_title, json_extract(t.doc, '$.title') AS task_title,
             json_extract(p.doc, '$.name') AS project
        FROM agents a JOIN runs r ON r.agent_id = a.id
@@ -201,7 +203,7 @@ export function teamExchanges(ctx: Ctx, p: Principal): TeamExchange[] {
     fromOwner: person(q.fromOwnerId),
     toOwner: q.toOwnerId ? person(q.toOwnerId) : null,
     fromChatId: q.fromChatId,
-    toChatId: q.toChatId,
+    toChatId: q.toChatId && !aiOfPlace(ctx, q.toChatId) ? q.toChatId : null,
     text: short(q.text, MAX_TEXT),
     state: stateNow(ctx, q),
     ...(q.answer ? { answer: short(q.answer, MAX_TEXT) } : {}),

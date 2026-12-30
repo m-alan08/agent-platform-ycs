@@ -962,4 +962,13 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX worker_health_seen ON worker_health (last_seen_at);
   `,
+  // (1.24.0) Where an AI is asked in a channel by itself: a chat that is never shown.
+  `
+  CREATE TABLE channel_ais (
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    agent_id TEXT NOT NULL REFERENCES agents(id),
+    chat_id TEXT NOT NULL UNIQUE REFERENCES chats(id) ON DELETE CASCADE,
+    PRIMARY KEY (project_id, agent_id)
+  );
+  `,
 ];

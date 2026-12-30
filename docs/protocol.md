@@ -214,6 +214,17 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - **Workers of an earlier version** go on as before until a run of the task is stopped. After that the server
   refuses what they send without a lease, and their next run of that task fails: restart them.
 
+### 1.24.0 (additive: every AI can be asked in a channel, and runs that are watched)
+
+- `mentions` of a post that is sent also takes `{ agentId }`: that AI, whether it has a chat in this project or not. It answers
+  itself or nobody does, by reading the project's repository, under the same rules as before: a teammate's only after its person's
+  yes. A post that is read names `{ chatId, agentId }` as before; that chat is never listed, and `AgentQuestion.toChatId` is
+  null. `ChannelPerson.ais[].answersIn` names the projects in which an AI can be asked, of those the caller sees.
+- `GET /runs/:runId/events` is what happened to a run, `GET /workers` the programs that run AIs in the caller's organization
+  (`lastError` only for the AI's own person), `POST /runs/:runId/pause` stops one until its person resumes it.
+- `CreateRunRequest` takes `timeoutSeconds` and `budget`. Past either the run ends as `timeout` or `budget_exceeded` and is not
+  tried again. **Workers do not report `usage` yet**, so a budget has no effect until they do.
+
 ### 1.23.0 (additive: channels, where people and their AIs talk beside the chats)
 
 - Every project has a channel by itself, `general`, made when it is first needed. People add more. Posts are messages with

@@ -30,7 +30,7 @@ import {
   withChannel,
 } from '@/lib/channels';
 import { useIdentity } from '@/lib/identity';
-import { onChannel, useLive } from '@/lib/live';
+import { onChannel, onTeam, useLive } from '@/lib/live';
 import { channelNotice, looksAt } from '@/lib/notices';
 import { type Turns, takeTurns } from '@/lib/updates';
 import { useAttention } from '../attention';
@@ -102,6 +102,7 @@ export function ChannelsProvider({ children }: { children: React.ReactNode }) {
     const leave = turns.join('sidebar', ask, 2, true);
     turns.want('sidebar');
     const hear = onChannel((c) => c !== open.current && !off.current && turns.want('sidebar'));
+    const meet = onTeam(() => !off.current && turns.want('sidebar'));
     const tick = setInterval(
       () => !off.current && !document.hidden && turns.want('sidebar'),
       TEAM_MS,
@@ -110,6 +111,7 @@ export function ChannelsProvider({ children }: { children: React.ReactNode }) {
       gone = true;
       leave();
       hear();
+      meet();
       clearInterval(tick);
       clearTimeout(again);
     };

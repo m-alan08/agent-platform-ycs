@@ -320,8 +320,9 @@ try {
   check(
     (await list.getByRole('option').allInnerTexts())
       .map((t) => t.replace(/\s+/g, ' '))
-      .join('|') === 'S Sam|X Sam’s ChatGPT Product photos|X Sam’s ChatGPT Sales tax',
-    'mention: people first, then the chats of their AIs',
+      .join('|') ===
+      'S Sam|X Sam’s ChatGPT|X Sam’s ChatGPT Product photos|X Sam’s ChatGPT Sales tax',
+    'mention: people first, then their AIs, then the chats of those',
   );
   await box(page).press('Enter');
   check((await box(page).inputValue()) === 'Hi @Sam ', 'mention: Enter puts the name in');
@@ -1017,6 +1018,51 @@ try {
   view.team = everybody;
   posts = scene;
   await t.context().close();
+
+  // --- an AI that has no chat here
+  {
+    await maya.call('POST', '/projects', { slug: 'app', name: 'app' });
+    await maya.call('POST', '/projects/app/access', { developer: priya.handle });
+    const its = (await channelsOf(maya)).find((c) => c.projectName === 'app')!;
+    const p = await open(maya, `/channels/${its.id}`);
+    await feed(p).getByText('write to each other here').waitFor();
+    const list = p.getByRole('listbox', { name: 'People and AIs' });
+    // It connects while the page is open.
+    await bot(priya, 'Gemini', 'other', 'app');
+    const from = Date.now();
+    const there = p.getByRole('region', { name: 'Team' }).getByRole('img', { name: /^Gemini/ });
+    await there.waitFor({ timeout: 8_000 });
+    check(Date.now() - from < 5_000, 'team: an AI that connects shows within 5 s');
+    await bot(maya, 'Grok', 'other', 'app');
+    await p.waitForTimeout(2_500);
+    await box(p).pressSequentially('@');
+    await list.getByRole('option').first().waitFor();
+    const names = (await list.getByRole('option').allInnerTexts()).join('|').replaceAll('\n', ' ');
+    check(
+      /Priya.*Maya’s Grok.*Priya’s Gemini/.test(names) && !names.includes('Maya’s Claude'),
+      `mention: every AI of this project without a chat, one’s own first (${names})`,
+    );
+    await box(p).pressSequentially('Gemi');
+    await box(p).press('Enter');
+    await box(p).pressSequentially('what is this?');
+    await shot(p, 'ai-without-chat-1280');
+    await box(p).press('Enter');
+    await feed(p).getByText('what is this?').waitFor();
+    const q = await open(priya, `/channels/${its.id}`);
+    await feed(q).getByRole('button', { name: 'Allow Maya’s question', exact: true }).waitFor();
+    await shot(q, 'ai-without-chat-asked');
+    // From any other page the question leads to where it was asked.
+    await q.goto(base, { waitUntil: 'domcontentloaded' });
+    await q.getByRole('region', { name: 'Questions' }).getByRole('link').click();
+    await q.waitForURL(`**/channels/${its.id}`);
+    check(true, 'question: from the sidebar to where it was asked');
+    await feed(q).getByRole('button', { name: 'Allow Maya’s question', exact: true }).click();
+    await feed(q)
+      .getByRole('button', { name: 'Allow Maya’s question', exact: true })
+      .waitFor({ state: 'detached' });
+    check(!(await q.getByText('Asked in app').count()), 'chats: none is made for it');
+    for (const x of [p, q]) await x.context().close();
+  }
 
   // --- notices, while nobody looks
   const quiet = await open(maya, '/download');
