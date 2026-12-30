@@ -328,8 +328,12 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   `paused` with `pause.kind: usage_limit` and `pause.until`, keeps its worktree, session and attempt, and is claimed again
   after the reset. A claim gives out no other run of an objective for that agent: it pauses it in the same way, unless its
   output is already saved. A run that its owner resumed goes on until the provider refuses; one that an AI resumed
-  waits. The owner is told once for each wait, and a deadline that passes meanwhile names it. As before, a report
-  counts only in the projects that its credential covers. No schema change. Runs outside an objective go on as before.
+  waits. A run that loses its worker after it was asked to stop costs no attempt either, also when that was the last one.
+  The owner is told once for each wait when it goes on, and again when that changes by more than 15 minutes or the
+  limit resets only after the deadline, however soon that is. A deadline that passes meanwhile names the limit. A report
+  counts here only in the projects that its credential covers: it neither stops nor holds up, shortens or lengthens the
+  work of an objective in another project. No change to the protocol's schemas; the database gets two tables. Runs
+  outside an objective go on as before.
 - **Workers report the usage of a plan during runs in a repository and planning runs too**, not only in chats
   (`POST /agents/:id/usage`), as far as the provider's program tells it on the way. A server from before this does
   not stop the run for it. Codex is asked outside the folder that the run works in.

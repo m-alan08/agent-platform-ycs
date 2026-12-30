@@ -1990,6 +1990,168 @@ describe('an objective at the limit of a plan', () => {
     expect((await beat(x.claude, (await claim(x.claude))!)).limitReached).toBeUndefined();
   }, 60_000);
 
+  /** It fails for a reason of its own, or is lost, until only its last attempt is left. */
+  const toLastAttempt = async (x: X) => {
+    for (const minutes of [2, 5]) {
+      const run = (await claim(x.claude))!;
+      await x.client.completeRun(run.id, {
+        ...{ as: x.claude, leaseToken: run.lease.token, outcome: 'failed' },
+        errorKind: 'error',
+      });
+      x.advance(minutes * 60_000);
+    }
+    const last = (await claim(x.claude))!;
+    expect(await x.client.getRun(last.id)).toMatchObject({ attempts: 3, maxAttempts: 3 });
+    return last;
+  };
+
+  it('a worker that is lost on the last attempt, asked to stop at the limit, costs no attempt', async () => {
+    const { x } = await begin(['a'], { maxDurationMinutes: 600 });
+    const held = await toLastAttempt(x);
+    await report(x.claude, full());
+    x.advance(31_000);
+    expect(await claim(x.claude)).toBeNull();
+    expect(await x.client.getRun(held.id)).toMatchObject({
+      ...{ status: 'paused', attempts: 2 },
+      pause: { kind: 'usage_limit', until: RESET },
+    });
+    expect(await waits(x)).toHaveLength(1);
+    x.advance(2 * HOUR);
+    expect((await claim(x.claude))?.id).toBe(held.id);
+    expect((await x.client.getRun(held.id)).attempts).toBe(3);
+    // The same when the limit was over before anybody noticed.
+    await report(x.claude, full(98, at(3 * HOUR)));
+    x.advance(2 * HOUR);
+    expect((await claim(x.claude))?.id).toBe(held.id);
+    expect((await x.client.getRun(held.id)).attempts).toBe(3);
+    // It is no attempt more either: lost without a limit, that was the last one.
+    x.advance(31_000);
+    expect(await claim(x.claude)).toBeNull();
+    expect((await x.client.getRun(held.id)).status).toBe('failed');
+  }, 60_000);
+
+  it('a worker that was lost on the last attempt before the limit has used it', async () => {
+    const { x } = await begin(['a'], { maxDurationMinutes: 600 });
+    const held = await toLastAttempt(x);
+    x.advance(31_000);
+    await report(x.claude, full());
+    expect(await claim(x.claude)).toBeNull();
+    expect(await x.client.getRun(held.id)).toMatchObject({ status: 'failed', attempts: 3 });
+  }, 60_000);
+
+  it('the owner hears of a reset in minutes that is after the deadline', async () => {
+    for (const minutes of [10, 12]) {
+      const { x, obj } = await begin(['a'], { maxDurationMinutes: 10 });
+      await report(x.claude, full(98, at(minutes * 60_000)));
+      expect(await claim(x.claude)).toBeNull();
+      const told = await waits(x);
+      expect(told).toHaveLength(1);
+      expect(told[0]!.body).toContain(`after the deadline of the objective, ${obj.deadline}`);
+      await s.close();
+      s.cleanup();
+    }
+  }, 60_000);
+
+  it('the owner hears again when the reset is put off, and not when it moves by minutes', async () => {
+    const { x, obj } = await begin(['a'], { maxDurationMinutes: 240 });
+    const until = async (reset: string, wait: number) => {
+      await report(x.claude, full(98, reset));
+      x.advance(wait);
+      expect(await claim(x.claude)).toBeNull();
+      return (await waits(x)).length;
+    };
+    // In minutes: worth no message. Then it is hours after all.
+    expect(await until(at(10 * 60_000), 0)).toBe(0);
+    expect(await until(RESET, 11 * 60_000)).toBe(1);
+    expect(await until(at(2 * HOUR + 10 * 60_000), 110 * 60_000)).toBe(1);
+    // Longer than the objective has. What the owner was told is wrong now.
+    expect(await until(at(5 * HOUR), 10 * 60_000)).toBe(2);
+    const bodies = (await waits(x)).map((m) => m.body);
+    expect(bodies.filter((b) => b.includes(`goes on by itself after ${RESET}`))).toHaveLength(1);
+    expect(
+      bodies.filter((b) => b.includes(`after the deadline of the objective, ${obj.deadline}`)),
+    ).toHaveLength(1);
+  }, 60_000);
+
+  it('a second run that waits minutes longer than the owner was told is not worth a message', async () => {
+    for (const [minutes, messages] of [
+      [10, 1],
+      [20, 2],
+    ] as const) {
+      const { x } = await begin(['a', 'b'], { maxConcurrentRuns: 2 });
+      const run = (await claim(x.claude))!;
+      await report(x.claude, full());
+      await x.client.completeRun(run.id, {
+        ...{ as: x.claude, leaseToken: run.lease.token, outcome: 'failed' },
+        errorKind: 'usage_limit',
+      });
+      const until = at(2 * HOUR + minutes * 60_000);
+      await report(x.claude, full(98, until));
+      expect(await claim(x.claude)).toBeNull();
+      const paused = (await runOf(x, 'implement')).map((r) => r.pause!.until).sort();
+      expect(paused).toEqual([RESET, until]);
+      expect(await waits(x)).toHaveLength(messages);
+      await s.close();
+      s.cleanup();
+    }
+  }, 60_000);
+
+  it('the owner hears again when it goes on before the deadline after all', async () => {
+    const { x } = await begin(['a', 'b'], { maxConcurrentRuns: 2 });
+    await report(x.claude, full(100, at(50 * HOUR), 'week'));
+    const waiting = (await runOf(x, 'implement')).map((r) => r.id);
+    expect(await claim(x.claude)).toBeNull();
+    expect((await waits(x))[0]!.body).toContain('after the deadline');
+    // The provider gave the week back, and one run is asked for again.
+    await report(x.claude, {
+      windows: [
+        { kind: 'week', usedPercent: 10, resetsAt: at(50 * HOUR) },
+        { kind: 'five_hour', usedPercent: 98, resetsAt: RESET },
+      ],
+    });
+    await x.client.resumeRun(waiting[0]!, { as: x.rev });
+    expect(await claim(x.claude)).toBeNull();
+    const told = await waits(x);
+    expect(told).toHaveLength(2);
+    expect(told.some((m) => m.body.includes(`goes on by itself after ${RESET}`))).toBe(true);
+  }, 60_000);
+
+  it('the owner hears of each wait, also while another run still waits from the one before', async () => {
+    const { x } = await begin(['a', 'b'], { maxConcurrentRuns: 2, maxDurationMinutes: 1000 });
+    await report(x.claude, full());
+    expect(await claim(x.claude)).toBeNull();
+    expect(await waits(x)).toHaveLength(1);
+    x.advance(2 * HOUR + 1000);
+    // One worker: the other run is still paused when this one reaches the next limit.
+    const run = (await claim(x.claude))!;
+    await report(x.claude, full(98, at(7 * HOUR)));
+    expect((await beat(x.claude, run)).limitReached).toBe(true);
+    await x.client.completeRun(run.id, {
+      ...{ as: x.claude, leaseToken: run.lease.token, outcome: 'failed' },
+      errorKind: 'usage_limit',
+    });
+    expect(await claim(x.claude)).toBeNull();
+    expect((await runOf(x, 'implement')).map((r) => r.pause?.until)).toEqual([
+      at(7 * HOUR),
+      at(7 * HOUR),
+    ]);
+    expect(await waits(x)).toHaveLength(2);
+  }, 60_000);
+
+  it('a limit without a reset time that comes back after it was over is told again', async () => {
+    const { x } = await begin(['a', 'b'], { maxDurationMinutes: 600 });
+    await x.work(x.claude.id, { error: 'usage_limit' });
+    expect(await waits(x)).toHaveLength(1);
+    x.advance(HOUR + 1000);
+    expect(await x.work(x.claude.id, fix)).toMatchObject({ succeeded: 1 });
+    await x.work(x.rev.id, x.approve);
+    // Nothing keeps the next run from its provider, which refuses it.
+    const sim = new SimulatedExecutor([{ error: 'usage_limit' }]);
+    await x.work(x.claude.id, sim);
+    expect(sim.calls).toHaveLength(1);
+    expect(await waits(x)).toHaveLength(2);
+  }, 60_000);
+
   it('without a reset time it is tried every hour, and the owner hears once', async () => {
     const { x } = await begin(['a'], { maxDurationMinutes: 600 });
     await report(x.claude, { limited: true });

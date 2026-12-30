@@ -52,8 +52,11 @@ const SYSTEM = { kind: 'system', id: 'system' } as const;
 /** A managed run that resumes within this time is not handed over. */
 const SHORT_WAIT_MS = 15 * 60_000;
 /** (1.10.0) Over in minutes: that is worth no handoff, no stop and no message. */
-export const isShortWait = (ctx: Ctx, until: string | null | undefined): boolean =>
-  !!until && Date.parse(until) - ctx.now().getTime() <= SHORT_WAIT_MS;
+export const isShortWait = (
+  ctx: Ctx,
+  until: string | null | undefined,
+  from: string = iso(ctx),
+): boolean => !!until && Date.parse(until) - Date.parse(from) <= SHORT_WAIT_MS;
 /** Work an agent still has in hand. A task under review waits for its reviewer, not for it. */
 const IN_HAND = "('assigned','in_progress','blocked')";
 
@@ -77,6 +80,36 @@ export function currentUsage(ctx: Ctx, agentId: string): AgentUsage | null {
     ctx.db.get('SELECT doc FROM agent_usage WHERE agent_id = ? ORDER BY seq DESC LIMIT 1', agentId),
   );
   return u ? effectiveUsage(ctx, u) : null;
+}
+
+/**
+ * The same as far as this project may know it. The limit is the agent's, but a credential for another
+ * project is no authority to hold up the work here, so what it reported does not count.
+ */
+export function usageIn(ctx: Ctx, agentId: string, projectId: string): AgentUsage | null {
+  const u = doc<AgentUsage>(
+    ctx.db.get(
+      `SELECT doc FROM project_usage WHERE agent_id = ? AND project_id IN (?, '')
+        ORDER BY json_extract(doc, '$.reportedAt') DESC LIMIT 1`,
+      agentId,
+      projectId,
+    ),
+  );
+  return u ? effectiveUsage(ctx, u) : null;
+}
+
+/** Without a sign-in a report counts in every project, also in those to come. */
+const EVERYWHERE = [''];
+
+function saveUsageIn(ctx: Ctx, agentId: string, projects: Iterable<string>, req: Report): void {
+  for (const id of projects)
+    ctx.db.run(
+      `INSERT INTO project_usage (agent_id, project_id, doc) VALUES (?, ?, ?)
+        ON CONFLICT(agent_id, project_id) DO UPDATE SET doc = excluded.doc`,
+      agentId,
+      id,
+      JSON.stringify(usageAfter(ctx, agentId, usageIn(ctx, agentId, id), req)),
+    );
 }
 
 /** Reports as recorded, newest first. */
@@ -127,11 +160,12 @@ export function reportUsage(ctx: Ctx, agentId: string, input: unknown): ReportUs
       if (!current)
         return { usage: before ?? unknownUsage(ctx, agentId, req.source), ...NOTHING_MOVED };
       itWorks(ctx, agentId);
-      const usage = saveUsage(ctx, agentId, before, redactDeep(current));
+      const report = redactDeep(current);
+      const usage = saveUsage(ctx, agentId, before, report);
+      saveUsageIn(ctx, agentId, coveredBy(ctx, p) ?? EVERYWHERE, report);
+      stopAtLimit(ctx, agentId);
       const out: ReportUsageResponse = { usage, warnedTaskIds: [], handoffs: [] };
       if (usage.state === 'ok') return out;
-      if (usage.state === 'limited' && !isShortWait(ctx, usage.resetsAt))
-        stopAtLimit(ctx, agentId, usage, coveredBy(ctx, p));
       for (const task of tasksInHand(ctx, agentId, p)) {
         if (usage.state === 'limited') {
           const h = handOver(ctx, agent, task, usage, p);
@@ -220,11 +254,16 @@ export function usageFromRun(ctx: Ctx, run: Run): ReportUsageResponse | null {
 
 /** (1.17.0) It answered after a limit whose end nobody knew: that is over. */
 function endAssumedLimit(ctx: Ctx, run: Run): void {
-  const usage = currentUsage(ctx, run.agent.id);
-  if (usage?.state !== 'limited' || usage.resetsAt) return;
+  const { id } = run.agent;
   const started = run.history.findLast((h) => h.to === 'running' && h.from !== 'running')?.at;
-  if (!started || started <= usage.reportedAt) return;
-  saveUsage(ctx, run.agent.id, usage, { limited: false, source: 'observed' });
+  const isOver = (u: AgentUsage | null) =>
+    u?.state === 'limited' && !u.resetsAt && !!started && started > u.reportedAt;
+  const over = { limited: false, source: 'observed' } as const;
+  const usage = currentUsage(ctx, id);
+  if (isOver(usage)) saveUsage(ctx, id, usage, over);
+  const covered = [...(coveredBy(ctx, currentPrincipal()) ?? EVERYWHERE)];
+  const ended = covered.filter((p) => isOver(usageIn(ctx, id, p)));
+  saveUsageIn(ctx, id, ended, over);
 }
 
 const levels = (u: AgentUsage) =>
@@ -239,7 +278,8 @@ const unknownUsage = (ctx: Ctx, agentId: string, source: AgentUsage['source']): 
   reportedAt: iso(ctx),
 });
 
-function saveUsage(ctx: Ctx, agentId: string, before: AgentUsage | null, req: Report): AgentUsage {
+/** What is known after this report. */
+function usageAfter(ctx: Ctx, agentId: string, before: AgentUsage | null, req: Report): AgentUsage {
   // A report may know only some of the windows, or none.
   const known = req.windows ?? [];
   const windows = [
@@ -255,7 +295,7 @@ function saveUsage(ctx: Ctx, agentId: string, before: AgentUsage | null, req: Re
     resetsAt: known.length ? null : req.resetsAt,
   });
   const now = iso(ctx);
-  const usage: AgentUsage = {
+  return {
     agentId,
     state,
     usedPercent,
@@ -266,10 +306,14 @@ function saveUsage(ctx: Ctx, agentId: string, before: AgentUsage | null, req: Re
     reportedAt: now,
     since: state === 'ok' ? null : (before?.since ?? now),
   };
+}
+
+function saveUsage(ctx: Ctx, agentId: string, before: AgentUsage | null, req: Report): AgentUsage {
+  const usage = usageAfter(ctx, agentId, before, req);
   // A status line reports with every answer: only a change is a new entry in the history.
   const same =
     before &&
-    before.state === state &&
+    before.state === usage.state &&
     levels(before) === levels(usage) &&
     // An unused window starts anew with every reading.
     (usage.usedPercent === 0 || before.resetsAt === usage.resetsAt);
@@ -315,11 +359,9 @@ function staysWithItsRun(ctx: Ctx, t: Task, agentId: string): boolean {
   return runs.some((r) => OPEN_RUN.includes(r.status)) || (t.state === 'blocked' && !!runs.length);
 }
 
-/** The projects that a report with this credential may change something in. */
-function coveredBy(ctx: Ctx, p: Principal | undefined): (projectId: string) => boolean {
-  const allowed = p ? accessibleProjectIds(ctx.db, { ...p, kind: 'agent' }) : null;
-  return (id) => !allowed || allowed.has(id);
-}
+/** The projects that a report with this credential may change something in; null for every project. */
+const coveredBy = (ctx: Ctx, p: Principal | undefined): Set<string> | null =>
+  p ? accessibleProjectIds(ctx.db, { ...p, kind: 'agent' }) : null;
 
 /**
  * The agent's open tasks that this report may move. The limit is the agent's, but on a shared server
@@ -330,7 +372,7 @@ function coveredBy(ctx: Ctx, p: Principal | undefined): (projectId: string) => b
  * does an answer to a teammate's question (see questions.ts).
  */
 function tasksInHand(ctx: Ctx, agentId: string, p: Principal | undefined): Task[] {
-  const covers = coveredBy(ctx, p);
+  const allowed = coveredBy(ctx, p);
   return docs<Task>(
     ctx.db.all(
       `SELECT doc FROM tasks WHERE assignee = ? AND state IN ${IN_HAND}
@@ -339,7 +381,10 @@ function tasksInHand(ctx: Ctx, agentId: string, p: Principal | undefined): Task[
       `agent:${agentId}`,
     ),
   ).filter(
-    (t) => covers(t.projectId) && !objectiveTaskOf(ctx, t.id) && !staysWithItsRun(ctx, t, agentId),
+    (t) =>
+      (!allowed || allowed.has(t.projectId)) &&
+      !objectiveTaskOf(ctx, t.id) &&
+      !staysWithItsRun(ctx, t, agentId),
   );
 }
 

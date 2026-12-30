@@ -138,8 +138,8 @@ describe('a usage report with a credential for one project', () => {
   });
 });
 
-it('a report with a credential for another project ends no work of an objective', async () => {
-  const w = await world();
+/** An objective in `lab`, planned by the agent that also works in `core`. */
+async function objectiveInLab(w: Awaited<ReturnType<typeof world>>) {
   const maker = await w.register('alan:maker', 'lab');
   const project = 'lab';
   const { id: projectId } = w.db.get<{ id: string }>(
@@ -159,11 +159,19 @@ it('a report with a credential for another project ends no work of an objective'
     ...{ as: w.alan.ref, project, title: 'Tidy', description: 'Tidy up.', planner: w.core.ref },
   });
   expect(made.status).toBe(201);
-  const { run } = (
-    await w.lab.call<{ run: Run }>('POST', '/runs/claim', {
-      ...{ as: w.core.ref, workerId: 'w1', leaseSeconds: 60 },
-    })
-  ).data;
+  const claim = async (workerId = 'w1') =>
+    (
+      await w.lab.call<{ run: Run | null }>('POST', '/runs/claim', {
+        ...{ as: w.core.ref, workerId, leaseSeconds: 60 },
+      })
+    ).data.run;
+  return { objectiveId: made.data.id, claim };
+}
+
+it('a report with a credential for another project ends no work of an objective', async () => {
+  const w = await world();
+  const { claim } = await objectiveInLab(w);
+  const run = (await claim())!;
   expect(run.mode).toBe('plan');
   const stops = async () =>
     (
@@ -186,6 +194,67 @@ it('a report with a credential for another project ends no work of an objective'
     `/messages?participant=human:${w.alan.ref.id}`,
   );
   expect(data.map((m) => m.subject)).toContain('Waits for a limit: Tidy');
+});
+
+describe('a limit that only another project reported', () => {
+  const inHours = (h: number) => new Date(Date.now() + h * 3_600_000).toISOString();
+  const lapse = (w: Awaited<ReturnType<typeof world>>, id: string) => {
+    const past = new Date(Date.now() - 1000).toISOString();
+    w.db.run(
+      "UPDATE runs SET lease_expires_at = ?1, doc = json_set(doc, '$.lease.expiresAt', ?1) WHERE id = ?2",
+      ...[past, id],
+    );
+  };
+
+  it('keeps no run of an objective from starting, nor from going on after its worker was lost', async () => {
+    const w = await world();
+    const { claim } = await objectiveInLab(w);
+    await w.report(w.core, { limited: true, resetsAt: inHours(3) });
+    const run = (await claim())!;
+    expect(run.status).toBe('running');
+    await w.report(w.core, { limited: true, resetsAt: inHours(4) });
+    lapse(w, run.id);
+    expect(await claim('w2')).toMatchObject({ id: run.id, status: 'running', attempts: 2 });
+  });
+
+  it('does not make a wait longer, nor end it', async () => {
+    for (const other of [{ limited: true, resetsAt: inHours(100) }, { usedPercent: 5 }]) {
+      const w = await world();
+      const { claim } = await objectiveInLab(w);
+      const reset = inHours(1);
+      await w.report(w.lab, { limited: true, resetsAt: reset });
+      await w.report(w.core, other);
+      expect(await claim()).toBeNull();
+      const { data } = await w.lab.call<Run[]>('GET', '/runs?project=lab');
+      expect(data.find((r) => r.mode === 'plan')).toMatchObject({
+        ...{ status: 'paused', pause: { kind: 'usage_limit', until: reset } },
+      });
+      await s.close();
+      s.cleanup();
+    }
+  });
+
+  it('is not added to what this project reports itself', async () => {
+    const w = await world();
+    const { claim } = await objectiveInLab(w);
+    const windows = (kind: string, usedPercent: number) => ({
+      windows: [{ kind, usedPercent, resetsAt: inHours(3) }],
+    });
+    await w.report(w.core, windows('week', 100));
+    const run = (await claim())!;
+    await w.report(w.lab, windows('five_hour', 10));
+    const beat = await w.lab.call<{ limitReached?: boolean }>('POST', `/runs/${run.id}/heartbeat`, {
+      ...{ as: w.core.ref, leaseToken: run.lease!.token, leaseSeconds: 60 },
+    });
+    expect(beat.data.limitReached).toBeUndefined();
+  });
+
+  it('counts once the person reports it, whose credential covers both', async () => {
+    const w = await world();
+    const { claim } = await objectiveInLab(w);
+    await w.report(w.alan, { limited: true, resetsAt: inHours(3) });
+    expect(await claim()).toBeNull();
+  });
 });
 
 describe('a worker that asks for work with a credential for one project', () => {

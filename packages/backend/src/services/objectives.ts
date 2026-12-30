@@ -54,7 +54,7 @@ import {
 } from './autonomy';
 import { MANAGED_RUNS, MAX_INSTRUCTIONS, createRun, openRunCount, stopRunsForTasks } from './runs';
 import { createTask, getTaskRecord, transition, verificationFor } from './tasks';
-import { currentUsage, isShortWait, usedText } from './usage';
+import { isShortWait, usageIn, usedText } from './usage';
 
 const SYSTEM = { kind: 'system', id: 'system' } as const;
 /**
@@ -111,25 +111,42 @@ const atLimit = (ctx: Ctx, o: Objective): Run[] =>
 
 /**
  * This run waits for its agent's limit now. It goes on by itself, but that can take hours, or longer
- * than the objective has: its owner hears of it once, however many runs wait for the same.
+ * than the objective has. Its owner hears once when that is, however many runs wait for the same, and
+ * again only when it is no longer true.
  */
 function tellLimit(ctx: Ctx, o: Objective, r: Run): void {
+  const key = [o.id, r.agent.id];
+  // It answered: a limit whose end nobody knew is over, and the next one is another.
+  if (r.status === 'succeeded')
+    ctx.db.run(
+      "DELETE FROM objective_waits WHERE objective_id = ? AND agent_id = ? AND told_until = ''",
+      ...key,
+    );
   if (r.status !== 'paused' || r.pause?.kind !== 'usage_limit') return;
   const { until } = r.pause;
-  const pauses = r.history.filter((h) => h.to === 'paused');
-  // It waited already: until a reset that was put off, or for its next try an hour later.
-  if (pauses.at(-1)?.from === 'paused' || (!until && pauses.length > 1)) return;
-  if (isShortWait(ctx, until)) return;
-  // Two can begin to wait in the same claim: the first of them speaks for both.
-  const began = (x: Run) => `${x.history.findLast((h) => h.to === 'paused')?.at} ${x.id}`;
-  if (atLimit(ctx, o).some((x) => x.agent.id === r.agent.id && began(x) < began(r))) return;
-  const usage = currentUsage(ctx, r.agent.id);
+  const tooLate = !!until && until >= o.deadline;
+  if (isShortWait(ctx, until) && !tooLate) return;
+  const told = ctx.db.get<{ until: string }>(
+    'SELECT told_until AS until FROM objective_waits WHERE objective_id = ? AND agent_id = ?',
+    ...key,
+  )?.until;
+  const known = !until
+    ? told === '' // tried again every hour
+    : !!told && told >= o.deadline === tooLate && (tooLate || isShortWait(ctx, until, told));
+  if (known) return;
+  ctx.db.run(
+    `INSERT INTO objective_waits (objective_id, agent_id, told_until) VALUES (?, ?, ?)
+      ON CONFLICT(objective_id, agent_id) DO UPDATE SET told_until = excluded.told_until`,
+    ...key,
+    until ?? '',
+  );
+  const usage = usageIn(ctx, r.agent.id, o.projectId);
   const { displayName } = agentDoc(ctx, r.agent.id);
   const goesOn = !until
     ? 'Nobody knows when it resets, so it is tried again every hour.'
-    : until < o.deadline
-      ? `It goes on by itself after ${until}.`
-      : `It resets only after the deadline of the objective, ${o.deadline}, which stops then.`;
+    : tooLate
+      ? `It resets only after the deadline of the objective, ${o.deadline}, which stops then.`
+      : `It goes on by itself after ${until}.`;
   tell(
     ctx,
     o,
@@ -698,7 +715,7 @@ export function afterObjectiveRun(ctx: Ctx, run: Run): void {
   const owned = objectiveTaskOf(ctx, run.taskId);
   if (!owned) return;
   const o = owned.objective;
-  tellLimit(ctx, o, run);
+  ctx.db.tx(() => tellLimit(ctx, o, run));
   if (run.mode === 'plan') {
     if (o.status !== 'planning') return;
     ctx.db.tx(() => {

@@ -83,7 +83,7 @@ import { READY_MS, workerSeen } from './presence';
 import { mayAnswer } from './question-store';
 import { cleanSteps, dropLive, keepLive, liveOf } from './live';
 import { getTaskRecord, transition } from './tasks';
-import { currentUsage, usedText } from './usage';
+import { isShortWait, usageIn, usedText } from './usage';
 import {
   LIMIT_AGAIN_MS,
   MAY_START,
@@ -975,20 +975,15 @@ function waitsAtLimit(ctx: Ctx, r: Run): boolean {
 /** The limit that keeps this run from starting now, or null. */
 function limitOf(ctx: Ctx, r: Run) {
   if (!waitsAtLimit(ctx, r)) return null;
-  const usage = currentUsage(ctx, r.agent.id);
+  const usage = usageIn(ctx, r.agent.id, r.projectId);
   if (usage?.state !== 'limited') return null;
   // Nobody knows when it is over, and this one has waited its hour: only trying can tell.
   if (!usage.resetsAt && r.status === 'paused' && !r.pause?.until) return null;
   return usage;
 }
 
-/** An agent reached its limit: its runs under way for an objective are asked to save and stop. */
-export function stopAtLimit(
-  ctx: Ctx,
-  agentId: string,
-  usage: { resetsAt: string | null },
-  covers: (projectId: string) => boolean,
-): void {
+/** After a report: an agent's runs under way for an objective are asked to save and stop at a limit. */
+export function stopAtLimit(ctx: Ctx, agentId: string): void {
   const running = docs<Run>(
     ctx.db.all(
       "SELECT doc FROM runs WHERE agent_id = ? AND status = 'running' AND lease_expires_at >= ?",
@@ -996,9 +991,12 @@ export function stopAtLimit(
       iso(ctx),
     ),
   );
-  for (const r of running)
-    if (!r.chatId && !r.limitReached && covers(r.projectId) && waitsAtLimit(ctx, r))
+  for (const r of running) {
+    if (r.chatId || r.limitReached || !waitsAtLimit(ctx, r)) continue;
+    const usage = usageIn(ctx, agentId, r.projectId);
+    if (usage?.state === 'limited' && !isShortWait(ctx, usage.resetsAt))
       save(ctx, { ...r, limitReached: { until: usage.resetsAt } });
+  }
 }
 
 export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run: Run | null } {
@@ -1102,6 +1100,8 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
           ended.push(done.id);
           continue;
         }
+        // Lost while it was asked to stop at a limit: like that stop, this costs no attempt.
+        if (r.limitReached && !r.chatId) r = { ...r, attempts: Math.max(0, r.attempts - 1) };
         if (r.attempts >= r.maxAttempts) {
           const failed = move(
             ctx,

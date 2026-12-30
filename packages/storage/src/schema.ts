@@ -935,4 +935,21 @@ export const MIGRATIONS: string[] = [
       SELECT new.project_id, '', 'agent:' || new.agent_id, new.run_at, 'runs', new.id;
   END;
   `,
+  // How much of its plan an agent has used, as reports with a credential for the project say ('': a
+  // report without a sign-in, for every project). `agent_usage` has all reports together. And what the
+  // owner of an objective was last told about when an agent goes on ('': nobody knows).
+  `
+  CREATE TABLE project_usage (
+    agent_id TEXT NOT NULL REFERENCES agents(id),
+    project_id TEXT NOT NULL,
+    doc TEXT NOT NULL,
+    PRIMARY KEY (agent_id, project_id)
+  );
+  CREATE TABLE objective_waits (
+    objective_id TEXT NOT NULL REFERENCES objectives(id),
+    agent_id TEXT NOT NULL REFERENCES agents(id),
+    told_until TEXT NOT NULL,
+    PRIMARY KEY (objective_id, agent_id)
+  );
+  `,
 ];
