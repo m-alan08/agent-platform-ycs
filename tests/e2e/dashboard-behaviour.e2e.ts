@@ -1149,6 +1149,51 @@ setTimeout(() => { try { top.location = '${away}/t'; } catch {} location = '${aw
     `models: no page errors${errors.length ? `: ${errors.join(' | ')}` : ''}`,
   );
 
+  // A normal chat, where a team has a repository: nothing of it goes to the computer.
+  await call('POST', '/projects', {
+    slug: 'third',
+    name: 'third',
+    repositories: [{ name: 'shop-web' }],
+  });
+  await call('POST', '/agents/register', {
+    agent: {
+      agentKey: 'Plain-AI',
+      provider: 'other',
+      displayName: 'Plain AI',
+      origin: 'test_client',
+      capabilities: ['managed_runs'],
+    },
+    developer: { handle: 'owner', displayName: 'owner' },
+    session: { project: 'third', repository: 'shop-web', providerSessionRef: 'plain-1' },
+  });
+  await page.goto(base + '/', { waitUntil: 'domcontentloaded' });
+  const where = page.getByLabel('Repository');
+  const chosen = () => where.locator('option:checked').innerText();
+  await where.selectOption({ label: 'shop-web' });
+  await where.selectOption({ label: 'No repository' });
+  await page.getByText('Everyone in third').waitFor();
+  await page.getByLabel('Describe a task').fill('What is a good name for a cat?');
+  await page.keyboard.press('Enter');
+  await page.waitForURL('**/chats/cht_*', { timeout: 15000 });
+  const plain = await call<{ chat: { repository: string | null } }>(
+    'GET',
+    `/chats/${page.url().split('/').pop()}`,
+  );
+  check(plain.chat.repository === null, 'new chat: can be one without a repository');
+  await page.goto(base + '/', { waitUntil: 'domcontentloaded' });
+  await where.waitFor({ timeout: 30000 });
+  check((await chosen()) === 'No repository', 'new chat: remembers that it was without one');
+  await page.setViewportSize({ width: 360, height: 740 });
+  check(
+    await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+    'new chat: fits a phone without a repository',
+  );
+  if (process.env.YCS_E2E_SHOTS)
+    await page.screenshot({ path: `${process.env.YCS_E2E_SHOTS}/no-repository-360.png` });
+  await page.setViewportSize({ width: 1400, height: 800 });
+  await where.selectOption({ label: 'shop-web' });
+  check((await chosen()) === 'shop-web', 'new chat: goes back to the repository');
+
   // This machine's clock is five minutes behind the server's.
   errors.length = 0;
   await page.clock.setFixedTime(new Date(Date.parse(task.createdAt) - 5 * 60_000));

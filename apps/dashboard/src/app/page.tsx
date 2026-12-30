@@ -60,7 +60,7 @@ export default function NewChatPage() {
     setPick(storedPick());
   }, []);
 
-  const places = (options.data?.places ?? []).map((p, _i, all) => ({
+  const offered = (options.data?.places ?? []).map((p, _i, all) => ({
     ...p,
     key: `${p.projectId}/${p.repository ?? ''}`,
     label: !p.repository
@@ -69,6 +69,14 @@ export default function NewChatPage() {
         ? `${p.repository} (${p.projectName})`
         : p.repository,
   }));
+  // Chatting without one stays with the team of the repository that was chosen last.
+  const team = offered.find((p) => p.projectId === stored?.split('/')[0]) ?? offered[0];
+  const places = !team?.repository
+    ? offered
+    : [
+        ...offered,
+        { ...team, repository: null, key: `${team.projectId}/`, label: 'No repository' },
+      ];
   const place = places.find((p) => p.key === stored) ?? places[0];
   const ais = (options.data?.ais ?? []).filter(
     (a) => a.answers && !!place && a.projectIds.includes(place.projectId),
