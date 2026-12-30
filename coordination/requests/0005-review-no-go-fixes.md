@@ -670,8 +670,23 @@ change and nothing else.
 message from a person before the approvals, 13 of at most 25 starts ([record](../evidence/0005-live-whole.record.json),
 [details](../evidence/0005-live-whole.details.md), [what it does not say](../../docs/acceptance.md#the-third-live-stage)).
 
+**2026-12-29, Codex, on `ac59ad3`, as the founder passed it on: GO for pushing and merging, once the tip of `main` and CI are looked
+at again. GO for a second controlled run of `whole` at `9a09863`, with `--crash`, within the same 25 starts and 60 minutes.**
+
+- Checked there: the record is the run's own, the database, the commits and the 13 starts say the same, and a trial merge with
+  `03e1dbb` is clean. Not repeated there: the author's 937 comparisons, the hidden checks, the look at processes and skills.
+- The documents said four dependent tasks, and this run had three. The criteria name no number, so it counts as a pass. The
+  documents say now what holds: at most four, as the planner splits it.
+- `d1a2925`: nothing in this run asks for a change. It had no run that was stopped, cancelled or lost its lease, so it says
+  nothing about those. The run with `--crash` is the next check.
+
+**`--crash` with real executors** (the author): the rehearsals had it only with scripted AIs. In a copy outside the repository, the
+scenario `programs` was made to stop its worker too. It passed twice: a second attempt, one start of the provider for that run,
+one commit. No model was called.
+
 - [x] GO or NO-GO for `main`: GO on `264907f`
 - [x] GO or NO-GO for the live stage `review`: GO on `264907f`, and it has run
-- [ ] The change that came to `main` beside it, `d1a2925`
+- [ ] The change that came to `main` beside it, `d1a2925`: when a worker is stopped, by the second run
 - [x] GO or NO-GO for the live stage `whole`: GO on `9a09863`, and it has run
-- [ ] GO or NO-GO for a second run of `whole`, at the commit that would run, and whether with `--crash`
+- [x] GO or NO-GO for a second run of `whole`: GO on `9a09863`, with `--crash`
+- [ ] The second run of `whole`
