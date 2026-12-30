@@ -89,11 +89,10 @@ export function play(
     }));
   };
 
-  const goal = () => {
-    const box = stage.getBoundingClientRect();
-    return clamp(-box.top / Math.max(1, box.height - innerHeight)) * LAST;
-  };
-  let p = goal();
+  /** How far one scrolls from the first scene to the last. Not from `innerHeight`: a phone's bar changes it. */
+  const way = () => Math.max(1, stage.offsetHeight - H);
+  const goal = () => clamp(-stage.getBoundingClientRect().top / way()) * LAST;
+  let p = 0;
   let speed = 0;
   let light: [number, number] = [-0.65, -0.6];
   let aim: [number, number] = [-0.65, -0.6];
@@ -199,6 +198,8 @@ export function play(
     for (const l of lines) l.toggleAttribute('data-on', p >= Number(l.dataset.from));
     // From here on there is only black and white behind the name and the sign-in, and they turn with it.
     bar.toggleAttribute('data-turns', p > LAST - 1);
+    // About when the edge of the bubble comes up over the lower edge of the window.
+    stage.toggleAttribute('data-white', p > LAST - 0.45);
     frame = p !== to || drawn || alive > 0 || now - began < 1700 ? requestAnimationFrame(step) : 0;
   };
   const wake = () => {
@@ -213,7 +214,7 @@ export function play(
     wake();
   };
   /** With large letters in a small window the words need more than one: then they stand below each other. */
-  const fits = () => scenes.every((s) => s.scrollHeight <= H + 1);
+  const fits = () => scenes.every((s) => s.scrollHeight <= s.clientHeight + 1);
   const fit = new ResizeObserver(() => {
     measure();
     if (fits()) wake();
@@ -229,7 +230,7 @@ export function play(
     const k = scenes.findIndex((s) => s.contains(e.target as Node));
     if (k < 0 || shown(p, k) > 0.9) return;
     const top = scrollY + stage.getBoundingClientRect().top;
-    scrollTo({ top: top + ((stage.offsetHeight - innerHeight) * k) / LAST });
+    scrollTo({ top: top + (way() * k) / LAST });
   };
   const end = () => {
     cancelAnimationFrame(frame);
@@ -240,6 +241,7 @@ export function play(
     canvas.removeEventListener('webglcontextlost', lost);
     stage.removeEventListener('focusin', focus);
     stage.removeAttribute('data-live');
+    stage.removeAttribute('data-white');
     bar.removeAttribute('data-live');
     for (const s of scenes) s.removeAttribute('style');
   };
@@ -251,6 +253,7 @@ export function play(
     end();
     return null;
   }
+  p = goal();
   began = before = performance.now();
   fit.observe(canvas);
   // It is as high as four letters: larger letters are noticed too.
