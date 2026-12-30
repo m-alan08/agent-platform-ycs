@@ -1,23 +1,26 @@
 'use client';
 
 import type { Channel, ChannelPost, PostThread } from '@ycs/protocol';
-import { useParams, useSearchParams } from 'next/navigation';
+import { useParams, usePathname, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { useChannels } from '@/components/channels/data';
+import { useChannels, useTeam } from '@/components/channels/data';
 import { Header, Search, useName } from '@/components/channels/header';
 import { type Look, usePosts } from '@/components/channels/log';
 import { CROSS, Icon, iconButton } from '@/components/channels/menu';
+import { People } from '@/components/channels/people';
 import { Place, useReading } from '@/components/channels/place';
 import { CLOSE_MS, useStay } from '@/components/pop';
 import { Skeleton } from '@/components/skeleton';
 import { Button } from '@/components/ui';
 import { hold, useDrag } from '@/components/use-drag';
-import { api } from '@/lib/api';
+import { api, organizationChanged } from '@/lib/api';
 import { isNews, threadTitle } from '@/lib/channels';
 import { cx } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { isElsewhere, isTaken } from '@/lib/keys';
+import { backTo, mayMove, peopleIn } from '@/lib/people';
+import { startSignIn } from '@/lib/signin';
 
 export default function ChannelPage() {
   return (
@@ -42,7 +45,7 @@ function Opened() {
   if (state !== 'on' && sessionEnded) return <h1 className="sr-only">Channel</h1>;
   if (state === 'unknown') return <Waiting />;
   if (state === 'failed') return <Failed error={error} onRetry={reload} />;
-  if (!me || state === 'off') return <NotThere />;
+  if (!me || state === 'off') return <Elsewhere id={id} />;
   // A new key per channel and person: nothing of one carries over to another.
   return <ChannelView key={`${id}:${me.id}`} id={id} as={`human:${me.id}`} />;
 }
@@ -53,6 +56,43 @@ const NotThere = () => (
     <p className="p-6 text-ui text-muted">This channel is not there.</p>
   </>
 );
+
+/** Not in this organization. When another one of theirs has it, that is where they go. */
+function Elsewhere({ id }: { id: string }) {
+  const { session, signInUrl } = useIdentity();
+  const path = usePathname();
+  const here = session?.workspace?.id;
+  const several = (session?.organizations?.length ?? 0) > 1;
+  const [looked, setLooked] = useState(!several);
+  const asked = useRef(false);
+  useEffect(() => {
+    if (!several || asked.current) return;
+    asked.current = true;
+    const go = async () => {
+      const { workspaceId } = await api.channelOrganization(id);
+      if (workspaceId === here || !mayMove()) return setLooked(true);
+      organizationChanged((await api.switchOrganization(workspaceId)).token);
+    };
+    go().catch(() => setLooked(true));
+  }, [several, id, here]);
+  if (!looked) return <Waiting />;
+  if (!signInUrl) return <NotThere />;
+  return (
+    <>
+      <h1 className="sr-only">Channel</h1>
+      <div className="flex flex-col items-start gap-3 p-6 text-ui text-muted">
+        <p>
+          This channel is not there, or you need push access to its repository on GitHub. Ask
+          whoever sent you the link.
+        </p>
+        {/* Only a new sign-in shows us what they may do since. */}
+        <Button size="sm" onClick={() => startSignIn(signInUrl, backTo(path))}>
+          Check again
+        </Button>
+      </div>
+    </>
+  );
+}
 
 const Failed = ({ error, onRetry }: { error: string | undefined; onRetry: () => void }) => (
   <>
@@ -85,6 +125,7 @@ function ChannelView({ id, as }: { id: string; as: string }) {
   const seen = thread ?? (goes ? lastThread.current : null);
   const [channel, setChannel] = useState<Channel>();
   const [searching, setSearching] = useState(false);
+  const [people, setPeople] = useState({ open: false, adding: false });
   const known = view?.projects.flatMap((p) => p.channels).find((c) => c.id === id);
   const now = known ?? channel;
   const name = useName(now);
@@ -190,7 +231,7 @@ function ChannelView({ id, as }: { id: string; as: string }) {
   if (!now)
     return posts.error ? (
       posts.error.status === 404 ? (
-        <NotThere />
+        <Elsewhere id={id} />
       ) : (
         <Failed error={posts.error.message} onRetry={posts.reload} />
       )
@@ -225,8 +266,20 @@ function ChannelView({ id, as }: { id: string; as: string }) {
             }}
           />
         ) : (
-          <Header channel={now} onSearch={() => setSearching(true)} onOpen={show} />
+          <Header
+            channel={now}
+            onSearch={() => setSearching(true)}
+            onOpen={show}
+            people={people.open}
+            onPeople={() => setPeople({ open: true, adding: false })}
+          />
         )}
+        <People
+          channel={now}
+          {...people}
+          onAdding={(adding) => setPeople({ open: true, adding })}
+          onClose={() => setPeople((p) => ({ ...p, open: false }))}
+        />
         <div className={cx('flex min-h-0 flex-1 flex-col', searching && 'hidden')}>
           {posts.error && !sessionEnded && (
             <div
@@ -251,7 +304,9 @@ function ChannelView({ id, as }: { id: string; as: string }) {
             onRead={onRead}
             loading={!posts.kept && !posts.error}
             label="Message everyone, or @ an AI"
-            empty={<Nothing project={now.projectName} />}
+            empty={
+              <Nothing channel={now} onInvite={() => setPeople({ open: true, adding: true })} />
+            }
           />
         </div>
       </section>
@@ -272,23 +327,27 @@ function ChannelView({ id, as }: { id: string; as: string }) {
 }
 
 /** Nobody has written yet. Alone, the next step is somebody else. */
-function Nothing({ project }: { project: string }) {
-  const { view } = useChannels();
+function Nothing({ channel, onInvite }: { channel: Channel; onInvite: () => void }) {
   const { auth, session } = useIdentity();
-  const alone = view?.team.every((p) => p.you);
+  const alone = peopleIn(useTeam(), channel.projectId).every((p) => p.you);
   const invites = auth === 'off' || session?.role === 'owner';
   return (
     <div className="flex flex-col items-center gap-3 px-6 py-16 text-ui text-muted">
       <p className="text-center text-balance">
-        The people and AIs of {project} write to each other here.
+        The people and AIs of {channel.projectName} write to each other here.
       </p>
-      {alone && invites && (
+      {alone && invites && auth === 'off' && (
         <Link
-          href={auth === 'off' ? '/settings' : '/projects'}
+          href="/settings"
           className="flex h-8 items-center rounded-lg border border-line-strong bg-panel px-3 font-medium text-fg hover:bg-raised"
         >
           Invite
         </Link>
+      )}
+      {alone && invites && auth !== 'off' && (
+        <Button aria-haspopup="dialog" onClick={onInvite}>
+          Invite
+        </Button>
       )}
     </div>
   );

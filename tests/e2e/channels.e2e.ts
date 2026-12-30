@@ -17,6 +17,7 @@ import {
   type Channel,
   type ChannelPost,
   type ChannelsView,
+  type Joining,
   type PostAuthor,
   type PostThread,
   type PostsPage,
@@ -212,7 +213,7 @@ try {
   await channelRow(page, 'shop').click();
   await feed(page).getByText('write to each other here').waitFor();
   check(
-    (await page.getByRole('link', { name: 'Invite' }).count()) === 0,
+    (await page.getByText('Invite', { exact: true }).count()) === 0,
     'empty: not alone, no Invite',
   );
   await page.getByRole('heading', { level: 1, name: '# shop' }).waitFor();
@@ -1010,14 +1011,234 @@ try {
   view.team = everybody.slice(0, 1);
   await t.goto(base + home, { waitUntil: 'domcontentloaded' });
   await feed(t).getByText('write to each other here').waitFor();
-  check(
-    (await feed(t).getByRole('link', { name: 'Invite' }).count()) === 1,
-    'empty: alone, Invite',
-  );
+  const invite = feed(t).getByRole('button', { name: 'Invite' });
+  check((await invite.count()) === 1, 'empty: alone, Invite');
   await shot(t, 'empty-1280-light');
-  view.team = everybody;
-  posts = scene;
+
+  // --- the people of a channel
+  const panel = (p: Page) => p.getByRole('dialog', { name: 'People' });
+  const peopleButton = (p: Page) => p.getByRole('main').getByRole('button', { name: /^\d+ pe/ });
+  const page1 = (name: string) => `https://github.com/${name}/settings/access`;
+  let joining: Joining | null = { repositories: [] };
+  let asks = 0;
+  const pretendJoining = (p: Page) =>
+    p.route(/\/projects\/[^/]+\/joining$/, (r) => {
+      if (r.request().method() !== 'GET') return r.fallback();
+      asks++;
+      return joining ? answer(r, joining) : answer(r, { code: 'not_found', message: 'No' }, 404);
+    });
+  const named = (p: Page) =>
+    p.evaluate(
+      () =>
+        document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.textContent,
+    );
+  await pretendJoining(t);
+  await invite.focus();
+  await t.keyboard.press('Enter');
+  await panel(t).getByText('Only you', { exact: true }).waitFor();
+  await panel(t).getByText('This project has no GitHub repository.').waitFor();
+  check(
+    (await panel(t).getByRole('button', { name: 'Add people' }).getAttribute('aria-expanded')) ===
+      'true' &&
+      (await panel(t).getByRole('button', { name: 'Copy link' }).isVisible()) &&
+      (await panel(t)
+        .getByRole('link', { name: /GitHub/ })
+        .count()) === 0,
+    'people F4, E1, E3: Invite opens the list at "Add people", also without a repository',
+  );
+  await shot(t, 'people-alone-1280-light');
+  await t.keyboard.press('Escape');
+  await panel(t).waitFor({ state: 'detached' });
+  check((await named(t)) === 'Invite', 'people E16: Escape gives the focus back to Invite');
+  check(
+    (await peopleButton(t).getAttribute('aria-label')) === '1 person',
+    'people: one is a person',
+  );
   await t.context().close();
+  posts = scene;
+
+  const long = 'Maximiliane-Alexandra von und zu Hohenlohe-Langenburg the Third';
+  const elsewhere = newId('developer');
+  view.team = [
+    ...everybody,
+    { id: newId('developer'), name: long, you: false, ais: [] },
+    // Not in this project.
+    { id: elsewhere, name: 'Not Here', you: false, projectIds: [newId('project')], ais: [] },
+  ];
+  for (const [width, theme] of [
+    [1280, 'light'],
+    [1280, 'dark'],
+    [360, 'light'],
+    [360, 'dark'],
+  ] as const) {
+    const at = `${width}-${theme}`;
+    joining = {
+      repositories: [
+        {
+          ...{ name: 'acme/checkout', accessUrl: page1('acme/checkout') },
+          waiting: ['bob-builder', 'a-login-that-is-as-long-as-github-lets-it-be'],
+        },
+      ],
+    };
+    const p = await scenic(theme, width);
+    await pretendJoining(p);
+    await p.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    const button = peopleButton(p);
+    check((await button.getAttribute('aria-label')) === '5 people', `people F1: how many (${at})`);
+    await button.focus();
+    asks = 0;
+    await p.keyboard.press('Enter');
+    await panel(p).getByRole('heading', { name: '5 people' }).waitFor();
+    const lines = await panel(p)
+      .getByRole('listitem')
+      .evaluateAll((all) =>
+        all.map((e) =>
+          [
+            e.querySelector('[title]')!.textContent,
+            ...[...e.querySelectorAll('[role=img]')].map((i) => i.getAttribute('aria-label')),
+          ].join('|'),
+        ),
+      );
+    check(
+      lines[0] === 'Maya|Claude, at its limit|Gemini' &&
+        lines[1] === 'Sam|ChatGPT' &&
+        lines.at(-1) === long &&
+        !lines.some((l) => l.includes('Not Here')),
+      `people F1: everybody of this project, with their AIs (${at}: ${lines.join(' / ')})`,
+    );
+    check(asks === 0, `people: GitHub is not asked before somebody wants to add (${at})`);
+    await shot(p, `people-${at}`);
+    await panel(p).getByRole('button', { name: 'Add people' }).focus();
+    await p.keyboard.press('Enter');
+    await panel(p).getByText('bob-builder').waitFor();
+    const add = panel(p).getByRole('link', { name: 'Add on GitHub' });
+    check(
+      (await add.getAttribute('href')) === page1('acme/checkout') &&
+        (await add.getAttribute('target')) === '_blank',
+      `people F2: who has access and is not here, and the page on GitHub (${at})`,
+    );
+    check(
+      (await panel(p).getByRole('link', { name: 'Connect an AI' }).getAttribute('href')) ===
+        '/connect',
+      `people F3: Connect an AI (${at})`,
+    );
+    await panel(p).getByRole('button', { name: 'Copy link' }).click();
+    await panel(p).getByRole('button', { name: 'Copied' }).waitFor();
+    check(
+      (await p.evaluate(() => navigator.clipboard.readText())) === `${base}${home}`,
+      `people F2: the link to this channel is copied (${at})`,
+    );
+    await p.waitForTimeout(700);
+    const rect = (await panel(p).boundingBox())!;
+    const size = p.viewportSize()!;
+    check(
+      width === 360
+        ? rect.x === 0 && rect.width === 360 && Math.abs(rect.y + rect.height - size.height) < 1
+        : rect.x > 640 && rect.x + rect.width <= 1280 && rect.y < 100,
+      `people E16: ${width === 360 ? 'a sheet' : 'below its button'} (${at})`,
+    );
+    check(
+      (await panel(p).evaluate(
+        (d) =>
+          d.scrollWidth <= d.clientWidth &&
+          [...d.querySelectorAll('*')].every(
+            (e) => e.getBoundingClientRect().right <= innerWidth + 1,
+          ),
+      )) && (await wide(p)) <= 0,
+      `people E16: long names stay inside (${at})`,
+    );
+    await shot(p, `people-adding-${at}`);
+    await p.keyboard.press('Escape');
+    await panel(p).waitFor({ state: 'detached' });
+    check((await named(p)) === '5 people', `people E16: Escape gives the focus back (${at})`);
+    await button.click();
+    await panel(p).waitFor();
+    check(
+      (await panel(p).getByRole('button', { name: 'Add people' }).getAttribute('aria-expanded')) ===
+        'false',
+      `people: opened again it is the list (${at})`,
+    );
+    await p.mouse.click(20, 200);
+    await panel(p).waitFor({ state: 'detached' });
+    check(true, `people: a click beside it closes it (${at})`);
+    await p.context().close();
+  }
+  {
+    // Sixty people, several repositories, and a server that does not know the question.
+    view.team = [
+      ...everybody,
+      ...Array.from({ length: 56 }, (_, i) => ({
+        ...{ id: newId('developer'), name: `Person ${i + 1}`, you: false, ais: [] },
+      })),
+    ];
+    joining = {
+      repositories: ['acme/web', 'acme/api'].map((name) => ({ name, accessUrl: page1(name) })),
+    };
+    const p = await scenic('light', 360);
+    await pretendJoining(p);
+    await peopleButton(p).click();
+    await panel(p).getByRole('heading', { name: '60 people' }).waitFor();
+    const everyone = panel(p).getByRole('group', { name: 'Everyone' });
+    await everyone.focus();
+    await p.keyboard.press('End');
+    await p.waitForTimeout(600);
+    check(
+      (await everyone.evaluate((e) => e.scrollHeight > e.clientHeight && e.scrollTop > 0)) &&
+        (await panel(p).getByText('Person 56').isVisible()) &&
+        (await panel(p).getByRole('button', { name: 'Add people' }).isVisible()),
+      'people E1: sixty scroll, also by keyboard, and adding stays in reach',
+    );
+    await panel(p).getByRole('button', { name: 'Add people' }).click();
+    await panel(p).getByRole('link', { name: 'Add to acme/api' }).waitFor();
+    check(
+      (await panel(p).getByRole('link', { name: 'Add to acme/web' }).count()) === 1 &&
+        (await panel(p).getByText('not here yet').count()) === 0,
+      'people E2, E3: one button for each repository, and no names when GitHub says none',
+    );
+    await shot(p, 'people-sixty-360-light');
+    joining = null;
+    await panel(p).getByRole('button', { name: 'Close' }).click();
+    await panel(p).waitFor({ state: 'detached' });
+    await peopleButton(p).click();
+    await panel(p).getByRole('button', { name: 'Add people' }).click();
+    await panel(p).locator('[aria-busy=false]').waitFor();
+    check(
+      (await panel(p).getByRole('button', { name: 'Copy link' }).isVisible()) &&
+        (await panel(p).getByRole('alert').count()) === 0 &&
+        (await panel(p).getByText('no GitHub repository').count()) === 0,
+      'people N3: an older server: the link stays, and nothing is claimed',
+    );
+    await p.context().close();
+    view.team = everybody;
+  }
+  {
+    // Not the founder, on the server as it is.
+    const p = await open(sam, home);
+    const asked: string[] = [];
+    p.on('request', (r) => void (r.url().endsWith('/joining') && asked.push(r.url())));
+    await peopleButton(p).click();
+    await panel(p).getByRole('button', { name: 'Copy link' }).waitFor();
+    check(
+      (await panel(p).getByRole('heading', { name: '4 people' }).count()) === 1 &&
+        (await panel(p).getByText('Add people').count()) === 0 &&
+        (await panel(p).getByRole('link', { name: 'Connect an AI' }).count()) === 1 &&
+        !asked.length,
+      'people N1: a member has the list and the link, and nothing about who has not joined',
+    );
+    await shot(p, 'people-member-1280-light');
+    await p.evaluate(() => {
+      Clipboard.prototype.writeText = () => Promise.reject(new Error('blocked'));
+    });
+    await panel(p).getByRole('button', { name: 'Copy link' }).click();
+    const field = panel(p).getByRole('textbox', { name: 'Link to this channel' });
+    await field.waitFor();
+    check(
+      (await field.inputValue()) === `${base}${home}` &&
+        (await field.evaluate((e: HTMLInputElement) => e.selectionEnd === e.value.length)),
+      'people: with the clipboard blocked the link is there, selected',
+    );
+    await p.context().close();
+  }
 
   // --- an AI that has no chat here
   {

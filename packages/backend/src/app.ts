@@ -134,6 +134,7 @@ import { EventBus } from './bus';
 import type { GithubAppConfig } from './config';
 import { type AppModule, type ModuleDeps, isAsync } from './module';
 import { markForPush, nextPush, pushAgain, reportPush, waitsForPush } from './services/pushes';
+import { joining, organizationOf } from './identity/joining';
 import { identityModule } from './identity/routes';
 import { dashboardSession, principalOfSession } from './identity/session';
 import { type GithubSetup, setupModule, storedGithubApp } from './identity/setup';
@@ -615,6 +616,13 @@ export function createApp(opts: AppOptions) {
   // --- workspace
   route('GET', '/projects', () => listProjects(ctx));
   route('POST', '/projects', ({ body }) => createProject(ctx, body), 201);
+  route('GET', '/projects/:project/joining', ({ params }) =>
+    joining(ctx, modules.find((m) => m.github)?.github ?? null, params.project!),
+  );
+  // Not `:conversationId`, which is refused outside the organization that the caller is in.
+  route('GET', '/channels/:channel/organization', ({ params }) =>
+    organizationOf(ctx, params.channel!),
+  );
   route('GET', '/projects/:project/context', ({ params, query }) =>
     projectContext(ctx, params.project!, query.for),
   );

@@ -492,6 +492,7 @@ export class FakeGithub {
         x.map(([id, role]) => ({
           id,
           login: this.accounts.find((a) => a.id === id)!.login,
+          type: /\[bot\]$/.test(this.accounts.find((a) => a.id === id)!.login) ? 'Bot' : 'User',
           permissions: rights(role),
           role_name: role,
         })),

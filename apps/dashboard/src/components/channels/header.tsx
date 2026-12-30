@@ -10,6 +10,7 @@ import { Button } from '../ui';
 import { useChannels } from './data';
 import { SmallFace } from './faces';
 import { CROSS, Icon, Options, iconButton } from './menu';
+import { PeopleButton } from './people';
 
 export function useName(c: Channel | undefined) {
   const { view } = useChannels();
@@ -20,10 +21,15 @@ export function Header({
   channel: c,
   onSearch,
   onOpen,
+  people,
+  onPeople,
 }: {
   channel: Channel;
   onSearch: () => void;
   onOpen: (postId: string) => void;
+  /** Their list is open. */
+  people: boolean;
+  onPeople: () => void;
 }) {
   const { me } = useIdentity();
   const { view, put, reload } = useChannels();
@@ -107,11 +113,14 @@ export function Header({
             .join(', ')}
         </p>
       )}
-      {!naming && c.next && c.forYou > 0 && (
-        <Button size="sm" className="ml-auto shrink-0" onClick={() => onOpen(c.next!)}>
-          {c.forYou > 99 ? '99+' : c.forYou} for you
-        </Button>
-      )}
+      <div className="-mr-2 ml-auto flex shrink-0 items-center gap-2">
+        {!naming && c.next && c.forYou > 0 && (
+          <Button size="sm" className="shrink-0" onClick={() => onOpen(c.next!)}>
+            {c.forYou > 99 ? '99+' : c.forYou} for you
+          </Button>
+        )}
+        <PeopleButton projectId={c.projectId} open={people} onOpen={onPeople} />
+      </div>
       {error && (
         <p
           role="alert"

@@ -694,6 +694,18 @@ summary:active {
   }
 }
 
+/* On a phone what hangs below a button comes from the lower edge. */
+@media (width < 40rem) and (prefers-reduced-motion: no-preference) {
+  dialog.sheet:not([open]) {
+    transform: translateY(100%);
+  }
+  @starting-style {
+    dialog.sheet[open]:not(.drawer) {
+      transform: translateY(100%);
+    }
+  }
+}
+
 /* A thread comes in from its side, and goes back there. The channel has its room at once. */
 .slides[data-closing] {
   position: absolute;
