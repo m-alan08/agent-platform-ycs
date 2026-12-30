@@ -962,6 +962,8 @@ export function pauseRun(ctx: Ctx, id: string, input: unknown): Run {
       pause: { kind: 'unavailable', reason: reason.slice(0, 200) },
     };
     delete next.lease;
+    // With an earlier `unavailable` it would look like an AI that could not start, and go on by itself.
+    delete next.lastError;
     delete next.cancelRequested;
     save(ctx, next);
     recordRunEvent(ctx, {
