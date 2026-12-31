@@ -356,7 +356,7 @@ await client.createProject({ slug: 'lab', name: 'Lab', repositories: [{ name: 'c
 const { agent } = await client.register({
   agent: {
     ...{ agentKey: ai, provider: KINDS[ai].provider, displayName: ai, origin: 'test_client' },
-    ...(ai === 'gemini' ? { app: 'gemini' as const } : {}),
+    ...(ai === 'gemini' || ai === 'grok' ? { app: ai } : {}),
     capabilities: ['managed_runs'],
   },
   developer: { handle: 'ann', displayName: 'Ann' },
