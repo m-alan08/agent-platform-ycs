@@ -57,6 +57,8 @@ copyFileSync(join(root, 'tests/setup/stand-in-dictate.mjs'), join(bin, 'dictate'
 chmodSync(join(bin, 'dictate'), 0o755);
 // E4: the app finds it as the person's own terminal does. No real one is ever found first.
 writeFileSync(join(home, '.profile'), `PATH="${bin}:${process.env.PATH}"\n`);
+// The app reads it before it looks for an update: time for the test to stand in for its dialogs.
+if (updating) appendFileSync(join(home, '.profile'), 'sleep 3\n');
 
 const failures: string[] = [];
 const check = (ok: boolean, msg: string) => {
