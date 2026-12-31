@@ -36,6 +36,7 @@ import { SignIn } from './sign-in';
 import { Skeleton } from './skeleton';
 import { StandingMark } from './standing';
 import { CLOSE_MS, Here, useStay } from './pop';
+import { Usage } from './usage';
 import { Dot } from './ui';
 import { hold, useDrag } from './use-drag';
 import { useRows } from './use-motion';
@@ -116,32 +117,43 @@ function Identity() {
   const { me } = useIdentity();
   const { state } = useChannels();
   const path = usePathname();
+  const here = path.startsWith('/settings');
   return (
-    <Link
-      href="/settings"
-      aria-label="Settings"
-      aria-current={path.startsWith('/settings') ? 'page' : undefined}
+    <div
       className={cx(
-        'relative isolate flex items-center gap-2 rounded-lg px-2 py-2 text-ui',
-        path.startsWith('/settings')
-          ? 'font-medium text-fg'
-          : 'text-muted hover:bg-raised/70 hover:text-fg',
+        'relative isolate flex items-center rounded-lg text-ui',
+        here ? 'font-medium text-fg' : 'text-muted hover:bg-raised/70 hover:text-fg',
       )}
     >
-      {path.startsWith('/settings') && <Here />}
-      {state === 'on' && me ? (
-        <PersonFace id={me.id} name={me.displayName} />
-      ) : (
-        <span
-          aria-hidden
-          className="flex size-5 items-center justify-center rounded-full bg-fg text-2xs font-semibold text-bg"
-        >
-          {(me?.displayName ?? '?').slice(0, 1).toUpperCase()}
-        </span>
-      )}
-      <span className="min-w-0 flex-1 truncate">{me?.displayName ?? 'Settings'}</span>
-      <NavIcon label="Settings" />
-    </Link>
+      {here && <Here />}
+      <Link
+        href="/settings"
+        aria-label="Settings"
+        aria-current={here ? 'page' : undefined}
+        className="flex min-w-0 items-center gap-2 rounded-lg py-2 pr-1 pl-2"
+      >
+        {state === 'on' && me ? (
+          <PersonFace id={me.id} name={me.displayName} />
+        ) : (
+          <span
+            aria-hidden
+            className="flex size-5 items-center justify-center rounded-full bg-fg text-2xs font-semibold text-bg"
+          >
+            {(me?.displayName ?? '?').slice(0, 1).toUpperCase()}
+          </span>
+        )}
+        <span className="min-w-0 truncate">{me?.displayName ?? 'Settings'}</span>
+      </Link>
+      <Usage />
+      <Link
+        href="/settings"
+        aria-hidden
+        tabIndex={-1}
+        className="flex flex-1 justify-end self-stretch rounded-lg py-2 pr-2"
+      >
+        <NavIcon label="Settings" />
+      </Link>
+    </div>
   );
 }
 

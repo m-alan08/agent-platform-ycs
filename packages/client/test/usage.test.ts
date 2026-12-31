@@ -43,6 +43,7 @@ describe('what the providers say about usage', () => {
         { kind: 'five_hour', usedPercent: 40, resetsAt: before },
         { kind: 'week', usedPercent: 57, resetsAt },
       ],
+      models: [{ kind: 'week', usedPercent: 100, resetsAt, model: 'opus' }],
     });
   });
 
@@ -207,5 +208,69 @@ if (process.argv[2] === 'app-server') {
     expect(await readCodexUsage(bin('process.exit(2)'), o)).toBeNull();
     expect(await readCodexUsage(bin('setInterval(() => {}, 1000)'), o)).toBeNull();
     expect(await readCodexUsage(join(dir, 'missing'), o)).toBeNull();
+  });
+  describe('the limits of single models (1.29.0)', () => {
+    const week = (model: string, usedPercent: number, at: string | null = resetsAt) => ({
+      ...{ kind: 'week', usedPercent, resetsAt: at },
+      model,
+    });
+    it('Claude Code: each model its own, beside the plan and never in its place', () => {
+      const event = (info: object) =>
+        usageFromClaudeEvent(
+          { type: 'rate_limit_event', rate_limit_info: info },
+          'claude-opus-5-6',
+        );
+      expect(
+        event({
+          status: 'allowed',
+          unifiedWindows: {
+            seven_day: { utilization: 0.57, resetsAt: AT },
+            seven_day_opus: { utilization: 0.9, resetsAt: AT },
+            seven_day_fable: { utilization: 0.12, resetsAt: AT },
+          },
+        }),
+      ).toMatchObject({
+        usedPercent: 57,
+        windows: [{ kind: 'week', usedPercent: 57 }],
+        models: [week('opus', 90), week('fable', 12)],
+      });
+      // Only the model's own is told: no reading of the plan, so nothing to report.
+      expect(event({ rateLimitType: 'seven_day_opus', utilization: 0.99 })).toBeNull();
+      const report = (limits: unknown) =>
+        usageFromClaudeReport({ usage_report: { rate_limits: { limits } } });
+      expect(
+        report([
+          { kind: 'session', percent: 23, resets_at: resetsAt },
+          { kind: 'weekly_all', percent: 55, resets_at: resetsAt },
+          ...[{ kind: 'weekly_scoped', percent: 80, resets_at: resetsAt }].map((r) => ({
+            ...r,
+            scope: { model: { display_name: 'Fable' } },
+          })),
+          { kind: 'weekly_scoped', percent: 9, resets_at: resetsAt },
+        ])?.models,
+      ).toEqual([week('Fable', 80)]);
+    });
+    it('Codex: every named limit beside the plan own', () => {
+      const w = (usedPercent: number, windowDurationMins: number) => ({
+        ...{ usedPercent, windowDurationMins },
+        resetsAt: AT,
+      });
+      const rateLimits = { limitId: 'codex', primary: w(10, 300), secondary: w(20, 10_080) };
+      const got = usageFromCodexLimits({
+        rateLimits,
+        rateLimitsByLimitId: {
+          codex: rateLimits,
+          spark: { limitId: 'spark', limitName: 'GPT-5.3-Codex-Spark', primary: w(64, 300) },
+          unnamed: { limitId: 'unnamed', primary: w(1, 300) },
+        },
+      });
+      expect(got?.windows).toHaveLength(2);
+      expect(got?.models).toEqual([
+        { kind: 'five_hour', usedPercent: 64, resetsAt, model: 'GPT-5.3-Codex-Spark' },
+      ]);
+      expect(
+        usageFromCodexLimits({ rateLimits: { primary: w(5, 43_200) } })?.windows,
+      ).toMatchObject([{ kind: 'other', span: 'month' }]);
+    });
   });
 });

@@ -17,6 +17,7 @@ import {
   type TaskHistoryEntry,
   ReportUsageRequest,
   USAGE_ASSUMED_WINDOW_MS,
+  type ModelLimit,
   type UsageWindow,
   newId,
   redactDeep,
@@ -138,7 +139,12 @@ export function reportUsage(ctx: Ctx, agentId: string, input: unknown): ReportUs
       itWorks(ctx, agentId);
       if (before && refusalStands(before, current)) {
         // Only its windows are news. When the refusal ends is as it was.
-        const kept: AgentUsage = { ...before, windows: current.windows! };
+        const models = modelsOf(ctx, before, current);
+        const kept: AgentUsage = {
+          ...before,
+          windows: current.windows!,
+          ...(models.length ? { models } : {}),
+        };
         ctx.db.run(
           'UPDATE agent_usage SET doc = ? WHERE seq = (SELECT MAX(seq) FROM agent_usage WHERE agent_id = ?)',
           JSON.stringify(kept),
@@ -248,6 +254,21 @@ const levels = (u: AgentUsage) =>
     .map((w) => `${w.kind}${Math.floor(w.usedPercent)}`)
     .join();
 
+/**
+ * (1.29.0) The limits of single models: those of this report, and of the one before what it does not
+ * name and has not reset. A report need not know them all, as a service tells only the one in use.
+ */
+function modelsOf(ctx: Ctx, before: AgentUsage | null, req: Report): ModelLimit[] {
+  const known = req.models ?? [];
+  const same = (a: ModelLimit, b: ModelLimit) => a.model === b.model && a.kind === b.kind;
+  const kept = (before?.models ?? []).filter(
+    (m) =>
+      !known.some((k) => same(k, m)) &&
+      (!m.resetsAt || Date.parse(m.resetsAt) > ctx.now().getTime()),
+  );
+  return [...known, ...kept].slice(0, 20);
+}
+
 const NOTHING_MOVED = { warnedTaskIds: [], handoffs: [] };
 const unknownUsage = (ctx: Ctx, agentId: string, source: AgentUsage['source']): AgentUsage => ({
   ...{ agentId, state: 'ok', usedPercent: null, resetsAt: null, since: null },
@@ -271,12 +292,14 @@ function saveUsage(ctx: Ctx, agentId: string, before: AgentUsage | null, req: Re
     resetsAt: known.length ? null : req.resetsAt,
   });
   const now = iso(ctx);
+  const models = modelsOf(ctx, before, req);
   const usage: AgentUsage = {
     agentId,
     state,
     usedPercent,
     resetsAt: resetsAt && new Date(resetsAt).toISOString(),
     ...(windows.length ? { windows } : {}),
+    ...(models.length ? { models } : {}),
     ...(req.note ? { note: req.note } : {}),
     ...(state === 'limited' && req.limited ? { refused: true } : {}),
     source: req.source,
