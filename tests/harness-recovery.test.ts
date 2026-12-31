@@ -271,6 +271,46 @@ describe('a run that its AI’s answer took over its budget', () => {
       ...{ status: 'failed', lastError: { kind: 'budget_exceeded' } },
     });
   }, 60_000);
+
+  it.each([
+    ['ends at its budget', 60, 120, { status: 'failed', lastError: { kind: 'budget_exceeded' } }],
+    ['ends as usual within it', 50, 100, { status: 'succeeded' }],
+  ])(
+    'what each attempt used is added up: it %s',
+    async (_, each, total, end) => {
+      const uses = (step: Step): Step => ({ ...tooMuch(step), spent: { tokens: each } }) as Step;
+      // Its first change fails the test, and the service lets it correct that only in a while.
+      const x = await implemented(({ n }) =>
+        n === 1
+          ? { error: 'rate_limit', retryAfterSeconds: 60 }
+          : uses(write(n ? FIXED : 'exports.add = (a, b) => a * b;\n')),
+      );
+      expect(x.implement).toHaveLength(1);
+      expect(x.implement[0]).toMatchObject({ status: 'queued', usage: { tokens: each } });
+      w.advance(120_000);
+      await w.work(w.implementer.id, x.maker);
+      expect(x.maker.calls).toHaveLength(3);
+      const run = await w.client.getRun(x.implement[0]!.id);
+      expect(run).toMatchObject({ ...end, usage: { tokens: total } });
+      expect((await said(w.implementer)).length > 0).toBe(end.status === 'succeeded');
+    },
+    60_000,
+  );
+
+  it('is told what an answer used that is of no use', async () => {
+    await implemented(() => write(FIXED));
+    const judge = new StandIn(() => ({ ...approve, spent: { tokens: 60 } }) as Step);
+    const answer = judge.execute.bind(judge);
+    judge.execute = async (input) => {
+      const { output, ...rest } = await answer(input);
+      return { ...rest, output: { ...output, review: undefined } };
+    };
+    await w.work(w.reviewer.id, judge);
+    const runs = await w.client.listRuns({ project: 'agent-platform-ycs' });
+    expect(runs.find((r) => r.mode === 'review')).toMatchObject({
+      ...{ status: 'failed', usage: { tokens: 60 }, lastError: { kind: 'bad_output' } },
+    });
+  }, 60_000);
 });
 
 describe('a plan the planner itself calls impossible', () => {

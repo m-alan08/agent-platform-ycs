@@ -317,6 +317,9 @@ Additive in 1.26.0, for work that agents do by themselves (see `docs/evals/READM
   - A worker sends the `usage` of an answer with its next `POST /runs/:id/heartbeat`, before it commits, tests, changes
     the task, submits a verdict or writes to anybody. A run whose answer went over the budget says nowhere that it is
     done. Workers up to 1.28.0 sent the `usage` only with the end, when its person had been told already.
+  - That `usage` is of the whole run: what earlier attempts used, as `run.usage` of the claim says, and the answers of
+    this one. A failed attempt says it too. Workers up to 1.28.0 told of their own attempt, and the most that one had
+    used counted.
 - **`GET /workers`** leaves out `lastError` for a credential that is limited to some projects, also for the AI's own
   person: it does not say which project it is from.
 - **Workers of an earlier version** go on as before until a run of the task is stopped or paused. After that the server

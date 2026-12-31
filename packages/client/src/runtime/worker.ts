@@ -709,11 +709,11 @@ async function processRun(
   const leaseMs = leaseSeconds * 750;
   let heldUntil = Date.now() + leaseMs;
   /**
-   * (1.26.0) What the provider said its answers in this attempt used, for the run's record. It goes with
+   * (1.26.0) What the provider said the run's answers used, those of earlier attempts too. It goes with
    * every sign of life, not only with the end: a run over its budget is stopped before others see that
    * it is done.
    */
-  let spent: ExecuteResult['spent'];
+  let spent: ExecuteResult['spent'] = run.usage;
   const beat = async (extra?: Omit<RunCheckpoint, 'at'>, required = !!extra) => {
     if (extra) checkpoint = { ...checkpoint, ...extra };
     const asked = Date.now();
@@ -1532,6 +1532,7 @@ async function processRun(
         ...(err.retryAfterSeconds ? { retryAfterSeconds: err.retryAfterSeconds } : {}),
         ...((run.chatId || run.question) && err.model === 'limit' ? { modelLimit: true } : {}),
         ...trace(false),
+        ...(spent ? { usage: spent } : {}),
         ...(checkpoint.providerSessionId || checkpoint.workspace
           ? { checkpoint: redactDeep(checkpoint) }
           : {}),
