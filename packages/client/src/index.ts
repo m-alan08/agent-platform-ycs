@@ -207,6 +207,11 @@ export interface ClientOptions {
   token?: string;
   /** Retries for network failures on safe requests (GET, idempotent message sends). Default 2. */
   retries?: number;
+  /**
+   * How long one request may take before it counts as a network failure. Default 30 s. One that the
+   * server holds (`waitSeconds`) has that long more, and a file twenty times as long.
+   */
+  timeoutMs?: number;
 }
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
@@ -223,17 +228,21 @@ export function assertSafeTransport(baseUrl: string, token: string | undefined):
   }
 }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** A file or a whole folder on a slow line: ten minutes with the default limit. */
+const FILE_TIMES = 20;
 
 export class YcsClient {
   readonly baseUrl: string;
   readonly token: string | undefined;
   private readonly f: typeof fetch;
   private readonly retries: number;
+  private readonly timeoutMs: number;
 
   constructor(opts: ClientOptions = {}) {
     this.baseUrl = (opts.baseUrl ?? DEFAULT_API_URL).replace(/\/$/, '');
     this.token = opts.token;
     this.retries = opts.retries ?? 2;
+    this.timeoutMs = opts.timeoutMs ?? 30_000;
     this.f = opts.fetch ?? globalThis.fetch.bind(globalThis);
     assertSafeTransport(this.baseUrl, this.token);
   }
@@ -247,6 +256,13 @@ export class YcsClient {
     signal?: AbortSignal,
   ): Promise<T> {
     const raw = body instanceof Uint8Array || body instanceof Blob;
+    // A network that went silent closes nothing: without a limit a sign of life would hang for
+    // minutes while its lease runs out. Each try has its own.
+    const held = raw ? 0 : ((body as { waitSeconds?: unknown } | undefined)?.waitSeconds ?? 0);
+    const limit = () =>
+      AbortSignal.timeout(
+        raw ? this.timeoutMs * FILE_TIMES : this.timeoutMs + (Number(held) || 0) * 1000,
+      );
     let res: Response;
     let text: string;
     // Retrying is safe for reads and for message sends carrying a clientMessageId (deduplicated).
@@ -262,7 +278,7 @@ export class YcsClient {
           // The YCS API never redirects. Refusing redirects keeps a bearer token from following
           // one to another origin, whatever the server or a man-in-the-middle answers.
           redirect: 'error',
-          ...(signal ? { signal } : {}),
+          signal: signal ? AbortSignal.any([signal, limit()]) : limit(),
           headers: {
             ...(body !== undefined
               ? { 'Content-Type': raw ? 'application/octet-stream' : 'application/json' }
@@ -320,6 +336,7 @@ export class YcsClient {
       try {
         const res = await this.f(this.baseUrl + path, {
           redirect: 'error',
+          signal: AbortSignal.timeout(this.timeoutMs * FILE_TIMES),
           headers: this.token ? { Authorization: `Bearer ${this.token}` } : {},
         });
         if (res.ok) return await res.blob();

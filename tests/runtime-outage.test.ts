@@ -6,7 +6,7 @@ import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { YcsClient } from '../packages/client/src';
+import { YcsApiError, YcsClient } from '../packages/client/src';
 import {
   type OwnInput,
   type OwnProgram,
@@ -195,4 +195,51 @@ describe('the computer slept for longer than a lease lasts', () => {
     expect(stats).toMatchObject({ claimed: 1, succeeded: 1, leaseLost: 0 });
     expect((await x.direct.listRuns({ project: 'shop' }))[0]).toMatchObject({ attempts: 1 });
   }, 60_000);
+});
+
+describe('the network goes silent without closing anything', () => {
+  /** Like `fetch` on such a network: it ends only when it is given up, or after `ms`. */
+  const silent =
+    (ms?: number): typeof fetch =>
+    (_url, init) =>
+      new Promise((resolve, reject) => {
+        const answer = () => resolve(new Response(JSON.stringify({ data: { run: null } })));
+        const t = ms === undefined ? undefined : setTimeout(answer, ms);
+        const gaveUp = () => {
+          clearTimeout(t);
+          reject(init!.signal!.reason as Error);
+        };
+        if (init?.signal?.aborted) gaveUp();
+        else init?.signal?.addEventListener('abort', gaveUp);
+      });
+  const as = { kind: 'agent' as const, id: 'agt_x' };
+  const within = <T>(ms: number, p: Promise<T>) =>
+    Promise.race([
+      p.catch((e: unknown) => e),
+      new Promise<string>((r) => setTimeout(() => r('still waiting'), ms)),
+    ]);
+  const beat = (c: YcsClient) => c.runHeartbeat('run_x', { as, leaseToken: 't', leaseSeconds: 10 });
+
+  it('a sign of life fails after the limit, as when the server cannot be reached', async () => {
+    const e = await within(2_000, beat(new YcsClient({ fetch: silent(), timeoutMs: 100 })));
+    expect(e).toBeInstanceOf(YcsApiError);
+    expect(e).toMatchObject({ code: 'network_error' });
+  });
+
+  it('a request that the server holds, and a file, have longer', async () => {
+    const c = new YcsClient({ fetch: silent(400), timeoutMs: 100 });
+    // Held for up to a second by the server, which is no silence.
+    expect(await c.claimRun({ as, workerId: 'w', waitSeconds: 1 })).toEqual({ run: null });
+    const run = { id: 'run_x', agent: as };
+    expect(await c.keepMadeFile(run, 'a.txt', new Uint8Array(3), 't')).toEqual({ run: null });
+    expect(await within(2_000, beat(c))).toMatchObject({ code: 'network_error' });
+  });
+
+  it('whoever asked can still give it up sooner', async () => {
+    const stop = new AbortController();
+    const c = new YcsClient({ fetch: silent(), timeoutMs: 60_000 });
+    const asked = within(2_000, c.claimRun({ as, workerId: 'w', waitSeconds: 25 }, stop.signal));
+    stop.abort();
+    expect(await asked).toMatchObject({ code: 'network_error' });
+  });
 });
