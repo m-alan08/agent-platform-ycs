@@ -23,7 +23,6 @@ import {
   allowRepository,
   hasConsent,
   runWorker,
-  setConsentFile,
   setRepoAllowlistFile,
 } from '../packages/client/src/runtime';
 import { newId } from '../packages/protocol/src/index';
@@ -36,8 +35,6 @@ const KINDS = {
   grok: { provider: 'other', app: 'grok', make: () => new AcpExecutor('grok') },
   cursor: { provider: 'other', app: 'cursor', make: () => new AcpExecutor('cursor') },
 } as const;
-// The Agentycs app keeps what its person agreed to in a file of its own.
-if (process.env.YCS_LIVE_CONSENT) setConsentFile(process.env.YCS_LIVE_CONSENT);
 const wanted = (process.argv[2] ?? 'claude,gemini,grok').split(',') as ConsentExecutor[];
 const ais = wanted.filter((a) => hasConsent(a));
 for (const a of wanted) if (!ais.includes(a)) console.log(`     without ${a}: ycs add ${a}`);

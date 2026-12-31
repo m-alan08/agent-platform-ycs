@@ -33,8 +33,6 @@ const KINDS = {
   gemini: { provider: 'other' as const, make: () => new AcpExecutor('gemini') },
   grok: { provider: 'other' as const, make: () => new AcpExecutor('grok') },
 };
-// The Agentycs app keeps what its person agreed to in a file of its own.
-if (process.env.YCS_LIVE_CONSENT) setConsentFile(process.env.YCS_LIVE_CONSENT);
 const ai = (process.argv[2] ?? 'gemini') as keyof typeof KINDS;
 if (!KINDS[ai] || !hasConsent(ai)) {
   console.log(`${ai} has not been allowed to take part`);
