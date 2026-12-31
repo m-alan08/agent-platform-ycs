@@ -205,29 +205,65 @@ export function ChatTitle({
           </button>
         )}
       </Pop>
-      <Confirm
+      <DeleteChat
+        chat={chat}
+        shared={shared}
         open={asking}
-        title="Delete this chat?"
-        action="Delete"
-        pendingLabel="Deleting…"
         onCancel={() => {
           setAsking(false);
           button.current?.focus();
         }}
-        onConfirm={async () => {
-          await api.deleteChat(chat.id, `human:${chat.ownerId}`);
-          router.push('/');
-        }}
-      >
-        {shared
-          ? `The founder can still read it for ${DELETED_CHAT_DAYS} days. Then it is erased.`
-          : `It stays in Settings for ${DELETED_CHAT_DAYS} days. Then it is erased.`}
-      </Confirm>
+        onDone={() => router.push('/')}
+      />
     </div>
   );
 }
 
-function Name({ title, onDone }: { title: string; onDone: (title: string | null) => void }) {
+/** The question before it, in the chat and in the list. */
+export function DeleteChat({
+  chat,
+  shared,
+  open,
+  onCancel,
+  onDone,
+}: {
+  chat: ChatListItem;
+  shared: boolean;
+  open: boolean;
+  onCancel: () => void;
+  onDone: () => void;
+}) {
+  return (
+    <Confirm
+      open={open}
+      title="Delete this chat?"
+      action="Delete"
+      pendingLabel="Deleting…"
+      onCancel={onCancel}
+      onConfirm={async () => {
+        await api.deleteChat(chat.id, `human:${chat.ownerId}`).catch((e: { status?: number }) => {
+          // It is gone already: from another window, or with an answer that got lost.
+          if (e.status !== 404) throw e;
+        });
+        onDone();
+      }}
+    >
+      {shared
+        ? `The founder can still read it for ${DELETED_CHAT_DAYS} days. Then it is erased.`
+        : `It stays in Settings for ${DELETED_CHAT_DAYS} days. Then it is erased.`}
+    </Confirm>
+  );
+}
+
+export function Name({
+  title,
+  className = '-mx-2 h-8 w-full max-w-md min-w-0 rounded-lg bg-raised px-2 text-body font-semibold max-sm:text-base',
+  onDone,
+}: {
+  title: string;
+  className?: string;
+  onDone: (title: string | null) => void;
+}) {
   const done = useRef(false);
   const end = (t: string | null) => {
     if (done.current) return; // leaving the field follows Enter and Escape
@@ -245,9 +281,11 @@ function Name({ title, onDone }: { title: string; onDone: (title: string | null)
       onKeyDown={(e) => {
         if (e.nativeEvent.isComposing) return;
         if (e.key === 'Enter') end(e.currentTarget.value.trim());
-        if (e.key === 'Escape') end(null);
+        if (e.key !== 'Escape') return;
+        e.preventDefault(); // on a phone it would close the drawer
+        end(null);
       }}
-      className="-mx-2 h-8 w-full max-w-md min-w-0 rounded-lg bg-raised px-2 text-body font-semibold max-sm:text-base"
+      className={className}
     />
   );
 }

@@ -50,6 +50,184 @@ const browser = await chromium.launch({
 });
 
 let shown: Page | undefined;
+
+/** Right-click, "…", a long press and the keys, on the chats in the sidebar. */
+async function listMenus() {
+  const me = { kind: 'human' as const, id: (await call<Id[]>('GET', '/developers'))[0]!.id };
+  const agent = (await call<Id[]>('GET', '/agents?project=first'))[0]!;
+  const make = async (title: string) =>
+    (
+      await call<{ chat: Id }>('POST', '/chats', {
+        ...{ project: 'first', as: me, agentId: agent.id, text: title },
+      })
+    ).chat;
+  const made: Record<string, string> = {};
+  for (const t of ['Apples', 'Pears', 'Plums', 'Cherries']) made[t] = (await make(t)).id;
+  const open = async (o: { width: number; height: number; phone?: boolean }) => {
+    const c = await browser.newContext({
+      viewport: { width: o.width, height: o.height },
+      ...(o.phone ? { hasTouch: true, isMobile: true } : {}),
+    });
+    await c.addInitScript(
+      ([apiUrl, id]) => {
+        localStorage.setItem('ycs.connection', JSON.stringify({ apiUrl }));
+        localStorage.setItem('ycs.me', id!);
+        localStorage.setItem('ycs.project', '');
+      },
+      [api, me.id],
+    );
+    const p = await c.newPage();
+    shown = p;
+    return p;
+  };
+  const p = await open({ width: 1280, height: 800 });
+  await p.goto(`${base}/chats/${made.Plums}`, { waitUntil: 'domcontentloaded' });
+  const nav = p.getByRole('navigation', { name: 'Primary' });
+  // How it stands is said after its name.
+  const called = (name: string) => ({ name: new RegExp(`^${name}`) });
+  const row = (name: string) => nav.getByRole('link', called(name));
+  const menu = p.getByRole('menu');
+  const item = (name: string) => menu.getByRole('menuitem', { name, exact: true });
+  const focused = () =>
+    p.evaluate(() => (document.activeElement as HTMLElement).innerText.trim().split('\n')[0]);
+  await row('Apples').waitFor();
+  const here = p.url();
+
+  await row('Apples').click({ button: 'right' });
+  check(
+    (await menu.getByRole('menuitem').allInnerTexts()).join() === 'Rename,Pin,Delete' &&
+      (await focused()) === 'Rename' &&
+      p.url() === here,
+    'list: a right-click offers rename, pin and delete, and opens nothing',
+  );
+  await p.keyboard.press('Escape');
+  await menu.waitFor({ state: 'detached' });
+  check((await focused()) === 'Apples', 'list: Escape gives the focus back to the chat');
+
+  await row('Apples').click({ button: 'right' });
+  await item('Rename').click();
+  const field = nav.getByRole('textbox', { name: 'Name of this chat' });
+  await field.fill('Green apples');
+  await field.press('Enter');
+  await row('Green apples').waitFor();
+  await row('Green apples').click({ button: 'right' });
+  await item('Rename').click();
+  await field.fill('Wrong');
+  await field.press('Escape');
+  await row('Green apples').click({ button: 'right' });
+  await item('Rename').click();
+  await field.fill('  ');
+  await field.press('Enter');
+  await row('Green apples').waitFor();
+  const kept = await call<Array<Id & { title: string }>>('GET', '/chats');
+  check(
+    kept.find((c) => c.id === made.Apples)?.title === 'Green apples',
+    'list: renamed in its place; Escape and an empty name keep the old one',
+  );
+
+  await row('Pears').hover();
+  await nav.getByRole('button', { name: 'Options for Pears' }).click();
+  await item('Pin').click();
+  const pinned = nav.getByRole('region', { name: 'Pinned' });
+  await pinned.getByRole('link', called('Pears')).waitFor();
+  check(p.url() === here, 'list: pinned with "…"');
+
+  // Only with the keys.
+  await row('Pears').focus();
+  await p.keyboard.press('Tab');
+  await p.keyboard.press('Enter');
+  await menu.waitFor();
+  await p.keyboard.press('ArrowUp');
+  check((await focused()) === 'Delete', 'list: the keys open the menu, and the arrows go round');
+  await p.keyboard.press('Escape');
+  await menu.waitFor({ state: 'detached' });
+
+  // The server says no: nothing is taken away.
+  await p.route('**/v1/chats/*', (r) =>
+    r.request().method() === 'DELETE' ? r.abort() : r.fallback(),
+  );
+  const ask = p.getByRole('dialog', { name: 'Delete this chat?' });
+  await row('Green apples').click({ button: 'right' });
+  await item('Delete').click();
+  await ask.getByRole('button', { name: 'Delete' }).click();
+  await ask.getByRole('alert').waitFor();
+  check((await row('Green apples').count()) === 1, 'list: not deleted, it says why and stays');
+  await p.unroute('**/v1/chats/*');
+  await ask.getByRole('button', { name: 'Delete' }).click();
+  await row('Green apples').waitFor({ state: 'detached' });
+  check(p.url() === here, 'list: another chat is deleted, the open one stays');
+
+  // Deleted elsewhere while the question was there.
+  await row('Cherries').click({ button: 'right' });
+  await item('Delete').click();
+  await call('DELETE', `/chats/${made.Cherries}?as=human:${me.id}`);
+  if (await ask.isVisible())
+    await ask
+      .getByRole('button', { name: 'Delete' })
+      .click()
+      .catch(() => {});
+  await row('Cherries').waitFor({ state: 'detached' });
+  await ask.waitFor({ state: 'detached' });
+  check(
+    (await nav.getByRole('alert').count()) === 0,
+    'list: what is gone already counts as deleted',
+  );
+
+  await row('Plums').click({ button: 'right' });
+  await item('Delete').click();
+  await ask.getByRole('button', { name: 'Delete' }).click();
+  await p.waitForURL(base + '/');
+  check(true, 'list: the open chat is deleted, and the start page comes');
+
+  // At the lower edge it opens upwards.
+  for (let i = 0; i < 7; i++) await make(`Chat ${i}`);
+  await p.setViewportSize({ width: 1280, height: 420 });
+  await row('Chat 0').scrollIntoViewIfNeeded();
+  await row('Chat 0').click({ button: 'right' });
+  await menu.waitFor();
+  await p.waitForTimeout(400);
+  const spot = (await menu.boundingBox())!;
+  check(spot.y >= 0 && spot.y + spot.height <= 420, 'list: the menu is whole at the lower edge');
+  await p.context().close();
+
+  // A finger, in the drawer of a phone.
+  const q = await open({ width: 390, height: 780, phone: true });
+  await q.goto(base, { waitUntil: 'domcontentloaded' });
+  await q.getByRole('button', { name: /^Menu/ }).click();
+  const drawer = q.getByRole('dialog', { name: 'Menu' });
+  const pears = drawer.getByRole('link', called('Pears'));
+  await pears.waitFor();
+  await q.waitForTimeout(700); // it has come to rest
+  const box = (await pears.boundingBox())!;
+  const at = { x: Math.round(box.x + 40), y: Math.round(box.y + box.height / 2) };
+  const cdp = await q.context().newCDPSession(q);
+  const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', y = at.y) =>
+    cdp.send('Input.dispatchTouchEvent', {
+      type,
+      touchPoints: type === 'touchEnd' ? [] : [{ x: at.x, y }],
+    });
+  await touch('touchStart');
+  await touch('touchMove', at.y - 30);
+  await q.waitForTimeout(700);
+  await touch('touchEnd');
+  check((await q.getByRole('menu').count()) === 0, 'phone: a finger that scrolls opens no menu');
+  await touch('touchStart');
+  await q.waitForTimeout(700);
+  await touch('touchEnd');
+  await q.waitForTimeout(300);
+  check(
+    (await q.getByRole('menuitem', { name: 'Delete' }).isVisible()) &&
+      (await drawer.isVisible()) &&
+      new URL(q.url()).pathname === '/',
+    'phone: a chat that is held opens its menu, and not itself',
+  );
+  await q.getByRole('menuitem', { name: 'Unpin' }).tap();
+  await drawer.getByRole('region', { name: 'Pinned' }).waitFor({ state: 'detached' });
+  await pears.tap();
+  await q.waitForURL(`**/chats/${made.Pears}`);
+  check(true, 'phone: and a tap still opens the chat');
+  await q.context().close();
+}
 try {
   for (const slug of ['first', 'second'])
     await call('POST', '/projects', { slug, name: `Project ${slug}` });
@@ -1122,7 +1300,7 @@ setTimeout(() => { try { top.location = '${away}/t'; } catch {} location = '${aw
   const name = (n: string) => page.locator('main h1').getByRole('button', { name: n });
   await name('Show everything').click();
   await page.keyboard.press('Enter');
-  await page.getByLabel('Name of this chat').fill('My <b>plan</b>');
+  await page.getByRole('textbox', { name: 'Name of this chat' }).fill('My <b>plan</b>');
   await page.keyboard.press('Enter');
   await name('My <b>plan</b>').click();
   await page.keyboard.press('ArrowDown');
@@ -1169,6 +1347,9 @@ setTimeout(() => { try { top.location = '${away}/t'; } catch {} location = '${aw
     errors.length === 0,
     `models: no page errors${errors.length ? `: ${errors.join(' | ')}` : ''}`,
   );
+
+  // --- a chat in the list, without opening it
+  await listMenus();
 
   // A normal chat, where a team has a repository: nothing of it goes to the computer.
   await call('POST', '/projects', {

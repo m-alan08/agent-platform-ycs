@@ -106,6 +106,10 @@ without drawing. In a low window faces and worlds make room for the message box.
 As few places as Claude, Codex, Devin and Linear have: chats, channels, people. Behind "More" four pages at most. A
 list that belongs to another page is reached from there: agents, reviews and runs from Overview, projects from Settings.
 
+A right-click, a long press or "…" on one's own chat, and on a channel, opens the same few choices as its title
+(`components/row-menu.tsx`). "…" is only seen on the row that is pointed at. What cannot be taken back is red, last, and
+asks once. No menu of ours over text, nor on what is somebody else's: the browser's own is wanted there.
+
 ## Look
 
 Apple's devices show Apple's own font, all others Inter. Colours follow the computer until somebody

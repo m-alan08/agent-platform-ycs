@@ -636,8 +636,15 @@ function Entry({
             {e.text}
           </p>
         )}
-        {(onEdit || e.versions) && (
+        {(e.text || onEdit || e.versions) && (
           <div className="-mt-1 flex items-center">
+            {e.text && (
+              <Copy
+                text={e.text}
+                label="Copy message"
+                className="group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:hover)]:opacity-0"
+              />
+            )}
             {onEdit && (
               <SmallButton
                 label="Edit message"
