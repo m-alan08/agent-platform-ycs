@@ -4,7 +4,9 @@ import type {
   AppAi,
   AppBridge,
   AppFollows,
+  AgentProvider,
   ChatAi,
+  ConnectedApp,
   ConnectState,
   EarlierChat,
 } from '@ycs/protocol';
@@ -15,16 +17,30 @@ import { NOT_OFFERED, OWN_AIS } from '@/lib/apps';
 import { usageNotes } from '@/lib/chats';
 import { relTime } from '@/lib/format';
 import { connectNote, connectProblem, useAppAis } from '@/lib/desktop';
+import type { Standing } from '@/lib/states';
 
 type RowProps = {
   name: string;
   note?: string;
+  ai?: { provider?: AgentProvider; app?: ConnectedApp };
+  standing?: Standing;
   button?: string;
   open?: boolean;
   onToggle?: () => void;
   children?: ReactNode;
 };
 type Row = (p: RowProps) => ReactNode;
+
+/** At its limit: it goes on by itself, and the note says when. */
+export const limited = (ai: ChatAi | undefined): Standing | undefined =>
+  ai?.usage?.state === 'limited' ? 'waiting' : undefined;
+
+/** What to do after it failed, where the reason does not say it already. */
+const next = (s: ConnectState): string | null => {
+  const p = 'problem' in s ? s.problem : undefined;
+  if (!p || p === 'code' || p === 'plan') return null;
+  return p === 'network' ? 'Check your internet, then connect again.' : 'Connect again.';
+};
 
 const offered = OWN_AIS.filter((x) => !x.app || !NOT_OFFERED.includes(x.app));
 
@@ -60,7 +76,9 @@ export function AppAis({
         <Row
           key={ai}
           name={x.name}
+          ai={x}
           note={known ? usageNotes(known.usage) : ''}
+          standing={limited(known)}
           button="Connected"
           open={open === ai}
           onToggle={() => setOpen(open === ai ? null : ai)}
@@ -83,7 +101,9 @@ export function AppAis({
       <Row
         key={ai}
         name={x.name}
-        note={connectNote(s)}
+        ai={x}
+        note={again ? 'Signed out' : connectNote(s)}
+        standing={!off ? 'working' : problem ? 'failed' : again ? 'needs' : undefined}
         button={!off ? 'Cancel' : again ? 'Sign in again' : 'Connect'}
         open={!!problem || s.state === 'waiting'}
         onToggle={() => void (off ? app.connect(ai, again) : app.cancel(ai))}
@@ -93,6 +113,7 @@ export function AppAis({
             {problem}
           </p>
         )}
+        {problem && off && next(s) && <p className="text-muted">{next(s)}</p>}
         {s.state === 'waiting' && <Waiting app={app} ai={ai} name={x.name} s={s} />}
       </Row>
     );
@@ -115,7 +136,8 @@ function Waiting({
     <>
       {s.showsCode && (
         <p>
-          Your code: <strong className="font-mono text-sm select-all">{s.showsCode}</strong>
+          Your code:{' '}
+          <strong className="font-mono text-body font-semibold select-all">{s.showsCode}</strong>
         </p>
       )}
       {s.wantsCode === 'yes' || typing ? (
@@ -310,7 +332,15 @@ export function InBrowser({ ais, Row }: { ais: ChatAi[]; Row: Row }) {
   const mine = OWN_AIS.flatMap((x) =>
     ais
       .filter((a) => a.answers && a.provider === x.provider && (!x.app || a.app === x.app))
-      .map((a) => <Row key={a.id} name={a.name} note={usageNotes(a.usage) || 'Connected'} />),
+      .map((a) => (
+        <Row
+          key={a.id}
+          name={a.name}
+          ai={x}
+          note={usageNotes(a.usage) || 'Connected'}
+          standing={limited(a)}
+        />
+      )),
   );
   return (
     <>

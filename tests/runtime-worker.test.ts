@@ -200,17 +200,22 @@ describe('managed-run worker', () => {
   it('fences a stale worker that was too slow: it performs no side effects', async () => {
     const x = await setup();
     const slow = new SimulatedExecutor([
-      { hangMs: 300 },
+      { hangMs: 2000 },
       { ok: { summary: 'slow worker result' } },
     ]);
     const fast = new SimulatedExecutor([{ ok: { summary: 'fast worker result' } }]);
     const a = runWorker({ ...x.base, workerId: 'slow', executor: slow });
-    while ((await x.client.getRun(x.run.id)).status !== 'running')
-      await new Promise((r) => setTimeout(r, 10));
-    x.advance(11_000); // the slow worker's lease expires
-    expect(await runWorker({ ...x.base, workerId: 'fast', executor: fast })).toMatchObject({
-      succeeded: 1,
-    });
+    // Until its AI is at work: what a worker asks the server on the way there renews its lease, and
+    // one that ran out and that nobody took yet is still its own.
+    while (!slow.calls.length) await new Promise((r) => setTimeout(r, 10));
+    // The slow worker's lease expires. Something it tells the server on its way may still arrive
+    // and renew it, as long as nobody has taken the run: then it runs out once more.
+    let took = { claimed: 0, succeeded: 0 };
+    for (let i = 0; i < 5 && !took.claimed; i++) {
+      x.advance(11_000);
+      took = await runWorker({ ...x.base, workerId: 'fast', executor: fast });
+    }
+    expect(took).toMatchObject({ succeeded: 1 });
     expect(await a).toMatchObject({ leaseLost: 1, succeeded: 0 });
     const fx = await sideEffects(x.client, x.task.id, x.run.id);
     expect(fx.replies).toHaveLength(1);

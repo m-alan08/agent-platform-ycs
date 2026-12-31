@@ -20,6 +20,50 @@ and choices few people need.
 
 Example: the dashboard's Connect page (`apps/dashboard/src/app/connect/page.tsx`).
 
+## Attention
+
+Taken from how Linear, Vercel, Stripe, Notion and Raycast guide the eye (their own words: "don't compete
+for attention you haven't earned"; a sidebar dimmer than the work; fewer separators; fewer and smaller
+icons). Audit of 2026-12-31: the pages behind "More" looked like an admin template: a boxed card in the
+middle of a wide page, the title far to the left of it, up to four boxed tags on a row, and purple as
+decoration.
+
+1. **One thing leads on a screen.** The rest is `text-muted`. The sidebar is quieter than the page.
+2. **One left edge.** A page's title, its section heads and the words of its rows start on the same line
+   (`PageHeader`, `Page`, `List` in `ui.tsx`). A page that fills the window says `wide`.
+3. **Lines, not boxes.** Rows are separated by hairlines. A box (`Panel`) is for what floats or what
+   holds a form, never for a list.
+4. **A row is a name and at most one word about its state**, and only when that state is not the normal
+   one. "Succeeded" on every row says nothing: the time says it. Everything else shows when the row opens.
+   What keeps people from being misled stays on the row: "Demo", "simulated".
+5. **Colour means something.** The interface is ink on paper (`--accent` is ink). Colour is only which AI
+   it is (`--claude`, `--codex`, `--gemini`) or how something stands (`--ok`, `--warn`, `--bad`). A state
+   is a coloured word (`Badge`), not a boxed tag.
+6. **Type:** `text-2xs` 11, `text-xs` 12, `text-ui` 13, `text-body` 15 (what one reads), `text-lg` 18 (a
+   page's title). Weights 400, 500, 600. Nothing else.
+7. **Space** in steps of 4 px. A row has `px-4 py-3`, a page `p-6` (16 px on a phone), sections 32 px apart.
+
+## What an AI is doing
+
+Nobody should have to wonder whether an AI is at work, waits, or is stuck. Taken from Cursor, Claude,
+ChatGPT, Devin and Linear's guidelines for agents: working and waiting-for-you must never look the same.
+
+1. **Four ways to stand, the same everywhere** (`lib/states.ts`, `components/standing.tsx`):
+
+   | Standing  | Mark                                 | Means                                             |
+   | --------- | ------------------------------------ | ------------------------------------------------- |
+   | Working   | three moving dots in the AI's colour | An AI is at it now                                |
+   | Waiting   | grey ring                            | It begins or goes on by itself                    |
+   | Needs you | amber dot                            | It does not go on until a person does something   |
+   | Failed    | red dot                              | It stopped. The line says why and what comes next |
+
+2. **Only what the server says.** No percentage, no time that is left, no step that was not reported.
+   The dots move only while the server says the AI works. When the connection is lost the page says so.
+3. **Working shows what and since when:** the step under way and the seconds, both from the run.
+4. **A failure is a sentence and a way on:** why (the run's own reason), and the button that exists for
+   it (try again, sign in, open the app).
+5. What somebody did shows at once and is taken back if the server refuses (`lib/optimistic.ts`).
+
 ## Motion
 
 Like Apple's own apps: things come from where they were asked for and go back there. Never a cut, and

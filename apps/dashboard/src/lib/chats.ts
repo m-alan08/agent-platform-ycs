@@ -10,6 +10,7 @@ import type {
   ChatOverlap,
   ChatStatus,
 } from '@ycs/protocol';
+import { STANDING_LABEL, type Standing, standingOf } from './states';
 
 /** "6:00 PM" today, "Mon 6:00 PM" within a week, else the date. */
 export function when(iso: string, now = new Date()): string {
@@ -46,8 +47,8 @@ export function stateLine(s: ChatStatus): string | null {
   if (s.computer === 'signed_out') return `Sign in to ${name} again`;
   switch (s.state) {
     case 'queued':
-      if (s.paused) return `${name} waits`;
-      if (s.computer === 'starting') return 'Starting';
+      if (s.paused) return `${name} waits for an answer`;
+      if (s.computer === 'starting') return 'Your computer is starting';
       if (s.computer === 'failed') return 'Your computer did not start';
       if (s.offline) return `Turn on your computer to go on with ${name}`;
       return `Waiting for ${name} to start`;
@@ -69,6 +70,29 @@ export function stateLine(s: ChatStatus): string | null {
 }
 
 export const isBusy = (s: ChatStatus) => s.state === 'queued' || s.state === 'working';
+
+/**
+ * The mark of a chat in a list, and what a screen reader hears for it. Null: nothing to tell.
+ * `stale`: the server cannot be reached, so what was at work is not said to be at work now.
+ */
+export function markOf(
+  s: ChatStatus,
+  o: { mine: boolean; owner: string; stale?: boolean },
+): { standing: Standing; label: string } | null {
+  const standing = standingOf(s);
+  if (!standing) return null;
+  if (standing === 'working' && o.stale) return { standing: 'waiting', label: 'Was working' };
+  if (standing !== 'needs') return { standing, label: STANDING_LABEL[standing] };
+  const who = o.mine ? 'you' : o.owner;
+  if (s.paused) return { standing, label: 'Waits for an answer' };
+  return { standing, label: s.asks ? `Asks ${who} something` : `Needs ${who}` };
+}
+
+/** Whether the seconds since the last thing count on the screen: only while nobody has to act. */
+export function counts(s: ChatStatus): boolean {
+  const standing = standingOf(s);
+  return isBusy(s) && (standing === 'working' || standing === 'waiting');
+}
 
 /** The teammates' chats that this message told the AI about and no earlier one did. */
 export function newTeammates(entries: ChatEntry[], index: number) {

@@ -5,9 +5,19 @@ import type { ReviewDetail } from '@ycs/protocol';
 import { useSearchParams } from 'next/navigation';
 import { Suspense, useState } from 'react';
 import { Actor } from '@/components/directory';
-import { ActionButton, Badge, Empty, ErrorNote, List, Mono, PageHeader } from '@/components/ui';
+import { StandingMark } from '@/components/standing';
+import {
+  ActionButton,
+  Badge,
+  Empty,
+  ErrorNote,
+  List,
+  Mono,
+  Page,
+  PageHeader,
+} from '@/components/ui';
 import { api } from '@/lib/api';
-import { label, relTime } from '@/lib/format';
+import { cx, label, relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
 
@@ -55,7 +65,12 @@ const verdict = { approve: 'Approved by reviewer', request_changes: 'Changes req
 >;
 
 function Review({ r, open }: { r: ReviewDetail; open: boolean }) {
+  const { me } = useIdentity();
   const latest = r.results.at(-1);
+  const approval = r.approvals.at(-1);
+  const over = !!approval || r.status === 'cancelled';
+  // A verdict waits for a person to approve. Before it, the reviewer is asked, who may be this person.
+  const mine = !!latest || (r.reviewer.kind === 'human' && r.reviewer.id === me?.id);
   const state = r.approvals.length ? (
     'Approved'
   ) : latest ? (
@@ -79,32 +94,46 @@ function Review({ r, open }: { r: ReviewDetail; open: boolean }) {
           <span className="min-w-40 flex-1 truncate font-medium">
             {r.requirements.split('\n')[0]}
           </span>
-          {!r.approvals.length && !latest && r.status !== 'cancelled' ? (
-            <span className="text-xs text-warn">{state}</span>
-          ) : (
-            <Badge
-              tone={
-                r.approvals.length
-                  ? 'ok'
-                  : latest?.verdict === 'request_changes'
-                    ? 'bad'
-                    : latest
-                      ? 'neutral'
-                      : 'warn'
-              }
+          {/* Approved is how a review ends: its time says so. Anything else is said in a word. */}
+          {approval ? (
+            <span
+              title="Approved"
+              className="w-14 shrink-0 text-right text-xs text-faint tabular-nums"
             >
-              {state}
-            </Badge>
+              {relTime(approval.createdAt)}
+            </span>
+          ) : (
+            <span className="inline-flex min-w-0 items-center gap-1.5">
+              {!over && <StandingMark standing={mine ? 'needs' : 'waiting'} label="" />}
+              <span
+                className={cx(
+                  'inline-flex min-w-0 items-center gap-1 text-xs font-medium',
+                  latest?.verdict === 'request_changes'
+                    ? 'text-bad'
+                    : over
+                      ? 'text-muted'
+                      : 'text-warn',
+                )}
+              >
+                {state}
+              </span>
+            </span>
           )}
         </summary>
-        <div className="space-y-4 border-t border-line p-4">
-          <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted">
-            <Actor actor={r.reviewer} /> reviews <Actor actor={r.implementer} />·{' '}
-            {relTime(r.createdAt)}
+        <div className="space-y-4 px-4 pb-4">
+          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted">
+            <Actor actor={r.reviewer} /> reviews <Actor actor={r.implementer} />
+            <span>{relTime(r.createdAt)}</span>
           </div>
+          {approval && (
+            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted">
+              <span className="font-medium text-ok">Approved</span> by{' '}
+              <Actor actor={approval.approvedBy} link={false} />
+            </div>
+          )}
           <p className="break-words whitespace-pre-wrap">{r.requirements}</p>
           {r.results.map((res) => (
-            <div key={res.id} className="rounded-xl bg-raised/50 p-3">
+            <div key={res.id} className="border-t border-line pt-3">
               <div className="flex flex-wrap items-center gap-2">
                 <Actor actor={res.reviewer} />
                 <Badge tone={res.verdict === 'approve' ? 'ok' : 'warn'}>{label(res.verdict)}</Badge>
@@ -129,7 +158,7 @@ function Review({ r, open }: { r: ReviewDetail; open: boolean }) {
                 </ul>
               )}
               {res.evidenceIds.length === 0 && (
-                <p className="mt-2 text-xs text-faint">No test results attached</p>
+                <p className="mt-2 text-xs text-muted">No test results attached</p>
               )}
             </div>
           ))}
@@ -158,7 +187,7 @@ function ReviewsInner() {
     <>
       <PageHeader title="Reviews" />
       <ErrorNote error={reviews.error} />
-      <div className="mx-auto max-w-3xl p-6 max-sm:px-4">
+      <Page>
         {!reviews.data && !reviews.error && <Skeleton />}
         {reviews.data?.length === 0 && <Empty title="No reviews yet" />}
         {!!reviews.data?.length && (
@@ -168,7 +197,7 @@ function ReviewsInner() {
             ))}
           </List>
         )}
-      </div>
+      </Page>
     </>
   );
 }

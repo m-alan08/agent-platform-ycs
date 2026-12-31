@@ -14,8 +14,8 @@ import {
   ErrorNote,
   Input,
   List,
+  Page,
   PageHeader,
-  Panel,
   usePending,
 } from '@/components/ui';
 import { api } from '@/lib/api';
@@ -101,102 +101,100 @@ function NewProject({ onDone }: { onDone: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [state, run] = usePending();
   return (
-    <Panel className="p-4">
-      <form
-        className="space-y-2.5"
-        onSubmit={async (e) => {
-          e.preventDefault();
-          setError(null);
-          await run(
-            async () => {
-              const repository = tidyRepository(repo);
-              await api.createProject({
-                slug: tidySlug(slug),
-                name: name.trim(),
-                repositories: repository ? [{ name: repository }] : [],
-              });
-              onDone();
-            },
-            (err) => setError(err.message),
-          );
-        }}
-      >
-        <Field value={name} problem={(v) => (v.trim() ? null : 'Give it a name')}>
-          {(f) => (
-            <Input
-              {...f}
-              aria-label="Name"
-              placeholder="Name"
-              maxLength={200}
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              required
-            />
-          )}
-        </Field>
-        <Field
-          value={slug}
-          tidy={tidySlug}
-          onTidy={setSlug}
-          problem={(v) => slugProblem(tidySlug(v))}
-        >
-          {(f) => (
-            <Input
-              {...f}
-              aria-label="Short name"
-              placeholder="Short name, e.g. web-shop"
-              autoCapitalize="none"
-              value={slug}
-              onChange={(e) => setSlug(e.target.value)}
-              required
-            />
-          )}
-        </Field>
-        <datalist id="known-repositories">
-          {known.data?.repos.map((r) => (
-            <option key={r.id} value={r.fullName} />
-          ))}
-        </datalist>
-        <Field
-          value={repo}
-          tidy={tidyRepository}
-          onTidy={setRepo}
-          problem={(v) =>
-            tidyRepository(v).length > 120
-              ? 'At most 120 characters'
-              : /:\/\//.test(tidyRepository(v))
-                ? 'Use a GitHub address or owner/name'
-                : null
-          }
-        >
-          {(f) => (
-            <Input
-              {...f}
-              aria-label="Repository"
-              list="known-repositories"
-              placeholder="Repository (optional)"
-              autoCapitalize="none"
-              value={repo}
-              onChange={(e) => setRepo(e.target.value)}
-            />
-          )}
-        </Field>
-        {error && (
-          <p role="alert" className="text-xs text-bad">
-            {error}
-          </p>
+    <form
+      className="space-y-2.5 border-b border-line pb-8"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setError(null);
+        await run(
+          async () => {
+            const repository = tidyRepository(repo);
+            await api.createProject({
+              slug: tidySlug(slug),
+              name: name.trim(),
+              repositories: repository ? [{ name: repository }] : [],
+            });
+            onDone();
+          },
+          (err) => setError(err.message),
+        );
+      }}
+    >
+      <Field value={name} problem={(v) => (v.trim() ? null : 'Give it a name')}>
+        {(f) => (
+          <Input
+            {...f}
+            aria-label="Name"
+            placeholder="Name"
+            maxLength={200}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            required
+          />
         )}
-        <Button
-          type="submit"
-          variant="primary"
-          state={state}
-          pendingLabel="Creating…"
-          doneLabel="Created"
-        >
-          Create
-        </Button>
-      </form>
-    </Panel>
+      </Field>
+      <Field
+        value={slug}
+        tidy={tidySlug}
+        onTidy={setSlug}
+        problem={(v) => slugProblem(tidySlug(v))}
+      >
+        {(f) => (
+          <Input
+            {...f}
+            aria-label="Short name"
+            placeholder="Short name, e.g. web-shop"
+            autoCapitalize="none"
+            value={slug}
+            onChange={(e) => setSlug(e.target.value)}
+            required
+          />
+        )}
+      </Field>
+      <datalist id="known-repositories">
+        {known.data?.repos.map((r) => (
+          <option key={r.id} value={r.fullName} />
+        ))}
+      </datalist>
+      <Field
+        value={repo}
+        tidy={tidyRepository}
+        onTidy={setRepo}
+        problem={(v) =>
+          tidyRepository(v).length > 120
+            ? 'At most 120 characters'
+            : /:\/\//.test(tidyRepository(v))
+              ? 'Use a GitHub address or owner/name'
+              : null
+        }
+      >
+        {(f) => (
+          <Input
+            {...f}
+            aria-label="Repository"
+            list="known-repositories"
+            placeholder="Repository (optional)"
+            autoCapitalize="none"
+            value={repo}
+            onChange={(e) => setRepo(e.target.value)}
+          />
+        )}
+      </Field>
+      {error && (
+        <p role="alert" className="text-xs text-bad">
+          {error}
+        </p>
+      )}
+      <Button
+        type="submit"
+        variant="primary"
+        state={state}
+        pendingLabel="Creating…"
+        doneLabel="Created"
+      >
+        Create
+      </Button>
+    </form>
   );
 }
 
@@ -214,7 +212,7 @@ export default function ProjectsPage() {
         }
       />
       <ErrorNote error={projects.error} />
-      <div className="mx-auto w-full max-w-3xl space-y-6 p-6 max-sm:px-4">
+      <Page>
         {creating && <NewProject onDone={() => setCreating(false)} />}
         {!projects.data && !projects.error && <Skeleton rows={2} />}
         {projects.data?.length === 0 && <Empty title="No projects yet" />}
@@ -225,7 +223,7 @@ export default function ProjectsPage() {
             ))}
           </List>
         )}
-      </div>
+      </Page>
     </WithPreview>
   );
 }

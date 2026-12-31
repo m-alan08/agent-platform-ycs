@@ -41,7 +41,7 @@ describe('durable execution', () => {
     servers = [];
   });
 
-  it('1. persists task/run state, checkpoint, and events across server restart and reaps expired exhausted runs on startup', async () => {
+  it('1. persists task/run state, checkpoint, and events across server restart and reaps expired exhausted runs a lease after startup', async () => {
     let t = BASE_TIME;
     const now = () => new Date(t);
     const s1 = await openServer(undefined, now);
@@ -120,7 +120,13 @@ describe('durable execution', () => {
     const eventsA = await client2.listRunEvents(createdA.id);
     expect(eventsA.map((e) => e.event)).toEqual(['run.created', 'run.claimed', 'run.checkpoint']);
 
-    // Run B was exhausted and expired -> reaped to failed (worker_lost) on startup
+    // Run B's lease ran out while the server was off, when its worker could not renew it: it is
+    // given one more lease to be heard in, and only then counts as lost.
+    expect((await client2.getRun(createdB.id)).status).toBe('running');
+    t += 121_000;
+    // The next worker takes over run A, and at its next claim finds that B cannot be tried again.
+    for (const _ of [1, 2])
+      await client2.claimRun({ as: ref(ids.claude), workerId: 'worker-after-restart' });
     const reapedB = await client2.getRun(createdB.id);
     expect(reapedB.status).toBe('failed');
     expect(reapedB.lastError?.kind).toBe('worker_lost');

@@ -39,6 +39,7 @@ import {
   fewOf,
   stillOut,
   someonesOf,
+  standsOf,
   threadTitle,
   together,
   typedAt,
@@ -270,6 +271,61 @@ describe('what happened', () => {
     expect(outcomeOf(refused, 'maya')).toBe('Not sent');
     expect(outcomeOf(event({ type: 'question', state: 'gone' }))).toBe('This chat was deleted');
     expect(q(asked({ state: 'expired' }))).toBe('No answer');
+  });
+  it('marks how a question stands, from what the server says', () => {
+    const of = (q: Partial<AgentQuestion>, me?: string, ais = team[1]!.ais, more = {}) =>
+      standsOf(
+        event({
+          ...{ type: 'question', about: [{ author: priyasAi }, { author: samsAi }] },
+          ...{ question: asked(q), ...more },
+        }),
+        me,
+        [team[0]!, { ...team[1]!, ais }],
+      );
+    type Ais = ChannelPerson['ais'];
+    const ai = team[1]!.ais[0]!;
+    expect(of({})).toEqual({ text: 'Waiting for Sam', standing: 'waiting' });
+    // Who decides has the buttons.
+    expect(of({}, 'sam', undefined, { waits: {} })).toBeNull();
+    // Only while one of their AIs is connected and has room.
+    expect(of({ state: 'allowed' })).toEqual({
+      ...{ text: 'Answering…', standing: 'working' },
+      ai: { provider: 'codex' },
+    });
+    // The server knows better: no computer has taken it yet, however ready their AI looks.
+    expect(of({ state: 'allowed', work: 'queued' })).toEqual({
+      ...{ text: 'Starting…', standing: 'waiting' },
+    });
+    expect(of({ state: 'allowed', work: 'working' })?.standing).toBe('working');
+    const off: Ais = [{ ...ai, connection: 'offline' }];
+    expect(of({ state: 'allowed' }, 'maya', off)).toEqual({
+      ...{ text: 'Answers when Sam’s ChatGPT is connected', standing: 'waiting' },
+    });
+    expect(of({ state: 'allowed' }, 'sam', off)?.text).toBe(
+      'Answers when your ChatGPT is connected',
+    );
+    expect(of({ state: 'allowed' }, 'maya', [{ ...ai, usage: 'limited' }])).toEqual({
+      ...{ text: 'Answers when Sam’s ChatGPT has room again', standing: 'waiting' },
+    });
+    const out: Ais = [{ ...ai, out: true }];
+    expect(of({ state: 'allowed' }, 'maya', out)).toEqual({
+      ...{ text: 'Answers when Sam signs in to ChatGPT again', standing: 'waiting' },
+    });
+    expect(of({ state: 'allowed' }, 'sam', out)).toEqual({
+      ...{ text: 'Answers when you sign in to ChatGPT again', standing: 'needs' },
+    });
+    // Another AI of the same person takes it: the mark has its colour.
+    const two: Ais = [...off, { ...ai, id: 'a-sam-2', name: 'Claude', provider: 'claude-code' }];
+    expect(of({ state: 'allowed' }, 'maya', two)?.ai).toEqual({ provider: 'claude-code' });
+    // Nothing is known of their AIs: no mark says that one is at work.
+    expect(of({ state: 'allowed' }, 'maya', [])).toEqual({ text: 'Answering…' });
+    expect(of({ state: 'expired' })).toEqual({ text: 'No answer', standing: 'failed' });
+    expect(of({ state: 'not_sent', fromOwner: { id: 'priya', name: 'Priya' } })).toEqual({
+      ...{ text: 'Not sent', standing: 'failed' },
+    });
+    expect(of({ state: 'dismissed' })).toEqual({ text: 'Dismissed' });
+    expect(of({ state: 'dismissed', taken: true }, 'sam')?.text).toBe('Taken into your own chat');
+    expect(of({ state: 'answered' })).toBeNull();
   });
   it('names its thread', () => {
     const files = ['src/cart.js'];

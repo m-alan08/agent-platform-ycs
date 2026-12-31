@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { buildSummary } from './services/summary';
@@ -5,7 +6,6 @@ import {
   advanceForTask,
   afterCodeChange,
   afterOwnershipChange as objectiveAfterOwnershipChange,
-  afterObjectiveRun,
   cancelObjective,
   createObjective,
   expireOverdueObjectives,
@@ -13,14 +13,7 @@ import {
   getObjective,
   listObjectives,
 } from './services/objectives';
-import {
-  afterImplementCancelled,
-  afterImplementRun,
-  afterReviewResult,
-  afterReviewRun,
-  getAutonomyPolicy,
-  setAutonomyPolicy,
-} from './services/autonomy';
+import { afterReviewResult, getAutonomyPolicy, setAutonomyPolicy } from './services/autonomy';
 import {
   approveRun,
   cancelRun,
@@ -38,6 +31,9 @@ import {
   requestRunForHandoff,
   requestRunForReview,
   suspendLeasedRuns,
+  renewAfterDowntime,
+  reportedBefore,
+  owe,
   resumeRun,
   setRunPolicy,
 } from './services/runs';
@@ -53,7 +49,7 @@ import { join } from 'node:path';
 import { repoRoot } from './config';
 import { assertIsolatedDb } from './safety';
 import { createServer } from 'node:http';
-import { ZodError } from 'zod';
+import { ZodError, z } from 'zod';
 import {
   type ApiError,
   ClaimRunRequest,
@@ -183,7 +179,6 @@ import {
   tellNow,
   besideNow,
   settleClashes,
-  workEnded,
   workReported,
   workSeen,
   addMadeFile,
@@ -335,6 +330,12 @@ interface Route {
 const CLAIM_AGAIN_MS = 5_000;
 const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 const MAX_BODY = 1_000_000;
+/**
+ * What one event stream may hold for its reader. Past this the reader is not reading (a sleeping
+ * laptop, a dead connection) and is dropped; the dashboard reconnects and reads everything afresh.
+ */
+const MAX_STREAM_BACKLOG = 1024 * 1024;
+const REQUEST_ID = 'X-Request-Id';
 /** How much of a refused body is still read (and dropped), and for how long, before hanging up. */
 const MAX_DISCARD = 32_000_000;
 const DISCARD_MS = 5_000;
@@ -359,6 +360,9 @@ export function createApp(opts: AppOptions) {
   const suspended = runsOn ? 0 : suspendLeasedRuns(ctx);
   if (suspended)
     console.warn(`[ycs] managed runs off: ${suspended} running run(s) paused, leases revoked`);
+  // Being off is not the workers' fault: they get time to be heard before any run is called lost.
+  const renewed = runsOn ? renewAfterDowntime(ctx) : 0;
+  if (renewed) console.warn(`[ycs] ${renewed} lease(s) ran out while the server was off: renewed`);
   const runsAllowed = () => {
     if (!runsOn)
       throw new AppError(
@@ -558,6 +562,15 @@ export function createApp(opts: AppOptions) {
       if (!(e instanceof AppError || e instanceof ZodError)) throw e;
       console.warn(`[ycs] ${what}: ${e.message}`);
     }
+  };
+  /** What follows from runs the server ended itself. One that fails stays owed, and is logged. */
+  const followUpEnded = (ended: string[]) => {
+    for (const id of ended)
+      try {
+        afterAnswer(ctx, id);
+      } catch (e) {
+        console.warn(`[ycs] after run ${id}: ${(e as Error).message}`);
+      }
   };
   /** Work handed to a managed agent needs a run; its owner's approval still applies. */
   const afterUsage = <T extends Pick<ReportUsageResponse, 'handoffs'>>(r: T) => {
@@ -1022,7 +1035,14 @@ export function createApp(opts: AppOptions) {
       const [kind, id] = (query.as ?? '').split(':');
       if (kind !== 'agent' || !id) throw new AppError('validation_error', 'as: agent:<id>', 400);
       const lease = String(raw.headers[LEASE_HEADER] ?? '');
-      const refs = query.refs === undefined ? [] : RefKeys.parse(JSON.parse(query.refs));
+      let given: unknown;
+      try {
+        given = query.refs === undefined ? undefined : JSON.parse(query.refs);
+      } catch {
+        // The caller's mistake, not ours: left alone it would be answered with a 500.
+        throw new AppError('validation_error', 'refs: not valid JSON', 400);
+      }
+      const refs = given === undefined ? [] : RefKeys.parse(given);
       const made = [query.name ?? '', body as Buffer, refs] as const;
       return addMadeFile(ctx, params.runId!, { kind, id }, lease, ...made);
     },
@@ -1137,22 +1157,10 @@ export function createApp(opts: AppOptions) {
       optionally('overlaps', () => {
         claimed = { ...claimed, run: tellNow(ctx, claimed.run!) };
       });
-    for (const id of ended) optionally('overlaps', () => workEnded(ctx, id));
     // (1.9.3) Runs this claim ended (worker lost with a pending cancel, or on its last attempt)
     // take the same next steps as a worker's result: the autonomy loop, then the objective. The
     // claim has committed and its lease must reach the worker, so a failing step is only logged.
-    for (const id of ended)
-      for (const [name, step] of [
-        ['autonomy', afterImplementRun],
-        ['autonomy', afterReviewRun],
-        ['autonomy', afterImplementCancelled],
-        ['objective', afterObjectiveRun],
-      ] as const)
-        try {
-          step(ctx, getRunRecord(ctx, id));
-        } catch (e) {
-          console.warn(`[ycs] ${name}: ${(e as Error).message}`);
-        }
+    followUpEnded(ended);
     const { as, can } = ClaimRunRequest.parse(body);
     const push = can?.includes('push') ? nextPush(ctx, as.id) : null;
     if (push) claimed = { ...claimed, push };
@@ -1186,12 +1194,19 @@ export function createApp(opts: AppOptions) {
     ({ params, body }) => (runsAllowed(), reportPush(ctx, params.runId!, body)),
   );
   route('GET', '/runs/:runId', ({ params }) => getRun(ctx, params.runId!));
-  route('GET', '/runs/:runId/events', ({ params, query }) =>
-    listRunEvents(ctx, params.runId!, {
-      ...(query.since ? { sinceSeq: Number(query.since) } : {}),
-      ...(query.limit ? { limit: Number(query.limit) } : {}),
-    }),
-  );
+  // Anything else than a whole number reaches SQLite as it is and comes back as a 500.
+  const Count = z.coerce.number().int().optional();
+  const RunEventsQuery = z.object({ since: Count, limit: Count });
+  route('GET', '/runs/:runId/events', ({ params, query }) => {
+    const q = RunEventsQuery.parse({
+      since: query.since || undefined,
+      limit: query.limit || undefined,
+    });
+    return listRunEvents(ctx, params.runId!, {
+      ...(q.since === undefined ? {} : { sinceSeq: q.since }),
+      ...(q.limit === undefined ? {} : { limit: q.limit }),
+    });
+  });
   route('GET', '/workers', ({ query }) =>
     listWorkerHealth(ctx, query.agent ? { agentId: query.agent.replace(/^agent:/, '') } : {}),
   );
@@ -1206,14 +1221,15 @@ export function createApp(opts: AppOptions) {
     ({ params, body }) => (runsAllowed(), pauseRun(ctx, params.runId!, body)),
   );
   route('POST', '/runs/:runId/cancel', ({ params, body }) => {
-    const run = cancelRun(ctx, params.runId!, body);
     // (1.9.3) A run that was not running is cancelled now: its objective takes its next step
     // (start the next ready task, or stop when nothing can continue). A running run only gets a
     // cancel request; its worker's result reaches the objective through /complete.
-    if (runsOn && run.status === 'cancelled') {
-      optionally('autonomy', () => afterImplementCancelled(ctx, getRunRecord(ctx, run.id)));
-      optionally('objective', () => afterObjectiveRun(ctx, getRunRecord(ctx, run.id)));
-    }
+    const run = db.tx(() => {
+      const r = cancelRun(ctx, params.runId!, body);
+      if (runsOn && r.status === 'cancelled') owe(ctx, r.id, ['autonomy', 'objective']);
+      return r;
+    });
+    afterAnswer(ctx, run.id);
     return run;
   });
   route(
@@ -1282,23 +1298,20 @@ export function createApp(opts: AppOptions) {
   });
   route('POST', '/runs/:runId/complete', ({ params, body }) => {
     runsAllowed();
+    // Said before, and the answer was lost on its way: what follows it is done or owed already.
+    const before = reportedBefore(ctx, params.runId!, body);
+    if (before) {
+      followUpEnded([before.id]);
+      return before;
+    }
     const { run, goesOn } = db.tx(() => {
       const ended = completeRun(ctx, params.runId!, settled(ctx, params.runId!, body));
       const modelLimit = (body as { modelLimit?: unknown }).modelLimit === true;
       return { run: ended, goesOn: passOn(ended, modelLimit) };
     });
-    // (1.20.0) What it kept, for those whose work it meets.
-    optionally('overlaps', () => workEnded(ctx, run.id));
-    // (1.8.0) The loop's next step; a step that cannot be requested leaves the run as it is.
-    optionally('autonomy', () => {
-      afterImplementRun(ctx, getRunRecord(ctx, run.id));
-      afterReviewRun(ctx, getRunRecord(ctx, run.id));
-      const finished = (body as { outcome?: unknown }).outcome === 'succeeded';
-      afterImplementCancelled(ctx, getRunRecord(ctx, run.id), finished);
-    });
-    // (1.9.0) The objective's next step: accept a plan, start ready tasks, report progress.
-    optionally('objective', () => afterObjectiveRun(ctx, getRunRecord(ctx, run.id)));
-    // (1.13.0) What a chat's answer has for teammates' AIs, and what came for it meanwhile.
+    // What follows from its end, and (1.13.0) what a chat's answer has for teammates' AIs and what
+    // came for it meanwhile: owed since the end was stored, so a server that stops here does it
+    // when it starts again.
     afterAnswer(ctx, run.id);
     if (goesOn) return run;
     // An answer for a teammate is ready, or one that waited for this chat can start.
@@ -1343,9 +1356,11 @@ export function createApp(opts: AppOptions) {
   const sendResult = (res: ServerResponse, data: unknown) =>
     data instanceof Download ? sendFile(res, data) : sendJson(res, res.statusCode, { data });
   const sendError = (res: ServerResponse, err: unknown) => {
+    // The id the caller was given, and what was asked without its query (which may hold a ticket).
+    const asked = `${String(res.getHeader(REQUEST_ID))} ${res.req.method} ${res.req.url?.split('?')[0]}`;
     if (res.headersSent) {
       // Too late for an error response (e.g. an open event stream): the client sees it end.
-      console.error('[backend] error after the response started', err);
+      console.error(`[backend] error after the response started (${asked})`, err);
       return void res.destroy();
     }
     let status = 500;
@@ -1371,7 +1386,7 @@ export function createApp(opts: AppOptions) {
         },
       };
     } else {
-      console.error('[backend] unhandled error', err);
+      console.error(`[backend] unhandled error (${asked})`, err);
     }
     sendJson(res, status, body);
   };
@@ -1436,6 +1451,8 @@ export function createApp(opts: AppOptions) {
       'X-Accel-Buffering': 'no',
     });
     const write = (e: { seq: number; type: string; projectId: string | null }) => {
+      // Ended but not yet read to its end by a stalled client: a write now is an error.
+      if (res.writableEnded || res.destroyed) return;
       if (project && e.projectId && e.projectId !== project) return;
       // It carries thinking, which is for people.
       if (e.type === 'chat.parts' && principal?.kind === 'agent') return;
@@ -1444,6 +1461,9 @@ export function createApp(opts: AppOptions) {
       // The greeting has no id: it would reset the reader's Last-Event-ID to 0.
       const id = e.seq ? `id: ${e.seq}\n` : '';
       res.write(`${id}event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
+      // Otherwise one reader that takes nothing grows the server's memory without end. The close
+      // that follows unsubscribes it.
+      if (res.writableLength > MAX_STREAM_BACKLOG) res.destroy();
     };
     res.write(`retry: 2000\n`);
     write({
@@ -1455,23 +1475,32 @@ export function createApp(opts: AppOptions) {
     const last = Number(req.headers['last-event-id'] ?? query.since ?? 0);
     if (last > 0) for (const e of bus.since(last)) write(e);
     const unsub = bus.subscribe(write);
+    // Before every end, not only on close: a client that has stopped reading never closes, and
+    // the next event written to its ended response would take the whole process down.
+    const stop = () => {
+      clearInterval(ping);
+      unsub();
+    };
+    const end = () => {
+      stop();
+      res.end();
+    };
     const ping = setInterval(() => {
       // A revoked credential loses its live stream within one ping interval.
       if (principal) {
         // Also when it expired, or its person left or got another role (the client reconnects).
         try {
           const now = principalForCredential(db, principal.credentialId, ctx.now().toISOString());
-          if (now.role !== principal.role) return res.end();
+          if (now.role !== principal.role) return end();
         } catch {
-          return res.end();
+          return end();
         }
       }
       res.write(': ping\n\n');
     }, 15_000);
-    req.on('close', () => {
-      clearInterval(ping);
-      unsub();
-    });
+    // A reader that went away mid-write is ordinary; unheard, it would be an uncaught exception.
+    res.on('error', stop);
+    req.on('close', stop);
   };
 
   // Behind a local TLS proxy (tailscale serve, caddy) every socket is loopback. With trustProxy,
@@ -1566,6 +1595,8 @@ export function createApp(opts: AppOptions) {
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse) {
+    // On every answer: somebody who reports an error can name it, and the log line carries it.
+    res.setHeader(REQUEST_ID, randomUUID());
     // DNS-rebinding protection: only loopback Host headers are served.
     const host = (req.headers.host ?? '').replace(/:\d+$/, '').toLowerCase();
     if (!allowedHosts.has(host)) {
@@ -1751,19 +1782,6 @@ export function createApp(opts: AppOptions) {
     deadlineTimer.unref();
   }
   armDeadline();
-  /** Run post-end follow-up hooks safely for reaped runs without propagating failures. */
-  const followUpEnded = (ended: string[]) => {
-    for (const id of ended) {
-      optionally('overlaps', () => workEnded(ctx, id));
-      for (const [name, step] of [
-        ['autonomy', afterImplementRun],
-        ['autonomy', afterReviewRun],
-        ['autonomy', afterImplementCancelled],
-        ['objective', afterObjectiveRun],
-      ] as const)
-        optionally(name, () => step(ctx, getRunRecord(ctx, id)));
-    }
-  };
   /** Reap expired leases whose runs are cancelled, timed out, or out of attempts. */
   const reap = () => {
     if (!runsOn) return;

@@ -7,15 +7,17 @@ import { Mark } from './pop';
 
 type Tone = 'neutral' | 'ok' | 'warn' | 'bad' | 'info' | 'accent' | 'claude' | 'codex';
 const toneCls: Record<Tone, string> = {
-  neutral: 'text-muted bg-raised border-line',
-  ok: 'text-ok bg-ok/10 border-ok/25',
-  warn: 'text-warn bg-warn/10 border-warn/25',
-  bad: 'text-bad bg-bad/10 border-bad/25',
-  info: 'text-info bg-info/10 border-info/25',
-  accent: 'text-accent bg-accent/10 border-accent/25',
-  claude: 'text-claude bg-claude/10 border-claude/25',
-  codex: 'text-codex bg-codex/10 border-codex/25',
+  neutral: 'text-muted',
+  ok: 'text-ok',
+  warn: 'text-warn',
+  bad: 'text-bad',
+  info: 'text-info',
+  accent: 'text-fg',
+  claude: 'text-claude',
+  codex: 'text-codex',
 };
+
+/** How something stands, in a word. The word has the colour, without a box around it. */
 
 export function Badge({
   tone = 'neutral',
@@ -32,7 +34,7 @@ export function Badge({
     <span
       title={title}
       className={cx(
-        'inline-flex h-5 shrink-0 items-center gap-1 rounded border px-1.5 text-2xs font-medium whitespace-nowrap',
+        'inline-flex h-5 shrink-0 items-center gap-1 text-xs font-medium whitespace-nowrap',
         toneCls[tone],
         className,
       )}
@@ -249,18 +251,26 @@ export function PageHeader({
   title,
   description,
   actions,
+  wide,
   children,
 }: {
   title: string;
   description?: React.ReactNode;
   actions?: React.ReactNode;
+  /** Over a page that fills the window. Any other title stands over its column. */
+  wide?: boolean;
   children?: React.ReactNode;
 }) {
   return (
     <header className="sticky top-0 z-10 border-b border-line bg-bg">
-      <div className="flex min-h-14 items-center gap-4 px-6 max-sm:px-4">
+      <div
+        className={cx(
+          'flex min-h-14 items-center gap-4 px-6 max-sm:px-4',
+          !wide && 'mx-auto max-w-3xl',
+        )}
+      >
         <div className="min-w-0 flex-1">
-          <h1 className="text-body font-semibold tracking-tight">{title}</h1>
+          <h1 className="truncate text-lg font-semibold tracking-tight">{title}</h1>
           {description && <p className="truncate text-xs text-muted">{description}</p>}
         </div>
         {actions && <div className="flex items-center gap-2">{actions}</div>}
@@ -286,7 +296,7 @@ export function Section({
   return (
     <section className={cx('min-w-0', className)}>
       <div className="mb-2 flex h-6 items-center gap-2">
-        <h2 className="min-w-0 truncate text-xs font-semibold text-muted">{title}</h2>
+        <h2 className="min-w-0 truncate text-ui font-semibold">{title}</h2>
         {count !== undefined && <span className="text-2xs text-faint tabular-nums">{count}</span>}
         <div className="flex-1" />
         {action}
@@ -300,11 +310,22 @@ export function Panel({ children, className }: { children: React.ReactNode; clas
   return <div className={cx('rounded-xl border border-line bg-panel', className)}>{children}</div>;
 }
 
-/** Rows with nothing around them: a name, a state, a button. */
+/** Rows with nothing around them: a name, a state, a button. Their words stand under the page's title. */
 export const List = ({ children }: { children: React.ReactNode }) => (
-  <Panel className="text-ui">
-    <ul className="divide-y divide-line">{children}</ul>
-  </Panel>
+  <ul className="-mx-4 divide-y divide-line border-y border-line text-ui">{children}</ul>
+);
+
+/** The one column of a page, under its title. */
+export const Page = ({
+  children,
+  className,
+}: {
+  children: React.ReactNode;
+  className?: string;
+}) => (
+  <div className={cx('mx-auto w-full max-w-3xl space-y-8 p-6 max-sm:px-4', className)}>
+    {children}
+  </div>
 );
 
 /** Details that show when somebody asks for them (docs/design.md). */
@@ -325,16 +346,16 @@ export function Fold({
     <details
       open={open}
       onToggle={(e) => e.currentTarget.open && onOpen?.()}
-      className="group rounded-xl border border-line bg-panel"
+      className="group -mx-4"
     >
-      <summary className="flex cursor-pointer list-none items-center gap-2 rounded-xl px-4 py-2.5 text-ui font-medium hover:bg-raised/50 [&::-webkit-details-marker]:hidden">
+      <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg px-4 py-2.5 text-ui font-medium hover:bg-raised/50 [&::-webkit-details-marker]:hidden">
         {title}
         {!!count && <span className="text-xs font-normal text-faint">{count}</span>}
         <span aria-hidden className="ml-auto text-faint transition-transform group-open:rotate-90">
           ›
         </span>
       </summary>
-      <div className="border-t border-line p-4 text-ui">{children}</div>
+      <div className="px-4 pt-2 pb-4 text-ui">{children}</div>
     </details>
   );
 }
@@ -478,11 +499,11 @@ export function Tabs<T extends string>({
 export function ErrorNote({ error }: { error: Error | null }) {
   if (!error) return null;
   return (
-    <div
-      role="alert"
-      className="m-6 rounded-xl border border-bad/30 bg-bad/5 px-3 py-2 text-ui text-bad"
-    >
-      {error.message}
+    // In the page's column, so that it starts where the title does.
+    <div className="mx-auto w-full max-w-3xl px-6 pt-6 max-sm:px-4">
+      <div role="alert" className="text-ui break-words text-bad">
+        {error.message}
+      </div>
     </div>
   );
 }
