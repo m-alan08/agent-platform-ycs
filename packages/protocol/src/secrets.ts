@@ -269,3 +269,37 @@ export function redactedHead(text: string, max: number): string {
   const m = /\s(?=\S*$)/.exec(window);
   return m ? window.slice(0, m.index + 1) + CUT : CUT;
 }
+
+const PATH_END = String.raw`[^\s\`'"<>()\[\]]*`;
+// Not the middle of an address or of a longer path.
+const NO_PATH_BEFORE = String.raw`(?<![\w./:~-])`;
+const LOCAL_PATHS = new RegExp(
+  [
+    // Somebody's own folder, on a Mac or Linux.
+    String.raw`${NO_PATH_BEFORE}\/(?:Users|home)\/[^\/\s\`'"<>()\[\]]+(?:\/${PATH_END})?`,
+    // Where a Mac keeps what programs put aside, and where a run has its files on any computer.
+    String.raw`${NO_PATH_BEFORE}(?:\/private)?\/var\/folders\/${PATH_END}`,
+    String.raw`${NO_PATH_BEFORE}\/[^\s\`'"<>()\[\]]*\/ycs-runs\/${PATH_END}`,
+    String.raw`[A-Za-z]:\\Users\\[^\\\s\`'"<>()\[\]]+(?:\\${PATH_END})?`,
+  ].join('|'),
+  'g',
+);
+
+/**
+ * (1.27.0) A text for other people, without where things are on the computer it was written on:
+ * such a path names its person and helps nobody else. The file's name stays.
+ */
+export function withoutLocalPaths(text: string): string {
+  return text.replace(LOCAL_PATHS, (path) => {
+    const end = /[.,;:!?]+$/.exec(path)?.[0] ?? '';
+    const parts = path
+      .slice(0, path.length - end.length)
+      .split(/[\\/]/)
+      .filter(Boolean);
+    // Only the folder of the person: nothing of it is for others.
+    const own = /^(?:\/(?:Users|home)\/[^/]+\/?|[A-Za-z]:\\Users\\[^\\]+\\?)$/.test(
+      path.slice(0, path.length - end.length),
+    );
+    return (own ? '~' : (parts.at(-1) ?? '~')) + end;
+  });
+}

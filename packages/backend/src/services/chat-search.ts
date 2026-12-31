@@ -1,5 +1,5 @@
 /** (1.15.0) Search in chats. The database keeps the index (see the migration); this only asks it. */
-import type { Chat, ChatHit } from '@ycs/protocol';
+import type { ChannelHit, Chat, ChatHit } from '@ycs/protocol';
 import { type Ctx, chatScope, docs, projectScope } from '@ycs/storage';
 import { isShown } from './channel-ais';
 import { assertMayFilter, nameOf } from './chats';
@@ -68,4 +68,45 @@ export function searchChats(ctx: Ctx, query: string | undefined, owner?: string)
     if (!titles.has(c.id) && found.length < MAX_HITS) found.push(hit(c, excerptOf(text, q)));
   }
   return found;
+}
+
+const MAX_CHANNEL_HITS = 10;
+
+/**
+ * (1.27.0) Messages in the channels of the caller's projects, the newest first. A channel is read by
+ * everybody of its project, so the project decides. From three letters on, as for the text of chats.
+ */
+export function searchChannels(ctx: Ctx, query: string | undefined): ChannelHit[] {
+  peopleOnly();
+  const q = (query ?? '').trim().slice(0, 200);
+  if ([...q].length < MIN_TEXT) return [];
+  const scope = projectScope(ctx.db, 'c.project_id');
+  return ctx.db
+    .all<{
+      id: string;
+      root_id: string | null;
+      channel: string;
+      project_id: string;
+      title: string;
+      body: string;
+    }>(
+      `SELECT p.id, p.root_id, c.id AS channel, c.project_id,
+              json_extract(c.doc, '$.title') AS title, json_extract(m.doc, '$.body') AS body
+         FROM channel_posts p JOIN messages m ON m.id = p.id
+         JOIN conversations c ON c.id = p.conversation_id
+        WHERE c.kind = 'channel' AND c.archived_at IS NULL AND p.deleted_at IS NULL AND ${scope.sql}
+          AND json_extract(m.doc, '$.body') LIKE ? ESCAPE '\\'
+        ORDER BY p.seq DESC LIMIT ?`,
+      ...scope.params,
+      `%${q.replace(/[\\%_]/g, '\\$&')}%`,
+      MAX_CHANNEL_HITS,
+    )
+    .map((r) => ({
+      channelId: r.channel,
+      channelName: (r.title ?? '').replace(/^#/, ''),
+      projectId: r.project_id,
+      postId: r.id,
+      threadId: r.root_id ?? r.id,
+      excerpt: excerptOf(r.body, q),
+    }));
 }

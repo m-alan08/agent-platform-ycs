@@ -203,7 +203,7 @@ import {
   listDeletedChats,
 } from './services/chat-delete';
 import { stampAbout } from './services/chat-order';
-import { searchChats } from './services/chat-search';
+import { searchChannels, searchChats } from './services/chat-search';
 import { afterAnswer, afterRestart } from './services/after-answer';
 import {
   addProjectFile,
@@ -926,6 +926,7 @@ export function createApp(opts: AppOptions) {
   route('GET', '/chats/people', () => chatPeople(ctx));
   route('GET', '/chats/options', ({ query }) => chatOptions(ctx, query.as));
   route('GET', '/chats/search', ({ query }) => searchChats(ctx, query.q, query.owner));
+  route('GET', '/channels/search', ({ query }) => searchChannels(ctx, query.q));
   // Not `:chatId`: that one must be a chat that still exists.
   route('GET', '/chats/deleted', () => listDeletedChats(ctx));
   route('GET', '/chats/deleted/:id', ({ params, query }) =>

@@ -152,13 +152,11 @@ export function Exchanges({ exchanges }: { exchanges: TeamExchange[] }) {
 function ExchangeRow({ e }: { e: TeamExchange }) {
   const chat = e.fromChatId ?? e.toChatId;
   const became = becameText(e);
-  // They asked it themselves, in a channel.
-  const person = !e.fromChatId && e.fromName === e.fromOwner.name;
   return (
     <li className="px-4 py-3">
       <div className="flex gap-3 text-xs text-muted">
         <span className="min-w-0 flex-1 truncate">
-          {`${person ? e.fromName : `${e.fromOwner.name}’s ${e.fromName}`} ${e.kind === 'question' ? 'asks' : 'tells'} ${e.toOwner?.name ?? 'a teammate'}`}
+          {`${e.fromOwner.name}’s ${e.fromName} ${e.kind === 'question' ? 'asks' : 'tells'} ${e.toOwner?.name ?? 'a teammate'}`}
         </span>
         <span className="shrink-0 text-faint tabular-nums">{relTime(e.at)}</span>
       </div>

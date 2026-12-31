@@ -245,9 +245,12 @@ describe('what Codex reports', () => {
     r.read('item/autoApprovalReview/started', { threadId: 'T' });
     r.read('brandNew/thing', { threadId: 'T', x: 1 });
     r.read('mcpServer/startupStatus/updated', { name: 'mail', status: 'failed', error: 'off' });
+    r.read('mcpServer/startupStatus/updated', { name: 'agentycs', status: 'failed', error: 'x' });
     expect(all).toMatchObject([
       { level: 'detail', text: 'brandNew/thing' },
-      { level: 'info', text: 'The connector mail did not start' },
+      // The person's own: not in the way of the answer, and it opens to what the program said.
+      { level: 'detail', text: 'ChatGPT’s own connector mail did not start', data: 'off' },
+      { level: 'info', text: 'The tools of Agentycs did not start. Send the message again.' },
     ]);
   });
 

@@ -65,6 +65,19 @@ export const AgentQuestion = z.object({
    * when none has. From the answer's run, never guessed. Absent from older servers.
    */
   work: z.enum(['queued', 'working']).optional(),
+  /**
+   * (1.27.0) Another AI of the same person answers, or answered, than the one first at it. `limit`:
+   * the first one was at its limit; otherwise it was signed out or its computer was off. `until`:
+   * when that limit ends, where its service said. Absent where the AI first at it answers.
+   */
+  instead: z
+    .object({
+      fromName: z.string(),
+      toName: z.string(),
+      limit: z.boolean(),
+      until: Timestamp.optional(),
+    })
+    .optional(),
   at: Timestamp,
 });
 export type AgentQuestion = z.infer<typeof AgentQuestion>;

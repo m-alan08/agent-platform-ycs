@@ -30,7 +30,7 @@ Stated plainly so nobody mistakes intent for capability.
   chat is opened.
 - What people write is not encrypted between them: the server, and whoever keeps it, can read it. Everybody in the project
   reads all of its channels. There are no private ones.
-- No files in posts, no reactions, and search finds words in posts of one channel only.
+- No files in posts, no reactions, and the search of a channel finds words in its own posts; the search beside the chats finds the ten newest posts of all channels with the words (1.27.0).
 
 ## Copies and updates
 

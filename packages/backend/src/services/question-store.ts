@@ -32,6 +32,8 @@ interface QuestionDoc {
   toldIn?: string;
   answer?: string;
   answeredBy?: string;
+  /** Another AI took the answer over from the one first at it. */
+  instead?: { from: string; to: string; limit: boolean; until?: string };
   /** Dismissed because its person took it into their own chat. */
   taken?: boolean;
   endedAt?: string;
@@ -352,6 +354,16 @@ export function questionView(ctx: Ctx, q: Question, nameOf: NameOf, canOf: CanOf
     ...(state === 'waiting' ? canOf(ctx, q) : {}),
     ...(q.taken ? { taken: true } : {}),
     ...(state === 'allowed' ? { work: workOf(ctx, q) } : {}),
+    ...(q.instead && ['allowed', 'answered'].includes(state)
+      ? {
+          instead: {
+            fromName: nameOf(ctx, 'agent', q.instead.from),
+            toName: nameOf(ctx, 'agent', q.instead.to),
+            limit: q.instead.limit,
+            ...(q.instead.until ? { until: q.instead.until } : {}),
+          },
+        }
+      : {}),
     ...(channel ? { post: { channelId: channel, postId: q.postId! } } : {}),
     at: q.at,
   };

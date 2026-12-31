@@ -328,6 +328,14 @@ function allowedOf(e: PostEvent, me: string | undefined, team: ChannelPerson[]):
   };
 }
 
+/** (1.27.0) Another AI than the one asked is at it: which, and why. The words of a chat. */
+function insteadOf(q: AgentQuestion, does: string): string | null {
+  const i = q.instead;
+  if (!i) return null;
+  const why = i.limit ? 'reached its limit' : 'could not answer';
+  return `${i.fromName} ${why}. ${i.toName} ${does}${does.endsWith('…') ? '' : '.'}`;
+}
+
 /**
  * How it stands or ended, and who decided, where the words of the post do not say it. `team`: with
  * it, a question that was allowed says whether an AI can be at it now.
@@ -362,11 +370,14 @@ export function standsOf(
         case 'dismissed':
           return said(by ? `Dismissed by ${by}` : 'Dismissed');
         case 'answered':
-          return said(by && `Allowed by ${by}`);
+          return said(insteadOf(q, 'answered') ?? (by && `Allowed by ${by}`));
         case 'expired':
           return said('No answer', 'failed');
-        case 'allowed':
-          return allowedOf(e, me, team);
+        case 'allowed': {
+          const stands = allowedOf(e, me, team);
+          const instead = stands.standing === 'working' ? insteadOf(q, 'is answering…') : null;
+          return instead ? { ...stands, text: instead } : stands;
+        }
         default:
           // Who decides has the buttons.
           return e.waits ? null : said(`Waiting for ${q.toOwner?.name ?? 'a teammate'}`, 'waiting');

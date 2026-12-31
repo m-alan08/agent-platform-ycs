@@ -114,7 +114,7 @@ export function People({
                 Add people
               </button>
               <Grow open={adding}>
-                <Adding channel={channel} />
+                <AddPeople projectId={channel.projectId} channelId={channel.id} />
               </Grow>
             </>
           ) : (
@@ -161,12 +161,15 @@ function PersonList({ people }: { people: ChannelPerson[] }) {
   );
 }
 
-/** For the founder. Asked anew each time it opens, and kept nowhere. */
-function Adding({ channel }: { channel: Channel }) {
+/**
+ * For the founder. Asked anew each time it opens, and kept nowhere. Without a channel, as on the page
+ * of the team, the link is the one to the app.
+ */
+export function AddPeople({ projectId, channelId }: { projectId: string; channelId?: string }) {
   const [got, setGot] = useState<Joining | 'busy' | 'failed'>('busy');
   useEffect(() => {
     let gone = false;
-    api.joining(channel.projectId).then(
+    api.joining(projectId).then(
       (j) => !gone && setGot(j),
       // An older server. The link works all the same.
       () => !gone && setGot('failed'),
@@ -174,7 +177,7 @@ function Adding({ channel }: { channel: Channel }) {
     return () => {
       gone = true;
     };
-  }, [channel.projectId]);
+  }, [projectId]);
   const repository = typeof got === 'object' ? got.repository : undefined;
   const waiting = repository?.waiting ?? [];
   return (
@@ -198,7 +201,7 @@ function Adding({ channel }: { channel: Channel }) {
           </div>
         </section>
       )}
-      <CopyLink id={channel.id} />
+      <CopyLink id={channelId} />
       {repository && (
         <ButtonLink
           href={repository.accessUrl}
@@ -220,7 +223,7 @@ function Adding({ channel }: { channel: Channel }) {
 }
 
 /** The address of this channel. Where the browser does not let it be copied, it is there to be copied by hand. */
-function CopyLink({ id, className }: { id: string; className?: string }) {
+function CopyLink({ id, className }: { id?: string; className?: string }) {
   const [state, setState] = useState<'idle' | 'copied' | 'by hand'>('idle');
   const field = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -229,7 +232,7 @@ function CopyLink({ id, className }: { id: string; className?: string }) {
     const t = setTimeout(() => setState('idle'), 2000);
     return () => clearTimeout(t);
   }, [state]);
-  const link = () => `${window.location.origin}/channels/${id}`;
+  const link = () => `${window.location.origin}${id ? `/channels/${id}` : ''}`;
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(link());
@@ -244,7 +247,7 @@ function CopyLink({ id, className }: { id: string; className?: string }) {
         <Input
           ref={field}
           readOnly
-          aria-label="Link to this channel"
+          aria-label={id ? 'Link to this channel' : 'Link to Agentycs'}
           defaultValue={link()}
           onFocus={(e) => e.target.select()}
           className="max-sm:text-base"
