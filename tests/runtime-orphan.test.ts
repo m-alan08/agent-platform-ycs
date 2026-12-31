@@ -19,7 +19,7 @@ import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import { YcsClient } from '../packages/client/src';
-import { endLeftTrees, forgetTrees } from '../packages/client/src/runtime/process-tree';
+import { endLeftTrees, forgetTrees, processes } from '../packages/client/src/runtime/process-tree';
 import { bootstrap, ref, startServer } from '../packages/backend/test/helpers';
 
 const root = join(__dirname, '..');
@@ -133,11 +133,19 @@ describe('what an earlier worker wrote down', () => {
     await new Promise((r) => p.once('exit', r));
     return p.pid!;
   };
-  const left = async (worker: number, group: number, at: number) => {
+  const left = async (
+    worker: number,
+    group: number,
+    at: number,
+    began?: { worker: number; group: number },
+  ) => {
     dir = mkdtempSync(join(tmpdir(), 'ycs-left-'));
     const children = join(dir, 'children');
     mkdirSync(children);
-    writeFileSync(join(children, `${worker}-${group}.json`), JSON.stringify({ worker, group, at }));
+    writeFileSync(
+      join(children, `${worker}-${group}.json`),
+      JSON.stringify({ worker, group, at, began }),
+    );
     try {
       await endLeftTrees(children);
     } finally {
@@ -164,14 +172,25 @@ describe('what an earlier worker wrote down', () => {
     expect(alive(pid)).toBe(true);
   });
 
+  it("knows a worker again by when it began, whatever this computer's clock says", async () => {
+    const pid = await program();
+    const now = await processes();
+    const began = { worker: now.get(process.pid)!.began, group: now.get(pid)!.began };
+    // By `at` alone this worker would be a later process with the same number.
+    expect(await left(process.pid, pid, Date.now() - 3_600_000, began)).toHaveLength(1);
+    expect(alive(pid)).toBe(true);
+  });
+
   it('counts a worker as gone whose number another process has by now', async () => {
     const pid = await program();
-    const at = Date.now();
-    // Later by more than the seconds that the list of processes is exact to.
-    await new Promise((r) => setTimeout(r, 3_500));
     const other = await program();
+    // Told by when each began in the list of processes, whose clock need not be this computer's:
+    // the worker that wrote this down began at another time than the process with its number now.
+    const now = await processes();
+    const began = { worker: now.get(other)!.began - 60_000, group: now.get(pid)!.began };
     try {
-      expect(await left(other, pid, at)).toEqual([]);
+      // `at` is of no use: it would say that both are who they were.
+      expect(await left(other, pid, Date.now() + 60_000, began)).toEqual([]);
       expect(alive(pid)).toBe(false);
       expect(alive(other)).toBe(true);
     } finally {

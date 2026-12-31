@@ -15,10 +15,16 @@ interface Left {
   group: number;
   /** When it was started, by this computer's clock. */
   at: number;
+  /**
+   * When both began, as the list of processes tells it. That list has a clock of its own, which
+   * can be seconds apart from this computer's, so a process is known again by this and not by `at`.
+   * Absent for the moment between the start and the first look at the list.
+   */
+  began?: { worker: number; group: number };
 }
 
 /** Every process here: its group and when it began. The same on macOS and Linux. */
-const processes = () =>
+export const processes = () =>
   new Promise<Map<number, { group: number; began: number }>>((resolve, reject) => {
     // Without a language of its own, the date is one that can be read.
     const env = { ...process.env, LC_ALL: 'C' };
@@ -64,8 +70,12 @@ export async function endLeftTrees(dir: string, log: (line: string) => void = ()
   } catch (e) {
     return log(`programs of an earlier worker were not looked for (${(e as Error).message})`);
   }
-  // `ps` tells whole seconds.
-  const itself = (pid: number, at: number) => (now.get(pid)?.began ?? Infinity) <= at + 2_000;
+  // By when it began, as the same list told it then. Without that: `ps` tells whole seconds.
+  const itself = (pid: number, at: number, began?: number) => {
+    const p = now.get(pid);
+    if (!p) return false;
+    return began === undefined ? p.began <= at + 2_000 : p.began === began;
+  };
   await Promise.all(
     files.map(async (name) => {
       let left: Left;
@@ -74,8 +84,12 @@ export async function endLeftTrees(dir: string, log: (line: string) => void = ()
       } catch {
         return rmSync(join(dir, name), { force: true });
       }
-      if (itself(left.worker, left.at)) return; // its worker is there, and looks after it
-      if (itself(left.group, left.at) && now.get(left.group)!.group === left.group) {
+      // Its worker is there, and looks after it.
+      if (itself(left.worker, left.at, left.began?.worker)) return;
+      if (
+        itself(left.group, left.at, left.began?.group) &&
+        now.get(left.group)!.group === left.group
+      ) {
         log(`ending a program that a worker left behind (process group ${left.group})`);
         for (const [signal, ms] of [
           ['SIGTERM', 3_000],
@@ -128,6 +142,23 @@ export function superviseTree(child: ChildProcess, graceMs: number): { stop: () 
     } catch {
       file = undefined;
     }
+    // Then by what the list of processes says of both, which is what a later worker compares with.
+    const path = file;
+    if (path)
+      void processes().then(
+        (now) => {
+          const [worker, group] = [now.get(left.worker)?.began, now.get(left.group)?.began];
+          if (exited || worker === undefined || group === undefined) return;
+          try {
+            writeFileSync(path, JSON.stringify({ ...left, began: { worker, group } }), {
+              mode: 0o600,
+            });
+          } catch {
+            /* the first one stays */
+          }
+        },
+        () => {},
+      );
   }
   let exited = false;
   child.once('exit', () => {
