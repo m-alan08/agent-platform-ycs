@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { Message, ReportUsageResponse, Run, Task } from '@ycs/protocol';
 import { newId } from '@ycs/protocol';
 import { createWorkspace, addMember, issueCredential } from '@ycs/storage';
-import { reportUsage } from '../src/services/usage';
+import { reportUsage, usageIn } from '../src/services/usage';
 import { addRepository } from '../src/services/workspace';
 import { startServer } from './helpers';
 
@@ -16,6 +16,8 @@ afterEach(async () => {
   s?.cleanup();
 });
 const now = () => new Date().toISOString();
+
+const inHours = (h: number) => new Date(Date.now() + h * 3_600_000).toISOString();
 
 /** Alan's Bot and Spare both work in `core` and `lab`, with one credential per project each. */
 async function world(clock?: () => Date) {
@@ -224,8 +226,40 @@ describe.each([
   });
 });
 
+/** (1.27.0) What was hit may be a limit that a reading of the windows does not list. */
+describe('a refusal, for an objective', () => {
+  const room = { windows: [{ kind: 'week', usedPercent: 5, resetsAt: inHours(100) }] };
+  it.each([
+    ['this project', 'this project'],
+    ['this project', 'all'],
+    ['all', 'this project'],
+    ['all', 'all'],
+  ])('reported for %s stands after a reading for %s that shows room', async (first, second) => {
+    const w = await world();
+    const { claim } = await objectiveInLab(w);
+    const report = async (where: string, body: object) => {
+      if (where === 'all') reportUsage(s.app.ctx, w.core.ref.id, body);
+      else await w.report(w.lab, body);
+    };
+    await report(first, { limited: true, resetsAt: inHours(3) });
+    await report(second, room);
+    expect(await claim()).toBeNull();
+    // The service says outright that it works again.
+    await report(second, { ...room, allowed: true });
+    const { id } = w.db.get<{ id: string }>("SELECT id FROM projects WHERE slug = 'lab'")!;
+    expect(usageIn(s.app.ctx, w.core.ref.id, id)).toMatchObject({ state: 'ok' });
+  });
+
+  it('that only another project reported does not hold it up', async () => {
+    const w = await world();
+    const { claim } = await objectiveInLab(w);
+    await w.report(w.core, { limited: true, resetsAt: inHours(3) });
+    await w.report(w.lab, room);
+    expect(await claim()).toMatchObject({ status: 'running' });
+  });
+});
+
 describe('a limit that only another project reported', () => {
-  const inHours = (h: number) => new Date(Date.now() + h * 3_600_000).toISOString();
   const lapse = (w: Awaited<ReturnType<typeof world>>, id: string) => {
     const past = new Date(Date.now() - 1000).toISOString();
     w.db.run(

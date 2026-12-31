@@ -258,6 +258,14 @@ describe('what happened', () => {
     const q = (question: AgentQuestion, more = {}) =>
       outcomeOf(event({ type: 'question', question, ...more }));
     expect(q(asked())).toBe('Waiting for Sam');
+    // (1.27.0) Another AI than the one asked answered: the thread says which, and why.
+    const instead = { fromName: 'Gemini', toName: 'Grok', limit: true };
+    expect(q(asked({ state: 'answered', instead }), { settled: { by: 'Sam' } })).toBe(
+      'Gemini reached its limit. Grok answered.',
+    );
+    expect(q(asked({ state: 'answered', instead: { ...instead, limit: false } }))).toBe(
+      'Gemini could not answer. Grok answered.',
+    );
     expect(q(asked(), { waits: {} })).toBeNull();
     expect(q(asked({ state: 'dismissed' }), { settled: { by: 'Sam' } })).toBe('Dismissed by Sam');
     expect(q(asked({ state: 'dismissed', taken: true }))).toBe('Taken into their own chat');

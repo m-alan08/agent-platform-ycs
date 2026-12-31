@@ -123,14 +123,20 @@ function reaches(ctx: Ctx, agentId: string, p: Principal | undefined): string[] 
 }
 
 function saveUsageIn(ctx: Ctx, agentId: string, projects: string[], req: Report): void {
-  for (const id of projects)
+  for (const id of projects) {
+    const before = usageIn(ctx, agentId, id);
+    const after =
+      before && refusalStands(before, req)
+        ? stillRefused(before, req)
+        : usageAfter(ctx, agentId, before, req);
     ctx.db.run(
       `INSERT INTO project_usage (agent_id, project_id, doc) VALUES (?, ?, ?)
         ON CONFLICT(agent_id, project_id) DO UPDATE SET doc = excluded.doc`,
       agentId,
       id,
-      JSON.stringify(usageAfter(ctx, agentId, usageIn(ctx, agentId, id), req)),
+      JSON.stringify(after),
     );
+  }
 }
 
 /** Reports as recorded, newest first. */
@@ -168,6 +174,24 @@ function stillTrue(ctx: Ctx, req: Report): Report | null {
   };
 }
 
+/**
+ * (1.27.0) A service that refused work stays at its limit although a reading of its windows shows
+ * room: what was hit may be a limit that the reading does not list (one of a model, of a day).
+ */
+const refusalStands = (before: AgentUsage, req: Report): boolean =>
+  before.state === 'limited' &&
+  !!before.refused &&
+  !req.limited &&
+  req.allowed !== true &&
+  !!req.windows?.length &&
+  usageStateOf(req).state !== 'limited';
+
+/** Only its windows are news. When the refusal ends is as it was. */
+const stillRefused = (before: AgentUsage, req: Report): AgentUsage => ({
+  ...before,
+  windows: req.windows!,
+});
+
 export function reportUsage(ctx: Ctx, agentId: string, input: unknown): ReportUsageResponse {
   const req = ReportUsageRequest.parse(input);
   const agent = getAgent(ctx, agentId);
@@ -182,9 +206,18 @@ export function reportUsage(ctx: Ctx, agentId: string, input: unknown): ReportUs
         return { usage: before ?? unknownUsage(ctx, agentId, req.source), ...NOTHING_MOVED };
       itWorks(ctx, agentId);
       const report = redactDeep(current);
-      const usage = saveUsage(ctx, agentId, before, report);
       saveUsageIn(ctx, agentId, reaches(ctx, agentId, p), report);
       stopAtLimit(ctx, agentId);
+      if (before && refusalStands(before, current)) {
+        const kept = stillRefused(before, report);
+        ctx.db.run(
+          'UPDATE agent_usage SET doc = ? WHERE seq = (SELECT MAX(seq) FROM agent_usage WHERE agent_id = ?)',
+          JSON.stringify(kept),
+          agentId,
+        );
+        return { usage: kept, ...NOTHING_MOVED };
+      }
+      const usage = saveUsage(ctx, agentId, before, report);
       const out: ReportUsageResponse = { usage, warnedTaskIds: [], handoffs: [] };
       if (usage.state === 'ok') return out;
       for (const task of tasksInHand(ctx, agentId, p)) {
@@ -323,6 +356,7 @@ function usageAfter(ctx: Ctx, agentId: string, before: AgentUsage | null, req: R
     resetsAt: resetsAt && new Date(resetsAt).toISOString(),
     ...(windows.length ? { windows } : {}),
     ...(req.note ? { note: req.note } : {}),
+    ...(state === 'limited' && req.limited ? { refused: true } : {}),
     source: req.source,
     reportedAt: now,
     since: state === 'ok' ? null : (before?.since ?? now),

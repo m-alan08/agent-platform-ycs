@@ -1117,7 +1117,7 @@ setTimeout(() => { try { top.location = '${away}/t'; } catch {} location = '${aw
   await side.getByText('Greater.').waitFor();
   check((await side.getByText('Pinned').count()) === 0, 'search: takes the place of the list');
   await search.fill('nothing like this');
-  await side.getByText('No chats found').waitFor();
+  await side.getByText('Nothing found').waitFor();
   await search.press('Escape');
   await side.getByText('Pinned').waitFor();
   const gone = page.url();

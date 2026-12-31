@@ -314,7 +314,7 @@ describe('a teammate’s AI', () => {
 
   it('that answers instead of one at its limit is named before its person decides', async () => {
     const x = await acme('codex');
-    const other = await x.w.bot(x.ana, 'shop', { key: 'claude', name: 'Claude' });
+    const other = await x.w.bot(x.ana, 'shop', { key: 'claude', name: 'Opus' });
     // Its worker says what it can.
     await x.w.answer(other);
     await x.anas.api.reportUsage(x.anas.as.id, {
@@ -324,12 +324,63 @@ describe('a teammate’s AI', () => {
     const { question } = (await x.see(x.ana, id)).event!;
     expect(question).toMatchObject({
       ...{ can: ['allow', 'always', 'dismiss'] },
-      answers: { name: 'Claude', provider: 'claude-code' },
+      answers: { name: 'Opus', provider: 'claude-code' },
     });
     expect((await x.see(x.sam, id)).event!.question).not.toHaveProperty('answers');
     await x.ana.api.allowQuestion(question!.id, { as: x.ana.as });
     expect(await x.w.answer(x.anas)).toBeUndefined();
-    expect(await x.w.answer(other)).toBeDefined();
+    // (1.27.0) The thread says who is at it in place of the one that was asked, and why.
+    const instead = { fromName: 'Claude', toName: 'Opus', limit: true };
+    expect((await x.see(x.sam, id)).event!.question).toMatchObject({ state: 'allowed', instead });
+    expect(await x.w.answer(other, { ok: { reply: 'Tomato.' } })).toBeDefined();
+    const after = (await x.see(x.sam, id)).event!.question!;
+    expect(after).toMatchObject({ state: 'answered', instead });
+    expect(after.instead!.until).toBeTruthy();
+  });
+
+  it('that was asked and answers itself says nothing of another (1.27.0)', async () => {
+    const x = await acme();
+    const { id } = await x.say(x.sam, '@Claude which soup?', x.call(x.soup, x.anas));
+    await x.ana.api.allowQuestion((await x.see(x.sam, id)).event!.question!.id, { as: x.ana.as });
+    await x.w.answer(x.anas, { ok: { reply: 'Tomato.' } });
+    const q = (await x.see(x.sam, id)).event!.question!;
+    expect(q.state).toBe('answered');
+    expect(q).not.toHaveProperty('instead');
+    // A person asked it: it is not something between AIs, and stands in the channel already.
+    expect((await x.fay.api.team()).exchanges).toEqual([]);
+  });
+
+  it('is found with its question by the search beside the chats, by who is in the project (1.27.0)', async () => {
+    const x = await acme();
+    const { id } = await x.say(x.sam, 'Which soup is it, 100% sure_ly?');
+    const reply = await x.say(x.ana, 'The soup of the day.', { inReplyTo: id });
+    const hits = await x.fay.api.searchChannels('soup');
+    expect(hits.map((h) => [h.postId, h.threadId, h.channelId])).toEqual([
+      [reply.id, id, x.general.id],
+      [id, id, x.general.id],
+    ]);
+    expect(hits[0]).toMatchObject({ projectId: x.shop.id, excerpt: 'The soup of the day.' });
+    expect(hits[0]!.channelName).toBeTruthy();
+    // The signs of a pattern are letters here, and two letters are too few.
+    expect(await x.fay.api.searchChannels('100% sure_')).toHaveLength(1);
+    expect(await x.fay.api.searchChannels('1__% sure')).toEqual([]);
+    expect(await x.fay.api.searchChannels('so')).toEqual([]);
+    const eve = x.w.person('eve', { name: 'Eve' });
+    await x.w.project(eve, 'other');
+    expect(await eve.api.searchChannels('soup')).toEqual([]);
+    // What was deleted is not found.
+    await x.ana.api.deletePost(x.general.id, reply.id, x.ana.me);
+    expect((await x.fay.api.searchChannels('soup')).map((h) => h.postId)).toEqual([id]);
+  });
+
+  it('does not tell the channel where things are on its person’s computer (1.27.0)', async () => {
+    const x = await acme();
+    const { id } = await x.say(x.sam, '@Claude which soup?', x.call(x.soup, x.anas));
+    await x.ana.api.allowQuestion((await x.see(x.sam, id)).event!.question!.id, { as: x.ana.as });
+    await x.w.answer(x.anas, {
+      ok: { reply: 'Tomato. See /Users/ana/Library/T/ycs-runs/cht_1-out/soup.md for more.' },
+    });
+    expect(await x.replies(id)).toEqual(['Tomato. See soup.md for more.']);
   });
 
   it('is told the thread as it is when it is allowed, and nothing that was deleted', async () => {

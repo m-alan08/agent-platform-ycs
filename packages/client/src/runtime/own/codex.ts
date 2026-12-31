@@ -533,14 +533,23 @@ export class CodexReader {
       case 'model/rerouted':
         return this.notice(`${str(p.toModel)} answers instead of ${str(p.fromModel)}`, 'info');
       case 'mcpServer/startupStatus/updated':
-        if (p.status === 'failed')
-          this.notice(
-            `The connector ${str(p.name)} did not start`,
+        if (p.status !== 'failed') return;
+        // Ours: without it the answer cannot ask a teammate or read a chat, and the person can act.
+        if (str(p.name) === 'agentycs')
+          return this.notice(
+            'The tools of Agentycs did not start. Send the message again.',
             'info',
-            `connector:${str(p.name)}`,
+            'connector:agentycs',
             str(p.error) || undefined,
           );
-        return;
+        // One of the person's own, from the settings of their ChatGPT: the answer does not depend on
+        // it, so it is for who wants to see everything, with what the program said.
+        return this.notice(
+          `ChatGPT’s own connector ${str(p.name)} did not start`,
+          'detail',
+          `connector:${str(p.name)}`,
+          str(p.error) || undefined,
+        );
       case 'rawResponseItem/completed':
         return this.wrote(obj(p.item));
       case 'hook/completed':
