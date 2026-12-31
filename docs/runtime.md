@@ -448,6 +448,7 @@ What this does not protect against:
 | Real worker process killed with SIGKILL and recovered                                           | `tests/runtime-crash.test.ts`                     |
 | Identity, ownership, project isolation, revocation on a shared server                           | `tests/runtime-auth.test.ts`                      |
 | A pause undoes no stop and adds no attempts; who reads what went wrong with a worker            | `tests/run-pause.test.ts`                         |
+| A run past its time or budget ends as that, whatever its worker reports, and is not given out   | `tests/run-limits.test.ts`                        |
 | Executor flags, credential stripping, prompt framing, error classification                      | `packages/client/test/runtime-executors.test.ts`  |
 
 What was observed with real providers is recorded in [implementation-status.md](implementation-status.md).

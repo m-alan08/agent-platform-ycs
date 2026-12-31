@@ -6,7 +6,7 @@
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Run, TaskDetail } from '@ycs/protocol';
-import { suspendLeasedRuns } from '../src/services/runs';
+import { reapExpiredRuns, suspendLeasedRuns } from '../src/services/runs';
 import { type LoopWorld, REPO, loopWorld, sha } from './loop-world';
 
 let w: LoopWorld;
@@ -79,6 +79,12 @@ const facts = async (taskId: string) => {
   const { latestCommit, latestObservedTest } = task.verification;
   return { state: task.state, latestCommit, latestObservedTest, evidence: evidence.length };
 };
+/** As if it had been asked for with so much time. */
+const pastItsTime = (run: Run) =>
+  w.db.run(
+    "UPDATE runs SET doc = json_set(doc, '$.deadlineAt', ?) WHERE id = ?",
+    ...['2026-01-01T00:00:00.000Z', run.id],
+  );
 /** The ways in which a run is over, or about to be, although its worker may still be at it. */
 const STOPS = {
   'whose lease had run out before': async (run: Run) => {
@@ -96,6 +102,19 @@ const STOPS = {
     await stop(run);
     const end = await w.complete(w.impl, run, w.made('elsewhere/x.ts', sha('a'), run.id));
     expect(end.data.status).toBe('failed');
+  },
+  'that is past its time': async (run: Run) => {
+    pastItsTime(run);
+    expect((await signOfLife(run)).data).toMatchObject({ timeoutExceeded: true });
+  },
+  'that was past its time when its worker reported a success': async (run: Run) => {
+    pastItsTime(run);
+    expect((await w.complete(w.impl, run, {})).data.status).toBe('failed');
+  },
+  'whose worker was lost, and its time ran out': async (run: Run) => {
+    pastItsTime(run);
+    w.later(3_600_000);
+    expect(reapExpiredRuns(w.s.app.ctx)).toEqual([run.id]);
   },
 };
 
@@ -364,9 +383,72 @@ describe('a worker’s message about its run', () => {
     const run = await start(taskId);
     await end(run);
     expect(await tell(taskId, token(run))).toMatchObject({ status: 409 });
+    // Nor without the lease, from whoever says that they are its worker.
+    expect(await tell(taskId, { via: 'worker' })).toMatchObject({ status: 409 });
     // What the agent says by itself is not about the run.
     expect((await tell(taskId, {})).status).toBe(201);
   });
+
+  it('comes from a worker of an earlier version, which has no lease to show, until a stop', async () => {
+    w = await loopWorld();
+    const taskId = await newTask();
+    const old = { via: 'worker' };
+    expect((await tell(taskId, old)).status).toBe(409);
+    const run = await start(taskId);
+    expect((await tell(taskId, old)).status).toBe(201);
+    expect((await tell(await newTask(), old)).status).toBe(409);
+    expect((await tell(undefined, old)).status).toBe(400);
+    await w.complete(w.impl, run, {});
+    expect((await tell(taskId, old)).status).toBe(409);
+  });
+
+  it('nor after a pause: the next worker shows its lease', async () => {
+    w = await loopWorld();
+    const taskId = await newTask();
+    const run = await start(taskId);
+    const as = { as: w.alan.ref };
+    expect((await w.alan.call('POST', `/runs/${run.id}/pause`, as)).status).toBe(200);
+    expect((await tell(taskId, { via: 'worker' })).status).toBe(409);
+    expect((await w.alan.call('POST', `/runs/${run.id}/resume`, as)).status).toBe(200);
+    const again = (await w.claim(w.impl))!;
+    expect(again.id).toBe(run.id);
+    for (const how of [{ via: 'worker' }, { via: 'worker', ...token(run) }]) {
+      expect((await tell(taskId, how)).status).toBe(409);
+      expect((await say(taskId, 'completed', how)).status).toBe(409);
+    }
+    expect((await tell(taskId, { via: 'worker', ...token(again) })).status).toBe(201);
+  });
+
+  it('is not sent once the time of the run is over, though nobody has noticed', async () => {
+    w = await loopWorld();
+    const taskId = await newTask();
+    const run = await start(taskId);
+    pastItsTime(run);
+    for (const how of [{ via: 'worker' }, token(run)])
+      expect((await tell(taskId, how)).status).toBe(409);
+  });
+});
+
+describe('a run of the review loop that is past its time', () => {
+  it.each(['reports a success', 'is lost'])(
+    'asks for no review when its worker %s',
+    async (how) => {
+      w = await loopWorld();
+      const taskId = await newTask();
+      const run = await start(taskId);
+      pastItsTime(run);
+      const before = (await w.told()).length;
+      if (how === 'is lost') {
+        w.later(3_600_000);
+        expect(await w.claim(w.impl)).toBeNull();
+      } else await w.complete(w.impl, run, w.made('src/pay.ts', sha('a'), run.id));
+      expect(await w.claim(w.rev)).toBeNull();
+      expect((await w.task(taskId)).reviews).toEqual([]);
+      const told = (await w.told()).slice(before).map((m) => m.body);
+      expect(told).toHaveLength(1);
+      expect(told[0]).toContain('execution timeout exceeded');
+    },
+  );
 });
 
 describe('the run that the person starts next', () => {
@@ -690,6 +772,27 @@ describe('the verdict of a review run that was cancelled', () => {
     await refused();
     expect((await answer(id, { via: 'worker', ...token(second) })).status).toBe(201);
     expect((await w.task(taskId)).task.verification.independentReview).toBe('approve');
+  });
+
+  it('nor from a worker whose time is over, also once the review has another run', async () => {
+    w = await loopWorld();
+    const taskId = await newTask();
+    const run = await start(taskId);
+    await w.complete(w.impl, run, w.made('src/pay.ts', sha('a'), run.id));
+    const first = (await w.claim(w.rev))!;
+    const id = first.workspace!.reviewRequestId!;
+    pastItsTime(first);
+    for (const how of [{ via: 'worker', ...token(first) }, token(first), { via: 'worker' }])
+      expect((await answer(id, how)).status).toBe(400);
+    const again = await w.alan.call<Run>('POST', '/runs', {
+      ...{ as: w.alan.ref, taskId, agent: w.rev.ref, mode: 'review' },
+      workspace: { repository: REPO, commit: sha('a'), reviewRequestId: id },
+    });
+    expect(again.status).toBe(201);
+    expect((await w.runs()).find((r) => r.id === first.id)!.status).toBe('running');
+    for (const how of [{ via: 'worker', ...token(first) }, token(first)])
+      expect((await answer(id, how)).status).toBe(409);
+    expect((await w.task(taskId)).reviews.flatMap((r) => r.results)).toEqual([]);
   });
 
   it('nor from a worker that has not stopped yet, once the review has another run', async () => {

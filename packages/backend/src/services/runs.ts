@@ -243,6 +243,22 @@ function budgetExceededReason(
 
 const isTimedOut = (ctx: Ctx, r: Run): boolean => !!r.deadlineAt && iso(ctx) > r.deadlineAt;
 
+interface PastLimit {
+  kind: 'timeout' | 'budget_exceeded';
+  message: string;
+}
+
+/** The run's own time or budget is used up, whether or not its worker has asked since. */
+function pastLimit(ctx: Ctx, r: Run, usage: RunUsage | undefined = r.usage): PastLimit | null {
+  if (isTimedOut(ctx, r))
+    return { kind: 'timeout', message: `execution timeout exceeded (deadline ${r.deadlineAt})` };
+  const message = budgetExceededReason(r.budget, usage);
+  return message ? { kind: 'budget_exceeded', message } : null;
+}
+
+/** Its worker has the lease until it ends, and is to end now: nothing new is taken from it. */
+export const isToStop = (ctx: Ctx, r: Run): boolean => !!r.cancelRequested || !!pastLimit(ctx, r);
+
 export const leaseLost = () =>
   new AppError(
     'conflict',
@@ -382,7 +398,7 @@ function move(ctx: Ctx, r: Run, to: RunStatus, note?: string, by?: string): Run 
  * itself before the request, never what another run or the agent has said since, nor what a person has
  * verified.
  */
-function takeBackCompletion(ctx: Ctx, run: Run): void {
+function takeBackCompletion(ctx: Ctx, run: Run, why = 'was cancelled'): void {
   const task = getTaskRecord(ctx, run.taskId);
   if (task.state !== 'completed') return;
   const last = docs<TaskHistoryEntry>(
@@ -390,7 +406,60 @@ function takeBackCompletion(ctx: Ctx, run: Run): void {
   ).find((h) => h.from !== h.to);
   if (!last || (last.workerRunId !== run.id && !saidDuring(run, last))) return;
   const by = { kind: 'system', id: 'system' } as const;
-  transition(ctx, task, 'in_progress', by, `run ${run.id} was cancelled, so it completed nothing`);
+  transition(ctx, task, 'in_progress', by, `run ${run.id} ${why}, so it completed nothing`);
+}
+
+/** The server's own request to stop, for a limit (the reasons that `pastLimit` gives). */
+const askedForLimit = (h: Run['history'][number]) =>
+  h.by === 'system:system' &&
+  /^(execution timeout|\w+ budget) exceeded /.test(h.note!.slice(`${CANCEL_REQUESTED}: `.length));
+
+/**
+ * That a run is past its limit ends it, unless somebody had asked it to stop, or its task or objective
+ * has ended: that was their decision, and it was cancelled.
+ */
+function endsAtLimit(ctx: Ctx, r: Run, usage: RunUsage | undefined = r.usage): PastLimit | null {
+  const past = pastLimit(ctx, r, usage);
+  if (!past || !r.cancelRequested) return past;
+  const asked = r.history.filter((h) => h.to === 'running' && h.note?.startsWith(CANCEL_REQUESTED));
+  const forLimit = asked.length > 0 && asked.every(askedForLimit);
+  return forLimit && !runStopped(ctx, r.taskId) ? past : null;
+}
+
+/** As after any request to stop, neither its worker nor its agent goes on with the task by itself. */
+const pastNote = (past: PastLimit) => `${CANCEL_REQUESTED}; ${past.message}`;
+
+function recordPastLimit(ctx: Ctx, r: Run, past: PastLimit): void {
+  // Its last sign of life had told already.
+  if (r.cancelRequested) return;
+  recordRunEvent(ctx, {
+    runId: r.id,
+    projectId: r.projectId,
+    level: 'error',
+    event: past.kind === 'timeout' ? 'run.timeout' : 'run.budget_exceeded',
+    attempt: r.attempts,
+    ...(r.lease?.workerId ? { workerId: r.lease.workerId } : {}),
+    message: past.message,
+  });
+}
+
+/** Ends a run past its limit that no worker has, or whose worker was lost. */
+function endAtLimit(ctx: Ctx, r: Run, past: PastLimit): Run {
+  const failed = move(
+    ctx,
+    { ...r, lastError: { kind: past.kind, message: past.message.slice(0, 200), at: iso(ctx) } },
+    'failed',
+    pastNote(past),
+    'system:system',
+  );
+  delete failed.lease;
+  delete failed.pause;
+  delete failed.cancelRequested;
+  delete failed.limitReached;
+  save(ctx, failed);
+  recordPastLimit(ctx, r, past);
+  takeBackCompletion(ctx, failed, 'went past its limit');
+  return failed;
 }
 
 /**
@@ -1028,7 +1097,7 @@ const countedAttempts = (r: Run): number =>
 
 /**
  * Server-side stuck-run reaper: finds running runs whose lease expired and that cannot be retried
- * (cancel requested, past deadline, or exhausted attempts), ending them immediately so they never
+ * (cancel requested, past deadline or budget, or exhausted attempts), ending them immediately so they never
  * stay stuck in "running" when no worker returns for that agent. Runs with remaining attempts stay
  * eligible for direct reclaim by the next worker (`running` -> `running`). An answer in the AI's own
  * app goes on there without us, and is taken up again when its worker is back (`takeFollowed`).
@@ -1047,6 +1116,11 @@ export function reapExpiredRuns(ctx: Ctx, limit = 100): string[] {
     const ended: string[] = [];
     for (const r of expired) {
       const workerId = r.lease?.workerId ?? 'a worker';
+      const past = endsAtLimit(ctx, r);
+      if (past) {
+        ended.push(endAtLimit(ctx, r, past).id);
+        continue;
+      }
       if (r.cancelRequested) {
         const lost: Run = {
           ...r,
@@ -1073,27 +1147,6 @@ export function reapExpiredRuns(ctx: Ctx, limit = 100): string[] {
           message: 'reaped: cancel requested and worker lease expired',
         });
         ended.push(done.id);
-        continue;
-      }
-      if (isTimedOut(ctx, r)) {
-        const msg = `execution timeout exceeded (deadline ${r.deadlineAt})`;
-        const timedOut: Run = {
-          ...r,
-          lastError: { kind: 'timeout', message: msg, at: now },
-        };
-        const failed = move(ctx, timedOut, 'failed', msg, 'system:system');
-        delete failed.lease;
-        save(ctx, failed);
-        recordRunEvent(ctx, {
-          runId: failed.id,
-          projectId: failed.projectId,
-          level: 'error',
-          event: 'run.timeout',
-          attempt: failed.attempts,
-          workerId,
-          message: msg,
-        });
-        ended.push(failed.id);
         continue;
       }
       if (countedAttempts(r) >= r.maxAttempts) {
@@ -1333,6 +1386,12 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
         if (!endedObjectiveOf(ctx, r.taskId)) ended.push(done.id);
         continue;
       }
+      // Its time went on while it waited, or its last attempt had used up the budget.
+      const past = endsAtLimit(ctx, r);
+      if (past) {
+        ended.push(endAtLimit(ctx, r, past).id);
+        continue;
+      }
       // Paused with a cancellation pending (stored before that ended the run at once).
       if (r.cancelRequested && r.status !== 'running') {
         const done = move(ctx, r, 'cancelled', 'cancel requested');
@@ -1392,29 +1451,6 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
             message: 'cancel requested; previous worker lost',
           });
           ended.push(done.id);
-          continue;
-        }
-        if (isTimedOut(ctx, r)) {
-          const msg = `execution timeout exceeded (deadline ${r.deadlineAt})`;
-          const failed = move(
-            ctx,
-            { ...r, lastError: { kind: 'timeout', message: msg, at: now } },
-            'failed',
-            msg,
-            'system:system',
-          );
-          delete failed.lease;
-          save(ctx, failed);
-          recordRunEvent(ctx, {
-            runId: failed.id,
-            projectId: failed.projectId,
-            level: 'error',
-            event: 'run.timeout',
-            attempt: failed.attempts,
-            workerId: lostWorker,
-            message: msg,
-          });
-          ended.push(failed.id);
           continue;
         }
         r = { ...r, attempts: countedAttempts(r) };
@@ -1709,6 +1745,8 @@ export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
     // Redact before cutting, so the cut cannot leave an unrecognizable credential fragment.
     const message = redactSecrets(req.message ?? errorKind).text.slice(0, 200);
     let next: Run;
+    // The worker may not have asked for a while, and what it says of its end does not extend a limit.
+    const past = endsAtLimit(ctx, r, usage);
     // (1.9.2) A repository implement run's evidence must agree with itself and with the run's own
     // scope and protected paths; otherwise its success is refused, without retry (fail closed).
     const evidence =
@@ -1720,7 +1758,12 @@ export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
             })
           : 'no workspace evidence'
         : null;
-    if (evidence) {
+    if (past) {
+      const { kind, message: why } = past;
+      base = { ...base, lastError: { kind, message: why.slice(0, 200), at: now } };
+      next = move(ctx, base, 'failed', pastNote(past));
+      recordPastLimit(ctx, r, past);
+    } else if (evidence) {
       const why = `bad_output: inconsistent workspace evidence: ${evidence}`.slice(0, 200);
       base = { ...base, lastError: { kind: 'bad_output', message: why, at: now } };
       // It was asked to stop all the same, and that holds however it ended.
@@ -1792,7 +1835,8 @@ export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
     if (next.status === 'succeeded') next.updatedAt = recordedStamp(ctx, next.taskId);
     if (next.status === 'succeeded' && next.chatId) (next as Owing).owes = [...OWED];
     save(ctx, next);
-    if (r.cancelRequested || next.status === 'cancelled') takeBackCompletion(ctx, next);
+    if (past) takeBackCompletion(ctx, next, 'went past its limit');
+    else if (r.cancelRequested || next.status === 'cancelled') takeBackCompletion(ctx, next);
     recordRunEvent(ctx, {
       runId: next.id,
       projectId: next.projectId,
@@ -1812,7 +1856,7 @@ export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
       message: next.history.at(-1)?.note ?? req.message ?? next.status,
       data: {
         outcome: req.outcome,
-        ...(req.outcome === 'failed' ? { errorKind } : {}),
+        ...(past ? { errorKind: past.kind } : req.outcome === 'failed' ? { errorKind } : {}),
         ...(next.status === 'queued' ? { runAt: next.runAt } : {}),
         ...(next.usage ? { usage: next.usage } : {}),
       },
