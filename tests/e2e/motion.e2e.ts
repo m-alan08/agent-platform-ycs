@@ -501,6 +501,110 @@ try {
     () => document.getAnimations().filter((a) => a.playState === 'running').length,
   );
   check(running === 0, `less motion: nothing moves when a message is sent (${running})`);
+
+  // --- the faces on the start page: they answer the person, and work only while the AI does
+  await w.answer(ai);
+  const start = await open(maya.key(w.main), '/');
+  const calm = await open(maya.key(w.main), '/', { less: true });
+  const atWork = (p: Page) =>
+    p.evaluate(
+      () =>
+        document
+          .getAnimations()
+          .filter((a) => (a as CSSAnimation).animationName === 'face-work')
+          .filter((a) => ((a.effect as KeyframeEffect).target as Element).closest('#main')).length,
+    );
+  const faces = (p: Page, name: string) => p.getByRole('main').getByRole('img', { name });
+  /** Where the first face looks, once its eyes are there. */
+  const looks = async (p: Page) => {
+    await p.waitForTimeout(350);
+    return p.evaluate(() => {
+      const m = new DOMMatrix(
+        getComputedStyle(document.querySelector('#main .face-look')!).transform,
+      );
+      return { x: m.e, y: m.f };
+    });
+  };
+  /** How many of our own movements a face of `p` makes while `act` is done. */
+  const hops = async (p: Page, act: () => Promise<unknown>) => {
+    await p.evaluate(() => {
+      const w = window as { hops?: number };
+      if (w.hops === undefined) {
+        const animate = Element.prototype.animate;
+        Element.prototype.animate = function (...a) {
+          if (this.classList.contains('face')) w.hops!++;
+          return animate.apply(this, a);
+        };
+      }
+      w.hops = 0;
+    });
+    await act();
+    await p.waitForTimeout(100);
+    return p.evaluate(() => (window as { hops?: number }).hops!);
+  };
+  await faces(start, 'Claude ready').waitFor();
+  await faces(calm, 'Claude ready').waitFor();
+  const heading = start.getByRole('heading', { name: 'What are we building?' });
+  const stood = (await heading.boundingBox())!.y;
+  check((await atWork(start)) === 0, 'faces: one that is ready does not look busy');
+  await start.mouse.move(1200, 60);
+  const toRight = await looks(start);
+  await start.mouse.move(300, 760);
+  const toLeft = await looks(start);
+  check(
+    toRight.x > 1 && toRight.y < 0 && toLeft.x < -1 && toLeft.y > 1,
+    `faces: they look where the pointer is (${JSON.stringify([toRight, toLeft])})`,
+  );
+  const ask = start.getByPlaceholder('Describe a task');
+  await start.mouse.move(1200, 60);
+  await ask.pressSequentially('Hi');
+  const typed = await looks(start);
+  check(typed.y > 0.5 && typed.x < 0, `faces: and at what is typed (${JSON.stringify(typed)})`);
+  await ask.fill('');
+  const face = start.locator('#main .face').first();
+  check((await hops(start, () => face.click())) === 1, 'faces: pressed, it hops');
+  await calm.mouse.move(1200, 60);
+  const ahead = await looks(calm);
+  check(
+    ahead.x === 0 &&
+      ahead.y === 0 &&
+      (await hops(calm, () => calm.locator('#main .face').first().click())) === 0,
+    'faces: for who asks for less they stay as they are',
+  );
+  const third = await w.chat(maya, ai, 'shop', 'Slow one');
+  const answered = w.answer(ai, { hangMs: 4000 }, { ok: { reply: `Yes, ${third.title}.` } });
+  await faces(start, 'Claude working').waitFor();
+  check((await atWork(start)) === 3, 'faces: at work, its two eyes and its mouth move');
+  await faces(calm, 'Claude working').waitFor();
+  check((await atWork(calm)) === 0, 'faces: for who asks for less only the words tell it');
+  const glad = await hops(start, async () => {
+    await answered;
+    await faces(start, 'Claude ready').waitFor();
+  });
+  check(glad === 1 && (await atWork(start)) === 0, `faces: it has answered: one hop (${glad})`);
+  check((await heading.boundingBox())!.y === stood, 'faces: and nothing beside them has moved');
+  await start.route('**/chats', (r) =>
+    r.request().method() === 'POST'
+      ? r.fulfill({ status: 500, json: { error: { code: 'internal', message: 'Not now' } } })
+      : r.fallback(),
+  );
+  await ask.fill('Refused');
+  await ask.press('Enter');
+  await start.getByText('Not now').first().waitFor();
+  await start.waitForTimeout(700);
+  check(
+    (await faces(start, 'Claude ready').isVisible()) &&
+      Math.abs((await heading.boundingBox())!.y - stood) < 40 &&
+      (await start.locator('[data-worlds]').evaluate((e) => getComputedStyle(e).opacity)) !== '0',
+    'faces: after a refusal the start page is as before',
+  );
+  await start.setViewportSize({ width: 360, height: 460 });
+  check(
+    !(await start.locator('[data-worlds]').isVisible()) &&
+      !(await start.getByRole('main').locator('[data-face]').first().isVisible()) &&
+      (await start.getByPlaceholder('Describe a task').isVisible()),
+    'faces: in a low window the message box comes first',
+  );
   check(!errors.length, `no errors on the page (${errors.join('; ')})`);
 } finally {
   await browser.close();

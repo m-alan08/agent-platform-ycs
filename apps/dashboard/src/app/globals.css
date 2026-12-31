@@ -61,6 +61,11 @@
   --tag-info: #1d4ed8;
   --tag-ok: #166534;
   --tag-accent: #3f3f3a;
+  /* Of our icon, the same by day and by night: the faces of the AIs, and the worlds of the start page. */
+  --art-claude: #ff7a45;
+  --art-codex: #1fc7a6;
+  --art-gemini: #5b8cff;
+  --art-ink: #161618;
   --face-claude: #9a3412;
   --face-codex: #115e59;
   --face-gemini: #1e40af;
@@ -313,6 +318,79 @@ p {
 .flash-in {
   animation: flash-in 1.6s ease-out;
 }
+/* The face of an AI (`components/ai-faces.tsx`): eyes that are shut when it is not there. */
+.face {
+  --skin: var(--fg);
+  --mark: var(--bg);
+}
+.face[data-face='claude'] {
+  --skin: var(--art-claude);
+  --mark: var(--art-ink);
+}
+.face[data-face='codex'] {
+  --skin: var(--art-codex);
+  --mark: var(--art-ink);
+}
+.face[data-face='gemini'] {
+  --skin: var(--art-gemini);
+  --mark: var(--art-ink);
+}
+.face[data-state='asleep'] {
+  --skin: var(--line-strong);
+  --mark: var(--muted);
+}
+.face-skin {
+  fill: var(--skin);
+}
+.face-mark {
+  fill: var(--mark);
+}
+/* Where it looks (`lib/lively.ts`). */
+.face-look {
+  transform: translate(var(--look-x, 0), var(--look-y, 0));
+  transition: transform 0.15s ease-out;
+}
+.face[data-state='asleep'] .face-look {
+  transform: none;
+}
+.face-eye {
+  transition: transform 0.2s var(--snap);
+}
+@media (hover: hover) {
+  .face:hover .face-eye {
+    transform: scale(1.2);
+  }
+}
+.face[data-state='asleep'] .face-eye {
+  transform: scaleY(0.3);
+}
+/* At work it moves as the three dots do, and only then. */
+.face[data-state='working'] .face-mark {
+  animation: face-work 1.4s ease-in-out infinite;
+}
+@keyframes face-work {
+  0%,
+  60%,
+  100% {
+    transform: none;
+  }
+  30% {
+    transform: translateY(-3px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .face-eye,
+  .face-look {
+    transition: none;
+  }
+  .face:not([data-state='asleep']) .face-eye {
+    transform: none;
+  }
+  .face .face-mark {
+    animation: none !important;
+  }
+}
+
 /* An AI at work: the three dots of our icon, in its colour. Only while it really is (`lib/states.ts`). */
 .at-work {
   display: inline-flex;
