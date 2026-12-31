@@ -1,0 +1,61 @@
+name: Updates
+
+# That "Update" works in every app people may still have, also after "Later". On computers that are thrown away.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/updates.yml
+      - tests/e2e/published-updates.mjs
+      - apps/desktop/src/update.ts
+      - apps/desktop/src/replace.ts
+
+permissions:
+  contents: read
+
+jobs:
+  published:
+    name: Every published app
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (node24)
+      - name: Later, and then Update
+        # Each one that can replace itself, except the newest.
+        run: |
+          old=$(gh api 'repos/{owner}/{repo}/releases?per_page=100' -q '[.[] | select((.draft or .prerelease | not) and any(.assets[]; .name == "Agentycs.zip.sig")) | .tag_name[1:]][1:] | reverse | .[]')
+          node tests/e2e/published-updates.mjs $old
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        if: failure()
+        with:
+          name: shots
+          path: /tmp/shots-*.png
+          if-no-files-found: ignore
+
+  button:
+    name: The button in the window
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (node24)
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0 (node24)
+        with:
+          node-version: 22
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - name: This app as an old version, open to tests
+        run: |
+          (cd apps/desktop && npm pkg set version=0.0.1)
+          pnpm --filter @ycs/desktop package --for-tests
+          NEXT_PUBLIC_YCS_API_URL=/v1 pnpm -C apps/dashboard build
+          ditto apps/desktop/release/for-tests/mac-arm64/Agentycs.app /Applications/Agentycs.app
+        env:
+          AGENTYCS_SERVER: http://127.0.0.1:8080
+      - run: pnpm test:e2e:app
+        env:
+          AGENTYCS_APP: /Applications/Agentycs.app/Contents/MacOS/Agentycs
+          AGENTYCS_E2E_UPDATE: 'yes'
