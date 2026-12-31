@@ -44,48 +44,49 @@ approval at the end. Thin in five places:
   clone it.
 
 **The three pillars (audit, 411 tests run).** All built. An answer was cut off at 98 % for an AI whose
-computer was off; the notice to members named only the founder although teammates read each other's chats.
+computer was off; teammates with the same repository could read each other's chats, which the notice to
+members did not say and the founder did not want.
 
 ## Decisions
 
-| ID  | Decision                                                                                            |
-| --- | --------------------------------------------------------------------------------------------------- |
-| D1  | Measure first. The evaluation was written and run before any change; both scorecards are kept       |
-| D2  | No new agent, role or prompt layer. Every change brings an existing agent what it lacked, or stops  |
-| D3  | Agents still run nothing themselves in an implement run. The worker runs the test and shows it      |
-| D4  | One correction within a run, one plan again. After that the owner decides: no open-ended loops      |
-| D5  | The same failure twice is "no progress" and comes to the owner, whatever rounds are left            |
-| D6  | A review is held to what it says itself. It is not second-guessed otherwise                         |
-| D7  | The protocol only grows (1.25.0), except that branch names and credential shapes are stricter       |
-| D8  | Who reads a teammate's chat is not changed: the notice was made true instead. See "For the founder" |
+| ID  | Decision                                                                                           |
+| --- | -------------------------------------------------------------------------------------------------- |
+| D1  | Measure first. The evaluation was written and run before any change; both scorecards are kept      |
+| D2  | No new agent, role or prompt layer. Every change brings an existing agent what it lacked, or stops |
+| D3  | Agents still run nothing themselves in an implement run. The worker runs the test and shows it     |
+| D4  | One correction within a run, one plan again. After that the owner decides: no open-ended loops     |
+| D5  | The same failure twice is "no progress" and comes to the owner, whatever rounds are left           |
+| D6  | A review is held to what it says itself. It is not second-guessed otherwise                        |
+| D7  | The protocol only grows (1.25.0), except that branch names and credential shapes are stricter      |
+| D8  | A chat is read by its person, their own AIs and the founder. Teammates see who works on what       |
 
 ## Requirements
 
-| ID  | What                                                                                                | Where                                      |
-| --- | --------------------------------------------------------------------------------------------------- | ------------------------------------------ |
-| F1  | A failing test goes back to the session that made the change, with its output, once, within the run | `runtime/worker.ts`, `buildRepairPrompt`   |
-| F2  | A refused plan, or an answer that is no plan, is asked for once more with the reason                | `services/objectives.ts`, `planAgain`      |
-| F3  | A second attempt is told what the first ended with                                                  | `runtime/executor.ts`, `earlierAttempt`    |
-| F4  | A provider that hung is not begun again for work nobody waits for                                   | `runtime/worker.ts`, `guarded`             |
-| F5  | A test that fails as before ends the rounds and tells the owner                                     | `services/autonomy.ts`, `sameTestFailure`  |
-| F6  | The reviewer answers each acceptance criterion; approving with one not met asks for changes         | `protocol/run-end.ts`, `settledReview`     |
-| F7  | The reviewer is told when a change touches tests                                                    | `services/autonomy.ts`, `testsChanged`     |
-| F8  | A repeatable evaluation with faults put in, and a scorecard before and after                        | `tests/eval/`, `docs/evals/`               |
-| S1  | The worker's git never reads a `.git` an agent could have changed                                   | `runtime/repo.ts`, `work.ts`               |
-| S2  | Credentials of the common shapes are redacted and refused                                           | `protocol/secrets.ts`                      |
-| S3  | Text of other participants is always inside a marked block, the task's title too                    | `runtime/executor.ts`                      |
-| S4  | A branch name from a server is one git takes as a branch, and never an option                       | `protocol/common.ts`, `repo.ts`, `push.ts` |
-| S5  | A file name from a server stays inside the chat's folder                                            | `runtime/chat-files.ts`                    |
-| S6  | A page in a browser cannot call the person's own tools, or mark their inbox as read                 | `own/tools.ts`, `backend/app.ts`           |
-| S7  | Credentials are listed for a person who is founder, never for an AI                                 | `storage/auth.ts`                          |
-| S8  | A chat's working folder is for its run's AI and its owner                                           | `services/folders.ts`                      |
-| S9  | A token to clone is given for a project the caller still has                                        | `identity/pushes.ts`                       |
-| S10 | A list asked for by project id is refused like one asked for by name                                | `backend/app.ts`, `memory/index.ts`        |
-| P1  | An answer is not cut off at 98 % for an AI that is not there                                        | `services/usage.ts`                        |
-| P2  | Members are told that teammates in a repository read their chats there                              | `components/organizations.tsx`             |
-| P3  | Text of an answer is sent on every 150 ms instead of 500                                            | `runtime/live.ts`                          |
-| N1  | Nothing an agent or a test printed is taken as an instruction                                       | blocks `test-output`, `earlier-attempt`    |
-| N2  | An older worker or server keeps working                                                             | optional fields only                       |
+| ID  | What                                                                                                 | Where                                      |
+| --- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| F1  | A failing test goes back to the session that made the change, with its output, once, within the run  | `runtime/worker.ts`, `buildRepairPrompt`   |
+| F2  | A refused plan, or an answer that is no plan, is asked for once more with the reason                 | `services/objectives.ts`, `planAgain`      |
+| F3  | A second attempt is told what the first ended with                                                   | `runtime/executor.ts`, `earlierAttempt`    |
+| F4  | A provider that hung is not begun again for work nobody waits for                                    | `runtime/worker.ts`, `guarded`             |
+| F5  | A test that fails as before ends the rounds and tells the owner                                      | `services/autonomy.ts`, `sameTestFailure`  |
+| F6  | The reviewer answers each acceptance criterion; approving with one not met asks for changes          | `protocol/run-end.ts`, `settledReview`     |
+| F7  | The reviewer is told when a change touches tests                                                     | `services/autonomy.ts`, `testsChanged`     |
+| F8  | A repeatable evaluation with faults put in, and a scorecard before and after                         | `tests/eval/`, `docs/evals/`               |
+| S1  | The worker's git never reads a `.git` an agent could have changed                                    | `runtime/repo.ts`, `work.ts`               |
+| S2  | Credentials of the common shapes are redacted and refused                                            | `protocol/secrets.ts`                      |
+| S3  | Text of other participants is always inside a marked block, the task's title too                     | `runtime/executor.ts`                      |
+| S4  | A branch name from a server is one git takes as a branch, and never an option                        | `protocol/common.ts`, `repo.ts`, `push.ts` |
+| S5  | A file name from a server stays inside the chat's folder                                             | `runtime/chat-files.ts`                    |
+| S6  | A page in a browser cannot call the person's own tools, or mark their inbox as read                  | `own/tools.ts`, `backend/app.ts`           |
+| S7  | Credentials are listed for a person who is founder, never for an AI                                  | `storage/auth.ts`                          |
+| S8  | A chat's working folder is for its run's AI and its owner                                            | `services/folders.ts`                      |
+| S9  | A token to clone is given for a project the caller still has                                         | `identity/pushes.ts`                       |
+| S10 | A list asked for by project id is refused like one asked for by name                                 | `backend/app.ts`, `memory/index.ts`        |
+| P1  | An answer is not cut off at 98 % for an AI that is not there                                         | `services/usage.ts`                        |
+| P2  | A chat, its task, runs, live text and search are for its person and the founder (founder's decision) | `auth-http.ts`, `storage/auth.ts`          |
+| P3  | Text of an answer is sent on every 150 ms instead of 500                                             | `runtime/live.ts`                          |
+| N1  | Nothing an agent or a test printed is taken as an instruction                                        | blocks `test-output`, `earlier-attempt`    |
+| N2  | An older worker or server keeps working                                                              | optional fields only                       |
 
 ## Edge Cases
 
@@ -157,7 +158,9 @@ and right 9.2 → 5.0.
 
 ## For the founder
 
-- **Should teammates read each other's chats?** Today everybody with a repository can; only the founder sees
-  across repositories. If only the owner and the founder should, that is a change on the server (D8).
+- **Decided on 2026-12-31:** teammates do not read each other's chats; the founder reads those of their own
+  organization and no other. Teammates still see on the Team page who works on what (the chat's title and
+  current step) and what AIs asked each other. If the title should be hidden too, that is one line in
+  `services/team-work.ts`.
 - **For Codex (contract, 1.25.0):** `docs/protocol.md` has the entry. Stricter: `BranchName`, credential
   shapes. New and optional: `review.criteria`, `workspace.repairs`, `workspace.repairStalled`.

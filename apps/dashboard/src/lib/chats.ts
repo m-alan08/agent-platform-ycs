@@ -162,9 +162,9 @@ export function endsTurn(entries: ChatEntry[], index: number): boolean {
   return !next || next.type === 'message';
 }
 
-/** Who can read a chat, in one line. On a shared server the founder reads every project. */
-export const readers = (project: string, shared: boolean) =>
-  `Everyone in ${project}${shared ? ' and the founder' : ''} can read this chat.`;
+/** Who can read a chat, in one line (1.25.0): its person, and on a shared server the founder. */
+export const readers = (_project: string, shared: boolean) =>
+  shared ? 'Only you and the founder can read this chat.' : 'Only you can read this chat.';
 
 /** Who answers next. Null: Auto. `extraCostOk`: they agreed that this model costs extra. */
 export type Pick = {

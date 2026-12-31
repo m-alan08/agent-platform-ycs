@@ -358,10 +358,12 @@ describe('who works on what', () => {
     expect((await w.work('ned'))[0]).toMatchObject({
       personName: 'bob',
       agentId: bots.bob.id,
-      chatId: open.id,
+      // (1.25.0) What a teammate works on, without a way into the chat.
+      chatId: null,
       projectName: 'Core',
       state: 'working',
     });
+    expect((await w.work('bob'))[0]).toMatchObject({ chatId: open.id });
 
     // Another organization on the same server.
     const other = db.tx(() => createWorkspace(db, 'other', 'Other', now()));
@@ -486,7 +488,7 @@ describe('who works on what', () => {
       expect(t.work, n).toEqual([
         expect.objectContaining<Partial<TeamWork>>({
           personName: 'ann',
-          chatId: mine.id,
+          chatId: n === 'fay' || n === 'ann' ? mine.id : null,
           title: 'Set up the proxy',
           state: 'waiting',
           waitsFor: 'bob',
@@ -510,7 +512,7 @@ describe('who works on what', () => {
     const run = await w.claim(bots.bob);
     expect((await w.work('ned'))[0]).toMatchObject({
       personName: 'bob',
-      chatId: theirs.id,
+      chatId: null,
       state: 'working',
       step: 'Question from ann',
     });

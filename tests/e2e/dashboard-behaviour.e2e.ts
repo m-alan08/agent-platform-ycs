@@ -1171,7 +1171,7 @@ setTimeout(() => { try { top.location = '${away}/t'; } catch {} location = '${aw
   const chosen = () => where.locator('option:checked').innerText();
   await where.selectOption({ label: 'shop-web' });
   await where.selectOption({ label: 'No repository' });
-  await page.getByText('Everyone in third').waitFor();
+  await page.getByText(/^Only you( and the founder)? can read this chat\.$/).waitFor();
   await page.getByLabel('Describe a task').fill('What is a good name for a cat?');
   await page.keyboard.press('Enter');
   await page.waitForURL('**/chats/cht_*', { timeout: 15000 });

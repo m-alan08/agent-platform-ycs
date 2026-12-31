@@ -34,12 +34,13 @@ Only allowlisted, structured metadata defined by `@ycs/protocol`:
   as either chat does. Deleting the asked chat erases the run that read it.
 - **Thinking in those chats (1.14.0, decided by the founder on 2026-12-24):** the provider's summary of how
   the AI reached an answer. It can mention what is in files. Credentials are removed on the person's
-  computer and again on the server. People who can read the chat can open it; no agent can, and it is never
+  computer and again on the server. The chat's person and the founder can open it (1.25.0); no agent can, and it is never
   part of a prompt, a handoff, a message or a list of runs. Kept as long as its chat.
 
 - **Files in those chats (1.15.0, decided by the founder on 2026-12-24):** what a person attaches, exactly
   as it is, in the server's database and so in its backups. Until it is sent only they can read it, and it
-  is erased after 24 hours. After that everyone who can read the chat can, and their AIs' workers. An AI
+  is erased after 24 hours. After that everyone in the project who has its id can, and their AIs' workers: the
+  id is in the chat, which only its person and the founder read (1.25.0), and in a chat it was passed on to. An AI
   may pass a file of its chat on to a teammate's AI, shown in both chats. The server decides from the
   contents what kind it is, refuses programs and other files that no AI reads, and never opens, converts
   or shows one: a browser always gets it as a download. Files are **not** searched for credentials; a

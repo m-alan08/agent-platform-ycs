@@ -81,6 +81,7 @@ import {
   AppError,
   Db,
   accessibleProjectIds,
+  readsChatsOf,
   acknowledgeNotice,
   addMember,
   authenticate,
@@ -1455,12 +1456,30 @@ export function createApp(opts: AppOptions) {
       Connection: 'keep-alive',
       'X-Accel-Buffering': 'no',
     });
-    const write = (e: { seq: number; type: string; projectId: string | null }) => {
+    const owners = new Map<string, string | undefined>();
+    /** (1.25.0) What an AI writes in a chat goes to who may read the chat. */
+    const ofReadableChat = (chatId: string) => {
+      if (!owners.has(chatId))
+        owners.set(
+          chatId,
+          db.get<{ owner_id: string }>('SELECT owner_id FROM chats WHERE id = ?', chatId)?.owner_id,
+        );
+      const owner = owners.get(chatId);
+      return !owner || readsChatsOf(owner, principal);
+    };
+    const write = (e: {
+      seq: number;
+      type: string;
+      projectId: string | null;
+      entityId?: string | null;
+    }) => {
       // Ended but not yet read to its end by a stalled client: a write now is an error.
       if (res.writableEnded || res.destroyed) return;
       if (project && e.projectId && e.projectId !== project) return;
       // It carries thinking, which is for people.
       if (e.type === 'chat.parts' && principal?.kind === 'agent') return;
+      if (principal && e.type.startsWith('chat.') && e.entityId && !ofReadableChat(e.entityId))
+        return;
       if (principal && e.projectId && !accessibleProjectIds(db, principal)!.has(e.projectId))
         return;
       // The greeting has no id: it would reset the reader's Last-Event-ID to 0.

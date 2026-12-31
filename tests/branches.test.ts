@@ -736,8 +736,9 @@ describe('a pull request', () => {
     const maya = await signIn(s.url.replace(/\/v1$/, ''), 'maya');
     const hers = new YcsClient({ baseUrl: s.url, token: maya.token! });
     const as = { kind: 'human' as const, id: (await hers.me()).developer!.id };
-    await expect(hers.openPullRequest(x.chat.id, { as })).rejects.toMatchObject({ status: 403 });
-    await expect(hers.pushChat(x.chat.id, { as })).rejects.toMatchObject({ status: 403 });
+    // (1.25.0) A teammate cannot read the chat, so to them there is none.
+    await expect(hers.openPullRequest(x.chat.id, { as })).rejects.toMatchObject({ status: 404 });
+    await expect(hers.pushChat(x.chat.id, { as })).rejects.toMatchObject({ status: 404 });
     await expect(hers.openPullRequest(x.chat.id, { as: x.as })).rejects.toMatchObject({
       status: 403,
     });

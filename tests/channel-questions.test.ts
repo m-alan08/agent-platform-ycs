@@ -533,7 +533,8 @@ describe('an AI that has no chat here (1.24.0)', () => {
     expect(event).toMatchObject({ state: 'answered', question: { toChatId: null } });
     expect(event!.about.some((a) => a.chat)).toBe(false);
     for (const p of [x.sam, x.fay, x.ana]) {
-      expect((await p.api.listChats()).map((c) => c.id)).toEqual([x.soup.id]);
+      // The chat that was there before is Ana's: she and the founder have it in their list.
+      expect((await p.api.listChats()).map((c) => c.id)).toEqual(p === x.sam ? [] : [x.soup.id]);
       expect(await p.api.searchChats('Asked')).toEqual([]);
     }
     expect(await x.sam.api.listChats({ owner: x.sam.id })).toEqual([]);

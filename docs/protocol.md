@@ -245,6 +245,12 @@ Additive in 1.25.0, for work that agents do by themselves (see `docs/evals/READM
   names a criterion as not met is submitted as `request_changes`, with each such criterion as a `major`
   finding. Nothing else about a verdict changes.
 - **`testPassed`, `sameTestFailure`, `settledReview`** are exported for both sides.
+- **A chat is read by its person, that person's own AIs and the founder in person** (stricter, decided by
+  the founder on 2026-12-31). Before, everybody with the project could. For everyone else every route with
+  `:chatId`, and with the `:taskId` or `:runId` of a chat, answers 404; `GET /chats`, `/chats/search` and
+  `GET /tasks` leave such chats out; `chat.live` and `chat.parts` are not sent on `/stream`. `GET /team`
+  still names the work (title, step) with `chatId: null`. What AIs address to each other's chats
+  (`teamMessages`, `questions`) is unchanged.
 - **Server behaviour, no field:** a plan that is refused, or is no plan (`bad_output`), is asked for once
   more with the reason (idempotency key `objective:<id>:plan:2`), unless the planner itself reported it
   as blocked or declined, or nobody could be given work. A failing test that fails as it did after the
