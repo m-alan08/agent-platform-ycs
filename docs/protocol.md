@@ -211,6 +211,11 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   one that holds it back. Such a commit or test counts for nothing once that run was stopped or failed, and a
   completion that the agent itself had said is taken back when the run is cancelled. `POST /events` still takes
   late events. Edits of files go on making an approval outdated.
+- **`POST /runs/:id/pause`** pauses a `queued` or `running` run and ends its lease. It answers 400 once the run was
+  asked to stop. `POST /runs/:id/resume` answers 403 to an AI when a person paused the run, or when its attempts are
+  used up.
+- **`GET /workers`** leaves out `lastError` for a credential that is limited to some projects, also for the AI's own
+  person: it does not say which project it is from.
 - **Workers of an earlier version** go on as before until a run of the task is stopped. After that the server
   refuses what they send without a lease, and their next run of that task fails: restart them.
 

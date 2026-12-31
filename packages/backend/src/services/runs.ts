@@ -956,6 +956,8 @@ export function pauseRun(ctx: Ctx, id: string, input: unknown): Run {
       );
     if (r.status !== 'queued' && r.status !== 'running')
       throw invalid(`cannot pause run in status ${r.status}`);
+    // A pause can be taken back, and a stop cannot.
+    if (r.cancelRequested) throw invalid('the run was asked to stop already');
     const reason = req.note ?? 'paused by owner';
     const next: Run = {
       ...move(ctx, r, 'paused', reason, actorKey(req.as)),
@@ -964,7 +966,6 @@ export function pauseRun(ctx: Ctx, id: string, input: unknown): Run {
     delete next.lease;
     // With an earlier `unavailable` it would look like an AI that could not start, and go on by itself.
     delete next.lastError;
-    delete next.cancelRequested;
     save(ctx, next);
     recordRunEvent(ctx, {
       runId: next.id,
@@ -992,6 +993,13 @@ export function resumeRun(ctx: Ctx, id: string, input: unknown): Run {
         "only the managed agent's owner, or their AI that asked for it, can resume a run",
       );
     if (r.status !== 'paused') throw invalid(`run is ${r.status}`);
+    if (!isOwner(r, req.as)) {
+      // What a person stopped waits for a person, and an approval is for so many attempts.
+      if (r.history.findLast((h) => h.to === 'paused')?.by?.startsWith('human:'))
+        throw forbidden('a person paused this run: only its owner can resume it');
+      if (r.attempts >= r.maxAttempts)
+        throw forbidden('its attempts are used up: only its owner can resume it');
+    }
     const next = move(
       ctx,
       { ...r, runAt: iso(ctx) },
@@ -1017,14 +1025,16 @@ export function resumeRun(ctx: Ctx, id: string, input: unknown): Run {
  * Server-side stuck-run reaper: finds running runs whose lease expired and that cannot be retried
  * (cancel requested, past deadline, or exhausted attempts), ending them immediately so they never
  * stay stuck in "running" when no worker returns for that agent. Runs with remaining attempts stay
- * eligible for direct reclaim by the next worker (`running` -> `running`).
+ * eligible for direct reclaim by the next worker (`running` -> `running`). An answer in the AI's own
+ * app goes on there without us, and is taken up again when its worker is back (`takeFollowed`).
  */
 export function reapExpiredRuns(ctx: Ctx, limit = 100): string[] {
   return ctx.db.tx(() => {
     const now = iso(ctx);
     const expired = docs<Run>(
       ctx.db.all(
-        `SELECT doc FROM runs WHERE status = 'running' AND lease_expires_at < ? ORDER BY lease_expires_at ASC LIMIT ?`,
+        `SELECT doc FROM runs WHERE status = 'running' AND lease_expires_at < ?
+           AND json_type(doc, '$.followed') IS NULL ORDER BY lease_expires_at ASC LIMIT ?`,
         now,
         limit,
       ),

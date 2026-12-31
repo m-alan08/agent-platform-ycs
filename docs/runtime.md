@@ -37,6 +37,10 @@ awaiting_approval ───────────► queued ──────
   are untrusted; nothing executes on a founder's machine because another agent asked. An owner may set
   a standing per-agent policy (`ycs runtime policy`) that auto-approves runs from named requesters;
   setting it is itself a human action.
+- **Pause.** The owner, or their AI that asked for the run, can pause one that is `queued` or `running`
+  (`POST /runs/:id/pause`). Its lease ends at once, and it stays paused until somebody resumes it. A run that
+  was asked to stop cannot be paused. The AI cannot resume what a person paused, nor a run whose attempts are
+  used up: its owner can.
 - **Claim.** `POST /runs/claim` atomically takes the oldest runnable run for the worker's agent:
   `queued` with `runAt <= now`, or `running` whose lease expired (the previous worker crashed). Every
   claim increments `attempts` and issues a fresh **lease token**. SQLite serialises writers, so no
@@ -441,6 +445,7 @@ What this does not protect against:
 | Keyed side effects, crash at each phase, stale worker, usage-limit resume with session, outages | `tests/runtime-worker.test.ts`                    |
 | Real worker process killed with SIGKILL and recovered                                           | `tests/runtime-crash.test.ts`                     |
 | Identity, ownership, project isolation, revocation on a shared server                           | `tests/runtime-auth.test.ts`                      |
+| A pause undoes no stop and adds no attempts; who reads what went wrong with a worker            | `tests/run-pause.test.ts`                         |
 | Executor flags, credential stripping, prompt framing, error classification                      | `packages/client/test/runtime-executors.test.ts`  |
 
 What was observed with real providers is recorded in [implementation-status.md](implementation-status.md).
