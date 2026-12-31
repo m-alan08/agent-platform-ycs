@@ -78,6 +78,9 @@ const newest = run(
   .at(-1);
 const failures = [];
 for (const old of process.argv.slice(2)) {
+  // The apps up to 0.4.7 ask GitHub's API, which answers one address 60 times an hour.
+  const { rate } = JSON.parse(run('/usr/bin/curl', '-sf', 'https://api.github.com/rate_limit'));
+  console.log(`     GitHub's API answers ${rate.remaining} more times`);
   const from = Date.now();
   try {
     for (const p of [APP, KEPT, LOG]) rmSync(p, { recursive: true, force: true });
@@ -121,7 +124,6 @@ for (const old of process.argv.slice(2)) {
     console.log(`     buttons: ${buttons().join('|')}`);
     if (existsSync(LOG)) console.log(readFileSync(LOG, 'utf8').slice(-1500));
     try {
-      run('/usr/sbin/screencapture', '-x', `/tmp/shots-${old}.png`);
       run('/usr/bin/pkill', '-f', `${APP}/Contents/MacOS/Agentycs`);
     } catch {
       /* it ended already */

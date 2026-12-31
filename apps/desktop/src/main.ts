@@ -37,7 +37,8 @@ import { UPDATE_KEY } from './update-key';
 declare const BUILT_FOR: string;
 /** This build may be driven by a test. */
 declare const FOR_TESTS: boolean;
-const DAY = 24 * 3_600_000;
+
+const HOURS_4 = 4 * 3_600_000;
 
 const SERVER = serverOf(process.env.AGENTYCS_SERVER ?? BUILT_FOR);
 const DOWNLOAD = `${SERVER}/download`;
@@ -512,7 +513,7 @@ async function start() {
   if (updates && (await settle(installed).catch((e: Error) => log(`update: ${e.message}`))))
     void didNotUpdate();
   else void lookForUpdate();
-  setInterval(() => void lookForUpdate(), DAY).unref();
+  setInterval(() => void lookForUpdate(), HOURS_4).unref();
 }
 
 /** `next`: the new version that is opened afterwards. */
