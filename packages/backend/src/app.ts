@@ -203,7 +203,7 @@ import {
   listDeletedChats,
 } from './services/chat-delete';
 import { stampAbout } from './services/chat-order';
-import { searchChats } from './services/chat-search';
+import { searchChannels, searchChats } from './services/chat-search';
 import { afterAnswer, afterRestart } from './services/after-answer';
 import {
   addProjectFile,
@@ -739,6 +739,7 @@ export function createApp(opts: AppOptions) {
   // --- channels (1.23.0). Switched off they are kept, and nobody is shown them.
   if (opts.channels !== 'off') {
     route('GET', '/channels', ({ query }) => listChannels(ctx, query));
+    route('GET', '/channels/search', ({ query }) => searchChannels(ctx, query.q));
     route('POST', '/channels', ({ body }) => createChannel(ctx, body), 201);
     route('PATCH', '/channels/:conversationId', ({ params, body }) =>
       updateChannel(ctx, params.conversationId!, body),

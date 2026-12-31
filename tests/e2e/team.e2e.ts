@@ -222,6 +222,15 @@ try {
   await between.getByText('Fay’s Claude tells Bob').waitFor();
   check((await between.getByText('Waits for Bob').count()) === 1, 'between AIs: state and names');
 
+  // The founder adds people from here: the audit of 30 December found no way to on this page.
+  await page.getByRole('button', { name: 'Add people' }).click();
+  await page
+    .getByRole('region', { name: 'Add people' })
+    .getByRole('button', { name: 'Copy link' })
+    .waitFor();
+  await page.getByRole('button', { name: 'Add people' }).click();
+  check(true, 'founder: adds people from the team page');
+
   const look = async (p: Page, name: string) => {
     for (const width of [360, 1280]) {
       await p.setViewportSize({ width, height: width === 360 ? 800 : 900 });
@@ -241,6 +250,10 @@ try {
   check(
     !/secret/i.test(await other.locator('main').innerText()),
     'member: nothing of a project of others',
+  );
+  check(
+    (await other.getByRole('button', { name: 'Add people' }).count()) === 0,
+    'member: cannot add people',
   );
   await look(other, 'member-dark');
   await other.context().close();

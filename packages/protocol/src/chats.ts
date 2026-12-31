@@ -416,6 +416,17 @@ export const ChatHit = z.object({
 });
 export type ChatHit = z.infer<typeof ChatHit>;
 
+/** (1.27.0) A message of a channel that a search found. `threadId`: the post its thread begins with. */
+export const ChannelHit = z.object({
+  channelId: idOf('conversation'),
+  channelName: z.string(),
+  projectId: ProjectId,
+  postId: idOf('message'),
+  threadId: idOf('message'),
+  excerpt: z.string(),
+});
+export type ChannelHit = z.infer<typeof ChannelHit>;
+
 export const PushChatRequest = z.object({
   as: ActorRef,
   /** Agreed: everyone can see a public repository. */
