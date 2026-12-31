@@ -153,6 +153,9 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   own window; no endpoint changed. Absent in apps up to 0.4.2, which ask with a dialog at each start instead: a page then shows
   no button.
 
+Stricter in 1.27.0, as 1.26.0 already meant it: `GET /runs` leaves out the runs of chats the caller may not read, and
+the runs that answer a question from such a chat; `GET /files/:id` answers 404 for a file of one.
+
 ### 1.26.0 (stricter: branch names, more credential shapes, lists by project id)
 
 - **`BranchName` is what git takes as one branch.** Refused now: a name that begins with `-`, `.` or `/`,

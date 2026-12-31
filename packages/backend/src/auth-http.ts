@@ -70,7 +70,9 @@ const ENTITY_TABLE: Record<string, string> = {
 const CHAT_OWNER: Record<string, string> = {
   chatId: 'SELECT owner_id FROM chats WHERE id = ?',
   taskId: 'SELECT owner_id FROM chats WHERE task_id = ?',
-  runId: `SELECT c.owner_id FROM runs r JOIN chats c ON c.id = json_extract(r.doc, '$.chatId')
+  // An answer for a teammate's AI has the chat it knows about in it, and that is nobody else's either.
+  runId: `SELECT c.owner_id FROM runs r JOIN chats c
+           ON c.id = coalesce(json_extract(r.doc, '$.chatId'), json_extract(r.doc, '$.question.chatId'))
            WHERE r.id = ?`,
 };
 

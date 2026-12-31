@@ -2285,11 +2285,23 @@ describe('on a shared server', () => {
     expect((await bob.call('GET', `/chats/search?q=Secret`)).data).toEqual([]);
     const leaks: string[] = [];
     for (const path of [
-      ...['/runs', '/tasks', '/tasks?project=lab', '/messages?project=lab', '/events?project=lab'],
+      ...[
+        '/runs?project=lab',
+        '/tasks',
+        '/tasks?project=lab',
+        '/messages?project=lab',
+        '/events?project=lab',
+      ],
       ...['/overview?project=lab', '/summary?project=lab', '/conversations?project=lab'],
-      ...['/inbox?peek=true', '/coordination?project=lab', '/sessions', '/claims?project=lab'],
+      ...[
+        `/inbox?recipient=human:${bob.id}&peek=true`,
+        '/coordination?project=lab',
+        '/sessions',
+        '/claims?project=lab',
+      ],
     ]) {
       const read = await bob.call('GET', path);
+      expect(read.status, path).toBe(200);
       if (/Secret/.test(JSON.stringify(read.data))) leaks.push(path);
     }
     expect(leaks.join(' ')).toBe('');

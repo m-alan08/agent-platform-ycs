@@ -39,8 +39,8 @@ Only allowlisted, structured metadata defined by `@ycs/protocol`:
 
 - **Files in those chats (1.15.0, decided by the founder on 2026-12-24):** what a person attaches, exactly
   as it is, in the server's database and so in its backups. Until it is sent only they can read it, and it
-  is erased after 24 hours. After that everyone in the project who has its id can, and their AIs' workers: the
-  id is in the chat, which only its person and the founder read (1.26.0), and in a chat it was passed on to. An AI
+  is erased after 24 hours. After that it is as private as the chat (1.27.0): its person with their AIs and the founder
+  read it, and whoever sent it on; knowing its id is not enough. The same holds for the runs of a chat, in lists too. An AI
   may pass a file of its chat on to a teammate's AI, shown in both chats. The server decides from the
   contents what kind it is, refuses programs and other files that no AI reads, and never opens, converts
   or shows one: a browser always gets it as a download. Files are **not** searched for credentials; a

@@ -26,6 +26,7 @@ import {
   type Ctx,
   AppError,
   accessibleProjectIds,
+  readsChatsOf,
   assertActor,
   currentPrincipal,
   doc,
@@ -235,6 +236,12 @@ export const tooLarge = () =>
 const full = () =>
   new AppError('conflict', 'Storage is full. The founder can free some in Settings.', 409);
 
+/** (1.26.0) A file in a chat is as private as the chat. */
+const readsChat = (ctx: Ctx, chatId: string) => {
+  const c = ctx.db.get<{ owner_id: string }>('SELECT owner_id FROM chats WHERE id = ?', chatId);
+  return !!c && readsChatsOf(c.owner_id);
+};
+
 /** The same answer for a file that does not exist and one that the caller may not see. */
 function readable(ctx: Ctx, id: string): Row {
   const r = ctx.db.get<Row>('SELECT * FROM files WHERE id = ?', id);
@@ -245,7 +252,8 @@ function readable(ctx: Ctx, id: string): Row {
       (r.deleted_chat_id
         ? isFounder() && accessibleProjectIds(ctx.db)!.has(r.project_id!)
         : r.project_id
-          ? accessibleProjectIds(ctx.db)!.has(r.project_id)
+          ? accessibleProjectIds(ctx.db)!.has(r.project_id) &&
+            (!r.chat_id || r.owner_id === p.developerId || readsChat(ctx, r.chat_id))
           : p.kind === 'human' &&
             r.owner_id === p.developerId &&
             r.workspace_id === p.workspaceId));

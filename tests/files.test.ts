@@ -111,7 +111,7 @@ describe('what a file is', () => {
 });
 
 describe('a file on the server', () => {
-  it('is its uploader’s alone until it is sent, then every reader’s of the chat', async () => {
+  it('is its uploader’s alone until it is sent, then the founder’s too, and no teammate’s', async () => {
     const { fay, ann, bob } = await shared();
     const f = await ann.client.uploadFile(ann.as, '../notes.txt', bytes('one'));
     expect(f).toMatchObject({ name: 'notes.txt', kind: 'text', size: 3 });
@@ -125,7 +125,7 @@ describe('a file on the server', () => {
     expect(await status(fay.client.uploadFile(ann.as, 'x', bytes('x')))).toBe(403);
 
     await ann.client.startChat({ as: ann.as, project: 'lab', text: 'Read it', fileIds: [f.id] });
-    expect(await read()).toEqual([200, 200, 200]);
+    expect(await read()).toEqual([200, 200, 404]);
     // A sent file stays: it can neither be removed nor sent a second time.
     expect(await status(ann.client.removeFile(ann.as, f.id))).toBe(403);
     expect(
