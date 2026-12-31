@@ -189,7 +189,9 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   slept could complete the task of a run that had been cancelled. `POST /reviews/:id/results` takes it too, for
   a review run. An older server ignores the field.
   - So does `POST /messages`, with `taskId`. A message cannot be taken back, so it is refused as soon as the run was
-    asked to stop: its person could read "Run completed" about a run that they had cancelled.
+    asked to stop: its person could read "Run completed" about a run that they had cancelled. An agent's message with
+    `via: "worker"` and no lease needs a `taskId` (400), and a run of that agent for the task that is under way. It is
+    refused (409) once any run of it was stopped or paused.
 - **A cancellation holds without the lease too.** Whoever left `leaseToken` out could still complete the task of
   a cancelled run and record its commit. The server now goes by its own records, not by `via` or the version of
   the caller. Once a run that an agent had begun on a task was stopped, these answer 409 in that agent's name
@@ -216,9 +218,14 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - **`POST /runs/:id/pause`** pauses a `queued` or `running` run and ends its lease. It answers 400 once the run was
   asked to stop. `POST /runs/:id/resume` answers 403 to an AI when a person paused the run, or when its attempts are
   used up.
+- **A run's time and budget hold at every point**, not only with a heartbeat. A run past its `timeoutSeconds` or
+  `budget` ends as `failed` with `timeout` or `budget_exceeded`, also when its worker reports a success, a failure or a
+  cancellation, and with the `usage` that comes with that report. It is not tried again, not given out by a claim, and
+  completes no task. It counts as stopped: what its worker or agent says without a lease is refused as after a
+  cancellation. When a person had cancelled it, or its task or objective has ended, it is `cancelled` as before.
 - **`GET /workers`** leaves out `lastError` for a credential that is limited to some projects, also for the AI's own
   person: it does not say which project it is from.
-- **Workers of an earlier version** go on as before until a run of the task is stopped. After that the server
+- **Workers of an earlier version** go on as before until a run of the task is stopped or paused. After that the server
   refuses what they send without a lease, and their next run of that task fails: restart them.
 
 ### 1.24.0 (additive: every AI can be asked in a channel, people are added there, and runs are watched)

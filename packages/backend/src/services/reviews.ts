@@ -36,7 +36,7 @@ import {
 import { tellReview } from './channel-events';
 import { assertMayApprove, assertMayTest, assertWorksOn, personOf } from './ownership';
 import { assertNotStopped, duringRun, stopOf } from './after-stop';
-import { leaseLost } from './runs';
+import { isToStop, leaseLost } from './runs';
 import { assignTask, getTaskRecord, transition, verifiedWorkerRun } from './tasks';
 import {
   judgedOwnTask,
@@ -450,7 +450,7 @@ function workerVerdict(ctx: Ctx, reviewId: string): ReviewResult | undefined {
   ).find((r) => r.provenance.via === 'worker');
   if (earlier) return earlier;
   const runs = reviewRuns(ctx, reviewId);
-  if (runs.length && runs.every((r) => r.cancelRequested || ENDED.includes(r.status)))
+  if (runs.length && runs.every((r) => ENDED.includes(r.status) || isToStop(ctx, r)))
     throw invalid('the review run was cancelled or has ended; its verdict is not taken');
   return undefined;
 }
@@ -474,7 +474,7 @@ function assertVerdictOf(ctx: Ctx, reviewId: string, leaseToken: string | undefi
     // One that was asked to stop has its lease until its worker ends.
     if (
       !runs.some(
-        (r) => r.status === 'running' && !r.cancelRequested && r.lease?.token === leaseToken,
+        (r) => r.status === 'running' && !isToStop(ctx, r) && r.lease?.token === leaseToken,
       )
     )
       throw leaseLost();

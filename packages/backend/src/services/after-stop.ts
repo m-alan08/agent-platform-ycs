@@ -15,7 +15,7 @@ import { actorKey, sameActor } from '@ycs/protocol';
 import { AppError, type Ctx, docs } from '@ycs/storage';
 import { CANCEL_REQUESTED } from './autonomy';
 import { approvalCounts, sameSide } from './ownership';
-import { leaseLost } from './runs';
+import { isToStop, leaseLost } from './runs';
 import { TAKEN_AWAY } from './working';
 
 /** The entries since it last began: an answer in the AI's own app can go on after it was stopped. */
@@ -107,6 +107,25 @@ export function heldBackBy(ctx: Ctx, taskId: string, by: ActorRef): Run | null {
   return givenAgain(ctx, taskId, by, stop) ? null : run;
 }
 
+/** Somebody paused it, or switched runs off. Its lease ended then, and its worker may not know. */
+const wasPaused = (r: Run) =>
+  r.history.some((h) => h.to === 'paused' && !!h.by && h.by !== 'system:system');
+
+/** One of these runs is under way, and none was stopped or paused: only a lease tells whose worker speaks. */
+function assertAtWork(ctx: Ctx, runs: Run[]): void {
+  const atWork = runs.filter((r) => r.status === 'running');
+  if (!atWork.length || atWork.some((r) => isToStop(ctx, r))) throw leaseLost();
+  if (runs.some((r) => stopOf(r) || wasPaused(r))) throw leaseLost();
+}
+
+/**
+ * What a worker tells people about its run cannot be taken back. One of an earlier version has no lease
+ * to show, so it needs at least a run of its agent for that task that is under way.
+ */
+export function assertWorkerAtWork(ctx: Ctx, taskId: string, by: ActorRef): void {
+  assertAtWork(ctx, runsOf(ctx, taskId, by.id));
+}
+
 /**
  * Refuses what is said without a lease in the name of an agent that was stopped. Whoever says that they
  * are its worker needs a run that is under way, and a lease as soon as one was stopped, whatever the
@@ -116,8 +135,7 @@ export function assertNotStopped(ctx: Ctx, taskId: string, by: ActorRef, via?: s
   if (by.kind !== 'agent') return;
   if (via === 'worker') {
     const runs = runsOf(ctx, taskId, by.id);
-    if (runs.length && (!runs.some((r) => r.status === 'running') || runs.some(stopOf)))
-      throw leaseLost();
+    if (runs.length) assertAtWork(ctx, runs);
     return;
   }
   const run = heldBackBy(ctx, taskId, by);

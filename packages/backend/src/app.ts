@@ -706,7 +706,7 @@ export function createApp(opts: AppOptions) {
   // --- messaging
   route('POST', '/messages', ({ body, res }) => {
     const { leaseToken, ...req } = SendMessageRequest.parse(body);
-    if (leaseToken) assertRunGoesOn(ctx, { ...req, leaseToken });
+    assertRunGoesOn(ctx, { ...req, leaseToken });
     const { message, duplicate } = sendMessage(ctx, req, stampAbout(ctx, req.taskId));
     // Delegating to a managed agent requests a run (owner approval still applies).
     // The message is already stored: a run that cannot be requested is not a failed message.
