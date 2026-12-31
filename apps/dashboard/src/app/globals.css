@@ -46,7 +46,8 @@
   --fg: #1c1c1a;
   --muted: #66665f;
   --faint: #6f6f68;
-  --accent: #4f46e5;
+  /* The interface itself is ink. Colour says which AI it is, or how something stands. */
+  --accent: #1c1c1a;
   --accent-fg: #ffffff;
   --ok: #15803d;
   --warn: #b45309;
@@ -59,7 +60,7 @@
   --tag-warn: #92400e;
   --tag-info: #1d4ed8;
   --tag-ok: #166534;
-  --tag-accent: #4338ca;
+  --tag-accent: #3f3f3a;
   --face-claude: #9a3412;
   --face-codex: #115e59;
   --face-gemini: #1e40af;
@@ -85,7 +86,7 @@
   --fg: #ececea;
   --muted: #a3a39d;
   --faint: #8f8f89;
-  --accent: #8b87ff;
+  --accent: #ececea;
   --accent-fg: #1b1b1a;
   --ok: #4ade80;
   --warn: #fbbf24;
@@ -97,7 +98,7 @@
   --tag-warn: #fbbf24;
   --tag-info: #60a5fa;
   --tag-ok: #4ade80;
-  --tag-accent: #a5a2ff;
+  --tag-accent: #d4d4ce;
   --face-claude: #fb923c;
   --face-codex: #2dd4bf;
   --face-gemini: #93c5fd;
@@ -220,7 +221,7 @@ p {
 .hljs-type,
 .hljs-name,
 .hljs-tag {
-  color: var(--accent);
+  color: var(--claude);
 }
 .hljs-string,
 .hljs-regexp,
@@ -312,7 +313,40 @@ p {
 .flash-in {
   animation: flash-in 1.6s ease-out;
 }
+/* An AI at work: the three dots of our icon, in its colour. Only while it really is (`lib/states.ts`). */
+.at-work {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+.at-work > i {
+  width: 4px;
+  height: 4px;
+  border-radius: 9999px;
+  background: currentColor;
+  animation: at-work 1.4s ease-in-out infinite;
+}
+.at-work > i:nth-child(2) {
+  animation-delay: 0.16s;
+}
+.at-work > i:nth-child(3) {
+  animation-delay: 0.32s;
+}
+@keyframes at-work {
+  0%,
+  60%,
+  100% {
+    opacity: 0.35;
+    transform: none;
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
 @media (prefers-reduced-motion: reduce) {
+  .at-work > i,
   .live-pulse,
   .flash-in {
     animation: none;
