@@ -147,6 +147,18 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.29.0 (additive: the limits of single models, and what an unnamed window spans)
+
+For the ring beside the person's name, which shows every limit of the AI in use as that AI's own service names it.
+
+- `ModelLimit`: a `UsageWindow` with `model`, the name its service gives it ("opus", "Fable", "GPT-5.3-Codex-Spark",
+  "Other models").
+- `ReportUsageRequest.models` (at most 20) and `AgentUsage.models`. They are kept and shown and decide nothing: neither
+  the state nor a handoff, as such a limit ends work with that one model only. A report need not name them all; one it
+  leaves out stays until it resets. Alone they are no report.
+- `UsageWindow.span`: `day` or `month`, for a window of kind `other` whose service says what it spans.
+- Workers before 1.29.0 send neither; a server before it drops both.
+
 ### 1.28.0 (additive: the app tells its window about a newer version)
 
 - `AppBridge.update()`, `updateNow()` and `onUpdate(f)`, with `AppUpdate { version, loading }`. Only between the Mac app and its
