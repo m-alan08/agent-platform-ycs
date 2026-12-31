@@ -1,0 +1,27 @@
+# Now
+
+As of 2026-12-31. Check `git log` and the open pull requests before relying on it.
+
+## State
+- Mac app: 0.4.6 is released, 0.4.7 is built as a draft release. Server and pages run on Railway.
+- Works: chats with Claude, ChatGPT, Gemini and Grok, handoff at a limit, team channels, overlap warnings, pull request on a click, dictation, self-update.
+- Overlap test with real Claude and ChatGPT on one Mac: 7 of 8 rounds right. The miss: one feature built in two files under two names.
+- Live acceptance test of agents working alone: all four stages passed ([#71](https://github.com/m-alan08/agent-platform-ycs/pull/71), not merged).
+
+## Next
+1. The test with two people on two Macs: `docs/two-macs.md`. The practice repository exists.
+2. Publish 0.4.7 after somebody opened the draft on a Mac.
+3. Then the order in [[Product]]: phone app, then cloud.
+
+## Waits for a person
+- Merge or close [#71](https://github.com/m-alan08/agent-platform-ycs/pull/71) (acceptance record) and [#86](https://github.com/m-alan08/agent-platform-ycs/pull/86) (master-plan skill).
+- Answers from the AI makers before any outside pilot: [[Providers]].
+- An open-source licence: the repository is public and has none. ChatGPT's sign-in needs one.
+- An Apple developer account: without it macOS makes people press "Open Anyway".
+
+## Not proven yet
+- Two people on two computers.
+- Agents finishing whole objectives with real models after the changes of 2026-12-31; `pnpm eval` uses stand-ins.
+- Cursor with a real account.
+- Connecting the ChatGPT, claude.ai and Grok web apps to our server.
+- Full list: `docs/limitations.md`.
