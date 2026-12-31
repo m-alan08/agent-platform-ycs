@@ -428,7 +428,9 @@ try {
   }
   shown = ben.page;
   await ben.page.getByRole('searchbox', { name: 'Search chats' }).fill('price');
-  await ben.page.getByRole('list', { name: 'Chats found' }).getByRole('link').nth(1).waitFor();
+  const hits = ben.page.getByRole('list', { name: 'Chats found' }).getByRole('link');
+  await hits.first().waitFor();
+  check((await hits.count()) === 1, '6: a member finds their own chats alone');
   check(
     (await ben.page.getByRole('combobox', { name: 'Whose chats' }).count()) === 0,
     '6: a member has no such choice, also when searching',

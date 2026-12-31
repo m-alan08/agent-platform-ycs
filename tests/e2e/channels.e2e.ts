@@ -337,8 +337,7 @@ try {
   check(
     (await list.getByRole('option').allInnerTexts())
       .map((t) => t.replace(/\s+/g, ' '))
-      .join('|') ===
-      'S Sam|X Sam’s ChatGPT|X Sam’s ChatGPT Product photos|X Sam’s ChatGPT Sales tax',
+      .join('|') === 'S Sam|Sam’s ChatGPT|Sam’s ChatGPT Product photos|Sam’s ChatGPT Sales tax',
     'mention: people first, then their AIs, then the chats of those',
   );
   await box(page).press('Enter');
