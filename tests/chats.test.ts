@@ -366,6 +366,12 @@ describe('at a limit', () => {
     // The clock here goes on with every look at it, so on a fast computer a short lease runs out.
     x.computer.lease = 60;
     const { chat } = await x.start('Add b', { repository: REPO, agentId: x.claude.id });
+    // The other AI is there to go on: its worker asked for work a moment ago.
+    await x.client.claimRun({
+      as: { kind: 'agent', id: x.codex.id },
+      workerId: 'w',
+      leaseSeconds: 10,
+    });
     // The provider's CLI says how much is used while it works. Nobody else reports anything.
     await x.answer(x.claude.id, {
       hangMs: 60_000,
@@ -389,6 +395,34 @@ describe('at a limit', () => {
     const beat = await x.client.runHeartbeat(run!.id, { as, leaseToken: run!.lease!.token! });
     expect(beat).toMatchObject({ cancelRequested: false });
     expect(beat.limitReached).toBeUndefined();
+  });
+
+  it('is left to finish at 98 % when the only other AI is not there, and is passed on after it', async () => {
+    const x = await setup();
+    const { chat } = await x.start('Go', { agentId: x.claude.id });
+    const as = { kind: 'agent' as const, id: x.claude.id };
+    const { run } = await x.client.claimRun({ as, workerId: 'w', leaseSeconds: 60 });
+    // Codex's computer is off: no worker of it was ever seen.
+    const options = await x.client.chatOptions(`human:${x.adam.id}`);
+    expect(options.ais.find((a) => a.id === x.codex.id)).toMatchObject({ ready: false });
+    await x.client.reportUsage(x.claude.id, { usedPercent: 98 });
+    const beat = await x.client.runHeartbeat(run!.id, { as, leaseToken: run!.lease!.token! });
+    expect(beat).toMatchObject({ cancelRequested: false });
+    expect(beat.limitReached).toBeUndefined();
+    expect((await x.client.getChat(chat.id)).chat.status.agentName).toBe('Claude');
+    // The answer ends by itself. What comes after it goes to the other AI, as before.
+    await x.client.completeRun(run!.id, {
+      as,
+      leaseToken: run!.lease!.token!,
+      outcome: 'succeeded',
+      result: {
+        provider: 'simulated',
+        output: { acknowledged: true, outcome: 'completed', summary: 'Done.', reply: 'Done.' },
+      },
+    });
+    await x.client.reportUsage(x.claude.id, { usedPercent: 98 });
+    await x.client.sendToChat(chat.id, { as: x.adam, text: 'And now?' });
+    expect((await x.client.getChat(chat.id)).chat.status.agentName).toBe('Codex');
   });
 
   it('a report from the AI itself moves an answer in progress as well', async () => {

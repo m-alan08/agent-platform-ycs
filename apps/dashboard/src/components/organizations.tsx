@@ -54,6 +54,9 @@ const listNames = new Intl.ListFormat('en', { type: 'conjunction' });
 export const foundersSee = (founders: string[] | null) =>
   `${founders?.length ? listNames.format(founders) : 'The founder'} can see everything people and their AIs do here.`;
 
+/** As true as the sentence before it: `GET /chats` gives a chat to everybody who has its project. */
+const TEAM_READS = 'People in a repository can read each other’s chats in it.';
+
 /** Told once to each member, until they say they have seen it. */
 export function FounderNotice() {
   const { session, reloadSession } = useIdentity();
@@ -66,7 +69,7 @@ export function FounderNotice() {
       className="flex flex-wrap items-center gap-3 border-b border-warn/30 bg-warn/10 px-6 py-3 text-ui"
     >
       <p className="min-w-0 flex-1 basis-60">
-        {foundersSee(founders)}
+        {foundersSee(founders)} {TEAM_READS}
         {error && (
           <span role="alert" className="block text-xs text-bad">
             {error}
