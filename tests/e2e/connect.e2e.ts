@@ -12,6 +12,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type BrowserContext, type Page, chromium } from 'playwright-core';
+import { frontOf } from '../../deploy/server/front.mjs';
 import { createApp } from '../../packages/backend/src/app';
 import { startFakeGithub } from '../../packages/backend/test/fake-github';
 import { issueCredential } from '../../packages/storage/src/index';
@@ -347,6 +348,55 @@ try {
       'front F6: the browser way tells who can read it first',
     );
     await context.close();
+  }
+  {
+    // As on the server, where one address is for all: a stranger and a search engine get it ready to read.
+    const one = frontOf({ api: port, pages: Number(new URL(base).port) });
+    await new Promise<void>((r) => one.listen(0, '127.0.0.1', r));
+    const home = `http://127.0.0.1:${(one.address() as AddressInfo).port}`;
+    const res = await fetch(home);
+    const html = await res.text();
+    const has = (...all: string[]) => all.every((x) => html.includes(x));
+    check(
+      has('aria-label="Get your AIs talking."', 'Which AIs can I use?', '"SoftwareApplication"'),
+      'search: the front page is in the first answer, without a script',
+    );
+    check(
+      has('<link rel="canonical" href="https://', 'your team’s AI coding agents', 'preview.png') &&
+        !html.includes('noindex') &&
+        !res.headers.get('cache-control')?.includes('s-maxage'),
+      'search: it may be found, under one address, and nobody in between keeps it',
+    );
+    check(
+      (await (await fetch(`${home}/chats`)).text()).includes('noindex') &&
+        (await (await fetch(`${home}/robots.txt`)).text()).includes('Sitemap: https://') &&
+        (await (await fetch(`${home}/sitemap.xml`)).text()).includes('<loc>https://') &&
+        (await fetch(`${home}/preview.png`)).ok,
+      'search: the inside of the app is not, and the map is there',
+    );
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 720 },
+      userAgent: MAC,
+    });
+    const page = await context.newPage();
+    const wrong: string[] = [];
+    page.on('pageerror', (e) => wrong.push(e.message));
+    page.on('console', (m) => m.type() === 'error' && wrong.push(m.text()));
+    await page.goto(home);
+    await front(page).waitFor();
+    await page.locator('.stage[data-live]').waitFor();
+    check(!wrong.length, `search: a person sees the same page, and it works (${wrong.join('; ')})`);
+    await page.getByText('What can Agentycs see?').click();
+    await page.getByText('Only the repositories you pick on GitHub.').waitFor();
+    await look(page, 'front-questions');
+    // Back from GitHub with a browser that kept no cookie: the inside of the app says what is wrong.
+    await page.goto(`${home}/#signed-in`);
+    await page.reload();
+    await page.waitForURL(/\?in/);
+    check(true, 'search: who is on the way in is let through');
+    await context.close();
+    one.closeAllConnections();
+    one.close();
   }
   {
     // A phone whose address bar has gone away: its window is higher than `svh` says, here by 100 px.
