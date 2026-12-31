@@ -281,3 +281,24 @@ describe('an AI connected with its own app', () => {
     expect(await adam.sees(his)).toEqual(files ? [{ who: 'maya', files }] : []);
   });
 });
+
+describe('what one chat changed is not forbidden to the next', () => {
+  it.each([
+    ['one’s own', 'adam'],
+    ['a teammate’s', 'maya'],
+  ] as const)('%s, whether its AI is done or still at work', async (_, who) => {
+    const t = await team({ own: false });
+    const his = await t.adam.ask('Add a discount code to the cart total');
+    const first = await t.adam.begins();
+    first.changes('src/cart.ts');
+    await until(async () => (await t.client.listClaims('shop')).length);
+    if (who === 'adam') {
+      first.ends();
+      await t.adam.over(his);
+    }
+    await t[who].ask('Round the cart total to cents');
+    const second = await t[who].begins();
+    expect(second.prompt).toContain('Round the cart total to cents');
+    expect(second.prompt).not.toContain('do not change these paths');
+  });
+});
