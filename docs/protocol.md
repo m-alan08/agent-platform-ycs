@@ -316,7 +316,7 @@ Additive in 1.26.0, for work that agents do by themselves (see `docs/evals/READM
   counts for nothing. When a person had cancelled it, or its task or objective has ended, it is `cancelled` as before.
   - A worker sends the `usage` of an answer with its next `POST /runs/:id/heartbeat`, before it commits, tests, changes
     the task, submits a verdict or writes to anybody. A run whose answer went over the budget says nowhere that it is
-    done. Up to 1.26.0 the `usage` came only with the end, when its person had been told already.
+    done. Workers up to 1.28.0 sent the `usage` only with the end, when its person had been told already.
 - **`GET /workers`** leaves out `lastError` for a credential that is limited to some projects, also for the AI's own
   person: it does not say which project it is from.
 - **Workers of an earlier version** go on as before until a run of the task is stopped or paused. After that the server
