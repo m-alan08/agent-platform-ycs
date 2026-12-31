@@ -21,6 +21,7 @@ import {
   UpdatePersonMemoryRequest,
   newId,
   redactSecrets,
+  withoutLocalPaths,
 } from '@ycs/protocol';
 import {
   iso,
@@ -44,6 +45,7 @@ import {
   NOTHING_YET,
   saveChat,
   answererOf,
+  aisOf,
   answerersOf,
   askedIn,
   canDecide,
@@ -448,6 +450,19 @@ function startAnswer(ctx: Ctx, q: Question, c: Chat, agentId: string): void {
   const agent = { kind: 'agent' as const, id: agentId };
   let task: Task;
   delete q.held;
+  // (1.27.0) Who was asked is the AI of that chat. Another one at it is said in the thread, with why.
+  const asked = q.instead?.from ?? getTaskRecord(ctx, c.taskId).assignee?.id;
+  if (!asked || asked === agentId) delete q.instead;
+  else if (q.instead) q.instead.to = agentId;
+  else {
+    const usage = aisOf(ctx, c.ownerId).find((a) => a.id === asked)?.usage;
+    q.instead = {
+      from: asked,
+      to: agentId,
+      limit: usage?.state === 'limited',
+      ...(usage?.state === 'limited' && usage.resetsAt ? { until: usage.resetsAt } : {}),
+    };
+  }
   if (q.taskId) {
     task = getTaskRecord(ctx, q.taskId);
     // It was given back to the person, who allowed it again.
@@ -458,7 +473,10 @@ function startAnswer(ctx: Ctx, q: Question, c: Chat, agentId: string): void {
     task = createTask(ctx, {
       project: c.projectId,
       as,
-      title: `Question from ${nameOf(ctx, 'human', q.fromOwnerId)}`,
+      // An AI that asks is named: its person did not.
+      title: q.askedBy
+        ? `Question from ${nameOf(ctx, 'human', q.fromOwnerId)}’s ${nameOf(ctx, 'agent', q.askedBy)}`
+        : `Question from ${nameOf(ctx, 'human', q.fromOwnerId)}`,
       assignee: agent,
       notifyAssignee: false,
       via: 'chat',
@@ -555,7 +573,7 @@ function step(ctx: Ctx, q: Question): boolean {
   const output = run.result?.output;
   if (run.status === 'succeeded' && output) {
     const text = output.reply?.trim() || output.summary;
-    end(ctx, q, 'answered', { answer: text, answeredBy: run.agent.id });
+    end(ctx, q, 'answered', { answer: withoutLocalPaths(text), answeredBy: run.agent.id });
     return false;
   }
   if (run.status === 'cancelled') return (end(ctx, q, 'dismissed'), false);
@@ -580,6 +598,18 @@ function step(ctx: Ctx, q: Question): boolean {
       !failedOn(ctx, q, a.id),
   );
   if (other) {
+    // The thread says so: who was asked is not who answers.
+    const limit = run.pause?.kind === 'usage_limit';
+    q.instead = {
+      from: q.instead?.from ?? run.agent.id,
+      to: other.id,
+      limit: q.instead?.limit ?? limit,
+      ...(q.instead?.until
+        ? { until: q.instead.until }
+        : limit && run.pause?.until
+          ? { until: run.pause.until }
+          : {}),
+    };
     startAnswer(ctx, q, c, other.id);
     changed(ctx, q);
     return true;

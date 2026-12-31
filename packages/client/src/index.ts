@@ -3,6 +3,7 @@
  * the protocol record types. Works in Node >= 18 and browsers (uses global fetch).
  */
 import type {
+  ChannelHit,
   ChatHit,
   DeletedChat,
   DeletedChatDetail,
@@ -435,6 +436,8 @@ export class YcsClient {
     this.request<{ ok: true }>('DELETE', `/chats/${enc(chatId)}${qs({ as })}`);
   searchChats = (q: string, owner?: string) =>
     this.request<ChatHit[]>('GET', `/chats/search${qs({ q, owner })}`);
+  /** (1.27.0) Messages in channels. */
+  searchChannels = (q: string) => this.request<ChannelHit[]>('GET', `/channels/search${qs({ q })}`);
   // For the founder, until they are erased.
   deletedChats = () => this.request<DeletedChat[]>('GET', '/chats/deleted');
   deletedChat = (chatId: string, version?: string) =>

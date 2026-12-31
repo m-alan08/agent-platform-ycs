@@ -32,6 +32,7 @@ function RunRow({
   // A run that went well has no word of its own, so this one stands in its place.
   const simulated = r.result?.provider === 'simulated';
   const inRow = simulated && r.status === 'succeeded';
+  const isQuestion = !!r.question;
   return (
     <li>
       <details open={open}>
@@ -46,7 +47,14 @@ function RunRow({
         </summary>
         <div className="space-y-4 px-4 pb-4">
           <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted">
-            <Actor actor={r.agent} /> asked by <Actor actor={r.requestedBy} />
+            <Actor actor={r.agent} />
+            {/* A question is asked by who its title names, not by the person whose AI answers. */}
+            {!isQuestion && (
+              <>
+                {' '}
+                asked by <Actor actor={r.requestedBy} />
+              </>
+            )}
             {simulated && !inRow && <Badge tone="warn">simulated</Badge>}
           </div>
           {r.pause && (

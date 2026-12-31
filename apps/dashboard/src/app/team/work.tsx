@@ -152,7 +152,7 @@ export function Exchanges({ exchanges }: { exchanges: TeamExchange[] }) {
 function ExchangeRow({ e }: { e: TeamExchange }) {
   const chat = e.fromChatId ?? e.toChatId;
   const became = becameText(e);
-  // They asked it themselves, in a channel.
+  // A server before 1.27.0 lists what a person asked in a channel here too.
   const person = !e.fromChatId && e.fromName === e.fromOwner.name;
   return (
     <li className="px-4 py-3">

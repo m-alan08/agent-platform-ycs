@@ -196,7 +196,7 @@ export function teamExchanges(ctx: Ctx, p: Principal): TeamExchange[] {
   const questions = questionsWhere(
     ctx,
     `rowid IN (SELECT rowid FROM agent_questions
-       WHERE project_id IN (SELECT value FROM json_each(?))
+       WHERE project_id IN (SELECT value FROM json_each(?)) AND post_id IS NULL
        ORDER BY created_at DESC LIMIT ${MAX_EXCHANGES})`,
     projects,
   ).map((q: Question): TeamExchange => ({

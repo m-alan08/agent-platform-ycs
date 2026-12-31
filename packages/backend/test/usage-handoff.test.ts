@@ -330,6 +330,27 @@ describe('automatic handoff', () => {
     expect((await x.report({ windows, allowed: true })).usage.state).toBe('near');
   });
 
+  it('keeps a refusal though a reading shows room, until its time is over (1.27.0)', async () => {
+    const x = await setup();
+    const H = 3_600_000;
+    // Its service refused and did not say until when: five hours are assumed.
+    expect((await x.report({ limited: true })).usage).toMatchObject({ state: 'limited' });
+    const windows = [{ kind: 'week', usedPercent: 0, resetsAt: x.in(100 * H) }];
+    // The week has room. What was hit is not in the reading, so it does not end the limit.
+    for (const after of [H, H]) {
+      x.advance(after);
+      const { usage } = await x.report({ windows });
+      expect(usage).toMatchObject({ state: 'limited', refused: true, resetsAt: null });
+      expect(usage.windows).toHaveLength(1);
+    }
+    // Readings did not move its end either.
+    x.advance(3 * H + 1);
+    expect((await x.report({ windows })).usage).toMatchObject({ state: 'ok', usedPercent: 0 });
+    // A reading that says outright that work is allowed ends it at once.
+    await x.report({ limited: true });
+    expect((await x.report({ windows, allowed: true })).usage.state).toBe('ok');
+  });
+
   it('ignores a reading whose reset time has passed: it is about the previous window', async () => {
     const x = await setup();
     const t = await x.task();

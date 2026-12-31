@@ -23,9 +23,11 @@ export function StopKey({ stop }: { stop: () => void }) {
 
 const search = () => {
   const box = () =>
-    [...document.querySelectorAll<HTMLInputElement>('input[aria-label="Search chats"]')].find(
-      (x) => x.offsetParent,
-    );
+    [
+      ...document.querySelectorAll<HTMLInputElement>(
+        'input[aria-label="Search chats and channels"]',
+      ),
+    ].find((x) => x.offsetParent);
   const go = (b: HTMLInputElement | undefined) => (b?.focus(), b?.select());
   if (box()) return go(box());
   document.querySelector<HTMLButtonElement>('button[aria-label^="Menu"]')?.click();
@@ -102,7 +104,7 @@ function KeyList({ open, onClose }: { open: boolean; onClose: () => void }) {
   const main = mac ? '⌘' : 'Ctrl ';
   const app = theApp();
   const rows: Array<[string, string]> = [
-    ['Search chats', `${main}K`],
+    ['Search', `${main}K`],
     ...(app
       ? ([
           ['Find in this chat', `${main}F`],
