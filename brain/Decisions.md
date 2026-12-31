@@ -2,6 +2,7 @@
 
 Newest first. Date, choice, reason. By the founder unless it says otherwise. A changed decision replaces its old line and says what it was before.
 
+- 2026-12-31: **Usage is a ring right beside the person's name**, where Claude's app has it. A press shows every limit of the AI in use in that AI's own words, as "used", with its reset. A model's own limit (such as Claude's for Fable) is shown and never hands work over. Tested with simulated AIs in Chrome. Plan: `master-plans/2026-12-31-usage-beside-the-name.md`.
 - 2026-12-31: **Project notes live in this vault.** So that nothing has to be explained twice.
 - 2026-12-31: **Teammates do not read each other's AI chats.** The founder reads those of their own organization only. The part about teammates was said with some doubt. They still see on the Team page who works on what.
 - 2026-12-31: **Every AI has a face** of our own, never its maker's logo. Each person picks colour and icon for themselves. See [[Design]].
