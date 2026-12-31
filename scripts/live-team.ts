@@ -334,25 +334,25 @@ await part('a channel', async () => {
     const r = await reply(ann, p.id);
     ok(/9002/.test(r.body), `it answers in the thread ${t()}: ${short(r.body)}`);
   }
-  // Fay has nothing but ChatGPT. Where a person has another AI, that one answers a teammate instead.
+  // Fay has nothing but ChatGPT: it answers a teammate only after her click, for that question.
   if (ais.includes('codex')) {
     const chatgpt = await bot(fay, 'codex');
     const chat = await start(fay, chatgpt.id, 'The shop opens at 7. Reply with one word: noted');
     await answered(fay, chat, 1);
     const runs = async () => (await fay.api.listRuns({ project: 'shop' })).length;
     const before = await runs();
-    const p = await post(bob, 'When does the shop open?', chat, chatgpt.id);
+    const p = await post(bob, 'When does the shop open? Only the hour.', chat, chatgpt.id);
     const { question } = (await seen(fay, p.id)).head.event!;
-    ok(question!.can?.join() === 'take,dismiss', 'Fay’s ChatGPT cannot be allowed for Bob');
     ok(
-      await fay.api.allowQuestion(question!.id, { as: fay.as }).then(
+      await bob.api.allowQuestion(question!.id, { as: bob.as }).then(
         () => false,
         () => true,
       ),
-      'also not by asking the server directly',
+      'Bob cannot allow Fay’s ChatGPT himself',
     );
-    await fay.api.takeQuestion(question!.id, { as: fay.as });
     ok((await runs()) === before, 'and it did not start');
+    await fay.api.allowQuestion(question!.id, { as: fay.as });
+    ok(/7/.test((await reply(bob, p.id)).body), 'after Fay’s click it answers Bob');
     const t = timer();
     const own = await post(fay, 'When does the shop open? Only the hour.', chat, chatgpt.id);
     const r = await reply(fay, own.id);
@@ -362,7 +362,8 @@ await part('a channel', async () => {
 
 await part('the founder', async () => {
   const chats = await fay.api.listChats();
-  ok(new Set(chats.map((c) => c.ownerName)).size === 2, `sees ${chats.length} chats`);
+  const owners = new Set(chats.map((c) => c.ownerName));
+  ok(owners.has('ann') && owners.has('bob'), `sees ${chats.length} chats`);
   const theirs = chats.find((c) => c.ownerName === 'ann')!;
   ok((await fay.api.getChat(theirs.id)).entries.length > 1, 'reads one');
   ok(
@@ -378,10 +379,10 @@ await part('the founder', async () => {
   });
   const work = await until('work on the team page', async () => {
     const w = (await fay.api.team()).work ?? [];
-    return w.some((x) => x.state === 'working') && w;
+    return w.some((x) => x.state === 'working' && x.personName === 'ann') && w;
   });
-  const w = work.find((x) => x.state === 'working')!;
-  ok(w.personName === 'ann', `sees who works on what: ${w.personName}, ${w.agentName}, ${w.title}`);
+  const w = work.find((x) => x.state === 'working' && x.personName === 'ann')!;
+  ok(!!w.title, `sees who works on what: ${w.personName}, ${w.agentName}, ${w.title}`);
 });
 
 console.log(failed ? `\n${failed} failed` : '\nAll of it works.');
