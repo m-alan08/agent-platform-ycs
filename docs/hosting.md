@@ -25,11 +25,6 @@ managed runs on.
 4. Open the address `…/setup?…` from the log within an hour and create the GitHub App
    ([github-app.md](github-app.md)).
 
-A merge to `main` goes live by itself only while Railway's own GitHub App is installed on this repository and the
-service's source names the branch `main`. Without the App the service keeps its last deployment and says
-nothing: on 31 December 2026 four merges waited until someone deployed them by hand. To check, look for a
-deployment of the merge's commit a minute after it.
-
 A new version means a few seconds without the server. Workers keep their answers and hand them in afterwards.
 
 ## Copies
