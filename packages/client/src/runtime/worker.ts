@@ -1374,6 +1374,8 @@ async function processRun(
         ) {
           repairs++;
           log(`${run.id}: the "${test.name}" test failed; repair ${repairs}`);
+          // The test may have taken minutes: nobody is asked for more once the run was stopped.
+          await authorized();
           let again: ExecuteResult;
           try {
             again = await execute({

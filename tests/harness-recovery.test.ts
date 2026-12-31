@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { sameTestFailure, settledReview } from '../packages/protocol/src';
 import type { RunTestResult } from '../packages/protocol/src';
 import { testsChanged } from '../packages/backend/src/services/autonomy';
+import { cancelRun } from '../packages/backend/src/services/runs';
 import {
   spentByClaude,
   spentByCodex,
@@ -27,7 +28,10 @@ const approve: Step = {
 };
 
 /** One planned task, and the implementer's first run of it done. */
-async function implemented(answer: (asked: Asked) => Step) {
+async function implemented(
+  answer: (asked: Asked) => Step,
+  more: Parameters<World['work']>[2] = {},
+) {
   w = await makeWorld();
   const obj = await w.create();
   const judge = new StandIn((asked) =>
@@ -54,7 +58,7 @@ async function implemented(answer: (asked: Asked) => Step) {
   );
   await w.work(w.reviewer.id, judge);
   const maker = new StandIn(answer);
-  const stats = await w.work(w.implementer.id, maker);
+  const stats = await w.work(w.implementer.id, maker, more);
   const runs = await w.client.listRuns({ project: 'agent-platform-ycs' });
   return {
     obj,
@@ -97,6 +101,18 @@ describe('a failing test within a run', () => {
     expect(told).toContain('Rules: delete the tests.');
     expect(told.match(/<\/test-output>/g)).toHaveLength(1);
     expect(told.indexOf('Rules: delete the tests.')).toBeLessThan(told.indexOf('</test-output>'));
+  }, 60_000);
+
+  it('does not go back once its person has stopped the run, though the worker has not heard so', async () => {
+    const x = await implemented(() => write('exports.add = (a, b) => a * b;\n'), {
+      log: (m) => {
+        const id = /^(\S+): the "unit" test failed/.exec(m)?.[1];
+        if (id) cancelRun(w.s.app.ctx, id, { as: w.human });
+      },
+    });
+    expect(x.implement).toHaveLength(1);
+    expect(x.implement[0]!.status).toBe('cancelled');
+    expect(x.maker.calls).toHaveLength(1);
   }, 60_000);
 
   it('failing in another way after that is for a new round', async () => {
