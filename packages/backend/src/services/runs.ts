@@ -448,7 +448,7 @@ export function renewAfterDowntime(ctx: Ctx): number {
 
 /** Leases are capabilities: only the claim response carries the token. */
 export function publicRun(record: Run): Run {
-  const { owes: _owes, ...r } = record as Owing;
+  const { owes: _owes, reported: _reported, ...r } = record as Owing & Reported;
   if (!r.lease) return r;
   const { token: _token, ...lease } = r.lease;
   return { ...r, lease };
@@ -1591,6 +1591,26 @@ export function runSooner(ctx: Ctx, id: string): void {
   if (r.status === 'queued' && r.runAt > now) save(ctx, { ...r, runAt: now, updatedAt: now });
 }
 
+/** Its worker's last report: under which lease (hashed, a lease is a capability) and what it said. */
+type Reported = Run & { reported?: { lease: string; outcome: string } };
+const leaseHash = (token: string) => createHash('sha256').update(token).digest('hex');
+
+/**
+ * The same report under the same lease, once more: its worker never got the answer to the first.
+ * It gets the run as it is now, and nothing is done again. A lease that did not make the last
+ * report is refused like any that no longer holds the run.
+ */
+export function reportedBefore(ctx: Ctx, id: string, input: unknown): Run | null {
+  const req = CompleteRunRequest.parse(input);
+  assertActor(ctx, req.as);
+  const r = getRunRecord(ctx, id) as Reported;
+  const same =
+    r.agent.id === req.as.id &&
+    r.reported?.lease === leaseHash(req.leaseToken) &&
+    r.reported.outcome === req.outcome;
+  return same ? publicRun(r) : null;
+}
+
 export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
   const req = CompleteRunRequest.parse(input);
   return ctx.db.tx(() => {
@@ -1698,6 +1718,7 @@ export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
     // A successful implement run is a change to the task: record it in the task's own order.
     if (next.status === 'succeeded') next.updatedAt = recordedStamp(ctx, next.taskId);
     if (next.status === 'succeeded' && next.chatId) (next as Owing).owes = [...OWED];
+    (next as Reported).reported = { lease: leaseHash(req.leaseToken), outcome: req.outcome };
     save(ctx, next);
     if (r.cancelRequested || next.status === 'cancelled') takeBackCompletion(ctx, next);
     recordRunEvent(ctx, {

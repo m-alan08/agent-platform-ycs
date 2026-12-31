@@ -40,6 +40,7 @@ import {
   requestRunForReview,
   suspendLeasedRuns,
   renewAfterDowntime,
+  reportedBefore,
   resumeRun,
   setRunPolicy,
 } from './services/runs';
@@ -1307,6 +1308,12 @@ export function createApp(opts: AppOptions) {
   });
   route('POST', '/runs/:runId/complete', ({ params, body }) => {
     runsAllowed();
+    // Said before, and the answer was lost on its way: what follows it is done or owed already.
+    const before = reportedBefore(ctx, params.runId!, body);
+    if (before) {
+      afterAnswer(ctx, before.id);
+      return before;
+    }
     const { run, goesOn } = db.tx(() => {
       const ended = completeRun(ctx, params.runId!, settled(ctx, params.runId!, body));
       const modelLimit = (body as { modelLimit?: unknown }).modelLimit === true;
