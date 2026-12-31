@@ -2214,12 +2214,34 @@ try {
             loading,
           );
         await hear(null);
-        await side.getByRole('button', { name: 'Update to 9.9.9' }).click();
+        // A row like the one above it: as high, and its icon and its words in the same columns.
+        const above = side.getByRole('link', { name: 'Connect', exact: true });
+        const mine = side.getByRole('button', { name: 'Update 9.9.9' });
+        await mine.waitFor();
+        // Both at one moment: on a phone the drawer may still be coming in.
+        const same = await mine.evaluate(
+          (a, b) => {
+            const lines = (e: Element) =>
+              [e, e.querySelector('svg')!, [...e.childNodes].at(1)!]
+                .map((n) => {
+                  const range = document.createRange();
+                  range.selectNode(n);
+                  return range.getBoundingClientRect();
+                })
+                .flatMap((r, k) => (k ? [r.x] : [r.x, r.height]))
+                .map(Math.round)
+                .join();
+            return lines(a) === lines(b as Element);
+          },
+          await above.elementHandle(),
+        );
+        if (!same) return false;
+        await mine.click();
         await hear(0.42);
         await side.getByRole('button', { name: 'Updating 42%' }).waitFor();
         if (!(await button.isDisabled())) return false;
         await hear(null);
-        await side.getByRole('button', { name: 'Update to 9.9.9' }).waitFor();
+        await side.getByRole('button', { name: 'Update 9.9.9' }).waitFor();
         if (process.env.YCS_E2E_UPDATE_SHOTS)
           await p.screenshot({ path: `${process.env.YCS_E2E_UPDATE_SHOTS}/update-${width}.png` });
         if ((await p.evaluate(() => (window as unknown as { taken: number }).taken)) !== 1)

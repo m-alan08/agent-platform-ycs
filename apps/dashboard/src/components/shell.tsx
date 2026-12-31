@@ -67,6 +67,7 @@ function NavIcon({ label }: { label: string }) {
     Reviews: 'M9 12l2 2 4-4M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z',
     Runs: 'M8 5v14l11-7z',
     Search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM16.5 16.5 21 21',
+    Update: 'M12 4v11M7.5 10.5 12 15l4.5-4.5M5 20h14',
     Connect: 'M9 7V3M15 7V3M6 7h12v4a6 6 0 0 1-12 0zM12 17v4',
     Settings:
       'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19 12h2M3 12h2M12 3v2M12 19v2M17 7l1.5-1.5M5.5 18.5 7 17M17 17l1.5 1.5M5.5 5.5 7 7',
@@ -148,7 +149,10 @@ function Identity() {
   );
 }
 
-/** A newer app, after its question was answered with "Later". It stays until somebody takes it. */
+/**
+ * A newer app, after its question was answered with "Later". It stays until somebody takes it. A row like
+ * those above it, as Claude's app has it in its sidebar: never a box of its own.
+ */
 function UpdateButton() {
   const app = useApp();
   const update = useAppUpdate(app);
@@ -159,9 +163,13 @@ function UpdateButton() {
       type="button"
       disabled={busy}
       onClick={() => void app?.updateNow?.()}
-      className="flex h-9 w-full items-center justify-center rounded-lg border border-line bg-panel px-2 text-ui font-medium tabular-nums hover:bg-raised disabled:text-muted"
+      className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-ui font-medium hover:bg-raised/70 disabled:hover:bg-transparent"
     >
-      {busy ? `Updating ${Math.round(update.loading! * 100)}%` : `Update to ${update.version}`}
+      <NavIcon label="Update" />
+      <span className="flex-1">{busy ? 'Updating' : 'Update'}</span>{' '}
+      <span className="text-xs font-normal text-muted tabular-nums">
+        {busy ? `${Math.round(update.loading! * 100)}%` : update.version}
+      </span>
     </button>
   );
 }
@@ -516,10 +524,10 @@ function SidebarContent() {
             </div>
           </details>
           <NavItem href="/connect" label="Connect" />
+          <UpdateButton />
         </div>
       </nav>
       <div className="space-y-1 px-2 pt-0.5 pb-2">
-        <UpdateButton />
         <OrganizationSwitcher />
         <Identity />
       </div>
