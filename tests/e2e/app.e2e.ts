@@ -409,6 +409,27 @@ try {
   await holds('Before one two three');
   check(true, 'E3: typing keeps what was heard, and ends it');
 
+  // A slow window: the cursor is put behind the words only after the person began to type.
+  await page.evaluate(`
+    window.__fast = [window.requestAnimationFrame, window.cancelAnimationFrame];
+    window.requestAnimationFrame = (f) => setTimeout(() => f(performance.now()), 400);
+    window.cancelAnimationFrame = (n) => clearTimeout(n);
+  `);
+  await box.fill('Before');
+  await box.press('Control+m');
+  await holds('Before one two');
+  await box.press('End');
+  await box.pressSequentially(' three', { delay: 120 });
+  await quiet();
+  check(
+    (await box.inputValue()) === 'Before one two three',
+    `E3: and the cursor stays where the person types (${await box.inputValue()})`,
+  );
+  await page.evaluate(
+    '[window.requestAnimationFrame, window.cancelAnimationFrame] = window.__fast;',
+  );
+  await box.fill('Before one two three');
+
   spoken([HEARS], [ENDED]);
   await box.press('Control+m');
   await button('Stop dictating').waitFor();
