@@ -1436,6 +1436,8 @@ export function createApp(opts: AppOptions) {
       'X-Accel-Buffering': 'no',
     });
     const write = (e: { seq: number; type: string; projectId: string | null }) => {
+      // Ended but not yet read to its end by a stalled client: a write now is an error.
+      if (res.writableEnded || res.destroyed) return;
       if (project && e.projectId && e.projectId !== project) return;
       // It carries thinking, which is for people.
       if (e.type === 'chat.parts' && principal?.kind === 'agent') return;
@@ -1455,23 +1457,32 @@ export function createApp(opts: AppOptions) {
     const last = Number(req.headers['last-event-id'] ?? query.since ?? 0);
     if (last > 0) for (const e of bus.since(last)) write(e);
     const unsub = bus.subscribe(write);
+    // Before every end, not only on close: a client that has stopped reading never closes, and
+    // the next event written to its ended response would take the whole process down.
+    const stop = () => {
+      clearInterval(ping);
+      unsub();
+    };
+    const end = () => {
+      stop();
+      res.end();
+    };
     const ping = setInterval(() => {
       // A revoked credential loses its live stream within one ping interval.
       if (principal) {
         // Also when it expired, or its person left or got another role (the client reconnects).
         try {
           const now = principalForCredential(db, principal.credentialId, ctx.now().toISOString());
-          if (now.role !== principal.role) return res.end();
+          if (now.role !== principal.role) return end();
         } catch {
-          return res.end();
+          return end();
         }
       }
       res.write(': ping\n\n');
     }, 15_000);
-    req.on('close', () => {
-      clearInterval(ping);
-      unsub();
-    });
+    // A reader that went away mid-write is ordinary; unheard, it would be an uncaught exception.
+    res.on('error', stop);
+    req.on('close', stop);
   };
 
   // Behind a local TLS proxy (tailscale serve, caddy) every socket is loopback. With trustProxy,
