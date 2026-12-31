@@ -40,6 +40,7 @@ import { ownAnswer } from './own/answer';
 import { type Named, NamedPlaces, hasSecret, judge, readFileOf } from './own/named';
 import { OwnTools } from './own/tools';
 import { answerQuestion } from './question';
+import { endLeftTrees, forgetTrees } from './process-tree';
 import { howToLock } from './sandbox';
 import { liveReporter } from './live';
 import type { UsageReading } from './usage';
@@ -266,6 +267,9 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
   const idleMax = o.idleMaxMs ?? 30_000;
   let idle = idleMin;
   const waitSeconds = o.exitWhenIdle ? 0 : (o.waitSeconds ?? (o.idleMs === undefined ? 25 : 0));
+  // First of all: a worker that was killed here may have left its provider's program running.
+  const trees = join(o.workRoot ?? join(tmpdir(), 'ycs-runs'), 'children');
+  await endLeftTrees(trees, log);
   const codeOk = !!(await o.executor.locksCode?.());
   if (o.executor.locksCode && !codeOk) log(howToLock());
   const closes = (await o.executor.closes?.()) ?? false;
@@ -436,6 +440,7 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
     await following;
     await o.executor.close?.();
     tools.close();
+    forgetTrees(trees);
   }
 
   function push(job: PushJob) {
