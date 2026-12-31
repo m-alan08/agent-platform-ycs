@@ -4,7 +4,7 @@
  * from the run (not the attempt), so a crash at any point never duplicates a side effect.
  * See docs/runtime.md.
  */
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import type {
@@ -164,13 +164,19 @@ const sleep = (ms: number, signal?: AbortSignal) =>
 export const isTransient = (e: unknown) =>
   e instanceof YcsApiError && (e.code === 'network_error' || e.status >= 500);
 
-async function retrying<T>(fn: () => Promise<T>, signal?: AbortSignal, tries = 5): Promise<T> {
+async function retrying<T>(
+  fn: () => Promise<T>,
+  signal?: AbortSignal,
+  tries = 5,
+  /** The longest wait between two tries, for one that never gives up. */
+  maxMs = Infinity,
+): Promise<T> {
   for (let i = 0; ; i++) {
     try {
       return await fn();
     } catch (e) {
       if (!isTransient(e) || i >= tries || signal?.aborted) throw e;
-      const cap = 500 * 2 ** i;
+      const cap = Math.min(500 * 2 ** i, maxMs);
       await sleep(Math.round(cap * (0.5 + Math.random() * 0.5)), signal);
     }
   }
@@ -770,6 +776,20 @@ async function processRun(
       output,
       ...(workspace ? { workspace } : {}),
     });
+    // Here too, until it is reported: the server may be away just now, and the model is not asked
+    // twice for what it has already said. Redacted like the copy that the server keeps.
+    try {
+      mkdirSync(workRoot, { recursive: true });
+      writeFileSync(
+        resultFile,
+        JSON.stringify({ runId: run.id, checkpoint: redactDeep(checkpoint) }),
+        {
+          mode: 0o600,
+        },
+      );
+    } catch (e) {
+      log(`${run.id}: the answer was not kept on this computer (${(e as Error).message})`);
+    }
     // The answer itself follows at once and says the same. It may even be there first.
     if (brief) return void saved.catch(() => {});
     await saved;
@@ -815,8 +835,26 @@ async function processRun(
   const place = run.chatId ? `${run.chatId}-${o.agentId}` : run.id;
   const filesDir = join(workRoot, `${place}-files`);
   const outDir = join(workRoot, `${place}-out`);
+  /** An answer that the server does not have yet. */
+  const resultFile = join(workRoot, `${place}-result.json`);
+  try {
+    const kept = JSON.parse(readFileSync(resultFile, 'utf8')) as {
+      runId: string;
+      checkpoint: Omit<RunCheckpoint, 'at'>;
+    };
+    // The server was away when it was done, and this worker stopped or died before it was back.
+    if (kept.runId === run.id && kept.checkpoint.output && !checkpoint.output) {
+      checkpoint = { ...checkpoint, ...kept.checkpoint };
+      log(`${run.id}: its answer was kept on this computer`);
+    } else if (kept.runId !== run.id) rmSync(resultFile, { force: true });
+  } catch {
+    // None, or one that was cut off as it was written: the model is asked.
+    rmSync(resultFile, { force: true });
+  }
   let notKept: string[] = [];
   let over = false;
+  /** For what ends an answer: tried until the server is back, at most this far apart. */
+  const patient = [Infinity, o.idleMaxMs ?? 30_000] as const;
   /** A chat without a repository: the files that it works with. */
   const workdir = join(workRoot, place);
   let folder: ChatFolder | undefined;
@@ -831,6 +869,7 @@ async function processRun(
           () => keepFolder(o.client, run, workdir, token, folder?.known),
           // Asked to stop is no reason to lose them.
           o.signal,
+          ...patient,
         ).catch((e: unknown) => {
           if (isTransient(e) || isLeaseLost(e) || isAuthorityRevoked(e)) throw e;
           // Trying again would end the same way, and the answer matters more.
@@ -1303,6 +1342,8 @@ async function processRun(
         ? { workspace }
         : {}
       : await applySideEffects(o, run, token, output, provider, phase, workspace);
+    // An answer that is there is not given up: the lease holds until somebody else takes the run,
+    // so this goes on until the server says that, or the worker is stopped.
     await retrying(
       () =>
         o.client.completeRun(run.id, {
@@ -1322,6 +1363,7 @@ async function processRun(
             : {}),
         }),
       o.signal,
+      ...patient,
     );
     // A review worktree is a read-only checkout of a commit: nothing to keep.
     if (run.mode === 'review') await cleanupReviewTree(o, run);
@@ -1406,7 +1448,8 @@ async function processRun(
       await Promise.race([named.end(), long]).finally(() => clearTimeout(limit));
     }
     // Reported, so nobody needs these copies any more; they can be large.
-    if (over) for (const d of [filesDir, outDir]) rmSync(d, { recursive: true, force: true });
+    if (over)
+      for (const d of [filesDir, outDir, resultFile]) rmSync(d, { recursive: true, force: true });
     void taken?.();
     clearInterval(timer);
     live.stop();
