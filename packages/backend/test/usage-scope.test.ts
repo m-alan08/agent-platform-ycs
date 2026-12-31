@@ -249,6 +249,40 @@ describe('a limit that only another project reported', () => {
     expect(beat.data.limitReached).toBeUndefined();
   });
 
+  it('is over here only once an answer in this project shows it', async () => {
+    const w = await world();
+    const { claim } = await objectiveInLab(w);
+    // Nobody knows until when, in both.
+    for (const who of [w.core, w.lab]) await w.report(who, { limited: true });
+    expect(await claim()).toBeNull();
+    const plan = async () =>
+      (await w.lab.call<Run[]>('GET', '/runs?project=lab')).data.find((r) => r.mode === 'plan')!;
+    expect(await plan()).toMatchObject({ status: 'paused', pause: { kind: 'usage_limit' } });
+    /** Something else that its person asks for goes through. */
+    const answers = async (who: typeof w.core, project: string) => {
+      const task = await w.alan.call('POST', '/tasks', {
+        ...{ project, as: w.alan.ref, title: 'By hand', assignee: w.core.ref },
+      });
+      const asked = await w.alan.call<Run>('POST', '/runs', {
+        ...{ as: w.alan.ref, taskId: task.data.id, agent: w.core.ref, instructions: 'Try it.' },
+      });
+      await new Promise((r) => setTimeout(r, 5));
+      const { data } = await who.call<{ run: Run | null }>('POST', '/runs/claim', {
+        ...{ as: w.core.ref, workerId: 'w1', leaseSeconds: 60 },
+      });
+      expect(data.run?.id).toBe(asked.data.id);
+      const done = await who.call<Run>('POST', `/runs/${asked.data.id}/complete`, {
+        ...{ as: w.core.ref, leaseToken: data.run!.lease!.token, outcome: 'succeeded' },
+      });
+      expect(done).toMatchObject({ status: 200, data: { status: 'succeeded' } });
+    };
+    await answers(w.core, 'core');
+    expect((await plan()).pause?.until).toBeUndefined();
+    expect(await claim()).toBeNull();
+    await answers(w.lab, 'lab');
+    expect(await claim()).toMatchObject({ id: (await plan()).id, status: 'running' });
+  });
+
   it('counts once the person reports it, whose credential covers both', async () => {
     const w = await world();
     const { claim } = await objectiveInLab(w);

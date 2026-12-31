@@ -160,7 +160,7 @@ const approveIn = async (context: BrowserContext, name: string) => {
 };
 
 try {
-  gh.repo(
+  const website = gh.repo(
     'acme/website-with-quite-a-long-name-for-a-narrow-phone',
     { fay: 'admin', ann: 'push' },
     { installed: false },
@@ -345,6 +345,43 @@ try {
     check(
       page.url() === `${base}/sign-in`,
       'front F6: the browser way tells who can read it first',
+    );
+    await context.close();
+  }
+  {
+    // A phone whose address bar has gone away: its window is higher than `svh` says, here by 100 px.
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 760 },
+      isMobile: true,
+      hasTouch: true,
+    });
+    await context.route('**/*.css*', async (route) => {
+      const response = await route.fetch();
+      const body = (await response.text()).replace(/([\d.]+)svh/g, 'calc($1 * (1vh - 1px))');
+      await route.fulfill({ response, body });
+    });
+    const page = await context.newPage();
+    await page.goto(`${base}/download`);
+    await page.locator('.stage[data-live]').waitFor();
+    const below: string[] = [];
+    for (const k of [0, 1, 2, 3, 4]) {
+      await page.evaluate((k) => {
+        const stage = document.querySelector<HTMLElement>('.stage')!;
+        scrollTo(0, ((stage.offsetHeight - innerHeight) * k) / 4);
+      }, k);
+      await page.waitForTimeout(1300);
+      below.push(
+        await page.evaluate(() => {
+          const gap =
+            innerHeight - document.querySelector('.stage-window')!.getBoundingClientRect().bottom;
+          return `${Math.round(gap)} ${getComputedStyle(document.body).backgroundColor}`;
+        }),
+      );
+    }
+    const [black, white] = ['0 rgb(0, 0, 0)', '0 rgb(255, 255, 255)'];
+    check(
+      below.join() === [black, black, black, black, white].join(),
+      `front E19: no strip below when a phone's bar goes away (${below.join(', ')})`,
     );
     await context.close();
   }
@@ -671,6 +708,87 @@ try {
     );
     await old.context.close();
   }
+
+  // A link to a channel, for people who are not in it yet.
+  const channel = app.db.get<{ id: string }>(
+    `SELECT c.id FROM conversations c JOIN projects p ON p.id = c.project_id
+      WHERE c.kind = 'channel' AND p.github_repo_id = ?`,
+    website.id,
+  )!.id;
+  const to = `${base}/channels/${channel}`;
+  const inChannel = async (page: Page) => {
+    // On a phone a thread covers it.
+    await page.getByPlaceholder('Message everyone, or @ an AI').waitFor({ state: 'attached' });
+    return page.url().split('?')[0] === to;
+  };
+  gh.allow(website, 'lee', 'push');
+  fay.use();
+  await fay.page.goto(to);
+  const team = fay.page.getByRole('dialog', { name: 'People' });
+  await fay.page
+    .getByRole('main')
+    .getByRole('button', { name: /^\d+ pe/ })
+    .click();
+  await team.getByRole('button', { name: 'Add people' }).click();
+  await team.getByText('lee', { exact: true }).waitFor();
+  check(
+    (await team.getByRole('link', { name: 'Add on GitHub' }).getAttribute('href')) ===
+      'https://github.com/acme/website-with-quite-a-long-name-for-a-narrow-phone/settings/access',
+    'adding F2: the founder sees who can push and has not joined',
+  );
+  await fay.page.waitForTimeout(600);
+  await look(fay.page, 'adding-360-dark');
+
+  const lee = await person('lee', { width: 360, dark: false });
+  await lee.page.goto(`${to}?thread=msg_none`);
+  await lee.page.getByRole('button', { name: 'Continue with GitHub' }).click();
+  check(await inChannel(lee.page), 'adding F5: the link leads through the sign-in to the channel');
+  check(lee.page.url().endsWith('?thread=msg_none'), 'adding F5: and to its thread');
+  await look(lee.page, 'link-arrived-360-light');
+  await lee.context.close();
+
+  const kim = await person('kim', { width: 360, dark: true });
+  await kim.page.goto(to);
+  await kim.page.getByRole('button', { name: 'Continue with GitHub' }).click();
+  await kim.page
+    .getByText('You need push access to this channel’s repository on GitHub. Ask whoever sent you')
+    .waitFor();
+  check(
+    (await kim.page.getByRole('button').count()) === 1,
+    'adding E6: without push access the page says what is missing, and whom to ask',
+  );
+  await look(kim.page, 'link-no-access-360-dark');
+  gh.allow(website, 'kim', 'push');
+  await kim.page.getByRole('button', { name: 'Check again' }).click();
+  check(await inChannel(kim.page), 'adding E6: and leads to the channel once they have it');
+  await kim.context.close();
+
+  // Somebody with an organization of their own, who is signed in.
+  zed.use();
+  await zed.page.goto(to);
+  await zed.page.getByText('you need push access to its repository').waitFor();
+  await look(zed.page, 'link-no-access-1280-dark');
+  gh.allow(website, 'zed', 'push');
+  await zed.page.getByRole('button', { name: 'Check again' }).click();
+  check(await inChannel(zed.page), 'adding E7: from another organization, after GitHub said yes');
+  const which = zed.page.getByRole('complementary').getByLabel('Organization', { exact: true });
+  const chosen = () => which.evaluate((e: HTMLSelectElement) => e.selectedOptions[0]!.text);
+  check((await chosen()) === 'acme', 'adding E7: the organization changed');
+  await which.selectOption({ label: 'zed' });
+  await newChat(zed.page);
+  check(
+    new URL(zed.page.url()).pathname === '/' && (await chosen()) === 'zed',
+    'adding E7: leaving that organization by hand is not taken back',
+  );
+  // A link that is opened much later.
+  await zed.page.evaluate(() => sessionStorage.removeItem('ycs.moved'));
+  await zed.page.goto(to);
+  check(
+    (await inChannel(zed.page)) && (await chosen()) === 'acme',
+    'adding E7: signed in to another organization, the link opens the channel',
+  );
+  await zed.page.goto(to);
+  check(await inChannel(zed.page), 'adding E7: already in it, it just opens');
 
   // GitHub could not be asked for more than a day.
   ann.use();

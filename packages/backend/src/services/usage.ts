@@ -44,7 +44,7 @@ import { objectiveTaskOf } from './objectives';
 import { onlyAsked } from './ownership';
 import { handoffBody, insertHandoff } from './reviews';
 import { presence } from './presence';
-import { MANAGED_RUNS, saveBeforeHandover, stopAtLimit, workerReady } from './runs';
+import { MANAGED_RUNS, goOnAfterLimit, saveBeforeHandover, stopAtLimit, workerReady } from './runs';
 import { assignTask, getTaskRecord } from './tasks';
 import { isOut, itWorks, triedInVain } from './working';
 
@@ -264,6 +264,7 @@ function endAssumedLimit(ctx: Ctx, run: Run): void {
   const covered = [...(coveredBy(ctx, currentPrincipal()) ?? EVERYWHERE)];
   const ended = covered.filter((p) => isOver(usageIn(ctx, id, p)));
   saveUsageIn(ctx, id, ended, over);
+  goOnAfterLimit(ctx, id, ended);
 }
 
 const levels = (u: AgentUsage) =>

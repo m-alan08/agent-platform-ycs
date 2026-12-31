@@ -24,6 +24,7 @@ import {
   expireOverdueObjectives,
   nextObjectiveDeadline,
 } from '../packages/backend/src/services/objectives';
+import { reapExpiredRuns } from '../packages/backend/src/services/runs';
 import { stalledRuns } from '../packages/client/src/stalls';
 
 const P = 'agent-platform-ycs';
@@ -2028,6 +2029,64 @@ describe('an objective at the limit of a plan', () => {
     x.advance(31_000);
     expect(await claim(x.claude)).toBeNull();
     expect((await x.client.getRun(held.id)).status).toBe('failed');
+  }, 60_000);
+
+  it('nor does the server end it before a worker comes back', async () => {
+    const { x } = await begin(['a'], { maxDurationMinutes: 600 });
+    const held = await toLastAttempt(x);
+    await report(x.claude, full());
+    x.advance(31_000);
+    expect(reapExpiredRuns(s.app.ctx)).toEqual([]);
+    expect(await claim(x.claude)).toBeNull();
+    expect(await x.client.getRun(held.id)).toMatchObject({
+      ...{ status: 'paused', attempts: 2 },
+      pause: { kind: 'usage_limit', until: RESET },
+    });
+    const log = await x.client.listRunEvents(held.id);
+    expect(log.at(-1)).toMatchObject({ event: 'run.paused', workerId: 'by-hand' });
+    expect(log.at(-1)!.message).toContain('usage_limit');
+    // Lost once more after the limit, that was the last one.
+    x.advance(2 * HOUR);
+    expect((await claim(x.claude))?.id).toBe(held.id);
+    x.advance(31_000);
+    expect(reapExpiredRuns(s.app.ctx)).toEqual([held.id]);
+    expect((await x.client.getRun(held.id)).status).toBe('failed');
+  }, 60_000);
+
+  it('a pause of its person says nothing about the rest of the plan', async () => {
+    const { x } = await begin(['a'], { maxDurationMinutes: 600 });
+    const as = { as: x.human };
+    const first = (await claim(x.claude))!;
+    await x.client.pauseRun(first.id, { ...as, note: 'usage_limit: not now' });
+    await x.client.resumeRun(first.id, as);
+    const run = (await claim(x.claude))!;
+    expect(run.id).toBe(first.id);
+    await report(x.claude, full());
+    expect((await beat(x.claude, run)).limitReached).toBe(true);
+    // Nor does one that began at the limit.
+    await x.client.pauseRun(run.id, as);
+    await x.client.resumeRun(run.id, as);
+    expect(await claim(x.claude)).toBeNull();
+    expect(await waits(x)).toHaveLength(1);
+    // Now it waits for the limit, and its person says that it goes on.
+    await x.client.resumeRun(run.id, as);
+    const again = (await claim(x.claude))!;
+    expect(again.id).toBe(run.id);
+    await report(x.claude, full(99));
+    expect((await beat(x.claude, again)).limitReached).toBeUndefined();
+  }, 60_000);
+
+  it('nor does it to resume what waited for a sign-in', async () => {
+    const { x } = await begin(['a'], { maxDurationMinutes: 600 });
+    const run = (await claim(x.claude))!;
+    await x.client.completeRun(run.id, {
+      ...{ as: x.claude, leaseToken: run.lease.token, outcome: 'failed' },
+      ...{ errorKind: 'auth', message: 'signed out' },
+    });
+    await report(x.claude, full());
+    await x.client.resumeRun(run.id, { as: x.human });
+    expect(await claim(x.claude)).toBeNull();
+    expect((await x.client.getRun(run.id)).pause).toMatchObject({ kind: 'usage_limit' });
   }, 60_000);
 
   it('a worker that was lost on the last attempt before the limit has used it', async () => {

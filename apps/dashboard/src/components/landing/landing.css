@@ -95,13 +95,28 @@
   aspect-ratio: 1;
 }
 
+/*
+ * On a phone the browser's bar goes away while one scrolls, and the window gets higher. So the canvas is as
+ * high as the window can get (`lvh`), the words stay where the bar never covers them (`svh`), and what may
+ * still be seen below, also through a translucent bar, has the colour of the scene.
+ */
 .stage[data-live] {
   height: 720svh;
+  background: #000;
+}
+html:has(.stage[data-live]),
+html:has(.stage[data-live]) body {
+  background: #000;
+}
+.stage[data-white],
+html:has(.stage[data-white]),
+html:has(.stage[data-white]) body {
+  background: #fff;
 }
 .stage[data-live] .stage-window {
   position: sticky;
   top: 0;
-  height: 100svh;
+  height: 100lvh;
   overflow: clip;
 }
 .stage[data-live] canvas {
@@ -113,7 +128,8 @@
 }
 .stage[data-live] .scene {
   position: absolute;
-  inset: 0;
+  inset: 0 0 auto;
+  height: 100svh;
   min-height: 0;
   background: none;
   will-change: transform, opacity;

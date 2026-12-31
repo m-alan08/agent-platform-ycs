@@ -26,3 +26,4 @@ export * from './clash';
 export * from './chats';
 export * from './computers';
 export * from './file-names';
+export * from './joining';

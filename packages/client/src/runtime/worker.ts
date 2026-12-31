@@ -170,7 +170,8 @@ async function retrying<T>(fn: () => Promise<T>, signal?: AbortSignal, tries = 5
       return await fn();
     } catch (e) {
       if (!isTransient(e) || i >= tries || signal?.aborted) throw e;
-      await sleep(500 * 2 ** i, signal);
+      const cap = 500 * 2 ** i;
+      await sleep(Math.round(cap * (0.5 + Math.random() * 0.5)), signal);
     }
   }
 }
@@ -660,6 +661,8 @@ async function processRun(
   let lost = false;
   let revoked = false;
   let cancelRequested = !!run.cancelRequested;
+  let timeoutExceeded = false;
+  let budgetExceeded = false;
   let checkpoint: Omit<RunCheckpoint, 'at'> = { ...run.checkpoint };
   delete (checkpoint as { at?: string }).at;
 
@@ -690,6 +693,14 @@ async function processRun(
         ...(extra ? { checkpoint: redactDeep(checkpoint) } : {}),
       });
       heldUntil = asked + leaseMs;
+      if (r.timeoutExceeded) {
+        timeoutExceeded = true;
+        ac.abort();
+      }
+      if (r.budgetExceeded) {
+        budgetExceeded = true;
+        ac.abort();
+      }
       if (r.cancelRequested && !cancelRequested) {
         cancelRequested = true;
         ac.abort();
@@ -854,7 +865,16 @@ async function processRun(
       }),
     );
   const guarded = async <T>(answer: (signal: AbortSignal) => Promise<T>): Promise<T> => {
-    const signal = AbortSignal.any([ac.signal, limit.signal, pause.signal]);
+    const remainingMs = run.deadlineAt
+      ? Math.max(1, Date.parse(run.deadlineAt) - Date.now())
+      : null;
+    const deadlineSignal = remainingMs !== null ? AbortSignal.timeout(remainingMs) : undefined;
+    const signal = AbortSignal.any([
+      ac.signal,
+      limit.signal,
+      pause.signal,
+      ...(deadlineSignal ? [deadlineSignal] : []),
+    ]);
     step('rest');
     tookAll('its AI begins');
     try {
@@ -868,6 +888,13 @@ async function processRun(
         delete run.effort;
         return guarded(answer);
       }
+      if (timeoutExceeded || (deadlineSignal?.aborted && !ac.signal.aborted))
+        throw new ExecutorError(
+          'timeout',
+          `execution timeout exceeded (deadline ${run.deadlineAt})`,
+        );
+      if (budgetExceeded)
+        throw new ExecutorError('budget_exceeded', 'resource or spending budget exceeded');
       if (limit.signal.aborted && !ac.signal.aborted)
         throw new ExecutorError('usage_limit', 'stopped at its limit');
       if (pause.signal.aborted && !ac.signal.aborted)
@@ -1052,12 +1079,15 @@ async function processRun(
       const at = {
         workRoot,
         worktreeRoot: o.worktreeRoot ?? defaultWorktreeRoot(),
-        getRepository: async () => {
-          const entry = await repositoryOf(o, run, token, setup.clones);
-          taken = () => setup.clones?.ready(run.workspace!.repository, entry);
-          return entry;
-        },
+        getRepository: () => repositoryOf(o, run, token, setup.clones),
         getBase: (entry: AllowedRepository) => baseFromGithub(o, entry, run, token, ac.signal),
+        // Thousands of files, and somebody waits for the answer.
+        later:
+          setup.clones &&
+          ((entry: AllowedRepository, drop: () => Promise<void>) => {
+            taken = () => setup.clones!.instead(run.workspace!.repository, entry, drop);
+          }),
+        step,
       };
       const res = await answerQuestion(run, files, at, execute);
       ({ output, provider } = res);
@@ -1275,7 +1305,7 @@ async function processRun(
       ? workspace
         ? { workspace }
         : {}
-      : await applySideEffects(o, run, token, output, provider, phase, workspace);
+      : await applySideEffects(o, run, token, output, provider, phase, authorized, workspace);
     await retrying(
       () =>
         o.client.completeRun(run.id, {
@@ -1547,6 +1577,7 @@ async function applySideEffects(
   output: RunOutput,
   provider: string,
   phase: (p: WorkerPhase) => Promise<void>,
+  authorized: () => Promise<void>,
   workspace?: RunWorkspaceResult,
 ): Promise<{ replyId?: string; workspace?: RunWorkspaceResult }> {
   const as = { kind: 'agent' as const, id: o.agentId };
@@ -1616,6 +1647,8 @@ async function applySideEffects(
   // The chat shows the answer itself; a message about it would only be a second copy.
   if (run.chatId || run.question) return ws ? { workspace: ws } : {};
 
+  // The rest is taken back when the run was stopped meanwhile, and a message is not.
+  await authorized();
   const reply = await o.client.sendMessage({
     project: run.projectId,
     as,
@@ -1643,6 +1676,7 @@ async function applySideEffects(
     ...(run.messageId ? { inReplyTo: run.messageId } : {}),
     clientMessageId: `run-${run.id}-reply`,
     via: 'worker',
+    leaseToken,
   });
   await phase('replied');
   return { replyId: reply.id, ...(ws ? { workspace: ws } : {}) };

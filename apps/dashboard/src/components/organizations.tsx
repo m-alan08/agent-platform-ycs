@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { api, organizationChanged } from '@/lib/api';
 import { useIdentity } from '@/lib/identity';
+import { isChannelPath } from '@/lib/people';
 import { ActionButton, Select } from './ui';
 
 /** Shown only to someone in several organizations. Each has its own rights. */
@@ -22,7 +23,10 @@ export function OrganizationSwitcher() {
           setBusy(true);
           setError(null);
           try {
-            organizationChanged((await api.switchOrganization(e.target.value)).token);
+            const { token } = await api.switchOrganization(e.target.value);
+            // The channel on the screen would only lead back to the organization that has it.
+            if (isChannelPath(window.location.pathname)) window.history.replaceState(null, '', '/');
+            organizationChanged(token);
           } catch (err) {
             setError((err as Error).message);
             setBusy(false);

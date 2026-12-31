@@ -161,7 +161,7 @@ export function Writer({
   );
   // One AI at a time.
   const under = (p: Picked) => !!typed && isUnder(p, typed.from, cursor);
-  const some = draft.picked.some((p) => 'chatId' in p.mention && !under(p))
+  const some = draft.picked.some((p) => 'agentId' in p.mention && !under(p))
     ? all.filter((s) => 'personId' in s.mention)
     : all;
   const found = typed && draft.picked.length < MOST_MENTIONS ? offered(some, typed.typed) : [];

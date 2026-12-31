@@ -35,7 +35,7 @@ interface Registered {
 }
 
 async function world() {
-  s = await startServer(undefined, undefined, { auth: 'required' });
+  s = await startServer(undefined, undefined, { auth: 'required', managedRuns: 'on' });
   const db = s.app.db;
   const as =
     (token: string) =>
@@ -142,6 +142,26 @@ describe('one person in two organizations', () => {
     expect(reuse.error?.message).toContain('another organization');
     const list = await w.annA<Array<{ agentId: string | null }>>('GET', '/auth/credentials');
     expect(list.data.map((c) => c.agentId)).not.toContain(w.botG.id);
+  });
+
+  it('shows the programs that run AIs to their own organization only', async () => {
+    const { db, fay, gus, annA, agent } = await world();
+    const a = await agent(fay, 'fay', 'fay:ai', 'a-lab');
+    const as = { kind: 'agent', id: a.id };
+    const seen = await a.call('POST', '/runs/claim', { as, workerId: 'fays-mac' });
+    expect(seen.status).toBe(200);
+    const workers = async (who: typeof fay, q = '') =>
+      (await who<Array<{ workerId: string }>>('GET', `/workers${q}`)).data.map((w) => w.workerId);
+    expect(await workers(fay)).toEqual(['fays-mac']);
+    expect(await workers(gus)).toEqual([]);
+    expect(await workers(gus, `?agent=${a.id}`)).toEqual([]);
+    // What went wrong there is for its own person: it can name what a colleague may not see.
+    db.run(
+      "UPDATE worker_health SET last_error = 'a-lab/secret.txt', last_error_at = last_seen_at",
+    );
+    expect(text((await fay('GET', '/workers')).data)).toContain('secret.txt');
+    expect(await workers(annA)).toEqual(['fays-mac']);
+    expect(text((await annA('GET', '/workers')).data)).not.toContain('secret.txt');
   });
 
   it('changes a role in one organization only', async () => {

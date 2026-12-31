@@ -55,9 +55,11 @@ import type {
   CreateRunRequest,
   Run,
   RunActionRequest,
+  RunEvent,
   RunHeartbeatRequest,
   RunHeartbeatResponse,
   RunPolicy,
+  WorkerHealth,
   AutonomyPolicy,
   Objective,
   ObjectiveDetail,
@@ -72,6 +74,8 @@ import type {
   AgentQuestion,
   Channel,
   ChannelMineRequest,
+  ChannelOrganization,
+  Joining,
   ChannelPost,
   ChannelsView,
   CreateChannelRequest,
@@ -376,6 +380,11 @@ export class YcsClient {
     this.request<ProjectAccessEntry[]>('GET', `/projects/${enc(project)}/access`);
   setProjectAccess = (project: string, body: ProjectAccessRequest) =>
     this.request<ProjectAccessEntry[]>('POST', `/projects/${enc(project)}/access`, body);
+  /** (1.24.0) For the founder: who can push on GitHub and has not joined. */
+  joining = (project: string) => this.request<Joining>('GET', `/projects/${enc(project)}/joining`);
+  /** (1.24.0) In which of the caller's organizations a channel is. */
+  channelOrganization = (id: string) =>
+    this.request<ChannelOrganization>('GET', `/channels/${enc(id)}/organization`);
   overview = (q: { project?: string; provider?: string; developerId?: string } = {}) =>
     this.request<Overview>('GET', `/overview${qs(q)}`);
 
@@ -693,8 +702,14 @@ export class YcsClient {
   listRuns = (q: { project: string; status?: string; agent?: string }) =>
     this.request<Run[]>('GET', `/runs${qs(q)}`);
   getRun = (runId: string) => this.request<Run>('GET', `/runs/${enc(runId)}`);
+  listRunEvents = (runId: string, q: { since?: number; limit?: number } = {}) =>
+    this.request<RunEvent[]>('GET', `/runs/${enc(runId)}/events${qs(q)}`);
+  listWorkerHealth = (q: { agent?: string } = {}) =>
+    this.request<WorkerHealth[]>('GET', `/workers${qs(q)}`);
   approveRun = (runId: string, body: RunActionRequest) =>
     this.request<Run>('POST', `/runs/${enc(runId)}/approve`, body);
+  pauseRun = (runId: string, body: RunActionRequest) =>
+    this.request<Run>('POST', `/runs/${enc(runId)}/pause`, body);
   cancelRun = (runId: string, body: RunActionRequest) =>
     this.request<Run>('POST', `/runs/${enc(runId)}/cancel`, body);
   resumeRun = (runId: string, body: RunActionRequest) =>

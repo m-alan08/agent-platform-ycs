@@ -8,6 +8,8 @@ import {
   type Chat,
   type Conversation,
   type Developer,
+  type CallMention,
+  type ChatAi,
   type PostMention,
   type Message,
   type PostAuthor,
@@ -27,6 +29,7 @@ import {
 } from '@ycs/protocol';
 import {
   type Ctx,
+  accessibleProjectIds,
   assertActor,
   conflict,
   currentPrincipal,
@@ -53,7 +56,8 @@ import {
 } from '@ycs/messaging';
 import { stampIn } from './chat-order';
 import { aiName, aisOf, canDecide, nameOf } from './chats';
-import { askFromPost, askAnew, endQuestionOf, endQuestionsIn } from './questions';
+import { lacks } from './files';
+import { askFromPost, askAnew, endQuestionOf, endQuestionsIn, placeFor } from './questions';
 import { askedView, eventView, waitingFor } from './channel-events';
 import { inProject, questionView, questionsWhere, stateNow } from './question-store';
 
@@ -299,6 +303,8 @@ function team(ctx: Ctx, me: string): ChannelPerson[] {
       ...scope.params,
     ))
       some.set(r.person, [...(some.get(r.person) ?? []), r.project]);
+  const seen = accessibleProjectIds(ctx.db);
+  const where = (a: ChatAi) => answersIn(ctx, a).filter((x) => !seen || seen.has(x));
   return ids
     .map((id) => ({
       id,
@@ -317,6 +323,7 @@ function team(ctx: Ctx, me: string): ChannelPerson[] {
           ...(a.app ? { app: a.app } : {}),
           ...(a.usage ? { usage: a.usage.state } : {}),
           ...(a.out ? { out: true } : {}),
+          ...(where(a).length ? { answersIn: where(a) } : {}),
         })),
     }))
     .sort((a, b) => +b.you - +a.you || a.name.localeCompare(b.name));
@@ -595,8 +602,34 @@ export function getThread(
   };
 }
 
+/** An AI of somebody who is in this project, that answers there. */
+function canBeAsked(ctx: Ctx, c: Place, agentId: string): boolean {
+  const of = ctx.db.get<{ owner: string }>(
+    `SELECT a.developer_id AS owner FROM agents a JOIN projects p ON p.id = ?
+      WHERE a.id = ? AND a.workspace_id IS p.workspace_id`,
+    c.project_id,
+    agentId,
+  )?.owner;
+  return (
+    !!of &&
+    inProject(ctx, of, c.project_id) &&
+    aisOf(ctx, of).some((a) => a.id === agentId && answersIn(ctx, a).includes(c.project_id))
+  );
+}
+
+/** Where it can be asked, of the projects its credential reaches. */
+const answersIn = (ctx: Ctx, a: ChatAi): string[] =>
+  a.answers && !lacks(ctx, a.id, 'questions') ? a.projectIds : [];
+
 /** Only who can read it can be called. An AI is called in one of its person's chats here. */
-function checkMentions(ctx: Ctx, c: Place, mentions: PostMention[]): PostMention[] {
+function checkMentions(ctx: Ctx, c: Place, called: CallMention[]): PostMention[] {
+  const ais = called.flatMap((x) => ('agentId' in x ? [JSON.stringify(x)] : []));
+  if (new Set(ais).size > 1) throw invalid('Ask one AI at a time.');
+  const mentions = called.map((x): PostMention => {
+    if ('personId' in x || 'chatId' in x) return x;
+    if (!canBeAsked(ctx, c, x.agentId)) throw invalid('That AI cannot be asked here any more.');
+    return { chatId: placeFor(ctx, c.project_id, x.agentId), agentId: x.agentId };
+  });
   const seen = new Set<string>();
   if (new Set(mentions.flatMap((x) => ('chatId' in x ? [x.chatId] : []))).size > 1)
     throw invalid('Ask one AI at a time.');

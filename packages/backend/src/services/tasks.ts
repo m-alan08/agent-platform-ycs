@@ -53,7 +53,7 @@ import {
 } from '@ycs/storage';
 import { approvalCounts, assertMayAssign, assertMayUpdate } from './ownership';
 import { assertNotStopped, goesOn, heldBackBy } from './after-stop';
-import { REASSIGNED, leaseLost, revokeTaskRuns, stopRunsForTasks } from './runs';
+import { REASSIGNED, getRunRecord, leaseLost, revokeTaskRuns, stopRunsForTasks } from './runs';
 
 const passed = (t: TestOutcome) => t.failed === 0 && t.exitCode === 0;
 /** A command that ended well without running any test says nothing about the work. */
@@ -349,6 +349,15 @@ export function verifiedWorkerRun(
     by.id,
   );
   return row?.id;
+}
+
+/** What a worker tells of its run cannot be taken back, so that run must not be stopping either. */
+export function assertRunGoesOn(
+  ctx: Ctx,
+  { taskId, as, leaseToken }: { taskId?: string | undefined; as: ActorRef; leaseToken: string },
+): void {
+  const id = verifiedWorkerRun(ctx, taskId ?? '', as, 'worker', leaseToken);
+  if (!id || getRunRecord(ctx, id).cancelRequested) throw leaseLost();
 }
 
 export function transition(

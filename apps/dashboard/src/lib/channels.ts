@@ -9,38 +9,69 @@ import type {
   ChatNamed,
   PostAuthor,
   PostEvent,
-  PostMention,
+  CallMention,
+  Project,
 } from '@ycs/protocol';
 import { someOf } from './chats';
 
 // --- the sidebar
 
-/** Once a project has two, every project stands with its own. */
-export const isGrouped = (view: ChannelsView) => view.projects.some((p) => p.channels.length > 1);
+/** With several projects each one is a section, and its channels stand under its name. */
+export const isGrouped = (view: ChannelsView) => view.projects.length > 1;
 
-/** What a channel is called: a project with one is that one. */
+/** What a channel is called: alone, the project's own one is the project. */
 export const channelName = (c: Pick<Channel, 'name' | 'projectName' | 'auto'>, grouped: boolean) =>
   c.auto && !grouped ? c.projectName : c.name;
 
 export interface ChannelGroup {
   id: string;
-  /** None while every project has one. */
-  title: string | undefined;
+  /** Another one than those of all others, where that can be known. */
+  name: string;
   rows: Array<{ channel: Channel; name: string }>;
 }
 
-export function groupsOf(view: ChannelsView): ChannelGroup[] {
-  const grouped = isGrouped(view);
-  return view.projects
-    .filter((p) => p.channels.length)
-    .map((p) => ({
-      id: p.id,
-      title: grouped ? p.name : undefined,
-      rows: [...p.channels]
-        .sort((a, b) => Number(b.auto) - Number(a.auto))
-        .map((channel) => ({ channel, name: channelName(channel, grouped) })),
-    }));
+const same = (name: string) => name.toLowerCase();
+/** The projects that another one is called like. */
+export const namesakes = (view: ChannelsView) =>
+  view.projects.filter((p) =>
+    view.projects.some((o) => o.id !== p.id && same(o.name) === same(p.name)),
+  );
+
+type Known = Array<Pick<Project, 'id' | 'slug' | 'github'>>;
+/** What a project is called where several stand. `known`: to tell namesakes apart. */
+export function projectName(view: ChannelsView, id: string, known: Known = []) {
+  const more = namesakes(view).some((p) => p.id === id) && known.find((k) => k.id === id);
+  return more
+    ? (more.github?.fullName ?? more.slug)
+    : (view.projects.find((p) => p.id === id)?.name ?? '');
 }
+
+/** What a channel is called away from the sidebar, where no section says which project it is of. */
+export const wholeName = (view: ChannelsView, c: Channel, known?: Known) =>
+  isGrouped(view)
+    ? `${projectName(view, c.projectId, known) || c.projectName}/${c.name}`
+    : channelName(c, false);
+
+/** In the order of the server, by name: what is new does not move them. */
+export function groupsOf(view: ChannelsView, known?: Known): ChannelGroup[] {
+  const grouped = isGrouped(view);
+  return view.projects.map((p) => ({
+    id: p.id,
+    name: projectName(view, p.id, known),
+    rows: [...p.channels]
+      .sort((a, b) => Number(b.auto) - Number(a.auto))
+      .map((channel) => ({ channel, name: channelName(channel, grouped) })),
+  }));
+}
+
+/** What calls for a look. A muted channel does so only when something is for the person. */
+export const hasNews = (c: Channel) => c.forYou > 0 || (c.unread && !c.muted);
+
+/** What is new in some channels together, as it stands at one. */
+export const newsOf = (channels: Channel[]) => ({
+  forYou: channels.reduce((n, c) => n + c.forYou, 0),
+  unread: channels.some((c) => c.unread && !c.muted),
+});
 
 export const channelsIn = (view: ChannelsView | undefined) =>
   view?.projects.flatMap((p) => p.channels) ?? [];
@@ -73,14 +104,15 @@ type Ai = ChannelPerson['ais'][number];
 /** It would answer if somebody asked now, but for its limit. */
 export const isConnected = (a: Ai) => a.connection === 'online' && !a.out;
 
-export const aiState = (a: Ai) =>
+const stateOf = (a: Ai) =>
   a.out
-    ? `${a.name}, signed out`
+    ? 'signed out'
     : a.connection !== 'online'
-      ? `${a.name}, not connected`
+      ? 'not connected'
       : a.usage === 'limited'
-        ? `${a.name}, at its limit`
-        : a.name;
+        ? 'at its limit'
+        : undefined;
+export const aiState = (a: Ai) => [a.name, stateOf(a)].filter(Boolean).join(', ');
 
 /** Who has chats here and is not on the team (any more): their chats stay within reach. */
 export const others = (
@@ -366,11 +398,11 @@ export interface Someone {
   name: string;
   /** Which of their chats. */
   title?: string;
-  mention: PostMention;
+  mention: CallMention;
   author: PostAuthor;
 }
 
-/** People, then the chats of their AIs in this project. */
+/** People, then every AI that can be asked in this project, then the chats of those AIs. */
 export function someonesOf(
   team: ChannelPerson[],
   chats: ChatListItem[],
@@ -385,22 +417,38 @@ export function someonesOf(
       mention: { personId: p.id },
       author: { kind: 'person' as const, id: p.id, name: p.name },
     }));
-  const ais = chats
+  const authorOf = (owner: ChannelPerson, ai: Ai): PostAuthor => ({
+    ...{ kind: 'ai', id: ai.id, name: ai.name, provider: ai.provider },
+    ...(ai.app ? { app: ai.app } : {}),
+    owner: { id: owner.id, name: owner.name },
+  });
+  // One's own first.
+  const ais = [...team]
+    .sort((a, b) => +(b.id === me) - +(a.id === me))
+    .flatMap((owner) =>
+      owner.ais
+        .filter((a) => a.answersIn?.includes(projectId))
+        .map((ai): Someone => {
+          const author = authorOf(owner, ai);
+          const state = stateOf(ai);
+          return {
+            ...{ key: ai.id, name: authorName(author), mention: { agentId: ai.id }, author },
+            ...(state ? { title: state } : {}),
+          };
+        }),
+    );
+  const its = chats
     .filter((c) => c.projectId === projectId)
     .flatMap((c) => {
       const owner = team.find((p) => p.id === c.ownerId);
       const agentId = c.agentId ?? c.status.agentId;
       const ai = owner?.ais.find((a) => a.id === agentId) ?? owner?.ais[0];
       if (!owner || !ai) return [];
-      const author: PostAuthor = {
-        ...{ kind: 'ai', id: ai.id, name: ai.name, provider: ai.provider },
-        ...(ai.app ? { app: ai.app } : {}),
-        owner: { id: owner.id, name: owner.name },
-      };
+      const author = authorOf(owner, ai);
       const mention = { chatId: c.id, agentId: ai.id };
       return [{ key: c.id, name: authorName(author), title: c.title, mention, author }];
     });
-  return [...people, ...ais];
+  return [...people, ...ais, ...its];
 }
 
 /** "@" and what was typed since, right before the cursor. Names have spaces. */
@@ -430,7 +478,7 @@ export interface Picked {
   from: number;
   /** With the "@". */
   text: string;
-  mention: PostMention;
+  mention: CallMention;
 }
 export interface Draft {
   text: string;
@@ -490,7 +538,7 @@ export function withSomeone(d: Draft, cursor: number, s: Pick<Someone, 'name' | 
 
 /** Each once, as the server takes them. */
 export const MOST_MENTIONS = 10;
-export const mentionsOf = (d: Draft): PostMention[] => [
+export const mentionsOf = (d: Draft): CallMention[] => [
   ...new Map(d.picked.map((p) => [JSON.stringify(p.mention), p.mention])).values(),
 ];
 

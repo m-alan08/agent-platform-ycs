@@ -22,15 +22,15 @@ import { api } from '@/lib/api';
 import {
   type Loud,
   type Sent,
-  channelName,
   channelsIn,
-  isGrouped,
   louder,
   loudOf,
+  namesakes,
+  wholeName,
   withChannel,
 } from '@/lib/channels';
 import { useIdentity } from '@/lib/identity';
-import { onChannel, useLive } from '@/lib/live';
+import { onChannel, onTeam, useLive, useResource } from '@/lib/live';
 import { channelNotice, looksAt } from '@/lib/notices';
 import { type Turns, takeTurns } from '@/lib/updates';
 import { useAttention } from '../attention';
@@ -53,6 +53,12 @@ export const useChannels = () => useContext(Context)!;
 /** The people alone: what changes in a channel is no reason to draw every face again. */
 const Team = createContext<ChannelPerson[]>([]);
 export const useTeam = () => useContext(Team);
+
+/** The projects, when two of them are called the same and only this tells them apart. */
+export function useNamesakes(view: ChannelsView | undefined) {
+  const twice = !!view && namesakes(view).length > 0;
+  return useResource(twice ? 'projects' : null, () => api.listProjects()).data;
+}
 
 /** At most one request in this time, for everything about channels in this window. */
 const EVERY_MS = 2_000;
@@ -102,6 +108,7 @@ export function ChannelsProvider({ children }: { children: React.ReactNode }) {
     const leave = turns.join('sidebar', ask, 2, true);
     turns.want('sidebar');
     const hear = onChannel((c) => c !== open.current && !off.current && turns.want('sidebar'));
+    const meet = onTeam(() => !off.current && turns.want('sidebar'));
     const tick = setInterval(
       () => !off.current && !document.hidden && turns.want('sidebar'),
       TEAM_MS,
@@ -110,6 +117,7 @@ export function ChannelsProvider({ children }: { children: React.ReactNode }) {
       gone = true;
       leave();
       hear();
+      meet();
       clearInterval(tick);
       clearTimeout(again);
     };
@@ -179,8 +187,9 @@ function useChannelNotices(
 ) {
   const router = useRouter();
   const path = usePathname();
-  const now = useRef({ view, questions, chats, path });
-  now.current = { view, questions, chats, path };
+  const known = useNamesakes(view);
+  const now = useRef({ view, questions, chats, path, known });
+  now.current = { view, questions, chats, path, known };
   const told = useRef<{ me: string; loud: Loud }>(undefined);
   const soon = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(soon.current), []);
@@ -196,16 +205,15 @@ function useChannelNotices(
     }
     soon.current ??= setTimeout(() => {
       soon.current = undefined;
-      const { view, path } = now.current;
+      const { view, path, known } = now.current;
       const next = loud();
       if (!view || !next || told.current?.me !== me) return;
       const { news: all, told: heard } = louder(told.current.loud, next, channelsIn(view));
       const news = all.filter((c) => !looksAt(path, c.id, 'channels'));
       told.current = { me, loud: heard };
-      const grouped = isGrouped(view);
       if (news.length)
         void channelNotice(
-          news.map((c) => ({ id: c.id, name: channelName(c, grouped), forYou: c.forYou })),
+          news.map((c) => ({ id: c.id, name: wholeName(view, c, known), forYou: c.forYou })),
           (id) => router.push(`/channels/${id}`),
         );
     }, SETTLES_MS);

@@ -110,13 +110,15 @@ the 5-hour window, when a week is used up, or when the provider refuses.
 - **What is under way stops**, unless the limit resets within 15 minutes. Nothing is lost: the files stay in the run's
   worktree, the provider's session is kept, and no attempt is counted.
 - **Nothing new starts** for that agent. The other agents of the objective go on.
-- **It goes on by itself** after the reset, in the same session. When nobody knows the reset, it is tried every hour.
-  No task moves to another agent, because the reviewer would then judge its own work.
+- **It goes on by itself** after the reset, in the same session. When nobody knows the reset, it is tried every hour,
+  and once one run gets through, the others follow. No task moves to another agent, because the reviewer would then
+  judge its own work.
 - **You hear once** for each wait: "Waits for a limit", with the time, and again if it turns out to be another one. The
   deadline of the objective does not move. If the limit resets later than that, the message says so, and so does the
   reason when the objective stops.
 - **You can use the rest all the same:** `ycs run resume <run> --as-human <you>`, or Resume in the dashboard. That run
-  then goes on until the provider itself refuses. An AI that resumes it changes nothing.
+  then goes on until the provider itself refuses. An AI that resumes it changes nothing, and neither do you by
+  resuming a run that you had paused yourself.
 
 Claude Code and Codex say how much is used while they work, the others only every few minutes. The limit is that
 of the agent that reports it: another agent on the same plan has to report it too. On a server with sign-in it holds

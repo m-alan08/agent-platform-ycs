@@ -147,7 +147,7 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
-### Unreleased (additive: `EvidenceRef.workerRunId`, `duringRunId`, `firstRecorded`, `leaseToken` on three requests; stricter after a cancellation)
+### Unreleased (additive: `EvidenceRef.workerRunId`, `duringRunId`, `firstRecorded`, `leaseToken` on four requests; stricter after a cancellation)
 
 - **A commit has one maker in the whole project.** A reviewer who had recorded it for another task, or for
   none, could approve it once the implementer recorded it too. Whoever recorded it first is now its maker,
@@ -188,6 +188,8 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   `leaseToken`, and answer 409 (`lease_lost`) when that run is over or somebody else's. A worker whose computer
   slept could complete the task of a run that had been cancelled. `POST /reviews/:id/results` takes it too, for
   a review run. An older server ignores the field.
+  - So does `POST /messages`, with `taskId`. A message cannot be taken back, so it is refused as soon as the run was
+    asked to stop: its person could read "Run completed" about a run that they had cancelled.
 - **A cancellation holds without the lease too.** Whoever left `leaseToken` out could still complete the task of
   a cancelled run and record its commit. The server now goes by its own records, not by `via` or the version of
   the caller. Once a run that an agent had begun on a task was stopped, these answer 409 in that agent's name
@@ -211,8 +213,31 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   one that holds it back. Such a commit or test counts for nothing once that run was stopped or failed, and a
   completion that the agent itself had said is taken back when the run is cancelled. `POST /events` still takes
   late events. Edits of files go on making an approval outdated.
+- **`POST /runs/:id/pause`** pauses a `queued` or `running` run and ends its lease. It answers 400 once the run was
+  asked to stop. `POST /runs/:id/resume` answers 403 to an AI when a person paused the run, or when its attempts are
+  used up.
+- **`GET /workers`** leaves out `lastError` for a credential that is limited to some projects, also for the AI's own
+  person: it does not say which project it is from.
 - **Workers of an earlier version** go on as before until a run of the task is stopped. After that the server
   refuses what they send without a lease, and their next run of that task fails: restart them.
+
+### 1.24.0 (additive: every AI can be asked in a channel, people are added there, and runs are watched)
+
+- `mentions` of a post that is sent also takes `{ agentId }`: that AI, whether it has a chat in this project or not. It answers
+  itself or nobody does, by reading the project's repository, under the same rules as before: a teammate's only after its person's
+  yes. A post that is read names `{ chatId, agentId }` as before; that chat is never listed, and `AgentQuestion.toChatId` is
+  null. `ChannelPerson.ais[].answersIn` names the projects in which an AI can be asked, of those the caller sees.
+- `GET /runs/:runId/events` is what happened to a run, `GET /workers` the programs that run AIs in the caller's organization
+  (`lastError` only for the AI's own person), `POST /runs/:runId/pause` stops one until its person resumes it.
+- `CreateRunRequest` takes `timeoutSeconds` and `budget`. Past either the run ends as `timeout` or `budget_exceeded` and is not
+  tried again. **Workers do not report `usage` yet**, so a budget has no effect until they do.
+- `GET /projects/:project/joining`, for the founder: `repository`, the one that people join through, with `name`, `accessUrl`
+  (GitHub's page on which people get access) and `waiting`, the GitHub names of who can push and has not joined. Bots, people
+  who may only read and invitations that were not accepted are not in it. `waiting` is absent when GitHub refuses, is down or
+  takes longer than three seconds and for a repository that moved to another account. `repository` is null when nobody can join by themselves. The names are asked for each time and not stored. Members get 403, other organizations 404.
+- `GET /channels/:channel/organization`: `workspaceId`, the one of the caller's own organizations in which they can open this
+  channel. 404 for any other, as for a channel that does not exist. With it a link opens for somebody who is in another
+  organization at that moment.
 
 ### 1.23.0 (additive: channels, where people and their AIs talk beside the chats)
 
@@ -325,14 +350,16 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - **An objective stops at the limit of a plan**, instead of using it up until the provider refuses. Once an agent is
   `limited` (98 % of its 5-hour window, a week that is used up, or a refusal), the answer to the next heartbeat of its
   runs for an objective has `limitReached: true` (1.13.0), unless the limit resets within 15 minutes. The run is then
-  `paused` with `pause.kind: usage_limit` and `pause.until`, keeps its worktree, session and attempt, and is claimed again
-  after the reset. A claim gives out no other run of an objective for that agent: it pauses it in the same way, unless its
-  output is already saved. A run that its owner resumed goes on until the provider refuses; one that an AI resumed
-  waits. A run that loses its worker after it was asked to stop costs no attempt either, also when that was the last one.
-  The owner is told once for each wait when it goes on, and again when that changes by more than 15 minutes or the
-  limit resets only after the deadline, however soon that is. A deadline that passes meanwhile names the limit. A report
-  counts here only in the projects that its credential covers: it neither stops nor holds up, shortens or lengthens the
-  work of an objective in another project. No change to the protocol's schemas; the database gets two tables. Runs
+  `paused` with `pause.kind: usage_limit` and `pause.until`, keeps its worktree, session and attempt, and is claimed
+  again after the reset. A claim gives out no other run of an objective for that agent: it pauses it in the same way,
+  unless its output is already saved. A run that waited for the limit and that its owner resumed goes on until the
+  provider refuses; one that an AI resumed waits, and so does one that somebody had paused. A run that loses its
+  worker after it was asked to stop costs no attempt either, also when that was the last one, and the server does not
+  end it. When nobody knows the reset, the runs that wait go on once another one of that agent has succeeded. The
+  owner is told once for each wait when it goes on, and again when that changes by more than 15 minutes or the limit
+  resets only after the deadline, however soon that is. A deadline that passes meanwhile names the limit. A report
+  counts here only in the projects that its credential covers: it neither stops nor holds up, shortens or lengthens
+  the work of an objective in another project. No change to the protocol's schemas; the database gets two tables. Runs
   outside an objective go on as before.
 - **Workers report the usage of a plan during runs in a repository and planning runs too**, not only in chats
   (`POST /agents/:id/usage`), as far as the provider's program tells it on the way. A server from before this does

@@ -2,10 +2,12 @@
 
 import type { GithubRepo, GithubRepos } from '@ycs/protocol';
 import { YcsApiError } from '@ycs/client';
+import { usePathname } from 'next/navigation';
 import { type ReactNode, useState } from 'react';
 import { api } from '@/lib/api';
 import { theApp } from '@/lib/desktop';
 import { useResource } from '@/lib/live';
+import { backTo, isChannelPath } from '@/lib/people';
 import { startSignIn } from '@/lib/signin';
 import { Landing } from './landing/landing';
 import { foundersSee } from './organizations';
@@ -46,10 +48,14 @@ export function SignIn(p: { url: string; arrived: boolean; front: boolean }) {
   );
 }
 
+/** Whoever followed a link to a channel comes back to it. */
+const signInFrom = (url: string) =>
+  startSignIn(url, backTo(window.location.pathname, window.location.search));
+
 function WithGithub({ url, arrived }: { url: string; arrived: boolean }) {
   return (
     <Centered title="Agentycs">
-      <Button variant="primary" onClick={() => startSignIn(url)}>
+      <Button variant="primary" onClick={() => signInFrom(url)}>
         Continue with GitHub
       </Button>
       <p className="text-xs text-muted">{foundersSee(null)}</p>
@@ -66,16 +72,27 @@ function WithGithub({ url, arrived }: { url: string; arrived: boolean }) {
 function FirstStep({ list, url }: { list: GithubRepos; url: string }) {
   const { repos, installUrl, missing } = list;
   const own = repos.filter((r) => r.admin && !r.connected);
-  const again = () => startSignIn(url);
+  const again = () => signInFrom(url);
+  const toChannel = isChannelPath(usePathname());
   const [away, setAway] = useState(false);
   const install = () => {
     // The app opens it in the browser and stays here.
     if (theApp()) setAway(true);
     window.location.assign(installUrl);
   };
-  if (own.length) return <ConnectRepository repos={own} installUrl={installUrl} />;
   // Signing in joins every connected repository it can, so this one has moved to another account.
   const moved = repos.length > 0 && repos.every((r) => r.connected);
+  // They came by a link. A repository of their own would not lead them there.
+  if (toChannel && !moved)
+    return (
+      <Step
+        title="Almost there"
+        text="You need push access to this channel’s repository on GitHub. Ask whoever sent you the link."
+        button="Check again"
+        onClick={again}
+      />
+    );
+  if (own.length) return <ConnectRepository repos={own} installUrl={installUrl} />;
   if (repos[0])
     return (
       <Step

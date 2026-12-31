@@ -16,10 +16,12 @@ import {
   type Handoff,
   type Message,
   type Run,
+  type RunBudget,
   type RunErrorKind,
   OVERLAP_WAIT_MS,
   type RunPolicy,
   type RunStatus,
+  type RunUsage,
   type RunWorkspace,
   type ReviewRequest,
   type TaskHistoryEntry,
@@ -80,6 +82,8 @@ import {
   worksOn,
 } from './ownership';
 import { READY_MS, workerSeen } from './presence';
+import { recordRunEvent } from './run-events';
+import { recordWorkerError, recordWorkerSeen } from './worker-health';
 import { mayAnswer } from './question-store';
 import { cleanSteps, dropLive, keepLive, liveOf } from './live';
 import { getTaskRecord, transition } from './tasks';
@@ -184,6 +188,60 @@ export const MAX_INSTRUCTIONS = 20_000;
 const BACKOFF_BASE_S = 15;
 const BACKOFF_MAX_S = 30 * 60;
 const DEFAULT_LIMIT_PAUSE_S = 5 * 60;
+
+/**
+ * Exponential backoff with equal jitter: keeps delay in [0.5 * cap, cap] so simultaneous failures
+ * across workers disperse instead of forming synchronized retry storms.
+ */
+export function retryDelaySeconds(
+  attempt: number,
+  base = BACKOFF_BASE_S,
+  max = BACKOFF_MAX_S,
+  random: () => number = Math.random,
+): number {
+  const cap = Math.min(base * 2 ** Math.max(0, attempt - 1), max);
+  const jitter = 0.5 + random() * 0.5;
+  return Math.max(1, Math.min(max, Math.round(cap * jitter)));
+}
+
+/** Merge cumulative resource usage across heartbeats and completion. */
+function mergeUsage(prev: RunUsage | undefined, next: RunUsage | undefined): RunUsage | undefined {
+  if (!next) return prev;
+  const tokens =
+    next.tokens !== undefined || prev?.tokens !== undefined
+      ? Math.max(prev?.tokens ?? 0, next.tokens ?? 0)
+      : undefined;
+  const costUsd =
+    next.costUsd !== undefined || prev?.costUsd !== undefined
+      ? Math.max(prev?.costUsd ?? 0, next.costUsd ?? 0)
+      : undefined;
+  const steps =
+    next.steps !== undefined || prev?.steps !== undefined
+      ? Math.max(prev?.steps ?? 0, next.steps ?? 0)
+      : undefined;
+  return {
+    ...(tokens !== undefined ? { tokens } : {}),
+    ...(costUsd !== undefined ? { costUsd } : {}),
+    ...(steps !== undefined ? { steps } : {}),
+  };
+}
+
+/** Human-readable reason if the run exceeded any configured resource/spending cap, else null. */
+function budgetExceededReason(
+  budget: RunBudget | undefined,
+  usage: RunUsage | undefined,
+): string | null {
+  if (!budget || !usage) return null;
+  if (budget.maxTokens !== undefined && (usage.tokens ?? 0) > budget.maxTokens)
+    return `token budget exceeded (${usage.tokens}/${budget.maxTokens})`;
+  if (budget.maxCostUsd !== undefined && (usage.costUsd ?? 0) > budget.maxCostUsd)
+    return `cost budget exceeded ($${usage.costUsd}/$${budget.maxCostUsd})`;
+  if (budget.maxSteps !== undefined && (usage.steps ?? 0) > budget.maxSteps)
+    return `step budget exceeded (${usage.steps}/${budget.maxSteps})`;
+  return null;
+}
+
+const isTimedOut = (ctx: Ctx, r: Run): boolean => !!r.deadlineAt && iso(ctx) > r.deadlineAt;
 
 export const leaseLost = () =>
   new AppError(
@@ -580,6 +638,8 @@ export function createRun(
       ...(req.messageId ? { messageId: req.messageId } : {}),
       ...(mode !== 'task' ? { mode } : {}),
       ...(workspace ? { workspace } : {}),
+      ...(req.timeoutSeconds !== undefined ? { timeoutSeconds: req.timeoutSeconds } : {}),
+      ...(req.budget ? { budget: req.budget } : {}),
       ...source.chat,
       status: approved ? 'queued' : 'awaiting_approval',
       attempts: 0,
@@ -613,6 +673,20 @@ export function createRun(
       updatedAt: now,
     };
     save(ctx, run, true);
+    recordRunEvent(ctx, {
+      runId: run.id,
+      projectId: run.projectId,
+      event: 'run.created',
+      attempt: 0,
+      message: run.status,
+      data: {
+        mode,
+        status: run.status,
+        maxAttempts: run.maxAttempts,
+        ...(run.timeoutSeconds !== undefined ? { timeoutSeconds: run.timeoutSeconds } : {}),
+        ...(run.budget ? { budget: run.budget } : {}),
+      },
+    });
     return publicRun(run);
   });
 }
@@ -798,6 +872,14 @@ export function approveRun(ctx: Ctx, id: string, input: unknown): Run {
       runAt: iso(ctx),
     };
     save(ctx, next);
+    recordRunEvent(ctx, {
+      runId: next.id,
+      projectId: next.projectId,
+      event: 'run.approved',
+      attempt: next.attempts,
+      message: req.note ?? 'approved by the owner',
+      data: { by: actorKey(req.as) },
+    });
     return publicRun(next);
   });
 }
@@ -845,6 +927,57 @@ export function cancelRun(ctx: Ctx, id: string, input: unknown): Run {
     }
     save(ctx, next);
     if (!live) takeBackCompletion(ctx, next);
+    recordRunEvent(ctx, {
+      runId: next.id,
+      projectId: next.projectId,
+      level: live ? 'info' : 'warn',
+      event: live ? 'run.cancel_requested' : 'run.cancelled',
+      attempt: next.attempts,
+      ...(r.lease?.workerId ? { workerId: r.lease.workerId } : {}),
+      message: req.note ?? (live ? 'cancel requested' : 'cancelled'),
+      data: { by: actorKey(req.as), cooperative: live },
+    });
+    return publicRun(next);
+  });
+}
+
+/**
+ * Pause a queued or running run explicitly at the owner's (or same-side requester's) request.
+ * Any active lease is revoked immediately so stale workers cannot overwrite the paused state.
+ */
+export function pauseRun(ctx: Ctx, id: string, input: unknown): Run {
+  const req = RunActionRequest.parse(input);
+  return ctx.db.tx(() => {
+    assertActor(ctx, req.as);
+    const r = getRunRecord(ctx, id);
+    const theirs = sameActor(r.requestedBy, req.as) && personOf(ctx, req.as)?.id === r.ownerId;
+    if (!isOwner(r, req.as) && !theirs)
+      throw forbidden(
+        "only the managed agent's owner, or their AI that asked for it, can pause a run",
+      );
+    if (r.status !== 'queued' && r.status !== 'running')
+      throw invalid(`cannot pause run in status ${r.status}`);
+    // A pause can be taken back, and a stop cannot.
+    if (r.cancelRequested) throw invalid('the run was asked to stop already');
+    const reason = req.note ?? 'paused by owner';
+    const next: Run = {
+      ...move(ctx, r, 'paused', reason, actorKey(req.as)),
+      pause: { kind: 'unavailable', reason: reason.slice(0, 200) },
+    };
+    delete next.lease;
+    // With an earlier `unavailable` it would look like an AI that could not start, and go on by itself.
+    delete next.lastError;
+    save(ctx, next);
+    recordRunEvent(ctx, {
+      runId: next.id,
+      projectId: next.projectId,
+      level: 'info',
+      event: 'run.paused',
+      attempt: next.attempts,
+      ...(r.lease?.workerId ? { workerId: r.lease.workerId } : {}),
+      message: reason,
+      data: { by: actorKey(req.as), previousStatus: r.status },
+    });
     return publicRun(next);
   });
 }
@@ -861,6 +994,13 @@ export function resumeRun(ctx: Ctx, id: string, input: unknown): Run {
         "only the managed agent's owner, or their AI that asked for it, can resume a run",
       );
     if (r.status !== 'paused') throw invalid(`run is ${r.status}`);
+    if (!isOwner(r, req.as)) {
+      // What a person stopped waits for a person, and an approval is for so many attempts.
+      if (r.history.findLast((h) => h.to === 'paused')?.by?.startsWith('human:'))
+        throw forbidden('a person paused this run: only its owner can resume it');
+      if (r.attempts >= r.maxAttempts)
+        throw forbidden('its attempts are used up: only its owner can resume it');
+    }
     const next = move(
       ctx,
       { ...r, runAt: iso(ctx) },
@@ -870,7 +1010,114 @@ export function resumeRun(ctx: Ctx, id: string, input: unknown): Run {
     );
     delete next.pause;
     save(ctx, next);
+    recordRunEvent(ctx, {
+      runId: next.id,
+      projectId: next.projectId,
+      event: 'run.resumed',
+      attempt: next.attempts,
+      message: req.note ?? 'resumed',
+      data: { by: actorKey(req.as) },
+    });
     return publicRun(next);
+  });
+}
+
+/** Lost while it was asked to stop at a limit: like that stop, this costs no attempt. */
+const countedAttempts = (r: Run): number =>
+  r.limitReached && !r.chatId ? Math.max(0, r.attempts - 1) : r.attempts;
+
+/**
+ * Server-side stuck-run reaper: finds running runs whose lease expired and that cannot be retried
+ * (cancel requested, past deadline, or exhausted attempts), ending them immediately so they never
+ * stay stuck in "running" when no worker returns for that agent. Runs with remaining attempts stay
+ * eligible for direct reclaim by the next worker (`running` -> `running`). An answer in the AI's own
+ * app goes on there without us, and is taken up again when its worker is back (`takeFollowed`).
+ */
+export function reapExpiredRuns(ctx: Ctx, limit = 100): string[] {
+  return ctx.db.tx(() => {
+    const now = iso(ctx);
+    const expired = docs<Run>(
+      ctx.db.all(
+        `SELECT doc FROM runs WHERE status = 'running' AND lease_expires_at < ?
+           AND json_type(doc, '$.followed') IS NULL ORDER BY lease_expires_at ASC LIMIT ?`,
+        now,
+        limit,
+      ),
+    );
+    const ended: string[] = [];
+    for (const r of expired) {
+      const workerId = r.lease?.workerId ?? 'a worker';
+      if (r.cancelRequested) {
+        const lost: Run = {
+          ...r,
+          lastError: { kind: 'worker_lost', message: `lease of ${workerId} expired`, at: now },
+        };
+        const done = move(
+          ctx,
+          lost,
+          'cancelled',
+          'cancel requested; previous worker lost',
+          'system:system',
+        );
+        delete done.lease;
+        delete done.cancelRequested;
+        save(ctx, done);
+        takeBackCompletion(ctx, done);
+        recordRunEvent(ctx, {
+          runId: done.id,
+          projectId: done.projectId,
+          level: 'warn',
+          event: 'run.cancelled',
+          attempt: done.attempts,
+          workerId,
+          message: 'reaped: cancel requested and worker lease expired',
+        });
+        ended.push(done.id);
+        continue;
+      }
+      if (isTimedOut(ctx, r)) {
+        const msg = `execution timeout exceeded (deadline ${r.deadlineAt})`;
+        const timedOut: Run = {
+          ...r,
+          lastError: { kind: 'timeout', message: msg, at: now },
+        };
+        const failed = move(ctx, timedOut, 'failed', msg, 'system:system');
+        delete failed.lease;
+        save(ctx, failed);
+        recordRunEvent(ctx, {
+          runId: failed.id,
+          projectId: failed.projectId,
+          level: 'error',
+          event: 'run.timeout',
+          attempt: failed.attempts,
+          workerId,
+          message: msg,
+        });
+        ended.push(failed.id);
+        continue;
+      }
+      if (countedAttempts(r) >= r.maxAttempts) {
+        const msg = `worker lost on the last attempt (${r.attempts}/${r.maxAttempts})`;
+        const lost: Run = {
+          ...r,
+          lastError: { kind: 'worker_lost', message: `lease of ${workerId} expired`, at: now },
+        };
+        const failed = move(ctx, lost, 'failed', msg, 'system:system');
+        delete failed.lease;
+        save(ctx, failed);
+        recordRunEvent(ctx, {
+          runId: failed.id,
+          projectId: failed.projectId,
+          level: 'error',
+          event: 'run.worker_lost',
+          attempt: failed.attempts,
+          workerId,
+          message: msg,
+        });
+        ended.push(failed.id);
+      }
+    }
+    return ended;
   });
 }
 
@@ -964,12 +1211,16 @@ export function rewriteRun(
  * Work on an objective goes on without anybody watching, so it leaves the rest of a plan to its
  * person. Where a chat moves to another agent, its tasks do not (see usage.ts): they wait for the
  * reset. Not a run whose answer is there already, as that asks nothing more of the provider, nor
- * one that a person resumed: it is their plan, and it goes on until the provider itself refuses.
+ * one that waited for a limit when a person resumed it: it is their plan, and it goes on until the
+ * provider itself refuses. To resume what somebody had paused says nothing about the plan.
  */
 function waitsAtLimit(ctx: Ctx, r: Run): boolean {
   if (r.checkpoint?.output || !objectiveTaskOf(ctx, r.taskId)) return false;
-  const pause = r.history.findLast((h) => h.from === 'paused' || h.to === 'paused');
-  return !(pause?.to === 'queued' && pause.by?.startsWith('human:'));
+  const resumed = r.history.findLast((h) => h.from === 'paused' || h.to === 'paused');
+  if (resumed?.to !== 'queued' || !resumed.by?.startsWith('human:')) return true;
+  const paused = r.history.findLast((h) => h.to === 'paused');
+  const bySomebody = !!paused?.by && paused.by !== 'system:system';
+  return bySomebody || !paused?.note?.startsWith('usage_limit:');
 }
 
 /** The limit that keeps this run from starting now, or null. */
@@ -999,18 +1250,51 @@ export function stopAtLimit(ctx: Ctx, agentId: string): void {
   }
 }
 
+/**
+ * An answer showed that a limit is over whose end nobody knew. What waits for it in these projects
+ * ('': in all) goes on now, and not only after its hour.
+ */
+export function goOnAfterLimit(ctx: Ctx, agentId: string, projects: string[]): void {
+  if (!projects.length) return;
+  const now = iso(ctx);
+  const waiting = docs<Run>(
+    ctx.db.all(
+      `SELECT doc FROM runs WHERE agent_id = ? AND status = 'paused'
+         AND json_extract(doc, '$.pause.kind') = 'usage_limit'
+         AND json_extract(doc, '$.pause.until') IS NULL`,
+      agentId,
+    ),
+  );
+  for (const r of waiting)
+    if ((projects.includes('') || projects.includes(r.projectId)) && objectiveTaskOf(ctx, r.taskId))
+      save(ctx, { ...r, pause: { ...r.pause!, until: now }, updatedAt: now });
+}
+
 export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run: Run | null } {
   const req = ClaimRunRequest.parse(input);
   return ctx.db.tx(() => {
     assertActor(ctx, req.as);
     keepAbilities(ctx, req.as.id, req.can);
     sawWorker(ctx, req.as.id);
+    recordWorkerSeen(ctx, req.as.id, req.workerId);
     const now = iso(ctx);
+    // Optional per-agent concurrency cap enforced atomically inside the writer transaction.
+    if (req.maxConcurrent !== undefined) {
+      const live = (
+        ctx.db.get(
+          `SELECT COUNT(*) AS n FROM runs WHERE agent_id = ? AND status = 'running' AND lease_expires_at >= ?`,
+          req.as.id,
+          now,
+        ) as { n: number }
+      ).n;
+      if (live >= req.maxConcurrent) return { run: null };
+    }
     // Eligibility and access are decided here, before the limit: runs that wait for a person, or
     // belong to a project outside this credential's scope, must not hide a runnable one. Of the
     // paused ones, usage and rate limits resume by themselves at their reset, or (1.17.0) after an
     // hour when nobody knows it; and a chat whose AI could not start, once that may work again.
-    // What its own person wants comes before a teammate's question.
+    // What its own person wants comes before a teammate's question, and active runnable rows come
+    // ahead of paused rows to avoid head-of-line blocking.
     const scope = projectScope(ctx.db);
     const candidates = docs<Run>(
       ctx.db.all(
@@ -1026,7 +1310,7 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
              AND json_extract(doc, '$.pause.until') IS NULL
              AND json_extract(doc, '$.lastError.at') <= ?) OR
            (status = 'paused' AND ${MAY_START}))
-         ORDER BY json_type(doc, '$.question') IS NOT NULL, run_at, created_at LIMIT 50`,
+         ORDER BY json_type(doc, '$.question') IS NOT NULL, status = 'paused', run_at, created_at LIMIT 50`,
         req.as.id,
         ...scope.params,
         now,
@@ -1084,11 +1368,12 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
       )
         continue;
       if (r.status === 'running') {
+        const lostWorker = r.lease?.workerId ?? 'a worker';
         r = {
           ...r,
           lastError: {
             kind: 'worker_lost',
-            message: `lease of ${r.lease?.workerId ?? 'a worker'} expired`,
+            message: `lease of ${lostWorker} expired`,
             at: now,
           },
         };
@@ -1097,11 +1382,42 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
           delete done.lease;
           save(ctx, done);
           takeBackCompletion(ctx, done);
+          recordRunEvent(ctx, {
+            runId: done.id,
+            projectId: done.projectId,
+            level: 'warn',
+            event: 'run.cancelled',
+            attempt: done.attempts,
+            workerId: lostWorker,
+            message: 'cancel requested; previous worker lost',
+          });
           ended.push(done.id);
           continue;
         }
-        // Lost while it was asked to stop at a limit: like that stop, this costs no attempt.
-        if (r.limitReached && !r.chatId) r = { ...r, attempts: Math.max(0, r.attempts - 1) };
+        if (isTimedOut(ctx, r)) {
+          const msg = `execution timeout exceeded (deadline ${r.deadlineAt})`;
+          const failed = move(
+            ctx,
+            { ...r, lastError: { kind: 'timeout', message: msg, at: now } },
+            'failed',
+            msg,
+            'system:system',
+          );
+          delete failed.lease;
+          save(ctx, failed);
+          recordRunEvent(ctx, {
+            runId: failed.id,
+            projectId: failed.projectId,
+            level: 'error',
+            event: 'run.timeout',
+            attempt: failed.attempts,
+            workerId: lostWorker,
+            message: msg,
+          });
+          ended.push(failed.id);
+          continue;
+        }
+        r = { ...r, attempts: countedAttempts(r) };
         if (r.attempts >= r.maxAttempts) {
           const failed = move(
             ctx,
@@ -1111,6 +1427,15 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
           );
           delete failed.lease;
           save(ctx, failed);
+          recordRunEvent(ctx, {
+            runId: failed.id,
+            projectId: failed.projectId,
+            level: 'error',
+            event: 'run.worker_lost',
+            attempt: failed.attempts,
+            workerId: lostWorker,
+            message: `worker lost on the last attempt (${r.attempts}/${r.maxAttempts})`,
+          });
           ended.push(failed.id);
           continue;
         }
@@ -1136,21 +1461,36 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
         delete waits.lease;
         delete waits.limitReached;
         save(ctx, waits);
+        recordRunEvent(ctx, {
+          runId: waits.id,
+          projectId: waits.projectId,
+          level: 'warn',
+          event: 'run.paused',
+          attempt: waits.attempts,
+          ...(r.lease?.workerId ? { workerId: r.lease.workerId } : {}),
+          message: `usage_limit: ${reason}`,
+          data: { by: 'system:system', previousStatus: r.status, until: limit.resetsAt ?? null },
+        });
         ended.push(waits.id);
         continue;
       }
+      const wasRunning = r.status === 'running';
       const expiresAt = new Date(Date.parse(now) + req.leaseSeconds * 1000).toISOString();
+      const deadlineAt =
+        r.deadlineAt ??
+        (r.timeoutSeconds !== undefined
+          ? new Date(Date.parse(now) + r.timeoutSeconds * 1000).toISOString()
+          : undefined);
       const claimed: Run = {
         ...move(
           ctx,
           { ...r, attempts: r.attempts + 1 },
           'running',
-          r.status === 'running'
-            ? 'reclaimed after an expired lease'
-            : `claimed by ${req.workerId}`,
+          wasRunning ? 'reclaimed after an expired lease' : `claimed by ${req.workerId}`,
           req.workerId,
         ),
         lease: { workerId: req.workerId, token: ulid(), expiresAt },
+        ...(deadlineAt ? { deadlineAt } : {}),
       };
       delete claimed.pause;
       // Asked of a worker that is gone. That limit is over, or the run would wait.
@@ -1159,6 +1499,20 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
       delete claimed.trace;
       dropLive(ctx, claimed.id);
       save(ctx, claimed);
+      recordRunEvent(ctx, {
+        runId: claimed.id,
+        projectId: claimed.projectId,
+        level: wasRunning ? 'warn' : 'info',
+        event: wasRunning ? 'run.reclaimed' : 'run.claimed',
+        attempt: claimed.attempts,
+        workerId: req.workerId,
+        message: wasRunning ? 'reclaimed after an expired lease' : `claimed by ${req.workerId}`,
+        data: {
+          leaseSeconds: req.leaseSeconds,
+          ...(deadlineAt ? { deadlineAt } : {}),
+          hasCheckpoint: !!claimed.checkpoint?.output || !!claimed.checkpoint?.providerSessionId,
+        },
+      });
       const { own: _own, ...without } = claimed;
       return { run: req.can?.includes('own') ? claimed : without };
     }
@@ -1252,21 +1606,72 @@ export function heartbeatRun(ctx: Ctx, id: string, input: unknown) {
     const r = held(ctx, id, req.as, req.leaseToken);
     takeMemories(ctx, r, req.checkpoint?.output);
     sawWorker(ctx, req.as.id);
+    if (r.lease?.workerId) recordWorkerSeen(ctx, req.as.id, r.lease.workerId);
     const now = iso(ctx);
     const expiresAt = new Date(Date.parse(now) + req.leaseSeconds * 1000).toISOString();
+    const usage = mergeUsage(r.usage, req.usage);
+    const timeoutExceeded = isTimedOut(ctx, r);
+    const budgetReason = budgetExceededReason(r.budget, usage);
+    const budgetExceeded = !!budgetReason;
     const next: Run = {
       ...r,
       lease: { ...r.lease!, expiresAt },
       ...(req.checkpoint ? { checkpoint: { ...r.checkpoint, ...req.checkpoint, at: now } } : {}),
+      ...(usage ? { usage } : {}),
       updatedAt: now,
     };
+    if (req.checkpoint) {
+      recordRunEvent(ctx, {
+        runId: next.id,
+        projectId: next.projectId,
+        event: 'run.checkpoint',
+        attempt: next.attempts,
+        workerId: r.lease?.workerId,
+        message:
+          req.checkpoint.note ??
+          (req.checkpoint.output ? 'output checkpointed' : 'checkpoint saved'),
+        data: {
+          step: req.checkpoint.step,
+          hasOutput: !!req.checkpoint.output,
+          hasSession: !!req.checkpoint.providerSessionId,
+        },
+      });
+    }
     // (1.9.0) Past its objective's deadline, or once that or its task ended, a running run is asked
-    // to stop.
-    const stopNow = !r.cancelRequested && !!runStopped(ctx, r.taskId);
-    save(ctx, stopNow ? askToStop(ctx, next, runStopped(ctx, r.taskId)!) : next);
+    // to stop. Per-run timeout and resource budget caps do the same.
+    const stopReason =
+      runStopped(ctx, r.taskId) ??
+      (timeoutExceeded ? `execution timeout exceeded (deadline ${r.deadlineAt})` : null) ??
+      budgetReason;
+    const stopNow = !r.cancelRequested && !!stopReason;
+    if (timeoutExceeded && !r.cancelRequested) {
+      recordRunEvent(ctx, {
+        runId: next.id,
+        projectId: next.projectId,
+        level: 'error',
+        event: 'run.timeout',
+        attempt: next.attempts,
+        workerId: r.lease?.workerId,
+        message: `execution timeout exceeded (deadline ${r.deadlineAt})`,
+      });
+    } else if (budgetReason && !r.cancelRequested) {
+      recordRunEvent(ctx, {
+        runId: next.id,
+        projectId: next.projectId,
+        level: 'error',
+        event: 'run.budget_exceeded',
+        attempt: next.attempts,
+        workerId: r.lease?.workerId,
+        message: budgetReason,
+        data: { budget: r.budget, usage },
+      });
+    }
+    save(ctx, stopNow ? askToStop(ctx, next, stopReason!) : next);
     return {
       cancelRequested: !!r.cancelRequested || stopNow,
       ...(r.limitReached ? { limitReached: true } : {}),
+      ...(timeoutExceeded ? { timeoutExceeded: true } : {}),
+      ...(budgetExceeded ? { budgetExceeded: true } : {}),
       expiresAt,
     };
   });
@@ -1287,10 +1692,13 @@ export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
     takeMemories(ctx, r, req.checkpoint?.output);
     takeMemories(ctx, r, req.result?.output);
     const now = iso(ctx);
+    const usage = mergeUsage(r.usage, req.usage);
+    const workerId = r.lease?.workerId;
     let base: Run = {
       ...r,
       ...(req.checkpoint ? { checkpoint: { ...r.checkpoint, ...req.checkpoint, at: now } } : {}),
       ...(req.result ? { result: { ...r.result, ...req.result } } : {}),
+      ...(usage ? { usage } : {}),
     };
     // A finished answer is reported without its text, which is in the result. One that was stopped
     // shows what had been seen of it.
@@ -1354,9 +1762,11 @@ export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
       } else if (
         base.attempts < base.maxAttempts &&
         errorKind !== 'bad_output' &&
-        errorKind !== 'forbidden'
+        errorKind !== 'forbidden' &&
+        errorKind !== 'timeout' &&
+        errorKind !== 'budget_exceeded'
       ) {
-        const delay = Math.min(BACKOFF_BASE_S * 2 ** (base.attempts - 1), BACKOFF_MAX_S);
+        const delay = retryDelaySeconds(base.attempts);
         const runAt = new Date(Date.parse(now) + delay * 1000).toISOString();
         next = move(
           ctx,
@@ -1377,11 +1787,36 @@ export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
       (errorKind === 'auth' || (errorKind === 'unavailable' && !r.question))
     )
       couldNotStart(ctx, r.agent.id);
+    if (req.outcome === 'failed' && workerId) recordWorkerError(ctx, r.agent.id, workerId, message);
     // A successful implement run is a change to the task: record it in the task's own order.
     if (next.status === 'succeeded') next.updatedAt = recordedStamp(ctx, next.taskId);
     if (next.status === 'succeeded' && next.chatId) (next as Owing).owes = [...OWED];
     save(ctx, next);
     if (r.cancelRequested || next.status === 'cancelled') takeBackCompletion(ctx, next);
+    recordRunEvent(ctx, {
+      runId: next.id,
+      projectId: next.projectId,
+      level: next.status === 'failed' ? 'error' : next.status === 'succeeded' ? 'info' : 'warn',
+      event:
+        next.status === 'succeeded'
+          ? 'run.succeeded'
+          : next.status === 'cancelled'
+            ? 'run.cancelled'
+            : next.status === 'paused'
+              ? 'run.paused'
+              : next.status === 'queued'
+                ? 'run.retry_scheduled'
+                : 'run.failed',
+      attempt: next.attempts,
+      ...(workerId ? { workerId } : {}),
+      message: next.history.at(-1)?.note ?? req.message ?? next.status,
+      data: {
+        outcome: req.outcome,
+        ...(req.outcome === 'failed' ? { errorKind } : {}),
+        ...(next.status === 'queued' ? { runAt: next.runAt } : {}),
+        ...(next.usage ? { usage: next.usage } : {}),
+      },
+    });
     return publicRun(next);
   });
 }

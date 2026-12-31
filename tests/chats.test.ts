@@ -2453,6 +2453,21 @@ describe('an AI that is signed out or missing', () => {
     expect(d.entries.filter((e) => e.type === 'answer')).toHaveLength(1);
   });
 
+  it('stays paused when its person paused it, though it could not start before', async () => {
+    const x = await setup();
+    const { chat } = await x.start('Go', { agentId: x.claude.id });
+    await x.answer(x.claude.id, { error: 'unavailable', message: 'command not found' });
+    x.advance(11 * 60_000);
+    const { run } = await x.here(x.claude.id);
+    const by = { as: { kind: 'human' as const, id: x.adam.id } };
+    await x.client.pauseRun(run!.id, { ...by, note: 'not now' });
+    x.advance(11 * 60_000);
+    expect((await x.here(x.claude.id)).run).toBeNull();
+    await x.client.resumeRun(run!.id, by);
+    await x.answer(x.claude.id, { ok: { reply: 'Here.' } });
+    expect((await x.client.getChat(chat.id)).entries.at(-1)).toMatchObject({ text: 'Here.' });
+  });
+
   it('E12: asked for by name it is waited for, and goes on by itself', async () => {
     const x = await setup();
     const { chat } = await x.start('Go', { agentId: x.claude.id });

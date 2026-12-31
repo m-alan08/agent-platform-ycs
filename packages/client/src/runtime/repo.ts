@@ -319,10 +319,13 @@ export async function keepSpare(
   repository: string,
   root: string,
   agentId: string,
+  /** It just read this repository for somebody, also without a chat of its own there. */
+  worked = false,
 ): Promise<void> {
   const place = placeOf(root, repository);
   const spare = join(place, `${SPARE}${agentId}`);
-  if (!existsSync(place) || !readdirSync(place).some((d) => d.endsWith(`-${agentId}`))) return;
+  if (!existsSync(place)) return;
+  if (!worked && !readdirSync(place).some((d) => d.endsWith(`-${agentId}`))) return;
   if (existsSync(spare)) {
     if (await linkedTo(entry, spare)) return;
     await discardCheckout(entry, spare);
@@ -350,14 +353,16 @@ async function takeSpare(
   dir: string,
   ref: string,
   branch?: string,
+  /** `gitAlone`, where nobody was asked. */
+  plain: string[] = [],
 ): Promise<boolean> {
   if (!existsSync(spare) || !(await linkedTo(entry, spare))) return false;
   try {
     await git(['worktree', 'move', spare, dir], entry.path);
     const all = ['status', '--porcelain=v1', '--untracked-files=all', '--ignored'];
-    if ((await git(all, dir)).trim()) throw new Error('somebody used it');
+    if ((await git(all, dir, { plain })).trim()) throw new Error('somebody used it');
     // Only what changed since it was made is written.
-    await git(['checkout', '-q', ...(branch ? ['-b', branch] : ['--detach']), ref], dir);
+    await git(['checkout', '-q', ...(branch ? ['-b', branch] : ['--detach']), ref], dir, { plain });
     return true;
   } catch {
     await discardCheckout(entry, dir);
@@ -395,6 +400,20 @@ export async function provisionWorktree(
     // Never reuse a review checkout (1.7.0): whatever a crashed attempt left in it, modified,
     // staged, untracked or ignored, is discarded with it. Each attempt reviews a fresh tree, so
     // it does not take the one that lies ready either. Nobody is asked about it, so git runs nothing.
+    // A teammate's question only reads and is no judgement, and somebody waits: that one takes it.
+    if (run.question && !existsSync(dir)) {
+      const plain = await gitAlone(entry.path);
+      if (await takeSpare(entry, spare, dir, commit, undefined, plain)) {
+        const wt = { dir, baseCommit: commit, baseRef, reused: false, unasked: true, ready: true };
+        try {
+          await isolateAgentConfig(wt);
+          await assertPristine(wt, commit);
+          return wt;
+        } catch {
+          // Any doubt, and a new one is made.
+        }
+      }
+    }
     return freshCheckout(entry, dir, commit, baseRef, true);
   }
   const branch = runBranch(run);
@@ -534,8 +553,12 @@ export async function isolateAgentConfig(wt: Worktree): Promise<string[]> {
   const tracked = (await git(['ls-files', '-z'], wt.dir))
     .split('\0')
     .filter((f) => f && isAgentConfigPath(f));
-  for (let i = 0; i < tracked.length; i += 200)
-    await git(['update-index', '--skip-worktree', '--', ...tracked.slice(i, i + 200)], wt.dir);
+  // Git may read these files again for it.
+  const plain = wt.unasked && tracked.length ? await gitAlone(wt.dir) : [];
+  for (let i = 0; i < tracked.length; i += 200) {
+    const some = tracked.slice(i, i + 200);
+    await git(['update-index', '--skip-worktree', '--', ...some], wt.dir, { plain });
+  }
   for (const rel of [...tracked, ...findAgentConfig(wt.dir)])
     rmSync(join(wt.dir, rel), { recursive: true, force: true });
   const left = findAgentConfig(wt.dir);

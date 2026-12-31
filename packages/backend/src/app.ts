@@ -31,6 +31,8 @@ import {
   heartbeatRun,
   reportLive,
   listRuns,
+  pauseRun,
+  reapExpiredRuns,
   requestRun,
   requestRunForDelegation,
   requestRunForHandoff,
@@ -64,6 +66,7 @@ import {
   API_PREFIX,
   LEASE_HEADER,
   RefKeys,
+  SendMessageRequest,
   MAX_FILE_BYTES,
   PROTOCOL_VERSION,
   filesOfPart,
@@ -132,6 +135,7 @@ import { EventBus } from './bus';
 import type { GithubAppConfig } from './config';
 import { type AppModule, type ModuleDeps, isAsync } from './module';
 import { markForPush, nextPush, pushAgain, reportPush, waitsForPush } from './services/pushes';
+import { joining, organizationOf } from './identity/joining';
 import { identityModule } from './identity/routes';
 import { dashboardSession, principalOfSession } from './identity/session';
 import { type GithubSetup, setupModule, storedGithubApp } from './identity/setup';
@@ -150,6 +154,8 @@ import {
 } from './services/agents';
 import { RESERVED_KEYS, addOwnAi, enlistOwnAis, removeOwnAi } from './services/own-agents';
 import { ingestEvents, listEvents } from './services/events';
+import { listRunEvents } from './services/run-events';
+import { listWorkerHealth } from './services/worker-health';
 import {
   approve,
   cancelReview,
@@ -162,7 +168,14 @@ import {
   recordEvidence,
   submitReviewResult,
 } from './services/reviews';
-import { assignTask, createTask, getTaskDetail, listTasks, updateTask } from './services/tasks';
+import {
+  assertRunGoesOn,
+  assignTask,
+  createTask,
+  getTaskDetail,
+  listTasks,
+  updateTask,
+} from './services/tasks';
 import {
   chatOptions,
   continueWithModel,
@@ -611,6 +624,13 @@ export function createApp(opts: AppOptions) {
   // --- workspace
   route('GET', '/projects', () => listProjects(ctx));
   route('POST', '/projects', ({ body }) => createProject(ctx, body), 201);
+  route('GET', '/projects/:project/joining', ({ params }) =>
+    joining(ctx, modules.find((m) => m.github)?.github ?? null, params.project!),
+  );
+  // Not `:conversationId`, which is refused outside the organization that the caller is in.
+  route('GET', '/channels/:channel/organization', ({ params }) =>
+    organizationOf(ctx, params.channel!),
+  );
   route('GET', '/projects/:project/context', ({ params, query }) =>
     projectContext(ctx, params.project!, query.for),
   );
@@ -685,8 +705,9 @@ export function createApp(opts: AppOptions) {
   route('GET', '/events', ({ query }) => listEvents(ctx, query));
   // --- messaging
   route('POST', '/messages', ({ body, res }) => {
-    const about = (body as { taskId?: unknown } | undefined)?.taskId;
-    const { message, duplicate } = sendMessage(ctx, body, stampAbout(ctx, about));
+    const { leaseToken, ...req } = SendMessageRequest.parse(body);
+    if (leaseToken) assertRunGoesOn(ctx, { ...req, leaseToken });
+    const { message, duplicate } = sendMessage(ctx, req, stampAbout(ctx, req.taskId));
     // Delegating to a managed agent requests a run (owner approval still applies).
     // The message is already stored: a run that cannot be requested is not a failed message.
     if (!duplicate && runsOn)
@@ -1174,10 +1195,24 @@ export function createApp(opts: AppOptions) {
     ({ params, body }) => (runsAllowed(), reportPush(ctx, params.runId!, body)),
   );
   route('GET', '/runs/:runId', ({ params }) => getRun(ctx, params.runId!));
+  route('GET', '/runs/:runId/events', ({ params, query }) =>
+    listRunEvents(ctx, params.runId!, {
+      ...(query.since ? { sinceSeq: Number(query.since) } : {}),
+      ...(query.limit ? { limit: Number(query.limit) } : {}),
+    }),
+  );
+  route('GET', '/workers', ({ query }) =>
+    listWorkerHealth(ctx, query.agent ? { agentId: query.agent.replace(/^agent:/, '') } : {}),
+  );
   route(
     'POST',
     '/runs/:runId/approve',
     ({ params, body }) => (runsAllowed(), approveRun(ctx, params.runId!, body)),
+  );
+  route(
+    'POST',
+    '/runs/:runId/pause',
+    ({ params, body }) => (runsAllowed(), pauseRun(ctx, params.runId!, body)),
   );
   route('POST', '/runs/:runId/cancel', ({ params, body }) => {
     const run = cancelRun(ctx, params.runId!, body);
@@ -1725,12 +1760,36 @@ export function createApp(opts: AppOptions) {
     deadlineTimer.unref();
   }
   armDeadline();
+  /** Run post-end follow-up hooks safely for reaped runs without propagating failures. */
+  const followUpEnded = (ended: string[]) => {
+    for (const id of ended) {
+      optionally('overlaps', () => workEnded(ctx, id));
+      for (const [name, step] of [
+        ['autonomy', afterImplementRun],
+        ['autonomy', afterReviewRun],
+        ['autonomy', afterImplementCancelled],
+        ['objective', afterObjectiveRun],
+      ] as const)
+        optionally(name, () => step(ctx, getRunRecord(ctx, id)));
+    }
+  };
+  /** Reap expired leases whose runs are cancelled, timed out, or out of attempts. */
+  const reap = () => {
+    if (!runsOn) return;
+    try {
+      const ended = reapExpiredRuns(ctx);
+      if (ended.length) followUpEnded(ended);
+    } catch (e) {
+      console.warn(`[ycs] reaper: ${(e as Error).message}`);
+    }
+  };
   /** What time or a stop left to do: now, for a server that was off, and every hour. */
   const tidy = () => {
     try {
       eraseUnsent(ctx);
       eraseOldChats(ctx);
       if (runsOn) {
+        reap();
         afterRestart(ctx);
         settleQuestions(ctx);
         settleClashes(ctx);
@@ -1747,6 +1806,8 @@ export function createApp(opts: AppOptions) {
   tidy();
   const tidyTimer = setInterval(tidy, 3_600_000);
   tidyTimer.unref();
+  const reapTimer = setInterval(reap, 60_000);
+  reapTimer.unref();
   /** Idempotent shutdown: stop accepting, drop open (incl. SSE) connections, close the DB. */
   const close = () =>
     new Promise<void>((resolve) => {
@@ -1754,6 +1815,7 @@ export function createApp(opts: AppOptions) {
       closed = true;
       if (deadlineTimer) clearTimeout(deadlineTimer);
       clearInterval(tidyTimer);
+      clearInterval(reapTimer);
       for (const m of modules) m.close?.();
       server.close(() => {
         db.close();

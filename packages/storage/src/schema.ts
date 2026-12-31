@@ -935,6 +935,42 @@ export const MIGRATIONS: string[] = [
       SELECT new.project_id, '', 'agent:' || new.agent_id, new.run_at, 'runs', new.id;
   END;
   `,
+  // Durable execution observability: append-only structured run event ledger and per-worker health.
+  `
+  CREATE TABLE run_events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    at TEXT NOT NULL,
+    level TEXT NOT NULL CHECK (level IN ('debug','info','warn','error')),
+    event TEXT NOT NULL,
+    attempt INTEGER NOT NULL,
+    worker_id TEXT,
+    message TEXT,
+    data TEXT
+  );
+  CREATE INDEX run_events_run ON run_events (run_id, seq);
+  CREATE INDEX run_events_project ON run_events (project_id, seq);
+
+  CREATE TABLE worker_health (
+    agent_id TEXT NOT NULL REFERENCES agents(id),
+    worker_id TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    last_error TEXT,
+    last_error_at TEXT,
+    PRIMARY KEY (agent_id, worker_id)
+  );
+  CREATE INDEX worker_health_seen ON worker_health (last_seen_at);
+  `,
+  // (1.24.0) Where an AI is asked in a channel by itself: a chat that is never shown.
+  `
+  CREATE TABLE channel_ais (
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    agent_id TEXT NOT NULL REFERENCES agents(id),
+    chat_id TEXT NOT NULL UNIQUE REFERENCES chats(id) ON DELETE CASCADE,
+    PRIMARY KEY (project_id, agent_id)
+  );
+  `,
   // How much of its plan an agent has used, as reports with a credential for the project say ('': a
   // report without a sign-in, for every project). `agent_usage` has all reports together. And what the
   // owner of an objective was last told about when an agent goes on ('': nobody knows).
