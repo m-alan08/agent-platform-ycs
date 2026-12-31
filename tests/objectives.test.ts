@@ -25,6 +25,7 @@ import {
   nextObjectiveDeadline,
 } from '../packages/backend/src/services/objectives';
 import { reapExpiredRuns } from '../packages/backend/src/services/runs';
+import { reportUsage } from '../packages/backend/src/services/usage';
 import { stalledRuns } from '../packages/client/src/stalls';
 
 const P = 'agent-platform-ycs';
@@ -109,13 +110,19 @@ async function setup() {
     test: 'unit',
     protectedPaths: ['src/secret/'],
   });
-  const work = (agentId: string, step: Step | SimulatedExecutor, onPhase?: OnPhase) =>
+  const work = (
+    agentId: string,
+    step: Step | SimulatedExecutor,
+    onPhase?: OnPhase,
+    log?: (m: string) => void,
+  ) =>
     runWorker({
       client,
       agentId,
       workerId: `w-${agentId}`,
       executor: step instanceof SimulatedExecutor ? step : new SimulatedExecutor([step]),
       ...(onPhase ? { onPhase } : {}),
+      ...(log ? { log } : {}),
       worktreeRoot: join(dir, 'worktrees'),
       leaseSeconds: 30,
       exitWhenIdle: true,
@@ -1874,6 +1881,35 @@ describe('an objective at the limit of a plan', () => {
     x.advance(2 * HOUR);
     expect(await x.work(x.rev.id, review)).toMatchObject({ succeeded: 1 });
     expect((await x.client.getObjective(obj.id)).objective.status).toBe('ready_for_approval');
+  }, 60_000);
+
+  it('a failing test does not go back to the AI at the limit, only after the reset', async () => {
+    const { x } = await begin();
+    const wrong: Step = {
+      ok: { writeFile: { path: 'src/math.js', content: 'exports.add = () => 0;\n' } },
+    };
+    const sim = new SimulatedExecutor([wrong, fix, fix]);
+    let told = 0;
+    const log = (m: string) => {
+      if (/ test failed; repair /.test(m) && !told++) reportUsage(s.app.ctx, x.claude.id, full());
+    };
+    expect(await x.work(x.claude.id, sim, undefined, log)).toMatchObject({ failed: 1 });
+    expect(told).toBe(1);
+    const [run] = await runOf(x, 'implement');
+    expect(run).toMatchObject({
+      ...{ status: 'paused', attempts: 0 },
+      pause: { kind: 'usage_limit', until: RESET },
+    });
+    expect(await x.work(x.claude.id, sim)).toMatchObject({ claimed: 0 });
+    x.advance(2 * HOUR + 1000);
+    expect(await x.work(x.claude.id, sim)).toMatchObject({ succeeded: 1 });
+    const done = await x.client.getRun(run!.id);
+    expect(done).toMatchObject({ status: 'succeeded', attempts: 1 });
+    expect(done.result!.workspace).toMatchObject({
+      ...{ changedFiles: ['src/math.js'], scopeViolations: [] },
+      test: { exitCode: 0 },
+    });
+    expect(done.result!.workspace!.commit).toBeTruthy();
   }, 60_000);
 
   it('nothing of it is started at the limit, other work is, and the owner hears once', async () => {
