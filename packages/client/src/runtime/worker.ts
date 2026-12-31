@@ -708,6 +708,12 @@ async function processRun(
   /** Until then nobody else can have the run, so there is no need to ask. */
   const leaseMs = leaseSeconds * 750;
   let heldUntil = Date.now() + leaseMs;
+  /**
+   * (1.26.0) What the provider said its answers in this attempt used, for the run's record. It goes with
+   * every sign of life, not only with the end: a run over its budget is stopped before others see that
+   * it is done.
+   */
+  let spent: ExecuteResult['spent'];
   const beat = async (extra?: Omit<RunCheckpoint, 'at'>, required = !!extra) => {
     if (extra) checkpoint = { ...checkpoint, ...extra };
     const asked = Date.now();
@@ -718,6 +724,7 @@ async function processRun(
         leaseSeconds,
         // Redacted before it leaves this machine; the backend redacts again on storage (1.7.0).
         ...(extra ? { checkpoint: redactDeep(checkpoint) } : {}),
+        ...(spent ? { usage: spent } : {}),
       });
       heldUntil = asked + leaseMs;
       if (r.timeoutExceeded) {
@@ -914,8 +921,6 @@ async function processRun(
     ExecuteInput,
     'run' | 'signal' | 'onSession' | 'onUsage' | 'onLive' | 'onModel'
   >;
-  /** (1.26.0) What the provider said its answers in this attempt used, for the run's record. */
-  let spent: ExecuteResult['spent'];
   const execute = async (input: Asked): Promise<ExecuteResult> => {
     const res = await executeOnce(input);
     spent = spentTogether(spent, res.spent);
