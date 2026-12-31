@@ -5,3 +5,5 @@ data/
 docs/screenshots/
 apps/dashboard/next-env.d.ts
 apps/dashboard/public/pdfjs/
+# Skills from other projects, kept exactly as published.
+.claude/skills/
