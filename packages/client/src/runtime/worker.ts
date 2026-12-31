@@ -1598,7 +1598,9 @@ async function projectContextText(o: WorkerOptions, run: Run): Promise<string> {
       c.rejectedApproaches.length
         ? ['Rejected approaches (do not repeat):', ...c.rejectedApproaches.slice(0, 10).map(line)]
         : [],
-      (c.claims ?? []).filter((x) => x.taskId !== run.taskId).length
+      // A chat is told by the server who else is at work on its files, as information. What a chat
+      // changed stays its claim long after its answer, and forbids nothing.
+      !run.chatId && (c.claims ?? []).filter((x) => x.taskId !== run.taskId).length
         ? [
             "Other participants' declared scopes (do not change these paths):",
             ...(c.claims ?? [])
