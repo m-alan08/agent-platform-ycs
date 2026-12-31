@@ -1,4 +1,4 @@
-import type { AppAis, AppBridge, ConnectState } from '@ycs/protocol';
+import type { AppAis, AppBridge, AppUpdate, ConnectState } from '@ycs/protocol';
 import { useEffect, useState } from 'react';
 
 /** What the Agentycs app gives its window. In a browser there is none. */
@@ -21,6 +21,20 @@ export function useAppAis(app: AppBridge | null | undefined): AppAis | undefined
     return app.onChange(setAis);
   }, [app]);
   return ais;
+}
+
+/** A newer version of the app. None in a browser, and in an app that cannot say. */
+export function useAppUpdate(app: AppBridge | null | undefined): AppUpdate | null {
+  const [update, setUpdate] = useState<AppUpdate | null>(null);
+  useEffect(() => {
+    if (!app?.update || !app.onUpdate) return;
+    void app.update().then(
+      (u) => setUpdate(u ?? null),
+      () => {},
+    );
+    return app.onUpdate(setUpdate);
+  }, [app]);
+  return update;
 }
 
 /** Why connecting ended, in one sentence. */

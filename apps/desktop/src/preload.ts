@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { AppAis, AppBridge, Dictation } from '@ycs/protocol';
+import type { AppAis, AppBridge, AppUpdate, Dictation } from '@ycs/protocol';
 import { CALLS } from './bridge';
 
 const version = process.argv.find((a) => a.startsWith('--agentycs='))?.slice(11) ?? '0';
@@ -17,6 +17,11 @@ contextBridge.exposeInMainWorld('agentycs', {
     const say = (_: unknown, d: Dictation) => f(d);
     ipcRenderer.on('dictation', say);
     return () => void ipcRenderer.off('dictation', say);
+  },
+  onUpdate: (f: (u: AppUpdate | null) => void) => {
+    const say = (_: unknown, u: AppUpdate | null) => f(u);
+    ipcRenderer.on('update', say);
+    return () => void ipcRenderer.off('update', say);
   },
 } as AppBridge);
 

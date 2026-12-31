@@ -34,5 +34,6 @@ export const STANDING_LABEL: Record<Standing, string> = {
 export function inkOf(a: { provider?: AgentProvider; app?: ConnectedApp } | undefined): string {
   if (a?.provider === 'claude-code') return 'text-claude';
   if (a?.provider === 'codex') return 'text-codex';
+  if (a?.app === 'grok') return 'text-grok';
   return a?.app === 'gemini' ? 'text-gemini' : 'text-fg';
 }

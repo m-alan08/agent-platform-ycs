@@ -23,6 +23,8 @@ export const CALLS = [
   'microphoneSettings',
   'waiting',
   'front',
+  'update',
+  'updateNow',
 ] as const satisfies ReadonlyArray<keyof AppBridge>;
 export type Call = (typeof CALLS)[number];
 

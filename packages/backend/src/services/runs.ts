@@ -47,6 +47,7 @@ import {
   type Ctx,
   AppError,
   assertActor,
+  chatScope,
   doc,
   docs,
   forbidden,
@@ -1958,6 +1959,13 @@ export function listRuns(
     where.push('agent_id = ?');
     params.push(q.agent.replace(/^agent:/, ''));
   }
+  // What is asked and answered in a chat is as private as the chat (1.26.0).
+  const whose = chatScope();
+  where.push(
+    `coalesce(json_extract(doc, '$.chatId'), json_extract(doc, '$.question.chatId'), '') NOT IN
+       (SELECT id FROM chats WHERE NOT (${whose.sql}))`,
+  );
+  params.push(...whose.params);
   const all = where.join(' AND ');
   // The newest, and every unfinished one (it may wait for an approval), however old.
   return docs<Run>(

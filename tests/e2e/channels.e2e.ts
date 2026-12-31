@@ -345,8 +345,7 @@ try {
   check(
     (await list.getByRole('option').allInnerTexts())
       .map((t) => t.replace(/\s+/g, ' '))
-      .join('|') ===
-      'S Sam|X Sam’s ChatGPT|X Sam’s ChatGPT Product photos|X Sam’s ChatGPT Sales tax',
+      .join('|') === 'S Sam|Sam’s ChatGPT|Sam’s ChatGPT Product photos|Sam’s ChatGPT Sales tax',
     'mention: people first, then their AIs, then the chats of those',
   );
   await box(page).press('Enter');
@@ -2189,6 +2188,78 @@ try {
   check((await wide(z)) <= 0, '200 % zoom: nothing leaves the screen');
   await z.context().close();
 
+  // --- a newer version of the app. The app's side of it is a stand-in, as below.
+  await attempt(
+    'update: the button is there until it is taken, and says how far it is',
+    async () => {
+      for (const width of [1280, 360]) {
+        const p = await open(maya, '/download', 'light', width);
+        await p.context().addInitScript(`
+        const all = new Set();
+        window.taken = 0;
+        window.say = (u) => all.forEach((f) => f(u));
+        window.agentycs = new Proxy({
+          update: async () => null,
+          updateNow: async () => void window.taken++,
+          onUpdate: (f) => { all.add(f); return () => all.delete(f); },
+          onChange: () => () => {},
+          onDictation: () => () => {},
+        }, { get: (o, k) => o[k] ?? (async () => undefined) });`);
+        await p.goto(`${base}/`);
+        if (width < 768) await p.getByRole('button', { name: /^Menu/ }).click();
+        const side = p.locator(width < 768 ? 'dialog.drawer' : 'aside');
+        await side.getByRole('link', { name: 'Settings', exact: true }).waitFor();
+        const button = side.getByRole('button', { name: /^Updat/ });
+        if (await button.count()) return false;
+        const hear = (loading: number | null) =>
+          p.evaluate(
+            (l) =>
+              (window as unknown as { say: (u: object) => void }).say({
+                version: '9.9.9',
+                loading: l,
+              }),
+            loading,
+          );
+        await hear(null);
+        // A row like the one above it: as high, and its icon and its words in the same columns.
+        const above = side.getByRole('link', { name: 'Connect', exact: true });
+        const mine = side.getByRole('button', { name: 'Update 9.9.9' });
+        await mine.waitFor();
+        // Both at one moment: on a phone the drawer may still be coming in.
+        const same = await mine.evaluate(
+          (a, b) => {
+            const lines = (e: Element) =>
+              [e, e.querySelector('svg')!, [...e.childNodes].at(1)!]
+                .map((n) => {
+                  const range = document.createRange();
+                  range.selectNode(n);
+                  return range.getBoundingClientRect();
+                })
+                .flatMap((r, k) => (k ? [r.x] : [r.x, r.height]))
+                .map(Math.round)
+                .join();
+            return lines(a) === lines(b as Element);
+          },
+          await above.elementHandle(),
+        );
+        if (!same) return false;
+        await mine.click();
+        await hear(0.42);
+        await side.getByRole('button', { name: 'Updating 42%' }).waitFor();
+        if (!(await button.isDisabled())) return false;
+        await hear(null);
+        await side.getByRole('button', { name: 'Update 9.9.9' }).waitFor();
+        if (process.env.YCS_E2E_UPDATE_SHOTS)
+          await p.screenshot({ path: `${process.env.YCS_E2E_UPDATE_SHOTS}/update-${width}.png` });
+        if ((await p.evaluate(() => (window as unknown as { taken: number }).taken)) !== 1)
+          return false;
+        if ((await wide(p)) > 0) return false;
+        await p.context().close();
+      }
+      return true;
+    },
+  );
+
   // --- dictation. The app's side of it is a stand-in, which says what the test tells it to.
   const bridge = `
     const calls = (window.calls = []);
@@ -2207,6 +2278,7 @@ try {
       },
       onDictation: (f) => { all.add(f); return () => all.delete(f); },
       onChange: () => () => {},
+      onUpdate: () => () => {},
     }, { get: (o, k) => o[k] ?? (async () => undefined) });`;
   const speaking = async (width?: number) => {
     const p = await open(maya, '/download', 'light', width);

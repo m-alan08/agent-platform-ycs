@@ -15,6 +15,7 @@ import { type AddressInfo, connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
+import { pageFor } from '../deploy/server/front.mjs';
 
 let dir: string;
 let running: ChildProcess[];
@@ -88,14 +89,7 @@ it('answers for both at one address, streams at once, and keeps its data', async
       from: string;
       knows: string[];
     };
-  for (const path of [
-    '/',
-    '/chats/x?y=1',
-    '/connect',
-    '/connect?setup_action=1',
-    '/v1x',
-    '/setups',
-  ])
+  for (const path of ['/chats/x?y=1', '/connect', '/connect?setup_action=1', '/v1x', '/setups'])
     expect((await page(path)).page).toBe(path);
   // What somebody claims to be counts only behind a host's own proxy.
   expect((await page('/', { 'X-Forwarded-For': '1.2.3.4' })).from).toMatch(/127\.0\.0\.1$/);
@@ -111,7 +105,7 @@ it('answers for both at one address, streams at once, and keeps its data', async
       c.on('error', () => {}).once('close', () => done());
     });
   for (let i = 0; i < 20; i++) await Promise.all(Array.from({ length: 50 }, hangUp));
-  expect((await page('/')).page).toBe('/');
+  expect((await page('/')).page).toBe('/download');
   expect(s.child.exitCode).toBe(null);
 
   // The server's own: its first page, and nothing without a sign-in.
@@ -164,6 +158,21 @@ it('stops as a whole when a part stops, so that the host starts it again', async
   expect(s.child.exitCode).toBe(1);
   expect(s.out()).toContain('pages stopped (3)');
 }, 60_000);
+
+it('gives strangers and search engines the front page at the main address, and nobody else', () => {
+  const page = (url: string, headers: Record<string, string> = {}, method = 'GET') =>
+    pageFor({ method, url, headers });
+  expect(page('/')).toBe('/download');
+  expect(page('/', { 'user-agent': 'Googlebot/2.1' }, 'HEAD')).toBe('/download');
+  expect(page('/?utm_source=a')).toBe('/download?utm_source=a');
+  expect(page('/', { cookie: 'a=1; ycs_session=abc' })).toBe('/');
+  expect(page('/', { cookie: 'not_ycs_session=abc' })).toBe('/download');
+  expect(page('/', { 'user-agent': 'Chrome/140 Electron/40.0' })).toBe('/');
+  expect(page('/', { rsc: '1' })).toBe('/');
+  expect(page('/', {}, 'POST')).toBe('/');
+  for (const other of ['/?in', '/?installation_id=1&setup_action=install', '/chats', '/sign-in'])
+    expect(page(other)).toBe(other);
+});
 
 it('answers Railway when that asks whether it is up, and no other unknown name', async () => {
   const asked = (url: string, host: string) =>
