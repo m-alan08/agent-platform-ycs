@@ -53,7 +53,7 @@ import { join } from 'node:path';
 import { repoRoot } from './config';
 import { assertIsolatedDb } from './safety';
 import { createServer } from 'node:http';
-import { ZodError } from 'zod';
+import { ZodError, z } from 'zod';
 import {
   type ApiError,
   ClaimRunRequest,
@@ -1027,7 +1027,14 @@ export function createApp(opts: AppOptions) {
       const [kind, id] = (query.as ?? '').split(':');
       if (kind !== 'agent' || !id) throw new AppError('validation_error', 'as: agent:<id>', 400);
       const lease = String(raw.headers[LEASE_HEADER] ?? '');
-      const refs = query.refs === undefined ? [] : RefKeys.parse(JSON.parse(query.refs));
+      let given: unknown;
+      try {
+        given = query.refs === undefined ? undefined : JSON.parse(query.refs);
+      } catch {
+        // The caller's mistake, not ours: left alone it would be answered with a 500.
+        throw new AppError('validation_error', 'refs: not valid JSON', 400);
+      }
+      const refs = given === undefined ? [] : RefKeys.parse(given);
       const made = [query.name ?? '', body as Buffer, refs] as const;
       return addMadeFile(ctx, params.runId!, { kind, id }, lease, ...made);
     },
@@ -1191,12 +1198,19 @@ export function createApp(opts: AppOptions) {
     ({ params, body }) => (runsAllowed(), reportPush(ctx, params.runId!, body)),
   );
   route('GET', '/runs/:runId', ({ params }) => getRun(ctx, params.runId!));
-  route('GET', '/runs/:runId/events', ({ params, query }) =>
-    listRunEvents(ctx, params.runId!, {
-      ...(query.since ? { sinceSeq: Number(query.since) } : {}),
-      ...(query.limit ? { limit: Number(query.limit) } : {}),
-    }),
-  );
+  // Anything else than a whole number reaches SQLite as it is and comes back as a 500.
+  const Count = z.coerce.number().int().optional();
+  const RunEventsQuery = z.object({ since: Count, limit: Count });
+  route('GET', '/runs/:runId/events', ({ params, query }) => {
+    const q = RunEventsQuery.parse({
+      since: query.since || undefined,
+      limit: query.limit || undefined,
+    });
+    return listRunEvents(ctx, params.runId!, {
+      ...(q.since === undefined ? {} : { sinceSeq: q.since }),
+      ...(q.limit === undefined ? {} : { limit: q.limit }),
+    });
+  });
   route('GET', '/workers', ({ query }) =>
     listWorkerHealth(ctx, query.agent ? { agentId: query.agent.replace(/^agent:/, '') } : {}),
   );

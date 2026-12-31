@@ -48,6 +48,40 @@ describe('a request body over the limit', () => {
   }, 20_000);
 });
 
+describe('a query parameter that cannot be read', () => {
+  const get = async (path: string, init: RequestInit = {}) => {
+    const res = await fetch(s.url + path, init);
+    return { status: res.status, ...((await res.json()) as { error?: { code: string } }) };
+  };
+
+  it.each(['since=abc', 'limit=abc', 'limit=1.5', 'since=1e999'])(
+    'is refused as the caller’s mistake: run events with %s',
+    async (query) => {
+      const r = await get(`/runs/run_none/events?${query}`);
+      expect(r.status).toBe(400);
+      expect(r.error).toMatchObject({ code: 'validation_error' });
+    },
+  );
+
+  it('still reads run events with numbers, and with none', async () => {
+    for (const query of ['', '?since=2&limit=10', '?since=&limit='])
+      expect((await get(`/runs/run_none/events${query}`)).status).toBe(200);
+  });
+
+  it.each(['{', '%5B1%5D'])(
+    'is refused as the caller’s mistake: a file’s refs=%s',
+    async (refs) => {
+      const r = await get(`/runs/run_none/files?as=agent:agt_none&name=a.txt&refs=${refs}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: 'x',
+      });
+      expect(r.status).toBe(400);
+      expect(r.error).toMatchObject({ code: 'validation_error' });
+    },
+  );
+});
+
 describe('resuming the event stream', () => {
   it('replays everything held when the id comes from before a restart', () => {
     const bus = new EventBus();
