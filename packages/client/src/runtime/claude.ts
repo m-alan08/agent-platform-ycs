@@ -82,6 +82,16 @@ export interface ClaudeExecutorOptions {
   timeoutMs?: number;
 }
 
+/**
+ * The names this computer answers to. A list of names is no lock: another address in 127.0.0.0/8 or
+ * a name that somebody points here is not on it. It keeps the plain ways shut.
+ */
+const LOOPBACK = [
+  ...['localhost', 'localhost.', 'localhost.localdomain', 'ip6-localhost', 'ip6-loopback'],
+  ...['127.0.0.1', '127.1', '127.0.1', '0.0.0.0', '0', '[::1]', '::1', '[::]', '::'],
+  ...['[::ffff:127.0.0.1]', '::ffff:127.0.0.1'],
+];
+
 export class ClaudeHeadlessExecutor implements Executor {
   readonly name = 'claude-headless';
   /** This installed version does not know the options for thinking, effort and live text. */
@@ -153,7 +163,7 @@ export class ClaudeHeadlessExecutor implements Executor {
             ].join(','),
             // Programs on this computer answer there, our own server too.
             '--disallowedTools',
-            'WebFetch(domain:localhost),WebFetch(domain:127.0.0.1)',
+            LOOPBACK.map((h) => `WebFetch(domain:${h})`).join(','),
           ]
         : []),
       // Commands are allowed only by the lock itself: an app that does not know it runs none.

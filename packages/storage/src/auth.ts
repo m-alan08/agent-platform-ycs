@@ -380,10 +380,13 @@ const toInfo = (r: CredRow): CredentialInfo => ({
   expiresAt: r.expires_at,
 });
 
-/** Owners see every credential in the workspace; members see their own. */
+/**
+ * Owners in person see every credential in the workspace; members see their own, and so does any
+ * AI: one that a founder registered is not the founder.
+ */
 export function listCredentials(db: Db, p: Principal): CredentialInfo[] {
   const rows =
-    p.role === 'owner'
+    p.kind === 'human' && p.role === 'owner'
       ? db.all<CredRow>(
           'SELECT * FROM credentials WHERE workspace_id = ? ORDER BY created_at DESC',
           p.workspaceId,

@@ -207,7 +207,8 @@ export class OwnTools {
         };
         const key = /^Bearer (\w+)$/.exec(req.headers.authorization ?? '')?.[1];
         const turn = key ? this.turns.get(key) : undefined;
-        if (!turn) return reply(401, { error: 'unknown' });
+        // A page in a browser on this computer always names itself; the program never does.
+        if (!turn || req.headers.origin !== undefined) return reply(401, { error: 'unknown' });
         if (req.method !== 'POST') return reply(405);
         let body = '';
         req.setEncoding('utf8');

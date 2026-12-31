@@ -96,8 +96,9 @@ export function recordDecision(ctx: Ctx, input: unknown): ProjectDecision {
 
 export function listDecisions(ctx: Ctx, query: unknown): ProjectDecision[] {
   const q = MemoryQuery.parse(query);
-  const where = ['project_id = ?'];
-  const params: string[] = [q.projectId];
+  const scope = projectScope(ctx.db);
+  const where = ['project_id = ?', scope.sql];
+  const params: string[] = [q.projectId, ...scope.params];
   if (q.kind) {
     where.push('kind = ?');
     params.push(q.kind);
