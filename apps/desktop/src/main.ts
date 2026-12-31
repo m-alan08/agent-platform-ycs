@@ -27,6 +27,7 @@ import { YcsClient } from '@ycs/client';
 import { shellPath } from '@ycs/client/connect';
 import { AIS, Ais } from './ais';
 import { type Call, mayAsk, serverOf } from './bridge';
+import { contextMenu } from './context';
 import { Dictating } from './dictation';
 import { INSET_CSS } from './inset';
 import { type Ready, appOf, goHome, mayEnd, prepare, replaceable, settle } from './replace';
@@ -154,6 +155,10 @@ function openWindow(path = '/') {
   page.on('will-navigate', (e) => go(e, e.url));
   page.on('will-redirect', (e) => e.isMainFrame && go(e, e.url));
   page.on('will-attach-webview', (e) => e.preventDefault());
+  page.on('context-menu', (_, p) => {
+    const items = contextMenu(p);
+    if (items.length) Menu.buildFromTemplate(items).popup({ window: w });
+  });
   page.setWindowOpenHandler(({ url }) => {
     if (ours(url)) void w.loadURL(url);
     else outside(url);

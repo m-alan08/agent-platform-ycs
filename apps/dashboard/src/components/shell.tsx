@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { usePathname, useSelectedLayoutSegment } from 'next/navigation';
+import { usePathname, useRouter, useSelectedLayoutSegment } from 'next/navigation';
 import { type ChannelHit, type ChatHit, type ChatListItem, CHATS_PAGE } from '@ycs/protocol';
 import { useEffect, useRef, useState } from 'react';
 import { followFocus } from '@/lib/ring';
@@ -13,13 +13,15 @@ import { cx } from '@/lib/format';
 import { inkOf } from '@/lib/states';
 import { IdentityProvider, useIdentity } from '@/lib/identity';
 import { LiveProvider, useLive, useResource, warm } from '@/lib/live';
+import { DeleteChat, Name } from './chat-title';
 import { Choice } from './composer';
+import { MenuRow, ROW_ROOM } from './row-menu';
 import { theApp, useApp, useAppUpdate } from '@/lib/desktop';
 import { setKnown, showsFront } from '@/lib/front';
 import { startSignIn, useArrival } from '@/lib/signin';
 import { SigningIn } from './signing-in';
 import { followTheme } from '@/lib/theme';
-import { useChanged } from '@/lib/optimistic';
+import { optimistically, useChanged } from '@/lib/optimistic';
 import { remember } from '@/lib/recents';
 import { useRecent } from './recents';
 import { DirectoryProvider, useDirectory } from './directory';
@@ -205,34 +207,119 @@ function ChatLinks({ chats, team }: { chats: ChatListItem[]; team?: boolean }) {
         const unread = c.unread && mine;
         const mark = markOf(c.status, { mine, owner: c.ownerName, stale });
         const ai = c.status.agentId ? get({ kind: 'agent', id: c.status.agentId }) : undefined;
-        return (
-          <li key={c.id}>
-            <Link
-              href={`/chats/${c.id}`}
-              aria-current={active ? 'page' : undefined}
-              onPointerEnter={() => warm(`chat:${c.id}:`, () => api.getChat(c.id))}
-              className={cx(
-                'relative isolate flex h-8 items-center gap-2 rounded-lg px-2 text-ui',
-                active ? 'font-medium' : 'hover:bg-raised/70',
-              )}
-            >
-              {active && <Here />}
-              <span className={cx('min-w-0 flex-1 truncate', unread && 'font-semibold')}>
-                {c.title}
+        const row = (
+          <Link
+            href={`/chats/${c.id}`}
+            aria-current={active ? 'page' : undefined}
+            onPointerEnter={() => warm(`chat:${c.id}:`, () => api.getChat(c.id))}
+            className={cx(
+              'relative isolate flex h-8 items-center gap-2 rounded-lg px-2 text-ui',
+              active ? 'font-medium' : 'hover:bg-raised/70',
+              mine && ROW_ROOM,
+            )}
+          >
+            {active && <Here />}
+            <span className={cx('min-w-0 flex-1 truncate', unread && 'font-semibold')}>
+              {c.title}
+            </span>
+            {unread && <Dot tone="info" label="New" />}
+            {/* Working in the colour of its AI, waiting, waiting for a person, or failed. */}
+            {mark && <StandingMark standing={mark.standing} ink={inkOf(ai)} label={mark.label} />}
+
+            {team && (
+              <span className="max-w-20 shrink-0 truncate text-xs font-normal text-muted">
+                {c.ownerName}
               </span>
-              {unread && <Dot tone="info" label="New" />}
-              {/* Working in the colour of its AI, waiting, waiting for a person, or failed. */}
-              {mark && <StandingMark standing={mark.standing} ink={inkOf(ai)} label={mark.label} />}
-              {team && (
-                <span className="max-w-20 shrink-0 truncate text-xs font-normal text-muted">
-                  {c.ownerName}
-                </span>
-              )}
-            </Link>
-          </li>
+            )}
+          </Link>
         );
+        return <li key={c.id}>{mine ? <OwnChat chat={c}>{row}</OwnChat> : row}</li>;
       })}
     </ul>
+  );
+}
+
+/** One's own chat in the list: named, pinned and deleted without opening it. */
+function OwnChat({ chat, children }: { chat: ChatListItem; children: React.ReactNode }) {
+  const path = usePathname();
+  const router = useRouter();
+  const { auth } = useIdentity();
+  const { chats } = useAttention();
+  const [naming, setNaming] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const root = useRef<HTMLDivElement>(null);
+  /** Also when the row has moved to another list. */
+  const focus = (id: string) => {
+    const nav = root.current?.closest('nav');
+    requestAnimationFrame(() =>
+      nav?.querySelector<HTMLElement>(`a[href="/chats/${CSS.escape(id)}"]`)?.focus(),
+    );
+  };
+  const change = async (more: { title?: string; pinned?: boolean }) => {
+    setError(null);
+    try {
+      await optimistically(chat, more, () =>
+        api.updateChat(chat.id, { as: { kind: 'human', id: chat.ownerId }, ...more }),
+      );
+      chats.reload();
+    } catch (e) {
+      setError(`Not saved. ${(e as Error).message}`);
+    }
+  };
+  if (naming)
+    return (
+      <Name
+        title={chat.title}
+        className="h-8 w-full min-w-0 rounded-lg bg-raised px-2 text-ui max-sm:text-base"
+        onDone={(title) => {
+          setNaming(false);
+          focus(chat.id);
+          if (title && title !== chat.title) void change({ title });
+        }}
+      />
+    );
+  return (
+    <div ref={root}>
+      <MenuRow
+        label={chat.title}
+        options={[
+          { label: 'Rename', leaves: true, act: () => setNaming(true) },
+          {
+            label: chat.pinned ? 'Unpin' : 'Pin',
+            act: () => {
+              void change({ pinned: !chat.pinned });
+              focus(chat.id);
+            },
+          },
+          { label: 'Delete', bad: true, leaves: true, act: () => setAsking(true) },
+        ]}
+      >
+        {children}
+      </MenuRow>
+      {error && (
+        <p role="alert" className="px-2 pb-1 text-xs text-bad">
+          {error}
+        </p>
+      )}
+      <DeleteChat
+        chat={chat}
+        shared={auth === 'required'}
+        open={asking}
+        onCancel={() => {
+          setAsking(false);
+          focus(chat.id);
+        }}
+        onDone={() => {
+          const row = root.current?.closest('li');
+          const near = (row?.nextElementSibling ?? row?.previousElementSibling)?.querySelector('a');
+          setAsking(false);
+          chats.reload();
+          if (path === `/chats/${chat.id}`) router.push('/');
+          else requestAnimationFrame(() => near?.focus());
+        }}
+      />
+    </div>
   );
 }
 
