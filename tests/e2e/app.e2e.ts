@@ -687,7 +687,7 @@ try {
   });
   check(
     bridge.names ===
-      'ais,bringIn,cancel,code,connect,dictate,dictated,dictates,dictationLanguage,disconnect,earlier,follow,follows,front,microphoneSettings,onChange,onDictation,openIn,signIn,signInCode,signOut,startsAtLogin,version,waiting' &&
+      'ais,bringIn,cancel,code,connect,dictate,dictated,dictates,dictationLanguage,disconnect,earlier,follow,follows,front,microphoneSettings,onChange,onDictation,onUpdate,openIn,signIn,signInCode,signOut,startsAtLogin,update,updateNow,version,waiting' &&
       bridge.node === 'undefined' &&
       bridge.odd === 'undefined',
     'E36: the page gets these calls and nothing else',

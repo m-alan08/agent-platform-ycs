@@ -2181,6 +2181,56 @@ try {
   check((await wide(z)) <= 0, '200 % zoom: nothing leaves the screen');
   await z.context().close();
 
+  // --- a newer version of the app. The app's side of it is a stand-in, as below.
+  await attempt(
+    'update: the button is there until it is taken, and says how far it is',
+    async () => {
+      for (const width of [1280, 360]) {
+        const p = await open(maya, '/download', 'light', width);
+        await p.context().addInitScript(`
+        const all = new Set();
+        window.taken = 0;
+        window.say = (u) => all.forEach((f) => f(u));
+        window.agentycs = new Proxy({
+          update: async () => null,
+          updateNow: async () => void window.taken++,
+          onUpdate: (f) => { all.add(f); return () => all.delete(f); },
+          onChange: () => () => {},
+          onDictation: () => () => {},
+        }, { get: (o, k) => o[k] ?? (async () => undefined) });`);
+        await p.goto(`${base}/`);
+        if (width < 768) await p.getByRole('button', { name: /^Menu/ }).click();
+        const side = p.locator(width < 768 ? 'dialog.drawer' : 'aside');
+        await side.getByRole('link', { name: 'Settings', exact: true }).waitFor();
+        const button = side.getByRole('button', { name: /^Updat/ });
+        if (await button.count()) return false;
+        const hear = (loading: number | null) =>
+          p.evaluate(
+            (l) =>
+              (window as unknown as { say: (u: object) => void }).say({
+                version: '9.9.9',
+                loading: l,
+              }),
+            loading,
+          );
+        await hear(null);
+        await side.getByRole('button', { name: 'Update to 9.9.9' }).click();
+        await hear(0.42);
+        await side.getByRole('button', { name: 'Updating 42%' }).waitFor();
+        if (!(await button.isDisabled())) return false;
+        await hear(null);
+        await side.getByRole('button', { name: 'Update to 9.9.9' }).waitFor();
+        if (process.env.YCS_E2E_UPDATE_SHOTS)
+          await p.screenshot({ path: `${process.env.YCS_E2E_UPDATE_SHOTS}/update-${width}.png` });
+        if ((await p.evaluate(() => (window as unknown as { taken: number }).taken)) !== 1)
+          return false;
+        if ((await wide(p)) > 0) return false;
+        await p.context().close();
+      }
+      return true;
+    },
+  );
+
   // --- dictation. The app's side of it is a stand-in, which says what the test tells it to.
   const bridge = `
     const calls = (window.calls = []);
@@ -2199,6 +2249,7 @@ try {
       },
       onDictation: (f) => { all.add(f); return () => all.delete(f); },
       onChange: () => () => {},
+      onUpdate: () => () => {},
     }, { get: (o, k) => o[k] ?? (async () => undefined) });`;
   const speaking = async (width?: number) => {
     const p = await open(maya, '/download', 'light', width);

@@ -13,7 +13,7 @@ import { inkOf } from '@/lib/states';
 import { IdentityProvider, useIdentity } from '@/lib/identity';
 import { LiveProvider, useLive, useResource, warm } from '@/lib/live';
 import { Choice } from './composer';
-import { theApp } from '@/lib/desktop';
+import { theApp, useApp, useAppUpdate } from '@/lib/desktop';
 import { setKnown, showsFront } from '@/lib/front';
 import { startSignIn, useArrival } from '@/lib/signin';
 import { SigningIn } from './signing-in';
@@ -145,6 +145,24 @@ function Identity() {
       <span className="min-w-0 flex-1 truncate">{me?.displayName ?? 'Settings'}</span>
       <NavIcon label="Settings" />
     </Link>
+  );
+}
+
+/** A newer app, after its question was answered with "Later". It stays until somebody takes it. */
+function UpdateButton() {
+  const app = useApp();
+  const update = useAppUpdate(app);
+  if (!update) return null;
+  const busy = update.loading !== null;
+  return (
+    <button
+      type="button"
+      disabled={busy}
+      onClick={() => void app?.updateNow?.()}
+      className="flex h-9 w-full items-center justify-center rounded-lg border border-line bg-panel px-2 text-ui font-medium tabular-nums hover:bg-raised disabled:text-muted"
+    >
+      {busy ? `Updating ${Math.round(update.loading! * 100)}%` : `Update to ${update.version}`}
+    </button>
   );
 }
 
@@ -501,6 +519,7 @@ function SidebarContent() {
         </div>
       </nav>
       <div className="space-y-1 px-2 pt-0.5 pb-2">
+        <UpdateButton />
         <OrganizationSwitcher />
         <Identity />
       </div>

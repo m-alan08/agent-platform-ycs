@@ -147,6 +147,12 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.27.0 (additive: the app tells its window about a newer version)
+
+- `AppBridge.update()`, `updateNow()` and `onUpdate(f)`, with `AppUpdate { version, loading }`. Only between the Mac app and its
+  own window; no endpoint changed. Absent in apps up to 0.4.2, which ask with a dialog at each start instead: a page then shows
+  no button.
+
 ### 1.26.0 (stricter: branch names, more credential shapes, lists by project id)
 
 - **`BranchName` is what git takes as one branch.** Refused now: a name that begins with `-`, `.` or `/`,
