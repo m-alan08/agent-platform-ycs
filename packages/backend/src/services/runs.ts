@@ -426,6 +426,26 @@ export function suspendLeasedRuns(ctx: Ctx): number {
   });
 }
 
+/** One lease as a claim asks for it when it names none. */
+const HEARD_AGAIN_S = 120;
+
+/**
+ * A lease that ran out while the server was off says nothing about its worker, which had nobody to
+ * renew it with. Each gets one more, counted from the server's return; a worker that is really gone
+ * is found when that runs out, as ever. Once, before anything reaps or claims.
+ */
+export function renewAfterDowntime(ctx: Ctx): number {
+  return ctx.db.tx(() => {
+    const now = iso(ctx);
+    const lapsed = docs<Run>(
+      ctx.db.all("SELECT doc FROM runs WHERE status = 'running' AND lease_expires_at < ?", now),
+    );
+    const expiresAt = new Date(Date.parse(now) + HEARD_AGAIN_S * 1000).toISOString();
+    for (const r of lapsed) if (r.lease) save(ctx, { ...r, lease: { ...r.lease, expiresAt } });
+    return lapsed.length;
+  });
+}
+
 /** Leases are capabilities: only the claim response carries the token. */
 export function publicRun(record: Run): Run {
   const { owes: _owes, ...r } = record as Owing;

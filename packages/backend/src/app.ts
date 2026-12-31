@@ -39,6 +39,7 @@ import {
   requestRunForHandoff,
   requestRunForReview,
   suspendLeasedRuns,
+  renewAfterDowntime,
   resumeRun,
   setRunPolicy,
 } from './services/runs';
@@ -366,6 +367,9 @@ export function createApp(opts: AppOptions) {
   const suspended = runsOn ? 0 : suspendLeasedRuns(ctx);
   if (suspended)
     console.warn(`[ycs] managed runs off: ${suspended} running run(s) paused, leases revoked`);
+  // Being off is not the workers' fault: they get time to be heard before any run is called lost.
+  const renewed = runsOn ? renewAfterDowntime(ctx) : 0;
+  if (renewed) console.warn(`[ycs] ${renewed} lease(s) ran out while the server was off: renewed`);
   const runsAllowed = () => {
     if (!runsOn)
       throw new AppError(
