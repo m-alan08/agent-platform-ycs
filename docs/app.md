@@ -64,6 +64,9 @@ one. The one before stays beside it as "Agentycs (previous)" until the new one h
 script puts it back and the app says so. If the power goes in between, "Agentycs (previous)" opens and goes back to its
 place. The code is `apps/desktop/src/replace.ts`.
 
+A new version is asked about once. After "Later" it stays as a button at the bottom of the sidebar until it is taken
+(`Offer` in `apps/desktop/src/update.ts`). The app looks at each start and once a day.
+
 Opened from the disk image, in a folder that may not be written, or as long as `apps/desktop/src/update-key.ts` has no key,
 the app shows the download page instead. An app of 0.2.0 or older has no "Update": download once more by hand.
 

@@ -6,6 +6,7 @@ import { Skeleton } from '@/components/skeleton';
 import type { DeletedChat, DictationLanguages } from '@ycs/protocol';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
+import { AiLookRows } from '@/components/ai-look-rows';
 import { NoticesRow } from '@/components/attention';
 import { Confirm } from '@/components/chat-title';
 import { Alert, MemoryList, OwnInstructions, usePersonMemory } from '@/components/knowledge';
@@ -613,6 +614,12 @@ export default function SettingsPage() {
           </Section>
         )}
 
+        <Section title="Look of your AIs">
+          <List>
+            <AiLookRows />
+          </List>
+        </Section>
+
         <Section title="This device">
           <List>
             <ThemeRow />
@@ -627,6 +634,17 @@ export default function SettingsPage() {
           <ul className="-mx-4 divide-y divide-line">
             <ServerRow />
             {(!shared || session?.role === 'owner') && <FilesRow />}
+            <li>
+              <Link
+                href="/projects"
+                className="flex items-center justify-between px-4 py-3 font-medium hover:bg-raised/50"
+              >
+                Projects
+                <span aria-hidden className="text-faint">
+                  ›
+                </span>
+              </Link>
+            </li>
           </ul>
         </Fold>
 

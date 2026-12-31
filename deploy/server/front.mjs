@@ -2,6 +2,22 @@
 import { createServer, request } from 'node:http';
 
 const SERVER = /^\/(v1|auth|oauth|mcp|setup|\.well-known|connect\/[^/?]{20,100})(?=[/?]|$)/;
+/**
+ * Whoever comes to the main address without a sign-in gets the front page ready to read, search engines
+ * too, instead of the inside of the app that finds out who they are. The app itself signs in there.
+ */
+export function pageFor({ method, url = '/', headers }) {
+  const [path, query = ''] = url.split('?');
+  const stranger =
+    (method === 'GET' || method === 'HEAD') &&
+    path === '/' &&
+    !/(^|&)(in|setup_action)(=|&|$)/.test(query) &&
+    !/(^|;\s*)ycs_session=/.test(headers.cookie ?? '') &&
+    !/Electron\//.test(headers['user-agent'] ?? '') &&
+    // Not a page but a part of one.
+    !headers.rsc;
+  return stranger ? `/download${query && `?${query}`}` : url;
+}
 /** `edge`: the proxy in front says who asks, and is believed. */
 export function frontOf({ api, pages, edge = false }) {
   const front = createServer((req, res) => {
@@ -14,9 +30,15 @@ export function frontOf({ api, pages, edge = false }) {
     let onward;
     try {
       onward = request(
-        { host: '127.0.0.1', port, method: req.method, path: req.url, headers },
+        { host: '127.0.0.1', port, method: req.method, path: pageFor(req), headers },
         (back) => {
-          res.writeHead(back.statusCode ?? 502, back.rawHeaders);
+          // The main address is another page for each: nobody in between may keep it.
+          if (/^\/(\?|$)/.test(req.url ?? '/')) {
+            for (const [k, v] of Object.entries(back.headers))
+              if (v !== undefined && k !== 'cache-control') res.setHeader(k, v);
+            res.setHeader('Cache-Control', 'private, no-cache');
+            res.writeHead(back.statusCode ?? 502);
+          } else res.writeHead(back.statusCode ?? 502, back.rawHeaders);
           // At once: chats arrive in small pieces.
           res.flushHeaders();
           back.pipe(res);

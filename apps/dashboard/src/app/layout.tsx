@@ -4,9 +4,13 @@ import 'katex/dist/katex.min.css';
 import './globals.css';
 import type { Metadata } from 'next';
 import { Shell } from '@/components/shell';
+import { SITE } from '@/lib/site';
 import { FIRST } from '@/lib/theme';
 
 export const metadata: Metadata = {
+  metadataBase: new URL(SITE),
+  // The inside of the app is nobody's to find. The front page says otherwise for itself.
+  robots: { index: false },
   title: { default: 'Agentycs', template: '%s · Agentycs' },
   description: 'Your team’s AI agents, working together.',
   openGraph: {

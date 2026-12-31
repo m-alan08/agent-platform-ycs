@@ -6,12 +6,12 @@ address, and so can any browser. It keeps the team's chats; the AIs run on peopl
 `deploy/server/Dockerfile` builds it, `deploy/server/start.mjs` runs it. It needs a folder that stays, at
 `/data`, and an address with https.
 
-| Setting      | Default                                          | For                                                 |
-| ------------ | ------------------------------------------------ | --------------------------------------------------- |
-| `PUBLIC_URL` | On Railway the service's own, else this computer | The address people open, without a slash at the end |
-| `PORT`       | `8080`                                           | Where the service listens                           |
-| `DATA_DIR`   | `/data`                                          | Database, secrets, copies                           |
-| `TRUST_EDGE` | `1` on Railway, else off                         | The host's own proxy says who asks                  |
+| Setting      | Default                                          | For                                                                                                                                |
+| ------------ | ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `PUBLIC_URL` | On Railway the service's own, else this computer | The address people open, without a slash at the end. Search engines are told it too, so it is also needed while the image is built |
+| `PORT`       | `8080`                                           | Where the service listens                                                                                                          |
+| `DATA_DIR`   | `/data`                                          | Database, secrets, copies                                                                                                          |
+| `TRUST_EDGE` | `1` on Railway, else off                         | The host's own proxy says who asks                                                                                                 |
 
 Every `YCS_*` setting works too, except host, port and database. `deploy/server` sets sign-in as required and
 managed runs on.

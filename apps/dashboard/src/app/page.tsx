@@ -2,6 +2,8 @@
 
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
+import { AiPortraits, Worlds } from '@/components/ai-faces';
+import { useAttention } from '@/components/attention';
 import { Choice, Composer } from '@/components/composer';
 import { Modes } from '@/components/mode-choice';
 import { ModelMenu } from '@/components/model-menu';
@@ -10,11 +12,12 @@ import { Centered } from '@/components/sign-in';
 import { Skeleton } from '@/components/skeleton';
 import { Button, ErrorNote } from '@/components/ui';
 import { useGlide, useSame } from '@/components/use-motion';
+import { facesOf } from '@/lib/ai-faces';
 import { api } from '@/lib/api';
 import { type Pick, readers, validPick } from '@/lib/chats';
 import { cx } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
-import { keep, useResource } from '@/lib/live';
+import { keep, useLive, useResource } from '@/lib/live';
 import { type Sending, arrived, sendOnce } from '@/lib/optimistic';
 
 const PLACE = 'ycs.chat.place';
@@ -45,7 +48,7 @@ export default function NewChatPage() {
   const box = useRef<HTMLDivElement>(null);
   const moveBox = useGlide(box);
   useSame(box, 'box');
-  const title = useRef<HTMLHeadingElement>(null);
+  const title = useRef<HTMLDivElement>(null);
   const moveTitle = useGlide(title);
   /** Sending makes it a chat at once: the box goes to where it is in one, and back if refused. */
   const becomes = (to: Sending | null) => {
@@ -54,7 +57,8 @@ export default function NewChatPage() {
     setSending(to);
   };
   // The chats from before, to recognise a new one when its reply got lost.
-  const chats = useResource('chats', () => api.listChats());
+  const { chats } = useAttention();
+  const { connection } = useLive();
   useEffect(() => {
     setStored(localStorage.getItem(PLACE));
     setPick(storedPick());
@@ -115,22 +119,33 @@ export default function NewChatPage() {
   return (
     <div
       className={cx(
-        'relative flex min-h-full flex-col',
+        'relative isolate flex min-h-full flex-col',
         !sending && 'justify-center px-4 pt-10 pb-[18dvh]',
       )}
     >
       <ErrorNote error={options.error} />
-      <h1
+      <Worlds gone={!!sending} />
+      <div
         ref={title}
         className={cx(
-          'mb-6 text-center text-lg font-semibold tracking-tight',
+          'mb-6',
           // Where its place was, it goes away.
           sending &&
-            'pointer-events-none absolute inset-x-0 top-[38dvh] opacity-0 [transition:opacity_0.15s]',
+            'pointer-events-none absolute inset-x-0 top-[38dvh] opacity-0 [transition:opacity_0.15s_0.15s]',
         )}
       >
-        What are we building?
-      </h1>
+        <AiPortraits
+          sent={!!sending}
+          faces={facesOf({
+            ais: options.data?.ais ?? [],
+            chats: chats.data ?? [],
+            me: me?.id,
+            projectId: place?.projectId,
+            live: connection !== 'disconnected',
+          })}
+        />
+        <h1 className="text-center text-lg font-semibold tracking-tight">What are we building?</h1>
+      </div>
       {/* From here on as in app/chats/[id]/page.tsx, so that nothing moves when the chat is there. */}
       {sending && (
         <div className="mx-auto w-full max-w-[720px] flex-1 px-4 pt-18 pb-10 text-body leading-[1.65]">

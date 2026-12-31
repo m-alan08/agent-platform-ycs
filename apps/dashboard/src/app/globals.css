@@ -32,6 +32,7 @@
   --color-claude: var(--claude);
   --color-codex: var(--codex);
   --color-gemini: var(--gemini);
+  --color-grok: var(--grok);
 }
 
 :root {
@@ -53,14 +54,40 @@
   --warn: #b45309;
   --bad: #b91c1c;
   --info: #2563eb;
-  --claude: #c2410c;
-  --codex: #0f766e;
-  --gemini: #1d4ed8;
+  /* The same as text. */
+  --hue-orange-text: #c2410c;
+  --hue-white-text: var(--fg);
+  --hue-blue-text: #1d4ed8;
+  --hue-ink-text: var(--fg);
+  --hue-green-text: #15803d;
+  --hue-yellow-text: #8a5a00;
+  --hue-pink-text: #be185d;
+  --hue-red-text: #c81e1e;
+  --hue-violet-text: #6d28d9;
+  /* What nobody has chosen otherwise. */
+  --claude: var(--hue-orange-text);
+  --codex: var(--hue-white-text);
+  --gemini: var(--hue-blue-text);
+  --grok: var(--hue-ink-text);
   /* On a wash of themselves: labels, and the faces of people and AIs. */
   --tag-warn: #92400e;
   --tag-info: #1d4ed8;
   --tag-ok: #166534;
   --tag-accent: #3f3f3a;
+  /* The same by day and by night: the worlds of the start page, in the colours of our icon, and what
+     somebody can choose for the face of an AI (`lib/ai-looks.ts`). */
+  --art-claude: #ff7a45;
+  --art-codex: #1fc7a6;
+  --art-gemini: #5b8cff;
+  --hue-orange: #ff7a45;
+  --hue-white: #ffffff;
+  --hue-blue: #5b8cff;
+  --hue-green: #3ccb7f;
+  --hue-yellow: #ffc93d;
+  --hue-pink: #ff8fc0;
+  --hue-red: #ff5f57;
+  --hue-violet: #a78bfa;
+  --art-ink: #161618;
   --face-claude: #9a3412;
   --face-codex: #115e59;
   --face-gemini: #1e40af;
@@ -92,9 +119,16 @@
   --warn: #fbbf24;
   --bad: #f87171;
   --info: #60a5fa;
-  --claude: #fb923c;
-  --codex: #2dd4bf;
-  --gemini: #93c5fd;
+  /* The same as text. */
+  --hue-orange-text: #fb923c;
+  --hue-white-text: var(--fg);
+  --hue-blue-text: #93c5fd;
+  --hue-ink-text: var(--fg);
+  --hue-green-text: #4ade80;
+  --hue-yellow-text: #fcd34d;
+  --hue-pink-text: #f9a8d4;
+  --hue-red-text: #fca5a5;
+  --hue-violet-text: #c4b5fd;
   --tag-warn: #fbbf24;
   --tag-info: #60a5fa;
   --tag-ok: #4ade80;
@@ -313,6 +347,233 @@ p {
 .flash-in {
   animation: flash-in 1.6s ease-out;
 }
+/* The face of an AI (`components/ai-faces.tsx`): eyes that are shut when it is not there. */
+.face {
+  --skin: var(--fg);
+  --mark: var(--bg);
+}
+.face[data-hue='orange'] {
+  --skin: var(--hue-orange);
+  --mark: var(--art-ink);
+}
+.face[data-hue='white'] {
+  --skin: var(--hue-white);
+  --mark: var(--art-ink);
+}
+.face[data-hue='blue'] {
+  --skin: var(--hue-blue);
+  --mark: var(--art-ink);
+}
+.face[data-hue='green'] {
+  --skin: var(--hue-green);
+  --mark: var(--art-ink);
+}
+.face[data-hue='yellow'] {
+  --skin: var(--hue-yellow);
+  --mark: var(--art-ink);
+}
+.face[data-hue='pink'] {
+  --skin: var(--hue-pink);
+  --mark: var(--art-ink);
+}
+.face[data-hue='red'] {
+  --skin: var(--hue-red);
+  --mark: var(--art-ink);
+}
+.face[data-hue='violet'] {
+  --skin: var(--hue-violet);
+  --mark: var(--art-ink);
+}
+/* It would not be seen on white. */
+.face[data-hue='white'] {
+  --edge: #c9c9c4;
+}
+.face[data-state='asleep'] {
+  --edge: none;
+  --skin: var(--line-strong);
+  --mark: var(--muted);
+}
+.face {
+  overflow: visible;
+}
+.face-skin {
+  fill: var(--skin);
+  stroke: var(--edge, none);
+  stroke-width: 1.4;
+}
+.face-mark {
+  fill: var(--mark);
+}
+/* Where it looks (`lib/lively.ts`). */
+.face-look {
+  transform: translate(var(--look-x, 0), var(--look-y, 0));
+}
+.face[data-state='asleep'] .face-look {
+  transform: none;
+}
+/* What it says with brows, eyes and mouth (`Mood` in `lib/lively.ts`). */
+.arc {
+  fill: none;
+  stroke: var(--mark);
+  stroke-width: 2.3;
+  stroke-linecap: round;
+}
+.arc.thin {
+  stroke-width: 1.4;
+}
+.brow {
+  fill: var(--mark);
+  opacity: 0;
+}
+.mouth,
+.lid,
+.arc-eye,
+.cross-eye,
+.shut-eye,
+.face-props * {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .face-look {
+    transition: transform 0.15s ease-out;
+  }
+  .face-eye {
+    transition: transform 0.2s var(--snap);
+  }
+  .brow,
+  .mouth,
+  .lid,
+  .arc-eye {
+    transition:
+      transform 0.2s var(--snap),
+      opacity 0.08s;
+  }
+}
+.arc-eye,
+.cross-eye,
+.shut-eye,
+.mouth:not(.mouth-own),
+.face[data-mood] .mouth-own {
+  opacity: 0;
+  transform: scale(0.5);
+}
+.face[data-mood='smile'] .mouth-smile,
+.face[data-mood='glad'] .mouth-glad,
+.face[data-mood='wow'] .mouth-wow,
+.face[data-mood='curious'] .mouth-curious,
+.face[data-mood='shy'] .mouth-shy,
+.face[data-mood='drowsy'] .mouth-drowsy,
+.face[data-mood='focused'] .mouth-focused,
+.face[data-mood='sorry'] .mouth-sorry,
+.face[data-mood='wink'] .mouth-smile,
+.face[data-mood='dizzy'] .mouth-dizzy,
+.face[data-mood='dizzy'] .cross-eye,
+.face[data-mood='whistle'] .mouth-whistle,
+.face[data-mood='sneeze'] :is(.mouth-wow, .shut-eye),
+.face[data-mood='wink'] .arc-1 {
+  opacity: 1;
+  transform: none;
+}
+.face[data-mood='glad'] .lid,
+.face[data-mood='shy'] .lid,
+.face[data-mood='wink'] .lid-1,
+.face:is([data-mood='dizzy'], [data-mood='sneeze']) .lid {
+  opacity: 0;
+}
+.face[data-mood='glad'] .arc-eye,
+.face[data-mood='shy'] .arc-eye {
+  opacity: 1;
+  transform: none;
+}
+.face[data-mood='shy'] .arc-eye {
+  transform: scaleY(-0.8);
+}
+.face[data-mood='wow'] .lid {
+  transform: scale(1.25);
+}
+.face[data-mood='curious'] .lid-0 {
+  transform: scale(0.9);
+}
+.face[data-mood='curious'] .lid-1 {
+  transform: scale(1.2);
+}
+.face[data-mood='drowsy'] .lid {
+  transform: scaleY(0.4);
+}
+.face[data-mood='focused'] .lid {
+  transform: scaleY(0.75);
+}
+.face:is([data-mood='wow'], [data-mood='curious'], [data-mood='focused'], [data-mood='sorry'])
+  .brow {
+  opacity: 1;
+}
+.face[data-mood='wow'] .brow {
+  transform: translateY(-1px);
+}
+.face[data-mood='curious'] .brow-0 {
+  transform: translateY(1px);
+}
+.face[data-mood='curious'] .brow-1 {
+  transform: translateY(-1.2px) rotate(8deg);
+}
+.face[data-mood='focused'] .brow-0 {
+  transform: translateY(1px) rotate(14deg);
+}
+.face[data-mood='focused'] .brow-1 {
+  transform: translateY(1px) rotate(-14deg);
+}
+.face[data-mood='sorry'] .brow-0 {
+  transform: rotate(-18deg);
+}
+.face[data-mood='sorry'] .brow-1 {
+  transform: rotate(18deg);
+}
+.face[data-state='asleep'] .face-eye {
+  transform: scaleY(0.3);
+}
+/* What it dreams, whistles and sneezes. Only drool is there without being moved. */
+.face-props * {
+  opacity: 0;
+}
+.face-props text {
+  fill: var(--muted);
+  font-weight: 700;
+}
+.face-props .wet {
+  fill: #9bd3ff;
+  stroke: #4a9fe0;
+  stroke-width: 0.7;
+}
+.face-props [data-prop='drool'] {
+  transform-origin: top;
+}
+.face-props [data-prop='bubble'] {
+  transform-origin: left bottom;
+}
+.face[data-state='asleep'] [data-prop='drool'] {
+  opacity: 1;
+}
+/* At work it moves as the three dots do, and only then. */
+.face[data-state='working'] .face-mark {
+  animation: face-work 1.4s ease-in-out infinite;
+}
+@keyframes face-work {
+  0%,
+  60%,
+  100% {
+    transform: none;
+  }
+  30% {
+    transform: translateY(-3px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .face .face-mark {
+    animation: none !important;
+  }
+}
+
 /* An AI at work: the three dots of our icon, in its colour. Only while it really is (`lib/states.ts`). */
 .at-work {
   display: inline-flex;
@@ -372,6 +633,10 @@ p {
 /* Not known yet whether this is a stranger, who gets the front page. See `SignedIn`. */
 .stranger body {
   visibility: hidden;
+}
+/* It came as it is, and waits for nobody. */
+.stranger .front {
+  visibility: visible;
 }
 
 /* Settings of Inter alone. */

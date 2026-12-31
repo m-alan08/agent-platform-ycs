@@ -501,6 +501,181 @@ try {
     () => document.getAnimations().filter((a) => a.playState === 'running').length,
   );
   check(running === 0, `less motion: nothing moves when a message is sent (${running})`);
+
+  // --- the faces on the start page: they answer the person, and work only while the AI does
+  await w.answer(ai);
+  const start = await open(maya.key(w.main), '/');
+  const calm = await open(maya.key(w.main), '/', { less: true });
+  const atWork = (p: Page) =>
+    p.evaluate(
+      () =>
+        document
+          .getAnimations()
+          .filter((a) => (a as CSSAnimation).animationName === 'face-work')
+          .filter((a) => ((a.effect as KeyframeEffect).target as Element).closest('#main')).length,
+    );
+  const faces = (p: Page, name: string) => p.getByRole('main').getByRole('img', { name });
+  /** Where the first face looks, once its eyes are there. */
+  const looks = async (p: Page) => {
+    await p.waitForTimeout(350);
+    return p.evaluate(() => {
+      const m = new DOMMatrix(
+        getComputedStyle(document.querySelector('#main .face-look')!).transform,
+      );
+      return { x: m.e, y: m.f };
+    });
+  };
+  /** How many of our own movements a face of `p` makes while `act` is done. */
+  const hops = async (p: Page, act: () => Promise<unknown>) => {
+    await p.evaluate(() => {
+      const w = window as { hops?: number; own?: number };
+      if (w.hops === undefined) {
+        const animate = Element.prototype.animate;
+        Element.prototype.animate = function (...a) {
+          const { id } = (a[1] ?? {}) as KeyframeAnimationOptions;
+          if (id === 'hop') w.hops!++;
+          if (id === 'hop-own') w.own = (w.own ?? 0) + 1;
+          return animate.apply(this, a);
+        };
+      }
+      w.hops = 0;
+    });
+    await act();
+    await p.waitForTimeout(100);
+    return p.evaluate(() => (window as { hops?: number }).hops!);
+  };
+  await faces(start, 'Claude ready').waitFor();
+  await faces(calm, 'Claude ready').waitFor();
+  const heading = start.getByRole('heading', { name: 'What are we building?' });
+  const stood = (await heading.boundingBox())!.y;
+  check((await atWork(start)) === 0, 'faces: one that is ready does not look busy');
+  await start.mouse.move(1200, 60);
+  const toRight = await looks(start);
+  await start.mouse.move(300, 760);
+  const toLeft = await looks(start);
+  check(
+    toRight.x > 1 && toRight.y < 0 && toLeft.x < -1 && toLeft.y > 1,
+    `faces: they look where the pointer is (${JSON.stringify([toRight, toLeft])})`,
+  );
+  const ask = start.getByPlaceholder('Describe a task');
+  await start.mouse.move(1200, 60);
+  await ask.pressSequentially('Hi');
+  const typed = await looks(start);
+  check(typed.y > 0.5 && typed.x < 0, `faces: and at what is typed (${JSON.stringify(typed)})`);
+  await ask.fill('');
+  const face = start.locator('#main .face').first();
+  const mood = (p: Page) => p.locator('#main .face').first().getAttribute('data-mood');
+  await ask.pressSequentially('Hm');
+  check((await mood(start)) === 'curious', 'faces: while somebody types they read along');
+  await ask.fill('');
+  check((await hops(start, () => face.hover())) === 1, 'faces: pointed at, it hops');
+  check((await mood(start)) === 'glad', 'faces: and is glad');
+  await start.waitForTimeout(500);
+  check((await hops(start, () => face.click())) === 1, 'faces: pressed, it hops');
+  check((await mood(start)) === 'wow', 'faces: and is surprised');
+  await face.click({ clickCount: 4, delay: 30 });
+  check((await mood(start)) === 'dizzy', 'faces: pressed again and again it gets dizzy');
+  await start.mouse.move(1200, 60);
+  await hops(calm, () => Promise.resolve());
+  const own = (p: Page) => p.evaluate(() => (window as { own?: number }).own ?? 0);
+  // Each second or third time it is a hop, else it blinks: so long without one is one in millions.
+  await start.waitForFunction(() => (window as { own?: number }).own, undefined, {
+    timeout: 45_000,
+  });
+  check(
+    (await own(calm)) === 0,
+    'faces: now and then one hops by itself, but not for who asks for less',
+  );
+  await calm.mouse.move(1200, 60);
+  const ahead = await looks(calm);
+  check(
+    ahead.x === 0 &&
+      ahead.y === 0 &&
+      (await hops(calm, () => calm.locator('#main .face').first().click())) === 0,
+    'faces: for who asks for less they stay as they are',
+  );
+  const third = await w.chat(maya, ai, 'shop', 'Slow one');
+  const answered = w.answer(ai, { hangMs: 4000 }, { ok: { reply: `Yes, ${third.title}.` } });
+  await faces(start, 'Claude working').waitFor();
+  check((await mood(start)) === 'focused', 'faces: at work, it concentrates');
+  check((await atWork(start)) === 3, 'faces: at work, its two eyes and its mouth move');
+  await faces(calm, 'Claude working').waitFor();
+  check((await atWork(calm)) === 0, 'faces: for who asks for less only the words tell it');
+  const glad = await hops(start, async () => {
+    await answered;
+    await faces(start, 'Claude ready').waitFor();
+  });
+  check(glad === 1 && (await atWork(start)) === 0, `faces: it has answered: one hop (${glad})`);
+  check((await heading.boundingBox())!.y === stood, 'faces: and nothing beside them has moved');
+  await start.route('**/chats', (r) =>
+    r.request().method() === 'POST'
+      ? r.fulfill({ status: 500, json: { error: { code: 'internal', message: 'Not now' } } })
+      : r.fallback(),
+  );
+  await ask.fill('Refused');
+  await ask.press('Enter');
+  await start.getByText('Not now').first().waitFor();
+  check((await mood(start)) === 'sorry', 'faces: a message that is refused makes them sorry');
+  await start.waitForTimeout(700);
+  check(
+    (await faces(start, 'Claude ready').isVisible()) &&
+      Math.abs((await heading.boundingBox())!.y - stood) < 40 &&
+      (await start.locator('[data-worlds]').evaluate((e) => getComputedStyle(e).opacity)) !== '0',
+    'faces: after a refusal the start page is as before',
+  );
+  // --- the worlds turn towards the pointer, and then no picture is drawn any more
+  const draws = async (act: () => Promise<unknown>) => {
+    await start.evaluate(() => {
+      const w = window as { draws?: number };
+      if (w.draws === undefined) {
+        const clear = CanvasRenderingContext2D.prototype.clearRect;
+        CanvasRenderingContext2D.prototype.clearRect = function (...a) {
+          w.draws!++;
+          clear.apply(this, a);
+        };
+      }
+      w.draws = 0;
+    });
+    await act();
+    return start.evaluate(() => (window as { draws?: number }).draws!);
+  };
+  const turned = await draws(async () => {
+    await start.mouse.move(400, 700, { steps: 5 });
+    await start.waitForTimeout(400);
+  });
+  await start.waitForTimeout(2500);
+  const rested = await draws(() => start.waitForTimeout(600));
+  check(turned > 5 && rested === 0, `worlds: they turn, and then rest (${turned}, ${rested})`);
+
+  // --- everybody sees the AIs as they chose
+  await start.goto(`${base}/settings`);
+  await start.getByRole('button', { name: 'Change look: Claude' }).click();
+  await start
+    .getByRole('group', { name: 'Color: Claude' })
+    .getByRole('button', { name: 'Green' })
+    .click();
+  await start
+    .getByRole('group', { name: 'Icon: Claude' })
+    .getByRole('button', { name: 'Cat' })
+    .click();
+  await start.goto(`${base}/`);
+  await faces(start, 'Claude ready').waitFor();
+  const hue = (p: Page) => p.locator('#main .face').first().getAttribute('data-hue');
+  check((await hue(start)) === 'green', 'looks: Claude is green for who chose that');
+  check(
+    (await start.getByRole('region', { name: 'Team' }).locator('.face[data-hue=green]').count()) >
+      0,
+    'looks: in the sidebar too',
+  );
+  check((await hue(calm)) === 'orange', 'looks: and orange, as usual, in another browser');
+
+  await start.setViewportSize({ width: 360, height: 460 });
+  check(
+    !(await start.locator('[data-worlds]').isVisible()) &&
+      !(await start.getByRole('main').locator('[data-face]').first().isVisible()) &&
+      (await start.getByPlaceholder('Describe a task').isVisible()),
+    'faces: in a low window the message box comes first',
+  );
   check(!errors.length, `no errors on the page (${errors.join('; ')})`);
 } finally {
   await browser.close();

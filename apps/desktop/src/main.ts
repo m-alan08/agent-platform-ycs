@@ -30,7 +30,7 @@ import { type Call, mayAsk, serverOf } from './bridge';
 import { Dictating } from './dictation';
 import { INSET_CSS } from './inset';
 import { type Ready, appOf, goHome, mayEnd, prepare, replaceable, settle } from './replace';
-import { isNewer, newerVersion } from './update';
+import { isNewer, newerVersion, Offer } from './update';
 import { UPDATE_KEY } from './update-key';
 
 declare const BUILT_FOR: string;
@@ -316,6 +316,9 @@ const calls: { [K in Call]: (...args: unknown[]) => ReturnType<Required<AppBridg
       Number.isInteger(n) && (n as number) > 0 ? Math.min(n as number, 999) : 0,
     ),
   front: async () => show(),
+  update: async () => offer.now(),
+  // Not waited for: the page is told how far it is.
+  updateNow: async () => void offer.take(),
   startsAtLogin: async (on) => {
     if (typeof on === 'boolean') app.setLoginItemSettings({ openAtLogin: on });
     return app.getLoginItemSettings().openAtLogin;
@@ -346,7 +349,7 @@ const updates = app.isPackaged && !process.env.AGENTYCS_DATA;
 
 /** Puts the new version in place of this one and opens it. Where that cannot be: the page to load it from. */
 let updating = false;
-async function update(version: string | null) {
+async function update(version: string | null, loaded?: (part: number) => void) {
   if (!version || !replaceable(installed, UPDATE_KEY)) return shell.openExternal(DOWNLOAD);
   if (updating) return;
   updating = true;
@@ -356,7 +359,10 @@ async function update(version: string | null) {
       mine: app.getVersion(),
       app: installed,
       key: UPDATE_KEY,
-      loaded: (part) => win?.setProgressBar(part),
+      loaded: (part) => {
+        win?.setProgressBar(part);
+        loaded?.(part);
+      },
     });
     // Somebody quits already: then not now.
     if (quitting) return void (await ready.drop());
@@ -376,6 +382,19 @@ const didNotUpdate = async () => {
     await shell.openExternal(DOWNLOAD);
 };
 
+const offer = new Offer({
+  file: join(state, 'update.json'),
+  ask: (version) =>
+    ask({
+      title: `Agentycs ${version} is there`,
+      text: '',
+      yes: replaceable(installed, UPDATE_KEY) ? 'Update' : 'Download',
+      no: 'Later',
+    }),
+  install: update,
+  changed: (now) => win?.webContents.send('update', now),
+});
+
 async function lookForUpdate() {
   if (updating) return;
   const mine = app.getVersion();
@@ -383,21 +402,19 @@ async function lookForUpdate() {
     updates ? newerVersion(mine) : null,
     client.health().catch(() => null),
   ]);
-  const yes = newer && replaceable(installed, UPDATE_KEY) ? 'Update' : 'Download';
   const minimum = server?.app?.minimum;
   if (minimum && isNewer(minimum, mine)) {
     const { response } = await dialog.showMessageBox({
       message: 'This version is too old',
       detail: 'Your team’s server needs a newer Agentycs.',
-      buttons: [yes, 'Quit'],
+      buttons: [newer && replaceable(installed, UPDATE_KEY) ? 'Update' : 'Download', 'Quit'],
       defaultId: 0,
       cancelId: 1,
     });
     if (response === 0) await update(newer);
     return app.quit();
   }
-  if (newer && (await ask({ title: `Agentycs ${newer} is there`, text: '', yes, no: 'Later' })))
-    await update(newer);
+  await offer.found(newer);
 }
 
 // --- from start to end

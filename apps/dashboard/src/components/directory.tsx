@@ -1,5 +1,7 @@
 'use client';
 
+import { kindOf } from '@/lib/ai-faces';
+import { AiPortrait } from './ai-faces';
 import { APP_NAME } from '@/lib/apps';
 import type {
   ActorRef,
@@ -73,12 +75,6 @@ export const providerLabel: Record<AgentProvider, string> = {
   other: 'Other AIs',
 };
 
-const OTHERS: Partial<Record<ConnectedApp, { letter: string; tone: string }>> = {
-  gemini: { letter: 'G', tone: 'bg-gemini/15 text-gemini' },
-  grok: { letter: 'K', tone: 'bg-raised text-fg' },
-  cursor: { letter: 'U', tone: 'bg-line-strong text-fg' },
-};
-
 /** What people call the AI behind an agent. */
 export const providerName = (a: { provider: AgentProvider; app?: ConnectedApp | undefined }) =>
   (a.app && APP_NAME[a.app]) ?? providerLabel[a.provider];
@@ -92,26 +88,8 @@ export function ProviderMark({
   app?: ConnectedApp;
   size?: 'sm' | 'md';
 }) {
-  const other = app && OTHERS[app];
-  const tone =
-    provider === 'claude-code'
-      ? 'bg-claude/15 text-claude'
-      : provider === 'codex'
-        ? 'bg-codex/15 text-codex'
-        : (other?.tone ?? 'bg-raised text-muted');
-  const letter =
-    provider === 'claude-code' ? 'C' : provider === 'codex' ? 'X' : (other?.letter ?? '?');
   return (
-    <span
-      aria-hidden
-      className={cx(
-        'inline-flex shrink-0 items-center justify-center rounded font-mono font-semibold',
-        tone,
-        size === 'sm' ? 'size-4 text-2xs' : 'size-7 text-xs',
-      )}
-    >
-      {letter}
-    </span>
+    <AiPortrait kind={kindOf({ provider, app })} className={size === 'sm' ? 'size-4' : 'size-7'} />
   );
 }
 
