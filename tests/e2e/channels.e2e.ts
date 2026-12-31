@@ -17,6 +17,7 @@ import {
   type Channel,
   type ChannelPost,
   type ChannelsView,
+  type Joining,
   type PostAuthor,
   type PostThread,
   type PostsPage,
@@ -163,6 +164,21 @@ const feed = (page: Page) => page.getByRole('log', { name: 'Messages' });
 const thread = (page: Page) => page.getByRole('log', { name: 'Replies' });
 const channelRow = (page: Page, name: RegExp | string) =>
   page.getByRole('region', { name: 'Channels' }).getByRole('link', { name });
+const sectionOf = (page: Page, name: string) =>
+  page
+    .getByRole('region', { name: 'Channels' })
+    .locator('div:has(> div > h3)')
+    .filter({ has: page.locator('h3').getByText(name, { exact: true }) });
+/** What a person sees of the sections: headings, then the rows that are not on their way out. */
+const sections = async (page: Page) =>
+  (
+    await page
+      .getByRole('region', { name: 'Channels' })
+      .locator('h3 button, li a:not([inert] *)')
+      .allInnerTexts()
+  )
+    .map((r) => r.replace(/[\s#]+/g, ' ').trim())
+    .join('|');
 const box = (page: Page) => page.getByPlaceholder('Message everyone, or @ an AI');
 
 try {
@@ -184,10 +200,11 @@ try {
 
   // --- the sidebar
   const page = await open(maya, '/');
-  await channelRow(page, 'shop').waitFor();
+  const shopRow = sectionOf(page, 'shop').getByRole('link', { name: 'general' });
+  await shopRow.waitFor();
   check(
-    (await channelRow(page, /./).count()) === 2,
-    'sidebar: a project with one channel is one row',
+    (await sections(page)) === 'lab|general|shop|general',
+    `sidebar: each project is a section, also with one channel (${await sections(page)})`,
   );
   const side = page.getByRole('navigation', { name: 'Primary' });
   await side.locator('summary').click();
@@ -209,13 +226,13 @@ try {
   await page.getByRole('searchbox', { name: 'Search chats' }).fill('');
 
   // --- writing
-  await channelRow(page, 'shop').click();
+  await shopRow.click();
   await feed(page).getByText('write to each other here').waitFor();
   check(
-    (await page.getByRole('link', { name: 'Invite' }).count()) === 0,
+    (await page.getByText('Invite', { exact: true }).count()) === 0,
     'empty: not alone, no Invite',
   );
-  await page.getByRole('heading', { level: 1, name: '# shop' }).waitFor();
+  await page.getByRole('heading', { level: 1, name: '# general' }).waitFor();
   check((await page.locator('h1').count()) === 1, 'one main heading');
   await box(page).fill('Carts over $100 should get 10% off.');
   await box(page).press('Shift+Enter');
@@ -230,7 +247,7 @@ try {
   check((await box(page).inputValue()) === 'にほん', 'send: not while letters are put together');
   await box(page).fill('A draft');
   await page.goto(base + '/', { waitUntil: 'domcontentloaded' });
-  await channelRow(page, 'shop').click();
+  await shopRow.click();
   await page.waitForFunction(() =>
     [...document.querySelectorAll('textarea')].some((t) => t.value === 'A draft'),
   );
@@ -265,7 +282,7 @@ try {
   await thread(page).getByText('Before or after').waitFor();
   await line.getByRole('button', { name: '1 reply' }).waitFor();
   check(true, 'thread: a reply, and the line says so');
-  await channelRow(other, /shop.*1 for you|1 for you/).waitFor();
+  await channelRow(other, /shop.*1 for you/).waitFor();
   check(true, 'for you: a reply to one’s own post is a number');
   shown = other;
   await feed(other).getByRole('button', { name: '1 reply' }).click();
@@ -320,8 +337,9 @@ try {
   check(
     (await list.getByRole('option').allInnerTexts())
       .map((t) => t.replace(/\s+/g, ' '))
-      .join('|') === 'S Sam|X Sam’s ChatGPT Product photos|X Sam’s ChatGPT Sales tax',
-    'mention: people first, then the chats of their AIs',
+      .join('|') ===
+      'S Sam|X Sam’s ChatGPT|X Sam’s ChatGPT Product photos|X Sam’s ChatGPT Sales tax',
+    'mention: people first, then their AIs, then the chats of those',
   );
   await box(page).press('Enter');
   check((await box(page).inputValue()) === 'Hi @Sam ', 'mention: Enter puts the name in');
@@ -376,10 +394,10 @@ try {
   await page.unroute(/\/channels\/[^/]+\/posts$/);
 
   // --- mute, add, rename, archive
-  await page.getByRole('button', { name: '# shop' }).click();
+  await page.getByRole('button', { name: '# general' }).click();
   await page.getByRole('menuitem', { name: 'Mute', exact: true }).click();
   await channelRow(page, /muted/).waitFor();
-  await page.getByRole('button', { name: 'Add a channel' }).click();
+  await page.getByRole('button', { name: 'Add a channel', exact: true }).click();
   await page.getByRole('textbox', { name: 'Name of the channel' }).fill('checkout');
   check(
     await page.getByRole('combobox', { name: 'Project' }).isVisible(),
@@ -388,11 +406,9 @@ try {
   await page.getByRole('combobox', { name: 'Project' }).selectOption({ label: 'shop' });
   await page.getByRole('button', { name: 'Add', exact: true }).click();
   await page.getByRole('heading', { level: 1, name: '# checkout' }).waitFor();
-  const rows = await page.getByRole('region', { name: 'Channels' }).locator('h3,a').allInnerTexts();
   check(
-    rows.map((r) => r.replace(/[\s#]+/g, ' ').trim()).join('|') ===
-      'lab|general|shop|general , muted|checkout',
-    `sidebar: by project once one has two (${rows.map((r) => r.replace(/\s+/g, ' ')).join('|')})`,
+    (await sections(page)) === 'lab|general|shop|general , muted|checkout',
+    `sidebar: a new channel stands in its section (${await sections(page)})`,
   );
   const checkout = (await channelsOf(maya)).find((c) => c.name === 'checkout')!;
   await say(sam, shop.id, 'Quiet, please');
@@ -1009,14 +1025,276 @@ try {
   view.team = everybody.slice(0, 1);
   await t.goto(base + home, { waitUntil: 'domcontentloaded' });
   await feed(t).getByText('write to each other here').waitFor();
-  check(
-    (await feed(t).getByRole('link', { name: 'Invite' }).count()) === 1,
-    'empty: alone, Invite',
-  );
+  const invite = feed(t).getByRole('button', { name: 'Invite' });
+  check((await invite.count()) === 1, 'empty: alone, Invite');
   await shot(t, 'empty-1280-light');
-  view.team = everybody;
-  posts = scene;
+
+  // --- the people of a channel
+  const panel = (p: Page) => p.getByRole('dialog', { name: 'People' });
+  const peopleButton = (p: Page) => p.getByRole('main').getByRole('button', { name: /^\d+ pe/ });
+  const page1 = (name: string) => `https://github.com/${name}/settings/access`;
+  let joining: Joining | null = { repository: null };
+  let asks = 0;
+  const pretendJoining = (p: Page) =>
+    p.route(/\/projects\/[^/]+\/joining$/, (r) => {
+      if (r.request().method() !== 'GET') return r.fallback();
+      asks++;
+      return joining ? answer(r, joining) : answer(r, { code: 'not_found', message: 'No' }, 404);
+    });
+  const named = (p: Page) =>
+    p.evaluate(
+      () =>
+        document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.textContent,
+    );
+  await pretendJoining(t);
+  await invite.focus();
+  await t.keyboard.press('Enter');
+  await panel(t).getByText('Only you', { exact: true }).waitFor();
+  await panel(t).getByText('not connected to GitHub').waitFor();
+  check(
+    (await panel(t).getByRole('button', { name: 'Add people' }).getAttribute('aria-expanded')) ===
+      'true' &&
+      (await panel(t).getByRole('button', { name: 'Copy link' }).isVisible()) &&
+      (await panel(t)
+        .getByRole('link', { name: /GitHub/ })
+        .count()) === 0,
+    'people F4, E1, E3: Invite opens the list at "Add people", also without a repository',
+  );
+  await shot(t, 'people-alone-1280-light');
+  await t.keyboard.press('Escape');
+  await panel(t).waitFor({ state: 'detached' });
+  check((await named(t)) === 'Invite', 'people E16: Escape gives the focus back to Invite');
+  check(
+    (await peopleButton(t).getAttribute('aria-label')) === '1 person',
+    'people: one is a person',
+  );
   await t.context().close();
+  posts = scene;
+
+  const long = 'Maximiliane-Alexandra von und zu Hohenlohe-Langenburg the Third';
+  const elsewhere = newId('developer');
+  view.team = [
+    ...everybody,
+    { id: newId('developer'), name: long, you: false, ais: [] },
+    // Not in this project.
+    { id: elsewhere, name: 'Not Here', you: false, projectIds: [newId('project')], ais: [] },
+  ];
+  for (const [width, theme] of [
+    [1280, 'light'],
+    [1280, 'dark'],
+    [360, 'light'],
+    [360, 'dark'],
+  ] as const) {
+    const at = `${width}-${theme}`;
+    joining = {
+      repository: {
+        ...{ name: 'acme/checkout', accessUrl: page1('acme/checkout') },
+        waiting: ['bob-builder', 'a-login-that-is-as-long-as-github-lets-it-be'],
+      },
+    };
+    const p = await scenic(theme, width);
+    await pretendJoining(p);
+    await p.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    const button = peopleButton(p);
+    check((await button.getAttribute('aria-label')) === '5 people', `people F1: how many (${at})`);
+    await button.focus();
+    asks = 0;
+    await p.keyboard.press('Enter');
+    await panel(p).getByRole('heading', { name: '5 people' }).waitFor();
+    const lines = await panel(p)
+      .getByRole('listitem')
+      .evaluateAll((all) =>
+        all.map((e) =>
+          [
+            e.querySelector('[title]')!.textContent,
+            ...[...e.querySelectorAll('[role=img]')].map((i) => i.getAttribute('aria-label')),
+          ].join('|'),
+        ),
+      );
+    check(
+      lines[0] === 'Maya|Claude, at its limit|Gemini' &&
+        lines[1] === 'Sam|ChatGPT' &&
+        lines.at(-1) === long &&
+        !lines.some((l) => l.includes('Not Here')),
+      `people F1: everybody of this project, with their AIs (${at}: ${lines.join(' / ')})`,
+    );
+    check(asks === 0, `people: GitHub is not asked before somebody wants to add (${at})`);
+    await shot(p, `people-${at}`);
+    await panel(p).getByRole('button', { name: 'Add people' }).focus();
+    await p.keyboard.press('Enter');
+    await panel(p).getByText('bob-builder').waitFor();
+    const add = panel(p).getByRole('link', { name: 'Add on GitHub' });
+    check(
+      (await add.getAttribute('href')) === page1('acme/checkout') &&
+        (await add.getAttribute('target')) === '_blank',
+      `people F2: who has access and is not here, and the page on GitHub (${at})`,
+    );
+    check(
+      (await panel(p).getByRole('link', { name: 'Connect an AI' }).getAttribute('href')) ===
+        '/connect',
+      `people F3: Connect an AI (${at})`,
+    );
+    await panel(p).getByRole('button', { name: 'Copy link' }).click();
+    await panel(p).getByRole('button', { name: 'Copied' }).waitFor();
+    check(
+      (await p.evaluate(() => navigator.clipboard.readText())) === `${base}${home}`,
+      `people F2: the link to this channel is copied (${at})`,
+    );
+    await p.waitForTimeout(700);
+    const rect = (await panel(p).boundingBox())!;
+    const size = p.viewportSize()!;
+    check(
+      width === 360
+        ? rect.x === 0 && rect.width === 360 && Math.abs(rect.y + rect.height - size.height) < 1
+        : rect.x > 640 && rect.x + rect.width <= 1280 && rect.y < 100,
+      `people E16: ${width === 360 ? 'a sheet' : 'below its button'} (${at})`,
+    );
+    check(
+      (await panel(p).evaluate(
+        (d) =>
+          d.scrollWidth <= d.clientWidth &&
+          [...d.querySelectorAll('*')].every(
+            (e) => e.getBoundingClientRect().right <= innerWidth + 1,
+          ),
+      )) && (await wide(p)) <= 0,
+      `people E16: long names stay inside (${at})`,
+    );
+    await shot(p, `people-adding-${at}`);
+    await p.keyboard.press('Escape');
+    await panel(p).waitFor({ state: 'detached' });
+    check((await named(p)) === '5 people', `people E16: Escape gives the focus back (${at})`);
+    await button.click();
+    await panel(p).waitFor();
+    check(
+      (await panel(p).getByRole('button', { name: 'Add people' }).getAttribute('aria-expanded')) ===
+        'false',
+      `people: opened again it is the list (${at})`,
+    );
+    await p.mouse.click(20, 200);
+    await panel(p).waitFor({ state: 'detached' });
+    check(true, `people: a click beside it closes it (${at})`);
+    await p.context().close();
+  }
+  {
+    // Sixty people, GitHub without an answer, and a server that does not know the question.
+    view.team = [
+      ...everybody,
+      ...Array.from({ length: 56 }, (_, i) => ({
+        ...{ id: newId('developer'), name: `Person ${i + 1}`, you: false, ais: [] },
+      })),
+    ];
+    joining = {
+      repository: { name: 'acme/web', accessUrl: page1('acme/web') },
+    };
+    const p = await scenic('light', 360);
+    await pretendJoining(p);
+    await peopleButton(p).click();
+    await panel(p).getByRole('heading', { name: '60 people' }).waitFor();
+    const everyone = panel(p).getByRole('group', { name: 'Everyone' });
+    await everyone.focus();
+    await p.keyboard.press('End');
+    await p.waitForTimeout(600);
+    check(
+      (await everyone.evaluate((e) => e.scrollHeight > e.clientHeight && e.scrollTop > 0)) &&
+        (await panel(p).getByText('Person 56').isVisible()) &&
+        (await panel(p).getByRole('button', { name: 'Add people' }).isVisible()),
+      'people E1: sixty scroll, also by keyboard, and adding stays in reach',
+    );
+    await panel(p).getByRole('button', { name: 'Add people' }).click();
+    await panel(p).getByRole('link', { name: 'Add on GitHub' }).waitFor();
+    check(
+      (await panel(p).getByText('not here yet').count()) === 0,
+      'people E2: the button without names when GitHub says none',
+    );
+    await shot(p, 'people-sixty-360-light');
+    joining = null;
+    await panel(p).getByRole('button', { name: 'Close' }).click();
+    await panel(p).waitFor({ state: 'detached' });
+    await peopleButton(p).click();
+    await panel(p).getByRole('button', { name: 'Add people' }).click();
+    await panel(p).locator('[aria-busy=false]').waitFor();
+    check(
+      (await panel(p).getByRole('button', { name: 'Copy link' }).isVisible()) &&
+        (await panel(p).getByRole('alert').count()) === 0 &&
+        (await panel(p).getByText('not connected to GitHub').count()) === 0,
+      'people N3: an older server: the link stays, and nothing is claimed',
+    );
+    await p.context().close();
+    view.team = everybody;
+  }
+  {
+    // Not the founder, on the server as it is.
+    const p = await open(sam, home);
+    const asked: string[] = [];
+    p.on('request', (r) => void (r.url().endsWith('/joining') && asked.push(r.url())));
+    await peopleButton(p).click();
+    await panel(p).getByRole('button', { name: 'Copy link' }).waitFor();
+    check(
+      (await panel(p).getByRole('heading', { name: '4 people' }).count()) === 1 &&
+        (await panel(p).getByText('Add people').count()) === 0 &&
+        (await panel(p).getByRole('link', { name: 'Connect an AI' }).count()) === 1 &&
+        !asked.length,
+      'people N1: a member has the list and the link, and nothing about who has not joined',
+    );
+    await shot(p, 'people-member-1280-light');
+    await p.evaluate(() => {
+      Clipboard.prototype.writeText = () => Promise.reject(new Error('blocked'));
+    });
+    await panel(p).getByRole('button', { name: 'Copy link' }).click();
+    const field = panel(p).getByRole('textbox', { name: 'Link to this channel' });
+    await field.waitFor();
+    check(
+      (await field.inputValue()) === `${base}${home}` &&
+        (await field.evaluate((e: HTMLInputElement) => e.selectionEnd === e.value.length)),
+      'people: with the clipboard blocked the link is there, selected',
+    );
+    await p.context().close();
+  }
+
+  // --- an AI that has no chat here
+  {
+    await maya.call('POST', '/projects', { slug: 'app', name: 'app' });
+    await maya.call('POST', '/projects/app/access', { developer: priya.handle });
+    const its = (await channelsOf(maya)).find((c) => c.projectName === 'app')!;
+    const p = await open(maya, `/channels/${its.id}`);
+    await feed(p).getByText('write to each other here').waitFor();
+    const list = p.getByRole('listbox', { name: 'People and AIs' });
+    // It connects while the page is open.
+    await bot(priya, 'Gemini', 'other', 'app');
+    const from = Date.now();
+    const there = p.getByRole('region', { name: 'Team' }).getByRole('img', { name: /^Gemini/ });
+    await there.waitFor({ timeout: 8_000 });
+    check(Date.now() - from < 5_000, 'team: an AI that connects shows within 5 s');
+    await bot(maya, 'Grok', 'other', 'app');
+    await p.waitForTimeout(2_500);
+    await box(p).pressSequentially('@');
+    await list.getByRole('option').first().waitFor();
+    const names = (await list.getByRole('option').allInnerTexts()).join('|').replaceAll('\n', ' ');
+    check(
+      /Priya.*Maya’s Grok.*Priya’s Gemini/.test(names) && !names.includes('Maya’s Claude'),
+      `mention: every AI of this project without a chat, one’s own first (${names})`,
+    );
+    await box(p).pressSequentially('Gemi');
+    await box(p).press('Enter');
+    await box(p).pressSequentially('what is this?');
+    await shot(p, 'ai-without-chat-1280');
+    await box(p).press('Enter');
+    await feed(p).getByText('what is this?').waitFor();
+    const q = await open(priya, `/channels/${its.id}`);
+    await feed(q).getByRole('button', { name: 'Allow Maya’s question', exact: true }).waitFor();
+    await shot(q, 'ai-without-chat-asked');
+    // From any other page the question leads to where it was asked.
+    await q.goto(base, { waitUntil: 'domcontentloaded' });
+    await q.getByRole('region', { name: 'Questions' }).getByRole('link').click();
+    await q.waitForURL(`**/channels/${its.id}`);
+    check(true, 'question: from the sidebar to where it was asked');
+    await feed(q).getByRole('button', { name: 'Allow Maya’s question', exact: true }).click();
+    await feed(q)
+      .getByRole('button', { name: 'Allow Maya’s question', exact: true })
+      .waitFor({ state: 'detached' });
+    check(!(await q.getByText('Asked in app').count()), 'chats: none is made for it');
+    for (const x of [p, q]) await x.context().close();
+  }
 
   // --- notices, while nobody looks
   const quiet = await open(maya, '/download');
@@ -1035,7 +1313,9 @@ try {
     Object.assign(globalThis, { said, Notification: Fake });
   });
   await quiet.goto(base + '/', { waitUntil: 'domcontentloaded' });
-  await channelRow(quiet, /shop/).waitFor();
+  await channelRow(quiet, /general/)
+    .first()
+    .waitFor();
   await quiet.waitForTimeout(2500);
   await quiet.evaluate(() => {
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
@@ -1536,6 +1816,234 @@ try {
       Object.assign(view, before);
     }
   });
+
+  // --- sections: made-up answers, five repositories
+  const repo = (name: string, channels: Array<Partial<Channel>> = [], id = newId('project')) => ({
+    ...{ id, name },
+    channels: [{}, ...channels].map((more, i) =>
+      ch(name, { projectId: id, ...(i ? { auto: false } : {}), ...more }),
+    ),
+  });
+  const manyRepos = () => {
+    const shopIs = repo(
+      'shop',
+      [{ name: 'checkout' }, { name: 'payments', forYou: 2 }, { name: 'photos', forYou: 1 }],
+      shop.projectId,
+    );
+    shopIs.channels[0] = { ...shopIs.channels[0]!, id: shop.id };
+    return [
+      repo('emails', [{ name: 'newsletter', unread: true }, { name: 'receipts' }]),
+      repo('lab', [{ name: 'noise', unread: true, muted: true }]),
+      shopIs,
+      repo('sign-in'),
+      repo('website', [{ name: 'design' }, { name: 'launch' }]),
+    ];
+  };
+  const withRepos = async (projects: ChannelsView['projects'], f: () => Promise<boolean>) => {
+    const before = { ...view };
+    view.projects = projects;
+    try {
+      return await f();
+    } finally {
+      Object.assign(view, before);
+    }
+  };
+  const fold = (p: Page, name: string) => sectionOf(p, name).locator('h3 button');
+  /** Until what folds is gone. */
+  const foldNow = async (p: Page, name: string) => {
+    await fold(p, name).click();
+    await p.locator('[data-closing]').first().waitFor({ state: 'detached' });
+  };
+  await attempt('sections: folding hides the channels, not the one on the screen', () =>
+    withRepos(manyRepos(), async () => {
+      const p = await scenic('light', 1280);
+      await shot(p, 'sections-1280-light');
+      const whole = await sections(p);
+      await foldNow(p, 'shop');
+      await foldNow(p, 'website');
+      const some = await sections(p);
+      const kept = await focusOn(p);
+      const state = await fold(p, 'website').getAttribute('aria-expanded');
+      await shot(p, 'sections-folded-1280-light');
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await fold(p, 'shop').waitFor();
+      const again = await sections(p);
+      // To another channel: this section keeps none.
+      await sectionOf(p, 'emails').getByRole('link', { name: 'receipts' }).click();
+      await sectionOf(p, 'shop').getByRole('link').waitFor({ state: 'detached' });
+      await fold(p, 'shop').click();
+      await sectionOf(p, 'shop').getByRole('link', { name: 'checkout' }).waitFor();
+      const [mail, lab] = ['emails|general|newsletter|receipts', 'lab|general|noise , muted'];
+      const folded = `${mail}|${lab}|shop 3 for you|general|sign-in|general|website`;
+      console.log(`     ${whole}\n     ${some}`);
+      return (
+        whole ===
+          `${mail}|${lab}|shop|general|checkout|payments 2 for you|photos 1 for you|sign-in|general|website|general|design|launch` &&
+        some === folded &&
+        again === folded &&
+        kept === 'BUTTON' &&
+        state === 'false'
+      );
+    }),
+  );
+  await attempt('sections: folded, an unread dot, and none for what is muted', () =>
+    withRepos(manyRepos(), async () => {
+      const p = await scenic('dark', 1280);
+      await foldNow(p, 'emails');
+      await foldNow(p, 'lab');
+      await shot(p, 'sections-folded-1280-dark');
+      const news = (name: string) => fold(p, name).getByRole('img', { name: 'New' }).count();
+      return (await news('emails')) === 1 && (await news('lab')) === 0;
+    }),
+  );
+  await attempt('sections: with storage that fails all are open, and fold', () =>
+    withRepos(manyRepos(), async () => {
+      const p = await open(maya, '/download');
+      await pretend(p);
+      await p.addInitScript(() => {
+        const get = Storage.prototype.getItem;
+        const set = Storage.prototype.setItem;
+        Storage.prototype.getItem = function (k) {
+          if (k.startsWith('ycs.folded')) throw new DOMException('No', 'SecurityError');
+          return get.call(this, k);
+        };
+        Storage.prototype.setItem = function (k, v) {
+          if (k.startsWith('ycs.folded')) throw new DOMException('No', 'QuotaExceededError');
+          return set.call(this, k, v);
+        };
+      });
+      await p.goto(base + home, { waitUntil: 'domcontentloaded' });
+      await fold(p, 'website').waitFor();
+      const states = () =>
+        p
+          .locator('h3 button')
+          .evaluateAll((all) => all.map((b) => b.getAttribute('aria-expanded')).join());
+      const first = await states();
+      await foldNow(p, 'website');
+      const second = await states();
+      await p.reload({ waitUntil: 'domcontentloaded' });
+      await fold(p, 'website').waitFor();
+      return (
+        first === 'true,true,true,true,true' &&
+        second === 'true,true,true,true,false' &&
+        (await states()) === first
+      );
+    }),
+  );
+  await attempt('sections: "+" of one, with the keyboard, asks only for the name', async () => {
+    const p = await open(maya, '/');
+    p.setDefaultTimeout(8000);
+    await fold(p, 'lab').focus();
+    await p.keyboard.press('Tab');
+    const at = await focusOn(p);
+    await p.keyboard.press('Enter');
+    const name = p.getByRole('textbox', { name: 'Name of the channel' });
+    await name.waitFor();
+    const asks = await p.getByRole('combobox', { name: 'Project' }).count();
+    await p.keyboard.press('Escape');
+    await name.waitFor({ state: 'detached' });
+    const back = await focusOn(p);
+    await p.keyboard.press('Enter');
+    await name.waitFor();
+    await p.waitForFunction(() => document.activeElement?.tagName === 'INPUT');
+    await p.keyboard.type('samples');
+    await shot(p, 'section-add-1280-light');
+    await p.keyboard.press('Enter');
+    await sectionOf(p, 'lab').getByRole('link', { name: 'samples' }).waitFor();
+    await name.waitFor({ state: 'detached' });
+    const after = await focusOn(p);
+    const made = (await channelsOf(maya)).find((c) => c.name === 'samples');
+    console.log(`     ${[at, asks, back, after, made?.projectName].join('|')}`);
+    return (
+      [at, back, after].every((x) => x === 'Add a channel to lab') &&
+      asks === 0 &&
+      made?.projectName === 'lab'
+    );
+  });
+  await attempt('sections: only one form is open at a time', async () => {
+    const p = await open(maya, '/');
+    p.setDefaultTimeout(8000);
+    await p.getByRole('button', { name: 'Add a channel', exact: true }).click();
+    await p.getByRole('combobox', { name: 'Project' }).waitFor();
+    await p.getByRole('button', { name: 'Add a channel to shop' }).click();
+    await p.getByRole('combobox', { name: 'Project' }).waitFor({ state: 'detached' });
+    return (await p.getByRole('textbox', { name: 'Name of the channel' }).count()) === 1;
+  });
+  await attempt('sections: 30 repositories, in order, and none with news is missed', () => {
+    const all = Array.from({ length: 30 }, (_, i) =>
+      repo(`repo ${String(i + 1).padStart(2, '0')}`, [], i === 11 ? shop.projectId : undefined),
+    );
+    all[11]!.channels[0]!.id = shop.id;
+    all[24]!.channels[0]!.unread = true;
+    return withRepos(all, async () => {
+      const p = await scenic('light', 1280);
+      await fold(p, 'repo 25').click(); // also when it is folded
+      const names = () => p.locator('h3 button span.truncate').allInnerTexts();
+      const few = (await names()).map((x) => x.slice(5)).join();
+      await p.getByRole('region', { name: 'Channels' }).getByText('Show all').click();
+      return few === '01,02,03,04,05,06,07,08,12,25' && (await names()).length === 30;
+    });
+  });
+  await attempt('sections: two of the same name have their owner with them', () => {
+    const two = [repo('shop', [], shop.projectId), repo('shop')];
+    two[0]!.channels[0]!.id = shop.id;
+    return withRepos(two, async () => {
+      const p = await open(maya, '/download');
+      await pretend(p);
+      await put(p, /\/v1\/projects$/, () =>
+        two.map((x, i) => ({
+          ...{ schemaVersion: 1, id: x.id, slug: `shop-${i}`, name: 'shop', createdAt: at(9, 0) },
+          github: { fullName: `${i ? 'zeta' : 'acme'}/shop`, state: 'ok', checkedAt: at(9, 0) },
+        })),
+      );
+      await p.goto(base + home, { waitUntil: 'domcontentloaded' });
+      await fold(p, 'zeta/shop').waitFor();
+      await p.getByRole('button', { name: 'Add a channel', exact: true }).click();
+      const options = p.getByRole('combobox', { name: 'Project' }).locator('option');
+      return (
+        (await sections(p)) === 'acme/shop|general|zeta/shop|general' &&
+        (await options.allInnerTexts()).join() === 'acme/shop,zeta/shop' &&
+        (await p.getByRole('button', { name: 'Add a channel to zeta/shop' }).count()) === 1
+      );
+    });
+  });
+  await attempt('sections: one repository has none', () =>
+    withRepos(manyRepos().slice(2, 3), async () => {
+      const p = await scenic('light', 1280);
+      const region = p.getByRole('region', { name: 'Channels' });
+      return (
+        (await region.locator('h3').count()) === 0 &&
+        (await region.getByRole('button').count()) === 1 &&
+        // The made-up feed calls this repository "checkout".
+        (await sections(p)) === 'checkout|checkout|payments 2 for you|photos 1 for you'
+      );
+    }),
+  );
+  for (const theme of ['light', 'dark'] as const)
+    await attempt(`sections: in the drawer of a phone, ${theme}`, () => {
+      const long = 'a-repository-with-a-name-that-is-much-longer-than-the-drawer-is-wide';
+      const all = [...manyRepos(), repo(long, [{ name: 'other' }])];
+      return withRepos(all, async () => {
+        const p = await scenic(theme, 360);
+        await p.getByRole('button', { name: /^Menu/ }).tap();
+        const drawer = p.getByRole('dialog', { name: 'Menu' });
+        await drawer.waitFor();
+        await p.waitForTimeout(600);
+        await shot(p, `sections-360-${theme}`);
+        await fold(p, 'shop').tap();
+        await fold(p, long).tap();
+        await p.waitForTimeout(700);
+        await shot(p, `sections-folded-360-${theme}`);
+        const plus = p.getByRole('button', { name: `Add a channel to ${long}` });
+        await plus.scrollIntoViewIfNeeded();
+        const [b, d] = [(await plus.boundingBox())!, (await drawer.boundingBox())!];
+        await plus.tap();
+        await p.getByRole('textbox', { name: 'Name of the channel' }).waitFor();
+        await p.waitForTimeout(600);
+        await shot(p, `section-add-360-${theme}`);
+        return b.width >= 32 && b.height >= 32 && b.x + b.width <= d.x + d.width;
+      });
+    });
 
   // --- a day on which a lot happened
   const day: ChannelPost[] = [];

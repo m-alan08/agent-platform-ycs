@@ -62,6 +62,12 @@ export interface Rights {
   push: boolean;
   admin: boolean;
 }
+export interface Collaborator {
+  id: number;
+  login: string;
+  rights: Rights;
+  bot: boolean;
+}
 /** A repository the app may look at, with a token that reaches only that one. */
 export interface OpenedRepository extends GithubRepository {
   installationId: number;
@@ -317,7 +323,7 @@ export class Github {
     known: Array<{ id: number; login: string }>,
   ): Promise<Map<number, Rights>> {
     try {
-      return await this.collaborators(repo);
+      return new Map((await this.collaborators(repo)).map((p) => [p.id, p.rights]));
     } catch (e) {
       if (!(e instanceof GithubError && e.status === 403)) throw e;
     }
@@ -326,14 +332,23 @@ export class Github {
     return people;
   }
 
-  private async collaborators(repo: OpenedRepository): Promise<Map<number, Rights>> {
+  /** Everybody with access. Somebody who has not accepted GitHub's invitation is not among them. */
+  async collaborators(repo: OpenedRepository): Promise<Collaborator[]> {
     const people = await this.pages(
       `${this.api}${repoPath(repo.fullName)}/collaborators`,
-      z.array(z.object({ id: z.number().int(), permissions: Permissions })),
+      z.array(
+        z.object({
+          ...{ id: z.number().int(), login: z.string(), permissions: Permissions },
+          type: z.string().optional(),
+        }),
+      ),
       (b) => b,
       repo.token,
     );
-    return new Map(people.map((p) => [p.id, p.permissions]));
+    return people.map(({ id, login, type, permissions }) => ({
+      ...{ id, login, rights: permissions },
+      bot: type === 'Bot' || login.endsWith('[bot]'),
+    }));
   }
 
   /** What one person may do in a repository now. A login can pass to somebody else, an id cannot. */

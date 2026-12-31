@@ -1359,9 +1359,14 @@ describe('security review 1.7.0 regressions', () => {
     // It never worked here, so none lies ready, until it has read this repository for somebody.
     await keepSpare(entry, REPO, x.worktrees, agent.id);
     expect(existsSync(spare)).toBe(false);
+    // The number alone may be given again to a later file.
+    const which = (dir: string) => {
+      const { ino, birthtimeMs } = statSync(join(dir, 'src', 'math.js'));
+      return `${ino} of ${birthtimeMs}`;
+    };
     const lying = async () => {
       await keepSpare(entry, REPO, x.worktrees, agent.id, true);
-      return statSync(join(spare, 'src', 'math.js')).ino;
+      return which(spare);
     };
     const asked = (n: string) => {
       const run = {
@@ -1370,7 +1375,7 @@ describe('security review 1.7.0 regressions', () => {
       } as unknown as Parameters<typeof provisionWorktree>[1];
       return provisionWorktree(entry, run, x.worktrees);
     };
-    const file = (wt: { dir: string }) => statSync(join(wt.dir, 'src', 'math.js')).ino;
+    const file = (wt: { dir: string }) => which(wt.dir);
 
     const first = await lying();
     // What was merged since is in it, and a program of its person's git does not run for it.

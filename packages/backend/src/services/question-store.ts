@@ -11,6 +11,7 @@ import {
   type Run,
 } from '@ycs/protocol';
 import { type Ctx, iso } from '@ycs/storage';
+import { aiOfPlace } from './channel-ais';
 import type { Cause } from './chat-order';
 
 const DAY_MS = 24 * 3_600_000;
@@ -320,7 +321,7 @@ export function questionView(ctx: Ctx, q: Question, nameOf: NameOf, canOf: CanOf
     id: q.id,
     projectId: q.projectId,
     fromChatId: q.fromChatId,
-    toChatId: q.toChatId,
+    toChatId: q.toChatId && !aiOfPlace(ctx, q.toChatId) ? q.toChatId : null,
     fromName: q.askedBy ? nameOf(ctx, 'agent', q.askedBy) : nameOf(ctx, 'human', q.fromOwnerId),
     fromOwner: person(q.fromOwnerId),
     toOwner: q.toOwnerId ? person(q.toOwnerId) : null,

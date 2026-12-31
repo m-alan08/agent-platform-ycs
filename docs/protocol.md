@@ -214,6 +214,24 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - **Workers of an earlier version** go on as before until a run of the task is stopped. After that the server
   refuses what they send without a lease, and their next run of that task fails: restart them.
 
+### 1.24.0 (additive: every AI can be asked in a channel, people are added there, and runs are watched)
+
+- `mentions` of a post that is sent also takes `{ agentId }`: that AI, whether it has a chat in this project or not. It answers
+  itself or nobody does, by reading the project's repository, under the same rules as before: a teammate's only after its person's
+  yes. A post that is read names `{ chatId, agentId }` as before; that chat is never listed, and `AgentQuestion.toChatId` is
+  null. `ChannelPerson.ais[].answersIn` names the projects in which an AI can be asked, of those the caller sees.
+- `GET /runs/:runId/events` is what happened to a run, `GET /workers` the programs that run AIs in the caller's organization
+  (`lastError` only for the AI's own person), `POST /runs/:runId/pause` stops one until its person resumes it.
+- `CreateRunRequest` takes `timeoutSeconds` and `budget`. Past either the run ends as `timeout` or `budget_exceeded` and is not
+  tried again. **Workers do not report `usage` yet**, so a budget has no effect until they do.
+- `GET /projects/:project/joining`, for the founder: `repository`, the one that people join through, with `name`, `accessUrl`
+  (GitHub's page on which people get access) and `waiting`, the GitHub names of who can push and has not joined. Bots, people
+  who may only read and invitations that were not accepted are not in it. `waiting` is absent when GitHub refuses, is down or
+  takes longer than three seconds and for a repository that moved to another account. `repository` is null when nobody can join by themselves. The names are asked for each time and not stored. Members get 403, other organizations 404.
+- `GET /channels/:channel/organization`: `workspaceId`, the one of the caller's own organizations in which they can open this
+  channel. 404 for any other, as for a channel that does not exist. With it a link opens for somebody who is in another
+  organization at that moment.
+
 ### 1.23.0 (additive: channels, where people and their AIs talk beside the chats)
 
 - Every project has a channel by itself, `general`, made when it is first needed. People add more. Posts are messages with

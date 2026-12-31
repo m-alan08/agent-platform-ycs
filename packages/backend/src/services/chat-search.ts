@@ -1,6 +1,7 @@
 /** (1.15.0) Search in chats. The database keeps the index (see the migration); this only asks it. */
 import type { Chat, ChatHit } from '@ycs/protocol';
 import { type Ctx, docs, projectScope } from '@ycs/storage';
+import { isShown } from './channel-ais';
 import { assertMayFilter, nameOf } from './chats';
 import { peopleOnly } from './live';
 
@@ -39,7 +40,7 @@ export function searchChats(ctx: Ctx, query: string | undefined, owner?: string)
   // SQLite ignores case for plain letters only, and people write "Über".
   const found = docs<Chat>(
     ctx.db.all(
-      `SELECT c.doc FROM chats c WHERE ${scope.sql} ORDER BY c.updated_at DESC`,
+      `SELECT c.doc FROM chats c WHERE ${scope.sql} AND ${isShown('c.id')} ORDER BY c.updated_at DESC`,
       ...scope.params,
     ),
   )
@@ -53,7 +54,7 @@ export function searchChats(ctx: Ctx, query: string | undefined, owner?: string)
        SELECT t.chat_id, max(t.id) AS id FROM chat_search s JOIN chat_texts t ON t.id = s.rowid
        WHERE chat_search MATCH ? GROUP BY t.chat_id) m
      JOIN chats c ON c.id = m.chat_id JOIN chat_texts t ON t.id = m.id
-     WHERE ${scope.sql} ORDER BY c.updated_at DESC LIMIT ?`,
+     WHERE ${scope.sql} AND ${isShown('c.id')} ORDER BY c.updated_at DESC LIMIT ?`,
     // One phrase, taken literally: nothing in it is an operator.
     `"${q.replaceAll('"', '""')}"`,
     ...scope.params,

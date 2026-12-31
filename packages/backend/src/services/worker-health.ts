@@ -3,7 +3,7 @@
  * so operators and dashboards can distinguish healthy workers from degraded or offline ones.
  */
 import { type WorkerHealth, type WorkerHealthStatus, redactSecrets } from '@ycs/protocol';
-import { type Ctx, iso } from '@ycs/storage';
+import { type Ctx, currentPrincipal, iso } from '@ycs/storage';
 import { READY_MS } from './presence';
 
 /** Beyond this without a heartbeat a worker is considered offline rather than degraded. */
@@ -44,6 +44,7 @@ export function recordWorkerError(
 
 interface WorkerHealthRow {
   agent_id: string;
+  developer_id: string | null;
   worker_id: string;
   last_seen_at: string;
   last_error: string | null;
@@ -51,22 +52,38 @@ interface WorkerHealthRow {
   active_runs: number;
 }
 
+/**
+ * Those of the caller's organization. What went wrong can name files and projects that a colleague
+ * has no access to, so only the AI's own person reads it.
+ */
 export function listWorkerHealth(ctx: Ctx, filter: { agentId?: string } = {}): WorkerHealth[] {
   const nowMs = ctx.now().getTime();
-  const where = filter.agentId ? 'WHERE w.agent_id = ?' : '';
-  const params = filter.agentId ? [filter.agentId] : [];
+  const me = currentPrincipal();
+  const params: string[] = [];
+  const only: string[] = [];
+  if (me) {
+    only.push(
+      'a.workspace_id = ? AND EXISTS (SELECT 1 FROM workspace_members m WHERE m.developer_id = a.developer_id AND m.workspace_id = a.workspace_id)',
+    );
+    params.push(me.workspaceId);
+  }
+  if (filter.agentId) {
+    only.push('w.agent_id = ?');
+    params.push(filter.agentId);
+  }
   const rows = ctx.db.all<WorkerHealthRow>(
-    `SELECT w.agent_id, w.worker_id, w.last_seen_at, w.last_error, w.last_error_at,
+    `SELECT w.agent_id, a.developer_id, w.worker_id, w.last_seen_at, w.last_error, w.last_error_at,
        (SELECT COUNT(*) FROM runs r
         WHERE r.agent_id = w.agent_id
           AND r.status = 'running'
           AND json_extract(r.doc, '$.lease.workerId') = w.worker_id) AS active_runs
-     FROM worker_health w
-     ${where}
+     FROM worker_health w JOIN agents a ON a.id = w.agent_id
+     ${only.length ? `WHERE ${only.join(' AND ')}` : ''}
      ORDER BY w.last_seen_at DESC`,
     ...params,
   );
   return rows.map((r) => {
+    const theirs = !me || me.developerId === r.developer_id;
     const ageMs = nowMs - Date.parse(r.last_seen_at);
     const status: WorkerHealthStatus =
       ageMs < READY_MS ? 'healthy' : ageMs < WORKER_OFFLINE_MS ? 'degraded' : 'offline';
@@ -76,8 +93,8 @@ export function listWorkerHealth(ctx: Ctx, filter: { agentId?: string } = {}): W
       status,
       lastSeenAt: r.last_seen_at,
       activeRuns: Number(r.active_runs ?? 0),
-      ...(r.last_error ? { lastError: r.last_error } : {}),
-      ...(r.last_error_at ? { lastErrorAt: r.last_error_at } : {}),
+      ...(theirs && r.last_error ? { lastError: r.last_error } : {}),
+      ...(theirs && r.last_error_at ? { lastErrorAt: r.last_error_at } : {}),
     };
   });
 }

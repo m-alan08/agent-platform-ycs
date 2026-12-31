@@ -20,6 +20,7 @@ import {
 } from '@ycs/protocol';
 import { type Ctx, TransactionLost, doc, iso } from '@ycs/storage';
 import { type PostRow, erasePost, postRow, sendMessage } from '@ycs/messaging';
+import { aiOfPlace } from './channel-ais';
 import type { Names } from './channels';
 import { type Meeting, meetingsOf } from './overlaps';
 import { type Question, isOwn } from './question-store';
@@ -353,7 +354,7 @@ function chatNamed(
   id: string,
 ): (ChatNamed & { ownerId: string; ai?: string }) | undefined {
   const c = doc<Chat>(ctx.db.get('SELECT doc FROM chats WHERE id = ?', id));
-  if (!c) return undefined;
+  if (!c || aiOfPlace(ctx, id)) return undefined;
   const alike = ctx.db.get(
     `SELECT 1 AS x FROM chats WHERE project_id = ? AND owner_id = ? AND id != ?
        AND json_extract(doc, '$.title') = ? LIMIT 1`,

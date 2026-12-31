@@ -100,6 +100,7 @@ import {
   modelsWithLimits,
 } from './models';
 import { MERGED, type Meeting, meetingsOf, noteWork } from './overlaps';
+import { aiOfPlace, isShown } from './channel-ais';
 import { answerPause, isPaused, letGo, pauseOf, pauseOver, reportWork, runEnded } from './pauses';
 import { branchOfVersion } from './pushes';
 import {
@@ -158,6 +159,8 @@ const INSTEAD = 'instead:';
 const MOVED = 'moved:';
 /** The run that goes on with a teammate's answer to a question. */
 const GOES_ON = 'answer:';
+/** What stands for a chat in which nothing was said, for the AI that is asked in it. */
+export const NOTHING_YET = '[Nothing yet]';
 const TITLE_LENGTH = 60;
 const MAX_LISTED = 200;
 /** What teammates did longer ago than this is not news. */
@@ -380,7 +383,7 @@ export function listChats(ctx: Ctx, by: { owner?: string; before?: string } = {}
   const list = (where: string, order: string, limit: number, ...params: string[]) =>
     docs<Chat>(
       ctx.db.all(
-        `SELECT doc FROM chats WHERE ${scope.sql} AND ${where} ORDER BY ${order} LIMIT ?`,
+        `SELECT doc FROM chats WHERE ${scope.sql} AND ${isShown()} AND ${where} ORDER BY ${order} LIMIT ?`,
         ...scope.params,
         ...params,
         limit,
@@ -414,7 +417,7 @@ export function chatPeople(ctx: Ctx): ChatPerson[] {
   const scope = projectScope(ctx.db);
   return ctx.db
     .all<{ id: string }>(
-      `SELECT owner_id AS id FROM chats WHERE ${scope.sql}
+      `SELECT owner_id AS id FROM chats WHERE ${scope.sql} AND ${isShown()}
        UNION SELECT developer_id FROM workspace_members WHERE workspace_id = ?`,
       ...scope.params,
       currentPrincipal()?.workspaceId ?? '',
@@ -891,9 +894,12 @@ export function aisOf(ctx: Ctx, developerId: string): ChatAi[] {
 /** The AIs of the person asked that can answer this question, best first. */
 export function answerersOf(ctx: Ctx, q: Question): ChatAi[] {
   const c = chatRecord(ctx, q.toChatId!);
+  // Asked by its name alone it answers itself, or nobody does.
+  const only = aiOfPlace(ctx, c.id);
   return aisOf(ctx, c.ownerId).filter(
     (a) =>
       a.answers &&
+      (!only || a.id === only) &&
       a.projectIds.includes(c.projectId) &&
       !lacks(ctx, a.id, 'questions') &&
       !(hasFiles(ctx, c) && lacks(ctx, a.id, 'files')),
@@ -1028,7 +1034,7 @@ function chatsBeside(ctx: Ctx, c: Chat, whose: 'own' | 'teammates', most: number
   const working = `EXISTS (SELECT 1 FROM runs r WHERE r.task_id = chats.task_id AND r.status = 'running')`;
   return docs<Chat>(
     ctx.db.all(
-      `SELECT doc FROM chats WHERE project_id = ? AND id != ?
+      `SELECT doc FROM chats WHERE project_id = ? AND id != ? AND ${isShown()}
          AND owner_id ${whose === 'own' ? '=' : '!='} ? AND json_extract(doc, '$.repository') IS ?
          AND (updated_at >= ? OR ${working})
        ORDER BY ${working} DESC, updated_at DESC, rowid DESC LIMIT ?`,
@@ -1260,7 +1266,8 @@ export function filesForRun(ctx: Ctx, runId: string): RunFiles {
     addresses: addressesIn(
       run.question ? [] : entries.flatMap((e) => (e.type === 'message' ? [e.text] : [])),
     ),
-    transcript: kept.join('\n\n'),
+    // A question to an AI that was not asked anything here before. Without a text it would not begin.
+    transcript: kept.join('\n\n') || (run.question ? NOTHING_YET : ''),
   };
 }
 

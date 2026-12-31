@@ -6,6 +6,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Ctx, Principal } from '@ycs/storage';
 import type { AppOptions } from './app';
 import type { FailureLimiter } from './auth-http';
+import type { Github } from './identity/github';
 
 export interface AppModule {
   /**
@@ -14,6 +15,8 @@ export interface AppModule {
    */
   http?(req: IncomingMessage, res: ServerResponse, url: URL): boolean | Promise<boolean>;
   close?(): void;
+  /** (1.24.0) The GitHub that people sign in with. */
+  github?: Github;
 }
 
 export interface ModuleRequest {

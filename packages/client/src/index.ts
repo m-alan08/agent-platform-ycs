@@ -74,6 +74,8 @@ import type {
   AgentQuestion,
   Channel,
   ChannelMineRequest,
+  ChannelOrganization,
+  Joining,
   ChannelPost,
   ChannelsView,
   CreateChannelRequest,
@@ -378,6 +380,11 @@ export class YcsClient {
     this.request<ProjectAccessEntry[]>('GET', `/projects/${enc(project)}/access`);
   setProjectAccess = (project: string, body: ProjectAccessRequest) =>
     this.request<ProjectAccessEntry[]>('POST', `/projects/${enc(project)}/access`, body);
+  /** (1.24.0) For the founder: who can push on GitHub and has not joined. */
+  joining = (project: string) => this.request<Joining>('GET', `/projects/${enc(project)}/joining`);
+  /** (1.24.0) In which of the caller's organizations a channel is. */
+  channelOrganization = (id: string) =>
+    this.request<ChannelOrganization>('GET', `/channels/${enc(id)}/organization`);
   overview = (q: { project?: string; provider?: string; developerId?: string } = {}) =>
     this.request<Overview>('GET', `/overview${qs(q)}`);
 

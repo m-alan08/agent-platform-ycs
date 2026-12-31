@@ -1,24 +1,34 @@
 'use client';
 
-import type { Channel, ChatListItem } from '@ycs/protocol';
+import type { Channel, ChannelsView, ChatListItem } from '@ycs/protocol';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
-import { type ChannelGroup, aiState, fewOf, groupsOf, isConnected, others } from '@/lib/channels';
+import {
+  type ChannelGroup,
+  aiState,
+  fewOf,
+  groupsOf,
+  hasNews,
+  isConnected,
+  newsOf,
+  others,
+} from '@/lib/channels';
+import { foldedBy, rememberFolded } from '@/lib/folded';
 import { cx } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { Grow, Here } from '../pop';
 import { Button, Dot, Input, Select, usePending } from '../ui';
 import { useNews, useRows } from '../use-motion';
-import { useChannels } from './data';
+import { useChannels, useNamesakes } from './data';
 import { AiFace, PersonFace } from './faces';
 import { Icon, PLUS } from './menu';
 
 const heading = 'px-2 pb-1 text-xs text-muted';
 
 /** The first ones of a long list, so that what stands below stays near. */
-function useFew<T>(all: T[], must: (x: T) => boolean) {
+function useFew<T>(all: T[], must: (x: T) => boolean, className = 'px-2') {
   const [whole, setWhole] = useState(false);
   const few = fewOf(all, must);
   const button = few.length < all.length && (
@@ -26,7 +36,10 @@ function useFew<T>(all: T[], must: (x: T) => boolean) {
       type="button"
       aria-expanded={whole}
       onClick={() => setWhole(!whole)}
-      className="flex h-8 w-full items-center rounded-lg px-2 text-ui text-muted hover:bg-raised/70 hover:text-fg"
+      className={cx(
+        'flex h-8 w-full items-center rounded-lg text-ui text-muted hover:bg-raised/70 hover:text-fg',
+        className,
+      )}
     >
       {whole ? 'Show fewer' : 'Show all'}
     </button>
@@ -36,93 +49,212 @@ function useFew<T>(all: T[], must: (x: T) => boolean) {
 
 export function ChannelList() {
   const { view } = useChannels();
-  const path = usePathname();
-  const [adding, setAdding] = useState(false);
-  const plus = useRef<HTMLButtonElement>(null);
+  const { me } = useIdentity();
   if (!view?.projects.length) return null;
+  // Another person folded other ones.
+  return <Channels key={me?.id} view={view} me={me?.id ?? ''} />;
+}
+
+const TOP = 'top';
+
+function Channels({ view, me }: { view: ChannelsView; me: string }) {
+  const path = usePathname();
+  const groups = groupsOf(view, useNamesakes(view));
+  /** Where the form is open: at the top, or in this project. Only one is. */
+  const [adding, setAdding] = useState<string | null>(null);
+  const [folded, setFolded] = useState(() => foldedBy(me));
+  const [shown, button] = useFew(
+    groups,
+    (g) => g.id === adding || g.rows.some(({ channel: c }) => hasNews(c) || path === pathOf(c)),
+  );
+  const form = (where: string, label: string) => ({
+    label,
+    open: adding === where,
+    onOpen: (open: boolean) => setAdding(open ? where : null),
+  });
   return (
     <section aria-label="Channels" className="pt-4">
-      <div className="flex items-center justify-between pb-0.5">
-        <h2 className="px-2 text-xs text-muted">Channels</h2>
-        <button
-          ref={plus}
-          type="button"
-          aria-label="Add a channel"
-          aria-expanded={adding}
-          onClick={() => setAdding(!adding)}
-          className="mr-1 flex size-6 items-center justify-center rounded-lg text-muted hover:bg-raised hover:text-fg"
-        >
-          <Icon d={PLUS} className="size-3.5" />
-        </button>
-      </div>
-      <Grow open={adding}>
-        <NewChannel
-          projects={view.projects}
-          onDone={() => {
-            setAdding(false);
-            plus.current?.focus();
-          }}
-        />
-      </Grow>
-      <Groups groups={groupsOf(view)} path={path} />
+      <Adding
+        {...form(TOP, 'Add a channel')}
+        projects={groups}
+        head={<h2 className="px-2 text-xs text-muted">Channels</h2>}
+      />
+      {groups.length === 1 ? (
+        <Rows group={groups[0]!} path={path} />
+      ) : (
+        shown.map((g) => (
+          <Section
+            key={g.id}
+            group={g}
+            path={path}
+            form={form(g.id, `Add a channel to ${g.name}`)}
+            folded={folded.includes(g.id)}
+            onFold={(yes) => {
+              rememberFolded(me, g.id, yes);
+              setFolded((all) => (yes ? [...all, g.id] : all.filter((id) => id !== g.id)));
+            }}
+          />
+        ))
+      )}
+      {button}
     </section>
   );
 }
 
-const pathOf = (c: Channel) => `/channels/${c.id}`;
-const isNews = (c: Channel) => c.forYou > 0 || (c.unread && !c.muted);
+interface Form {
+  label: string;
+  open: boolean;
+  onOpen: (open: boolean) => void;
+}
 
-function Groups({ groups, path }: { groups: ChannelGroup[]; path: string }) {
-  const [shown, button] = useFew(groups, (g) =>
-    g.rows.some(({ channel: c }) => isNews(c) || path === pathOf(c)),
-  );
+/** A heading with its "+", and the form that this opens below. */
+function Adding({
+  label,
+  open,
+  onOpen,
+  projects,
+  head,
+}: Form & { projects: Array<{ id: string; name: string }>; head: React.ReactNode }) {
+  const plus = useRef<HTMLButtonElement>(null);
+  const form = useRef<HTMLDivElement>(null);
+  // Also when it is opened again on its way out.
+  useEffect(() => {
+    if (open) form.current?.querySelector('input')?.focus();
+  }, [open]);
   return (
     <>
-      {shown.map((g) => (
-        <Rows key={g.id} group={g} path={path} />
-      ))}
+      <div className="flex items-center justify-between gap-1 pb-0.5">
+        {head}
+        <button
+          ref={plus}
+          type="button"
+          aria-label={label}
+          aria-expanded={open}
+          onClick={() => onOpen(!open)}
+          className="mr-1 flex size-6 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-raised hover:text-fg pointer-coarse:mr-0 pointer-coarse:size-8"
+        >
+          <Icon d={PLUS} className="size-3.5" />
+        </button>
+      </div>
+      <Grow open={open}>
+        <div ref={form}>
+          <NewChannel
+            projects={projects}
+            onDone={() => {
+              onOpen(false);
+              plus.current?.focus();
+            }}
+          />
+        </div>
+      </Grow>
+    </>
+  );
+}
+
+const pathOf = (c: Channel) => `/channels/${c.id}`;
+
+/** A project with its channels. Folded, the one that is on the screen still stands there. */
+function Section({
+  group: g,
+  path,
+  form,
+  folded,
+  onFold,
+}: {
+  group: ChannelGroup;
+  path: string;
+  form: Form;
+  folded: boolean;
+  onFold: (folded: boolean) => void;
+}) {
+  const here = g.rows.filter(({ channel: c }) => path === pathOf(c));
+  const hidden = g.rows.filter((r) => !here.includes(r)).map((r) => r.channel);
+  return (
+    <div className="pt-1">
+      <Adding
+        {...form}
+        projects={[g]}
+        head={
+          <h3 className="min-w-0 flex-1">
+            <button
+              type="button"
+              aria-expanded={!folded}
+              onClick={() => onFold(!folded)}
+              title={g.name}
+              className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-xs font-medium hover:bg-raised/70"
+            >
+              <span className="flex w-4 shrink-0 justify-center">
+                <Icon
+                  d="M9 6l6 6-6 6"
+                  className={cx(
+                    'size-3 transition-transform motion-reduce:transition-none',
+                    !folded && 'rotate-90',
+                  )}
+                />
+              </span>
+              <span className="min-w-0 flex-1 truncate">{g.name}</span>
+              {folded && <News {...newsOf(hidden)} />}
+            </button>
+          </h3>
+        }
+      />
+      <Grow open={!folded}>
+        <Rows group={g} path={path} />
+      </Grow>
+      <Grow open={folded && here.length > 0}>
+        <ul>
+          {here.map((r) => (
+            <Row key={r.channel.id} {...r} active />
+          ))}
+        </ul>
+      </Grow>
+    </div>
+  );
+}
+
+function Rows({ group: g, path }: { group: ChannelGroup; path: string }) {
+  const [shown, button] = useFew(
+    g.rows,
+    ({ channel: c }) => hasNews(c) || path === pathOf(c),
+    'pr-2 pl-8',
+  );
+  const list = useRef<HTMLUListElement>(null);
+  useRows(list);
+  return (
+    <>
+      <ul ref={list}>
+        {shown.map((r) => (
+          <Row key={r.channel.id} {...r} active={path === pathOf(r.channel)} />
+        ))}
+      </ul>
       {button}
     </>
   );
 }
 
-function Rows({ group: g, path }: { group: ChannelGroup; path: string }) {
-  const [shown, button] = useFew(g.rows, ({ channel: c }) => isNews(c) || path === pathOf(c));
-  const list = useRef<HTMLUListElement>(null);
-  useRows(list);
+function Row({ channel: c, name, active }: { channel: Channel; name: string; active: boolean }) {
+  const unread = c.unread && !c.muted;
   return (
-    <div>
-      {g.title && <h3 className="truncate px-2 pt-2 pb-0.5 text-2xs text-muted">{g.title}</h3>}
-      <ul ref={list}>
-        {shown.map(({ channel: c, name }) => {
-          const active = path === pathOf(c);
-          const unread = c.unread && !c.muted;
-          return (
-            <li key={c.id}>
-              <Link
-                href={pathOf(c)}
-                aria-current={active ? 'page' : undefined}
-                className={cx(
-                  'relative isolate flex h-8 items-center gap-2 rounded-lg px-2 text-ui',
-                  !active && 'hover:bg-raised/70 hover:text-fg',
-                  unread ? 'font-semibold text-fg' : active ? 'font-medium' : 'text-muted',
-                  c.muted && !active && 'text-faint',
-                )}
-              >
-                {active && <Here />}
-                <span aria-hidden className="w-4 shrink-0 text-center font-normal text-muted">
-                  #
-                </span>
-                <span className="min-w-0 flex-1 truncate">{name}</span>
-                {c.muted && <span className="sr-only">, muted</span>}
-                <News forYou={c.forYou} unread={unread} />
-              </Link>
-            </li>
-          );
-        })}
-      </ul>
-      {button}
-    </div>
+    <li>
+      <Link
+        href={pathOf(c)}
+        aria-current={active ? 'page' : undefined}
+        className={cx(
+          'relative isolate flex h-8 items-center gap-2 rounded-lg px-2 text-ui',
+          !active && 'hover:bg-raised/70 hover:text-fg',
+          unread ? 'font-semibold text-fg' : active ? 'font-medium' : 'text-muted',
+          c.muted && !active && 'text-faint',
+        )}
+      >
+        {active && <Here />}
+        <span aria-hidden className="w-4 shrink-0 text-center font-normal text-muted">
+          #
+        </span>
+        <span className="min-w-0 flex-1 truncate">{name}</span>
+        {c.muted && <span className="sr-only">, muted</span>}
+        <News forYou={c.forYou} unread={unread} />
+      </Link>
+    </li>
   );
 }
 
@@ -183,7 +315,6 @@ function NewChannel({
       }}
     >
       <Input
-        autoFocus
         aria-label="Name of the channel"
         placeholder="Name"
         maxLength={41}

@@ -107,6 +107,9 @@ the Connect page and then ticks "Add to …".
 
 - Anyone who can push to a connected repository joins when they sign in. Reading is not enough, and a
   pending GitHub invitation does not count.
+- To add somebody, open the people of a channel and press **Add people**: give them push access on GitHub,
+  and send them the link. It leads through the sign-in to that channel. The founder also sees who can push
+  and has not joined; those names come from GitHub each time and are not stored.
 - Access is checked every ten minutes. Someone who can no longer push loses the project, their AIs
   included, and leaves the organization with their last one. What they wrote stays.
 - If GitHub cannot be asked, access is kept for 24 hours and then suspended until a check succeeds.

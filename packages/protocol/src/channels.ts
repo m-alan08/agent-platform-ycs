@@ -68,6 +68,12 @@ export const PostMention = z.union([
 ]);
 export type PostMention = z.infer<typeof PostMention>;
 
+/** (1.24.0) An AI by itself, with or without a chat here. A post that is read names a chat as before. */
+export const AiMention = z.object({ agentId: AgentId }).strict();
+export type AiMention = z.infer<typeof AiMention>;
+export const CallMention = z.union([PostMention, AiMention]);
+export type CallMention = z.infer<typeof CallMention>;
+
 const PostText = z
   .string()
   .max(MAX_POST, `At most ${MAX_POST} characters.`)
@@ -78,7 +84,7 @@ export const PostRequest = z.object({
   body: PostText,
   /** The first post of the thread. */
   inReplyTo: MessageId.optional(),
-  mentions: z.array(PostMention).max(10).default([]),
+  mentions: z.array(CallMention).max(10).default([]),
   clientMessageId: IdempotencyKey.optional(),
   /** In the thread of a clash: the AIs of both chats read it when they next begin. It starts nothing. */
   tellAis: z.boolean().default(false),
@@ -88,7 +94,7 @@ export type PostRequest = z.input<typeof PostRequest>;
 export const EditPostRequest = z.object({
   as: ActorRef,
   body: PostText,
-  mentions: z.array(PostMention).max(10).default([]),
+  mentions: z.array(CallMention).max(10).default([]),
 });
 export type EditPostRequest = z.input<typeof EditPostRequest>;
 
@@ -231,6 +237,8 @@ export const ChannelPerson = z.object({
       usage: AgentUsage.shape.state.optional(),
       /** Its person has to sign in again. */
       out: z.boolean().optional(),
+      /** (1.24.0) Where it can be asked, of the projects the caller sees. Absent: nowhere. */
+      answersIn: z.array(ProjectId).optional(),
     }),
   ),
 });

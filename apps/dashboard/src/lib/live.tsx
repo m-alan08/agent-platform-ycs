@@ -27,11 +27,18 @@ const LiveContext = createContext<LiveState>({
 const liveTexts = new Set<(chatId: string) => void>();
 const liveParts = new Set<(chatId: string, e: ChatPartsEvent) => void>();
 const liveChannels = new Set<(channelId: string) => void>();
+const liveTeam = new Set<() => void>();
 
 /** Something in a channel changed: who shows channels asks for it. */
 export function onChannel(hear: (channelId: string) => void): () => void {
   liveChannels.add(hear);
   return () => void liveChannels.delete(hear);
+}
+
+/** An AI connected: who shows the team asks for it. */
+export function onTeam(hear: () => void): () => void {
+  liveTeam.add(hear);
+  return () => void liveTeam.delete(hear);
 }
 
 /** After a lost connection. */
@@ -86,6 +93,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       const onEvent = (raw: MessageEvent<string>) => {
         const e = JSON.parse(raw.data) as StreamEvent;
         if (e.type === 'hello') return;
+        if (e.type === 'agent.registered') for (const hear of liveTeam) hear();
         setState((s) => {
           const recent = new Set(s.recent);
           if (e.entityId) recent.add(e.entityId);

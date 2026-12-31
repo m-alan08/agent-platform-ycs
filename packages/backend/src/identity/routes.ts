@@ -348,6 +348,7 @@ export function identityModule(deps: ModuleDeps): AppModule {
   timer.unref();
 
   return {
+    github,
     async http(req, res, url) {
       if (url.pathname !== START && url.pathname !== CALLBACK) return false;
       if (req.method !== 'GET') {
