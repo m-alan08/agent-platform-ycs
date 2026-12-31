@@ -69,6 +69,7 @@ function MessagesInner() {
   return (
     <div className="flex h-full flex-col">
       <PageHeader
+        wide
         title="Messages"
         actions={
           <Button size="sm" variant="primary" onClick={() => router.push('/messages?new=1')}>
@@ -97,32 +98,33 @@ function MessagesInner() {
                   }
                   aria-current={selected === c.id ? 'true' : undefined}
                   className={cx(
-                    'block w-full border-b border-line px-4 py-3 text-left hover:bg-raised/60',
+                    'block w-full border-b border-line px-4 py-3 text-left hover:bg-raised/50',
                     selected === c.id && 'bg-raised',
                   )}
                 >
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-start gap-2 text-ui">
                     {c.kind === 'channel' ? (
-                      <span className="text-ui font-medium">{c.title}</span>
+                      <span className="min-w-0 flex-1 truncate font-medium">{c.title}</span>
                     ) : (
-                      <span className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 text-ui">
+                      <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5">
                         <Actor actor={c.participants[0]} link={false} />
-                        <span className="text-faint">↔</span>
+                        <span className="text-muted">and</span>
                         <Actor actor={c.participants[1]} link={false} />
                       </span>
                     )}
-                    <span className="flex-1" />
+                    <span className="shrink-0 py-0.5 text-xs text-faint tabular-nums">
+                      {relTime(c.lastMessageAt)}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 flex items-center gap-2 text-xs text-muted">
+                    <span className="min-w-0 flex-1 truncate">
+                      {c.lastMessage?.subject ?? c.lastMessage?.body.slice(0, 80)}
+                    </span>
                     {c.pendingCount > 0 && (
                       <Badge tone="warn" title="Not confirmed yet">
                         {c.pendingCount}
                       </Badge>
                     )}
-                  </div>
-                  <div className="mt-1 flex items-center gap-2 text-xs text-muted">
-                    <span className="min-w-0 flex-1 truncate">
-                      {c.lastMessage?.subject ?? c.lastMessage?.body.slice(0, 80)}
-                    </span>
-                    <span className="shrink-0 text-2xs text-faint">{relTime(c.lastMessageAt)}</span>
                   </div>
                 </button>
               </li>
@@ -133,17 +135,18 @@ function MessagesInner() {
           <div className="min-h-0 flex-1 overflow-y-auto">
             {selected ? (
               <>
-                <div className="flex items-center gap-2 flex-wrap border-b border-line px-5 py-2.5 text-xs text-muted">
+                <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 border-b border-line px-4 py-3 text-ui">
                   {conv?.kind === 'direct' ? (
                     <>
-                      <Actor actor={conv.participants[0]} /> <span className="text-faint">↔</span>{' '}
+                      <Actor actor={conv.participants[0]} />
+                      <span className="text-muted">and</span>
                       <Actor actor={conv.participants[1]} />
                     </>
                   ) : (
-                    <span className="font-medium text-fg">{conv?.title}</span>
+                    <span className="font-medium">{conv?.title}</span>
                   )}
                   <span className="flex-1" />
-                  <span className="text-2xs text-faint">
+                  <span className="text-xs text-muted">
                     Written by agents and people. Not verified.
                   </span>
                 </div>

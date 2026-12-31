@@ -231,7 +231,7 @@ export function DictateButton({
           aria-hidden
           data-levels
           className={cx(
-            'flex shrink-0 items-center gap-[3px] text-accent',
+            'flex shrink-0 items-center gap-[3px] text-fg',
             small ? 'h-8' : 'h-9',
             of.state !== 'listening' && 'opacity-40',
           )}
@@ -260,7 +260,7 @@ export function DictateButton({
         className={cx(
           small ? 'size-8' : 'size-9',
           'flex shrink-0 items-center justify-center rounded-lg disabled:opacity-25',
-          on ? 'bg-accent/25 text-fg' : 'text-muted hover:bg-raised hover:text-fg',
+          on ? 'bg-line-strong text-fg' : 'text-muted hover:bg-raised hover:text-fg',
         )}
       >
         <svg viewBox="0 0 24 24" aria-hidden className="size-[18px] fill-none stroke-current">

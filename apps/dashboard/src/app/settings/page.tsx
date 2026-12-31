@@ -17,8 +17,11 @@ import {
   KV,
   List,
   Mono,
+  Page,
   PageHeader,
+  Section,
   Select,
+  Switch,
   usePending,
   type Pending,
 } from '@/components/ui';
@@ -31,6 +34,7 @@ import {
   testConnection,
 } from '@/lib/api';
 import { fileSize } from '@/lib/files';
+import { cx } from '@/lib/format';
 import { useApp } from '@/lib/desktop';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
@@ -83,7 +87,7 @@ function Row({
           </Button>
         )}
       </div>
-      {open && <div className="mt-3 space-y-3">{children}</div>}
+      {open && <div className="mt-3 max-w-xl space-y-3">{children}</div>}
     </li>
   );
 }
@@ -252,11 +256,7 @@ function AtLoginRow() {
     <li>
       <label className="flex items-center gap-3 px-4 py-3">
         <span className="flex-1 font-medium">Open when I log in</span>
-        <input
-          type="checkbox"
-          checked={on}
-          onChange={(e) => void app.startsAtLogin(e.target.checked).then(setOn, () => {})}
-        />
+        <Switch on={on} onChange={(next) => void app.startsAtLogin(next).then(setOn, () => {})} />
       </label>
     </li>
   );
@@ -312,7 +312,7 @@ function KnowledgeRows({ me, shared }: { me: string; shared: boolean }) {
   if (!data)
     return (
       <li>
-        <Skeleton shape="lines" rows={2} className="px-2 py-3" />
+        <Skeleton shape="lines" rows={2} className="px-4 py-3" />
       </li>
     );
   const toggle = (what: NonNullable<typeof open>) => () => setOpen(open === what ? null : what);
@@ -488,7 +488,7 @@ function FilesRow() {
   return (
     <li className="flex items-center gap-3 px-4 py-3">
       <span className="flex-1 font-medium">Files</span>
-      <span className={full ? 'text-warn' : 'text-muted'}>
+      <span className={cx('tabular-nums', full ? 'text-warn' : 'text-muted')}>
         {fileSize(data.used)} of {fileSize(data.max)}
       </span>
     </li>
@@ -508,129 +508,149 @@ export default function SettingsPage() {
   return (
     <>
       <PageHeader title="Settings" />
-      <div className="mx-auto max-w-xl space-y-6 p-6 max-sm:px-4">
-        <List>
-          {shared ? (
-            <You
-              name={me?.displayName ?? 'You'}
-              value={[me && `@${me.handle}`, session?.role].filter(Boolean).join(', ')}
-            />
-          ) : (
-            <Row
-              name="You"
-              value="This server does not check who you are."
-              button="Add person"
-              open={adding}
-              onToggle={() => setAdding(!adding)}
-            >
-              <form
-                className="space-y-2.5"
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  setAddError(null);
-                  await add(
-                    async () => {
-                      const tidy = tidyHandle(handle);
-                      const d = await api.upsertDeveloper({
-                        handle: tidy,
-                        displayName: name.trim() || tidy,
-                      });
-                      setMe(d.id);
-                      reloadDevelopers();
-                      setHandle('');
-                      setName('');
-                      setAdding(false);
-                    },
-                    (err) => setAddError(err.message),
-                  );
-                }}
+      <Page>
+        <Section title="Account">
+          <List>
+            {shared ? (
+              <You
+                name={me?.displayName ?? 'You'}
+                value={[me && `@${me.handle}`, session?.role].filter(Boolean).join(', ')}
+              />
+            ) : (
+              <Row
+                name="You"
+                value="This server does not check who you are."
+                button="Add person"
+                open={adding}
+                onToggle={() => setAdding(!adding)}
               >
-                <Field
-                  value={handle}
-                  tidy={tidyHandle}
-                  onTidy={setHandle}
-                  problem={(v) => slugProblem(tidyHandle(v))}
+                <form
+                  className="space-y-2.5"
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setAddError(null);
+                    await add(
+                      async () => {
+                        const tidy = tidyHandle(handle);
+                        const d = await api.upsertDeveloper({
+                          handle: tidy,
+                          displayName: name.trim() || tidy,
+                        });
+                        setMe(d.id);
+                        reloadDevelopers();
+                        setHandle('');
+                        setName('');
+                        setAdding(false);
+                      },
+                      (err) => setAddError(err.message),
+                    );
+                  }}
                 >
-                  {(f) => (
-                    <Input
-                      {...f}
-                      aria-label="Handle"
-                      placeholder="Handle, e.g. sam"
-                      autoCapitalize="none"
-                      value={handle}
-                      onChange={(e) => setHandle(e.target.value)}
-                      required
-                    />
-                  )}
-                </Field>
-                <Input
-                  aria-label="Name"
-                  placeholder="Name (optional)"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                />
-                <Button type="submit" state={addState} pendingLabel="Adding…" doneLabel="Added">
-                  Add
-                </Button>
-              </form>
-              {addError && (
-                <p role="alert" className="text-xs text-bad">
-                  {addError}
-                </p>
-              )}
-            </Row>
-          )}
-          {!shared && developers.length > 0 && (
-            <li className="px-4 py-3">
-              <Select
-                aria-label="Identity"
-                value={me?.id ?? ''}
-                onChange={(e) => setMe(e.target.value)}
-              >
-                {developers.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.displayName} (@{d.handle})
-                  </option>
-                ))}
-              </Select>
-            </li>
-          )}
-          {me && <KnowledgeRows key={me.id} me={me.id} shared={shared} />}
-          <ThemeRow />
-          <AtLoginRow />
-          <DictationRow />
-          <NoticesRow />
-          {(!shared || session?.role === 'owner') && <DeletedRow me={me?.id} />}
-        </List>
+                  <Field
+                    value={handle}
+                    tidy={tidyHandle}
+                    onTidy={setHandle}
+                    problem={(v) => slugProblem(tidyHandle(v))}
+                  >
+                    {(f) => (
+                      <Input
+                        {...f}
+                        aria-label="Handle"
+                        placeholder="Handle, e.g. sam"
+                        autoCapitalize="none"
+                        value={handle}
+                        onChange={(e) => setHandle(e.target.value)}
+                        required
+                      />
+                    )}
+                  </Field>
+                  <Input
+                    aria-label="Name"
+                    placeholder="Name (optional)"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                  />
+                  <Button type="submit" state={addState} pendingLabel="Adding…" doneLabel="Added">
+                    Add
+                  </Button>
+                </form>
+                {addError && (
+                  <p role="alert" className="text-xs text-bad">
+                    {addError}
+                  </p>
+                )}
+              </Row>
+            )}
+            {!shared && developers.length > 0 && (
+              <li className="flex items-center gap-3 px-4 py-3">
+                <label htmlFor="identity" className="flex-1 font-medium">
+                  Identity
+                </label>
+                <Select
+                  id="identity"
+                  aria-label="Identity"
+                  className="w-auto max-w-[60%]"
+                  value={me?.id ?? ''}
+                  onChange={(e) => setMe(e.target.value)}
+                >
+                  {developers.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.displayName} (@{d.handle})
+                    </option>
+                  ))}
+                </Select>
+              </li>
+            )}
+            {(!shared || session?.role === 'owner') && <DeletedRow me={me?.id} />}
+          </List>
+        </Section>
+
+        {me && (
+          <Section title="For your AIs">
+            <List>
+              <KnowledgeRows key={me.id} me={me.id} shared={shared} />
+            </List>
+          </Section>
+        )}
+
+        <Section title="This device">
+          <List>
+            <ThemeRow />
+            <AtLoginRow />
+            <DictationRow />
+            <NoticesRow />
+          </List>
+        </Section>
 
         {/* What few people change. Open when it is in use, or in the way. */}
         <Fold title="More" open={!!conn.token || !!health.error}>
-          <ul className="-m-4 divide-y divide-line">
+          <ul className="-mx-4 divide-y divide-line">
             <ServerRow />
             {(!shared || session?.role === 'owner') && <FilesRow />}
           </ul>
         </Fold>
 
-        <Fold title="Privacy" open>
-          <div className="space-y-2">
+        {/* Always there to read, after what people change. */}
+        <Section title="Privacy">
+          <div className="max-w-xl space-y-2 text-ui text-muted">
             <p>
               {shared
                 ? 'People in a project see its work. Founders see every project.'
                 : 'Agentycs keeps everything on this computer.'}
             </p>
             <p>
-              <b className="font-medium">Shared:</b> names, computer names, status, file names,
-              commands, branches, commits, test results, and the messages, tasks and decisions you
-              or your agents send. Chats you start here, with their answers and files.
+              <b className="font-medium text-fg">Shared:</b> names, computer names, status, file
+              names, commands, branches, commits, test results, and the messages, tasks and
+              decisions you or your agents send. Chats you start here, with their answers and files.
               {shared && ' The founder can also read your instructions and memory.'}
             </p>
             <p>
-              <b className="font-medium">Never collected:</b> passwords, and project files that no
-              chat changed or attached. What you say in an AI’s own app stays there, unless you
-              switch on showing it here.
+              <b className="font-medium text-fg">Never collected:</b> passwords, and project files
+              that no chat changed or attached. What you say in an AI’s own app stays there, unless
+              you switch on showing it here.
             </p>
           </div>
-        </Fold>
+        </Section>
 
         <Fold title="About">
           <dl className="-my-1.5">
@@ -645,7 +665,7 @@ export default function SettingsPage() {
             )}
           </dl>
         </Fold>
-      </div>
+      </Page>
     </>
   );
 }

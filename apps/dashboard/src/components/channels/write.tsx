@@ -279,12 +279,12 @@ export function Writer({
         )}
       </div>
       {error ? (
-        <p role="alert" className="mt-1.5 px-1 text-xs text-bad">
+        <p role="alert" className="mt-2 px-1 text-xs text-bad">
           {error}
         </p>
       ) : (
         (speech.problem || speech.state === 'loading') && (
-          <p role="alert" className="mt-1.5 px-1 text-xs text-muted">
+          <p role="alert" className="mt-2 px-1 text-xs text-muted">
             <DictationNote of={speech} />
           </p>
         )
@@ -346,7 +346,7 @@ function People({
           onPointerDown={(e) => e.preventDefault()}
           onClick={() => onUse(s)}
           className={cx(
-            'flex min-h-9 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 hover:bg-raised',
+            'flex min-h-9 cursor-pointer items-center gap-2 rounded-lg px-2 hover:bg-raised',
             s.key === chosen?.key && 'bg-raised',
           )}
         >

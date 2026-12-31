@@ -7,8 +7,9 @@ import { useEffect, useRef, useState } from 'react';
 import { followFocus } from '@/lib/ring';
 import { api } from '@/lib/api';
 import { channelsIn } from '@/lib/channels';
-import { isBusy } from '@/lib/chats';
+import { markOf } from '@/lib/chats';
 import { cx } from '@/lib/format';
+import { inkOf } from '@/lib/states';
 import { IdentityProvider, useIdentity } from '@/lib/identity';
 import { LiveProvider, useLive, useResource, warm } from '@/lib/live';
 import { Choice } from './composer';
@@ -20,7 +21,7 @@ import { followTheme } from '@/lib/theme';
 import { useChanged } from '@/lib/optimistic';
 import { remember } from '@/lib/recents';
 import { useRecent } from './recents';
-import { DirectoryProvider } from './directory';
+import { DirectoryProvider, useDirectory } from './directory';
 import { ChannelsProvider, useChannels } from './channels/data';
 import { PersonFace } from './channels/faces';
 import { ChannelList, TeamList } from './channels/sidebar';
@@ -30,6 +31,7 @@ import { Keys } from './keys';
 import { Questions } from './questions';
 import { SignIn } from './sign-in';
 import { Skeleton } from './skeleton';
+import { StandingMark } from './standing';
 import { CLOSE_MS, Here, useStay } from './pop';
 import { Dot } from './ui';
 import { hold, useDrag } from './use-drag';
@@ -97,7 +99,8 @@ function BackendStatus() {
   return (
     <p role="status" className="flex items-center gap-2 px-4 pb-3 text-xs text-muted">
       <Dot tone={connection === 'connecting' ? 'warn' : 'bad'} />
-      {connection === 'connecting' ? 'Connecting…' : 'Server offline'}
+      {/* It asks again by itself, see `LiveProvider`. */}
+      {connection === 'connecting' ? 'Connecting…' : 'Server offline. Reconnecting…'}
     </p>
   );
 }
@@ -122,8 +125,10 @@ function Identity() {
       aria-label="Settings"
       aria-current={path.startsWith('/settings') ? 'page' : undefined}
       className={cx(
-        'relative isolate flex items-center gap-2.5 rounded-lg px-2 py-2 text-ui',
-        path.startsWith('/settings') ? 'font-medium text-fg' : 'text-muted hover:bg-raised',
+        'relative isolate flex items-center gap-2 rounded-lg px-2 py-2 text-ui',
+        path.startsWith('/settings')
+          ? 'font-medium text-fg'
+          : 'text-muted hover:bg-raised/70 hover:text-fg',
       )}
     >
       {path.startsWith('/settings') && <Here />}
@@ -150,7 +155,7 @@ function NavItem({ href, label }: { href: string; label: string }) {
       href={href}
       aria-current={active ? 'page' : undefined}
       className={cx(
-        'relative isolate flex h-8 items-center gap-2.5 rounded-lg px-2 text-ui',
+        'relative isolate flex h-8 items-center gap-2 rounded-lg px-2 text-ui',
         active ? 'font-medium text-fg' : 'text-muted hover:bg-raised/70 hover:text-fg',
       )}
     >
@@ -167,13 +172,19 @@ const SHOWN = 8;
 function ChatLinks({ chats, team }: { chats: ChatListItem[]; team?: boolean }) {
   const path = usePathname();
   const { me } = useIdentity();
+  const { get } = useDirectory();
+  // Without the server nobody knows that what was at work still is.
+  const stale = useLive().connection === 'disconnected';
   const list = useRef<HTMLUListElement>(null);
   useRows(list);
   return (
     <ul ref={list}>
       {chats.map((c) => {
         const active = path === `/chats/${c.id}`;
-        const unread = c.unread && c.ownerId === me?.id;
+        const mine = c.ownerId === me?.id;
+        const unread = c.unread && mine;
+        const mark = markOf(c.status, { mine, owner: c.ownerName, stale });
+        const ai = c.status.agentId ? get({ kind: 'agent', id: c.status.agentId }) : undefined;
         return (
           <li key={c.id}>
             <Link
@@ -190,11 +201,8 @@ function ChatLinks({ chats, team }: { chats: ChatListItem[]; team?: boolean }) {
                 {c.title}
               </span>
               {unread && <Dot tone="info" label="New" />}
-              {c.status.paused ? (
-                <Dot tone="warn" label="Waits for an answer" />
-              ) : (
-                isBusy(c.status) && <Dot tone="faint" pulse label="Working" />
-              )}
+              {/* Working in the colour of its AI, waiting, waiting for a person, or failed. */}
+              {mark && <StandingMark standing={mark.standing} ink={inkOf(ai)} label={mark.label} />}
               {team && (
                 <span className="max-w-20 shrink-0 truncate text-xs font-normal text-muted">
                   {c.ownerName}
@@ -272,7 +280,8 @@ function ChatsOf({ owner }: { owner: string }) {
   const chats = [...new Map([...older, ...first.data].map((c) => [c.id, c])).values()].sort(
     (a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id),
   );
-  if (!chats.length) return <p className="px-2 text-ui text-muted">No chats</p>;
+  if (!chats.length)
+    return <p className="flex h-8 items-center px-2 text-ui text-muted">No chats</p>;
   const load = () => {
     setBusy(true);
     api
@@ -392,7 +401,7 @@ function SidebarContent() {
       <nav aria-label="Primary" className="flex min-h-0 flex-1 flex-col">
         <div className="px-2">
           <NavItem href="/" label="New chat" />
-          <label className="mt-0.5 flex h-8 items-center gap-2.5 rounded-lg px-2 text-ui text-muted focus-within:bg-raised hover:bg-raised/70">
+          <label className="mt-0.5 flex h-8 items-center gap-2 rounded-lg px-2 text-ui text-muted focus-within:bg-raised hover:bg-raised/70">
             <NavIcon label="Search" />
             <input
               type="search"
@@ -469,13 +478,17 @@ function SidebarContent() {
         </div>
         <div className="max-h-[55%] shrink-0 space-y-0.5 overflow-y-auto px-2 pt-2">
           <details open={pages.some((n) => isActive(n.href, path))} className="group">
-            <summary className="flex h-8 cursor-pointer list-none items-center gap-2.5 rounded-lg px-2 text-ui text-muted hover:bg-raised/70 hover:text-fg [&::-webkit-details-marker]:hidden">
-              <span
+            <summary className="flex h-8 cursor-pointer list-none items-center gap-2 rounded-lg px-2 text-ui text-muted hover:bg-raised/70 hover:text-fg [&::-webkit-details-marker]:hidden">
+              <svg
+                viewBox="0 0 24 24"
                 aria-hidden
-                className="w-4 text-center transition-transform group-open:rotate-90"
+                className="size-4 shrink-0 fill-none stroke-current transition-transform group-open:rotate-90 motion-reduce:transition-none"
+                strokeWidth={1.6}
+                strokeLinecap="round"
+                strokeLinejoin="round"
               >
-                ›
-              </span>
+                <path d="M9 6l6 6-6 6" />
+              </svg>
               More
             </summary>
             <div className="space-y-0.5">

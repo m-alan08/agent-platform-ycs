@@ -118,8 +118,8 @@ export function ProviderMark({
 export function OriginBadge({ origin }: { origin?: DataOrigin }) {
   if (!origin || origin === 'live') return null;
   return (
+    // One quiet word: it says where the row comes from, not how it stands.
     <Badge
-      tone={origin === 'demo' ? 'warn' : 'info'}
       title={
         origin === 'demo'
           ? 'Seeded demo data, not a real agent'

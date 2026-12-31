@@ -214,6 +214,12 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - **Workers of an earlier version** go on as before until a run of the task is stopped. After that the server
   refuses what they send without a lease, and their next run of that task fails: restart them.
 
+### 1.25.0 (additive: an allowed question says whether its answer has begun)
+
+- `AgentQuestion.work`, only while `state` is `allowed`: `working` when a computer holds the answer's run right now (running, its
+  lease not run out), `queued` when none does. Read from the run each time, so a computer that went away shows as `queued`
+  again. Clients must not show an AI as answering on `allowed` alone. Absent from older servers, and in every other state.
+
 ### 1.24.0 (additive: every AI can be asked in a channel, people are added there, and runs are watched)
 
 - `mentions` of a post that is sent also takes `{ agentId }`: that AI, whether it has a chat in this project or not. It answers

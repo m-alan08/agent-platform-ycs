@@ -40,7 +40,7 @@ export function NewTask({
   const [state, run] = usePending();
   return (
     <form
-      className="space-y-2.5 border-b border-line bg-panel p-4"
+      className="space-y-2.5 border-b border-line p-4"
       onSubmit={async (e) => {
         e.preventDefault();
         if (!me) return setError('Choose your identity in Settings first.');

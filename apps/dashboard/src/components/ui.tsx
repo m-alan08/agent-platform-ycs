@@ -499,11 +499,11 @@ export function Tabs<T extends string>({
 export function ErrorNote({ error }: { error: Error | null }) {
   if (!error) return null;
   return (
-    <div
-      role="alert"
-      className="m-6 rounded-xl border border-bad/30 bg-bad/5 px-3 py-2 text-ui text-bad"
-    >
-      {error.message}
+    // In the page's column, so that it starts where the title does.
+    <div className="mx-auto w-full max-w-3xl px-6 pt-6 max-sm:px-4">
+      <div role="alert" className="text-ui break-words text-bad">
+        {error.message}
+      </div>
     </div>
   );
 }

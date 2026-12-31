@@ -14,17 +14,7 @@ import { Actor, useDirectory } from './directory';
 import { Prose } from './prose';
 import { useChannels } from './channels/data';
 import { DeliveryBadge } from './status';
-import {
-  ActionButton,
-  Badge,
-  Button,
-  Empty,
-  usePending,
-  Input,
-  Select,
-  Textarea,
-  LastUsed,
-} from './ui';
+import { ActionButton, Button, Empty, usePending, Input, Select, Textarea, LastUsed } from './ui';
 
 /** When each step happened: on the state itself, for who points at it. */
 const deliverySteps = (m: Message) =>
@@ -44,29 +34,19 @@ export function MessageBubble({ m, onReply }: { m: Message; onReply?: (m: Messag
   const canAck = toMe && (m.delivery.state === 'queued' || m.delivery.state === 'delivered');
   return (
     <article
-      className={cx('group px-5 py-3.5', recent.has(m.id) && 'flash-in')}
+      className={cx('group px-4 py-3', recent.has(m.id) && 'flash-in')}
       aria-label={`${humanize(m.kind)} message`}
     >
-      <header className="flex flex-wrap items-center gap-x-2 gap-y-1 text-ui">
-        <Actor actor={m.from} />
-        <span className="text-faint">→</span>
-        {m.to ? <Actor actor={m.to} /> : <span className="text-muted">channel</span>}
-        {m.kind !== 'chat' && <Badge>{label(m.kind)}</Badge>}
-        {m.taskId && (
-          <Link href={`/tasks?id=${m.taskId}`}>
-            <Badge tone="accent">Task</Badge>
-          </Link>
-        )}
-        {m.reviewRequestId && (
-          <Link href={`/reviews?id=${m.reviewRequestId}`}>
-            <Badge tone="accent">Review</Badge>
-          </Link>
-        )}
-        <span className="flex-1" />
+      <header className="flex items-start gap-x-2 text-ui">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-1">
+          <Actor actor={m.from} />
+          <span className="text-muted">to</span>
+          {m.to ? <Actor actor={m.to} /> : <span className="text-muted">channel</span>}
+        </div>
         <time
           dateTime={m.createdAt}
           title={m.createdAt}
-          className="text-2xs text-faint tabular-nums"
+          className="shrink-0 py-0.5 text-xs text-faint tabular-nums"
         >
           {relTime(m.createdAt)}
         </time>
@@ -76,7 +56,19 @@ export function MessageBubble({ m, onReply }: { m: Message; onReply?: (m: Messag
       <div className="mt-1 text-ui leading-relaxed break-words text-fg/90">
         <Prose text={m.body} />
       </div>
-      <footer className="mt-2 flex flex-wrap items-center gap-2">
+      {/* What it is and how far it got, in one quiet line. Only the state has a colour. */}
+      <footer className="mt-2 flex min-h-7 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
+        {m.kind !== 'chat' && <span>{label(m.kind)}</span>}
+        {m.taskId && (
+          <Link href={`/tasks?id=${m.taskId}`} className="underline">
+            Task
+          </Link>
+        )}
+        {m.reviewRequestId && (
+          <Link href={`/reviews?id=${m.reviewRequestId}`} className="underline">
+            Review
+          </Link>
+        )}
         <DeliveryBadge state={m.delivery.state} detail={deliverySteps(m)} />
         {m.delivery.failedReason && (
           <span className="text-xs text-bad">{m.delivery.failedReason}</span>

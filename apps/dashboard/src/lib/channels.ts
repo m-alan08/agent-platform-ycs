@@ -13,6 +13,7 @@ import type {
   Project,
 } from '@ycs/protocol';
 import { someOf } from './chats';
+import type { Standing } from './states';
 
 // --- the sidebar
 
@@ -285,37 +286,100 @@ export function labelOf(
   }
 }
 
-const ASKED: Partial<Record<AgentQuestion['state'], string>> = {
-  allowed: 'Answering…',
-  dismissed: 'Dismissed',
-  expired: 'No answer',
-};
+/** How something stands, for the line under its post. */
+export interface Stands {
+  text: string;
+  /** Its mark. None where the words say all there is. */
+  standing?: Standing;
+  /** The AI that is at it: the mark has its colour. */
+  ai?: Pick<PostAuthor, 'provider' | 'app'>;
+}
 
-/** How it ended, and who decided, where the words of the post do not say it. */
-export function outcomeOf(e: PostEvent | undefined, me?: string): string | null {
+/**
+ * A question that was allowed. A server from 1.25.0 on says whether a computer has the answer in hand.
+ * An older one does not, so the AIs of its person say it: one that is connected and has room is at it.
+ * Without one it waits for that, whatever the server.
+ */
+function allowedOf(e: PostEvent, me: string | undefined, team: ChannelPerson[]): Stands {
+  const owner = team.find((p) => p.id === e.question?.toOwner?.id);
+  // Whose AIs they are is not known here: only what the server said.
+  if (!owner?.ais.length) return { text: 'Answering…' };
+  const asked = e.about[1]?.author.id;
+  const first = (all: Ai[]) => all.find((a) => a.id === asked) ?? all[0];
+  const ready = first(owner.ais.filter((a) => isConnected(a) && a.usage !== 'limited'));
+  if (ready) {
+    const ai = { provider: ready.provider, ...(ready.app ? { app: ready.app } : {}) };
+    // (1.25.0) The server says whether a computer has it in hand. Older ones do not.
+    if (e.question?.work === 'queued') return { text: 'Starting…', standing: 'waiting' };
+    return { text: 'Answering…', standing: 'working', ai };
+  }
+  const ai = first(owner.ais)!;
+  const mine = owner.id === me;
+  const whose = `${mine ? 'your' : `${owner.name}’s`} ${ai.name}`;
+  if (ai.out)
+    return mine
+      ? { text: `Answers when you sign in to ${ai.name} again`, standing: 'needs' }
+      : { text: `Answers when ${owner.name} signs in to ${ai.name} again`, standing: 'waiting' };
+  return {
+    text: isConnected(ai)
+      ? `Answers when ${whose} has room again`
+      : `Answers when ${whose} is connected`,
+    standing: 'waiting',
+  };
+}
+
+/**
+ * How it stands or ended, and who decided, where the words of the post do not say it. `team`: with
+ * it, a question that was allowed says whether an AI can be at it now.
+ */
+export function standsOf(
+  e: PostEvent | undefined,
+  me?: string,
+  team: ChannelPerson[] = [],
+): Stands | null {
   const by = e?.settled?.by;
+  const said = (text: string | null | undefined, standing?: Standing): Stands | null =>
+    text ? { text, ...(standing ? { standing } : {}) } : null;
   switch (e?.type) {
     case 'clash':
-      if (by) return `Settled by ${by}`;
-      return e.state === 'over'
-        ? 'No longer clashes'
-        : e.state === 'settled'
-          ? 'Went on by itself'
-          : null;
+      if (by) return said(`Settled by ${by}`);
+      return said(
+        e.state === 'over'
+          ? 'No longer clashes'
+          : e.state === 'settled'
+            ? 'Went on by itself'
+            : null,
+      );
     case 'question': {
       const q = e.question;
-      if (!q) return e.state === 'gone' ? 'This chat was deleted' : null;
-      if (q.taken) return 'Taken into their own chat';
-      // The reason speaks to who asked.
-      if (q.state === 'not_sent') return (q.fromOwner.id === me && q.reason) || 'Not sent';
-      if (q.state === 'dismissed' && by) return `Dismissed by ${by}`;
-      if (q.state === 'answered') return by ? `Allowed by ${by}` : null;
-      return ASKED[q.state] ?? (e.waits ? null : `Waiting for ${q.toOwner?.name ?? 'a teammate'}`);
+      if (!q) return said(e.state === 'gone' ? 'This chat was deleted' : null);
+      if (q.taken)
+        return said(`Taken into ${q.toOwner && q.toOwner.id === me ? 'your' : 'their'} own chat`);
+      switch (q.state) {
+        case 'not_sent':
+          // The reason speaks to who asked.
+          return said((q.fromOwner.id === me && q.reason) || 'Not sent', 'failed');
+        case 'dismissed':
+          return said(by ? `Dismissed by ${by}` : 'Dismissed');
+        case 'answered':
+          return said(by && `Allowed by ${by}`);
+        case 'expired':
+          return said('No answer', 'failed');
+        case 'allowed':
+          return allowedOf(e, me, team);
+        default:
+          // Who decides has the buttons.
+          return e.waits ? null : said(`Waiting for ${q.toOwner?.name ?? 'a teammate'}`, 'waiting');
+      }
     }
     default:
       return null;
   }
 }
+
+/** Its words alone. */
+export const outcomeOf = (e: PostEvent | undefined, me?: string): string | null =>
+  standsOf(e, me)?.text ?? null;
 
 const fileName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 

@@ -26,8 +26,8 @@ export function SigningIn() {
       aria-labelledby="signing-in"
       className="m-auto w-[calc(100%-2rem)] max-w-sm rounded-2xl border border-line bg-panel p-6 text-center text-fg backdrop:bg-black/50"
     >
-      <div className="flex flex-col items-center gap-5">
-        <h2 id="signing-in" className="text-lg font-medium">
+      <div className="flex flex-col items-center gap-4">
+        <h2 id="signing-in" className="text-lg font-semibold tracking-tight">
           Finish in your browser
         </h2>
         {typing && (

@@ -6,10 +6,10 @@ import Link from 'next/link';
 import { useState } from 'react';
 import { Actor } from '@/components/directory';
 import { Elapsed, StepList } from '@/components/live-steps';
-import { KindBadge, RunControls, RunWorkspaceView, runTone } from '@/components/runs';
-import { Badge, Empty, ErrorNote, List, Mono, PageHeader } from '@/components/ui';
+import { KindBadge, RunControls, RunState, RunWorkspaceView } from '@/components/runs';
+import { Badge, Empty, ErrorNote, List, Mono, Page, PageHeader } from '@/components/ui';
 import { api } from '@/lib/api';
-import { humanize, label, relTime } from '@/lib/format';
+import { humanize, relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
 
@@ -28,20 +28,26 @@ function RunRow({
   const [open] = useState(waitsForMe);
   const out = r.result?.output;
   const underWay = r.status === 'queued' || r.status === 'running';
+  const since = Date.parse(r.history.at(-1)?.at ?? r.updatedAt);
+  // A run that went well has no word of its own, so this one stands in its place.
+  const simulated = r.result?.provider === 'simulated';
+  const inRow = simulated && r.status === 'succeeded';
   return (
     <li>
       <details open={open}>
         <summary className="flex cursor-pointer list-none items-center gap-3 px-4 py-3 hover:bg-raised/50 [&::-webkit-details-marker]:hidden">
           <span className="min-w-0 flex-1 truncate font-medium">{title}</span>
-          <span className="shrink-0 text-xs text-faint max-sm:hidden">{relTime(r.updatedAt)}</span>
-          <Badge tone={runTone[r.status]}>
-            {waitsForMe ? 'Needs your approval' : label(r.status)}
-          </Badge>
+          <RunState run={r} mine={waitsForMe} />
+          {inRow && <Badge tone="warn">simulated</Badge>}
+          {/* Under way: how long the step it is at has lasted. Over: when. */}
+          <span className="w-14 shrink-0 text-right text-xs text-faint tabular-nums">
+            {underWay ? <Elapsed since={since} /> : relTime(r.updatedAt)}
+          </span>
         </summary>
-        <div className="space-y-4 border-t border-line p-4">
+        <div className="space-y-4 px-4 pb-4">
           <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted">
             <Actor actor={r.agent} /> asked by <Actor actor={r.requestedBy} />
-            {r.result?.provider === 'simulated' && <Badge tone="warn">simulated</Badge>}
+            {simulated && !inRow && <Badge tone="warn">simulated</Badge>}
           </div>
           {r.pause && (
             <p className="text-warn">
@@ -56,7 +62,7 @@ function RunRow({
             <div>
               <StepList steps={r.history.map((h) => humanize(h.to))} active />
               <p className="ps-5.5 text-xs text-muted">
-                <Elapsed since={Date.parse(r.history.at(-1)?.at ?? r.updatedAt)} />
+                <Elapsed since={since} />
               </p>
             </div>
           )}
@@ -78,17 +84,23 @@ function RunRow({
             <summary className="cursor-pointer text-xs text-muted">History</summary>
             <ul className="mt-2 space-y-0.5 text-xs text-muted">
               {r.history.map((h, i) => (
-                <li key={i}>
-                  {relTime(h.at)} · {humanize(h.to)}
-                  {h.note ? ` · ${h.note}` : ''}
+                <li key={i} className="flex gap-3">
+                  <span className="w-14 shrink-0 text-faint">{relTime(h.at)}</span>
+                  <span className="min-w-0 break-words">
+                    {humanize(h.to)}
+                    {h.note ? `: ${h.note}` : ''}
+                  </span>
                 </li>
               ))}
             </ul>
-            <p className="mt-2 text-xs text-faint">
+            <p className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted">
               <Link href={`/tasks?id=${r.taskId}`} className="underline">
                 Open task
-              </Link>{' '}
-              · attempt {r.attempts} of {r.maxAttempts} · <Mono>{r.id}</Mono>
+              </Link>
+              <span>
+                attempt {r.attempts} of {r.maxAttempts}
+              </span>
+              <Mono className="break-all">{r.id}</Mono>
             </p>
           </details>
           {r.cancelRequested && <p className="text-xs text-muted">Stopping…</p>}
@@ -116,7 +128,7 @@ export default function RunsPage() {
     <>
       <PageHeader title="Runs" />
       <ErrorNote error={runs.error ?? error} />
-      <div className="mx-auto max-w-3xl p-6 max-sm:px-4">
+      <Page>
         {(!runs.data || !me) && !runs.error && <Skeleton />}
         {runs.data?.length === 0 && <Empty title="No runs yet" />}
         {!!runs.data?.length && me && (
@@ -132,7 +144,7 @@ export default function RunsPage() {
             ))}
           </List>
         )}
-      </div>
+      </Page>
     </>
   );
 }

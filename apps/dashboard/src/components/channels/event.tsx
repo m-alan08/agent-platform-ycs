@@ -10,7 +10,6 @@ import { cx } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { OverlapChoices } from '../overlap-ask';
 import { Decide } from '../questions';
-import { ButtonLink } from '../ui';
 import { AiFace } from './faces';
 import { Icon } from './menu';
 
@@ -22,15 +21,15 @@ const TONES: Record<LabelTone, string> = {
   accent: '--tag-accent',
 };
 
-/** What kind of news it is, beside the name. */
+/** What kind of news it is, beside the name: a word in its colour, without a box. */
 export function Label({ event }: { event: PostEvent }) {
   const { me } = useIdentity();
   const label = labelOf(event, me?.id);
   if (!label) return null;
   return (
     <span
-      style={{ '--c': `var(${TONES[label.tone]})` } as React.CSSProperties}
-      className="tagged min-w-0 truncate rounded border px-1.5 text-2xs leading-[1.125rem] font-medium"
+      style={{ color: `var(${TONES[label.tone]})` }}
+      className="min-w-0 truncate text-xs font-medium"
     >
       {label.text}
     </span>
@@ -41,36 +40,37 @@ const MERGE =
   'M6 8.5v7M6 8.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM6 20.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z' +
   'M18 15.5V9a3 3 0 0 0-3-3h-3M14.5 3.5 12 6l2.5 2.5M18 20.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z';
 
+/** One quiet line. Its number leads to GitHub. */
 function PullRequest({ event: e }: { event: PostEvent }) {
   const pr = e.pullRequest!;
   const url = safeUrl(pr.url);
-  const tone = { open: 'text-ok', merged: 'text-accent', closed: 'text-bad' }[e.state];
+  const tone = { open: 'text-ok', merged: 'text-fg', closed: 'text-bad' }[e.state];
+  const name = `Pull request ${pr.number}`;
   return (
-    <div className="mt-1.5 flex min-h-11 items-center gap-2.5 rounded-xl border border-line py-1.5 pr-2 pl-4 text-ui">
-      <Icon d={MERGE} className={cx('size-4', tone ?? 'text-muted')} />
-      <span className="flex min-w-0 flex-1 flex-wrap gap-x-2.5">
-        <span className="font-medium">Pull request {pr.number}</span>
-        {pr.additions !== undefined && pr.deletions !== undefined && (
-          <span className="tabular-nums">
-            <span className="text-ok">+{pr.additions}</span>{' '}
-            <span className="text-bad">−{pr.deletions}</span>
-          </span>
-        )}
-        <span className={cx('text-muted', e.state === 'open' && 'sr-only')}>{e.state}</span>
-      </span>
-      {url && (
-        <ButtonLink
+    <p className="mt-1 flex min-h-6 min-w-0 flex-wrap items-center gap-x-2 text-ui text-muted">
+      <Icon d={MERGE} className={cx('size-4 shrink-0', tone ?? 'text-muted')} />
+      {url ? (
+        <a
           href={url}
           target="_blank"
           rel="noopener noreferrer nofollow"
           referrerPolicy="no-referrer"
-          size="sm"
           aria-label={`Open pull request ${pr.number}`}
+          className="rounded font-medium text-fg hover:underline"
         >
-          Open
-        </ButtonLink>
+          {name}
+        </a>
+      ) : (
+        <span className="font-medium text-fg">{name}</span>
       )}
-    </div>
+      {pr.additions !== undefined && pr.deletions !== undefined && (
+        <span className="tabular-nums">
+          <span className="text-ok">+{pr.additions}</span>{' '}
+          <span className="text-bad">−{pr.deletions}</span>
+        </span>
+      )}
+      <span className={cx(e.state === 'open' && 'sr-only')}>{e.state}</span>
+    </p>
   );
 }
 
@@ -81,12 +81,12 @@ function Chats({ event: e }: { event: PostEvent }) {
   ];
   if (!chats.length) return null;
   return (
-    <p className="mt-0.5 flex flex-wrap gap-x-4 gap-y-1 text-ui">
+    <p className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-ui">
       {chats.map(({ author, chat }) => (
         <Link
           key={chat!.id}
           href={`/chats/${chat!.id}`}
-          className="group/chat inline-flex min-w-0 items-center gap-1.5 text-muted"
+          className="group/chat inline-flex min-w-0 items-center gap-2 text-muted"
         >
           {/* Of two, it says whose. */}
           {chats.length > 1 && author.kind === 'ai' && (

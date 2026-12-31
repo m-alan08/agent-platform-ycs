@@ -75,7 +75,7 @@ export function Thinking(
         {open && (
           <div
             tabIndex={0}
-            className="mt-2.5 max-h-96 overflow-y-auto border-s-2 border-line ps-4 leading-relaxed"
+            className="mt-2 max-h-96 overflow-y-auto border-s-2 border-line ps-4 leading-relaxed"
           >
             {failed ? (
               'Could not load it. Close and open to try again.'

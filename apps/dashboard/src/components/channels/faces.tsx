@@ -14,10 +14,10 @@ function markOf({ provider, app, kind }: Pick<PostAuthor, 'provider' | 'app' | '
 }
 
 const SIZES = {
-  xs: 'size-4 rounded text-[0.5625rem]',
+  xs: 'size-4 rounded text-2xs',
   sm: 'size-5 rounded text-2xs',
-  md: 'size-[1.875rem] rounded-lg text-body',
-  lg: 'size-[2.125rem] rounded-lg text-lg',
+  md: 'size-7 rounded-lg text-body',
+  lg: 'size-9 rounded-lg text-lg',
 };
 type Size = keyof typeof SIZES;
 
@@ -87,7 +87,7 @@ export function Face({ of, size }: { of: PostAuthor; size: 'sm' | 'md' | 'lg' })
           id={of.owner.id}
           name={of.owner.name}
           size="xs"
-          className="absolute -right-2 -bottom-1.5 ring-2 ring-bg"
+          className="absolute -right-2 -bottom-2 box-content border-2 border-bg"
         />
       )}
     </span>

@@ -37,7 +37,7 @@ export function PeopleButton({
       aria-haspopup="dialog"
       aria-expanded={open}
       onClick={onOpen}
-      className="flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 text-ui text-muted tabular-nums hover:bg-raised hover:text-fg"
+      className="flex h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-ui text-muted tabular-nums hover:bg-raised hover:text-fg"
     >
       <Icon d={FACES} />
       {n}
@@ -140,7 +140,7 @@ function PersonList({ people }: { people: ChannelPerson[] }) {
     >
       <ul>
         {people.map((p) => (
-          <li key={p.id} className="flex min-h-9 items-center gap-2.5 px-3 text-ui">
+          <li key={p.id} className="flex min-h-9 items-center gap-2 px-3 text-ui">
             <PersonFace id={p.id} name={p.name} />
             <span title={p.name} className="min-w-0 flex-1 truncate">
               {p.name}
@@ -190,7 +190,7 @@ function Adding({ channel }: { channel: Channel }) {
           >
             <ul>
               {waiting.map((login) => (
-                <li key={login} title={login} className="truncate py-0.5 text-ui">
+                <li key={login} title={login} className="truncate py-1 text-ui">
                   {login}
                 </li>
               ))}

@@ -1,10 +1,10 @@
 'use client';
 
-import type { ChatAi, Computer } from '@ycs/protocol';
+import type { AgentProvider, ChatAi, Computer, ConnectedApp } from '@ycs/protocol';
 import { YcsApiError } from '@ycs/client';
 import Link from 'next/link';
 import { type ReactNode, useEffect, useState } from 'react';
-import { AppAis, InBrowser } from '@/components/app-ais';
+import { AppAis, InBrowser, limited } from '@/components/app-ais';
 import { Skeleton } from '@/components/skeleton';
 import { Button, Input, List, Section, usePending } from '@/components/ui';
 import { api } from '@/lib/api';
@@ -14,11 +14,14 @@ import { computerNote, signInProblem } from '@/lib/computer';
 import { useApp } from '@/lib/desktop';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
+import type { Standing } from '@/lib/states';
 
 type Parts = {
   Row: (p: {
     name: string;
     note?: string;
+    ai?: { provider?: AgentProvider; app?: ConnectedApp };
+    standing?: Standing;
     button?: string;
     open?: boolean;
     onToggle?: () => void;
@@ -56,6 +59,9 @@ export function CloudAis({ Row, Copyable, byApp }: Parts & { byApp: boolean }) {
   const cloud = c.available && c.allowed !== 'no';
   const claude = options.data.ais.find((a) => a.answers && a.provider === 'claude-code');
   const signedIn = signIn?.state === 'done';
+  // The step the server is at. Only it knows when the next one begins.
+  const step =
+    signIn?.state === 'preparing' ? 'Starting' : signIn?.state === 'checking' ? 'Checking' : '';
   return (
     <>
       <Section title="Your AIs">
@@ -63,7 +69,15 @@ export function CloudAis({ Row, Copyable, byApp }: Parts & { byApp: boolean }) {
           {cloud && (
             <Row
               name="Claude"
-              note={claude ? usageNotes(claude.usage) : ''}
+              ai={{ provider: 'claude-code' }}
+              note={step || (claude ? usageNotes(claude.usage) : '')}
+              standing={
+                step
+                  ? 'working'
+                  : signIn?.state === 'none' && signIn.problem
+                    ? 'failed'
+                    : limited(claude)
+              }
               button={signedIn ? 'Connected' : 'Sign in'}
               open={open || busy}
               onToggle={() => setOpen(!open)}
@@ -104,11 +118,21 @@ export function OwnAis({
     );
     if (!ai && x.app && NOT_OFFERED.includes(x.app)) return null;
     if (ai && !ai.out)
-      return <Row key={x.add} name={x.name} note={usageNotes(ai.usage) || 'Connected'} />;
+      return (
+        <Row
+          key={x.add}
+          name={x.name}
+          ai={x}
+          note={usageNotes(ai.usage) || 'Connected'}
+          standing={limited(ai)}
+        />
+      );
     return (
       <Row
         key={x.add}
         name={x.name}
+        ai={x}
+        {...(ai ? { note: 'Signed out', standing: 'needs' as const } : {})}
         button={ai ? 'Sign in' : 'Add'}
         open={open === x.add}
         onToggle={() => setOpen(open === x.add ? null : x.add)}
@@ -151,11 +175,6 @@ function SignIn({ c, onChange }: { c: Computer; onChange: (c: Computer) => void 
             {s.problem ? 'Try again' : 'Continue'}
           </Button>
         </>
-      )}
-      {(s.state === 'preparing' || s.state === 'checking') && (
-        <p role="status" className="text-muted">
-          {s.state === 'preparing' ? 'Starting' : 'Checking'}
-        </p>
       )}
       {s.state === 'open' && (
         <form

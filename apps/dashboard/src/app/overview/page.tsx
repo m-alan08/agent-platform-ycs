@@ -5,17 +5,17 @@ import Link from 'next/link';
 import { useState } from 'react';
 import { AttentionRow, EventRow } from '@/components/activity';
 import { type FilterState, Filters } from '@/components/filters';
-import { Empty, ErrorNote, Fold, List, PageHeader, Panel, Section } from '@/components/ui';
+import { ErrorNote, Fold, List, Page, PageHeader, Section } from '@/components/ui';
 import { api } from '@/lib/api';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
 import { attention } from '@/lib/signals';
 
+/** A number in the line of numbers: it leads to what it counts. */
 function Stat({ label, value, href }: { label: string; value: number | string; href: string }) {
   return (
-    <Link href={href} className="min-w-0 px-4 py-3 hover:bg-raised/50">
-      <div className="text-xl font-semibold tabular-nums">{value}</div>
-      <div className="text-xs text-muted">{label}</div>
+    <Link href={href} className="whitespace-nowrap hover:text-fg">
+      <span className="font-medium text-fg tabular-nums">{value}</span> {label}
     </Link>
   );
 }
@@ -63,17 +63,8 @@ export default function OverviewPage() {
       <ErrorNote error={ov.error ?? sum.error} />
       {!d && !ov.error && <Skeleton rows={4} className="mx-auto max-w-3xl p-6 max-sm:px-4" />}
       {d && (
-        <div className="mx-auto max-w-3xl space-y-8 p-6 max-sm:px-4">
-          <Panel className="grid grid-cols-4 overflow-hidden max-sm:grid-cols-2">
-            <Stat
-              label="Agents online"
-              value={`${d.counts.agentsOnline}/${d.counts.agentsTotal}`}
-              href="/agents"
-            />
-            <Stat label="Active tasks" value={d.counts.tasksActive} href="/tasks" />
-            <Stat label="Unread messages" value={d.counts.messagesPending} href="/messages" />
-            <Stat label="Open reviews" value={d.counts.reviewsPending} href="/reviews" />
-          </Panel>
+        <Page>
+          {/* What somebody has to do comes first. The numbers are one quiet line under it. */}
           <Section
             title="Needs attention"
             action={
@@ -98,14 +89,12 @@ export default function OverviewPage() {
                 ))}
               </List>
             ) : (
-              <Panel>
-                <Empty title="All clear" />
-              </Panel>
+              <p className="text-ui text-muted">All clear</p>
             )}
             {later.length > 0 && (
               <div className="mt-2">
                 <Fold title="Less urgent" count={later.length}>
-                  <ul className="-m-4 divide-y divide-line">
+                  <ul className="-mx-4 -mt-2 divide-y divide-line">
                     {later.map((i) => (
                       <AttentionRow key={i.id} item={i} />
                     ))}
@@ -113,6 +102,16 @@ export default function OverviewPage() {
                 </Fold>
               </div>
             )}
+            <p className="mt-4 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
+              <Stat
+                label="Agents online"
+                value={`${d.counts.agentsOnline}/${d.counts.agentsTotal}`}
+                href="/agents"
+              />
+              <Stat label="Active tasks" value={d.counts.tasksActive} href="/tasks" />
+              <Stat label="Unread messages" value={d.counts.messagesPending} href="/messages" />
+              <Stat label="Open reviews" value={d.counts.reviewsPending} href="/reviews" />
+            </p>
           </Section>
           {d.recentEvents.length > 0 && (
             <Section title="Recent activity">
@@ -123,7 +122,7 @@ export default function OverviewPage() {
               </List>
             </Section>
           )}
-        </div>
+        </Page>
       )}
     </>
   );
