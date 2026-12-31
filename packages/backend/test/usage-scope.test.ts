@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { Message, ReportUsageResponse, Run, Task } from '@ycs/protocol';
 import { newId } from '@ycs/protocol';
 import { createWorkspace, addMember, issueCredential } from '@ycs/storage';
+import { reportUsage } from '../src/services/usage';
 import { addRepository } from '../src/services/workspace';
 import { startServer } from './helpers';
 
@@ -17,8 +18,8 @@ afterEach(async () => {
 const now = () => new Date().toISOString();
 
 /** Alan's Bot and Spare both work in `core` and `lab`, with one credential per project each. */
-async function world() {
-  s = await startServer(undefined, undefined, { auth: 'required', managedRuns: 'on' });
+async function world(clock?: () => Date) {
+  s = await startServer(undefined, clock, { auth: 'required', managedRuns: 'on' });
   const db = s.app.db;
   const as = (token: string) => ({
     call: <T = { id: string }>(m: string, p: string, b?: unknown) =>
@@ -194,6 +195,33 @@ it('a report with a credential for another project ends no work of an objective'
     `/messages?participant=human:${w.alan.ref.id}`,
   );
   expect(data.map((m) => m.subject)).toContain('Waits for a limit: Tidy');
+});
+
+/** One without a sign-in is for every project, one with a credential for its own. No clock tells the order. */
+describe.each([
+  ['in the same millisecond', 0],
+  ['after the clock was set back', -60_000],
+])('of a report for all projects and one for this, %s', (_, step) => {
+  it.each([
+    ['this', 'limited'],
+    ['this', 'over'],
+    ['all', 'limited'],
+    ['all', 'over'],
+  ])('the later counts: the one for %s, that the limit is %s', async (later, says) => {
+    let t = Date.now();
+    const w = await world(() => new Date(t));
+    const { claim } = await objectiveInLab(w);
+    const reports = async (which: string, limited: boolean) => {
+      const body = { limited, usedPercent: limited ? 100 : 5 };
+      if (which === 'this') await w.report(w.lab, body);
+      else reportUsage(s.app.ctx, w.core.ref.id, body);
+    };
+    await reports(later === 'this' ? 'all' : 'this', says === 'over');
+    t += step;
+    await reports(later, says === 'limited');
+    t += 120_000;
+    expect((await claim())?.status ?? null).toBe(says === 'over' ? 'running' : null);
+  });
 });
 
 describe('a limit that only another project reported', () => {

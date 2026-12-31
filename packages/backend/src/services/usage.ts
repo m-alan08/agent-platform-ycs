@@ -91,13 +91,15 @@ export function currentUsage(ctx: Ctx, agentId: string): AgentUsage | null {
 
 /**
  * The same as far as this project may know it. The limit is the agent's, but a credential for another
- * project is no authority to hold up the work here, so what it reported does not count.
+ * project is no authority to hold up the work here, so what it reported does not count. A project with
+ * a report of its own has those for every project in it too (`reaches`), so its own is the latest. No
+ * time tells which of two came last: they can have the same, and the clock can be set back.
  */
 export function usageIn(ctx: Ctx, agentId: string, projectId: string): AgentUsage | null {
   const u = doc<AgentUsage>(
     ctx.db.get(
       `SELECT doc FROM project_usage WHERE agent_id = ? AND project_id IN (?, '')
-        ORDER BY json_extract(doc, '$.reportedAt') DESC LIMIT 1`,
+        ORDER BY project_id DESC LIMIT 1`,
       agentId,
       projectId,
     ),
@@ -106,9 +108,21 @@ export function usageIn(ctx: Ctx, agentId: string, projectId: string): AgentUsag
 }
 
 /** Without a sign-in a report counts in every project, also in those to come. */
-const EVERYWHERE = [''];
+const EVERYWHERE = '';
 
-function saveUsageIn(ctx: Ctx, agentId: string, projects: Iterable<string>, req: Report): void {
+/** Where a report with this credential counts: one for every project also in each that has its own. */
+function reaches(ctx: Ctx, agentId: string, p: Principal | undefined): string[] {
+  const covered = coveredBy(ctx, p);
+  if (covered) return [...covered];
+  const own = ctx.db.all<{ project_id: string }>(
+    'SELECT project_id FROM project_usage WHERE agent_id = ? AND project_id != ?',
+    agentId,
+    EVERYWHERE,
+  );
+  return [EVERYWHERE, ...own.map((r) => r.project_id)];
+}
+
+function saveUsageIn(ctx: Ctx, agentId: string, projects: string[], req: Report): void {
   for (const id of projects)
     ctx.db.run(
       `INSERT INTO project_usage (agent_id, project_id, doc) VALUES (?, ?, ?)
@@ -169,7 +183,7 @@ export function reportUsage(ctx: Ctx, agentId: string, input: unknown): ReportUs
       itWorks(ctx, agentId);
       const report = redactDeep(current);
       const usage = saveUsage(ctx, agentId, before, report);
-      saveUsageIn(ctx, agentId, coveredBy(ctx, p) ?? EVERYWHERE, report);
+      saveUsageIn(ctx, agentId, reaches(ctx, agentId, p), report);
       stopAtLimit(ctx, agentId);
       const out: ReportUsageResponse = { usage, warnedTaskIds: [], handoffs: [] };
       if (usage.state === 'ok') return out;
@@ -268,8 +282,7 @@ function endAssumedLimit(ctx: Ctx, run: Run): void {
   const over = { limited: false, source: 'observed' } as const;
   const usage = currentUsage(ctx, id);
   if (isOver(usage)) saveUsage(ctx, id, usage, over);
-  const covered = [...(coveredBy(ctx, currentPrincipal()) ?? EVERYWHERE)];
-  const ended = covered.filter((p) => isOver(usageIn(ctx, id, p)));
+  const ended = reaches(ctx, id, currentPrincipal()).filter((p) => isOver(usageIn(ctx, id, p)));
   saveUsageIn(ctx, id, ended, over);
   goOnAfterLimit(ctx, id, ended);
 }
