@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname, useSelectedLayoutSegment } from 'next/navigation';
-import { type ChatHit, type ChatListItem, CHATS_PAGE } from '@ycs/protocol';
+import { type ChannelHit, type ChatHit, type ChatListItem, CHATS_PAGE } from '@ycs/protocol';
 import { useEffect, useRef, useState } from 'react';
 import { followFocus } from '@/lib/ring';
 import { api } from '@/lib/api';
@@ -344,17 +344,42 @@ function useSearch(owner: string) {
     const t = setTimeout(() => setQ(text.trim()), text ? 200 : 0);
     return () => clearTimeout(t);
   }, [text]);
-  const hits = useResource(text.trim() && q ? `search:${owner}:${q}` : null, () =>
-    api.searchChats(q, owner || undefined),
-  );
+  const hits = useResource(text.trim() && q ? `search:${owner}:${q}` : null, async () => {
+    const [chats, channels] = await Promise.all([
+      api.searchChats(q, owner || undefined),
+      // Channels belong to nobody, so one person's chats leave them out. An older server has none.
+      owner ? [] : api.searchChannels(q).catch((): ChannelHit[] => []),
+    ]);
+    return { chats, channels };
+  });
   return { text, setText, hits: hits.data, error: hits.error, on: !!text.trim() };
 }
 
-function Found({ hits, me }: { hits: ChatHit[]; me: string | undefined }) {
+function Found({
+  hits: { chats: hits, channels },
+  me,
+}: {
+  hits: { chats: ChatHit[]; channels: ChannelHit[] };
+  me: string | undefined;
+}) {
   const path = usePathname();
-  if (!hits.length) return <p className="px-2 pt-5 text-ui text-muted">No chats found</p>;
+  if (!hits.length && !channels.length)
+    return <p className="px-2 pt-5 text-ui text-muted">Nothing found</p>;
   return (
-    <ul aria-label="Chats found" className="pt-3">
+    <ul aria-label="Found" className="pt-3">
+      {channels.map((h) => (
+        <li key={h.postId}>
+          <Link
+            href={`/channels/${h.channelId}?thread=${encodeURIComponent(h.threadId)}`}
+            className="block rounded-lg px-2 py-1.5 text-ui hover:bg-raised/70"
+          >
+            <span className="block truncate">
+              <span className="text-muted">#</span> {h.channelName}
+            </span>
+            <span className="line-clamp-2 text-xs break-words text-muted">{h.excerpt}</span>
+          </Link>
+        </li>
+      ))}
       {hits.map((h) => (
         <li key={h.id}>
           <Link
@@ -425,7 +450,7 @@ function SidebarContent() {
             <NavIcon label="Search" />
             <input
               type="search"
-              aria-label="Search chats"
+              aria-label="Search chats and channels"
               placeholder="Search"
               maxLength={200}
               value={search.text}

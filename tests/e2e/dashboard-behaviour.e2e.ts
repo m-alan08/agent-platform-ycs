@@ -1090,7 +1090,10 @@ setTimeout(() => { try { top.location = '${away}/t'; } catch {} location = '${aw
 
   // A project's instructions, while somebody else changes them too.
   await page.goto(base + '/projects', { waitUntil: 'domcontentloaded' });
-  await page.getByRole('button', { name: 'Project first', exact: true }).click({ timeout: 15000 });
+  await page
+    .locator('main')
+    .getByRole('button', { name: 'Project first', exact: true })
+    .click({ timeout: 15000 });
   const guide = page.getByLabel('Instructions', { exact: true });
   await guide.fill('Mine');
   await call('PUT', '/projects/first/guide', { as: human, instructions: 'Theirs', version: 0 });
@@ -1135,7 +1138,7 @@ setTimeout(() => { try { top.location = '${away}/t'; } catch {} location = '${aw
   await side.getByText('Greater.').waitFor();
   check((await side.getByText('Pinned').count()) === 0, 'search: takes the place of the list');
   await search.fill('nothing like this');
-  await side.getByText('No chats found').waitFor();
+  await side.getByText('Nothing found').waitFor();
   await search.press('Escape');
   await side.getByText('Pinned').waitFor();
   const gone = page.url();

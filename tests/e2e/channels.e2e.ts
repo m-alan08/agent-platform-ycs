@@ -222,7 +222,7 @@ try {
     'sidebar: a person opens their chats, and their AIs have names',
   );
   await page.getByRole('searchbox', { name: 'Search chats' }).fill('photos');
-  await page.getByRole('list', { name: 'Chats found' }).getByText('Product photos').waitFor();
+  await page.getByRole('list', { name: 'Found' }).getByText('Product photos').waitFor();
   await page.getByRole('searchbox', { name: 'Search chats' }).fill('');
 
   // --- writing
@@ -314,6 +314,14 @@ try {
   await edit.press('Enter');
   await feed(page).getByText('Edited').waitFor();
   await feed(other).getByText('get 10% off.').waitFor();
+  // The search beside the chats finds what stands in a channel too (1.27.0).
+  await other.getByRole('searchbox', { name: 'Search chats' }).fill('10% off');
+  await other
+    .getByRole('list', { name: 'Found' })
+    .getByRole('link', { name: /10% off/ })
+    .waitFor();
+  await other.getByRole('searchbox', { name: 'Search chats' }).fill('');
+  check(true, 'search: a message of a channel is found beside the chats');
   check(true, 'edit: here, and in the other window');
   await box(page).fill('Oops');
   await box(page).press('Enter');

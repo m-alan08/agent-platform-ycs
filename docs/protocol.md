@@ -147,14 +147,39 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
-### 1.27.0 (additive: the app tells its window about a newer version)
+### 1.28.0 (additive: the app tells its window about a newer version)
 
 - `AppBridge.update()`, `updateNow()` and `onUpdate(f)`, with `AppUpdate { version, loading }`. Only between the Mac app and its
-  own window; no endpoint changed. Absent in apps up to 0.4.2, which ask with a dialog at each start instead: a page then shows
+  own window; no endpoint changed. Absent in apps up to 0.4.3, which ask with a dialog at each start instead: a page then shows
   no button.
 
-Stricter in 1.27.0, as 1.26.0 already meant it: `GET /runs` leaves out the runs of chats the caller may not read, and
+Stricter in 1.28.0, as 1.26.0 already meant it: `GET /runs` leaves out the runs of chats the caller may not read, and
 the runs that answer a question from such a chat; `GET /files/:id` answers 404 for a file of one.
+
+### 1.27.0 (additive: who answered instead and why, search in channels, no local paths in answers)
+
+From a functional audit of the app (30 December 2026).
+
+- `AgentQuestion.instead` `{ fromName, toName, limit, until? }`, while a question is `allowed` or
+  `answered`: another AI of the same person is at it than the one of the chat that was asked.
+  `limit`: the first was at its limit; otherwise it was signed out or its computer was off. Clients
+  say it in the thread ("Gemini reached its limit. Grok answered."). Absent where the AI that was
+  asked answers, and from older servers.
+- `GET /channels/search?q=` answers `ChannelHit[]` `{ channelId, channelName, projectId, postId,
+threadId, excerpt }`: the ten newest posts with these words in the channels of the caller's
+  projects, from three letters on. People only. An older server answers 404: clients show chats alone.
+- **Server behaviour, no field:** the answer to a question is stored and posted without where things
+  are on the computer it was written on (`withoutLocalPaths`: a path below a person's own folder,
+  `/var/folders` or a run's folder becomes the file's name). The task of a question that an AI asked
+  is titled `Question from <person>’s <AI>`. `TeamOverview.exchanges` leaves out a question that a
+  person asked in a channel: it is not between AIs.
+- `AgentUsage.refused`: its service refused work. A later reading of its windows that shows room
+  does not end that, for the limit that was hit need not be one of them (Gemini showed "100% left
+  this week" right after "Individual quota reached"). It ends when its time is over, when an answer
+  comes, or when a reading says `allowed: true`.
+- **Worker behaviour, no field:** a connector of the person's own ChatGPT that did not start is a
+  notice of level `detail` with what the program said as `data`, not `info`. Only the tools of
+  Agentycs itself not starting is `info`, with what to do.
 
 ### 1.26.0 (stricter: branch names, more credential shapes, lists by project id)
 

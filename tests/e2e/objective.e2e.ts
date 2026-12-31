@@ -398,7 +398,7 @@ try {
   await look(ann.page, 'whose-chats-1280');
   await sidebar.getByRole('searchbox', { name: 'Search chats' }).fill('price');
   await sidebar.getByRole('combobox', { name: 'Whose chats' }).selectOption({ label: LONG });
-  const found = sidebar.getByRole('list', { name: 'Chats found' });
+  const found = sidebar.getByRole('list', { name: 'Found' });
   await found.getByRole('link', { name: /Which price is it now/ }).waitFor();
   check((await found.getByRole('link').count()) === 1, '6: search can be for one person');
   await look(ann.page, 'whose-search-1280');
@@ -428,9 +428,10 @@ try {
   }
   shown = ben.page;
   await ben.page.getByRole('searchbox', { name: 'Search chats' }).fill('price');
-  const hits = ben.page.getByRole('list', { name: 'Chats found' }).getByRole('link');
+  const hits = ben.page.getByRole('list', { name: 'Found' }).getByRole('link');
   await hits.first().waitFor();
-  check((await hits.count()) === 1, '6: a member finds their own chats alone');
+  // (1.26.0) A chat is its person's and the founder's: a teammate does not find it.
+  check((await hits.count()) === 1, '6: a member finds their own chats only');
   check(
     (await ben.page.getByRole('combobox', { name: 'Whose chats' }).count()) === 0,
     '6: a member has no such choice, also when searching',

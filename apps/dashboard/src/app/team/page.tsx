@@ -7,13 +7,24 @@ import { useState } from 'react';
 import { OriginBadge, ProviderMark } from '@/components/directory';
 import { KnownAbout } from '@/components/knowledge';
 import { StandingMark } from '@/components/standing';
-import { Badge, Empty, ErrorNote, Fold, List, Page, PageHeader, Section } from '@/components/ui';
+import { AddPeople } from '@/components/channels/people';
+import {
+  Badge,
+  Button,
+  Empty,
+  ErrorNote,
+  Fold,
+  List,
+  Page,
+  PageHeader,
+  Section,
+} from '@/components/ui';
 import { api } from '@/lib/api';
 import { APP_NAME } from '@/lib/apps';
 import { usageNotes } from '@/lib/chats';
 import { relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
-import { usePaced } from '@/lib/live';
+import { usePaced, useResource } from '@/lib/live';
 import { type Standing, inkOf } from '@/lib/states';
 import { Exchanges, Work } from './work';
 
@@ -30,7 +41,13 @@ const STATUS: Record<
 };
 
 export default function TeamPage() {
-  const { auth, session } = useIdentity();
+  const { auth, session, projectId: chosen } = useIdentity();
+  const [adding, setAdding] = useState(false);
+  const founder = auth === 'required' && session?.role === 'owner';
+  // Who may add people: the founder, to the project they are in, or their first where none is chosen.
+  const projects = useResource(founder ? 'projects' : null, () => api.listProjects());
+  const projectId = chosen ?? projects.data?.[0]?.id ?? null;
+  const mayAdd = founder && !!projectId;
   const team = usePaced(auth === 'required' ? 'team' : null, async () => ({
     ...(await api.team()),
     read: Date.now(),
@@ -38,9 +55,25 @@ export default function TeamPage() {
   const people = team.data?.people ?? [];
   return (
     <>
-      <PageHeader title="Team" />
+      <PageHeader
+        title="Team"
+        actions={
+          mayAdd && (
+            <Button size="sm" aria-expanded={adding} onClick={() => setAdding(!adding)}>
+              Add people
+            </Button>
+          )
+        }
+      />
       <ErrorNote error={team.error} />
       <Page>
+        {mayAdd && adding && (
+          <section aria-label="Add people" className="max-w-sm rounded-xl border border-line">
+            <div className="pt-2">
+              <AddPeople projectId={projectId} />
+            </div>
+          </section>
+        )}
         {!team.data && !team.error && auth !== 'off' && <Skeleton />}
         {auth === 'off' ? (
           <Empty title="Needs a shared server">

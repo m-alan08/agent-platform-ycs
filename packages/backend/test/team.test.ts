@@ -514,7 +514,8 @@ describe('who works on what', () => {
       personName: 'bob',
       chatId: null,
       state: 'working',
-      step: 'Question from ann',
+      // An AI asked, so it is named: its person did not ask.
+      step: 'Question from ann’s ann:bot',
     });
     await w.finish(bots.bob, run, w.reply('Port 81.'));
     const answered = (await w.team(people.ned)).exchanges!.find((e) => e.kind === 'question');
