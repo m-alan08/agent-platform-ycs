@@ -126,6 +126,57 @@ describe('managed-run worker', () => {
     expect(toClaude.every((m) => m.delivery.state === 'acknowledged')).toBe(true);
   });
 
+  it('one that went over its budget changes nothing and tells nobody that it is done', async () => {
+    for (const crashes of [false, true]) {
+      const x = await setup();
+      s.app.db.run(
+        "UPDATE runs SET doc = json_set(doc, '$.budget', json(?)) WHERE id = ?",
+        ...[JSON.stringify({ maxTokens: 100 }), x.run.id],
+      );
+      const sim = new SimulatedExecutor([{ ok: { reply: 'Done.' }, spent: { tokens: 101 } }]);
+      const works = runWorker({
+        ...{ ...x.base, workerId: 'w1', executor: sim },
+        onPhase: (p) => {
+          if (crashes && p === 'executed') throw new SimulatedCrash('killed');
+        },
+      });
+      if (crashes) {
+        await expect(works).rejects.toBeInstanceOf(SimulatedCrash);
+        x.advance(11_000);
+        await runWorker({ ...x.base, workerId: 'w2', executor: sim });
+      } else expect(await works).toMatchObject({ claimed: 1, succeeded: 0 });
+      expect(sim.calls).toHaveLength(1);
+      expect(await x.client.getRun(x.run.id)).toMatchObject({
+        ...{ status: 'failed', usage: { tokens: 101 } },
+        lastError: { kind: 'budget_exceeded' },
+      });
+      const fx = await sideEffects(x.client, x.task.id, x.run.id);
+      expect(fx.replies).toEqual([]);
+      expect(fx.evidence).toEqual([]);
+      expect(fx.task.state).toBe('in_progress');
+      const events = (await x.client.listRunEvents(x.run.id)).map((e) => e.event);
+      expect(events.filter((e) => e === 'run.budget_exceeded')).toHaveLength(1);
+      if (crashes) continue;
+      await s.close();
+      s.cleanup();
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
+  it('one within its budget does, and what it used is counted once', async () => {
+    const x = await setup();
+    s.app.db.run(
+      "UPDATE runs SET doc = json_set(doc, '$.budget', json(?)) WHERE id = ?",
+      ...[JSON.stringify({ maxTokens: 100 }), x.run.id],
+    );
+    const sim = new SimulatedExecutor([{ ok: { reply: 'Done.' }, spent: { tokens: 100 } }]);
+    await runWorker({ ...x.base, workerId: 'w1', executor: sim });
+    expect(await x.client.getRun(x.run.id)).toMatchObject({
+      ...{ status: 'succeeded', usage: { tokens: 100 } },
+    });
+    expect((await sideEffects(x.client, x.task.id, x.run.id)).replies).toHaveLength(1);
+  });
+
   it('recovers from a crash after execution without re-running the provider or duplicating writes', async () => {
     const x = await setup();
     const sim = new SimulatedExecutor([{ ok: { reply: 'Done.' } }]);

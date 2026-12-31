@@ -280,6 +280,9 @@ Additive in 1.26.0, for work that agents do by themselves (see `docs/evals/READM
   completes no task. It counts as stopped from that moment, also before the server has ended it: what its worker or
   agent says without a lease is refused as after a cancellation, also a review's verdict, and what it had recorded
   counts for nothing. When a person had cancelled it, or its task or objective has ended, it is `cancelled` as before.
+  - A worker sends the `usage` of an answer with its next `POST /runs/:id/heartbeat`, before it commits, tests, changes
+    the task, submits a verdict or writes to anybody. A run whose answer went over the budget says nowhere that it is
+    done. Up to 1.26.0 the `usage` came only with the end, when its person had been told already.
 - **`GET /workers`** leaves out `lastError` for a credential that is limited to some projects, also for the AI's own
   person: it does not say which project it is from.
 - **Workers of an earlier version** go on as before until a run of the task is stopped or paused. After that the server

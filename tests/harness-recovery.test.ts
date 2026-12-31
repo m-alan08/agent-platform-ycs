@@ -231,6 +231,48 @@ describe('what an answer used (1.26.0)', () => {
   }, 60_000);
 });
 
+describe('a run that its AI’s answer took over its budget', () => {
+  /** What the AI was asked and says, as if its run had been asked for with so little. */
+  const tooMuch = (step: Step): Step => {
+    w.s.app.db.run(
+      `UPDATE runs SET doc = json_set(doc, '$.budget', json('{"maxTokens":100}'))
+         WHERE status = 'running'`,
+    );
+    return { ...step, spent: { tokens: 101 } } as Step;
+  };
+  const said = async (by: { id: string }) =>
+    (await w.client.listMessages({ limit: 200 })).filter((m) => m.from.id === by.id);
+
+  it('commits nothing, corrects nothing and tells nobody that it is done', async () => {
+    const x = await implemented(() => tooMuch(write('exports.add = (a, b) => a * b;\n')));
+    expect(x.maker.calls).toHaveLength(1);
+    expect(x.implement).toHaveLength(1);
+    expect(x.implement[0]).toMatchObject({
+      ...{ status: 'failed', usage: { tokens: 101 } },
+      lastError: { kind: 'budget_exceeded' },
+    });
+    expect(x.implement[0]!.result).toBeUndefined();
+    expect(await said(w.implementer)).toEqual([]);
+    const { task, evidence } = await w.client.getTask(x.implement[0]!.taskId);
+    expect(evidence).toEqual([]);
+    expect(task.state).not.toBe('completed');
+  }, 60_000);
+
+  it('submits no verdict', async () => {
+    const x = await implemented(() => write(FIXED));
+    const judge = new StandIn(() => tooMuch(approve));
+    await w.work(w.reviewer.id, judge);
+    expect(judge.calls).toHaveLength(1);
+    const { reviews } = await w.client.getTask(x.implement[0]!.taskId);
+    expect(reviews).toHaveLength(1);
+    expect(reviews[0]!.results).toEqual([]);
+    const runs = await w.client.listRuns({ project: 'agent-platform-ycs' });
+    expect(runs.find((r) => r.mode === 'review')).toMatchObject({
+      ...{ status: 'failed', lastError: { kind: 'budget_exceeded' } },
+    });
+  }, 60_000);
+});
+
 describe('a plan the planner itself calls impossible', () => {
   it('is not asked for again', async () => {
     w = await makeWorld();
