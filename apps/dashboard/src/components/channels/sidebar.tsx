@@ -387,7 +387,7 @@ export function TeamList({
                 <span className="flex max-w-1/2 flex-wrap justify-end gap-1 py-1">
                   {p.ais.map((a) => (
                     <span key={a.id} role="img" aria-label={aiState(a)} title={aiState(a)}>
-                      <AiFace of={{ ...a, kind: 'ai' }} off={!isConnected(a)} />
+                      <AiFace of={{ ...a, kind: 'ai' }} off={!isConnected(a)} lively />
                     </span>
                   ))}
                 </span>

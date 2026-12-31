@@ -11,6 +11,9 @@ import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
 import { attention } from '@/lib/signals';
 
+/** So many are read at a glance. */
+const FEW = 5;
+
 /** A number in the line of numbers: it leads to what it counts. */
 function Stat({ label, value, href }: { label: string; value: number | string; href: string }) {
   return (
@@ -57,6 +60,8 @@ export default function OverviewPage() {
     forMe ? [] : (d?.signals ?? []),
   );
 
+  const others = [...now.slice(FEW), ...later];
+
   return (
     <>
       <PageHeader title="Overview" actions={<Filters value={f} onChange={setRest} />} />
@@ -84,18 +89,18 @@ export default function OverviewPage() {
           >
             {now.length ? (
               <List>
-                {now.map((i) => (
+                {now.slice(0, FEW).map((i) => (
                   <AttentionRow key={i.id} item={i} />
                 ))}
               </List>
             ) : (
               <p className="text-ui text-muted">All clear</p>
             )}
-            {later.length > 0 && (
+            {others.length > 0 && (
               <div className="mt-2">
-                <Fold title="Less urgent" count={later.length}>
+                <Fold title={now.length > FEW ? 'More' : 'Less urgent'} count={others.length}>
                   <ul className="-mx-4 -mt-2 divide-y divide-line">
-                    {later.map((i) => (
+                    {others.map((i) => (
                       <AttentionRow key={i.id} item={i} />
                     ))}
                   </ul>
@@ -109,18 +114,20 @@ export default function OverviewPage() {
                 href="/agents"
               />
               <Stat label="Active tasks" value={d.counts.tasksActive} href="/tasks" />
-              <Stat label="Unread messages" value={d.counts.messagesPending} href="/messages" />
               <Stat label="Open reviews" value={d.counts.reviewsPending} href="/reviews" />
+              <Link href="/runs" className="hover:text-fg">
+                Runs
+              </Link>
             </p>
           </Section>
           {d.recentEvents.length > 0 && (
-            <Section title="Recent activity">
-              <List>
+            <Fold title="Recent activity">
+              <ul className="-mx-4 -mt-2 divide-y divide-line">
                 {d.recentEvents.slice(0, 8).map((e) => (
                   <EventRow key={e.id} e={e} />
                 ))}
-              </List>
-            </Section>
+              </ul>
+            </Fold>
           )}
         </Page>
       )}

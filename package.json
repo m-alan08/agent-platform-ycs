@@ -41,6 +41,7 @@
     "test:e2e:app": "tsx tests/e2e/app.e2e.ts",
     "test:e2e:ux": "tsx tests/e2e/ux-rules.e2e.ts",
     "test:e2e:motion": "tsx tests/e2e/motion.e2e.ts",
+    "stress": "tsx tests/stress/stress.ts",
     "seed:demo": "pnpm --filter @ycs/backend seed:demo",
     "backend:demo": "YCS_DATA_MODE=demo pnpm --filter @ycs/backend start",
     "doctor": "node scripts/doctor.mjs",

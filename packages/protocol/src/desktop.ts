@@ -68,6 +68,12 @@ export interface DictationLanguages {
   languages: string[];
 }
 
+/** (1.28.0) A newer version of the app. `loading`: from 0 to 1, while it is being put in place. */
+export interface AppUpdate {
+  version: string;
+  loading: number | null;
+}
+
 export interface AppBridge {
   version: string;
   ais: () => Promise<AppAis>;
@@ -105,6 +111,11 @@ export interface AppBridge {
   waiting?: (n: number) => Promise<void>;
   /** (1.22.0) The window in front, after a click on a notice. */
   front?: () => Promise<void>;
+  /** (1.28.0) Null: this is the newest one, as far as the app knows. */
+  update?: () => Promise<AppUpdate | null>;
+  /** Puts it in place. The app ends and opens again, or shows where to load it from. */
+  updateNow?: () => Promise<void>;
+  onUpdate?: (f: (u: AppUpdate | null) => void) => () => void;
   onDictation?: (f: (d: Dictation) => void) => () => void;
   onChange: (f: (ais: AppAis) => void) => () => void;
 }

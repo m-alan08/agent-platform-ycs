@@ -147,6 +147,15 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.28.0 (additive: the app tells its window about a newer version)
+
+- `AppBridge.update()`, `updateNow()` and `onUpdate(f)`, with `AppUpdate { version, loading }`. Only between the Mac app and its
+  own window; no endpoint changed. Absent in apps up to 0.4.3, which ask with a dialog at each start instead: a page then shows
+  no button.
+
+Stricter in 1.28.0, as 1.26.0 already meant it: `GET /runs` leaves out the runs of chats the caller may not read, and
+the runs that answer a question from such a chat; `GET /files/:id` answers 404 for a file of one.
+
 ### 1.27.0 (additive: who answered instead and why, search in channels, no local paths in answers)
 
 From a functional audit of the app (30 December 2026).

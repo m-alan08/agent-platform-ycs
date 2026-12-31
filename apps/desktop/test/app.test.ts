@@ -18,7 +18,7 @@ import { agreedTo, recordAgreed } from '@ycs/client/runtime';
 import { Ais, type AisOptions } from '../src/ais';
 import { mayAsk, serverOf } from '../src/bridge';
 import { AiFiles, computerId } from '../src/places';
-import { isNewer, newerVersion } from '../src/update';
+import { isNewer, newerVersion, Offer } from '../src/update';
 
 describe('E29: updates', () => {
   it('knows a newer version, and nothing else', () => {
@@ -38,6 +38,73 @@ describe('E29: updates', () => {
     expect(await newerVersion('0.1.0', answers('<html>'))).toBeNull();
     const offline = (() => Promise.reject(new Error('offline'))) as typeof fetch;
     expect(await newerVersion('0.1.0', offline)).toBeNull();
+  });
+});
+
+describe('the offer of a newer version', () => {
+  const offers = (yes: boolean, install = async (_: string, __: (p: number) => void) => {}) => {
+    const file = join(mkdtempSync(join(tmpdir(), 'ycs-offer-')), 'update.json');
+    const [asked, told, installed]: [string[], unknown[], string[]] = [[], [], []];
+    const start = () =>
+      new Offer({
+        file,
+        ask: async (v) => (asked.push(v), yes),
+        install: (v, loaded) => (installed.push(v), install(v, loaded)),
+        changed: (now) => told.push(now),
+      });
+    return { file, asked, told, installed, start };
+  };
+  it('is asked once, and stays in the window after "Later", also after a restart', async () => {
+    const x = offers(false);
+    const first = x.start();
+    expect(first.now()).toBeNull();
+    await first.found('0.5.0');
+    await first.found('0.5.0');
+    expect(first.now()).toEqual({ version: '0.5.0', loading: null });
+    // Nobody could say whether there is one: it is still there.
+    await first.found(null);
+    expect(first.now()).toEqual({ version: '0.5.0', loading: null });
+    const second = x.start();
+    await second.found('0.5.0');
+    expect(second.now()).toEqual({ version: '0.5.0', loading: null });
+    expect(x.asked).toEqual(['0.5.0']);
+    expect(x.installed).toEqual([]);
+    // The next one is asked about again.
+    await second.found('0.6.0');
+    expect(x.asked).toEqual(['0.5.0', '0.6.0']);
+    expect(second.now()?.version).toBe('0.6.0');
+  });
+  it('is asked again when the file is damaged', async () => {
+    const x = offers(false);
+    writeFileSync(x.file, '{');
+    await x.start().found('0.5.0');
+    expect(x.asked).toEqual(['0.5.0']);
+  });
+  it('is taken with the button, once, and says how far it is', async () => {
+    let end = () => {};
+    const x = offers(false, async (_, loaded) => {
+      for (const p of [0, 0.004, 0.42, 0.421, 1]) loaded(p);
+      await new Promise<void>((r) => (end = r));
+    });
+    const o = x.start();
+    await o.take(); // nothing is offered yet
+    expect(x.installed).toEqual([]);
+    await o.found('0.5.0');
+    x.told.length = 0;
+    const taking = o.take();
+    await o.take();
+    await o.found('0.6.0'); // not in the middle of it
+    expect(x.installed).toEqual(['0.5.0']);
+    expect(x.told).toEqual([0, 0.42, 1].map((loading) => ({ version: '0.5.0', loading })));
+    // It did not work, or the person did not want to stop an answer: the button is back.
+    end();
+    await taking;
+    expect(o.now()).toEqual({ version: '0.5.0', loading: null });
+  });
+  it('is taken right away after "Update"', async () => {
+    const x = offers(true);
+    await x.start().found('0.5.0');
+    expect(x.installed).toEqual(['0.5.0']);
   });
 });
 

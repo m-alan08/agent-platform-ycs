@@ -8,7 +8,11 @@ WORKDIR /app
 COPY . .
 RUN pnpm install --frozen-lockfile --filter '!@ycs/desktop'
 # The pages ask the server at the address they came from.
-RUN NEXT_PUBLIC_YCS_API_URL=/v1 pnpm -C apps/dashboard build && rm -rf apps/dashboard/.next/cache
+# Search engines are told where they are.
+ARG PUBLIC_URL
+ARG RAILWAY_PUBLIC_DOMAIN
+RUN NEXT_PUBLIC_YCS_SITE="${PUBLIC_URL:-${RAILWAY_PUBLIC_DOMAIN:+https://$RAILWAY_PUBLIC_DOMAIN}}" \
+  NEXT_PUBLIC_YCS_API_URL=/v1 pnpm -C apps/dashboard build && rm -rf apps/dashboard/.next/cache
 ENV NODE_ENV=production DATA_DIR=/data
 EXPOSE 8080
 # It ends its parts itself, so it must get the host's signal.

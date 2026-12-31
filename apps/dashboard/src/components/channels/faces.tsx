@@ -1,17 +1,9 @@
 import type { PostAuthor } from '@ycs/protocol';
+import { kindOf } from '@/lib/ai-faces';
 import { cx } from '@/lib/format';
 import { hueOf, initial } from '@/lib/channels';
+import { AiPortrait } from '../ai-faces';
 import { useTeam } from './data';
-
-/** The letter and the colour of an AI. */
-function markOf({ provider, app, kind }: Pick<PostAuthor, 'provider' | 'app' | 'kind'>) {
-  if (provider === 'claude-code') return ['C', '--face-claude'] as const;
-  if (provider === 'codex') return ['X', '--face-codex'] as const;
-  if (app === 'gemini') return ['G', '--face-gemini'] as const;
-  if (app === 'grok') return ['K', '--fg'] as const;
-  if (app === 'cursor') return ['U', '--fg'] as const;
-  return [kind === 'app' ? 'A' : '?', '--muted'] as const;
-}
 
 const SIZES = {
   xs: 'size-4 rounded text-2xs',
@@ -20,6 +12,8 @@ const SIZES = {
   lg: 'size-9 rounded-lg text-lg',
 };
 type Size = keyof typeof SIZES;
+/** In a row an AI is smaller than its person. */
+const AI_SIZES: Record<Size, string> = { xs: 'size-4', sm: 'size-4', md: 'size-7', lg: 'size-9' };
 
 const color = (c: string) => ({ '--c': `var(${c})` }) as React.CSSProperties;
 
@@ -55,24 +49,21 @@ export function AiFace({
   of,
   size = 'sm',
   off,
+  lively,
 }: {
   of: Pick<PostAuthor, 'provider' | 'app' | 'kind'>;
   size?: Size;
-  /** Not connected: without its colour. */
+  /** Not connected: asleep, without its colour. */
   off?: boolean;
+  lively?: boolean;
 }) {
-  const [letter, c] = markOf(of);
   return (
-    <span
-      aria-hidden
-      style={color(off ? '--faint' : c)}
-      className={cx(
-        'washed inline-flex shrink-0 items-center justify-center font-mono font-semibold',
-        SIZES[size],
-      )}
-    >
-      {letter}
-    </span>
+    <AiPortrait
+      kind={kindOf(of)}
+      state={off ? 'asleep' : 'awake'}
+      lively={lively}
+      className={AI_SIZES[size]}
+    />
   );
 }
 

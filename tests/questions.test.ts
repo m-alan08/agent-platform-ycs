@@ -789,6 +789,23 @@ async function shared(bobsAi: Provider = 'claude-code') {
 }
 
 describe('on a shared server', () => {
+  it('the run that answers one is read by the person asked and the founder alone', async () => {
+    const x = await shared();
+    const [, q] = await x.asking();
+    await x.bob.api.allowQuestion(q.id, { as: x.bob.as });
+    const [run] = await x.questionRuns();
+    // It brings the chat it knows about along.
+    expect(run!.instructions).toContain('Soup.');
+    for (const p of [x.ann, x.annBot]) {
+      const seen = await p.api.listRuns({ project: 'lab' });
+      expect(seen.some((r) => r.chatId)).toBe(true);
+      expect(JSON.stringify(seen)).not.toContain('Soup.');
+      await expect(p.api.getRun(run!.id)).rejects.toMatchObject({ status: 404 });
+    }
+    for (const p of [x.fay, x.bobBot])
+      expect((await p.api.listRuns({ project: 'lab' })).map((r) => r.id)).toContain(run!.id);
+  });
+
   it('nobody else sees or decides a question, and it ends when somebody leaves (E38)', async () => {
     const { db, ws, fay, ann, bob, cat, eve, annBot, bobBot, answer, asking } = await shared();
     const [id, q] = await asking();

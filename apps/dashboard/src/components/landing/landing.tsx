@@ -3,8 +3,10 @@
 import '@fontsource-variable/mona-sans/wdth.css';
 import './landing.css';
 import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from 'react';
+import { loadConnection } from '@/lib/api';
 import { isMac, known } from '@/lib/front';
 import { still } from '@/lib/motion';
+import { QUESTIONS } from '@/lib/site';
 import { play, SPEAKS } from './film';
 import { COLOURS } from './worlds';
 
@@ -23,7 +25,12 @@ export function Landing() {
   const first = useRef<HTMLElement>(null);
   useEffect(() => {
     setMac(isMac(navigator.userAgent, navigator.maxTouchPoints));
-    setBack(known());
+    // Here without a cookie, but on the way in: with a key from before there were cookies, or back from
+    // GitHub with a browser that kept none. The inside of the app knows what to do.
+    const { pathname, hash } = window.location;
+    if (pathname === '/' && (loadConnection().token || hash === '#signed-in'))
+      return window.location.replace(`/?in${hash}`);
+    setBack(known() && pathname !== '/');
   }, []);
   useEffect(() => {
     const less = matchMedia('(prefers-reduced-motion: reduce)');
@@ -215,6 +222,28 @@ export function Landing() {
           </ol>
         </section>
       )}
+
+      <section
+        aria-labelledby="questions"
+        className="px-5 pb-24 sm:px-[max(2rem,50vw-30rem)] sm:pb-32 [&:nth-child(3)]:pt-24"
+      >
+        <h2 id="questions" className="text-[8vw] sm:text-[2rem]">
+          Questions
+        </h2>
+        <div className="mt-8 border-t border-black">
+          {QUESTIONS.map(({ q, a }) => (
+            <details key={q} className="group border-b border-black/15">
+              <summary className="flex cursor-pointer list-none items-center justify-between gap-6 py-5 text-lg leading-snug [&::-webkit-details-marker]:hidden">
+                <h3>{q}</h3>
+                <span aria-hidden className="transition-transform group-open:rotate-45">
+                  +
+                </span>
+              </summary>
+              <p className="max-w-2xl pb-6 text-base leading-normal opacity-60">{a}</p>
+            </details>
+          ))}
+        </div>
+      </section>
     </main>
   );
 }
