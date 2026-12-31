@@ -201,12 +201,19 @@ describe('a teammate’s AI', () => {
     await x.ana.api.allowQuestion((await question()).id, { as: x.ana.as });
     // Allowed is not at work: no computer has taken it yet.
     expect(await question()).toMatchObject({ state: 'allowed', work: 'queued' });
+    // Whoever looks at the channel is told, or the post would go on saying that nothing began.
+    const told: string[] = [];
+    const off = x.w.s.app.bus.subscribe(
+      (e) => void (e.type === 'channel.updated' && told.push(e.entityId!)),
+    );
     const { run } = await x.anas.api.claimRun({
       as: x.anas.as,
       workerId: 'w',
       leaseSeconds: 10,
       can: ['questions'],
     });
+    off();
+    expect(told).toContain(x.general.id);
     expect(await question()).toMatchObject({ state: 'allowed', work: 'working' });
     // Its computer went away in the middle of it: nobody is at it now.
     x.w.advance(60_000);

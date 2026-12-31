@@ -84,7 +84,7 @@ import {
 import { READY_MS, workerSeen } from './presence';
 import { recordRunEvent } from './run-events';
 import { recordWorkerError, recordWorkerSeen } from './worker-health';
-import { mayAnswer } from './question-store';
+import { mayAnswer, tellChannelOf } from './question-store';
 import { cleanSteps, dropLive, keepLive, liveOf } from './live';
 import { getTaskRecord, transition } from './tasks';
 import {
@@ -1434,6 +1434,8 @@ function claim(ctx: Ctx, input: unknown, ended: string[]): { run: Run | null } {
       delete claimed.trace;
       dropLive(ctx, claimed.id);
       save(ctx, claimed);
+      // From now on its post says that an AI is at it.
+      if (claimed.question) tellChannelOf(ctx, claimed.question.id);
       recordRunEvent(ctx, {
         runId: claimed.id,
         projectId: claimed.projectId,
