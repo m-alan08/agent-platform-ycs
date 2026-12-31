@@ -11,23 +11,14 @@ import { pathsProblem, splitPaths } from '@/lib/tidy';
 import type { ActorRef, Run, Task, TaskDetail } from '@ycs/protocol';
 import { useState } from 'react';
 import { Actor, useDirectory } from './directory';
-import {
-  ActionButton,
-  Button,
-  Badge,
-  Input,
-  Label,
-  Mono,
-  Panel,
-  Select,
-  Textarea,
-  LastUsed,
-} from './ui';
+import { StandingMark } from './standing';
+import { ActionButton, Button, Badge, Input, Label, Mono, Select, Textarea, LastUsed } from './ui';
 import { api } from '@/lib/api';
 import { humanize, label, relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
 import { type RecordKind, actorRecord, evidenceRecord, testVerdict } from '@/lib/records';
+import { type Standing, inkOf } from '@/lib/states';
 
 export const runTone = {
   awaiting_approval: 'warn',
@@ -38,6 +29,43 @@ export const runTone = {
   failed: 'bad',
   cancelled: 'neutral',
 } as const;
+
+/** How a run stands, in the marks of a chat. Null when it is over and nothing went wrong. */
+export function runStanding(r: Run): Standing | null {
+  if (r.status === 'running') return 'working';
+  if (r.status === 'queued') return 'waiting';
+  if (r.status === 'awaiting_approval') return 'needs';
+  // With a time, it goes on by itself.
+  if (r.status === 'paused') return r.pause?.until ? 'waiting' : 'needs';
+  return r.status === 'failed' ? 'failed' : null;
+}
+
+/**
+ * The mark and the one word of a run. A run that went well says nothing, unless `always`: in a
+ * list its time stands there.
+ */
+export function RunState({
+  run,
+  mine = false,
+  always = false,
+}: {
+  run: Run;
+  /** This person is the one who has to approve it. */
+  mine?: boolean;
+  always?: boolean;
+}) {
+  const ai = useDirectory().get(run.agent);
+  const standing = runStanding(run);
+  if (run.status === 'succeeded' && !always) return null;
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1.5">
+      {standing && <StandingMark standing={standing} ink={inkOf(ai)} label="" />}
+      <Badge tone={runTone[run.status]}>
+        {mine && run.status === 'awaiting_approval' ? 'Needs your approval' : label(run.status)}
+      </Badge>
+    </span>
+  );
+}
 
 const KIND_LABEL: Record<RecordKind, string> = {
   automated: 'Automatic',
@@ -94,7 +122,7 @@ export function RunWorkspaceView({ run }: { run: Run }) {
         </p>
       ))}
       {res && (
-        <Panel className="space-y-1.5 p-3">
+        <div className="space-y-1.5 border-t border-line pt-3">
           <div className="flex items-center gap-2">
             <KindBadge kind="observed" />
           </div>
@@ -154,7 +182,7 @@ export function RunWorkspaceView({ run }: { run: Run }) {
           )}
           {res.test && (
             <details>
-              <summary className="cursor-pointer text-2xs text-faint">Test output</summary>
+              <summary className="cursor-pointer text-xs text-muted">Test output</summary>
               <pre className="mt-1 max-h-64 overflow-auto font-mono text-xs whitespace-pre-wrap">
                 {res.test.outputTail}
               </pre>
@@ -162,7 +190,7 @@ export function RunWorkspaceView({ run }: { run: Run }) {
           )}
           {res.diff && (
             <details>
-              <summary className="cursor-pointer text-2xs text-faint">
+              <summary className="cursor-pointer text-xs text-muted">
                 Changes
                 {res.diffTruncated ? ' (shortened)' : ''}
               </summary>
@@ -171,10 +199,10 @@ export function RunWorkspaceView({ run }: { run: Run }) {
               </pre>
             </details>
           )}
-        </Panel>
+        </div>
       )}
       {review && (
-        <Panel className="space-y-1.5 p-3">
+        <div className="space-y-1.5 border-t border-line pt-3">
           <div className="flex items-center gap-2">
             <KindBadge kind="agent" />
             <Badge tone={review.verdict === 'approve' ? 'ok' : 'warn'}>
@@ -200,7 +228,7 @@ export function RunWorkspaceView({ run }: { run: Run }) {
             ))}
             {review.findings.length === 0 && <li className="text-muted">No findings.</li>}
           </ul>
-        </Panel>
+        </div>
       )}
     </div>
   );
@@ -224,7 +252,7 @@ export function RunControls({ run, onError }: { run: Run; onError: (e: Error | n
   return (
     <div className="flex flex-wrap items-center gap-2">
       {run.status === 'awaiting_approval' && !isOwner && (
-        <span className="text-2xs text-faint">
+        <span className="text-xs text-muted">
           Waiting for {owner ?? 'the agent’s owner'} to approve.
         </span>
       )}
@@ -579,7 +607,7 @@ export function Workflow({ detail, runs }: { detail: TaskDetail; runs: Run[] }) 
       // task: the worker changed state from what it observed, not the agent asserting it.
       kind: h.workerRunId ? 'worker' : actorRecord(h.by),
       who: h.by,
-      text: `${h.from ? `${humanize(h.from)} → ` : 'created as '}${humanize(h.to)}${h.note ? ` — ${h.note}` : ''}`,
+      text: `${h.from ? `from ${humanize(h.from)} to ` : 'created as '}${humanize(h.to)}${h.note ? `: ${h.note}` : ''}`,
     });
   for (const r of runs)
     for (const h of r.history) {
@@ -588,7 +616,7 @@ export function Workflow({ detail, runs }: { detail: TaskDetail; runs: Run[] }) 
         at: h.at,
         kind: human ? 'human' : 'automated',
         ...(human ? { who: { kind: 'human', id: h.by!.slice(6) } as ActorRef } : {}),
-        text: `Run: ${h.from ? `${humanize(h.from)} → ` : ''}${humanize(h.to)}${h.note ? ` — ${h.note}` : ''}`,
+        text: `Run: ${h.from ? `from ${humanize(h.from)} to ` : ''}${humanize(h.to)}${h.note ? `: ${h.note}` : ''}`,
       });
     }
   for (const e of detail.evidence)
@@ -618,7 +646,7 @@ export function Workflow({ detail, runs }: { detail: TaskDetail; runs: Run[] }) 
       at: a.createdAt,
       kind: 'human',
       who: a.approvedBy,
-      text: `approved${a.note ? ` — ${a.note}` : ''}`,
+      text: `approved${a.note ? `: ${a.note}` : ''}`,
     });
   steps.sort((a, b) => a.at.localeCompare(b.at));
   return (

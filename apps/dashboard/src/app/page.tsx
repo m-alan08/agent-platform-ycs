@@ -123,7 +123,7 @@ export default function NewChatPage() {
       <h1
         ref={title}
         className={cx(
-          'mb-7 text-center text-[26px] font-medium tracking-tight max-sm:text-[22px]',
+          'mb-6 text-center text-lg font-semibold tracking-tight',
           // Where its place was, it goes away.
           sending &&
             'pointer-events-none absolute inset-x-0 top-[38dvh] opacity-0 [transition:opacity_0.15s]',

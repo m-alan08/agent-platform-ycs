@@ -1,7 +1,7 @@
 'use client';
 
 import { Skeleton } from '@/components/skeleton';
-import type { ActorRef, Task, TaskState } from '@ycs/protocol';
+import type { ActorRef, Run, Task, TaskState } from '@ycs/protocol';
 import { TASK_TRANSITIONS, isVerifiable } from '@ycs/protocol';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -16,10 +16,10 @@ import {
   RequestImplementation,
   RequestReview,
   RunControls,
+  RunState,
   RunWorkspaceView,
   SendBack,
   Workflow,
-  runTone,
   useManagedAgents,
 } from '@/components/runs';
 import { ProvenanceBadge, VerificationLadder } from '@/components/status';
@@ -34,7 +34,6 @@ import {
   List,
   Mono,
   PageHeader,
-  Panel,
   Section,
   Select,
   usePending,
@@ -108,8 +107,9 @@ function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1">
           <h2 className="text-body font-semibold break-words">{t.title}</h2>
-          <p className="mt-1 text-xs text-muted">
-            <Actor actor={t.createdBy} /> · {relTime(t.updatedAt)}
+          <p className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-muted">
+            <Actor actor={t.createdBy} />
+            <span>{relTime(t.updatedAt)}</span>
           </p>
         </div>
         <Button size="sm" variant="ghost" onClick={onClose} aria-label="Close details">
@@ -233,7 +233,11 @@ function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
               <div key={r.id} className="space-y-3 border-b border-line pb-5">
                 <div className="flex flex-wrap items-center gap-2">
                   <Actor actor={r.agent} />
-                  <Badge tone={runTone[r.status]}>{label(r.status)}</Badge>
+                  <RunState
+                    run={r}
+                    mine={r.status === 'awaiting_approval' && me?.id === r.ownerId}
+                    always
+                  />
                   {r.result?.provider === 'simulated' && <Badge tone="warn">simulated</Badge>}
                 </div>
                 {r.lastError && r.status !== 'succeeded' && (
@@ -257,7 +261,7 @@ function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
 
       {d.messages.length > 0 && (
         <Fold title="Messages" count={d.messages.length}>
-          <div className="-m-4">
+          <div className="-mx-4">
             <MessageThread messages={d.messages} />
           </div>
         </Fold>
@@ -291,7 +295,7 @@ function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
               <li key={h.id}>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Actor actor={h.from} />
-                  <span className="text-faint">→</span>
+                  <span className="text-muted">to</span>
                   {h.to ? <Actor actor={h.to} /> : 'nobody'}
                 </div>
                 <p className="mt-1 text-xs text-muted">{h.progress}</p>
@@ -333,9 +337,9 @@ function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
 
       {d.evidence.length + d.events.length > 0 && (
         <Fold title="Evidence" count={d.evidence.length + d.events.length}>
-          <ul className="-m-4 divide-y divide-line">
+          <ul className="-mx-4 divide-y divide-line">
             {d.evidence.map((e) => (
-              <li key={e.id} className="flex flex-wrap items-center gap-2 px-4 py-2.5">
+              <li key={e.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 py-3">
                 <span className="min-w-0 flex-1 basis-40">{e.summary}</span>
                 <ProvenanceBadge source={e.provenance.source} />
                 <Mono className="basis-full truncate">{e.ref}</Mono>
@@ -360,10 +364,13 @@ function TaskDetailPanel({ id, onClose }: { id: string; onClose: () => void }) {
 
 function TaskRow({
   t,
+  run,
   selected,
   onOpen,
 }: {
   t: Task;
+  /** Its run that is not over yet, when the server has one. */
+  run: Run | undefined;
   selected: boolean;
   onOpen: (id: string) => void;
 }) {
@@ -380,13 +387,19 @@ function TaskRow({
         )}
       >
         <span className="min-w-0 flex-1 truncate">{t.title}</span>
-        {t.verification.latestObservedTest === 'failed' && <Badge tone="bad">Tests failed</Badge>}
+        {t.verification.latestObservedTest === 'failed' ? (
+          <Badge tone="bad">Tests failed</Badge>
+        ) : (
+          run && <RunState run={run} />
+        )}
         {t.assignee && (
           <span className="flex max-w-48 min-w-0 justify-end text-xs text-muted max-sm:hidden">
             <Actor actor={t.assignee} link={false} />
           </span>
         )}
-        <span className="shrink-0 text-xs text-faint">{relTime(t.updatedAt)}</span>
+        <span className="w-14 shrink-0 text-right text-xs text-faint tabular-nums">
+          {relTime(t.updatedAt)}
+        </span>
       </button>
     </li>
   );
@@ -402,6 +415,14 @@ function TasksInner() {
   const tasks = useResource(projectId ? `tasks:${projectId}` : null, () =>
     api.listTasks({ projectId: projectId! }),
   );
+  // Which tasks an AI is at now, or what they wait for: read off their runs, not guessed.
+  const runs = useResource(projectId ? `runs:${projectId}` : null, () =>
+    api.listRuns({ project: projectId! }),
+  );
+  const underWay = new Map<string, Run>();
+  for (const r of runs.data ?? [])
+    if (!['succeeded', 'failed', 'cancelled'].includes(r.status) && !underWay.has(r.taskId))
+      underWay.set(r.taskId, r);
   const [creating, setCreating] = useState(false);
   const open = (id: string) => router.push(`/tasks?id=${id}`);
   const changed = useChanged();
@@ -409,12 +430,22 @@ function TasksInner() {
     (tasks.data ?? [])
       .map(changed)
       .filter((t) => states.includes(t.state))
-      .map((t) => <TaskRow key={t.id} t={t} selected={selected === t.id} onOpen={open} />);
+      .map((t) => (
+        <TaskRow
+          key={t.id}
+          t={t}
+          run={underWay.get(t.id)}
+          selected={selected === t.id}
+          onOpen={open}
+        />
+      ));
   const closed = rows(['verified', 'cancelled']);
 
   return (
     <div className="flex h-full flex-col">
       <PageHeader
+        // Beside the details the list is at the left, and its title with it.
+        wide={!!selected}
         title="Tasks"
         actions={
           <Button size="sm" variant="primary" onClick={() => setCreating((c) => !c)}>
@@ -431,11 +462,11 @@ function TasksInner() {
       >
         {/* Next to the details there is only room for the list on a wide screen. */}
         <div className={cx('min-h-0 overflow-y-auto', selected && 'max-xl:hidden')}>
-          <div className="mx-auto max-w-3xl space-y-6 p-6 max-sm:px-4">
+          <div className="mx-auto max-w-3xl space-y-8 p-6 max-sm:px-4">
             {creating && projectId && (
-              <Panel className="overflow-hidden">
+              <div className="-mx-4 border-t border-line">
                 <NewTask projectId={projectId} onDone={(t) => (setCreating(false), open(t.id))} />
-              </Panel>
+              </div>
             )}
             {!tasks.data && !tasks.error && <Skeleton rows={4} />}
             {tasks.data?.length === 0 && !creating && <Empty title="No tasks yet" />}
@@ -451,7 +482,7 @@ function TasksInner() {
             })}
             {closed.length > 0 && (
               <Fold title="Finished" count={closed.length}>
-                <ul className="-m-4 divide-y divide-line">{closed}</ul>
+                <ul className="-mx-4 -mt-2 divide-y divide-line">{closed}</ul>
               </Fold>
             )}
           </div>

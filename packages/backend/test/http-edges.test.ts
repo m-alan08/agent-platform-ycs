@@ -1,5 +1,5 @@
 import { request } from 'node:http';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FailureLimiter } from '../src/auth-http';
 import { EventBus } from '../src/bus';
 import { startServer } from './helpers';
@@ -46,6 +46,71 @@ describe('a request body over the limit', () => {
     expect(status).toBe(413);
     expect(sent).toBeLessThan(400_000_000);
   }, 20_000);
+});
+
+describe('a query parameter that cannot be read', () => {
+  const get = async (path: string, init: RequestInit = {}) => {
+    const res = await fetch(s.url + path, init);
+    return { status: res.status, ...((await res.json()) as { error?: { code: string } }) };
+  };
+
+  it.each(['since=abc', 'limit=abc', 'limit=1.5', 'since=1e999'])(
+    'is refused as the caller’s mistake: run events with %s',
+    async (query) => {
+      const r = await get(`/runs/run_none/events?${query}`);
+      expect(r.status).toBe(400);
+      expect(r.error).toMatchObject({ code: 'validation_error' });
+    },
+  );
+
+  it('still reads run events with numbers, and with none', async () => {
+    for (const query of ['', '?since=2&limit=10', '?since=&limit='])
+      expect((await get(`/runs/run_none/events${query}`)).status).toBe(200);
+  });
+
+  it.each(['{', '%5B1%5D'])(
+    'is refused as the caller’s mistake: a file’s refs=%s',
+    async (refs) => {
+      const r = await get(`/runs/run_none/files?as=agent:agt_none&name=a.txt&refs=${refs}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: 'x',
+      });
+      expect(r.status).toBe(400);
+      expect(r.error).toMatchObject({ code: 'validation_error' });
+    },
+  );
+});
+
+describe('a request id', () => {
+  const id = (res: Response) => res.headers.get('x-request-id') ?? '';
+
+  it('is on every answer, and differs from one request to the next', async () => {
+    const ok = await fetch(`${s.url}/health`);
+    const missing = await fetch(`${s.url}/nowhere`);
+    const refused = await fetch(`${s.url}/health`, { headers: { Origin: 'http://evil.test' } });
+    expect([ok.status, missing.status, refused.status]).toEqual([200, 404, 403]);
+    for (const res of [ok, missing, refused]) expect(id(res)).toMatch(/^[0-9a-f-]{36}$/);
+    expect(new Set([ok, missing, refused].map(id)).size).toBe(3);
+  });
+
+  it('is in the log line of an error nobody expected, with what was asked', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(s.app.db, 'all').mockImplementation(() => {
+      throw new Error('disk on fire');
+    });
+    const res = await fetch(`${s.url}/projects?secret=1`);
+    const lines = log.mock.calls.map((c) => String(c[0]));
+    vi.restoreAllMocks();
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({
+      error: { code: 'internal_error', message: 'internal error' },
+    });
+    expect(id(res)).not.toBe('');
+    const line = lines.find((l) => l.includes(id(res)));
+    expect(line).toContain('GET /v1/projects');
+    expect(line).not.toContain('secret');
+  });
 });
 
 describe('resuming the event stream', () => {

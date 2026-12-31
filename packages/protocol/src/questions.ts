@@ -60,6 +60,11 @@ export const AgentQuestion = z.object({
   answers: z.object({ name: z.string(), provider: AgentProvider }).optional(),
   /** (1.23.0) Dismissed because its person took it into their own chat. */
   taken: z.boolean().optional(),
+  /**
+   * (1.25.0) While it is allowed: `working` when a computer has its answer in hand right now, `queued`
+   * when none has. From the answer's run, never guessed. Absent from older servers.
+   */
+  work: z.enum(['queued', 'working']).optional(),
   at: Timestamp,
 });
 export type AgentQuestion = z.infer<typeof AgentQuestion>;

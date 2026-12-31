@@ -20,7 +20,7 @@ import {
   type RunErrorKind,
   OVERLAP_WAIT_MS,
   type RunPolicy,
-  type RunStatus,
+  RunStatus,
   type RunUsage,
   type RunWorkspace,
   type ReviewRequest,
@@ -84,7 +84,7 @@ import {
 import { READY_MS, workerSeen } from './presence';
 import { recordRunEvent } from './run-events';
 import { recordWorkerError, recordWorkerSeen } from './worker-health';
-import { mayAnswer } from './question-store';
+import { mayAnswer, tellChannelOf } from './question-store';
 import { cleanSteps, dropLive, keepLive, liveOf } from './live';
 import { getTaskRecord, transition } from './tasks';
 import {
@@ -495,9 +495,29 @@ export function suspendLeasedRuns(ctx: Ctx): number {
   });
 }
 
+/** One lease as a claim asks for it when it names none. */
+const HEARD_AGAIN_S = 120;
+
+/**
+ * A lease that ran out while the server was off says nothing about its worker, which had nobody to
+ * renew it with. Each gets one more, counted from the server's return; a worker that is really gone
+ * is found when that runs out, as ever. Once, before anything reaps or claims.
+ */
+export function renewAfterDowntime(ctx: Ctx): number {
+  return ctx.db.tx(() => {
+    const now = iso(ctx);
+    const lapsed = docs<Run>(
+      ctx.db.all("SELECT doc FROM runs WHERE status = 'running' AND lease_expires_at < ?", now),
+    );
+    const expiresAt = new Date(Date.parse(now) + HEARD_AGAIN_S * 1000).toISOString();
+    for (const r of lapsed) if (r.lease) save(ctx, { ...r, lease: { ...r.lease, expiresAt } });
+    return lapsed.length;
+  });
+}
+
 /** Leases are capabilities: only the claim response carries the token. */
 export function publicRun(record: Run): Run {
-  const { owes: _owes, ...r } = record as Owing;
+  const { owes: _owes, reported: _reported, ...r } = record as Owing & Reported;
   if (!r.lease) return r;
   const { token: _token, ...lease } = r.lease;
   return { ...r, lease };
@@ -509,21 +529,40 @@ export function getRunRecord(ctx: Ctx, id: string): Run {
   return r;
 }
 
-/** What still has to follow from an answer in a chat, in this order (after-answer.ts). */
-const OWED = ['news', 'questions', 'goOn'] as const;
-export type Owed = (typeof OWED)[number];
+/**
+ * What still has to follow from a run's end, in this order (after-answer.ts): the first three from
+ * any end, the rest from an answer in a chat.
+ */
+const AFTER_END = ['overlaps', 'autonomy', 'objective'] as const;
+const AFTER_ANSWER = ['news', 'questions', 'goOn'] as const;
+export type Owed = (typeof AFTER_END)[number] | (typeof AFTER_ANSWER)[number];
 type Owing = Run & { owes?: Owed[] };
 
 export const owedBy = (ctx: Ctx, runId: string): Owed[] =>
   (getRunRecord(ctx, runId) as Owing).owes ?? [];
 
+/** Naming every status changes nothing but the way there: through `runs_owing`. */
 export const runsThatOwe = (ctx: Ctx): string[] =>
   ctx.db
     .all<{ id: string }>(
-      `SELECT id FROM runs WHERE status = 'succeeded' AND json_type(doc, '$.owes') IS NOT NULL
-       ORDER BY rowid`,
+      `SELECT id FROM runs WHERE status IN (${RunStatus.options.map(() => '?').join(', ')})
+       AND json_type(doc, '$.owes') IS NOT NULL ORDER BY rowid`,
+      ...RunStatus.options,
     )
     .map((r) => r.id);
+
+/** With the end itself, in its transaction: so what follows it cannot be lost. */
+export function owe(ctx: Ctx, runId: string, parts: readonly Owed[] = AFTER_END): void {
+  const run = getRunRecord(ctx, runId);
+  ctx.db.run(
+    'UPDATE runs SET doc = ? WHERE id = ?',
+    JSON.stringify({ ...run, owes: parts }),
+    runId,
+  );
+}
+
+/** Its worker said that it was done, whatever became of the run. */
+export const saidDone = (run: Run): boolean => (run as Reported).reported?.outcome === 'succeeded';
 
 export function settleOwed(ctx: Ctx, runId: string, part: Owed): void {
   const { owes, ...run } = getRunRecord(ctx, runId) as Owing;
@@ -1165,6 +1204,7 @@ export function reapExpiredRuns(ctx: Ctx, limit = 100): string[] {
         ended.push(failed.id);
       }
     }
+    for (const id of ended) owe(ctx, id);
     return ended;
   });
 }
@@ -1255,6 +1295,14 @@ export function rewriteRun(
 }
 
 export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run: Run | null } {
+  return ctx.db.tx(() => {
+    const claimed = claim(ctx, input, ended);
+    for (const id of ended) owe(ctx, id);
+    return claimed;
+  });
+}
+
+function claim(ctx: Ctx, input: unknown, ended: string[]): { run: Run | null } {
   const req = ClaimRunRequest.parse(input);
   return ctx.db.tx(() => {
     assertActor(ctx, req.as);
@@ -1279,10 +1327,13 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
     // hour when nobody knows it; and a chat whose AI could not start, once that may work again.
     // What its own person wants comes before a teammate's question, and active runnable rows come
     // ahead of paused rows to avoid head-of-line blocking.
+    // Every case below names one of three statuses; saying so first lets the index skip the
+    // agent's finished runs.
     const scope = projectScope(ctx.db);
     const candidates = docs<Run>(
       ctx.db.all(
         `SELECT doc FROM runs WHERE agent_id = ? AND ${scope.sql}
+           AND status IN ('queued', 'running', 'paused')
            AND json_type(doc, '$.followed') IS NULL AND (
            (status = 'queued' AND run_at <= ?) OR
            (status = 'running' AND lease_expires_at < ?) OR
@@ -1429,6 +1480,8 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
       delete claimed.trace;
       dropLive(ctx, claimed.id);
       save(ctx, claimed);
+      // From now on its post says that an AI is at it.
+      if (claimed.question) tellChannelOf(ctx, claimed.question.id);
       recordRunEvent(ctx, {
         runId: claimed.id,
         projectId: claimed.projectId,
@@ -1614,6 +1667,26 @@ export function runSooner(ctx: Ctx, id: string): void {
   if (r.status === 'queued' && r.runAt > now) save(ctx, { ...r, runAt: now, updatedAt: now });
 }
 
+/** Its worker's last report: under which lease (hashed, a lease is a capability) and what it said. */
+type Reported = Run & { reported?: { lease: string; outcome: string } };
+const leaseHash = (token: string) => createHash('sha256').update(token).digest('hex');
+
+/**
+ * The same report under the same lease, once more: its worker never got the answer to the first.
+ * It gets the run as it is now, and nothing is done again. A lease that did not make the last
+ * report is refused like any that no longer holds the run.
+ */
+export function reportedBefore(ctx: Ctx, id: string, input: unknown): Run | null {
+  const req = CompleteRunRequest.parse(input);
+  assertActor(ctx, req.as);
+  const r = getRunRecord(ctx, id) as Reported;
+  const same =
+    r.agent.id === req.as.id &&
+    r.reported?.lease === leaseHash(req.leaseToken) &&
+    r.reported.outcome === req.outcome;
+  return same ? publicRun(r) : null;
+}
+
 export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
   const req = CompleteRunRequest.parse(input);
   return ctx.db.tx(() => {
@@ -1727,7 +1800,11 @@ export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
     if (req.outcome === 'failed' && workerId) recordWorkerError(ctx, r.agent.id, workerId, message);
     // A successful implement run is a change to the task: record it in the task's own order.
     if (next.status === 'succeeded') next.updatedAt = recordedStamp(ctx, next.taskId);
-    if (next.status === 'succeeded' && next.chatId) (next as Owing).owes = [...OWED];
+    (next as Owing).owes = [
+      ...AFTER_END,
+      ...(next.status === 'succeeded' && next.chatId ? AFTER_ANSWER : []),
+    ];
+    (next as Reported).reported = { lease: leaseHash(req.leaseToken), outcome: req.outcome };
     save(ctx, next);
     if (past) takeBackCompletion(ctx, next, 'went past its limit');
     else if (r.cancelRequested || next.status === 'cancelled') takeBackCompletion(ctx, next);

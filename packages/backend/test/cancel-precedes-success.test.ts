@@ -119,14 +119,17 @@ describe('a success reported after the run was cancelled', () => {
     expect(before).toMatchObject({ status: 'running', cancelRequested: true });
   });
 
-  it('counts once: sent again it is refused and changes nothing', async () => {
+  it('counts once: sent again it changes nothing, and only the same report is answered', async () => {
     w = await loopWorld();
     const run = await held('implement');
     await cancelRun(run.id);
     const result = w.made('src/x.js', sha('a'), run.id);
     expect((await w.complete(w.impl, run, result)).data.status).toBe('cancelled');
     const before = [await stored(run.id), await subjects(), (await w.runs()).length];
-    for (const outcome of ['succeeded', 'failed', 'cancelled'] as const)
+    // Its worker may not have heard the answer: the same report gets it again.
+    const again = await w.complete(w.impl, run, result);
+    expect([again.status, again.data.status]).toEqual([200, 'cancelled']);
+    for (const outcome of ['failed', 'cancelled'] as const)
       expect((await w.complete(w.impl, run, result, outcome)).status).toBe(409);
     expect((await beat(run)).status).toBe(409);
     expect([await stored(run.id), await subjects(), (await w.runs()).length]).toEqual(before);
@@ -182,7 +185,10 @@ describe('what stays as it was', () => {
     // Cancelling it now is too late, and says so.
     expect((await cancelRun(run.id)).status).toBe(400);
     expect((await stored(run.id)).status).toBe('succeeded');
-    expect((await w.complete(w.impl, run, DONE)).status).toBe(409);
+    // Said once more, it is answered and asks for no second review.
+    expect((await w.complete(w.impl, run, DONE)).status).toBe(200);
+    expect((await reviewsOf(run.taskId)).map((r) => r.commit)).toEqual([sha('a')]);
+    expect((await w.complete(w.impl, run, DONE, 'failed')).status).toBe(409);
   });
 
   it('an objective without a cancellation starts the dependent task after the review', async () => {

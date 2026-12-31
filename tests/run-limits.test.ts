@@ -2,7 +2,7 @@
  * A run's own time and budget hold at every point at which it could go on: when it is given out, when
  * its worker reports the end, and in between. The worker need not have asked shortly before.
  */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
 import type { CompleteRunRequest, CreateRunRequest } from '../packages/protocol/src';
 import { reapExpiredRuns } from '../packages/backend/src/services/runs';
 import { YcsClient } from '../packages/client/src';
@@ -16,7 +16,8 @@ afterEach(async () => {
 
 async function setup() {
   let t = Date.parse('2026-12-30T09:00:00Z');
-  s = await startServer(undefined, () => new Date((t += 1)));
+  const now = () => new Date((t += 1));
+  s = await startServer(undefined, now);
   const ids = await bootstrap(s);
   const client = new YcsClient({ baseUrl: s.url });
   const [ai, person] = [ref(ids.claude), ref(ids.human)];
@@ -44,6 +45,7 @@ async function setup() {
     claim,
     ends,
     events,
+    now,
     later: (ms: number) => void (t += ms),
   };
 }
@@ -79,6 +81,16 @@ describe.each(kinds)('a run past its limit (%s)', (kind) => {
       expect(await x.claim()).toBeNull();
     },
   );
+
+  it('stays ended when its worker never heard so and says it again', async () => {
+    const x = await setup();
+    const run = await x.running({ ...asked, maxAttempts: 3 });
+    pass(x);
+    const first = await x.ends(run, spent);
+    expect(first).toMatchObject({ status: 'failed', lastError: { kind } });
+    expect(await x.ends(run, spent)).toEqual(first);
+    expect((await x.events(run.id)).filter((e) => /timeout|budget/.test(e))).toHaveLength(1);
+  });
 
   it('completes no task and records nothing that counts', async () => {
     const x = await setup();
@@ -186,4 +198,26 @@ it('a run within its time and budget succeeds', async () => {
   const run = await x.running({ timeoutSeconds: 60, budget: { maxTokens: 100 } });
   x.later(50_000);
   expect((await x.ends(run, { usage: { tokens: 100 } })).status).toBe('succeeded');
+});
+
+it('a time that ran out while the server was off is over once it is back', async () => {
+  const x = await setup();
+  const run = await x.running({ timeoutSeconds: 60 });
+  onTestFinished(s.cleanup);
+  await s.close();
+  x.later(3_600_000);
+  s = await startServer(s.dbPath, x.now);
+  const client = new YcsClient({ baseUrl: s.url });
+  // Its lease was renewed, so that its worker can be heard. That gives it no more time.
+  expect((await client.getRun(run.id)).status).toBe('running');
+  const as = { kind: 'agent' as const, id: x.ai.id };
+  await expect(
+    client.sendMessage({
+      ...{ project: 'agent-platform-ycs', as, to: x.person, taskId: run.taskId, body: 'Done' },
+      ...{ via: 'worker', leaseToken: run.token },
+    }),
+  ).rejects.toMatchObject({ status: 409 });
+  expect(
+    await client.completeRun(run.id, { as, leaseToken: run.token, outcome: 'succeeded' }),
+  ).toMatchObject({ status: 'failed', lastError: { kind: 'timeout' } });
 });

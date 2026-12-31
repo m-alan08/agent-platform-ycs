@@ -41,8 +41,8 @@ export function describeEvent(e: ActivityEvent): {
         verb: ok ? 'ran tests — passed' : 'ran tests — failed',
         detail: (
           <Mono>
-            {d.test.command} · {d.test.passed} passed
-            {d.test.failed ? `, ${d.test.failed} failed` : ''} · exit {d.test.exitCode}
+            {d.test.command}: {d.test.passed} passed
+            {d.test.failed ? `, ${d.test.failed} failed` : ''}, exit {d.test.exitCode}
           </Mono>
         ),
         tone: ok ? 'ok' : 'bad',
@@ -68,18 +68,11 @@ export function EventRow({ e, showAgent = true }: { e: ActivityEvent; showAgent?
   const { recent } = useLive();
   const x = describeEvent(e);
   return (
-    <li className={cx('flex items-start gap-3 px-3 py-2', recent.has(e.id) && 'flash-in')}>
-      <span
-        className={cx(
-          'mt-1.5 size-1.5 shrink-0 rounded-full',
-          x.tone === 'ok' ? 'bg-ok' : x.tone === 'bad' ? 'bg-bad' : 'bg-line-strong',
-        )}
-        aria-hidden
-      />
+    <li className={cx('flex items-start gap-3 px-4 py-3', recent.has(e.id) && 'flash-in')}>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-ui">
           {showAgent && <Actor actor={{ kind: 'agent', id: e.agentId }} />}
-          <span className="text-muted">{x.verb}</span>
+          <span className={x.tone === 'bad' ? 'text-bad' : 'text-muted'}>{x.verb}</span>
         </div>
         {x.detail && <div className="mt-0.5 truncate">{x.detail}</div>}
       </div>
@@ -95,7 +88,7 @@ export function EventRow({ e, showAgent = true }: { e: ActivityEvent; showAgent?
         <time
           dateTime={e.occurredAt}
           title={e.occurredAt}
-          className="w-14 text-right text-2xs text-faint tabular-nums"
+          className="w-14 text-right text-xs text-faint tabular-nums"
         >
           {relTime(e.occurredAt)}
         </time>
@@ -107,22 +100,30 @@ export function EventRow({ e, showAgent = true }: { e: ActivityEvent; showAgent?
 export function MessageRow({ m }: { m: Message }) {
   const { recent } = useLive();
   return (
-    <li className={cx('px-3 py-2', recent.has(m.id) && 'flash-in')}>
-      <Link href={`/messages?c=${m.conversationId}`} className="block">
-        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-ui">
-          <Actor actor={m.from} link={false} />
-          <span className="text-faint">→</span>
-          {m.to ? <Actor actor={m.to} link={false} /> : <span className="text-muted">channel</span>}
-          <span className="flex-1" />
-          <DeliveryBadge state={m.delivery.state} />
-        </div>
-        <div className="mt-0.5 flex items-center gap-2">
-          {m.kind !== 'chat' && <Badge>{label(m.kind)}</Badge>}
-          <span className="min-w-0 flex-1 truncate text-xs text-muted">
-            {m.subject ?? m.body.slice(0, 120)}
+    <li className={cx(recent.has(m.id) && 'flash-in')}>
+      <Link href={`/messages?c=${m.conversationId}`} className="block px-4 py-3 hover:bg-raised/50">
+        <div className="flex items-center gap-x-1.5 text-ui">
+          <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+            <Actor actor={m.from} link={false} />
+            <span className="text-muted">to</span>
+            {m.to ? (
+              <Actor actor={m.to} link={false} />
+            ) : (
+              <span className="text-muted">channel</span>
+            )}
           </span>
-          <time className="text-2xs text-faint">{relTime(m.createdAt)}</time>
+          {/* Only what went wrong. How far it got otherwise is on the message itself. */}
+          {(m.delivery.state === 'failed' || m.delivery.state === 'expired') && (
+            <DeliveryBadge state={m.delivery.state} />
+          )}
+          <time className="w-14 shrink-0 text-right text-xs text-faint tabular-nums">
+            {relTime(m.createdAt)}
+          </time>
         </div>
+        <p className="mt-0.5 truncate text-xs text-muted">
+          {m.kind !== 'chat' && `${label(m.kind)}: `}
+          {m.subject ?? m.body.slice(0, 120)}
+        </p>
       </Link>
     </li>
   );

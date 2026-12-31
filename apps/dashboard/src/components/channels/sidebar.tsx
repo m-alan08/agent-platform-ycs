@@ -123,7 +123,7 @@ function Adding({
   }, [open]);
   return (
     <>
-      <div className="flex items-center justify-between gap-1 pb-0.5">
+      <div className="flex items-center justify-between gap-1">
         {head}
         <button
           ref={plus}
@@ -133,7 +133,7 @@ function Adding({
           onClick={() => onOpen(!open)}
           className="mr-1 flex size-6 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-raised hover:text-fg pointer-coarse:mr-0 pointer-coarse:size-8"
         >
-          <Icon d={PLUS} className="size-3.5" />
+          <Icon d={PLUS} className="size-4" />
         </button>
       </div>
       <Grow open={open}>
@@ -170,7 +170,7 @@ function Section({
   const here = g.rows.filter(({ channel: c }) => path === pathOf(c));
   const hidden = g.rows.filter((r) => !here.includes(r)).map((r) => r.channel);
   return (
-    <div className="pt-1">
+    <div className="pt-2">
       <Adding
         {...form}
         projects={[g]}
@@ -181,13 +181,13 @@ function Section({
               aria-expanded={!folded}
               onClick={() => onFold(!folded)}
               title={g.name}
-              className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-xs font-medium hover:bg-raised/70"
+              className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-xs font-medium text-muted hover:bg-raised/70 hover:text-fg"
             >
               <span className="flex w-4 shrink-0 justify-center">
                 <Icon
                   d="M9 6l6 6-6 6"
                   className={cx(
-                    'size-3 transition-transform motion-reduce:transition-none',
+                    'size-4 text-faint transition-transform motion-reduce:transition-none',
                     !folded && 'rotate-90',
                   )}
                 />
@@ -266,7 +266,7 @@ function News({ forYou, unread }: { forYou: number; unread: boolean }) {
     <span
       key={forYou}
       className={cx(
-        'shrink-0 rounded-full bg-fg px-1.5 text-2xs font-semibold text-bg tabular-nums',
+        'min-w-4 shrink-0 rounded-full bg-fg px-1 text-center text-2xs font-semibold text-bg tabular-nums',
         news && 'pop',
       )}
     >
@@ -373,7 +373,7 @@ export function TeamList({
   const [shown, button] = useFew(all, () => false);
   // Alone there is no team to show.
   if (!all.some((p) => !p.you)) return null;
-  const row = 'flex min-h-8 items-center gap-2.5 rounded-lg px-2 text-ui text-muted';
+  const row = 'flex min-h-8 items-center gap-2 rounded-lg px-2 text-ui text-muted';
   return (
     <section aria-label="Team" className="pt-5">
       <h2 className={heading}>Team</h2>

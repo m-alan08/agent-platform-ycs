@@ -47,7 +47,7 @@ export function StepList({
   const earlier = Math.max(0, steps.length - SHOWN);
   return (
     <ul className="mt-2 space-y-1 text-ui text-muted">
-      {earlier > 0 && <li className="ps-5.5 text-xs">{capped ? 'More' : earlier} earlier</li>}
+      {earlier > 0 && <li className="ps-6 text-xs">{capped ? 'More' : earlier} earlier</li>}
       {steps.slice(earlier).map((text, i, shown) => {
         const now = active && i === shown.length - 1;
         return (
@@ -56,7 +56,7 @@ export function StepList({
             aria-current={now ? 'step' : undefined}
             className="rise flex items-start gap-2"
           >
-            <span className="flex h-5 w-3.5 shrink-0 items-center justify-center">
+            <span className="flex h-5 w-4 shrink-0 items-center justify-center">
               {now ? <span aria-hidden className="spinner" /> : <Check />}
             </span>
             <span className={now ? 'min-w-0 break-words text-fg' : 'min-w-0 break-words'}>

@@ -12,8 +12,8 @@ import {
   Fold,
   Input,
   List,
+  Page,
   PageHeader,
-  Panel,
   Select,
   Textarea,
   usePending,
@@ -85,71 +85,69 @@ export default function MemoryPage() {
         </div>
       </PageHeader>
       <ErrorNote error={decisions.error} />
-      <div className="mx-auto max-w-3xl space-y-6 p-6 max-sm:px-4">
+      <Page>
         {adding && (
-          <Panel className="p-4">
-            <form
-              className="space-y-2.5"
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (!me || !project) return setError('Choose your identity in Settings first.');
-                setError(null);
-                await run(
-                  async () => {
-                    await api.recordDecision({
-                      project: project.id,
-                      as: { kind: 'human', id: me.id },
-                      ...form,
-                      via: 'dashboard',
-                    });
-                    setForm({ ...form, title: '', body: '' });
-                    setAdding(false);
-                  },
-                  (err) => setError(err.message),
-                );
-              }}
+          <form
+            className="space-y-2.5 border-b border-line pb-8"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!me || !project) return setError('Choose your identity in Settings first.');
+              setError(null);
+              await run(
+                async () => {
+                  await api.recordDecision({
+                    project: project.id,
+                    as: { kind: 'human', id: me.id },
+                    ...form,
+                    via: 'dashboard',
+                  });
+                  setForm({ ...form, title: '', body: '' });
+                  setAdding(false);
+                },
+                (err) => setError(err.message),
+              );
+            }}
+          >
+            <Select
+              aria-label="Kind"
+              value={form.kind}
+              onChange={(e) => setForm({ ...form, kind: e.target.value as DecisionKind })}
             >
-              <Select
-                aria-label="Kind"
-                value={form.kind}
-                onChange={(e) => setForm({ ...form, kind: e.target.value as DecisionKind })}
-              >
-                {KINDS.map((k) => (
-                  <option key={k} value={k}>
-                    {label(k)}
-                  </option>
-                ))}
-              </Select>
-              <Input
-                aria-label="Title"
-                placeholder="Title"
-                value={form.title}
-                onChange={(e) => setForm({ ...form, title: e.target.value })}
-                required
-              />
-              <Textarea
-                aria-label="Body"
-                placeholder="What was decided and why"
-                value={form.body}
-                onChange={(e) => setForm({ ...form, body: e.target.value })}
-                required
-              />
-              {error && (
-                <p role="alert" className="text-xs text-bad">
-                  {error}
-                </p>
-              )}
-              <Button
-                type="submit"
-                variant="primary"
-                state={state}
-                pendingLabel="Saving…"
-                doneLabel="Saved"
-              >
-                Save
-              </Button>
-            </form>
-          </Panel>
+              {KINDS.map((k) => (
+                <option key={k} value={k}>
+                  {label(k)}
+                </option>
+              ))}
+            </Select>
+            <Input
+              aria-label="Title"
+              placeholder="Title"
+              value={form.title}
+              onChange={(e) => setForm({ ...form, title: e.target.value })}
+              required
+            />
+            <Textarea
+              aria-label="Body"
+              placeholder="What was decided and why"
+              value={form.body}
+              onChange={(e) => setForm({ ...form, body: e.target.value })}
+              required
+            />
+            {error && (
+              <p role="alert" className="text-xs text-bad">
+                {error}
+              </p>
+            )}
+            <Button
+              type="submit"
+              variant="primary"
+              state={state}
+              pendingLabel="Saving…"
+              doneLabel="Saved"
+            >
+              Save
+            </Button>
+          </form>
         )}
         {!decisions.data && !decisions.error && <Skeleton />}
         {decisions.data?.length === 0 && <Empty title="Nothing here yet" />}
@@ -163,11 +161,11 @@ export default function MemoryPage() {
                     {d.status !== 'active' && <Badge>{d.status}</Badge>}
                     <span className="shrink-0 text-xs text-muted">{label(d.kind)}</span>
                   </summary>
-                  <div className="px-4 pb-3">
+                  <div className="px-4 pb-4">
                     <p className="leading-relaxed break-words whitespace-pre-wrap">{d.body}</p>
-                    <p className="mt-2 text-xs text-faint">
-                      <Actor actor={d.provenance.reportedBy} link={false} /> ·{' '}
-                      {relTime(d.createdAt)}
+                    <p className="mt-2 flex flex-wrap items-center gap-x-2 text-xs text-muted">
+                      <Actor actor={d.provenance.reportedBy} link={false} />
+                      <span>{relTime(d.createdAt)}</span>
                     </p>
                   </div>
                 </details>
@@ -182,7 +180,7 @@ export default function MemoryPage() {
                 <li key={h.id}>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <Actor actor={h.from} />
-                    <span className="text-faint">→</span>
+                    <span className="text-muted">to</span>
                     {h.to ? <Actor actor={h.to} /> : 'nobody'}
                   </div>
                   <p className="mt-1 text-xs text-muted">{h.nextAction}</p>
@@ -191,7 +189,7 @@ export default function MemoryPage() {
             </ul>
           </Fold>
         )}
-      </div>
+      </Page>
     </>
   );
 }

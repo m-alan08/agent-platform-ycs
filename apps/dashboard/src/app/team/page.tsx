@@ -6,23 +6,26 @@ import Link from 'next/link';
 import { useState } from 'react';
 import { OriginBadge, ProviderMark } from '@/components/directory';
 import { KnownAbout } from '@/components/knowledge';
-import { Badge, Empty, ErrorNote, Fold, List, PageHeader, Panel, Section } from '@/components/ui';
+import { StandingMark } from '@/components/standing';
+import { Badge, Empty, ErrorNote, Fold, List, Page, PageHeader, Section } from '@/components/ui';
 import { api } from '@/lib/api';
 import { APP_NAME } from '@/lib/apps';
 import { usageNotes } from '@/lib/chats';
 import { relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { usePaced } from '@/lib/live';
+import { type Standing, inkOf } from '@/lib/states';
 import { Exchanges, Work } from './work';
 
+/** The mark is the one of a chat. An AI with nothing to do has neither a mark nor a word. */
 const STATUS: Record<
   TeamAgentStatus,
-  { tone: 'bad' | 'warn' | 'accent' | 'neutral'; label: string }
+  { tone: 'bad' | 'warn' | 'accent' | 'neutral'; label: string; standing?: Standing }
 > = {
-  limited: { tone: 'bad', label: 'At its limit' },
+  limited: { tone: 'bad', label: 'At its limit', standing: 'waiting' },
   near_limit: { tone: 'warn', label: 'Near its limit' },
-  blocked: { tone: 'bad', label: 'Blocked' },
-  working: { tone: 'accent', label: 'Working' },
+  blocked: { tone: 'bad', label: 'Blocked', standing: 'needs' },
+  working: { tone: 'accent', label: 'Working', standing: 'working' },
   idle: { tone: 'neutral', label: 'Idle' },
 };
 
@@ -37,16 +40,14 @@ export default function TeamPage() {
     <>
       <PageHeader title="Team" />
       <ErrorNote error={team.error} />
-      <div className="mx-auto max-w-3xl space-y-8 p-6 max-sm:px-4">
+      <Page>
         {!team.data && !team.error && auth !== 'off' && <Skeleton />}
         {auth === 'off' ? (
-          <Panel>
-            <Empty title="Needs a shared server">
-              <Link href="/settings" className="underline">
-                Connect to one
-              </Link>
-            </Empty>
-          </Panel>
+          <Empty title="Needs a shared server">
+            <Link href="/settings" className="underline">
+              Connect to one
+            </Link>
+          </Empty>
         ) : (
           <>
             {team.data?.work && (
@@ -63,7 +64,7 @@ export default function TeamPage() {
             ))}
           </>
         )}
-      </div>
+      </Page>
     </>
   );
 }
@@ -138,7 +139,7 @@ function AgentRow({ a }: { a: TeamAgent }) {
         <Link href={`/agents/${a.id}`} className="flex items-center gap-1.5 font-medium">
           <span className="truncate hover:underline">{a.displayName}</span>
           {a.app && a.displayName !== APP_NAME[a.app] && (
-            <span className="text-2xs font-normal text-faint">{APP_NAME[a.app]}</span>
+            <span className="text-xs font-normal text-muted">{APP_NAME[a.app]}</span>
           )}
           <OriginBadge origin={a.origin} />
         </Link>
@@ -155,8 +156,13 @@ function AgentRow({ a }: { a: TeamAgent }) {
         )}
       </div>
       <div className="shrink-0 text-right">
-        <Badge tone={status.tone}>{status.label}</Badge>
-        {left && <div className="mt-1 text-2xs text-muted">{left}</div>}
+        {a.status !== 'idle' && (
+          <span className="inline-flex items-center gap-1.5">
+            {status.standing && <StandingMark standing={status.standing} ink={inkOf(a)} label="" />}
+            <Badge tone={status.tone}>{status.label}</Badge>
+          </span>
+        )}
+        {left && <div className="text-xs text-muted">{left}</div>}
       </div>
     </li>
   );
@@ -171,13 +177,13 @@ function HandoffRow({ h }: { h: TeamHandoff }) {
       </Link>
       <div className="text-muted">
         {[
-          `${h.fromName} → ${h.toName ?? 'nobody available'}`,
+          `${h.fromName} to ${h.toName ?? 'nobody available'}`,
           relTime(h.createdAt),
           h.automatic && 'automatic',
           h.source === 'system_derived' && 'written by the system',
         ]
           .filter(Boolean)
-          .join(' · ')}
+          .join(', ')}
       </div>
     </li>
   );

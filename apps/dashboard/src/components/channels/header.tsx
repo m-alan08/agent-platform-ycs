@@ -71,14 +71,14 @@ export function Header({
         <h1 className="flex min-w-0">
           <Options
             label={`# ${name}`}
-            className="-mx-2 flex min-w-0 items-center gap-1.5 rounded-lg px-2 py-1 hover:bg-raised"
+            className="-mx-2 flex min-w-0 items-center gap-1 rounded-lg px-2 py-1 hover:bg-raised"
             button={
               <>
                 <span aria-hidden className="text-muted">
                   #
                 </span>
                 <span className="min-w-0 truncate text-body font-semibold">{name}</span>
-                <Icon d="M6 9l6 6 6-6" className="size-3.5 text-muted" />
+                <Icon d="M6 9l6 6 6-6" className="size-4 text-muted" />
               </>
             }
             options={[

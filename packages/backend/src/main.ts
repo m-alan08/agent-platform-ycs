@@ -5,6 +5,13 @@ process.on('warning', (w) => {
   if (w.name !== 'ExperimentalWarning') console.warn(w);
 });
 
+// Last resort: say what ended the process, then end it. Going on would hide a broken state.
+for (const what of ['uncaughtException', 'unhandledRejection'] as const)
+  process.on(what, (e) => {
+    console.error(`[ycs] fatal ${what}`, e);
+    process.exit(1);
+  });
+
 const { loadConfig } = await import('./config');
 const { createApp } = await import('./app');
 const { lockDatabase } = await import('./safety');

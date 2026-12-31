@@ -4,9 +4,11 @@ import type { TeamExchange, TeamWork } from '@ycs/protocol';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { ProviderMark, useDirectory } from '@/components/directory';
+import { StandingMark } from '@/components/standing';
 import { Button, List, Section } from '@/components/ui';
 import { when } from '@/lib/chats';
 import { lasting, relTime } from '@/lib/format';
+import { type Standing, inkOf } from '@/lib/states';
 
 /** What keeps it from going on. */
 function waitsText(w: TeamWork): string {
@@ -22,6 +24,14 @@ function waitsText(w: TeamWork): string {
     default:
       return 'Up next';
   }
+}
+
+/** The mark of a chat that stands like this: whether a person has to do something, or nobody. */
+function standingOf(w: TeamWork): Standing {
+  if (w.state === 'working') return 'working';
+  // A question to a person, a computer that is off, a sign-in: somebody has to act.
+  if (w.state === 'waiting' || w.state === 'offline' || w.state === 'signed_out') return 'needs';
+  return 'waiting';
 }
 
 /** The newest few. The rest on request; the button stays, and the focus with it. */
@@ -101,7 +111,9 @@ function WorkRow({ w, time }: { w: TeamWork; time: number }) {
         </div>
         {below && <div className="truncate text-xs text-muted">{below}</div>}
       </div>
-      <span className="shrink-0 text-xs text-muted tabular-nums">
+      <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted tabular-nums">
+        {/* The words in the row say it, so the mark has none of its own. */}
+        <StandingMark standing={standingOf(w)} ink={inkOf(ai)} label="" />
         {lasting(time - Date.parse(w.since))}
       </span>
     </li>
@@ -148,7 +160,7 @@ function ExchangeRow({ e }: { e: TeamExchange }) {
         <span className="min-w-0 flex-1 truncate">
           {`${person ? e.fromName : `${e.fromOwner.name}’s ${e.fromName}`} ${e.kind === 'question' ? 'asks' : 'tells'} ${e.toOwner?.name ?? 'a teammate'}`}
         </span>
-        <span className="shrink-0">{relTime(e.at)}</span>
+        <span className="shrink-0 text-faint tabular-nums">{relTime(e.at)}</span>
       </div>
       <p className="mt-0.5 line-clamp-2 break-words">
         {chat ? (

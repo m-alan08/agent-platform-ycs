@@ -363,7 +363,7 @@ export function Place({
 const Rule = ({ fresh, children }: { fresh?: boolean; children: React.ReactNode }) => (
   <div
     {...(fresh ? { 'data-fresh': true } : {})}
-    className="flex items-center gap-3 px-6 py-1.5 text-xs max-sm:px-4"
+    className="flex items-center gap-3 px-6 py-2 text-xs max-sm:px-4"
   >
     <span aria-hidden className={cx('h-px flex-1', fresh ? 'bg-info/50' : 'bg-line')} />
     {children}
