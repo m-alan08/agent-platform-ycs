@@ -10,6 +10,14 @@ configuration, or this checkout's `.ycs/` or `data/` changed meanwhile. Processe
 those files through the OS account, not `$HOME`: run them only with commands that do not write there,
 or load `setup/own-home.ts` into them first, as `setup/fake-docker.mjs` does.
 
+## Under load
+
+`pnpm stress`: three organizations at work at once, for about a minute and a half, with stand-ins for
+GitHub and the AIs. It starts its own server in a temporary folder, sends it nonsense, kills it, and
+then looks for everything that was accepted. It ends with a table of times and PASS or FAIL for each
+check. `YCS_STRESS_SECONDS` (45) and `YCS_STRESS_PEOPLE` (30) make it longer or bigger. It is not part
+of `pnpm check`.
+
 ## In a browser
 
 These use the installed Chrome and a dashboard that already runs (`YCS_DASHBOARD_URL`, by default
