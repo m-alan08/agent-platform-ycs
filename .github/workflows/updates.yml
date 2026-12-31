@@ -9,6 +9,7 @@ on:
     paths:
       - .github/workflows/updates.yml
       - tests/e2e/published-updates.mjs
+      - tests/e2e/app.e2e.ts
       - apps/desktop/src/update.ts
       - apps/desktop/src/replace.ts
 
