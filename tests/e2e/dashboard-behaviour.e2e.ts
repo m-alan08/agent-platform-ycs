@@ -129,6 +129,24 @@ try {
     .then(() => true)
     .catch(() => false);
   check(usable, 'overview: a remembered project that does not exist here is ignored');
+
+  // --- few places in the sidebar, and every other page one step behind one of them
+  const nav = page.getByRole('navigation', { name: 'Primary' });
+  await nav.locator('summary', { hasText: 'More' }).waitFor();
+  const places = await nav.locator('details').getByRole('link').allInnerTexts();
+  check(
+    places.length <= 4 && !places.some((p) => /Agents|Reviews|Runs|Projects/.test(p)),
+    `sidebar: only what people need (${places.join(', ')})`,
+  );
+  for (const name of [/Agents online/, /Open reviews/, 'Runs']) {
+    await page.goto(base + '/overview', { waitUntil: 'domcontentloaded' });
+    await page.getByRole('main').getByRole('link', { name }).click();
+    await page.waitForURL(/\/(agents|reviews|runs)$/);
+    check(
+      (await nav.locator('[aria-current=page]').innerText()) === 'Overview',
+      `sidebar: from there it still says where they are (${String(name)})`,
+    );
+  }
   await page.evaluate((id) => localStorage.setItem('ycs.project', id), first.id);
 
   // The details open at the top, not scrolled down to the messages.

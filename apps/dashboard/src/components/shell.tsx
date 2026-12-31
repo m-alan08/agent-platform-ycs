@@ -1,12 +1,13 @@
 'use client';
 
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useSelectedLayoutSegment } from 'next/navigation';
 import { type ChatHit, type ChatListItem, CHATS_PAGE } from '@ycs/protocol';
 import { useEffect, useRef, useState } from 'react';
 import { followFocus } from '@/lib/ring';
 import { api } from '@/lib/api';
 import { channelsIn } from '@/lib/channels';
+import { followLooks } from '@/lib/ai-looks';
 import { markOf } from '@/lib/chats';
 import { cx } from '@/lib/format';
 import { inkOf } from '@/lib/states';
@@ -39,33 +40,26 @@ import { useRows } from './use-motion';
 
 /** Everything behind the chats: one click away, and open while one of them is on screen. */
 const MORE = [
-  { href: '/overview', label: 'Overview' },
+  // The three lists behind its numbers belong to it.
+  { href: '/overview', label: 'Overview', also: ['/agents', '/reviews', '/runs'] },
   { href: '/tasks', label: 'Tasks' },
   { href: '/messages', label: 'Messages' },
-  { href: '/agents', label: 'Agents' },
   { href: '/team', label: 'Team' },
-  { href: '/reviews', label: 'Reviews' },
-  { href: '/runs', label: 'Runs' },
   { href: '/memory', label: 'Decisions' },
-  { href: '/projects', label: 'Projects' },
 ];
 
-const isActive = (href: string, path: string) =>
-  href === '/' ? path === '/' : path.startsWith(href);
+const isActive = (n: { href: string; also?: string[] }, path: string) =>
+  n.href === '/' ? path === '/' : [n.href, ...(n.also ?? [])].some((h) => path.startsWith(h));
 
 function NavIcon({ label }: { label: string }) {
   const d: Record<string, string> = {
     'New chat': 'M12 5v14M5 12h14',
     Menu: 'M4 8h16M4 16h16',
     Overview: 'M3 3h7v7H3zM14 3h7v4h-7zM14 11h7v10h-7zM3 14h7v7H3z',
-    Agents: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0',
     Team: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14a6.5 6.5 0 0 1 3.5 6',
     Messages: 'M4 5h16v11H8l-4 4z',
     Tasks: 'M4 6h2M4 12h2M4 18h2M9 6h11M9 12h11M9 18h11',
-    Projects: 'M3 7l9-4 9 4-9 4zM3 12l9 4 9-4M3 17l9 4 9-4',
     Decisions: 'M5 4h11l3 3v13H5zM8 9h8M8 13h8M8 17h5',
-    Reviews: 'M9 12l2 2 4-4M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z',
-    Runs: 'M8 5v14l11-7z',
     Search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM16.5 16.5 21 21',
     Update: 'M12 4v11M7.5 10.5 12 15l4.5-4.5M5 20h14',
     Connect: 'M9 7V3M15 7V3M6 7h12v4a6 6 0 0 1-12 0zM12 17v4',
@@ -174,8 +168,8 @@ function UpdateButton() {
   );
 }
 
-function NavItem({ href, label }: { href: string; label: string }) {
-  const active = isActive(href, usePathname());
+function NavItem({ href, label, also }: { href: string; label: string; also?: string[] }) {
+  const active = isActive({ href, ...(also ? { also } : {}) }, usePathname());
   return (
     <Link
       href={href}
@@ -503,7 +497,7 @@ function SidebarContent() {
           )}
         </div>
         <div className="max-h-[55%] shrink-0 space-y-0.5 overflow-y-auto px-2 pt-2">
-          <details open={pages.some((n) => isActive(n.href, path))} className="group">
+          <details open={pages.some((n) => isActive(n, path))} className="group">
             <summary className="flex h-8 cursor-pointer list-none items-center gap-2 rounded-lg px-2 text-ui text-muted hover:bg-raised/70 hover:text-fg [&::-webkit-details-marker]:hidden">
               <svg
                 viewBox="0 0 24 24"
@@ -695,9 +689,10 @@ function SignedIn({ children }: { children: React.ReactNode }) {
 
 export function Shell({ children }: { children: React.ReactNode }) {
   useEffect(followTheme, []);
+  useEffect(followLooks, []);
   useEffect(followFocus, []);
-  // For everybody, also without a server that knows them.
-  if (usePathname() === '/download') return children;
+  // For everybody, also without a server that knows them. Its address may be / as well.
+  if (useSelectedLayoutSegment() === 'download') return children;
   return (
     <LiveProvider>
       <IdentityProvider>

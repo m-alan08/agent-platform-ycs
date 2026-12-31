@@ -71,7 +71,7 @@ never a wait.
 
 1. **It answers somebody or shows what changed.** Nothing moves for decoration. There are two exceptions:
    the front page's picture, led by the scroll bar (`components/landing/film.ts`), and the faces of the AIs
-   (below). Both rest within five seconds after somebody moved.
+   on the start page (below).
 2. **What happens all the time does not move:** another page, a list that loads, text being written. The
    page that was seen before is there at once (`useResource` keeps it), without grey shapes.
 3. **In and out are the same way**, and halfway it can be turned round. No click waits for a movement.
@@ -86,16 +86,25 @@ Reuse `Pop` (what floats), `Grow` (what opens in height), `Mark` (what marks the
 ## Faces
 
 Every kind of AI has a face of our own: two eyes and a mouth, the three dots of our icon
-(`components/ai-faces.tsx`). Never its maker's logo, nor something that looks like it.
+(`components/ai-faces.tsx`). Never its maker's logo, nor something that looks like it. Each person chooses colour and
+icon under Settings, and sees every AI of that kind so (`lib/ai-looks.ts`, kept in the browser). The name is always
+beside it or in the label, for a colour alone tells nobody which AI it is.
 
-1. **The state is the server's.** The marks go up and down only while it says the AI works. Not connected: grey, eyes
-   shut, and it does not look at anybody. The words are in the label.
-2. **For the rest it is alive** (`lib/lively.ts`): it looks at the pointer and at what is typed, blinks now and then, and
-   hops when pressed, when a message is sent and when the answer is there.
-3. Only on the start page (40 px) and in the sidebar (16 px). In a log it stands still: there it says who wrote.
+1. **The state is the server's.** `focused`, and marks that go up and down, only while it says the AI works. Not
+   connected: grey, eyes shut, it drools and snores, and does not look at anybody. The words are in the label.
+2. **For the rest it is alive** (`lib/lively.ts`): it looks at the pointer and at what is typed, hops, smiles, yawns,
+   sneezes, whistles when it is caught, and gets dizzy when pressed too often. `sorry` is for a message that did not
+   get through. One at a time, and nothing big while somebody types.
+3. All of that only on the start page (40 px). In the sidebar (16 px) it looks, blinks and hops when pointed at. In a
+   log it stands still: there it says who wrote.
 
-The worlds at the foot of the start page (`lib/worlds.ts`) are a picture and rest. In a low window faces and worlds make
-room for the message box. No other page has art.
+The worlds at the foot of the start page (`lib/worlds.ts`) turn towards the pointer, spin when pressed, and then rest
+without drawing. In a low window faces and worlds make room for the message box. No other page has art.
+
+## Sidebar
+
+As few places as Claude, Codex, Devin and Linear have: chats, channels, people. Behind "More" four pages at most. A
+list that belongs to another page is reached from there: agents, reviews and runs from Overview, projects from Settings.
 
 ## Look
 

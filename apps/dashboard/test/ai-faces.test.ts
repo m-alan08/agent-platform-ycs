@@ -1,8 +1,9 @@
 import type { ChatAi, ChatStatus } from '@ycs/protocol';
 import { describe, expect, it } from 'vitest';
 import { facesOf, kindOf, sayFaces } from '../src/lib/ai-faces';
-import { caretIn, gazeAt } from '../src/lib/lively';
-import { dotsOf } from '../src/lib/worlds';
+import { USUAL, looksFrom } from '../src/lib/ai-looks';
+import { caretIn, gazeAt, passing } from '../src/lib/lively';
+import { type Dot, type Look, RESTING, eachDot, worldsOf } from '../src/lib/worlds';
 
 const ai = (id: string, more: Partial<ChatAi> = {}): ChatAi =>
   ({
@@ -78,21 +79,63 @@ describe('the faces of the AIs', () => {
 });
 
 describe('the worlds at the foot of the start page', () => {
-  it('are three, apart, inside the strip, and few enough to be drawn at once', () => {
+  const seen = (w: number, h: number, look: Look = RESTING) => {
+    const all: Dot[] = [];
+    eachDot(worldsOf(w, h), h, look, (d) => all.push({ ...d }));
+    return all;
+  };
+  it('are three, side by side and nearly from one edge to the other, and never too many dots', () => {
     for (const [w, h] of [
-      [360, 115],
-      [1030, 144],
-      [2300, 176],
+      [360, 134],
+      [1030, 168],
+      [2300, 208],
     ] as const) {
-      const dots = dotsOf(w, h);
-      const [a, b, c] = [0, 1, 2].map((i) => dots.filter((d) => d.i === i).map((d) => d.x));
-      expect(Math.max(...a!)).toBeLessThan(Math.min(...b!));
-      expect(Math.max(...b!)).toBeLessThan(Math.min(...c!));
-      expect(dots.length).toBeLessThan(2500);
-      // None is cut off at the top.
-      expect(Math.min(...dots.map((d) => d.y - d.r))).toBeGreaterThan(-5);
+      const dots = seen(w, h);
+      const xs = [0, 1, 2].map((i) => dots.filter((d) => d.i === i).map((d) => d.x));
+      const [a, b, c] = xs.map((x) => [Math.min(...x), Math.max(...x)] as const);
+      expect(a![1]).toBeLessThan(b![0] + 0.03 * w);
+      expect(b![1]).toBeLessThan(c![0] + 0.03 * w);
+      expect(dots.length).toBeGreaterThan(300);
+      expect(dots.length).toBeLessThan(9000);
+      expect(Math.min(...dots.map((d) => d.y - d.r))).toBeGreaterThan(0);
     }
-    expect(dotsOf(0, 0)).toEqual([]);
+    const wide = seen(1030, 168).map((d) => d.x);
+    expect(Math.max(...wide) - Math.min(...wide)).toBeGreaterThan(0.95 * 1030);
+    expect(worldsOf(0, 0)).toEqual([]);
+  });
+  it('are lit from where the pointer is, and dots rise under it', () => {
+    const lit = (at: Look['at']) => {
+      const of = seen(1030, 168, { ...RESTING, at }).filter((d) => d.i === 1);
+      const sum = (left: boolean) =>
+        of.filter((d) => d.x < 515 === left).reduce((n, d) => n + d.light, 0);
+      return sum(true) - sum(false);
+    };
+    expect(lit({ x: 0, y: -300 })).toBeGreaterThan(0);
+    expect(lit({ x: 1030, y: -300 })).toBeLessThan(0);
+    const under = (at: Look['at']) =>
+      seen(1030, 168, { ...RESTING, at })
+        .filter((d) => Math.hypot(d.x - 515, d.y - 120) < 30)
+        .reduce((n, d) => Math.max(n, d.r), 0);
+    expect(under({ x: 515, y: 120 })).toBeGreaterThan(under({ x: 515, y: -900 }) + 0.5);
+  });
+  it('turn', () => {
+    const place = (look: Look) =>
+      seen(1030, 168, look)
+        .slice(0, 50)
+        .map((d) => d.x);
+    expect(place({ ...RESTING, turn: 0.4 })).not.toEqual(place(RESTING));
+  });
+});
+
+describe('what passes over a face', () => {
+  it('is drowsy only when nobody was there for a while, and never what only an event may say', () => {
+    const all = (quiet: boolean) =>
+      new Set(Array.from({ length: 100 }, (_, i) => passing(i / 100, quiet)));
+    expect(all(false).has('drowsy')).toBe(false);
+    expect(all(true).has('drowsy')).toBe(true);
+    for (const quiet of [true, false])
+      for (const never of ['focused', 'sorry', undefined] as const)
+        expect(all(quiet).has(never as never)).toBe(false);
   });
 });
 
@@ -118,5 +161,23 @@ describe('where the faces look', () => {
     expect(caretIn(box, 'a long first line\na')).toEqual(caretIn(box, 'a'));
     expect(caretIn(box, 'x'.repeat(5000)).x).toBeLessThanOrEqual(500);
     expect(caretIn({ ...box, width: 0 }, 'ab').x).toBe(100);
+  });
+});
+
+describe('how somebody wants to see an AI', () => {
+  it('is as usual until they choose, and stays so for the others', () => {
+    expect(looksFrom(null)).toEqual(USUAL);
+    expect(looksFrom('{"claude":{"hue":"green","icon":"cat"}}')).toEqual({
+      ...USUAL,
+      claude: { hue: 'green', icon: 'cat' },
+    });
+  });
+  it('survives what was damaged, or came from a newer version', () => {
+    for (const bad of ['', '{', '7', '[]', '"x"', '{"claude":null}', '{"claude":{"hue":"plaid"}}'])
+      expect(looksFrom(bad)).toEqual(USUAL);
+    expect(looksFrom('{"grok":{"hue":"red","icon":"toString"}}').grok).toEqual({
+      hue: 'red',
+      icon: 'square',
+    });
   });
 });

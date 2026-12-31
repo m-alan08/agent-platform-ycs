@@ -528,11 +528,13 @@ try {
   /** How many of our own movements a face of `p` makes while `act` is done. */
   const hops = async (p: Page, act: () => Promise<unknown>) => {
     await p.evaluate(() => {
-      const w = window as { hops?: number };
+      const w = window as { hops?: number; own?: number };
       if (w.hops === undefined) {
         const animate = Element.prototype.animate;
         Element.prototype.animate = function (...a) {
-          if (this.classList.contains('face')) w.hops!++;
+          const { id } = (a[1] ?? {}) as KeyframeAnimationOptions;
+          if (id === 'hop') w.hops!++;
+          if (id === 'hop-own') w.own = (w.own ?? 0) + 1;
           return animate.apply(this, a);
         };
       }
@@ -562,7 +564,28 @@ try {
   check(typed.y > 0.5 && typed.x < 0, `faces: and at what is typed (${JSON.stringify(typed)})`);
   await ask.fill('');
   const face = start.locator('#main .face').first();
+  const mood = (p: Page) => p.locator('#main .face').first().getAttribute('data-mood');
+  await ask.pressSequentially('Hm');
+  check((await mood(start)) === 'curious', 'faces: while somebody types they read along');
+  await ask.fill('');
+  check((await hops(start, () => face.hover())) === 1, 'faces: pointed at, it hops');
+  check((await mood(start)) === 'glad', 'faces: and is glad');
+  await start.waitForTimeout(500);
   check((await hops(start, () => face.click())) === 1, 'faces: pressed, it hops');
+  check((await mood(start)) === 'wow', 'faces: and is surprised');
+  await face.click({ clickCount: 4, delay: 30 });
+  check((await mood(start)) === 'dizzy', 'faces: pressed again and again it gets dizzy');
+  await start.mouse.move(1200, 60);
+  await hops(calm, () => Promise.resolve());
+  const own = (p: Page) => p.evaluate(() => (window as { own?: number }).own ?? 0);
+  // Each second or third time it is a hop, else it blinks: so long without one is one in millions.
+  await start.waitForFunction(() => (window as { own?: number }).own, undefined, {
+    timeout: 45_000,
+  });
+  check(
+    (await own(calm)) === 0,
+    'faces: now and then one hops by itself, but not for who asks for less',
+  );
   await calm.mouse.move(1200, 60);
   const ahead = await looks(calm);
   check(
@@ -574,6 +597,7 @@ try {
   const third = await w.chat(maya, ai, 'shop', 'Slow one');
   const answered = w.answer(ai, { hangMs: 4000 }, { ok: { reply: `Yes, ${third.title}.` } });
   await faces(start, 'Claude working').waitFor();
+  check((await mood(start)) === 'focused', 'faces: at work, it concentrates');
   check((await atWork(start)) === 3, 'faces: at work, its two eyes and its mouth move');
   await faces(calm, 'Claude working').waitFor();
   check((await atWork(calm)) === 0, 'faces: for who asks for less only the words tell it');
@@ -591,6 +615,7 @@ try {
   await ask.fill('Refused');
   await ask.press('Enter');
   await start.getByText('Not now').first().waitFor();
+  check((await mood(start)) === 'sorry', 'faces: a message that is refused makes them sorry');
   await start.waitForTimeout(700);
   check(
     (await faces(start, 'Claude ready').isVisible()) &&
@@ -598,6 +623,52 @@ try {
       (await start.locator('[data-worlds]').evaluate((e) => getComputedStyle(e).opacity)) !== '0',
     'faces: after a refusal the start page is as before',
   );
+  // --- the worlds turn towards the pointer, and then no picture is drawn any more
+  const draws = async (act: () => Promise<unknown>) => {
+    await start.evaluate(() => {
+      const w = window as { draws?: number };
+      if (w.draws === undefined) {
+        const clear = CanvasRenderingContext2D.prototype.clearRect;
+        CanvasRenderingContext2D.prototype.clearRect = function (...a) {
+          w.draws!++;
+          clear.apply(this, a);
+        };
+      }
+      w.draws = 0;
+    });
+    await act();
+    return start.evaluate(() => (window as { draws?: number }).draws!);
+  };
+  const turned = await draws(async () => {
+    await start.mouse.move(400, 700, { steps: 5 });
+    await start.waitForTimeout(400);
+  });
+  await start.waitForTimeout(2500);
+  const rested = await draws(() => start.waitForTimeout(600));
+  check(turned > 5 && rested === 0, `worlds: they turn, and then rest (${turned}, ${rested})`);
+
+  // --- everybody sees the AIs as they chose
+  await start.goto(`${base}/settings`);
+  await start.getByRole('button', { name: 'Change look: Claude' }).click();
+  await start
+    .getByRole('group', { name: 'Color: Claude' })
+    .getByRole('button', { name: 'Green' })
+    .click();
+  await start
+    .getByRole('group', { name: 'Icon: Claude' })
+    .getByRole('button', { name: 'Cat' })
+    .click();
+  await start.goto(`${base}/`);
+  await faces(start, 'Claude ready').waitFor();
+  const hue = (p: Page) => p.locator('#main .face').first().getAttribute('data-hue');
+  check((await hue(start)) === 'green', 'looks: Claude is green for who chose that');
+  check(
+    (await start.getByRole('region', { name: 'Team' }).locator('.face[data-hue=green]').count()) >
+      0,
+    'looks: in the sidebar too',
+  );
+  check((await hue(calm)) === 'orange', 'looks: and orange, as usual, in another browser');
+
   await start.setViewportSize({ width: 360, height: 460 });
   check(
     !(await start.locator('[data-worlds]').isVisible()) &&
