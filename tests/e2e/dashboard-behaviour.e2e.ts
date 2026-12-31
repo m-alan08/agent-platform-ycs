@@ -1142,7 +1142,7 @@ setTimeout(() => { try { top.location = '${away}/t'; } catch {} location = '${aw
   await page.getByRole('dialog').getByRole('button', { name: 'Erase' }).click();
   await page.getByText('Deleted chats').waitFor({ state: 'detached' });
   await page.goto(gone, { waitUntil: 'domcontentloaded' });
-  await page.getByText('This chat was deleted').waitFor({ timeout: 15000 });
+  await page.getByText('This chat is someone else’s, or was deleted.').waitFor({ timeout: 15000 });
   check(true, 'deleted: erased for good');
   check(
     errors.length === 0,
