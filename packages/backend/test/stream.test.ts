@@ -148,6 +148,32 @@ describe('event stream: a reader that has stopped reading', () => {
   });
 });
 
+describe('event stream: what the server holds for a reader', () => {
+  it('lets go of a reader that is more than about 1 MB behind, and of nobody else', async () => {
+    const w = await world();
+    const endOf = serverEnds();
+    const base = s.app.bus.size;
+    const slow = await open(w.alan, false);
+    const well = await open(w.alan, true);
+    const end = endOf(slow);
+    const text = 'x'.repeat(64 * 1024);
+    let most = 0;
+    // 64 MB, far more than the system takes for a reader that takes nothing.
+    for (let i = 0; i < 1000 && !end.destroyed; i++) {
+      s.app.bus.emit('chat.parts', w.project, 'cht_x', { text });
+      most = Math.max(most, end.writableLength);
+      if (i % 8 === 7) await sleep(1);
+    }
+    expect(end.destroyed).toBe(true);
+    expect(most).toBeLessThan(1.5 * 1024 * 1024);
+    expect(s.app.bus.size).toBe(base + 1);
+    // The reader that reads is still there and hears the next event.
+    s.app.bus.emit('task.updated', w.project, 'tsk_after');
+    await until(() => well.seen.text.includes('tsk_after'));
+    expect(well.seen.closed).toBe(false);
+  });
+});
+
 describe('event bus', () => {
   it('a listener that throws does not keep an event from the others', () => {
     const bus = new EventBus();

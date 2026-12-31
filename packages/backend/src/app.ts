@@ -335,6 +335,11 @@ interface Route {
 const CLAIM_AGAIN_MS = 5_000;
 const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 const MAX_BODY = 1_000_000;
+/**
+ * What one event stream may hold for its reader. Past this the reader is not reading (a sleeping
+ * laptop, a dead connection) and is dropped; the dashboard reconnects and reads everything afresh.
+ */
+const MAX_STREAM_BACKLOG = 1024 * 1024;
 /** How much of a refused body is still read (and dropped), and for how long, before hanging up. */
 const MAX_DISCARD = 32_000_000;
 const DISCARD_MS = 5_000;
@@ -1446,6 +1451,9 @@ export function createApp(opts: AppOptions) {
       // The greeting has no id: it would reset the reader's Last-Event-ID to 0.
       const id = e.seq ? `id: ${e.seq}\n` : '';
       res.write(`${id}event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
+      // Otherwise one reader that takes nothing grows the server's memory without end. The close
+      // that follows unsubscribes it.
+      if (res.writableLength > MAX_STREAM_BACKLOG) res.destroy();
     };
     res.write(`retry: 2000\n`);
     write({
