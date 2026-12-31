@@ -18,6 +18,7 @@ import {
   accessibleProjectIds,
   iso,
   visibleDeveloperIds,
+  readsChatsOf,
 } from '@ycs/storage';
 import { computerNote } from '../computers/known';
 import { aiOfPlace, isShown } from './channel-ais';
@@ -55,6 +56,7 @@ interface RunRow {
   agent: string;
   lease: string | null;
   chat_id: string | null;
+  chat_owner: string | null;
   chat_title: string | null;
   task_title: string;
   project: string;
@@ -88,7 +90,7 @@ export function teamWork(ctx: Ctx, p: Principal): TeamWork[] {
   const name = once((id) => nameOf(ctx, 'human', id));
   const rows = ctx.db.all<RunRow>(
     `SELECT r.doc, a.doc AS agent, r.lease_expires_at AS lease,
-            CASE WHEN ${isShown('c.id')} THEN c.id END AS chat_id,
+            CASE WHEN ${isShown('c.id')} THEN c.id END AS chat_id, c.owner_id AS chat_owner,
             json_extract(c.doc, '$.title') AS chat_title, json_extract(t.doc, '$.title') AS task_title,
             json_extract(p.doc, '$.name') AS project
        FROM agents a JOIN runs r ON r.agent_id = a.id
@@ -130,7 +132,8 @@ export function teamWork(ctx: Ctx, p: Principal): TeamWork[] {
       agentId: r.agent.id,
       agentName: nameOf(ctx, 'agent', r.agent.id),
       ...(a.app ? { app: a.app } : {}),
-      chatId: row.chat_id,
+      // A link only to a chat that the caller may open: a teammate sees the title, not the chat.
+      chatId: row.chat_owner && readsChatsOf(row.chat_owner, p) ? row.chat_id : null,
       title: row.chat_title ?? row.task_title,
       projectName: row.project,
       ...state,
@@ -174,7 +177,7 @@ function waitingQuestions(ctx: Ctx, projects: string, name: (id: string) => stri
     personName: name(q.fromOwnerId),
     agentId: q.askedBy!,
     agentName: nameOf(ctx, 'agent', q.askedBy!),
-    chatId: q.fromChatId,
+    chatId: readsChatsOf(q.fromOwnerId) ? q.fromChatId : null,
     title: chats.get(q.fromChatId!)!.title,
     projectName: chats.get(q.fromChatId!)!.project,
     state: 'waiting' as const,

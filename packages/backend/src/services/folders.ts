@@ -111,8 +111,10 @@ export function folderHead(ctx: Ctx, run: Run): NonNullable<RunBrief['folder']> 
 export function folderForRun(ctx: Ctx, runId: string, have: string | undefined): Download {
   const run = getRunRecord(ctx, runId);
   const p = currentPrincipal();
-  if (!run.chatId || (p?.kind === 'agent' && p.agentId !== run.agent.id))
-    throw notFound('run', runId);
+  // The AI whose folder it is, or the chat's owner in person. A teammate who may read the chat sees
+  // what the AI handed over there, not what it left lying beside it.
+  const mine = p?.kind === 'agent' ? p.agentId === run.agent.id : p?.developerId === run.ownerId;
+  if (!run.chatId || (p && !mine)) throw notFound('run', runId);
   const { folder, from } = folderBefore(ctx, run);
   const current = !!have && from.includes(have);
   const contents = current

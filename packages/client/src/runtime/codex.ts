@@ -19,6 +19,8 @@ import {
   isUnknownModel,
   isUnknownOption,
   parseOutput,
+  spentByCodex,
+  spentTogether,
   runProcess,
   shortPath,
 } from './executor';
@@ -243,6 +245,7 @@ export class CodexExecExecutor implements Executor {
     const schema = outputSchema(input.review, true, input.plan);
     writeFileSync(schemaFile, JSON.stringify(schema));
     let sessionId = input.sessionId;
+    let spent: ExecuteResult['spent'];
     const errors: string[] = [];
     let lastAgentMessage: string | undefined;
     const soFar = new AnswerSoFar();
@@ -302,7 +305,12 @@ export class CodexExecExecutor implements Executor {
         if (e instanceof ExecutorError) throw e;
         throw new ExecutorError('bad_output', 'Codex did not return JSON matching the run schema');
       }
-      return { provider: this.name, ...(sessionId ? { sessionId } : {}), output };
+      return {
+        provider: this.name,
+        ...(sessionId ? { sessionId } : {}),
+        output,
+        ...(spent ? { spent } : {}),
+      };
     };
     try {
       const app = input.chat && !this.plain;
@@ -371,6 +379,7 @@ export class CodexExecExecutor implements Executor {
           } else if (ev.type === 'turn.completed') {
             // What went wrong on the way was made good: it reconnected.
             errors.length = 0;
+            spent = spentTogether(spent, spentByCodex((ev as { usage?: unknown }).usage));
           } else if (ev.type === 'turn.failed' || ev.type === 'error') {
             errors.push(ev.error?.message ?? ev.message ?? JSON.stringify(ev).slice(0, 300));
           } else if (ev.type === 'item.completed' && ev.item?.type === 'agent_message') {

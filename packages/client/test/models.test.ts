@@ -169,7 +169,7 @@ describe('an answer that is still being written', () => {
     expect(f.thinking).toMatch(/^\[truncated\][\s\S]*newest$/);
   });
 
-  it('is sent at most twice a second, never with half a word, and never harms the run', async () => {
+  it('is sent every 150 ms at most, never with half a word, and never harms the run', async () => {
     const sent: Array<[LiveAnswer, number]> = [];
     let fail = true;
     const r = liveReporter((a, seq) => {
@@ -189,8 +189,9 @@ describe('an answer that is still being written', () => {
       await new Promise((f) => setTimeout(f, 10));
     }
     r.stop();
-    expect(sent.length).toBeGreaterThanOrEqual(2);
-    expect(sent.length).toBeLessThanOrEqual(4);
+    // 1.7 s of writing: more often than twice a second, never more often than every 150 ms.
+    expect(sent.length).toBeGreaterThanOrEqual(5);
+    expect(sent.length).toBeLessThanOrEqual(12);
     expect(sent.map(([, seq]) => seq)).toEqual(sent.map((_, i) => i + 1));
     for (const [a] of sent) expect(a.text).toMatch(/word $/);
     expect(r.last()!.text).toBe(text);

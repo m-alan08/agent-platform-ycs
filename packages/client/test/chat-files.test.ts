@@ -147,6 +147,17 @@ describe('the folder beside a chat', () => {
     return { list, got: got!, names: () => readdirSync(join(dir, 'f')).sort() };
   };
 
+  it.each(['../escape.txt', 'a/../../escape.txt', 'sub/escape.txt', 'a\0b.txt'])(
+    'writes nothing for a name from the server that is not a plain file name (%j)',
+    async (name) => {
+      await expect(get([{ name: 'ok.txt' }, { name }])).rejects.toMatchObject({
+        kind: 'forbidden',
+      });
+      expect(readdirSync(dir).sort()).toEqual(['f']);
+      expect(readdirSync(join(dir, 'f'))).not.toContain('escape.txt');
+    },
+  );
+
   it('has safe names, documents as text, and text that everything can read', async () => {
     const { got, names, list } = await get([
       { name: 'a.docx', kind: 'word', body: word('<w:p><w:t>Hi</w:t></w:p>') },

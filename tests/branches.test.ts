@@ -736,8 +736,9 @@ describe('a pull request', () => {
     const maya = await signIn(s.url.replace(/\/v1$/, ''), 'maya');
     const hers = new YcsClient({ baseUrl: s.url, token: maya.token! });
     const as = { kind: 'human' as const, id: (await hers.me()).developer!.id };
-    await expect(hers.openPullRequest(x.chat.id, { as })).rejects.toMatchObject({ status: 403 });
-    await expect(hers.pushChat(x.chat.id, { as })).rejects.toMatchObject({ status: 403 });
+    // (1.26.0) A teammate cannot read the chat, so to them there is none.
+    await expect(hers.openPullRequest(x.chat.id, { as })).rejects.toMatchObject({ status: 404 });
+    await expect(hers.pushChat(x.chat.id, { as })).rejects.toMatchObject({ status: 404 });
     await expect(hers.openPullRequest(x.chat.id, { as: x.as })).rejects.toMatchObject({
       status: 403,
     });
@@ -855,6 +856,30 @@ describe('a computer without a checkout (F23)', () => {
     await expect(ask(c.own, c.id)).rejects.toMatchObject({ status: 403 });
     clock += 8 * 24 * 3_600_000;
     await expect(ask(c.own, c.id)).rejects.toBeTruthy();
+  });
+
+  it('is not kept up to date for an AI whose person no longer has the project', async () => {
+    const w = await world();
+    gh.allow(w.repo, 'maya', 'push');
+    const hers = await signIn(s.url.replace(/\/v1$/, ''), 'maya');
+    const maya = new YcsClient({ baseUrl: s.url, token: hers.token! });
+    const developer = (await maya.me()).developer!;
+    const bot = await w.computer('bot', { me: maya, developer, token: hers.token! });
+    await maya.startChat({
+      ...{ as: { kind: 'human', id: developer.id }, project: w.project },
+      ...{ text: 'Add b', repository: 'shop', agentId: bot.id },
+    });
+    await bot.work([write('b.txt', 'b\n')]);
+    const ask = () =>
+      bot.own.cloneToken(bot.id, {
+        ...{ as: { kind: 'agent', id: bot.id }, projectId: w.project, repository: 'shop' },
+      });
+    expect((await ask()).defaultBranch).toBe('main');
+    // She may still push on GitHub, and her AI answered there lately. Here she is out.
+    await w.me.setProjectAccess(w.project, { developer: developer.handle, revoke: true });
+    const asked = gh.secrets.length;
+    await expect(ask()).rejects.toMatchObject({ status: 404 });
+    expect(gh.secrets).toHaveLength(asked);
   });
 
   it('has a checkout ready for the next new chat, and never one that somebody touched', async () => {

@@ -125,7 +125,25 @@ export const RunOutput = z.object({
   reply: z.string().max(MAX_ANSWER).optional(),
   filesChanged: ListOf(z.string().max(400), 100).optional(),
   /** Review runs (1.6.0): the reviewer's verdict and findings, submitted by the worker. */
-  review: z.object({ verdict: ReviewVerdict, findings: ListOf(ReviewFinding, 100) }).optional(),
+  review: z
+    .object({
+      verdict: ReviewVerdict,
+      findings: ListOf(ReviewFinding, 100),
+      /**
+       * (1.26.0) The acceptance criteria one by one, by their number in the requirements: whether
+       * the change meets each, and where the reviewer saw that. An approval that names one as not
+       * met is no approval: see `settledReview`.
+       */
+      criteria: ListOf(
+        z.object({
+          index: z.number().int().min(1).max(10),
+          met: z.boolean(),
+          evidence: z.string().max(600),
+        }),
+        10,
+      ).optional(),
+    })
+    .optional(),
   /**
    * (1.13.0) Runs that answer in a chat: what teammates' AIs should know, addressed by their chat.
    * The server delivers it; an address the run was not given is ignored.
@@ -251,6 +269,13 @@ export const RunWorkspaceResult = z.object({
   /** (1.6.1) Too many changed paths to accept: nothing was committed, whatever the scope. */
   changeLimitExceeded: z.boolean().optional(),
   test: RunTestResult.optional(),
+  /**
+   * (1.26.0) How often the failing test went back, with its output, to the session that made the
+   * change, before this result. `test` and `commit` are of the last change.
+   */
+  repairs: z.number().int().min(0).max(5).optional(),
+  /** (1.26.0) The last of them left the test failing in the same way, or changed nothing. */
+  repairStalled: z.boolean().optional(),
   /** Files that would conflict when merging the branch into the current tip of the base ref. */
   conflicts: z.object({ tip: GitSha, files: ListOf(RepoPath, 500) }).optional(),
   /** The owner's own checkout changed while the run worked (likely the owner; nothing was touched). */

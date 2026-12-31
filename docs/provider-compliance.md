@@ -197,7 +197,7 @@ the brackets first. An answer counts only in writing, and is filed here with its
 > We make [product], a chat app for teams. Each person installs our Mac app. It downloads your unmodified Claude Code with
 > your own installer, opens your own sign-in page, and runs `claude -p` on that person's Mac with their own Pro, Max or
 > Team plan. We never read, store or pass on the login on their Mac. The answers are kept on the team's server, where
-> teammates and the team's owner can read them. We want to charge teams for the app, not for Claude.
+> that person and the team's owner can read them. We want to charge teams for the app, not for Claude.
 >
 > 1. Is this "an end user signing in to the unmodified Claude Code binary with their own Claude subscription"? Do we need
 >    the Commercial Terms or an approval, and how do we get it?
@@ -217,7 +217,7 @@ the brackets first. An answer counts only in writing, and is filed here with its
 
 > We make [product], a chat app for teams. Each person installs our Mac app. It runs your unmodified Codex (`codex app-server`
 > and `codex exec`) on that person's Mac, signed in with their own ChatGPT plan on your own page. We never read, store or
-> pass on the login. The answers are kept on the team's server, where teammates and the team's owner can read them. We want
+> pass on the login. The answers are kept on the team's server, where that person and the team's owner can read them. We want
 > to charge teams for the app, not for ChatGPT.
 >
 > 1. May a person on Plus, Pro or Business use their plan through our app in this way?
