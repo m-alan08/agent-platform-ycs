@@ -790,20 +790,20 @@ async function processRun(
       output,
       ...(workspace ? { workspace } : {}),
     });
-    // Here too, until it is reported: the server may be away just now, and the model is not asked
-    // twice for what it has already said. Redacted like the copy that the server keeps.
-    try {
-      mkdirSync(workRoot, { recursive: true });
-      writeFileSync(
-        resultFile,
-        JSON.stringify({ runId: run.id, checkpoint: redactDeep(checkpoint) }),
-        {
-          mode: 0o600,
-        },
-      );
-    } catch (e) {
-      log(`${run.id}: the answer was not kept on this computer (${(e as Error).message})`);
-    }
+    // A chat's answer is kept here too until it is reported: the server may be away just now, and
+    // the model is not asked twice for what it has said. Redacted like the copy the server keeps.
+    // Any other run waits below until the server has it, which also fences a worker that is late.
+    if (brief)
+      try {
+        mkdirSync(workRoot, { recursive: true });
+        writeFileSync(
+          resultFile,
+          JSON.stringify({ runId: run.id, checkpoint: redactDeep(checkpoint) }),
+          { mode: 0o600 },
+        );
+      } catch (e) {
+        log(`${run.id}: the answer was not kept on this computer (${(e as Error).message})`);
+      }
     // The answer itself follows at once and says the same. It may even be there first.
     if (brief) return void saved.catch(() => {});
     await saved;
