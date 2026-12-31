@@ -79,8 +79,13 @@ const newest = run(
 const failures = [];
 for (const old of process.argv.slice(2)) {
   // The apps up to 0.4.7 ask GitHub's API, which answers one address 60 times an hour.
-  const { rate } = JSON.parse(run('/usr/bin/curl', '-sf', 'https://api.github.com/rate_limit'));
-  console.log(`     GitHub's API answers ${rate.remaining} more times`);
+  // GitHub's computers share theirs: then it waits for the next hour.
+  for (;;) {
+    const { rate } = JSON.parse(run('/usr/bin/curl', '-sf', 'https://api.github.com/rate_limit'));
+    console.log(`     GitHub's API answers ${rate.remaining} more times`);
+    if (rate.remaining >= 5) break;
+    await sleep(Math.max(20_000, rate.reset * 1000 - Date.now() + 2_000));
+  }
   const from = Date.now();
   try {
     for (const p of [APP, KEPT, LOG]) rmSync(p, { recursive: true, force: true });

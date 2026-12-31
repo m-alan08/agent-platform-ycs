@@ -311,7 +311,6 @@ try {
   await follow(first.link);
   await page.getByRole('heading', { name: 'Connect a repository' }).waitFor();
   check(page.url() === `${origin}/`, 'F8: the link signs the window in');
-  if (updating) await laterAndThenTheButton();
 
   await button('Connect').click();
 
@@ -321,6 +320,7 @@ try {
   await button('Continue').click();
   await button('Connect Claude').waitFor();
   await shot('app-connect');
+  if (updating) await laterAndThenTheButton();
   if (real) await oneAnswer(real);
   check((await page.getByText('ycs add').count()) === 0, 'F1: no command is on the page');
   check((await page.getByText('Cursor').count()) === 0, 'F15: Cursor is not offered');

@@ -34,7 +34,7 @@ jobs:
     name: ${{ matrix.old }}, Later and then Update
     needs: versions
     runs-on: macos-26
-    timeout-minutes: 15
+    timeout-minutes: 130
     strategy:
       fail-fast: false
       max-parallel: 4
