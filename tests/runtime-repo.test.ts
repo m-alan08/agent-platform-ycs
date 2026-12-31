@@ -720,7 +720,8 @@ describe('reliability', () => {
     const s2 = await startServer(dbPath, () => new Date(t));
     try {
       const client = new YcsClient({ baseUrl: s2.url });
-      t += 1000;
+      // The first worker gets a lease from the restart to be heard in before another may take over.
+      t += 121_000;
       expect(await runWorker({ ...w.opts, client, workerId: 'w2' })).toMatchObject({
         succeeded: 1,
       });

@@ -22,8 +22,8 @@ export const Problem = ({ children }: { children: ReactNode }) => (
 
 export function Centered({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <div className="flex w-full max-w-sm flex-col items-center gap-5 py-16 text-center">
-      <h1 className="text-[22px] font-medium tracking-tight">{title}</h1>
+    <div className="flex w-full max-w-sm flex-col items-center gap-4 py-16 text-center">
+      <h1 className="text-lg font-semibold tracking-tight">{title}</h1>
       {children}
     </div>
   );
@@ -55,10 +55,10 @@ const signInFrom = (url: string) =>
 function WithGithub({ url, arrived }: { url: string; arrived: boolean }) {
   return (
     <Centered title="Agentycs">
+      <p className="text-ui text-muted">{foundersSee(null)}</p>
       <Button variant="primary" onClick={() => signInFrom(url)}>
         Continue with GitHub
       </Button>
-      <p className="text-xs text-muted">{foundersSee(null)}</p>
       {arrived && (
         <Problem>
           Your browser did not keep the sign-in. The addresses of this page and of the server have
@@ -155,7 +155,7 @@ function ConnectRepository({ repos, installUrl }: { repos: GithubRepo[]; install
           ))}
         </Select>
       ) : (
-        <p className="max-w-full font-medium break-words">{repo.fullName}</p>
+        <p className="max-w-full text-ui font-medium break-words">{repo.fullName}</p>
       )}
       <p className="text-ui text-muted">
         Everyone who can push joins. {foundersSee(repo.founders.length ? repo.founders : ['You'])}

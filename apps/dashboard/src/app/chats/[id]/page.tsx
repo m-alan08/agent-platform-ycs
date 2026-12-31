@@ -31,8 +31,9 @@ import { OnItsWay } from '@/components/on-its-way';
 import { Prose } from '@/components/prose';
 import { QuestionEntry, ReplyEntry } from '@/components/questions';
 import { Skeleton } from '@/components/skeleton';
+import { ChatMark, StandingMark } from '@/components/standing';
 import { Thinking } from '@/components/thinking';
-import { ActionButton, Dot, ErrorNote, usePending } from '@/components/ui';
+import { ActionButton, ErrorNote, usePending } from '@/components/ui';
 import { useLanding, useSame } from '@/components/use-motion';
 import { EditMessage, SmallButton, Versions } from '@/components/versions';
 import { useAttention } from '@/components/attention';
@@ -41,6 +42,7 @@ import { api } from '@/lib/api';
 import { namesIn } from '@/lib/dictation';
 import {
   type Pick,
+  counts,
   drawer,
   endsTurn,
   isBusy,
@@ -53,7 +55,8 @@ import {
 } from '@/lib/chats';
 import { useApp } from '@/lib/desktop';
 import { useIdentity } from '@/lib/identity';
-import { useLiveAnswer, useParts, useResource } from '@/lib/live';
+import { useLive, useLiveAnswer, useParts, useResource } from '@/lib/live';
+import { standingOf } from '@/lib/states';
 import { Shift } from '@/lib/motion';
 import { type Sending, arrived, messageIds, sendOnce, useChanged } from '@/lib/optimistic';
 
@@ -119,6 +122,9 @@ function ChatView({ id }: { id: string }) {
   const doing = Object.keys(parts).findLast((r) => !entries.some((e) => e.id === r));
   const now = busy && doing && parts[doing]!.parts.length ? doing : null;
   const answered = useAnswered(state);
+  // What is said to be going on was true when the server was last heard.
+  const offline = useLive().connection === 'disconnected';
+  const stale = busy && offline;
 
   // Its person comes to write: their computer is awake by then.
   const mine = !!chat && !erasesAt && me?.id === chat.ownerId;
@@ -273,10 +279,10 @@ function ChatView({ id }: { id: string }) {
           hasParts={!!Object.keys(parts).length}
           onChange={res.reload}
         />
-        <p className="max-w-1/2 shrink-0 truncate text-ui text-muted">
+        <p className="max-w-1/2 shrink-0 truncate text-xs text-muted">
           {own ? chat.repository : chat.ownerName}
         </p>
-        {chat.from && <p className="shrink-0 text-ui text-muted">In {appName(chat.from.app)}</p>}
+        {chat.from && <p className="shrink-0 text-xs text-muted">In {appName(chat.from.app)}</p>}
       </header>
 
       <div
@@ -330,7 +336,11 @@ function ChatView({ id }: { id: string }) {
         )}
         {(live || now) && (
           <div>
-            <p className="mb-1 text-ui">{chat.status.agentName}</p>
+            <p className="mb-1 flex items-center gap-2 text-ui">
+              {chat.status.agentName}
+              {/* Not while the server cannot be reached: then nobody knows that it still is. */}
+              {!stale && <ChatMark status={chat.status} label="" />}
+            </p>
             {now ? (
               <Parts
                 parts={parts[now]!.parts}
@@ -382,6 +392,8 @@ function ChatView({ id }: { id: string }) {
           detail={detail!}
           own={own}
           onRetry={() => api.wakeComputer().then(res.reload)}
+          onAgain={own && !busy && newest ? () => send({ retryOf: newest }) : undefined}
+          stale={stale}
           hidden={
             !!erasesAt ||
             !!pause ||
@@ -389,6 +401,11 @@ function ChatView({ id }: { id: string }) {
             (!!live && !!(live.text || live.thinking || live.steps?.length))
           }
         />
+        {stale && (
+          <p role="status" className="text-ui text-muted">
+            Server offline. This may be out of date.
+          </p>
+        )}
         {next && (
           <Later
             message={next}
@@ -870,12 +887,12 @@ function Switch({ text, summary }: { text: string; summary: string | null }) {
 }
 
 /** Where the server has a computer for the person, they sign in there. Else it is on their own. */
-function SignInAgain() {
+function SignInAgain({ className = 'text-center' }: { className?: string }) {
   const { data } = useResource('computer', () => api.computer());
   const byApp = !!useApp();
   if (!byApp && (!data || data.state === 'none' || data.signIns[0]?.state === 'done')) return null;
   return (
-    <p className="text-center text-ui">
+    <p className={`${className} text-ui`}>
       <Link href="/connect" className="text-fg underline">
         Sign in
       </Link>
@@ -889,12 +906,18 @@ function State({
   detail,
   own,
   onRetry,
+  onAgain,
+  stale,
   hidden,
 }: {
   detail: ChatDetail;
   own: boolean;
   /** Starts the person's cloud computer once more. */
   onRetry: () => Promise<void>;
+  /** Asks the AI again, as the small button under an answer does. */
+  onAgain: (() => Promise<void>) | undefined;
+  /** The server cannot be reached: nothing here is said to be going on now. */
+  stale: boolean;
   /** The answer itself shows that it is being written. */
   hidden: boolean;
 }) {
@@ -911,21 +934,41 @@ function State({
     return () => clearTimeout(t);
   }, [status.state, since]);
   const text = hidden ? null : stateLine(status);
+  const standing = standingOf(status);
+  // Why, in the words of the AI's own program. A limit says it in its line already.
+  const why =
+    text && (status.state === 'failed' || status.state === 'unavailable') && status.reason;
+  // What follows stands below the words, not below the mark.
+  const under = text && standing ? 'ms-6 ' : '';
   return (
     <div role="status" className="text-ui text-muted empty:hidden">
       {text && (
-        <p className="flex items-center gap-2.5">
-          {isBusy(status) && !failed && <Dot tone="faint" pulse />}
-          <span>{text}</span>
-          {isBusy(status) && !failed && <Elapsed since={since} />}
+        <p className="flex items-start gap-2">
+          {standing && (
+            // As high as the first line, so the mark stays beside it when the sentence wraps.
+            <span className="flex h-[1.65em] shrink-0 items-center">
+              {stale && standing === 'working' ? (
+                <StandingMark standing="waiting" label="" />
+              ) : (
+                <ChatMark status={status} label="" />
+              )}
+            </span>
+          )}
+          {/* What waits for a person, or went wrong, is what leads here. */}
+          <span
+            className={
+              standing === 'needs' || standing === 'failed' ? 'min-w-0 text-fg' : 'min-w-0'
+            }
+          >
+            {text}
+          </span>
+          {counts(status) && !stale && <Elapsed since={since} />}
         </p>
       )}
-      {status.state === 'failed' && status.reason && (
-        <p className="mt-1 break-words">{status.reason}</p>
-      )}
+      {why && <p className={`${under}mt-1 break-words`}>{why}</p>}
       {own && failed && (
         <ActionButton
-          className="mt-3"
+          className={`${under}mt-3`}
           pendingLabel="Starting…"
           action={async () => {
             setError(null);
@@ -936,14 +979,30 @@ function State({
           Try again
         </ActionButton>
       )}
+      {text && status.state === 'failed' && onAgain && (
+        <ActionButton
+          className={`${under}mt-3`}
+          pendingLabel="Asking…"
+          action={async () => {
+            setError(null);
+            await onAgain();
+          }}
+          onFail={(e) => setError(e.message)}
+        >
+          Try again
+        </ActionButton>
+      )}
       {own && status.computer === 'signed_out' && (
-        <Link href="/connect" className="mt-2 inline-block text-fg underline">
+        <Link href="/connect" className={`${under}mt-2 inline-block text-fg underline`}>
           Sign in
         </Link>
       )}
-      {error && <p className="mt-2 text-bad">{error}</p>}
+      {text && own && status.state === 'unavailable' && !status.computer && !status.outdated && (
+        <SignInAgain className={`${under}mt-2`} />
+      )}
+      {error && <p className={`${under}mt-2 text-bad`}>{error}</p>}
       {own && slow && status.offline && !status.computer && (
-        <p className="mt-2">
+        <p className={`${under}mt-2`}>
           {byApp ? (
             'Open Agentycs on your computer.'
           ) : (

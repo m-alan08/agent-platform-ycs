@@ -1,17 +1,20 @@
 'use client';
 
 import { Skeleton } from '@/components/skeleton';
-import type { Connection, GithubRepo } from '@ycs/protocol';
+import type { AgentProvider, ConnectedApp, Connection, GithubRepo } from '@ycs/protocol';
 import { YcsApiError } from '@ycs/client';
 import { type ReactNode, useRef, useState } from 'react';
 import { CloudAis, OwnAis } from '@/components/cloud-ais';
+import { ProviderMark } from '@/components/directory';
 import { foundersSee, OrganizationSwitcher } from '@/components/organizations';
 import { Problem } from '@/components/sign-in';
+import { StandingMark } from '@/components/standing';
 import {
   ActionButton,
   Button,
   ErrorNote,
   List,
+  Page,
   PageHeader,
   Section,
   usePending,
@@ -19,9 +22,10 @@ import {
 import { api, organizationChanged } from '@/lib/api';
 import { APP_NAME, type Guide, NOT_OFFERED, guides, isLocalOnly } from '@/lib/apps';
 import { usageNotes } from '@/lib/chats';
-import { relTime } from '@/lib/format';
+import { cx, relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { type Resource, useResource } from '@/lib/live';
+import { STANDING_LABEL, type Standing } from '@/lib/states';
 import { startSignIn } from '@/lib/signin';
 
 export default function ConnectPage() {
@@ -34,7 +38,7 @@ export default function ConnectPage() {
     <>
       <PageHeader title="Connect" />
       <ErrorNote error={health.error} />
-      <div className="mx-auto max-w-xl space-y-8 p-6 max-sm:px-4">
+      <Page>
         {!health.data ? (
           !health.error && <Skeleton />
         ) : !mcpUrl ? (
@@ -63,15 +67,28 @@ export default function ConnectPage() {
             <Repositories signInUrl={signInUrl} />
           </>
         ) : null}
-      </div>
+      </Page>
     </>
   );
 }
 
-/** One line with one button. Everything else shows only when it is opened. */
+/** The colour of the maker, for an app that connects by itself. */
+const makerOf = (app: ConnectedApp): { provider: AgentProvider; app?: ConnectedApp } =>
+  app === 'claude' || app === 'claude-code'
+    ? { provider: 'claude-code' }
+    : app === 'chatgpt' || app === 'codex'
+      ? { provider: 'codex' }
+      : { provider: 'other', app };
+
+/**
+ * One line with one button: whose it is, how it stands, what to do. Everything else shows only
+ * when it is opened. `standing` and `note` say what the server or the app said, nothing else.
+ */
 function Row({
   name,
   note,
+  ai,
+  standing,
   button,
   open,
   onToggle,
@@ -79,16 +96,37 @@ function Row({
 }: {
   name: string;
   note?: string;
+  /** The AI whose colour stands before the name. */
+  ai?: { provider?: AgentProvider; app?: ConnectedApp };
+  /** `working`: a step is under way, and `note` names it. */
+  standing?: Standing;
   button?: string;
   open?: boolean;
   onToggle?: () => void;
   children?: ReactNode;
 }) {
+  // A mark alone is not read at a glance: without a note it has its own word.
+  const says = note || (standing && standing !== 'working' ? STANDING_LABEL[standing] : '');
   return (
     <li className="px-4 py-3">
       <div className="flex min-h-7 items-center gap-3">
-        <span className="min-w-0 flex-1 font-medium break-words">{name}</span>
-        {note && <span className="text-xs text-muted">{note}</span>}
+        {ai && <ProviderMark provider={ai.provider} app={ai.app} size="md" />}
+        <span className="min-w-0 flex-1">
+          <span className="block font-medium break-words">{name}</span>
+          {(says || standing) && (
+            <span
+              role={standing === 'working' ? 'status' : undefined}
+              className="flex items-center gap-1.5 text-xs text-muted"
+            >
+              {standing === 'working' ? (
+                <span aria-hidden className="spinner" />
+              ) : (
+                standing && <StandingMark standing={standing} label="" />
+              )}
+              {says}
+            </span>
+          )}
+        </span>
         {button && (
           <Button
             size="sm"
@@ -100,7 +138,12 @@ function Row({
           </Button>
         )}
       </div>
-      {open && <div className="mt-3 space-y-3 text-xs">{children}</div>}
+      {/* Under the name. Nothing, when what was opened has nothing to say yet. */}
+      {open && (
+        <div className={cx('mt-3 max-w-xl space-y-3 text-xs empty:hidden', ai && 'sm:pl-10')}>
+          {children}
+        </div>
+      )}
     </li>
   );
 }
@@ -148,11 +191,19 @@ function Ais({ url, own: only }: { url: string; own: boolean }) {
             const own = mine.filter((c) => c.app === g.app);
             if (!own.length && NOT_OFFERED.includes(g.app)) return null;
             if (!own.length && g.web && isLocalOnly(url))
-              return <Row key={g.app} name={APP_NAME[g.app]} note="Needs a public server" />;
+              return (
+                <Row
+                  key={g.app}
+                  name={APP_NAME[g.app]}
+                  ai={makerOf(g.app)}
+                  note="Needs a public server"
+                />
+              );
             return (
               <Row
                 key={g.app}
                 name={APP_NAME[g.app]}
+                ai={makerOf(g.app)}
                 note={left(own) ?? ''}
                 button={own.length ? 'Connected' : 'Connect'}
                 {...toggle(g.app)}
@@ -176,6 +227,7 @@ function Ais({ url, own: only }: { url: string; own: boolean }) {
                 <Row
                   key={c.id}
                   name={owner ? `${nameOf(c)} (${owner})` : nameOf(c)}
+                  ai={makerOf(c.app)}
                   button="Manage"
                   {...toggle(c.id)}
                 >
@@ -218,7 +270,7 @@ function Details({ c, list }: { c: Connection; list: Resource<Connection[]> }) {
   return (
     <div className="flex flex-wrap items-center gap-3">
       <span className="min-w-0 flex-1 break-words text-muted">
-        {facts.filter(Boolean).join(' · ')}
+        {facts.filter(Boolean).join(', ')}
       </span>
       <ActionButton
         size="sm"

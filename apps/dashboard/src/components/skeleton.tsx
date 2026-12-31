@@ -33,7 +33,8 @@ export function Skeleton({
       <span className="sr-only">Loading</span>
       <div aria-hidden>
         {shape === 'list' && (
-          <div className="divide-y divide-line rounded-xl border border-line bg-panel">
+          // Rows like those of `List`: nothing around them, and as wide.
+          <div className="-mx-4 divide-y divide-line border-y border-line">
             {each.map((i) => (
               <div key={i} className="flex h-12 items-center gap-3 px-4">
                 <div className={cx(bar, 'h-3', widths[i % widths.length])} />

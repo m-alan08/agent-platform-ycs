@@ -11,15 +11,17 @@ import {
   authorName,
   draftOf,
   mentionsOf,
-  outcomeOf,
   repliesText,
+  standsOf,
   timeOf,
 } from '@/lib/channels';
 import { namesIn } from '@/lib/dictation';
 import { cx } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
+import { inkOf } from '@/lib/states';
 import { Confirm } from '../chat-title';
 import { Prose } from '../prose';
+import { StandingMark } from '../standing';
 import { Button, Dot } from '../ui';
 import { useHeight, useLanding } from '../use-motion';
 import { useTeam } from './data';
@@ -76,11 +78,11 @@ function Folded({ children }: { children: React.ReactNode }) {
 }
 
 export type Size = 'feed' | 'thread';
-const row = 'gap-4 px-6 max-sm:gap-3.5 max-sm:px-4';
+const row = 'gap-4 px-6 max-sm:gap-3 max-sm:px-4';
 /** On a phone a thread has the size of the feed. */
 const SIZE: Record<Size, { face: string; text: string }> = {
-  feed: { face: 'w-[2.125rem]', text: 'text-body' },
-  thread: { face: 'w-[2.125rem] lg:w-[1.875rem]', text: 'text-body lg:text-sm' },
+  feed: { face: 'w-9', text: 'text-body' },
+  thread: { face: 'w-9 lg:w-7', text: 'text-body' },
 };
 
 function Frame({
@@ -111,7 +113,7 @@ function Frame({
       className={cx(
         'group/post relative flex',
         row,
-        goesOn ? '-mt-1.5 pb-2.5' : 'py-2.5',
+        goesOn ? '-mt-2 pb-3' : 'py-3',
         open && 'bg-raised/60',
       )}
     >
@@ -132,7 +134,7 @@ function Frame({
       </span>
       <div className={cx('min-w-0 flex-1 !leading-normal', s.text)}>
         {!goesOn && (
-          <header className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 pr-8">
+          <header className="flex min-w-0 flex-wrap items-baseline gap-x-2 pr-8">
             <span className="min-w-0 truncate font-semibold">{name}</span>
             <time
               dateTime={at}
@@ -146,15 +148,13 @@ function Frame({
         )}
         {children}
       </div>
-      {actions && (
-        <div className="absolute top-1.5 right-4 flex gap-0.5 max-sm:right-2">{actions}</div>
-      )}
+      {actions && <div className="absolute top-2 right-4 flex gap-1 max-sm:right-2">{actions}</div>}
     </article>
   );
 }
 
 const quietButton =
-  'flex h-7 items-center justify-center rounded-lg bg-bg px-1.5 text-xs text-muted opacity-0 group-hover/post:opacity-100 hover:bg-raised hover:text-fg focus-visible:opacity-100 aria-expanded:opacity-100';
+  'flex h-7 items-center justify-center rounded-lg bg-bg px-2 text-xs text-muted opacity-0 group-hover/post:opacity-100 hover:bg-raised hover:text-fg focus-visible:opacity-100 aria-expanded:opacity-100';
 
 /** In a long channel only those that changed are drawn again: give it the same functions. */
 export const Post = memo(function Post({
@@ -195,7 +195,7 @@ export const Post = memo(function Post({
   useLanding(root, post.mine ? post.body : null);
   const as = { kind: 'human' as const, id: me ?? '' };
   const e = post.event;
-  const outcome = post.deleted ? null : outcomeOf(e, me);
+  const stands = post.deleted ? null : standsOf(e, me, team);
   const own = !!post.mine && !post.deleted && !editing;
   const refocus = () =>
     requestAnimationFrame(() =>
@@ -288,17 +288,17 @@ export const Post = memo(function Post({
             <EventBody post={post} inThread={size === 'thread'} onDecided={onChanged} />
           </>
         )}
-        {(outcome || (onOpen && (post.replies || (post.forYou && !e?.waits)))) && (
-          <div className="mt-1.5 flex min-h-5 flex-wrap items-center gap-x-2.5 gap-y-1 text-ui">
+        {(stands || (onOpen && (post.replies || (post.forYou && !e?.waits)))) && (
+          <div className="mt-1 flex min-h-5 flex-wrap items-center gap-x-3 gap-y-1 text-ui">
             {onOpen && post.replies && (
               <button
                 type="button"
                 data-opens={post.id}
                 aria-expanded={!!open}
                 onClick={() => onOpen(post.id)}
-                className="-m-1 flex items-center gap-2.5 rounded p-1 hover:underline"
+                className="-m-1 flex items-center gap-2 rounded p-1 hover:underline"
               >
-                <span className="flex gap-1.5">
+                <span className="flex gap-1">
                   {post.replies.faces.map((f) => (
                     <SmallFace key={f.id} of={f} />
                   ))}
@@ -309,7 +309,21 @@ export const Post = memo(function Post({
               </button>
             )}
             {onOpen && post.forYou && !e?.waits && <Dot tone="info" label="For you" />}
-            {outcome && <span className="text-muted">{outcome}</span>}
+            {stands && (
+              <span
+                data-stands={stands.standing}
+                className={cx(
+                  'flex min-w-0 items-center gap-1',
+                  stands.standing === 'failed' ? 'text-bad' : 'text-muted',
+                )}
+              >
+                {/* The words beside it say it. */}
+                {stands.standing && (
+                  <StandingMark standing={stands.standing} ink={inkOf(stands.ai)} label="" />
+                )}
+                <span className="min-w-0 break-words">{stands.text}</span>
+              </span>
+            )}
           </div>
         )}
       </Frame>
@@ -362,11 +376,14 @@ export function Updates({
         <span aria-hidden className={cx('flex shrink-0 justify-center', SIZE.feed.face)}>
           <Icon
             d="M9 6l6 6-6 6"
-            className={cx('size-4 transition-transform', open && 'rotate-90')}
+            className={cx(
+              'size-4 transition-transform motion-reduce:transition-none',
+              open && 'rotate-90',
+            )}
           />
         </span>
-        <span className="flex min-w-0 flex-1 items-center gap-2.5">
-          <span className="flex shrink-0 gap-1.5">
+        <span className="flex min-w-0 flex-1 items-center gap-2">
+          <span className="flex shrink-0 gap-1">
             {fold.faces.map((f) => (
               <SmallFace key={f.id} of={f} />
             ))}

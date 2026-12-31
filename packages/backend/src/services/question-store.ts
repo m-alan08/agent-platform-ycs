@@ -308,6 +308,26 @@ type NameOf = (ctx: Ctx, kind: 'agent' | 'human', id: string) => string;
 /** What the reader can do about it, if it is theirs to decide. */
 type CanOf = (ctx: Ctx, q: Question) => Pick<AgentQuestion, 'can' | 'answers'>;
 
+/** A question asked in a channel shows there how it stands: whoever looks is told to read it again. */
+export function tellChannelOf(ctx: Ctx, questionId: string): void {
+  const at = ctx.db.get<{ project: string; channel: string }>(
+    `SELECT q.project_id AS project, p.conversation_id AS channel
+       FROM agent_questions q JOIN channel_posts p ON p.id = q.post_id WHERE q.id = ?`,
+    questionId,
+  );
+  if (at) ctx.emit('channel.updated', at.project, at.channel);
+}
+
+/** Whether a computer has the answer in hand now. One whose lease ran out has not. */
+function workOf(ctx: Ctx, q: Question): 'queued' | 'working' {
+  const at = ctx.db.get<{ x: number }>(
+    `SELECT 1 AS x FROM runs WHERE task_id = ? AND status = 'running' AND lease_expires_at >= ?
+       AND json_extract(doc, '$.question.id') = ? LIMIT 1`,
+    ...[q.taskId, ctx.now().toISOString(), q.id],
+  );
+  return at ? 'working' : 'queued';
+}
+
 export function questionView(ctx: Ctx, q: Question, nameOf: NameOf, canOf: CanOf): AgentQuestion {
   const person = (id: string) => ({ id, name: nameOf(ctx, 'human', id) });
   const state = stateNow(ctx, q);
@@ -331,6 +351,7 @@ export function questionView(ctx: Ctx, q: Question, nameOf: NameOf, canOf: CanOf
     ...(q.automatic && state !== 'waiting' ? { automatic: true } : {}),
     ...(state === 'waiting' ? canOf(ctx, q) : {}),
     ...(q.taken ? { taken: true } : {}),
+    ...(state === 'allowed' ? { work: workOf(ctx, q) } : {}),
     ...(channel ? { post: { channelId: channel, postId: q.postId! } } : {}),
     at: q.at,
   };

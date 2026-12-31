@@ -193,6 +193,37 @@ describe('a teammate’s AI', () => {
     expect((await x.see(x.ana, id)).id).toBe(head.id);
   });
 
+  it('says whether its answer has begun, and nothing once it is over', async () => {
+    const x = await acme();
+    const { id } = await x.say(x.sam, '@Claude which soup?', x.call(x.soup, x.anas));
+    const question = async () => (await x.see(x.sam, id)).event!.question!;
+    expect(await question()).not.toHaveProperty('work');
+    await x.ana.api.allowQuestion((await question()).id, { as: x.ana.as });
+    // Allowed is not at work: no computer has taken it yet.
+    expect(await question()).toMatchObject({ state: 'allowed', work: 'queued' });
+    // Whoever looks at the channel is told, or the post would go on saying that nothing began.
+    const told: string[] = [];
+    const off = x.w.s.app.bus.subscribe(
+      (e) => void (e.type === 'channel.updated' && told.push(e.entityId!)),
+    );
+    const { run } = await x.anas.api.claimRun({
+      as: x.anas.as,
+      workerId: 'w',
+      leaseSeconds: 10,
+      can: ['questions'],
+    });
+    off();
+    expect(told).toContain(x.general.id);
+    expect(await question()).toMatchObject({ state: 'allowed', work: 'working' });
+    // Its computer went away in the middle of it: nobody is at it now.
+    x.w.advance(60_000);
+    expect(await question()).toMatchObject({ state: 'allowed', work: 'queued' });
+    expect(run).toBeTruthy();
+    await x.w.answer(x.anas, { ok: { reply: 'Tomato.' } });
+    expect(await question()).toMatchObject({ state: 'answered' });
+    expect(await question()).not.toHaveProperty('work');
+  });
+
   it('answers when it can: its state shows, and it goes when its chat or the post does (E20, E25, E26)', async () => {
     const x = await acme();
     const at = await x.say(x.sam, 'One?', x.call(x.soup, x.anas));

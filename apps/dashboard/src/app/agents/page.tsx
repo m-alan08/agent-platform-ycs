@@ -7,12 +7,12 @@ import { useMemo, useState } from 'react';
 import { OriginBadge, ProviderMark, providerName } from '@/components/directory';
 import { ConnectionBadge } from '@/components/status';
 import {
-  Badge,
   Button,
   Empty,
   ErrorNote,
   List,
   Menu,
+  Page,
   PageHeader,
   Section,
   Select,
@@ -125,7 +125,7 @@ export default function AgentsPage() {
         }
       />
       <ErrorNote error={agents.error} />
-      <div className="mx-auto max-w-3xl space-y-8 p-6 max-sm:px-4">
+      <Page>
         {!agents.data && !agents.error && <Skeleton rows={4} />}
         {list.length === 0 && !agents.loading && (
           <Empty title="No agents yet">
@@ -155,18 +155,22 @@ export default function AgentsPage() {
                         <span className="truncate">{a.agent.displayName}</span>
                         <OriginBadge origin={a.agent.origin} />
                       </span>
-                      {a.currentSession?.statusNote && (
-                        <span className="block truncate text-xs text-muted">
-                          {a.currentSession.statusNote}
-                        </span>
+                      {/* One line under the name: what holds it up, else what it says it does. */}
+                      {blockedAgents.has(a.agent.id) ? (
+                        <span className="block truncate text-xs text-bad">Blocked</span>
+                      ) : (
+                        (a.pendingInbox > 0 || a.currentSession?.statusNote) && (
+                          <span className="block truncate text-xs text-muted">
+                            {[
+                              a.pendingInbox > 0 && `${a.pendingInbox} unread`,
+                              a.currentSession?.statusNote,
+                            ]
+                              .filter(Boolean)
+                              .join(', ')}
+                          </span>
+                        )
                       )}
                     </span>
-                    {blockedAgents.has(a.agent.id) && <Badge tone="bad">Blocked</Badge>}
-                    {a.pendingInbox > 0 && (
-                      <span className="text-xs text-warn max-sm:hidden">
-                        {a.pendingInbox} unread
-                      </span>
-                    )}
                     <ConnectionBadge state={a.connection} />
                   </Link>
                 </li>
@@ -174,7 +178,7 @@ export default function AgentsPage() {
             </List>
           </Section>
         ))}
-      </div>
+      </Page>
     </>
   );
 }

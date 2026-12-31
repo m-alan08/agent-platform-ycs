@@ -17,8 +17,8 @@ import {
   Fold,
   KV,
   Mono,
+  Page,
   PageHeader,
-  Panel,
   Tabs,
 } from '@/components/ui';
 import { api } from '@/lib/api';
@@ -87,7 +87,7 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
         <Skeleton shape="detail" className="mx-auto max-w-3xl p-6 max-sm:px-4" />
       )}
       {a && (
-        <div className="mx-auto max-w-3xl space-y-6 p-6 max-sm:px-4">
+        <Page>
           <div className="flex items-center gap-3">
             <ProviderMark provider={a.agent.provider} app={a.agent.app} size="md" />
             <div className="min-w-0 flex-1 text-ui">
@@ -140,7 +140,8 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
             </Fold>
           )}
 
-          <Panel className="min-w-0 overflow-hidden">
+          {/* As wide as the rows of a list, so that what stands in the tabs lines up with the title. */}
+          <div className="-mx-4 min-w-0">
             <Tabs
               value={tab}
               onChange={setTab}
@@ -160,33 +161,32 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
                     ) : it.t === 'message' ? (
                       <MessageRow key={it.key} m={it.m} />
                     ) : (
-                      <li key={it.key} className="flex items-start gap-3 px-3 py-2">
-                        <span
-                          className="mt-1.5 size-1.5 shrink-0 rounded-full bg-accent"
-                          aria-hidden
-                        />
-                        <Link href="/reviews" className="min-w-0 flex-1 text-ui">
+                      <li key={it.key} className="flex items-start gap-3 px-4 py-3">
+                        <Link
+                          href="/reviews"
+                          className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-ui"
+                        >
                           {it.t === 'review' ? (
                             <>
-                              <span className="text-muted">Review requested · </span>
                               <Actor actor={it.r.requestedBy} link={false} />
-                              <span className="text-faint"> → </span>
+                              <span className="text-muted">asked for a review by</span>
                               <Actor actor={it.r.reviewer} link={false} />
-                              <span className="ml-2 text-2xs text-faint">{label(it.r.status)}</span>
                             </>
                           ) : (
                             <>
-                              <span className="text-muted">Review verdict · </span>
-                              <span className="font-medium">{label(it.res.verdict)}</span>
-                              <span className="text-faint"> by </span>
                               <Actor actor={it.res.reviewer} link={false} />
-                              <span className="ml-2 text-2xs text-faint">
-                                {it.res.findings.length} finding(s)
+                              <span className="text-muted">reviewed:</span>
+                              <span className="font-medium">{label(it.res.verdict)}</span>
+                              <span className="text-xs text-muted">
+                                {it.res.findings.length} finding
+                                {it.res.findings.length === 1 ? '' : 's'}
                               </span>
                             </>
                           )}
                         </Link>
-                        <span className="text-2xs text-faint">{relTime(it.at)}</span>
+                        <span className="w-14 shrink-0 text-right text-xs text-faint tabular-nums">
+                          {relTime(it.at)}
+                        </span>
                       </li>
                     ),
                   )}
@@ -220,11 +220,13 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
                     <li key={t.id}>
                       <Link
                         href={`/tasks?id=${t.id}`}
-                        className="flex items-center gap-3 px-4 py-2.5 hover:bg-raised/50"
+                        className="flex items-center gap-3 px-4 py-3 hover:bg-raised/50"
                       >
+                        <span className="min-w-0 flex-1 truncate">{t.title}</span>
                         <TaskStateBadge state={t.state} />
-                        <span className="flex-1 truncate">{t.title}</span>
-                        <span className="text-2xs text-faint">{relTime(t.updatedAt)}</span>
+                        <span className="w-14 shrink-0 text-right text-xs text-faint tabular-nums">
+                          {relTime(t.updatedAt)}
+                        </span>
                       </Link>
                     </li>
                   ))}
@@ -236,10 +238,13 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
               (myEvidence.length ? (
                 <ul className="divide-y divide-line">
                   {myEvidence.map((e) => (
-                    <li key={e.id} className="flex items-center gap-3 px-4 py-2.5">
-                      <Badge>{label(e.kind)}</Badge>
-                      <Mono className="truncate">{e.ref}</Mono>
-                      <span className="flex-1 truncate text-muted">{e.summary}</span>
+                    <li key={e.id} className="flex items-start gap-3 px-4 py-3">
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate">{e.summary}</span>
+                        <span className="block truncate text-xs text-muted">
+                          {label(e.kind)} <Mono>{e.ref}</Mono>
+                        </span>
+                      </span>
                       <ProvenanceBadge source={e.provenance.source} />
                     </li>
                   ))}
@@ -252,15 +257,18 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
                 <ul className="divide-y divide-line">
                   {myHandoffs.map((h) => (
                     <li key={h.id} className="px-4 py-3">
-                      <div className="flex items-center gap-2 text-ui">
-                        <Actor actor={h.from} /> <span className="text-faint">→</span>{' '}
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-ui">
+                        <Actor actor={h.from} />
+                        <span className="text-muted">to</span>
                         {h.to ? (
                           <Actor actor={h.to} />
                         ) : (
                           <span className="text-muted">unassigned</span>
                         )}
                         <span className="flex-1" />
-                        <span className="text-2xs text-faint">{relTime(h.createdAt)}</span>
+                        <span className="text-xs text-faint tabular-nums">
+                          {relTime(h.createdAt)}
+                        </span>
                       </div>
                       <p className="mt-1 text-xs text-muted">{h.nextAction}</p>
                     </li>
@@ -276,18 +284,22 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
                     <li key={r.id}>
                       <Link
                         href={`/reviews?id=${r.id}`}
-                        className="flex items-center gap-3 px-4 py-2.5 hover:bg-raised/50"
+                        className="flex items-center gap-3 px-4 py-3 hover:bg-raised/50"
                       >
-                        <Badge tone={r.status === 'completed' ? 'ok' : 'warn'}>
-                          {label(r.status)}
-                        </Badge>
-                        <span className="text-xs text-muted">
-                          {r.reviewer.id === id ? 'Reviewer' : 'Implementer'}
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate">{r.requirements.split('\n')[0]}</span>
+                          <span className="block text-xs text-muted">
+                            {r.reviewer.id === id ? 'Reviewer' : 'Implementer'}
+                          </span>
                         </span>
-                        <span className="flex-1 truncate">{r.requirements.split('\n')[0]}</span>
-                        {r.results.at(-1) && (
+                        {/* The verdict once there is one; until then, how the request stands. */}
+                        {r.results.at(-1) ? (
                           <Badge tone={r.results.at(-1)!.verdict === 'approve' ? 'ok' : 'warn'}>
                             {label(r.results.at(-1)!.verdict)}
+                          </Badge>
+                        ) : (
+                          <Badge tone={r.status === 'completed' ? 'ok' : 'warn'}>
+                            {label(r.status)}
                           </Badge>
                         )}
                       </Link>
@@ -297,8 +309,8 @@ export default function AgentDetail({ params }: { params: Promise<{ id: string }
               ) : (
                 <Empty title="No reviews" />
               ))}
-          </Panel>
-        </div>
+          </div>
+        </Page>
       )}
     </>
   );

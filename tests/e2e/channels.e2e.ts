@@ -590,9 +590,13 @@ try {
   );
   await shot(page, 'ask-1280-light');
   await called.getByRole('button', { name: 'Allow Sam’s question', exact: true }).click();
-  await called.getByText('Answering').waitFor();
+  // Allowed is not at work: the post says so until a computer has taken it.
+  await called.getByText('Starting…').waitFor();
   check((await called.getByRole('button', { name: /^Stop/ }).count()) === 0, 'ask an AI: allowed');
-  await done(mayas, (await claim(mayas)).run!, 'From $100.');
+  const taken = (await claim(mayas)).run!;
+  await called.getByText('Answering…').waitFor();
+  check(true, 'ask an AI: at work only once a computer has it');
+  await done(mayas, taken, 'From $100.');
   await called.getByRole('button', { name: '1 reply' }).click();
   await thread(page).getByText('From $100.').waitFor();
   check(true, 'ask an AI: it answers in the thread');
@@ -631,7 +635,7 @@ try {
     'ask ChatGPT: once or always, like any other',
   );
   await rate.getByRole('button', { name: 'Allow Maya’s question', exact: true }).click();
-  await rate.getByText('Answering').waitFor();
+  await rate.getByText('Starting…').waitFor();
   await done(sams, (await claim(sams)).run!, 'Eight percent.');
   await rate.getByRole('button', { name: '1 reply' }).waitFor();
   check(true, 'ask ChatGPT: it answers in the thread');
@@ -1567,7 +1571,8 @@ try {
     odd ||= (await p.getByText(/not found|qst_/).count()) > 0;
     const stays = await row.getByRole('alert').count();
     await allow.click();
-    await row.getByText('Answering…').waitFor();
+    // Nobody's computer has taken it yet: the server says so, and so does the post.
+    await row.getByText('Starting…').waitFor();
     return !odd && !stays;
   });
   await attempt('two clicks on "Close thread" close only that', async () => {

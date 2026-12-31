@@ -1,9 +1,11 @@
-import type { AgentUsage, Chat, ChatAi, ChatEntry } from '@ycs/protocol';
+import type { AgentUsage, Chat, ChatAi, ChatEntry, ChatStatus } from '@ycs/protocol';
 import { describe, expect, it } from 'vitest';
 import {
   familiesOf,
   became,
+  counts,
   endsTurn,
+  markOf,
   meets,
   newTeammates,
   pickName,
@@ -58,13 +60,53 @@ describe('the state of a chat', () => {
         offline: true,
         computer,
       });
-    expect(of('starting')).toBe('Starting');
+    expect(of('starting')).toBe('Your computer is starting');
     expect(of('failed')).toBe('Your computer did not start');
     expect(of('signed_out')).toBe('Sign in to Claude again');
     expect(signInProblem('code')).toBe('That code did not work.');
     expect(signInProblem(undefined)).toBeNull();
     expect(computerNote('asleep', null)).toBe('Asleep');
     expect(computerNote('awake', 'Prices')).toBe('Answers in “Prices”');
+  });
+  it('says what it waits for when a teammate’s AI changed the same lines', () => {
+    expect(stateLine({ ...status, state: 'queued', paused: true })).toBe(
+      'Claude waits for an answer',
+    );
+  });
+  it('has a mark in a list that tells working, waiting, needing somebody and failed apart', () => {
+    const mine = { mine: true, owner: 'Ann' };
+    const of = (s: Partial<ChatStatus>, o = mine) =>
+      markOf({ ...status, state: 'queued', ...s }, o);
+    expect(of({ state: 'working' })).toEqual({ standing: 'working', label: 'Working' });
+    expect(of({})).toEqual({ standing: 'waiting', label: 'Waiting' });
+    expect(of({ state: 'limited' })).toEqual({ standing: 'waiting', label: 'Waiting' });
+    expect(of({ paused: true })).toEqual({ standing: 'needs', label: 'Waits for an answer' });
+    expect(of({ state: 'working', asks: true })?.label).toBe('Asks you something');
+    expect(of({ offline: true })).toEqual({ standing: 'needs', label: 'Needs you' });
+    expect(of({ state: 'unavailable' }, { mine: false, owner: 'Ann' })?.label).toBe('Needs Ann');
+    expect(of({ state: 'failed' })).toEqual({ standing: 'failed', label: 'Failed' });
+    expect(of({ offline: true, computer: 'failed' })?.standing).toBe('failed');
+    expect(of({ state: 'done' })).toBeNull();
+    expect(of({ state: 'stopped' })).toBeNull();
+  });
+  it('does not say that an AI is at work while the server cannot be reached', () => {
+    const stale = { mine: true, owner: 'Ann', stale: true };
+    expect(markOf({ ...status, state: 'working' }, stale)).toEqual({
+      standing: 'waiting',
+      label: 'Was working',
+    });
+    expect(markOf({ ...status, state: 'failed' }, stale)?.label).toBe('Failed');
+  });
+  it('counts the seconds only while nobody has to do anything', () => {
+    const of = (s: Partial<ChatStatus>) => counts({ ...status, state: 'queued', ...s });
+    expect(of({ state: 'working' })).toBe(true);
+    expect(of({})).toBe(true);
+    expect(of({ offline: true, computer: 'starting' })).toBe(true);
+    expect(of({ state: 'working', asks: true })).toBe(false);
+    expect(of({ offline: true })).toBe(false);
+    expect(of({ offline: true, computer: 'failed' })).toBe(false);
+    expect(of({ state: 'limited' })).toBe(false);
+    expect(of({ state: 'done' })).toBe(false);
   });
 });
 

@@ -11,7 +11,8 @@ import { cx } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { NotifyMe, useAttention } from './attention';
 import { Prose } from './prose';
-import { Button, Dot, usePending } from './ui';
+import { StandingMark } from './standing';
+import { Button, usePending } from './ui';
 
 /** The decisions, for the person whose AI is asked. Allowed: it can still be stopped. */
 export function Decide(p: { question: AgentQuestion; onDecided: () => void; size?: 'sm' | 'md' }) {
@@ -161,8 +162,8 @@ export function QuestionEntry({
       <p className="mb-1 text-ui text-muted">{asks(q, received)}</p>
       <p className="break-words whitespace-pre-wrap">{q.text}</p>
       {text && (
-        <p className="flex items-center gap-2.5 text-ui text-muted">
-          {q.state === 'allowed' && <Dot tone="faint" pulse />}
+        <p className="flex items-center gap-2 text-ui text-muted">
+          {q.state === 'allowed' && <StandingMark standing="working" label="" />}
           <span className="min-w-0">{text}</span>
         </p>
       )}
