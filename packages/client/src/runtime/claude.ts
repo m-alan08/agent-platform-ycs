@@ -16,6 +16,7 @@ import {
   isUnknownModel,
   isUnknownOption,
   parseOutput,
+  spentByClaude,
   runProcess,
   shortPath,
 } from './executor';
@@ -340,10 +341,12 @@ export class ClaudeHeadlessExecutor implements Executor {
       if (e instanceof ExecutorError) throw e;
       throw new ExecutorError('bad_output', 'Claude did not return JSON matching the run schema');
     }
+    const spent = spentByClaude(res, !input.warm);
     return {
       provider: this.name,
       ...(res.session_id ? { sessionId: res.session_id } : {}),
       output,
+      ...(spent ? { spent } : {}),
     };
   }
 }

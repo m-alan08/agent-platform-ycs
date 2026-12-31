@@ -1472,12 +1472,14 @@ export function createApp(opts: AppOptions) {
       type: string;
       projectId: string | null;
       entityId?: string | null;
+      data?: unknown;
     }) => {
       // Ended but not yet read to its end by a stalled client: a write now is an error.
       if (res.writableEnded || res.destroyed) return;
       if (project && e.projectId && e.projectId !== project) return;
       // It carries thinking, which is for people.
       if (e.type === 'chat.parts' && principal?.kind === 'agent') return;
+      if (e.type === 'chat.live' && principal?.kind === 'agent') e = { ...e, data: undefined };
       if (principal && e.type.startsWith('chat.') && e.entityId && !ofReadableChat(e.entityId))
         return;
       if (principal && e.projectId && !accessibleProjectIds(db, principal)!.has(e.projectId))

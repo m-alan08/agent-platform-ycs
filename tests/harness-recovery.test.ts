@@ -9,6 +9,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { sameTestFailure, settledReview } from '../packages/protocol/src';
 import type { RunTestResult } from '../packages/protocol/src';
 import { testsChanged } from '../packages/backend/src/services/autonomy';
+import {
+  spentByClaude,
+  spentByCodex,
+  spentTogether,
+} from '../packages/client/src/runtime/executor';
 import { type Asked, FIXED, StandIn, type Step, type World, makeWorld } from './eval/world';
 
 let w: World;
@@ -160,6 +165,53 @@ describe('another attempt at the same run', () => {
       lastError: { kind: 'timeout' },
     });
     expect((await x.asked()).length).toBeGreaterThan(0);
+  }, 60_000);
+});
+
+describe('what an answer used (1.25.0)', () => {
+  it('is read from what Claude Code and Codex print, and from nothing else', () => {
+    // The fields of `claude -p --output-format json`, as the program gave them on 2026-12-31.
+    const result = {
+      type: 'result',
+      total_cost_usd: 0.345,
+      num_turns: 3,
+      usage: {
+        input_tokens: 2,
+        cache_creation_input_tokens: 21380,
+        cache_read_input_tokens: 13891,
+        output_tokens: 4,
+      },
+    };
+    expect(spentByClaude(result, true)).toEqual({ tokens: 35277, costUsd: 0.345, steps: 3 });
+    // A program that stays open counts on: its total is not this answer's.
+    expect(spentByClaude(result, false)).toEqual({ tokens: 35277, steps: 3 });
+    for (const odd of [undefined, {}, { usage: 'many' }, { usage: { input_tokens: -5 } }])
+      expect(spentByClaude(odd, true)).toBeUndefined();
+    expect(spentByClaude({ usage: { input_tokens: 'NaN', output_tokens: 7 } }, true)).toEqual({
+      tokens: 7,
+    });
+    expect(
+      spentByCodex({ input_tokens: 24763, cached_input_tokens: 24448, output_tokens: 122 }),
+    ).toEqual({ tokens: 24885, steps: 1 });
+    expect(spentByCodex(undefined)).toBeUndefined();
+    expect(spentTogether({ tokens: 5, steps: 1 }, { tokens: 7, costUsd: 0.1 })).toEqual({
+      tokens: 12,
+      costUsd: 0.1,
+      steps: 1,
+    });
+    expect(spentTogether(undefined, { tokens: 7 })).toEqual({ tokens: 7 });
+  });
+
+  it('is kept on the run, a correction within the run added to it', async () => {
+    const x = await implemented(({ n }) => ({
+      ...write(n ? FIXED : 'exports.add = (a, b) => a * b;\n'),
+      spent: { tokens: 1000 + n, costUsd: 0.25, steps: 2 },
+    }));
+    expect(x.maker.calls).toHaveLength(2);
+    expect(x.implement[0]).toMatchObject({
+      status: 'succeeded',
+      usage: { tokens: 2001, costUsd: 0.5, steps: 4 },
+    });
   }, 60_000);
 });
 

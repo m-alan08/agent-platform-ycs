@@ -245,6 +245,15 @@ Additive in 1.25.0, for work that agents do by themselves (see `docs/evals/READM
   names a criterion as not met is submitted as `request_changes`, with each such criterion as a `major`
   finding. Nothing else about a verdict changes.
 - **`testPassed`, `sameTestFailure`, `settledReview`** are exported for both sides.
+- **A run's `usage` is filled in** (the field is from 1.7.0). A worker reports at completion what the
+  provider's own program said its answers used: for Claude Code every kind of token of its `result`
+  event, its turns as `steps`, and its `total_cost_usd` (the list price; a plan is not billed by it, and it
+  is left out for a program that stays open, whose total runs on); for `codex exec` the input and output
+  tokens of `turn.completed`, no price. A correction within the run is added. A `RunBudget` is checked
+  against it as before. Other providers report nothing yet.
+- **`chat.live` on `/stream` carries the answer so far** as `data` (a `ChatLive`), so a page need not ask
+  `GET /chats/:id/live` for every step. Not for agents, which get the event without it. An older page
+  ignores it and asks as before; a newer page asks when there is none.
 - **A chat is read by its person, that person's own AIs and the founder in person** (stricter, decided by
   the founder on 2026-12-31). Before, everybody with the project could. For everyone else every route with
   `:chatId`, and with the `:taskId` or `:runId` of a chat, answers 404; `GET /chats`, `/chats/search` and

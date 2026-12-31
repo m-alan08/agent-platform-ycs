@@ -24,7 +24,8 @@ const LiveContext = createContext<LiveState>({
   recent: new Set(),
 });
 
-const liveTexts = new Set<(chatId: string) => void>();
+/** `now`: the answer so far, when the server sent it along (1.25.0). */
+const liveTexts = new Set<(chatId: string, now?: ChatLive) => void>();
 const liveParts = new Set<(chatId: string, e: ChatPartsEvent) => void>();
 const liveChannels = new Set<(channelId: string) => void>();
 const liveTeam = new Set<() => void>();
@@ -114,8 +115,9 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
         refresh.call();
       };
       es.addEventListener('chat.live', ((raw: MessageEvent<string>) => {
-        const id = (JSON.parse(raw.data) as StreamEvent).entityId;
-        if (id) for (const read of liveTexts) read(id);
+        const e = JSON.parse(raw.data) as StreamEvent;
+        if (e.entityId)
+          for (const read of liveTexts) read(e.entityId, e.data as ChatLive | undefined);
       }) as EventListener);
       es.addEventListener('chat.parts', ((raw: MessageEvent<string>) => {
         const e = JSON.parse(raw.data) as StreamEvent;
@@ -294,14 +296,17 @@ export function useLiveAnswer(chatId: string, on: boolean): (ChatLive & { read: 
     let gone = false;
     let busy = false;
     let again = false;
+    let told = 0;
     const read = () => {
       again = busy;
       if (busy) return;
       busy = true;
+      const asked = told;
       api
         .chatLive(chatId)
         .then(
-          (a) => !gone && setAnswer(a && { ...a, read: Date.now() }),
+          // What the stream brought meanwhile is newer than this.
+          (a) => !gone && asked === told && setAnswer(a && { ...a, read: Date.now() }),
           () => {}, // an older server, or a lost connection: the state line still shows
         )
         .finally(() => {
@@ -309,7 +314,13 @@ export function useLiveAnswer(chatId: string, on: boolean): (ChatLive & { read: 
           if (again && !gone) read();
         });
     };
-    const hear = (id: string) => id === chatId && read();
+    const hear = (id: string, now?: ChatLive) => {
+      if (id !== chatId) return;
+      // An older server sends only the news that there is more.
+      if (!now) return read();
+      told++;
+      setAnswer({ ...now, read: Date.now() });
+    };
     readRef.current = read;
     liveTexts.add(hear);
     return () => {

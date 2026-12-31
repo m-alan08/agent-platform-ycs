@@ -42,7 +42,14 @@ export function keepLive(ctx: Ctx, run: Run, req: ReportLiveRequest) {
     seq: req.seq,
     token: req.leaseToken,
   });
-  ctx.emit('chat.live', run.projectId, run.chatId);
+  // (1.25.0) With the answer so far, so that a page need not ask for it: one request less for every
+  // step. The stream gives it to who may read the chat, and to no agent.
+  ctx.emit(
+    'chat.live',
+    run.projectId,
+    run.chatId,
+    run.cancelRequested ? undefined : (liveOf(ctx, run.id) ?? undefined),
+  );
 }
 
 /**

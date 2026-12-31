@@ -57,6 +57,7 @@ import {
   buildNextPrompt,
   buildPrompt,
   buildRepairPrompt,
+  spentTogether,
   buildWorkspacePrompt,
 } from './executor';
 import {
@@ -642,7 +643,7 @@ async function baseFromGithub(
   signal: AbortSignal,
 ): Promise<'here' | 'gone' | 'elsewhere'> {
   const as = { kind: 'agent' as const, id: o.agentId };
-  for (const until = Date.now() + 60_000; ; await sleep(2_000, signal))
+  for (const until = Date.now() + 60_000; ; await sleep(500, signal))
     try {
       const t = await o.client.pushToken(run.id, { as, purpose: 'fetch', leaseToken });
       return (await fetchBase(entry, run.workspace!.baseRef!, t)) ? 'here' : 'gone';
@@ -913,7 +914,14 @@ async function processRun(
     ExecuteInput,
     'run' | 'signal' | 'onSession' | 'onUsage' | 'onLive' | 'onModel'
   >;
-  const execute = (input: Asked): Promise<ExecuteResult> =>
+  /** (1.25.0) What the provider said its answers in this attempt used, for the run's record. */
+  let spent: ExecuteResult['spent'];
+  const execute = async (input: Asked): Promise<ExecuteResult> => {
+    const res = await executeOnce(input);
+    spent = spentTogether(spent, res.spent);
+    return res;
+  };
+  const executeOnce = (input: Asked): Promise<ExecuteResult> =>
     guarded((signal) =>
       o.executor.execute({
         ...(run.model ? { model: run.model } : {}),
@@ -1447,6 +1455,7 @@ async function processRun(
             ...(fx.workspace ? { workspace: fx.workspace } : {}),
           }),
           ...trace(true),
+          ...(spent ? { usage: spent } : {}),
           // Without its session the next message would begin a new one, or tell it things twice.
           ...(brief
             ? { settle: true, checkpoint: redactDeep({ ...checkpoint, output: undefined }) }

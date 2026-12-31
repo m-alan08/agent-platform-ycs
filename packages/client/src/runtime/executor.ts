@@ -19,6 +19,7 @@ import type {
   RunErrorKind,
   RunOutput,
   RunTestResult,
+  RunUsage,
   Task,
 } from '@ycs/protocol';
 import {
@@ -99,6 +100,56 @@ export interface ExecuteResult {
   provider: string;
   sessionId?: string;
   output: RunOutput;
+  /** (1.25.0) What the provider's own program says this answer used. Absent: it did not say. */
+  spent?: RunUsage;
+}
+
+const count = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0);
+
+/** Two answers of one run, added up. */
+export function spentTogether(
+  a: RunUsage | undefined,
+  b: RunUsage | undefined,
+): RunUsage | undefined {
+  if (!a || !b) return a ?? b;
+  const sum = (k: keyof RunUsage) =>
+    a[k] === undefined && b[k] === undefined ? {} : { [k]: (a[k] ?? 0) + (b[k] ?? 0) };
+  return { ...sum('tokens'), ...sum('costUsd'), ...sum('steps') };
+}
+
+/**
+ * Claude Code's `result` event: every kind of token it counted, what it would cost by the list
+ * price (a plan is not billed by it), and its turns. `whole`: the program answered once, so its
+ * running total is this answer's.
+ */
+export function spentByClaude(result: unknown, whole: boolean): RunUsage | undefined {
+  const r = (result ?? {}) as {
+    usage?: Record<string, unknown>;
+    total_cost_usd?: unknown;
+    num_turns?: unknown;
+  };
+  const u = r.usage ?? {};
+  const tokens = Math.round(
+    count(u.input_tokens) +
+      count(u.output_tokens) +
+      count(u.cache_creation_input_tokens) +
+      count(u.cache_read_input_tokens),
+  );
+  const steps = Math.round(count(r.num_turns));
+  const cost = whole ? count(r.total_cost_usd) : 0;
+  if (!tokens && !steps && !cost) return undefined;
+  return {
+    ...(tokens ? { tokens } : {}),
+    ...(cost ? { costUsd: cost } : {}),
+    ...(steps ? { steps } : {}),
+  };
+}
+
+/** Codex's `turn.completed` event. Its input count holds what came from the cache. No price. */
+export function spentByCodex(usage: unknown): RunUsage | undefined {
+  const u = (usage ?? {}) as Record<string, unknown>;
+  const tokens = Math.round(count(u.input_tokens) + count(u.output_tokens));
+  return tokens ? { tokens, steps: 1 } : undefined;
 }
 
 export interface Executor {

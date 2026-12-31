@@ -2359,7 +2359,9 @@ describe('on a shared server', () => {
     // The founder, its owner, a teammate with the repository, somebody without it.
     expect(await reads(`/chats/${id}/live`)).toEqual([200, 200, 404, 404]);
     // The same on the stream: what the AI writes reaches the founder and the owner alone.
-    const heard = async (p: typeof bob) => {
+    const heard = async (p: Pick<typeof bob, 'call'>) =>
+      (await streamed(p)).includes('event: chat.live');
+    const streamed = async (p: Pick<typeof bob, 'call'>) => {
       const got = await p.call<{ ticket: string }>('POST', '/stream/ticket', {});
       expect(got.status, JSON.stringify(got)).toBe(201);
       const { ticket } = got.data;
@@ -2377,12 +2379,20 @@ describe('on a shared server', () => {
         text += new TextDecoder().decode(next.value);
       }
       stop.abort();
-      return /event: chat\.live/.test(text);
+      return text;
     };
     const listening = Promise.all([fay, ann, bob].map(heard));
     await new Promise((f) => setTimeout(f, 150));
     await asBot('POST', `/runs/${run.id}/live`, { ...live, seq: 2, text: 'Hello ' });
     expect(await listening).toEqual([true, true, false]);
+    // (1.25.0) The answer so far comes with the news of it, to people only.
+    const both = Promise.all([streamed(ann), streamed({ call: asBot })]);
+    await new Promise((f) => setTimeout(f, 150));
+    await asBot('POST', `/runs/${run.id}/live`, { ...live, seq: 3, text: 'Hello you ' });
+    const [hers, itsOwn] = await both;
+    expect(hers).toContain('"text":"Hello you "');
+    expect(itsOwn).toContain('event: chat.live');
+    expect(itsOwn).not.toMatch(/Hello|Hm\./);
     expect((await asBot('GET', `/chats/${id}/live`)).status).toBe(403);
     const done = await asBot('POST', `/runs/${run.id}/complete`, {
       as,
