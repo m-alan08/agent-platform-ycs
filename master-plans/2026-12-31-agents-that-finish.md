@@ -10,6 +10,9 @@ Carried out on 2026-12-31; this file is the record of what was found, decided, d
   stand-ins that answer from what they are told. It shows what the harness does, not how good a model is.
 - **Whether a provider's own program lets a model write the checkout's `.git`.** The fix does not depend on
   it any more; the question is only how reachable the fault was.
+- **The browser suites** passed on a production build of the dashboard here (team 19, behaviour 98, mirror
+  66, channels 176, overlap 20, UX rules 33 checks, rounds "all passed"). The desktop app's suite was not
+  run: the app is not built on Linux.
 - **macOS paths** (the test sandbox, the app) were read, not run: this was done on Linux.
 - **Slack, Linear and GitHub documentation** could not be opened from here. The comparison with other
   services rests on Claude's help pages and on search results.
