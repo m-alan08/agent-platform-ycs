@@ -380,6 +380,8 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
       : undefined;
   watching?.unref();
   const going = new Set<Promise<void>>();
+  /** For each run that is held here: a sign of life now, if the last one is not recent. */
+  const holding = new Set<() => Promise<void>>();
   /** A file that an answer only named, and that its person wants to see. */
   const show = async ({ runId, partId, refId }: ShowJob) => {
     const key = refKey(partId, refId);
@@ -478,6 +480,9 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
       if (draws === null && Date.now() - sawDraws > DRAWS_AGAIN_MS) void seeDraws();
       asking = new AbortController();
       try {
+        // After sleep, or without the server for longer than a lease lasts, it would give out the
+        // answers that wait here again, also to this worker: they say first that they are held.
+        await Promise.all([...holding].map((fresh) => fresh()));
         ({
           run,
           push: job,
@@ -550,7 +555,7 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
           { refreshModels, couldNotStart: () => lookAgain() },
           codeOk,
           !!draws,
-          { tools, tellSetup, isUnasked: (m) => unasked.has(m), follower, clones, places },
+          { tools, tellSetup, isUnasked: (m) => unasked.has(m), follower, clones, places, holding },
         );
         stats[outcome]++;
         return outcome;
@@ -655,6 +660,7 @@ async function processRun(
     follower: Follower | undefined;
     clones: Clones | undefined;
     places: NamedPlaces;
+    holding: Set<() => Promise<void>>;
   },
 ): Promise<'succeeded' | 'failed' | 'cancelled' | 'leaseLost' | 'revoked' | 'abandoned'> {
   const as = { kind: 'agent' as const, id: o.agentId };
@@ -722,6 +728,14 @@ async function processRun(
       // A missed plain heartbeat is retried at the next interval; the lease has slack for it.
     }
   };
+  // Throws when the server did not answer: then no work is asked for either.
+  const fresh = async () => {
+    if (!lost && Date.now() - (heldUntil - leaseMs) > (leaseSeconds * 1000) / 3)
+      await beat(undefined, true).catch((e: unknown) => {
+        if (isTransient(e)) throw e;
+      });
+  };
+  setup.holding.add(fresh);
   // Stopping the worker (Ctrl-C, SIGTERM) stops the provider too. The run is left to lease expiry,
   // like a crash, and the next worker resumes the checkpointed provider session.
   let stopping = false;
@@ -1451,6 +1465,7 @@ async function processRun(
     if (over)
       for (const d of [filesDir, outDir, resultFile]) rmSync(d, { recursive: true, force: true });
     void taken?.();
+    setup.holding.delete(fresh);
     clearInterval(timer);
     live.stop();
     o.signal?.removeEventListener('abort', onStop);

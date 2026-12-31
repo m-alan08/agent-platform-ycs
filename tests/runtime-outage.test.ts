@@ -5,9 +5,11 @@
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { YcsClient } from '../packages/client/src';
 import {
+  type OwnInput,
+  type OwnProgram,
   SimulatedCrash,
   SimulatedExecutor,
   type WorkerOptions,
@@ -18,15 +20,16 @@ import { startServer } from '../packages/backend/test/helpers';
 let s: Awaited<ReturnType<typeof startServer>>;
 let dir: string;
 afterEach(async () => {
+  vi.restoreAllMocks();
   await s?.close();
   s?.cleanup();
   if (dir) rmSync(dir, { recursive: true, force: true });
 });
 
 /** A chat that waits for its answer, and a client whose requests fail while `net.down`. */
-async function setup() {
+async function setup(now?: () => Date) {
   let t = Date.parse('2026-12-30T09:00:00Z');
-  s = await startServer(undefined, () => new Date(t));
+  s = await startServer(undefined, now ?? (() => new Date(t)));
   dir = mkdtempSync(join(tmpdir(), 'ycs-outage-'));
   const direct = new YcsClient({ baseUrl: s.url });
   await direct.createProject({ slug: 'shop', name: 'Shop' });
@@ -84,7 +87,33 @@ async function setup() {
       ...over,
     });
   const last = async () => (await direct.getChat(chat.id)).entries.at(-1);
-  return { direct, chat, net, sim, worker, last, advance: (ms: number) => (t += ms) };
+  return { direct, chat, agent, net, sim, worker, last, advance: (ms: number) => (t += ms) };
+}
+
+const until = async (look: () => unknown) => {
+  for (let i = 0; i < 1000 && !(await look()); i++) await new Promise((r) => setTimeout(r, 20));
+  expect(await look()).toBeTruthy();
+};
+
+/** An AI's own program, whose answer waits for its person until the test lets it end. */
+class Waits extends SimulatedExecutor {
+  asked: OwnInput[] = [];
+  ends = () => {};
+  own: OwnProgram = {
+    setup: () => Promise.resolve({ own: true, modes: [], commands: [] }),
+    close: () => Promise.resolve(),
+    answer: async (i) => {
+      this.asked.push(i);
+      i.onSession('ses-1');
+      await new Promise<void>((done) => {
+        i.signal.addEventListener('abort', () => done());
+        this.ends = done;
+      });
+      i.signal.throwIfAborted();
+      i.book.set({ id: 'said', kind: 'text', text: 'Shoes.' });
+      return { provider: 'scripted', session: 'ses-1' };
+    },
+  };
 }
 
 describe('the server is away when the model finishes', () => {
@@ -124,5 +153,46 @@ describe('the server is away when the model finishes', () => {
     // Reported: the copy on this computer is gone.
     const left = readdirSync(join(dir, 'runs')).filter((n) => n.endsWith('-result.json'));
     expect(left).toEqual([]);
+  }, 60_000);
+});
+
+describe('the computer slept for longer than a lease lasts', () => {
+  it('goes on with the answer that waits for its person, and does not take it a second time', async () => {
+    // One clock for this computer and the server, which the test moves.
+    const real = Date.now.bind(Date);
+    let slept = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => real() + slept);
+    const x = await setup(() => new Date(Date.now()));
+    const own = new Waits();
+    const stop = new AbortController();
+    const lines: string[] = [];
+    const work = x.worker({
+      executor: own,
+      exitWhenIdle: false,
+      maxRuns: undefined as never,
+      signal: stop.signal,
+      own: { agreed: (r) => r === 'setup' || undefined, ask: () => Promise.resolve(false) },
+      log: (l) => lines.push(l),
+    });
+    try {
+      await until(() => own.asked.length);
+      // Nothing gets through, and when it does again the lease of 10 s is long over.
+      x.net.down = true;
+      await new Promise((r) => setTimeout(r, 200));
+      slept = 11_000;
+      x.net.down = false;
+      // It asks for work every few milliseconds, and gives a sign of life every few seconds.
+      await new Promise((r) => setTimeout(r, 1_500));
+      expect(own.asked).toHaveLength(1);
+      own.ends();
+      await until(async () => (await x.last())?.type === 'answer');
+    } finally {
+      stop.abort();
+      own.ends();
+    }
+    const stats = await work;
+    expect(lines.filter((l) => /lease lost/.test(l))).toEqual([]);
+    expect(stats).toMatchObject({ claimed: 1, succeeded: 1, leaseLost: 0 });
+    expect((await x.direct.listRuns({ project: 'shop' }))[0]).toMatchObject({ attempts: 1 });
   }, 60_000);
 });
