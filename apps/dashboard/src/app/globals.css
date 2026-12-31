@@ -407,13 +407,9 @@ p {
 /* Where it looks (`lib/lively.ts`). */
 .face-look {
   transform: translate(var(--look-x, 0), var(--look-y, 0));
-  transition: transform 0.15s ease-out;
 }
 .face[data-state='asleep'] .face-look {
   transform: none;
-}
-.face-eye {
-  transition: transform 0.2s var(--snap);
 }
 /* What it says with brows, eyes and mouth (`Mood` in `lib/lively.ts`). */
 .arc {
@@ -438,13 +434,21 @@ p {
   transform-box: fill-box;
   transform-origin: center;
 }
-.brow,
-.mouth,
-.lid,
-.arc-eye {
-  transition:
-    transform 0.2s var(--snap),
-    opacity 0.08s;
+@media (prefers-reduced-motion: no-preference) {
+  .face-look {
+    transition: transform 0.15s ease-out;
+  }
+  .face-eye {
+    transition: transform 0.2s var(--snap);
+  }
+  .brow,
+  .mouth,
+  .lid,
+  .arc-eye {
+    transition:
+      transform 0.2s var(--snap),
+      opacity 0.08s;
+  }
 }
 .arc-eye,
 .cross-eye,
@@ -565,9 +569,6 @@ p {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .face * {
-    transition: none !important;
-  }
   .face .face-mark {
     animation: none !important;
   }
