@@ -22,12 +22,15 @@ import {
   clashesBetween,
   hasConsent,
   runWorker,
+  setConsentFile,
   setRepoAllowlistFile,
 } from '../packages/client/src/runtime';
 import { OverlapChoice, newId } from '../packages/protocol/src/index';
 import { addMember, createWorkspace, issueCredential } from '../packages/storage/src/index';
 import { ROUNDS, make } from './practice-repo.mjs';
 
+// The Agentycs app keeps what its person agreed to in a file of its own.
+if (process.env.YCS_LIVE_CONSENT) setConsentFile(process.env.YCS_LIVE_CONSENT);
 const KINDS = {
   claude: { provider: 'claude-code', make: () => new ClaudeHeadlessExecutor({ model: 'sonnet' }) },
   codex: { provider: 'codex', make: () => new CodexExecExecutor() },

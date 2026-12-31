@@ -72,6 +72,8 @@ const KINDS: Record<
   },
 };
 const wanted = (process.argv[2] ?? 'claude,gemini,grok').split(',') as Array<keyof typeof KINDS>;
+// The Agentycs app keeps what its person agreed to in a file of its own.
+if (process.env.YCS_LIVE_CONSENT) setConsentFile(process.env.YCS_LIVE_CONSENT);
 const ais = wanted.filter((a) => hasConsent(a as ConsentExecutor));
 for (const a of wanted) if (!ais.includes(a)) console.log(`     without ${a}: ycs add ${a}`);
 if (!ais.length) process.exit(1);
