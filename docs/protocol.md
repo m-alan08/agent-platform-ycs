@@ -207,7 +207,8 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
     `system:system`. Cancelling a run again that is still stopping is a new stop when the agent got the task back
     in between.
   - `via: "worker"` always needs a lease after a stop (`lease_lost`), and a run that is under way.
-  - A review of which a run was cancelled takes no verdict without the lease of another run. Ask for it again.
+  - A review of which a run was stopped takes no verdict without the lease of another run. Ask for it again. With
+    `via: "worker"` and no lease, a review that has runs needs one that is under way, and none that was paused (409).
   - Notes, giving the task up and `blocked` stay open to the agent, and so does everything to its person and
     their other AIs. A run that never began holds nothing back.
 - **What an agent or its hooks say during a run goes with that run.** `EvidenceRef.duringRunId` and
@@ -221,8 +222,9 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - **A run's time and budget hold at every point**, not only with a heartbeat. A run past its `timeoutSeconds` or
   `budget` ends as `failed` with `timeout` or `budget_exceeded`, also when its worker reports a success, a failure or a
   cancellation, and with the `usage` that comes with that report. It is not tried again, not given out by a claim, and
-  completes no task. It counts as stopped: what its worker or agent says without a lease is refused as after a
-  cancellation. When a person had cancelled it, or its task or objective has ended, it is `cancelled` as before.
+  completes no task. It counts as stopped from that moment, also before the server has ended it: what its worker or
+  agent says without a lease is refused as after a cancellation, also a review's verdict, and what it had recorded
+  counts for nothing. When a person had cancelled it, or its task or objective has ended, it is `cancelled` as before.
 - **`GET /workers`** leaves out `lastError` for a credential that is limited to some projects, also for the AI's own
   person: it does not say which project it is from.
 - **Workers of an earlier version** go on as before until a run of the task is stopped or paused. After that the server

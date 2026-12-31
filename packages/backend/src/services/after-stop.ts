@@ -54,6 +54,14 @@ export function stopOf(r: Run): Stop | null {
   return r.cancelRequested ? { at: Infinity, takenAway: false } : null;
 }
 
+/**
+ * As `stopOf`, also for a run past its own time or budget that nobody has ended yet. That counts as made
+ * just now too: its worker is to end, and what comes without a lease can be from there.
+ */
+export const stopNow = (ctx: Ctx, r: Run): Stop | null =>
+  stopOf(r) ??
+  (r.status === 'running' && isToStop(ctx, r) ? { at: Infinity, takenAway: false } : null);
+
 /** What this agent has begun for the task, but for reviews: those are about a commit. */
 const runsOf = (ctx: Ctx, taskId: string, agentId: string): Run[] =>
   docs<Run>(
@@ -96,7 +104,7 @@ export function heldBackBy(ctx: Ctx, taskId: string, by: ActorRef): Run | null {
   const goingOn: Run[] = [];
   let last: { run: Run; stop: Stop } | undefined;
   for (const run of runsOf(ctx, taskId, by.id)) {
-    const stop = stopOf(run);
+    const stop = stopNow(ctx, run);
     if (!stop) goingOn.push(run);
     else if (!last || stop.at >= last.stop.at) last = { run, stop };
   }
@@ -111,11 +119,13 @@ export function heldBackBy(ctx: Ctx, taskId: string, by: ActorRef): Run | null {
 const wasPaused = (r: Run) =>
   r.history.some((h) => h.to === 'paused' && !!h.by && h.by !== 'system:system');
 
-/** One of these runs is under way, and none was stopped or paused: only a lease tells whose worker speaks. */
-function assertAtWork(ctx: Ctx, runs: Run[]): void {
-  const atWork = runs.filter((r) => r.status === 'running');
-  if (!atWork.length || atWork.some((r) => isToStop(ctx, r))) throw leaseLost();
-  if (runs.some((r) => stopOf(r) || wasPaused(r))) throw leaseLost();
+/**
+ * For a worker that shows no lease: one of these runs is under way, and none was stopped or paused, as
+ * then only a lease tells whose worker speaks.
+ */
+export function assertAtWork(ctx: Ctx, runs: Run[]): void {
+  if (!runs.some((r) => r.status === 'running')) throw leaseLost();
+  if (runs.some((r) => stopNow(ctx, r) || wasPaused(r))) throw leaseLost();
 }
 
 /**
