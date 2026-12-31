@@ -1216,10 +1216,13 @@ export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run:
     // hour when nobody knows it; and a chat whose AI could not start, once that may work again.
     // What its own person wants comes before a teammate's question, and active runnable rows come
     // ahead of paused rows to avoid head-of-line blocking.
+    // Every case below names one of three statuses; saying so first lets the index skip the
+    // agent's finished runs.
     const scope = projectScope(ctx.db);
     const candidates = docs<Run>(
       ctx.db.all(
         `SELECT doc FROM runs WHERE agent_id = ? AND ${scope.sql}
+           AND status IN ('queued', 'running', 'paused')
            AND json_type(doc, '$.followed') IS NULL AND (
            (status = 'queued' AND run_at <= ?) OR
            (status = 'running' AND lease_expires_at < ?) OR

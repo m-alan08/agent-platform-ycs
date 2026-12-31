@@ -971,4 +971,11 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (project_id, agent_id)
   );
   `,
+  // Runs are never removed, and most statements ask for those of one task, for the leases that
+  // ran out, or for what a finished run still owes: none of them should read every run.
+  `
+  CREATE INDEX runs_task ON runs (task_id);
+  CREATE INDEX runs_leased ON runs (lease_expires_at) WHERE status = 'running';
+  CREATE INDEX runs_owing ON runs (status) WHERE json_type(doc, '$.owes') IS NOT NULL;
+  `,
 ];
