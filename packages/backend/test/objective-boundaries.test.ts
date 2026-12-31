@@ -17,6 +17,11 @@ describe('whose AIs an objective uses', () => {
     const o = await w.planning();
     await w.policy(w.maya, w.mimpl, w.mrev);
     await w.plan(o.run, [w.planned('a', { assignee: w.mimpl.ref.id })]);
+    // (1.26.0) Told why, the planner is asked once more. The same plan again ends it.
+    expect((await o.detail()).objective.status).toBe('planning');
+    const again = (await w.claim(w.rev))!;
+    expect(again.instructions).toContain('Your previous plan was not accepted');
+    await w.plan(again, [w.planned('a', { assignee: w.mimpl.ref.id })]);
     const { objective } = await o.detail();
     expect(objective.status).toBe('blocked');
     expect(objective.statusReason).toContain('no enabled autonomy policy of');

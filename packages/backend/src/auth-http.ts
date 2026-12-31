@@ -7,6 +7,7 @@ import { type IdKind, ID_PREFIX } from '@ycs/protocol';
 import type { Db, Principal } from '@ycs/storage';
 import {
   accessibleProjectIds,
+  readsChatsOf,
   agentInWorkspace,
   AppError,
   forbidden,
@@ -65,6 +66,14 @@ const ENTITY_TABLE: Record<string, string> = {
   conversationId: 'conversations',
 };
 
+/** The owner of the chat that a path parameter names, or belongs to. */
+const CHAT_OWNER: Record<string, string> = {
+  chatId: 'SELECT owner_id FROM chats WHERE id = ?',
+  taskId: 'SELECT owner_id FROM chats WHERE task_id = ?',
+  runId: `SELECT c.owner_id FROM runs r JOIN chats c ON c.id = json_extract(r.doc, '$.chatId')
+           WHERE r.id = ?`,
+};
+
 /** Check every path parameter that names a protected entity before the handler runs. */
 export function guardParams(db: Db, p: Principal, params: Record<string, string>): void {
   for (const [key, value] of Object.entries(params)) {
@@ -76,6 +85,9 @@ export function guardParams(db: Db, p: Principal, params: Record<string, string>
       );
       const ids = accessibleProjectIds(db, p)!;
       if (!row || !ids.has(row.project_id)) throw notFound(key.replace(/Id$/, ''), value);
+      // A chat, and the task and runs under it, are its owner's and the founder's (1.26.0).
+      const owner = CHAT_OWNER[key] && db.get<{ owner_id: string }>(CHAT_OWNER[key]!, value);
+      if (owner && !readsChatsOf(owner.owner_id, p)) throw notFound(key.replace(/Id$/, ''), value);
     } else if (key === 'agentId') {
       if (!agentInWorkspace(db, value, p.workspaceId)) throw notFound('agent', value);
     } else if (key === 'ownAiId') {

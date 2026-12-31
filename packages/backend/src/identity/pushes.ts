@@ -113,9 +113,13 @@ export function pushRoutes({ ctx, route, me }: ModuleDeps, github: Github): void
   });
 
   route('POST', '/agents/:agentId/clone-token', async ({ params, body }): Promise<PushToken> => {
-    const { as, projectId, repository } = CloneTokenRequest.parse(body);
+    const asked = CloneTokenRequest.parse(body);
+    const { as, repository } = asked;
     assertActor(ctx, as);
     if (as.id !== params.agentId) throw forbidden('only for the agent itself');
+    // The project comes in the body, where no rule of the routes looks: this credential has to
+    // have it now, whatever it had when the agent answered there.
+    const projectId = resolveProject(ctx, asked.projectId).id;
     // Only where its person had it answer: this gives nothing that a run did not give already.
     const run = ctx.db.get<{ owner: string }>(
       `SELECT json_extract(doc, '$.ownerId') AS owner FROM runs WHERE agent_id = ? AND project_id = ?

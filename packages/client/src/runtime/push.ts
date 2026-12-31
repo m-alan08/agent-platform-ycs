@@ -16,6 +16,8 @@ import {
   git,
   gitAlone,
   gitEnv,
+  namedBranch,
+  namedCommit,
 } from './repo';
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
@@ -75,13 +77,26 @@ function remote(
   }).finally(() => rmSync(dir, { recursive: true, force: true }));
 }
 
+/** What the server names of branches and commits, before any of it reaches git. */
+function named(t: PushToken, job?: PushJob): void {
+  namedBranch(t.branch);
+  namedBranch(t.defaultBranch);
+  if (t.commit !== undefined) namedCommit(t.commit);
+  if (!job) return;
+  namedBranch(job.local);
+  namedCommit(job.commit);
+  if (job.base !== undefined) namedCommit(job.base);
+}
+
 const commitOf = async (cwd: string, ref: string): Promise<string | null> =>
   (
-    await git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], cwd, { allowExit: [1, 128] })
+    await git(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`], cwd, {
+      allowExit: [1, 128],
+    })
   ).trim() || null;
 const seen = (branch: string) => `refs/ycs/${branch}`;
 const contains = (cwd: string, newer: string, older: string) =>
-  git(['merge-base', '--is-ancestor', older, newer], cwd).then(
+  git(['merge-base', '--is-ancestor', '--end-of-options', older, newer], cwd).then(
     () => true,
     () => false,
   );
@@ -110,7 +125,9 @@ async function sameRepository(cwd: string, commit: string, t: PushToken): Promis
   if (names.some((n) => n.endsWith(`/${name}`) || n.endsWith(`:${name}`))) return true;
   // No such address, or an older name of it: then they have to share their history.
   if (!(await fetchBranch(cwd, t, t.defaultBranch))) return false;
-  const base = await git(['merge-base', commit, seen(t.defaultBranch)], cwd, { allowExit: [1] });
+  const base = await git(['merge-base', '--end-of-options', commit, seen(t.defaultBranch)], cwd, {
+    allowExit: [1],
+  });
   return !!base.trim();
 }
 
@@ -145,6 +162,7 @@ export async function pushChat(
   job: PushJob,
   t: PushToken,
 ): Promise<Pushed> {
+  named(t, job);
   const cwd = entry.path;
   let commit = job.commit;
   try {
@@ -205,11 +223,16 @@ export async function fetchBase(
   baseRef: string,
   t: PushToken,
 ): Promise<boolean> {
+  named(t);
+  namedBranch(baseRef);
   if (!(await fetchBranch(entry.path, t, t.branch))) return false;
   const tip = (await commitOf(entry.path, seen(t.branch)))!;
   // Later answers may have added to the branch. An earlier version of the chat leaves them out.
   const there = await contains(entry.path, tip, t.commit!);
-  await git(['branch', '--no-track', baseRef, there ? t.commit! : tip], entry.path);
+  await git(
+    ['branch', '--no-track', '--end-of-options', baseRef, there ? t.commit! : tip],
+    entry.path,
+  );
   return true;
 }
 
@@ -228,6 +251,7 @@ export async function cloneRepository(
   t: PushToken,
   root: string,
 ): Promise<AllowedRepository> {
+  named(t);
   const name = cloneName(projectId, repository);
   const path = join(root, name.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^\.+/, '_'));
   const asked = Date.now();

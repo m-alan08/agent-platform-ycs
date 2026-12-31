@@ -135,6 +135,21 @@ export function projectScope(db: Db, column = 'project_id'): { sql: string; para
   };
 }
 
+/**
+ * (1.26.0) Whose chats the caller reads: their own, as a person or as one of that person's AIs, and
+ * as founder in person everybody's in the organization. Having the repository is not enough: a
+ * teammate sees that an AI is at work and on what, not what was said.
+ */
+export const readsChatsOf = (ownerId: string, p = currentPrincipal()): boolean =>
+  !p || p.developerId === ownerId || (p.kind === 'human' && p.role === 'owner');
+
+/** SQL condition on a chat's owner column, to go with `projectScope`. */
+export function chatScope(column = 'owner_id'): { sql: string; params: string[] } {
+  const p = currentPrincipal();
+  if (!p || (p.kind === 'human' && p.role === 'owner')) return { sql: '1 = 1', params: [] };
+  return { sql: `${column} = ?`, params: [p.developerId] };
+}
+
 export function assertProjectAccess(db: Db, projectId: string): void {
   const ids = accessibleProjectIds(db);
   // Same error as an unknown project: do not reveal that another workspace's project exists.
@@ -380,10 +395,13 @@ const toInfo = (r: CredRow): CredentialInfo => ({
   expiresAt: r.expires_at,
 });
 
-/** Owners see every credential in the workspace; members see their own. */
+/**
+ * Owners in person see every credential in the workspace; members see their own, and so does any
+ * AI: one that a founder registered is not the founder.
+ */
 export function listCredentials(db: Db, p: Principal): CredentialInfo[] {
   const rows =
-    p.role === 'owner'
+    p.kind === 'human' && p.role === 'owner'
       ? db.all<CredRow>(
           'SELECT * FROM credentials WHERE workspace_id = ? ORDER BY created_at DESC',
           p.workspaceId,

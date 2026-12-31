@@ -98,10 +98,11 @@ export const fit = (a: LiveAnswer): LiveAnswer => ({
 /** The last word may be the first half of a credential, which nothing would recognize yet. */
 const settled = (s: string) => redactSecrets(s).text.replace(/\S+$/, '');
 
-const EVERY_MS = 500;
+/** The AI's own app shows text as it comes. One report is under way at a time, so a slow line sends fewer. */
+const EVERY_MS = 150;
 
 /**
- * Sends an answer as it grows: at most twice a second, one report at a time, always the newest.
+ * Sends an answer as it grows: every 150 ms at most, one report at a time, always the newest.
  * A report that fails is not repeated and never harms the run.
  */
 export function liveReporter(send: (a: LiveAnswer, seq: number) => Promise<boolean>) {

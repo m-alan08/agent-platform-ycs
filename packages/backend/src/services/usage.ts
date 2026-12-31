@@ -44,7 +44,7 @@ import { objectiveTaskOf } from './objectives';
 import { onlyAsked } from './ownership';
 import { handoffBody, insertHandoff } from './reviews';
 import { presence } from './presence';
-import { MANAGED_RUNS, saveBeforeHandover, workerReady } from './runs';
+import { MANAGED_RUNS, answering, saveBeforeHandover, workerReady } from './runs';
 import { assignTask, getTaskRecord } from './tasks';
 import { isOut, itWorks, triedInVain } from './working';
 
@@ -384,6 +384,9 @@ function handOver(
   const soon =
     !!usage.resetsAt && Date.parse(usage.resetsAt) - ctx.now().getTime() <= SHORT_WAIT_MS;
   // Its worker reports back once the changes are saved, and then this runs again.
+  // An answer under way is not cut off for an AI that is not there (its computer is off): what is
+  // left of the window is the person's. It ends by itself or at the limit, and is passed on then.
+  if (chat && to && !to.ready && answering(ctx, task.id)) return null;
   if (chat && to && saveBeforeHandover(ctx, task.id, usage, soon)) return null;
   const written = recent.find((h) => !h.to);
   const h: Handoff = {

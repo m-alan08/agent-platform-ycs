@@ -172,6 +172,23 @@ describe('event stream: what the server holds for a reader', () => {
     await until(() => well.seen.text.includes('tsk_after'));
     expect(well.seen.closed).toBe(false);
   });
+
+  it('keeps a reader that is behind, and leaves out answers in progress for it (1.26.0)', async () => {
+    const w = await world();
+    const endOf = serverEnds();
+    const slow = await open(w.alan, false);
+    const end = endOf(slow);
+    const text = 'x'.repeat(64 * 1024);
+    let most = 0;
+    // Each is the whole answer so far: the next one makes up for any that was left out.
+    for (let i = 0; i < 1000; i++) {
+      s.app.bus.emit('chat.live', w.project, 'cht_x', { text });
+      most = Math.max(most, end.writableLength);
+      if (i % 8 === 7) await sleep(1);
+    }
+    expect(end.destroyed).toBe(false);
+    expect(most).toBeLessThan(512 * 1024);
+  });
 });
 
 describe('event bus', () => {

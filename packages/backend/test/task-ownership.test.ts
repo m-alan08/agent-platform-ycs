@@ -506,7 +506,8 @@ describe('the task under a chat', () => {
     for (const who of [w.maya, w.mbot]) {
       const send = await who.call('POST', `/chats/${c.id}/messages`, { as: who.ref, text: 'x' });
       const stop = await who.call('POST', `/chats/${c.id}/stop`, { as: who.ref });
-      expect([send.status, stop.status]).toEqual([403, 403]);
+      // (1.26.0) Not theirs to read either: to them there is no such chat.
+      expect([send.status, stop.status]).toEqual([404, 404]);
     }
   });
 
@@ -515,12 +516,12 @@ describe('the task under a chat', () => {
     const c = await chat(w);
     const running = (await w.claim(w.impl))!;
     for (const who of [w.maya, w.mbot]) {
-      expect((await patch(who, c.taskId, { state: 'cancelled' })).status).toBe(403);
-      expect((await patch(who, c.taskId, { title: 'Mine' })).status).toBe(403);
+      expect((await patch(who, c.taskId, { state: 'cancelled' })).status).toBe(404);
+      expect((await patch(who, c.taskId, { title: 'Mine' })).status).toBe(404);
       const to = { as: who.ref, assignee: w.mbot.ref };
-      expect((await who.call('POST', `/tasks/${c.taskId}/assign`, to)).status).toBe(403);
+      expect((await who.call('POST', `/tasks/${c.taskId}/assign`, to)).status).toBe(404);
       const transfer = { as: who.ref, to: w.mbot.ref, note: 'mine' };
-      expect((await who.call('POST', `/tasks/${c.taskId}/transfer`, transfer)).status).toBe(403);
+      expect((await who.call('POST', `/tasks/${c.taskId}/transfer`, transfer)).status).toBe(404);
     }
     const approval = { as: w.maya.ref, taskId: c.taskId };
     expect((await w.maya.call('POST', '/approvals', approval)).status).toBe(403);

@@ -1,6 +1,6 @@
 /** (1.15.0) Search in chats. The database keeps the index (see the migration); this only asks it. */
 import type { Chat, ChatHit } from '@ycs/protocol';
-import { type Ctx, docs, projectScope } from '@ycs/storage';
+import { type Ctx, chatScope, docs, projectScope } from '@ycs/storage';
 import { isShown } from './channel-ais';
 import { assertMayFilter, nameOf } from './chats';
 import { peopleOnly } from './live';
@@ -25,6 +25,9 @@ export function searchChats(ctx: Ctx, query: string | undefined, owner?: string)
   const q = (query ?? '').trim().slice(0, 200);
   if (!q) return [];
   const scope = projectScope(ctx.db, 'c.project_id');
+  const whose = chatScope('c.owner_id');
+  scope.sql += ` AND ${whose.sql}`;
+  scope.params.push(...whose.params);
   if (owner) {
     scope.sql += ' AND c.owner_id = ?';
     scope.params.push(owner);

@@ -65,6 +65,7 @@ import {
   invalid,
   iso,
   notFound,
+  chatScope,
   projectScope,
   requestScope,
   resolveProject,
@@ -380,11 +381,13 @@ export function assertMayFilter(owner: string): void {
 /** The newest chats in the caller's projects, or one person's, a page at a time. */
 export function listChats(ctx: Ctx, by: { owner?: string; before?: string } = {}): ChatListItem[] {
   const scope = projectScope(ctx.db);
+  const whose = chatScope();
   const list = (where: string, order: string, limit: number, ...params: string[]) =>
     docs<Chat>(
       ctx.db.all(
-        `SELECT doc FROM chats WHERE ${scope.sql} AND ${isShown()} AND ${where} ORDER BY ${order} LIMIT ?`,
+        `SELECT doc FROM chats WHERE ${scope.sql} AND ${whose.sql} AND ${isShown()} AND ${where} ORDER BY ${order} LIMIT ?`,
         ...scope.params,
+        ...whose.params,
         ...params,
         limit,
       ),

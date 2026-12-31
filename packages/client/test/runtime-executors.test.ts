@@ -75,6 +75,20 @@ describe('executor safety', () => {
     const free = x.args({ prompt: 'p', chat: { ...chat, pages: 'all', code: null } });
     expect(after(free, '--allowedTools')).toBe('WebSearch,WebFetch');
     expect(free).not.toContain('--settings');
+    // Whatever pages a chat may open, none is a program on this computer, our own server too.
+    for (const args of [a, free]) {
+      const no = after(args, '--disallowedTools')!.split(',');
+      for (const host of [
+        'localhost',
+        '127.0.0.1',
+        '[::1]',
+        '::1',
+        '0.0.0.0',
+        'localhost.',
+        '127.1',
+      ])
+        expect(no, host).toContain(`WebFetch(domain:${host})`);
+    }
     const task = x.args({ prompt: 'p' });
     expect(task).not.toContain('--allowedTools');
     expect(after(task, '--tools')).toBe('Read,Write,Edit,Glob,Grep');

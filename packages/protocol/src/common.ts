@@ -170,11 +170,20 @@ export const RepoPath = z
   );
 
 export const GitSha = z.string().regex(/^[0-9a-f]{7,40}$/, 'expected a git commit sha');
+/**
+ * A branch as git itself would take it (1.26.0), since the name goes to git on a person's computer.
+ * Not the start of an option ("-x"), not a range or a place in a log ("a..b", "@{-1}"), no part that
+ * begins with "." or ends in ".lock", no control character.
+ */
 export const BranchName = z
   .string()
   .min(1)
   .max(200)
-  .regex(/^[^\s~^:?*[\\]+$/, 'invalid branch name');
+  .regex(
+    // eslint-disable-next-line no-control-regex
+    /^(?![-./])(?!@$)(?!.*(?:\.\.|@\{|\/\/|\/\.|\.lock(?:\/|$)))[^\s~^:?*[\\\x00-\x1f\x7f]+(?<![./])$/,
+    'invalid branch name',
+  );
 export const Slug = z
   .string()
   .min(2)

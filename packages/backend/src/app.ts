@@ -81,6 +81,7 @@ import {
   AppError,
   Db,
   accessibleProjectIds,
+  readsChatsOf,
   acknowledgeNotice,
   addMember,
   authenticate,
@@ -335,6 +336,8 @@ const MAX_BODY = 1_000_000;
  * laptop, a dead connection) and is dropped; the dashboard reconnects and reads everything afresh.
  */
 const MAX_STREAM_BACKLOG = 1024 * 1024;
+/** A reader this far behind is sent no answer in progress until it caught up. */
+const MAX_LIVE_BACKLOG = 256 * 1024;
 const REQUEST_ID = 'X-Request-Id';
 /** How much of a refused body is still read (and dropped), and for how long, before hanging up. */
 const MAX_DISCARD = 32_000_000;
@@ -401,7 +404,12 @@ export function createApp(opts: AppOptions) {
     opts.publicUrl ?? `http://127.0.0.1:${(server.address() as AddressInfo | null)?.port ?? 0}`;
   // Sign-in with GitHub can also start while the server runs, when its App is made on the setup page.
   let connectOn = false;
-  const pid = (q: Query) => (q.project ? resolveProject(ctx, q.project).id : q.projectId);
+  // By its id as by its name: the caller has the project, or it is not found. What a list shows is
+  // cut to the caller's projects again afterwards, but that is not the only look.
+  const pid = (q: Query) => {
+    const named = q.project ?? q.projectId;
+    return named ? resolveProject(ctx, named).id : undefined;
+  };
 
   // --- system
   route('GET', '/health', () => ({
@@ -1450,14 +1458,37 @@ export function createApp(opts: AppOptions) {
       Connection: 'keep-alive',
       'X-Accel-Buffering': 'no',
     });
-    const write = (e: { seq: number; type: string; projectId: string | null }) => {
+    const owners = new Map<string, string | undefined>();
+    /** (1.26.0) What an AI writes in a chat goes to who may read the chat. */
+    const ofReadableChat = (chatId: string) => {
+      if (!owners.has(chatId))
+        owners.set(
+          chatId,
+          db.get<{ owner_id: string }>('SELECT owner_id FROM chats WHERE id = ?', chatId)?.owner_id,
+        );
+      const owner = owners.get(chatId);
+      return !owner || readsChatsOf(owner, principal);
+    };
+    const write = (e: {
+      seq: number;
+      type: string;
+      projectId: string | null;
+      entityId?: string | null;
+      data?: unknown;
+    }) => {
       // Ended but not yet read to its end by a stalled client: a write now is an error.
       if (res.writableEnded || res.destroyed) return;
       if (project && e.projectId && e.projectId !== project) return;
       // It carries thinking, which is for people.
       if (e.type === 'chat.parts' && principal?.kind === 'agent') return;
+      if (e.type === 'chat.live' && principal?.kind === 'agent') e = { ...e, data: undefined };
+      if (principal && e.type.startsWith('chat.') && e.entityId && !ofReadableChat(e.entityId))
+        return;
       if (principal && e.projectId && !accessibleProjectIds(db, principal)!.has(e.projectId))
         return;
+      // Each of these is the whole answer so far, so one left out for a reader that is behind loses
+      // nothing, and a slow reader is not dropped for what it could not use anyway.
+      if (e.type === 'chat.live' && res.writableLength > MAX_LIVE_BACKLOG) return;
       // The greeting has no id: it would reset the reader's Last-Event-ID to 0.
       const id = e.seq ? `id: ${e.seq}\n` : '';
       res.write(`${id}event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
@@ -1557,6 +1588,24 @@ export function createApp(opts: AppOptions) {
   const paramsOf = (r: Route, pathname: string) => {
     const m = r.re.exec(pathname)!;
     return Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1]!)]));
+  };
+  /**
+   * The two reads that also write: an inbox fetched without `peek` is marked delivered, and an
+   * agent's read of a project's context is recorded.
+   */
+  const marksOnRead = (path: string, q: Query) =>
+    path === '/inbox'
+      ? q.peek !== 'true' && q.peek !== '1'
+      : /^\/projects\/[^/]+\/context$/.test(path) && q.for !== undefined;
+  /**
+   * A browser sent it for a page that is neither this server's own nor a dashboard named in
+   * `allowedOrigins` (whose requests carry an Origin, checked before). Such a page cannot read the
+   * answer, but the request would still do what it does, and in local mode nothing else asks who
+   * it is from. Browsers say so themselves; a command line sends no such header.
+   */
+  const fromAnotherPage = (req: IncomingMessage) => {
+    const site = req.headers['sec-fetch-site'];
+    return !req.headers.origin && site !== undefined && site !== 'same-origin' && site !== 'none';
   };
   const pathOf = (pathname: string) => pathname.slice(API_PREFIX.length).replace(/\/$/, '');
 
@@ -1665,6 +1714,8 @@ export function createApp(opts: AppOptions) {
       const params = paramsOf(r, url.pathname);
       res.statusCode = r.status ?? 200;
       const path = pathOf(url.pathname);
+      if (req.method === 'GET' && marksOnRead(path, query) && fromAnotherPage(req))
+        throw forbidden('not for a page of another site');
       if (!authRequired || PUBLIC.has(`${req.method} ${path}`)) {
         const data = await r.handler({ params, query, body, raw: req, res });
         return sendResult(res, data);

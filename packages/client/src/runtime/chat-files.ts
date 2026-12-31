@@ -5,7 +5,7 @@
  */
 import { createHash } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import {
   type ChatFile,
   MAX_ANSWER_FILE_BYTES,
@@ -104,7 +104,13 @@ export async function fetchChatFiles(
   if (!res?.transcript) return null;
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const put = (name: string, data: Uint8Array | string) => writeFileSync(join(dir, name), data);
+  // The server names the files. Only a plain name is written, in this folder, and never over or
+  // through anything that is there already.
+  const put = (name: string, data: Uint8Array | string) => {
+    if (!name || name !== basename(name) || name === '.' || name === '..' || /[\\\0]/.test(name))
+      throw new ExecutorError('forbidden', 'The server named a file that is not a file name.');
+    writeFileSync(join(dir, name), data, { flag: 'wx' });
+  };
 
   let room = MAX_ANSWER_FILE_BYTES;
   const left: ChatFile[] = [];

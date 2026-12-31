@@ -1840,6 +1840,15 @@ export function saveBeforeHandover(
   return true;
 }
 
+/** An answer of this task is under way here: one that the server could ask to stop. */
+export const answering = (ctx: Ctx, taskId: string): boolean =>
+  !!ctx.db.get(
+    `SELECT 1 AS x FROM runs WHERE task_id = ? AND status = 'running' AND lease_expires_at >= ?
+       AND json_extract(doc, '$.followed') IS NULL`,
+    taskId,
+    iso(ctx),
+  );
+
 /** The server asks a run to stop that is under way. When it did is on record, as for a person's request. */
 const askToStop = (ctx: Ctx, r: Run, why: string): Run => ({
   ...move(ctx, r, 'running', `${CANCEL_REQUESTED}: ${why}`, 'system:system'),
