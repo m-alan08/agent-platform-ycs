@@ -313,7 +313,7 @@ describe('objectives (1.9.0)', () => {
     ]);
   }, 120_000);
 
-  it('the plan is held to the limits and the policies; a violating plan blocks the objective', async () => {
+  it('the plan is held to the limits and the policies; a violating plan goes back once with the reason, and a second one blocks the objective', async () => {
     const cases: Array<[string, (x: Awaited<ReturnType<typeof setup>>) => Planned[], RegExp]> = [
       [
         'too many tasks',
@@ -340,6 +340,14 @@ describe('objectives (1.9.0)', () => {
     for (const [name, tasks, why] of cases) {
       const x = await setup();
       const obj = await x.create({ maxTasks: 1 });
+      await x.work(x.rev.id, x.plan(tasks(x)));
+      // (1.26.0) Once more, told why; nothing started meanwhile and the owner is not asked yet.
+      expect((await x.client.getObjective(obj.id)).objective.status, name).toBe('planning');
+      expect(await x.ownerMessages(), name).toEqual([]);
+      const again = (await x.runs()).find((r) => r.status === 'queued')!;
+      expect(again.mode, name).toBe('plan');
+      expect(again.instructions, name).toMatch(/Your previous plan was not accepted: /);
+      expect(again.instructions, name).toMatch(why);
       await x.work(x.rev.id, x.plan(tasks(x)));
       const d = await x.client.getObjective(obj.id);
       expect(d.objective.status, name).toBe('blocked');

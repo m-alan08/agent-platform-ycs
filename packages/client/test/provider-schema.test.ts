@@ -80,6 +80,7 @@ const review = () => ({
   review: {
     verdict: 'request_changes',
     findings: [{ severity: 'major', summary: 'Wrong.', file: 'src/app/[id]/page.tsx', line: 3 }],
+    criteria: [{ index: 1, met: false, evidence: 'src/app/[id]/page.tsx:3' }],
   },
 });
 const work = () => ({

@@ -26,7 +26,10 @@ import {
   redactDeep,
   refKey,
   requiresFix,
+  sameTestFailure,
+  settledReview,
   taskAfter,
+  testPassed,
   usageStateOf,
 } from '@ycs/protocol';
 import { Clones } from './clones';
@@ -53,6 +56,8 @@ import {
   ExecutorError,
   buildNextPrompt,
   buildPrompt,
+  buildRepairPrompt,
+  spentTogether,
   buildWorkspacePrompt,
 } from './executor';
 import {
@@ -99,6 +104,8 @@ export interface WorkerOptions {
   lookMs?: number;
   testTimeoutMs?: number;
   leaseSeconds?: number;
+  /** How often a failing test goes back to the AI within a run (default 1; 0: never). */
+  maxRepairs?: number;
   /** Stop after this many runs (default: run until aborted). */
   maxRuns?: number;
   /** Stop when nothing is claimable instead of waiting. */
@@ -249,6 +256,9 @@ export async function earlierChats(
 
 /** The provider could not be reached when it was asked whether it makes pictures. */
 const DRAWS_AGAIN_MS = 10 * 60_000;
+
+/** A failing test goes back to the session that made the change this often, within the run. */
+const MAX_REPAIRS = 1;
 
 export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
   const stats: WorkerStats = {
@@ -633,7 +643,7 @@ async function baseFromGithub(
   signal: AbortSignal,
 ): Promise<'here' | 'gone' | 'elsewhere'> {
   const as = { kind: 'agent' as const, id: o.agentId };
-  for (const until = Date.now() + 60_000; ; await sleep(2_000, signal))
+  for (const until = Date.now() + 60_000; ; await sleep(500, signal))
     try {
       const t = await o.client.pushToken(run.id, { as, purpose: 'fetch', leaseToken });
       return (await fetchBase(entry, run.workspace!.baseRef!, t)) ? 'here' : 'gone';
@@ -904,7 +914,14 @@ async function processRun(
     ExecuteInput,
     'run' | 'signal' | 'onSession' | 'onUsage' | 'onLive' | 'onModel'
   >;
-  const execute = (input: Asked): Promise<ExecuteResult> =>
+  /** (1.26.0) What the provider said its answers in this attempt used, for the run's record. */
+  let spent: ExecuteResult['spent'];
+  const execute = async (input: Asked): Promise<ExecuteResult> => {
+    const res = await executeOnce(input);
+    spent = spentTogether(spent, res.spent);
+    return res;
+  };
+  const executeOnce = (input: Asked): Promise<ExecuteResult> =>
     guarded((signal) =>
       o.executor.execute({
         ...(run.model ? { model: run.model } : {}),
@@ -943,6 +960,15 @@ async function processRun(
         delete run.effort;
         return guarded(answer);
       }
+      // Work nobody waits for is not begun again after it hung once: that is the same wait again.
+      if (
+        e instanceof ExecutorError &&
+        e.kind === 'error' &&
+        !run.chatId &&
+        /^timed out after /.test(e.message) &&
+        !signal.aborted
+      )
+        throw new ExecutorError('timeout', e.message);
       if (timeoutExceeded || (deadlineSignal?.aborted && !ac.signal.aborted))
         throw new ExecutorError(
           'timeout',
@@ -1222,7 +1248,6 @@ async function processRun(
       if (mode === 'implement') await started();
       step('checkout');
       const link = join(wt.dir, '.git');
-      const linked = run.chatId ? readFileSync(link, 'utf8') : '';
       const rights = beside(wt.dir, [link]);
       // A program with its person's own setup is not told of our board.
       const context = mode === 'implement' && !run.own ? await projectContextText(o, run) : '';
@@ -1256,9 +1281,7 @@ async function processRun(
       if (checkpoint.providerSessionId && !resumable)
         log(`${run.id}: not resuming a provider session started without instruction isolation`);
       const capture = async (message: string) => {
-        // It says where git finds the repository. Code that moved it would steer our own git.
-        if (run.chatId && readFileSync(link, 'utf8') !== linked)
-          throw new ExecutorError('forbidden', 'the code changed the link to its repository');
+        // Code that moved the link to its repository is refused there, for every run (`assertLinked`).
         return captureAndCommit(
           wt,
           ws.scope ?? [],
@@ -1320,18 +1343,72 @@ async function processRun(
       if (mode === 'implement') {
         // Observed by the worker, not reported by the agent.
         await authorized();
-        const captured = await capture(task.title);
+        let captured = await capture(task.title);
         step('captured');
-        const testable = testArgv && captured.commit && !captured.scopeViolations.length;
-        if (testable) await authorized();
-        const test = testable
-          ? await runTestsOnCommit(entry, wt, captured.commit!, ws.test!, testArgv, {
-              signal: ac.signal,
-              ...(o.testTimeoutMs ? { timeoutMs: o.testTimeoutMs } : {}),
-              ...(o.sandboxTests === false ? { sandbox: false } : {}),
-              ...(entry.sandboxReadPaths ? { readPaths: entry.sandboxReadPaths } : {}),
-            })
-          : undefined;
+        const tested = async (c: typeof captured) => {
+          const testable = testArgv && c.commit && !c.scopeViolations.length;
+          if (!testable) return undefined;
+          await authorized();
+          return runTestsOnCommit(entry, wt, c.commit!, ws.test!, testArgv, {
+            signal: ac.signal,
+            ...(o.testTimeoutMs ? { timeoutMs: o.testTimeoutMs } : {}),
+            ...(o.sandboxTests === false ? { sandbox: false } : {}),
+            ...(entry.sandboxReadPaths ? { readPaths: entry.sandboxReadPaths } : {}),
+          });
+        };
+        let test = await tested(captured);
+        // A failing test goes back to the AI that made the change, in the session it made it in,
+        // with what the test said: it is not left for a whole new run to find out.
+        let repairs = 0;
+        let repairStalled = false;
+        const session = res.sessionId;
+        while (
+          test &&
+          !testPassed(test) &&
+          !test.modifiedFiles?.length &&
+          output.outcome === 'completed' &&
+          session &&
+          !run.chatId &&
+          !run.own &&
+          repairs < (o.maxRepairs ?? MAX_REPAIRS)
+        ) {
+          repairs++;
+          log(`${run.id}: the "${test.name}" test failed; repair ${repairs}`);
+          let again: ExecuteResult;
+          try {
+            again = await execute({
+              ...rights,
+              prompt: buildRepairPrompt(run, test, ws.scope ?? []),
+              sessionId: session,
+              workdir: wt.dir,
+            });
+          } catch (e) {
+            // What stops the run stops it here too. Anything else: the first change stands.
+            if (
+              ac.signal.aborted ||
+              !(e instanceof ExecutorError) ||
+              !['error', 'bad_output'].includes(e.kind)
+            )
+              throw e;
+            log(`${run.id}: repair ${repairs} gave nothing: ${e.message}`);
+            break;
+          }
+          await authorized();
+          const next = await capture(`${task.title} (repair ${repairs})`);
+          if (next.scopeViolations.length || next.commit === captured.commit) {
+            // Nothing new that can be kept: the commit that was tested stays the result.
+            if (next.scopeViolations.length) captured = next;
+            repairStalled = true;
+            output = withFileIds(again.output, files);
+            break;
+          }
+          const before = test;
+          captured = next;
+          output = withFileIds(again.output, files);
+          test = await tested(captured);
+          repairStalled = !!test && !testPassed(test) && sameTestFailure(before, test);
+          if (repairStalled) break;
+        }
         const [conflicts, after] = await Promise.all([
           captured.commit ? detectConflicts(entry, wt, captured.commit) : undefined,
           o.cloneRoot ? '' : checkoutStatus(entry.path),
@@ -1340,6 +1417,8 @@ async function processRun(
           ...captured,
           ...(wt.startedOver ? { startedOver: true } : {}),
           ...(test ? { test } : {}),
+          ...(repairs ? { repairs } : {}),
+          ...(repairStalled ? { repairStalled: true } : {}),
           ...(conflicts ? { conflicts } : {}),
           ...(before !== after ? { mainCheckoutChanged: true } : {}),
         };
@@ -1376,6 +1455,7 @@ async function processRun(
             ...(fx.workspace ? { workspace: fx.workspace } : {}),
           }),
           ...trace(true),
+          ...(spent ? { usage: spent } : {}),
           // Without its session the next message would begin a new one, or tell it things twice.
           ...(brief
             ? { settle: true, checkpoint: redactDeep({ ...checkpoint, output: undefined }) }
@@ -1570,12 +1650,12 @@ export function priorAttemptsSummary(
     'This is a corrective attempt. Earlier work on this task was not accepted.',
     ...(earlier.length
       ? [
-          'Earlier implement runs (their commits stay on their own branches; you start from the base):',
+          'Earlier implement runs (their commits stay on their own branches; you start from the base your instructions name):',
           ...earlier
             .slice(-5)
             .map(
               (r) =>
-                `- ${r.id}: ${r.status}${r.result?.workspace?.commit ? `, commit ${r.result.workspace.commit.slice(0, 10)}` : ''}${r.result?.workspace?.test ? `, tests exit ${r.result.workspace.test.exitCode}` : ''}`,
+                `- ${r.id}: ${r.status}${r.result?.workspace?.commit ? `, commit ${r.result.workspace.commit.slice(0, 10)}` : ''}${r.result?.workspace?.test ? `, tests exit ${r.result.workspace.test.exitCode}` : ''}${r.status === 'failed' && r.lastError ? `, ended with ${r.lastError.kind}: ${r.lastError.message.replace(/\\s+/g, ' ').slice(0, 200)}` : ''}`,
             ),
         ]
       : []),
@@ -1780,8 +1860,9 @@ async function reviewSideEffects(
   const reviewId = run.workspace!.reviewRequestId!;
   // A review its reviewer did not complete approves nothing; as a comment it reaches the owner.
   const unfinished = output.outcome !== 'completed';
-  const verdict =
-    unfinished && output.review!.verdict === 'approve' ? 'comment' : output.review!.verdict;
+  // Held to what it says itself: an approval that names a criterion as not met asks for changes.
+  const settled = settledReview(output.review!);
+  const verdict = unfinished && settled.verdict === 'approve' ? 'comment' : settled.verdict;
   const pending = (await o.client.listMessages({ taskId: run.taskId, limit: 200 })).filter(
     (m) =>
       m.to?.kind === 'agent' &&
@@ -1813,7 +1894,7 @@ async function reviewSideEffects(
         kind: 'note',
         ref,
         summary:
-          `Review run by ${provider}${sim} read commit ${run.workspace!.commit?.slice(0, 10)} (read-only checkout): ${verdict}, ${output.review!.findings.length} finding(s)`.slice(
+          `Review run by ${provider}${sim} read commit ${run.workspace!.commit?.slice(0, 10)} (read-only checkout): ${verdict}, ${settled.findings.length} finding(s)`.slice(
             0,
             200,
           ),
@@ -1834,7 +1915,7 @@ async function reviewSideEffects(
           0,
           20_000,
         ),
-      findings: output.review!.findings,
+      findings: settled.findings,
       evidenceIds: [evidenceId],
       via: 'worker',
       leaseToken,

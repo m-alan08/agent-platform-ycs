@@ -31,9 +31,22 @@ const PATTERNS: Array<{ name: string; re: RegExp }> = [
     name: 'jwt',
     re: new RegExp(`${S}eyJ[A-Za-z0-9_-]{10,}\\.eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}`),
   },
+  { name: 'npm_token', re: /npm_[A-Za-z0-9]{36,}/ },
+  { name: 'gitlab_token', re: new RegExp(`${S}gl(?:pat|dt|rt)-[A-Za-z0-9_-]{20,}`) },
+  { name: 'huggingface_token', re: new RegExp(`${S}hf_[A-Za-z0-9]{30,}`) },
+  { name: 'sendgrid_key', re: new RegExp(`${S}SG\\.[A-Za-z0-9_-]{16,}\\.[A-Za-z0-9_-]{16,}`) },
+  // A name that says credential, then a value (1.26.0). The name may be the end of a longer one
+  // (DB_PASSWORD, dbPassword) or its start (SECRET_ACCESS_KEY), and may be quoted (JSON), so no
+  // word boundary is asked for: `\b` is not one next to "_". Each part is bounded, so the time
+  // stays linear in the text.
   {
     name: 'credential_assignment',
-    re: /\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret)\s*[:=]\s*["']?[^\s"']{8,}/i,
+    re: /(?:password|passwd|secret|api[_-]?key|access[_-]?key|private[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token)(?:[_-][A-Za-z0-9]{1,24}){0,3}["']?\s*[:=]\s*["']?[^\s"',}]{8,}/i,
+  },
+  // "token" alone is an ordinary word, so its value has to look generated: long, with a digit.
+  {
+    name: 'token_assignment',
+    re: /token["']?\s*[:=]\s*["']?(?=[A-Za-z_.+/=-]{0,64}\d)[A-Za-z0-9_.+/=-]{16,}/i,
   },
   { name: 'bearer_token', re: /\bBearer\s+[A-Za-z0-9._~+/-]{20,}=*/ },
   { name: 'url_credentials', re: /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:[^\s@/]{3,}@/i },

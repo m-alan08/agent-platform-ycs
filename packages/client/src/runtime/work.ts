@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { RepoPath, type WorkFile } from '@ycs/protocol';
-import { git, isAgentConfigPath } from './repo';
+import { assertLinked, git, isAgentConfigPath } from './repo';
 
 const MAX_FILES = 500;
 const MAX_HUNKS = 200;
@@ -16,7 +16,10 @@ const mark = (text: string | Buffer) => createHash('sha256').update(text).digest
 const NOTHING = /^0+$/;
 
 export async function workOf(dir: string, trunk: string): Promise<WorkFile[]> {
-  const base = (await git(['merge-base', trunk, 'HEAD'], dir, { allowExit: [1] })).trim();
+  assertLinked(dir);
+  const base = (
+    await git(['merge-base', '--end-of-options', trunk, 'HEAD'], dir, { allowExit: [1] })
+  ).trim();
   if (!base) return [];
   const diff = ['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--no-textconv'];
   const same = ['--no-renames', '--ignore-submodules=all'];

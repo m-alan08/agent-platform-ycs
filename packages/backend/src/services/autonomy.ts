@@ -14,7 +14,6 @@ import {
   type ReviewRequest,
   type ReviewResult,
   type Run,
-  type RunTestResult,
   type RunWorkspace,
   type Task,
   type TaskHistoryEntry,
@@ -26,6 +25,8 @@ import {
   normalizeClaimPath,
   protectedMatches,
   sameActor,
+  sameTestFailure,
+  testPassed,
 } from '@ycs/protocol';
 import { ZodError } from 'zod';
 import { sendMessage } from '@ycs/messaging';
@@ -302,9 +303,12 @@ function offPolicy(p: AutonomyPolicy, run: Run): string | null {
   return null;
 }
 
-/** Where the command says how many: with failures, or without any test, 0 is no pass either. */
-const passed = (t: RunTestResult | undefined) =>
-  !!t && t.exitCode === 0 && !t.failed && t.passed !== 0 && !t.timedOut && !t.modifiedFiles?.length;
+const passed = testPassed;
+
+/** Paths that are tests by the names most projects give them. */
+const TEST_PATH =
+  /(^|\/)(tests?|__tests__|specs?|e2e)\/|(^|\/)test_[^/]+$|[._-](test|spec)s?\.[a-z0-9]+$/i;
+export const testsChanged = (files: readonly string[]) => files.filter((f) => TEST_PATH.test(f));
 
 /**
  * Why this commit is not finished work that passed the policy's test, or null. Only the worker's
@@ -584,6 +588,24 @@ function nextStep(ctx: Ctx, run: Run): void {
     const modified = ws.test?.modifiedFiles ?? [];
     if (!passed(ws.test)) {
       const tail = ws.test?.outputTail?.slice(-1500) ?? '(tests did not run)';
+      // (1.26.0) The same failure after another change: one more round of the same telling is
+      // not expected to move it either. The owner decides instead of the rounds running out.
+      const before = implementRuns(ctx, task.id, p.implementer.id).find(
+        (r) => r.id !== run.id && r.createdAt <= run.createdAt,
+      )?.result?.workspace;
+      const again =
+        before?.commit !== ws.commit && sameTestFailure(before?.test, ws.test)
+          ? 'the run before it'
+          : ws.repairStalled
+            ? 'its own correction'
+            : null;
+      if (again)
+        return escalate(
+          ctx,
+          p,
+          task,
+          `no progress: the test "${p.test}" fails on commit ${ws.commit} in the same way as after ${again}, so no further round was started.\n\nTest output (tail):\n${tail}`,
+        );
       requestFix(
         ctx,
         p,
@@ -612,6 +634,10 @@ function nextStep(ctx: Ctx, run: Run): void {
           : '',
         task.acceptanceCriteria?.length
           ? `Acceptance criteria:\n${task.acceptanceCriteria.map((c, i) => `${i + 1}. ${c}`).join('\n')}`
+          : '',
+        // (1.26.0) A test that passes because it was changed shows nothing: the reviewer is told.
+        testsChanged(ws.changedFiles).length
+          ? `This change changes tests (${testsChanged(ws.changedFiles).slice(0, 10).join(', ')}). Check that none was weakened, skipped or deleted to make the change pass: the passing test alone does not show that the code is right.`
           : '',
         `The allowlisted test "${p.test}" passed in the sandbox. Approve only if the change is correct, complete and within scope; request changes with concrete findings otherwise.`,
       ]

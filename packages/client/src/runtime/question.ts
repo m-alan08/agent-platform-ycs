@@ -56,9 +56,13 @@ export async function answerQuestion(
   // The chat's own changes may be on another computer: then from GitHub, else what everybody has is read.
   const here = async () =>
     ws.baseRef &&
-    (await git(['rev-parse', '--verify', '--quiet', `${ws.baseRef}^{commit}`], entry.path, {
-      allowExit: [1],
-    }).then((s) => s.trim()));
+    (await git(
+      ['rev-parse', '--verify', '--quiet', '--end-of-options', `${ws.baseRef}^{commit}`],
+      entry.path,
+      {
+        allowExit: [1],
+      },
+    ).then((s) => s.trim()));
   let branch = await here();
   if (ws.baseRef && !branch) {
     await o.getBase(entry);

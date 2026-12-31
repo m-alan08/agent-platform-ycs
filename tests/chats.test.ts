@@ -366,6 +366,12 @@ describe('at a limit', () => {
     // The clock here goes on with every look at it, so on a fast computer a short lease runs out.
     x.computer.lease = 60;
     const { chat } = await x.start('Add b', { repository: REPO, agentId: x.claude.id });
+    // The other AI is there to go on: its worker asked for work a moment ago.
+    await x.client.claimRun({
+      as: { kind: 'agent', id: x.codex.id },
+      workerId: 'w',
+      leaseSeconds: 10,
+    });
     // The provider's CLI says how much is used while it works. Nobody else reports anything.
     await x.answer(x.claude.id, {
       hangMs: 60_000,
@@ -389,6 +395,34 @@ describe('at a limit', () => {
     const beat = await x.client.runHeartbeat(run!.id, { as, leaseToken: run!.lease!.token! });
     expect(beat).toMatchObject({ cancelRequested: false });
     expect(beat.limitReached).toBeUndefined();
+  });
+
+  it('is left to finish at 98 % when the only other AI is not there, and is passed on after it', async () => {
+    const x = await setup();
+    const { chat } = await x.start('Go', { agentId: x.claude.id });
+    const as = { kind: 'agent' as const, id: x.claude.id };
+    const { run } = await x.client.claimRun({ as, workerId: 'w', leaseSeconds: 60 });
+    // Codex's computer is off: no worker of it was ever seen.
+    const options = await x.client.chatOptions(`human:${x.adam.id}`);
+    expect(options.ais.find((a) => a.id === x.codex.id)).toMatchObject({ ready: false });
+    await x.client.reportUsage(x.claude.id, { usedPercent: 98 });
+    const beat = await x.client.runHeartbeat(run!.id, { as, leaseToken: run!.lease!.token! });
+    expect(beat).toMatchObject({ cancelRequested: false });
+    expect(beat.limitReached).toBeUndefined();
+    expect((await x.client.getChat(chat.id)).chat.status.agentName).toBe('Claude');
+    // The answer ends by itself. What comes after it goes to the other AI, as before.
+    await x.client.completeRun(run!.id, {
+      as,
+      leaseToken: run!.lease!.token!,
+      outcome: 'succeeded',
+      result: {
+        provider: 'simulated',
+        output: { acknowledged: true, outcome: 'completed', summary: 'Done.', reply: 'Done.' },
+      },
+    });
+    await x.client.reportUsage(x.claude.id, { usedPercent: 98 });
+    await x.client.sendToChat(chat.id, { as: x.adam, text: 'And now?' });
+    expect((await x.client.getChat(chat.id)).chat.status.agentName).toBe('Codex');
   });
 
   it('a report from the AI itself moves an answer in progress as well', async () => {
@@ -2243,13 +2277,27 @@ describe('on a shared server', () => {
           .status,
       ).toBe(404);
     }
+    // (1.26.0) Having the repository gives a teammate no chat of somebody else.
     await ann.call('POST', '/projects/lab/access', { developer: 'bob' });
-    expect((await bob.call<ChatListItem[]>('GET', '/chats')).data).toHaveLength(1);
+    expect((await bob.call<ChatListItem[]>('GET', '/chats')).data).toEqual([]);
+    expect((await bob.call('GET', `/chats/${id}`)).status).toBe(404);
+    expect((await bob.call('GET', `/chats/${id}/live`)).status).toBe(404);
+    expect((await bob.call('GET', `/chats/search?q=Secret`)).data).toEqual([]);
+    const leaks: string[] = [];
+    for (const path of [
+      ...['/runs', '/tasks', '/tasks?project=lab', '/messages?project=lab', '/events?project=lab'],
+      ...['/overview?project=lab', '/summary?project=lab', '/conversations?project=lab'],
+      ...['/inbox?peek=true', '/coordination?project=lab', '/sessions', '/claims?project=lab'],
+    ]) {
+      const read = await bob.call('GET', path);
+      if (/Secret/.test(JSON.stringify(read.data))) leaks.push(path);
+    }
+    expect(leaks.join(' ')).toBe('');
     expect(
       (await ann.call<ChatOptions>('GET', `/chats/options?as=human:${ann.id}`)).data.ais[0],
     ).toMatchObject({ name: 'Bot', answers: true });
 
-    // Thinking and live text: for the people who can read the chat, and for no agent.
+    // Thinking and live text: for its owner and the founder, and for no agent.
     const bot = started.data.chat.status.agentId!;
     const { token } = issueCredential(db, {
       kind: 'agent',
@@ -2308,7 +2356,43 @@ describe('on a shared server', () => {
     expect((await asBot('POST', `/runs/${run.id}/live`, live)).status).toBe(200);
     const reads = async (path: string) =>
       Promise.all([fay, ann, bob, eve].map(async (p) => (await p.call('GET', path)).status));
-    expect(await reads(`/chats/${id}/live`)).toEqual([200, 200, 200, 404]);
+    // The founder, its owner, a teammate with the repository, somebody without it.
+    expect(await reads(`/chats/${id}/live`)).toEqual([200, 200, 404, 404]);
+    // The same on the stream: what the AI writes reaches the founder and the owner alone.
+    const heard = async (p: Pick<typeof bob, 'call'>) =>
+      (await streamed(p)).includes('event: chat.live');
+    const streamed = async (p: Pick<typeof bob, 'call'>) => {
+      const got = await p.call<{ ticket: string }>('POST', '/stream/ticket', {});
+      expect(got.status, JSON.stringify(got)).toBe(201);
+      const { ticket } = got.data;
+      const stop = new AbortController();
+      const res = await fetch(`${s.url}/stream?ticket=${ticket}`, { signal: stop.signal });
+      const reader = res.body!.getReader();
+      let text = '';
+      const end = Date.now() + 600;
+      while (Date.now() < end) {
+        const next = await Promise.race([
+          reader.read(),
+          new Promise<null>((f) => setTimeout(() => f(null), end - Date.now())),
+        ]);
+        if (!next || next.done) break;
+        text += new TextDecoder().decode(next.value);
+      }
+      stop.abort();
+      return text;
+    };
+    const listening = Promise.all([fay, ann, bob].map(heard));
+    await new Promise((f) => setTimeout(f, 150));
+    await asBot('POST', `/runs/${run.id}/live`, { ...live, seq: 2, text: 'Hello ' });
+    expect(await listening).toEqual([true, true, false]);
+    // (1.26.0) The answer so far comes with the news of it, to people only.
+    const both = Promise.all([streamed(ann), streamed({ call: asBot })]);
+    await new Promise((f) => setTimeout(f, 150));
+    await asBot('POST', `/runs/${run.id}/live`, { ...live, seq: 3, text: 'Hello you ' });
+    const [hers, itsOwn] = await both;
+    expect(hers).toContain('"text":"Hello you "');
+    expect(itsOwn).toContain('event: chat.live');
+    expect(itsOwn).not.toMatch(/Hello|Hm\./);
     expect((await asBot('GET', `/chats/${id}/live`)).status).toBe(403);
     const done = await asBot('POST', `/runs/${run.id}/complete`, {
       as,
@@ -2319,7 +2403,7 @@ describe('on a shared server', () => {
     });
     expect(done.status).toBe(200);
     expect(JSON.stringify(done.data)).not.toContain('Hm.');
-    expect(await reads(`/chats/${id}/thinking/${run.id}`)).toEqual([200, 200, 200, 404]);
+    expect(await reads(`/chats/${id}/thinking/${run.id}`)).toEqual([200, 200, 404, 404]);
     expect((await asBot('GET', `/chats/${id}/thinking/${run.id}`)).status).toBe(403);
     // Only the AI itself, or its person, says which models it has.
     const models = { models: [] };

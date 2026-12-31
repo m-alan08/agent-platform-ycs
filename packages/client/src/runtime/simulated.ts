@@ -4,7 +4,7 @@
  */
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import type { AiModel, AnswerStep, RunErrorKind, RunOutput } from '@ycs/protocol';
+import type { AiModel, AnswerStep, RunErrorKind, RunOutput, RunUsage } from '@ycs/protocol';
 import type { UsageReading } from './usage';
 import {
   type ChatRights,
@@ -36,6 +36,8 @@ type SimStepEnd =
         writeFile?: SimFile;
         writeFiles?: SimFile[];
       };
+      /** What a provider's program would say the answer used. */
+      spent?: RunUsage;
     }
   | {
       error: RunErrorKind;
@@ -161,6 +163,7 @@ export class SimulatedExecutor implements Executor {
         ...(input.review ? { review: { verdict: 'comment', findings: [] } } : {}),
         ...out,
       },
+      ...(step.spent ? { spent: step.spent } : {}),
     };
   }
 }

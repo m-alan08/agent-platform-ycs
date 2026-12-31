@@ -24,9 +24,11 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve as from, sep } from 'node:path';
 import type { Run, RunTestResult, RunWorkspaceResult } from '@ycs/protocol';
 import {
+  BranchName,
+  GitSha,
   WHOLE_REPOSITORY,
   normalizeClaimPath,
   protectedMatches,
@@ -123,7 +125,7 @@ export async function allowRepository(
       throw new Error(`--read ${r}: too broad (it would expose your home directory)`);
   }
   const baseBranch = o.baseBranch ?? 'main';
-  await git(['rev-parse', '--verify', `${baseBranch}^{commit}`], real);
+  await git(['rev-parse', '--verify', '--end-of-options', `${baseBranch}^{commit}`], real);
   const d = editAllowlist();
   const entry: AllowedRepository = {
     path: real,
@@ -167,12 +169,86 @@ export function gitEnv(): NodeJS.ProcessEnv {
   return { ...env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' };
 }
 
+/**
+ * Where git keeps each checkout that an AI works in, and what the link to it says: asked of the
+ * repository when the checkout is made or taken up, never of the checkout. An AI writes files in its
+ * checkout, and `.git` there is one of them: left to itself, git would read whatever repository that
+ * names, with the programs its settings name (filters, a diff or a signing program, a monitor).
+ */
+const checkouts = new Map<string, { gitDir: string; link: string }>();
+
+/** The repository's own record of a checkout at `dir`, if it has one. */
+async function recordOf(entry: AllowedRepository, dir: string): Promise<string | null> {
+  try {
+    const at = realpathSync(dir);
+    const common = await git(
+      ['rev-parse', '--path-format=absolute', '--git-common-dir'],
+      entry.path,
+    );
+    const records = join(realpathSync(common.trim()), 'worktrees');
+    for (const id of readdirSync(records)) {
+      const record = join(records, id);
+      try {
+        const link = from(record, readFileSync(join(record, 'gitdir'), 'utf8').trim());
+        if (basename(link) === '.git' && realpathSync(dirname(link)) === at) return record;
+      } catch {
+        // Its checkout is gone.
+      }
+    }
+  } catch {
+    // No checkout, or none yet.
+  }
+  return null;
+}
+
+/**
+ * From here on our git reads this checkout's files and the repository's own record of it, whatever is
+ * at `.git` there. False, and nothing is known of it: it is not the repository's, or its link is not
+ * the file that git wrote.
+ */
+async function knowCheckout(entry: AllowedRepository, dir: string): Promise<boolean> {
+  checkouts.delete(dir);
+  const gitDir = await recordOf(entry, dir);
+  if (!gitDir) return false;
+  try {
+    const file = join(dir, '.git');
+    if (!lstatSync(file).isFile()) return false;
+    const link = readFileSync(file, 'utf8');
+    const to = /^gitdir: (.*)$/m.exec(link)?.[1];
+    if (!to || realpathSync(from(dir, to)) !== gitDir) return false;
+    checkouts.set(dir, { gitDir, link });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const MOVED = 'the code changed the link to its repository';
+/**
+ * The alarm, not the lock: our git does not read the link (see `checkouts`), but code that replaced
+ * it tried to steer us, and nothing of it is kept.
+ */
+export function assertLinked(dir: string): void {
+  const known = checkouts.get(dir);
+  if (!known) return;
+  const file = join(dir, '.git');
+  let same = false;
+  try {
+    same = lstatSync(file).isFile() && readFileSync(file, 'utf8') === known.link;
+  } catch {
+    // Gone, or not to be read.
+  }
+  if (!same) throw new ExecutorError('forbidden', MOVED);
+}
+
 /** Git with repository hooks, external diff and textconv disabled: content under review is untrusted. */
 export function git(
   args: string[],
   cwd: string,
   o: { allowExit?: number[]; timeoutMs?: number; plain?: string[] } = {},
 ): Promise<string> {
+  // With these two set, git does not look for a `.git` at all.
+  const known = checkouts.get(cwd);
   return new Promise((resolve, reject) => {
     const child = spawn(
       'git',
@@ -182,7 +258,7 @@ export function git(
       ],
       {
         cwd,
-        env: gitEnv(),
+        env: known ? { ...gitEnv(), GIT_DIR: known.gitDir, GIT_WORK_TREE: cwd } : gitEnv(),
         stdio: ['ignore', 'pipe', 'pipe'],
       },
     );
@@ -247,6 +323,22 @@ export async function gitAlone(cwd: string): Promise<string[]> {
   return ['merge.renormalize=false', ...off].flatMap((o) => ['-c', o]);
 }
 
+/**
+ * A branch that the server names, before git is given it. Git reads "-x" as an option and "a..b" or
+ * "@{-1}" as something else than one branch, and the server may be anybody's.
+ */
+export function namedBranch(name: string): string {
+  if (!BranchName.safeParse(name).success)
+    throw new ExecutorError('forbidden', `not a branch name: ${String(name).slice(0, 80)}`);
+  return name;
+}
+/** Likewise a commit. */
+export function namedCommit(sha: string): string {
+  if (!GitSha.safeParse(sha).success)
+    throw new ExecutorError('forbidden', `not a commit: ${String(sha).slice(0, 80)}`);
+  return sha;
+}
+
 export const runBranch = (run: Pick<Run, 'id'>) => `ycs/${run.id.toLowerCase()}`;
 
 export interface Worktree {
@@ -267,6 +359,7 @@ export interface Worktree {
 }
 
 export async function discardCheckout(entry: AllowedRepository, dir: string) {
+  checkouts.delete(dir);
   await git(['worktree', 'remove', '--force', dir], entry.path, { allowExit: [128] });
   rmSync(dir, { recursive: true, force: true });
   await git(['worktree', 'prune'], entry.path);
@@ -285,6 +378,7 @@ async function freshCheckout(
     plain: unasked ? await gitAlone(entry.path) : [],
   });
   const wt = { dir, baseCommit: commit, baseRef, reused: false, unasked };
+  if (!(await knowCheckout(entry, dir))) throw new ExecutorError('error', `no checkout at ${dir}`);
   await isolateAgentConfig(wt);
   await assertPristine(wt, commit);
   return wt;
@@ -359,6 +453,7 @@ async function takeSpare(
   if (!existsSync(spare) || !(await linkedTo(entry, spare))) return false;
   try {
     await git(['worktree', 'move', spare, dir], entry.path);
+    if (!(await knowCheckout(entry, dir))) throw new Error('not ours');
     const all = ['status', '--porcelain=v1', '--untracked-files=all', '--ignored'];
     if ((await git(all, dir, { plain })).trim()) throw new Error('somebody used it');
     // Only what changed since it was made is written.
@@ -386,6 +481,9 @@ export async function provisionWorktree(
 ): Promise<Worktree> {
   const ws = run.workspace;
   if (!ws) throw new ExecutorError('forbidden', 'run has no workspace');
+  if (ws.baseRef) namedBranch(ws.baseRef);
+  // A commit, or for a teammate's question the branch that everybody has.
+  if (run.mode === 'review') namedBranch(ws.commit ?? '');
   const place = placeOf(root, ws.repository);
   // Runs from before 1.16.0 have one each.
   const own = join(place, run.id);
@@ -393,9 +491,11 @@ export async function provisionWorktree(
   mkdirSync(place, { recursive: true });
   const spare = run.agent ? join(place, `${SPARE}${run.agent.id}`) : '';
   let baseRef = ws.baseRef ?? entry.baseBranch;
+  // Before our git is asked anything in it: the AI of an earlier attempt or answer worked there.
+  const ours = existsSync(dir) && (await knowCheckout(entry, dir));
   if (run.mode === 'review') {
     const commit = (
-      await git(['rev-parse', '--verify', `${ws.commit}^{commit}`], entry.path)
+      await git(['rev-parse', '--verify', '--end-of-options', `${ws.commit}^{commit}`], entry.path)
     ).trim();
     // Never reuse a review checkout (1.7.0): whatever a crashed attempt left in it, modified,
     // staged, untracked or ignored, is discarded with it. Each attempt reviews a fresh tree, so
@@ -419,13 +519,16 @@ export async function provisionWorktree(
   const branch = runBranch(run);
   const isBase = async (ref: string) =>
     (
-      await git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], entry.path, {
-        allowExit: [1],
-      })
+      await git(
+        ['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`],
+        entry.path,
+        {
+          allowExit: [1],
+        },
+      )
     ).trim();
   let stays = false;
   if (run.chatId && existsSync(dir)) {
-    const ours = await linkedTo(entry, dir);
     // Somebody waits for each of these, so all are asked at once.
     const [head, at, base, taken, changed] = await Promise.all([
       ours ? git(['rev-parse', '--abbrev-ref', 'HEAD'], dir) : '',
@@ -446,13 +549,16 @@ export async function provisionWorktree(
     }
   }
   if (existsSync(dir)) {
+    if (!ours) throw new ExecutorError('forbidden', MOVED);
     const head = (await git(['rev-parse', '--abbrev-ref', 'HEAD'], dir)).trim();
     if (head !== branch)
       throw new ExecutorError('error', `worktree ${dir} is on ${head}, not ${branch}`);
     // An attempt before this one started over, because its base was gone.
     const startedOver = !!run.chatId && !(await isBase(baseRef));
     if (startedOver) baseRef = entry.baseBranch;
-    const baseCommit = (await git(['merge-base', branch, baseRef], entry.path)).trim();
+    const baseCommit = (
+      await git(['merge-base', '--end-of-options', branch, baseRef], entry.path)
+    ).trim();
     const wt = {
       ...{ dir, branch, baseCommit, baseRef, reused: true, stays },
       ...(startedOver ? { startedOver } : {}),
@@ -479,9 +585,13 @@ export async function provisionWorktree(
   if (exists) await git(['worktree', 'add', dir, branch], entry.path);
   else {
     ready = !!run.chatId && (await takeSpare(entry, spare, dir, baseRef, branch));
-    if (!ready) await git(['worktree', 'add', '-b', branch, dir, baseRef], entry.path);
+    if (!ready)
+      await git(['worktree', 'add', '-b', branch, '--end-of-options', dir, baseRef], entry.path);
   }
-  const baseCommit = (await git(['merge-base', branch, baseRef], entry.path)).trim();
+  if (!(await knowCheckout(entry, dir))) throw new ExecutorError('error', `no checkout at ${dir}`);
+  const baseCommit = (
+    await git(['merge-base', '--end-of-options', branch, baseRef], entry.path)
+  ).trim();
   const wt = {
     ...{ dir, branch, baseCommit, baseRef, reused: !!exists },
     ...(startedOver ? { startedOver } : {}),
@@ -617,6 +727,7 @@ export async function whatItBrings(
 
 /** A review or test checkout is exactly the commit: HEAD matches and nothing is modified, staged, untracked or ignored. */
 export async function assertPristine(wt: Worktree, commit: string): Promise<void> {
+  assertLinked(wt.dir);
   const head = (await git(['rev-parse', 'HEAD'], wt.dir)).trim();
   if (head !== commit)
     throw new ExecutorError(
@@ -696,6 +807,7 @@ export async function captureAndCommit(
   message: string,
   o: { maxChangedFiles?: number; protectedPaths?: readonly string[]; own?: boolean } = {},
 ): Promise<Omit<RunWorkspaceResult, 'test' | 'conflicts' | 'mainCheckoutChanged' | 'evidenceIds'>> {
+  assertLinked(wt.dir);
   // An agent may not plant instructions or configuration for later runs or reviewers (1.7.0):
   // such paths are never in scope. Checked before staging; nothing is committed.
   const planted = dropEmptyAgentDirs(wt.dir).filter(
@@ -791,7 +903,9 @@ export async function detectConflicts(
   wt: Worktree,
   commit: string,
 ): Promise<RunWorkspaceResult['conflicts']> {
-  const tip = (await git(['rev-parse', `${wt.baseRef}^{commit}`], entry.path)).trim();
+  const tip = (
+    await git(['rev-parse', '--verify', '--end-of-options', `${wt.baseRef}^{commit}`], entry.path)
+  ).trim();
   if (tip === wt.baseCommit) return undefined;
   const out = await git(
     // -z: names as they are, not quoted.

@@ -579,6 +579,28 @@ describe('implement runs', () => {
 });
 
 describe('repository access', () => {
+  it('a task run whose code moved the link to its repository fails, and nothing of it is kept', async () => {
+    const x = await setup();
+    const run = await x.implement();
+    await runWorker(
+      x.worker([
+        {
+          ok: {
+            writeFiles: [
+              { path: 'src/math.js', content: MATH_FIXED },
+              { path: '.git', content: 'gitdir: /tmp/elsewhere\n' },
+            ],
+          },
+        },
+      ]).opts,
+    );
+    const r = await x.client.getRun(run.id);
+    expect(r.status).toBe('failed');
+    expect(r.lastError).toMatchObject({ kind: 'forbidden' });
+    expect(r.lastError?.message).toContain('changed the link to its repository');
+    expect(g(x.repo, 'log', '--format=%s', `ycs/${run.id.toLowerCase()}`)).toBe('initial');
+  });
+
   it('fails without retry when the repository is not on the worker machine’s allowlist', async () => {
     const x = await setup();
     setRepoAllowlistFile(join(dir, 'empty.json'));

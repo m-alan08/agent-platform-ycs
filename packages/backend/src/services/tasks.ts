@@ -49,6 +49,7 @@ import {
   notFound,
   resolveProject,
   forbidden,
+  chatScope,
   projectScope,
 } from '@ycs/storage';
 import { approvalCounts, assertMayAssign, assertMayUpdate } from './ownership';
@@ -577,6 +578,10 @@ export function listTasks(ctx: Ctx, query: unknown): Task[] {
   const scope = projectScope(ctx.db);
   where.push(scope.sql);
   params.push(...scope.params);
+  // The task under a chat is as private as the chat (1.26.0).
+  const whose = chatScope();
+  where.push(`id NOT IN (SELECT task_id FROM chats WHERE NOT (${whose.sql}))`);
+  params.push(...whose.params);
   return docs<Task>(
     ctx.db.all(
       `SELECT doc FROM tasks WHERE ${where.join(' AND ')} ORDER BY updated_at DESC LIMIT ?`,

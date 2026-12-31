@@ -190,7 +190,7 @@ function ChatView({ id }: { id: string }) {
       <>
         <h1 className="sr-only">Chat</h1>
         {(res.error as Error & { status?: number }).status === 404 ? (
-          <p className="p-6 text-ui text-muted">This chat was deleted, or never existed.</p>
+          <p className="p-6 text-ui text-muted">This chat is someone else’s, or was deleted.</p>
         ) : (
           <ErrorNote error={res.error} />
         )}
