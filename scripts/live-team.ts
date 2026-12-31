@@ -284,6 +284,8 @@ if (mine.length > 1)
   });
 
 await part('a channel', async () => {
+  // The limits of the part before were only played.
+  pretend.clear();
   const { projects } = await ann.api.channels(`human:${ann.id}`);
   const at = projects[0]!.channels[0]!.id;
   const post = (x: Person, body: string, chatId?: string, agentId?: string) =>
