@@ -1,6 +1,7 @@
 # CLAUDE.md
 
 Read [AGENTS.md](AGENTS.md) first: it is the authoritative rule set for all agents here.
+Then read [brain/Home.md](brain/Home.md), the project's memory, and keep it up to date as you work.
 
 Claude Code specifics:
 
