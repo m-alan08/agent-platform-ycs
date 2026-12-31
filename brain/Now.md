@@ -3,7 +3,7 @@
 As of 2026-12-31. Check `git log` and the open pull requests before relying on it.
 
 ## State
-- Mac app: 0.4.6 is released, 0.4.7 is built as a draft release. Server and pages run on Railway.
+- Mac app: 0.4.6 is released, 0.4.7 is built as a draft release. 0.4.8 adds the usage ring's readings (model limits). Server and pages run on Railway.
 - Works: chats with Claude, ChatGPT, Gemini and Grok, handoff at a limit, team channels, overlap warnings, pull request on a click, dictation, self-update.
 - Overlap test with real Claude and ChatGPT on one Mac: 7 of 8 rounds right. The miss: one feature built in two files under two names.
 - Live acceptance test of agents working alone: all four stages passed ([#71](https://github.com/m-alan08/agent-platform-ycs/pull/71), not merged).
@@ -22,6 +22,7 @@ As of 2026-12-31. Check `git log` and the open pull requests before relying on i
 ## Not proven yet
 - Two people on two computers.
 - Agents finishing whole objectives with real models after the changes of 2026-12-31; `pnpm eval` uses stand-ins.
+- The usage ring with real accounts: ChatGPT's and Gemini's limits of single models, and Grok's wording, were read from documentation and made-up samples only.
 - Cursor with a real account.
 - Connecting the ChatGPT, claude.ai and Grok web apps to our server.
 - Full list: `docs/limitations.md`.
