@@ -1,5 +1,5 @@
 /**
- * What the harness does when work goes wrong (protocol 1.25.0): a failing test goes back to the
+ * What the harness does when work goes wrong (protocol 1.26.0): a failing test goes back to the
  * session that made the change, a retry is told what the attempt before died of, a failure that
  * does not move is not paid for again, and a review is held to what it says itself. Against a real
  * backend, a real git repository and the real worker; the AIs are stand-ins that answer from what
@@ -168,7 +168,7 @@ describe('another attempt at the same run', () => {
   }, 60_000);
 });
 
-describe('what an answer used (1.25.0)', () => {
+describe('what an answer used (1.26.0)', () => {
   it('is read from what Claude Code and Codex print, and from nothing else', () => {
     // The fields of `claude -p --output-format json`, as the program gave them on 2026-12-31.
     const result = {

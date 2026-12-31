@@ -100,7 +100,7 @@ export interface ExecuteResult {
   provider: string;
   sessionId?: string;
   output: RunOutput;
-  /** (1.25.0) What the provider's own program says this answer used. Absent: it did not say. */
+  /** (1.26.0) What the provider's own program says this answer used. Absent: it did not say. */
   spent?: RunUsage;
 }
 

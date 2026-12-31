@@ -341,7 +341,7 @@ describe('objectives (1.9.0)', () => {
       const x = await setup();
       const obj = await x.create({ maxTasks: 1 });
       await x.work(x.rev.id, x.plan(tasks(x)));
-      // (1.25.0) Once more, told why; nothing started meanwhile and the owner is not asked yet.
+      // (1.26.0) Once more, told why; nothing started meanwhile and the owner is not asked yet.
       expect((await x.client.getObjective(obj.id)).objective.status, name).toBe('planning');
       expect(await x.ownerMessages(), name).toEqual([]);
       const again = (await x.runs()).find((r) => r.status === 'queued')!;

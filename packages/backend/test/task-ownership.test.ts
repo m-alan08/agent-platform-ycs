@@ -506,7 +506,7 @@ describe('the task under a chat', () => {
     for (const who of [w.maya, w.mbot]) {
       const send = await who.call('POST', `/chats/${c.id}/messages`, { as: who.ref, text: 'x' });
       const stop = await who.call('POST', `/chats/${c.id}/stop`, { as: who.ref });
-      // (1.25.0) Not theirs to read either: to them there is no such chat.
+      // (1.26.0) Not theirs to read either: to them there is no such chat.
       expect([send.status, stop.status]).toEqual([404, 404]);
     }
   });

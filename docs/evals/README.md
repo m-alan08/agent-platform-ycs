@@ -20,7 +20,7 @@ the harness controls. Real tokens are not recorded yet (see "Not done" in
 
 ## The numbers
 
-`baseline.json` was taken with these scenarios on the code before protocol 1.25.0 (commit
+`baseline.json` was taken with these scenarios on the code before protocol 1.26.0 (commit
 `0d07fc4`); `scorecard.json` is the code as it is.
 
 |                                                         | Before | Now    |

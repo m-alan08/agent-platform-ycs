@@ -28,14 +28,14 @@ const failure = (t: RunTestResult) =>
   ].join('|');
 
 /**
- * (1.25.0) Two failing runs of a test that say the same: the change between them did not move it.
+ * (1.26.0) Two failing runs of a test that say the same: the change between them did not move it.
  * More rounds of the same telling are not expected to either.
  */
 export const sameTestFailure = (a: RunTestResult | undefined, b: RunTestResult | undefined) =>
   !!a && !!b && !testPassed(a) && !testPassed(b) && a.name === b.name && failure(a) === failure(b);
 
 /**
- * (1.25.0) The verdict a review comes to when it is held to what it says itself. A reviewer that
+ * (1.26.0) The verdict a review comes to when it is held to what it says itself. A reviewer that
  * approves while naming an acceptance criterion as not met has found a fault and called it none:
  * what counts is the fault, so the approval becomes a request for changes, with each such
  * criterion as a finding. Nothing else is changed.

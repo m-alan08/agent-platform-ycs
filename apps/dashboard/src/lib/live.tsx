@@ -24,7 +24,7 @@ const LiveContext = createContext<LiveState>({
   recent: new Set(),
 });
 
-/** `now`: the answer so far, when the server sent it along (1.25.0). */
+/** `now`: the answer so far, when the server sent it along (1.26.0). */
 const liveTexts = new Set<(chatId: string, now?: ChatLive) => void>();
 const liveParts = new Set<(chatId: string, e: ChatPartsEvent) => void>();
 const liveChannels = new Set<(channelId: string) => void>();

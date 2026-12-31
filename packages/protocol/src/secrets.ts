@@ -35,7 +35,7 @@ const PATTERNS: Array<{ name: string; re: RegExp }> = [
   { name: 'gitlab_token', re: new RegExp(`${S}gl(?:pat|dt|rt)-[A-Za-z0-9_-]{20,}`) },
   { name: 'huggingface_token', re: new RegExp(`${S}hf_[A-Za-z0-9]{30,}`) },
   { name: 'sendgrid_key', re: new RegExp(`${S}SG\\.[A-Za-z0-9_-]{16,}\\.[A-Za-z0-9_-]{16,}`) },
-  // A name that says credential, then a value (1.25.0). The name may be the end of a longer one
+  // A name that says credential, then a value (1.26.0). The name may be the end of a longer one
   // (DB_PASSWORD, dbPassword) or its start (SECRET_ACCESS_KEY), and may be quoted (JSON), so no
   // word boundary is asked for: `\b` is not one next to "_". Each part is bounded, so the time
   // stays linear in the text.

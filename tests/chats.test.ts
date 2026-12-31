@@ -2277,7 +2277,7 @@ describe('on a shared server', () => {
           .status,
       ).toBe(404);
     }
-    // (1.25.0) Having the repository gives a teammate no chat of somebody else.
+    // (1.26.0) Having the repository gives a teammate no chat of somebody else.
     await ann.call('POST', '/projects/lab/access', { developer: 'bob' });
     expect((await bob.call<ChatListItem[]>('GET', '/chats')).data).toEqual([]);
     expect((await bob.call('GET', `/chats/${id}`)).status).toBe(404);
@@ -2385,7 +2385,7 @@ describe('on a shared server', () => {
     await new Promise((f) => setTimeout(f, 150));
     await asBot('POST', `/runs/${run.id}/live`, { ...live, seq: 2, text: 'Hello ' });
     expect(await listening).toEqual([true, true, false]);
-    // (1.25.0) The answer so far comes with the news of it, to people only.
+    // (1.26.0) The answer so far comes with the news of it, to people only.
     const both = Promise.all([streamed(ann), streamed({ call: asBot })]);
     await new Promise((f) => setTimeout(f, 150));
     await asBot('POST', `/runs/${run.id}/live`, { ...live, seq: 3, text: 'Hello you ' });

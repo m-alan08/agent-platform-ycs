@@ -1250,7 +1250,7 @@ describe('news between people', () => {
       (await p.api.listChats()).filter((c) => c.unread).map((c) => c.id);
     expect(await unread(x.bob)).toEqual([x.bobs.chat.id]);
     for (const p of [x.fay, x.ann]) expect(await unread(p)).toEqual([]);
-    // The founder reads it and cannot mark it; to a teammate there is no such chat (1.25.0).
+    // The founder reads it and cannot mark it; to a teammate there is no such chat (1.26.0).
     for (const [p, status] of [[x.fay, 403] as const, [x.ann, 404] as const])
       await expect(p.api.seenChat(x.bobs.chat.id, { as: p.as })).rejects.toMatchObject({ status });
     await x.bob.api.seenChat(x.bobs.chat.id, { as: x.bob.as });

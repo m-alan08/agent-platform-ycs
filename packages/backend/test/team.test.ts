@@ -358,7 +358,7 @@ describe('who works on what', () => {
     expect((await w.work('ned'))[0]).toMatchObject({
       personName: 'bob',
       agentId: bots.bob.id,
-      // (1.25.0) What a teammate works on, without a way into the chat.
+      // (1.26.0) What a teammate works on, without a way into the chat.
       chatId: null,
       projectName: 'Core',
       state: 'working',

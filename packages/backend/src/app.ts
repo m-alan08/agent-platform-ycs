@@ -336,6 +336,8 @@ const MAX_BODY = 1_000_000;
  * laptop, a dead connection) and is dropped; the dashboard reconnects and reads everything afresh.
  */
 const MAX_STREAM_BACKLOG = 1024 * 1024;
+/** A reader this far behind is sent no answer in progress until it caught up. */
+const MAX_LIVE_BACKLOG = 256 * 1024;
 const REQUEST_ID = 'X-Request-Id';
 /** How much of a refused body is still read (and dropped), and for how long, before hanging up. */
 const MAX_DISCARD = 32_000_000;
@@ -1457,7 +1459,7 @@ export function createApp(opts: AppOptions) {
       'X-Accel-Buffering': 'no',
     });
     const owners = new Map<string, string | undefined>();
-    /** (1.25.0) What an AI writes in a chat goes to who may read the chat. */
+    /** (1.26.0) What an AI writes in a chat goes to who may read the chat. */
     const ofReadableChat = (chatId: string) => {
       if (!owners.has(chatId))
         owners.set(
@@ -1484,6 +1486,9 @@ export function createApp(opts: AppOptions) {
         return;
       if (principal && e.projectId && !accessibleProjectIds(db, principal)!.has(e.projectId))
         return;
+      // Each of these is the whole answer so far, so one left out for a reader that is behind loses
+      // nothing, and a slow reader is not dropped for what it could not use anyway.
+      if (e.type === 'chat.live' && res.writableLength > MAX_LIVE_BACKLOG) return;
       // The greeting has no id: it would reset the reader's Last-Event-ID to 0.
       const id = e.seq ? `id: ${e.seq}\n` : '';
       res.write(`${id}event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);

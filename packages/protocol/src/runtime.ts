@@ -130,7 +130,7 @@ export const RunOutput = z.object({
       verdict: ReviewVerdict,
       findings: ListOf(ReviewFinding, 100),
       /**
-       * (1.25.0) The acceptance criteria one by one, by their number in the requirements: whether
+       * (1.26.0) The acceptance criteria one by one, by their number in the requirements: whether
        * the change meets each, and where the reviewer saw that. An approval that names one as not
        * met is no approval: see `settledReview`.
        */
@@ -270,11 +270,11 @@ export const RunWorkspaceResult = z.object({
   changeLimitExceeded: z.boolean().optional(),
   test: RunTestResult.optional(),
   /**
-   * (1.25.0) How often the failing test went back, with its output, to the session that made the
+   * (1.26.0) How often the failing test went back, with its output, to the session that made the
    * change, before this result. `test` and `commit` are of the last change.
    */
   repairs: z.number().int().min(0).max(5).optional(),
-  /** (1.25.0) The last of them left the test failing in the same way, or changed nothing. */
+  /** (1.26.0) The last of them left the test failing in the same way, or changed nothing. */
   repairStalled: z.boolean().optional(),
   /** Files that would conflict when merging the branch into the current tip of the base ref. */
   conflicts: z.object({ tip: GitSha, files: ListOf(RepoPath, 500) }).optional(),

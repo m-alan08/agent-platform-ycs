@@ -308,7 +308,7 @@ describe('autonomy policy (1.8.0)', () => {
   it('failing tests get a fix round, not a review', async () => {
     const x = await setup();
     await x.start();
-    // (1.25.0) Shown the failure within the run, it fails in another way: that is for a new round.
+    // (1.26.0) Shown the failure within the run, it fails in another way: that is for a new round.
     await x.work(
       x.claude.id,
       { ok: { writeFile: { path: 'src/math.js', content: 'exports.add = () => 0;\n' } } },

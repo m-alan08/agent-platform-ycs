@@ -85,7 +85,7 @@ export function guardParams(db: Db, p: Principal, params: Record<string, string>
       );
       const ids = accessibleProjectIds(db, p)!;
       if (!row || !ids.has(row.project_id)) throw notFound(key.replace(/Id$/, ''), value);
-      // A chat, and the task and runs under it, are its owner's and the founder's (1.25.0).
+      // A chat, and the task and runs under it, are its owner's and the founder's (1.26.0).
       const owner = CHAT_OWNER[key] && db.get<{ owner_id: string }>(CHAT_OWNER[key]!, value);
       if (owner && !readsChatsOf(owner.owner_id, p)) throw notFound(key.replace(/Id$/, ''), value);
     } else if (key === 'agentId') {

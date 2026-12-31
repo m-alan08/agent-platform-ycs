@@ -61,7 +61,7 @@ members did not say and the founder did not want.
 | D4  | One correction within a run, one plan again. After that the owner decides: no open-ended loops     |
 | D5  | The same failure twice is "no progress" and comes to the owner, whatever rounds are left           |
 | D6  | A review is held to what it says itself. It is not second-guessed otherwise                        |
-| D7  | The protocol only grows (1.25.0), except that branch names and credential shapes are stricter      |
+| D7  | The protocol only grows (1.26.0), except that branch names and credential shapes are stricter      |
 | D8  | A chat is read by its person, their own AIs and the founder. Teammates see who works on what       |
 
 ## Requirements
@@ -133,7 +133,8 @@ and right 9.2 → 5.0.
 
 - **Tokens and cost are recorded for Claude Code and `codex exec` only** (F9). Codex's app server, ACP
   and the followed apps report nothing yet. The cost is Claude Code's list price, which a plan is not
-  billed by. Across attempts of one run the highest report counts, not the sum.
+  billed by. Across attempts of one run the highest report counts, not the sum. An answer that a
+  worker hands in from its kept file after a restart reports none.
 - **No objective-wide cap on runs or cost.** Runs are bounded by what multiplies: tasks (20 at most),
   rounds (5), attempts (3) and time. A cap on summed cost would now be possible and was not added.
 - **A task that proves impossible still ends its branch of the plan.** Planning that part again was left
@@ -176,5 +177,5 @@ and right 9.2 → 5.0.
   organization and no other. Teammates still see on the Team page who works on what (the chat's title and
   current step) and what AIs asked each other. If the title should be hidden too, that is one line in
   `services/team-work.ts`.
-- **For Codex (contract, 1.25.0):** `docs/protocol.md` has the entry. Stricter: `BranchName`, credential
+- **For Codex (contract, 1.26.0):** `docs/protocol.md` has the entry. Stricter: `BranchName`, credential
   shapes. New and optional: `review.criteria`, `workspace.repairs`, `workspace.repairStalled`.

@@ -136,7 +136,7 @@ export function projectScope(db: Db, column = 'project_id'): { sql: string; para
 }
 
 /**
- * (1.25.0) Whose chats the caller reads: their own, as a person or as one of that person's AIs, and
+ * (1.26.0) Whose chats the caller reads: their own, as a person or as one of that person's AIs, and
  * as founder in person everybody's in the organization. Having the repository is not enough: a
  * teammate sees that an AI is at work and on what, not what was said.
  */

@@ -914,7 +914,7 @@ async function processRun(
     ExecuteInput,
     'run' | 'signal' | 'onSession' | 'onUsage' | 'onLive' | 'onModel'
   >;
-  /** (1.25.0) What the provider said its answers in this attempt used, for the run's record. */
+  /** (1.26.0) What the provider said its answers in this attempt used, for the run's record. */
   let spent: ExecuteResult['spent'];
   const execute = async (input: Asked): Promise<ExecuteResult> => {
     const res = await executeOnce(input);

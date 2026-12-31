@@ -162,7 +162,7 @@ export function endsTurn(entries: ChatEntry[], index: number): boolean {
   return !next || next.type === 'message';
 }
 
-/** Who can read a chat, in one line (1.25.0): its person, and on a shared server the founder. */
+/** Who can read a chat, in one line (1.26.0): its person, and on a shared server the founder. */
 export const readers = (_project: string, shared: boolean) =>
   shared ? 'Only you and the founder can read this chat.' : 'Only you can read this chat.';
 

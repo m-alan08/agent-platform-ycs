@@ -588,7 +588,7 @@ function nextStep(ctx: Ctx, run: Run): void {
     const modified = ws.test?.modifiedFiles ?? [];
     if (!passed(ws.test)) {
       const tail = ws.test?.outputTail?.slice(-1500) ?? '(tests did not run)';
-      // (1.25.0) The same failure after another change: one more round of the same telling is
+      // (1.26.0) The same failure after another change: one more round of the same telling is
       // not expected to move it either. The owner decides instead of the rounds running out.
       const before = implementRuns(ctx, task.id, p.implementer.id).find(
         (r) => r.id !== run.id && r.createdAt <= run.createdAt,
@@ -635,7 +635,7 @@ function nextStep(ctx: Ctx, run: Run): void {
         task.acceptanceCriteria?.length
           ? `Acceptance criteria:\n${task.acceptanceCriteria.map((c, i) => `${i + 1}. ${c}`).join('\n')}`
           : '',
-        // (1.25.0) A test that passes because it was changed shows nothing: the reviewer is told.
+        // (1.26.0) A test that passes because it was changed shows nothing: the reviewer is told.
         testsChanged(ws.changedFiles).length
           ? `This change changes tests (${testsChanged(ws.changedFiles).slice(0, 10).join(', ')}). Check that none was weakened, skipped or deleted to make the change pass: the passing test alone does not show that the code is right.`
           : '',

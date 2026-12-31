@@ -365,7 +365,7 @@ function planProblem(ctx: Ctx, o: Objective, run: Run): string | null {
 const planKey = (o: Objective) => `objective:${o.id}:plan`;
 
 /**
- * (1.25.0) A plan that was refused goes back to the planner once, with the reason. A plan fails on
+ * (1.26.0) A plan that was refused goes back to the planner once, with the reason. A plan fails on
  * small things (one path outside a scope, a key used twice) that the planner corrects when told,
  * and an objective is too much to lose to them. Not when the planner itself said that it cannot be
  * planned, and never a second time: then the owner decides. True when a new plan was asked for.
