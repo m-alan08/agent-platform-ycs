@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { buildSummary } from './services/summary';
@@ -340,6 +341,7 @@ const MAX_BODY = 1_000_000;
  * laptop, a dead connection) and is dropped; the dashboard reconnects and reads everything afresh.
  */
 const MAX_STREAM_BACKLOG = 1024 * 1024;
+const REQUEST_ID = 'X-Request-Id';
 /** How much of a refused body is still read (and dropped), and for how long, before hanging up. */
 const MAX_DISCARD = 32_000_000;
 const DISCARD_MS = 5_000;
@@ -1362,9 +1364,11 @@ export function createApp(opts: AppOptions) {
   const sendResult = (res: ServerResponse, data: unknown) =>
     data instanceof Download ? sendFile(res, data) : sendJson(res, res.statusCode, { data });
   const sendError = (res: ServerResponse, err: unknown) => {
+    // The id the caller was given, and what was asked without its query (which may hold a ticket).
+    const asked = `${String(res.getHeader(REQUEST_ID))} ${res.req.method} ${res.req.url?.split('?')[0]}`;
     if (res.headersSent) {
       // Too late for an error response (e.g. an open event stream): the client sees it end.
-      console.error('[backend] error after the response started', err);
+      console.error(`[backend] error after the response started (${asked})`, err);
       return void res.destroy();
     }
     let status = 500;
@@ -1390,7 +1394,7 @@ export function createApp(opts: AppOptions) {
         },
       };
     } else {
-      console.error('[backend] unhandled error', err);
+      console.error(`[backend] unhandled error (${asked})`, err);
     }
     sendJson(res, status, body);
   };
@@ -1599,6 +1603,8 @@ export function createApp(opts: AppOptions) {
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse) {
+    // On every answer: somebody who reports an error can name it, and the log line carries it.
+    res.setHeader(REQUEST_ID, randomUUID());
     // DNS-rebinding protection: only loopback Host headers are served.
     const host = (req.headers.host ?? '').replace(/:\d+$/, '').toLowerCase();
     if (!allowedHosts.has(host)) {

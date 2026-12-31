@@ -1,5 +1,5 @@
 import { request } from 'node:http';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FailureLimiter } from '../src/auth-http';
 import { EventBus } from '../src/bus';
 import { startServer } from './helpers';
@@ -80,6 +80,37 @@ describe('a query parameter that cannot be read', () => {
       expect(r.error).toMatchObject({ code: 'validation_error' });
     },
   );
+});
+
+describe('a request id', () => {
+  const id = (res: Response) => res.headers.get('x-request-id') ?? '';
+
+  it('is on every answer, and differs from one request to the next', async () => {
+    const ok = await fetch(`${s.url}/health`);
+    const missing = await fetch(`${s.url}/nowhere`);
+    const refused = await fetch(`${s.url}/health`, { headers: { Origin: 'http://evil.test' } });
+    expect([ok.status, missing.status, refused.status]).toEqual([200, 404, 403]);
+    for (const res of [ok, missing, refused]) expect(id(res)).toMatch(/^[0-9a-f-]{36}$/);
+    expect(new Set([ok, missing, refused].map(id)).size).toBe(3);
+  });
+
+  it('is in the log line of an error nobody expected, with what was asked', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(s.app.db, 'all').mockImplementation(() => {
+      throw new Error('disk on fire');
+    });
+    const res = await fetch(`${s.url}/projects?secret=1`);
+    const lines = log.mock.calls.map((c) => String(c[0]));
+    vi.restoreAllMocks();
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({
+      error: { code: 'internal_error', message: 'internal error' },
+    });
+    expect(id(res)).not.toBe('');
+    const line = lines.find((l) => l.includes(id(res)));
+    expect(line).toContain('GET /v1/projects');
+    expect(line).not.toContain('secret');
+  });
 });
 
 describe('resuming the event stream', () => {
