@@ -739,6 +739,7 @@ export function createApp(opts: AppOptions) {
   // --- channels (1.23.0). Switched off they are kept, and nobody is shown them.
   if (opts.channels !== 'off') {
     route('GET', '/channels', ({ query }) => listChannels(ctx, query));
+    route('GET', '/channels/search', ({ query }) => searchChannels(ctx, query.q));
     route('POST', '/channels', ({ body }) => createChannel(ctx, body), 201);
     route('PATCH', '/channels/:conversationId', ({ params, body }) =>
       updateChannel(ctx, params.conversationId!, body),
@@ -926,7 +927,6 @@ export function createApp(opts: AppOptions) {
   route('GET', '/chats/people', () => chatPeople(ctx));
   route('GET', '/chats/options', ({ query }) => chatOptions(ctx, query.as));
   route('GET', '/chats/search', ({ query }) => searchChats(ctx, query.q, query.owner));
-  route('GET', '/channels/search', ({ query }) => searchChannels(ctx, query.q));
   // Not `:chatId`: that one must be a chat that still exists.
   route('GET', '/chats/deleted', () => listDeletedChats(ctx));
   route('GET', '/chats/deleted/:id', ({ params, query }) =>

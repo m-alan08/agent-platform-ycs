@@ -164,6 +164,10 @@ threadId, excerpt }`: the ten newest posts with these words in the channels of t
   `/var/folders` or a run's folder becomes the file's name). The task of a question that an AI asked
   is titled `Question from <person>’s <AI>`. `TeamOverview.exchanges` leaves out a question that a
   person asked in a channel: it is not between AIs.
+- `AgentUsage.refused`: its service refused work. A later reading of its windows that shows room
+  does not end that, for the limit that was hit need not be one of them (Gemini showed "100% left
+  this week" right after "Individual quota reached"). It ends when its time is over, when an answer
+  comes, or when a reading says `allowed: true`.
 - **Worker behaviour, no field:** a connector of the person's own ChatGPT that did not start is a
   notice of level `detail` with what the program said as `data`, not `info`. Only the tools of
   Agentycs itself not starting is `info`, with what to do.

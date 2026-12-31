@@ -13,6 +13,10 @@ describe('a text for other people', () => {
     expect(withoutLocalPaths('at /tmp/ycs-runs/cht_2-files/in.png')).toBe('at in.png');
     expect(withoutLocalPaths(String.raw`open C:\Users\Sam\proj\b.txt now`)).toBe('open b.txt now');
     expect(withoutLocalPaths('my folder is /Users/sam')).toBe('my folder is ~');
+    expect(withoutLocalPaths('open file:///Users/sam/a.txt')).toBe('open a.txt');
+    expect(withoutLocalPaths('on c:/Users/sam/p/x.ts and box:/home/bob/src/lib/x.ts')).toBe(
+      'on x.ts and box:x.ts',
+    );
   });
 
   it('leaves the paths of the repository and of a system alone', () => {
@@ -21,6 +25,11 @@ describe('a text for other people', () => {
       'it listens on /v1/health',
       'put it in /etc/hosts or /tmp/out.txt',
       'https://example.com/home/page',
+      'https://example.com/Users/sam/repo/file.ts',
+      'the route /home/settings and href="/home/pricing"',
+      'WORKDIR /home/node/app',
+      '`cd /home/app && ls`',
+      '-v /home/user/data:/data',
     ])
       expect(withoutLocalPaths(text)).toBe(text);
   });

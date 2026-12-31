@@ -604,7 +604,11 @@ function step(ctx: Ctx, q: Question): boolean {
       from: q.instead?.from ?? run.agent.id,
       to: other.id,
       limit: q.instead?.limit ?? limit,
-      ...(limit && run.pause?.until ? { until: run.pause.until } : {}),
+      ...(q.instead?.until
+        ? { until: q.instead.until }
+        : limit && run.pause?.until
+          ? { until: run.pause.until }
+          : {}),
     };
     startAnswer(ctx, q, c, other.id);
     changed(ctx, q);

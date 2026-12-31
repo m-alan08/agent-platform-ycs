@@ -270,17 +270,21 @@ export function redactedHead(text: string, max: number): string {
   return m ? window.slice(0, m.index + 1) + CUT : CUT;
 }
 
+const SEG = String.raw`[^\/\\:\s\`'"<>()\[\]]+`;
 const PATH_END = String.raw`[^\s\`'"<>()\[\]]*`;
-// Not the middle of an address or of a longer path.
-const NO_PATH_BEFORE = String.raw`(?<![\w./:~-])`;
+// Not the middle of an address or of a longer path. `file://` may stand before it.
+const NO_PATH_BEFORE = String.raw`(?:file:\/\/|(?<![\w./~-]))`;
 const LOCAL_PATHS = new RegExp(
   [
-    // Somebody's own folder, on a Mac or Linux.
-    String.raw`${NO_PATH_BEFORE}\/(?:Users|home)\/[^\/\s\`'"<>()\[\]]+(?:\/${PATH_END})?`,
+    // Somebody's own folder on Windows, with either stroke.
+    String.raw`(?<![\w])[A-Za-z]:[\\/]Users[\\/]${SEG}(?:[\\/]${PATH_END})?`,
+    // On a Mac.
+    String.raw`${NO_PATH_BEFORE}\/Users\/${SEG}(?:\/${PATH_END})?`,
+    // On Linux, only what lies deep in it: "/home/pricing" is a page and "/home/node/app" a container.
+    String.raw`${NO_PATH_BEFORE}\/home\/${SEG}\/${SEG}\/${PATH_END}`,
     // Where a Mac keeps what programs put aside, and where a run has its files on any computer.
     String.raw`${NO_PATH_BEFORE}(?:\/private)?\/var\/folders\/${PATH_END}`,
     String.raw`${NO_PATH_BEFORE}\/[^\s\`'"<>()\[\]]*\/ycs-runs\/${PATH_END}`,
-    String.raw`[A-Za-z]:\\Users\\[^\\\s\`'"<>()\[\]]+(?:\\${PATH_END})?`,
   ].join('|'),
   'g',
 );
@@ -297,7 +301,7 @@ export function withoutLocalPaths(text: string): string {
       .split(/[\\/]/)
       .filter(Boolean);
     // Only the folder of the person: nothing of it is for others.
-    const own = /^(?:\/(?:Users|home)\/[^/]+\/?|[A-Za-z]:\\Users\\[^\\]+\\?)$/.test(
+    const own = /^(?:(?:file:\/\/)?\/Users\/[^/]+\/?|[A-Za-z]:[\\/]Users[\\/][^\\/]+[\\/]?)$/.test(
       path.slice(0, path.length - end.length),
     );
     return (own ? '~' : (parts.at(-1) ?? '~')) + end;

@@ -314,7 +314,7 @@ describe('a teammate’s AI', () => {
 
   it('that answers instead of one at its limit is named before its person decides', async () => {
     const x = await acme('codex');
-    const other = await x.w.bot(x.ana, 'shop', { key: 'claude', name: 'Claude' });
+    const other = await x.w.bot(x.ana, 'shop', { key: 'claude', name: 'Opus' });
     // Its worker says what it can.
     await x.w.answer(other);
     await x.anas.api.reportUsage(x.anas.as.id, {
@@ -324,13 +324,13 @@ describe('a teammate’s AI', () => {
     const { question } = (await x.see(x.ana, id)).event!;
     expect(question).toMatchObject({
       ...{ can: ['allow', 'always', 'dismiss'] },
-      answers: { name: 'Claude', provider: 'claude-code' },
+      answers: { name: 'Opus', provider: 'claude-code' },
     });
     expect((await x.see(x.sam, id)).event!.question).not.toHaveProperty('answers');
     await x.ana.api.allowQuestion(question!.id, { as: x.ana.as });
     expect(await x.w.answer(x.anas)).toBeUndefined();
     // (1.27.0) The thread says who is at it in place of the one that was asked, and why.
-    const instead = { fromName: 'Claude', toName: 'Claude', limit: true };
+    const instead = { fromName: 'Claude', toName: 'Opus', limit: true };
     expect((await x.see(x.sam, id)).event!.question).toMatchObject({ state: 'allowed', instead });
     expect(await x.w.answer(other, { ok: { reply: 'Tomato.' } })).toBeDefined();
     const after = (await x.see(x.sam, id)).event!.question!;

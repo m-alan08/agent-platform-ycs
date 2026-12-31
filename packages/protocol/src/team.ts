@@ -44,6 +44,12 @@ export const AgentUsage = z.object({
   /** (1.16.0) Every window that was reported. */
   windows: z.array(UsageWindow).optional(),
   note: ShortText.optional(),
+  /**
+   * (1.27.0) Its service refused work. A later reading of its windows that shows room does not end
+   * that: the limit that was hit need not be one of them. It ends when its time is over, when an
+   * answer comes, or when a reading says outright that work is allowed.
+   */
+  refused: z.boolean().optional(),
   source: ProvenanceSource,
   reportedAt: Timestamp,
   /** When the agent last left `ok`. One such episode hands a task over at most once. */

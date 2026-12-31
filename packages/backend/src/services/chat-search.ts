@@ -95,6 +95,8 @@ export function searchChannels(ctx: Ctx, query: string | undefined): ChannelHit[
          FROM channel_posts p JOIN messages m ON m.id = p.id
          JOIN conversations c ON c.id = p.conversation_id
         WHERE c.kind = 'channel' AND c.archived_at IS NULL AND p.deleted_at IS NULL AND ${scope.sql}
+          -- News of the app has other words in store than the thread shows.
+          AND (p.event IS NULL OR p.sender LIKE 'human:%')
           AND json_extract(m.doc, '$.body') LIKE ? ESCAPE '\\'
         ORDER BY p.seq DESC LIMIT ?`,
       ...scope.params,

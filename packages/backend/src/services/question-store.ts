@@ -320,6 +320,21 @@ export function tellChannelOf(ctx: Ctx, questionId: string): void {
   if (at) ctx.emit('channel.updated', at.project, at.channel);
 }
 
+/** Nothing where both have one name, as the same AI on two computers has: it would say nothing. */
+function insteadOf(ctx: Ctx, q: Question, nameOf: NameOf): Pick<AgentQuestion, 'instead'> {
+  if (!q.instead) return {};
+  const [fromName, toName] = [q.instead.from, q.instead.to].map((id) => nameOf(ctx, 'agent', id));
+  if (fromName === toName) return {};
+  return {
+    instead: {
+      fromName: fromName!,
+      toName: toName!,
+      limit: q.instead.limit,
+      ...(q.instead.until ? { until: q.instead.until } : {}),
+    },
+  };
+}
+
 /** Whether a computer has the answer in hand now. One whose lease ran out has not. */
 function workOf(ctx: Ctx, q: Question): 'queued' | 'working' {
   const at = ctx.db.get<{ x: number }>(
@@ -354,16 +369,7 @@ export function questionView(ctx: Ctx, q: Question, nameOf: NameOf, canOf: CanOf
     ...(state === 'waiting' ? canOf(ctx, q) : {}),
     ...(q.taken ? { taken: true } : {}),
     ...(state === 'allowed' ? { work: workOf(ctx, q) } : {}),
-    ...(q.instead && ['allowed', 'answered'].includes(state)
-      ? {
-          instead: {
-            fromName: nameOf(ctx, 'agent', q.instead.from),
-            toName: nameOf(ctx, 'agent', q.instead.to),
-            limit: q.instead.limit,
-            ...(q.instead.until ? { until: q.instead.until } : {}),
-          },
-        }
-      : {}),
+    ...(['allowed', 'answered'].includes(state) ? insteadOf(ctx, q, nameOf) : {}),
     ...(channel ? { post: { channelId: channel, postId: q.postId! } } : {}),
     at: q.at,
   };
