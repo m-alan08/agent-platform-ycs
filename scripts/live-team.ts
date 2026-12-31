@@ -308,6 +308,7 @@ await part('a channel', async () => {
   ]);
   // Who comes second stops and waits for its person, who lets it go on.
   let waited = '';
+  let now = '';
   await until('both answers', async () => {
     const both = [
       { x: ann, d: await ann.api.getChat(hers) },
@@ -320,7 +321,16 @@ await part('a channel', async () => {
         ok(!!post?.event?.waits, `${x.handle} decides in the channel: ${short(post?.body ?? '')}`);
         await x.api.answerOverlap(d.chat.id, { as: x.as, choice: 'go_on' });
       }
+    now = both
+      .map(
+        ({ x, d }) =>
+          `${x.handle}: ${JSON.stringify(d.chat.status)}${d.pause ? ` waits for ${d.pause.ownerName}: ${d.pause.files.join(' ')}` : ''}`,
+      )
+      .join('\n     ');
     return both.every(({ d }) => d.chat.status.state === 'done');
+  }).catch((e: Error) => {
+    console.log(`     ${now}`);
+    throw e;
   });
   const { posts } = await ann.api.posts(at, { as: `human:${ann.id}` });
   const clashes = posts.filter((p) => p.event?.type === 'clash');
