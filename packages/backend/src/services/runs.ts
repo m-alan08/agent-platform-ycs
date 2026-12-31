@@ -20,7 +20,7 @@ import {
   type RunErrorKind,
   OVERLAP_WAIT_MS,
   type RunPolicy,
-  type RunStatus,
+  RunStatus,
   type RunUsage,
   type RunWorkspace,
   type ReviewRequest,
@@ -460,21 +460,40 @@ export function getRunRecord(ctx: Ctx, id: string): Run {
   return r;
 }
 
-/** What still has to follow from an answer in a chat, in this order (after-answer.ts). */
-const OWED = ['news', 'questions', 'goOn'] as const;
-export type Owed = (typeof OWED)[number];
+/**
+ * What still has to follow from a run's end, in this order (after-answer.ts): the first three from
+ * any end, the rest from an answer in a chat.
+ */
+const AFTER_END = ['overlaps', 'autonomy', 'objective'] as const;
+const AFTER_ANSWER = ['news', 'questions', 'goOn'] as const;
+export type Owed = (typeof AFTER_END)[number] | (typeof AFTER_ANSWER)[number];
 type Owing = Run & { owes?: Owed[] };
 
 export const owedBy = (ctx: Ctx, runId: string): Owed[] =>
   (getRunRecord(ctx, runId) as Owing).owes ?? [];
 
+/** Naming every status changes nothing but the way there: through `runs_owing`. */
 export const runsThatOwe = (ctx: Ctx): string[] =>
   ctx.db
     .all<{ id: string }>(
-      `SELECT id FROM runs WHERE status = 'succeeded' AND json_type(doc, '$.owes') IS NOT NULL
-       ORDER BY rowid`,
+      `SELECT id FROM runs WHERE status IN (${RunStatus.options.map(() => '?').join(', ')})
+       AND json_type(doc, '$.owes') IS NOT NULL ORDER BY rowid`,
+      ...RunStatus.options,
     )
     .map((r) => r.id);
+
+/** With the end itself, in its transaction: so what follows it cannot be lost. */
+export function owe(ctx: Ctx, runId: string, parts: readonly Owed[] = AFTER_END): void {
+  const run = getRunRecord(ctx, runId);
+  ctx.db.run(
+    'UPDATE runs SET doc = ? WHERE id = ?',
+    JSON.stringify({ ...run, owes: parts }),
+    runId,
+  );
+}
+
+/** Its worker said that it was done, whatever became of the run. */
+export const saidDone = (run: Run): boolean => (run as Reported).reported?.outcome === 'succeeded';
 
 export function settleOwed(ctx: Ctx, runId: string, part: Owed): void {
   const { owes, ...run } = getRunRecord(ctx, runId) as Owing;
@@ -1122,6 +1141,7 @@ export function reapExpiredRuns(ctx: Ctx, limit = 100): string[] {
         ended.push(failed.id);
       }
     }
+    for (const id of ended) owe(ctx, id);
     return ended;
   });
 }
@@ -1212,6 +1232,14 @@ export function rewriteRun(
 }
 
 export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run: Run | null } {
+  return ctx.db.tx(() => {
+    const claimed = claim(ctx, input, ended);
+    for (const id of ended) owe(ctx, id);
+    return claimed;
+  });
+}
+
+function claim(ctx: Ctx, input: unknown, ended: string[]): { run: Run | null } {
   const req = ClaimRunRequest.parse(input);
   return ctx.db.tx(() => {
     assertActor(ctx, req.as);
@@ -1717,7 +1745,10 @@ export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
     if (req.outcome === 'failed' && workerId) recordWorkerError(ctx, r.agent.id, workerId, message);
     // A successful implement run is a change to the task: record it in the task's own order.
     if (next.status === 'succeeded') next.updatedAt = recordedStamp(ctx, next.taskId);
-    if (next.status === 'succeeded' && next.chatId) (next as Owing).owes = [...OWED];
+    (next as Owing).owes = [
+      ...AFTER_END,
+      ...(next.status === 'succeeded' && next.chatId ? AFTER_ANSWER : []),
+    ];
     (next as Reported).reported = { lease: leaseHash(req.leaseToken), outcome: req.outcome };
     save(ctx, next);
     if (r.cancelRequested || next.status === 'cancelled') takeBackCompletion(ctx, next);

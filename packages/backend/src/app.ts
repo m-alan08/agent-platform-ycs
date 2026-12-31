@@ -6,7 +6,6 @@ import {
   advanceForTask,
   afterCodeChange,
   afterOwnershipChange as objectiveAfterOwnershipChange,
-  afterObjectiveRun,
   cancelObjective,
   createObjective,
   expireOverdueObjectives,
@@ -14,14 +13,7 @@ import {
   getObjective,
   listObjectives,
 } from './services/objectives';
-import {
-  afterImplementCancelled,
-  afterImplementRun,
-  afterReviewResult,
-  afterReviewRun,
-  getAutonomyPolicy,
-  setAutonomyPolicy,
-} from './services/autonomy';
+import { afterReviewResult, getAutonomyPolicy, setAutonomyPolicy } from './services/autonomy';
 import {
   approveRun,
   cancelRun,
@@ -41,6 +33,7 @@ import {
   suspendLeasedRuns,
   renewAfterDowntime,
   reportedBefore,
+  owe,
   resumeRun,
   setRunPolicy,
 } from './services/runs';
@@ -186,7 +179,6 @@ import {
   tellNow,
   besideNow,
   settleClashes,
-  workEnded,
   workReported,
   workSeen,
   addMadeFile,
@@ -570,6 +562,15 @@ export function createApp(opts: AppOptions) {
       if (!(e instanceof AppError || e instanceof ZodError)) throw e;
       console.warn(`[ycs] ${what}: ${e.message}`);
     }
+  };
+  /** What follows from runs the server ended itself. One that fails stays owed, and is logged. */
+  const followUpEnded = (ended: string[]) => {
+    for (const id of ended)
+      try {
+        afterAnswer(ctx, id);
+      } catch (e) {
+        console.warn(`[ycs] after run ${id}: ${(e as Error).message}`);
+      }
   };
   /** Work handed to a managed agent needs a run; its owner's approval still applies. */
   const afterUsage = <T extends Pick<ReportUsageResponse, 'handoffs'>>(r: T) => {
@@ -1156,22 +1157,10 @@ export function createApp(opts: AppOptions) {
       optionally('overlaps', () => {
         claimed = { ...claimed, run: tellNow(ctx, claimed.run!) };
       });
-    for (const id of ended) optionally('overlaps', () => workEnded(ctx, id));
     // (1.9.3) Runs this claim ended (worker lost with a pending cancel, or on its last attempt)
     // take the same next steps as a worker's result: the autonomy loop, then the objective. The
     // claim has committed and its lease must reach the worker, so a failing step is only logged.
-    for (const id of ended)
-      for (const [name, step] of [
-        ['autonomy', afterImplementRun],
-        ['autonomy', afterReviewRun],
-        ['autonomy', afterImplementCancelled],
-        ['objective', afterObjectiveRun],
-      ] as const)
-        try {
-          step(ctx, getRunRecord(ctx, id));
-        } catch (e) {
-          console.warn(`[ycs] ${name}: ${(e as Error).message}`);
-        }
+    followUpEnded(ended);
     const { as, can } = ClaimRunRequest.parse(body);
     const push = can?.includes('push') ? nextPush(ctx, as.id) : null;
     if (push) claimed = { ...claimed, push };
@@ -1232,14 +1221,15 @@ export function createApp(opts: AppOptions) {
     ({ params, body }) => (runsAllowed(), pauseRun(ctx, params.runId!, body)),
   );
   route('POST', '/runs/:runId/cancel', ({ params, body }) => {
-    const run = cancelRun(ctx, params.runId!, body);
     // (1.9.3) A run that was not running is cancelled now: its objective takes its next step
     // (start the next ready task, or stop when nothing can continue). A running run only gets a
     // cancel request; its worker's result reaches the objective through /complete.
-    if (runsOn && run.status === 'cancelled') {
-      optionally('autonomy', () => afterImplementCancelled(ctx, getRunRecord(ctx, run.id)));
-      optionally('objective', () => afterObjectiveRun(ctx, getRunRecord(ctx, run.id)));
-    }
+    const run = db.tx(() => {
+      const r = cancelRun(ctx, params.runId!, body);
+      if (runsOn && r.status === 'cancelled') owe(ctx, r.id, ['autonomy', 'objective']);
+      return r;
+    });
+    afterAnswer(ctx, run.id);
     return run;
   });
   route(
@@ -1311,7 +1301,7 @@ export function createApp(opts: AppOptions) {
     // Said before, and the answer was lost on its way: what follows it is done or owed already.
     const before = reportedBefore(ctx, params.runId!, body);
     if (before) {
-      afterAnswer(ctx, before.id);
+      followUpEnded([before.id]);
       return before;
     }
     const { run, goesOn } = db.tx(() => {
@@ -1319,18 +1309,9 @@ export function createApp(opts: AppOptions) {
       const modelLimit = (body as { modelLimit?: unknown }).modelLimit === true;
       return { run: ended, goesOn: passOn(ended, modelLimit) };
     });
-    // (1.20.0) What it kept, for those whose work it meets.
-    optionally('overlaps', () => workEnded(ctx, run.id));
-    // (1.8.0) The loop's next step; a step that cannot be requested leaves the run as it is.
-    optionally('autonomy', () => {
-      afterImplementRun(ctx, getRunRecord(ctx, run.id));
-      afterReviewRun(ctx, getRunRecord(ctx, run.id));
-      const finished = (body as { outcome?: unknown }).outcome === 'succeeded';
-      afterImplementCancelled(ctx, getRunRecord(ctx, run.id), finished);
-    });
-    // (1.9.0) The objective's next step: accept a plan, start ready tasks, report progress.
-    optionally('objective', () => afterObjectiveRun(ctx, getRunRecord(ctx, run.id)));
-    // (1.13.0) What a chat's answer has for teammates' AIs, and what came for it meanwhile.
+    // What follows from its end, and (1.13.0) what a chat's answer has for teammates' AIs and what
+    // came for it meanwhile: owed since the end was stored, so a server that stops here does it
+    // when it starts again.
     afterAnswer(ctx, run.id);
     if (goesOn) return run;
     // An answer for a teammate is ready, or one that waited for this chat can start.
@@ -1801,19 +1782,6 @@ export function createApp(opts: AppOptions) {
     deadlineTimer.unref();
   }
   armDeadline();
-  /** Run post-end follow-up hooks safely for reaped runs without propagating failures. */
-  const followUpEnded = (ended: string[]) => {
-    for (const id of ended) {
-      optionally('overlaps', () => workEnded(ctx, id));
-      for (const [name, step] of [
-        ['autonomy', afterImplementRun],
-        ['autonomy', afterReviewRun],
-        ['autonomy', afterImplementCancelled],
-        ['objective', afterObjectiveRun],
-      ] as const)
-        optionally(name, () => step(ctx, getRunRecord(ctx, id)));
-    }
-  };
   /** Reap expired leases whose runs are cancelled, timed out, or out of attempts. */
   const reap = () => {
     if (!runsOn) return;
