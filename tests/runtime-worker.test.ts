@@ -200,13 +200,14 @@ describe('managed-run worker', () => {
   it('fences a stale worker that was too slow: it performs no side effects', async () => {
     const x = await setup();
     const slow = new SimulatedExecutor([
-      { hangMs: 300 },
+      { hangMs: 1000 },
       { ok: { summary: 'slow worker result' } },
     ]);
     const fast = new SimulatedExecutor([{ ok: { summary: 'fast worker result' } }]);
     const a = runWorker({ ...x.base, workerId: 'slow', executor: slow });
-    while ((await x.client.getRun(x.run.id)).status !== 'running')
-      await new Promise((r) => setTimeout(r, 10));
+    // Until its AI is at work: what a worker asks the server on the way there renews its lease, and
+    // one that ran out and that nobody took yet is still its own.
+    while (!slow.calls.length) await new Promise((r) => setTimeout(r, 10));
     x.advance(11_000); // the slow worker's lease expires
     expect(await runWorker({ ...x.base, workerId: 'fast', executor: fast })).toMatchObject({
       succeeded: 1,
