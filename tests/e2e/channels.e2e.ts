@@ -2305,6 +2305,50 @@ try {
     },
   );
 
+  // The apps before 0.4.4 only ask when they start. GitHub's answer is a stand-in.
+  await attempt('update: an older app has it in the sidebar as well', async () => {
+    const see = async (mine: string, answer: { status?: number; tag?: string }) => {
+      const p = await open(maya, '/download', 'light', 1280);
+      await p.context().route('https://api.github.com/**', (r) =>
+        r.fulfill({
+          status: answer.status ?? 200,
+          headers: { 'access-control-allow-origin': '*' },
+          json: { tag_name: answer.tag },
+        }),
+      );
+      await p.context().addInitScript(`
+        window.agentycs = new Proxy({
+          version: '${mine}',
+          onChange: () => () => {},
+          onDictation: () => () => {},
+        }, { get: (o, k) => k in o ? o[k] : /^(update|updateNow|onUpdate)$/.test(String(k)) ? undefined : async () => undefined });`);
+      const asked = p.waitForResponse('https://api.github.com/**');
+      await p.goto(`${base}/`);
+      await asked;
+      await p.locator('aside').getByRole('link', { name: 'Settings', exact: true }).waitFor();
+      return p;
+    };
+    const old = await see('0.4.3', { tag: 'v0.4.10' });
+    const link = old.locator('aside').getByRole('link', { name: 'Update 0.4.10' });
+    await link.waitFor();
+    if (!(await link.getAttribute('href'))?.endsWith('/releases/latest/download/Agentycs.dmg'))
+      return false;
+    await old.context().close();
+    for (const none of [{ tag: 'v0.4.3' }, { tag: 'v0.4.2' }, { tag: 'next' }, { status: 403 }]) {
+      const p = await see('0.4.3', none);
+      await p.waitForTimeout(300);
+      if (
+        await p
+          .locator('aside')
+          .getByRole('link', { name: /^Update/ })
+          .count()
+      )
+        return false;
+      await p.context().close();
+    }
+    return true;
+  });
+
   // --- dictation. The app's side of it is a stand-in, which says what the test tells it to.
   const bridge = `
     const calls = (window.calls = []);
