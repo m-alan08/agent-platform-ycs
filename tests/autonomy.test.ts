@@ -104,12 +104,14 @@ async function setup(
   const work = (
     agentId: string,
     step: ConstructorParameters<typeof SimulatedExecutor>[0][number],
+    /** What it answers when its failing test is shown to it within the run. */
+    ...repairs: ConstructorParameters<typeof SimulatedExecutor>[0]
   ) =>
     runWorker({
       client,
       agentId,
       workerId: `w-${agentId}`,
-      executor: new SimulatedExecutor([step]),
+      executor: new SimulatedExecutor([step, ...repairs]),
       worktreeRoot: worktrees,
       leaseSeconds: 30,
       exitWhenIdle: true,
@@ -306,9 +308,12 @@ describe('autonomy policy (1.8.0)', () => {
   it('failing tests get a fix round, not a review', async () => {
     const x = await setup();
     await x.start();
-    await x.work(x.claude.id, {
-      ok: { writeFile: { path: 'src/math.js', content: 'exports.add = () => 0;\n' } },
-    });
+    // (1.25.0) Shown the failure within the run, it fails in another way: that is for a new round.
+    await x.work(
+      x.claude.id,
+      { ok: { writeFile: { path: 'src/math.js', content: 'exports.add = () => 0;\n' } } },
+      { ok: { writeFile: { path: 'src/math.js', content: 'exports.add = () => 1;\n' } } },
+    );
     const all = await x.runs();
     expect(all.filter((r) => r.mode === 'review')).toHaveLength(0);
     const fix = all.find((r) => r.status === 'queued')!;

@@ -306,7 +306,7 @@ export function createObjective(ctx: Ctx, input: unknown): Objective {
       agent: { kind: 'agent', id: planner.id },
       mode: 'plan',
       instructions: planningInstructions(ctx, o),
-      idempotencyKey: `objective:${o.id}:plan`,
+      idempotencyKey: planKey(o),
       via: 'objective',
     });
     return o;
@@ -360,6 +360,53 @@ function planProblem(ctx: Ctx, o: Objective, run: Run): string | null {
     }
   }
   return null;
+}
+
+const planKey = (o: Objective) => `objective:${o.id}:plan`;
+
+/**
+ * (1.25.0) A plan that was refused goes back to the planner once, with the reason. A plan fails on
+ * small things (one path outside a scope, a key used twice) that the planner corrects when told,
+ * and an objective is too much to lose to them. Not when the planner itself said that it cannot be
+ * planned, and never a second time: then the owner decides. True when a new plan was asked for.
+ */
+function planAgain(ctx: Ctx, o: Objective, run: Run, problem: string): boolean {
+  if (run.idempotencyKey !== planKey(o)) return false;
+  const out = run.result?.output ?? run.checkpoint?.output;
+  if (out && out.outcome !== 'completed') return false;
+  // Nobody whom a plan could give work to: another plan would be refused as this one was.
+  if (!implementers(ctx, o.projectId).some((p) => policyFor(ctx, o, p.implementer.id)))
+    return false;
+  const first = planningInstructions(ctx, o);
+  const again = `\n\nYour previous plan was not accepted: ${problem.slice(0, 1500)}\nReturn a corrected plan. This is the last try: after it the owner decides.`;
+  if (first.length + again.length > MAX_INSTRUCTIONS) return false;
+  try {
+    const t = getTaskRecord(ctx, o.planningTaskId);
+    if (t.state !== 'in_progress' && canTransition(t.state, 'in_progress'))
+      transition(
+        ctx,
+        t,
+        'in_progress',
+        SYSTEM,
+        'the plan was not accepted; the planner is asked once more',
+      );
+    createRun(
+      ctx,
+      {
+        as: o.createdBy, // the same work the owner asked for in person, told what was wrong
+        taskId: o.planningTaskId,
+        agent: o.planner,
+        mode: 'plan',
+        instructions: first + again,
+        idempotencyKey: `${planKey(o)}:2`,
+        via: 'objective',
+      },
+      { platform: true },
+    );
+    return true;
+  } catch {
+    return false; // as before: the objective stops and says why
+  }
 }
 
 function acceptPlan(ctx: Ctx, o0: Objective, run: Run): Objective {
@@ -658,12 +705,25 @@ export function afterObjectiveRun(ctx: Ctx, run: Run): void {
     if (o.status !== 'planning') return;
     ctx.db.tx(() => {
       if (run.status === 'succeeded') {
+        const problem = planProblem(ctx, o, run);
+        if (problem && planAgain(ctx, o, run, problem)) return;
         const next = acceptPlan(ctx, o, run);
         const t = getTaskRecord(ctx, o.planningTaskId);
         if (canTransition(t.state, 'completed'))
           transition(ctx, t, 'completed', SYSTEM, 'plan accepted');
         if (next.status === 'running') advanceObjective(ctx, next.id);
-      } else if (run.status === 'failed' || run.status === 'cancelled')
+      } else if (
+        run.status === 'failed' &&
+        run.lastError?.kind === 'bad_output' &&
+        planAgain(
+          ctx,
+          o,
+          run,
+          `the answer was not a plan in the required form (${run.lastError.message})`,
+        )
+      )
+        return;
+      else if (run.status === 'failed' || run.status === 'cancelled')
         stop(ctx, o, 'blocked', `the planning run ${run.status}: ${run.lastError?.message ?? ''}`);
     });
     return;

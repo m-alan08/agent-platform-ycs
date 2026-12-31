@@ -147,6 +147,25 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.25.0 (stricter: branch names, more credential shapes, lists by project id)
+
+- **`BranchName` is what git takes as one branch.** Refused now: a name that begins with `-`, `.` or `/`,
+  ends in `.`, `/` or `.lock`, is `@`, or has `..`, `@{`, `//`, `/.` or a control character. It applies
+  wherever the schema is used (`workspace.baseRef`, `PushJob.local`, `PushToken.branch` and
+  `defaultBranch`, sessions, tasks, projects). A worker refuses such a name from a server too, before git
+  is given it. No field or endpoint changed.
+- **More text counts as a credential** for `findSecrets` and `redactSecrets`: a name that ends or begins
+  with `password`, `secret`, `api_key`, `access_key`, `private_key` or a kind of `token` (`DB_PASSWORD=`,
+  `AWS_SECRET_ACCESS_KEY=`, `"password": "…"`), `token:` with a value that looks generated, and tokens
+  of npm, GitLab, Hugging Face and SendGrid. Text that is refused for holding a credential is refused
+  for these as well.
+- **A list asked for with `?projectId=`** of a project the caller does not have answers 404, as with
+  `?project=` (before: an empty list). `GET /runs/:id/folder` is for the run's own agent and the chat's
+  owner; `GET /auth/credentials` gives an AI its own person's credentials also when that person is a
+  founder; `POST /agents/:agentId/clone-token` answers 404 for a project the credential does not have.
+- **`GET /inbox` without `peek` and `GET /projects/:project/context?for=`** answer 403 to a request that
+  a browser marks as sent for a page of another site (`Sec-Fetch-Site`) without an allowed `Origin`.
+
 ### Unreleased (additive: `EvidenceRef.workerRunId`, `duringRunId`, `firstRecorded`, `leaseToken` on three requests; stricter after a cancellation)
 
 - **A commit has one maker in the whole project.** A reviewer who had recorded it for another task, or for
@@ -213,6 +232,27 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   late events. Edits of files go on making an approval outdated.
 - **Workers of an earlier version** go on as before until a run of the task is stopped. After that the server
   refuses what they send without a lease, and their next run of that task fails: restart them.
+
+Additive in 1.25.0, for work that agents do by themselves (see `docs/evals/README.md` for what each is measured by):
+
+- **`RunWorkspaceResult.repairs` and `repairStalled`** (both optional). A worker whose test fails on an
+  implement run's change shows the output to the session that made the change, once, commits what it
+  changes and tests again. `repairs` counts that; `repairStalled` says the test still fails in the same
+  way, or nothing changed. `commit` and `test` are of the last change. An older server ignores both.
+- **`RunOutput.review.criteria`** (optional): `[{ index, met, evidence }]`, the acceptance criteria by
+  their number in the requirements. `REVIEW_OUTPUT_JSON_SCHEMA` lists it, so a provider held to the
+  schema answers it (`[]` stands for none). A worker submits `settledReview(review)`: an `approve` that
+  names a criterion as not met is submitted as `request_changes`, with each such criterion as a `major`
+  finding. Nothing else about a verdict changes.
+- **`testPassed`, `sameTestFailure`, `settledReview`** are exported for both sides.
+- **Server behaviour, no field:** a plan that is refused, or is no plan (`bad_output`), is asked for once
+  more with the reason (idempotency key `objective:<id>:plan:2`), unless the planner itself reported it
+  as blocked or declined, or nobody could be given work. A failing test that fails as it did after the
+  run before, or after the worker's own correction, is not given another round: the owner is told ("no
+  progress"). A review of a change that touches tests says so in its requirements.
+- **Worker behaviour, no field:** a second attempt at a run that is not a chat is told what the first
+  ended with (`lastError`), as data. A provider that hung ("timed out after …") ends such a run with
+  `timeout`, which is not retried, instead of `error`.
 
 ### 1.25.0 (additive: an allowed question says whether its answer has begun)
 
