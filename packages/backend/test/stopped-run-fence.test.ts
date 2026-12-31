@@ -429,6 +429,28 @@ describe('a worker’s message about its run', () => {
   });
 });
 
+describe('a run of the review loop that is past its time', () => {
+  it.each(['reports a success', 'is lost'])(
+    'asks for no review when its worker %s',
+    async (how) => {
+      w = await loopWorld();
+      const taskId = await newTask();
+      const run = await start(taskId);
+      pastItsTime(run);
+      const before = (await w.told()).length;
+      if (how === 'is lost') {
+        w.later(3_600_000);
+        expect(await w.claim(w.impl)).toBeNull();
+      } else await w.complete(w.impl, run, w.made('src/pay.ts', sha('a'), run.id));
+      expect(await w.claim(w.rev)).toBeNull();
+      expect((await w.task(taskId)).reviews).toEqual([]);
+      const told = (await w.told()).slice(before).map((m) => m.body);
+      expect(told).toHaveLength(1);
+      expect(told[0]).toContain('execution timeout exceeded');
+    },
+  );
+});
+
 describe('the run that the person starts next', () => {
   it('takes nothing from the stopped one, and its own worker goes on', async () => {
     w = await loopWorld();
