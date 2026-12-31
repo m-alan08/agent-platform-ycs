@@ -226,16 +226,18 @@ async function laterAndThenTheButton() {
   await until('the question', async () => (await asks()) === 1);
   await offered.waitFor();
   check(true, 'update: after "Later" the button is in the window');
-  const quits = app.waitForEvent('close');
+  // Its end, and not only that of its window: until then another one gives way to it.
+  const ended = new Promise((r) => app.process().once('exit', r));
   void app.evaluate(({ app }) => app.quit()).catch(() => {});
-  await quits;
+  await ended;
   await start();
-  await offered.waitFor();
+  const still = page.getByRole('button', { name: /^Update \d/ });
+  await still.waitFor();
   check((await asks()) === 0, 'update: after another start it is still there, without a question');
   await shot('app-update');
-  const newest = /[\d.]+$/.exec((await offered.textContent())!)![0];
+  const newest = /[\d.]+$/.exec((await still.textContent())!)![0];
   const ends = app.waitForEvent('close', { timeout: 300_000 });
-  await offered.click();
+  await still.click();
   await page.getByRole('button', { name: /^Updating \d+%$/ }).waitFor();
   check(true, 'update: a click loads it and says how far it is');
   await ends;
