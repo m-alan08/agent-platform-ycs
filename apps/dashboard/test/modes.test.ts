@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { lastMode, rememberMode } from '../src/lib/modes';
+import { lastMode, modeName, rememberMode } from '../src/lib/modes';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -35,4 +35,18 @@ it('goes on where nothing can be kept', () => {
   vi.stubGlobal('localStorage', { getItem: off, setItem: off });
   rememberMode('a', CLAUDE, 'auto');
   expect(lastMode('a', CLAUDE)).toBeUndefined();
+});
+
+it('says that Gemini changes files without asking in "Default", and of nobody else', () => {
+  const gemini = ['Default', 'Accept edits', 'Plan', 'Auto'].map((name) => ({
+    id: name.toLowerCase().replace(' ', '-'),
+    name,
+  }));
+  expect(gemini.map((m) => modeName(m, gemini))).toEqual([
+    'Default (changes files without asking)',
+    ...['Accept edits', 'Plan', 'Auto'],
+  ]);
+  expect(CLAUDE.map((m) => modeName(m, CLAUDE))).toEqual(CLAUDE.map((m) => m.id));
+  const grok = [{ id: 'default', name: 'Default' }];
+  expect(modeName(grok[0]!, grok)).toBe('Default');
 });

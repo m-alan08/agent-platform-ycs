@@ -3,7 +3,7 @@
 import type { AgentSetup, Chat } from '@ycs/protocol';
 import { useState } from 'react';
 import { api } from '@/lib/api';
-import { rememberMode } from '@/lib/modes';
+import { modeName, rememberMode } from '@/lib/modes';
 import { Choice } from './composer';
 
 /** How much the AI asks before it does something, in its own words. */
@@ -16,10 +16,15 @@ export const Modes = ({
   value: string;
   onChange: (mode: string) => void;
 }) => (
-  <Choice label="Mode" value={value} onChange={(e) => onChange(e.target.value)}>
+  <Choice
+    label="Mode"
+    className="shrink-[99]"
+    value={value}
+    onChange={(e) => onChange(e.target.value)}
+  >
     {modes.map((m) => (
       <option key={m.id} value={m.id}>
-        {m.name}
+        {modeName(m, modes)}
       </option>
     ))}
   </Choice>

@@ -87,6 +87,9 @@ Stated plainly so nobody mistakes intent for capability.
 - What was changed in the person's own folder is not handed to the next AI when one takes over.
 - "Open in" opens ChatGPT and Claude. For Gemini and Grok it copies a command, because they have no window.
 - "Always allow" in Grok holds in that chat's folder also after a teammate's AI wrote there: Grok keeps it in its own files.
+- Gemini in "Default" changes files in its chat's folder without asking, where Google's own terminal app shows the change
+  first. Commands, and files elsewhere, it asks about. Seen with a real account on 2027-01-01. It is in `agy acp`, also where Agentycs sets that mode itself:
+  [issue 2459](https://github.com/google-antigravity/antigravity-cli/issues/2459) tells the same of `agy acp` in other apps.
 
 ## The app compared with the makers' own (1.22.0)
 
