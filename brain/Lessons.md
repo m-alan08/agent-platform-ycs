@@ -11,8 +11,10 @@ Update a line when it changes. Do not add duplicates.
 
 ## Release and server
 - **Merges only deploy while Railway's GitHub App is installed on the repository.** On 2026-12-31 four merges waited and nothing said so.
+- Look for the tag before promising a version: 0.4.8 was published by another session while a fix still waited for it.
 - A tag is not a release: 0.4.5 was tagged but never came out, because the app's test failed on GitHub's Macs.
 - One replica only: SQLite has one server.
+- GitHub's API answers one internet address 60 times an hour without a sign-in, then the app found no update and said nothing. Fixed in 0.4.9: it follows the address of the newest release. Apps up to 0.4.8 still have this, and ask again at their next start.
 
 ## AIs
 - **Do not hand an AI a list of files it must not touch.** Chats got the files of all earlier chats and refused to edit. Fixed in 0.4.7: they are told as information only.

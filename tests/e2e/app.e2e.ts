@@ -5,6 +5,8 @@
  * `node apps/desktop/build.mjs package` (Linux: --linux, under xvfb-run; Mac: --for-tests). Usage: pnpm test:e2e:app.
  * AGENTYCS_E2E_REAL=Claude (or Gemini, ...) stops after one short answer of the person's real program,
  * with their own sign-in and on their own plan: only for whoever is at that computer.
+ * AGENTYCS_E2E_UPDATE=yes goes only the way of "Later" and then the button in the window, and really replaces
+ * AGENTYCS_APP: only on a computer that is thrown away (`.github/workflows/updates.yml`).
  * The E numbers are the edge cases of master-plans/2026-12-25-app-without-terminal.md.
  */
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
@@ -41,6 +43,8 @@ const program =
     ? join(release, 'for-tests/mac-arm64/Agentycs.app/Contents/MacOS/Agentycs')
     : join(release, 'linux-unpacked/agentycs'));
 const real = process.env.AGENTYCS_E2E_REAL;
+const updating = process.env.AGENTYCS_E2E_UPDATE;
+if (updating && !process.env.GITHUB_ACTIONS) throw new Error('it replaces the installed app');
 const shots = process.env.YCS_E2E_SHOTS;
 if (shots) mkdirSync(shots, { recursive: true });
 const dir = mkdtempSync(join(tmpdir(), 'ycs-e2e-app-'));
@@ -53,6 +57,8 @@ copyFileSync(join(root, 'tests/setup/stand-in-dictate.mjs'), join(bin, 'dictate'
 chmodSync(join(bin, 'dictate'), 0o755);
 // E4: the app finds it as the person's own terminal does. No real one is ever found first.
 writeFileSync(join(home, '.profile'), `PATH="${bin}:${process.env.PATH}"\n`);
+// The app reads it before it looks for an update: time for the test to stand in for its dialogs.
+if (updating) appendFileSync(join(home, '.profile'), 'sleep 3\n');
 
 const failures: string[] = [];
 const check = (ok: boolean, msg: string) => {
@@ -147,7 +153,8 @@ async function start(link?: string) {
         ['DISPLAY', 'XAUTHORITY'].flatMap((k) => (process.env[k] ? [[k, process.env[k]]] : [])),
       ),
       AGENTYCS_SERVER: origin,
-      AGENTYCS_DATA: join(dir, 'app'),
+      // With a folder of its own the app looks for no update.
+      ...(updating ? {} : { AGENTYCS_DATA: join(dir, 'app') }),
       AGENTYCS_DICTATE: join(bin, 'dictate'),
       AGENTYCS_WINDOW: 'inset',
       DICTATE_SAYS: join(dir, 'dictate.json'),
@@ -155,16 +162,20 @@ async function start(link?: string) {
     timeout: 30_000,
   });
   // The person's browser and what they press in the app's own dialogs.
-  await app.evaluate(({ shell, dialog }) => {
-    const told: Told = { opened: [], asked: [], answers: [] };
-    (globalThis as unknown as { told: Told }).told = told;
-    shell.openExternal = (url) => (told.opened.push(url), Promise.resolve());
-    dialog.showMessageBox = ((...args: unknown[]) => {
-      const o = args.at(-1) as { message: string };
-      told.asked.push(o.message);
-      return Promise.resolve({ response: told.answers.shift() ?? 0, checkboxChecked: false });
-    }) as typeof dialog.showMessageBox;
-  });
+  await app.evaluate(
+    ({ shell, dialog }, answers) => {
+      const told: Told = { opened: [], asked: [], answers };
+      (globalThis as unknown as { told: Told }).told = told;
+      shell.openExternal = (url) => (told.opened.push(url), Promise.resolve());
+      dialog.showMessageBox = ((...args: unknown[]) => {
+        const o = args.at(-1) as { message: string };
+        told.asked.push(o.message);
+        return Promise.resolve({ response: told.answers.shift() ?? 0, checkboxChecked: false });
+      }) as typeof dialog.showMessageBox;
+      // "Later", for as long as only the update asks.
+    },
+    Array<number>(updating ? 1 : 0).fill(1),
+  );
   if (link) await follow(link);
   page = await app.firstWindow();
   page.setDefaultTimeout(20_000);
@@ -208,8 +219,53 @@ const files = (d: string): string[] =>
         .map((e) => join(e.parentPath, e.name))
     : [];
 
-/** Thrown when the short way with a real program is done. */
+/** Thrown when a short way is done. */
 class Done extends Error {}
+/** The real one from GitHub takes the place of this one, after "Later" and another start. */
+async function laterAndThenTheButton() {
+  const offered = page.getByRole('button', { name: /^Update \d/ });
+  const asks = async () => (await told()).asked.filter((q) => / is there$/.test(q)).length;
+  await until('the question', async () => (await asks()) === 1);
+  await offered.waitFor();
+  check(true, 'update: after "Later" the button is in the window');
+  // Its end, and not only that of its window: until then another one gives way to it.
+  const ended = new Promise((r) => app.process().once('exit', r));
+  void app.evaluate(({ app }) => app.quit()).catch(() => {});
+  await ended;
+  await start();
+  const still = page.getByRole('button', { name: /^Update \d/ });
+  await still.waitFor();
+  check((await asks()) === 0, 'update: after another start it is still there, without a question');
+  await shot('app-update');
+  const newest = /[\d.]+$/.exec((await still.textContent())!)![0];
+  const ends = app.waitForEvent('close', { timeout: 300_000 });
+  await still.click();
+  await page.getByRole('button', { name: /^Updating \d+%$/ }).waitFor();
+  check(true, 'update: a click loads it and says how far it is');
+  await ends;
+  const installed = program.replace(/\/Contents\/.*/, '');
+  const version = () =>
+    execFileSync(
+      '/usr/bin/plutil',
+      [
+        ...['-extract', 'CFBundleShortVersionString', 'raw'],
+        join(installed, 'Contents/Info.plist'),
+      ],
+      { encoding: 'utf8' },
+    ).trim();
+  const beside = join(installed, '..');
+  await until(
+    'the new one, open, and nothing left of the old one',
+    () =>
+      existsSync(installed) &&
+      version() === newest &&
+      execFileSync('ps', ['-axww', '-o', 'args='], { encoding: 'utf8' }).includes(program) &&
+      !readdirSync(beside).some((f) => /^(\.Agentycs-update|Agentycs \(previous\)\.app)$/.test(f)),
+    120_000,
+  );
+  check(true, `update: ${newest} is in its place and runs`);
+  throw new Done();
+}
 async function oneAnswer(ai: string) {
   const before = (await told()).opened.length;
   await button(`Connect ${ai}`).click();
@@ -268,6 +324,7 @@ try {
   await button('Continue').click();
   await button('Connect Claude').waitFor();
   await shot('app-connect');
+  if (updating) await laterAndThenTheButton();
   if (real) await oneAnswer(real);
   check((await page.getByText('ycs add').count()) === 0, 'F1: no command is on the page');
   check((await page.getByText('Cursor').count()) === 0, 'F15: Cursor is not offered');
