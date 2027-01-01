@@ -5,7 +5,15 @@
  */
 import { spawn, execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { createWriteStream, mkdirSync, rmSync, statSync } from 'node:fs';
+import {
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -15,22 +23,28 @@ import {
   dialog,
   ipcMain,
   Menu,
+  nativeImage,
   nativeTheme,
+  Notification,
   powerSaveBlocker,
   session,
   shell,
   systemPreferences,
+  Tray,
   type Session,
 } from 'electron';
 import { APP_LINK, type AppAi, type AppBridge } from '@ycs/protocol';
 import { YcsClient } from '@ycs/client';
 import { shellPath } from '@ycs/client/connect';
+import { canLockIn, howToLock, mergePaths } from '@ycs/client/runtime';
 import { AIS, Ais } from './ais';
 import { type Call, mayAsk, serverOf } from './bridge';
 import { contextMenu } from './context';
 import { Dictating } from './dictation';
 import { INSET_CSS } from './inset';
+import { type LimitsFile, fullest, limitsOf, notices, readLimitsFile, ringBitmap } from './limits';
 import { type Ready, appOf, goHome, mayEnd, prepare, replaceable, settle } from './replace';
+import { LinuxAutostart, autostartFile, linkIn, lockNotice, nodeIn, workFolder } from './system';
 import { isNewer, newerVersion, Offer } from './update';
 import { UPDATE_KEY } from './update-key';
 
@@ -49,7 +63,7 @@ const state = join(app.getPath('userData'), 'state');
 // Without a space in it: what an AI builds there would stumble over that.
 const work = process.env.AGENTYCS_DATA
   ? join(process.env.AGENTYCS_DATA, 'work')
-  : join(homedir(), '.local', 'share', 'agentycs');
+  : workFolder(process.platform, process.env, homedir());
 for (const d of [state, work]) mkdirSync(d, { recursive: true, mode: 0o700 });
 
 const logFile = join(app.getPath('logs'), 'agentycs.log');
@@ -59,7 +73,7 @@ const out = createWriteStream(logFile, { flags: 'a', mode: 0o600 });
 const log = (line: string) => void out.write(`${new Date().toISOString()} ${line}\n`);
 
 const run = join(app.isPackaged ? process.resourcesPath : join(__dirname, '..'), 'run');
-const node = join(run, 'node', 'bin', 'node');
+const node = nodeIn(run, process.platform);
 const worker = join(run, 'packages', 'client', 'src', 'runtime', 'worker.mjs');
 
 const dictating = new Dictating({
@@ -313,10 +327,13 @@ const calls: { [K in Call]: (...args: unknown[]) => ReturnType<Required<AppBridg
     else win?.webContents.send('dictation', { is: 'end', why: 'stopped' });
   },
   dictated: async (how) => (how === 'drop' ? dictating.drop() : dictating.stop()),
-  microphoneSettings: () =>
-    shell.openExternal(
-      'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone',
-    ),
+  microphoneSettings: async () => {
+    // Only a Mac dictates, and only a Mac has this page.
+    if (process.platform === 'darwin')
+      await shell.openExternal(
+        'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone',
+      );
+  },
   waiting: async (n) =>
     void app.setBadgeCount(
       Number.isInteger(n) && (n as number) > 0 ? Math.min(n as number, 999) : 0,
@@ -326,10 +343,129 @@ const calls: { [K in Call]: (...args: unknown[]) => ReturnType<Required<AppBridg
   // Not waited for: the page is told how far it is.
   updateNow: async () => void offer.take(),
   startsAtLogin: async (on) => {
+    // Linux leaves it to the app: a file in the person's own settings.
+    if (autostart) return typeof on === 'boolean' ? autostart.set(on) : autostart.on;
     if (typeof on === 'boolean') app.setLoginItemSettings({ openAtLogin: on });
     return app.getLoginItemSettings().openAtLogin;
   },
 };
+/** An AppImage is started by its own file, not by what it unpacks each time. */
+const autostart =
+  process.platform === 'linux'
+    ? new LinuxAutostart(
+        autostartFile(process.env, homedir()),
+        process.env.APPIMAGE ?? app.getPath('exe'),
+      )
+    : null;
+
+// --- the limits of the person's AIs, beside the clock
+
+/** A test drives the app without such a sign, unless it asks for one. */
+const LIMITS = !FOR_TESTS || process.env.AGENTYCS_LIMITS === '1';
+const limitsFile = join(state, 'limits.json');
+const limits: LimitsFile = readLimitsFile(
+  existsSync(limitsFile) ? readFileSync(limitsFile, 'utf8') : null,
+);
+const keepLimits = () => {
+  try {
+    writeFileSync(limitsFile, JSON.stringify(limits), { mode: 0o600 });
+  } catch (e) {
+    log(`limits: ${(e as Error).message}`);
+  }
+};
+let tray: Tray | null = null;
+let looking: NodeJS.Timeout | undefined;
+
+function ring(percent: number | null) {
+  const mac = process.platform === 'darwin';
+  // Twice as fine as it is shown. Black, which a Mac turns into the colour of its menu bar.
+  const size = mac ? 36 : 32;
+  const image = nativeImage.createFromBitmap(ringBitmap(percent, size, mac ? 0 : 128), {
+    width: size,
+    height: size,
+    scaleFactor: 2,
+  });
+  if (mac) image.setTemplateImage(true);
+  return image;
+}
+
+/** What the server has of the AIs of whoever is signed in. Null: nobody is, or it is not reached. */
+async function readings() {
+  const me = await client.me().catch(() => null);
+  if (!me?.developer) return null;
+  return client.chatOptions(`human:${me.developer.id}`).then(
+    (o) => o.ais,
+    () => null,
+  );
+}
+
+async function lookAtLimits() {
+  if (!limits.on || quitting) return;
+  const ais = await readings();
+  if (!limits.on || quitting) return;
+  const now = new Date();
+  const all = limitsOf(ais ?? [], now);
+  const most = fullest(all);
+  try {
+    tray ??= new Tray(ring(null));
+    tray.setImage(ring(most?.five ?? null));
+    tray.setToolTip(most ? `${most.name} · ${most.five}%` : 'Agentycs');
+    tray.setContextMenu(
+      Menu.buildFromTemplate([
+        ...all.flatMap((a, i) => [
+          ...(i ? [{ type: 'separator' as const }] : []),
+          ...a.lines.map((label) => ({ label, click: show })),
+        ]),
+        ...(all.length ? [{ type: 'separator' as const }] : []),
+        { label: 'Open Agentycs', click: show },
+      ]),
+    );
+  } catch (e) {
+    // A Linux without a place for such signs. The warnings come all the same.
+    log(`limits: no sign (${(e as Error).message})`);
+  }
+  // Offline or signed out, nothing is known: nothing is said, and nothing forgotten.
+  if (!ais) return;
+  const { said, say } = notices(ais, limits.said, now);
+  if (JSON.stringify(said) !== JSON.stringify(limits.said)) {
+    limits.said = said;
+    keepLimits();
+  }
+  if (Notification.isSupported())
+    for (const n of say) {
+      const notice = new Notification({ title: n.title, ...(n.body ? { body: n.body } : {}) });
+      notice.on('click', show);
+      notice.show();
+    }
+  else for (const n of say) log(`limits: ${n.title}`);
+}
+
+function showLimits(on: boolean) {
+  limits.on = on;
+  keepLimits();
+  clearInterval(looking);
+  looking = undefined;
+  if (!on) {
+    tray?.destroy();
+    tray = null;
+    return;
+  }
+  void lookAtLimits();
+  looking = setInterval(() => void lookAtLimits(), 60_000);
+  looking.unref();
+}
+
+/** Said once, by the app: what does not work on a computer that cannot lock a program in. */
+async function tellAboutLock() {
+  const can = await canLockIn();
+  const told = join(state, 'lock-told');
+  const notice = lockNotice(can, process.platform, howToLock());
+  if (!notice) return rmSync(told, { force: true });
+  log(`lock: ${notice.text.replace(/\s+/g, ' ')}`);
+  if (existsSync(told) || FOR_TESTS) return;
+  writeFileSync(told, '');
+  void dialog.showMessageBox({ type: 'info', message: notice.title, detail: notice.text });
+}
 
 /** Without Apple's tools there is no git, and so no chat about a repository. */
 let askedForGit = false;
@@ -351,7 +487,8 @@ async function needsGit() {
 // --- updates
 
 const installed = appOf(app.getPath('exe'));
-const updates = app.isPackaged && !process.env.AGENTYCS_DATA;
+/** Only a Mac has a file to update from so far. Elsewhere the server still says when this app is too old. */
+const updates = app.isPackaged && !process.env.AGENTYCS_DATA && process.platform === 'darwin';
 
 /** Puts the new version in place of this one and opens it. Where that cannot be: the page to load it from. */
 let updating = false;
@@ -434,6 +571,17 @@ const menu = () =>
         submenu: [
           { label: 'New chat', accelerator: 'CmdOrCtrl+N', click: () => openAt('/') },
           { label: 'Show log', click: () => shell.showItemInFolder(logFile) },
+          ...(LIMITS
+            ? [
+                {
+                  label:
+                    process.platform === 'darwin' ? 'Limits in the menu bar' : 'Limits in the tray',
+                  type: 'checkbox' as const,
+                  checked: limits.on,
+                  click: (item: { checked: boolean }) => showLimits(item.checked),
+                },
+              ]
+            : []),
           { role: process.platform === 'darwin' ? 'close' : 'quit' },
         ],
       },
@@ -463,11 +611,7 @@ async function start() {
   if (updates && goHome(installed)) return app.exit(0);
   // One from the Dock gets almost none, and the AIs' programs are found through it.
   const path = await shellPath().catch(() => null);
-  process.env.PATH = [
-    ...new Set([...(path ?? '').split(':'), ...(process.env.PATH ?? '').split(':')]),
-  ]
-    .filter(Boolean)
-    .join(':');
+  process.env.PATH = mergePaths([path, process.env.PATH], process.platform);
   ses = session.fromPartition('persist:agentycs');
   // The window is only ever at our server's address, and nothing in a frame may ask.
   const allowed = (what: string, from: string, top: boolean) =>
@@ -510,6 +654,8 @@ async function start() {
   openWindow();
   ais.start();
   app.on('activate', show);
+  if (LIMITS && limits.on) showLimits(true);
+  void tellAboutLock().catch((e: Error) => log(`lock: ${e.message}`));
   if (updates && (await settle(installed).catch((e: Error) => log(`update: ${e.message}`))))
     void didNotUpdate();
   else void lookForUpdate();
@@ -552,4 +698,7 @@ else {
     void quit();
   });
   started = start();
+  // Windows and Linux start the app with the link, where a Mac hands it over.
+  const link = process.platform === 'darwin' ? undefined : linkIn(process.argv, APP_LINK);
+  if (link) onLink(link);
 }

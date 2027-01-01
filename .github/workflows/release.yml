@@ -51,3 +51,72 @@ jobs:
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Agentycs ${GITHUB_REF_NAME#v}" --notes "" "${files[@]}"
         env:
           GH_TOKEN: ${{ github.token }}
+
+  # The same app for Linux and Windows, added to the draft once the Mac's is there. Nobody has used
+  # the Windows one yet: a person tries these before they publish, or takes them out of the draft.
+  # If one of them fails, the draft stays as it is.
+  linux:
+    name: Agentycs for Linux
+    needs: mac
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (node24)
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0 (node24)
+        with:
+          node-version: 22
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec vitest run packages/client/test/platform.test.ts apps/desktop/test/system.test.ts apps/desktop/test/limits.test.ts
+      - run: pnpm --filter @ycs/desktop package
+        env:
+          AGENTYCS_SERVER: ${{ vars.AGENTYCS_SERVER || 'https://agentycs-production.up.railway.app' }}
+      - name: It starts, and stays
+        # 124: still there after half a minute, when it is ended.
+        run: |
+          AGENTYCS_DATA="$RUNNER_TEMP/data" timeout 30 xvfb-run -a apps/desktop/release/linux-unpacked/agentycs --no-sandbox || test $? -eq 124
+          test -f "$RUNNER_TEMP/data/state/limits.json"
+      - name: Into the draft, with their checksums
+        working-directory: apps/desktop/release
+        run: |
+          sha256sum Agentycs-linux-* > Agentycs-linux.sha256
+          gh release upload "$GITHUB_REF_NAME" Agentycs-linux-* Agentycs-linux.sha256 --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  windows:
+    name: Agentycs for Windows
+    needs: mac
+    runs-on: windows-latest
+    continue-on-error: true
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (node24)
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0 (node24)
+        with:
+          node-version: 22
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @ycs/desktop package
+        env:
+          AGENTYCS_SERVER: ${{ vars.AGENTYCS_SERVER || 'https://agentycs-production.up.railway.app' }}
+      - name: It starts, and stays
+        run: |
+          AGENTYCS_DATA="$RUNNER_TEMP/data" timeout 30 apps/desktop/release/win-unpacked/Agentycs.exe || test $? -eq 124
+          test -f "$RUNNER_TEMP/data/state/limits.json"
+      - name: Into the draft, with their checksums
+        working-directory: apps/desktop/release
+        run: |
+          sha256sum Agentycs-windows-* > Agentycs-windows.sha256
+          gh release upload "$GITHUB_REF_NAME" Agentycs-windows-* Agentycs-windows.sha256 --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Finding and starting the AIs' programs, on a real Windows
+        if: always()
+        run: pnpm exec vitest run packages/client/test/platform.test.ts apps/desktop/test/system.test.ts apps/desktop/test/limits.test.ts

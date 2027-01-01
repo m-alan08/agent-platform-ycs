@@ -22,6 +22,7 @@ import {
   revokeConsent,
   runProcess,
 } from './runtime';
+import { startableOrAsIs } from './runtime/platform';
 import { superviseTree } from './runtime/process-tree';
 import type { StartExecutor } from './start';
 
@@ -187,7 +188,12 @@ export async function installProgram(
  * What a new terminal of this person has as PATH. A program that starts with the Mac or from the Dock
  * gets almost none.
  */
-export async function shellPath(shell = process.env.SHELL ?? '/bin/zsh'): Promise<string | null> {
+export async function shellPath(
+  shell = process.env.SHELL ?? '/bin/zsh',
+  platform: NodeJS.Platform = process.platform,
+): Promise<string | null> {
+  // Windows gives every program the same PATH, and has no such shell to ask.
+  if (platform === 'win32') return null;
   const r = await runProcess(shell, ['-lic', 'printf "\\n<agentycs>%s</agentycs>\\n" "$PATH"'], {
     cwd: homedir(),
     signal: new AbortController().signal,
@@ -361,11 +367,13 @@ export class Connector {
     bin: string,
   ): Promise<ConnectProblem | null> {
     return new Promise((resolve) => {
-      const child: ChildProcess = spawn(bin, login.args, {
+      const start = startableOrAsIs(bin, login.args);
+      const child: ChildProcess = spawn(start.bin, start.args, {
         cwd: homedir(),
         env: { ...providerEnv(), ...login.env },
         stdio: ['pipe', 'pipe', 'pipe'],
         detached: true,
+        windowsHide: true,
       });
       const tree = superviseTree(child, 1_000);
       let text = '';
