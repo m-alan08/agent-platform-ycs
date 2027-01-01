@@ -67,7 +67,9 @@ function useServerTime(now: string, read: number): number {
 
 export function Work({ work, now, read }: { work: TeamWork[]; now: string; read: number }) {
   const time = useServerTime(now, read);
-  const row = (w: TeamWork) => <WorkRow key={w.id} w={w} time={time} />;
+  // Which repository: only where they are of several.
+  const several = new Set(work.map((w) => w.projectName)).size > 1;
+  const row = (w: TeamWork) => <WorkRow key={w.id} w={w} time={time} several={several} />;
   const working = work.filter((w) => w.state === 'working');
   const waiting = work.filter((w) => w.state !== 'working');
   return (
@@ -88,7 +90,7 @@ export function Work({ work, now, read }: { work: TeamWork[]; now: string; read:
   );
 }
 
-function WorkRow({ w, time }: { w: TeamWork; time: number }) {
+function WorkRow({ w, time, several }: { w: TeamWork; time: number; several: boolean }) {
   const { get } = useDirectory();
   const ai = w.agentId ? get({ kind: 'agent', id: w.agentId }) : undefined;
   const below = w.state === 'working' ? w.step : waitsText(w);
@@ -99,6 +101,11 @@ function WorkRow({ w, time }: { w: TeamWork; time: number }) {
         <div className="flex gap-1.5">
           <span className="min-w-0 truncate font-medium">{w.personName}</span>
           <span className="max-w-[50%] shrink-0 truncate text-muted">{w.agentName}</span>
+          {several && (
+            <span className="ml-auto max-w-[30%] shrink-0 truncate text-xs text-muted">
+              {w.projectName}
+            </span>
+          )}
         </div>
         <div className="truncate">
           {w.chatId ? (

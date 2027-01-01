@@ -290,6 +290,7 @@ try {
     models: [{ kind: 'week', usedPercent: 12, resetsAt: inHours(60), model: 'fable' }],
   });
   await report(codex, { windows: [{ kind: 'week', usedPercent: 97, resetsAt: inHours(30) }] });
+  await chat(secret, 'Plan the lab');
   const hers = await open(maya, 'light');
   const ring = hers.getByRole('button', { name: 'Usage' });
   await ring.waitFor();
@@ -319,9 +320,42 @@ try {
   await limits.getByText('97% used').waitFor();
   check((await bars()).join() === 'Weekly limit', 'usage: another AI has its own limits');
   if (shots) await hers.screenshot({ path: join(shots, 'usage-codex.png') });
+  const onTop = await limits.evaluate((d) => {
+    const r = d.getBoundingClientRect();
+    for (let x = r.left + 4; x < r.right; x += 16)
+      for (let y = r.top + 4; y < r.bottom; y += 16)
+        if (!d.contains(document.elementFromPoint(x, y))) return false;
+    return r.left >= 0 && r.right <= innerWidth;
+  });
+  check(onTop, 'usage: nothing of the page lies over it, and none of it is cut off');
+  await limits.getByRole('radio', { name: 'ChatGPT' }).press('ArrowLeft');
+  await limits.getByText('Weekly · Fable').waitFor();
+  check(true, 'usage: the arrow keys go from one AI to the next');
   await hers.keyboard.press('Escape');
   await limits.waitFor({ state: 'detached' });
-  check(true, 'usage: Escape closes it');
+  check(
+    await ring.evaluate((b) => b === document.activeElement),
+    'usage: Escape closes it and gives the focus back',
+  );
+  // Her chats stand under the repository they work in, each of which folds.
+  const yours = hers.getByRole('region', { name: 'Yours' });
+  const lab = yours.getByRole('group', { name: 'Lab' });
+  await lab.getByRole('link', { name: 'Plan the lab' }).waitFor();
+  const shop = yours.getByRole('group', { name: 'Shop' });
+  check((await shop.getByRole('link').count()) === 5, 'repositories: the newest five of each');
+  await shop.getByRole('button', { name: 'Shop' }).click();
+  await shop.getByRole('button', { name: 'Shop', expanded: false }).waitFor();
+  check(
+    (await shop.getByRole('link').count()) === 0 && (await lab.getByRole('link').count()) > 0,
+    'repositories: one folds, the other stays',
+  );
+  await shop.getByRole('button', { name: 'Shop' }).click();
+  const box = async (name: string) =>
+    (await hers.getByRole('region', { name }).first().boundingBox())?.y ?? 0;
+  check(
+    (await box('Yours')) < (await box('Team')),
+    'sidebar: one’s own chats stand above the team',
+  );
   check(!errors.length, `no page errors${errors.length ? `: ${errors.join(' | ')}` : ''}`);
 } catch (e) {
   failures.push(String(e));
