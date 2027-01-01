@@ -33,8 +33,10 @@ interface BranchRow {
   pull_request: string | null;
 }
 /** With the commit it was opened or last seen for. */
-type SavedPullRequest = ChatPullRequest & {
+export type SavedPullRequest = ChatPullRequest & {
   commit: string;
+  /** When it was first saved here: for one opened through Agentycs, when it was opened. */
+  openedAt?: string;
   /** When it was first seen merged here. None for one that was merged before this was kept. */
   mergedAt?: string;
 };
@@ -384,8 +386,11 @@ export function savePullRequest(
     const was = saved ? (JSON.parse(saved) as SavedPullRequest) : undefined;
     const same = was?.number === pr.number && was.state === 'merged';
     const mergedAt = pr.state !== 'merged' ? undefined : same ? was.mergedAt : iso(ctx);
+    // One from before this was kept has none, and gets none.
+    const openedAt = was?.number === pr.number ? was.openedAt : iso(ctx);
     const next = JSON.stringify({
       ...{ ...pr, commit },
+      ...(openedAt ? { openedAt } : {}),
       ...(mergedAt ? { mergedAt } : {}),
     } satisfies SavedPullRequest);
     if (!chat || saved === next) return;

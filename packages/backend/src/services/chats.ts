@@ -128,6 +128,7 @@ import {
   rewriteRun,
   workerReady,
 } from './runs';
+import { assertMakerAllowed, makerAllowed, onlyBlockedHere, ownerLookOf } from './rules';
 import { broughtRefs, mayBring } from './shown';
 import { assignTask, createTask, getTaskRecord, transition, updateTask } from './tasks';
 import { MEET_LINES, OWN_LINES, TEAM_LINES, chatLines, meetLine } from './teammate-lines';
@@ -799,10 +800,12 @@ export function getChat(ctx: Ctx, id: string, at?: string): ChatDetail {
   const overlaps = meetingsOf(ctx, c).slice(0, TEAMMATES_MAX);
   const other = (chatId: string) => chatRecord(ctx, chatId);
   const pause = pauseOf(ctx, version.runs.at(-1), other, person(ctx));
+  const ownerLook = ownerLookOf(ctx, c);
   return {
     chat: listItem(ctx, c, version.runs.at(-1)),
     entries,
     ...(branch ? { branch } : {}),
+    ...(ownerLook ? { ownerLook } : {}),
     ...(overlaps.length
       ? {
           overlaps: overlaps.map((m) => ({
@@ -910,7 +913,8 @@ export function aisOf(ctx: Ctx, developerId: string): ChatAi[] {
           usage: currentUsage(ctx, a.id),
           answers: a.capabilities.includes(MANAGED_RUNS),
           projectIds: [...new Set(sessions.map((s) => s.projectId))].filter(
-            (id) => !p || hasCredential(ctx, a.id, id),
+            // Where the owner's rules leave its maker out, it is not offered and takes nothing over.
+            (id) => (!p || hasCredential(ctx, a.id, id)) && makerAllowed(ctx, id, a),
           ),
           ready: workerReady(ctx, a.id),
           ...(isOut(ctx, a.id) ? { out: true } : {}),
@@ -1009,6 +1013,7 @@ function chooseAi(
   current: string | undefined,
   withFiles: boolean,
 ) {
+  assertMakerAllowed(ctx, c.projectId, asked);
   const here = aisOf(ctx, c.ownerId).filter((a) => a.answers && a.projectIds.includes(c.projectId));
   const able = here.filter((a) => !withFiles || !lacks(ctx, a.id, 'files'));
   if (here.some((a) => !asked || a.id === asked) && !able.some((a) => !asked || a.id === asked))
@@ -1019,7 +1024,12 @@ function chooseAi(
     return a;
   }
   const best = able[0];
-  if (!best) throw new AppError('conflict', 'None of your AIs can answer here yet.', 409);
+  if (!best)
+    throw new AppError(
+      'conflict',
+      onlyBlockedHere(ctx, c.projectId, c.ownerId) ?? 'None of your AIs can answer here yet.',
+      409,
+    );
   const work = able.filter((a) => !isOut(ctx, a.id));
   const same = (work.length ? work : able).find(
     (a) => a.id === current && a.usage?.state !== 'limited',
@@ -1659,7 +1669,7 @@ export function tellWaiting(ctx: Ctx, ended: Run): void {
 const person = (ctx: Ctx) => (id: string) => nameOf(ctx, 'human', id);
 
 /** Every file that the newest version of this chat has changed since its last merged pull request. */
-function changedIn(ctx: Ctx, c: Chat): string[] {
+export function changedIn(ctx: Ctx, c: Chat): string[] {
   const merged =
     ctx.db.get<{ at: string | null }>(
       `SELECT max(json_extract(doc, '$.releasedAt')) AS at FROM work_claims

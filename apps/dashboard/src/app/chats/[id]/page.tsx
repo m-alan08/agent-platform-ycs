@@ -11,6 +11,7 @@ import type {
   ChatFile,
   ChatPart,
   NextMessage,
+  OwnerLook,
 } from '@ycs/protocol';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
@@ -306,6 +307,10 @@ function ChatView({ id }: { id: string }) {
               onShow={show}
               branch={i === lastChange && !erasesAt ? branch : undefined}
               onGithub={!!branch}
+              look={{
+                ownerLook: (detail as ChatDetail).ownerLook,
+                owner: !own && session?.role === 'owner' && !erasesAt ? me?.id : undefined,
+              }}
               me={own ? me?.id : undefined}
               onBranch={res.reload}
               onForget={
@@ -587,9 +592,12 @@ function Entry({
   onForget,
   branch,
   onGithub,
+  look,
   me,
   onBranch,
 }: {
+  /** What of the changes waits for the owner of the organization, and who may say yes here. */
+  look?: { ownerLook?: OwnerLook | undefined; owner?: string | undefined };
   entry: ChatEntry;
   entries: ChatEntry[];
   index: number;
@@ -609,7 +617,10 @@ function Entry({
 }) {
   const changesOf = (changes: ChatChanges, draft = false) =>
     branch ? (
-      <BranchChanges {...{ chatId: chat.id, changes, draft, branch, me }} onChange={onBranch} />
+      <BranchChanges
+        {...{ chatId: chat.id, changes, draft, branch, me, ...look }}
+        onChange={onBranch}
+      />
     ) : (
       <Changes changes={changes} draft={draft}>
         {/* On GitHub the newest ones say where it all is. */}

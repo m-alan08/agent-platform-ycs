@@ -252,6 +252,8 @@ import {
 import { tellDaily } from './services/channel-events';
 import { nextShow, reportRefs, showRef, waitsToShow } from './services/shown';
 import { teamOverview } from './services/team';
+import { teamWeek } from './services/week';
+import { approveOwnerLook, getRules, listOwnerLooks, setRules } from './services/rules';
 import { reportModels } from './services/models';
 import {
   answerAsk,
@@ -562,6 +564,16 @@ export function createApp(opts: AppOptions) {
   route('GET', '/members', () => listMembers(db, me()));
   route('POST', '/members', ({ body }) => setMember(db, me(), SetMemberRequest.parse(body)));
   route('GET', '/team', () => teamOverview(ctx, me()));
+  // --- for the owner of the organization: the week, and the rules of a project
+  route('GET', '/team/week', () => teamWeek(ctx));
+  route('GET', '/owner/looks', () => listOwnerLooks(ctx));
+  route('GET', '/projects/:project/rules', ({ params }) => getRules(ctx, params.project!));
+  route('PUT', '/projects/:project/rules', ({ params, body }) =>
+    setRules(ctx, params.project!, body),
+  );
+  route('POST', '/chats/:chatId/owner-look', ({ params, body }) =>
+    approveOwnerLook(ctx, params.chatId!, body),
+  );
   route('POST', '/stream/ticket', () => tickets.issue(me()), 201);
   route('GET', '/projects/:project/access', ({ params }) =>
     listProjectAccess(ctx, params.project!),

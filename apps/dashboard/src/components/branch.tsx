@@ -1,10 +1,10 @@
 'use client';
 
-import type { ChatBranch, ChatChanges, PushProblem } from '@ycs/protocol';
+import type { ChatBranch, ChatChanges, OwnerLook, PushProblem } from '@ycs/protocol';
 import { type ReactNode, useEffect, useState } from 'react';
 import { api } from '@/lib/api';
 import { changed } from '@/lib/chats';
-import { Button, usePending } from './ui';
+import { ActionButton, Button, usePending } from './ui';
 
 const PROBLEMS: Record<PushProblem, string> = {
   unreachable: 'Could not reach GitHub.',
@@ -16,6 +16,15 @@ const PROBLEMS: Record<PushProblem, string> = {
   other_repository: 'The folder on that computer is another repository.',
   unpublished: 'Commits of yours that are not on GitHub would go with it.',
 };
+
+/** Which of the owner's paths the changes touch, and whether the owner said yes. */
+export function lookNote(l: OwnerLook): string {
+  const n = l.paths.length + (l.more ?? 0);
+  const what = `${l.paths.slice(0, 3).join(', ')}${n > 3 ? ` and ${n - 3} more` : ''}`;
+  return l.state === 'approved'
+    ? `${l.by ?? 'The owner'} said yes to the changes in ${what}.`
+    : `Changes ${what}, which the owner looks at first.`;
+}
 
 export function Changes({
   changes: c,
@@ -56,9 +65,15 @@ export function BranchChanges({
   changes,
   draft,
   branch: b,
+  ownerLook: look,
+  owner,
   me,
   onChange,
 }: {
+  /** Its changes touch a path that the owner of the organization looks at. */
+  ownerLook?: OwnerLook | undefined;
+  /** Set for an owner who reads somebody else's chat: they can say yes. */
+  owner?: string | undefined;
   chatId: string;
   changes: ChatChanges;
   draft?: boolean;
@@ -113,7 +128,9 @@ export function BranchChanges({
   const note =
     error ??
     (b.state === 'failed' ? PROBLEMS[b.problem ?? 'unreachable'] : null) ??
-    (b.state === 'ask' && me && warned ? 'Everyone can see this repository.' : null);
+    (b.state === 'ask' && me && warned ? 'Everyone can see this repository.' : null) ??
+    (look ? lookNote(look) : null);
+  const waits = look?.state === 'waiting';
   return (
     <div>
       <Changes changes={changes} {...(draft ? { draft } : {})}>
@@ -131,7 +148,23 @@ export function BranchChanges({
             warned ? undefined : () => setWarned(true),
           )}
         {b.canOpen &&
+          !waits &&
           button('Create PR', 'Creating PR…', (as) => api.openPullRequest(chatId, { as }))}
+        {b.canOpen && waits && me && (
+          <span className="ml-auto text-muted">Create PR waits for the owner’s yes</span>
+        )}
+        {waits && owner && (
+          <ActionButton
+            className="ml-auto"
+            pendingLabel="…"
+            action={() =>
+              api.approveOwnerLook(chatId, { as: { kind: 'human', id: owner } }).then(onChange)
+            }
+            onFail={(e) => setError(e.message)}
+          >
+            Yes
+          </ActionButton>
+        )}
         {b.state === 'pushed' && !b.canOpen && pr && (
           <a
             href={pr.url}

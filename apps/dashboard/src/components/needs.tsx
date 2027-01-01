@@ -10,6 +10,7 @@ import { useResource } from '@/lib/live';
 import { WHY, needsOf, wanted } from '@/lib/needs';
 import { NotifyMe, useAttention } from './attention';
 import { NeedRow } from './need-row';
+import { OwnerLooks, useOwnerLooks } from './owner-looks';
 import { OverlapChoices } from './overlap-ask';
 import { ActionButton } from './ui';
 
@@ -30,10 +31,11 @@ export function NeedsYou({ alone }: { alone: boolean }) {
     (n) => path !== `/chats/${n.chat.id}`,
   );
   const given = handovers.data ?? [];
+  const looks = useOwnerLooks();
   const [all, setAll] = useState(false);
   // One's own chats below stay on the screen.
   const shown = all ? needs : needs.slice(0, Math.max(1, FEW - given.length));
-  if (!needs.length && !given.length) return null;
+  if (!needs.length && !given.length && !looks.data?.length) return null;
   return (
     <section aria-label="Needs you" className={alone ? 'pt-5' : 'pt-2'}>
       {alone && (
@@ -43,6 +45,7 @@ export function NeedsYou({ alone }: { alone: boolean }) {
         </div>
       )}
       <ul>
+        <OwnerLooks looks={looks} />
         {given.map((h) => (
           <NeedRow
             key={h.id}

@@ -29,6 +29,7 @@ import {
   pushRow,
   savePullRequest,
 } from '../services/pushes';
+import { assertOwnerLook } from '../services/rules';
 import { getRunRecord, held } from '../services/runs';
 import { type Github, type OpenedRepository, GithubError } from './github';
 import { identityOf } from './service';
@@ -209,6 +210,7 @@ export function pushRoutes({ ctx, route, me }: ModuleDeps, github: Github): void
     const b = branchToOpen(ctx, chatRunsNow(ctx, c));
     if (b.saved?.state === 'open') return { ok: true };
     if (!b.pushed) throw conflict('The changes are not on GitHub yet.');
+    assertOwnerLook(ctx, c); // a path of the owner's rules: their yes comes first
     const work = (async () => {
       const repo = await open(c.projectId);
       const login = await pusher(repo, c.ownerId);
