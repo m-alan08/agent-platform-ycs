@@ -266,3 +266,40 @@ with a real AI.
   There is no weekly mail: the server sends no mail.
 - None of the new screens has a browser test of its own or was seen with a real account. The 14 browser suites, which
   cover the screens around them, passed on this build (2027-01-01).
+
+## Going back, issues, guide lines, let-in teammates, schedules, sets, phone, Slack, other systems (1.33.0)
+
+Built on 2027-01-01 and tested with stand-ins for GitHub, the AIs, the push services and Slack. Not tried: github.com,
+a real AI, a real phone, a real push service, a real Slack, a Mac's menu bar, Windows at all.
+
+- **Going back** restores what was committed after that answer; leftovers in the working copy are dropped. Not in a
+  chat without a repository. Where that commit is on another computer and not on GitHub, the refusal comes when the
+  answer is tried, not when going back. The version that went back gets its own branch and so its own pull request.
+- **Comments on lines** are kept in one browser until sent, and 10,000 characters go in one message.
+- **Issues**: the newest 300 open ones are listed, older ones by number; only for the project's GitHub repository.
+  Nothing on screen says that the App lacks "Issues: Read-only". An issue named in the message's own text is not seen.
+- **Who knows a path** counts only changes pushed through Agentycs, the newest 2,000 answers.
+- **A line for the guide** comes from an AI and a person approved it; whether real AIs propose sparingly is unknown.
+  At 40 lines nothing more is added until one is removed.
+- **A let-in teammate who may write directs the owner's AI, on the owner's computer, in the owner's mode and on the
+  owner's plan.** Their text is marked as a teammate's, the owner's memory and instructions are left out for that
+  answer, and an AI's own program still has its own app's memory of the owner. They see that chat's reviews, pull
+  request state, overlap titles and thinking. No files, and not while an answer is under way. Only with sign-in.
+- **Sent later**: to the minute; a repeating one that is more than an hour late is left out; no files; it stops after
+  3 failures in a row. "When a limit is about to reset unused" is not built.
+- **Several AIs at once**: no files; the model and mode are the first AI's; a takeover at a limit can put two chats of
+  a set on one AI. Each uses its own plan.
+- **Nearly used up** acts at 80 % of the five-hour window only, counts an AI without a reading as having room, and is
+  always on.
+- **Phone**: a page for the home screen, not an app. A push is shown even with the page open. Pushes go on after the
+  12-hour sign-in ends, until turned off or signed out. After a restart of the server what already waits is not told
+  again. Nothing is retried. On an iPhone the page must be on the Home Screen first; signing in with GitHub inside
+  that page was never tried.
+- **Slack** gets the line of the day and, when the owner switches it on, a name and a link: no titles, no text.
+  Answering from Slack is not built. The webhook address is kept as plain text in the database and its backups.
+- **The menu bar's ring** was never seen on a Mac, and no signed-in run fed it.
+- **Linux**: the app was built and started here without a screen; nobody used it. **Windows**: nothing ran; its paths
+  are read and unit-tested only. There a program cannot be locked in, so Gemini and Grok do not answer and Claude runs
+  no code. Off macOS there is no dictation and no "Update". The release builds add unsigned Linux and Windows files to
+  the draft: take the Windows one out before publishing until somebody tried it.
+- None of these screens has a browser test of its own.

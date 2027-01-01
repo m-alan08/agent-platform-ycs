@@ -147,6 +147,39 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.33.0 (additive: the other eleven features of the research list)
+
+Everything is optional or new; an older server answers 404 for the new routes and the dashboard then shows none of it.
+
+- **Going back.** `Chat.backTo`; a message entry may carry `wentBack`; `POST /chats/:chatId/back` (`GoBackRequest
+{ as, answer: runId | null }`, null undoes it). The next message starts another version from that answer's commit.
+  An answer that continues from an earlier one now gets a branch of its own (`agentycs/<chat>-2`).
+- **From an issue.** `ChatIssue`, `IssueList`, `Chat.issue`, `StartChatRequest.issue` (a number; a chat may then have no
+  text), `ChatOverlap.issue`; `GET /projects/:project/issues?q=`. The pull request says `Closes #N.`
+- **Whoever knows a path.** `WhoKnows`, `AskWhoKnowsRequest`; `GET /chats/:chatId/knows?path=&as=`,
+  `POST /chats/:chatId/ask`. The question goes to that teammate's AI under the usual Allow.
+- **A line for the project's guide.** `RunOutput.proposal`, `RunFiles.learned` and `.proposes`, `ProjectGuide.learned`
+  (`LearnedLine`), an answer entry's `proposal`; `POST /chats/:chatId/proposals/:runId/add` and `/dismiss`,
+  `DELETE /projects/:project/guide/learned/:lineId?as=`. `MAX_GUIDE_LINE` 200, `MAX_LEARNED` 40. Id prefix `gdl_`.
+- **A teammate let into one chat.** `ChatGuest`, `LetInRequest`, `ChatGuests`; `ChatListItem.guest` and `.letIn`; a
+  message entry's `by`; `GET`/`PUT`/`DELETE /chats/:chatId/guest`, `GET /chats/shared`. A let-in teammate may read the
+  chat; with write, send text only. Every other route refuses them as before.
+- **Sent later.** `schedules.ts`: `ChatSchedule`, `ScheduleRepeat`, `CreateScheduleRequest`, `UpdateScheduleRequest`,
+  `ScheduleList`, `MAX_SCHEDULES` 20, `SCHEDULE_FAILURES` 3; `GET`/`POST /schedules`,
+  `PATCH`/`DELETE /schedules/:scheduleId`. Id prefix `sch_`.
+- **The same message to several AIs.** `StartChatRequest.alsoAgentIds` (`MAX_SET` 3 in all; needs `agentId` and a
+  repository, no files), `Chat.setId`, `Chat.kept`, `ChatDetail.set` (`ChatSetMember`), `POST /chats/:chatId/keep`.
+- **Nearly used up.** A `switch` entry may carry `nearly`: another AI answered because the usual one was at 80 % of
+  its five-hour window or more. Not when the person named the AI.
+- **Told when closed** (`notify.ts`): `PushInfo`, `SubscribePushRequest`, `UnsubscribePushRequest`, `PushMessage`;
+  `GET /push`, `POST /push/subscriptions`, `POST /push/unsubscribe`. Off unless the server has
+  `YCS_PUSH_PUBLIC_KEY`, `YCS_PUSH_PRIVATE_KEY` and `YCS_PUSH_SUBJECT`.
+- **Slack.** `SlackLink`, `SetSlackLinkRequest`; `GET`/`PUT /projects/:project/slack`, owner only. The address is
+  never given back.
+- GitHub App: new apps also ask for `issues: read`. An existing app must add "Issues: Read-only"; without it no issue
+  can be picked.
+- No protocol change for the menu bar's limits or for Windows and Linux.
+
 ### 1.32.0 (additive: what a pull request needs, a second AI's review, limits over time, the owner's rules)
 
 Eleven of the features in `brain/Feature-research.md`. Everything is optional or new; an older server answers 404 for

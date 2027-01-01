@@ -2,6 +2,10 @@
 
 Newest first. Date, choice, reason. By the founder unless it says otherwise. A changed decision replaces its old line and says what it was before.
 
+- 2027-01-01: **A teammate can be let into one chat by its owner**, to read or to write. It is the one exception to "teammates do not read each other's chats", chosen per chat and ended at any time. Before: no exception.
+- 2027-01-01 (by Claude, while building; the founder may change it): **Slack gets a name and a link only**, never a chat's title or text: Slack is outside of who may read what.
+- 2027-01-01 (by Claude, while building; the founder may change it): **Pushes to a phone go on after the 12-hour sign-in ends**, until turned off or signed out.
+- 2027-01-01 (by Claude, while building; the founder may change it): **Another AI answers when the usual one is at 80 % of its five-hour window**, unless the person named it. Always on.
 - 2027-01-01: **Build all 22 of [[Feature-research]].** What spends a plan by itself is off until its person switches it on ("Keep this pull request green"), and capped.
 - 2027-01-01 (by Claude, while building; the founder may change it): **The server never merges or approves a pull request**, also when it follows one.
 - 2027-01-01 (by Claude, while building; the founder may change it): **Owner's rules hold back opening a pull request**, not pushes: a change on an owner's path waits for the owner's yes to that commit.
