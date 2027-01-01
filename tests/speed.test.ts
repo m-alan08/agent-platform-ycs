@@ -286,6 +286,8 @@ describe('a request for work', () => {
       app,
       client,
       agent,
+      // The server listens to its own events too: only the requests that are held count here.
+      own: app.bus.size,
       send: (text: string) => client.startChat({ as, project: 'shop', text }),
       more: (id: string, text: string) => client.sendToChat(id, { as, text }),
       claim: (waitSeconds?: number, signal?: AbortSignal) =>
@@ -300,7 +302,7 @@ describe('a request for work', () => {
         ),
     };
   };
-  const listeners = (x: Awaited<ReturnType<typeof setup>>) => x.app.bus.size;
+  const listeners = (x: Awaited<ReturnType<typeof setup>>) => x.app.bus.size - x.own;
 
   it('is held until there is some, and one of two gets it', async () => {
     const x = await setup();

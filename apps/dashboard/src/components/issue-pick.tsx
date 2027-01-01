@@ -110,7 +110,7 @@ export function IssuePick({
             e.preventDefault();
             if (chosen) take(chosen);
           }}
-          className="mb-1 h-9 w-full rounded-lg bg-transparent px-3 placeholder:text-muted focus:outline-none"
+          className="mb-1 h-9 w-full rounded-lg bg-transparent px-3 placeholder:text-muted"
         />
         <ul
           id={`${id}-list`}

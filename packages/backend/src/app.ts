@@ -2129,7 +2129,7 @@ export function createApp(opts: AppOptions) {
   };
   const waiting = watchWaiting({
     ...{ ctx, authRequired, read: readAs, post, vapid: opts.push },
-    dashboardUrl: opts.dashboardUrl ?? opts.allowedOrigins[0] ?? '',
+    dashboardUrl: opts.dashboardUrl ?? opts.allowedOrigins?.[0] ?? '',
     ...(opts.waitingSettleMs === undefined ? {} : { settleMs: opts.waitingSettleMs }),
   });
   // What waits now was there before this start: only what comes from here on is told.

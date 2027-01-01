@@ -240,7 +240,7 @@ export function Composer({
               type="button"
               aria-label={asked ? 'Do not ask them' : 'Close'}
               onClick={() => setAbout(null)}
-              className="flex size-6 shrink-0 items-center justify-center rounded-md hover:bg-raised hover:text-fg"
+              className="flex size-6 shrink-0 items-center justify-center rounded-lg hover:bg-raised hover:text-fg"
             >
               <span aria-hidden>×</span>
             </button>
@@ -465,7 +465,7 @@ function Files({
                 onAsk(path);
               }}
               className={cx(
-                'ml-auto shrink-0 rounded-md px-2 py-1 text-muted hover:bg-line hover:text-fg',
+                'ml-auto shrink-0 rounded-lg px-2 py-1 text-muted hover:bg-line hover:text-fg',
                 path !== chosen && 'hidden group-hover:block',
               )}
             >
