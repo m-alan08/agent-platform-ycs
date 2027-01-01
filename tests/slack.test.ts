@@ -16,8 +16,20 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-const HOOK = ['https://hooks.slack.com', 'services', 'T00000000', 'B00000000', 'XXXXXXXXXXXXXXXXXXXXXXXX'].join('/');
-const OTHER = ['https://hooks.slack.com', 'services', 'T11111111', 'B11111111', 'YYYYYYYYYYYYYYYYYYYYYYYY'].join('/');
+const HOOK = [
+  'https://hooks.slack.com',
+  'services',
+  'T00000000',
+  'B00000000',
+  'XXXXXXXXXXXXXXXXXXXXXXXX',
+].join('/');
+const OTHER = [
+  'https://hooks.slack.com',
+  'services',
+  'T11111111',
+  'B11111111',
+  'YYYYYYYYYYYYYYYYYYYYYYYY',
+].join('/');
 const DAY = 24 * 3_600_000;
 
 async function world() {
