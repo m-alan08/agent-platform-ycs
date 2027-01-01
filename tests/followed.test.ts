@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { FollowTurnRequest } from '../packages/protocol/src';
 import { YcsClient } from '../packages/client/src';
 import { reapExpiredRuns } from '../packages/backend/src/services/runs';
+import { currentUsage } from '../packages/backend/src/services/usage';
 import { startServer } from '../packages/backend/test/helpers';
 
 const ends: Array<() => unknown> = [];
@@ -104,6 +105,22 @@ describe('a chat in the AI’s own app', () => {
     expect(await x.follow('t1', { after: null })).toMatchObject({ state: 'done' });
     expect(await x.client.listChats()).toHaveLength(1);
   });
+
+  it.each([
+    ['before it', 1, 'limited'],
+    ['after it', 20, 'ok'],
+  ])(
+    'shows that a limit is over when it was asked %s, not when it was read',
+    async (_, n, state) => {
+      const x = await setup();
+      await x.client.reportUsage(x.agent.id, { limited: true });
+      // The report came at second 10 by the clock of the server, which reads the answer much later.
+      for (const table of ['agent_usage', 'project_usage'])
+        x.s.app.db.run(`UPDATE ${table} SET doc = json_set(doc, '$.reportedAt', ?)`, x.at(10));
+      await x.answer(await x.follow('t1', { after: null, at: x.at(n) }), 'Done.', 30);
+      expect(currentUsage(x.s.app.ctx, x.agent.id)?.state).toBe(state);
+    },
+  );
 
   it('goes on when its worker comes back, and shows as stopped meanwhile', async () => {
     const x = await setup();

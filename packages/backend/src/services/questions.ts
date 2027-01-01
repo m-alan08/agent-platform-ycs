@@ -45,7 +45,6 @@ import {
   NOTHING_YET,
   saveChat,
   answererOf,
-  aisOf,
   answerersOf,
   askedIn,
   canDecide,
@@ -77,6 +76,7 @@ import {
 import { keepPlace, placeOfAi } from './channel-ais';
 import { cancelRun, createRun, isLapsed, workerReady } from './runs';
 import { assignTask, createTask, getTaskRecord, transition, updateTask } from './tasks';
+import { usageIn } from './usage';
 
 /** An answer that comes later than this waits for the person who asked for the work. */
 const GOES_ON_MS = 24 * 3_600_000;
@@ -455,7 +455,7 @@ function startAnswer(ctx: Ctx, q: Question, c: Chat, agentId: string): void {
   if (!asked || asked === agentId) delete q.instead;
   else if (q.instead) q.instead.to = agentId;
   else {
-    const usage = aisOf(ctx, c.ownerId).find((a) => a.id === asked)?.usage;
+    const usage = usageIn(ctx, asked, c.projectId);
     q.instead = {
       from: asked,
       to: agentId,

@@ -979,12 +979,14 @@ export const MIGRATIONS: string[] = [
   CREATE INDEX runs_owing ON runs (status) WHERE json_type(doc, '$.owes') IS NOT NULL;
   `,
   // How much of its plan an agent has used, as reports with a credential for the project say ('': a
-  // report without a sign-in, for every project). `agent_usage` has all reports together. And what the
+  // report without a sign-in, for every project). `seq` is the order of the reports about an agent, which
+  // no clock tells. `agent_usage` has all reports together, for people to see. And what the
   // owner of an objective was last told about when an agent goes on ('': nobody knows).
   `
   CREATE TABLE project_usage (
     agent_id TEXT NOT NULL REFERENCES agents(id),
     project_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
     doc TEXT NOT NULL,
     PRIMARY KEY (agent_id, project_id)
   );

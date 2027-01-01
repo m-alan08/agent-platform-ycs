@@ -131,7 +131,7 @@ import {
 import { broughtRefs, mayBring } from './shown';
 import { assignTask, createTask, getTaskRecord, transition, updateTask } from './tasks';
 import { MEET_LINES, OWN_LINES, TEAM_LINES, chatLines, meetLine } from './teammate-lines';
-import { PLATFORM_WROTE, currentUsage, hasCredential } from './usage';
+import { PLATFORM_WROTE, currentUsage, hasCredential, usageIn } from './usage';
 import { ASKED, REASSIGNED, isOut, stoppedAtStart, triedInVain } from './working';
 import { listProjects } from './workspace';
 
@@ -832,8 +832,11 @@ export function getThinking(ctx: Ctx, id: string, runId: string): ChatThinking {
 
 // --- choosing an AI
 
-/** This person's AIs in the caller's organization, best first: room under the limit, then online. */
-export function aisOf(ctx: Ctx, developerId: string): ChatAi[] {
+/**
+ * This person's AIs in the caller's organization, best first: room under the limit, then online. Which
+ * one works in a project is chosen with `projectId`: a limit counts there as far as it was reported for it.
+ */
+export function aisOf(ctx: Ctx, developerId: string, projectId?: string): ChatAi[] {
   const p = currentPrincipal();
   const agents = docs<Agent>(
     ctx.db.all(
@@ -864,7 +867,7 @@ export function aisOf(ctx: Ctx, developerId: string): ChatAi[] {
           provider: a.provider,
           ...(a.app ? { app: a.app } : {}),
           connection: presence(ctx, a.id, best ?? 'ended'),
-          usage: currentUsage(ctx, a.id),
+          usage: projectId ? usageIn(ctx, a.id, projectId) : currentUsage(ctx, a.id),
           answers: a.capabilities.includes(MANAGED_RUNS),
           projectIds: [...new Set(sessions.map((s) => s.projectId))].filter(
             (id) => !p || hasCredential(ctx, a.id, id),
@@ -899,7 +902,7 @@ export function answerersOf(ctx: Ctx, q: Question): ChatAi[] {
   const c = chatRecord(ctx, q.toChatId!);
   // Asked by its name alone it answers itself, or nobody does.
   const only = aiOfPlace(ctx, c.id);
-  return aisOf(ctx, c.ownerId).filter(
+  return aisOf(ctx, c.ownerId, c.projectId).filter(
     (a) =>
       a.answers &&
       (!only || a.id === only) &&
@@ -966,7 +969,9 @@ function chooseAi(
   current: string | undefined,
   withFiles: boolean,
 ) {
-  const here = aisOf(ctx, c.ownerId).filter((a) => a.answers && a.projectIds.includes(c.projectId));
+  const here = aisOf(ctx, c.ownerId, c.projectId).filter(
+    (a) => a.answers && a.projectIds.includes(c.projectId),
+  );
   const able = here.filter((a) => !withFiles || !lacks(ctx, a.id, 'files'));
   if (here.some((a) => !asked || a.id === asked) && !able.some((a) => !asked || a.id === asked))
     throw new AppError('conflict', 'Update Agentycs on your computer to use files.', 409);
@@ -2198,7 +2203,7 @@ export function passOver(ctx: Ctx, run: Run): void {
   if (!run.chatId || !stoppedAtStart(run)) return;
   const c = chatRecord(ctx, run.chatId);
   if (latestRun(ctx, c)?.id !== run.id || isByName(ctx, c, run)) return;
-  const next = aisOf(ctx, c.ownerId).find(
+  const next = aisOf(ctx, c.ownerId, c.projectId).find(
     (a) => a.id !== run.agent.id && a.ready && canTake(ctx, c, a),
   );
   if (next) moveTo(ctx, c, run, next.id, INSTEAD);
@@ -2218,7 +2223,7 @@ export function takeWaiting(
 ): boolean {
   const scope = projectScope(ctx.db);
   return requestScope.exit(() => {
-    if (currentUsage(ctx, agentId)?.state === 'limited' || isOut(ctx, agentId)) return false;
+    if (isOut(ctx, agentId)) return false;
     const waiting = docs<Run>(
       ctx.db.all(
         `SELECT doc FROM runs WHERE (status IN ('queued', 'paused')
@@ -2236,6 +2241,7 @@ export function takeWaiting(
     );
     let mine = false;
     for (const r of waiting) {
+      if (usageIn(ctx, agentId, r.projectId)?.state === 'limited') continue;
       const out = stoppedAtStart(r);
       if (r.status === 'paused' && !out) {
         mine = handOver(r.agent.id) || mine;
@@ -2245,7 +2251,7 @@ export function takeWaiting(
       const old = ctx.now().getTime() - Date.parse(r.createdAt) > WAITED_MS;
       if (!out && (!old || workerReady(ctx, r.agent.id))) continue;
       if (r.cancelRequested || latestRun(ctx, c)?.id !== r.id || isByName(ctx, c, r)) continue;
-      const me = aisOf(ctx, c.ownerId).find((a) => a.id === agentId);
+      const me = aisOf(ctx, c.ownerId, c.projectId).find((a) => a.id === agentId);
       if (!me || !canTake(ctx, c, me)) continue;
       moveTo(ctx, c, r, agentId, out ? INSTEAD : MOVED);
       mine = true;

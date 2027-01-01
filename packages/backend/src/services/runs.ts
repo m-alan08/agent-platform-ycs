@@ -88,7 +88,7 @@ import { recordWorkerError, recordWorkerSeen } from './worker-health';
 import { mayAnswer, tellChannelOf } from './question-store';
 import { cleanSteps, dropLive, keepLive, liveOf } from './live';
 import { getTaskRecord, transition } from './tasks';
-import { isShortWait, usageIn, usedText } from './usage';
+import { isShortWait, reportsOf, usageIn, usedText } from './usage';
 import {
   LIMIT_AGAIN_MS,
   MAY_START,
@@ -519,7 +519,12 @@ export function renewAfterDowntime(ctx: Ctx): number {
 
 /** Leases are capabilities: only the claim response carries the token. */
 export function publicRun(record: Run): Run {
-  const { owes: _owes, reported: _reported, ...r } = record as Owing & Reported;
+  const {
+    owes: _owes,
+    reported: _reported,
+    knew: _knew,
+    ...r
+  } = record as Owing & Reported & Began;
   if (!r.lease) return r;
   const { token: _token, ...lease } = r.lease;
   return { ...r, lease };
@@ -1344,6 +1349,11 @@ export function stopAtLimit(ctx: Ctx, agentId: string): void {
   }
 }
 
+/** How many reports about its agent's plan there were when it began: an answer shows nothing about later ones. */
+type Began = Run & { knew?: number };
+export const reportsBefore = (r: Run): number | undefined => (r as Began).knew;
+const begins = <T extends Run>(ctx: Ctx, r: T): T => ({ ...r, knew: reportsOf(ctx, r.agent.id) });
+
 /**
  * An answer showed that a limit is over whose end nobody knew. What waits for it in these projects
  * ('': in all) goes on now, and not only after its hour.
@@ -1569,10 +1579,12 @@ function claim(ctx: Ctx, input: unknown, ended: string[]): { run: Run | null } {
         (r.timeoutSeconds !== undefined
           ? new Date(Date.parse(now) + r.timeoutSeconds * 1000).toISOString()
           : undefined);
+      // One whose answer is there already, or may be on its computer, asks nothing of the provider.
+      const asks = !wasRunning && !r.checkpoint?.output;
       const claimed: Run = {
         ...move(
           ctx,
-          { ...r, attempts: r.attempts + 1 },
+          { ...(asks ? begins(ctx, r) : r), attempts: r.attempts + 1 },
           'running',
           wasRunning ? 'reclaimed after an expired lease' : `claimed by ${req.workerId}`,
           req.workerId,
@@ -1603,8 +1615,9 @@ function claim(ctx: Ctx, input: unknown, ended: string[]): { run: Run | null } {
           hasCheckpoint: !!claimed.checkpoint?.output || !!claimed.checkpoint?.providerSessionId,
         },
       });
-      const { own: _own, ...without } = claimed;
-      return { run: req.can?.includes('own') ? claimed : without };
+      const given: Run = { ...publicRun(claimed), lease: claimed.lease! };
+      const { own: _own, ...without } = given;
+      return { run: req.can?.includes('own') ? given : without };
     }
     return { run: null };
   });
@@ -1661,7 +1674,7 @@ export function beginFollowed(
     createdAt: o.at,
     updatedAt: iso(ctx),
   };
-  save(ctx, run, true);
+  save(ctx, begins(ctx, run), true);
   return { run, token: lease.token };
 }
 
@@ -1672,7 +1685,9 @@ export function takeFollowed(ctx: Ctx, r: Run, hold: Hold, more = false): string
     return null;
   const lease = leaseFor(ctx, hold);
   const next: Run = {
-    ...(r.status === 'running' ? r : move(ctx, r, 'running', 'it goes on in its own app')),
+    ...(r.status === 'running'
+      ? r
+      : begins(ctx, move(ctx, r, 'running', 'it goes on in its own app'))),
     lease,
   };
   delete next.cancelRequested;
