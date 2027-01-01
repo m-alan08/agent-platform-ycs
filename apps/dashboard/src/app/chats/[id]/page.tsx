@@ -280,7 +280,9 @@ function ChatView({ id }: { id: string }) {
           onChange={res.reload}
         />
         <p className="max-w-1/2 shrink-0 truncate text-xs text-muted">
-          {own ? chat.repository : chat.ownerName}
+          {own
+            ? (chat.repository ?? project)
+            : [chat.ownerName, project].filter(Boolean).join(' · ')}
         </p>
         {chat.from && <p className="shrink-0 text-xs text-muted">In {appName(chat.from.app)}</p>}
       </header>
@@ -434,7 +436,7 @@ function ChatView({ id }: { id: string }) {
               filesOf={chat.repository ? chat.projectId : undefined}
               onEmptyUp={() => entries.findLast((e) => e.type === 'message')?.text}
               names={() => namesIn(entries.flatMap((e) => ('text' in e && e.text ? [e.text] : [])))}
-              note={project && readers(project, auth === 'required')}
+              note={project && readers(project, auth === 'required' && !founder)}
             >
               {options.data && (
                 <ModelMenu ais={ais} value={chosen} agreed={chat.picks} onChange={setPick} />

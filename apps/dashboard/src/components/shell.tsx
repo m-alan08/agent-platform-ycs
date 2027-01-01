@@ -7,6 +7,8 @@ import { useEffect, useRef, useState } from 'react';
 import { followFocus } from '@/lib/ring';
 import { api } from '@/lib/api';
 import { channelsIn } from '@/lib/channels';
+import { type ChatGroup, FEW, byRepository } from '@/lib/by-repository';
+import { foldedBy, rememberFolded } from '@/lib/folded';
 import { followLooks } from '@/lib/ai-looks';
 import { markOf } from '@/lib/chats';
 import { cx } from '@/lib/format';
@@ -356,26 +358,107 @@ function Chats({
   head?: React.ReactNode;
 }) {
   const [all, setAll] = useState(false);
+  const groups = useGroups(chats);
   if (!chats.length && !head) return null;
   // What is new is never behind the button.
   const shown = all ? chats : chats.filter((c, i) => i < SHOWN || (c.unread && !team));
   return (
     <section aria-label={title} className={head ? 'pt-4' : 'pt-5'}>
       {head ?? <h2 className="px-2 pb-1 text-xs text-muted">{title}</h2>}
-      <ChatLinks chats={shown} team={team} />
-      {shown.length < chats.length && (
-        <button type="button" onClick={() => setAll(true)} className={more}>
-          Show all {chats.length}
-        </button>
+      {groups ? (
+        <Repositories groups={groups} team={team} />
+      ) : (
+        <>
+          <ChatLinks chats={shown} team={team} />
+          {shown.length < chats.length && (
+            <button type="button" onClick={() => setAll(true)} className={more}>
+              Show all {chats.length}
+            </button>
+          )}
+        </>
       )}
     </section>
   );
 }
 
+/** The chats under their repositories, where they are of several. Null: of one, so a plain list. */
+function useGroups(chats: ChatListItem[]): ChatGroup[] | null {
+  const projects = useResource('projects', () => api.listProjects()).data;
+  const groups = byRepository(chats, (id) => projects?.find((p) => p.id === id)?.name);
+  return groups.length > 1 && groups.every((g) => g.name) ? groups : null;
+}
+
+/**
+ * Each repository with its chats below, as Codex and Claude Code list theirs: the name folds them, and
+ * what is new or open is never behind "Show all".
+ */
+function Repositories({ groups, team }: { groups: ChatGroup[]; team?: boolean }) {
+  const { me } = useIdentity();
+  const path = usePathname();
+  const [folded, setFolded] = useState(() => foldedBy(me?.id ?? ''));
+  const [all, setAll] = useState<string[]>([]);
+  return (
+    <>
+      {groups.map((g) => {
+        const key = `chats:${g.id}`;
+        const shut = folded.includes(key);
+        const shown = all.includes(g.id)
+          ? g.chats
+          : g.chats.filter((c, i) => i < FEW || (c.unread && !team) || path === `/chats/${c.id}`);
+        return (
+          <div key={g.id} role="group" aria-label={g.name}>
+            <button
+              type="button"
+              aria-expanded={!shut}
+              onClick={() => {
+                rememberFolded(me?.id ?? '', key, !shut);
+                setFolded((f) => (shut ? f.filter((k) => k !== key) : [...f, key]));
+              }}
+              className="flex h-7 w-full items-center gap-1 rounded-lg px-2 text-left text-xs text-muted hover:text-fg"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                aria-hidden
+                className={cx(
+                  'size-3 shrink-0 fill-none stroke-current transition-transform motion-reduce:transition-none',
+                  !shut && 'rotate-90',
+                )}
+                strokeWidth={2}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M9 6l6 6-6 6" />
+              </svg>
+              <span className="min-w-0 flex-1 truncate">{g.name}</span>
+              {shut && <span className="tabular-nums">{g.chats.length}</span>}
+            </button>
+            {!shut && (
+              <>
+                <ChatLinks chats={shown} team={team} />
+                {shown.length < g.chats.length && (
+                  <button
+                    type="button"
+                    onClick={() => setAll((a) => [...a, g.id])}
+                    className={more}
+                  >
+                    Show all {g.chats.length}
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
 function ChatsOfTeammate({ chats }: { chats: ChatListItem[] }) {
   const [all, setAll] = useState(false);
+  const groups = useGroups(chats);
   if (!chats.length)
     return <p className="flex h-8 items-center px-2 text-ui text-muted">No chats</p>;
+  if (groups) return <Repositories groups={groups} />;
   return (
     <>
       <ChatLinks chats={all ? chats : chats.slice(0, SHOWN)} />
@@ -388,6 +471,28 @@ function ChatsOfTeammate({ chats }: { chats: ChatListItem[] }) {
   );
 }
 
+/**
+ * What a teammate's AIs are at, for somebody who may not read their chats: the titles the Team page
+ * has too, each with its repository. So nobody reads "No chats" beside an AI that is working.
+ */
+function WorkOf({ person }: { person: string }) {
+  const team = useResource('team-work', () => api.team());
+  const work = (team.data?.work ?? []).filter((w) => w.personId === person);
+  if (!team.data && !team.error) return null;
+  if (!work.length)
+    return <p className="flex h-8 items-center px-2 text-ui text-muted">Nothing right now</p>;
+  return (
+    <ul>
+      {work.slice(0, FEW).map((w) => (
+        <li key={w.id} className="flex h-8 items-center gap-2 px-2 text-ui text-muted">
+          <span className="min-w-0 flex-1 truncate">{w.title}</span>
+          <span className="max-w-20 shrink-0 truncate text-xs">{w.projectName}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /** Everything one person has asked, for the founder. The first page stays live. */
 function ChatsOf({ owner }: { owner: string }) {
   const first = useResource(`chats:${owner}`, () => api.listChats({ owner }));
@@ -395,6 +500,10 @@ function ChatsOf({ owner }: { owner: string }) {
   const [end, setEnd] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const chats = [...new Map([...older, ...(first.data ?? [])].map((c) => [c.id, c])).values()].sort(
+    (a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id),
+  );
+  const groups = useGroups(chats);
   if (first.error ?? error)
     return (
       <p role="alert" className="px-2 text-ui text-bad">
@@ -402,9 +511,6 @@ function ChatsOf({ owner }: { owner: string }) {
       </p>
     );
   if (!first.data) return null;
-  const chats = [...new Map([...older, ...first.data].map((c) => [c.id, c])).values()].sort(
-    (a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id),
-  );
   if (!chats.length)
     return <p className="flex h-8 items-center px-2 text-ui text-muted">No chats</p>;
   const load = () => {
@@ -421,7 +527,7 @@ function ChatsOf({ owner }: { owner: string }) {
   };
   return (
     <>
-      <ChatLinks chats={chats} />
+      {groups ? <Repositories groups={groups} /> : <ChatLinks chats={chats} />}
       {!end && chats.length >= CHATS_PAGE && (
         <button type="button" onClick={load} disabled={busy} className={more}>
           Load more
@@ -468,6 +574,10 @@ function Found({
   me: string | undefined;
 }) {
   const path = usePathname();
+  const projects = useResource('projects', () => api.listProjects()).data;
+  // Which repository a hit is of: only where they are of several.
+  const several = new Set([...hits, ...channels].map((h) => h.projectId)).size > 1;
+  const repo = (id: string) => (several ? projects?.find((p) => p.id === id)?.name : undefined);
   if (!hits.length && !channels.length)
     return <p className="px-2 pt-5 text-ui text-muted">Nothing found</p>;
   return (
@@ -478,8 +588,15 @@ function Found({
             href={`/channels/${h.channelId}?thread=${encodeURIComponent(h.threadId)}`}
             className="block rounded-lg px-2 py-1.5 text-ui hover:bg-raised/70"
           >
-            <span className="block truncate">
-              <span className="text-muted">#</span> {h.channelName}
+            <span className="flex gap-2">
+              <span className="min-w-0 flex-1 truncate">
+                <span className="text-muted">#</span> {h.channelName}
+              </span>
+              {repo(h.projectId) && (
+                <span className="max-w-24 shrink-0 truncate text-xs text-muted">
+                  {repo(h.projectId)}
+                </span>
+              )}
             </span>
             <span className="line-clamp-2 text-xs break-words text-muted">{h.excerpt}</span>
           </Link>
@@ -494,8 +611,10 @@ function Found({
           >
             <span className="flex gap-2">
               <span className="min-w-0 flex-1 truncate">{h.title}</span>
-              {h.ownerId !== me && (
-                <span className="max-w-20 shrink-0 truncate text-xs text-muted">{h.ownerName}</span>
+              {(h.ownerId !== me || repo(h.projectId)) && (
+                <span className="max-w-32 shrink-0 truncate text-xs text-muted">
+                  {[h.ownerId !== me && h.ownerName, repo(h.projectId)].filter(Boolean).join(' · ')}
+                </span>
               )}
             </span>
             {h.excerpt && (
@@ -598,6 +717,9 @@ function SidebarContent() {
             <>
               {/* On a channel's page they stand in the channel. */}
               {!(channels && path.startsWith('/channels/')) && <Questions />}
+              {/* One's own first: the window is for chatting, and the rest is around it. */}
+              <Chats title="Pinned" chats={mine.filter((c) => c.pinned)} />
+              <Chats title="Yours" chats={mine.filter((c) => !c.pinned)} />
               {channels && (
                 <>
                   <ChannelList />
@@ -606,15 +728,15 @@ function SidebarContent() {
                       // The founder can ask for all of them, page by page.
                       person.others.some((p) => p.id === id) ? (
                         <ChatsOf owner={id} />
-                      ) : (
+                      ) : theirs.length ? (
                         <ChatsOfTeammate chats={theirs} />
+                      ) : (
+                        <WorkOf person={id} />
                       )
                     }
                   </TeamList>
                 </>
               )}
-              <Chats title="Pinned" chats={mine.filter((c) => c.pinned)} />
-              <Chats title="Yours" chats={mine.filter((c) => !c.pinned)} />
               {channels ? null : person.chosen ? (
                 <section aria-label="Team" className="pt-4">
                   {whose}
