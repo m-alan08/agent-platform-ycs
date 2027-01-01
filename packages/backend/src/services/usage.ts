@@ -289,12 +289,22 @@ export function handOverWaiting(ctx: Ctx, agentId: string, p: Principal | undefi
     ctx.db.tx(() => {
       const agent = getAgent(ctx, agentId);
       return tasksInHand(ctx, agentId, p).flatMap((t) => {
-        const usage = usageIn(ctx, agentId, t.projectId);
-        if (usage?.state !== 'limited' || !isChat(ctx, t.id)) return [];
+        const usage = limitToPassOn(ctx, agentId, t.projectId);
+        if (!usage || !isChat(ctx, t.id)) return [];
         return handOver(ctx, agent, t, usage, p) ?? [];
       });
     }),
   );
+}
+
+/**
+ * The limit for which what waits with this agent goes to another AI of its person once one has
+ * room, or null: then it stays where it is. A wait of minutes is none (see `usageFromRun`), however
+ * soon another AI is back. What a chat says about who goes on asks here too.
+ */
+export function limitToPassOn(ctx: Ctx, agentId: string, projectId: string): AgentUsage | null {
+  const usage = usageIn(ctx, agentId, projectId);
+  return usage?.state === 'limited' ? usage : null;
 }
 
 /**

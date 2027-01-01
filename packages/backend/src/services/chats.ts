@@ -152,7 +152,7 @@ import { broughtRefs, mayBring } from './shown';
 import { assignTask, createTask, getTaskRecord, transition, updateTask } from './tasks';
 import { MEET_LINES, OWN_LINES, TEAM_LINES, chatLines, meetLine } from './teammate-lines';
 import { paceOf } from './pace';
-import { PLATFORM_WROTE, currentUsage, hasCredential, usageIn } from './usage';
+import { PLATFORM_WROTE, currentUsage, hasCredential, limitToPassOn, usageIn } from './usage';
 import { ASKED, REASSIGNED, isOut, stoppedAtStart, triedInVain } from './working';
 import { listProjects } from './workspace';
 
@@ -374,8 +374,9 @@ function statusOf(ctx: Ctx, r: Run | undefined): ChatStatus {
 }
 
 /**
- * Every AI of the person that could answer here is at its limit: the one that is back first, and
- * when. Only what a service or a worker said: without a time nobody is named a time.
+ * Every AI of the person that could answer here is at its limit: the one that goes on with it, and
+ * when. That is the one that is back first, where the chat is passed on at all (`limitToPassOn`).
+ * Only what a service or a worker said: without a time nobody is named a time.
  */
 function continuesWith(ctx: Ctx, r: Run): Pick<ChatStatus, 'continues'> {
   if (!waitsAtLimit(r)) return {};
@@ -399,7 +400,9 @@ function continuesWith(ctx: Ctx, r: Run): Pick<ChatStatus, 'continues'> {
     },
     ...limited.map((a) => ({ id: a.id, name: a.name, at: a.usage?.resetsAt ?? null })),
   ];
-  const known = times.filter((t) => t.at).sort((a, b) => a.at!.localeCompare(b.at!));
+  // A wait of minutes keeps its AI: nobody takes it over then, whoever is back first.
+  const may = limitToPassOn(ctx, r.agent.id, c.projectId) ? times : times.slice(0, 1);
+  const known = may.filter((t) => t.at).sort((a, b) => a.at!.localeCompare(b.at!));
   const first = known[0] ?? times[0]!;
   return {
     continues: {
