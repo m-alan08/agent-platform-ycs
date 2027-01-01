@@ -783,12 +783,13 @@ describe.skipIf(!CODEX)('the real Codex', () => {
       return n;
     };
     own('approval_policy = "never"\nsandbox_mode = "danger-full-access"');
-    expect(await asks('a')).toBe(0);
-    expect(await asks('b', { others: true })).toBe(1);
-    expect(await asks('c', { refused: true })).toBe(1);
+    expect(await asks('a', { unasked: true })).toBe(0);
+    expect(await asks('b', { unasked: true, others: true })).toBe(1);
+    // They have not agreed to it on this computer.
+    expect(await asks('c')).toBe(1);
     // Only half of it: in a folder that is not trusted, the program would ask about each step.
     own('sandbox_mode = "danger-full-access"');
-    expect(await asks('d')).toBe(0);
+    expect(await asks('d', { unasked: true })).toBe(0);
   }, 60_000);
 
   it('works by a profile of its person’s own, also after another mode', async () => {
