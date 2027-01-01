@@ -3,7 +3,7 @@
 As of 2027-01-01. Check `git log` and the open pull requests before relying on it.
 
 ## State
-- Mac app: 0.4.11 is the newest, published 2027-01-01. 0.4.10 reads Gemini's five-hour limit, and reads what is used again after each answer. 0.4.11 asks only when the AI's own app would ([[Decisions]]), tried with stand-in AIs, not yet with real ones. `scripts/live-modes.ts` is there to try that with the real ones, in every mode; not run on a Mac yet. 0.4.9 and later find updates also where many share one address.
+- Mac app: 0.4.11 is the newest, published 2027-01-01. 0.4.10 reads Gemini's five-hour limit, and reads what is used again after each answer. 0.4.11 asks only when the AI's own app would ([[Decisions]]), tried on 2027-01-01 in every mode with real accounts (`scripts/live-modes.ts`): right for Claude and ChatGPT, for Gemini except file changes in "Default" ([[Lessons]]). Grok not yet, its plan was used up. 0.4.9 and later find updates also where many share one address.
 - "Update" is tried on GitHub's Macs with every published app, also after "Later": `.github/workflows/updates.yml`.
 - Server and pages run on Railway.
 - Works: chats with Claude, ChatGPT, Gemini and Grok, handoff at a limit, team channels, overlap warnings, pull request on a click, dictation, self-update.
