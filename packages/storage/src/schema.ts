@@ -1037,7 +1037,6 @@ export const MIGRATIONS: string[] = [
     doc TEXT NOT NULL,
     PRIMARY KEY (chat_id, number)
   );
-  );
   `,
   // A chat's changes, read by another AI of its person. The review itself is a row of `reviews`;
   // this says which chat and which answer it belongs to.
@@ -1048,7 +1047,6 @@ export const MIGRATIONS: string[] = [
     doc TEXT NOT NULL
   );
   CREATE INDEX chat_reviews_chat ON chat_reviews (chat_id);
-  );
   `,
   // What each AI's limits read over time, for the pace inside a window and the founder's board. One
   // row per change of a window, and one of kind 'limit', without a percent, each time the AI reached
