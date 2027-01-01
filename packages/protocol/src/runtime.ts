@@ -397,7 +397,10 @@ export const Run = z.object({
     })
     .optional(),
   cancelRequested: z.boolean().optional(),
-  /** (1.13.0) Its agent reached its limit: save the changes and stop, so that another goes on. */
+  /**
+   * (1.13.0) Its agent reached its limit: save the changes and stop. Another one goes on with a chat; a
+   * run of an objective goes on itself, after the reset.
+   */
   limitReached: z.object({ until: Timestamp.nullable() }).optional(),
   checkpoint: RunCheckpoint.optional(),
   pause: z

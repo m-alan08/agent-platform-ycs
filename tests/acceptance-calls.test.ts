@@ -354,6 +354,18 @@ describe('what a provider is started with', () => {
     expect(denied.some((p) => p === work || p === dir)).toBe(false);
   });
 
+  it('asks Codex for its review and not how much of the plan is used, which is a start too', async () => {
+    const said = answerOf({ review: { verdict: 'approve', findings: [] } });
+    const codex = codexThat(
+      `[ "$1" = app-server ] && exit 0
+while [ $# -gt 0 ]; do [ "$1" = -o ] && printf '%s' '${said}' > "$2"; shift; done; sleep 1`,
+    );
+    const b = budgetOf(4);
+    await live(b, { codex }).codex.execute(review({ onUsage: () => {} }));
+    expect(started('codex').map((l) => l.split(' ')[2])).toEqual(['sandbox', 'exec']);
+    expect(b.used).toBe(2);
+  });
+
   it('starts no review where the lock does not hold', async () => {
     const codex = standIn('codex', '[ "$1" = sandbox ] && exit 1\nexit 0');
     const b = budgetOf(4);

@@ -1014,10 +1014,13 @@ async function processRun(
             log(`${run.id}: what it used was not kept here (${(e as Error).message})`);
           }
         },
-        // Only a chat can be stopped without losing work, so only its runs report on the way.
-        ...(run.chatId
-          ? { onUsage, onLive: live.update, onModel: (m: string) => void (model = m) }
+        // These can be stopped without losing work: a chat saves its changes, a run in a repository
+        // and a plan go on in their session, among their files. The server says which are stopped.
+        // Any other task may move to another agent at the limit, from under its run.
+        ...(run.chatId || (!run.question && (run.workspace || run.mode === 'plan'))
+          ? { onUsage }
           : {}),
+        ...(run.chatId ? { onLive: live.update, onModel: (m: string) => void (model = m) } : {}),
       });
     });
   const guarded = async <T>(answer: (signal: AbortSignal) => Promise<T>): Promise<T> => {

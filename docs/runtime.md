@@ -59,7 +59,9 @@ awaiting_approval ───────────► queued ──────
   (`ycs task assign <task> --to <agent>`) or a later run has ended (`services/after-stop.ts`). The agent's own
   sessions get `409` too, with that command in the message.
 - **Heartbeat.** The worker extends the lease every third of its length (default lease 120 s) and
-  learns whether cancellation was requested.
+  learns whether cancellation was requested, or its agent reached the limit of its plan. A chat then saves its
+  changes for the next AI; a run of an objective is `paused` and goes on after the reset
+  ([autonomy.md](autonomy.md#at-the-limit-of-a-plan)).
 - **Checkpoint.** The provider's session id (`claude --resume`, `codex exec resume`) and a step note.
   A reclaimed run resumes the provider session instead of starting from nothing.
 - **Cancelling.** A running attempt hears of it at its next heartbeat, so the worker sends one at least every

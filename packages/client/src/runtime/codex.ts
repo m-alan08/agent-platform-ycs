@@ -216,17 +216,16 @@ export class CodexExecExecutor implements Executor {
     readCodexUsage(codexBin(this.opts.bin), { cwd: tmpdir(), signal });
 
   /** Now and every minute, one question at a time. Returns how to end it. */
-  private watchUsage({ onUsage, workdir }: ExecuteInput): () => void {
+  private watchUsage({ onUsage }: ExecuteInput): () => void {
     if (!onUsage) return () => {};
     const ac = new AbortController();
     let asking = false;
     const ask = async () => {
       if (asking) return;
       asking = true;
-      const usage = await readCodexUsage(codexBin(this.opts.bin), {
-        cwd: workdir,
-        signal: ac.signal,
-      });
+      // Not in the folder of the answer: Codex reads settings where it starts, and those there may
+      // have been written by the answer itself. This program is not held to what that one may do.
+      const usage = await this.usage(ac.signal);
       asking = false;
       if (usage && !ac.signal.aborted) onUsage(usage);
     };

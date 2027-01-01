@@ -109,8 +109,9 @@ characters. For an objective of your own, write it for the bundled `shop` reposi
 `README.md`) in one file and give `--objective <file.md>` in place of `--stage`. It has the limits of
 `whole` and no hidden checks, so it never counts as a pass: read the work yourself.
 
-Before each stage the owner looks at how much of both plans is used. YCS does not limit that for
-objectives. No paid API keys reach providers (`providerEnv`). Nothing is pushed or merged. The
+Before each stage the owner looks at how much of both plans is used. An objective stops by itself only near the
+end of a plan ([autonomy.md](autonomy.md#at-the-limit-of-a-plan)), and here for Claude alone: asking Codex how much
+is used starts its program, which the bounds below do not allow. No paid API keys reach providers (`providerEnv`). Nothing is pushed or merged. The
 artifacts (repository, database, worktrees) stay in the printed directory for inspection.
 
 Every run writes `record.json` beside its artifacts: the build commit, the objective, each run with

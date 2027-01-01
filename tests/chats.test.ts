@@ -535,7 +535,9 @@ describe('at a limit', () => {
     const d = await x.client.getChat(chat.id);
     expect(d.entries.at(-1)).toMatchObject({ agentName: 'Claude', text: 'Back.' });
     expect((await x.runs()).filter((r) => r.status === 'queued')).toEqual([]);
-    // And from now on it is the one that is there.
+    // And from now on it is the one that is there. An idle worker asks every few seconds; here each
+    // look at the clock is a second, and the server takes many.
+    expect((await x.here(x.claude.id)).run).toBeNull();
     x.advance(-1);
     const next = await x.client.sendToChat(chat.id, { as: x.adam, text: 'More' });
     expect(next.chat.status).toMatchObject({ agentName: 'Claude' });

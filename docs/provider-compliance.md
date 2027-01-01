@@ -27,7 +27,8 @@ final URLs given. Pages change, so re-read them before relying on this.
   own** saved login.
 - **What YCS never touches:** it never reads, stores, copies or transmits the provider login or
   token, and it strips API-key variables from the child environment.
-- **How much of the plan is used:** while a chat answers, YCS reads the percentage and reset time that
+- **How much of the plan is used:** while a chat answers, or a run works in a
+  repository or on a plan, YCS reads the percentage and reset time that
   the CLI itself gives: Claude Code's `rate_limit_event`, and Codex's documented app server
   (`account/rateLimits/read`). Those two numbers go to the backend. Nothing is used to get past a
   limit: at 98 % of its 5 hours the AI stops.

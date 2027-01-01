@@ -314,8 +314,11 @@ export function liveExecutors(
       (input) => {
         if (!input.review || !input.readOnly)
           throw new ExecutorError('forbidden', 'in this experiment Codex only reviews');
+        // Claude says by the way how much of the plan is used. Codex is asked, every minute, and each
+        // question is a start of its program: it would use up the starts that are for answers.
+        const { onUsage: _asked, ...rest } = input;
         return {
-          ...input,
+          ...rest,
           closed: { root: at.root },
           // Where Codex lies: its lock looks beside the program it is given, which is the guard.
           readDirs: [at.repo, ...codexPlaces(codex)],

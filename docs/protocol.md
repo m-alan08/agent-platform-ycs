@@ -147,6 +147,33 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.34.0 (server and worker behaviour; no schema change: limits of a plan in objectives, and by project)
+
+- **An objective stops at the limit of a plan**, instead of using it up until the provider refuses. Once an agent is
+  `limited` (98 % of its 5-hour window, a week that is used up, or a refusal), the answer to the next heartbeat of its
+  runs for an objective has `limitReached: true` (1.13.0), unless the limit resets within 15 minutes. The run is then
+  `paused` with `pause.kind: usage_limit` and `pause.until`, keeps its worktree, session and attempt, and is claimed
+  again after the reset. A claim gives out no other run of an objective for that agent: it pauses it in the same way,
+  unless its output is already saved. A run that waited for the limit and that its owner resumed goes on until the
+  provider refuses; one that an AI resumed waits, and so does one that somebody had paused. A run that loses its
+  worker after it was asked to stop costs no attempt either, also when that was the last one, and the server does not
+  end it. When nobody knows the reset, the runs that wait go on once another one of that agent has succeeded that
+  began after the limit was reported. Which came first goes by order, not by the clock. The
+  owner is told once for each wait when it goes on, and again when that changes by more than 15 minutes or the limit
+  resets only after the deadline, however soon that is. A deadline that passes meanwhile names the limit. No change to
+  the protocol's schemas; the database gets two tables. Runs outside an objective go on as before.
+- **A report of a limit counts only in the projects that its credential covers**, for everything that the server does
+  about it. In another project it neither stops nor holds up, shortens or lengthens the work of an objective, and it
+  changes nothing about who gets a task or a chat, which AI answers there or to a teammate, or what an agent is warned
+  of. Nor does it change when a waiting chat goes on and with which AI (`status.continues`), or which AIs can read a
+  chat's changes. Up to 1.33.0 it decided those too. `AgentUsage`, as `GET /agents/:id/usage`, `/team` and the list of a person's AIs
+  show it, still has all reports together, so it can say `limited` while the agent goes on in a project where nobody
+  reported that. An agent with one credential for each project reports in each; the AIs of the Mac app have one for
+  all. What was reported before the update is shown, and counts in a project once it is reported again.
+- **Workers report the usage of a plan during runs in a repository and planning runs too**, not only in chats
+  (`POST /agents/:id/usage`), as far as the provider's program tells it on the way. A server from before this does
+  not stop the run for it. Codex is asked outside the folder that the run works in.
+
 ### 1.33.0 (additive: `POST /runs/:id/spent`, `leaseToken` on `POST /messages`; stricter at a run's limits and after a pause)
 
 - **`POST /messages` takes `leaseToken`**, with `taskId`. A message cannot be taken back, so it is refused (409,
@@ -596,7 +623,7 @@ Additive in 1.26.0, for work that agents do by themselves (see `docs/evals/READM
   lines are now indented, entries of AIs are marked, and the AI is told how to tell them apart.
 - **A usage report on a shared server moves tasks only where its caller has access.** A credential for one
   project used to move and warn about the agent's tasks in its person's other projects too. The limit still
-  counts for the agent everywhere; a report from the other project, or by the person, moves the rest.
+  counts for the agent everywhere (up to 1.33.0); a report from the other project, or by the person, moves the rest.
 - **A worker that asks for work, or finds none,** only moves chats, takes chats and gets pushes of projects that
   its credential covers.
 - **The key of a run request belongs to whoever sends it.** `CreateRunRequest.idempotencyKey` used to share one
