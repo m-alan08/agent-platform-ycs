@@ -30,3 +30,12 @@ export function lastMode(agentId: string, modes: AgentSetup['modes']): string | 
     ? mode
     : undefined;
 }
+
+/**
+ * Its own name. Google's program does not ask about changed files in "Default", though its terminal
+ * app does (docs/limitations.md): that is said here until it asks.
+ */
+export const modeName = (m: AgentSetup['modes'][number], modes: AgentSetup['modes']): string =>
+  m.id === 'default' && modes.some((x) => x.id === 'accept-edits')
+    ? `${m.name} (changes files without asking)`
+    : m.name;
