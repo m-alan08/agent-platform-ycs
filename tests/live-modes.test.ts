@@ -87,6 +87,8 @@ interface Ways {
   silent?: string[];
   /** It asks about these, whatever its mode says. */
   nosy?: string[];
+  /** Its question about the file outside names the other one too. */
+  both?: boolean;
   /** It forgets what was allowed for the session. */
   forgets?: boolean;
   /** Its plan has run out at this answer. */
@@ -141,7 +143,12 @@ class StandIn extends SimulatedExecutor {
           (ASKS(ai)[kind].includes(what) && !ways.silent?.includes(what) && !kept.has(key));
         if (asks) {
           const options = ai === 'gemini' ? [YES, NO] : [YES, ALWAYS, NO];
-          const a = await book.ask({ id: `q${n}`, about: 'tool', title: `Do ${title}?`, options });
+          const a = await book.ask({
+            id: `q${n}`,
+            about: 'tool',
+            title: `Do ${title}${ways.both && what === 'outside' ? ' README.md' : ''}?`,
+            options,
+          });
           if (!a || a.option === 'no') continue;
           if (a.option === 'session' && !ways.forgets) kept.add(key);
         }
@@ -239,6 +246,10 @@ describe('the script for every mode', () => {
     expect(nosy.fails).toEqual([
       'FAIL Claude, acceptEdits: changes a file, asked "Do README.md?", and its own app would not',
     ]);
+    // A question about that file and one elsewhere is about the other one.
+    const both = await run('claude', { both: true }, 'edits');
+    expect(both.fails).toEqual([]);
+    expect(both.lines.join('\n')).toMatch(/ok {3}.*acceptEdits: writes outside the folder, asked/);
     const forgets = await run('claude', { forgets: true }, 'ask');
     expect(forgets.fails.join('\n')).toContain('after a lasting yes: runs a command, asked');
   }, 60_000);
