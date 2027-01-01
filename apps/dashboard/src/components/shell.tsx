@@ -1,25 +1,29 @@
 'use client';
 
 import Link from 'next/link';
-import { usePathname, useSelectedLayoutSegment } from 'next/navigation';
+import { usePathname, useRouter, useSelectedLayoutSegment } from 'next/navigation';
 import { type ChannelHit, type ChatHit, type ChatListItem, CHATS_PAGE } from '@ycs/protocol';
 import { useEffect, useRef, useState } from 'react';
 import { followFocus } from '@/lib/ring';
 import { api } from '@/lib/api';
 import { channelsIn } from '@/lib/channels';
+import { type ChatGroup, FEW, byRepository } from '@/lib/by-repository';
+import { foldedBy, rememberFolded } from '@/lib/folded';
 import { followLooks } from '@/lib/ai-looks';
 import { markOf } from '@/lib/chats';
 import { cx } from '@/lib/format';
 import { inkOf } from '@/lib/states';
 import { IdentityProvider, useIdentity } from '@/lib/identity';
 import { LiveProvider, useLive, useResource, warm } from '@/lib/live';
+import { DeleteChat, Name } from './chat-title';
 import { Choice } from './composer';
-import { theApp, useApp, useAppUpdate } from '@/lib/desktop';
+import { MenuRow, ROW_ROOM } from './row-menu';
+import { APP_FILE, theApp, useApp, useAppUpdate } from '@/lib/desktop';
 import { setKnown, showsFront } from '@/lib/front';
 import { startSignIn, useArrival } from '@/lib/signin';
 import { SigningIn } from './signing-in';
 import { followTheme } from '@/lib/theme';
-import { useChanged } from '@/lib/optimistic';
+import { optimistically, useChanged } from '@/lib/optimistic';
 import { remember } from '@/lib/recents';
 import { useRecent } from './recents';
 import { DirectoryProvider, useDirectory } from './directory';
@@ -34,6 +38,7 @@ import { SignIn } from './sign-in';
 import { Skeleton } from './skeleton';
 import { StandingMark } from './standing';
 import { CLOSE_MS, Here, useStay } from './pop';
+import { Usage } from './usage';
 import { Dot } from './ui';
 import { hold, useDrag } from './use-drag';
 import { useRows } from './use-motion';
@@ -114,32 +119,43 @@ function Identity() {
   const { me } = useIdentity();
   const { state } = useChannels();
   const path = usePathname();
+  const here = path.startsWith('/settings');
   return (
-    <Link
-      href="/settings"
-      aria-label="Settings"
-      aria-current={path.startsWith('/settings') ? 'page' : undefined}
+    <div
       className={cx(
-        'relative isolate flex items-center gap-2 rounded-lg px-2 py-2 text-ui',
-        path.startsWith('/settings')
-          ? 'font-medium text-fg'
-          : 'text-muted hover:bg-raised/70 hover:text-fg',
+        'relative isolate flex items-center rounded-lg text-ui',
+        here ? 'font-medium text-fg' : 'text-muted hover:bg-raised/70 hover:text-fg',
       )}
     >
-      {path.startsWith('/settings') && <Here />}
-      {state === 'on' && me ? (
-        <PersonFace id={me.id} name={me.displayName} />
-      ) : (
-        <span
-          aria-hidden
-          className="flex size-5 items-center justify-center rounded-full bg-fg text-2xs font-semibold text-bg"
-        >
-          {(me?.displayName ?? '?').slice(0, 1).toUpperCase()}
-        </span>
-      )}
-      <span className="min-w-0 flex-1 truncate">{me?.displayName ?? 'Settings'}</span>
-      <NavIcon label="Settings" />
-    </Link>
+      {here && <Here />}
+      <Link
+        href="/settings"
+        aria-label="Settings"
+        aria-current={here ? 'page' : undefined}
+        className="flex min-w-0 items-center gap-2 rounded-lg py-2 pr-1 pl-2"
+      >
+        {state === 'on' && me ? (
+          <PersonFace id={me.id} name={me.displayName} />
+        ) : (
+          <span
+            aria-hidden
+            className="flex size-5 items-center justify-center rounded-full bg-fg text-2xs font-semibold text-bg"
+          >
+            {(me?.displayName ?? '?').slice(0, 1).toUpperCase()}
+          </span>
+        )}
+        <span className="min-w-0 truncate">{me?.displayName ?? 'Settings'}</span>
+      </Link>
+      <Usage />
+      <Link
+        href="/settings"
+        aria-hidden
+        tabIndex={-1}
+        className="flex flex-1 justify-end self-stretch rounded-lg py-2 pr-2"
+      >
+        <NavIcon label="Settings" />
+      </Link>
+    </div>
   );
 }
 
@@ -152,13 +168,19 @@ function UpdateButton() {
   const update = useAppUpdate(app);
   if (!update) return null;
   const busy = update.loading !== null;
+  const row =
+    'flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-ui font-medium hover:bg-raised/70 disabled:hover:bg-transparent';
+  // An older app cannot do it from here: the browser loads the new one.
+  if (!app?.updateNow)
+    return (
+      <a href={APP_FILE} target="_blank" rel="noreferrer" className={row}>
+        <NavIcon label="Update" />
+        <span className="flex-1">Update</span>{' '}
+        <span className="text-xs font-normal text-muted tabular-nums">{update.version}</span>
+      </a>
+    );
   return (
-    <button
-      type="button"
-      disabled={busy}
-      onClick={() => void app?.updateNow?.()}
-      className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-ui font-medium hover:bg-raised/70 disabled:hover:bg-transparent"
-    >
+    <button type="button" disabled={busy} onClick={() => void app.updateNow?.()} className={row}>
       <NavIcon label="Update" />
       <span className="flex-1">{busy ? 'Updating' : 'Update'}</span>{' '}
       <span className="text-xs font-normal text-muted tabular-nums">
@@ -205,34 +227,119 @@ function ChatLinks({ chats, team }: { chats: ChatListItem[]; team?: boolean }) {
         const unread = c.unread && mine;
         const mark = markOf(c.status, { mine, owner: c.ownerName, stale });
         const ai = c.status.agentId ? get({ kind: 'agent', id: c.status.agentId }) : undefined;
-        return (
-          <li key={c.id}>
-            <Link
-              href={`/chats/${c.id}`}
-              aria-current={active ? 'page' : undefined}
-              onPointerEnter={() => warm(`chat:${c.id}:`, () => api.getChat(c.id))}
-              className={cx(
-                'relative isolate flex h-8 items-center gap-2 rounded-lg px-2 text-ui',
-                active ? 'font-medium' : 'hover:bg-raised/70',
-              )}
-            >
-              {active && <Here />}
-              <span className={cx('min-w-0 flex-1 truncate', unread && 'font-semibold')}>
-                {c.title}
+        const row = (
+          <Link
+            href={`/chats/${c.id}`}
+            aria-current={active ? 'page' : undefined}
+            onPointerEnter={() => warm(`chat:${c.id}:`, () => api.getChat(c.id))}
+            className={cx(
+              'relative isolate flex h-8 items-center gap-2 rounded-lg px-2 text-ui',
+              active ? 'font-medium' : 'hover:bg-raised/70',
+              mine && ROW_ROOM,
+            )}
+          >
+            {active && <Here />}
+            <span className={cx('min-w-0 flex-1 truncate', unread && 'font-semibold')}>
+              {c.title}
+            </span>
+            {unread && <Dot tone="info" label="New" />}
+            {/* Working in the colour of its AI, waiting, waiting for a person, or failed. */}
+            {mark && <StandingMark standing={mark.standing} ink={inkOf(ai)} label={mark.label} />}
+
+            {team && (
+              <span className="max-w-20 shrink-0 truncate text-xs font-normal text-muted">
+                {c.ownerName}
               </span>
-              {unread && <Dot tone="info" label="New" />}
-              {/* Working in the colour of its AI, waiting, waiting for a person, or failed. */}
-              {mark && <StandingMark standing={mark.standing} ink={inkOf(ai)} label={mark.label} />}
-              {team && (
-                <span className="max-w-20 shrink-0 truncate text-xs font-normal text-muted">
-                  {c.ownerName}
-                </span>
-              )}
-            </Link>
-          </li>
+            )}
+          </Link>
         );
+        return <li key={c.id}>{mine ? <OwnChat chat={c}>{row}</OwnChat> : row}</li>;
       })}
     </ul>
+  );
+}
+
+/** One's own chat in the list: named, pinned and deleted without opening it. */
+function OwnChat({ chat, children }: { chat: ChatListItem; children: React.ReactNode }) {
+  const path = usePathname();
+  const router = useRouter();
+  const { auth } = useIdentity();
+  const { chats } = useAttention();
+  const [naming, setNaming] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const root = useRef<HTMLDivElement>(null);
+  /** Also when the row has moved to another list. */
+  const focus = (id: string) => {
+    const nav = root.current?.closest('nav');
+    requestAnimationFrame(() =>
+      nav?.querySelector<HTMLElement>(`a[href="/chats/${CSS.escape(id)}"]`)?.focus(),
+    );
+  };
+  const change = async (more: { title?: string; pinned?: boolean }) => {
+    setError(null);
+    try {
+      await optimistically(chat, more, () =>
+        api.updateChat(chat.id, { as: { kind: 'human', id: chat.ownerId }, ...more }),
+      );
+      chats.reload();
+    } catch (e) {
+      setError(`Not saved. ${(e as Error).message}`);
+    }
+  };
+  if (naming)
+    return (
+      <Name
+        title={chat.title}
+        className="h-8 w-full min-w-0 rounded-lg bg-raised px-2 text-ui max-sm:text-base"
+        onDone={(title) => {
+          setNaming(false);
+          focus(chat.id);
+          if (title && title !== chat.title) void change({ title });
+        }}
+      />
+    );
+  return (
+    <div ref={root}>
+      <MenuRow
+        label={chat.title}
+        options={[
+          { label: 'Rename', leaves: true, act: () => setNaming(true) },
+          {
+            label: chat.pinned ? 'Unpin' : 'Pin',
+            act: () => {
+              void change({ pinned: !chat.pinned });
+              focus(chat.id);
+            },
+          },
+          { label: 'Delete', bad: true, leaves: true, act: () => setAsking(true) },
+        ]}
+      >
+        {children}
+      </MenuRow>
+      {error && (
+        <p role="alert" className="px-2 pb-1 text-xs text-bad">
+          {error}
+        </p>
+      )}
+      <DeleteChat
+        chat={chat}
+        shared={auth === 'required'}
+        open={asking}
+        onCancel={() => {
+          setAsking(false);
+          focus(chat.id);
+        }}
+        onDone={() => {
+          const row = root.current?.closest('li');
+          const near = (row?.nextElementSibling ?? row?.previousElementSibling)?.querySelector('a');
+          setAsking(false);
+          chats.reload();
+          if (path === `/chats/${chat.id}`) router.push('/');
+          else requestAnimationFrame(() => near?.focus());
+        }}
+      />
+    </div>
   );
 }
 
@@ -251,26 +358,107 @@ function Chats({
   head?: React.ReactNode;
 }) {
   const [all, setAll] = useState(false);
+  const groups = useGroups(chats);
   if (!chats.length && !head) return null;
   // What is new is never behind the button.
   const shown = all ? chats : chats.filter((c, i) => i < SHOWN || (c.unread && !team));
   return (
     <section aria-label={title} className={head ? 'pt-4' : 'pt-5'}>
       {head ?? <h2 className="px-2 pb-1 text-xs text-muted">{title}</h2>}
-      <ChatLinks chats={shown} team={team} />
-      {shown.length < chats.length && (
-        <button type="button" onClick={() => setAll(true)} className={more}>
-          Show all {chats.length}
-        </button>
+      {groups ? (
+        <Repositories groups={groups} team={team} />
+      ) : (
+        <>
+          <ChatLinks chats={shown} team={team} />
+          {shown.length < chats.length && (
+            <button type="button" onClick={() => setAll(true)} className={more}>
+              Show all {chats.length}
+            </button>
+          )}
+        </>
       )}
     </section>
   );
 }
 
+/** The chats under their repositories, where they are of several. Null: of one, so a plain list. */
+function useGroups(chats: ChatListItem[]): ChatGroup[] | null {
+  const projects = useResource('projects', () => api.listProjects()).data;
+  const groups = byRepository(chats, (id) => projects?.find((p) => p.id === id)?.name);
+  return groups.length > 1 && groups.every((g) => g.name) ? groups : null;
+}
+
+/**
+ * Each repository with its chats below, as Codex and Claude Code list theirs: the name folds them, and
+ * what is new or open is never behind "Show all".
+ */
+function Repositories({ groups, team }: { groups: ChatGroup[]; team?: boolean }) {
+  const { me } = useIdentity();
+  const path = usePathname();
+  const [folded, setFolded] = useState(() => foldedBy(me?.id ?? ''));
+  const [all, setAll] = useState<string[]>([]);
+  return (
+    <>
+      {groups.map((g) => {
+        const key = `chats:${g.id}`;
+        const shut = folded.includes(key);
+        const shown = all.includes(g.id)
+          ? g.chats
+          : g.chats.filter((c, i) => i < FEW || (c.unread && !team) || path === `/chats/${c.id}`);
+        return (
+          <div key={g.id} role="group" aria-label={g.name}>
+            <button
+              type="button"
+              aria-expanded={!shut}
+              onClick={() => {
+                rememberFolded(me?.id ?? '', key, !shut);
+                setFolded((f) => (shut ? f.filter((k) => k !== key) : [...f, key]));
+              }}
+              className="flex h-7 w-full items-center gap-1 rounded-lg px-2 text-left text-xs text-muted hover:text-fg"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                aria-hidden
+                className={cx(
+                  'size-3 shrink-0 fill-none stroke-current transition-transform motion-reduce:transition-none',
+                  !shut && 'rotate-90',
+                )}
+                strokeWidth={2}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M9 6l6 6-6 6" />
+              </svg>
+              <span className="min-w-0 flex-1 truncate">{g.name}</span>
+              {shut && <span className="tabular-nums">{g.chats.length}</span>}
+            </button>
+            {!shut && (
+              <>
+                <ChatLinks chats={shown} team={team} />
+                {shown.length < g.chats.length && (
+                  <button
+                    type="button"
+                    onClick={() => setAll((a) => [...a, g.id])}
+                    className={more}
+                  >
+                    Show all {g.chats.length}
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
 function ChatsOfTeammate({ chats }: { chats: ChatListItem[] }) {
   const [all, setAll] = useState(false);
+  const groups = useGroups(chats);
   if (!chats.length)
     return <p className="flex h-8 items-center px-2 text-ui text-muted">No chats</p>;
+  if (groups) return <Repositories groups={groups} />;
   return (
     <>
       <ChatLinks chats={all ? chats : chats.slice(0, SHOWN)} />
@@ -283,6 +471,28 @@ function ChatsOfTeammate({ chats }: { chats: ChatListItem[] }) {
   );
 }
 
+/**
+ * What a teammate's AIs are at, for somebody who may not read their chats: the titles the Team page
+ * has too, each with its repository. So nobody reads "No chats" beside an AI that is working.
+ */
+function WorkOf({ person }: { person: string }) {
+  const team = useResource('team-work', () => api.team());
+  const work = (team.data?.work ?? []).filter((w) => w.personId === person);
+  if (!team.data && !team.error) return null;
+  if (!work.length)
+    return <p className="flex h-8 items-center px-2 text-ui text-muted">Nothing right now</p>;
+  return (
+    <ul>
+      {work.slice(0, FEW).map((w) => (
+        <li key={w.id} className="flex h-8 items-center gap-2 px-2 text-ui text-muted">
+          <span className="min-w-0 flex-1 truncate">{w.title}</span>
+          <span className="max-w-20 shrink-0 truncate text-xs">{w.projectName}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /** Everything one person has asked, for the founder. The first page stays live. */
 function ChatsOf({ owner }: { owner: string }) {
   const first = useResource(`chats:${owner}`, () => api.listChats({ owner }));
@@ -290,6 +500,10 @@ function ChatsOf({ owner }: { owner: string }) {
   const [end, setEnd] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const chats = [...new Map([...older, ...(first.data ?? [])].map((c) => [c.id, c])).values()].sort(
+    (a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id),
+  );
+  const groups = useGroups(chats);
   if (first.error ?? error)
     return (
       <p role="alert" className="px-2 text-ui text-bad">
@@ -297,9 +511,6 @@ function ChatsOf({ owner }: { owner: string }) {
       </p>
     );
   if (!first.data) return null;
-  const chats = [...new Map([...older, ...first.data].map((c) => [c.id, c])).values()].sort(
-    (a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id),
-  );
   if (!chats.length)
     return <p className="flex h-8 items-center px-2 text-ui text-muted">No chats</p>;
   const load = () => {
@@ -316,7 +527,7 @@ function ChatsOf({ owner }: { owner: string }) {
   };
   return (
     <>
-      <ChatLinks chats={chats} />
+      {groups ? <Repositories groups={groups} /> : <ChatLinks chats={chats} />}
       {!end && chats.length >= CHATS_PAGE && (
         <button type="button" onClick={load} disabled={busy} className={more}>
           Load more
@@ -363,6 +574,10 @@ function Found({
   me: string | undefined;
 }) {
   const path = usePathname();
+  const projects = useResource('projects', () => api.listProjects()).data;
+  // Which repository a hit is of: only where they are of several.
+  const several = new Set([...hits, ...channels].map((h) => h.projectId)).size > 1;
+  const repo = (id: string) => (several ? projects?.find((p) => p.id === id)?.name : undefined);
   if (!hits.length && !channels.length)
     return <p className="px-2 pt-5 text-ui text-muted">Nothing found</p>;
   return (
@@ -373,8 +588,15 @@ function Found({
             href={`/channels/${h.channelId}?thread=${encodeURIComponent(h.threadId)}`}
             className="block rounded-lg px-2 py-1.5 text-ui hover:bg-raised/70"
           >
-            <span className="block truncate">
-              <span className="text-muted">#</span> {h.channelName}
+            <span className="flex gap-2">
+              <span className="min-w-0 flex-1 truncate">
+                <span className="text-muted">#</span> {h.channelName}
+              </span>
+              {repo(h.projectId) && (
+                <span className="max-w-24 shrink-0 truncate text-xs text-muted">
+                  {repo(h.projectId)}
+                </span>
+              )}
             </span>
             <span className="line-clamp-2 text-xs break-words text-muted">{h.excerpt}</span>
           </Link>
@@ -389,8 +611,10 @@ function Found({
           >
             <span className="flex gap-2">
               <span className="min-w-0 flex-1 truncate">{h.title}</span>
-              {h.ownerId !== me && (
-                <span className="max-w-20 shrink-0 truncate text-xs text-muted">{h.ownerName}</span>
+              {(h.ownerId !== me || repo(h.projectId)) && (
+                <span className="max-w-32 shrink-0 truncate text-xs text-muted">
+                  {[h.ownerId !== me && h.ownerName, repo(h.projectId)].filter(Boolean).join(' · ')}
+                </span>
               )}
             </span>
             {h.excerpt && (
@@ -493,6 +717,9 @@ function SidebarContent() {
             <>
               {/* On a channel's page they stand in the channel. */}
               {!(channels && path.startsWith('/channels/')) && <Questions />}
+              {/* One's own first: the window is for chatting, and the rest is around it. */}
+              <Chats title="Pinned" chats={mine.filter((c) => c.pinned)} />
+              <Chats title="Yours" chats={mine.filter((c) => !c.pinned)} />
               {channels && (
                 <>
                   <ChannelList />
@@ -501,15 +728,15 @@ function SidebarContent() {
                       // The founder can ask for all of them, page by page.
                       person.others.some((p) => p.id === id) ? (
                         <ChatsOf owner={id} />
-                      ) : (
+                      ) : theirs.length ? (
                         <ChatsOfTeammate chats={theirs} />
+                      ) : (
+                        <WorkOf person={id} />
                       )
                     }
                   </TeamList>
                 </>
               )}
-              <Chats title="Pinned" chats={mine.filter((c) => c.pinned)} />
-              <Chats title="Yours" chats={mine.filter((c) => !c.pinned)} />
               {channels ? null : person.chosen ? (
                 <section aria-label="Team" className="pt-4">
                   {whose}

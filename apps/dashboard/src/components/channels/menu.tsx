@@ -13,6 +13,51 @@ export interface Option {
   leaves?: boolean;
 }
 
+/** Escape and Tab close it, the arrows go round. */
+export function onMenuKey(e: React.KeyboardEvent<HTMLElement>, close: () => void) {
+  if (e.key === 'Escape' || e.key === 'Tab') {
+    if (e.key === 'Escape') e.preventDefault();
+    e.stopPropagation(); // the thread behind it stays
+    return close();
+  }
+  const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+  if (!step) return;
+  e.preventDefault();
+  const all = [...e.currentTarget.querySelectorAll<HTMLElement>('[role=menuitem]')];
+  const at = all.indexOf(document.activeElement as HTMLElement);
+  all.at((at + step) % all.length)?.focus();
+}
+
+export function Choices({
+  options,
+  close,
+  leave,
+}: {
+  options: Option[];
+  /** With the focus back where it was. */
+  close: () => void;
+  leave: () => void;
+}) {
+  return options.map((o) => (
+    <button
+      key={o.label}
+      type="button"
+      role="menuitem"
+      onClick={() => {
+        if (o.leaves) leave();
+        else close();
+        o.act();
+      }}
+      className={cx(
+        'flex h-9 w-full items-center rounded-lg px-3 text-ui font-normal hover:bg-raised focus-visible:bg-raised',
+        o.bad && 'text-bad',
+      )}
+    >
+      {o.label}
+    </button>
+  ));
+}
+
 /** A button that opens a few choices. */
 export function Options({
   label,
@@ -65,42 +110,13 @@ export function Options({
         from={end ? 'top right' : 'top left'}
         role="menu"
         aria-label={label}
-        onKeyDown={(e) => {
-          if (e.key === 'Escape' || e.key === 'Tab') {
-            if (e.key === 'Escape') e.preventDefault();
-            e.stopPropagation(); // the thread behind it stays
-            return close();
-          }
-          const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
-          if (!step) return;
-          e.preventDefault();
-          const all = [...e.currentTarget.querySelectorAll<HTMLElement>('[role=menuitem]')];
-          const at = all.indexOf(document.activeElement as HTMLElement);
-          all.at((at + step) % all.length)?.focus();
-        }}
+        onKeyDown={(e) => onMenuKey(e, close)}
         className={cx(
           'absolute top-full z-20 mt-1 flex w-40 flex-col rounded-xl border border-line bg-panel p-1 text-start text-fg shadow-lg',
           end ? 'right-0' : 'left-0',
         )}
       >
-        {options.map((o) => (
-          <button
-            key={o.label}
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              if (o.leaves) setOpen(false);
-              else close();
-              o.act();
-            }}
-            className={cx(
-              'flex h-9 w-full items-center rounded-lg px-3 text-ui font-normal hover:bg-raised focus-visible:bg-raised',
-              o.bad && 'text-bad',
-            )}
-          >
-            {o.label}
-          </button>
-        ))}
+        <Choices options={options} close={close} leave={() => setOpen(false)} />
       </Pop>
     </span>
   );

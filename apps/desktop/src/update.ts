@@ -12,23 +12,23 @@ export function isNewer(a: string, b: string): boolean {
   return i >= 0 && x[i]! > y[i]!;
 }
 
-export const RELEASES = 'https://api.github.com/repos/m-alan08/agent-platform-ycs/releases/latest';
+/** Leads to the newest published one. Not GitHub's API: that answers a whole office 60 times an hour. */
+export const NEWEST = 'https://github.com/m-alan08/agent-platform-ycs/releases/latest';
 
 /** The newest published version, when it is newer. Null also when nobody answers. */
 export async function newerVersion(
   mine: string,
   get: typeof fetch = fetch,
-  address = RELEASES,
+  address = NEWEST,
 ): Promise<string | null> {
   try {
     const r = await get(address, {
-      headers: { Accept: 'application/vnd.github+json' },
+      method: 'HEAD',
+      redirect: 'manual',
       signal: AbortSignal.timeout(20_000),
     });
-    if (!r.ok) return null;
-    const { tag_name: tag, draft, prerelease } = (await r.json()) as Record<string, unknown>;
-    if (typeof tag !== 'string' || draft || prerelease || !isNewer(tag, mine)) return null;
-    return tag.replace(/^v/, '');
+    const tag = /\/releases\/tag\/v?([\d.]+)$/.exec(r.headers.get('location') ?? '')?.[1];
+    return tag && isNewer(tag, mine) ? tag : null;
   } catch {
     return null;
   }

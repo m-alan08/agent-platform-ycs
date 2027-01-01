@@ -278,6 +278,84 @@ try {
   await working.getByRole('link', { name: 'Batch 24' }).press('Enter');
   await page.waitForURL('**/chats/cht_*');
   check(true, 'many: a title opens its chat');
+  // The ring beside the name: every limit of the AI in use, in that AI's own words.
+  const inHours = (h: number) => new Date(Date.now() + h * 3_600_000).toISOString();
+  const report = (b: Bot, body: object) =>
+    b.call('POST', `/agents/${b.as.id}/usage`, { source: 'observed', ...body });
+  await report(secret, {
+    windows: [
+      { kind: 'five_hour', usedPercent: 40, resetsAt: inHours(2) },
+      { kind: 'week', usedPercent: 86, resetsAt: inHours(60) },
+    ],
+    models: [{ kind: 'week', usedPercent: 12, resetsAt: inHours(60), model: 'fable' }],
+  });
+  await report(codex, { windows: [{ kind: 'week', usedPercent: 97, resetsAt: inHours(30) }] });
+  await chat(secret, 'Plan the lab');
+  const hers = await open(maya, 'light');
+  const ring = hers.getByRole('button', { name: 'Usage' });
+  await ring.waitFor();
+  const name = hers.getByRole('link', { name: 'Settings' });
+  const [nameBox, ringBox] = [await name.boundingBox(), await ring.boundingBox()];
+  check(
+    !!nameBox && !!ringBox && Math.abs(ringBox.x - (nameBox.x + nameBox.width)) < 8,
+    'usage: the ring stands right beside the name',
+  );
+  await ring.click();
+  const limits = hers.getByRole('dialog', { name: 'Usage' });
+  const bars = () => limits.getByRole('progressbar').evaluateAll((l) => l.map((b) => b.ariaLabel));
+  const pick = (ai: string) => limits.getByRole('radio', { name: ai }).click();
+  await pick('Claude');
+  await limits.getByText('Weekly · Fable').waitFor();
+  check(
+    (await bars()).join() === 'Current session,Weekly · All models,Weekly · Fable',
+    `usage: Claude's session, week and the model's own limit (${(await bars()).join()})`,
+  );
+  check(
+    (await limits.getByText('86% used').count()) === 1 &&
+      (await limits.getByText(/^Resets /).count()) === 3,
+    'usage: how much is used, and when each resets',
+  );
+  if (shots) await hers.screenshot({ path: join(shots, 'usage-claude.png') });
+  await pick('ChatGPT');
+  await limits.getByText('97% used').waitFor();
+  check((await bars()).join() === 'Weekly limit', 'usage: another AI has its own limits');
+  if (shots) await hers.screenshot({ path: join(shots, 'usage-codex.png') });
+  const onTop = await limits.evaluate((d) => {
+    const r = d.getBoundingClientRect();
+    for (let x = r.left + 4; x < r.right; x += 16)
+      for (let y = r.top + 4; y < r.bottom; y += 16)
+        if (!d.contains(document.elementFromPoint(x, y))) return false;
+    return r.left >= 0 && r.right <= innerWidth;
+  });
+  check(onTop, 'usage: nothing of the page lies over it, and none of it is cut off');
+  await limits.getByRole('radio', { name: 'ChatGPT' }).press('ArrowLeft');
+  await limits.getByText('Weekly · Fable').waitFor();
+  check(true, 'usage: the arrow keys go from one AI to the next');
+  await hers.keyboard.press('Escape');
+  await limits.waitFor({ state: 'detached' });
+  check(
+    await ring.evaluate((b) => b === document.activeElement),
+    'usage: Escape closes it and gives the focus back',
+  );
+  // Her chats stand under the repository they work in, each of which folds.
+  const yours = hers.getByRole('region', { name: 'Yours' });
+  const lab = yours.getByRole('group', { name: 'Lab' });
+  await lab.getByRole('link', { name: 'Plan the lab' }).waitFor();
+  const shop = yours.getByRole('group', { name: 'Shop' });
+  check((await shop.getByRole('link').count()) === 5, 'repositories: the newest five of each');
+  await shop.getByRole('button', { name: 'Shop' }).click();
+  await shop.getByRole('button', { name: 'Shop', expanded: false }).waitFor();
+  check(
+    (await shop.getByRole('link').count()) === 0 && (await lab.getByRole('link').count()) > 0,
+    'repositories: one folds, the other stays',
+  );
+  await shop.getByRole('button', { name: 'Shop' }).click();
+  const box = async (name: string) =>
+    (await hers.getByRole('region', { name }).first().boundingBox())?.y ?? 0;
+  check(
+    (await box('Yours')) < (await box('Team')),
+    'sidebar: one’s own chats stand above the team',
+  );
   check(!errors.length, `no page errors${errors.length ? `: ${errors.join(' | ')}` : ''}`);
 } catch (e) {
   failures.push(String(e));

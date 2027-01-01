@@ -20,6 +20,7 @@ import { cx } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { inkOf } from '@/lib/states';
 import { Confirm } from '../chat-title';
+import { Copy } from '../copy';
 import { Prose } from '../prose';
 import { StandingMark } from '../standing';
 import { Button, Dot } from '../ui';
@@ -239,6 +240,13 @@ export const Post = memo(function Post({
                 {writable ? 'Reply' : 'Open'}
               </button>
             )}
+            {!own && !post.deleted && !editing && post.body && (
+              <Copy
+                text={draftOf(post, team).text}
+                label="Copy"
+                className="bg-bg opacity-0 group-hover/post:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:hidden"
+              />
+            )}
             {own && (
               <Options
                 label="Your message"
@@ -246,6 +254,11 @@ export const Post = memo(function Post({
                 button={<Icon d={DOTS} className="size-4 stroke-[2.6]" />}
                 className={cx(quietButton, '[@media(hover:none)]:opacity-100')}
                 options={[
+                  {
+                    label: 'Copy',
+                    act: () =>
+                      void navigator.clipboard.writeText(draftOf(post, team).text).catch(() => {}),
+                  },
                   ...(writable
                     ? [{ label: 'Edit', leaves: true, act: () => setEditing(draftOf(post, team)) }]
                     : []),

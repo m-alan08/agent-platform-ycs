@@ -1,0 +1,30 @@
+# Decisions
+
+Newest first. Date, choice, reason. By the founder unless it says otherwise. A changed decision replaces its old line and says what it was before.
+
+- 2027-01-01: **Chats stand under the repository they work in**, in the sidebar, for oneself and for each teammate: the newest five of each, and a repository folds. Before, all were one list "Yours". One's own chats stand above channels and team. The repository is also named on the chat, the Team page and in search, where there are several. As Codex, Cursor and Conductor list theirs; T3 gave up a tree that is always open. Tested with simulated people in Chrome.
+- 2027-01-01: **A member who opens a teammate in the sidebar sees what that teammate's AIs are at** (title and repository), not "No chats". Their chats stay private.
+- 2026-12-31: **Usage is a ring right beside the person's name**, where Claude's app has it. A press shows every limit of the AI in use in that AI's own words, as "used", with its reset. A model's own limit (such as Claude's for Fable) is shown and never hands work over. Tested with simulated AIs in Chrome. Plan: `master-plans/2026-12-31-usage-beside-the-name.md`.
+- 2026-12-31: **Project notes live in this vault.** So that nothing has to be explained twice.
+- 2026-12-31: **Teammates do not read each other's AI chats.** The founder reads those of their own organization only. The part about teammates was said with some doubt. They still see on the Team page who works on what.
+- 2026-12-31: **Every AI has a face** of our own, never its maker's logo. Each person picks colour and icon for themselves. See [[Design]].
+- 2026-12-31: **Look at how other companies do it first**, always. A button built without looking came out too big and misaligned.
+- 2026-12-31: **Chats are handled from the list:** right-click to rename, pin, delete.
+- 2026-12-31: **One correction within a run, one new plan, then the owner decides** (Claude). The same failure twice is no progress. No endless loops.
+- 2026-12-30: **People are added through GitHub.** No links that go around push access.
+- 2026-12-30: **A channel has everybody of its repository.** Nothing is managed per channel.
+- 2026-12-30: **`@` offers every connected AI.** A teammate's AI answers only after its person allowed it.
+- 2026-12-28: **ChatGPT follows the same Allow rule as the others** for teammates' questions. Before, it was stricter. Work on a teammate's task still needs its person's click on that run.
+- 2026-12-25: **No code to type when signing in with the provider is enough.**
+- 2026-12-24: **App, then phone, then cloud.** See [[Product]].
+- 2026-12-24: **Sign-in to Agentycs with GitHub only.**
+- 2026-12-24: **Each chat has its own branch; a pull request opens on a click; never straight to main.**
+- 2026-12-24: **A teammate's AI asks: the owner clicks Allow**, and can choose "always" for that teammate. Before, every question needed a click.
+- 2026-12-24: **News from a teammate's AI starts nothing.** It is shown at once and used with the person's next message.
+- 2026-12-24: **Use an AI to about 98 % of its 5-hour window, then switch.** The weekly window: only when it is gone.
+- 2026-12-24: **Claude may run in the cloud; ChatGPT on the person's own computer until OpenAI approves.**
+- 2026-12-23: **The chat window is the main screen.** Design first, logins next, hosting after.
+- 2026-12-23: **As simple as possible, as little text as Claude or ChatGPT.** Too much going on is the usual problem.
+- 2026-12-13: **Runs on a personal Claude login are for internal tests only.** See [[Providers]].
+
+Details of channels, faces, overlap and agents: the "Decisions" sections in `master-plans/`.

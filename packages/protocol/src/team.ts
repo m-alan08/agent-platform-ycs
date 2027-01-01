@@ -32,8 +32,20 @@ export const UsageWindow = z.object({
   kind: z.enum(['five_hour', 'week', 'other']),
   usedPercent: z.number().min(0).max(100),
   resetsAt: Timestamp.nullable(),
+  /** (1.29.0) What an `other` window spans, where its service says so. */
+  span: z.enum(['day', 'month']).optional(),
 });
 export type UsageWindow = z.infer<typeof UsageWindow>;
+
+/**
+ * (1.29.0) A limit of one model alone, beside those of the whole plan: it is shown, and it ends work
+ * with that model only, so it never decides the state or a handoff.
+ */
+export const ModelLimit = UsageWindow.extend({
+  /** As its service names it, such as "opus" or "Gemini Pro". */
+  model: z.string().trim().min(1).max(40),
+});
+export type ModelLimit = z.infer<typeof ModelLimit>;
 
 export const AgentUsage = z.object({
   agentId: AgentId,
@@ -43,6 +55,8 @@ export const AgentUsage = z.object({
   resetsAt: Timestamp.nullable(),
   /** (1.16.0) Every window that was reported. */
   windows: z.array(UsageWindow).optional(),
+  /** (1.29.0) The limits of single models, as last read. */
+  models: z.array(ModelLimit).optional(),
   note: ShortText.optional(),
   /**
    * (1.27.0) Its service refused work. A later reading of its windows that shows room does not end
@@ -65,6 +79,8 @@ export const ReportUsageRequest = z
     resetsAt: Timestamp.optional(),
     /** (1.16.0) Every window known. They decide, not `usedPercent`. */
     windows: z.array(UsageWindow).max(10).optional(),
+    /** (1.29.0) The limits of single models. They are kept and shown; they decide nothing. */
+    models: z.array(ModelLimit).max(20).optional(),
     /** (1.16.0) The provider's own word on whether the plan can still be used. Null: not known. */
     allowed: z.boolean().nullable().optional(),
     note: ShortText.optional(),
