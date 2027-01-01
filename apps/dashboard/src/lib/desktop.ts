@@ -23,11 +23,39 @@ export function useAppAis(app: AppBridge | null | undefined): AppAis | undefined
   return ais;
 }
 
-/** A newer version of the app. None in a browser, and in an app that cannot say. */
+export const APP_FILE =
+  'https://github.com/m-alan08/agent-platform-ycs/releases/latest/download/Agentycs.dmg';
+const NEWEST = 'https://api.github.com/repos/m-alan08/agent-platform-ycs/releases/latest';
+const plain = (v: unknown) => /^v?(\d+)\.(\d+)\.(\d+)$/.exec(String(v))?.slice(1).map(Number);
+
+/** The newest version, when it is newer than `mine`. Null also when nobody can say. */
+export async function newerThan(mine: string, get: typeof fetch = fetch): Promise<string | null> {
+  try {
+    const r = await get(NEWEST);
+    const tag = r.ok ? ((await r.json()) as { tag_name?: unknown }).tag_name : null;
+    const [a, b] = [plain(tag), plain(mine)];
+    const at = a && b ? a.findIndex((n, i) => n !== b[i]) : -1;
+    return at >= 0 && a![at]! > b![at]! ? a!.join('.') : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A newer version of the app. None in a browser. An app before 0.4.4 only asks when it starts, and has
+ * nothing left after "Later": for it the page looks itself.
+ */
 export function useAppUpdate(app: AppBridge | null | undefined): AppUpdate | null {
   const [update, setUpdate] = useState<AppUpdate | null>(null);
   useEffect(() => {
-    if (!app?.update || !app.onUpdate) return;
+    if (!app) return;
+    if (!app.update || !app.onUpdate) {
+      let here = true;
+      void newerThan(app.version).then(
+        (v) => here && v && setUpdate({ version: v, loading: null }),
+      );
+      return () => void (here = false);
+    }
     void app.update().then(
       (u) => setUpdate(u ?? null),
       () => {},

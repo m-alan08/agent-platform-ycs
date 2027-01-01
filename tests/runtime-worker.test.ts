@@ -3,12 +3,17 @@
  * delegation → approval → claim → execution → keyed side effects, and recovery from worker
  * crashes, stale workers, duplicate submissions and provider usage limits.
  */
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { YcsClient } from '../packages/client/src';
-import { SimulatedCrash, SimulatedExecutor, runWorker } from '../packages/client/src/runtime';
+import {
+  ExecutorError,
+  SimulatedCrash,
+  SimulatedExecutor,
+  runWorker,
+} from '../packages/client/src/runtime';
 import { bootstrap, ref, startServer } from '../packages/backend/test/helpers';
 
 const P = 'agent-platform-ycs';
@@ -176,6 +181,82 @@ describe('managed-run worker', () => {
     });
     expect((await sideEffects(x.client, x.task.id, x.run.id)).replies).toHaveLength(1);
   });
+
+  const limited = (runId: string) =>
+    s.app.db.run(
+      `UPDATE runs SET doc = json_set(doc, '$.budget', json('{"maxTokens":100}')) WHERE id = ?`,
+      runId,
+    );
+  const OVER = { status: 'failed', lastError: { kind: 'budget_exceeded' } };
+
+  it.each([
+    ['is not asked again when that was too much', 101, 1, OVER],
+    ['is asked again, and both answers count', 60, 2, OVER],
+    ['is asked again, and goes on within the budget', 50, 2, { status: 'succeeded' }],
+  ])(
+    'one that died as its AI had answered kept what that used: it %s',
+    async (_, each, calls, end) => {
+      const x = await setup();
+      limited(x.run.id);
+      const sim = new SimulatedExecutor([{ ok: { reply: 'Done.' }, spent: { tokens: each } }]);
+      const answer = sim.execute.bind(sim);
+      sim.execute = async (input) => {
+        const res = await answer(input);
+        if (sim.calls.length === 1) throw new SimulatedCrash('killed');
+        return res;
+      };
+      await expect(runWorker({ ...x.base, workerId: 'w1', executor: sim })).rejects.toBeInstanceOf(
+        SimulatedCrash,
+      );
+      expect((await x.client.getRun(x.run.id)).usage).toBeUndefined();
+      x.advance(11_000);
+      await runWorker({ ...x.base, workerId: 'w2', executor: sim });
+      expect(sim.calls).toHaveLength(calls);
+      expect(await x.client.getRun(x.run.id)).toMatchObject({
+        ...{ ...end, usage: { tokens: each * calls } },
+      });
+      const { replies } = await sideEffects(x.client, x.task.id, x.run.id);
+      expect(replies).toHaveLength(end.status === 'succeeded' ? 1 : 0);
+      // The server has it: nothing of it stays on this computer.
+      expect(readdirSync(work).filter((n) => n.includes('-result.json'))).toEqual([]);
+    },
+  );
+
+  it.each([
+    [60, OVER],
+    [50, { status: 'succeeded' }],
+  ])('an answer that failed was paid for too (twice %i, of 100)', async (each, end) => {
+    const x = await setup();
+    limited(x.run.id);
+    const sim = new SimulatedExecutor([
+      { error: 'error', spent: { tokens: each } },
+      { ok: { reply: 'Done.' }, spent: { tokens: each } },
+    ]);
+    await runWorker({ ...x.base, workerId: 'w1', executor: sim });
+    expect(await x.client.getRun(x.run.id)).toMatchObject({
+      ...{ status: 'queued', usage: { tokens: each } },
+    });
+    x.advance(3_600_000);
+    await runWorker({ ...x.base, workerId: 'w1', executor: sim });
+    expect(sim.calls).toHaveLength(2);
+    expect(await x.client.getRun(x.run.id)).toMatchObject({ ...end, usage: { tokens: each * 2 } });
+  });
+
+  it('a cancelled one says what it used as well', async () => {
+    const x = await setup();
+    const sim = new SimulatedExecutor();
+    sim.execute = async (input) => {
+      await x.client.cancelRun(x.run.id, { as: x.human });
+      await new Promise((r) => input.signal.addEventListener('abort', r));
+      // What the program still says as it is stopped.
+      input.onSpent?.({ tokens: 60 });
+      throw new ExecutorError('cancelled', 'cancelled');
+    };
+    await runWorker({ ...x.base, workerId: 'w1', executor: sim });
+    expect(await x.client.getRun(x.run.id)).toMatchObject({
+      ...{ status: 'cancelled', usage: { tokens: 60 } },
+    });
+  }, 30_000);
 
   it('recovers from a crash after execution without re-running the provider or duplicating writes', async () => {
     const x = await setup();

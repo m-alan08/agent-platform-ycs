@@ -275,7 +275,8 @@ Protocol `runtime.ts` (1.5.0): `Run`, `RunStatus`, `CreateRunRequest`, `ClaimRun
 `RunHeartbeatRequest`, `CompleteRunRequest` (`outcome`, `errorKind`, `retryAfterSeconds`,
 `checkpoint`, `result`), `ApproveRunRequest`, `CancelRunRequest`, `ResumeRunRequest`, `RUN_ROUTES`.
 Executor interface (`@ycs/runtime`): `execute({ prompt, schema, sessionId?, workdir, signal })` →
-`{ sessionId, output, usage? }` or a classified `ExecutorError`.
+`{ sessionId, output }` or a classified `ExecutorError`. It calls `onSpent` with what the answer used as soon as the
+provider's program says so, whether or not the answer can be used.
 
 For chats an executor can do three more things (1.14.0), each optional: `models()` lists the models of the
 person's plan, `execute` accepts `model` and `effort`, and it calls `onLive` and `onModel` while the answer
@@ -463,6 +464,10 @@ What was observed with real providers is recorded in [implementation-status.md](
   killed with it and may finish its turn in the scratch directory. It cannot write to YCS (it has
   no credentials), so no side effect is duplicated, but that turn's provider usage is spent. A
   normal stop (Ctrl-C, SIGTERM) cancels the provider first.
+- A run's `usage`, and so its budget, counts only what the provider's program said and the worker lived to hear. It
+  leaves out an answer that was cut off. When a worker died before it told the server, only the next one on the same
+  computer knows. Answers in chats by Codex's app server, by the AI's own program and by Gemini, Grok or Cursor are
+  not counted at all.
 
 ### Programs that stay (1.16.0)
 

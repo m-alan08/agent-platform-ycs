@@ -66,6 +66,9 @@ two people were not, and the rounds were written by the same author as the check
 The miss is the same one: `src/excel.js` and `src/export.js`, one feature under two names. This compared finished branches; the
 live warning and the wait were not part of it.
 
+**Again (2026-12-31):** Claude against ChatGPT, 4 of 8 right: without a person's own setup, an AI was forbidden the files of
+every earlier chat and refused to work. With that gone 7 of 8, and the miss is the known one.
+
 **On this repository's own history:** 100 pairs of nearby commits, each put side by side on one base: 1 certain, 5 "look", 94
 quiet, at most 0.12 s each. 60 more pairs could not be put side by side. For the two branches known to conflict
 (`62e7cd6` and `40dabc1`) it names exactly the four files that git refuses.

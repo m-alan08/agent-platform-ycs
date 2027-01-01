@@ -147,6 +147,18 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.29.0 (additive: the limits of single models, and what an unnamed window spans)
+
+For the ring beside the person's name, which shows every limit of the AI in use as that AI's own service names it.
+
+- `ModelLimit`: a `UsageWindow` with `model`, the name its service gives it ("opus", "Fable", "GPT-5.3-Codex-Spark",
+  "Other models").
+- `ReportUsageRequest.models` (at most 20) and `AgentUsage.models`. They are kept and shown and decide nothing: neither
+  the state nor a handoff, as such a limit ends work with that one model only. A report need not name them all; one it
+  leaves out stays until it resets. Alone they are no report.
+- `UsageWindow.span`: `day` or `month`, for a window of kind `other` whose service says what it spans.
+- Workers before 1.29.0 send neither; a server before it drops both.
+
 ### 1.28.0 (additive: the app tells its window about a newer version)
 
 - `AppBridge.update()`, `updateNow()` and `onUpdate(f)`, with `AppUpdate { version, loading }`. Only between the Mac app and its
@@ -316,10 +328,14 @@ Additive in 1.26.0, for work that agents do by themselves (see `docs/evals/READM
   counts for nothing. When a person had cancelled it, or its task or objective has ended, it is `cancelled` as before.
   - A worker sends the `usage` of an answer with its next `POST /runs/:id/heartbeat`, before it commits, tests, changes
     the task, submits a verdict or writes to anybody. A run whose answer went over the budget says nowhere that it is
-    done. Workers up to 1.28.0 sent the `usage` only with the end, when its person had been told already.
+    done. Workers up to 1.29.0 sent the `usage` only with the end, when its person had been told already.
   - That `usage` is of the whole run: what earlier attempts used, as `run.usage` of the claim says, and the answers of
-    this one. A failed attempt says it too. Workers up to 1.28.0 told of their own attempt, and the most that one had
+    this one. A failed attempt says it too. Workers up to 1.29.0 told of their own attempt, and the most that one had
     used counted.
+  - An answer that ended in an error, or that was of no use, counts as well when the provider's program said what it
+    used. A worker keeps that on its computer from the moment it is said. When it dies before the server has heard, the
+    next one on that computer starts from it: it tells the server before the AI is asked anything else, or together with
+    the answer if that was kept too.
 - **`GET /workers`** leaves out `lastError` for a credential that is limited to some projects, also for the AI's own
   person: it does not say which project it is from.
 - **Workers of an earlier version** go on as before until a run of the task is stopped or paused. After that the server

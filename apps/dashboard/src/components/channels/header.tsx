@@ -134,11 +134,13 @@ export function Header({
   );
 }
 
-function Name({
+export function Name({
   name,
+  className = '-mx-2 h-8 w-full max-w-md min-w-0 rounded-lg bg-raised px-2 text-body font-semibold max-sm:text-base',
   onDone,
 }: {
   name: string;
+  className?: string;
   onDone: (name: string | null, left?: boolean) => void;
 }) {
   const done = useRef(false);
@@ -159,10 +161,11 @@ function Name({
         if (e.nativeEvent.isComposing) return;
         if (e.key === 'Enter') end(e.currentTarget.value.trim());
         if (e.key !== 'Escape') return;
+        e.preventDefault(); // so does the drawer of a phone
         e.stopPropagation(); // the thread beside it stays
         end(null);
       }}
-      className="-mx-2 h-8 w-full max-w-md min-w-0 rounded-lg bg-raised px-2 text-body font-semibold max-sm:text-base"
+      className={className}
     />
   );
 }

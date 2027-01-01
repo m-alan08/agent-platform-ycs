@@ -328,7 +328,7 @@ try {
   const oops = feed(page).getByRole('article').filter({ hasText: 'Oops' });
   await oops.getByRole('button', { name: 'Your message' }).focus();
   await page.keyboard.press('Enter');
-  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowUp');
   await page.keyboard.press('Enter');
   await page
     .getByRole('dialog', { name: 'Delete this message?' })
@@ -1683,6 +1683,51 @@ try {
     await feed(p).getByText('Delete this', { exact: true }).waitFor({ state: 'detached' });
     return comes(async () => (await focusOn(p)) === 'Messages');
   });
+  await attempt('in the list: rename, mute, archive and undo, without opening it', async () => {
+    const c = await fresh();
+    // Many are made here, and only the first few are listed: the open one always is.
+    const p = await enter(c);
+    const at = p.url();
+    const row = (name: string) => channelRow(p, new RegExp(name));
+    const choose = async (name: string, of = c.name) => {
+      await row(of).click({ button: 'right' });
+      await p.getByRole('menuitem', { name, exact: true }).click();
+    };
+    await choose('Rename');
+    const field = p.getByRole('navigation').getByRole('textbox', { name: 'Name of this channel' });
+    await field.fill('orchard');
+    await field.press('Enter');
+    await row('orchard').waitFor();
+    await choose('Mute', 'orchard');
+    await row('orchard.*muted').waitFor();
+    await choose('Archive', 'orchard');
+    await row('orchard').waitFor({ state: 'detached' });
+    await p.getByRole('button', { name: 'Undo' }).click();
+    await row('orchard').waitFor();
+    const now = (await channelsOf(maya)).find((x) => x.id === c.id);
+    return p.url() === at && now?.name === 'orchard' && !now.archived;
+  });
+  await attempt('in the list: a project’s own channel can only be muted', async () => {
+    const p = await enter(shop);
+    await sectionOf(p, 'shop').getByRole('link', { name: 'general' }).click({ button: 'right' });
+    await p.getByRole('menuitem').first().waitFor();
+    return /^(Mute|Unmute)$/.test((await p.getByRole('menuitem').allInnerTexts()).join());
+  });
+  await attempt('copy: one’s own message and a teammate’s, never a deleted one', async () => {
+    const c = await fresh();
+    await say(sam, c.id, 'From Sam');
+    await say(maya, c.id, 'From Maya');
+    const p = await enter(c);
+    await p.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    const read = () => p.evaluate(() => navigator.clipboard.readText());
+    await feed(p).getByText('From Sam').hover();
+    await feed(p).getByRole('button', { name: 'Copy' }).click();
+    const theirs = await read();
+    await feed(p).getByText('From Maya').hover();
+    await feed(p).getByRole('button', { name: 'Your message' }).click();
+    await p.getByRole('menuitem', { name: 'Copy' }).click();
+    return theirs === 'From Sam' && (await read()) === 'From Maya';
+  });
   await attempt('too long: nothing is cut, and the reason is there', async () => {
     const p = await enter(await fresh());
     await box(p).evaluate((el) => {
@@ -2025,7 +2070,7 @@ try {
       const region = p.getByRole('region', { name: 'Channels' });
       return (
         (await region.locator('h3').count()) === 0 &&
-        (await region.getByRole('button').count()) === 1 &&
+        (await region.getByRole('button', { name: /^(?!Options)/ }).count()) === 1 &&
         // The made-up feed calls this repository "checkout".
         (await sections(p)) === 'checkout|checkout|payments 2 for you|photos 1 for you'
       );
@@ -2259,6 +2304,50 @@ try {
       return true;
     },
   );
+
+  // The apps before 0.4.4 only ask when they start. GitHub's answer is a stand-in.
+  await attempt('update: an older app has it in the sidebar as well', async () => {
+    const see = async (mine: string, answer: { status?: number; tag?: string }) => {
+      const p = await open(maya, '/download', 'light', 1280);
+      await p.context().route('https://api.github.com/**', (r) =>
+        r.fulfill({
+          status: answer.status ?? 200,
+          headers: { 'access-control-allow-origin': '*' },
+          json: { tag_name: answer.tag },
+        }),
+      );
+      await p.context().addInitScript(`
+        window.agentycs = new Proxy({
+          version: '${mine}',
+          onChange: () => () => {},
+          onDictation: () => () => {},
+        }, { get: (o, k) => k in o ? o[k] : /^(update|updateNow|onUpdate)$/.test(String(k)) ? undefined : async () => undefined });`);
+      const asked = p.waitForResponse('https://api.github.com/**');
+      await p.goto(`${base}/`);
+      await asked;
+      await p.locator('aside').getByRole('link', { name: 'Settings', exact: true }).waitFor();
+      return p;
+    };
+    const old = await see('0.4.3', { tag: 'v0.4.10' });
+    const link = old.locator('aside').getByRole('link', { name: 'Update 0.4.10' });
+    await link.waitFor();
+    if (!(await link.getAttribute('href'))?.endsWith('/releases/latest/download/Agentycs.dmg'))
+      return false;
+    await old.context().close();
+    for (const none of [{ tag: 'v0.4.3' }, { tag: 'v0.4.2' }, { tag: 'next' }, { status: 403 }]) {
+      const p = await see('0.4.3', none);
+      await p.waitForTimeout(300);
+      if (
+        await p
+          .locator('aside')
+          .getByRole('link', { name: /^Update/ })
+          .count()
+      )
+        return false;
+      await p.context().close();
+    }
+    return true;
+  });
 
   // --- dictation. The app's side of it is a stand-in, which says what the test tells it to.
   const bridge = `

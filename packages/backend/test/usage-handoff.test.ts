@@ -330,6 +330,33 @@ describe('automatic handoff', () => {
     expect((await x.report({ windows, allowed: true })).usage.state).toBe('near');
   });
 
+  it('keeps the limits of single models, and lets them decide nothing (1.29.0)', async () => {
+    const x = await setup();
+    const windows = [{ kind: 'week', usedPercent: 10, resetsAt: x.in(100 * 3_600_000) }];
+    const model = (name: string, usedPercent: number, ms: number) => ({
+      ...{ kind: 'week', usedPercent, resetsAt: x.in(ms) },
+      model: name,
+    });
+    const task = await x.task();
+    const first = await x.report({
+      windows,
+      models: [model('opus', 100, 3_600_000), model('fable', 40, 100 * 3_600_000)],
+    });
+    // A model at its limit hands nothing over: the plan has room.
+    expect(first.usage).toMatchObject({ state: 'ok', usedPercent: 10 });
+    expect(first.handoffs).toEqual([]);
+    expect((await x.assignee(task.id))?.id).toBe(x.claude.id);
+    // A later reading knows one of them: the other stays until it resets.
+    const later = (await x.report({ windows, models: [model('fable', 55, 100 * 3_600_000)] }))
+      .usage;
+    expect(later.models?.map((m) => [m.model, m.usedPercent])).toEqual([
+      ['fable', 55],
+      ['opus', 100],
+    ]);
+    x.advance(2 * 3_600_000);
+    expect((await x.report({ windows })).usage.models?.map((m) => m.model)).toEqual(['fable']);
+  });
+
   it('keeps a refusal though a reading shows room, until its time is over (1.27.0)', async () => {
     const x = await setup();
     const H = 3_600_000;

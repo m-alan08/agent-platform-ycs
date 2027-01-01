@@ -3,12 +3,12 @@
  * the percentages and reset times are read. Untrusted input: anything unexpected is no reading.
  */
 import { tmpdir } from 'node:os';
-import type { ReportUsageRequest, UsageWindow } from '@ycs/protocol';
+import type { ModelLimit, ReportUsageRequest, UsageWindow } from '@ycs/protocol';
 import { type AskOptions, askCli, askCodex } from './ask';
 
 export type UsageReading = Pick<
   ReportUsageRequest,
-  'usedPercent' | 'resetsAt' | 'windows' | 'allowed'
+  'usedPercent' | 'resetsAt' | 'windows' | 'allowed' | 'models'
 >;
 
 const dateOf = (at: unknown) =>
@@ -28,15 +28,41 @@ function windowOf(kind: UsageWindow['kind'], used: unknown, resetsAt: unknown): 
   };
 }
 
-/** Servers before 1.16.0 read only the tightest one. */
-function reading(list: Array<UsageWindow | null>, allowed?: boolean | null): UsageReading | null {
+const obj = (v: unknown) => (v && typeof v === 'object' ? (v as Record<string, unknown>) : {});
+
+const spanned = (w: UsageWindow | null, span: UsageWindow['span']): UsageWindow | null =>
+  w && span && w.kind === 'other' ? { ...w, span } : w;
+
+/** A model's name as its service writes it, without what surrounds it. Null: no name. */
+const modelName = (name: unknown) => {
+  const said = typeof name === 'string' ? name.replace(/[*_`]/g, '').trim().slice(0, 40) : '';
+  return said || null;
+};
+
+/** The limit of one model alone. Null: no number or no name. */
+function modelLimit(name: unknown, window: UsageWindow | null): ModelLimit | null {
+  const model = modelName(name);
+  return window && model ? { ...window, model } : null;
+}
+
+/**
+ * Servers before 1.16.0 read only the tightest one. The limits of single models go along for those
+ * from 1.29.0 on, and decide nothing: alone they are no reading.
+ */
+function reading(
+  list: Array<UsageWindow | null>,
+  allowed?: boolean | null,
+  ofModels: Array<ModelLimit | null> = [],
+): UsageReading | null {
   const windows = list.filter((w) => w !== null).slice(0, 10);
   if (!windows.length) return allowed === false ? { allowed } : null;
   const top = windows.reduce((a, b) => (b.usedPercent > a.usedPercent ? b : a));
+  const models = ofModels.filter((m) => m !== null).slice(0, 20);
   return {
     usedPercent: top.usedPercent,
     ...(top.resetsAt ? { resetsAt: top.resetsAt } : {}),
     windows,
+    ...(models.length ? { models } : {}),
     ...(typeof allowed === 'boolean' ? { allowed } : {}),
   };
 }
@@ -56,9 +82,12 @@ const kindOf = (name: unknown): UsageWindow['kind'] | null =>
  * model's own: anything unclear is a limit of the whole plan.
  */
 export function isModelWindow(window: unknown, model: string | undefined): boolean {
-  const name = typeof window === 'string' ? /^seven_day_([a-z]{3,})$/.exec(window)?.[1] : null;
+  const name = modelOfWindow(window);
   return !!name && !!model && partsOf(model).includes(name);
 }
+/** "opus" of "seven_day_opus". Null: a window of the whole plan, or none. */
+const modelOfWindow = (window: unknown) =>
+  (typeof window === 'string' ? /^seven_day_([a-z]{3,})$/.exec(window)?.[1] : null) ?? null;
 const partsOf = (model: string) =>
   model
     .toLowerCase()
@@ -95,9 +124,17 @@ export function usageFromClaudeEvent(event: unknown, model?: string): UsageReadi
     counts && !all.some((w) => w?.kind === kind)
       ? windowOf(kind ?? 'other', percent(info), info.resetsAt)
       : null;
+  const single = Object.entries(info.unifiedWindows ?? {}).flatMap(([name, w]) =>
+    w && typeof w === 'object'
+      ? [modelLimit(modelOfWindow(name), windowOf('week', percent(w), w.resetsAt))]
+      : [],
+  );
+  const mine = modelOfWindow(type);
+  if (mine && !counts && !single.some((m) => m?.model === mine))
+    single.push(modelLimit(mine, windowOf('week', percent(info), info.resetsAt)));
   // Its own yes says nothing about the included plan, as credits may be paying for it.
   const refused = info.status === 'rejected' && counts;
-  return reading([own, ...all], refused ? false : undefined);
+  return reading([own, ...all], refused ? false : undefined, single);
 }
 
 /** What Claude Code's `/usage` reports. Its form may change, so anything unexpected is no reading. */
@@ -106,10 +143,21 @@ export function usageFromClaudeReport(message: unknown): UsageReading | null {
     message as { usage_report?: { rate_limits?: { limits?: unknown } | null } } | null
   )?.usage_report?.rate_limits?.limits;
   const kinds: Record<string, UsageWindow['kind']> = { session: 'five_hour', weekly_all: 'week' };
+  const rows = (Array.isArray(limits) ? limits : []).filter(
+    (row): row is Record<string, unknown> => !!row && typeof row === 'object',
+  );
   return reading(
-    (Array.isArray(limits) ? limits : []).map((row) => {
-      const kind = kinds[String((row as { kind?: unknown } | null)?.kind)];
+    rows.map((row) => {
+      const kind = kinds[String(row.kind)];
       return kind ? windowOf(kind, row.percent, row.resets_at) : null;
+    }),
+    undefined,
+    // A weekly limit of one model: named in the kind ("weekly_opus"), or beside it.
+    rows.map((row) => {
+      const named = /^weekly_([a-z]{3,})$/.exec(String(row.kind))?.[1];
+      if (!named || named === 'all') return null;
+      const name = named === 'scoped' ? obj(obj(row.scope).model).display_name : named;
+      return modelLimit(name, windowOf('week', row.percent, row.resets_at));
     }),
   );
 }
@@ -136,17 +184,29 @@ export function usageFromCodexLimits(result: unknown): UsageReading | null {
   } | null;
   const limits = r?.rateLimits;
   if (!limits || typeof limits !== 'object') return null;
-  const windows = [limits.primary, limits.secondary].map((w) => {
-    if (!w || typeof w !== 'object') return null;
-    const { usedPercent, windowDurationMins: minutes, resetsAt } = w as Record<string, unknown>;
-    // Which one is first differs by plan, so only the length says what it is.
-    const kind = minutes === 300 ? 'five_hour' : minutes === 10_080 ? 'week' : 'other';
-    return windowOf(kind, usedPercent, resetsAt);
+  const windowsOf = (of: Record<string, unknown>) =>
+    [of.primary, of.secondary].map((w) => {
+      if (!w || typeof w !== 'object') return null;
+      const { usedPercent, windowDurationMins: minutes, resetsAt } = w as Record<string, unknown>;
+      // Which one is first differs by plan, so only the length says what it is.
+      const kind = minutes === 300 ? 'five_hour' : minutes === 10_080 ? 'week' : 'other';
+      const span = minutes === 1_440 ? 'day' : minutes === 43_200 ? 'month' : undefined;
+      return spanned(windowOf(kind, usedPercent, resetsAt), span);
+    });
+  // Limits beside the plan's own, each with a name: those of a single model.
+  const byId = Object.entries(obj((r as { rateLimitsByLimitId?: unknown }).rateLimitsByLimitId));
+  const single = byId.flatMap(([id, snapshot]) => {
+    const one = obj(snapshot);
+    const name = one.limitName ?? one.normalModelSlug;
+    return id === limits.limitId || one.limitId === limits.limitId || !name
+      ? []
+      : windowsOf(one).map((w) => modelLimit(name, w));
   });
   const said = r.ordinaryUsageAllowed;
   return reading(
-    windows,
+    windowsOf(limits),
     typeof said === 'boolean' ? said : limits.rateLimitReachedType ? false : null,
+    single,
   );
 }
 
@@ -168,20 +228,26 @@ export function usageFromGemini(text: unknown): UsageReading | null {
   const own =
     families.find((f) => /^\W*gemini/i.test(f)) ?? families.find((f) => /%/.test(f)) ?? '';
   const row = /^\s+- +([^:\n]+): +([\d.]+)% *(?:\(resets ([\d-]+) ([\d:]+) UTC\))?/gm;
-  return reading(
-    [...own.matchAll(row)].map(([, name, left, day, time]) =>
+  const rowsOf = (family: string) =>
+    [...family.matchAll(row)].map(([, name, left, day, time]) =>
       windowOf(
         /\b5[ -]?h/i.test(name!) ? 'five_hour' : /week/i.test(name!) ? 'week' : 'other',
         100 - Number(left),
         day && `${day}T${time}Z`,
       ),
-    ),
+    );
+  return reading(
+    rowsOf(own),
+    undefined,
+    // The other families, each under the name its heading gives it.
+    families
+      .filter((f) => f !== own)
+      .flatMap((f) => rowsOf(f).map((w) => modelLimit(f.split('\n')[0], w))),
   );
 }
 
 /** What Grok's program answers to `x.ai/billing`. A field that is zero is left out there. */
 export function usageFromGrok(result: unknown): UsageReading | null {
-  const obj = (v: unknown) => (v && typeof v === 'object' ? (v as Record<string, unknown>) : {});
   const c = obj(obj(result).config);
   const period = obj(c.currentPeriod);
   if (!period.end && !c.billingPeriodEnd) return null;
@@ -190,10 +256,17 @@ export function usageFromGrok(result: unknown): UsageReading | null {
     c.creditUsagePercent ??
     (typeof used === 'number' && typeof limit === 'number' && limit > 0 ? (used / limit) * 100 : 0);
   return reading([
-    windowOf(
-      /WEEKLY/.test(String(period.type)) ? 'week' : 'other',
-      percent,
-      period.end ?? c.billingPeriodEnd,
+    spanned(
+      windowOf(
+        /WEEKLY/.test(String(period.type)) ? 'week' : 'other',
+        percent,
+        period.end ?? c.billingPeriodEnd,
+      ),
+      /DAILY/.test(String(period.type))
+        ? 'day'
+        : /MONTHLY/.test(String(period.type)) || (!period.type && c.monthlyLimit)
+          ? 'month'
+          : undefined,
     ),
   ]);
 }

@@ -284,7 +284,11 @@ export class ClaudeHeadlessExecutor implements Executor {
         announced = true;
         input.onSession?.(ev.session_id);
       }
-      if (ev.type === 'result') res = ev;
+      if (ev.type === 'result') {
+        res = ev;
+        const spent = spentByClaude(ev, !input.warm);
+        if (spent) input.onSpent?.(spent);
+      }
       onAnswer(ev);
       if (ev.type === 'rate_limit_event')
         modelRanOut =
@@ -341,12 +345,10 @@ export class ClaudeHeadlessExecutor implements Executor {
       if (e instanceof ExecutorError) throw e;
       throw new ExecutorError('bad_output', 'Claude did not return JSON matching the run schema');
     }
-    const spent = spentByClaude(res, !input.warm);
     return {
       provider: this.name,
       ...(res.session_id ? { sessionId: res.session_id } : {}),
       output,
-      ...(spent ? { spent } : {}),
     };
   }
 }

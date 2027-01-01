@@ -27,6 +27,7 @@ import { YcsClient } from '@ycs/client';
 import { shellPath } from '@ycs/client/connect';
 import { AIS, Ais } from './ais';
 import { type Call, mayAsk, serverOf } from './bridge';
+import { contextMenu } from './context';
 import { Dictating } from './dictation';
 import { INSET_CSS } from './inset';
 import { type Ready, appOf, goHome, mayEnd, prepare, replaceable, settle } from './replace';
@@ -36,7 +37,8 @@ import { UPDATE_KEY } from './update-key';
 declare const BUILT_FOR: string;
 /** This build may be driven by a test. */
 declare const FOR_TESTS: boolean;
-const DAY = 24 * 3_600_000;
+
+const HOURS_4 = 4 * 3_600_000;
 
 const SERVER = serverOf(process.env.AGENTYCS_SERVER ?? BUILT_FOR);
 const DOWNLOAD = `${SERVER}/download`;
@@ -154,6 +156,10 @@ function openWindow(path = '/') {
   page.on('will-navigate', (e) => go(e, e.url));
   page.on('will-redirect', (e) => e.isMainFrame && go(e, e.url));
   page.on('will-attach-webview', (e) => e.preventDefault());
+  page.on('context-menu', (_, p) => {
+    const items = contextMenu(p);
+    if (items.length) Menu.buildFromTemplate(items).popup({ window: w });
+  });
   page.setWindowOpenHandler(({ url }) => {
     if (ours(url)) void w.loadURL(url);
     else outside(url);
@@ -507,7 +513,7 @@ async function start() {
   if (updates && (await settle(installed).catch((e: Error) => log(`update: ${e.message}`))))
     void didNotUpdate();
   else void lookForUpdate();
-  setInterval(() => void lookForUpdate(), DAY).unref();
+  setInterval(() => void lookForUpdate(), HOURS_4).unref();
 }
 
 /** `next`: the new version that is opened afterwards. */

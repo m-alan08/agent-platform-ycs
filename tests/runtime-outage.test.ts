@@ -6,6 +6,7 @@ import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { RunUsage } from '../packages/protocol/src';
 import { YcsApiError, YcsClient } from '../packages/client/src';
 import {
   type OwnInput,
@@ -27,7 +28,7 @@ afterEach(async () => {
 });
 
 /** A chat that waits for its answer, and a client whose requests fail while `net.down`. */
-async function setup(now?: () => Date) {
+async function setup(now?: () => Date, spent?: RunUsage) {
   let t = Date.parse('2026-12-30T09:00:00Z');
   s = await startServer(undefined, now ?? (() => new Date(t)));
   dir = mkdtempSync(join(tmpdir(), 'ycs-outage-'));
@@ -64,7 +65,7 @@ async function setup(now?: () => Date) {
     text: 'What does the shop sell?',
     agentId: agent.id,
   });
-  const sim = new SimulatedExecutor([{ ok: { reply: 'Shoes.' } }]);
+  const sim = new SimulatedExecutor([{ ok: { reply: 'Shoes.' }, ...(spent ? { spent } : {}) }]);
   const answered = sim.execute.bind(sim);
   /** The server goes away at the moment the model has finished. */
   sim.execute = async (input) => {
@@ -154,6 +155,35 @@ describe('the server is away when the model finishes', () => {
     const left = readdirSync(join(dir, 'runs')).filter((n) => n.endsWith('-result.json'));
     expect(left).toEqual([]);
   }, 60_000);
+
+  it.each([
+    [101, { status: 'failed', lastError: { kind: 'budget_exceeded' } }],
+    [100, { status: 'succeeded' }],
+  ])(
+    'a worker that died had kept what its answer used as well (%i of 100)',
+    async (tokens, end) => {
+      const x = await setup(undefined, { tokens });
+      s.app.db.run(`UPDATE runs SET doc = json_set(doc, '$.budget', json('{"maxTokens":100}'))`);
+      await expect(
+        x.worker({
+          onPhase: (p) => {
+            if (p === 'executed') throw new SimulatedCrash('killed');
+          },
+        }),
+      ).rejects.toBeInstanceOf(SimulatedCrash);
+      const run = async () => (await x.direct.listRuns({ project: 'shop' }))[0]!;
+      // The server heard of neither.
+      expect((await run()).usage).toBeUndefined();
+      x.net.down = false;
+      x.advance(11_000);
+      await x.worker();
+      expect(x.sim.calls).toHaveLength(1);
+      expect(await run()).toMatchObject({ ...end, usage: { tokens } });
+      const shown = (await x.last()) as { text?: string };
+      expect(shown.text === 'Shoes.').toBe(end.status === 'succeeded');
+    },
+    60_000,
+  );
 });
 
 describe('the computer slept for longer than a lease lasts', () => {

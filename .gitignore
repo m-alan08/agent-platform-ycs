@@ -29,3 +29,5 @@ apps/dashboard/public/pdfjs/
 # The app: what build.mjs makes and downloads.
 apps/desktop/release/
 apps/desktop/.cache/
+# Obsidian's window layout.
+brain/.obsidian/workspace*

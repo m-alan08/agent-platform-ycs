@@ -57,6 +57,8 @@ export function useDictation(
   const place = useRef<Place | null>(null);
   const text = useRef('');
   const ended = useRef<(() => void) | null>(null);
+  /** The frame that puts the cursor behind the words. None once the person writes. */
+  const cursor = useRef(0);
   const put = useRef(set);
   const most = useRef(max);
   useEffect(() => {
@@ -91,7 +93,8 @@ export function useDictation(
         const next = withSpoken(place.current, d.done + d.now, most.current);
         text.current = next.text;
         put.current(next.text, next.at);
-        requestAnimationFrame(() => {
+        cancelAnimationFrame(cursor.current);
+        cursor.current = requestAnimationFrame(() => {
           const b = box();
           if (!b || document.activeElement !== b) return;
           b.setSelectionRange(next.at, next.at);
@@ -143,12 +146,14 @@ export function useDictation(
   };
   const before = useRef('');
   const drop = () => {
+    cancelAnimationFrame(cursor.current);
     if (!place.current) return;
     void app?.dictated?.('drop');
     put.current(before.current);
     over();
   };
   const leave = () => {
+    cancelAnimationFrame(cursor.current);
     if (!place.current) return;
     void app?.dictated?.('drop');
     over();

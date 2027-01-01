@@ -31,6 +31,7 @@ const KINDS = {
   claude: { provider: 'claude-code' as const, make: () => new ClaudeHeadlessExecutor() },
   codex: { provider: 'codex' as const, make: () => new CodexExecExecutor() },
   gemini: { provider: 'other' as const, make: () => new AcpExecutor('gemini') },
+  grok: { provider: 'other' as const, make: () => new AcpExecutor('grok') },
 };
 const ai = (process.argv[2] ?? 'gemini') as keyof typeof KINDS;
 if (!KINDS[ai] || !hasConsent(ai)) {
@@ -355,7 +356,7 @@ await client.createProject({ slug: 'lab', name: 'Lab', repositories: [{ name: 'c
 const { agent } = await client.register({
   agent: {
     ...{ agentKey: ai, provider: KINDS[ai].provider, displayName: ai, origin: 'test_client' },
-    ...(ai === 'gemini' ? { app: 'gemini' as const } : {}),
+    ...(ai === 'gemini' || ai === 'grok' ? { app: ai } : {}),
     capabilities: ['managed_runs'],
   },
   developer: { handle: 'ann', displayName: 'Ann' },

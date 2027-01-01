@@ -34,7 +34,7 @@ function storedPick(): Pick {
 }
 
 export default function NewChatPage() {
-  const { me, auth } = useIdentity();
+  const { me, auth, session } = useIdentity();
   const router = useRouter();
   const options = useResource(me && `chat-options:${me.id}`, () =>
     api.chatOptions(`human:${me!.id}`),
@@ -195,7 +195,9 @@ export default function NewChatPage() {
               }
             }}
             commandsOf={(ais.find((a) => a.id === chosen?.agentId) ?? ais.find((a) => a.own))?.id}
-            note={place && readers(place.projectName, auth === 'required')}
+            note={
+              place && readers(place.projectName, auth === 'required' && session?.role !== 'owner')
+            }
           >
             {!options.data && !options.error && (
               <Skeleton shape="lines" rows={1} className="w-28" />

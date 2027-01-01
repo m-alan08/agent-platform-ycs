@@ -604,6 +604,15 @@ describe('how much of the plan is used, as their programs say it (E48)', () => {
       { kind: 'five_hour', usedPercent: 58, resetsAt: '2026-12-25T07:00:00.000Z' },
       { kind: 'week', usedPercent: 99.5, resetsAt: null },
     ]);
+    // (1.29.0) The other families are shown, and decide nothing.
+    expect(usageFromGemini(said)?.models).toEqual([
+      {
+        kind: 'week',
+        usedPercent: 90,
+        resetsAt: '2026-12-29T07:00:00.000Z',
+        model: 'Other models',
+      },
+    ]);
     for (const nothing of [
       '',
       'Weekly limit: 5%',
@@ -619,7 +628,7 @@ describe('how much of the plan is used, as their programs say it (E48)', () => {
     expect(of({ currentPeriod })).toMatchObject({ kind: 'week', usedPercent: 0 });
     expect(
       of({ billingPeriodEnd: end, monthlyLimit: { val: 200 }, used: { val: 50 } }),
-    ).toMatchObject({ kind: 'other', usedPercent: 25 });
+    ).toMatchObject({ kind: 'other', usedPercent: 25, span: 'month' });
     for (const nothing of [null, {}, { config: null }, { config: {} }])
       expect(usageFromGrok(nothing)).toBeNull();
   });

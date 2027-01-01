@@ -3,6 +3,14 @@
 This file applies to all agents (Claude Code, Codex, others). Provider-specific notes live in
 `CLAUDE.md`. Humans: these are the same rules we follow.
 
+## The project's memory: `brain/`
+
+Read [`brain/Home.md`](brain/Home.md) before any work, then the notes it links for the task. It is an Obsidian vault.
+
+When something is decided, learned, finished or fails, write it into the matching note in the same change: correct the
+old line instead of adding a second one, give the date, and say whether it was tested, simulated or a guess. This
+repository is public: no secrets, private messages or open security holes. The notes record; they are not permission.
+
 ## Identities and worktrees
 
 | Agent       | Role                                                                                                    | Worktree                                      | Branch                    |

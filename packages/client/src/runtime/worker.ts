@@ -4,7 +4,7 @@
  * from the run (not the attempt), so a crash at any point never duplicates a side effect.
  * See docs/runtime.md.
  */
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import type {
@@ -15,6 +15,7 @@ import type {
   RunBrief,
   RunCheckpoint,
   RunOutput,
+  RunUsage,
   RunWorkspaceResult,
   ShowJob,
   Task,
@@ -57,6 +58,7 @@ import {
   buildNextPrompt,
   buildPrompt,
   buildRepairPrompt,
+  spentAtLeast,
   spentTogether,
   buildWorkspacePrompt,
 } from './executor';
@@ -711,9 +713,9 @@ async function processRun(
   /**
    * (1.26.0) What the provider said the run's answers used, those of earlier attempts too. It goes with
    * every sign of life, not only with the end: a run over its budget is stopped before others see that
-   * it is done.
+   * it is done. And it is kept on this computer until then (`keepHere`).
    */
-  let spent: ExecuteResult['spent'] = run.usage;
+  let spent = run.usage;
   const beat = async (extra?: Omit<RunCheckpoint, 'at'>, required = !!extra) => {
     if (extra) checkpoint = { ...checkpoint, ...extra };
     const asked = Date.now();
@@ -778,15 +780,15 @@ async function processRun(
   // Asked of the server, not assumed from the last heartbeat: before anything is committed or
   // agent-written tests are started, the lease must still be held (1.7.2) and not cancelled. No
   // answer is not a yes: after a few tries the attempt is left to lease expiry and replay.
-  const stillHeld = async () => {
+  const stillHeld = async (ask = !brief) => {
     // The end of an answer in a chat is one request, which is refused without the lease.
-    if (!lost && !(brief && Date.now() < heldUntil))
+    if (!lost && (ask || Date.now() >= heldUntil))
       await retrying(() => beat(undefined, true), ac.signal);
     if (lost)
       throw new ExecutorError('worker_lost', revoked ? 'authorization revoked' : 'lease lost');
   };
-  const authorized = async () => {
-    await stillHeld();
+  const authorized = async (ask?: boolean) => {
+    await stillHeld(ask);
     // A cancellation acknowledged by now must not end in a commit or a completed task.
     if (cancelRequested) throw new ExecutorError('cancelled', 'cancel requested');
   };
@@ -796,6 +798,24 @@ async function processRun(
     // output. Never let it become an unhandled rejection (that would kill the worker).
     if (sid !== checkpoint.providerSessionId)
       beat({ providerSessionId: sid, step: 0, ...isolation }).catch(() => {});
+  };
+  /**
+   * What the server may not have heard yet when this worker dies: what the run's answers used, and the
+   * answer of a chat. Written beside and then moved there, so that what was kept before is never lost.
+   */
+  const keepHere = (answer?: Omit<RunCheckpoint, 'at'>) => {
+    try {
+      mkdirSync(workRoot, { recursive: true });
+      const kept = {
+        runId: run.id,
+        ...(spent ? { usage: spent } : {}),
+        ...(answer ? { checkpoint: redactDeep(answer) } : {}),
+      };
+      writeFileSync(`${resultFile}.new`, JSON.stringify(kept), { mode: 0o600 });
+      renameSync(`${resultFile}.new`, resultFile);
+    } catch (e) {
+      log(`${run.id}: the answer was not kept on this computer (${(e as Error).message})`);
+    }
   };
   // Durable before any side effect: a crash from here on replays, never re-executes.
   const saveOutput = async (
@@ -815,19 +835,11 @@ async function processRun(
     // A chat's answer is kept here too until it is reported: the server may be away just now, and
     // the model is not asked twice for what it has said. Redacted like the copy the server keeps.
     // Any other run waits below until the server has it, which also fences a worker that is late.
-    if (brief)
-      try {
-        mkdirSync(workRoot, { recursive: true });
-        writeFileSync(
-          resultFile,
-          JSON.stringify({ runId: run.id, checkpoint: redactDeep(checkpoint) }),
-          { mode: 0o600 },
-        );
-      } catch (e) {
-        log(`${run.id}: the answer was not kept on this computer (${(e as Error).message})`);
-      }
-    // The answer itself follows at once and says the same. It may even be there first.
-    if (brief) return void saved.catch(() => {});
+    if (brief) {
+      keepHere(checkpoint);
+      // The answer itself follows at once and says the same. It may even be there first.
+      return void saved.catch(() => {});
+    }
     await saved;
     if (lost) throw new ExecutorError('worker_lost', 'lease lost');
   };
@@ -871,18 +883,25 @@ async function processRun(
   const place = run.chatId ? `${run.chatId}-${o.agentId}` : run.id;
   const filesDir = join(workRoot, `${place}-files`);
   const outDir = join(workRoot, `${place}-out`);
-  /** An answer that the server does not have yet. */
+  /** See `keepHere`. */
   const resultFile = join(workRoot, `${place}-result.json`);
+  /** The server may not know yet what the run used by now. */
+  let untold = false;
   try {
     const kept = JSON.parse(readFileSync(resultFile, 'utf8')) as {
       runId: string;
-      checkpoint: Omit<RunCheckpoint, 'at'>;
+      usage?: RunUsage;
+      checkpoint?: Omit<RunCheckpoint, 'at'>;
     };
     // The server was away when it was done, and this worker stopped or died before it was back.
-    if (kept.runId === run.id && kept.checkpoint.output && !checkpoint.output) {
-      checkpoint = { ...checkpoint, ...kept.checkpoint };
-      log(`${run.id}: its answer was kept on this computer`);
-    } else if (kept.runId !== run.id) rmSync(resultFile, { force: true });
+    if (kept.runId === run.id) {
+      untold = !!kept.usage;
+      spent = spentAtLeast(spent, kept.usage);
+      if (kept.checkpoint?.output && !checkpoint.output) {
+        checkpoint = { ...checkpoint, ...kept.checkpoint };
+        log(`${run.id}: its answer was kept on this computer`);
+      }
+    } else rmSync(resultFile, { force: true });
   } catch {
     // None, or one that was cut off as it was written: the model is asked.
     rmSync(resultFile, { force: true });
@@ -919,22 +938,22 @@ async function processRun(
   };
   type Asked = Omit<
     ExecuteInput,
-    'run' | 'signal' | 'onSession' | 'onUsage' | 'onLive' | 'onModel'
+    'run' | 'signal' | 'onSession' | 'onUsage' | 'onSpent' | 'onLive' | 'onModel'
   >;
-  const execute = async (input: Asked): Promise<ExecuteResult> => {
-    const res = await executeOnce(input);
-    spent = spentTogether(spent, res.spent);
-    return res;
-  };
-  const executeOnce = (input: Asked): Promise<ExecuteResult> =>
-    guarded((signal) =>
-      o.executor.execute({
+  const execute = (input: Asked): Promise<ExecuteResult> =>
+    guarded((signal) => {
+      const before = spent;
+      return o.executor.execute({
         ...(run.model ? { model: run.model } : {}),
         ...(run.effort ? { effort: run.effort } : {}),
         ...input,
         run,
         signal,
         onSession,
+        onSpent: (so) => {
+          spent = spentAtLeast(spent, spentTogether(before, so));
+          keepHere();
+        },
         // These can be stopped without losing work: a chat saves its changes, a run in a repository
         // and a plan go on in their session, among their files. The server says which are stopped.
         // Any other task may move to another agent at the limit, from under its run.
@@ -942,8 +961,8 @@ async function processRun(
           ? { onUsage }
           : {}),
         ...(run.chatId ? { onLive: live.update, onModel: (m: string) => void (model = m) } : {}),
-      }),
-    );
+      });
+    });
   const guarded = async <T>(answer: (signal: AbortSignal) => Promise<T>): Promise<T> => {
     const remainingMs = run.deadlineAt
       ? Math.max(1, Date.parse(run.deadlineAt) - Date.now())
@@ -1116,6 +1135,8 @@ async function processRun(
     // The provider is never started for a worker already told to stop.
     if (stopping) throw new ExecutorError('worker_lost', 'worker stopping');
     if (cancelRequested) throw new ExecutorError('cancelled', 'cancel requested');
+    // That may be all the run has: the server hears of it first, and says whether the AI is asked again.
+    if (untold && !checkpoint.output) await authorized(true);
     const detail = brief ? undefined : await o.client.getTask(run.taskId);
     const task = brief?.task ?? detail!.task;
     const started = async () => {
@@ -1517,6 +1538,7 @@ async function processRun(
           outcome: 'cancelled',
           message: 'cancelled on request',
           ...trace(false),
+          ...(spent ? { usage: spent } : {}),
           ...(run.chatId && checkpoint.workspace ? { checkpoint: redactDeep(checkpoint) } : {}),
         });
         over = true;
@@ -1559,7 +1581,8 @@ async function processRun(
     }
     // Reported, so nobody needs these copies any more; they can be large.
     if (over)
-      for (const d of [filesDir, outDir, resultFile]) rmSync(d, { recursive: true, force: true });
+      for (const d of [filesDir, outDir, resultFile, `${resultFile}.new`])
+        rmSync(d, { recursive: true, force: true });
     void taken?.();
     setup.holding.delete(fresh);
     clearInterval(timer);
@@ -1609,7 +1632,9 @@ async function projectContextText(o: WorkerOptions, run: Run): Promise<string> {
       c.rejectedApproaches.length
         ? ['Rejected approaches (do not repeat):', ...c.rejectedApproaches.slice(0, 10).map(line)]
         : [],
-      (c.claims ?? []).filter((x) => x.taskId !== run.taskId).length
+      // A chat is told by the server who else is at work on its files, as information. What a chat
+      // changed stays its claim long after its answer, and forbids nothing.
+      !run.chatId && (c.claims ?? []).filter((x) => x.taskId !== run.taskId).length
         ? [
             "Other participants' declared scopes (do not change these paths):",
             ...(c.claims ?? [])
