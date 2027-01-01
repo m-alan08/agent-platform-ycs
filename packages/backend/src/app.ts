@@ -273,6 +273,11 @@ import {
   updateMine,
 } from './services/channels';
 import { tellDaily } from './services/channel-events';
+import { type Post, post as postOut } from './services/outbound';
+import { subscribePush, unsubscribePush } from './services/push';
+import { setSlackLink, slackDaily, slackLink } from './services/slack';
+import { watchWaiting } from './services/waiting';
+import type { VapidKeys } from './services/web-push';
 import { nextShow, reportRefs, showRef, waitsToShow } from './services/shown';
 import { limitBoard } from './services/limit-board';
 import { teamOverview } from './services/team';
@@ -348,6 +353,15 @@ export interface AppOptions {
   githubSetup?: GithubSetup;
   /** (1.16.0) People's cloud computers. Default: none. */
   computers?: ComputersConfig;
+  /**
+   * The key that push messages to people's browsers are signed with. Without it none are sent and
+   * nothing offers them. `allows` is for tests: which addresses count as a browser's push service.
+   */
+  push?: VapidKeys & { allows?: (url: URL) => boolean };
+  /** How this server writes to a push service or to Slack. Tests put a stand-in here. */
+  post?: Post;
+  /** How long after a change what waits for people is looked at. For tests. */
+  waitingSettleMs?: number;
 }
 
 type Query = Record<string, string>;
@@ -609,6 +623,30 @@ export function createApp(opts: AppOptions) {
 
   route('GET', '/team/limits', () => limitBoard(ctx, me()));
   route('POST', '/stream/ticket', () => tickets.issue(me()), 201);
+  // --- told outside the open page: a person's own browsers, and a project's Slack channel
+  const post = opts.post ?? postOut;
+  route('GET', '/push', () => ({ publicKey: opts.push?.publicKey ?? null }));
+  route(
+    'POST',
+    '/push/subscriptions',
+    ({ body }) => {
+      if (!opts.push) throw notFound('route', 'push messages are off on this server');
+      const done = subscribePush(ctx, body, opts.push.allows);
+      const p = requestScope.getStore();
+      const as = (body as { as: { id: string } }).as.id;
+      // What waits already is before their eyes: not news.
+      void waiting.known({ developerId: as, workspaceId: p?.workspaceId ?? null });
+      return done;
+    },
+    201,
+  );
+  route('POST', '/push/unsubscribe', ({ body }) => unsubscribePush(ctx, body));
+  route('GET', '/projects/:project/slack', ({ params }) => slackLink(ctx, params.project!));
+  route('PUT', '/projects/:project/slack', async ({ params, body }) => {
+    const link = await setSlackLink(ctx, post, params.project!, body);
+    if (link.needs) void waiting.known();
+    return link;
+  });
   route('GET', '/projects/:project/access', ({ params }) =>
     listProjectAccess(ctx, params.project!),
   );
@@ -2047,7 +2085,10 @@ export function createApp(opts: AppOptions) {
       console.warn(`[ycs] erasing: ${(e as Error).message}`);
     }
     try {
-      tellDaily(ctx);
+      tellDaily(
+        ctx,
+        (projectId, words) => void slackDaily(ctx, post, projectId, words).catch(() => {}),
+      );
     } catch (e) {
       console.warn(`[ycs] channel: the day's post: ${(e as Error).message}`);
     }
@@ -2074,6 +2115,26 @@ export function createApp(opts: AppOptions) {
   scheduleTimer.unref();
   const reapTimer = setInterval(reap, 60_000);
   reapTimer.unref();
+  /** A read inside the server as one person; without sign-in, as the route stands. */
+  const readAs = async (as: Principal | undefined, target: string) => {
+    if (as) return dispatch(as, 'GET', target);
+    const url = parseTarget(API_PREFIX + target);
+    const r = routes.find((x) => x.method === 'GET' && x.re.test(url.pathname));
+    if (!r) throw notFound('route', url.pathname);
+    return r.handler({
+      params: paramsOf(r, url.pathname),
+      query: Object.fromEntries(url.searchParams.entries()),
+      ...{ body: {}, raw: undefined as never, res: { statusCode: 200 } as ServerResponse },
+    });
+  };
+  const waiting = watchWaiting({
+    ...{ ctx, authRequired, read: readAs, post, vapid: opts.push },
+    dashboardUrl: opts.dashboardUrl ?? opts.allowedOrigins[0] ?? '',
+    ...(opts.waitingSettleMs === undefined ? {} : { settleMs: opts.waitingSettleMs }),
+  });
+  // What waits now was there before this start: only what comes from here on is told.
+  void waiting.known();
+  const unwatch = bus.subscribe(waiting.changed);
   /** Idempotent shutdown: stop accepting, drop open (incl. SSE) connections, close the DB. */
   const close = () =>
     new Promise<void>((resolve) => {
@@ -2083,6 +2144,8 @@ export function createApp(opts: AppOptions) {
       clearInterval(tidyTimer);
       clearInterval(scheduleTimer);
       clearInterval(reapTimer);
+      unwatch();
+      waiting.close();
       for (const m of modules) m.close?.();
       server.close(() => {
         db.close();
@@ -2090,5 +2153,5 @@ export function createApp(opts: AppOptions) {
       });
       server.closeAllConnections();
     });
-  return { server, ctx, bus, db, close, dispatch, setupUrl };
+  return { server, ctx, bus, db, close, dispatch, setupUrl, waiting };
 }

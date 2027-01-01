@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api, loadConnection, preferCookie, rememberServer } from './api';
 import { theApp } from './desktop';
 import { useIdentity } from './identity';
+import { leavePush } from './push';
 
 /**
  * Sign-in with GitHub happens on the server's own pages, which leave a cookie that no script can
@@ -32,7 +33,9 @@ export function startSignIn(url: string, back?: string) {
   window.location.assign(to);
 }
 
-export async function signOut() {
+export async function signOut(me?: string) {
+  // First, while the server still knows who asks: this device is told nothing more.
+  await leavePush(me).catch(() => {});
   await theApp()?.signOut();
   await api.signOut();
   sessionStorage.clear(); // what was being written is theirs

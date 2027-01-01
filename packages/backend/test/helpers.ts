@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
-import { createApp } from '../src/app';
+import { type AppOptions, createApp } from '../src/app';
 
 export interface TestServer {
   url: string;
@@ -26,7 +26,7 @@ export async function startServer(
     trustProxy?: boolean;
     managedRuns?: 'on' | 'off';
     channels?: 'on' | 'off';
-  } = {},
+  } & Pick<AppOptions, 'push' | 'post' | 'waitingSettleMs' | 'dashboardUrl'> = {},
 ): Promise<TestServer & { app: ReturnType<typeof createApp> }> {
   const dir = dbPath ? null : mkdtempSync(join(tmpdir(), 'ycs-test-'));
   const path = dbPath ?? join(dir!, 'test.sqlite');

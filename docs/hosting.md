@@ -32,6 +32,36 @@ deployment of the merge's commit a minute after it.
 
 A new version means a few seconds without the server. Workers keep their answers and hand them in afterwards.
 
+## Notifications on a phone
+
+The pages can be added to a phone's home screen, and tell of what lands in "Needs you" while they are closed. For
+that the server needs a key pair of its own. Make it once and add the three lines it prints to the service's
+variables, with an address a push service may write to about this server:
+
+```sh
+node scripts/push-keys.mjs
+```
+
+```
+YCS_PUSH_PUBLIC_KEY=…
+YCS_PUSH_PRIVATE_KEY=…          # a secret, like the GitHub App's
+YCS_PUSH_SUBJECT=mailto:you@example.com
+```
+
+Without them nothing is sent and the switch in Settings is not shown. A new pair ends what people turned on:
+they turn it on again. The server then writes to the push services of the makers of browsers (Google, Mozilla,
+Apple, Microsoft) and to no other address. A message is encrypted for the one browser it goes to.
+
+On an iPhone or iPad, notifications work only after the page was added to the Home Screen (Share, "Add to Home
+Screen") and opened from there. The person signs in once more in that app.
+
+## A project's Slack channel
+
+An owner pastes the address of a Slack "Incoming Webhook" under Projects, "Slack". The server keeps it and never
+shows it again; to change it, disconnect and connect. It posts the line of the day, and, when the owner switches
+it on, "<Name> has something waiting in Agentycs". Never a chat's title or text: Slack is outside of who may read
+what. Nothing can be answered from Slack.
+
 ## Copies
 
 Every night a copy of the database goes to `/data/backups`, and the last seven stay. They lie on the same disk:

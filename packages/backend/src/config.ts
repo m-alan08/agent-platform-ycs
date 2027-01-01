@@ -2,6 +2,7 @@ import { createPrivateKey } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { assertIsolatedDb, assertKnownEnv, isIsolated } from './safety';
+import { type VapidKeys, validVapid } from './services/web-push';
 
 export function repoRoot(start = process.cwd()): string {
   let dir = resolve(start);
@@ -99,6 +100,31 @@ function computersOf(
   };
 }
 
+const PUSH_VARS = ['YCS_PUSH_PUBLIC_KEY', 'YCS_PUSH_PRIVATE_KEY', 'YCS_PUSH_SUBJECT'] as const;
+
+/**
+ * Push messages to people's browsers: a key pair (`node scripts/push-keys.mjs` makes one) and whom
+ * a push service may write to about this server. All three or none; without them there are none.
+ */
+function pushOf(env: NodeJS.ProcessEnv): VapidKeys | undefined {
+  const missing = PUSH_VARS.filter((k) => !env[k]);
+  if (missing.length === PUSH_VARS.length) return undefined;
+  if (missing.length) throw new Error(`push messages also need ${missing.join(', ')}`);
+  const keys = {
+    publicKey: env.YCS_PUSH_PUBLIC_KEY!,
+    privateKey: env.YCS_PUSH_PRIVATE_KEY!,
+    subject: env.YCS_PUSH_SUBJECT!,
+  };
+  // Never the keys themselves in the message: it goes to a log.
+  if (!validVapid(keys))
+    throw new Error(
+      'YCS_PUSH_PUBLIC_KEY and YCS_PUSH_PRIVATE_KEY are not a pair made by scripts/push-keys.mjs',
+    );
+  if (!/^(mailto:[^@\s]+@[^@\s]+|https:\/\/\S+)$/.test(keys.subject))
+    throw new Error('YCS_PUSH_SUBJECT must be mailto:<address> or an https address');
+  return keys;
+}
+
 /** The address people and AI apps use. OAuth compares it letter by letter, hence one form only. */
 function publicUrlOf(v: string | undefined): string | undefined {
   if (v === undefined) return undefined;
@@ -148,6 +174,7 @@ export function loadConfig(input: NodeJS.ProcessEnv = process.env) {
   const publicUrl = publicUrlOf(env.YCS_PUBLIC_URL);
   const dbPath = env.YCS_DB ?? join(dataDir, dataMode === 'demo' ? 'demo.sqlite' : 'ycs.sqlite');
   const computers = computersOf(env, { auth, managedRuns, dbPath });
+  const push = pushOf(env);
   const allowedOrigins = (
     env.YCS_ALLOWED_ORIGINS ?? `http://localhost:${dashPort},http://127.0.0.1:${dashPort}`
   )
@@ -178,6 +205,7 @@ export function loadConfig(input: NodeJS.ProcessEnv = process.env) {
     ...(github ? { github } : {}),
     ...(publicUrl ? { publicUrl } : {}),
     ...(computers ? { computers } : {}),
+    ...(push ? { push } : {}),
     dashboardUrl: env.YCS_DASHBOARD_URL ?? allowedOrigins[0] ?? `http://localhost:${dashPort}`,
     /** Signing keys, created on first start next to the database. */
     oauthKeysFile: env.YCS_OAUTH_KEYS_FILE ?? `${dbPath}.oauth-keys.json`,
