@@ -7,7 +7,7 @@ import { api } from '@/lib/api';
 import { stateLine } from '@/lib/chats';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
-import { WHY, needsOf } from '@/lib/needs';
+import { WHY, needsOf, wanted } from '@/lib/needs';
 import { NotifyMe, useAttention } from './attention';
 import { NeedRow } from './need-row';
 import { OverlapChoices } from './overlap-ask';
@@ -130,6 +130,7 @@ function Asks({ chat, me, onDone }: Row) {
       mark="needs"
       title={chat.title}
       text={p?.title ?? stateLine(chat.status)}
+      code={p && wanted(p)}
       href={`/chats/${chat.id}`}
     >
       {quick && (

@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import type { ReactNode } from 'react';
+import { cx } from '@/lib/format';
 import type { Standing } from '@/lib/states';
 import { StandingMark } from './standing';
 
@@ -11,6 +12,7 @@ export function NeedRow({
   mark,
   title,
   text,
+  code,
   href,
   children,
 }: {
@@ -18,6 +20,8 @@ export function NeedRow({
   mark: Standing | null;
   title: string;
   text?: string | null | undefined;
+  /** What would run. */
+  code?: string | null | undefined;
   href?: string;
   /** What can be done about it right here. */
   children?: ReactNode;
@@ -26,9 +30,17 @@ export function NeedRow({
     <>
       <span className="block truncate text-ui">{title}</span>
       {text && (
-        <span title={text} className="line-clamp-2 text-xs break-words text-muted">
+        <span
+          title={text}
+          className={cx('text-xs break-words text-muted', code ? 'line-clamp-1' : 'line-clamp-2')}
+        >
           {text}
         </span>
+      )}
+      {code && (
+        <code title={code} className="line-clamp-2 font-mono text-xs break-all text-fg">
+          {code}
+        </code>
       )}
     </>
   );

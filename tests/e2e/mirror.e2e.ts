@@ -301,11 +301,12 @@ try {
     await row.getByRole('button', { name: 'Allow once' }).waitFor();
     await away.waitForTimeout(400);
     const { height } = (await row.boundingBox())!;
-    check(height <= (width < 768 ? 130 : 110), `what it asks is a small row (${height} px)`);
+    check(height <= (width < 768 ? 140 : 120), `what it asks is a small row (${height} px)`);
     check(
       (await row.getByText('Run the tests').isVisible()) &&
+        (await row.getByText('pnpm test', { exact: true }).isVisible()) &&
         (await row.getByRole('button', { name: 'Deny' }).isVisible()),
-      'with what it asks, and every answer',
+      'with what it asks, the command itself, and every answer',
     );
     await shot(`needs-${width}`, away);
     await away.close();
