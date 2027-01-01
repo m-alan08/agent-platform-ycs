@@ -328,9 +328,9 @@ Additive in 1.26.0, for work that agents do by themselves (see `docs/evals/READM
   counts for nothing. When a person had cancelled it, or its task or objective has ended, it is `cancelled` as before.
   - A worker sends the `usage` of an answer with its next `POST /runs/:id/heartbeat`, before it commits, tests, changes
     the task, submits a verdict or writes to anybody. A run whose answer went over the budget says nowhere that it is
-    done. Workers up to 1.28.0 sent the `usage` only with the end, when its person had been told already.
+    done. Workers up to 1.29.0 sent the `usage` only with the end, when its person had been told already.
   - That `usage` is of the whole run: what earlier attempts used, as `run.usage` of the claim says, and the answers of
-    this one. A failed attempt says it too. Workers up to 1.28.0 told of their own attempt, and the most that one had
+    this one. A failed attempt says it too. Workers up to 1.29.0 told of their own attempt, and the most that one had
     used counted.
   - An answer that ended in an error, or that was of no use, counts as well when the provider's program said what it
     used. A worker keeps that on its computer from the moment it is said. When it dies before the server has heard, the
