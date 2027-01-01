@@ -16,10 +16,9 @@ describe('what waits for the person', () => {
     const none = new Set<string>();
     expect(whyOf(chat('a', { state: 'working', asks: true }), none)).toBe('asks');
     expect(whyOf(chat('a', { state: 'queued', paused: true }), none)).toBe('paused');
-    expect(whyOf(chat('a', { state: 'queued', offline: true }), none)).toBe('blocked');
-    expect(whyOf(chat('a', { state: 'queued', offline: true, computer: 'starting' }), none)).toBe(
-      null,
-    );
+    expect(whyOf(chat('a', { state: 'unavailable' }), none)).toBe('blocked');
+    expect(whyOf(chat('a', { state: 'queued', computer: 'signed_out' }), none)).toBe('blocked');
+    expect(whyOf(chat('a', { state: 'queued', offline: true }), none)).toBe(null);
     expect(whyOf(chat('a', { state: 'failed' }), none)).toBe('failed');
     expect(whyOf(chat('a', {}, { unread: true }), none)).toBe('news');
     expect(whyOf(chat('a', { state: 'working' }), none)).toBe(null);

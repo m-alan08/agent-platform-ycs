@@ -10,7 +10,10 @@ export type Why =
   | 'asks'
   /** It stopped for a teammate's work on the same lines. */
   | 'paused'
-  /** It cannot go on until the person does something on their computer. */
+  /**
+   * Its AI has to be signed in or installed again. A chat that only waits for a computer to be turned
+   * on is not here: that is most new chats of somebody away from it, and the chat says so itself.
+   */
   | 'blocked'
   | 'failed'
   /** A teammate's AI wrote, answered, or works on the same thing. */
@@ -25,7 +28,6 @@ export function whyOf(c: ChatListItem, finished: ReadonlySet<string>): Why | nul
   if (s.asks) return 'asks';
   if (s.paused) return 'paused';
   if (s.computer === 'signed_out' || s.state === 'unavailable') return 'blocked';
-  if (s.state === 'queued' && s.offline && !s.computer) return 'blocked';
   if (s.state === 'failed' || s.computer === 'failed') return 'failed';
   if (c.unread) return 'news';
   return finished.has(c.id) && s.state === 'done' ? 'ready' : null;
