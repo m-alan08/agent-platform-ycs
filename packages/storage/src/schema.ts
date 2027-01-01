@@ -993,4 +993,20 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX chat_handovers_to ON chat_handovers (to_owner_id, state);
   `,
+  // What the next AI was given at a takeover, by the run that got it; and how often the answer to
+  // one message went on by itself after every AI was at its limit.
+  `
+  CREATE TABLE chat_briefs (
+    run_id TEXT PRIMARY KEY,
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    doc TEXT NOT NULL
+  );
+  CREATE INDEX chat_briefs_chat ON chat_briefs (chat_id);
+  CREATE TABLE chat_continues (
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    message_id TEXT NOT NULL,
+    n INTEGER NOT NULL,
+    PRIMARY KEY (chat_id, message_id)
+  );
+  `,
 ];

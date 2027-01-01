@@ -100,7 +100,24 @@ export const ChatStatus = z.object({
   paused: z.boolean().optional(),
   /** (1.19.0) It answers in its own app, where it was asked. Only there can it be stopped. */
   elsewhere: z.boolean().optional(),
+  /**
+   * While `limited`, and every AI of the person that could answer is at its limit: the one that is
+   * back first, and when. `at` is null when no reset is known: nothing is guessed. `tries`: how often
+   * the answer to this message went on by itself after such a wait, of `MAX_CONTINUES`.
+   */
+  continues: z
+    .object({
+      agentId: AgentId,
+      agentName: z.string(),
+      at: Timestamp.nullable(),
+      tries: z.number().int().min(0),
+    })
+    .optional(),
+  /** While `stopped`: it went on by itself `MAX_CONTINUES` times and reached a limit again. */
+  gaveUp: z.boolean().optional(),
 });
+/** How often the answer to one message goes on by itself after all AIs were at their limits. */
+export const MAX_CONTINUES = 3;
 export type ChatStatus = z.infer<typeof ChatStatus>;
 
 export const ChatListItem = Chat.extend({
@@ -209,6 +226,10 @@ export const ChatEntry = z.discriminatedUnion('type', [
     unavailable: z.boolean().optional(),
     /** (1.17.0) Files of the first one that could not come along. */
     leftBehind: z.array(z.string()).optional(),
+    /** What the next one was given is kept: see `ChatBrief`. */
+    brief: z.boolean().optional(),
+    /** The AI that a limit took this chat from has room again, and answers the next message. */
+    back: z.boolean().optional(),
     /** What the next one was told, when the work was passed on. */
     summary: z.string().nullable(),
     /** (1.13.0) The unfinished changes of the first one, which the next one goes on from. */
@@ -478,3 +499,55 @@ export const CHAT_ROUTES = {
   pullRequest: 'GET /chats/:chatId/pull-request',
   thinking: 'GET /chats/:chatId/thinking/:runId',
 } as const;
+
+/** One thing of a brief: a step of a plan, a command, a test. At most this long. */
+const BriefLine = z.string().max(300);
+
+/**
+ * What the next AI was given when it took over a chat at a limit, besides the chat itself. `text` is
+ * that, word for word. The rest is the same in parts: all of it from records of this chat, none of it
+ * written by a model for the purpose. `plan`, `next` and `notes` are what the AI before said; `files`,
+ * `draft`, `commands`, `test` and `failed` are what its worker saw.
+ */
+export const ChatBrief = z.object({
+  runId: idOf('run'),
+  fromName: z.string(),
+  toName: z.string(),
+  at: Timestamp,
+  text: z.string().max(12_000),
+  /** The message of the person that was being answered. */
+  request: z.string().max(2_000),
+  plan: z
+    .array(z.object({ text: BriefLine, state: z.enum(['open', 'now', 'done']) }))
+    .max(30)
+    .optional(),
+  /** Files changed in this chat so far. */
+  files: z.array(z.string()).max(50),
+  filesTotal: z.number().int().min(0),
+  /** The unfinished changes of the answer that was cut off were saved, and the next AI has them. */
+  draft: z.boolean().optional(),
+  /** What the AI before ran while it answered this message, and how each ended. */
+  commands: z
+    .array(
+      z.object({
+        text: BriefLine,
+        result: z.enum(['running', 'done', 'failed', 'denied', 'stopped']),
+      }),
+    )
+    .max(20),
+  /** The test that the worker ran itself on the newest saved changes. */
+  test: z
+    .object({
+      command: BriefLine,
+      exitCode: z.number().int(),
+      passed: z.number().int().min(0).optional(),
+      failed: z.number().int().min(0).optional(),
+    })
+    .optional(),
+  failed: z.array(BriefLine).max(10),
+  /** The next step as the AI before last stated it. Null: it stated none. */
+  next: BriefLine.nullable(),
+  /** The notes the AI before wrote itself when it was warned. Null: it wrote none. */
+  notes: z.string().max(8_000).nullable(),
+});
+export type ChatBrief = z.infer<typeof ChatBrief>;

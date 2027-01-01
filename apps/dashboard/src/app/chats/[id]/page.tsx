@@ -16,6 +16,7 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { BranchChanges, Changes } from '@/components/branch';
+import { Brief } from '@/components/brief';
 import { ChatTitle } from '@/components/chat-title';
 import { Composer } from '@/components/composer';
 import { Copy } from '@/components/copy';
@@ -395,6 +396,7 @@ function ChatView({ id }: { id: string }) {
           own={own}
           onRetry={() => api.wakeComputer().then(res.reload)}
           onAgain={own && !busy && newest ? () => send({ retryOf: newest }) : undefined}
+          onStop={own && !stale ? stop : undefined}
           stale={stale}
           hidden={
             !!erasesAt ||
@@ -672,14 +674,23 @@ function Entry({
   if (e.type === 'switch') {
     const text = e.limit
       ? `${e.fromName} reached its limit. ${e.toName} is continuing.`
-      : e.unavailable
-        ? `${e.fromName} could not start. ${e.toName} is continuing.`
-        : `${e.toName} is continuing.`;
+      : e.back
+        ? `${e.toName} has room again.`
+        : e.unavailable
+          ? `${e.fromName} could not start. ${e.toName} is continuing.`
+          : `${e.toName} is continuing.`;
     return (
       <div className="space-y-7">
         {e.changes && changesOf(e.changes, true)}
         <div className="space-y-2">
-          <Switch text={text} summary={e.summary} />
+          {e.brief && !deleted ? (
+            <>
+              <Switch text={text} summary={null} />
+              <Brief chatId={chat.id} runId={e.id} toName={e.toName} />
+            </>
+          ) : (
+            <Switch text={text} summary={e.summary} />
+          )}
           {own && e.unavailable && !entries.slice(index + 1).some((x) => x.type === 'switch') && (
             <SignInAgain />
           )}
@@ -916,11 +927,14 @@ function State({
   own,
   onRetry,
   onAgain,
+  onStop,
   stale,
   hidden,
 }: {
   detail: ChatDetail;
   own: boolean;
+  /** Ends the wait at a limit: nothing goes on by itself then. */
+  onStop: (() => Promise<void>) | undefined;
   /** Starts the person's cloud computer once more. */
   onRetry: () => Promise<void>;
   /** Asks the AI again, as the small button under an answer does. */
@@ -988,7 +1002,20 @@ function State({
           Try again
         </ActionButton>
       )}
-      {text && status.state === 'failed' && onAgain && (
+      {text && own && status.state === 'limited' && onStop && (
+        <ActionButton
+          className={`${under}mt-3`}
+          pendingLabel="Cancelling…"
+          action={async () => {
+            setError(null);
+            await onStop();
+          }}
+          onFail={(e) => setError(e.message)}
+        >
+          Cancel
+        </ActionButton>
+      )}
+      {text && (status.state === 'failed' || status.gaveUp) && onAgain && (
         <ActionButton
           className={`${under}mt-3`}
           pendingLabel="Asking…"

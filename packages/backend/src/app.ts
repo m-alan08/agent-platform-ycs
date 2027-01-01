@@ -171,6 +171,8 @@ import {
   getChatLive,
   getThinking,
   continueChat,
+  getBrief,
+  stopIfOver,
   passOver,
   takeWaiting,
   sendNext,
@@ -583,12 +585,12 @@ export function createApp(opts: AppOptions) {
       }
   };
   /** Work handed to a managed agent needs a run; its owner's approval still applies. */
-  const afterUsage = <T extends Pick<ReportUsageResponse, 'handoffs'>>(r: T) => {
+  const afterUsage = <T extends Pick<ReportUsageResponse, 'handoffs'>>(r: T, waited = false) => {
     if (runsOn)
       for (const h of r.handoffs) {
         if (h.to) afterOwnershipChange(h.taskId);
         optionally('handoff run', () =>
-          requestScope.exit(() => continueChat(ctx, h) ?? requestRunForHandoff(ctx, h)),
+          requestScope.exit(() => continueChat(ctx, h, waited) ?? requestRunForHandoff(ctx, h)),
         );
       }
     return r;
@@ -624,6 +626,8 @@ export function createApp(opts: AppOptions) {
       const r = usageFromRun(ctx, now());
       if (r) afterUsage(r);
     });
+    // Nobody could take it, and it went on by itself often enough for this message.
+    step('bound', () => requestScope.exit(() => stopIfOver(ctx, now())));
     step('sign-in', () => passOver(ctx, now()));
     // (1.19.0) What its person wrote meanwhile.
     step('next message', () => requestScope.exit(() => sendNext(ctx, run.chatId)));
@@ -974,6 +978,9 @@ export function createApp(opts: AppOptions) {
   route('GET', '/chats/:chatId/thinking/:runId', ({ params }) =>
     getThinking(ctx, params.chatId!, params.runId!),
   );
+  route('GET', '/chats/:chatId/briefs/:runId', ({ params }) =>
+    getBrief(ctx, params.chatId!, params.runId!),
+  );
   route('POST', '/chats/:chatId/seen', ({ params, body }) => seenChat(ctx, params.chatId!, body));
   route('POST', '/chats/:chatId/push', ({ params, body }) => pushAgain(ctx, params.chatId!, body));
   route('POST', '/chats/:chatId/stop', ({ params, body }) => {
@@ -1168,7 +1175,7 @@ export function createApp(opts: AppOptions) {
     if (!claimed.run)
       optionally('waiting chats', () => {
         const passOn = (id: string) =>
-          afterUsage({ handoffs: handOverWaiting(ctx, id, p) }).handoffs.length > 0;
+          afterUsage({ handoffs: handOverWaiting(ctx, id, p) }, true).handoffs.length > 0;
         if (db.tx(() => takeWaiting(ctx, ClaimRunRequest.parse(body).as.id, passOn)))
           claimed = claimRun(ctx, body, ended);
       });

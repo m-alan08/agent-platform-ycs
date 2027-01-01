@@ -13,6 +13,7 @@ import type {
   FileUsage,
   RunFiles,
   ChatLive,
+  ChatBrief,
   ChatThinking,
   BesideRequest,
   BesideResponse,
@@ -458,6 +459,9 @@ export class YcsClient {
   chatLive = (chatId: string) => this.request<ChatLive | null>('GET', `/chats/${enc(chatId)}/live`);
   chatThinking = (chatId: string, runId: string) =>
     this.request<ChatThinking>('GET', `/chats/${enc(chatId)}/thinking/${enc(runId)}`);
+  /** What the AI of this answer was given when it took over at a limit. For people only. */
+  chatBrief = (chatId: string, runId: string) =>
+    this.request<ChatBrief>('GET', `/chats/${enc(chatId)}/briefs/${enc(runId)}`);
   reportLive = (runId: string, body: ReportLiveRequest) =>
     this.request<{ ok: true; cancelRequested?: true }>('POST', `/runs/${enc(runId)}/live`, body);
   /** (1.20.0) Which lines its AI has changed so far. */
