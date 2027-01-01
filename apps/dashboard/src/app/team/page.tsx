@@ -26,6 +26,7 @@ import { relTime } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { usePaced, useResource } from '@/lib/live';
 import { type Standing, inkOf } from '@/lib/states';
+import { ThisWeek } from './week';
 import { Exchanges, Work } from './work';
 
 /** The mark is the one of a chat. An AI with nothing to do has neither a mark nor a word. */
@@ -83,6 +84,7 @@ export default function TeamPage() {
           </Empty>
         ) : (
           <>
+            {founder && <ThisWeek />}
             {team.data?.work && (
               <Work work={team.data.work} now={team.data.generatedAt} read={team.data.read} />
             )}

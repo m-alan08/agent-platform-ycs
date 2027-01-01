@@ -23,6 +23,7 @@ import { Remembered } from './person';
 import { AgentQuestion, QuestionId } from './questions';
 import { ChatFrom, FollowedApp } from './followed';
 import { AgentMode, ModeId } from './mirror';
+import { OwnerLook } from './owner';
 import { AiModel, EffortLevel, ModelId } from './models';
 import { PushProblem } from './runtime';
 import { AgentUsage } from './team';
@@ -284,6 +285,8 @@ export const ChatDetail = z.object({
   chat: ChatListItem,
   entries: z.array(ChatEntry),
   branch: ChatBranch.optional(),
+  /** Its changes touch paths that the owner of the organization looks at before a pull request. */
+  ownerLook: OwnerLook.optional(),
   /** (1.20.0) Teammates who change the same files, or seem to do the same. */
   overlaps: z.array(ChatOverlap).optional(),
   /** (1.20.0) Its AI waits: `POST /chats/:id/overlap`. */

@@ -95,6 +95,12 @@ import type {
   ProjectGuide,
   UpdatePersonMemoryRequest,
   UpdateProjectGuideRequest,
+  ApproveOwnerLookRequest,
+  OwnerLook,
+  OwnerLookRow,
+  ProjectRules,
+  SetProjectRulesRequest,
+  TeamWeek,
   AgentSession,
   AgentSummary,
   AssignTaskRequest,
@@ -522,6 +528,18 @@ export class YcsClient {
     this.request<ProjectGuide>('GET', `/projects/${enc(project)}/guide`);
   updateProjectGuide = (project: string, body: UpdateProjectGuideRequest) =>
     this.request<ProjectGuide>('PUT', `/projects/${enc(project)}/guide`, body);
+  /** The owner's rules of a project: which makers' AIs, and paths that wait for the owner. */
+  projectRules = (project: string) =>
+    this.request<ProjectRules>('GET', `/projects/${enc(project)}/rules`);
+  /** Only an owner of the organization. */
+  setProjectRules = (project: string, body: SetProjectRulesRequest) =>
+    this.request<ProjectRules>('PUT', `/projects/${enc(project)}/rules`, body);
+  /** Only an owner: chats whose changes wait for their yes. */
+  ownerLooks = () => this.request<OwnerLookRow[]>('GET', '/owner/looks');
+  approveOwnerLook = (chatId: string, body: ApproveOwnerLookRequest) =>
+    this.request<OwnerLook>('POST', `/chats/${enc(chatId)}/owner-look`, body);
+  /** Only an owner: each repository's week, from records. */
+  teamWeek = () => this.request<TeamWeek>('GET', '/team/week');
   addProjectFile = (project: string, as: ActorRef, name: string, contents: Uint8Array | Blob) =>
     this.request<ChatFile>(
       'PUT',

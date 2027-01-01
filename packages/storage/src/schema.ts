@@ -993,4 +993,20 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX chat_handovers_to ON chat_handovers (to_owner_id, state);
   `,
+  // The owner's rules of a project, and each yes of an owner to a chat's changes on paths that
+  // wait for one: for those changes only, so newer ones there wait again.
+  `
+  CREATE TABLE project_rules (
+    project_id TEXT PRIMARY KEY REFERENCES projects(id),
+    doc TEXT NOT NULL
+  );
+  CREATE TABLE owner_looks (
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    commit_id TEXT NOT NULL,
+    by_id TEXT NOT NULL REFERENCES developers(id),
+    at TEXT NOT NULL,
+    paths TEXT NOT NULL,
+    PRIMARY KEY (chat_id, commit_id)
+  );
+  `,
 ];
