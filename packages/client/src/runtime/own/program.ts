@@ -62,8 +62,6 @@ export interface OwnProgram {
   answer(input: OwnInput): Promise<{ provider: string; session?: string }>;
   /** (1.22.0) It can be told more during an answer. */
   takesMore?: boolean;
-  /** Its person's settings say in which mode it starts: one that asks nothing is agreed to as well. */
-  startsAsSet?: boolean;
   close(): Promise<void>;
 }
 

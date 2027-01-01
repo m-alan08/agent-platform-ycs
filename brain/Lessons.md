@@ -24,6 +24,10 @@ Update a line when it changes. Do not add duplicates.
 - Claude's `-p` leaves out what a repository's settings allow unless its folder was trusted in a terminal. Seen with the real program and a stand-in model, 2027-01-01.
 - Codex: `exec` threads are hidden from its default lists, and a thread another server answers is reported as `interrupted`.
 - Grok: a refused question makes its tool fail. Never answer it with an error.
+- **Over the protocol Gemini and Grok do not say in which mode their person's own program begins.** `agy acp` says "default", but since 1.5.7 `agy` itself begins with "auto" (or `agentMode` of its settings): that is why Gemini asked most. Read from the makers' changelog and bug reports, tried with a stand-in only. Fixed 2027-01-01, not released yet.
+- Grok changes its permissions in the middle of an answer with `x.ai/yolo_mode_changed`. Tried with the real 1.0.122 before a stand-in for its model (2027-01-01).
+- Grok in "Auto-review" refuses by itself, a few times, what it would ask in its own app: it asks only clients it knows. Read in its source.
+- "Always allow" in Grok is kept for each worktree, so a new chat asks again. `agy acp` offers only once.
 - Google refuses sign-in in windows inside apps. Always use the person's own browser.
 - Without internet the AIs' programs give misleading errors ("plan model not specified").
 

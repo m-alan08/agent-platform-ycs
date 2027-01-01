@@ -883,7 +883,6 @@ describe('an answer of an AI’s own program', () => {
 
   it('asks once if it may start as its person set it, and holds a no', async () => {
     const executor = new Scripted([]);
-    executor.own.startsAsSet = true;
     const set = { ...SETUP, mode: 'all' };
     executor.own.setup = () => Promise.resolve(set);
     const x = await setup(executor);

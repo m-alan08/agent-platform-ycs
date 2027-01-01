@@ -748,7 +748,6 @@ const MAX_GRANTED = 200;
 
 export class OwnClaude implements OwnProgram {
   readonly takesMore = true;
-  readonly startsAsSet = true;
   private waiting = new WarmPrograms();
   /** This version does not know everything that we ask for. */
   private plain = false;

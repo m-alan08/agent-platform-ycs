@@ -24,6 +24,7 @@ import {
   runWorker,
   setRepoAllowlistFile,
 } from '../packages/client/src/runtime';
+import { grokBegins } from '../packages/client/src/runtime/own/acp';
 import { hunksOf } from '../packages/client/src/runtime/own/acp-parts';
 import { startServer } from '../packages/backend/test/helpers';
 import { scriptedModelApi, use } from './setup/scripted-model-api';
@@ -315,7 +316,7 @@ describe('Gemini’s own program', () => {
     expect(x.said()).toEqual(['whole: Go']);
     expect(x.setups.at(-1)).toMatchObject({
       own: true,
-      mode: 'default',
+      mode: 'auto',
       modes: [
         { id: 'default' },
         { id: 'accept-edits' },
@@ -451,6 +452,65 @@ describe('Gemini’s own program', () => {
     await x.say('Six', { unasked: true }).done;
     const setup = await x.own.setup(new AbortController().signal);
     expect(setup!.modes.every((m) => m.unasked)).toBe(true);
+  });
+
+  it('begins in the mode in which its person’s own program begins', async () => {
+    const x = scripted('gemini', []);
+    const file = join(x.root, '.gemini/antigravity-cli/settings.json');
+    const begun = async (more: Partial<OwnInput>) => {
+      const before = existsSync(join(x.root, 'log')) ? x.calls('session/set_mode').length : 0;
+      x.forget();
+      await x.say('Go', more).done;
+      return x
+        .calls('session/set_mode')
+        .slice(before)
+        .map((c) => c.modeId);
+    };
+    // Nothing set: agy itself begins with "auto", but says "default" over the protocol.
+    expect(await begun({ unasked: true })).toEqual(['auto']);
+    expect(x.setups.at(-1)!.mode).toBe('auto');
+    expect(await begun({ unasked: false })).toEqual([]);
+    expect(await begun({ unasked: true, mode: 'default' })).toEqual([]);
+    put(file, '{"agentMode":""}');
+    expect(await begun({ unasked: true })).toEqual([]);
+    expect(x.setups.at(-1)!.mode).toBe('default');
+    put(file, '{"agentMode":"accept-edits"}');
+    expect(await begun({ unasked: false })).toEqual(['accept-edits']);
+    // Also when it goes on in a new program, which says "default" again.
+    await x.say('More', { stays: false }).done;
+    expect(x.calls('session/set_mode').at(-1)!.modeId).toBe('accept-edits');
+    expect(x.calls('session/resume')).toHaveLength(1);
+  });
+
+  it('does not tell the mode of one chat as that of all', async () => {
+    const x = scripted('gemini', [], { mode: 'plan' });
+    await x.say('Go', { mode: 'plan' }).done;
+    expect(x.setups.at(-1)!.mode).toBe('auto');
+  });
+
+  it('goes on asking where "auto" is not to be had', async () => {
+    const x = scripted('gemini', [], { modes: ['default', 'accept-edits', 'plan'] });
+    await x.say('Go', { unasked: true }).done;
+    expect(x.calls('session/set_mode')).toEqual([]);
+    const y = scripted('gemini', [], { refuses: 'auto' });
+    const quiet = y.say('Go', { unasked: true });
+    await quiet.done;
+    expect(of(quiet.parts(), 'notice')).toEqual([]);
+    const chosen = y.say('Go', { unasked: true, mode: 'auto' });
+    await chosen.done;
+    expect(of(chosen.parts(), 'notice')[0]!.text).toContain('It stays in its mode');
+    // One that asks more has to hold.
+    const z = scripted('gemini', [], { refuses: 'plan' });
+    await expect(z.say('Go', { mode: 'plan' }).done).rejects.toMatchObject({ kind: 'error' });
+  });
+
+  it('says so when a chosen mode is held back', async () => {
+    const x = scripted('gemini', []);
+    const a = x.say('Go', { mode: 'auto' });
+    await a.done;
+    expect(of(a.parts(), 'notice').map((p) => p.text)).toEqual([
+      'This answer asks first: the chosen mode is not allowed for it.',
+    ]);
   });
 
   it('starts nothing that a repository brings before that is allowed', async () => {
@@ -754,6 +814,80 @@ describe('Grok’s own program', () => {
     expect(x.calls('session/cancel')).toHaveLength(1);
   });
 
+  const permission = (toolCallId: string): Step => [
+    'ask',
+    'session/request_permission',
+    { toolCall: { toolCallId, rawInput: { command: 'make' } }, options: GROK_OPTIONS },
+  ];
+  const once = { outcome: { outcome: 'selected', optionId: 'allow-once' } };
+
+  it('passes on what it still asks, in every mode', async () => {
+    const x = scripted('grok', [[permission('c1')], [permission('c2')], [permission('c3')]]);
+    for (const more of [
+      // Such as a command that a rule of its person wants asked.
+      { mode: 'always-approve', unasked: true },
+      { mode: 'auto', unasked: true },
+      { mode: 'always-approve' },
+    ]) {
+      const b = x.say('Go', more);
+      b.answer((await b.ask()).id, { option: 'reject-once' });
+      await b.done;
+    }
+  });
+
+  it('takes another permission mode in the middle, and back', async () => {
+    const x = scripted('grok', [[permission('c1'), ['hang']], [permission('c3')]]);
+    const a = x.say('Go', { unasked: true, mode: 'default' });
+    const ask = await a.ask();
+    a.mode('always-approve');
+    await until(() => x.replies().length);
+    expect(x.replies()).toEqual([once]);
+    expect(a.parts().find((p) => p.id === ask.id)).toMatchObject({ state: 'answered' });
+    a.mode('default');
+    const changes = await until(() => {
+      const all = x.calls('_x.ai/yolo_mode_changed');
+      return all.length === 2 && all;
+    });
+    expect(changes).toEqual([
+      { yolo_mode: true, auto_mode: false, permission_mode: 'always-approve' },
+      { yolo_mode: false, auto_mode: false, permission_mode: 'ask' },
+    ]);
+    a.stop();
+    await expect(a.done).rejects.toMatchObject({ kind: 'cancelled' });
+  });
+
+  it('does not go on in a program whose permissions were changed', async () => {
+    const x = scripted('grok', [[permission('c1')], [permission('c2')]]);
+    const a = x.say('Go', { unasked: true, mode: 'default' });
+    await a.ask();
+    a.mode('always-approve');
+    await a.done;
+    const b = x.say('More', { unasked: true, mode: 'default' });
+    b.answer((await b.ask()).id, { option: 'allow-once' });
+    await b.done;
+    expect(x.starts()).toBe(2);
+    expect(x.calls('session/resume').at(-1)!._meta).toEqual({ yoloMode: false, autoMode: false });
+  });
+
+  it('begins in the mode of its person’s settings', async () => {
+    const begins = { a: 'default', b: 'auto', c: 'always-approve' };
+    expect(grokBegins('[ui] # x\npermission_mode = "auto" # y\n[b]\nyolo = true')).toBe(begins.b);
+    expect(grokBegins('ui.permission_mode = "always-approve"')).toBe(begins.c);
+    expect(grokBegins("[ui]\npermission_mode = 'ask'\nyolo = true")).toBe(begins.a);
+    expect(grokBegins('[ui]\nyolo = true')).toBe(begins.c);
+    expect(grokBegins('[ui]\npermission_mode = "other"')).toBe(begins.a);
+    expect(grokBegins('[model]\npermission_mode = "auto"\n[[ui]]\nyolo = true')).toBe(begins.a);
+    const x = scripted('grok', []);
+    put(join(x.root, '.grok/config.toml'), '[ui]\npermission_mode = "always-approve"\n');
+    const meta = () => x.calls('session/new').at(-1)!._meta;
+    await x.say('Go', { unasked: true }).done;
+    expect(x.setups.at(-1)!.mode).toBe('always-approve');
+    expect(meta()).toBeUndefined();
+    x.forget();
+    await x.say('Go').done;
+    expect(meta()).toEqual({ yoloMode: false, autoMode: false });
+  });
+
   it('waits for helpers in the background, and for what it says about them', async () => {
     const task = { variant: 'Task', description: 'Help', prompt: 'P', run_in_background: true };
     const more = (u: object): Step => ['notify', '_x.ai/session_notification', { update: u }];
@@ -824,7 +958,7 @@ describe.each(['gemini', 'grok'] as const)('the session of %s', (app) => {
   it('offers its modes and commands without a question to the model', async () => {
     const x = scripted(app, []);
     const s = await x.own.setup(new AbortController().signal);
-    expect(s).toMatchObject({ own: true, mode: 'default' });
+    expect(s).toMatchObject({ own: true, mode: app === 'grok' ? 'default' : 'auto' });
     expect(s!.modes.filter((m) => m.unasked).map((m) => m.id)).toEqual(
       app === 'grok' ? ['auto', 'always-approve'] : ['auto'],
     );
@@ -834,9 +968,15 @@ describe.each(['gemini', 'grok'] as const)('the session of %s', (app) => {
 });
 
 describe('from the worker to the chat', () => {
-  it.each(['gemini', 'grok'] as const)(
-    '%s answers, asks and goes on',
-    async (app) => {
+  it.each([
+    ['gemini', false],
+    ['gemini', true],
+    ['grok', false],
+  ] as const)(
+    '%s answers, asks and goes on (without asking: %s)',
+    async (app, yes) => {
+      /** What was asked on this computer, and whether its person allowed it. */
+      const rights: string[] = [];
       const s = await startServer();
       const dir = folder();
       ends.push(async () => {
@@ -888,7 +1028,10 @@ describe('from the worker to the chat', () => {
         ...{ client, agentId: agent.id, workerId: 'w', executor, leaseSeconds: 10, pollMs: 50 },
         ...{ workRoot: join(dir, 'runs'), worktreeRoot: join(dir, 'trees'), signal: stop.signal },
         log: (l) => lines.push(l),
-        own: { agreed: (r) => r === 'setup' || undefined, ask: () => Promise.resolve(false) },
+        own: {
+          agreed: (r) => r === 'setup' || (rights.includes(r) ? yes : undefined),
+          ask: (q) => Promise.resolve((rights.push(q.right), yes)),
+        },
       });
       ends.push(async () => {
         stop.abort();
@@ -918,6 +1061,10 @@ describe('from the worker to the chat', () => {
       await answered('Again.');
       const log = readFileSync(join(dir, 'log'), 'utf8');
       expect(log).toContain('"text":"More"');
+      // Gemini's own program begins with "auto": its person is asked once, and the menu says what holds.
+      expect(rights).toEqual(app === 'gemini' ? ['unasked'] : []);
+      expect(log.includes('"modeId":"auto"')).toBe(yes);
+      expect((await client.agentSetup(agent.id)).mode).toBe(yes ? 'auto' : 'default');
       expect(log).toContain(options.at(-2)!.optionId);
     },
     40_000,
@@ -1071,6 +1218,25 @@ describe.each(['gemini', 'grok'] as const)('the real program of %s', (app) => {
         plan.answer(go.id, { option: 'yes' });
         await plan.done;
         expect(of(plan.parts(), 'notice')).toEqual([]);
+
+        // Anew each time: with a session of before it asks for xAI's own model.
+        const run = (command: string, mode: string) => {
+          x.forget();
+          return x.say(use('run_terminal_command', { command, description: 'Write' }), {
+            ...{ ...more, unasked: true, mode },
+          });
+        };
+        const all = run('echo x > all', 'always-approve');
+        await all.done;
+        expect(of(all.parts(), 'ask')).toEqual([]);
+        expect(existsSync(join(x.workdir, 'all'))).toBe(true);
+        // In the middle: what it asks already is answered.
+        const mid = run('echo x > mid', 'default');
+        await mid.ask();
+        mid.mode('always-approve');
+        await mid.done;
+        expect(existsSync(join(x.workdir, 'mid'))).toBe(true);
+        x.forget();
       }
 
       // Stopped in the middle of a command.

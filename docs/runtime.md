@@ -135,6 +135,9 @@ itself, its questions, and they are answered in the chat (`runtime/own/`).
   - An answer whose id is `mode:<id>` changes the mode, and the server keeps that for the chat.
   - A mode of its person's settings that asks nothing is agreed to like a chosen one. They are asked once.
   - The dashboard starts the next chat with Claude in the mode chosen last, but never in Plan or Bypass permissions.
+- Without a chosen mode Gemini and Grok begin as their programs do for their person: Gemini with `agentMode` of its settings, else `auto` where
+  that is offered; Grok with `[ui] permission_mode`. If that mode asks nothing, its person is asked once on their computer.
+  If they refuse, it asks, and the menu says so.
 - The program is the maker's, unchanged. It gets no key of ours and no API key that would cost money beside the plan.
 - `PartBook` sends what it reports within 40 ms, without credentials, without the paths of this computer, and holds back the
   last word of a text that still grows, so that no half of a key gets through.

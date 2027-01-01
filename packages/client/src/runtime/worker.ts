@@ -360,21 +360,26 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
   const tools = new OwnTools();
   /** The modes that ask nothing any more, as the program last named them. */
   let unasked = new Set<string>();
-  /** The one that its person's settings start it in. */
-  let startsIn: string | undefined;
-  let askedForStart = false;
-  /** Whether to ask now if that one may be used: once, for they did not choose it here. */
-  const asksForStart = () => {
-    if (!own?.startsAsSet || askedForStart || !startsIn || !unasked.has(startsIn)) return false;
-    if (o.own?.agreed('unasked') !== undefined) return false;
-    return (askedForStart = true);
-  };
+  /** The mode that it begins with when its person chose none here. */
+  let begins: string | undefined;
+  let askedOnce = false;
   const tellSetup = (setup: AgentSetup) => {
-    startsIn = setup.mode;
     unasked = new Set(setup.modes.flatMap((m) => (m.unasked ? [m.id] : [])));
+    begins = setup.mode;
+    // Refused on this computer, or nobody answered: then it asks, and the menu says what holds.
+    const yes = o.own?.agreed('unasked') ?? (askedOnce ? false : undefined);
+    const asks =
+      begins && unasked.has(begins) && yes === false
+        ? setup.modes.find((m) => !m.unasked)?.id
+        : undefined;
     o.client
-      .reportSetup(o.agentId, setup)
+      .reportSetup(o.agentId, asks ? { ...setup, mode: asks } : setup)
       .catch((e: unknown) => log(`setup not reported (${(e as Error).message})`));
+  };
+  const beginsUnasked = () => {
+    if (askedOnce || !begins || !unasked.has(begins) || o.own?.agreed('unasked') !== undefined)
+      return false;
+    return (askedOnce = true);
   };
   let ownNow: boolean | undefined;
   /** They are signed in only for the answers that are locked in. Then it stays with those. */
@@ -588,8 +593,14 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
           codeOk,
           !!draws,
           {
-            ...{ tools, tellSetup, isUnasked: (m) => unasked.has(m), asksForStart },
-            ...{ follower, clones, places, holding },
+            tools,
+            tellSetup,
+            isUnasked: (m) => unasked.has(m),
+            beginsUnasked,
+            follower,
+            clones,
+            places,
+            holding,
           },
         );
         stats[outcome]++;
@@ -692,7 +703,8 @@ async function processRun(
     tools: OwnTools;
     tellSetup: (s: AgentSetup) => void;
     isUnasked: (mode: string) => boolean;
-    asksForStart: () => boolean;
+    /** Once: it begins with such a mode by its person's own settings, and they were not asked yet. */
+    beginsUnasked: () => boolean;
     follower: Follower | undefined;
     clones: Clones | undefined;
     places: NamedPlaces;
@@ -1023,7 +1035,7 @@ async function processRun(
       o.own!.agreed('unasked') === true ||
       (await o.own!.ask({ right: 'unasked' }, AbortSignal.any([ac.signal, limit.signal])));
     const unasked =
-      !others && (wanted ? setup.isUnasked(wanted) : setup.asksForStart())
+      !others && (wanted ? setup.isUnasked(wanted) : setup.beginsUnasked())
         ? await allowed()
         : o.own!.agreed('unasked') === true;
     // Its own app keeps this answer with its chats: it is not one of those to show.

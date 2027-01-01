@@ -1218,7 +1218,6 @@ const realPath = (p: string) => {
 };
 
 export class OwnCodex implements OwnProgram {
-  readonly startsAsSet = true;
   readonly takesMore = true;
   private waiting = new WarmPrograms<KeptCodex>();
   /** What a new thread showed about the person's hooks: one that goes on does not say it. */

@@ -38,6 +38,25 @@ const SWITCHES = /^\s*\/(always-approve|yolo|auto|auto-review)\b/i;
 const TRUSTS = /^\s*\/hooks-(trust|add)\b/i;
 
 const NOT_ALLOWED = 'That mode is not allowed on this computer yet.';
+const HELD = 'This answer asks first: the chosen mode is not allowed for it.';
+/** Grok's permission mode is apart from its plan mode, and only its client can change it. */
+const GROK_CHANGED = '_x.ai/yolo_mode_changed';
+const isLooseGrok = (mode?: string) => !!GROK_MODES.find((m) => m.id === mode)?.unasked;
+
+/** The mode that the `[ui]` of Grok's settings begins with, by its own rules. Of TOML only what that needs. */
+export function grokBegins(toml: string): string {
+  const ui: Record<string, string> = {};
+  let table = '';
+  for (const line of toml.split(/\r?\n/)) {
+    const head = /^\s*\[\s*([^[\]]+?)\s*\]\s*(?:#.*)?$/.exec(line);
+    if (head || /^\s*\[\[/.test(line)) table = head?.[1] ?? '[]';
+    const m = /^\s*(ui\.)?(permission_mode|approval_mode|yolo)\s*=\s*["']?([\w-]*)/.exec(line);
+    if (m && (m[1] ? !table : table === 'ui')) ui[m[2]!] = m[3]!;
+  }
+  const mode = ui.permission_mode ?? ui.approval_mode;
+  if (mode === undefined) return ui.yolo === 'true' ? 'always-approve' : 'default';
+  return mode === 'always-approve' || (mode === 'auto' && ui.permission_mode) ? mode : 'default';
+}
 /** Until Grok says something about a helper that is done. */
 const WAKE_MS = 15_000;
 const COMMANDS_MS = 3_000;
@@ -94,18 +113,37 @@ export class OwnAcp implements OwnProgram {
   /** Its settings say that it asks nothing, in any mode, and nothing said over the protocol helps. */
   private neverAsks(): boolean {
     if (this.app !== 'gemini') return false;
-    const file = join(
-      this.opts.env?.HOME ?? homedir(),
-      '.gemini',
-      'antigravity-cli',
-      'settings.json',
-    );
+    const said = str(this.agySettings().toolPermission);
+    return !!said && !['request-review', 'strict'].includes(said);
+  }
+
+  private home = () => this.opts.env?.HOME ?? homedir();
+  private agySettings(): Json {
+    const file = join(this.home(), '.gemini', 'antigravity-cli', 'settings.json');
     try {
-      const { toolPermission } = JSON.parse(readFileSync(file, 'utf8')) as Json;
-      return !!str(toolPermission) && !['request-review', 'strict'].includes(str(toolPermission));
+      return obj(JSON.parse(readFileSync(file, 'utf8')));
     } catch {
-      return false; // none, or it cannot read them either
+      return {}; // none, or it cannot read them either
     }
+  }
+
+  /**
+   * The mode in which its person's own program begins. Over the protocol neither says it: agy always
+   * says "default", whatever its settings say, and Grok says nothing.
+   */
+  private begins(offered: AgentMode[], now?: string): string | undefined {
+    if (this.app === 'grok') {
+      const at = this.opts.env?.GROK_HOME ?? process.env.GROK_HOME ?? join(this.home(), '.grok');
+      try {
+        return grokBegins(readFileSync(join(at, 'config.toml'), 'utf8'));
+      } catch {
+        return 'default';
+      }
+    }
+    // Since agy 1.5.7: "auto" where nothing is set and it is offered. An empty one is "default".
+    const { agentMode } = this.agySettings();
+    const id = agentMode === undefined ? 'auto' : str(agentMode) || 'default';
+    return offered.some((m) => m.id === id) ? id : now;
   }
 
   private start(cwd: string, trusted: boolean): LineProgram {
@@ -242,13 +280,16 @@ export class OwnAcp implements OwnProgram {
     const now = ModeId.safeParse(obj(r.modes).currentModeId).data;
     // Grok does not say in which mode an earlier session is.
     const mode = now ?? (this.app === 'grok' && !o.session ? 'default' : undefined);
+    const modes = (said.length || this.app === 'gemini' ? said : GROK_MODES).slice(0, 30);
+    // Not the one of this session: all chats without a chosen mode begin with it.
+    const begins = this.begins(modes, now);
     return {
       sessionId,
       options: list(r.configOptions),
       setup: {
         own: true,
-        modes: (said.length || this.app === 'gemini' ? said : GROK_MODES).slice(0, 30),
-        ...(mode ? { mode } : {}),
+        modes,
+        ...(begins ? { mode: begins } : {}),
         commands: [],
       },
       ...(mode ? { mode } : {}),
@@ -370,8 +411,11 @@ export class OwnAcp implements OwnProgram {
     let ownError: ReturnType<typeof acpError> | null = null;
     /** What the person wants instead of what they refused. */
     const notes: string[] = [];
-    /** Questions that are open, and the tool that each is about. */
-    const asks = new Map<string, string>();
+    /** Questions that are open, the tool that each is about, and how to say yes to it once. */
+    const asks = new Map<string, { tool: string; once?: string }>();
+    /** Grok's permission mode, and whether it was changed since its session opened. */
+    let grants = 'default';
+    let regranted = false;
     const calls = new Map<string, Json>();
     let stopping = false;
     let stopTimer: ReturnType<typeof setTimeout> | undefined;
@@ -401,16 +445,29 @@ export class OwnAcp implements OwnProgram {
       const mode = o.setup.modes.find((m) => m.id === id);
       if (mode?.unasked && !input.unasked) return reader?.notice(NOT_ALLOWED, 'info');
       if (!mode) return reader?.notice(`${this.kind.name} has no mode "${id}" here.`, 'info');
-      if (o.mode === id) return;
-      await call('session/set_mode', { sessionId: o.sessionId, modeId: id });
-      o.mode = id;
+      const loose = this.app === 'grok' && isLooseGrok(id);
+      if (this.app === 'grok') toGrants(loose ? id : 'default');
+      const next = loose ? 'default' : id;
+      if (o.mode === next) return;
+      await call('session/set_mode', { sessionId: o.sessionId, modeId: next });
+      o.mode = next;
+    };
+    /** As Grok's own app does it: it asks no more from now on, also not what it asks already. */
+    const toGrants = (mode: string) => {
+      if (mode === grants) return;
+      grants = mode;
+      regranted = true;
+      const params = {
+        ...{ yolo_mode: mode === 'always-approve', auto_mode: mode === 'auto' },
+        permission_mode: mode === 'default' ? 'ask' : mode,
+      };
+      send({ jsonrpc: '2.0', method: GROK_CHANGED, params });
+      if (mode === 'always-approve')
+        for (const [askId, { once }] of [...asks])
+          if (once) input.book.answer({ n: 0, kind: 'answer', askId, answer: { option: once } });
     };
     input.onMode((id) => {
       if (!open || !asked) return;
-      const loose = (m?: string) => !!GROK_MODES.find((x) => x.id === m)?.unasked;
-      // Grok's are given when its session opens.
-      if (this.app === 'grok' && (loose(id) || loose(input.mode)) && (input.unasked || !loose(id)))
-        return reader?.notice('Grok takes that mode with your next message.', 'info');
       void toMode(open, id).catch((e: Error) =>
         reader?.notice(`It stays in its mode: ${e.message}`, 'info'),
       );
@@ -428,11 +485,14 @@ export class OwnAcp implements OwnProgram {
         return this.cannot(m, send);
       }
       if (stopping) return reply(a.reply(null));
-      if (str(m.method) === 'session/request_permission' && isOurs({ ...before, ...tool })) {
-        const yes = list(params.options).find((o) => o.kind === 'allow_once');
-        if (yes) return reply({ outcome: { outcome: 'selected', optionId: yes.optionId } });
-      }
-      asks.set(a.part.id, id);
+      const once =
+        str(m.method) === 'session/request_permission'
+          ? str(list(params.options).find((o) => o.kind === 'allow_once')?.optionId)
+          : '';
+      // In a mode that asks nothing it still asks what a rule or its company wants asked: passed on.
+      if (once && isOurs({ ...before, ...tool }))
+        return reply({ outcome: { outcome: 'selected', optionId: once } });
+      asks.set(a.part.id, { tool: id, ...(once ? { once } : {}) });
       void input.book.ask(a.part).then((answer) => {
         asks.delete(a.part.id);
         const denied = answer && a.denies(answer);
@@ -449,7 +509,8 @@ export class OwnAcp implements OwnProgram {
       if (m.method === '$/cancel_request')
         return input.book.withdraw(`ask:${String(params.requestId ?? params.id)}`);
       if (u.sessionUpdate === 'interaction_resolved')
-        for (const [ask, tool] of asks) if (tool === str(u.tool_call_id)) input.book.withdraw(ask);
+        for (const [ask, { tool }] of asks)
+          if (tool === str(u.tool_call_id)) input.book.withdraw(ask);
       // It can come right behind the session, before that is known here.
       if (!open && u.sessionUpdate === 'available_commands_update')
         commands = commandsOf(u.availableCommands);
@@ -546,14 +607,31 @@ export class OwnAcp implements OwnProgram {
       const has = o.setup.modes.some((x) => x.id === input.mode);
       if (input.mode && !has)
         reader.notice(`${this.kind.name} has no mode "${input.mode}" here.`, 'info');
-      const wanted = has ? input.mode : o.mode;
+      // agy says "default" of every session that it was not told another mode of.
+      const now = o.mode === 'default' ? undefined : o.mode;
+      const wanted = has ? input.mode : (now ?? o.setup.mode ?? o.mode);
       // Not known is not good enough either.
       const held = !input.unasked && (isLoose(wanted) || (!wanted && this.app === 'gemini'));
-      const next = held || (this.app === 'grok' && isLoose(wanted)) ? 'default' : wanted;
-      if (next && next !== o.mode) {
-        await call('session/set_mode', { sessionId: o.sessionId, modeId: next });
-        o.mode = next;
+      const next =
+        this.app === 'grok' && !has
+          ? o.mode // nobody chose: it may plan, or not
+          : held || (this.app === 'grok' && isLoose(wanted))
+            ? 'default'
+            : wanted;
+      if (held && has) reader.notice(HELD, 'info');
+      if (this.app === 'grok') {
+        const by = has ? input.mode : o.setup.mode;
+        grants = input.unasked && by && isLoose(by) ? by : 'default';
       }
+      if (next && next !== o.mode)
+        try {
+          await call('session/set_mode', { sessionId: o.sessionId, modeId: next });
+          o.mode = next;
+        } catch (e) {
+          // It can do without one that asks less. Any other mode has to hold.
+          if (!isLoose(next) || !o.mode || isLoose(o.mode)) throw e;
+          if (has) reader.notice(`It stays in its mode: ${(e as Error).message}`, 'info');
+        }
       tell(o);
 
       if (this.app === 'grok') {
@@ -619,8 +697,8 @@ export class OwnAcp implements OwnProgram {
         cancelled: reader?.denials ? '' : 'It was stopped.',
       }[r.value];
       if (why) reader?.notice(why, 'info');
-      // Its own app must find it free.
-      if (input.theirs) await program.stop();
+      // Its own app must find it free. And one whose permissions changed is not what its key says.
+      if (input.theirs || regranted) await program.stop();
       else {
         this.opened.set(program, open);
         await this.waiting.keep(input.chatId, key, open.sessionId, program, true);
