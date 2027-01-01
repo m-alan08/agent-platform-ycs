@@ -647,5 +647,80 @@ test of the stopped run itself, from when its commit is the task's. A failed tes
 count. Six tests in `stopped-run-evidence.test.ts`; each part was taken out by itself, and a test failed each time. This is a commit
 after the one that Codex cleared, and it has not been reviewed.
 
-- [ ] GO or NO-GO for `main`, at the commit tested
-- [ ] GO or NO-GO for the live stage `review`, at the same commit
+**2026-12-29, Codex, on `264907f`, as the founder passed it on: GO for pushing and merging, if CI is green. GO for one controlled
+live stage `review` at that exact commit.** The gap in C is closed in the cases tested. Open, not blocking: `speed-far.test.ts` failed
+there in the full run and twice alone, and passed twice alone on `51cbd9f`.
+
+**The speed test** (the author): on one Mac, in turns, six runs of the file on `264907f` and on the merged `51cbd9f`. The case in a
+repository failed six of six on both. The one in a channel failed two of six on `264907f`, by 2 and 10 ms, and none on the other;
+alone it passed twelve of twelve on both, at 443 and 435 ms on average, where the limit is 500. CI passes.
+
+**The founder merged it** as `3aaea98`. `main` had moved before that, by one change that this review has not seen: `d1a2925`, "Send an
+answer's session with its end" (4 files, one of them no test: `packages/client/src/runtime/worker.ts`). `main` is `264907f` with that
+change and nothing else.
+
+**The live stage `review` passed on 2026-12-29** at `264907f`: three of three defects refused, three of three corrected ones approved,
+12 of at most 14 starts ([record](../evidence/0005-live-review.record.json), [what it does not say](../../docs/acceptance.md#the-second-live-stage)).
+
+**2026-12-29, Codex, on `9a09863`, as the founder passed it on: GO for pushing and merging. GO for one controlled live stage
+`whole` at that exact commit.** It suggested a log of the details of the run of `review`: that is
+[0005-live-review.details.md](../evidence/0005-live-review.details.md).
+
+**The live stage `whole` passed on 2026-12-29** at `9a09863`: three tasks, one fix round, four reviews, 17 of 17 hidden checks, no
+message from a person before the approvals, 13 of at most 25 starts ([record](../evidence/0005-live-whole.record.json),
+[details](../evidence/0005-live-whole.details.md), [what it does not say](../../docs/acceptance.md#the-third-live-stage)).
+
+**2026-12-29, Codex, on `ac59ad3`, as the founder passed it on: GO for pushing and merging, once the tip of `main` and CI are looked
+at again. GO for a second controlled run of `whole` at `9a09863`, with `--crash`, within the same 25 starts and 60 minutes.**
+
+- Checked there: the record is the run's own, the database, the commits and the 13 starts say the same, and a trial merge with
+  `03e1dbb` is clean. Not repeated there: the author's 937 comparisons, the hidden checks, the look at processes and skills.
+- The documents said four dependent tasks, and this run had three. The criteria name no number, so it counts as a pass. The
+  documents say now what holds: at most four, as the planner splits it.
+- `d1a2925`: nothing in this run asks for a change. It had no run that was stopped, cancelled or lost its lease, so it says
+  nothing about those. The run with `--crash` is the next check.
+
+**`--crash` with real executors** (the author): the rehearsals had it only with scripted AIs. In a copy outside the repository, the
+scenario `programs` was made to stop its worker too. It passed twice: a second attempt, one start of the provider for that run,
+one commit. No model was called.
+
+**The second run of `whole` passed on 2026-12-29** at `9a09863`, with `--crash`: two tasks, one fix round, three reviews, 17 of 17
+hidden checks, no message from a person before the approvals, 10 of at most 25 starts. The run whose worker was stopped had two
+attempts and one start of Claude ([record](../evidence/0005-live-whole-2.record.json),
+[details](../evidence/0005-live-whole-2.details.md), [what it does not say](../../docs/acceptance.md#the-third-live-stage)).
+
+**Found by it:** the work approved in the first run accepts an invalid code that a valid one follows. Codex refused the same fault in
+the second run. It is a fault in the test shop's code, not in YCS, but it shows how far one approval goes.
+
+**2026-12-29, Codex, on `9b2dbaf`, as the founder passed it on: GO for pushing and merging, once the tip of `main` and CI are looked
+at again. GO for one controlled live run of `cancel` at exactly `9a09863`, at most 4 starts. Milestone 2 is not done.**
+
+- Checked there: the record, the database, the commits and the ten starts of the second run, and a trial merge with `03e1dbb`. Both
+  finished programs were run with the two codes: the first run's takes them, the second's refuses.
+- Two passes of the harness's criteria are no proof that approved work is right for input that nobody tried.
+- Milestone 2 also needs the owner's cancellation and plan usage in objective runs. Its "done when" left them out and names them now.
+- `d1a2925`: the stopped worker is useful, limited evidence. Not tested: a worker stopped while the model answers, an old worker that
+  finishes late, and a cancelled run.
+
+**`cancel` with real executors** (the author): the rehearsal has it only with scripted AIs. In a copy outside the repository, the
+scenario `programs` was made to cancel, with a stand-in that had changed files, had started a process of its own and did not listen to
+a polite end. Twice, both processes were gone about 6 seconds after the cancellation, the run was `cancelled`, and nothing was
+committed. No model was called. The stage would also pass if the run were cancelled before its program started, so the live run is
+only worth something if `provider-calls` has two starts and the history of the run says `running` before `cancelled`.
+
+**The live stage `cancel` passed on 2026-12-29** at `9a09863`, with 2 of at most 4 starts. The model was answering when the
+cancellation came, by Claude Code's own log, and the run was over 1.8 seconds later. Nothing was committed and nothing kept running
+([record](../evidence/0005-live-cancel.record.json), [details](../evidence/0005-live-cancel.details.md),
+[what it does not say](../../docs/acceptance.md#the-fourth-live-stage)).
+
+- [x] GO or NO-GO for `main`: GO on `264907f`
+- [x] GO or NO-GO for the live stage `review`: GO on `264907f`, and it has run
+- [ ] The change that came to `main` beside it, `d1a2925`: a worker that dies while the model answers, one that finishes late. A run cancelled
+      while the model answers has been seen since, in `cancel`
+- [x] GO or NO-GO for the live stage `whole`: GO on `9a09863`, and it has run
+- [x] GO or NO-GO for a second run of `whole`: GO on `9a09863`, with `--crash`
+- [x] The second run of `whole`: passed at `9a09863`
+- [x] Whether milestone 2 is done: not yet
+- [x] GO or NO-GO for the live stage `cancel`: GO on `9a09863`
+- [x] The live stage `cancel`: passed at `9a09863`
+- [ ] Plan usage in objective runs, the last open point of milestone 2
