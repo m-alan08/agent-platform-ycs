@@ -3,7 +3,7 @@
 As of 2027-01-01. Check `git log` and the open pull requests before relying on it.
 
 ## State
-- Mac app: 0.4.8 is released, with the usage ring's readings (model limits). 0.4.9 finds updates also where many share one address; not released yet.
+- Mac app: 0.4.9 is released; it finds updates also where many share one address. All older versions updated to it on GitHub's Macs.
 - "Update" is tried on GitHub's Macs with every published app, also after "Later": `.github/workflows/updates.yml`.
 - Server and pages run on Railway.
 - Works: chats with Claude, ChatGPT, Gemini and Grok, handoff at a limit, team channels, overlap warnings, pull request on a click, dictation, self-update.
@@ -13,7 +13,6 @@ As of 2027-01-01. Check `git log` and the open pull requests before relying on i
 
 ## Next
 1. The test with two people on two Macs: `docs/two-macs.md`. The practice repository exists.
-2. Release 0.4.9.
 3. Then the order in [[Product]]: phone app, then cloud.
 
 ## Waits for a person

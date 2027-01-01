@@ -1,20 +1,20 @@
 'use client';
 
 import type { ChatListItem, PartOf } from '@ycs/protocol';
-import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { api } from '@/lib/api';
 import { stateLine } from '@/lib/chats';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
-import { type Why, WHY, needsOf } from '@/lib/needs';
+import { WHY, needsOf } from '@/lib/needs';
 import { NotifyMe, useAttention } from './attention';
+import { NeedRow } from './need-row';
 import { OverlapChoices } from './overlap-ask';
+import { ActionButton } from './ui';
 
 /** More than these are behind a button. */
 const FEW = 4;
-import { ActionButton } from './ui';
 
 /**
  * The person's own chats that wait for them, at the top of the sidebar and right under what
@@ -24,7 +24,11 @@ export function NeedsYou({ alone }: { alone: boolean }) {
   const { me } = useIdentity();
   const { chats, finished, handovers } = useAttention();
   const router = useRouter();
-  const needs = me ? needsOf(chats.data ?? [], me.id, finished) : [];
+  const path = usePathname();
+  // In the chat that is open it stands already.
+  const needs = (me ? needsOf(chats.data ?? [], me.id, finished) : []).filter(
+    (n) => path !== `/chats/${n.chat.id}`,
+  );
   const given = handovers.data ?? [];
   const [all, setAll] = useState(false);
   // One's own chats below stay on the screen.
@@ -38,20 +42,18 @@ export function NeedsYou({ alone }: { alone: boolean }) {
           <NotifyMe />
         </div>
       )}
-      <ul className="space-y-2">
+      <ul>
         {given.map((h) => (
-          <li key={h.id} className="space-y-2 rounded-xl bg-raised/70 p-2">
-            <p className="text-ui">
-              <span className="block truncate text-xs text-muted">{h.from.name} hands over</span>
-              <span className="line-clamp-2 break-words">{h.title}</span>
-              {h.note && (
-                <span className="line-clamp-3 text-xs break-words text-muted">{h.note}</span>
-              )}
-            </p>
-            <div className="flex flex-wrap gap-2">
+          <NeedRow
+            key={h.id}
+            mark="needs"
+            title={`${h.from.name} hands over`}
+            text={[h.title, h.note].filter(Boolean).join(': ')}
+          >
+            <div className="flex flex-wrap gap-1">
               <ActionButton
-                size="sm"
-                variant="primary"
+                size="xs"
+                variant="soft"
                 pendingLabel="Starting…"
                 action={() =>
                   api.takeHandover(h.id, { as: { kind: 'human', id: me!.id } }).then((t) => {
@@ -64,7 +66,7 @@ export function NeedsYou({ alone }: { alone: boolean }) {
                 Take
               </ActionButton>
               <ActionButton
-                size="sm"
+                size="xs"
                 variant="ghost"
                 pendingLabel="…"
                 action={() =>
@@ -76,18 +78,24 @@ export function NeedsYou({ alone }: { alone: boolean }) {
                 Dismiss
               </ActionButton>
             </div>
-          </li>
+          </NeedRow>
         ))}
-        {shown.map(({ chat, why }) => (
-          <li key={chat.id} className="space-y-2 rounded-xl bg-raised/70 p-2">
-            <Link href={`/chats/${chat.id}`} className="block text-ui hover:underline">
-              <span className="block truncate">{chat.title}</span>
-              <Line chat={chat} why={why} />
-            </Link>
-            {why === 'asks' && <Answer chat={chat} me={me!.id} onDone={chats.reload} />}
-            {why === 'paused' && <Overlap chat={chat} me={me!.id} onDone={chats.reload} />}
-          </li>
-        ))}
+        {shown.map(({ chat, why }) => {
+          const row = { chat, me: me!.id, onDone: chats.reload };
+          return why === 'asks' ? (
+            <Asks key={chat.id} {...row} />
+          ) : why === 'paused' ? (
+            <Overlap key={chat.id} {...row} />
+          ) : (
+            <NeedRow
+              key={chat.id}
+              mark={why === 'failed' ? 'failed' : why === 'blocked' ? 'needs' : null}
+              title={chat.title}
+              text={WHY[why] ?? stateLine(chat.status)}
+              href={`/chats/${chat.id}`}
+            />
+          );
+        })}
       </ul>
       {shown.length < needs.length && (
         <button
@@ -102,39 +110,43 @@ export function NeedsYou({ alone }: { alone: boolean }) {
   );
 }
 
-function Line({ chat, why }: { chat: ChatListItem; why: Why }) {
-  const text = WHY[why] ?? stateLine(chat.status);
-  return text && <span className="line-clamp-2 text-xs break-words text-muted">{text}</span>;
-}
-
 type Row = { chat: ChatListItem; me: string; onDone: () => void };
 
 /** The question that is open, if it is one of a few buttons. Anything longer is answered in the chat. */
-function Answer({ chat, me, onDone }: Row) {
+function Asks({ chat, me, onDone }: Row) {
   const parts = useResource(`chat-parts:${chat.id}`, () => api.chatParts(chat.id));
   const [error, setError] = useState<string | null>(null);
   const open = Object.entries(parts.data?.runs ?? {}).flatMap(([runId, r]) =>
     r.parts.flatMap((p) => (p.kind === 'ask' && p.state === 'open' ? [{ runId, p }] : [])),
   )[0] as { runId: string; p: PartOf<'ask'> } | undefined;
-  if (!open) return null;
-  const { p, runId } = open;
-  const quick = !!p.options?.length && !p.questions?.length;
+  const p = open?.p;
+  // The long ones, such as "Always allow" with what it covers, under the short ones.
+  const quick =
+    p?.options?.length && !p.questions?.length
+      ? p.options.toSorted((a, b) => Number(a.kind === 'always') - Number(b.kind === 'always'))
+      : null;
   return (
-    <>
-      <p className="line-clamp-3 text-ui break-words">{p.title}</p>
+    <NeedRow
+      mark="needs"
+      title={chat.title}
+      text={p?.title ?? stateLine(chat.status)}
+      href={`/chats/${chat.id}`}
+    >
       {quick && (
-        <div className="flex flex-wrap gap-2">
-          {p.options!.map((o, i) => (
+        <div className="flex flex-wrap gap-1">
+          {quick.map((o, i) => (
             <ActionButton
               key={o.id}
-              size="sm"
-              variant={i ? 'outline' : 'primary'}
-              className="h-auto min-h-8 max-w-full py-1 text-left whitespace-normal [overflow-wrap:anywhere]"
+              size="xs"
+              variant={i ? 'ghost' : 'soft'}
+              className="h-auto min-h-6 max-w-full py-0.5 text-left whitespace-normal [overflow-wrap:anywhere]"
               pendingLabel="Sending…"
               action={() => {
                 setError(null);
                 return api
-                  .answerAsk(chat.id, p.id, { as: { kind: 'human', id: me }, runId, option: o.id })
+                  .answerAsk(chat.id, p!.id, {
+                    ...{ as: { kind: 'human', id: me }, runId: open!.runId, option: o.id },
+                  })
                   .then(() => (parts.reload(), onDone()));
               }}
               onFail={(e) => setError(e.message)}
@@ -149,7 +161,7 @@ function Answer({ chat, me, onDone }: Row) {
           {error}
         </p>
       )}
-    </>
+    </NeedRow>
   );
 }
 
@@ -157,18 +169,26 @@ function Answer({ chat, me, onDone }: Row) {
 function Overlap({ chat, me, onDone }: Row) {
   const detail = useResource(`chat:${chat.id}:`, () => api.getChat(chat.id));
   const pause = detail.data?.pause;
-  if (!pause) return null;
   return (
-    <>
-      <p className="line-clamp-3 text-ui break-words">
-        {pause.ownerName} changes the same lines in “{pause.title}”
-      </p>
-      <OverlapChoices
-        other={pause.ownerName}
-        onChoose={(choice) =>
-          api.answerOverlap(chat.id, { as: { kind: 'human', id: me }, choice }).then(onDone)
-        }
-      />
-    </>
+    <NeedRow
+      mark="needs"
+      title={chat.title}
+      text={
+        pause
+          ? `${pause.ownerName} changes the same lines in “${pause.title}”`
+          : stateLine(chat.status)
+      }
+      href={`/chats/${chat.id}`}
+    >
+      {pause && (
+        <OverlapChoices
+          size="xs"
+          other={pause.ownerName}
+          onChoose={(choice) =>
+            api.answerOverlap(chat.id, { as: { kind: 'human', id: me }, choice }).then(onDone)
+          }
+        />
+      )}
+    </NeedRow>
   );
 }
