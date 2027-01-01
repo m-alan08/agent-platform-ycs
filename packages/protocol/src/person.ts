@@ -5,6 +5,7 @@
 import { z } from 'zod';
 import { ChatFile } from './files';
 import { ActorRef, DeveloperId, Timestamp, idOf } from './common';
+import { LearnedLine } from './shared';
 
 export const MAX_PERSON_INSTRUCTIONS = 5_000;
 export const MAX_PROJECT_INSTRUCTIONS = 10_000;
@@ -64,6 +65,8 @@ export const ProjectGuide = z.object({
   /** Counts the changes of the instructions; 0 while there were none. */
   version: z.number().int(),
   files: z.array(ChatFile),
+  /** What AIs proposed and people added, newest first. Kept apart from what people wrote. */
+  learned: z.array(LearnedLine).optional(),
 });
 export type ProjectGuide = z.infer<typeof ProjectGuide>;
 

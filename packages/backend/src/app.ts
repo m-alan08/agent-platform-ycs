@@ -191,6 +191,7 @@ import {
   getChat,
   chatPeople,
   listChats,
+  listShared,
   seenChat,
   sendToChat,
   startChat,
@@ -216,6 +217,15 @@ import {
   listDeletedChats,
 } from './services/chat-delete';
 import { stampAbout } from './services/chat-order';
+import {
+  addProposal,
+  chatGuests,
+  dismissProposal,
+  endGuest,
+  letIn,
+  removeLearned,
+} from './services/shared';
+import { mayReadChat } from './services/shared-store';
 import { searchChannels, searchChats } from './services/chat-search';
 import { afterAnswer, afterRestart } from './services/after-answer';
 import {
@@ -357,6 +367,8 @@ interface Route {
   status?: number;
   /** The body is the contents of a file, not JSON. */
   raw?: boolean;
+  /** A teammate whom a chat's owner let into it may call this: to read, or only when they may write. */
+  guest?: 'read' | 'write';
 }
 
 /** A held request looks again this often: limits end and leases expire without an event. */
@@ -421,7 +433,7 @@ export function createApp(opts: AppOptions) {
     path: string,
     handler: Handler,
     status?: number,
-    o: { raw?: boolean } = {},
+    o: { raw?: boolean; guest?: 'read' | 'write' } = {},
   ) => {
     const keys: string[] = [];
     const re = new RegExp(
@@ -985,8 +997,16 @@ export function createApp(opts: AppOptions) {
   route('DELETE', '/chats/deleted/:id', ({ params, query }) =>
     eraseDeletedChat(ctx, params.id!, human(query.as)),
   );
-  route('GET', '/chats/:chatId', ({ params, query }) =>
-    getChat(ctx, params.chatId!, query.version),
+  // Not `:chatId`: the chats the caller was let into.
+  route('GET', '/chats/shared', () => listShared(ctx));
+  // What a teammate whom the owner let in may do is said route by route, with `guest`: to read what
+  // shows the chat, and with 'write' to send a message. Every other route of a chat refuses them.
+  route(
+    'GET',
+    '/chats/:chatId',
+    ({ params, query }) => getChat(ctx, params.chatId!, query.version),
+    undefined,
+    { guest: 'read' },
   );
   route('PATCH', '/chats/:chatId', ({ params, body }) => updateChat(ctx, params.chatId!, body));
   route('DELETE', '/chats/:chatId', ({ params, query }) =>
@@ -1019,15 +1039,24 @@ export function createApp(opts: AppOptions) {
     '/chats/:chatId/messages',
     ({ params, body }) => (runsAllowed(), sendToChat(ctx, params.chatId!, body)),
     201,
+    { guest: 'write' },
   );
   route('DELETE', '/chats/:chatId/next', ({ params, query }) =>
     takeNext(ctx, params.chatId!, human(query.as)),
   );
-  route('GET', '/chats/:chatId/parts', ({ params, query }) =>
-    getParts(ctx, params.chatId!, query.version),
+  route(
+    'GET',
+    '/chats/:chatId/parts',
+    ({ params, query }) => getParts(ctx, params.chatId!, query.version),
+    undefined,
+    { guest: 'read' },
   );
-  route('GET', '/chats/:chatId/parts/:runId/:partId', ({ params }) =>
-    getPart(ctx, params.chatId!, params.runId!, params.partId!),
+  route(
+    'GET',
+    '/chats/:chatId/parts/:runId/:partId',
+    ({ params }) => getPart(ctx, params.chatId!, params.runId!, params.partId!),
+    undefined,
+    { guest: 'read' },
   );
   route('POST', '/chats/:chatId/asks/:askId', ({ params, body }) =>
     answerAsk(ctx, params.chatId!, params.askId!, body),
@@ -1035,12 +1064,42 @@ export function createApp(opts: AppOptions) {
   route('POST', '/chats/:chatId/mode', ({ params, body }) =>
     setChatMode(ctx, params.chatId!, body),
   );
-  route('GET', '/chats/:chatId/live', ({ params }) => getChatLive(ctx, params.chatId!));
-  route('GET', '/chats/:chatId/thinking/:runId', ({ params }) =>
-    getThinking(ctx, params.chatId!, params.runId!),
+  route('GET', '/chats/:chatId/live', ({ params }) => getChatLive(ctx, params.chatId!), undefined, {
+    guest: 'read',
+  });
+  route(
+    'GET',
+    '/chats/:chatId/thinking/:runId',
+    ({ params }) => getThinking(ctx, params.chatId!, params.runId!),
+    undefined,
+    { guest: 'read' },
   );
-  route('GET', '/chats/:chatId/briefs/:runId', ({ params }) =>
-    getBrief(ctx, params.chatId!, params.runId!),
+  // What the next AI was given at a takeover is made of the chat alone.
+  route(
+    'GET',
+    '/chats/:chatId/briefs/:runId',
+    ({ params }) => getBrief(ctx, params.chatId!, params.runId!),
+    undefined,
+    { guest: 'read' },
+  );
+  // --- what a chat's person lets teammates have: a line for the guide, and a look into the chat
+  route('POST', '/chats/:chatId/proposals/:runId/add', ({ params, body }) =>
+    addProposal(ctx, params.chatId!, params.runId!, body),
+  );
+  route('POST', '/chats/:chatId/proposals/:runId/dismiss', ({ params, body }) =>
+    dismissProposal(ctx, params.chatId!, params.runId!, body),
+  );
+  route('GET', '/chats/:chatId/guest', ({ params, query }) =>
+    chatGuests(ctx, params.chatId!, human(query.as)),
+  );
+  route('PUT', '/chats/:chatId/guest', ({ params, body }) => letIn(ctx, params.chatId!, body));
+  // The teammate may go by themselves.
+  route(
+    'DELETE',
+    '/chats/:chatId/guest',
+    ({ params, query }) => endGuest(ctx, params.chatId!, human(query.as)),
+    undefined,
+    { guest: 'read' },
   );
   route('POST', '/chats/:chatId/seen', ({ params, body }) => seenChat(ctx, params.chatId!, body));
   route('POST', '/chats/:chatId/push', ({ params, body }) => pushAgain(ctx, params.chatId!, body));
@@ -1140,6 +1199,9 @@ export function createApp(opts: AppOptions) {
   route('GET', '/projects/:project/guide', ({ params }) => getGuide(ctx, params.project!));
   route('PUT', '/projects/:project/guide', ({ params, body }) =>
     updateGuide(ctx, params.project!, body),
+  );
+  route('DELETE', '/projects/:project/guide/learned/:lineId', ({ params, query }) =>
+    removeLearned(ctx, params.project!, params.lineId!, human(query.as)),
   );
   route(
     'PUT',
@@ -1593,7 +1655,8 @@ export function createApp(opts: AppOptions) {
           db.get<{ owner_id: string }>('SELECT owner_id FROM chats WHERE id = ?', chatId)?.owner_id,
         );
       const owner = owners.get(chatId);
-      return !owner || readsChatsOf(owner, principal);
+      // Whom its owner let in is asked each time: that can end at any moment.
+      return !owner || readsChatsOf(owner, principal) || mayReadChat(ctx, chatId, principal);
     };
     const write = (e: {
       seq: number;
@@ -1739,7 +1802,7 @@ export function createApp(opts: AppOptions) {
   function perform(principal: Principal, r: Route, path: string, q: Req): unknown {
     return requestScope.run(principal, () => {
       bindActor(principal, q.body, q.query);
-      guardParams(db, principal, q.params);
+      guardParams(db, principal, q.params, r.guest);
       guardReferences(db, principal, q.body, path.startsWith('/runs/'));
       if (path === '/inbox') guardInbox(db, principal, q.query);
       if (r.method === 'POST' && path === '/events') guardEventSessions(db, principal, q.body);

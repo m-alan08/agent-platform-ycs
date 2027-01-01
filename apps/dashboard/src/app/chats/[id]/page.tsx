@@ -22,6 +22,8 @@ import { ReviewAsk, ReviewEntry } from '@/components/review';
 import { ChatSet } from '@/components/chat-set';
 import { ChatTitle } from '@/components/chat-title';
 import { Composer } from '@/components/composer';
+import { GuestReply, Proposal } from '@/components/shared';
+import { letInLine, writesHere } from '@/lib/shared';
 import { Copy } from '@/components/copy';
 import { StopKey } from '@/components/keys';
 import { MadeFiles, SentFiles } from '@/components/files';
@@ -291,6 +293,7 @@ function ChatView({ id }: { id: string }) {
         <ChatTitle
           chat={changed(chat)}
           own={own}
+          me={me?.id}
           shared={auth === 'required'}
           session={(detail as ChatDetail).session}
           hasParts={!!Object.keys(parts).length}
@@ -312,6 +315,9 @@ function ChatView({ id }: { id: string }) {
           >
             #{chat.issue.number}
           </a>
+        )}
+        {own && chat.letIn && (
+          <p className="min-w-0 truncate text-xs text-muted">{letInLine(chat.letIn)}</p>
         )}
         {chat.from && <p className="shrink-0 text-xs text-muted">In {appName(chat.from.app)}</p>}
         {(detail as ChatDetail).set && (
@@ -352,6 +358,15 @@ function ChatView({ id }: { id: string }) {
               onBranch={res.reload}
               onForget={
                 own ? (m) => api.forget(chat.ownerId, m, as).then(() => res.reload()) : undefined
+              }
+              onProposal={
+                own
+                  ? (run, text) =>
+                      (text === null
+                        ? api.dismissProposal(id, run, { as })
+                        : api.addProposal(id, run, { as, text })
+                      ).then(() => res.reload())
+                  : undefined
               }
             />
             {own && me && !busy && !erasesAt && i === lastChange && canReview(e, reviews) && (
@@ -530,10 +545,19 @@ function ChatView({ id }: { id: string }) {
                 />
               )}
             </Composer>
+          ) : chat.guest === 'write' && me ? (
+            // Let in to write: a message and nothing with it. The owner's AI answers.
+            <GuestReply
+              owner={chat.ownerName}
+              busy={isBusy(chat.status)}
+              onSend={async (text) => {
+                await api.sendToChat(id, { as, text });
+                atEnd.current = true;
+                res.reload();
+              }}
+            />
           ) : (
-            <p className="py-3 text-center text-ui text-muted">
-              Only {chat.ownerName} can write here.
-            </p>
+            <p className="py-3 text-center text-ui text-muted">{writesHere(chat)}</p>
           )}
         </Writing>
       </div>
@@ -664,6 +688,7 @@ function Entry({
   onEdit,
   onShow,
   onForget,
+  onProposal,
   branch,
   onGithub,
   look,
@@ -684,6 +709,8 @@ function Entry({
   onEdit?: ((text: string) => Promise<void>) | undefined;
   onShow: (version: string) => void;
   onForget?: ((memory: string) => Promise<void>) | undefined;
+  /** Its person adds the line that the answer's AI proposed for the guide, or with null dismisses it. */
+  onProposal?: ((runId: string, text: string | null) => Promise<unknown>) | undefined;
   branch: ChatBranch | undefined;
   onGithub: boolean;
   me: string | undefined;
@@ -720,6 +747,7 @@ function Entry({
       <div ref={sent} className="group flex flex-col items-end gap-2">
         {e.wentBack && <WentBack />}
         {e.files && <SentFiles files={e.files} className="max-w-[85%] justify-end" />}
+        {e.by && <p className="-mb-1 text-xs text-muted">{e.by.name}</p>}
         {e.text && (
           <p className="max-w-[85%] rounded-2xl bg-raised px-4 py-2.5 break-words whitespace-pre-wrap">
             {e.text}
@@ -849,6 +877,14 @@ function Entry({
       {e.remembered?.map((m) => (
         <RememberedLine key={m.id} text={m.text} onForget={onForget && (() => onForget(m.id))} />
       ))}
+      {e.proposal && onProposal && (
+        <Proposal
+          key={e.proposal}
+          text={e.proposal}
+          onAdd={(text) => onProposal(e.id, text)}
+          onDismiss={() => onProposal(e.id, null)}
+        />
+      )}
     </div>
   );
 }

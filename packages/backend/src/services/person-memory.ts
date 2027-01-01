@@ -4,6 +4,7 @@
  * teammates nor anybody's agents. An AI gets them only with the files of its own run, never in a
  * run's instructions, which the whole project can read.
  */
+import { guestAsked } from './shared-store';
 import {
   AddMemoryRequest,
   MAX_MEMORIES,
@@ -204,6 +205,8 @@ export function takeMemories(ctx: Ctx, run: Run, output: RunOutput | undefined):
   delete output.remember;
   const personId = chatOwner(ctx, run.chatId);
   if (!personId || !settingsOf(ctx, personId).on) return;
+  // A teammate whom the person let into the chat wrote it: nothing of that is the person's own.
+  if (guestAsked(ctx, run)) return;
   for (const raw of texts) {
     const text = raw.trim().replace(/\s+/g, ' ').slice(0, MAX_MEMORY_TEXT);
     // Its worker or the server may have taken a credential out already: nothing worth keeping is left.

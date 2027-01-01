@@ -4,6 +4,7 @@
  * (its uploader's alone), or in a chat or a project, and then exactly those who can read that can read it. Nothing here
  * opens, runs or converts a file.
  */
+import { guestRight } from './shared-store';
 import { createHash } from 'node:crypto';
 import {
   type ActorRef,
@@ -238,8 +239,12 @@ const full = () =>
 
 /** (1.26.0) A file in a chat is as private as the chat. */
 const readsChat = (ctx: Ctx, chatId: string) => {
-  const c = ctx.db.get<{ owner_id: string }>('SELECT owner_id FROM chats WHERE id = ?', chatId);
-  return !!c && readsChatsOf(c.owner_id);
+  const c = ctx.db.get<{ id: string; projectId: string; ownerId: string }>(
+    'SELECT id, project_id AS projectId, owner_id AS ownerId FROM chats WHERE id = ?',
+    chatId,
+  );
+  // Also the teammate whom its owner let in: a chat is shown with its files.
+  return !!c && (readsChatsOf(c.ownerId) || !!guestRight(ctx, c));
 };
 
 /** The same answer for a file that does not exist and one that the caller may not see. */

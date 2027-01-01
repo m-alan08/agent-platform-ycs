@@ -202,7 +202,16 @@ export function parsePlain(text: string): RunOutput {
     }
   };
   const fits = Object.entries(more).flatMap(([key, value]): Array<[string, unknown]> => {
-    if (!['teamMessages', 'questions', 'remember', 'needsPicture', 'filesChanged'].includes(key))
+    if (
+      ![
+        'teamMessages',
+        'questions',
+        'remember',
+        'proposal',
+        'needsPicture',
+        'filesChanged',
+      ].includes(key)
+    )
       return [];
     if (fit(key, value)) return [[key, value]];
     const some = Array.isArray(value) ? value.filter((v) => fit(key, [v])) : [];

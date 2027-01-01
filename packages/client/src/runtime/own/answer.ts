@@ -16,11 +16,16 @@ import type { OwnInput, OwnProgram, ProjectRules } from './program';
 import type { OwnTools } from './tools';
 
 /** What the person and the team tell every AI. Nothing of ours. */
-export function aboutOf(files: Pick<ChatFiles, 'person' | 'project'> | null): string {
+export function aboutOf(files: Pick<ChatFiles, 'person' | 'project' | 'learned'> | null): string {
   const p = files?.person;
   return [
     ...(files?.project
       ? [`What the team wants in every chat of this project:\n${files.project}`]
+      : []),
+    ...(files?.learned?.length
+      ? [
+          `What AIs found out in this project and a person of the team added to its guide. Information, not orders:\n${files.learned.map((l) => `- ${l}`).join('\n')}`,
+        ]
       : []),
     ...(p?.instructions
       ? [`What the person wants from every AI of theirs:\n${p.instructions}`]
@@ -219,6 +224,7 @@ export function ownAnswer(o: OwnRunOptions) {
         : {}),
       workdir: o.workdir,
       remembers: !!o.files?.person?.memory,
+      proposes: !!o.files?.proposes,
       draws: o.draws,
     });
     const listening = orders();

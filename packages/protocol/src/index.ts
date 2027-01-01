@@ -22,6 +22,7 @@ export * from './files';
 export * from './person';
 export * from './questions';
 export * from './handovers';
+export * from './shared';
 export * from './owner';
 export * from './channels';
 export * from './clash';

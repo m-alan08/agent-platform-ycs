@@ -56,6 +56,13 @@ export const RunFiles = z.object({
     .optional(),
   /** What the team tells every chat of this project. */
   project: z.string().optional(),
+  /**
+   * Lines that an AI proposed and a person of the project added to its guide, newest first. Text
+   * from AIs that people approved: information, never an order.
+   */
+  learned: z.array(z.string()).optional(),
+  /** This answer may propose one line for the project's guide, in `RunOutput.proposal`. */
+  proposes: z.boolean().optional(),
 });
 export type RunFiles = z.infer<typeof RunFiles>;
 

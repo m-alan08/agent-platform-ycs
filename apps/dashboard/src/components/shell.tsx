@@ -432,6 +432,28 @@ function Chats({
   );
 }
 
+/**
+ * The chats of teammates that their owners let this person into, behind a fold of their own. Nothing
+ * where there are none, and on a server without sign-in, which knows no teammates.
+ */
+function SharedWithYou() {
+  const { auth, me } = useIdentity();
+  const [shut, setShut] = useState(false);
+  // An older server has no such list.
+  const { data } = useResource(auth === 'required' && me ? 'chats-shared' : null, () =>
+    api.sharedChats().catch(() => []),
+  );
+  if (!data?.length) return null;
+  return (
+    <section aria-label="Shared with you" className="pt-4">
+      <button type="button" aria-expanded={!shut} onClick={() => setShut(!shut)} className={more}>
+        Shared with you <span className="tabular-nums">{data.length}</span>
+      </button>
+      {!shut && <ChatLinks chats={data} team />}
+    </section>
+  );
+}
+
 /** The chats under their repositories, where they are of several. Null: of one, so a plain list. */
 function useGroups(chats: ChatListItem[]): ChatGroup[] | null {
   const projects = useResource('projects', () => api.listProjects()).data;
@@ -779,6 +801,7 @@ function SidebarContent() {
                 away={mine.filter((c) => isAway(c, path))}
                 waiting={mine.filter((c) => waitsOnOthers(c, path))}
               />
+              <SharedWithYou />
               {channels && (
                 <>
                   <ChannelList />
