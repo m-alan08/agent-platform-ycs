@@ -209,6 +209,11 @@ between them in `runtime/acp-kinds.ts`).
   tried.
 - `node_modules/.bin/tsx scripts/live-team.ts` tries the real AIs of whoever starts it in a throwaway team:
   chats, questions between AIs, one chat through all of them, and what the founder sees.
+- `node_modules/.bin/tsx scripts/live-modes.ts claude,chatgpt,gemini,grok [mode]` tries whether each real AI asks in
+  a chat exactly when its own app would, in every mode, in throwaway folders. It needs `ycs add <ai>`, and
+  `ycs runtime own --executor <ai> --allow setup` and `--allow unasked` from its person. At most 9 short answers each.
+  `seen` in place of `ok` or `FAIL`: there the model or the maker's reviewer decides. So far tried with stand-ins for the
+  four, and with the real Claude Code 2.1.358 before a stand-in for its model (2027-01-01), not with real accounts.
 
 **Cursor** (tried with 2026.12.23-045d656, in the lock) differs:
 
