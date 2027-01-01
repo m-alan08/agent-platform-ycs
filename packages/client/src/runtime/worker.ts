@@ -118,6 +118,8 @@ export interface WorkerOptions {
   waitSeconds?: number;
   /** After it could not start: how soon to look whether it can again. Longer each time. */
   againMs?: number;
+  /** After an answer: how long since the last reading of what is used before the next. Default 60 s. */
+  usageAfterAnswerMs?: number;
   /**
    * (1.19.0) What the person agreed to about their own setup, asked before each answer. Absent: every
    * answer is locked in, as before.
@@ -215,6 +217,8 @@ const MODELS_EVERY_MS = 6 * 3_600_000;
 /** How much of the plan is used: often while that decides something, else now and then. */
 const USAGE_SOON_MS = 5 * 60_000;
 const USAGE_LATER_MS = 30 * 60_000;
+/** An answer has used some of it: read anew, and not for every one of many answers in a row. */
+const USAGE_AFTER_ANSWER_MS = 60_000;
 /** The person may be signing in at this moment. */
 const AGAIN_MS = 20_000;
 const AGAIN_MAX_MS = 5 * 60_000;
@@ -310,8 +314,18 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
     void seeDraws();
   }, MODELS_EVERY_MS);
   relist.unref?.();
+  /** One reading at a time, and when the last one began. */
+  let readingUsage = false;
+  let usageReadAt = 0;
+  const usageIn = (ms: number) => {
+    clearTimeout(usageTimer);
+    usageTimer = setTimeout(() => void readUsage(), ms);
+    usageTimer.unref?.();
+  };
   const readUsage = async () => {
     let soon = true;
+    readingUsage = true;
+    usageReadAt = Date.now();
     try {
       const usage = await o.executor.usage?.(over.signal);
       if (usage && !over.signal.aborted) {
@@ -321,11 +335,20 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
     } catch (e) {
       log(`usage not read (${(e as Error).message})`);
     }
+    readingUsage = false;
     if (over.signal.aborted) return;
-    usageTimer = setTimeout(() => void readUsage(), soon ? USAGE_SOON_MS : USAGE_LATER_MS);
-    usageTimer.unref?.();
+    usageIn(soon ? USAGE_SOON_MS : USAGE_LATER_MS);
   };
   let usageTimer: ReturnType<typeof setTimeout> | undefined;
+  /**
+   * Most programs say how much is used only when they are asked, so the five hours would be as they
+   * were before the answer for up to half an hour. The reading asks no model and uses nothing.
+   */
+  const usageAfterAnswer = () => {
+    if (!o.executor.usage || readingUsage || over.signal.aborted) return;
+    const every = o.usageAfterAnswerMs ?? USAGE_AFTER_ANSWER_MS;
+    usageIn(Math.max(0, usageReadAt + every - Date.now()));
+  };
   /**
    * It is signed out or not installed. The server gives its chats to others until something shows that
    * it works: how much of the plan is used is known only to one that is signed in.
@@ -578,6 +601,7 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
           { tools, tellSetup, isUnasked: (m) => unasked.has(m), follower, clones, places, holding },
         );
         stats[outcome]++;
+        usageAfterAnswer();
         return outcome;
       };
       if (run.own && own) {
