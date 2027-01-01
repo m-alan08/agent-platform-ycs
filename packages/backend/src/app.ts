@@ -132,6 +132,8 @@ import type { GithubAppConfig } from './config';
 import { type AppModule, type ModuleDeps, isAsync } from './module';
 import { markForPush, nextPush, pushAgain, reportPush, waitsForPush } from './services/pushes';
 import { joining, organizationOf } from './identity/joining';
+import { issueOfChat } from './identity/issues';
+import { askWhoKnows, whoKnows } from './services/who-knows';
 import { identityModule } from './identity/routes';
 import { dashboardSession, principalOfSession } from './identity/session';
 import { type GithubSetup, setupModule, storedGithubApp } from './identity/setup';
@@ -981,7 +983,18 @@ export function createApp(opts: AppOptions) {
   route('DELETE', '/chats/:chatId', ({ params, query }) =>
     deleteChat(ctx, params.chatId!, human(query.as)),
   );
-  route('POST', '/chats', ({ body }) => (runsAllowed(), startChat(ctx, body)), 201);
+  route(
+    'POST',
+    '/chats',
+    ({ body }) => {
+      runsAllowed();
+      // From an issue: GitHub is asked first, with the rights of whoever starts the chat.
+      if (!(body as { issue?: unknown } | null)?.issue) return startChat(ctx, body);
+      const github = modules.find((m) => m.github)?.github ?? null;
+      return issueOfChat(ctx, github, body).then((issue) => startChat(ctx, body, undefined, issue));
+    },
+    201,
+  );
   route(
     'POST',
     '/chats/:chatId/messages',
@@ -1079,6 +1092,16 @@ export function createApp(opts: AppOptions) {
   );
   route('POST', '/questions/:questionId/dismiss', ({ params, body }) =>
     dismissQuestion(ctx, params.questionId!, body),
+  );
+  // Whoever last worked on a path, and a question to their AI. Only for the chat's own person.
+  route('GET', '/chats/:chatId/knows', ({ params, query }) =>
+    whoKnows(ctx, params.chatId!, query.as, query.path),
+  );
+  route(
+    'POST',
+    '/chats/:chatId/ask',
+    ({ params, body }) => (runsAllowed(), askWhoKnows(ctx, params.chatId!, body)),
+    201,
   );
   // --- what every AI of a person, and every chat of a project, knows (1.15.0)
   route('GET', '/people/:personId/memory', ({ params }) => personMemory(ctx, params.personId!));

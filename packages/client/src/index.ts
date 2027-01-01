@@ -78,6 +78,9 @@ import type {
   ActorRef,
   AddMemoryRequest,
   AgentQuestion,
+  AskWhoKnowsRequest,
+  IssueList,
+  WhoKnows,
   ChatHandover,
   HandOverChatRequest,
   HandoverActionRequest,
@@ -510,6 +513,9 @@ export class YcsClient {
   /** (1.22.0) Files of the project's repository on GitHub, by a part of their name. */
   fileNames = (project: string, q: string) =>
     this.request<{ files: string[] }>('GET', `/projects/${enc(project)}/file-names${qs({ q })}`);
+  /** Open issues of the project's repository on GitHub, by title, number or address. */
+  issues = (project: string, q = '') =>
+    this.request<IssueList>('GET', `/projects/${enc(project)}/issues${qs({ q })}`);
   takeNext = (chatId: string, as: ActorRef) =>
     this.request<NextMessage>('DELETE', `/chats/${enc(chatId)}/next${qs({ as: actorKey(as) })}`);
   setChatMode = (chatId: string, body: SetChatModeRequest) =>
@@ -613,6 +619,12 @@ export class YcsClient {
     this.request<AgentQuestion>('POST', `/questions/${enc(questionId)}/take`, body);
   dismissQuestion = (questionId: string, body: QuestionActionRequest) =>
     this.request<AgentQuestion>('POST', `/questions/${enc(questionId)}/dismiss`, body);
+  /** Who in the project last had changes on GitHub in this file or folder. `as`: "human:<id>". */
+  whoKnows = (chatId: string, as: string, path: string) =>
+    this.request<WhoKnows>('GET', `/chats/${enc(chatId)}/knows${qs({ as, path })}`);
+  /** Asks that person's AI from one's own chat. It waits for their Allow. */
+  askWhoKnows = (chatId: string, body: AskWhoKnowsRequest) =>
+    this.request<AgentQuestion>('POST', `/chats/${enc(chatId)}/ask`, body);
 
   // roles, team overview and usage (1.10.0)
   team = () => this.request<TeamOverview>('GET', '/team');

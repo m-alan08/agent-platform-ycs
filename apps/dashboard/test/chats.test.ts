@@ -194,6 +194,9 @@ it('says whose work meets this chat, in one line', () => {
     'Maya’s AI changed the same lines of b.ts',
   );
   expect(meets({ ...o, files: [] })).toBe('Maya may be working on the same thing');
+  expect(meets({ ...o, files: [], issue: 12 })).toBe('Maya started a chat on issue #12 too');
+  // Once both change the same files, that says more.
+  expect(meets({ ...o, files: ['a.ts'], issue: 12 })).toBe('Maya’s AI is changing a.ts too');
 });
 
 describe('the choice of a model', () => {

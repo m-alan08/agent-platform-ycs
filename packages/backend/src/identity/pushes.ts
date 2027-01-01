@@ -50,7 +50,11 @@ const NAMES_MS = 2 * 60_000;
 const PULLS_IN_A_ROUND = 200;
 
 /** The project's repository, as GitHub has it now. */
-function openRepository(ctx: Ctx, github: Github, projectId: string): Promise<OpenedRepository> {
+export function openRepository(
+  ctx: Ctx,
+  github: Github,
+  projectId: string,
+): Promise<OpenedRepository> {
   const p = ctx.db.get<{
     github_repo_id: number | null;
     github_full_name: string;

@@ -47,6 +47,28 @@ export const ModelPick = z.object({
 });
 export type ModelPick = z.infer<typeof ModelPick>;
 
+/**
+ * The issue on GitHub that a chat was started from. Its title is other people's text. Two chats of
+ * one project on the same issue are an overlap, whatever files they change.
+ */
+export const ChatIssue = z.object({
+  number: z.number().int().positive(),
+  title: z.string().max(300),
+  url: z.string().url().max(500),
+});
+export type ChatIssue = z.infer<typeof ChatIssue>;
+
+/**
+ * `GET /projects/:project/issues?q=`: open issues of the project's repository on GitHub, by a part of
+ * the title, a number, `#12` or the issue's address. `needs`: the GitHub App was not given that
+ * right ("Issues: read"), so there are none to choose from.
+ */
+export const IssueList = z.object({
+  issues: z.array(ChatIssue),
+  needs: z.literal('issues').optional(),
+});
+export type IssueList = z.infer<typeof IssueList>;
+
 export const Chat = z.object({
   schemaVersion: SchemaVersion,
   id: ChatId,
@@ -73,6 +95,8 @@ export const Chat = z.object({
   modes: z.record(z.string(), ModeId).optional(),
   /** (1.19.0) It began in the AI's own app, and what is written there comes here. */
   from: ChatFrom.optional(),
+  /** It was started from this issue. Its pull request says that it closes it. */
+  issue: ChatIssue.optional(),
   createdAt: Timestamp,
   updatedAt: Timestamp,
 });
@@ -199,6 +223,8 @@ export const ChatOverlap = z.object({
   working: z.boolean(),
   /** Those of `files` in which git cannot merge the two. */
   clashes: z.array(z.string()).optional(),
+  /** Both were started from this issue of the repository. */
+  issue: z.number().int().positive().optional(),
 });
 export type ChatOverlap = z.infer<typeof ChatOverlap>;
 
@@ -511,7 +537,12 @@ export const StartChatRequest = SendFields.extend({
   repository: z.string().min(1).max(120).optional(),
   /** (1.19.0) One of the modes of `agentId`. */
   mode: ModeId.optional(),
-}).refine(saysSomething, EMPTY);
+  /**
+   * The number of an open issue of `repository` on GitHub. Its title and text go into the first
+   * message as a quote. Without a text, the chat is about the issue alone.
+   */
+  issue: z.number().int().positive().optional(),
+}).refine((m) => saysSomething(m) || !!m.issue, EMPTY);
 export type StartChatRequest = z.input<typeof StartChatRequest>;
 
 /** (1.17.0) Its owner has seen what is in it now. */
@@ -617,6 +648,8 @@ export const CHAT_ROUTES = {
   /** The findings become one message to the chat's AI. */
   fixReview: 'POST /chats/:chatId/reviews/:reviewId/fix',
   stopReview: 'POST /chats/:chatId/reviews/:reviewId/stop',
+  /** Open issues of the project's repository on GitHub, to start a chat from. */
+  issues: 'GET /projects/:project/issues?q=',
 } as const;
 
 /** One thing of a brief: a step of a plan, a command, a test. At most this long. */

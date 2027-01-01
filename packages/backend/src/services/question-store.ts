@@ -157,7 +157,8 @@ export function mayAnswer(ctx: Ctx, r: Pick<Run, 'question'>): boolean {
 }
 
 /** What a teammate writes and what their AIs ask are allowed apart: neither stands for the other. */
-const alwaysTable = (q: Question) => (q.postId ? 'question_always_people' : 'question_always');
+export const byPerson = (q: Pick<Question, 'postId' | 'askedBy'>) => !!q.postId || !q.askedBy;
+const alwaysTable = (q: Question) => (byPerson(q) ? 'question_always_people' : 'question_always');
 
 /** From now on this person's AIs answer that teammate without a click. Only where people sign in. */
 export function allowAlways(ctx: Ctx, q: Question): boolean {

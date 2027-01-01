@@ -118,8 +118,9 @@ export function newTeammates(entries: ChatEntry[], index: number) {
 }
 
 /** Whose work meets this chat's, before the name of theirs. */
-export function meets({ ownerName, files, clashes, working }: ChatOverlap): string {
+export function meets({ ownerName, files, clashes, working, issue }: ChatOverlap): string {
   if (clashes?.length) return `${ownerName}’s AI changed the same lines of ${someOf(clashes)}`;
+  if (!files.length && issue) return `${ownerName} started a chat on issue #${issue} too`;
   if (!files.length) return `${ownerName} may be working on the same thing`;
   return `${ownerName}’s AI ${working ? 'is changing' : 'changed'} ${someOf(files)} too`;
 }

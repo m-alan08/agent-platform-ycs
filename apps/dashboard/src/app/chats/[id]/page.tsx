@@ -291,6 +291,18 @@ function ChatView({ id }: { id: string }) {
             ? (chat.repository ?? project)
             : [chat.ownerName, project].filter(Boolean).join(' · ')}
         </p>
+        {chat.issue && /^https?:\/\//.test(chat.issue.url) && (
+          <a
+            href={chat.issue.url}
+            target="_blank"
+            rel="noreferrer"
+            title={chat.issue.title}
+            aria-label={`Issue #${chat.issue.number}: ${chat.issue.title}`}
+            className="shrink-0 text-xs text-muted hover:text-fg hover:underline"
+          >
+            #{chat.issue.number}
+          </a>
+        )}
         {chat.from && <p className="shrink-0 text-xs text-muted">In {appName(chat.from.app)}</p>}
       </header>
 
@@ -459,6 +471,8 @@ function ChatView({ id }: { id: string }) {
               back={back}
               commandsOf={writer?.id}
               filesOf={chat.repository ? chat.projectId : undefined}
+              askIn={chat.repository && auth === 'required' ? id : undefined}
+              onAsked={res.reload}
               onEmptyUp={() => entries.findLast((e) => e.type === 'message')?.text}
               names={() => namesIn(entries.flatMap((e) => ('text' in e && e.text ? [e.text] : [])))}
               note={project && readers(project, auth === 'required' && !founder)}

@@ -29,6 +29,9 @@ export function Composer({
   commandsOf,
   names,
   filesOf,
+  enough,
+  askIn,
+  onAsked,
   onEmptyUp,
   note,
   children,
@@ -53,6 +56,11 @@ export function Composer({
   names?: () => string[];
   /** The project whose files "@" offers. */
   filesOf?: string | undefined;
+  /** Something else was chosen that can be sent without a word, such as an issue. */
+  enough?: boolean;
+  /** The chat from which "@" can also ask the AI of whoever last worked on a file. */
+  askIn?: string | undefined;
+  onAsked?: () => void;
   /** The arrow up in an empty box: what to have there. */
   onEmptyUp?: () => string | undefined;
   note?: React.ReactNode;
@@ -66,7 +74,7 @@ export function Composer({
   const [error, setError] = useState<string | null>(null);
   const attached = useAttachments(me);
   const { ids } = attached;
-  const some = !!text.trim() || attached.files.length > 0;
+  const some = !!text.trim() || attached.files.length > 0 || !!enough;
   const stops = !!onStop && !some;
   const ready = !busy && (stops || (!disabled && some && !!ids));
   const { restore } = draft;
@@ -119,6 +127,16 @@ export function Composer({
       box?.setSelectionRange(next.at, next.at);
     });
   };
+  // "Whoever knows this file": who that is stands in the box before anything is sent.
+  const [about, setAbout] = useState<string | null>(null);
+  const knows = useResource(askIn && me && about ? `knows:${askIn}:${about}` : null, () =>
+    api.whoKnows(askIn!, `human:${me}`, about!),
+  );
+  const asked = about && knows.data?.path === about ? knows.data.person : undefined;
+  const askAbout = (path: string) => {
+    name(path);
+    setAbout(path);
+  };
   const list = offered.length || files.length;
   const active = offered.length
     ? `${id}-commands-${chosen!.name}`
@@ -150,6 +168,20 @@ export function Composer({
       if (stops && !speaks) await onStop();
       else {
         const sent = said;
+        if (asked && askIn && me) {
+          // To that person's AI, and it waits for them. Files stay for the next message.
+          if (!sent.trim()) throw new Error('Write what you want to know.');
+          await api.askWhoKnows(askIn, {
+            as: { kind: 'human', id: me },
+            ...{ path: about!, personId: asked.id, text: sent.trim() },
+          });
+          draft.empty();
+          draft.forget();
+          setAbout(null);
+          onAsked?.();
+          sending.current = false;
+          return setBusy(false);
+        }
         const files = attached.files.map((f) => f.sent!);
         leaves(sent.trim(), document.getElementById(id));
         draft.empty();
@@ -186,7 +218,30 @@ export function Composer({
         )}
       >
         <Commands id={`${id}-commands`} all={offered} chosen={chosen} onUse={use} />
-        <Files id={`${id}-files`} all={files} chosen={file} onUse={name} />
+        <Files
+          id={`${id}-files`}
+          all={files}
+          chosen={file}
+          onUse={name}
+          onAsk={askIn ? askAbout : undefined}
+        />
+        <Grow open={!!about && asked !== undefined}>
+          <p role="status" className="flex items-center gap-2 px-3 pt-1 text-ui text-muted">
+            <span className="min-w-0 truncate">
+              {asked
+                ? `To ${asked.name}’s AI, who last worked on ${about}`
+                : `Nobody here is known to have worked on ${about}`}
+            </span>
+            <button
+              type="button"
+              aria-label={asked ? 'Do not ask them' : 'Close'}
+              onClick={() => setAbout(null)}
+              className="flex size-6 shrink-0 items-center justify-center rounded-md hover:bg-raised hover:text-fg"
+            >
+              <span aria-hidden>×</span>
+            </button>
+          </p>
+        </Grow>
         <Grow open={attached.files.length > 0}>
           <AttachedFiles of={attached} />
         </Grow>
@@ -262,7 +317,7 @@ export function Composer({
               }
               if ((e.key === 'Tab' || e.key === 'Enter') && !e.shiftKey) {
                 e.preventDefault();
-                return name(file);
+                return e.altKey && askIn ? askAbout(file) : name(file);
               }
             }
             if (e.key === 'ArrowUp' && !text && !e.shiftKey && !e.altKey && !e.metaKey) {
@@ -296,7 +351,7 @@ export function Composer({
           )}
           <button
             type="submit"
-            aria-label={icon === 'stop' ? 'Stop' : 'Send'}
+            aria-label={icon === 'stop' ? 'Stop' : asked ? `Ask ${asked.name}’s AI` : 'Send'}
             disabled={!ready && !(speaks && !disabled && !busy)}
             className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-fg text-bg transition-opacity hover:opacity-85 disabled:opacity-25"
           >
@@ -340,11 +395,14 @@ function Files({
   all,
   chosen,
   onUse,
+  onAsk,
 }: {
   id: string;
   all: string[];
   chosen: string | undefined;
   onUse: (path: string) => void;
+  /** Ask the AI of whoever last worked on the chosen file. */
+  onAsk?: ((path: string) => void) | undefined;
 }) {
   const list = useRef<HTMLUListElement>(null);
   useEffect(() => {
@@ -367,7 +425,7 @@ function Files({
           onPointerDown={(e) => e.preventDefault()}
           onClick={() => onUse(path)}
           className={cx(
-            'flex min-h-9 cursor-pointer items-center gap-3 rounded-lg px-3 hover:bg-raised',
+            'group flex min-h-9 cursor-pointer items-center gap-3 rounded-lg px-3 hover:bg-raised',
             path === chosen && 'bg-raised',
           )}
         >
@@ -377,6 +435,23 @@ function Files({
           <span className="min-w-0 truncate text-muted">
             {path.slice(0, Math.max(0, path.lastIndexOf('/')))}
           </span>
+          {onAsk && (
+            <button
+              type="button"
+              title="Alt+Enter"
+              onPointerDown={(e) => e.preventDefault()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onAsk(path);
+              }}
+              className={cx(
+                'ml-auto shrink-0 rounded-md px-2 py-1 text-muted hover:bg-line hover:text-fg',
+                path !== chosen && 'hidden group-hover:block',
+              )}
+            >
+              Ask who knows it
+            </button>
+          )}
         </li>
       ))}
     </Pop>

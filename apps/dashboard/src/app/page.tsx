@@ -4,7 +4,9 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { AiPortraits, Worlds } from '@/components/ai-faces';
 import { useAttention } from '@/components/attention';
+import type { ChatIssue } from '@ycs/protocol';
 import { Choice, Composer } from '@/components/composer';
+import { IssuePick } from '@/components/issue-pick';
 import { Modes } from '@/components/mode-choice';
 import { ModelMenu } from '@/components/model-menu';
 import { OnItsWay } from '@/components/on-its-way';
@@ -46,6 +48,8 @@ export default function NewChatPage() {
   /** Undefined: the one that the AI starts in. */
   const [mode, setMode] = useState<string>();
   const [sending, setSending] = useState<Sending | null>(null);
+  /** The issue that the chat starts from, and where it was chosen. */
+  const [issue, setIssue] = useState<(ChatIssue & { place: string }) | null>(null);
   const box = useRef<HTMLDivElement>(null);
   const moveBox = useGlide(box);
   useSame(box, 'box');
@@ -91,6 +95,10 @@ export default function NewChatPage() {
   const ownMode =
     modes?.modes.find((m) => m.id === mode)?.id ??
     (modes && chosen ? lastMode(chosen.agentId, modes.modes) : undefined);
+
+  /** Issues are GitHub's: only where people sign in with it, and only for the place it was chosen in. */
+  const onGithub = auth === 'required' && !!place?.repository;
+  const from = issue && issue.place === place?.key ? issue : null;
 
   const use = (key: string) => {
     localStorage.setItem(PLACE, key);
@@ -163,6 +171,7 @@ export default function NewChatPage() {
             rows={sending ? 1 : 2}
             filesOf={place?.repository ? place.projectId : undefined}
             disabled={!me || !place || !ais.length}
+            enough={!!from}
             onSend={async (text, fileIds, files) => {
               const sent = { text, files, seen: new Set<string>() };
               const before = chats.data && new Set(chats.data.map((c) => c.id));
@@ -174,6 +183,7 @@ export default function NewChatPage() {
                       as: { kind: 'human', id: me!.id },
                       project: place!.projectId,
                       ...(place!.repository ? { repository: place!.repository } : {}),
+                      ...(from ? { issue: from.number } : {}),
                       ...chosen,
                       ...(ownMode ? { mode: ownMode } : {}),
                       text,
@@ -186,7 +196,12 @@ export default function NewChatPage() {
                     if (!before) return null;
                     for (const c of await api.listChats())
                       if (c.ownerId === me!.id && !before.has(c.id))
-                        if (arrived((await api.getChat(c.id)).entries, sent)) return c.id;
+                        if (
+                          from
+                            ? c.issue?.number === from.number
+                            : arrived((await api.getChat(c.id)).entries, sent)
+                        )
+                          return c.id;
                     return null;
                   },
                 );
@@ -219,6 +234,14 @@ export default function NewChatPage() {
                       </option>
                     ))}
                   </Choice>
+                )}
+                {onGithub && !sending && (
+                  <IssuePick
+                    key={place.key}
+                    project={place.projectId}
+                    value={from}
+                    onChange={(issue) => setIssue(issue && { ...issue, place: place.key })}
+                  />
                 )}
                 <ModelMenu
                   ais={ais}
