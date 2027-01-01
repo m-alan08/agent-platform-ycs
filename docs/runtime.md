@@ -126,10 +126,14 @@ itself, its questions, and they are answered in the chat (`runtime/own/`).
   What they allow "in this session" holds for the chat while the worker runs, though Codex may start again in between.
 - Claude asks here when Claude Code itself would: its modes, rules, settings and hooks decide, and nothing of ours adds a
   question.
-  - Its person's and local settings hold by themselves. What the repository's own `.claude/settings.json` allows, Claude
-    Code leaves out until the folder is trusted in a terminal. Once the person has trusted the repository here, the worker
-    gives those rules along (`--settings`), as they were in the commit that was trusted, and not for an answer with words
-    of a teammate's AI.
+  - Its person's own settings hold by themselves, and so do the local ones of the project (`.claude/settings.local.json`,
+    where Claude Code writes "always"). But in an answer with words of a teammate's AI, what the local ones allow is asked
+    about again: the worker reads it from the program (`get_settings`) and gives the same rules along as ones to ask about
+    (`apply_flag_settings`), for that answer only. What they deny or ask about still holds. If the program cannot do that,
+    it asks about everything. Such an answer never goes on in a program that waits, nor leaves one.
+  - What the repository's own `.claude/settings.json` allows, Claude Code leaves out until the folder is trusted in a
+    terminal. Once the person has trusted the repository here, the worker gives those rules along (`--settings`), as they
+    were in the commit that was trusted, and not for an answer with words of a teammate's AI.
   - "Always" takes everything that Claude Code suggests. What holds for a session is kept while the worker runs, also when
     the chat's program ends in between.
   - An answer whose id is `mode:<id>` changes the mode, and the server keeps that for the chat.

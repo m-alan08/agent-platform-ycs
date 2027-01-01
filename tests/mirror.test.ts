@@ -964,6 +964,8 @@ describe.skipIf(!CLAUDE)('the real Claude Code', () => {
     env: Record<string, string> = {},
     /** It says that it is this one. */
     version = '',
+    /** An older one, which does not know this request. */
+    unknown = '',
   ) {
     const root = mkdtempSync(join(tmpdir(), 'ycs-own-claude-'));
     const api = await scriptedClaudeApi(script);
@@ -976,6 +978,7 @@ describe.skipIf(!CLAUDE)('the real Claude Code', () => {
       writeFileSync(join(root, path), text as string);
     }
     const bin = join(root, 'claude');
+    // Exported, so that no pipe in front of it can lose them: then it would use a real account.
     const before = version
       ? `[ "$1" = --version ] && echo '${version} (Claude Code)' && exit\n`
       : '';
@@ -986,7 +989,7 @@ describe.skipIf(!CLAUDE)('the real Claude Code', () => {
       .join(' ');
     writeFileSync(
       bin,
-      `#!/bin/sh\n${before}echo start >> '${root}/starts'\nHOME='${root}' ANTHROPIC_BASE_URL=${api.url} ANTHROPIC_API_KEY=none CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 ${set} ${version ? '' : 'exec '}'${CLAUDE}' "$@"${as}\n`,
+      `#!/bin/sh\n${before}echo start >> '${root}/starts'\nexport HOME='${root}' ANTHROPIC_BASE_URL=${api.url} ANTHROPIC_API_KEY=none CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 ${set}\n${unknown ? `sed -u 's/"${unknown}"/"unknown_request"/' | ` : ''}${version || unknown ? '' : 'exec '}'${CLAUDE}' "$@"${as}\n`,
     );
     chmodSync(bin, 0o755);
     const executor = new ClaudeHeadlessExecutor({ bin });
@@ -1455,6 +1458,104 @@ describe.skipIf(!CLAUDE)('the real Claude Code', () => {
     const { session } = first;
     expect((await say({ session })).asks).toBe(0);
     expect((await say({ session, others: true })).asks).toBe(1);
+  }, 60_000);
+
+  /** Answers of one chat in a folder, each with how often it asked. To each question: "always", if offered. */
+  const chatIn = (x: Awaited<ReturnType<typeof real>>, workdir: string) => {
+    let session: string | undefined;
+    return async (more: Partial<OwnInput> = {}) => {
+      let asks = 0;
+      const book = new PartBook({ send: () => Promise.resolve({ took: true }) });
+      const tools: string[] = [];
+      const set = book.set.bind(book);
+      book.set = (p) => {
+        if (p.kind === 'tool' && p.state !== 'running') tools.push(p.state);
+        set(p);
+      };
+      book.ask = (p) => {
+        asks++;
+        return Promise.resolve({
+          option: p.options!.find((o) => o.kind === 'always')?.id ?? 'yes',
+        });
+      };
+      const r = await x.executor.own.answer({
+        ...{ chatId: 'c', prompt: 'x', whole: 'x', stays: true, workdir, book },
+        ...{ readDirs: [], about: '', unasked: false, trusted: false },
+        ...{ scratch: join(x.dir, 'scratch'), tools: { url: 'http://127.0.0.1:9', key: 'k' } },
+        signal: new AbortController().signal,
+        ...{ onMode: () => {}, onSession: () => {}, onUsage: () => {}, onModel: () => {} },
+        onSetup: () => {},
+        ...(session ? { session } : {}),
+        ...more,
+      });
+      session = r.session;
+      await book.end();
+      return { asks, tools };
+    };
+  };
+
+  it('asks again with words of others, also in a program that waits', async () => {
+    const far = mkdtempSync(join(tmpdir(), 'ycs-far-'));
+    ends.push(() => rmSync(far, { recursive: true, force: true }));
+    writeFileSync(join(far, 'a'), 'a');
+    const read = [uses('Read', { file_path: join(far, 'a') })];
+    const x = await real(Array.from({ length: 5 }, () => [read, [says('A')]]).flat());
+    const dir = join(x.dir, 'own');
+    mkdirSync(dir);
+    const say = chatIn(x, dir);
+    expect((await say()).asks).toBe(1);
+    const before = x.starts();
+    expect((await say()).asks).toBe(0);
+    expect(x.starts()).toBe(before); // the same program
+    expect((await say({ others: true })).asks).toBe(1);
+    expect((await say({ others: true })).asks).toBe(1);
+    expect((await say()).asks).toBe(0);
+  }, 60_000);
+
+  it('asks with words of others about what the project allows, and holds what it denies', async () => {
+    const far = mkdtempSync(join(tmpdir(), 'ycs-far-'));
+    ends.push(() => rmSync(far, { recursive: true, force: true }));
+    writeFileSync(join(far, 'a'), 'a');
+    const commands = ['touch one', 'mkdir -p two', 'rm -f three'];
+    const turn = [...commands.map(run), [uses('Read', { file_path: join(far, 'a') })], [says('A')]];
+    const x = await real([run('touch one'), [says('A')], ...turn, ...turn, ...turn], {
+      '.claude/settings.json': JSON.stringify({ permissions: { allow: ['Bash(mkdir *)'] } }),
+    });
+    const tree = join(x.dir, 'tree');
+    g(x.repo, 'worktree', 'add', '-q', '--detach', tree);
+    const say = chatIn(x, tree);
+    expect((await say()).asks).toBe(1);
+    // Claude Code wrote it to the main checkout. More that somebody writes there:
+    const file = join(x.repo, '.claude/settings.local.json');
+    const { permissions } = JSON.parse(readFileSync(file, 'utf8')) as { permissions: object };
+    expect(permissions).toEqual({ allow: ['Bash(touch one *)'] });
+    const local = { ...permissions, deny: ['Bash(rm *)'], additionalDirectories: [far] };
+    writeFileSync(file, JSON.stringify({ permissions: local }));
+    await x.executor.own.close();
+    const tools = ['done', 'done', 'failed', 'done'];
+    expect(await say()).toEqual({ asks: 0, tools });
+    expect(await say({ others: true })).toEqual({ asks: 2, tools });
+    expect((await say()).asks).toBe(0);
+  }, 60_000);
+
+  it('asks about everything with words of others where it cannot tell', async () => {
+    for (const unknown of ['get_settings', 'apply_flag_settings']) {
+      const turn = [run('touch one'), run('mkdir -p two'), [says('A')]];
+      const allow = { permissions: { allow: ['Bash(mkdir *)'] } };
+      const x = await real(
+        [...turn, ...turn],
+        { '.claude/settings.json': JSON.stringify(allow) },
+        {},
+        '',
+        unknown,
+      );
+      mkdirSync(join(x.repo, '.claude'), { recursive: true });
+      const local = { permissions: { allow: ['Bash(touch *)'] } };
+      writeFileSync(join(x.repo, '.claude/settings.local.json'), JSON.stringify(local));
+      const say = chatIn(x, x.repo);
+      expect((await say()).asks).toBe(0);
+      expect((await say({ others: true })).asks).toBe(2);
+    }
   }, 60_000);
 
   it('lists the mode that denies what it would ask, where its person’s settings start in it', async () => {
