@@ -302,8 +302,10 @@ a real AI, a real phone, a real push service, a real Slack, a Mac's menu bar, Wi
 - **The menu bar's ring** was never seen on a Mac, and no signed-in run fed it.
 - **Linux**: the app was built and started here without a screen; nobody used it. **Windows**: nothing ran; its paths
   are read and unit-tested only. There a program cannot be locked in, so Gemini and Grok do not answer and Claude runs
-  no code. Off macOS there is no dictation and no "Update". The release builds add unsigned Linux and Windows files to
-  the draft: take the Windows one out before publishing until somebody tried it.
+  no code. Off macOS there is no dictation and no "Update". Release 0.4.12 (2027-01-01) has the Mac and Linux files and no
+  Windows one: its build failed on GitHub's Windows machine at unpacking Node. That step is changed since; whether the
+  build now passes shows at the next release. A Windows file in a draft is unsigned and untried: take it out before
+  publishing until somebody tried it.
 - None of these screens has a browser test of its own.
 
 ### Reviewed for security on 2027-01-01, by reading
