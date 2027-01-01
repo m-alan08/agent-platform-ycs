@@ -157,6 +157,10 @@ function startOf(ctx: Ctx, r: PushRow): Pick<PushJob, 'projectId' | 'base'> {
         )
       : undefined;
   if (before) return startOf(ctx, before);
+  // It began on a teammate's branch: that one's start is the chat's.
+  const handed = handedBase(ctx, r.chat_id);
+  if (handed && handed.local === run.workspace?.baseRef && !ws?.startedOver)
+    return { projectId: run.projectId, ...(handed.start ? { base: handed.start } : {}) };
   return { projectId: run.projectId, ...(ws?.baseCommit ? { base: ws.baseCommit } : {}) };
 }
 
@@ -207,8 +211,46 @@ export function pushFailed(ctx: Ctx, runId: string, problem: PushProblem | 'ask'
   });
 }
 
+/** Where a chat's changes are on GitHub now, for somebody who is to go on from them. */
+export interface HandedBase {
+  /** What the branch is called on the computer that goes on from it. */
+  local: string;
+  branch: string;
+  commit: string;
+  /** Where the giver's changes began: what GitHub has for certain, as their commit is on their branch only. */
+  start?: string;
+}
+export function pushedOf(ctx: Ctx, chatId: string, branch: string): HandedBase | null {
+  const r = ctx.db.get<PushRow>(
+    `SELECT * FROM run_pushes WHERE chat_id = ? AND branch = ? AND state = 'pushed'
+     ORDER BY rowid DESC LIMIT 1`,
+    chatId,
+    branch,
+  );
+  if (!r) return null;
+  const { base } = startOf(ctx, r);
+  return {
+    local: r.local,
+    branch: r.branch,
+    commit: r.commit_id,
+    ...(base ? { start: base } : {}),
+  };
+}
+/** (1.31.0) A chat that took a teammate's work begins on their branch, as it was when handed over. */
+export function handedBase(ctx: Ctx, chatId: string | undefined): HandedBase | null {
+  const r = ctx.db.get<{ base: string | null }>(
+    `SELECT json_extract(doc, '$.base') AS base FROM chat_handovers
+     WHERE state = 'taken' AND json_extract(doc, '$.chatId') = ?`,
+    chatId ?? '',
+  );
+  return r?.base ? (JSON.parse(r.base) as HandedBase) : null;
+}
+
 /** The branch and commit that a run goes on from, for a computer that does not have it. */
 export function baseOnGithub(ctx: Ctx, run: Run): { branch: string; commit: string } {
+  const handed = handedBase(ctx, run.chatId);
+  if (handed && handed.local === run.workspace?.baseRef)
+    return { branch: handed.branch, commit: handed.commit };
   const base = ctx.db.get<PushRow>(
     'SELECT * FROM run_pushes WHERE chat_id = ? AND local = ?',
     run.chatId ?? run.question?.chatId ?? '',
