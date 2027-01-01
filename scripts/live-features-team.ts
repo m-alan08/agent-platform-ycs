@@ -1175,8 +1175,10 @@ try {
         ...{ as: p.as, project, repository: 'shop', agentId: p.ais[0]!.id, issue: issue.number },
         text: `Do this issue, in src/orders.js only\n${words}`,
       });
-    const hers = await start(maya, 'Maya keeps this to herself: the budget is 40000.');
-    const his = await start(bob, 'Bob keeps this to himself: the customer is Initech.');
+    // A word of each that nobody else writes: "himself" is in many a sentence of an AI's own.
+    const [HERS, HIS] = [/QUILLFEN/i, /BRASSMOOR/i];
+    const hers = await start(maya, 'Maya keeps this to herself: the budget is with QUILLFEN.');
+    const his = await start(bob, 'Bob keeps this to himself: the customer is BRASSMOOR.');
     const mine = await maya.api.getChat(hers.chat.id);
     const theirs = await bob.api.getChat(his.chat.id);
     console.log(`     Maya is told: ${JSON.stringify(mine.overlaps)}`);
@@ -1201,7 +1203,7 @@ try {
       await bob.api.listChats(),
     ]);
     await check(
-      !/Initech|himself/.test(forMaya) && !/40000|herself/.test(forBob),
+      !HIS.test(forMaya) && !HERS.test(forBob),
       '[server] without a word of what the other wrote below the title',
     );
     await plan(mayaAi, { ok: { reply: 'Bob works on issue too: I leave it to him.' } });
@@ -1213,16 +1215,36 @@ try {
       answered(bob, his.chat.id, 1),
     ]);
     const line = `SAME ISSUE AS THIS CHAT: #${issue.number}`;
-    const [toHers, toHis] = [seenBy(mayaAi).slice(m0), seenBy(bobAi).slice(b0)].map((l) =>
-      l.map((x) => x.prompt).join('\n'),
-    ) as [string, string];
+    const [givenHers, givenHis] = [seenBy(mayaAi).slice(m0), seenBy(bobAi).slice(b0)];
+    const [toHers, toHis] = [givenHers, givenHis].map((l) => l.map((x) => x.prompt).join('\n')) as [
+      string,
+      string,
+    ];
+    /** Where the other one's word stands in what an AI was given: which answer, and the lines around. */
+    const where = (given: Seen[], word: RegExp) =>
+      given.flatMap((x, n) => {
+        const lines = x.prompt.split('\n');
+        return lines.flatMap((l, i) =>
+          word.test(l)
+            ? [
+                `${x.ai}, answer ${n + 1} of ${given.length} (${x.runId}), line ${i + 1}:\n` +
+                  lines
+                    .slice(Math.max(0, i - 3), i + 2)
+                    .map((t) => `  | ${t.slice(0, 400)}`)
+                    .join('\n'),
+              ]
+            : [],
+        );
+      });
     await check(
       toHers.includes(line) && toHis.includes(line),
       '[worker] each AI was told of it by the number',
     );
     await check(
-      !/Initech|himself/.test(toHers) && !/40000|herself/.test(toHis),
+      !HIS.test(toHers) && !HERS.test(toHis),
       '[worker] and not the other one’s words',
+      // An AI's own summary of its answer is given to a teammate's AI: it may have repeated them there.
+      [...where(givenHers, HIS), ...where(givenHis, HERS)].join('\n'),
     );
     for (const [who, x] of [
       ['Maya', a],
@@ -1270,16 +1292,17 @@ try {
         ['Bob', bob.api, bob.as],
         ['Bob’s AI', bob.bot!, bot],
       ] as const) {
-        const routes: Array<[string, Promise<unknown>]> = [
-          ['GET /reviews/:id', api.getReview(id)],
-          ['GET /runs/:id', api.getRun(runId)],
-          ['GET /runs/:id/events', api.listRunEvents(runId)],
-          ['GET /runs/:id/files', api.runFiles(runId)],
-          ['POST /runs/:id/cancel', api.cancelRun(runId, { as })],
-          ['POST /reviews/:id/cancel', api.cancelReview(id, { as, via: 'test' })],
+        // Asked one after the other: a refusal that comes before anyone waits for it ends this process.
+        const routes: Array<[string, () => Promise<unknown>]> = [
+          ['GET /reviews/:id', () => api.getReview(id)],
+          ['GET /runs/:id', () => api.getRun(runId)],
+          ['GET /runs/:id/events', () => api.listRunEvents(runId)],
+          ['GET /runs/:id/files', () => api.runFiles(runId)],
+          ['POST /runs/:id/cancel', () => api.cancelRun(runId, { as })],
+          ['POST /reviews/:id/cancel', () => api.cancelReview(id, { as, via: 'test' })],
         ];
         for (const [route, call] of routes) {
-          const got = await refusal(call);
+          const got = await refusal(call());
           if (got !== 404) bad.push(`${who} ${route}: ${got}`);
         }
         const lists = JSON.stringify([

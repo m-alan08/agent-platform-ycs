@@ -3,6 +3,7 @@
  * worker and git, with a stand-in for GitHub and stand-ins for the AIs (no model is called).
  */
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -461,6 +462,144 @@ describe('another AI reads a chat’s changes', () => {
     expect(logged.filter((l) => /\[ycs\]|\[backend\]/.test(l) && /fail|error/i.test(l))).toEqual(
       [],
     );
+  });
+
+  it('the AI that reads uses every route of its run; a teammate and their AI none of them', async () => {
+    const x = await world();
+    const base = s.url.replace(/\/v1$/, '');
+    const person = async (login: string) => {
+      gh.allow(x.repo, login, 'push');
+      const token = (await signIn(base, login)).token!;
+      const api = new YcsClient({ baseUrl: s.url, token });
+      const developer = (await api.me()).developer!;
+      return { me: api, developer, token, as: { kind: 'human' as const, id: developer.id } };
+    };
+    const maya = await person('maya');
+    const lee = await person('lee');
+    const claude = await x.computer('claude', 'claude-code', maya);
+    const gpt = await x.computer('gpt', 'codex', maya);
+    const leeBot = await x.computer('lee-bot', 'codex', lee);
+    const { chat } = await maya.me.startChat({
+      ...{ as: maya.as, project: x.project, text: 'Add b', repository: 'shop', agentId: claude.id },
+    });
+    await claude.work([write('b.txt', 'b\n')]);
+    await gpt.work([]);
+    await leeBot.work([]);
+    const asked = await maya.me.startChatReview(chat.id, { as: maya.as, agentId: gpt.id });
+    const id = asked.reviews![0]!.id;
+    const bot = { kind: 'agent' as const, id: gpt.id };
+    // Its worker takes the run, as a real one does, and then asks for everything a real one asks for.
+    const { run } = await gpt.own.claimRun({ as: bot, workerId: 'gpt', leaseSeconds: 60 });
+    expect(run?.workspace?.reviewRequestId).toBe(id);
+    const lease = run!.lease!.token!;
+    const runId = run!.id;
+    type Who = { kind: 'human' | 'agent'; id: string };
+    const hash = createHash('sha256').update(lease).digest('hex');
+    /** Every call a worker makes for a run that it has, as it makes them. */
+    const calls = (api: YcsClient, who: Who): Array<[string, () => Promise<unknown>]> => {
+      const as = who as typeof bot;
+      const mine = { as, leaseToken: lease };
+      return [
+        ['GET /runs/:id', () => api.getRun(runId)],
+        ['GET /runs/:id/events', () => api.listRunEvents(runId)],
+        ['GET /runs/:id/files', () => api.runFiles(runId)],
+        ['GET /runs/:id/folder', () => api.runFolder(runId)],
+        ['POST /runs/:id/heartbeat', () => api.runHeartbeat(runId, { ...mine, leaseSeconds: 60 })],
+        [
+          'POST /runs/:id/live',
+          () =>
+            api.reportLive(runId, {
+              ...{ ...mine, seq: 1, text: 'Reading b.txt', thinking: '', thinkingSeconds: 0 },
+            }),
+        ],
+        ['POST /runs/:id/parts', () => api.reportParts(runId, { ...mine, seq: 1, changes: [] })],
+        ['POST /runs/:id/work', () => api.reportWork(runId, { ...mine, files: [] })],
+        ['POST /runs/:id/beside', () => api.besideRun(runId, mine)],
+        ['POST /runs/:id/orders', () => api.runOrders(runId, mine)],
+        [
+          'POST /runs/:id/refs',
+          () =>
+            api.reportRefs(runId, {
+              ...{ as, leaseToken: lease },
+              refs: [{ partId: 'p1', refId: 'r1', state: 'gone' }],
+            }),
+        ],
+        [
+          'POST /runs/:id/spent',
+          () => api.reportSpent(runId, { as, lease: hash, usage: { tokens: 1 } }),
+        ],
+        [
+          'POST /runs/:id/push-token',
+          () => api.pushToken(runId, { as, purpose: 'fetch', leaseToken: lease }),
+        ],
+        ['GET /tasks/:id', () => api.getTask(run!.taskId)],
+        ['GET /reviews/:id', () => api.getReview(id)],
+      ];
+    };
+    const statuses = async (api: YcsClient, who: Who) => {
+      const out: Record<string, number> = {};
+      for (const [name, call] of calls(api, who))
+        out[name] = await call().then(
+          () => 200,
+          (e) => status(e) ?? -1,
+        );
+      return out;
+    };
+    const all = (n: number) => Object.fromEntries(calls(x.me, x.as).map(([name]) => [name, n]));
+    // The AI that reads is refused nowhere as someone who may not know of the run. What it is told no
+    // to is what no review has: a folder of a chat without a repository, other chats beside it.
+    const reader = await statuses(gpt.own, bot);
+    expect(
+      Object.entries(reader).filter(([, n]) => n === 404 || n === 401 || n === -1),
+      JSON.stringify(reader),
+    ).toEqual([['GET /runs/:id/folder', 404]]);
+    for (const route of ['GET /runs/:id', 'POST /runs/:id/heartbeat', 'POST /runs/:id/live'])
+      expect(reader[route], route).toBe(200);
+    for (const route of ['POST /runs/:id/orders', 'POST /runs/:id/push-token', 'GET /reviews/:id'])
+      expect(reader[route], route).toBe(200);
+    // A teammate and the key of their AI: the run, its task and what was read are not there at all.
+    expect(await statuses(lee.me, lee.as)).toEqual(all(404));
+    expect(await statuses(leeBot.own, { kind: 'agent', id: leeBot.id })).toEqual(all(404));
+    // Another AI of the same person reads it, as its person does, and does nothing in the run.
+    const sibling = await statuses(claude.own, { kind: 'agent', id: claude.id });
+    expect(sibling['GET /runs/:id']).toBe(200);
+    for (const route of ['heartbeat', 'live', 'parts', 'work', 'orders', 'push-token'])
+      expect(sibling[`POST /runs/:id/${route}`], route).toBe(403);
+    // So do its person and the founder, who are no worker.
+    for (const [api, who] of [
+      [maya.me, maya.as],
+      [x.me, x.as],
+    ] as const) {
+      const theirs = await statuses(api, who);
+      expect(theirs['GET /runs/:id']).toBe(200);
+      expect(theirs['GET /reviews/:id']).toBe(200);
+      for (const route of ['heartbeat', 'live', 'parts', 'orders', 'push-token'])
+        expect([400, 403], route).toContain(theirs[`POST /runs/:id/${route}`]);
+    }
+
+    // It ends as a worker ends it, and the verdict is in the chat.
+    const evidence = await gpt.own.recordEvidence({
+      ...{ project: x.project, as: bot, taskId: run!.taskId, kind: 'note', ref: `run:${runId}` },
+      ...{ summary: 'Read it', source: 'observed', via: 'worker', leaseToken: lease },
+    });
+    await gpt.own.submitReviewResult(id, {
+      ...{ as: bot, verdict: 'request_changes', summary: 'Two things.', findings: FINDINGS },
+      ...{ evidenceIds: [evidence.id], via: 'worker', leaseToken: lease },
+    });
+    const output = {
+      ...{ acknowledged: true, outcome: 'completed' as const },
+      summary: 'Two things.',
+      review: { verdict: 'request_changes' as const, findings: FINDINGS },
+    };
+    const ended = await gpt.own.completeRun(runId, {
+      ...{ as: bot, leaseToken: lease, outcome: 'succeeded' },
+      result: { output, provider: 'simulated' },
+    } as Parameters<typeof gpt.own.completeRun>[1]);
+    expect(ended.status).toBe('succeeded');
+    expect((await maya.me.getChat(chat.id)).reviews).toMatchObject([
+      { id, state: 'done', verdict: 'request_changes', summary: 'Two things.' },
+    ]);
+    expect(await statuses(lee.me, lee.as)).toEqual(all(404));
   });
 
   it('what a teammate wrote in the chat is not passed on as the person’s words', async () => {
