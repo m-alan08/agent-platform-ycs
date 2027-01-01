@@ -17,7 +17,13 @@ import {
   idOf,
 } from './common';
 import { ChatPause } from './clash';
-import { AgentProvider, ConnectedApp, ConnectionState } from './entities';
+import {
+  AgentProvider,
+  ConnectedApp,
+  ConnectionState,
+  ReviewFinding,
+  ReviewVerdict,
+} from './entities';
 import { ChatFile, FileId, MAX_CHAT_TEXT, MAX_FILES_PER_MESSAGE } from './files';
 import { Remembered } from './person';
 import { AgentQuestion, QuestionId } from './questions';
@@ -323,6 +329,67 @@ export const ChatBranch = z.object({
 });
 export type ChatBranch = z.infer<typeof ChatBranch>;
 
+/**
+ * A chat's changes, read by another AI of the same person before a pull request. Its person asked
+ * for it. `summary` and `findings` are what that AI says: claims, which nobody has checked.
+ */
+export const ChatReview = z.object({
+  id: idOf('review'),
+  /** The answer whose changes it read. It stands below that one. */
+  after: idOf('run'),
+  reviewerName: z.string(),
+  provider: AgentProvider,
+  /** The AI that wrote the changes. */
+  writerName: z.string(),
+  /** `waiting`: nothing reads yet. `limited`: its AI reached its limit, and goes on after `until`. */
+  state: z.enum(['waiting', 'reading', 'done', 'failed', 'stopped', 'limited']),
+  /** Its computer is off, so nothing happens until it is on. */
+  offline: z.boolean().optional(),
+  until: Timestamp.nullable().optional(),
+  /** Why it failed, as the worker found it. */
+  reason: z.string().optional(),
+  verdict: ReviewVerdict.optional(),
+  summary: z.string().optional(),
+  findings: z.array(ReviewFinding).optional(),
+  /** The changes are newer than what it read. */
+  outdated: z.boolean().optional(),
+  /** Its findings were sent to the chat's AI. */
+  sent: z.boolean().optional(),
+  at: Timestamp,
+});
+export type ChatReview = z.infer<typeof ChatReview>;
+
+/** One of the person's own AIs that could read the changes of a chat. */
+export const ChatReviewer = z.object({
+  id: AgentId,
+  name: z.string(),
+  provider: AgentProvider,
+  /** Made by another company than the AI that wrote the changes. These come first. */
+  otherMaker: z.boolean(),
+  /** Its computer is on. */
+  ready: z.boolean(),
+  /** It is at its limit. */
+  limited: z.boolean(),
+  until: Timestamp.nullable(),
+});
+export type ChatReviewer = z.infer<typeof ChatReviewer>;
+
+/** `GET /chats/:chatId/reviewers`. Only for the chat's owner. */
+export const ChatReviewers = z.object({
+  /** The AI that wrote the changes. Null: the chat has no changes to read. */
+  writer: z.object({ id: AgentId, name: z.string(), provider: AgentProvider }).nullable(),
+  ais: z.array(ChatReviewer),
+});
+export type ChatReviewers = z.infer<typeof ChatReviewers>;
+
+/** `POST /chats/:chatId/reviews`. Only the chat's owner, and only with an AI of their own. */
+export const StartChatReviewRequest = z.object({ as: ActorRef, agentId: AgentId });
+export type StartChatReviewRequest = z.input<typeof StartChatReviewRequest>;
+
+/** `POST /chats/:chatId/reviews/:reviewId/fix` and `/stop`. */
+export const ChatReviewActionRequest = z.object({ as: ActorRef });
+export type ChatReviewActionRequest = z.input<typeof ChatReviewActionRequest>;
+
 /** (1.19.0) What its owner wrote during an answer. It is sent when that has ended. */
 export const NextMessage = z.object({
   text: z.string(),
@@ -346,6 +413,8 @@ export const ChatDetail = z.object({
   session: z.object({ app: FollowedApp, id: z.string() }).optional(),
   /** (1.19.0) Only for its owner. `DELETE /chats/:id/next` takes it back. */
   next: NextMessage.optional(),
+  /** Its changes as another AI of its person read them, oldest first. Absent when nobody asked. */
+  reviews: z.array(ChatReview).optional(),
 });
 export type ChatDetail = z.infer<typeof ChatDetail>;
 
@@ -539,6 +608,13 @@ export const CHAT_ROUTES = {
   pullRequest: 'GET /chats/:chatId/pull-request',
   fixPullRequest: 'POST /chats/:chatId/pull-request/fix',
   thinking: 'GET /chats/:chatId/thinking/:runId',
+  /** Its owner's own AIs that can read its changes. */
+  reviewers: 'GET /chats/:chatId/reviewers?as=',
+  /** Its owner has another of their AIs read its changes. */
+  review: 'POST /chats/:chatId/reviews',
+  /** The findings become one message to the chat's AI. */
+  fixReview: 'POST /chats/:chatId/reviews/:reviewId/fix',
+  stopReview: 'POST /chats/:chatId/reviews/:reviewId/stop',
 } as const;
 
 /** One thing of a brief: a step of a plan, a command, a test. At most this long. */

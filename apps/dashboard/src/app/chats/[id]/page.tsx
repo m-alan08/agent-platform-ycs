@@ -18,6 +18,7 @@ import { useParams } from 'next/navigation';
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { BranchChanges, Changes } from '@/components/branch';
 import { Brief } from '@/components/brief';
+import { ReviewAsk, ReviewEntry } from '@/components/review';
 import { ChatTitle } from '@/components/chat-title';
 import { Composer } from '@/components/composer';
 import { Copy } from '@/components/copy';
@@ -46,7 +47,9 @@ import {
   type Pick,
   counts,
   drawer,
+  canReview,
   endsTurn,
+  reviewsAt,
   isBusy,
   meets,
   newTeammates,
@@ -266,6 +269,8 @@ function ChatView({ id }: { id: string }) {
   const pause = (detail as ChatDetail).pause;
   const lastChange = entries.findLastIndex((e) => 'changes' in e && !!e.changes);
   const newest = entries.findLast((e) => e.type === 'message')?.id;
+  const reviews = (detail as ChatDetail).reviews;
+  const placed = reviewsAt(entries, reviews);
 
   return (
     <div className="flex grow flex-col">
@@ -318,6 +323,19 @@ function ChatView({ id }: { id: string }) {
                 own ? (m) => api.forget(chat.ownerId, m, as).then(() => res.reload()) : undefined
               }
             />
+            {own && me && !busy && !erasesAt && i === lastChange && canReview(e, reviews) && (
+              <ReviewAsk chatId={chat.id} me={me.id} onChange={res.reload} />
+            )}
+            {placed.get(i)?.map((r) => (
+              <ReviewEntry
+                key={r.id}
+                review={r}
+                chatId={chat.id}
+                me={own && !erasesAt ? me?.id : undefined}
+                busy={busy}
+                onChange={res.reload}
+              />
+            ))}
             {endsTurn(entries, i) &&
               (!busy || entries.slice(i + 1).some((x) => x.type === 'message')) && (
                 <TurnEnd

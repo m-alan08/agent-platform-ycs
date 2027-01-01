@@ -9,7 +9,10 @@ import type {
   ChatChanges,
   ChatEntry,
   ChatOverlap,
+  ChatReview,
+  ChatReviewer,
   ChatStatus,
+  ReviewFinding,
 } from '@ycs/protocol';
 import { STANDING_LABEL, type Standing, standingOf } from './states';
 
@@ -325,3 +328,62 @@ export function briefRows(b: ChatBrief): Array<{ label: string; said?: true; lin
   ];
   return rows.filter((r) => r.lines.length);
 }
+
+/**
+ * Where what another AI read of the changes stands: below the last thing that was there when it came,
+ * and never above the answer it is about. By the place of an entry in `entries`.
+ */
+export function reviewsAt(
+  entries: Array<{ id: string; type: string; at: string }>,
+  reviews: ChatReview[] | undefined,
+): Map<number, ChatReview[]> {
+  const out = new Map<number, ChatReview[]>();
+  for (const r of reviews ?? []) {
+    const about = entries.findLastIndex((e) => e.type === 'answer' && e.id === r.after);
+    if (about < 0) continue;
+    const before = entries.findLastIndex((e, i) => i >= about && e.at <= r.at);
+    const at = Math.max(about, before);
+    out.set(at, [...(out.get(at) ?? []), r]);
+  }
+  return out;
+}
+
+/** What goes on with it, in one sentence. Null once it has read them. */
+export function reviewLine(r: ChatReview): string | null {
+  const name = r.reviewerName;
+  switch (r.state) {
+    case 'waiting':
+      return r.offline ? `Turn on your computer for ${name} to read them` : `Waiting for ${name}`;
+    case 'reading':
+      return `${name} is reading the changes`;
+    case 'limited':
+      return `${name} reached its limit. It reads them ${r.until ? `at ${when(r.until)}` : 'when the limit resets'}.`;
+    case 'failed':
+      return `${name} could not read the changes.`;
+    case 'stopped':
+      return 'Stopped';
+    case 'done':
+      return null;
+  }
+}
+
+/** Why one of the person's AIs cannot read now. Null: it can. */
+export const cannotRead = (a: ChatReviewer): string | null =>
+  !a.ready
+    ? 'Computer off'
+    : a.limited
+      ? a.until
+        ? `At its limit until ${when(a.until)}`
+        : 'At its limit'
+      : null;
+
+/** Where a finding is, as its AI said. */
+export const findingPlace = (f: ReviewFinding) =>
+  f.file ? `${f.file}${f.line ? `:${f.line}` : ''}` : null;
+
+/** Finished changes on a branch, which no AI is reading now: another one can be asked. */
+export const canReview = (e: ChatEntry, reviews: ChatReview[] | undefined): boolean =>
+  e.type === 'answer' &&
+  !e.unfinished &&
+  !!e.changes?.branch &&
+  !reviews?.some((r) => ['waiting', 'reading', 'limited'].includes(r.state));
