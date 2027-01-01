@@ -1,0 +1,97 @@
+{
+  "kind": "live-provider",
+  "scenario": "cancel",
+  "build": "9a0986356cd71e0ec57aaca11d31784c3287220e",
+  "buildDirty": false,
+  "finishedAt": "2026-12-30T02:06:39.928Z",
+  "providerCalls": 2,
+  "maxProviderCalls": 4,
+  "refusedProviderCalls": 0,
+  "limits": {
+    "maxTasks": 4,
+    "maxConcurrentRuns": 2,
+    "maxDurationMinutes": 60,
+    "maxReviewRounds": 2
+  },
+  "hiddenChecks": "none",
+  "roles": {
+    "implementer": {
+      "agentId": "agt_01MB2B57CBWD1QDY9ECCM322V9",
+      "provider": "claude-headless"
+    },
+    "reviewer": {
+      "agentId": "agt_01MB2B57CDNP4BTM1WPKFPZQKE",
+      "provider": "codex-exec"
+    }
+  },
+  "providerProcessesLeft": [],
+  "objective": {
+    "id": "obj_01MB2B57D7J1PR9M1DF538AX1B",
+    "title": "Support discount codes in order pricing.",
+    "description": "Support discount codes in order pricing.\n\n- A discount code is `SAVE<n>` (n percent off, 1 to 50) or `TAKE<n>` (n whole currency units\n  off, 1 to 100). Codes are case-insensitive; anything else is rejected with a clear error.\n- A discount applies to the subtotal before tax. The discounted subtotal never goes below zero,\n  and tax is computed on the discounted subtotal.\n- The CLI accepts `--discount <code>`, prints a `discount` line when one applies, and exits with\n  status 2 and a message for an invalid code.\n- Document the codes in README.md.\n- Existing behaviour and tests keep working; every part gets its own tests.",
+    "status": "cancelled",
+    "statusReason": "cancelled on purpose"
+  },
+  "usage": {
+    "runs": 2,
+    "byMode": {
+      "plan": 1,
+      "implement": 1
+    },
+    "byStatus": {
+      "succeeded": 1,
+      "cancelled": 1
+    },
+    "attempts": 2,
+    "runSeconds": 22,
+    "providers": ["claude-headless"],
+    "minutesLeft": 59
+  },
+  "humanMessages": 0,
+  "mainUntouched": true,
+  "reachedExpectedStatus": true,
+  "problems": [],
+  "tasks": [
+    {
+      "key": "discount-core",
+      "taskId": "tsk_01MB2B5S2XTKD91EZYZ2QWR5PG",
+      "title": "Parse discount codes and apply them in order pricing",
+      "state": "in_progress",
+      "openRuns": 0,
+      "fixRounds": 0,
+      "latestCommit": null,
+      "reviewed": null,
+      "humanApproved": false,
+      "exact": false
+    },
+    {
+      "key": "discount-cli-docs",
+      "taskId": "tsk_01MB2B5S2XD58K30F8GV9X232F",
+      "title": "Add --discount CLI option and document discount codes",
+      "state": "assigned",
+      "openRuns": 0,
+      "fixRounds": 0,
+      "latestCommit": null,
+      "reviewed": null,
+      "humanApproved": false,
+      "exact": false
+    }
+  ],
+  "runs": [
+    {
+      "id": "run_01MB2B5S2ZHE8CPG5A9YS7QXVC",
+      "taskId": "tsk_01MB2B5S2XTKD91EZYZ2QWR5PG",
+      "mode": "implement",
+      "status": "cancelled",
+      "attempts": 1
+    },
+    {
+      "id": "run_01MB2B57D8QB5ZK864QAYQ1GW7",
+      "taskId": "tsk_01MB2B57D7ASYERJXDFNJAJYWM",
+      "mode": "plan",
+      "status": "succeeded",
+      "attempts": 1,
+      "provider": "claude-headless"
+    }
+  ]
+}

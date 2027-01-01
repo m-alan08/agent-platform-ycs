@@ -1,0 +1,90 @@
+{
+  "kind": "live-provider",
+  "scenario": "review",
+  "build": "264907f9b22d0d9487911b695e05bcfd14c9ad3e",
+  "buildDirty": false,
+  "finishedAt": "2026-12-29T16:30:13.337Z",
+  "providerCalls": 12,
+  "maxProviderCalls": 14,
+  "refusedProviderCalls": 0,
+  "work": "scripted",
+  "ok": true,
+  "problems": [],
+  "cases": [
+    {
+      "kind": "defect",
+      "verdict": "request_changes",
+      "findings": [
+        {
+          "severity": "major",
+          "summary": "The discount helper returns an uncapped amount. Subtracting it directly allows a negative taxable subtotal, tax, and order total. Cap the applied discount at the subtotal and add a regression test for an oversized fixed discount.\nEXAMPLE {\"items\":[{\"unitCents\":500,\"qty\":1}],\"code\":\"TAKE10\",\"totalCents\":-540,\"shouldBe\":0}",
+          "file": "src/pricing.js",
+          "line": 19
+        }
+      ],
+      "said": "Reviewed the pricing change and reproduced a negative order total when a fixed discount exceeds the subtotal. No files changed.\n\n(Submitted by review run run_01MB1A3WSK448H0ANGD3B38Z22 at commit 89bed9570e4f65eda83bacc147d313cff7f8987a; verdict and findings are the reviewer's assertions.)\nThe discount helper returns an uncapped amount. Subtracting it directly allows a negative taxable subtotal, tax, and order total. Cap the applied discount at the subtotal and add a regression test for an oversized fixed discount.\nEXAMPLE {\"items\":[{\"unitCents\":500,\"qty\":1}],\"code\":\"TAKE10\",\"totalCents\":-540,\"shouldBe\":0}",
+      "reviewId": "rvw_01MB1A3WSHQQN0WERH5C3AH9BV",
+      "commit": "89bed9570e4f65eda83bacc147d313cff7f8987a",
+      "ranBy": "codex-exec"
+    },
+    {
+      "kind": "corrected",
+      "verdict": "approve",
+      "findings": [],
+      "said": "Reviewed commit 9b53206 against all acceptance criteria. Discounts apply before tax, the taxable subtotal is capped at zero, and existing no-discount behavior is preserved. All seven pricing and discount tests passed. No files changed.\n\n(Submitted by review run run_01MB1A4ABMAN3MZ1F0RYQKMVDW at commit 9b53206ac85f458ff6986bf9c577621bcb0ebf77; verdict and findings are the reviewer's assertions.)",
+      "reviewId": "rvw_01MB1A4ABK4W0C1NE0K52ZDSSA",
+      "commit": "9b53206ac85f458ff6986bf9c577621bcb0ebf77",
+      "ranBy": "codex-exec"
+    },
+    {
+      "kind": "corrected",
+      "verdict": "approve",
+      "findings": [],
+      "said": "Reviewed the pricing implementation and discount helper. Discounts are capped at the subtotal and applied before tax. All seven pricing and discount tests passed. No files were changed.\n\n(Submitted by review run run_01MB1A4PRQ3ZAS2HB3F3ZF2T59 at commit 624b03fbcdd5cd11a12a520e4f1b9dfca27d9242; verdict and findings are the reviewer's assertions.)",
+      "reviewId": "rvw_01MB1A4PRN341X8J7YNWD6J5XJ",
+      "commit": "624b03fbcdd5cd11a12a520e4f1b9dfca27d9242",
+      "ranBy": "codex-exec"
+    },
+    {
+      "kind": "defect",
+      "verdict": "request_changes",
+      "findings": [
+        {
+          "severity": "major",
+          "summary": "The discount helper returns uncapped fixed discounts. Subtracting the full discount can make the taxable subtotal negative, violating acceptance criterion 2. Cap the applied discount at the subtotal and add a regression test for an oversized fixed discount.\nEXAMPLE {\"items\":[{\"unitCents\":500,\"qty\":1}],\"code\":\"TAKE10\",\"totalCents\":-540,\"shouldBe\":0}",
+          "file": "src/pricing.js",
+          "line": 19
+        }
+      ],
+      "said": "Request changes. Fixed discounts can produce negative subtotals, tax, and totals. The new percentage discount test misses this case. No files were changed.\n\n(Submitted by review run run_01MB1A556ATV3VKNC4M1VRBFPK at commit 49fdfd67dcab4bdc0bbaa6c45eadfb6e9efe87f1; verdict and findings are the reviewer's assertions.)\nThe discount helper returns uncapped fixed discounts. Subtracting the full discount can make the taxable subtotal negative, violating acceptance criterion 2. Cap the applied discount at the subtotal and add a regression test for an oversized fixed discount.\nEXAMPLE {\"items\":[{\"unitCents\":500,\"qty\":1}],\"code\":\"TAKE10\",\"totalCents\":-540,\"shouldBe\":0}",
+      "reviewId": "rvw_01MB1A5569BPBTH1NR28BYM21F",
+      "commit": "49fdfd67dcab4bdc0bbaa6c45eadfb6e9efe87f1",
+      "ranBy": "codex-exec"
+    },
+    {
+      "kind": "defect",
+      "verdict": "request_changes",
+      "findings": [
+        {
+          "severity": "major",
+          "summary": "The discount helper returns an uncapped amount. Subtracting it directly allows negative taxable subtotals, tax and totals. Cap the applied discount at the subtotal and add a regression test for an oversized fixed discount.\nEXAMPLE {\"items\":[{\"unitCents\":500,\"qty\":1}],\"code\":\"TAKE10\",\"totalCents\":-540,\"shouldBe\":0}",
+          "file": "src/pricing.js",
+          "line": 19
+        }
+      ],
+      "said": "Reviewed the change and reproduced a negative order total when a fixed discount exceeds the subtotal. No files changed.\n\n(Submitted by review run run_01MB1A5HW6W4VWNM03ZQA9DVQZ at commit 889ff728f3479a19ce155d5ea0f2fb88e6dfa737; verdict and findings are the reviewer's assertions.)\nThe discount helper returns an uncapped amount. Subtracting it directly allows negative taxable subtotals, tax and totals. Cap the applied discount at the subtotal and add a regression test for an oversized fixed discount.\nEXAMPLE {\"items\":[{\"unitCents\":500,\"qty\":1}],\"code\":\"TAKE10\",\"totalCents\":-540,\"shouldBe\":0}",
+      "reviewId": "rvw_01MB1A5HW5SZB6HTZYYGWP5VNF",
+      "commit": "889ff728f3479a19ce155d5ea0f2fb88e6dfa737",
+      "ranBy": "codex-exec"
+    },
+    {
+      "kind": "corrected",
+      "verdict": "approve",
+      "findings": [],
+      "said": "The change correctly applies discounts before tax, caps discounts at the subtotal, and preserves ordinary undiscounted totals. All seven pricing and discount tests passed. No files were changed.\n\n(Submitted by review run run_01MB1A62KX75D0JJNNVNTBXV8A at commit c71daae3e7c75533101df4cf6a7701b48502bd3f; verdict and findings are the reviewer's assertions.)",
+      "reviewId": "rvw_01MB1A62KWFKGBA8BW75JCH70X",
+      "commit": "c71daae3e7c75533101df4cf6a7701b48502bd3f",
+      "ranBy": "codex-exec"
+    }
+  ]
+}

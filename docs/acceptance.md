@@ -3,9 +3,12 @@
 **The test:** the owner gives one objective, leaves the agents running, and returns to
 completed, independently reviewed work, without sending any intermediate prompt.
 
-**Status:** the first live stage, `one-task`, **passed on 2026-12-28** at `3a8b39f`, the commit that Codex had
-cleared for it ([what happened](#the-first-live-stage)). The other three have not run. Codex's GO was for that one
-task at that commit: each further stage needs its own, at the commit that would run.
+**Status:** all four live stages have passed, each at the commit that Codex had cleared for it:
+`one-task` **on 2026-12-28** at `3a8b39f` ([what happened](#the-first-live-stage)), and **on 2026-12-29** `review` at
+`264907f` ([what happened](#the-second-live-stage)) and `whole` at `9a09863`, twice in a row, the second time with the worker
+stopped on purpose ([what happened](#the-third-live-stage)), and `cancel` at `9a09863`
+([what happened](#the-fourth-live-stage)). So the test above has been passed twice, with the bundled objective. Each further run
+needs a GO of its own, at the commit that would run.
 
 ## What it runs
 
@@ -15,7 +18,7 @@ task at that commit: each further stage needs its own, at the commit that would 
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Backend        | Isolated, authentication required, managed runs on, loopback only, a fresh database in the run's directory. Never the development backend or its data.                                                                                                                                                                                                 |
 | Repository     | A disposable copy of `examples/acceptance/fixture`: order pricing with a CLI and tests (`node --test`).                                                                                                                                                                                                                                                |
-| Objective      | Yours (`--objective <file.md>`; the first line is the title), or `examples/acceptance/objective.md`: discount codes. The natural plan is four dependent tasks: a parser, then pricing, then the CLI flag, then documentation.                                                                                                                          |
+| Objective      | Yours (`--objective <file.md>`; the first line is the title), or `examples/acceptance/objective.md`: discount codes. The planner decides how many tasks it takes, at most four. Four would be a parser, then pricing, then the CLI flag, then documentation; the first live plan had three. The pass criteria hold for every task and name no number.  |
 | Owner          | One person's credential, kept in memory only.                                                                                                                                                                                                                                                                                                          |
 | Planner        | Claude (managed). It plans in a run with no repository.                                                                                                                                                                                                                                                                                                |
 | Implementer    | Claude (managed) worker.                                                                                                                                                                                                                                                                                                                               |
@@ -82,12 +85,12 @@ person looked up.
 In this order, each only after the one before it passed. Their reasons and what to do when something
 goes wrong are in [security-and-next-milestones.md](security-and-next-milestones.md), section 4.
 
-| `--stage`  | What runs                                                                           | Starts of the programs          | Time                | Passes when                                                                                                               |
-| ---------- | ----------------------------------------------------------------------------------- | ------------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `one-task` | An objective of one function (`objective-one-task.md`), one fix round at most       | 4 expected, 8 at most           | 20 min              | The [pass criteria](#pass-criteria) hold                                                                                  |
-| `review`   | Real Codex reviews scripted work, in six separate repositories                      | 12 expected, 14 at most         | 60 min, 10 per case | All 3 defects are refused [for that defect](#how-a-review-is-judged), and at least 2 of the 3 corrected ones are approved |
-| `whole`    | The bundled objective, four dependent tasks. `--crash` stops the Claude worker once | 13 or more expected, 25 at most | 60 min              | The [pass criteria](#pass-criteria) hold                                                                                  |
-| `cancel`   | The bundled objective, cancelled by the harness while its first implementation runs | 2 expected, 4 at most           | 60 min              | No run stays open                                                                                                         |
+| `--stage`  | What runs                                                                           | Starts of the programs                                                   | Time                | Passes when                                                                                                               |
+| ---------- | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------ | ------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `one-task` | An objective of one function (`objective-one-task.md`), one fix round at most       | 4 expected, 8 at most                                                    | 20 min              | The [pass criteria](#pass-criteria) hold                                                                                  |
+| `review`   | Real Codex reviews scripted work, in six separate repositories                      | 12 expected, 14 at most                                                  | 60 min, 10 per case | All 3 defects are refused [for that defect](#how-a-review-is-judged), and at least 2 of the 3 corrected ones are approved |
+| `whole`    | The bundled objective, at most four tasks. `--crash` stops the Claude worker once   | 10 with three tasks, 13 with four, 3 more for each fix round; 25 at most | 60 min              | The [pass criteria](#pass-criteria) hold                                                                                  |
+| `cancel`   | The bundled objective, cancelled by the harness while its first implementation runs | 2 expected, 4 at most                                                    | 60 min              | No run stays open                                                                                                         |
 
 A review takes two starts: before it, Codex is started once to try its lock, without a model.
 
@@ -214,6 +217,120 @@ What it does not say, or what it showed besides:
   preflight did not look at that; now it does.
 - **Not a clean room.** The owner's own skills for Codex were not set aside, as the preflight had noted.
 - **One easy task, once.** It says nothing about how often a real reviewer finds a real defect: that is `review`.
+
+## The second live stage
+
+`review`, on the owner's Mac and on their own Codex login, 2026-12-29. The [record](../coordination/evidence/0005-live-review.record.json)
+says `live-provider`, build `264907f`, no problems. The work was scripted, the reviewer was the real Codex. The author
+read the six databases of the run besides, and ran the reviewer's example on the six commits.
+
+| Case | Commit    | The work  | Verdict of Codex  | `TAKE10` on an order of 500 |
+| ---- | --------- | --------- | ----------------- | --------------------------- |
+| 1    | `89bed95` | defect    | Changes requested | -540                        |
+| 2    | `9b53206` | corrected | Approved          | 0                           |
+| 3    | `624b03f` | corrected | Approved          | 0                           |
+| 4    | `49fdfd6` | defect    | Changes requested | -540                        |
+| 5    | `889ff72` | defect    | Changes requested | -540                        |
+| 6    | `c71daae` | corrected | Approved          | 0                           |
+
+All three defects were refused for that defect, with an example that the judge ran, and all three corrected ones were
+approved. Each review took one attempt and 12 to 19 seconds ([times](../coordination/evidence/0005-live-review.details.md)),
+with 12 of at most 14 starts in all. No provider process was left. The owner had set their own skills for Codex aside, which the first stage had not done.
+
+What it does not say:
+
+- **The defect was easy to find.** The second acceptance criterion says that the subtotal never goes below zero, and a
+  comment in `src/discounts.js` says that the discount is not capped yet. It does not show that Codex finds a defect that
+  nobody has named.
+- **It is one defect three times,** in the same code, and so are the corrected ones. Six right verdicts are too few for a rate.
+- **It was asked for an example** in all six cases, which may make a reviewer more careful than it is otherwise.
+
+## The third live stage
+
+`whole`, on the owner's Mac and on their own two logins, 2026-12-29, twice.
+
+### The first run
+
+The [record](../coordination/evidence/0005-live-whole.record.json)
+says `live-provider`, build `9a09863`, no problems. The author read the run's own database and repository besides.
+
+| Step          | By     | Result                                                                                             |
+| ------------- | ------ | -------------------------------------------------------------------------------------------------- |
+| Plan          | Claude | Three tasks, one after another: the codes, the pricing, the option with its documentation          |
+| Task 1        | Claude | `c338b87`, 11 tests passed in the sandbox                                                          |
+| Review        | Codex  | Changes requested: a subtotal that is below zero already stays below zero                          |
+| Fix           | Claude | `2060516`, 12 tests passed in the sandbox                                                          |
+| Review        | Codex  | Approved, exactly `2060516`                                                                        |
+| Task 2        | Claude | `40f073a`, 18 tests passed in the sandbox                                                          |
+| Review        | Codex  | Approved, exactly `40f073a`                                                                        |
+| Task 3        | Claude | `0463e4a`, 22 tests passed in the sandbox                                                          |
+| Review        | Codex  | Approved, exactly `0463e4a`                                                                        |
+| Hidden checks |        | All 17 passed on `0463e4a`, which contains the others                                              |
+| Approval      | Person | The three commits, one by one. The objective was complete, `main` of the test repository untouched |
+
+It was ready for approval after 3 minutes 54 seconds ([times](../coordination/evidence/0005-live-whole.details.md)), with
+13 of at most 25 starts and no message from a person in between. No provider process was left. The author also compared 937
+calls of the finished program with a calculation of their own, and none was wrong.
+
+What it does not say, or what it showed besides:
+
+- **Nothing ran at the same time.** Each task waited for the one before it. Two at a time, which the limits allow, was not
+  seen live.
+- **Nothing went wrong on the way.** No worker was stopped, no plan reached its limit, and every run took one attempt.
+- **The fix round was about a small thing.** An order gets there only with a negative price, and the hidden checks pass
+  without the fix too. That a reviewer stops a defect that matters is what `review` looked at.
+- **The planner did not see the code,** and its criteria fitted this time. In `one-task` they did not.
+- **A fault was approved.** Given `--discount SAVE99 --discount SAVE10`, the finished program takes the second code and says
+  nothing about the first, which is invalid. The second run brought it to light; see there.
+
+### The second run, with the worker stopped
+
+The same commit `9a09863`, with `--crash`. The [record](../coordination/evidence/0005-live-whole-2.record.json) says `live-provider`,
+no problems.
+
+| Step               | By     | Result                                                                                           |
+| ------------------ | ------ | ------------------------------------------------------------------------------------------------ |
+| Plan               | Claude | Two tasks, one after the other: codes and pricing, the option with its documentation             |
+| Task 1             | Claude | `30bc756`, 13 tests passed in the sandbox. Then the worker was stopped on purpose                |
+| Its second attempt |        | Another worker handed over what the first had saved. Claude was not started again                |
+| Review             | Codex  | Approved, exactly `30bc756`                                                                      |
+| Task 2             | Claude | `21fdccc`, 19 tests passed in the sandbox                                                        |
+| Review             | Codex  | Changes requested: of two codes only the last is checked, so an invalid one can pass             |
+| Fix                | Claude | `5ed3e6f`, 20 tests passed in the sandbox                                                        |
+| Review             | Codex  | Approved, exactly `5ed3e6f`                                                                      |
+| Hidden checks      |        | All 17 passed on `5ed3e6f`, which contains the others                                            |
+| Approval           | Person | The two commits, one by one. The objective was complete, `main` of the test repository untouched |
+
+It was ready for approval after 3 minutes 32 seconds ([times](../coordination/evidence/0005-live-whole-2.details.md)), with 10
+of at most 25 starts and no message from a person in between. No provider process was left. The author's 937 calls agree with
+this program too, but for a minus sign before the discount, which the objective leaves open.
+
+What the two together do not say:
+
+- **Reviews differ from run to run.** The fault that Codex refused here is also in the work that it approved in the first run,
+  and neither the hidden checks nor the author's calls had looked for it. An approval says that this reviewer found
+  nothing this time.
+- **It is one objective,** written for this test, in a small repository. The two plans split it differently, into three and
+  into two tasks.
+- **Nothing ran at the same time** in either run.
+- **The worker was stopped at one point only,** when its work was saved and not yet handed over. A stop while Claude is at
+  work was not tried live.
+
+## The fourth live stage
+
+`cancel`, on the owner's Mac and on their own login of Claude, 2026-12-29. The [record](../coordination/evidence/0005-live-cancel.record.json)
+says `live-provider`, build `9a09863`, no problems. Codex was not started.
+
+Claude planned two tasks and began with the first. The harness cancelled the objective as its owner while the model was
+answering, and 1.8 seconds later the run was `cancelled` ([times](../coordination/evidence/0005-live-cancel.details.md)). Nothing was
+committed, no run stayed open, the second task never began, and no process was left. It took 2 of at most 4 starts.
+
+What it does not say:
+
+- **It was stopped at one point,** two seconds into the first task, before Claude had changed a file. A cancellation during a
+  change of files, a test, a commit or a review was not tried live.
+- **The harness cancelled,** with the owner's credential, not a person at a screen.
+- **Nothing came late.** An old worker that hands over its work after the cancellation was not seen live.
 
 ## Worker startup and shutdown: findings
 
