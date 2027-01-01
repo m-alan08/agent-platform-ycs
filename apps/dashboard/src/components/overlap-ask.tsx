@@ -20,17 +20,17 @@ export function OverlapChoices({
   /** The AI on the other side. */
   other?: string | undefined;
   onChoose: (choice: OverlapChoice) => Promise<unknown>;
-  size?: 'sm' | 'md';
+  size?: 'xs' | 'sm' | 'md';
 }) {
   const [error, setError] = useState<string | null>(null);
   return (
     <>
-      <div className="flex flex-wrap gap-2">
+      <div className={`flex flex-wrap ${size === 'xs' ? 'gap-1' : 'gap-2'}`}>
         {choices(other).map(([choice, label], i) => (
           <ActionButton
             key={choice}
             size={size}
-            variant={i ? 'outline' : 'primary'}
+            variant={size === 'xs' ? (i ? 'ghost' : 'soft') : i ? 'outline' : 'primary'}
             pendingLabel="Sending…"
             action={() => {
               setError(null);

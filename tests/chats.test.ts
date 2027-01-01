@@ -340,6 +340,24 @@ describe('at a limit', () => {
     expect((await x.client.getChat(chat.id)).chat.status.state).toBe('done');
   });
 
+  it('says when it tries again after too many requests, and goes on then', async () => {
+    const x = await setup();
+    const { chat } = await x.start('Hi', { agentId: x.claude.id });
+    const status = async () => (await x.client.getChat(chat.id)).chat.status;
+    expect((await status()).until).toBeNull();
+    await x.answer(x.claude.id, { error: 'rate_limit' });
+    const held = await status();
+    expect(held).toMatchObject({ state: 'queued', agentId: x.claude.id });
+    expect(held.until).toBe((await x.runs())[0]!.runAt);
+    // Not before.
+    await x.answer(x.claude.id, { ok: { reply: 'Hello.' } });
+    expect((await status()).state).toBe('queued');
+    x.advance(5 * 60_000);
+    expect((await status()).until).toBeNull();
+    await x.answer(x.claude.id, { ok: { reply: 'Hello.' } });
+    expect(await status()).toMatchObject({ state: 'done', until: null });
+  });
+
   it('keeps the unfinished changes, and the next AI goes on from them', async () => {
     const x = await setup();
     const { chat } = await x.start('Add b', { repository: REPO, agentId: x.claude.id });

@@ -17,6 +17,8 @@ const textOf = (v: unknown): string =>
 
 export async function scriptedModelApi() {
   const bodies: string[] = [];
+  /** Refused with 429, one request each. */
+  const refuses: object[] = [];
   let ids = 0;
   const server = createServer((req, res) => {
     let raw = '';
@@ -27,6 +29,11 @@ export async function scriptedModelApi() {
         return res.end('{}');
       }
       bodies.push(raw);
+      const no = refuses.shift();
+      if (no) {
+        res.writeHead(429, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify(no));
+      }
       const body = JSON.parse(raw) as Json;
       const google = Array.isArray(body.contents);
       const messages = (google ? body.contents : (body.messages ?? [])) as Json[];
@@ -84,6 +91,7 @@ export async function scriptedModelApi() {
   return {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     bodies,
+    refuses,
     close: () => {
       server.closeAllConnections();
       return new Promise((r) => server.close(r));

@@ -102,8 +102,9 @@ export function usePending() {
 }
 
 type BtnProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
-  variant?: 'primary' | 'ghost' | 'outline' | 'danger';
-  size?: 'sm' | 'md';
+  /** `soft`: the main one where there is no room to be loud, as in the sidebar. */
+  variant?: 'primary' | 'soft' | 'ghost' | 'outline' | 'danger';
+  size?: 'xs' | 'sm' | 'md';
   state?: Pending;
   /** What the button says while the server is asked, and once it has agreed. */
   pendingLabel?: string;
@@ -116,10 +117,13 @@ const buttonClass = ({
 }: Pick<BtnProps, 'variant' | 'size' | 'className'>) =>
   cx(
     'inline-flex items-center justify-center gap-1.5 rounded-lg font-medium transition disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-progress aria-disabled:opacity-60',
-    size === 'sm' ? 'h-7 px-2.5 text-xs' : 'h-8 px-3 text-ui',
+    size === 'xs' && 'h-6 px-2 text-xs max-md:h-8 max-md:px-2.5',
+    size === 'sm' && 'h-7 px-2.5 text-xs',
+    (size ?? 'md') === 'md' && 'h-8 px-3 text-ui',
     // A button's words stay on one line, unless it is made for long ones.
     !className?.includes('whitespace-') && 'whitespace-nowrap',
     variant === 'primary' && 'bg-fg text-bg hover:opacity-90',
+    variant === 'soft' && 'bg-fg/10 text-fg hover:bg-fg/15',
     variant === 'outline' && 'border border-line-strong bg-panel text-fg hover:bg-raised',
     variant === 'ghost' && 'text-muted hover:bg-raised hover:text-fg',
     variant === 'danger' && 'border border-bad/30 text-bad hover:bg-bad/10',

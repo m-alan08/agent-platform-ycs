@@ -46,7 +46,7 @@ import {
 import { keepSteps, peopleOnly } from './live';
 import { assertMode, closeParts, listedParts, partOf, put, reportOf, setupOf, tell } from './parts';
 import { withRefs } from './ref-states';
-import { getRunRecord, held } from './runs';
+import { getRunRecord, held, rewriteRun } from './runs';
 import { itWorks } from './working';
 
 export function reportParts(ctx: Ctx, id: string, input: unknown): ReportPartsResponse {
@@ -181,7 +181,27 @@ export function answerAsk(ctx: Ctx, chatId: string, askId: string, input: unknow
     put(ctx, run, set);
     tell(ctx, run, [{ set }]);
     order(ctx, run, { kind: 'answer', askId, answer });
+    // An answer such as "yes, and accept edits" holds for the chat, like a choice in the menu.
+    const mode = /^mode:(.+)$/.exec(answer.option ?? '')?.[1];
+    if (mode && setupOf(ctx, run.agent.id)?.modes.some((m) => m.id === mode)) {
+      const c = chatRecord(ctx, chatId);
+      saveChat(ctx, { ...c, modes: { ...c.modes, [run.agent.id]: mode } });
+      keepMode(ctx, run.id, mode);
+      ctx.emit('task.updated', c.projectId, c.taskId);
+    }
     return { ok: true };
+  });
+}
+
+/** For an answer that has not begun, or that begins again: it was told the mode when it was asked for. */
+function keepMode(ctx: Ctx, runId: string, mode: string): void {
+  const run = getRunRecord(ctx, runId);
+  if (!run.own) return;
+  rewriteRun(ctx, run, {
+    instructions: run.instructions,
+    baseRef: run.workspace?.baseRef,
+    ...(run.followUp ? { followUp: run.followUp } : {}),
+    own: { ...run.own, mode },
   });
 }
 
@@ -195,8 +215,14 @@ export function setChatMode(ctx: Ctx, chatId: string, input: unknown): { ok: tru
     assertMode(ctx, agentId, mode);
     saveChat(ctx, { ...c, modes: { ...c.modes, [agentId]: mode } });
     const run = chatRunsNow(ctx, c).at(-1);
-    if (run?.status === 'running' && run.agent.id === agentId && run.own)
-      order(ctx, run, { kind: 'mode', mode });
+    if (
+      run?.agent.id === agentId &&
+      run.own &&
+      ['queued', 'paused', 'running'].includes(run.status)
+    ) {
+      keepMode(ctx, run.id, mode);
+      if (run.status === 'running') order(ctx, run, { kind: 'mode', mode });
+    }
     ctx.emit('task.updated', c.projectId, c.taskId);
     return { ok: true };
   });

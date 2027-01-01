@@ -68,6 +68,13 @@ describe('the state of a chat', () => {
     expect(computerNote('asleep', null)).toBe('Asleep');
     expect(computerNote('awake', 'Prices')).toBe('Answers in “Prices”');
   });
+  it('says when it tries again after too many requests', () => {
+    const until = new Date().toISOString();
+    expect(stateLine({ ...status, state: 'queued', until })).toMatch(
+      /^Claude gets too many requests now\. It tries again at .+\.$/,
+    );
+    expect(stateLine({ ...status, state: 'queued' })).toBe('Waiting for Claude to start');
+  });
   it('says what it waits for when a teammate’s AI changed the same lines', () => {
     expect(stateLine({ ...status, state: 'queued', paused: true })).toBe(
       'Claude waits for an answer',

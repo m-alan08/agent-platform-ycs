@@ -56,13 +56,13 @@ function ownText(
   if (q.right === 'setup')
     return {
       title: `Use your own ${name} setup here?`,
-      text: `${name} answers with your settings, skills and connectors, and asks you in the chat before it changes or runs something. Your team can read its answers.`,
+      text: `${name} answers with your settings, skills and connectors, and asks you in the chat when it would ask in its own app. Your team can read its answers.`,
       yes: 'Use mine',
     };
   if (q.right === 'unasked')
     return {
       title: `May ${name} work without asking?`,
-      text: 'In this mode it changes files and runs commands on this computer without asking you first.',
+      text: 'Its mode lets it change files and run commands on this computer without asking you first.',
       yes: 'Allow',
     };
   if (q.right === 'folder')
