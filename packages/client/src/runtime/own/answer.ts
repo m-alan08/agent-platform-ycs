@@ -96,6 +96,7 @@ export interface OwnRunOptions {
   theirs?: boolean;
   trusted: boolean;
   unasked: boolean;
+  refused?: boolean;
   draws: boolean;
   /** Its session, when an attempt before this one had begun. */
   session: string | undefined;
@@ -238,6 +239,8 @@ export function ownAnswer(o: OwnRunOptions) {
         ...(run.effort ? { effort: run.effort } : {}),
         ...(run.own!.mode ? { mode: run.own!.mode } : {}),
         unasked,
+        ...(o.refused ? { refused: true } : {}),
+        ...(run.own!.others ? { others: true } : {}),
         trusted: o.trusted,
         tools: { url, key },
         out: o.out,

@@ -761,15 +761,17 @@ describe.skipIf(!CODEX)('the real Codex', () => {
     expect(readFileSync(join(h.root, 'config.toml'), 'utf8')).toBe(h.config);
   }, 60_000);
 
-  it('holds back settings that ask nobody, until its person allowed that', async () => {
-    const h = await home([[outside('echo x')], [writes('A')], [outside('echo y')], [writes('B')]]);
-    const file = join(h.root, 'config.toml');
-    writeFileSync(
-      file,
-      `approval_policy = "never"\nsandbox_mode = "danger-full-access"\n${h.config}`,
-    );
-    const asks = async (unasked: boolean) => {
-      const d = direct(h, { unasked, chatId: `c${unasked}` });
+  it('asks as its person’s own settings say, but not on a teammate’s words', async () => {
+    const h = await home([
+      ...[[outside('echo x')], [writes('A')]],
+      ...[[outside('echo y')], [writes('B')]],
+      ...[[outside('echo z')], [writes('C')]],
+      ...[[outside('touch /dev/null')], [writes('D')]],
+    ]);
+    const own = (settings: string) =>
+      writeFileSync(join(h.root, 'config.toml'), `${settings}\n${h.config}`);
+    const asks = async (chatId: string, more: Partial<OwnInput> = {}) => {
+      const d = direct(h, { chatId, ...more });
       const { ask } = d.book;
       let n = 0;
       d.book.ask = (p) => {
@@ -780,8 +782,25 @@ describe.skipIf(!CODEX)('the real Codex', () => {
       await d.answer();
       return n;
     };
-    expect(await asks(false)).toBe(1);
-    expect(await asks(true)).toBe(0);
+    own('approval_policy = "never"\nsandbox_mode = "danger-full-access"');
+    expect(await asks('a')).toBe(0);
+    expect(await asks('b', { others: true })).toBe(1);
+    expect(await asks('c', { refused: true })).toBe(1);
+    // Only half of it: in a folder that is not trusted, the program would ask about each step.
+    own('sandbox_mode = "danger-full-access"');
+    expect(await asks('d')).toBe(0);
+  }, 60_000);
+
+  it('works by a profile of its person’s own, also after another mode', async () => {
+    const h = await home([]);
+    const settings = `default_permissions = "mine"\n${h.config}\n[permissions.mine]\nextends = ":read-only"\n`;
+    writeFileSync(join(h.root, 'config.toml'), settings);
+    const { session } = await direct(h, { mode: 'full', unasked: true }).answer();
+    await direct(h, { mode: 'custom', stays: true, session: session! }).answer();
+    await h.executor.own.close();
+    const [full, mine] = h.api.bodies.map((b) => b.lastIndexOf('danger-full-access'));
+    expect(full).toBeGreaterThan(0);
+    expect(h.api.bodies[1]!.lastIndexOf('read-only')).toBeGreaterThan(mine!);
   }, 60_000);
 
   it('takes a reason with a no, and another mode in the middle of an answer', async () => {

@@ -26,6 +26,10 @@ export interface OwnInput {
   mode?: string;
   /** Modes that ask nothing any more are allowed, by the person, on this computer. */
   unasked: boolean;
+  /** They said no to such modes on this computer. */
+  refused?: boolean;
+  /** It is told words of somebody else's AI: then nothing runs unasked, whatever was allowed. */
+  others?: boolean;
   /** The person trusts what this repository brings, such as its connectors. */
   trusted: boolean;
   tools: { url: string; key: string };

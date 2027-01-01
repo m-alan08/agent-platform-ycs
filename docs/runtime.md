@@ -119,6 +119,11 @@ itself, its questions, and they are answered in the chat (`runtime/own/`).
   those files change; until then they are hidden, as they always are without this.
 - Only for what the chat's own person writes. Questions of teammates' AIs, tasks, reviews and plans stay locked in. When a
   teammate's AI has written something into the chat, the modes that ask nothing are off for that answer.
+- ChatGPT asks in the chat when Codex itself would ask there, and not else. Without a mode of the chat it works as the
+  person's own `config.toml` says, full access included: that is their word on their computer already. Since Codex 0.180
+  that is "Approve for me" where the file says nothing. Held back to "Ask for approval" all the same: a teammate's AI wrote
+  in the chat, a repository's `.codex/config.toml` turned the questions off, or the person said no to such modes here.
+  What they allow "in this session" holds for the chat while the worker runs, though Codex may start again in between.
 - The program is the maker's, unchanged. It gets no key of ours and no API key that would cost money beside the plan.
 - `PartBook` sends what it reports within 40 ms, without credentials, without the paths of this computer, and holds back the
   last word of a text that still grows, so that no half of a key gets through.
