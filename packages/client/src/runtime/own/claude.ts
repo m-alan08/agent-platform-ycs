@@ -738,7 +738,12 @@ function toAskAgain(r: Json, workdir: string): string[] | null {
     },
   });
   const within = (d: string) => `${d.startsWith('/') ? `/${d}` : d}/**`.replace(/\/+\*\*$/, '/**');
-  return [...allow, ...folders.flatMap((d) => [`Read(${within(d)})`, `Edit(${within(d)})`])];
+  return [
+    ...allow,
+    ...folders.flatMap((d) => [`Read(${within(d)})`, `Edit(${within(d)})`]),
+    // In "Accept edits" a command may change files there as well, and no rule names a folder for that.
+    ...(folders.length ? ['Bash', 'PowerShell'] : []),
+  ];
 }
 
 /** What a person allowed for the rest of a session, for the next program that goes on with it. */

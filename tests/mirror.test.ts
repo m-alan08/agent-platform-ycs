@@ -1534,8 +1534,22 @@ describe.skipIf(!CLAUDE)('the real Claude Code', () => {
     await x.executor.own.close();
     const tools = ['done', 'done', 'failed', 'done'];
     expect(await say()).toEqual({ asks: 0, tools });
-    expect(await say({ others: true })).toEqual({ asks: 2, tools });
+    // The folder counts for commands too, so those of the person's own settings ask as well.
+    expect(await say({ others: true })).toEqual({ asks: 3, tools });
     expect((await say()).asks).toBe(0);
+  }, 60_000);
+
+  it('asks with words of others before a command changes files in a folder that was added', async () => {
+    const far = mkdtempSync(join(tmpdir(), 'ycs-far-'));
+    ends.push(() => rmSync(far, { recursive: true, force: true }));
+    const turn = [run(`touch ${join(far, 'one')}`), [says('A')]];
+    const x = await real([...turn, ...turn]);
+    mkdirSync(join(x.repo, '.claude'), { recursive: true });
+    const local = { permissions: { additionalDirectories: [far] } };
+    writeFileSync(join(x.repo, '.claude/settings.local.json'), JSON.stringify(local));
+    const say = chatIn(x, x.repo);
+    expect((await say({ mode: 'acceptEdits' })).asks).toBe(0);
+    expect((await say({ mode: 'acceptEdits', others: true })).asks).toBe(1);
   }, 60_000);
 
   it('asks about everything with words of others where it cannot tell', async () => {

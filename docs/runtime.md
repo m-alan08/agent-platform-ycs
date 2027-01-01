@@ -131,7 +131,7 @@ itself, its questions, and they are answered in the chat (`runtime/own/`).
     where Claude Code writes "always"). But in an answer with words of a teammate's AI, what the local ones allow is asked
     about again: the worker reads it from the program (`get_settings`) and gives the same rules along as ones to ask about
     (`apply_flag_settings`), for that answer only. What they deny or ask about still holds. If the program cannot do that,
-    it asks about everything. Such an answer never goes on in a program that waits, nor leaves one.
+    it asks about everything, and about every command where local settings add a folder. Such an answer never goes on in a program that waits, nor leaves one.
   - What the repository's own `.claude/settings.json` allows, Claude Code leaves out until the folder is trusted in a
     terminal. Once the person has trusted the repository here, the worker gives those rules along (`--settings`), as they
     were in the commit that was trusted, and not for an answer with words of a teammate's AI.

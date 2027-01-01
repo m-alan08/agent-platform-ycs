@@ -961,7 +961,10 @@ const reachOf = (r: Rules) => Math.max(0, SANDBOXES.indexOf(r.sandbox ?? ''));
 function heldTo(mine: Rules, all: Rules, sameProfile: boolean): Rules {
   const { profile, sandbox } = sameProfile ? all : { profile: undefined, sandbox: undefined };
   return {
-    policy: all.policy === 'on-request' ? all.policy : mine.policy,
+    policy:
+      all.policy === 'untrusted' || (all.policy === 'on-request' && mine.policy !== 'untrusted')
+        ? all.policy
+        : mine.policy,
     reviewer: asksNobody(mine) ? all.reviewer : 'user',
     sandbox: profile ? sandbox : SANDBOXES[Math.min(reachOf(mine), reachOf(all))],
     ...(profile ? { profile } : {}),

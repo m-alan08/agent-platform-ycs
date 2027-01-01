@@ -335,6 +335,15 @@ describe('without a mode, it is as their own Codex', () => {
     expect([c.mode, c.rules[c.mode]!.sandbox]).toEqual([mode, sandbox]);
   });
 
+  it('a repository does not end the person’s strictest policy, and may bring it', () => {
+    const policy = (m: string, r: string) =>
+      both({ approval_policy: m }, { approval_policy: r }).own.policy;
+    expect(policy('untrusted', 'on-request')).toBe('untrusted');
+    expect(policy('on-request', 'untrusted')).toBe('untrusted');
+    expect(policy('never', 'on-request')).toBe('on-request');
+    expect(policy('on-request', 'never')).toBe('on-request');
+  });
+
   it('a repository opens neither the internet nor other folders, nor the person’s profile', () => {
     const open = { network_access: true, writable_roots: ['/a', '/b'] };
     const mine = { network_access: false, writable_roots: ['/a'] };
