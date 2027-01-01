@@ -2619,6 +2619,51 @@ describe('an AI that is signed out or missing', () => {
   });
 });
 
+describe('how much of the plan is used, around an answer', () => {
+  it('is read when the worker starts and again after an answer, with the five hours', async () => {
+    const x = await setup();
+    const { chat } = await x.start('Go', { agentId: x.claude.id });
+    const executor = new SimulatedExecutor([{ ok: { reply: 'Done.' } }]);
+    const H = 3_600_000;
+    const at = (ms: number) => new Date(Date.parse('2026-12-23T09:00:00Z') + ms).toISOString();
+    const readings: number[] = [];
+    executor.usage = () => {
+      readings.push(executor.calls.length);
+      return Promise.resolve({
+        windows: [
+          { kind: 'week' as const, usedPercent: 2, resetsAt: at(100 * H) },
+          {
+            kind: 'five_hour' as const,
+            usedPercent: 10 + 4 * executor.calls.length,
+            resetsAt: at(9 * H),
+          },
+        ],
+      });
+    };
+    const stop = new AbortController();
+    const worker = runWorker({
+      ...{ client: x.client, agentId: x.claude.id, workerId: 'w', executor },
+      ...{ workRoot: join(x.work, 'runs'), idleMs: 20, signal: stop.signal },
+      usageAfterAnswerMs: 0,
+    });
+    const until = Date.now() + 10_000;
+    while (!readings.includes(1) && Date.now() < until) await new Promise((r) => setTimeout(r, 20));
+    const five = async () =>
+      (await x.client.chatOptions(`human:${x.adam.id}`)).ais
+        .find((a) => a.id === x.claude.id)
+        ?.usage?.windows?.find((w) => w.kind === 'five_hour')?.usedPercent;
+    for (let i = 0; i < 100 && (await five()) !== 14; i++)
+      await new Promise((r) => setTimeout(r, 20));
+    stop.abort();
+    await worker;
+    // Before any answer, and after the one it gave: not only every half hour.
+    expect(readings[0]).toBe(0);
+    expect(readings).toContain(1);
+    expect(await five()).toBe(14);
+    expect((await x.client.getChat(chat.id)).entries.at(-1)).toMatchObject({ text: 'Done.' });
+  });
+});
+
 describe('the files a chat without a repository works with', () => {
   const limit = {
     error: 'usage_limit' as const,
