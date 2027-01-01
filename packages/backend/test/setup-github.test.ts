@@ -113,6 +113,7 @@ it('F9: makes the app with one button, and sign-in works at once and after a res
     default_permissions: {
       ...{ metadata: 'read', contents: 'write', pull_requests: 'write' },
       checks: 'read',
+      issues: 'read',
     },
   });
   const done = await admin.open(back);

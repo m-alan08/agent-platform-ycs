@@ -31,6 +31,14 @@ export interface FakeRepo {
   /** The bare repository that git pushes to. */
   dir?: string;
   pulls: FakePull[];
+  /** Read only by an installation with `issues: read`. Pull requests are listed among them. */
+  issues: FakeIssue[];
+}
+export interface FakeIssue {
+  number: number;
+  title: string;
+  body: string | null;
+  state: 'open' | 'closed';
 }
 export interface FakePull {
   number: number;
@@ -171,11 +179,23 @@ export class FakeGithub {
       people: new Map(),
       defaultBranch: 'main',
       pulls: [],
+      issues: [],
     };
     for (const [login, role] of Object.entries(people)) this.allow(repo, login, role);
     this.repos.push(repo);
     if (repo.installed) this.install(repo.owner);
     return repo;
+  }
+  /** An issue of the repository, open unless it says otherwise. */
+  issue(
+    repo: FakeRepo,
+    title: string,
+    body: string | null = null,
+    state: FakeIssue['state'] = 'open',
+  ) {
+    const issue: FakeIssue = { number: this.nextId++, title, body, state };
+    repo.issues.push(issue);
+    return issue;
   }
   allow(repo: FakeRepo, login: string, role: FakeRole) {
     repo.people.set(this.account(login).id, role);
@@ -506,6 +526,35 @@ export class FakeGithub {
           ...{ path: c.path ?? 'a.txt', line: c.line ?? null },
           ...(c.replyTo ? { in_reply_to_id: c.replyTo } : {}),
         })),
+      );
+    }
+    const issued = /^\/repos\/([^/]+\/[^/]+)\/issues(?:\/(\d+))?$/.exec(path);
+    const has = issued && may.find((r) => this.fullName(r) === decodeURIComponent(issued[1]!));
+    if (has && req.method === 'GET') {
+      if (!token.rights.issues) return refuse(403, 'Resource not accessible by integration');
+      const at = (n: number) => `${this.origin}/${this.fullName(has)}/issues/${n}`;
+      const json = (i: FakeIssue) => ({
+        ...{ number: i.number, title: i.title, body: i.body, state: i.state },
+        html_url: at(i.number),
+      });
+      // As GitHub does: every pull request is an issue too, and says so.
+      const all = [
+        ...has.issues.map(json),
+        ...has.pulls.map((p) => ({
+          ...{ number: p.number, title: p.title, body: p.body },
+          state: p.state === 'open' ? 'open' : 'closed',
+          html_url: `${this.origin}/${this.fullName(has)}/pull/${p.number}`,
+          pull_request: { url: `${this.origin}/api/repos/${this.fullName(has)}/pulls/${p.number}` },
+        })),
+      ].sort((a, b) => b.number - a.number);
+      if (issued[2]) {
+        const one = all.find((i) => i.number === Number(issued[2]));
+        return one ? send(200, one) : refuse(404, 'Not Found');
+      }
+      const state = url.searchParams.get('state') ?? 'open';
+      return page(
+        all.filter((i) => state === 'all' || i.state === state),
+        (x) => x,
       );
     }
     const pulled = /^\/repos\/([^/]+\/[^/]+)\/pulls(?:\/\d+)?$/.exec(path);

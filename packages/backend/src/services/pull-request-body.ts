@@ -72,6 +72,8 @@ export function pullRequestBody(
   const meetings = meetingsOf(ctx, c).filter((m) => m.files.length);
   const lines = [
     `Asked for by @${o.login} in Agentycs.`,
+    // GitHub closes the issue when this is merged. Only the number is said, never its text.
+    ...(c.issue ? ['', `Closes #${c.issue.number}.`] : []),
     '',
     '### Asked',
     request ? block(redactSecrets(cut(request, REQUEST_CHARS)).text) : 'Nothing was written.',

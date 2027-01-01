@@ -45,10 +45,12 @@ export function stepForAis({ kind, text }: AnswerStep): string {
   }
 }
 
-export const meetLine = (files: string[]) =>
+export const meetLine = (files: string[], issue?: number) =>
   files.length
     ? `CHANGES THE SAME FILES AS THIS CHAT: ${named(files)}`
-    : 'MAY BE DOING THE SAME WORK AS THIS CHAT.';
+    : issue
+      ? `WAS STARTED FROM THE SAME ISSUE AS THIS CHAT: #${issue}.`
+      : 'MAY BE DOING THE SAME WORK AS THIS CHAT.';
 const named = (files: string[]) => files.slice(0, 10).map(oneLine).join(', ').slice(0, 400);
 
 export function chatLines(c: {
@@ -62,7 +64,7 @@ export function chatLines(c: {
   files: string[];
   canAsk: boolean;
   /** Its work meets that of the reader's chat, in these files or by what it is about. */
-  meets?: { files: string[] } | undefined;
+  meets?: { files: string[]; issue?: number } | undefined;
 }): string {
   const files = named(c.files);
   return [
@@ -70,7 +72,7 @@ export function chatLines(c: {
     ...(c.step ? [`Now: ${stepForAis(c.step)}`] : []),
     ...(c.summary ? [oneLine(c.summary).slice(0, 400)] : []),
     ...(files ? [`Files: ${files}`] : []),
-    ...(c.meets ? [meetLine(c.meets.files)] : []),
+    ...(c.meets ? [meetLine(c.meets.files, c.meets.issue)] : []),
     ...(c.canAsk ? ['You can ask it a question.'] : []),
   ].join('\n  ');
 }

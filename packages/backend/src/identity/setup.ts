@@ -126,6 +126,8 @@ export function setupModule(o: {
       ...{ metadata: 'read', contents: 'write', pull_requests: 'write' },
       // To tell a chat that the checks of its pull request failed. Never to write them.
       checks: 'read',
+      // To start a chat from an issue. Never to write one.
+      issues: 'read',
     },
   });
   const show = (res: ServerResponse, status = 200, problem?: string) =>

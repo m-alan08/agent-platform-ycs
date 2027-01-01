@@ -65,6 +65,17 @@ const ReviewComments = z.array(
     line: z.number().int().nullish(),
   }),
 );
+const Issue = z.object({
+  number: z.number().int().positive(),
+  title: z.string(),
+  html_url: z.string(),
+  state: z.string(),
+  body: z.string().nullish(),
+  /** GitHub lists pull requests among the issues, with this. */
+  pull_request: z.unknown().optional(),
+});
+/** How many pages of open issues are read: the newest three hundred. */
+const ISSUE_PAGES = 3;
 /** A check that ended in one of these needs somebody. `cancelled` and `skipped` do not. */
 const FAILED = new Set(['failure', 'timed_out', 'action_required', 'startup_failure']);
 const Permissions = z.object({ push: z.boolean(), admin: z.boolean() });
@@ -129,6 +140,24 @@ export interface PullRequestNeeds {
     body: string;
   }>;
 }
+/** An issue of a repository. Title and text are other people's. */
+export interface GithubIssue {
+  number: number;
+  title: string;
+  url: string;
+  body: string;
+  open: boolean;
+}
+const issueOf = (i: z.infer<typeof Issue>): GithubIssue => ({
+  number: i.number,
+  title: i.title,
+  url: i.html_url,
+  body: i.body ?? '',
+  open: i.state === 'open',
+});
+/** The installation was not given the right that was asked for, or not yet. */
+export const lacksRight = (e: unknown) =>
+  e instanceof GithubError && (e.status === 422 || e.status === 403);
 const pullRequestOf = (p: z.infer<typeof PullRequest>): GithubPullRequest => ({
   number: p.number,
   url: p.html_url,
@@ -360,6 +389,39 @@ export class Github {
   }
 
   /**
+   * The open issues of a repository, newest first, without its pull requests. Needs the app's right
+   * to read issues (`issues: read`): without it this fails in a way that `lacksRight` knows.
+   */
+  async issuesOf(repo: OpenedRepository): Promise<GithubIssue[]> {
+    const token = await this.tokenFor(repo, { issues: 'read' });
+    const all = await this.pages(
+      `${this.api}${repoPath(repo.fullName)}/issues`,
+      z.array(Issue),
+      (b) => b,
+      token,
+      ISSUE_PAGES,
+    );
+    return all.filter((i) => i.pull_request === undefined).map(issueOf);
+  }
+
+  /** One issue by its number, open or not. Null: there is none, or it is a pull request. */
+  async issue(repo: OpenedRepository, number: number): Promise<GithubIssue | null> {
+    const token = await this.tokenFor(repo, { issues: 'read' });
+    try {
+      const { body } = await this.request(
+        `${this.api}${repoPath(repo.fullName)}/issues/${number}`,
+        Issue,
+        { token },
+      );
+      return body.pull_request === undefined ? issueOf(body) : null;
+    } catch (e) {
+      // 410: it was deleted.
+      if (e instanceof GithubError && (e.status === 404 || e.status === 410)) return null;
+      throw e;
+    }
+  }
+
+  /**
    * The checks of a commit and the review comments of a pull request that nobody of `own` (logins)
    * answered. Checks need the app's right to read them (`checks: read`); without it there are none
    * here, and the rest is as good as before. GitHub's REST does not say whether a thread was
@@ -503,6 +565,8 @@ export class Github {
     schema: z.ZodType<B>,
     itemsOf: (body: B) => T[],
     token: string,
+    /** At most so many pages. */
+    most = Infinity,
   ): Promise<T[]> {
     const all: T[] = [];
     for (let page = 1; ; page++) {
@@ -513,7 +577,7 @@ export class Github {
       );
       const items = itemsOf(body);
       all.push(...items);
-      if (!items.length || (!more && items.length < PER_PAGE)) return all;
+      if (!items.length || (!more && items.length < PER_PAGE) || page >= most) return all;
     }
   }
 
