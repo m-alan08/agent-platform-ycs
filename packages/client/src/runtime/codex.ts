@@ -8,7 +8,7 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { AnswerStep } from '@ycs/protocol';
+import type { AnswerStep, RunUsage } from '@ycs/protocol';
 import {
   type ExecuteInput,
   type ExecuteResult,
@@ -246,7 +246,7 @@ export class CodexExecExecutor implements Executor {
     const schema = outputSchema(input.review, true, input.plan);
     writeFileSync(schemaFile, JSON.stringify(schema));
     let sessionId = input.sessionId;
-    let spent: ExecuteResult['spent'];
+    let spent: RunUsage | undefined;
     const errors: string[] = [];
     let lastAgentMessage: string | undefined;
     const soFar = new AnswerSoFar();
@@ -310,7 +310,6 @@ export class CodexExecExecutor implements Executor {
         provider: this.name,
         ...(sessionId ? { sessionId } : {}),
         output,
-        ...(spent ? { spent } : {}),
       };
     };
     try {
@@ -381,6 +380,7 @@ export class CodexExecExecutor implements Executor {
             // What went wrong on the way was made good: it reconnected.
             errors.length = 0;
             spent = spentTogether(spent, spentByCodex((ev as { usage?: unknown }).usage));
+            if (spent) input.onSpent?.(spent);
           } else if (ev.type === 'turn.failed' || ev.type === 'error') {
             errors.push(ev.error?.message ?? ev.message ?? JSON.stringify(ev).slice(0, 300));
           } else if (ev.type === 'item.completed' && ev.item?.type === 'agent_message') {

@@ -11,6 +11,7 @@ import type { RunTestResult } from '../packages/protocol/src';
 import { testsChanged } from '../packages/backend/src/services/autonomy';
 import { cancelRun } from '../packages/backend/src/services/runs';
 import {
+  spentAtLeast,
   spentByClaude,
   spentByCodex,
   spentTogether,
@@ -216,6 +217,11 @@ describe('what an answer used (1.26.0)', () => {
       steps: 1,
     });
     expect(spentTogether(undefined, { tokens: 7 })).toEqual({ tokens: 7 });
+    expect(spentAtLeast({ tokens: 5, steps: 2 }, { tokens: 7, costUsd: 0.1, steps: 1 })).toEqual({
+      tokens: 7,
+      costUsd: 0.1,
+      steps: 2,
+    });
   });
 
   it('is kept on the run, a correction within the run added to it', async () => {

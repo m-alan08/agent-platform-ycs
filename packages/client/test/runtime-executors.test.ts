@@ -268,25 +268,26 @@ describe('executor safety', () => {
   });
 });
 
-describe('Claude executor stream parsing (fake claude binary; no provider call)', () => {
-  const fake = (lines: unknown[], code = 0) => {
-    const dir = mkdtempSync(join(tmpdir(), 'ycs-fake-claude-'));
-    const bin = join(dir, 'claude');
-    writeFileSync(
-      bin,
-      `#!/usr/bin/env node\nconst out = ${JSON.stringify(lines.map((l) => JSON.stringify(l)))};\nfor (const l of out) process.stdout.write(l + '\\n');\nprocess.exit(${code});\n`,
-    );
-    chmodSync(bin, 0o755);
-    return { bin, dir };
-  };
-  const input = (dir: string, onSession?: (s: string) => void) => ({
-    run: { id: 'run_x', instructions: 't' } as never,
-    prompt: 'p',
-    workdir: dir,
-    signal: new AbortController().signal,
-    ...(onSession ? { onSession } : {}),
-  });
+/** A provider's program that prints these lines. Nothing is asked of a provider. */
+const fake = (lines: unknown[], code = 0) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ycs-fake-claude-'));
+  const bin = join(dir, 'claude');
+  writeFileSync(
+    bin,
+    `#!/usr/bin/env node\nconst out = ${JSON.stringify(lines.map((l) => JSON.stringify(l)))};\nfor (const l of out) process.stdout.write(l + '\\n');\nprocess.exit(${code});\n`,
+  );
+  chmodSync(bin, 0o755);
+  return { bin, dir };
+};
+const input = (dir: string, onSession?: (s: string) => void) => ({
+  run: { id: 'run_x', instructions: 't' } as never,
+  prompt: 'p',
+  workdir: dir,
+  signal: new AbortController().signal,
+  ...(onSession ? { onSession } : {}),
+});
 
+describe('Claude executor stream parsing (fake claude binary; no provider call)', () => {
   it('checkpoints the session from the init event and reads structured output', async () => {
     const { bin, dir } = fake([
       { type: 'system', subtype: 'init', session_id: 'S1' },
@@ -324,6 +325,38 @@ describe('Claude executor stream parsing (fake claude binary; no provider call)'
       kind: 'usage_limit',
       retryAfterSeconds: 7200,
     });
+    rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe('what an answer of no use cost (fake programs; no provider call)', () => {
+  const usage = { input_tokens: 40, output_tokens: 20 };
+  const claude = (rest: object) => [
+    { type: 'result', session_id: 'S1', usage, num_turns: 2, total_cost_usd: 0.5, ...rest },
+  ];
+  const codex = (...rest: unknown[]) => [
+    { type: 'thread.started', thread_id: 'T1' },
+    { type: 'item.completed', item: { type: 'agent_message', text: 'Sorry, no.' } },
+    { type: 'turn.completed', usage },
+    ...rest,
+  ];
+  const BY_CLAUDE = { tokens: 60, steps: 2, costUsd: 0.5 };
+  const BY_CODEX = { tokens: 60, steps: 1 };
+  it.each([
+    ['Claude Code ends with an error', claude({ is_error: true, result: 'no' }), 1, 'error'],
+    ['Claude Code answers in no known form', claude({ result: 'Sorry.' }), 0, 'bad_output'],
+    ['Codex answers in no known form', codex(), 0, 'bad_output'],
+    ['Codex fails later', codex({ type: 'error', message: 'broke' }), 1, 'error'],
+  ])('is told when %s', async (who, lines, code, kind) => {
+    const { bin, dir } = fake(lines, code);
+    const seen: unknown[] = [];
+    const ai = who.startsWith('Codex')
+      ? new CodexExecExecutor({ bin })
+      : new ClaudeHeadlessExecutor({ bin });
+    await expect(
+      ai.execute({ ...input(dir), onSpent: (u) => void seen.push(u) }),
+    ).rejects.toMatchObject({ kind });
+    expect(seen).toEqual([who.startsWith('Codex') ? BY_CODEX : BY_CLAUDE]);
     rmSync(dir, { recursive: true, force: true });
   });
 });
