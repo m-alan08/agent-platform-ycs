@@ -170,7 +170,7 @@ may suggest a skill. It never enables one.**
 | Objective    | Owner only; limits are fixed at creation                                      | Live                          | No limit on tokens or cost                                                                                                                                                            |
 | **Planning** | One run returns tasks; the server checks count, order, scope, protected paths | Live, three plans             | **Missing.** The planner cannot see the repository: plan runs refuse one (`runs.ts:322`) and start in an empty folder (`worker.ts:316`). Runs start without the owner seeing the plan |
 | Scheduling   | A task starts after its dependency's approving review, from its branch        | Live, chains of three and two | One dependency per task. Two tasks at a time were not seen live                                                                                                                       |
-| Worker       | Own worktree, no commands for Claude, a sandbox for Codex, no credentials     | Live, chains of three and two | Plan usage is reported for chats only (`worker.ts`, `onUsage`), so an objective runs until the provider refuses                                                                       |
+| Worker       | Own worktree, no commands for Claude, a sandbox for Codex, no credentials     | Live, chains of three and two | At `f14b7d8` plan usage was reported for chats only. Since protocol 1.34.0 an objective reports it too, and waits at 98 %                                                             |
 | Tests        | The allowlisted test, in a sandbox, on a fresh checkout of the commit         | Live                          | An implementer may edit tests inside its scope. Only the reviewer would notice                                                                                                        |
 | **Review**   | Another agent, pinned to the commit                                           | Live                          | How often a real reviewer catches a real defect is unknown: stage 2 was one easy defect, three times. In stage 3 the same fault was refused in one run and approved in the other      |
 | Corrections  | Up to `maxReviewRounds`, then stops for the owner                             | Live, three rounds            | The stop after the last round was only rehearsed                                                                                                                                      |
@@ -201,8 +201,8 @@ below has for it. **The owner's cancellation passed on 2026-12-29** ([what happe
 - **The hidden checks in stage 3** call the program only: `SAVE10`, `take5`, `TAKE100` on a small order,
   `SAVE51` (exit status 2), an order without a code, and the original tests from the fixture.
 - **Budget:** the owner looks at both plans' usage before each stage, starts only below 50 % on both,
-  and stops after a stage that used more than 20 points. YCS has no such limit for objectives, so this
-  is a person's job. No API keys.
+  and stops after a stage that used more than 20 points. YCS stops an objective only at the plan's own
+  limit (98 %, since protocol 1.34.0), so this is a person's job. No API keys.
 - **Clean conditions:** the owner sets user-level skills aside, or uses a separate account on the
   computer, until the suspicion in section 2 is settled.
 
@@ -231,12 +231,14 @@ In this order. Each ends with evidence, not with code.
    - **Done when** Codex gives GO for acceptance testing at one commit, and that commit is on `main`.
 2. **Prove one objective with real providers.**
    - The four stages above, at the commit Codex cleared.
-   - Report plan usage in objective runs too, so that they stop at 95 % like chats.
+   - Report plan usage in objective runs too, so that they stop at 98 % like chats.
    - **Done when** all of these hold: stage 2 found 3 of 3 defects, stage 3 passed twice in a row, the owner's
-     cancellation passed live, and objective runs report plan usage and stop at 95 %. If one fails, the report
+     cancellation passed live, and objective runs report plan usage and stop at 98 %. If one fails, the report
      names the step that failed, and that step is the next work.
    - **So far** (2026-12-29): stage 2 found 3 of 3, and stage 3 passed twice in a row, and the owner's cancellation passed live.
-     **Not done:** objective runs do not report plan usage yet.
+     Since 2027-01-01 (protocol 1.34.0) objective runs report plan usage and stop at 98 % of the 5-hour window, or when
+     the week is used up. That is shown by tests with scripted providers: no live run has reached a limit yet.
+     **Open:** Codex's verdict on whether this milestone is done.
 3. **Plans that know the code, then two people.**
    - The planner gets a read-only checkout at the base commit, as reviews already do. The owner sees
      tasks, assumptions and open questions, and starts them. This changes `packages/protocol`, so it is announced.
