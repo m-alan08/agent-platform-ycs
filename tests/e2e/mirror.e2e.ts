@@ -290,6 +290,27 @@ try {
   for (let i = 0; i < 50 && modes.length < 2; i++) await new Promise((r) => setTimeout(r, 100));
   check(modes.at(-1) === 'plan', 'another mode reaches it while it works');
   await shot('permission');
+  // Elsewhere it waits in the sidebar: a small row, and not a card that is in the way.
+  const needs = (p: typeof page) => p.getByRole('region', { name: 'Needs you' });
+  check(!(await needs(page).count()), 'the chat that is open is not in the sidebar as well');
+  for (const width of [1280, 360]) {
+    const away = await open(width);
+    await away.goto(`${base}/settings`, { waitUntil: 'domcontentloaded' });
+    if (width < 768) await away.getByRole('button', { name: /^Menu/ }).click();
+    const row = needs(away).getByRole('listitem');
+    await row.getByRole('button', { name: 'Allow once' }).waitFor();
+    await away.waitForTimeout(400);
+    const { height } = (await row.boundingBox())!;
+    check(height <= (width < 768 ? 140 : 120), `what it asks is a small row (${height} px)`);
+    check(
+      (await row.getByText('Run the tests').isVisible()) &&
+        (await row.getByText('pnpm test', { exact: true }).isVisible()) &&
+        (await row.getByRole('button', { name: 'Deny' }).isVisible()),
+      'with what it asks, the command itself, and every answer',
+    );
+    await shot(`needs-${width}`, away);
+    await away.close();
+  }
   const box = main.getByLabel('Reply', { exact: true });
   await box.fill('/');
   const options = main.getByRole('listbox', { name: 'Commands' }).getByRole('option');

@@ -41,6 +41,7 @@ import {
 import type { AskedProgram } from '../packages/client/src/runtime/follow/ask';
 import { GeminiChats } from '../packages/client/src/runtime/follow/gemini';
 import type { ChatPart } from '../packages/protocol/src/index';
+import { short, until } from './live-shared';
 
 const KINDS: Record<
   'claude' | 'codex' | 'gemini' | 'grok',
@@ -106,15 +107,6 @@ const ok = (good: boolean, what: string) => {
   if (!good) failed++;
   console.log(`${good ? 'ok  ' : 'FAIL'} ${what}`);
 };
-const until = async <T>(what: string, f: () => Promise<T | undefined | false>, ms = 120_000) => {
-  for (const end = Date.now() + ms; Date.now() < end;) {
-    const v = await f();
-    if (v) return v;
-    await new Promise((r) => setTimeout(r, 200));
-  }
-  throw new Error(`waited too long: ${what}`);
-};
-const short = (t: string) => `"${t.replace(/\s+/g, ' ').trim().slice(0, 120)}"`;
 const line = (p: ChatPart) =>
   p.kind === 'text' || p.kind === 'thinking'
     ? `${p.kind} ${short(p.text)}`

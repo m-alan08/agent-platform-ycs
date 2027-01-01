@@ -438,7 +438,10 @@ export class AcpReader {
     } else if (what === 'retry_state') {
       if (u.type === 'retrying')
         this.notice(
-          `Trying again (${Number(u.attempt)} of ${Number(u.max_retries)})`,
+          // It names 15 tries, but gives up sooner when it is asked too often.
+          u.error_type === 'rate_limited' || /\b429\b/.test(str(u.reason))
+            ? 'Too many requests. Trying again'
+            : `Trying again (${Number(u.attempt)} of ${Number(u.max_retries)})`,
           'info',
           'retry',
         );

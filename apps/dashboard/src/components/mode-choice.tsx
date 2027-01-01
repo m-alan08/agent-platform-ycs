@@ -3,6 +3,7 @@
 import type { AgentSetup, Chat } from '@ycs/protocol';
 import { useState } from 'react';
 import { api } from '@/lib/api';
+import { rememberMode } from '@/lib/modes';
 import { Choice } from './composer';
 
 /** How much the AI asks before it does something, in its own words. */
@@ -36,16 +37,21 @@ export function ModeChoice({
   own: Pick<AgentSetup, 'modes' | 'mode'>;
   onChange: () => void;
 }) {
-  const [chosen, setChosen] = useState<string>();
+  /** Shown until the chat has another one than it had: an answer to the AI can change it too. */
+  const [chosen, setChosen] = useState<{ mode: string; before: string | undefined }>();
+  const has = chat.modes?.[agentId];
   const [failed, setFailed] = useState(false);
   if (!own.modes.length) return null;
   return (
     <>
       <Modes
         modes={own.modes}
-        value={chosen ?? chat.modes?.[agentId] ?? own.mode ?? own.modes[0]!.id}
+        value={
+          (chosen?.before === has ? chosen?.mode : undefined) ?? has ?? own.mode ?? own.modes[0]!.id
+        }
         onChange={(mode) => {
-          setChosen(mode);
+          setChosen({ mode, before: has });
+          rememberMode(agentId, own.modes, mode);
           setFailed(false);
           api
             .setChatMode(chat.id, { as: { kind: 'human', id: chat.ownerId }, agentId, mode })

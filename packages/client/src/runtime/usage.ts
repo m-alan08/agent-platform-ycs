@@ -218,22 +218,45 @@ export function usageFromCodexLimits(result: unknown): UsageReading | null {
 export const readCodexUsage = (bin: string, o: AskOptions): Promise<UsageReading | null> =>
   askCodex(bin, o, { method: 'account/rateLimits/read' }, usageFromCodexLimits);
 
+/** "UTC", "EST", "GMT+1": the zone as Google's program writes it behind a time. */
+const zoneNow = (at: Date) =>
+  new Intl.DateTimeFormat('en-US', { timeZoneName: 'short' })
+    .formatToParts(at)
+    .find((p) => p.type === 'timeZoneName')?.value;
+
+/**
+ * "2027-01-01 08:49 EST": Google's program writes the time of the computer it runs on, which is this
+ * one. Undefined where the zone is neither this computer's nor one that every computer knows: no time
+ * is better than a wrong one.
+ */
+export function timeOfGemini(day: string, time: string, zone = 'UTC'): string | undefined {
+  const iso = (ms: number) => (Number.isFinite(ms) ? new Date(ms).toISOString() : undefined);
+  if (/^(utc|gmt|z)$/i.test(zone)) return iso(Date.parse(`${day}T${time}Z`));
+  const here = new Date(`${day}T${time}`);
+  if (Number.isFinite(here.getTime()) && zoneNow(here) === zone) return here.toISOString();
+  return iso(Date.parse(`${day} ${time} ${zone}`));
+}
+
 /**
  * What `/usage` says in Google's program: a list of model families, each with what is LEFT of its
- * windows, in UTC. Its own models count, which is what a chat uses unless the person picks another.
+ * windows ("Five Hour Limit Remaining: 100% (resets 2027-01-01 08:49 EST)"). Its own models count,
+ * which is what a chat uses unless the person picks another.
  */
 export function usageFromGemini(text: unknown): UsageReading | null {
   if (typeof text !== 'string') return null;
   const families = text.split(/^#+ *Quota\b.*$/m)[1]?.split(/^- +/m) ?? [];
   const own =
     families.find((f) => /^\W*gemini/i.test(f)) ?? families.find((f) => /%/.test(f)) ?? '';
-  const row = /^\s+- +([^:\n]+): +([\d.]+)% *(?:\(resets ([\d-]+) ([\d:]+) UTC\))?/gm;
+  const row = /^\s+- +([^:\n]+): +([\d.]+)% *(?:\(resets ([\d-]+) ([\d:]+)(?: +([^)\s]+))?\))?/gm;
   const rowsOf = (family: string) =>
-    [...family.matchAll(row)].map(([, name, left, day, time]) =>
-      windowOf(
-        /\b5[ -]?h/i.test(name!) ? 'five_hour' : /week/i.test(name!) ? 'week' : 'other',
-        100 - Number(left),
-        day && `${day}T${time}Z`,
+    [...family.matchAll(row)].map(([, name, left, day, time, zone]) =>
+      spanned(
+        windowOf(
+          /\b(5|five)[ -]?h/i.test(name!) ? 'five_hour' : /week/i.test(name!) ? 'week' : 'other',
+          100 - Number(left),
+          day && time && timeOfGemini(day, time, zone),
+        ),
+        /\b(daily|day)\b/i.test(name!) ? 'day' : /\bmonth/i.test(name!) ? 'month' : undefined,
       ),
     );
   return reading(

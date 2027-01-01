@@ -27,6 +27,7 @@ import {
 } from '../packages/client/src/runtime';
 import { newId } from '../packages/protocol/src/index';
 import { addMember, createWorkspace, issueCredential } from '../packages/storage/src/index';
+import { short, until } from './live-shared';
 
 const KINDS = {
   claude: { provider: 'claude-code', make: () => new ClaudeHeadlessExecutor({ model: 'sonnet' }) },
@@ -136,14 +137,6 @@ const ok = (good: boolean, what: string) => {
   if (!good) failed++;
   console.log(`${good ? 'ok  ' : 'FAIL'} ${what}`);
 };
-const until = async <T>(what: string, f: () => Promise<T | undefined | false>, ms = 150_000) => {
-  for (const end = Date.now() + ms; Date.now() < end;) {
-    const v = await f();
-    if (v) return v;
-    await new Promise((r) => setTimeout(r, 250));
-  }
-  throw new Error(`waited too long: ${what}`);
-};
 const only = process.argv[3];
 const part = async (what: string, f: () => Promise<void>) => {
   if (only && !what.includes(only)) return;
@@ -154,7 +147,6 @@ const timer = () => {
   const from = Date.now();
   return () => `(${((Date.now() - from) / 1000).toFixed(1)} s)`;
 };
-const short = (t: string) => `"${t.replace(/\s+/g, ' ').slice(0, 140)}"`;
 /** When it takes too long: what was said in that chat instead. */
 const said = async (x: Person, id: string, e: Error) => {
   const d = await x.api.getChat(id).catch(() => null);

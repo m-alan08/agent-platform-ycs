@@ -451,6 +451,8 @@ async function one(name: string): Promise<void> {
         const state = d.chat.status.state;
         if (['failed', 'limited', 'unavailable'].includes(state))
           throw new Error(`${state}: ${d.chat.status.reason ?? ''}`);
+        if (state === 'queued' && d.chat.status.until)
+          throw new Error(`asked too often: it tries again at ${d.chat.status.until}`);
         const all = d.entries.filter((e) => e.type === 'answer');
         if (state === 'done' && all.length > n) {
           answer = all.at(-1)!.text;

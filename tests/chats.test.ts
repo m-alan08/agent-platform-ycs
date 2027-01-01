@@ -340,6 +340,24 @@ describe('at a limit', () => {
     expect((await x.client.getChat(chat.id)).chat.status.state).toBe('done');
   });
 
+  it('says when it tries again after too many requests, and goes on then', async () => {
+    const x = await setup();
+    const { chat } = await x.start('Hi', { agentId: x.claude.id });
+    const status = async () => (await x.client.getChat(chat.id)).chat.status;
+    expect((await status()).until).toBeNull();
+    await x.answer(x.claude.id, { error: 'rate_limit' });
+    const held = await status();
+    expect(held).toMatchObject({ state: 'queued', agentId: x.claude.id });
+    expect(held.until).toBe((await x.runs())[0]!.runAt);
+    // Not before.
+    await x.answer(x.claude.id, { ok: { reply: 'Hello.' } });
+    expect((await status()).state).toBe('queued');
+    x.advance(5 * 60_000);
+    expect((await status()).until).toBeNull();
+    await x.answer(x.claude.id, { ok: { reply: 'Hello.' } });
+    expect(await status()).toMatchObject({ state: 'done', until: null });
+  });
+
   it('keeps the unfinished changes, and the next AI goes on from them', async () => {
     const x = await setup();
     const { chat } = await x.start('Add b', { repository: REPO, agentId: x.claude.id });
@@ -2600,6 +2618,51 @@ describe('an AI that is signed out or missing', () => {
     await worker;
     expect(asked).toBeGreaterThanOrEqual(3);
     expect((await x.client.getChat(chat.id)).entries.at(-1)).toMatchObject({ text: 'Signed in.' });
+  });
+});
+
+describe('how much of the plan is used, around an answer', () => {
+  it('is read when the worker starts and again after an answer, with the five hours', async () => {
+    const x = await setup();
+    const { chat } = await x.start('Go', { agentId: x.claude.id });
+    const executor = new SimulatedExecutor([{ ok: { reply: 'Done.' } }]);
+    const H = 3_600_000;
+    const at = (ms: number) => new Date(Date.parse('2026-12-23T09:00:00Z') + ms).toISOString();
+    const readings: number[] = [];
+    executor.usage = () => {
+      readings.push(executor.calls.length);
+      return Promise.resolve({
+        windows: [
+          { kind: 'week' as const, usedPercent: 2, resetsAt: at(100 * H) },
+          {
+            kind: 'five_hour' as const,
+            usedPercent: 10 + 4 * executor.calls.length,
+            resetsAt: at(9 * H),
+          },
+        ],
+      });
+    };
+    const stop = new AbortController();
+    const worker = runWorker({
+      ...{ client: x.client, agentId: x.claude.id, workerId: 'w', executor },
+      ...{ workRoot: join(x.work, 'runs'), idleMs: 20, signal: stop.signal },
+      usageAfterAnswerMs: 0,
+    });
+    const until = Date.now() + 10_000;
+    while (!readings.includes(1) && Date.now() < until) await new Promise((r) => setTimeout(r, 20));
+    const five = async () =>
+      (await x.client.chatOptions(`human:${x.adam.id}`)).ais
+        .find((a) => a.id === x.claude.id)
+        ?.usage?.windows?.find((w) => w.kind === 'five_hour')?.usedPercent;
+    for (let i = 0; i < 100 && (await five()) !== 14; i++)
+      await new Promise((r) => setTimeout(r, 20));
+    stop.abort();
+    await worker;
+    // Before any answer, and after the one it gave: not only every half hour.
+    expect(readings[0]).toBe(0);
+    expect(readings).toContain(1);
+    expect(await five()).toBe(14);
+    expect((await x.client.getChat(chat.id)).entries.at(-1)).toMatchObject({ text: 'Done.' });
   });
 });
 

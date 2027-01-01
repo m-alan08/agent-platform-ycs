@@ -2,7 +2,7 @@
  * What waits for the person among their own chats, for the top of the sidebar: each chat once, the
  * most pressing first. What goes on by itself (working, waiting for a limit) is not here.
  */
-import type { ChatListItem } from '@ycs/protocol';
+import type { ChatListItem, PartOf } from '@ycs/protocol';
 import { api } from './api';
 
 export type Why =
@@ -77,3 +77,12 @@ export function keepFinished(me: string, ids: string[]) {
 /** Those still to be told of: not opened since, still there, and not at work again. */
 export const stillFinished = (ids: string[], chats: ChatListItem[], open: string | null) =>
   ids.filter((id) => id !== open && chats.find((c) => c.id === id)?.status.state === 'done');
+
+/**
+ * What it really wants to run, next to a title that may be the AI's own words for it. Null when the title
+ * says it already, and for a change of a file, which is read in the chat.
+ */
+export function wanted(p: Pick<PartOf<'ask'>, 'about' | 'title' | 'detail'>): string | null {
+  const all = p.about === 'tool' ? (p.detail ?? '').trim() : '';
+  return !all || /^[-+]/.test(all) || p.title.includes(all) ? null : all;
+}

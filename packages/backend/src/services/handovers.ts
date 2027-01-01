@@ -21,6 +21,7 @@ import {
   parseActorKey,
 } from '@ycs/storage';
 import { chatRecord, getChat, nameOf, readingOf, startChat } from './chats';
+import { type HandedBase, pushedOf } from './pushes';
 import { inProject } from './question-store';
 
 /** What goes over. Nothing here is read from the first chat again: that one may be deleted. */
@@ -28,6 +29,8 @@ interface Doc {
   title: string;
   repository: string | null;
   branch: string | null;
+  /** Where the taker's first answer begins. None: nothing of it is on GitHub. */
+  base?: HandedBase;
   note: string;
   /** The end of the chat, as its AI would read it. */
   said: string;
@@ -87,10 +90,12 @@ export function handOverChat(ctx: Ctx, chatId: string, input: unknown): ChatHand
     )
       throw conflict('They have this one already, and have not decided yet.');
     const branch = getChat(ctx, c.id).branch;
+    const base = branch?.state === 'pushed' ? pushedOf(ctx, c.id, branch.name) : null;
     const d: Doc = {
       title: c.title,
       repository: c.repository,
-      branch: branch?.state === 'pushed' ? branch.name : null,
+      branch: base ? base.branch : null,
+      ...(base ? { base } : {}),
       note: req.note,
       said: readingOf(ctx, c).lines.join('\n').slice(-SAID),
     };
@@ -136,10 +141,13 @@ function decidedBy(ctx: Ctx, id: string, input: unknown): Row {
   return r;
 }
 
-/** What the taker's AI reads first. The changes are fetched by that AI: its person's computer has the repository. */
+/**
+ * What the taker's AI reads first. The changes are brought by the worker (`handedBase`), not by the
+ * AI: with real AIs (2027-01-01) the AI was not allowed to run git, and went on without them.
+ */
 export function firstMessage(d: Doc, from: string): string {
   const where = d.branch
-    ? `The changes so far are on GitHub, on the branch \`${d.branch}\`. Fetch that branch (\`git fetch origin ${d.branch}\`), bring its commits into your working copy, and go on from there. Do not start again from nothing.`
+    ? `The changes so far are on GitHub, on the branch \`${d.branch}\`, and the working copy begins with them: they are there already, nothing is to be fetched. Go on from there. Do not start again from nothing, and do not write anew what is there.`
     : 'None of the changes are on GitHub, so there is no branch to go on from: do the work anew from what is said below.';
   const head = [
     `${from} hands this work over to me: “${d.title}”.`,
@@ -160,12 +168,16 @@ export function takeHandover(ctx: Ctx, id: string, input: unknown): ChatHandover
     if (r.state === 'taken') return view(ctx, r, true); // a second click
     if (r.state !== 'waiting') throw conflict('This handover is over.');
     const start = (said: string) =>
-      startChat(ctx, {
-        as: { kind: 'human', id: r.to_owner_id },
-        project: r.project_id,
-        ...(d.repository ? { repository: d.repository } : {}),
-        text: firstMessage({ ...d, said }, nameOf(ctx, 'human', r.from_owner_id)),
-      });
+      startChat(
+        ctx,
+        {
+          as: { kind: 'human', id: r.to_owner_id },
+          project: r.project_id,
+          ...(d.repository ? { repository: d.repository } : {}),
+          text: firstMessage({ ...d, said }, nameOf(ctx, 'human', r.from_owner_id)),
+        },
+        d.base?.local,
+      );
     let chat;
     try {
       chat = start(d.said);

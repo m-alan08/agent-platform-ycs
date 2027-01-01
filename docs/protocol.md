@@ -147,6 +147,12 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.31.0 (additive: when a chat tries again)
+
+- `ChatStatus.until` is also set while `queued`, when its AI answered "too many requests": it is tried again then.
+  Until now it was `null` there. The schema is unchanged.
+- An answer to a question may have an option `mode:<id>`: besides the yes it sets the chat's mode for that AI.
+
 ### 1.30.0 (additive: what is over, and a chat's work given to a teammate)
 
 - `ChatListItem.landed`: `merged` or `closed` when the pull request of the chat's newest changes is. Absent while it is
@@ -343,9 +349,9 @@ Additive in 1.26.0, for work that agents do by themselves (see `docs/evals/READM
   counts for nothing. When a person had cancelled it, or its task or objective has ended, it is `cancelled` as before.
   - A worker sends the `usage` of an answer with its next `POST /runs/:id/heartbeat`, before it commits, tests, changes
     the task, submits a verdict or writes to anybody. A run whose answer went over the budget says nowhere that it is
-    done. Workers up to 1.30.0 sent the `usage` only with the end, when its person had been told already.
+    done. Workers up to 1.31.0 sent the `usage` only with the end, when its person had been told already.
   - That `usage` is of the whole run: what earlier attempts used, as `run.usage` of the claim says, and the answers of
-    this one. A failed attempt says it too. Workers up to 1.30.0 told of their own attempt, and the most that one had
+    this one. A failed attempt says it too. Workers up to 1.31.0 told of their own attempt, and the most that one had
     used counted.
   - An answer that ended in an error, or that was of no use, counts as well when the provider's program said what it
     used. A worker keeps that on its computer from the moment it is said, until the server has it.

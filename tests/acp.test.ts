@@ -33,7 +33,7 @@ import {
   prepareHome,
   seatbeltProfile,
 } from '../packages/client/src/runtime';
-import { usageFromGemini, usageFromGrok } from '../packages/client/src/runtime/usage';
+import { timeOfGemini, usageFromGemini, usageFromGrok } from '../packages/client/src/runtime/usage';
 
 let root: string;
 const ends: Array<() => unknown> = [];
@@ -620,6 +620,34 @@ describe('how much of the plan is used, as their programs say it (E48)', () => {
       7,
     ])
       expect(usageFromGemini(nothing)).toBeNull();
+  });
+  it("reads the five hours as Google's program really writes them, with the time of this computer", () => {
+    // Read from Gemini's program on a Mac on 2027-01-01, word for word.
+    const real = [
+      '### Session\n- Context: 0 / 1048576 tokens (0%)\n- Total tokens: 0\n\n### Quota\n- **Gemini Models**',
+      '  - Weekly Limit Remaining: 55% (resets 2027-01-01 10:15 EST)',
+      '  - Five Hour Limit Remaining: 100% (resets 2027-01-01 08:49 EST)',
+    ].join('\n');
+    expect(usageFromGemini(real)?.windows).toEqual([
+      { kind: 'week', usedPercent: 45, resetsAt: '2027-01-01T15:15:00.000Z' },
+      { kind: 'five_hour', usedPercent: 0, resetsAt: '2027-01-01T13:49:00.000Z' },
+    ]);
+    // A zone that is neither this computer's nor known everywhere: no time rather than a wrong one.
+    expect(timeOfGemini('2027-01-01', '08:49', 'XYZT')).toBeUndefined();
+    expect(timeOfGemini('2027-01-01', '08:49')).toBe('2027-01-01T08:49:00.000Z');
+    // A zone without a name of its own is written as this computer writes it.
+    const tz = process.env.TZ;
+    process.env.TZ = 'Asia/Kolkata';
+    try {
+      expect(timeOfGemini('2027-01-01', '08:49', 'GMT+5:30')).toBe('2027-01-01T03:19:00.000Z');
+    } finally {
+      if (tz === undefined) delete process.env.TZ;
+      else process.env.TZ = tz;
+    }
+    const daily = '### Quota\n- **Gemini Models**\n  - Daily Limit Remaining: 75%';
+    expect(usageFromGemini(daily)?.windows).toEqual([
+      { kind: 'other', usedPercent: 25, resetsAt: null, span: 'day' },
+    ]);
   });
   it('is a percentage or an amount, and zero is left out', () => {
     const end = '2026-12-28T00:00:00Z';

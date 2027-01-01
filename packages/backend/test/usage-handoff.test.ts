@@ -423,6 +423,32 @@ describe('automatic handoff', () => {
     expect(await x.assignee(t.id)).toEqual(x.claude);
   });
 
+  it('keeps a window that has reset as it was read, for whoever shows it, and counts it no more', async () => {
+    const x = await setup();
+    const H = 3_600_000;
+    const w = (kind: string, usedPercent: number, ms: number) => ({
+      ...{ kind, usedPercent, resetsAt: x.in(ms) },
+    });
+    const [now, week] = [w('five_hour', 99, 2 * H), w('week', 10, 50 * H)];
+    expect((await x.report({ windows: [now, week] })).usage.state).toBe('limited');
+    // As the pop-over beside the name reads it.
+    type Options = { ais: { id: string; usage: AgentUsage | null }[] };
+    const read = async () =>
+      (await s.call<Options>('GET', `/chats/options?as=human:${x.human.id}`)).data.ais.find(
+        (a) => a.id === x.claude.id,
+      )?.usage;
+    x.advance(2 * H + 1);
+    // The limit is over. The five hours are still a limit of this plan, with the time they ended.
+    expect(await read()).toMatchObject({ state: 'ok', usedPercent: 10, windows: [now, week] });
+    // A report that knows only the week, as Claude Code's while it works.
+    const more = { ...week, usedPercent: 12 };
+    const r = await x.report({ windows: [more] });
+    expect(r.usage).toMatchObject({ state: 'ok', usedPercent: 12, windows: [more, now] });
+    // A new reading of it takes its place.
+    const next = w('five_hour', 3, 5 * H);
+    expect((await x.report({ windows: [next] })).usage.windows).toEqual([next, more]);
+  });
+
   it('does not make the first agent an independent reviewer of what it began', async () => {
     const x = await setup();
     const t = await x.task();
