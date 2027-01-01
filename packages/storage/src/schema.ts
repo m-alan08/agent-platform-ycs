@@ -1064,6 +1064,25 @@ export const MIGRATIONS: string[] = [
   CREATE INDEX usage_readings_agent ON usage_readings (agent_id, kind, seq);
   CREATE INDEX usage_readings_read ON usage_readings (read_at);
   `,
+  // How much of its plan an agent has used, as reports with a credential for the project say ('': a
+  // report without a sign-in, for every project). `seq` is the order of the reports about an agent, which
+  // no clock tells. `agent_usage` has all reports together, for people to see. And what the
+  // owner of an objective was last told about when an agent goes on ('': nobody knows).
+  `
+  CREATE TABLE project_usage (
+    agent_id TEXT NOT NULL REFERENCES agents(id),
+    project_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    doc TEXT NOT NULL,
+    PRIMARY KEY (agent_id, project_id)
+  );
+  CREATE TABLE objective_waits (
+    objective_id TEXT NOT NULL REFERENCES objectives(id),
+    agent_id TEXT NOT NULL REFERENCES agents(id),
+    told_until TEXT NOT NULL,
+    PRIMARY KEY (objective_id, agent_id)
+  );
+  `,
   // Messages that a person has sent later, once or again and again. `next_at` is null while one is
   // paused, stopped or over. One that is sent in a chat goes with that chat.
   `

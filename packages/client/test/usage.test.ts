@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -159,6 +159,7 @@ describe('while a run works', () => {
   const CODEX = `
 const say = (m) => console.log(JSON.stringify(m));
 if (process.argv[2] === 'app-server') {
+  require('node:fs').writeFileSync(__filename + '.asked-in', process.cwd());
   let ready = false;
   require('node:readline').createInterface({ input: process.stdin }).on('line', (l) => {
     const m = JSON.parse(l);
@@ -188,6 +189,9 @@ if (process.argv[2] === 'app-server') {
     await new CodexExecExecutor({ bin: bin(CODEX), usageEveryMs: 300 }).execute(input(seen));
     expect(seen.length).toBeGreaterThan(1);
     expect(seen[0]).toMatchObject({ usedPercent: 71, resetsAt });
+    // Not among the files that the answer may write: it would read settings there.
+    const askedIn = readFileSync(join(dir, 'cli.asked-in'), 'utf8');
+    expect(realpathSync(askedIn)).toBe(realpathSync(tmpdir()));
   });
 
   it('Claude Code is asked for its report without a question to a model', async () => {

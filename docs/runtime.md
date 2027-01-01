@@ -37,6 +37,10 @@ awaiting_approval ───────────► queued ──────
   are untrusted; nothing executes on a founder's machine because another agent asked. An owner may set
   a standing per-agent policy (`ycs runtime policy`) that auto-approves runs from named requesters;
   setting it is itself a human action.
+- **Pause.** The owner, or their AI that asked for the run, can pause one that is `queued` or `running`
+  (`POST /runs/:id/pause`). Its lease ends at once, and it stays paused until somebody resumes it. A run that
+  was asked to stop cannot be paused. The AI cannot resume what a person paused, nor a run whose attempts are
+  used up: its owner can.
 - **Claim.** `POST /runs/claim` atomically takes the oldest runnable run for the worker's agent:
   `queued` with `runAt <= now`, or `running` whose lease expired (the previous worker crashed). Every
   claim increments `attempts` and issues a fresh **lease token**. SQLite serialises writers, so no
@@ -55,7 +59,9 @@ awaiting_approval ───────────► queued ──────
   (`ycs task assign <task> --to <agent>`) or a later run has ended (`services/after-stop.ts`). The agent's own
   sessions get `409` too, with that command in the message.
 - **Heartbeat.** The worker extends the lease every third of its length (default lease 120 s) and
-  learns whether cancellation was requested.
+  learns whether cancellation was requested, or its agent reached the limit of its plan. A chat then saves its
+  changes for the next AI; a run of an objective is `paused` and goes on after the reset
+  ([autonomy.md](autonomy.md#at-the-limit-of-a-plan)).
 - **Checkpoint.** The provider's session id (`claude --resume`, `codex exec resume`) and a step note.
   A reclaimed run resumes the provider session instead of starting from nothing.
 - **Cancelling.** A running attempt hears of it at its next heartbeat, so the worker sends one at least every
@@ -307,9 +313,10 @@ Background:
 
 Protocol `runtime.ts` (1.5.0): `Run`, `RunStatus`, `CreateRunRequest`, `ClaimRunRequest`,
 `RunHeartbeatRequest`, `CompleteRunRequest` (`outcome`, `errorKind`, `retryAfterSeconds`,
-`checkpoint`, `result`), `ApproveRunRequest`, `CancelRunRequest`, `ResumeRunRequest`, `RUN_ROUTES`.
+`checkpoint`, `result`), `ReportSpentRequest`, `ApproveRunRequest`, `CancelRunRequest`, `ResumeRunRequest`, `RUN_ROUTES`.
 Executor interface (`@ycs/runtime`): `execute({ prompt, schema, sessionId?, workdir, signal })` →
-`{ sessionId, output, usage? }` or a classified `ExecutorError`.
+`{ sessionId, output }` or a classified `ExecutorError`. It calls `onSpent` with what the answer used as soon as the
+provider's program says so, whether or not the answer can be used.
 
 For chats an executor can do three more things (1.14.0), each optional: `models()` lists the models of the
 person's plan, `execute` accepts `model` and `effort`, and it calls `onLive` and `onModel` while the answer
@@ -481,6 +488,8 @@ What this does not protect against:
 | Keyed side effects, crash at each phase, stale worker, usage-limit resume with session, outages | `tests/runtime-worker.test.ts`                    |
 | Real worker process killed with SIGKILL and recovered                                           | `tests/runtime-crash.test.ts`                     |
 | Identity, ownership, project isolation, revocation on a shared server                           | `tests/runtime-auth.test.ts`                      |
+| A pause undoes no stop and adds no attempts; who reads what went wrong with a worker            | `tests/run-pause.test.ts`                         |
+| A run past its time or budget ends as that, whatever its worker reports, and is not given out   | `tests/run-limits.test.ts`                        |
 | Executor flags, credential stripping, prompt framing, error classification                      | `packages/client/test/runtime-executors.test.ts`  |
 
 What was observed with real providers is recorded in [implementation-status.md](implementation-status.md).
@@ -495,6 +504,11 @@ What was observed with real providers is recorded in [implementation-status.md](
   killed with it and may finish its turn in the scratch directory. It cannot write to YCS (it has
   no credentials), so no side effect is duplicated, but that turn's provider usage is spent. A
   normal stop (Ctrl-C, SIGTERM) cancels the provider first.
+- A run's `usage`, and so its budget, counts only what the provider's program said and the worker lived to hear. It
+  leaves out an answer that was cut off. What a worker had heard when it died is kept in `spent/` in the folder of the
+  runs, and the server hears of it when a worker of that agent starts on that computer again, also if the run has
+  ended since. When two computers had the run, the higher of their counts is kept, not the sum. Answers in chats by Codex's app server, by the AI's own program and by Gemini, Grok or Cursor are
+  not counted at all.
 
 ### Programs that stay (1.16.0)
 

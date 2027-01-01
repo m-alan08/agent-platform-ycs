@@ -46,7 +46,7 @@ Suggested first: 1, 2, 3 with 4, 5 with 6, 7.
 
 The person said on 2027-01-01: "build all of them". State, and how far each is proven, in `docs/limitations.md`.
 
-- 2027-01-01, protocol 1.33.0: **7 (Slack mirror, no answering from it), 8 (as a page with push), 10, 11, 12, 13, 16, 17, 19 (not "use what is left"), 20, 21, 22, and the rest of 4.** Same kind of test. Never on a phone, a Mac's menu bar, Windows, Slack or github.com.
+- 2027-01-01, protocol 1.35.0: **7 (Slack mirror, no answering from it), 8 (as a page with push), 10, 11, 12, 13, 16, 17, 19 (not "use what is left"), 20, 21, 22, and the rest of 4.** Same kind of test. Never on a phone, a Mac's menu bar, Windows, Slack or github.com.
 - 2027-01-01, protocol 1.32.0: **1, 2, 3, 4 (pace only), 5, 6, 7 (notifications only), 9 (no mail), 14, 15, 18.** Tested with stand-ins for GitHub and the AIs; not against github.com, not with a real AI, the new screens not by a person.
 
 ## Not to build

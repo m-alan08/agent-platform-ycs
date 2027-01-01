@@ -15,6 +15,7 @@ import {
   type ExecuteInput,
   type ExecuteResult,
   type Executor,
+  type WorkerOptions,
   SimulatedExecutor,
   allowRepository,
   runWorker,
@@ -130,7 +131,7 @@ export async function makeWorld(o: WorldOptions = {}) {
     test: 'unit',
     protectedPaths: ['src/secret/'],
   });
-  const work = (agentId: string, executor: Executor) =>
+  const work = (agentId: string, executor: Executor, more: Partial<WorkerOptions> = {}) =>
     runWorker({
       client,
       agentId,
@@ -141,6 +142,7 @@ export async function makeWorld(o: WorldOptions = {}) {
       exitWhenIdle: true,
       maxRuns: 1,
       ...(process.platform !== 'darwin' ? { sandboxTests: false } : {}),
+      ...more,
     });
   const ownerMessages = async () =>
     (

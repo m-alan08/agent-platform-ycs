@@ -15,7 +15,7 @@ import { actorKey, sameActor } from '@ycs/protocol';
 import { AppError, type Ctx, docs } from '@ycs/storage';
 import { CANCEL_REQUESTED } from './autonomy';
 import { approvalCounts, sameSide } from './ownership';
-import { leaseLost } from './runs';
+import { isToStop, leaseLost } from './runs';
 import { TAKEN_AWAY } from './working';
 
 /** The entries since it last began: an answer in the AI's own app can go on after it was stopped. */
@@ -53,6 +53,14 @@ export function stopOf(r: Run): Stop | null {
     };
   return r.cancelRequested ? { at: Infinity, takenAway: false } : null;
 }
+
+/**
+ * As `stopOf`, also for a run past its own time or budget that nobody has ended yet. That counts as made
+ * just now too: its worker is to end, and what comes without a lease can be from there.
+ */
+export const stopNow = (ctx: Ctx, r: Run): Stop | null =>
+  stopOf(r) ??
+  (r.status === 'running' && isToStop(ctx, r) ? { at: Infinity, takenAway: false } : null);
 
 /** What this agent has begun for the task, but for reviews: those are about a commit. */
 const runsOf = (ctx: Ctx, taskId: string, agentId: string): Run[] =>
@@ -96,7 +104,7 @@ export function heldBackBy(ctx: Ctx, taskId: string, by: ActorRef): Run | null {
   const goingOn: Run[] = [];
   let last: { run: Run; stop: Stop } | undefined;
   for (const run of runsOf(ctx, taskId, by.id)) {
-    const stop = stopOf(run);
+    const stop = stopNow(ctx, run);
     if (!stop) goingOn.push(run);
     else if (!last || stop.at >= last.stop.at) last = { run, stop };
   }
@@ -105,6 +113,27 @@ export function heldBackBy(ctx: Ctx, taskId: string, by: ActorRef): Run | null {
   if (goingOn.some((r) => r.status === 'running')) return run;
   if (goingOn.some((r) => sinceStart(r)!.at > stop.at)) return null;
   return givenAgain(ctx, taskId, by, stop) ? null : run;
+}
+
+/** Somebody paused it, or switched runs off. Its lease ended then, and its worker may not know. */
+const wasPaused = (r: Run) =>
+  r.history.some((h) => h.to === 'paused' && !!h.by && h.by !== 'system:system');
+
+/**
+ * For a worker that shows no lease: one of these runs is under way, and none was stopped or paused, as
+ * then only a lease tells whose worker speaks.
+ */
+export function assertAtWork(ctx: Ctx, runs: Run[]): void {
+  if (!runs.some((r) => r.status === 'running')) throw leaseLost();
+  if (runs.some((r) => stopNow(ctx, r) || wasPaused(r))) throw leaseLost();
+}
+
+/**
+ * What a worker tells people about its run cannot be taken back. One of an earlier version has no lease
+ * to show, so it needs at least a run of its agent for that task that is under way.
+ */
+export function assertWorkerAtWork(ctx: Ctx, taskId: string, by: ActorRef): void {
+  assertAtWork(ctx, runsOf(ctx, taskId, by.id));
 }
 
 /**
@@ -116,8 +145,7 @@ export function assertNotStopped(ctx: Ctx, taskId: string, by: ActorRef, via?: s
   if (by.kind !== 'agent') return;
   if (via === 'worker') {
     const runs = runsOf(ctx, taskId, by.id);
-    if (runs.length && (!runs.some((r) => r.status === 'running') || runs.some(stopOf)))
-      throw leaseLost();
+    if (runs.length) assertAtWork(ctx, runs);
     return;
   }
   const run = heldBackBy(ctx, taskId, by);

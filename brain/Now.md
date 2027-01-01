@@ -11,7 +11,7 @@ As of 2027-01-01. Check `git log` and the open pull requests before relying on i
 - Overlap test with real Claude and ChatGPT on one Mac: 7 of 8 rounds right. The miss: one feature built in two files under two names.
 - Live acceptance test of agents working alone: all four stages passed ([#71](https://github.com/m-alan08/agent-platform-ycs/pull/71), not merged).
 
-- Since 2027-01-01, all 22 of [[Feature-research]] are built (protocol 1.33.0). Tested with stand-ins only; what no person has tried is listed in `docs/limitations.md`.
+- Since 2027-01-01, all 22 of [[Feature-research]] are built (protocol 1.35.0). Tested with stand-ins only; what no person has tried is listed in `docs/limitations.md`.
 
 ## Next
 1. The test with two people on two Macs: `docs/two-macs.md`. The practice repository exists.

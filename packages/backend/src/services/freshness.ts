@@ -29,6 +29,7 @@ import {
   sameActor,
 } from '@ycs/protocol';
 import { type Ctx, type Row, doc, docs } from '@ycs/storage';
+import { isToStop } from './runs';
 
 export type FirstRecord = NonNullable<EvidenceRef['firstRecorded']>;
 export interface Change {
@@ -173,7 +174,13 @@ export function countedRecords(
   const runs = docs<Run>(ctx.db.all('SELECT doc FROM runs WHERE task_id = ?', taskId));
   const over = new Set<string>();
   for (const r of runs)
-    if (r.cancelRequested || r.status === 'cancelled' || r.status === 'failed') over.add(r.id);
+    if (
+      r.cancelRequested ||
+      r.status === 'cancelled' ||
+      r.status === 'failed' ||
+      (r.status === 'running' && isToStop(ctx, r))
+    )
+      over.add(r.id);
   // Recorded before evidence named its run: with every run that lists it, and one that stands is enough.
   const listedBy = (id: string) =>
     runs.filter((r) => r.result?.workspace?.evidenceIds?.includes(id));

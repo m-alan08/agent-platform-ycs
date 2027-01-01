@@ -268,7 +268,7 @@ with a real AI.
 - None of the new screens has a browser test of its own or was seen with a real account. The 14 browser suites, which
   cover the screens around them, passed on this build (2027-01-01).
 
-## Going back, issues, guide lines, let-in teammates, schedules, sets, phone, Slack, other systems (1.33.0)
+## Going back, issues, guide lines, let-in teammates, schedules, sets, phone, Slack, other systems (1.35.0)
 
 Built on 2027-01-01 and tested with stand-ins for GitHub, the AIs, the push services and Slack. Not tried: github.com,
 a real AI, a real phone, a real push service, a real Slack, a Mac's menu bar, Windows at all.
@@ -308,7 +308,7 @@ a real AI, a real phone, a real push service, a real Slack, a Mac's menu bar, Wi
 
 ### Reviewed for security on 2027-01-01, by reading
 
-One pass over the code of 1.32.0 and 1.33.0 by a second AI, reading only. It found that a review by another AI could
+One pass over the code of 1.32.0 and 1.35.0 by a second AI, reading only. It found that a review by another AI could
 be read by teammates through the older review routes (on `main` for some hours on 2027-01-01, with stand-in data only),
 that the owner's yes could be gone around with a pull request already open, and four smaller things. All have
 regression tests now. That is one reading, not proof: nothing was attacked while running, and a chat's title still

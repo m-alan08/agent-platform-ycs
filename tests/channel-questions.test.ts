@@ -4,6 +4,8 @@
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ChannelPost, PostMention } from '../packages/protocol/src';
+import { YcsClient } from '../packages/client/src';
+import { issueCredential } from '../packages/storage/src';
 import { type ChannelWorld, channelWorld } from './channel-world';
 import { team as pair, until } from './fixtures/two-people';
 
@@ -336,6 +338,29 @@ describe('a teammate’s AI', () => {
     const after = (await x.see(x.sam, id)).event!.question!;
     expect(after).toMatchObject({ state: 'answered', instead });
     expect(after.instead!.until).toBeTruthy();
+  });
+
+  it('answers itself although another project reported a limit, which is not for this one', async () => {
+    const x = await acme('codex');
+    const other = await x.w.bot(x.ana, 'shop', { key: 'claude', name: 'Opus' });
+    await x.w.answer(other);
+    const garden = await x.w.project(x.ana, 'garden');
+    const { token } = issueCredential(x.w.db, {
+      ...{ kind: 'agent', workspaceId: x.w.main, developerId: x.ana.id, agentId: x.anas.agent.id },
+      ...{ projectScope: [garden.id], label: 'garden', nowIso: new Date().toISOString() },
+    });
+    await new YcsClient({ baseUrl: x.w.s.url, token }).reportUsage(x.anas.agent.id, {
+      ...{ limited: true, resetsAt: new Date(Date.now() + 3_600_000).toISOString() },
+    });
+    const { id } = await x.say(x.sam, 'Which soup?', x.call(x.soup, x.anas));
+    const { question } = (await x.see(x.ana, id)).event!;
+    expect(question).toMatchObject({ answers: { name: 'Claude', provider: 'codex' } });
+    await x.ana.api.allowQuestion(question!.id, { as: x.ana.as });
+    expect(await x.w.answer(other)).toBeUndefined();
+    expect(await x.w.answer(x.anas, { ok: { reply: 'Tomato.' } })).toBeDefined();
+    const after = (await x.see(x.sam, id)).event!.question!;
+    expect(after.state).toBe('answered');
+    expect(after).not.toHaveProperty('instead');
   });
 
   it('that was asked and answers itself says nothing of another (1.27.0)', async () => {

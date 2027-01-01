@@ -147,7 +147,7 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
-### 1.33.0 (additive: the other eleven features of the research list)
+### 1.35.0 (additive: the other eleven features of the research list)
 
 Everything is optional or new; an older server answers 404 for the new routes and the dashboard then shows none of it.
 
@@ -179,6 +179,72 @@ Everything is optional or new; an older server answers 404 for the new routes an
 - GitHub App: new apps also ask for `issues: read`. An existing app must add "Issues: Read-only"; without it no issue
   can be picked.
 - No protocol change for the menu bar's limits or for Windows and Linux.
+
+### 1.34.0 (server and worker behaviour; no schema change: limits of a plan in objectives, and by project)
+
+- **An objective stops at the limit of a plan**, instead of using it up until the provider refuses. Once an agent is
+  `limited` (98 % of its 5-hour window, a week that is used up, or a refusal), the answer to the next heartbeat of its
+  runs for an objective has `limitReached: true` (1.13.0), unless the limit resets within 15 minutes. The run is then
+  `paused` with `pause.kind: usage_limit` and `pause.until`, keeps its worktree, session and attempt, and is claimed
+  again after the reset. A claim gives out no other run of an objective for that agent: it pauses it in the same way,
+  unless its output is already saved. A run that waited for the limit and that its owner resumed goes on until the
+  provider refuses; one that an AI resumed waits, and so does one that somebody had paused. A run that loses its
+  worker after it was asked to stop costs no attempt either, also when that was the last one, and the server does not
+  end it. When nobody knows the reset, the runs that wait go on once another one of that agent has succeeded that
+  began after the limit was reported. Which came first goes by order, not by the clock. The
+  owner is told once for each wait when it goes on, and again when that changes by more than 15 minutes or the limit
+  resets only after the deadline, however soon that is. A deadline that passes meanwhile names the limit. No change to
+  the protocol's schemas; the database gets two tables. Runs outside an objective go on as before.
+- **A report of a limit counts only in the projects that its credential covers**, for everything that the server does
+  about it. In another project it neither stops nor holds up, shortens or lengthens the work of an objective, and it
+  changes nothing about who gets a task or a chat, which AI answers there or to a teammate, or what an agent is warned
+  of. Nor does it change when a waiting chat goes on and with which AI (`status.continues`), or which AIs can read a
+  chat's changes. Up to 1.33.0 it decided those too. `AgentUsage`, as `GET /agents/:id/usage`, `/team` and the list of a person's AIs
+  show it, still has all reports together, so it can say `limited` while the agent goes on in a project where nobody
+  reported that. An agent with one credential for each project reports in each; the AIs of the Mac app have one for
+  all. What was reported before the update is shown, and counts in a project once it is reported again.
+- **Workers report the usage of a plan during runs in a repository and planning runs too**, not only in chats
+  (`POST /agents/:id/usage`), as far as the provider's program tells it on the way. A server from before this does
+  not stop the run for it. Codex is asked outside the folder that the run works in.
+
+### 1.33.0 (additive: `POST /runs/:id/spent`, `leaseToken` on `POST /messages`; stricter at a run's limits and after a pause)
+
+- **`POST /messages` takes `leaseToken`**, with `taskId`. A message cannot be taken back, so it is refused (409,
+  `lease_lost`) as soon as the run was asked to stop: its person could read "Run completed" about a run that they had
+  cancelled. An agent's message with `via: "worker"` and no lease needs a `taskId` (400), and a run of that agent for the
+  task that is under way. It is refused (409) once any run of it was stopped or paused. An older server ignores the field.
+- **A review of which a run was stopped** takes no verdict without the lease of another run, also when it was not
+  cancelled but ended at its time or budget. With `via: "worker"` and no lease, a review that has runs needs one that is
+  under way, and none that was paused (409).
+- **`POST /runs/:id/pause`** pauses a `queued` or `running` run and ends its lease. It answers 400 once the run was
+  asked to stop. `POST /runs/:id/resume` answers 403 to an AI when a person paused the run, or when its attempts are
+  used up.
+- **A run's time and budget hold at every point**, not only with a heartbeat. A run past its `timeoutSeconds` or
+  `budget` ends as `failed` with `timeout` or `budget_exceeded`, also when its worker reports a success, a failure or a
+  cancellation, and with the `usage` that comes with that report. It is not tried again, not given out by a claim, and
+  completes no task. It counts as stopped from that moment, also before the server has ended it: what its worker or
+  agent says without a lease is refused as after a cancellation, also a review's verdict, and what it had recorded
+  counts for nothing. When a person had cancelled it, or its task or objective has ended, it is `cancelled` as before.
+  - A worker sends the `usage` of an answer with its next `POST /runs/:id/heartbeat`, before it commits, tests, changes
+    the task, submits a verdict or writes to anybody. A run whose answer went over the budget says nowhere that it is
+    done. Workers up to 1.32.0 sent the `usage` only with the end, when its person had been told already.
+  - That `usage` is of the whole run: what earlier attempts used, as `run.usage` of the claim says, and the answers of
+    this one. A failed attempt says it too. Workers up to 1.32.0 told of their own attempt, and the most that one had
+    used counted.
+  - An answer that ended in an error, or that was of no use, counts as well when the provider's program said what it
+    used. A worker keeps that on its computer from the moment it is said, until the server has it.
+  - **`POST /runs/:id/spent`** `{ as, lease, usage }` (new) takes it from a worker that does not have the run any more:
+    it had died, or the run was cancelled, paused, ended or given to another one before the server heard. The next
+    worker of the same agent on that computer calls it before it asks for work, and one that lost a run does so itself.
+    `lease` is the SHA-256 (hex) of the lease token of that attempt, which gives no other right to the run; 409 for any
+    other, 403 for another agent's run. Only the last 20 attempts can. `usage` only goes up. Nothing else of the run
+    changes, whatever its status: one that was cancelled stays that, and one that goes on is held to its budget at its
+    next heartbeat, or is not given out. Runs claimed before the server had this cannot be told of. With an older
+    server the worker says it once it has the run again, before the AI is asked anything else.
+- **`GET /workers`** leaves out `lastError` for a credential that is limited to some projects, also for the AI's own
+  person: it does not say which project it is from.
+- **Workers up to 1.32.0** go on as before until a run of the task is stopped or paused. After that the server refuses
+  what they send without a lease, and their next run of that task fails: restart them.
 
 ### 1.32.0 (additive: what a pull request needs, a second AI's review, limits over time, the owner's rules)
 
@@ -590,7 +656,7 @@ Additive in 1.26.0, for work that agents do by themselves (see `docs/evals/READM
   lines are now indented, entries of AIs are marked, and the AI is told how to tell them apart.
 - **A usage report on a shared server moves tasks only where its caller has access.** A credential for one
   project used to move and warn about the agent's tasks in its person's other projects too. The limit still
-  counts for the agent everywhere; a report from the other project, or by the person, moves the rest.
+  counts for the agent everywhere (up to 1.33.0); a report from the other project, or by the person, moves the rest.
 - **A worker that asks for work, or finds none,** only moves chats, takes chats and gets pushes of projects that
   its credential covers.
 - **The key of a run request belongs to whoever sends it.** `CreateRunRequest.idempotencyKey` used to share one

@@ -47,13 +47,27 @@ import { onlyAsked } from './ownership';
 import { handoffBody, insertHandoff } from './reviews';
 import { presence } from './presence';
 import { makerAllowed } from './rules';
-import { MANAGED_RUNS, answering, saveBeforeHandover, workerReady } from './runs';
+import {
+  MANAGED_RUNS,
+  answering,
+  goOnAfterLimit,
+  reportsBefore,
+  saveBeforeHandover,
+  stopAtLimit,
+  workerReady,
+} from './runs';
 import { assignTask, getTaskRecord } from './tasks';
 import { isOut, itWorks, triedInVain } from './working';
 
 const SYSTEM = { kind: 'system', id: 'system' } as const;
 /** A managed run that resumes within this time is not handed over. */
 const SHORT_WAIT_MS = 15 * 60_000;
+/** (1.10.0) Over in minutes: that is worth no handoff, no stop and no message. */
+export const isShortWait = (
+  ctx: Ctx,
+  until: string | null | undefined,
+  from: string = iso(ctx),
+): boolean => !!until && Date.parse(until) - Date.parse(from) <= SHORT_WAIT_MS;
 /** Work an agent still has in hand. A task under review waits for its reviewer, not for it. */
 const IN_HAND = "('assigned','in_progress','blocked')";
 
@@ -73,12 +87,99 @@ export function effectiveUsage(ctx: Ctx, u: AgentUsage): AgentUsage {
   return { ...u, ...now, since: now.state === 'ok' ? null : u.since };
 }
 
-/** The agent's latest known usage; null when nothing was ever reported. */
+/**
+ * The agent's latest known usage; null when nothing was ever reported. It has the reports for all
+ * projects together, for people to see. What is done about a limit goes by `usageIn`.
+ */
 export function currentUsage(ctx: Ctx, agentId: string): AgentUsage | null {
   const u = doc<AgentUsage>(
     ctx.db.get('SELECT doc FROM agent_usage WHERE agent_id = ? ORDER BY seq DESC LIMIT 1', agentId),
   );
   return u ? effectiveUsage(ctx, u) : null;
+}
+
+/**
+ * The same as far as this project may know it. The limit is the agent's, but a credential for another
+ * project is no authority over the work here, so what it reported does not count. A project with
+ * a report of its own has those for every project in it too (`reaches`), so its own is the latest. No
+ * time tells which of two came last: they can have the same, and the clock can be set back.
+ */
+export const usageIn = (ctx: Ctx, agentId: string, projectId: string): AgentUsage | null =>
+  reportedIn(ctx, agentId, projectId).usage;
+
+/** With its place in the order of the reports about this agent: that of the latest that said so. */
+function reportedIn(ctx: Ctx, agentId: string, projectId: string) {
+  const row = ctx.db.get<{ doc: string; seq: number }>(
+    `SELECT doc, seq FROM project_usage WHERE agent_id = ? AND project_id IN (?, '')
+      ORDER BY project_id DESC LIMIT 1`,
+    agentId,
+    projectId,
+  );
+  const u = doc<AgentUsage>(row);
+  return { usage: u ? effectiveUsage(ctx, u) : null, seq: row?.seq ?? 0 };
+}
+
+/** How many reports about this agent have counted somewhere by now. */
+export const reportsOf = (ctx: Ctx, agentId: string): number =>
+  ctx.db.get<{ n: number }>(
+    'SELECT coalesce(MAX(seq), 0) AS n FROM project_usage WHERE agent_id = ?',
+    agentId,
+  )!.n;
+
+/** The place of the latest of them that says, for any project, that it is at its limit. */
+const limitedLast = (ctx: Ctx, agentId: string): number =>
+  ctx.db.get<{ n: number }>(
+    `SELECT coalesce(MAX(seq), 0) AS n FROM project_usage
+      WHERE agent_id = ? AND json_extract(doc, '$.state') = 'limited'`,
+    agentId,
+  )!.n;
+
+/** Without a sign-in a report counts in every project, also in those to come. */
+const EVERYWHERE = '';
+
+/** Where a report with this credential counts: one for every project also in each that has its own. */
+function reaches(ctx: Ctx, agentId: string, p: Principal | undefined): string[] {
+  const covered = coveredBy(ctx, p);
+  if (covered) return [...covered];
+  const own = ctx.db.all<{ project_id: string }>(
+    'SELECT project_id FROM project_usage WHERE agent_id = ? AND project_id != ?',
+    agentId,
+    EVERYWHERE,
+  );
+  return [EVERYWHERE, ...own.map((r) => r.project_id)];
+}
+
+/** What a project knew before a report and knows now. `stands`: a refusal that it did not end. */
+interface Known {
+  before: AgentUsage | null;
+  usage: AgentUsage;
+  stands: boolean;
+}
+
+function saveUsageIn(
+  ctx: Ctx,
+  agentId: string,
+  projects: string[],
+  req: Report,
+): Map<string, Known> {
+  const known = new Map<string, Known>();
+  const seq = reportsOf(ctx, agentId) + 1;
+  for (const id of projects) {
+    const { usage: before, seq: last } = reportedIn(ctx, agentId, id);
+    const stands = !!before && refusalStands(before, req);
+    const usage = stands ? stillRefused(ctx, before, req) : usageAfter(ctx, agentId, before, req);
+    ctx.db.run(
+      `INSERT INTO project_usage (agent_id, project_id, seq, doc) VALUES (?, ?, ?, ?)
+        ON CONFLICT(agent_id, project_id) DO UPDATE SET seq = excluded.seq, doc = excluded.doc`,
+      agentId,
+      id,
+      // That it was refused is no news: an answer that began since then still shows that it is over.
+      stands ? last : seq,
+      JSON.stringify(usage),
+    );
+    known.set(id, { before, usage, stands });
+  }
+  return known;
 }
 
 /** Reports as recorded, newest first. */
@@ -128,6 +229,12 @@ const refusalStands = (before: AgentUsage, req: Report): boolean =>
   !!req.windows?.length &&
   usageStateOf(req).state !== 'limited';
 
+/** Only its windows are news. When the refusal ends is as it was. */
+function stillRefused(ctx: Ctx, before: AgentUsage, req: Report): AgentUsage {
+  const models = modelsOf(ctx, before, req);
+  return { ...before, windows: req.windows!, ...(models.length ? { models } : {}) };
+}
+
 export function reportUsage(ctx: Ctx, agentId: string, input: unknown): ReportUsageResponse {
   const req = ReportUsageRequest.parse(input);
   const agent = getAgent(ctx, agentId);
@@ -141,30 +248,26 @@ export function reportUsage(ctx: Ctx, agentId: string, input: unknown): ReportUs
       if (!current)
         return { usage: before ?? unknownUsage(ctx, agentId, req.source), ...NOTHING_MOVED };
       itWorks(ctx, agentId);
-      if (before && refusalStands(before, current)) {
-        // Only its windows are news. When the refusal ends is as it was.
-        const models = modelsOf(ctx, before, current);
-        const kept: AgentUsage = {
-          ...before,
-          windows: current.windows!,
-          ...(models.length ? { models } : {}),
-        };
-        ctx.db.run(
-          'UPDATE agent_usage SET doc = ? WHERE seq = (SELECT MAX(seq) FROM agent_usage WHERE agent_id = ?)',
-          JSON.stringify(kept),
-          agentId,
-        );
-        recordReadings(ctx, agentId, current.windows!, ctx.now());
-        return { usage: kept, ...NOTHING_MOVED };
-      }
-      const usage = saveUsage(ctx, agentId, before, redactDeep(current));
-      const out: ReportUsageResponse = { usage, warnedTaskIds: [], handoffs: [] };
-      if (usage.state === 'ok') return out;
+      const report = redactDeep(current);
+      const known = saveUsageIn(ctx, agentId, reaches(ctx, agentId, p), report);
+      stopAtLimit(ctx, agentId);
+      const out: ReportUsageResponse = {
+        usage: saveUsage(ctx, agentId, before, report),
+        warnedTaskIds: [],
+        handoffs: [],
+      };
+      if ([...known.values()].every((k) => k.usage.state === 'ok')) return out;
       for (const task of tasksInHand(ctx, agentId, p)) {
+        const {
+          before: was,
+          usage,
+          stands,
+        } = (known.get(task.projectId) ?? known.get(EVERYWHERE))!;
+        if (stands) continue;
         if (usage.state === 'limited') {
           const h = handOver(ctx, agent, task, usage, p);
           if (h) out.handoffs.push(h);
-        } else if (before?.state !== 'near' && before?.state !== 'limited') {
+        } else if (usage.state === 'near' && was?.state !== 'near' && was?.state !== 'limited') {
           askForHandoff(ctx, agent, task, usage);
           out.warnedTaskIds.push(task.id);
         }
@@ -184,12 +287,12 @@ export function reportUsage(ctx: Ctx, agentId: string, input: unknown): ReportUs
 export function handOverWaiting(ctx: Ctx, agentId: string, p: Principal | undefined): Handoff[] {
   return requestScope.exit(() =>
     ctx.db.tx(() => {
-      const usage = currentUsage(ctx, agentId);
-      if (usage?.state !== 'limited') return [];
       const agent = getAgent(ctx, agentId);
-      return tasksInHand(ctx, agentId, p).flatMap((t) =>
-        isChat(ctx, t.id) ? (handOver(ctx, agent, t, usage, p) ?? []) : [],
-      );
+      return tasksInHand(ctx, agentId, p).flatMap((t) => {
+        const usage = usageIn(ctx, agentId, t.projectId);
+        if (usage?.state !== 'limited' || !isChat(ctx, t.id)) return [];
+        return handOver(ctx, agent, t, usage, p) ?? [];
+      });
     }),
   );
 }
@@ -208,8 +311,8 @@ export function usageFromRun(ctx: Ctx, run: Run): ReportUsageResponse | null {
         ? run.pause?.until
         : null;
   if (until === null) return null;
-  if (until && Date.parse(until) - ctx.now().getTime() <= SHORT_WAIT_MS) return null;
-  const before = currentUsage(ctx, run.agent.id);
+  if (isShortWait(ctx, until)) return null;
+  const before = usageIn(ctx, run.agent.id, run.projectId);
   const out = reportUsage(ctx, run.agent.id, {
     limited: true,
     ...(until ? { resetsAt: until } : {}),
@@ -226,7 +329,8 @@ export function usageFromRun(ctx: Ctx, run: Run): ReportUsageResponse | null {
     !told &&
     run.mode === 'implement' &&
     task.assignee?.id === run.agent.id &&
-    !isChat(ctx, task.id)
+    !isChat(ctx, task.id) &&
+    !objectiveTaskOf(ctx, task.id) // its owner hears of the objective (see objectives.ts)
   )
     notifyActor(ctx, {
       project: run.projectId,
@@ -245,13 +349,30 @@ export function usageFromRun(ctx: Ctx, run: Run): ReportUsageResponse | null {
   return out;
 }
 
-/** (1.17.0) It answered after a limit whose end nobody knew: that is over. */
+/**
+ * (1.17.0) It answered after a limit whose end nobody knew: that is over. Which came first is a matter
+ * of order, not of the clock: the run has noted how many reports there were when it began. What its
+ * person asked in the AI's own app is heard of later than it began, so there the time counts as well.
+ */
 function endAssumedLimit(ctx: Ctx, run: Run): void {
-  const usage = currentUsage(ctx, run.agent.id);
-  if (usage?.state !== 'limited' || usage.resetsAt) return;
-  const started = run.history.findLast((h) => h.to === 'running' && h.from !== 'running')?.at;
-  if (!started || started <= usage.reportedAt) return;
-  saveUsage(ctx, run.agent.id, usage, { limited: false, source: 'observed' });
+  const { id } = run.agent;
+  const knew = reportsBefore(run);
+  if (knew === undefined) return;
+  const started = run.history.findLast((h) => h.to === 'running' && h.from !== 'running')?.at ?? '';
+  const isOver = (u: AgentUsage | null, seq: number) =>
+    u?.state === 'limited' &&
+    !u.resetsAt &&
+    seq <= knew &&
+    (!run.followed || started > u.reportedAt);
+  const over = { limited: false, source: 'observed' } as const;
+  const usage = currentUsage(ctx, id);
+  if (isOver(usage, limitedLast(ctx, id))) saveUsage(ctx, id, usage, over);
+  const ended = reaches(ctx, id, currentPrincipal()).filter((p) => {
+    const at = reportedIn(ctx, id, p);
+    return isOver(at.usage, at.seq);
+  });
+  saveUsageIn(ctx, id, ended, over);
+  goOnAfterLimit(ctx, id, ended);
 }
 
 const levels = (u: AgentUsage) =>
@@ -281,7 +402,8 @@ const unknownUsage = (ctx: Ctx, agentId: string, source: AgentUsage['source']): 
   reportedAt: iso(ctx),
 });
 
-function saveUsage(ctx: Ctx, agentId: string, before: AgentUsage | null, req: Report): AgentUsage {
+/** What is known after this report. */
+function usageAfter(ctx: Ctx, agentId: string, before: AgentUsage | null, req: Report): AgentUsage {
   // A report may know only some of the windows, or none. One that it does not name stays as it was
   // read, also after its reset, so that it can be shown as reset. It counts only while it runs.
   const known = req.windows ?? [];
@@ -297,7 +419,7 @@ function saveUsage(ctx: Ctx, agentId: string, before: AgentUsage | null, req: Re
   });
   const now = iso(ctx);
   const models = modelsOf(ctx, before, req);
-  const usage: AgentUsage = {
+  return {
     agentId,
     state,
     usedPercent,
@@ -310,13 +432,19 @@ function saveUsage(ctx: Ctx, agentId: string, before: AgentUsage | null, req: Re
     reportedAt: now,
     since: state === 'ok' ? null : (before?.since ?? now),
   };
+}
+
+function saveUsage(ctx: Ctx, agentId: string, before: AgentUsage | null, req: Report): AgentUsage {
+  const stands = !!before && refusalStands(before, req);
+  const usage = stands ? stillRefused(ctx, before, req) : usageAfter(ctx, agentId, before, req);
   // A status line reports with every answer: only a change is a new entry in the history.
   const same =
-    before &&
-    before.state === state &&
-    levels(before) === levels(usage) &&
-    // An unused window starts anew with every reading.
-    (usage.usedPercent === 0 || before.resetsAt === usage.resetsAt);
+    stands ||
+    (before &&
+      before.state === usage.state &&
+      levels(before) === levels(usage) &&
+      // An unused window starts anew with every reading.
+      (usage.usedPercent === 0 || before.resetsAt === usage.resetsAt));
   if (same)
     ctx.db.run(
       'UPDATE agent_usage SET doc = ? WHERE seq = (SELECT MAX(seq) FROM agent_usage WHERE agent_id = ?)',
@@ -340,11 +468,11 @@ function saveUsage(ctx: Ctx, agentId: string, before: AgentUsage | null, req: Re
   recordReadings(
     ctx,
     agentId,
-    known.length || req.usedPercent === undefined
-      ? known
+    req.windows?.length || req.usedPercent === undefined
+      ? (req.windows ?? [])
       : [{ kind: 'other', usedPercent: req.usedPercent, resetsAt: usage.resetsAt }],
-    new Date(now),
-    state === 'limited' && before?.state !== 'limited',
+    ctx.now(),
+    usage.state === 'limited' && before?.state !== 'limited',
   );
   return usage;
 }
@@ -369,6 +497,10 @@ function staysWithItsRun(ctx: Ctx, t: Task, agentId: string): boolean {
   return runs.some((r) => OPEN_RUN.includes(r.status)) || (t.state === 'blocked' && !!runs.length);
 }
 
+/** The projects that a report with this credential may change something in; null for every project. */
+const coveredBy = (ctx: Ctx, p: Principal | undefined): Set<string> | null =>
+  p ? accessibleProjectIds(ctx.db, { ...p, kind: 'agent' }) : null;
+
 /**
  * The agent's open tasks that this report may move. The limit is the agent's, but on a shared server
  * the authority is the caller's: only projects its credential covers and its person still has access
@@ -378,7 +510,7 @@ function staysWithItsRun(ctx: Ctx, t: Task, agentId: string): boolean {
  * does an answer to a teammate's question (see questions.ts).
  */
 function tasksInHand(ctx: Ctx, agentId: string, p: Principal | undefined): Task[] {
-  const allowed = p ? accessibleProjectIds(ctx.db, { ...p, kind: 'agent' }) : null;
+  const allowed = coveredBy(ctx, p);
   return docs<Task>(
     ctx.db.all(
       `SELECT doc FROM tasks WHERE assignee = ? AND state IN ${IN_HAND}
@@ -394,7 +526,7 @@ function tasksInHand(ctx: Ctx, agentId: string, p: Principal | undefined): Task[
   );
 }
 
-const usedText = (u: AgentUsage) =>
+export const usedText = (u: AgentUsage) =>
   (u.usedPercent === null
     ? 'hit its limit'
     : `has used ${Math.floor(u.usedPercent)}% of its limit`) +
@@ -441,8 +573,7 @@ function handOver(
   const to = findReceiver(ctx, agent, task, p, chat);
   // Nobody could take it the first time: it is passed on once somebody can.
   if (recent.some((h) => h.trigger === 'usage_limit' && (h.to || !to))) return null;
-  const soon =
-    !!usage.resetsAt && Date.parse(usage.resetsAt) - ctx.now().getTime() <= SHORT_WAIT_MS;
+  const soon = isShortWait(ctx, usage.resetsAt);
   // Its worker reports back once the changes are saved, and then this runs again.
   // An answer under way is not cut off for an AI that is not there (its computer is off): what is
   // left of the window is the person's. It ends by itself or at the limit, and is passed on then.
@@ -555,7 +686,7 @@ function findReceiver(ctx: Ctx, from: Agent, task: Task, p: Principal | undefine
         const own = policyOf(agent.id);
         if (!own || workers.includes(own.reviewer.id)) return [];
       }
-      if (currentUsage(ctx, agent.id)?.state === 'limited') return [];
+      if (usageIn(ctx, agent.id, projectId)?.state === 'limited') return [];
       if (!makerAllowed(ctx, projectId, agent)) return []; // the owner's rules of this project
       if (chat && (isOut(ctx, agent.id) || triedInVain(ctx, task.id, agent.id))) return [];
       if (p && !hasCredential(ctx, agent.id, projectId)) return [];

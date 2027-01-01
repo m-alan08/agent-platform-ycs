@@ -83,6 +83,11 @@ export interface ExecuteInput {
   onSession?: (sessionId: string) => void;
   /** Called with how much of the plan is used, when the provider's CLI says so. */
   onUsage?: (usage: UsageReading) => void;
+  /**
+   * (1.26.0) Called with what the provider's own program says this answer used so far, as soon as it says
+   * so: also when the answer then turns out to be of no use. Never called: it did not say.
+   */
+  onSpent?: (spent: RunUsage) => void;
   /** (1.14.0) The model and effort chosen for this run, over the executor's own. */
   model?: string;
   effort?: string;
@@ -102,22 +107,23 @@ export interface ExecuteResult {
   provider: string;
   sessionId?: string;
   output: RunOutput;
-  /** (1.26.0) What the provider's own program says this answer used. Absent: it did not say. */
-  spent?: RunUsage;
 }
 
 const count = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0);
 
+type Spent = RunUsage | undefined;
+const eachOf = (of: (a: number, b: number) => number) => {
+  return (a: Spent, b: Spent): Spent => {
+    if (!a || !b) return a ?? b;
+    const both = (k: keyof RunUsage) =>
+      a[k] === undefined && b[k] === undefined ? {} : { [k]: of(a[k] ?? 0, b[k] ?? 0) };
+    return { ...both('tokens'), ...both('costUsd'), ...both('steps') };
+  };
+};
 /** Two answers of one run, added up. */
-export function spentTogether(
-  a: RunUsage | undefined,
-  b: RunUsage | undefined,
-): RunUsage | undefined {
-  if (!a || !b) return a ?? b;
-  const sum = (k: keyof RunUsage) =>
-    a[k] === undefined && b[k] === undefined ? {} : { [k]: (a[k] ?? 0) + (b[k] ?? 0) };
-  return { ...sum('tokens'), ...sum('costUsd'), ...sum('steps') };
-}
+export const spentTogether = eachOf((a, b) => a + b);
+/** The same answers, as two counted them: one may not know of the last. */
+export const spentAtLeast = eachOf(Math.max);
 
 /**
  * Claude Code's `result` event: every kind of token it counted, what it would cost by the list

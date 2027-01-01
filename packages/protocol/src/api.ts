@@ -275,6 +275,8 @@ export const SendMessageRequest = z
     expiresAt: Timestamp.optional(),
     clientMessageId: IdempotencyKey.optional(),
     via: Via.default('api'),
+    /** (1.33.0) As in `UpdateTaskRequest`, with `taskId`. Also refused once the run was asked to stop. */
+    leaseToken: z.string().min(1).optional(),
   })
   .refine((r) => !!r.to !== !!r.channel, { message: 'provide exactly one of "to" or "channel"' });
 export type SendMessageRequest = z.input<typeof SendMessageRequest>;

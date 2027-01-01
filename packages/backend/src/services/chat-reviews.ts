@@ -102,7 +102,7 @@ function reviewersIn(ctx: Ctx, c: Chat): ChatReviewers & { changes: ReturnType<t
   const changes = c.repository ? changesIn(chatRunsNow(ctx, c)) : null;
   const writer = changes && agentOf(ctx, changes.run.agent.id);
   if (!changes || !writer) return { writer: null, ais: [], changes: null };
-  const ais = aisOf(ctx, c.ownerId)
+  const ais = aisOf(ctx, c.ownerId, c.projectId)
     .filter((a) => a.answers && a.projectIds.includes(c.projectId) && !changes.writers.has(a.id))
     .map((a): ChatReviewer => ({
       id: a.id,

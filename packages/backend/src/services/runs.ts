@@ -3,6 +3,7 @@
  * See docs/runtime.md. SQLite serialises writers, so a claim inside one transaction is atomic.
  */
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { canWake } from '../computers/known';
 import { closeParts, hasParts } from './parts';
 import { hasFiles, keepAbilities } from './files';
@@ -32,6 +33,7 @@ import {
   CreateRunRequest,
   RunActionRequest,
   ReportLiveRequest,
+  ReportSpentRequest,
   RunHeartbeatRequest,
   SetRunPolicyRequest,
   actorKey,
@@ -48,6 +50,7 @@ import {
   type Ctx,
   AppError,
   assertActor,
+  conflict,
   chatScope,
   doc,
   docs,
@@ -89,6 +92,7 @@ import { recordWorkerError, recordWorkerSeen } from './worker-health';
 import { mayAnswer, tellChannelOf } from './question-store';
 import { cleanSteps, dropLive, keepLive, liveOf } from './live';
 import { getTaskRecord, transition } from './tasks';
+import { isShortWait, reportsOf, usageIn, usedText } from './usage';
 import {
   LIMIT_AGAIN_MS,
   MAY_START,
@@ -245,6 +249,22 @@ function budgetExceededReason(
 
 const isTimedOut = (ctx: Ctx, r: Run): boolean => !!r.deadlineAt && iso(ctx) > r.deadlineAt;
 
+interface PastLimit {
+  kind: 'timeout' | 'budget_exceeded';
+  message: string;
+}
+
+/** The run's own time or budget is used up, whether or not its worker has asked since. */
+function pastLimit(ctx: Ctx, r: Run, usage: RunUsage | undefined = r.usage): PastLimit | null {
+  if (isTimedOut(ctx, r))
+    return { kind: 'timeout', message: `execution timeout exceeded (deadline ${r.deadlineAt})` };
+  const message = budgetExceededReason(r.budget, usage);
+  return message ? { kind: 'budget_exceeded', message } : null;
+}
+
+/** Its worker has the lease until it ends, and is to end now: nothing new is taken from it. */
+export const isToStop = (ctx: Ctx, r: Run): boolean => !!r.cancelRequested || !!pastLimit(ctx, r);
+
 export const leaseLost = () =>
   new AppError(
     'conflict',
@@ -384,7 +404,7 @@ function move(ctx: Ctx, r: Run, to: RunStatus, note?: string, by?: string): Run 
  * itself before the request, never what another run or the agent has said since, nor what a person has
  * verified.
  */
-function takeBackCompletion(ctx: Ctx, run: Run): void {
+function takeBackCompletion(ctx: Ctx, run: Run, why = 'was cancelled'): void {
   const task = getTaskRecord(ctx, run.taskId);
   if (task.state !== 'completed') return;
   const last = docs<TaskHistoryEntry>(
@@ -392,7 +412,60 @@ function takeBackCompletion(ctx: Ctx, run: Run): void {
   ).find((h) => h.from !== h.to);
   if (!last || (last.workerRunId !== run.id && !saidDuring(run, last))) return;
   const by = { kind: 'system', id: 'system' } as const;
-  transition(ctx, task, 'in_progress', by, `run ${run.id} was cancelled, so it completed nothing`);
+  transition(ctx, task, 'in_progress', by, `run ${run.id} ${why}, so it completed nothing`);
+}
+
+/** The server's own request to stop, for a limit (the reasons that `pastLimit` gives). */
+const askedForLimit = (h: Run['history'][number]) =>
+  h.by === 'system:system' &&
+  /^(execution timeout|\w+ budget) exceeded /.test(h.note!.slice(`${CANCEL_REQUESTED}: `.length));
+
+/**
+ * That a run is past its limit ends it, unless somebody had asked it to stop, or its task or objective
+ * has ended: that was their decision, and it was cancelled.
+ */
+function endsAtLimit(ctx: Ctx, r: Run, usage: RunUsage | undefined = r.usage): PastLimit | null {
+  const past = pastLimit(ctx, r, usage);
+  if (!past || !r.cancelRequested) return past;
+  const asked = r.history.filter((h) => h.to === 'running' && h.note?.startsWith(CANCEL_REQUESTED));
+  const forLimit = asked.length > 0 && asked.every(askedForLimit);
+  return forLimit && !runStopped(ctx, r.taskId) ? past : null;
+}
+
+/** As after any request to stop, neither its worker nor its agent goes on with the task by itself. */
+const pastNote = (past: PastLimit) => `${CANCEL_REQUESTED}; ${past.message}`;
+
+function recordPastLimit(ctx: Ctx, r: Run, past: PastLimit): void {
+  // Its last sign of life had told already.
+  if (r.cancelRequested) return;
+  recordRunEvent(ctx, {
+    runId: r.id,
+    projectId: r.projectId,
+    level: 'error',
+    event: past.kind === 'timeout' ? 'run.timeout' : 'run.budget_exceeded',
+    attempt: r.attempts,
+    ...(r.lease?.workerId ? { workerId: r.lease.workerId } : {}),
+    message: past.message,
+  });
+}
+
+/** Ends a run past its limit that no worker has, or whose worker was lost. */
+function endAtLimit(ctx: Ctx, r: Run, past: PastLimit): Run {
+  const failed = move(
+    ctx,
+    { ...r, lastError: { kind: past.kind, message: past.message.slice(0, 200), at: iso(ctx) } },
+    'failed',
+    pastNote(past),
+    'system:system',
+  );
+  delete failed.lease;
+  delete failed.pause;
+  delete failed.cancelRequested;
+  delete failed.limitReached;
+  save(ctx, failed);
+  recordPastLimit(ctx, r, past);
+  takeBackCompletion(ctx, failed, 'went past its limit');
+  return failed;
 }
 
 /**
@@ -451,7 +524,13 @@ export function renewAfterDowntime(ctx: Ctx): number {
 
 /** Leases are capabilities: only the claim response carries the token. */
 export function publicRun(record: Run): Run {
-  const { owes: _owes, reported: _reported, ...r } = record as Owing & Reported;
+  const {
+    owes: _owes,
+    reported: _reported,
+    leases: _leases,
+    knew: _knew,
+    ...r
+  } = record as Owing & Reported & Began;
   if (!r.lease) return r;
   const { token: _token, ...lease } = r.lease;
   return { ...r, lease };
@@ -998,6 +1077,8 @@ export function pauseRun(ctx: Ctx, id: string, input: unknown): Run {
       );
     if (r.status !== 'queued' && r.status !== 'running')
       throw invalid(`cannot pause run in status ${r.status}`);
+    // A pause can be taken back, and a stop cannot.
+    if (r.cancelRequested) throw invalid('the run was asked to stop already');
     const reason = req.note ?? 'paused by owner';
     const next: Run = {
       ...move(ctx, r, 'paused', reason, actorKey(req.as)),
@@ -1006,7 +1087,6 @@ export function pauseRun(ctx: Ctx, id: string, input: unknown): Run {
     delete next.lease;
     // With an earlier `unavailable` it would look like an AI that could not start, and go on by itself.
     delete next.lastError;
-    delete next.cancelRequested;
     save(ctx, next);
     recordRunEvent(ctx, {
       runId: next.id,
@@ -1034,6 +1114,13 @@ export function resumeRun(ctx: Ctx, id: string, input: unknown): Run {
         "only the managed agent's owner, or their AI that asked for it, can resume a run",
       );
     if (r.status !== 'paused') throw invalid(`run is ${r.status}`);
+    if (!isOwner(r, req.as)) {
+      // What a person stopped waits for a person, and an approval is for so many attempts.
+      if (r.history.findLast((h) => h.to === 'paused')?.by?.startsWith('human:'))
+        throw forbidden('a person paused this run: only its owner can resume it');
+      if (r.attempts >= r.maxAttempts)
+        throw forbidden('its attempts are used up: only its owner can resume it');
+    }
     const next = move(
       ctx,
       { ...r, runAt: iso(ctx) },
@@ -1055,18 +1142,24 @@ export function resumeRun(ctx: Ctx, id: string, input: unknown): Run {
   });
 }
 
+/** Lost while it was asked to stop at a limit: like that stop, this costs no attempt. */
+const countedAttempts = (r: Run): number =>
+  r.limitReached && !r.chatId ? Math.max(0, r.attempts - 1) : r.attempts;
+
 /**
  * Server-side stuck-run reaper: finds running runs whose lease expired and that cannot be retried
- * (cancel requested, past deadline, or exhausted attempts), ending them immediately so they never
+ * (cancel requested, past deadline or budget, or exhausted attempts), ending them immediately so they never
  * stay stuck in "running" when no worker returns for that agent. Runs with remaining attempts stay
- * eligible for direct reclaim by the next worker (`running` -> `running`).
+ * eligible for direct reclaim by the next worker (`running` -> `running`). An answer in the AI's own
+ * app goes on there without us, and is taken up again when its worker is back (`takeFollowed`).
  */
 export function reapExpiredRuns(ctx: Ctx, limit = 100): string[] {
   return ctx.db.tx(() => {
     const now = iso(ctx);
     const expired = docs<Run>(
       ctx.db.all(
-        `SELECT doc FROM runs WHERE status = 'running' AND lease_expires_at < ? ORDER BY lease_expires_at ASC LIMIT ?`,
+        `SELECT doc FROM runs WHERE status = 'running' AND lease_expires_at < ?
+           AND json_type(doc, '$.followed') IS NULL ORDER BY lease_expires_at ASC LIMIT ?`,
         now,
         limit,
       ),
@@ -1074,6 +1167,11 @@ export function reapExpiredRuns(ctx: Ctx, limit = 100): string[] {
     const ended: string[] = [];
     for (const r of expired) {
       const workerId = r.lease?.workerId ?? 'a worker';
+      const past = endsAtLimit(ctx, r);
+      if (past) {
+        ended.push(endAtLimit(ctx, r, past).id);
+        continue;
+      }
       if (r.cancelRequested) {
         const lost: Run = {
           ...r,
@@ -1102,28 +1200,7 @@ export function reapExpiredRuns(ctx: Ctx, limit = 100): string[] {
         ended.push(done.id);
         continue;
       }
-      if (isTimedOut(ctx, r)) {
-        const msg = `execution timeout exceeded (deadline ${r.deadlineAt})`;
-        const timedOut: Run = {
-          ...r,
-          lastError: { kind: 'timeout', message: msg, at: now },
-        };
-        const failed = move(ctx, timedOut, 'failed', msg, 'system:system');
-        delete failed.lease;
-        save(ctx, failed);
-        recordRunEvent(ctx, {
-          runId: failed.id,
-          projectId: failed.projectId,
-          level: 'error',
-          event: 'run.timeout',
-          attempt: failed.attempts,
-          workerId,
-          message: msg,
-        });
-        ended.push(failed.id);
-        continue;
-      }
-      if (r.attempts >= r.maxAttempts) {
+      if (countedAttempts(r) >= r.maxAttempts) {
         const msg = `worker lost on the last attempt (${r.attempts}/${r.maxAttempts})`;
         const lost: Run = {
           ...r,
@@ -1179,7 +1256,8 @@ export function setRunPolicy(ctx: Ctx, agentId: string, input: unknown): RunPoli
  *
  * (1.9.3) A run this claim ends because its worker was lost (a pending cancel, or the last attempt
  * used up) is added to `ended`, so the caller can run the same follow-up steps as a worker's
- * result, after this transaction commits.
+ * result, after this transaction commits. So is a run of an objective that has to wait for its
+ * agent's limit.
  */
 /** (1.16.0) Its worker is there, or comes when it is needed. */
 export const workerReady = (ctx: Ctx, agentId: string): boolean =>
@@ -1232,6 +1310,74 @@ export function rewriteRun(
         }
       : {}),
   });
+}
+
+/**
+ * Work on an objective goes on without anybody watching, so it leaves the rest of a plan to its
+ * person. Where a chat moves to another agent, its tasks do not (see usage.ts): they wait for the
+ * reset. Not a run whose answer is there already, as that asks nothing more of the provider, nor
+ * one that waited for a limit when a person resumed it: it is their plan, and it goes on until the
+ * provider itself refuses. To resume what somebody had paused says nothing about the plan.
+ */
+function leavesTheRest(ctx: Ctx, r: Run): boolean {
+  if (r.checkpoint?.output || !objectiveTaskOf(ctx, r.taskId)) return false;
+  const resumed = r.history.findLast((h) => h.from === 'paused' || h.to === 'paused');
+  if (resumed?.to !== 'queued' || !resumed.by?.startsWith('human:')) return true;
+  const paused = r.history.findLast((h) => h.to === 'paused');
+  const bySomebody = !!paused?.by && paused.by !== 'system:system';
+  return bySomebody || !paused?.note?.startsWith('usage_limit:');
+}
+
+/** The limit that keeps this run from starting now, or null. */
+function limitOf(ctx: Ctx, r: Run) {
+  if (!leavesTheRest(ctx, r)) return null;
+  const usage = usageIn(ctx, r.agent.id, r.projectId);
+  if (usage?.state !== 'limited') return null;
+  // Nobody knows when it is over, and this one has waited its hour: only trying can tell.
+  if (!usage.resetsAt && r.status === 'paused' && !r.pause?.until) return null;
+  return usage;
+}
+
+/** After a report: an agent's runs under way for an objective are asked to save and stop at a limit. */
+export function stopAtLimit(ctx: Ctx, agentId: string): void {
+  const running = docs<Run>(
+    ctx.db.all(
+      "SELECT doc FROM runs WHERE agent_id = ? AND status = 'running' AND lease_expires_at >= ?",
+      agentId,
+      iso(ctx),
+    ),
+  );
+  for (const r of running) {
+    if (r.chatId || r.limitReached || !leavesTheRest(ctx, r)) continue;
+    const usage = usageIn(ctx, agentId, r.projectId);
+    if (usage?.state === 'limited' && !isShortWait(ctx, usage.resetsAt))
+      save(ctx, { ...r, limitReached: { until: usage.resetsAt } });
+  }
+}
+
+/** How many reports about its agent's plan there were when it began: an answer shows nothing about later ones. */
+type Began = Run & { knew?: number };
+export const reportsBefore = (r: Run): number | undefined => (r as Began).knew;
+const begins = <T extends Run>(ctx: Ctx, r: T): T => ({ ...r, knew: reportsOf(ctx, r.agent.id) });
+
+/**
+ * An answer showed that a limit is over whose end nobody knew. What waits for it in these projects
+ * ('': in all) goes on now, and not only after its hour.
+ */
+export function goOnAfterLimit(ctx: Ctx, agentId: string, projects: string[]): void {
+  if (!projects.length) return;
+  const now = iso(ctx);
+  const waiting = docs<Run>(
+    ctx.db.all(
+      `SELECT doc FROM runs WHERE agent_id = ? AND status = 'paused'
+         AND json_extract(doc, '$.pause.kind') = 'usage_limit'
+         AND json_extract(doc, '$.pause.until') IS NULL`,
+      agentId,
+    ),
+  );
+  for (const r of waiting)
+    if ((projects.includes('') || projects.includes(r.projectId)) && objectiveTaskOf(ctx, r.taskId))
+      save(ctx, { ...r, pause: { ...r.pause!, until: now }, updatedAt: now });
 }
 
 export function claimRun(ctx: Ctx, input: unknown, ended: string[] = []): { run: Run | null } {
@@ -1308,6 +1454,12 @@ function claim(ctx: Ctx, input: unknown, ended: string[]): { run: Run | null } {
         if (!endedObjectiveOf(ctx, r.taskId)) ended.push(done.id);
         continue;
       }
+      // Its time went on while it waited, or its last attempt had used up the budget.
+      const past = endsAtLimit(ctx, r);
+      if (past) {
+        ended.push(endAtLimit(ctx, r, past).id);
+        continue;
+      }
       // Paused with a cancellation pending (stored before that ended the run at once).
       if (r.cancelRequested && r.status !== 'running') {
         const done = move(ctx, r, 'cancelled', 'cancel requested');
@@ -1372,29 +1524,7 @@ function claim(ctx: Ctx, input: unknown, ended: string[]): { run: Run | null } {
           ended.push(done.id);
           continue;
         }
-        if (isTimedOut(ctx, r)) {
-          const msg = `execution timeout exceeded (deadline ${r.deadlineAt})`;
-          const failed = move(
-            ctx,
-            { ...r, lastError: { kind: 'timeout', message: msg, at: now } },
-            'failed',
-            msg,
-            'system:system',
-          );
-          delete failed.lease;
-          save(ctx, failed);
-          recordRunEvent(ctx, {
-            runId: failed.id,
-            projectId: failed.projectId,
-            level: 'error',
-            event: 'run.timeout',
-            attempt: failed.attempts,
-            workerId: lostWorker,
-            message: msg,
-          });
-          ended.push(failed.id);
-          continue;
-        }
+        r = { ...r, attempts: countedAttempts(r) };
         if (r.attempts >= r.maxAttempts) {
           const failed = move(
             ctx,
@@ -1417,6 +1547,40 @@ function claim(ctx: Ctx, input: unknown, ended: string[]): { run: Run | null } {
           continue;
         }
       }
+      const limit = limitOf(ctx, r);
+      if (limit) {
+        const reason = `its agent ${usedText(limit)}`;
+        const waits = move(
+          ctx,
+          {
+            ...r,
+            pause: {
+              kind: 'usage_limit',
+              reason,
+              ...(limit.resetsAt ? { until: limit.resetsAt } : {}),
+            },
+            lastError: { kind: 'usage_limit', message: reason, at: now },
+          },
+          'paused',
+          `usage_limit: ${reason}`,
+          'system:system',
+        );
+        delete waits.lease;
+        delete waits.limitReached;
+        save(ctx, waits);
+        recordRunEvent(ctx, {
+          runId: waits.id,
+          projectId: waits.projectId,
+          level: 'warn',
+          event: 'run.paused',
+          attempt: waits.attempts,
+          ...(r.lease?.workerId ? { workerId: r.lease.workerId } : {}),
+          message: `usage_limit: ${reason}`,
+          data: { by: 'system:system', previousStatus: r.status, until: limit.resetsAt ?? null },
+        });
+        ended.push(waits.id);
+        continue;
+      }
       const wasRunning = r.status === 'running';
       const expiresAt = new Date(Date.parse(now) + req.leaseSeconds * 1000).toISOString();
       const deadlineAt =
@@ -1424,18 +1588,24 @@ function claim(ctx: Ctx, input: unknown, ended: string[]): { run: Run | null } {
         (r.timeoutSeconds !== undefined
           ? new Date(Date.parse(now) + r.timeoutSeconds * 1000).toISOString()
           : undefined);
-      const claimed: Run = {
+      // One whose answer is there already, or may be on its computer, asks nothing of the provider.
+      const asks = !wasRunning && !r.checkpoint?.output;
+      const token = ulid();
+      const claimed: Reported = {
         ...move(
           ctx,
-          { ...r, attempts: r.attempts + 1 },
+          { ...(asks ? begins(ctx, r) : r), attempts: r.attempts + 1 },
           'running',
           wasRunning ? 'reclaimed after an expired lease' : `claimed by ${req.workerId}`,
           req.workerId,
         ),
-        lease: { workerId: req.workerId, token: ulid(), expiresAt },
+        lease: { workerId: req.workerId, token, expiresAt },
+        leases: [...((r as Reported).leases ?? []), leaseHash(token)].slice(-MAX_LEASES),
         ...(deadlineAt ? { deadlineAt } : {}),
       };
       delete claimed.pause;
+      // Asked of a worker that is gone. That limit is over, or the run would wait.
+      if (!claimed.chatId) delete claimed.limitReached;
       // A new attempt writes a new answer.
       delete claimed.trace;
       dropLive(ctx, claimed.id);
@@ -1457,8 +1627,9 @@ function claim(ctx: Ctx, input: unknown, ended: string[]): { run: Run | null } {
           hasCheckpoint: !!claimed.checkpoint?.output || !!claimed.checkpoint?.providerSessionId,
         },
       });
-      const { own: _own, ...without } = claimed;
-      return { run: req.can?.includes('own') ? claimed : without };
+      const given: Run = { ...publicRun(claimed), lease: claimed.lease! };
+      const { own: _own, ...without } = given;
+      return { run: req.can?.includes('own') ? given : without };
     }
     return { run: null };
   });
@@ -1515,7 +1686,7 @@ export function beginFollowed(
     createdAt: o.at,
     updatedAt: iso(ctx),
   };
-  save(ctx, run, true);
+  save(ctx, begins(ctx, run), true);
   return { run, token: lease.token };
 }
 
@@ -1526,7 +1697,9 @@ export function takeFollowed(ctx: Ctx, r: Run, hold: Hold, more = false): string
     return null;
   const lease = leaseFor(ctx, hold);
   const next: Run = {
-    ...(r.status === 'running' ? r : move(ctx, r, 'running', 'it goes on in its own app')),
+    ...(r.status === 'running'
+      ? r
+      : begins(ctx, move(ctx, r, 'running', 'it goes on in its own app'))),
     lease,
   };
   delete next.cancelRequested;
@@ -1629,8 +1802,13 @@ export function runSooner(ctx: Ctx, id: string): void {
   if (r.status === 'queued' && r.runAt > now) save(ctx, { ...r, runAt: now, updatedAt: now });
 }
 
-/** Its worker's last report: under which lease (hashed, a lease is a capability) and what it said. */
-type Reported = Run & { reported?: { lease: string; outcome: string } };
+/**
+ * Its worker's last report: under which lease (hashed, a lease is a capability) and what it said. And the
+ * leases that its attempts had, hashed as well.
+ */
+type Reported = Run & { reported?: { lease: string; outcome: string }; leases?: string[] };
+/** One that waits for a limit is tried again every hour: of so many attempts the last ones are enough. */
+const MAX_LEASES = 20;
 const leaseHash = (token: string) => createHash('sha256').update(token).digest('hex');
 
 /**
@@ -1647,6 +1825,33 @@ export function reportedBefore(ctx: Ctx, id: string, input: unknown): Run | null
     r.reported?.lease === leaseHash(req.leaseToken) &&
     r.reported.outcome === req.outcome;
   return same ? publicRun(r) : null;
+}
+
+/**
+ * What an attempt had used, said by a worker that could not say it in time: it died, or the run was taken from
+ * it. Whoever had the run may still say so once it has ended. That changes nothing else about the run: how it
+ * ended stays, and one that goes on is held to its budget at its next sign of life or claim.
+ */
+export function reportSpent(ctx: Ctx, id: string, input: unknown): { ok: true } {
+  const req = ReportSpentRequest.parse(input);
+  return ctx.db.tx(() => {
+    assertActor(ctx, req.as);
+    const r = getRunRecord(ctx, id) as Reported;
+    if (r.agent.id !== req.as.id) throw forbidden('this run belongs to another agent');
+    if (!r.leases?.includes(req.lease)) throw conflict('no attempt at this run had that lease');
+    const usage = mergeUsage(r.usage, req.usage)!;
+    if (isDeepStrictEqual(usage, r.usage)) return { ok: true };
+    save(ctx, { ...r, usage });
+    recordRunEvent(ctx, {
+      runId: r.id,
+      projectId: r.projectId,
+      event: 'run.spent',
+      attempt: r.attempts,
+      message: 'its worker said later what it had used',
+      data: { usage },
+    });
+    return { ok: true };
+  });
 }
 
 export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
@@ -1676,6 +1881,8 @@ export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
     // Redact before cutting, so the cut cannot leave an unrecognizable credential fragment.
     const message = redactSecrets(req.message ?? errorKind).text.slice(0, 200);
     let next: Run;
+    // The worker may not have asked for a while, and what it says of its end does not extend a limit.
+    const past = endsAtLimit(ctx, r, usage);
     // (1.9.2) A repository implement run's evidence must agree with itself and with the run's own
     // scope and protected paths; otherwise its success is refused, without retry (fail closed).
     const evidence =
@@ -1687,7 +1894,12 @@ export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
             })
           : 'no workspace evidence'
         : null;
-    if (evidence) {
+    if (past) {
+      const { kind, message: why } = past;
+      base = { ...base, lastError: { kind, message: why.slice(0, 200), at: now } };
+      next = move(ctx, base, 'failed', pastNote(past));
+      recordPastLimit(ctx, r, past);
+    } else if (evidence) {
       const why = `bad_output: inconsistent workspace evidence: ${evidence}`.slice(0, 200);
       base = { ...base, lastError: { kind: 'bad_output', message: why, at: now } };
       // It was asked to stop all the same, and that holds however it ended.
@@ -1763,7 +1975,8 @@ export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
     ];
     (next as Reported).reported = { lease: leaseHash(req.leaseToken), outcome: req.outcome };
     save(ctx, next);
-    if (r.cancelRequested || next.status === 'cancelled') takeBackCompletion(ctx, next);
+    if (past) takeBackCompletion(ctx, next, 'went past its limit');
+    else if (r.cancelRequested || next.status === 'cancelled') takeBackCompletion(ctx, next);
     recordRunEvent(ctx, {
       runId: next.id,
       projectId: next.projectId,
@@ -1783,7 +1996,7 @@ export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
       message: next.history.at(-1)?.note ?? req.message ?? next.status,
       data: {
         outcome: req.outcome,
-        ...(req.outcome === 'failed' ? { errorKind } : {}),
+        ...(past ? { errorKind: past.kind } : req.outcome === 'failed' ? { errorKind } : {}),
         ...(next.status === 'queued' ? { runAt: next.runAt } : {}),
         ...(next.usage ? { usage: next.usage } : {}),
       },
