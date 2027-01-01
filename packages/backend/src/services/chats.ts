@@ -329,7 +329,20 @@ const listItem = (ctx: Ctx, c: Chat, latest = latestRun(ctx, c)): ChatListItem =
   ownerName: nameOf(ctx, 'human', c.ownerId),
   status: statusOf(ctx, latest),
   ...(isUnread(ctx, c) ? { unread: true } : {}),
+  ...landedOf(ctx, c),
 });
+
+/** The pull request of its newest changes is merged or closed. Work since then has a new branch. */
+function landedOf(ctx: Ctx, c: Chat): { landed?: 'merged' | 'closed' } {
+  const row = ctx.db.get<{ pr: string | null }>(
+    `SELECT b.pull_request AS pr FROM run_pushes p
+     JOIN chat_branches b ON b.chat_id = p.chat_id AND b.name = p.branch
+     WHERE p.chat_id = ? ORDER BY p.rowid DESC LIMIT 1`,
+    c.id,
+  );
+  const state = row?.pr ? (JSON.parse(row.pr) as { state?: string }).state : undefined;
+  return state === 'merged' || state === 'closed' ? { landed: state } : {};
+}
 
 /** Whether the caller is the person whose chat it is. Without sign-in the server cannot tell. */
 function asItsOwner(c: Chat): boolean {
@@ -1853,6 +1866,8 @@ export function startChat(ctx: Ctx, input: unknown): ChatDetail {
       ai.id,
       ASKED + addMessage(ctx, c, { text: req.text, parentId: null }, files),
     );
+    // Whoever works on the same thing hears of it now, not when a computer takes the work.
+    noteWork(ctx, c, [], person(ctx));
     return getChat(ctx, c.id);
   });
 }

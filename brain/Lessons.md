@@ -31,6 +31,8 @@ Update a line when it changes. Do not add duplicates.
 - Do not move the cursor once a person types (dictation, fixed in 0.4.6).
 - A parent with `transform` moves its `fixed` children.
 - What floats out of the sidebar is drawn under the page unless it is moved to the page's end (`createPortal`), or into the phone's drawer where that is open. The usage pop-over looked "transparent" and lost clicks until then (2027-01-01).
+- A failed run is tried again unless its kind says otherwise (`forbidden`, `timeout`, `budget_exceeded`): a test that wants a failed chat must use one of those.
+- A stand-in AI that an earlier check left at its limit takes no more work: a later check waits for nothing.
 - No lint rule checks the order of React hooks here. A hook after an early `return` crashed the Team page; only the browser suite saw it (2027-01-01).
 
 More in the "Pitfalls" sections of `master-plans/`.

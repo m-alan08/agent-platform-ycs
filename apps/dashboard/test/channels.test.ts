@@ -339,6 +339,9 @@ describe('what happened', () => {
     const files = ['src/cart.js'];
     expect(threadTitle(post(1, { event: event({ files }) }))).toBe('Same lines in cart.js');
     expect(threadTitle(post(1))).toBe('Thread');
+    // Once a day: a line without a label, like any news that this page has no word for.
+    expect(threadTitle(post(1, { event: event({ type: 'daily' }) }))).toBe('Yesterday');
+    expect(labelOf(event({ type: 'daily' }), 'maya')).toBeNull();
     expect(authorName(samsAi)).toBe('Sam’s ChatGPT');
   });
   it('is decided for one’s own chat', () => {

@@ -106,6 +106,18 @@ describe('two people whose AIs do the same in different files', () => {
     expect(await adam.unread(his)).toBe(true);
   });
 
+  it('the first hears of it when the second chat starts, before any computer takes it', async () => {
+    const { adam, maya } = await team();
+    const his = await adam.ask('Build a password reset page');
+    await adam.begins();
+    const hers = await maya.ask('Add password reset by email');
+    // Her computer may be off for hours: nothing of hers has begun.
+    expect(await adam.sees(his)).toEqual([{ who: 'maya', files: [] }]);
+    expect(await adam.unread(his)).toBe(true);
+    expect(await maya.sees(hers)).toEqual([{ who: 'adam', files: [] }]);
+    await maya.begins();
+  });
+
   it('and it is new to them, also when the clock was set back since they looked', async () => {
     const { s, client, adam, maya } = await team();
     const his = await adam.ask('Build a password reset page');

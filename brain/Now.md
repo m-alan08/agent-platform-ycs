@@ -1,12 +1,13 @@
 # Now
 
-As of 2026-12-31. Check `git log` and the open pull requests before relying on it.
+As of 2027-01-01. Check `git log` and the open pull requests before relying on it.
 
 ## State
 - Mac app: 0.4.8 is released, with the usage ring's readings (model limits). 0.4.9 finds updates also where many share one address; not released yet.
 - "Update" is tried on GitHub's Macs with every published app, also after "Later": `.github/workflows/updates.yml`.
 - Server and pages run on Railway.
 - Works: chats with Claude, ChatGPT, Gemini and Grok, handoff at a limit, team channels, overlap warnings, pull request on a click, dictation, self-update.
+- Since 2027-01-01 (tested with stand-in AIs in Chrome, not with real ones or two devices): chats under their repository, "Needs you" on top with answers on the row, merged chats folded away, overlap told at chat start, a chat handed to a teammate, one line a day in `general`.
 - Overlap test with real Claude and ChatGPT on one Mac: 7 of 8 rounds right. The miss: one feature built in two files under two names.
 - Live acceptance test of agents working alone: all four stages passed ([#71](https://github.com/m-alan08/agent-platform-ycs/pull/71), not merged).
 

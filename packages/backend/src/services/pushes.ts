@@ -33,7 +33,11 @@ interface BranchRow {
   pull_request: string | null;
 }
 /** With the commit it was opened or last seen for. */
-type SavedPullRequest = ChatPullRequest & { commit: string };
+type SavedPullRequest = ChatPullRequest & {
+  commit: string;
+  /** When it was first seen merged here. None for one that was merged before this was kept. */
+  mergedAt?: string;
+};
 
 /** A worker that was given a push and said nothing gets it again after this long, this often. */
 const AGAIN_MS = 60_000;
@@ -331,13 +335,18 @@ export function savePullRequest(
   /** Which one GitHub was asked about. Another one, or its end, may have been saved since. */
   asked?: number,
 ): void {
-  const next = JSON.stringify({ ...pr, commit } satisfies SavedPullRequest);
   ctx.db.tx(() => {
     // Deleted while GitHub was asked.
     const chat = doc<Chat>(ctx.db.get('SELECT doc FROM chats WHERE id = ?', chatId));
     const saved = branchOf(ctx, chatId, name)?.pull_request;
-    if (!chat || saved === next) return;
     const was = saved ? (JSON.parse(saved) as SavedPullRequest) : undefined;
+    const same = was?.number === pr.number && was.state === 'merged';
+    const mergedAt = pr.state !== 'merged' ? undefined : same ? was.mergedAt : iso(ctx);
+    const next = JSON.stringify({
+      ...{ ...pr, commit },
+      ...(mergedAt ? { mergedAt } : {}),
+    } satisfies SavedPullRequest);
+    if (!chat || saved === next) return;
     if (asked !== undefined && (was?.number !== asked || was.state === 'merged')) return;
     ctx.db.run(
       'UPDATE chat_branches SET pull_request = ? WHERE chat_id = ? AND name = ?',

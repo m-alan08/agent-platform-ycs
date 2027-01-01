@@ -85,7 +85,9 @@ async function listMenus() {
   const nav = p.getByRole('navigation', { name: 'Primary' });
   // How it stands is said after its name.
   const called = (name: string) => ({ name: new RegExp(`^${name}`) });
-  const row = (name: string) => nav.getByRole('link', called(name));
+  // In the lists of chats: one that waits for its person also stands on top, in "Needs you".
+  const row = (name: string) =>
+    nav.locator('section:not([aria-label="Needs you"])').getByRole('link', called(name));
   const menu = p.getByRole('menu');
   const item = (name: string) => menu.getByRole('menuitem', { name, exact: true });
   const focused = () =>
