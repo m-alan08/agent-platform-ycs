@@ -57,6 +57,9 @@ There is no Apple account yet, so macOS asks people to press "Open Anyway" once;
 
 ## "Update"
 
+`.github/workflows/updates.yml` tries it on GitHub's Macs after each release: every published app is opened, answered with
+"Later", opened again and updated, and an app built from the code goes the way of the button.
+
 The app loads `Agentycs.zip` and `Agentycs.zip.sig` of the new release into a hidden folder beside itself. It takes them
 only when our key signed exactly this version and this file, Apple's `codesign` finds the app inside whole, and it is
 Agentycs in the offered version. Then the app ends, and a small script changes the two with two renames and opens the new
@@ -65,7 +68,8 @@ script puts it back and the app says so. If the power goes in between, "Agentycs
 place. The code is `apps/desktop/src/replace.ts`.
 
 A new version is asked about once. After "Later" it stays as a button at the bottom of the sidebar until it is taken
-(`Offer` in `apps/desktop/src/update.ts`). The app looks at each start and once a day.
+(`Offer` in `apps/desktop/src/update.ts`). The app looks at each start and every four
+hours. Apps before 0.4.4 have no such button of their own: the page puts a link to the new file in its place.
 
 Opened from the disk image, in a folder that may not be written, or as long as `apps/desktop/src/update-key.ts` has no key,
 the app shows the download page instead. An app of 0.2.0 or older has no "Update": download once more by hand.

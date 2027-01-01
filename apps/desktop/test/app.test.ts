@@ -26,18 +26,31 @@ describe('E29: updates', () => {
     for (const v of ['0.1.0', 'v0.0.9', 'nightly', 'v1.0.0-beta', '', '1.0', 'v9999999.0.0'])
       expect(isNewer(v, '0.1.0')).toBe(false);
   });
-  const answers = (body: unknown, status = 200) =>
-    (() => Promise.resolve(Response.json(body, { status }))) as unknown as typeof fetch;
-  it('is silent when nobody answers, and about drafts', async () => {
-    expect(await newerVersion('0.1.0', answers({ tag_name: 'v0.2.0' }))).toBe('0.2.0');
-    expect(await newerVersion('0.1.0', answers({ tag_name: 'v0.2.0', draft: true }))).toBeNull();
-    expect(
-      await newerVersion('0.1.0', answers({ tag_name: 'v0.2.0', prerelease: true })),
-    ).toBeNull();
-    expect(await newerVersion('0.1.0', answers({ message: 'Not Found' }, 404))).toBeNull();
-    expect(await newerVersion('0.1.0', answers('<html>'))).toBeNull();
+  const leads = (location: string | null, status = 302) =>
+    (() =>
+      Promise.resolve(
+        new Response(null, { status, headers: location ? { location } : {} }),
+      )) as unknown as typeof fetch;
+  it('asks where the newest one is, and is silent when nobody answers', async () => {
+    const at = 'https://github.com/m-alan08/agent-platform-ycs/releases';
+    expect(await newerVersion('0.1.0', leads(`${at}/tag/v0.2.0`))).toBe('0.2.0');
+    expect(await newerVersion('0.2.0', leads(`${at}/tag/v0.2.0`))).toBeNull();
+    // Without any release it leads to the list of them.
+    expect(await newerVersion('0.1.0', leads(at))).toBeNull();
+    expect(await newerVersion('0.1.0', leads(`${at}/tag/v0.2.0-beta`))).toBeNull();
+    expect(await newerVersion('0.1.0', leads(null, 404))).toBeNull();
+    expect(await newerVersion('0.1.0', leads(null, 429))).toBeNull();
     const offline = (() => Promise.reject(new Error('offline'))) as typeof fetch;
     expect(await newerVersion('0.1.0', offline)).toBeNull();
+  });
+  it('does not ask GitHub’s API, which stops answering after 60 times an hour', async () => {
+    const asked: string[] = [];
+    const get = ((url: string) => {
+      asked.push(new URL(url).host);
+      return leads('https://github.com/x/y/releases/tag/v0.2.0')(url);
+    }) as typeof fetch;
+    expect(await newerVersion('0.1.0', get)).toBe('0.2.0');
+    expect(asked).toEqual(['github.com']);
   });
 });
 

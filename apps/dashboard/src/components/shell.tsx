@@ -16,7 +16,7 @@ import { LiveProvider, useLive, useResource, warm } from '@/lib/live';
 import { DeleteChat, Name } from './chat-title';
 import { Choice } from './composer';
 import { MenuRow, ROW_ROOM } from './row-menu';
-import { theApp, useApp, useAppUpdate } from '@/lib/desktop';
+import { APP_FILE, theApp, useApp, useAppUpdate } from '@/lib/desktop';
 import { setKnown, showsFront } from '@/lib/front';
 import { startSignIn, useArrival } from '@/lib/signin';
 import { SigningIn } from './signing-in';
@@ -166,13 +166,19 @@ function UpdateButton() {
   const update = useAppUpdate(app);
   if (!update) return null;
   const busy = update.loading !== null;
+  const row =
+    'flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-ui font-medium hover:bg-raised/70 disabled:hover:bg-transparent';
+  // An older app cannot do it from here: the browser loads the new one.
+  if (!app?.updateNow)
+    return (
+      <a href={APP_FILE} target="_blank" rel="noreferrer" className={row}>
+        <NavIcon label="Update" />
+        <span className="flex-1">Update</span>{' '}
+        <span className="text-xs font-normal text-muted tabular-nums">{update.version}</span>
+      </a>
+    );
   return (
-    <button
-      type="button"
-      disabled={busy}
-      onClick={() => void app?.updateNow?.()}
-      className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-ui font-medium hover:bg-raised/70 disabled:hover:bg-transparent"
-    >
+    <button type="button" disabled={busy} onClick={() => void app.updateNow?.()} className={row}>
       <NavIcon label="Update" />
       <span className="flex-1">{busy ? 'Updating' : 'Update'}</span>{' '}
       <span className="text-xs font-normal text-muted tabular-nums">

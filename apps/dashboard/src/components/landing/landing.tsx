@@ -4,13 +4,12 @@ import '@fontsource-variable/mona-sans/wdth.css';
 import './landing.css';
 import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from 'react';
 import { loadConnection } from '@/lib/api';
+import { APP_FILE } from '@/lib/desktop';
 import { isMac, known } from '@/lib/front';
 import { still } from '@/lib/motion';
 import { QUESTIONS } from '@/lib/site';
 import { play, SPEAKS } from './film';
 import { COLOURS } from './worlds';
-
-const FILE = 'https://github.com/m-alan08/agent-platform-ycs/releases/latest/download/Agentycs.dmg';
 
 /**
  * The front page: for everybody at /download, for strangers also at /. It asks the server nothing.
@@ -55,7 +54,7 @@ export function Landing() {
     <div className="flex flex-wrap items-center gap-x-7 gap-y-2 sm:shrink-0">
       {mac && (
         <a
-          href={FILE}
+          href={APP_FILE}
           className="front-pill"
           data-dark={dark || undefined}
           // The download goes on by itself. What comes after it is at the end of the page.

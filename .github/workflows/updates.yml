@@ -1,0 +1,72 @@
+name: Updates
+
+# That "Update" works in every app people may still have, also after "Later". On computers that are thrown away.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/updates.yml
+      - tests/e2e/published-updates.mjs
+      - tests/e2e/app.e2e.ts
+      - apps/desktop/src/update.ts
+      - apps/desktop/src/replace.ts
+
+permissions:
+  contents: read
+
+jobs:
+  versions:
+    name: Which apps there are
+    runs-on: ubuntu-latest
+    outputs:
+      old: ${{ steps.list.outputs.old }}
+    steps:
+      - id: list
+        # Each one that can replace itself, except the newest.
+        run: |
+          old=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" -q '[.[] | select((.draft or .prerelease | not) and any(.assets[]; .name == "Agentycs.zip.sig")) | .tag_name[1:]][1:]')
+          echo "old=$old" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  published:
+    name: ${{ matrix.old }}, Later and then Update
+    needs: versions
+    runs-on: macos-26
+    timeout-minutes: 130
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        old: ${{ fromJSON(needs.versions.outputs.old) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (node24)
+      - run: node tests/e2e/published-updates.mjs "$OLD"
+        env:
+          OLD: ${{ matrix.old }}
+
+  button:
+    name: The button in the window
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (node24)
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0 (node24)
+        with:
+          node-version: 22
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - name: This app as an old version, open to tests
+        run: |
+          (cd apps/desktop && npm pkg set version=0.3.0)
+          pnpm --filter @ycs/desktop package --for-tests
+          NEXT_PUBLIC_YCS_API_URL=/v1 pnpm -C apps/dashboard build
+          ditto apps/desktop/release/for-tests/mac-arm64/Agentycs.app /Applications/Agentycs.app
+        env:
+          AGENTYCS_SERVER: http://127.0.0.1:8080
+      - run: pnpm test:e2e:app
+        env:
+          AGENTYCS_APP: /Applications/Agentycs.app/Contents/MacOS/Agentycs
+          AGENTYCS_E2E_UPDATE: 'yes'
