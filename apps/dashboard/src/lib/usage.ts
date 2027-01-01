@@ -1,4 +1,4 @@
-import type { AgentUsage, ChatAi, ModelLimit, UsageWindow } from '@ycs/protocol';
+import type { AgentUsage, ChatAi, ModelLimit, UsagePace, UsageWindow } from '@ycs/protocol';
 import { when } from './chats';
 import { kindOf } from './ai-faces';
 
@@ -15,6 +15,8 @@ export interface UsageRow {
   /** "Resets 3:45 PM", or nothing where nobody said when. */
   resets: string;
   tone: Tone;
+  /** "Used up about 3:10 PM at this pace": the server's estimate, where it has one. */
+  pace?: string;
 }
 
 export const toneOf = (percent: number | null): Tone =>
@@ -60,13 +62,23 @@ const fresh = (label: string, w: UsageWindow, now: Date): UsageRow => ({
   tone: 'calm',
 });
 
+/** An estimate for this very limit that still lies ahead, and before the limit resets. */
+function paceOf(w: UsageWindow, pace: UsagePace[] | undefined, now: Date): { pace?: string } {
+  const p = pace?.find((x) => x.kind === w.kind && x.span === w.span);
+  const at = p ? Date.parse(p.usedUpAt) : NaN;
+  const ahead = at > now.getTime() && !!w.resetsAt && at < Date.parse(w.resetsAt);
+  return ahead && w.usedPercent < 100
+    ? { pace: `Used up about ${when(p!.usedUpAt, now)} at this pace` }
+    : {};
+}
+
 /**
  * Every limit that was read: the five hours first, then the plan's others, then each model's own. A
  * limit of the plan that has reset stays, empty; a model's is left out. Empty: nobody has read
  * anything yet.
  */
 export function usageRows(
-  ai: Pick<ChatAi, 'provider' | 'app' | 'usage'>,
+  ai: Pick<ChatAi, 'provider' | 'app' | 'usage' | 'pace'>,
   now = new Date(),
 ): UsageRow[] {
   const u = ai.usage;
@@ -75,7 +87,11 @@ export function usageRows(
   const order = { five_hour: 0, week: 1, other: 2 };
   const plan = [...(u.windows ?? [])]
     .sort((a, b) => order[a.kind] - order[b.kind])
-    .map((w) => (running(w, now) ? row : fresh)(nameOf(kind, w), w, now));
+    .map((w) =>
+      running(w, now)
+        ? { ...row(nameOf(kind, w), w, now), ...paceOf(w, ai.pace, now) }
+        : fresh(nameOf(kind, w), w, now),
+    );
   const models = (u.models ?? [])
     .filter((m) => running(m, now))
     .map((m) => row(modelName(m), m, now));

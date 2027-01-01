@@ -25,7 +25,7 @@ import { ChatFrom, FollowedApp } from './followed';
 import { AgentMode, ModeId } from './mirror';
 import { AiModel, EffortLevel, ModelId } from './models';
 import { PushProblem } from './runtime';
-import { AgentUsage } from './team';
+import { AgentUsage, UsagePace } from './team';
 
 export const ChatId = idOf('chat');
 /** (1.15.0) May be empty in a message that has files. */
@@ -303,6 +303,8 @@ export const ChatAi = z.object({
   app: ConnectedApp.optional(),
   connection: ConnectionState,
   usage: AgentUsage.nullable(),
+  /** When its limits are used up at the pace of now. Only those that can be told. */
+  pace: z.array(UsagePace).optional(),
   /** It can answer in a chat. The others only read and write through their own app. */
   answers: z.boolean(),
   /** The projects it works in. */

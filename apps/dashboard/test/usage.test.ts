@@ -124,3 +124,43 @@ describe('the limits behind the ring beside the name', () => {
     expect(shownAi(ais.slice(0, 1))?.id).toBe('a');
   });
 });
+
+describe('when a limit is used up at this pace', () => {
+  const ai = (pace: ChatAi['pace']): Pick<ChatAi, 'provider' | 'usage' | 'pace'> => ({
+    provider: 'claude-code',
+    usage: usage({ windows }),
+    pace,
+  });
+  const paces = (a: ReturnType<typeof ai>) => usageRows(a, NOW).map((r) => r.pace);
+
+  it('says so under the limit it is about, in a few words', () => {
+    const [five, week] = paces(ai([{ kind: 'five_hour', usedUpAt: at(1) }]));
+    expect(five).toMatch(/^Used up about \d{1,2}[:.]\d{2}.* at this pace$/);
+    expect(week).toBeUndefined();
+  });
+
+  it('says nothing without an estimate, or with one that is past or after the reset', () => {
+    expect(paces(ai(undefined))).toEqual([undefined, undefined]);
+    expect(paces(ai([]))).toEqual([undefined, undefined]);
+    // The five hours reset in two hours, the week in sixty.
+    expect(paces(ai([{ kind: 'five_hour', usedUpAt: at(3) }]))).toEqual([undefined, undefined]);
+    expect(paces(ai([{ kind: 'five_hour', usedUpAt: at(-1) }]))).toEqual([undefined, undefined]);
+    // One for a limit of another length is not this limit's.
+    expect(paces(ai([{ kind: 'other', span: 'day', usedUpAt: at(1) }]))).toEqual([
+      undefined,
+      undefined,
+    ]);
+    // A window that has reset since shows empty, with no estimate from before.
+    const gone: AgentUsage['windows'] = [{ kind: 'five_hour', usedPercent: 90, resetsAt: at(-1) }];
+    expect(
+      usageRows(
+        {
+          provider: 'codex',
+          usage: usage({ windows: gone }),
+          pace: [{ kind: 'five_hour', usedUpAt: at(1) }],
+        },
+        NOW,
+      )[0]!.pace,
+    ).toBeUndefined();
+  });
+});

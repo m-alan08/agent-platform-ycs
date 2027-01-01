@@ -993,4 +993,20 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX chat_handovers_to ON chat_handovers (to_owner_id, state);
   `,
+  // What each AI's limits read over time, for the pace inside a window and the founder's board. One
+  // row per change of a window, and one of kind 'limit', without a percent, each time the AI reached
+  // its limit. Rows older than five weeks are removed as new ones come.
+  `
+  CREATE TABLE usage_readings (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent_id TEXT NOT NULL REFERENCES agents(id),
+    kind TEXT NOT NULL,
+    span TEXT,
+    used_percent REAL,
+    resets_at TEXT,
+    read_at TEXT NOT NULL
+  );
+  CREATE INDEX usage_readings_agent ON usage_readings (agent_id, kind, seq);
+  CREATE INDEX usage_readings_read ON usage_readings (read_at);
+  `,
 ];

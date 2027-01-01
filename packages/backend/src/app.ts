@@ -243,6 +243,7 @@ import {
 } from './services/channels';
 import { tellDaily } from './services/channel-events';
 import { nextShow, reportRefs, showRef, waitsToShow } from './services/shown';
+import { limitBoard } from './services/limit-board';
 import { teamOverview } from './services/team';
 import { reportModels } from './services/models';
 import {
@@ -554,6 +555,7 @@ export function createApp(opts: AppOptions) {
   route('GET', '/members', () => listMembers(db, me()));
   route('POST', '/members', ({ body }) => setMember(db, me(), SetMemberRequest.parse(body)));
   route('GET', '/team', () => teamOverview(ctx, me()));
+  route('GET', '/team/limits', () => limitBoard(ctx, me()));
   route('POST', '/stream/ticket', () => tickets.issue(me()), 201);
   route('GET', '/projects/:project/access', ({ params }) =>
     listProjectAccess(ctx, params.project!),

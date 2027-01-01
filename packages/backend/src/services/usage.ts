@@ -42,6 +42,7 @@ import { getAutonomyPolicy } from './autonomy';
 import { hasFiles, lacks } from './files';
 import { workOn } from './freshness';
 import { objectiveTaskOf } from './objectives';
+import { recordReadings } from './pace';
 import { onlyAsked } from './ownership';
 import { handoffBody, insertHandoff } from './reviews';
 import { presence } from './presence';
@@ -152,6 +153,7 @@ export function reportUsage(ctx: Ctx, agentId: string, input: unknown): ReportUs
           JSON.stringify(kept),
           agentId,
         );
+        recordReadings(ctx, agentId, current.windows!, ctx.now());
         return { usage: kept, ...NOTHING_MOVED };
       }
       const usage = saveUsage(ctx, agentId, before, redactDeep(current));
@@ -333,6 +335,16 @@ function saveUsage(ctx: Ctx, agentId: string, before: AgentUsage | null, req: Re
     );
     if (s) ctx.emit('session.updated', s.project_id, s.id);
   }
+  // What was read just now, not what is kept from before. A number without a window is one too.
+  recordReadings(
+    ctx,
+    agentId,
+    known.length || req.usedPercent === undefined
+      ? known
+      : [{ kind: 'other', usedPercent: req.usedPercent, resetsAt: usage.resetsAt }],
+    new Date(now),
+    state === 'limited' && before?.state !== 'limited',
+  );
   return usage;
 }
 
