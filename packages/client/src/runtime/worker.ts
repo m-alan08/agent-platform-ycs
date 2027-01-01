@@ -76,7 +76,7 @@ import {
   redact,
   removeWorktree,
   runTestsOnCommit,
-  claudeRulesOf,
+  claudeSettingsOf,
   whatItBrings,
 } from './repo';
 import { watchWork, workOf } from './work';
@@ -1026,6 +1026,7 @@ async function processRun(
       stays: boolean;
       trusted: boolean;
       rules?: ProjectRules;
+      startsAsking?: boolean;
       beside?: boolean;
       theirs?: boolean;
     },
@@ -1114,7 +1115,7 @@ async function processRun(
   /** Whether what this repository brings may run here. Its person is asked once for each state of it. */
   const trusts = async (
     entry: AllowedRepository,
-  ): Promise<{ trusted: boolean; rules?: ProjectRules }> => {
+  ): Promise<{ trusted: boolean; rules?: ProjectRules; startsAsking?: boolean }> => {
     const { repository, baseRef } = run.workspace!;
     const at = await git(['rev-parse', '--verify', '--quiet', `${baseRef}^{commit}`], entry.path, {
       allowExit: [1, 128],
@@ -1126,7 +1127,9 @@ async function processRun(
     const trusted =
       o.own!.agreed(right) ??
       (await o.own!.ask({ right, repository, files: brings.files.slice(0, 20) }, ac.signal));
-    const rules = trusted ? await claudeRulesOf(entry, ref) : undefined;
+    const { rules, startsAsking } = await claudeSettingsOf(entry, ref);
+    // Trusted, its program reads for itself where to start. Hidden, it could not know.
+    if (!trusted) return { trusted, ...(startsAsking ? { startsAsking } : {}) };
     return { trusted, ...(rules ? { rules } : {}) };
   };
   let starting: Promise<void> | undefined;

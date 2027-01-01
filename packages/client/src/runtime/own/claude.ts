@@ -3,8 +3,9 @@
  * questions, which are answered in the chat. The program is the maker's, unchanged, and talks over its
  * documented lines (`--output-format stream-json`).
  */
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type {
@@ -737,12 +738,43 @@ function setupFrom(r: Json): AgentSetup {
   };
 }
 
+/** From this version on, `claude` in a terminal starts in Auto where no settings say how. */
+const AUTO_SINCE = [2, 1, 283];
+function startsInAuto(version: string): boolean {
+  const v = /^(\d+)\.(\d+)\.(\d+)/.exec(version)?.slice(1).map(Number);
+  if (!v) return false;
+  const i = v.findIndex((n, i) => n !== AUTO_SINCE[i]);
+  return i < 0 || v[i]! > AUTO_SINCE[i]!;
+}
+
+/**
+ * Whether its settings leave the start to Claude Code. From its own answer to `get_settings`, which has
+ * every file, also an organization's. A repository cannot choose Auto: that counts as nothing. Its
+ * choice to bypass is not followed either, but then Claude Code asks.
+ */
+function leavesStart(r: Json): boolean {
+  if (!Array.isArray(r.sources)) return false;
+  const sources = list(r.sources);
+  const modeOf = (s: unknown) => obj(obj(s).permissions).defaultMode;
+  const isOff = (s: unknown) =>
+    [obj(s).disableAutoMode, obj(obj(s).permissions).disableAutoMode].includes('disable');
+  if ([r.effective, ...sources.map((s) => s.settings)].some(isOff)) return false;
+  const set = sources.filter((s) => modeOf(s.settings) !== undefined);
+  if (!set.length) return modeOf(r.effective) === undefined;
+  return set.every(
+    (s) =>
+      ['projectSettings', 'localSettings'].includes(str(s.source)) && modeOf(s.settings) === 'auto',
+  );
+}
+
 /** It says itself when it is done, also with what came back from helpers after its answer. */
 const SAYS_IDLE = { CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1' };
 const LINES = ['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'];
 
 /** After the end of an answer, for what it was told and did not read. */
 const UNREAD_MS = 5_000;
+/** So long it may take to find out where it starts. */
+const START_MS = 5_000;
 /** So many sessions keep what was allowed for them. */
 const MAX_GRANTED = 200;
 
@@ -759,7 +791,21 @@ export class OwnClaude implements OwnProgram {
 
   close = () => this.waiting.close();
 
+  /** One before 2.1.296 does not say it in its first answer. */
+  private version = (said: unknown): Promise<string> =>
+    str(said)
+      ? Promise.resolve(str(said))
+      : new Promise((done) => {
+          execFile(this.bin(), ['--version'], { timeout: 5_000 }, (e, out) => done(e ? '' : out));
+        });
+
+  /**
+   * In which mode a chat starts, as `claude` in a terminal would. With `-p` it says "default" whether
+   * somebody set that or nobody did. Whether Auto works here, only trying it says.
+   */
   async setup(signal: AbortSignal): Promise<AgentSetup | null> {
+    let read: AgentSetup | null = null;
+    let old = false;
     const p = new LineProgram(this.bin(), ['-p', ...LINES], { cwd: tmpdir(), own: true });
     try {
       const r = await p.talk<AgentSetup | null>(
@@ -770,14 +816,29 @@ export class OwnClaude implements OwnProgram {
             request_id: 'setup',
             request: { subtype: 'initialize' },
           }),
-        (m) =>
-          m.type === 'control_response' && obj(m.response).request_id === 'setup'
-            ? obj(m.response).subtype === 'success'
-              ? setupFrom(obj(obj(m.response).response))
-              : null
-            : undefined,
+        (m, send) => {
+          if (m.type !== 'control_response') return undefined;
+          const { request_id: id, subtype, response } = obj(m.response);
+          const ok = subtype === 'success';
+          const ask = (request_id: string, request: Json) =>
+            send({ type: 'control_request', request_id, request });
+          if (id === 'setup') {
+            if (!ok) return null;
+            read = setupFrom(obj(response));
+            if (read.mode !== 'default') return read;
+            void this.version(obj(response).claude_code_version).then((v) => {
+              old = !startsInAuto(v);
+              ask('settings', { subtype: 'get_settings' });
+            });
+          } else if (id === 'settings') {
+            if (old || !ok || !leavesStart(obj(response))) return read;
+            ask('auto', { subtype: 'set_permission_mode', mode: 'auto' });
+          } else if (id === 'auto') return ok ? { ...read!, mode: 'auto' } : read;
+          return undefined;
+        },
       );
-      const s = 'value' in r ? r.value : null;
+      // Also when it did not answer the rest.
+      const s = 'value' in r ? r.value : (read as AgentSetup | null);
       if (s) this.starts = s.mode;
       return s;
     } finally {
@@ -957,6 +1018,47 @@ export class OwnClaude implements OwnProgram {
       });
     };
 
+    /** Which session of this chat started in Auto by itself: it goes on so. Any other one asks. */
+    const startFile = join(input.scratch, 'started-in-auto.json');
+    let startedInAuto = false;
+    const didStartInAuto = () => {
+      try {
+        return JSON.parse(readFileSync(startFile, 'utf8')) === input.session;
+      } catch {
+        return false;
+      }
+    };
+    const keepStart = () => {
+      if (startedInAuto && session)
+        writeFileSync(startFile, JSON.stringify(session), { mode: 0o600 });
+    };
+    let setup: AgentSetup | undefined;
+    let startTimer: ReturnType<typeof setTimeout> | undefined;
+    /** Where it starts is known, or will not be. */
+    const ready = () => {
+      if (begun || stopping) return;
+      clearTimeout(startTimer);
+      if (setup) {
+        const { mode: now, ...rest } = setup;
+        const shown = this.starts ?? now;
+        input.onSetup({ ...rest, ...(shown ? { mode: shown } : {}) });
+      }
+      begin();
+    };
+    /** As `claude` in a terminal: in Auto, when neither the person nor any settings say how. */
+    const findStart = async (said: unknown) => {
+      if (known || chosen || mode !== 'default') return ready();
+      if (!input.unasked || input.others || input.startsAsking) return ready();
+      if (input.session && !didStartInAuto()) return ready();
+      startTimer = setTimeout(ready, START_MS);
+      if (!startsInAuto(await this.version(said))) return ready();
+      send({
+        type: 'control_request',
+        request_id: 'settings',
+        request: { subtype: 'get_settings' },
+      });
+    };
+
     const begin = () => {
       begun = true;
       // A mode of the settings that asks nothing is held back like a chosen one.
@@ -988,25 +1090,42 @@ export class OwnClaude implements OwnProgram {
           const res = obj(m.response);
           if (switching.delete(str(res.request_id)) && res.subtype === 'error')
             reader.notice(str(res.error) || 'The mode was not changed', 'info');
-          if (res.request_id !== 'setup' || begun) return undefined;
-          if (res.subtype === 'success') {
-            const s = setupFrom(obj(res.response));
-            const now = s.mode;
+          if (begun) return undefined;
+          const ok = res.subtype === 'success';
+          if (res.request_id === 'setup') {
+            if (!ok) return void ready();
+            setup = setupFrom(obj(res.response));
+            const now = setup.mode;
             if (now) isIn(now);
             // One that goes on is in the mode of its chat. That is not where a new chat starts.
-            if (now && !known && !(input.session && now === 'plan')) {
-              if (!isHeld(now)) this.starts = now;
-              else if (!input.others) this.starts = 'default';
+            // Nor is "default" news, when it starts in Auto by itself.
+            if (now && !known && !input.session && (now !== 'default' || this.starts !== 'auto'))
+              this.starts = now;
+            void findStart(obj(res.response).claude_code_version);
+          } else if (res.request_id === 'settings') {
+            // Chosen in the meantime: that counts.
+            if (!ok || chosen || !leavesStart(obj(res.response))) return void ready();
+            send({
+              type: 'control_request',
+              request_id: 'start',
+              request: { subtype: 'set_permission_mode', mode: 'auto' },
+            });
+          } else if (res.request_id === 'start') {
+            // Refused for this model, or for now: then it asks, and that needs no word.
+            if (ok) {
+              isIn('auto');
+              startedInAuto = true;
+              keepStart();
+              if (!input.session) this.starts = 'auto';
             }
-            const { mode: _now, ...rest } = s;
-            input.onSetup({ ...rest, ...(this.starts ? { mode: this.starts } : {}) });
+            ready();
           }
-          begin();
           return undefined;
         }
         if (typeof m.session_id === 'string' && m.session_id && m.session_id !== session) {
           session = m.session_id;
           input.onSession(session);
+          keepStart();
         }
         if (m.type === 'system' && str(m.permissionMode)) {
           isIn(str(m.permissionMode));
@@ -1061,6 +1180,7 @@ export class OwnClaude implements OwnProgram {
     input.signal.removeEventListener('abort', stop);
     clearTimeout(stopTimer);
     clearTimeout(unread);
+    clearTimeout(startTimer);
     result = result as Json | null;
     const failed = async (text: string): Promise<never> => {
       await program.stop();

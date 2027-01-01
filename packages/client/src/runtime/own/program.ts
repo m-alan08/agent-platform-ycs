@@ -36,6 +36,8 @@ export interface OwnInput {
   trusted: boolean;
   /** What this repository allows and its person trusts, as it was when they said so. */
   rules?: ProjectRules;
+  /** Its settings are hidden, and they want another start than Auto: then it asks. */
+  startsAsking?: boolean;
   /** Somebody else's words are in it: only what its person allowed for everything holds. */
   others?: boolean;
   tools: { url: string; key: string };

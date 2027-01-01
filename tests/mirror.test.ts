@@ -962,6 +962,8 @@ describe.skipIf(!CLAUDE)('the real Claude Code', () => {
     script: Parameters<typeof scriptedClaudeApi>[0],
     home: object = {},
     env: Record<string, string> = {},
+    /** It says that it is this one. */
+    version = '',
   ) {
     const root = mkdtempSync(join(tmpdir(), 'ycs-own-claude-'));
     const api = await scriptedClaudeApi(script);
@@ -974,12 +976,17 @@ describe.skipIf(!CLAUDE)('the real Claude Code', () => {
       writeFileSync(join(root, path), text as string);
     }
     const bin = join(root, 'claude');
+    const before = version
+      ? `[ "$1" = --version ] && echo '${version} (Claude Code)' && exit\n`
+      : '';
+    const said = '"claude_code_version":"';
+    const as = version ? ` | sed -u 's/${said}[0-9.]*/${said}${version}/'` : '';
     const set = Object.entries(env)
       .map(([k, v]) => `${k}='${v}'`)
       .join(' ');
     writeFileSync(
       bin,
-      `#!/bin/sh\necho start >> '${root}/starts'\nHOME='${root}' ANTHROPIC_BASE_URL=${api.url} ANTHROPIC_API_KEY=none CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 ${set} exec '${CLAUDE}' "$@"\n`,
+      `#!/bin/sh\n${before}echo start >> '${root}/starts'\nHOME='${root}' ANTHROPIC_BASE_URL=${api.url} ANTHROPIC_API_KEY=none CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 ${set} ${version ? '' : 'exec '}'${CLAUDE}' "$@"${as}\n`,
     );
     chmodSync(bin, 0o755);
     const executor = new ClaudeHeadlessExecutor({ bin });
@@ -1197,7 +1204,7 @@ describe.skipIf(!CLAUDE)('the real Claude Code', () => {
     await x.over(chat.id);
     expect(await asksOf(x, chat.id)).toBe(1);
     // That is this chat's. Where a new one starts has not changed.
-    expect((await x.client.agentSetup(x.claude.id)).mode).toBe('default');
+    expect((await x.client.agentSetup(x.claude.id)).mode).toBe('auto');
   }, 60_000);
 
   it('offers to go on in auto after a plan, where that is allowed', () => {
@@ -1227,6 +1234,7 @@ describe.skipIf(!CLAUDE)('the real Claude Code', () => {
       g(x.repo, 'commit', '-q', '-m', 'rules');
     };
     allow('Bash(touch made.txt)');
+    x.agreed.set('unasked', false);
     const { chat } = await x.start('Go', { repository: REPO });
     // Not trusted: each is asked about.
     for (const file of ['made.txt', 'more.txt']) {
@@ -1249,6 +1257,7 @@ describe.skipIf(!CLAUDE)('the real Claude Code', () => {
     g(y.repo, 'add', '-A');
     g(y.repo, 'commit', '-q', '-m', 'rules');
     y.reply.to = () => Promise.resolve(true);
+    y.agreed.set('unasked', false);
     const two = await y.start('Go', { repository: REPO });
     const ask = await y.openAsk(two.chat.id);
     expect(ask.detail).toContain('more.txt');
@@ -1292,7 +1301,120 @@ describe.skipIf(!CLAUDE)('the real Claude Code', () => {
     await x.over(chat.id);
     expect(await asksOf(x, chat.id)).toBe(0);
     expect(of(await x.parts(chat.id), 'tool').map((p) => p.state)).toEqual(['done', 'done']);
-    expect((await x.client.agentSetup(x.claude.id)).mode).toBe('default');
+    expect((await x.client.agentSetup(x.claude.id)).mode).toBe('auto');
+  }, 60_000);
+
+  it('starts in Auto once its person says yes, as in a terminal, and goes on so', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ycs-modes-'));
+    ends.push(() => rmSync(dir, { recursive: true, force: true }));
+    const told = join(dir, 'told');
+    // Claude Code tells its hooks in which mode it is.
+    const hooks = [
+      { hooks: [{ type: 'command', command: `cat >> '${told}'; echo >> '${told}'` }] },
+    ];
+    const x = await real([run('touch a.txt'), [says('A')], run('touch b.txt'), [says('B')]], {
+      '.claude/settings.json': JSON.stringify({ hooks: { UserPromptSubmit: hooks } }),
+    });
+    // Their yes is kept on the computer.
+    x.reply.to = () => Promise.resolve(!!x.agreed.set('unasked', true));
+    expect((await x.client.agentSetup(x.claude.id)).mode).toBe('auto');
+    const { chat } = await x.start('Go');
+    await x.over(chat.id);
+    // As after ten minutes without a message.
+    await x.executor.own.close();
+    await x.say(chat.id, 'More');
+    await x.over(chat.id);
+    const modes = readFileSync(told, 'utf8').match(/"permission_mode":"\w+"/g);
+    expect(modes).toEqual(['"permission_mode":"auto"', '"permission_mode":"auto"']);
+    expect(x.asked).toEqual(['unasked']);
+    expect(await asksOf(x, chat.id)).toBe(0);
+    expect(await modeIn(x, chat.id)).toBeUndefined();
+  }, 60_000);
+
+  it('asks before changes after a no, and does not ask for Auto again', async () => {
+    const x = await real([run('touch a.txt'), [says('A')], run('touch b.txt'), [says('B')]]);
+    const { chat } = await x.start('Go');
+    for (const more of ['More', '']) {
+      const ask = await x.openAsk(chat.id);
+      await x.answer(chat.id, ask.id, { option: 'yes' });
+      await x.over(chat.id);
+      if (more) await x.say(chat.id, more);
+    }
+    expect(x.asked).toEqual(['unasked']);
+    await x.until(async () => (await x.client.agentSetup(x.claude.id)).mode === 'default');
+    expect(of(await x.parts(chat.id), 'notice').filter((p) => p.level !== 'detail')).toEqual([]);
+  }, 60_000);
+
+  /** What `claude` does in a terminal there, by how often it asks about one command, and what it says. */
+  const startOf = async (o: {
+    user?: object;
+    project?: object;
+    version?: string;
+    input?: Partial<OwnInput>;
+  }) => {
+    const home = o.user ? { '.claude/settings.json': JSON.stringify(o.user) } : {};
+    const x = await real([run('touch a.txt'), [says('A')]], home, {}, o.version);
+    const workdir = join(x.dir, 'start');
+    mkdirSync(join(workdir, '.claude'), { recursive: true });
+    if (o.project) writeFileSync(join(workdir, '.claude/settings.json'), JSON.stringify(o.project));
+    const book = new PartBook({ send: () => Promise.resolve({ took: true }) });
+    let asks = 0;
+    book.ask = () => Promise.resolve({ option: ++asks ? 'yes' : 'no' });
+    const notices: string[] = [];
+    const set = book.set.bind(book);
+    book.set = (p) => {
+      if (p.kind === 'notice' && p.level !== 'detail') notices.push(p.text);
+      set(p);
+    };
+    await x.executor.own.answer({
+      ...{ chatId: 'c', prompt: 'x', whole: 'x', stays: true, workdir, book },
+      ...{ readDirs: [], about: '', unasked: true, trusted: false },
+      ...{ scratch: join(x.dir, 'scratch'), tools: { url: 'http://127.0.0.1:9', key: 'k' } },
+      signal: new AbortController().signal,
+      ...{ onMode: () => {}, onSession: () => {}, onUsage: () => {}, onModel: () => {} },
+      onSetup: () => {},
+      ...o.input,
+    });
+    await book.end();
+    expect(notices).toEqual([]);
+    return asks ? 'asks' : 'auto';
+  };
+  const mode = (defaultMode: string) => ({ permissions: { defaultMode } });
+
+  it.each<[string, 'auto' | 'asks', Parameters<typeof startOf>[0]]>([
+    ['nothing is set', 'auto', {}],
+    ['2.1.283, the first that does', 'auto', { version: '2.1.283' }],
+    ['an older version', 'asks', { version: '2.1.282' }],
+    ['its person set Manual', 'asks', { user: mode('default') }],
+    ['its person turned Auto off', 'asks', { user: { disableAutoMode: 'disable' } }],
+    ['so did the repository', 'asks', { project: { permissions: { disableAutoMode: 'disable' } } }],
+    ['the repository set Manual', 'asks', { project: mode('default') }],
+    ['the repository set Auto, which does not count', 'auto', { project: mode('auto') }],
+    ['nor does it against its person', 'asks', { user: mode('default'), project: mode('auto') }],
+    ['the repository set bypass: Manual', 'asks', { project: mode('bypassPermissions') }],
+    ['a model without Auto', 'asks', { input: { model: 'claude-3-5-haiku-20241022' } }],
+    ['words of a teammate’s AI', 'asks', { input: { others: true, unasked: false } }],
+    ['not allowed on this computer', 'asks', { input: { unasked: false } }],
+    ['hidden settings that want another start', 'asks', { input: { startsAsking: true } }],
+  ])(
+    'starts as in a terminal: %s',
+    async (_name, how, o) => {
+      expect(await startOf(o)).toBe(how);
+    },
+    60_000,
+  );
+
+  it('knows what the hidden settings of a repository want', async () => {
+    const x = await real([run('touch a.txt'), [says('A')]]);
+    x.agreed.set('unasked', true);
+    mkdirSync(join(x.repo, '.claude'));
+    writeFileSync(join(x.repo, '.claude/settings.json'), '{"disableAutoMode":"disable"}');
+    g(x.repo, 'add', '-A');
+    g(x.repo, 'commit', '-q', '-m', 'settings');
+    const { chat } = await x.start('Go', { repository: REPO });
+    const ask = await x.openAsk(chat.id);
+    await x.answer(chat.id, ask.id, { option: 'yes' });
+    await x.over(chat.id);
   }, 60_000);
 
   it('takes a mode that came before it began, and gives words of others nothing more', async () => {

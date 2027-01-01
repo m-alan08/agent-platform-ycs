@@ -133,7 +133,13 @@ itself, its questions, and they are answered in the chat (`runtime/own/`).
   - "Always" takes everything that Claude Code suggests. What holds for a session is kept while the worker runs, also when
     the chat's program ends in between.
   - An answer whose id is `mode:<id>` changes the mode, and the server keeps that for the chat.
-  - A mode of its person's settings that asks nothing is agreed to like a chosen one. They are asked once.
+  - Without a mode of the chat it starts as `claude` does in a terminal: as `permissions.defaultMode` says, and from Claude
+    Code 2.1.283 on in Auto where no settings set that. With `-p` it would start in "Ask before changes". The worker asks
+    the program itself (`get_settings`, which has every file with its source) and then tries Auto: turned off, or not there
+    for this model, it stays with asking, without a word. A repository can set another start or turn Auto off, also while
+    its settings are hidden, but it cannot choose Auto or bypass.
+  - Auto asks nothing, so its person agrees to that once on this computer, as to one of their settings. A session that began
+    with asking goes on so, and so does one that began in Auto (`started-in-auto.json` in the chat's folder).
   - The dashboard starts the next chat with Claude in the mode chosen last, but never in Plan or Bypass permissions.
 - Without a chosen mode Gemini and Grok begin as their programs do for their person: Gemini with `agentMode` of its settings, else `auto` where
   that is offered; Grok with `[ui] permission_mode`. If that mode asks nothing, its person is asked once on their computer.
