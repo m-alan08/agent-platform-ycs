@@ -40,6 +40,7 @@ import type { AppReader } from './follow/reader';
 import { sendMadeFiles } from './made-files';
 import { type OwnQuestion, type OwnRight } from './own/agreed';
 import { ownAnswer } from './own/answer';
+import type { ProjectRules } from './own/program';
 import { type Named, NamedPlaces, hasSecret, judge, readFileOf } from './own/named';
 import { OwnTools } from './own/tools';
 import { answerQuestion } from './question';
@@ -75,6 +76,7 @@ import {
   redact,
   removeWorktree,
   runTestsOnCommit,
+  claudeRulesOf,
   whatItBrings,
 } from './repo';
 import { watchWork, workOf } from './work';
@@ -358,7 +360,17 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
   const tools = new OwnTools();
   /** The modes that ask nothing any more, as the program last named them. */
   let unasked = new Set<string>();
+  /** The one that its person's settings start it in. */
+  let startsIn: string | undefined;
+  let askedForStart = false;
+  /** Whether to ask now if that one may be used: once, for they did not choose it here. */
+  const asksForStart = () => {
+    if (!own?.startsAsSet || askedForStart || !startsIn || !unasked.has(startsIn)) return false;
+    if (o.own?.agreed('unasked') !== undefined) return false;
+    return (askedForStart = true);
+  };
   const tellSetup = (setup: AgentSetup) => {
+    startsIn = setup.mode;
     unasked = new Set(setup.modes.flatMap((m) => (m.unasked ? [m.id] : [])));
     o.client
       .reportSetup(o.agentId, setup)
@@ -575,7 +587,10 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
           { refreshModels, couldNotStart: () => lookAgain() },
           codeOk,
           !!draws,
-          { tools, tellSetup, isUnasked: (m) => unasked.has(m), follower, clones, places, holding },
+          {
+            ...{ tools, tellSetup, isUnasked: (m) => unasked.has(m), asksForStart },
+            ...{ follower, clones, places, holding },
+          },
         );
         stats[outcome]++;
         return outcome;
@@ -677,6 +692,7 @@ async function processRun(
     tools: OwnTools;
     tellSetup: (s: AgentSetup) => void;
     isUnasked: (mode: string) => boolean;
+    asksForStart: () => boolean;
     follower: Follower | undefined;
     clones: Clones | undefined;
     places: NamedPlaces;
@@ -994,14 +1010,20 @@ async function processRun(
       stays,
       trusted,
       ...theirs
-    }: { stays: boolean; trusted: boolean; beside?: boolean; theirs?: boolean },
+    }: {
+      stays: boolean;
+      trusted: boolean;
+      rules?: ProjectRules;
+      beside?: boolean;
+      theirs?: boolean;
+    },
   ): Promise<ExecuteResult> => {
     const { mode: wanted, others } = run.own!;
     const allowed = async () =>
       o.own!.agreed('unasked') === true ||
       (await o.own!.ask({ right: 'unasked' }, AbortSignal.any([ac.signal, limit.signal])));
     const unasked =
-      wanted && !others && setup.isUnasked(wanted)
+      !others && (wanted ? setup.isUnasked(wanted) : setup.asksForStart())
         ? await allowed()
         : o.own!.agreed('unasked') === true;
     // Its own app keeps this answer with its chats: it is not one of those to show.
@@ -1079,18 +1101,22 @@ async function processRun(
     return undefined;
   };
   /** Whether what this repository brings may run here. Its person is asked once for each state of it. */
-  const trusts = async (entry: AllowedRepository): Promise<boolean> => {
+  const trusts = async (
+    entry: AllowedRepository,
+  ): Promise<{ trusted: boolean; rules?: ProjectRules }> => {
     const { repository, baseRef } = run.workspace!;
     const at = await git(['rev-parse', '--verify', '--quiet', `${baseRef}^{commit}`], entry.path, {
       allowExit: [1, 128],
     });
-    const brings = await whatItBrings(entry, at.trim() || entry.baseBranch);
-    if (!brings) return true;
+    const ref = at.trim() || entry.baseBranch;
+    const brings = await whatItBrings(entry, ref);
+    if (!brings) return { trusted: true };
     const right: OwnRight = `trust:${run.projectId}/${repository}:${brings.hash}`;
-    return (
+    const trusted =
       o.own!.agreed(right) ??
-      o.own!.ask({ right, repository, files: brings.files.slice(0, 20) }, ac.signal)
-    );
+      (await o.own!.ask({ right, repository, files: brings.files.slice(0, 20) }, ac.signal));
+    const rules = trusted ? await claudeRulesOf(entry, ref) : undefined;
+    return { trusted, ...(rules ? { rules } : {}) };
   };
   let starting: Promise<void> | undefined;
   /** Its last words are on their way to the server. */
@@ -1231,7 +1257,8 @@ async function processRun(
           `test "${ws.test}" is not allowlisted for ${ws.repository} on this machine`,
         );
       // First: git may run programs as it writes files, or looks at them.
-      const trusted = !!run.own && (await trusts(entry));
+      const trust = run.own ? await trusts(entry) : { trusted: false };
+      const { trusted } = trust;
       step('trust');
       // Nobody works in a clone of ours.
       const looked =
@@ -1324,7 +1351,7 @@ async function processRun(
         });
       const res = await (
         run.own
-          ? answerOwn(wt.dir, files, { stays: !!wt.stays, trusted })
+          ? answerOwn(wt.dir, files, { stays: !!wt.stays, ...trust })
           : execute({
               ...rights,
               ...(warm ? { warm } : {}),

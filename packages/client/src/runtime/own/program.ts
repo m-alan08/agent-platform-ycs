@@ -3,6 +3,12 @@ import type { AgentSetup } from '@ycs/protocol';
 import type { UsageReading } from '../usage';
 import type { PartBook } from './book';
 
+/** Of the settings that a repository brings for Claude Code. */
+export interface ProjectRules {
+  allow: string[];
+  additionalDirectories: string[];
+}
+
 export interface OwnInput {
   chatId: string;
   /** For the session that is there. */
@@ -32,6 +38,10 @@ export interface OwnInput {
   others?: boolean;
   /** The person trusts what this repository brings, such as its connectors. */
   trusted: boolean;
+  /** What this repository allows and its person trusts, as it was when they said so. */
+  rules?: ProjectRules;
+  /** Somebody else's words are in it: only what its person allowed for everything holds. */
+  others?: boolean;
   tools: { url: string; key: string };
   /** What lies here in the end, the person gets with the answer. */
   out?: string;
@@ -56,6 +66,8 @@ export interface OwnProgram {
   answer(input: OwnInput): Promise<{ provider: string; session?: string }>;
   /** (1.22.0) It can be told more during an answer. */
   takesMore?: boolean;
+  /** Its person's settings say in which mode it starts: one that asks nothing is agreed to as well. */
+  startsAsSet?: boolean;
   close(): Promise<void>;
 }
 

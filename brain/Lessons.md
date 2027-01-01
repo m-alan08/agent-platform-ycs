@@ -20,6 +20,8 @@ Update a line when it changes. Do not add duplicates.
 - **Do not hand an AI a list of files it must not touch.** Chats got the files of all earlier chats and refused to edit. Fixed in 0.4.7: they are told as information only.
 - Claude's `-p` loads a project's hooks and connectors without asking.
 - Codex asks more than in its own app when a folder is passed as `untrusted` without an `approvalPolicy`: it then asks about almost every command. Since 0.180 it also answers most questions itself (`auto_review`) unless told `user`. A thread keeps the last mode it was told, so say all of it each time. (2027-01-01, tried with the real 0.180 and a stand-in for the model; its reviewer itself not tried.)
+- Claude's `-p` starts in "Ask before changes", while `claude` in a terminal starts in Auto (since 2.1.283) where nothing is set. So Agentycs asks more than the terminal until somebody chooses Auto. Read in Claude's documentation, 2027-01-01.
+- Claude's `-p` leaves out what a repository's settings allow unless its folder was trusted in a terminal. Seen with the real program and a stand-in model, 2027-01-01.
 - Codex: `exec` threads are hidden from its default lists, and a thread another server answers is reported as `interrupted`.
 - Grok: a refused question makes its tool fail. Never answer it with an error.
 - Google refuses sign-in in windows inside apps. Always use the person's own browser.

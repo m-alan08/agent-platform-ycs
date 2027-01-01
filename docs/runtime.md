@@ -124,6 +124,17 @@ itself, its questions, and they are answered in the chat (`runtime/own/`).
   that is "Approve for me" where the file says nothing. Held back to "Ask for approval" all the same: a teammate's AI wrote
   in the chat, a repository's `.codex/config.toml` turned the questions off, or the person said no to such modes here.
   What they allow "in this session" holds for the chat while the worker runs, though Codex may start again in between.
+- Claude asks here when Claude Code itself would: its modes, rules, settings and hooks decide, and nothing of ours adds a
+  question.
+  - Its person's and local settings hold by themselves. What the repository's own `.claude/settings.json` allows, Claude
+    Code leaves out until the folder is trusted in a terminal. Once the person has trusted the repository here, the worker
+    gives those rules along (`--settings`), as they were in the commit that was trusted, and not for an answer with words
+    of a teammate's AI.
+  - "Always" takes everything that Claude Code suggests. What holds for a session is kept while the worker runs, also when
+    the chat's program ends in between.
+  - An answer whose id is `mode:<id>` changes the mode, and the server keeps that for the chat.
+  - A mode of its person's settings that asks nothing is agreed to like a chosen one. They are asked once.
+  - The dashboard starts the next chat with Claude in the mode chosen last, but never in Plan or Bypass permissions.
 - The program is the maker's, unchanged. It gets no key of ours and no API key that would cost money beside the plan.
 - `PartBook` sends what it reports within 40 ms, without credentials, without the paths of this computer, and holds back the
   last word of a text that still grows, so that no half of a key gets through.

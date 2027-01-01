@@ -33,6 +33,7 @@ import {
   PartBook,
   SimulatedExecutor,
   allowRepository,
+  askOf,
   runWorker,
   setRepoAllowlistFile,
 } from '../packages/client/src/runtime';
@@ -880,6 +881,47 @@ describe('an answer of an AI’s own program', () => {
     ]);
   });
 
+  it('asks once if it may start as its person set it, and holds a no', async () => {
+    const executor = new Scripted([]);
+    executor.own.startsAsSet = true;
+    const set = { ...SETUP, mode: 'all' };
+    executor.own.setup = () => Promise.resolve(set);
+    const x = await setup(executor);
+    const { chat } = await x.start('One');
+    await x.over(chat.id);
+    await x.say(chat.id, 'Two');
+    await x.over(chat.id);
+    expect(x.asked).toEqual(['unasked']);
+    expect(executor.inputs.map((i) => [i.mode, i.unasked])).toEqual([
+      [undefined, false],
+      [undefined, false],
+    ]);
+  });
+
+  it('keeps the mode that an answer to it chose, also for an answer that begins again', async () => {
+    const seen: Array<string | undefined> = [];
+    const x = await setup(
+      new Scripted([
+        async ({ book, mode }) => {
+          seen.push(mode);
+          const options = [{ id: 'mode:all', label: 'Go', kind: 'yes' as const }];
+          await book.ask({ id: 'q', about: 'plan', title: 'Go ahead?', options });
+          throw new ExecutorError('error', 'it broke');
+        },
+        ({ mode }) => void seen.push(mode),
+        ({ mode }) => void seen.push(mode),
+      ]),
+    );
+    const { chat } = await x.start('One', { mode: 'default' });
+    const ask = await x.openAsk(chat.id);
+    await x.answer(chat.id, ask.id, { option: 'mode:all' });
+    await x.over(chat.id);
+    await x.say(chat.id, 'Two');
+    await x.over(chat.id);
+    expect((await x.client.getChat(chat.id)).chat.modes).toEqual({ [x.claude.id]: 'all' });
+    expect(seen).toEqual(['default', 'all', 'all']);
+  });
+
   it('leaves nothing behind when its chat is deleted, but what the founder may still read', async () => {
     const x = await setup(
       new Scripted([
@@ -917,7 +959,11 @@ describe('an answer of an AI’s own program', () => {
 
 describe.skipIf(!CLAUDE)('the real Claude Code', () => {
   /** With a home of its own, so that nothing of whoever runs the tests is used. */
-  async function real(script: Parameters<typeof scriptedClaudeApi>[0], home: object = {}) {
+  async function real(
+    script: Parameters<typeof scriptedClaudeApi>[0],
+    home: object = {},
+    env: Record<string, string> = {},
+  ) {
     const root = mkdtempSync(join(tmpdir(), 'ycs-own-claude-'));
     const api = await scriptedClaudeApi(script);
     ends.push(async () => {
@@ -929,9 +975,12 @@ describe.skipIf(!CLAUDE)('the real Claude Code', () => {
       writeFileSync(join(root, path), text as string);
     }
     const bin = join(root, 'claude');
+    const set = Object.entries(env)
+      .map(([k, v]) => `${k}='${v}'`)
+      .join(' ');
     writeFileSync(
       bin,
-      `#!/bin/sh\necho start >> '${root}/starts'\nHOME='${root}' ANTHROPIC_BASE_URL=${api.url} ANTHROPIC_API_KEY=none CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 exec '${CLAUDE}' "$@"\n`,
+      `#!/bin/sh\necho start >> '${root}/starts'\nHOME='${root}' ANTHROPIC_BASE_URL=${api.url} ANTHROPIC_API_KEY=none CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 ${set} exec '${CLAUDE}' "$@"\n`,
     );
     chmodSync(bin, 0o755);
     const executor = new ClaudeHeadlessExecutor({ bin });
@@ -1088,6 +1137,214 @@ describe.skipIf(!CLAUDE)('the real Claude Code', () => {
       tools: [['echo hi', 'done']],
       said: ['A hook stopped this answer: enough'],
     });
+  }, 60_000);
+
+  /** The folder of a test on this computer, from what the model was told. */
+  const inWork = (body: string, name: string) =>
+    `${/working directory: ([^\\\n"]+)/i.exec(body)![1]!.trim()}/${name}`;
+  const isAsk = (p: ChatPart) => p.kind === 'ask';
+  const asksOf = async (x: Awaited<ReturnType<typeof real>>, chatId: string) =>
+    (await x.parts(chatId)).filter(isAsk).length;
+  const modeIn = (x: Awaited<ReturnType<typeof real>>, chatId: string) =>
+    x.client.getChat(chatId).then((d) => d.chat.modes?.[x.claude.id]);
+  const run = (command: string) => [uses('Bash', { command, description: 'Run' })];
+
+  it('takes all of what "always" means, and keeps it when its program has ended', async () => {
+    const far = mkdtempSync(join(tmpdir(), 'ycs-far-'));
+    ends.push(() => rmSync(far, { recursive: true, force: true }));
+    const put = (name: string) => [uses('Write', { file_path: join(far, name), content: 'x' })];
+    const x = await real([
+      ...[put('one'), put('two'), [says('A')]],
+      ...[put('three'), [says('B')]],
+    ]);
+    const { chat } = await x.start('Go');
+    const ask = await x.openAsk(chat.id);
+    const always = ask.options!.find((o) => o.kind === 'always')!;
+    expect(always.label).toContain('Allow all edits in this session, also in ');
+    await x.answer(chat.id, ask.id, { option: always.id });
+    await x.over(chat.id);
+    expect(await asksOf(x, chat.id)).toBe(1);
+    expect(await modeIn(x, chat.id)).toBe('acceptEdits');
+    // As after ten minutes without a message.
+    await x.executor.own.close();
+    await x.say(chat.id, 'More');
+    await x.over(chat.id);
+    expect(x.starts()).toBeGreaterThan(2);
+    expect(await asksOf(x, chat.id)).toBe(1);
+    expect(existsSync(join(far, 'three'))).toBe(true);
+  }, 60_000);
+
+  it('goes on after a plan in the mode that was chosen for it, and not in planning again', async () => {
+    const plan = (body: string) => [
+      uses('Write', {
+        file_path: /\/[^"\s\\]*\.claude\/plans\/[\w.-]+\.md/.exec(body)![0],
+        content: '# The plan',
+      }),
+    ];
+    const x = await real([
+      ...[plan, [uses('ExitPlanMode', {})], [says('Done.')]],
+      ...[(b: string) => [uses('Write', { file_path: inWork(b, 'n.txt'), content: 'x' })]],
+      [says('Written.')],
+    ]);
+    const { chat } = await x.start('Go', { mode: 'plan' });
+    const ask = await x.openAsk(chat.id);
+    expect(ask).toMatchObject({ about: 'plan', detail: '# The plan' });
+    // Nothing that asks nothing is offered where that was not allowed.
+    expect(ask.options!.map((o) => o.id)).toEqual(['mode:acceptEdits', 'mode:default', 'no']);
+    await x.answer(chat.id, ask.id, { option: 'mode:acceptEdits' });
+    await x.over(chat.id);
+    expect(await modeIn(x, chat.id)).toBe('acceptEdits');
+    await x.say(chat.id, 'Write it');
+    await x.over(chat.id);
+    expect(await asksOf(x, chat.id)).toBe(1);
+    // That is this chat's. Where a new one starts has not changed.
+    expect((await x.client.agentSetup(x.claude.id)).mode).toBe('default');
+  }, 60_000);
+
+  it('offers to go on in auto after a plan, where that is allowed', () => {
+    const exit = { subtype: 'can_use_tool', tool_name: 'ExitPlanMode', input: { plan: 'P' } };
+    const first = (r: object, o: object) => askOf('a', { ...exit, ...r }, o)!.part.options![0]!.id;
+    expect(first({ auto_mode_offered: true }, { unasked: true })).toBe('mode:auto');
+    expect(first({}, { unasked: true, before: 'bypassPermissions' })).toBe(
+      'mode:bypassPermissions',
+    );
+    expect(first({ auto_mode_offered: true }, { unasked: false, before: 'auto' })).toBe(
+      'mode:acceptEdits',
+    );
+    expect(
+      askOf('a', exit, { unasked: true, before: 'auto' })!.reply({ option: 'mode:auto' }),
+    ).toMatchObject({
+      updatedPermissions: [{ type: 'setMode', mode: 'auto', destination: 'session' }],
+    });
+  });
+
+  it('holds what a trusted repository allows, as it was when its person trusted it', async () => {
+    const x = await real([run('touch made.txt'), run('touch more.txt'), [says('Done.')]]);
+    const allow = (...rules: string[]) => {
+      mkdirSync(join(x.repo, '.claude'), { recursive: true });
+      const settings = JSON.stringify({ permissions: { allow: rules } });
+      writeFileSync(join(x.repo, '.claude/settings.json'), settings);
+      g(x.repo, 'add', '-A');
+      g(x.repo, 'commit', '-q', '-m', 'rules');
+    };
+    allow('Bash(touch made.txt)');
+    const { chat } = await x.start('Go', { repository: REPO });
+    // Not trusted: each is asked about.
+    for (const file of ['made.txt', 'more.txt']) {
+      const ask = await x.openAsk(chat.id);
+      expect(ask.detail).toContain(file);
+      await x.answer(chat.id, ask.id, { option: 'yes' });
+      await x.until(async () =>
+        (await x.parts(chat.id)).every(
+          (p) => p.id !== ask.id || (isAsk(p) && (p as PartOf<'ask'>).state !== 'open'),
+        ),
+      );
+    }
+    await x.over(chat.id);
+    const y = await real([run('touch made.txt'), run('touch more.txt'), [says('Done.')]]);
+    mkdirSync(join(y.repo, '.claude'));
+    writeFileSync(
+      join(y.repo, '.claude/settings.json'),
+      JSON.stringify({ permissions: { allow: ['Bash(touch made.txt)'] } }),
+    );
+    g(y.repo, 'add', '-A');
+    g(y.repo, 'commit', '-q', '-m', 'rules');
+    y.reply.to = () => Promise.resolve(true);
+    const two = await y.start('Go', { repository: REPO });
+    const ask = await y.openAsk(two.chat.id);
+    expect(ask.detail).toContain('more.txt');
+    await y.answer(two.chat.id, ask.id, { option: 'yes' });
+    await y.over(two.chat.id);
+    expect(await asksOf(y, two.chat.id)).toBe(1);
+  }, 60_000);
+
+  it('says so when it cannot use the chosen mode, and never leaves it unsaid', async () => {
+    const x = await real([[says('A')]]);
+    const { chat } = await x.start('Go', { mode: 'auto' });
+    await x.over(chat.id);
+    expect(x.asked).toEqual(['unasked']);
+    expect(of(await x.parts(chat.id), 'notice').map((p) => p.text)).toContain(
+      'That mode is not allowed on this computer yet.',
+    );
+  }, 60_000);
+
+  it('lets Claude decide by itself in auto: nobody is asked', async () => {
+    const x = await real([run('npm run deploy'), [says('Done.')]]);
+    x.agreed.set('unasked', true);
+    const { chat } = await x.start('Go', { mode: 'auto' });
+    await x.over(chat.id);
+    // Its own check does not run before a stand-in for the model, so it refuses. It does not ask.
+    expect(await asksOf(x, chat.id)).toBe(0);
+    expect(of(await x.parts(chat.id), 'tool').map((p) => p.state)).not.toContain('done');
+  }, 60_000);
+
+  it('answers in bypass without a question, and where a new chat starts stays as it was', async () => {
+    const x = await real(
+      [run('touch made.txt'), [says('A')], run('touch more.txt'), [says('B')]],
+      {},
+      {
+        IS_SANDBOX: '1',
+      },
+    );
+    x.agreed.set('unasked', true);
+    const { chat } = await x.start('Go', { mode: 'bypassPermissions' });
+    await x.over(chat.id);
+    await x.say(chat.id, 'More');
+    await x.over(chat.id);
+    expect(await asksOf(x, chat.id)).toBe(0);
+    expect(of(await x.parts(chat.id), 'tool').map((p) => p.state)).toEqual(['done', 'done']);
+    expect((await x.client.agentSetup(x.claude.id)).mode).toBe('default');
+  }, 60_000);
+
+  it('takes a mode that came before it began, and gives words of others nothing more', async () => {
+    const far = mkdtempSync(join(tmpdir(), 'ycs-far-'));
+    ends.push(() => rmSync(far, { recursive: true, force: true }));
+    const read = (name: string) => [uses('Read', { file_path: join(far, name) })];
+    for (const name of ['a', 'b', 'c']) writeFileSync(join(far, name), name);
+    const x = await real([
+      ...[[uses('Write', { file_path: 'n.txt', content: 'x' })], read('a'), [says('A')]],
+      ...[read('b'), [says('B')], read('c'), [says('C')]],
+    ]);
+    const dir = join(x.dir, 'own');
+    mkdirSync(dir);
+    const say = async (more: Partial<OwnInput>) => {
+      const asks: string[] = [];
+      const book = new PartBook({ send: () => Promise.resolve({ took: true }) });
+      const ask = book.ask.bind(book);
+      book.ask = (p) => {
+        asks.push(p.title);
+        void ask(p);
+        return Promise.resolve({ option: p.options!.find((o) => o.kind === 'always')!.id });
+      };
+      const r = await x.executor.own.answer({
+        ...{ chatId: 'c', prompt: 'x', whole: 'x', stays: true, workdir: dir, book },
+        ...{ readDirs: [], about: '', unasked: false, trusted: false },
+        ...{ scratch: join(x.dir, 'scratch'), tools: { url: 'http://127.0.0.1:9', key: 'k' } },
+        signal: new AbortController().signal,
+        ...{ onMode: () => {}, onSession: () => {}, onUsage: () => {}, onModel: () => {} },
+        onSetup: () => {},
+        ...more,
+      });
+      await book.end();
+      await x.executor.own.close();
+      return { asks: asks.length, session: r.session! };
+    };
+    const first = await say({ onMode: (f) => f('acceptEdits') });
+    expect(first.asks).toBe(1); // about the file that is elsewhere, and not about its own
+    const { session } = first;
+    expect((await say({ session })).asks).toBe(0);
+    expect((await say({ session, others: true })).asks).toBe(1);
+  }, 60_000);
+
+  it('lists the mode that denies what it would ask, where its person’s settings start in it', async () => {
+    const x = await real([run('touch made.txt'), [says('A')]], {
+      '.claude/settings.json': JSON.stringify({ permissions: { defaultMode: 'dontAsk' } }),
+    });
+    const s = await x.client.agentSetup(x.claude.id);
+    expect([s.mode, s.modes.at(-1)!.id]).toEqual(['dontAsk', 'dontAsk']);
+    const { chat } = await x.start('Go');
+    await x.over(chat.id);
+    expect(await asksOf(x, chat.id)).toBe(0);
   }, 60_000);
 
   it('goes on in a copy of a session that its own app has open', async () => {

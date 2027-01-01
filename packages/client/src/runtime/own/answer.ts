@@ -12,7 +12,7 @@ import { ExecutorError } from '../executor';
 import { PartBook } from './book';
 import { Named, type NamedPlaces } from './named';
 import { NO_INTERNET, online } from './online';
-import type { OwnInput, OwnProgram } from './program';
+import type { OwnInput, OwnProgram, ProjectRules } from './program';
 import type { OwnTools } from './tools';
 
 /** What the person and the team tell every AI. Nothing of ours. */
@@ -95,6 +95,7 @@ export interface OwnRunOptions {
   beside?: boolean;
   theirs?: boolean;
   trusted: boolean;
+  rules?: ProjectRules;
   unasked: boolean;
   refused?: boolean;
   draws: boolean;
@@ -155,6 +156,8 @@ export function ownAnswer(o: OwnRunOptions) {
   });
   const over = new AbortController();
   let toMode: ((mode: string) => void) | undefined;
+  /** Chosen before the program could be told. */
+  let earlyMode: string | undefined;
   let say: ((text: string, read: () => void) => void) | undefined;
   const early: Array<() => void> = [];
   const given = new Set<string>();
@@ -175,8 +178,10 @@ export function ownAnswer(o: OwnRunOptions) {
         for (const order of r.orders) {
           after = order.n;
           if (order.kind === 'answer') book.answer(order);
-          else if (order.kind === 'mode') toMode?.(order.mode);
-          else if (order.kind === 'say' && !given.has(order.id)) {
+          else if (order.kind === 'mode') {
+            if (toMode) toMode(order.mode);
+            else earlyMode = order.mode;
+          } else if (order.kind === 'say' && !given.has(order.id)) {
             given.add(order.id);
             const id = SAID + order.id;
             const read = () => {
@@ -242,11 +247,15 @@ export function ownAnswer(o: OwnRunOptions) {
         ...(o.refused ? { refused: true } : {}),
         ...(run.own!.others ? { others: true } : {}),
         trusted: o.trusted,
+        ...(run.own!.others ? { others: true } : o.rules ? { rules: o.rules } : {}),
         tools: { url, key },
         out: o.out,
         scratch: join(o.scratch, 'own'),
         book,
-        onMode: (f) => (toMode = f),
+        onMode: (f) => {
+          toMode = f;
+          if (earlyMode) f(earlyMode);
+        },
         onSay: (f) => {
           say = f;
           for (const tell of early.splice(0)) tell();
