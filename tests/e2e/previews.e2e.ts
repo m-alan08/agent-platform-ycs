@@ -5,6 +5,7 @@
  * dashboard must already run, built (default http://127.0.0.1:3317). Usage: pnpm test:e2e:previews
  */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -34,8 +35,17 @@ const check = (ok: boolean, msg: string) => {
 const sample = (name: string) =>
   new Uint8Array(readFileSync(join(import.meta.dirname, '../fixtures/previews', name)));
 
-/** Nobody listens there. A request to it would still be seen. */
-const AWAY = 'http://127.0.0.1:9';
+const away: string[] = [];
+/**
+ * What reaches it counts: Chrome now and then tells of a request that it then does not send, as the
+ * page that holds the file does not allow it.
+ */
+const outside = createServer((q, r) => {
+  away.push(`outside${q.url}`);
+  r.end();
+});
+await new Promise<void>((r) => outside.listen(0, '127.0.0.1', r));
+const AWAY = `http://127.0.0.1:${(outside.address() as AddressInfo).port}`;
 const EVIL = `<img src="${AWAY}/i" onerror="try { parent.hacked = 1 } catch {}"><script>try { parent.hacked = 1 } catch {}</script>`;
 const files: Record<string, Uint8Array> = {
   'one.pdf': sample('one.pdf'),
@@ -95,7 +105,6 @@ try {
   });
 
   const errors: string[] = [];
-  const away: string[] = [];
   const scripts: string[] = [];
   const watch = (page: Page) => {
     page.on('pageerror', (e) => errors.push(e.message));
@@ -106,7 +115,7 @@ try {
     page.on('request', (r) => {
       const url = r.url();
       if (/^(blob|data|about):/.test(url)) return;
-      if (![base, server].includes(new URL(url).origin)) away.push(url);
+      if (![base, server, AWAY].includes(new URL(url).origin)) away.push(url);
     });
   };
   const open = async (width: number, theme: 'light' | 'dark') => {
@@ -462,6 +471,7 @@ try {
 } finally {
   await browser.close();
   await app.close();
+  outside.close();
   rmSync(dir, { recursive: true, force: true });
 }
 console.log(failures.length ? `${failures.length} failure(s)` : 'all good');

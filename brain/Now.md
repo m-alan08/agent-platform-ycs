@@ -3,7 +3,7 @@
 As of 2027-01-01. Check `git log` and the open pull requests before relying on it.
 
 ## State
-- Mac app: 0.4.9 is released; it finds updates also where many share one address. All older versions updated to it on GitHub's Macs.
+- Mac app: 0.4.10 asks only when the AI's own app would ([[Decisions]]), tried with stand-in AIs, not yet with real ones. 0.4.9 and later find updates also where many share one address.
 - "Update" is tried on GitHub's Macs with every published app, also after "Later": `.github/workflows/updates.yml`.
 - Server and pages run on Railway.
 - Works: chats with Claude, ChatGPT, Gemini and Grok, handoff at a limit, team channels, overlap warnings, pull request on a click, dictation, self-update.
@@ -13,7 +13,7 @@ As of 2027-01-01. Check `git log` and the open pull requests before relying on i
 
 ## Next
 1. The test with two people on two Macs: `docs/two-macs.md`. The practice repository exists.
-3. Then the order in [[Product]]: phone app, then cloud.
+2. Then the order in [[Product]]: phone app, then cloud.
 
 ## Waits for a person
 - Merge or close [#71](https://github.com/m-alan08/agent-platform-ycs/pull/71) (acceptance record) and [#86](https://github.com/m-alan08/agent-platform-ycs/pull/86) (master-plan skill).
@@ -26,5 +26,6 @@ As of 2027-01-01. Check `git log` and the open pull requests before relying on i
 - Agents finishing whole objectives with real models after the changes of 2026-12-31; `pnpm eval` uses stand-ins.
 - The usage ring with real accounts: ChatGPT's and Gemini's limits of single models, and Grok's wording, were read from documentation and made-up samples only.
 - Cursor with a real account.
+- Grok beyond a few chats: its free plan ran out on 2027-01-01 after 4 of 42 cases.
 - Connecting the ChatGPT, claude.ai and Grok web apps to our server.
 - Full list: `docs/limitations.md`.

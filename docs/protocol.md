@@ -147,6 +147,12 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.31.0 (additive: when a chat tries again)
+
+- `ChatStatus.until` is also set while `queued`, when its AI answered "too many requests": it is tried again then.
+  Until now it was `null` there. The schema is unchanged.
+- An answer to a question may have an option `mode:<id>`: besides the yes it sets the chat's mode for that AI.
+
 ### 1.30.0 (additive: what is over, and a chat's work given to a teammate)
 
 - `ChatListItem.landed`: `merged` or `closed` when the pull request of the chat's newest changes is. Absent while it is
