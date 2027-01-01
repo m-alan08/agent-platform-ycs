@@ -261,4 +261,5 @@ with a real AI.
   one is held back. Only the first 500 changed files are matched. Without sign-in everybody counts as owner.
 - **The week** reads the newest 200 chats of each kind; pull requests from before this version have no opening time.
   There is no weekly mail: the server sends no mail.
-- None of the new screens was seen with a real account; the browser suites cover the older screens around them.
+- None of the new screens has a browser test of its own or was seen with a real account. The 14 browser suites, which
+  cover the screens around them, passed on this build (2027-01-01).
