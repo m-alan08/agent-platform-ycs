@@ -708,6 +708,37 @@ describe('the lock around the whole program', () => {
     );
     expect(lockedIn([], lock(), root, 'win32')).toBeNull();
   });
+  it('opens on a Mac the devices that programs need, and no disk or foreign terminal', () => {
+    const rules = seatbeltProfile(lock()).split('\n');
+    const about = rules.filter((r) => r.includes('/dev'));
+    expect(about).toEqual([
+      expect.stringMatching(/^\(deny file-read\* .*\(subpath "\/dev"\)/),
+      '(allow file-read* (literal "/dev"))',
+      `(allow file-read* file-write* (subpath "/dev/fd") ${[
+        ...['null', 'zero', 'random', 'urandom', 'tty', 'stdin', 'stdout', 'stderr', 'ptmx'],
+        ...['dtracehelper', 'autofs_nowait'],
+      ]
+        .map((d) => `(literal "/dev/${d}")`)
+        .join(' ')})`,
+      '(allow file-read* file-write* (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))',
+    ]);
+    // Nothing is written that no rule allows, and the later rule counts.
+    expect(rules.indexOf('(deny file-write*)')).toBeLessThan(rules.indexOf(about[1]!));
+  });
+  it('shows on a Mac nothing of other programs but that they run, and stops none', () => {
+    // Either of the two last denials alone leaves the arguments and environment readable.
+    expect(
+      seatbeltProfile(lock())
+        .split('\n')
+        .filter((r) => /signal|process-info|sysctl/.test(r)),
+    ).toEqual([
+      '(deny signal)',
+      '(allow signal (target same-sandbox))',
+      '(deny process-info*)',
+      '(allow process-info* (target same-sandbox))',
+      '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
+    ]);
+  });
   it('keeps their settings apart from the person’s own', () => {
     const home = join(root, 'home');
     for (const kind of Object.values(ACP_KINDS)) {

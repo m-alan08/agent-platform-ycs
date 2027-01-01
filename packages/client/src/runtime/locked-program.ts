@@ -89,6 +89,14 @@ const SERVICES = [
   'com.apple.SystemConfiguration.configd',
   'com.apple.SystemConfiguration.DNSConfiguration',
 ];
+/**
+ * What of a Mac's `/dev` is open. Not the disks, nor the terminals of other windows: with those a
+ * program could read what the person types there, and write to it.
+ */
+const DEVICES = [
+  ...['null', 'zero', 'random', 'urandom', 'tty', 'stdin', 'stdout', 'stderr', 'ptmx'],
+  ...['dtracehelper', 'autofs_nowait'],
+].map((d) => `/dev/${d}`);
 const TOOLS = ['/bin', '/sbin', '/usr/bin', '/usr/sbin', '/usr/local', '/opt', '/snap'];
 
 export function bwrapArgs(l: ProgramLock, cwd: string): string[] {
@@ -128,11 +136,15 @@ export function seatbeltProfile(l: ProgramLock): string {
     '(allow default)',
     // The later rule counts.
     '(deny file-write*)',
-    ...rule('deny file-read*', outerFirst(there([homedir(), ...TMP, ...l.hide]))),
+    ...rule('deny file-read*', outerFirst(there([homedir(), ...TMP, '/dev', ...l.hide]))),
     // Whether something is there, which finding a path needs. Not what is in it.
     '(allow file-read-metadata)',
     ...rule('allow file-read*', there([l.program, ...(l.parts ?? []), ...l.read, ...l.write])),
-    ...rule('allow file-write*', [...there(l.write), '/dev']),
+    ...rule('allow file-write*', there(l.write)),
+    '(allow file-read* (literal "/dev"))',
+    `(allow file-read* file-write* ${q('/dev/fd')} ${DEVICES.map((d) => `(literal "${d}")`).join(' ')})`,
+    // A terminal that it made itself: the system marks it as its own.
+    '(allow file-read* file-write* (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))',
     ...rule('deny file-write*', there(l.keep)),
     ...(l.offline || l.only ? ['(deny network*)'] : []),
     ...(l.here ? ['(deny network-outbound (remote ip "localhost:*"))'] : []),
@@ -142,7 +154,12 @@ export function seatbeltProfile(l: ProgramLock): string {
     ...['lsopen', 'appleevent-send', 'job-creation', 'mach-register'].map((w) => `(deny ${w})`),
     '(deny mach-lookup)',
     `(allow mach-lookup ${SERVICES.map((s) => `(global-name "${s}")`).join(' ')})`,
-    ...['(deny signal)', '(allow signal (target same-sandbox))'],
+    // Of other processes only that they run. Their arguments and environment take both rules.
+    ...['signal', 'process-info*'].flatMap((w) => [
+      `(deny ${w})`,
+      `(allow ${w} (target same-sandbox))`,
+    ]),
+    '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
     ...(l.alone
       ? [
           '(deny process-exec*)',

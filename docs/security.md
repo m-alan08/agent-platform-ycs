@@ -158,7 +158,9 @@ outside explicitly created projects.
   chats it sees only this chat's folders and its own settings. It keeps the internet, because its model is
   there, and therefore starts no other program, also none that a file of a project names. Code runs in a
   second lock, started by the worker, without any connection, also none to programs outside: on Linux it
-  has no `/run`, on a Mac it may not ask the system to open or start anything. It ends with its answer. Changes to an AI app's settings, to `.git` and
+  has no `/run`, on a Mac it may not ask the system to open or start anything. It ends with its answer.
+  In both locks a program learns of other programs only that they run, on Linux not even that, and it opens
+  no disk device and no terminal but one that it made. Changes to an AI app's settings, to `.git` and
   outside the folder are refused, as are pages on this computer and in its network, whatever their name.
   Where a page leads on to is up to the program; on a Mac the lock also keeps Gemini and Grok from everything
   that listens on the computer. Grok answers a teammate's question with a
