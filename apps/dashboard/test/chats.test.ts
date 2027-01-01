@@ -9,6 +9,7 @@ import {
   meets,
   newTeammates,
   pickName,
+  briefRows,
   pickOf,
   seconds,
   stateLine,
@@ -74,6 +75,50 @@ describe('the state of a chat', () => {
       /^Claude gets too many requests now\. It tries again at .+\.$/,
     );
     expect(stateLine({ ...status, state: 'queued' })).toBe('Waiting for Claude to start');
+  });
+  it('says who goes on and when while every AI is at its limit, and no time that nobody knows', () => {
+    const now = new Date('2026-12-23T09:00:00Z');
+    const continues = { agentId: 'agt_1', agentName: 'Codex', tries: 0 };
+    const of = (at: string | null) =>
+      stateLine({ ...status, state: 'limited', continues: { ...continues, at } }, now);
+    expect(of('2026-12-23T11:00:00Z')).toMatch(/^Continues with Codex at \d+:00/);
+    expect(of('2026-12-23T08:00:00Z')).toBe('Continues with Codex');
+    expect(of(null)).toBe('Waits for room');
+    expect(stateLine({ ...status, state: 'stopped', gaveUp: true })).toBe(
+      'Stopped after 3 tries at the limit',
+    );
+    expect(stateLine({ ...status, state: 'stopped' })).toBe('Stopped');
+  });
+  it('shows what the next AI was given in rows, and whose words a row is', () => {
+    const brief = {
+      ...{ runId: 'run_1', fromName: 'Claude', toName: 'Codex', at: '', text: '' },
+      request: 'Test it',
+      plan: [
+        { text: 'Run the tests', state: 'done' as const },
+        { text: 'Fix parse()', state: 'now' as const },
+      ],
+      files: ['a.ts', 'b.ts'],
+      filesTotal: 14,
+      draft: true,
+      commands: [
+        { text: 'pnpm test', result: 'failed' as const },
+        { text: 'pnpm build', result: 'running' as const },
+      ],
+      failed: ['pnpm test: 1 failed'],
+      next: 'Fix parse()',
+      notes: null,
+    };
+    expect(briefRows(brief)).toEqual([
+      { label: 'Asked', lines: ['Test it'] },
+      { label: 'Claude’s plan', said: true, lines: ['✓ Run the tests', '→ Fix parse()'] },
+      { label: 'Files', lines: ['a.ts, b.ts and 12 more', 'Unfinished changes saved'] },
+      { label: 'Ran', lines: ['pnpm test (failed)', 'pnpm build (cut off)'] },
+      { label: 'Failed', lines: ['pnpm test: 1 failed'] },
+      { label: 'Claude’s next step', said: true, lines: ['Fix parse()'] },
+    ]);
+    // Nothing known: nothing is made up.
+    const bare = { ...brief, plan: undefined, files: [], filesTotal: 0, draft: undefined };
+    expect(briefRows({ ...bare, commands: [], failed: [], next: null, request: '' })).toEqual([]);
   });
   it('says what it waits for when a teammate’s AI changed the same lines', () => {
     expect(stateLine({ ...status, state: 'queued', paused: true })).toBe(

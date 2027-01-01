@@ -59,10 +59,11 @@ export function deleteChat(ctx: Ctx, id: string, as: ActorRef): { ok: true } {
     endQuestionsOf(ctx, id);
     const { chat: shown, runs, versions, newest, leads } = wholeChat(ctx, c);
     const { unread: _unread, ...chat } = shown; // nobody else's business
+    const { continues: _continues, ...status } = chat.status; // it waits for nothing any more
     const key = (e: ChatEntry) => `${e.type}:${e.id}`;
     const deletedAt = iso(ctx);
     const copy: Copy = {
-      chat: { ...chat, status: { ...chat.status, until: null } },
+      chat: { ...chat, status: { ...status, until: null } },
       deletedAt,
       newest,
       leads,
@@ -119,6 +120,8 @@ function eraseWork(ctx: Ctx, c: Chat, runs: Run[]): void {
     'chat_parts',
     'chat_refs',
     'chat_thinking',
+    'chat_briefs',
+    'chat_continues',
     'chat_texts',
     'chat_messages',
     'run_pushes',
