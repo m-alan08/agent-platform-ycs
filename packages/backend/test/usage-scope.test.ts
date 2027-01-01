@@ -504,6 +504,66 @@ describe('a limit that only the other project reported, for', () => {
   });
 });
 
+/** It stays as it was read, with the time it ended, so that it can be shown as reset. */
+describe('a window that has reset', () => {
+  const H = 3_600_000;
+  const setup = async () => {
+    const start = Date.now();
+    let t = start;
+    const w = await world(() => new Date(t));
+    const window = (kind: string, usedPercent: number, h: number) => ({
+      ...{ kind, usedPercent, resetsAt: new Date(start + h * H).toISOString() },
+    });
+    const { id } = w.db.get<{ id: string }>("SELECT id FROM projects WHERE slug = 'lab'")!;
+    return {
+      ...{ w, window },
+      five: window('five_hour', 99, 2),
+      week: window('week', 10, 50),
+      pass: (h: number) => (t += h * H + 1),
+      inLab: () => usageIn(s.app.ctx, w.core.ref.id, id),
+    };
+  };
+
+  it('is still shown in the project, and holds up no work of an objective there', async () => {
+    const { w, five, week, pass, inLab } = await setup();
+    const { claim } = await objectiveInLab(w);
+    await w.report(w.lab, { windows: [five, week] });
+    expect(await claim()).toBeNull();
+    pass(2);
+    expect(inLab()).toMatchObject({ state: 'ok', usedPercent: 10, windows: [five, week] });
+    // A report that knows only the week, as Claude Code's while it works.
+    const more = { ...week, usedPercent: 12 };
+    await w.report(w.lab, { windows: [more] });
+    expect(inLab()).toMatchObject({
+      ...{ state: 'ok', usedPercent: 12, resetsAt: week.resetsAt, windows: [more, five] },
+    });
+    const run = (await claim())!;
+    expect(run).toMatchObject({ mode: 'plan', status: 'running' });
+    // Nor does one that comes while it works stop it.
+    await w.report(w.lab, { windows: [{ ...week, usedPercent: 13 }] });
+    const beat = await w.lab.call<{ limitReached?: boolean }>('POST', `/runs/${run.id}/heartbeat`, {
+      ...{ as: w.core.ref, leaseToken: run.lease!.token, leaseSeconds: 60 },
+    });
+    expect(beat).toMatchObject({ status: 200 });
+    expect(beat.data.limitReached).toBeUndefined();
+  });
+
+  it('moves no task, and does not hide the next warning', async () => {
+    const { w, window, five, week, pass } = await setup();
+    // Nobody can take the task over at the limit.
+    reportUsage(s.app.ctx, w.spare.ref.id, { windows: [window('week', 100, 100)] });
+    await w.report(w.lab, { windows: [five, week] });
+    expect(await w.assignee(w.inLab)).toBe(w.core.ref.id);
+    pass(2);
+    await third(w);
+    const quiet = await w.report(w.lab, { windows: [{ ...week, usedPercent: 12 }] });
+    expect(quiet).toMatchObject({ handoffs: [], warnedTaskIds: [] });
+    expect(await w.assignee(w.inLab)).toBe(w.core.ref.id);
+    const near = await w.report(w.lab, { windows: [window('five_hour', 85, 7)] });
+    expect(near).toMatchObject({ handoffs: [], warnedTaskIds: [w.inLab] });
+  });
+});
+
 /** A limit without an end is over once an answer that began after it is given: by order, not by time. */
 describe.each([
   ['in the same millisecond', 0],
