@@ -993,4 +993,14 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX chat_handovers_to ON chat_handovers (to_owner_id, state);
   `,
+  // A chat's changes, read by another AI of its person. The review itself is a row of `reviews`;
+  // this says which chat and which answer it belongs to.
+  `
+  CREATE TABLE chat_reviews (
+    review_id TEXT PRIMARY KEY REFERENCES reviews(id) ON DELETE CASCADE,
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    doc TEXT NOT NULL
+  );
+  CREATE INDEX chat_reviews_chat ON chat_reviews (chat_id);
+  `,
 ];

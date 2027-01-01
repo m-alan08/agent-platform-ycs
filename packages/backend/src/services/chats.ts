@@ -116,6 +116,7 @@ import {
   wasRead,
   whyNotAsk,
 } from './question-store';
+import { reviewsIn } from './chat-reviews';
 import { handoffBody } from './reviews';
 import {
   MANAGED_RUNS,
@@ -777,6 +778,7 @@ export function getChat(ctx: Ctx, id: string, at?: string): ChatDetail {
   const overlaps = meetingsOf(ctx, c).slice(0, TEAMMATES_MAX);
   const other = (chatId: string) => chatRecord(ctx, chatId);
   const pause = pauseOf(ctx, version.runs.at(-1), other, person(ctx));
+  const reviews = reviewsIn(ctx, c, version.runs);
   return {
     chat: listItem(ctx, c, version.runs.at(-1)),
     entries,
@@ -796,6 +798,7 @@ export function getChat(ctx: Ctx, id: string, at?: string): ChatDetail {
     ...(pause ? { pause } : {}),
     ...(session ? { session } : {}),
     ...(next ? { next } : {}),
+    ...(reviews.length ? { reviews } : {}),
   };
 }
 
@@ -1904,7 +1907,7 @@ export function ownChat(ctx: Ctx, id: string, as: { kind: string; id: string }):
 type Said = ReturnType<typeof SendToChatRequest.parse>;
 
 /** One that was stopped ends at its worker's next sign of life; it need not be waited for. */
-const isUnderWay = (ctx: Ctx, r: Run) =>
+export const isUnderWay = (ctx: Ctx, r: Run) =>
   !r.cancelRequested &&
   !isLapsed(ctx, r) &&
   ['queued', 'running', 'awaiting_approval'].includes(r.status);

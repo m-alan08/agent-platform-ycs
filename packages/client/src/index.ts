@@ -41,6 +41,9 @@ import type {
   ChatListItem,
   ChatPerson,
   ChatOptions,
+  ChatReviewActionRequest,
+  ChatReviewers,
+  StartChatReviewRequest,
   SendToChatRequest,
   StartChatRequest,
   StopChatRequest,
@@ -768,6 +771,17 @@ export class YcsClient {
     this.request<{ ok: true }>('POST', `/chats/${enc(chatId)}/push`, body);
   openPullRequest = (chatId: string, body: OpenPullRequestRequest) =>
     this.request<{ ok: true }>('POST', `/chats/${enc(chatId)}/pull-request`, body);
+  /** The caller's own AIs that can read the changes of their chat: another maker's first. */
+  chatReviewers = (chatId: string, as: string) =>
+    this.request<ChatReviewers>('GET', `/chats/${enc(chatId)}/reviewers${qs({ as })}`);
+  /** Another of the caller's AIs reads the chat's changes. It spends that AI's plan. */
+  startChatReview = (chatId: string, body: StartChatReviewRequest) =>
+    this.request<ChatDetail>('POST', `/chats/${enc(chatId)}/reviews`, body);
+  /** Its findings become one message to the chat's AI. */
+  fixFromReview = (chatId: string, reviewId: string, body: ChatReviewActionRequest) =>
+    this.request<ChatDetail>('POST', `/chats/${enc(chatId)}/reviews/${enc(reviewId)}/fix`, body);
+  stopChatReview = (chatId: string, reviewId: string, body: ChatReviewActionRequest) =>
+    this.request<ChatDetail>('POST', `/chats/${enc(chatId)}/reviews/${enc(reviewId)}/stop`, body);
   /** Has the server ask GitHub; what changed comes with the chat. */
   refreshPullRequest = (chatId: string) =>
     this.request<{ ok: true }>('GET', `/chats/${enc(chatId)}/pull-request`);

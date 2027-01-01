@@ -80,7 +80,7 @@ import {
   whatItBrings,
 } from './repo';
 import { watchWork, workOf } from './work';
-import { cloneName, fetchBase, hasCommit, pushChat } from './push';
+import { cloneName, fetchBase, fetchCommit, hasCommit, pushChat } from './push';
 
 export type WorkerPhase =
   'claimed' | 'executed' | 'acknowledged' | 'task_updated' | 'evidence' | 'reviewed' | 'replied';
@@ -1302,6 +1302,25 @@ async function processRun(
       const looked =
         mode === 'implement' && !o.cloneRoot ? checkoutStatus(entry.path) : Promise.resolve('');
       looked.catch(() => {});
+      // Changes of a chat that another computer of the same person made: from GitHub, once pushed.
+      if (mode === 'review' && ws.commit && !(await hasCommit(entry, ws.commit))) {
+        const here = await o.client
+          .pushToken(run.id, {
+            as: { kind: 'agent', id: o.agentId },
+            purpose: 'fetch',
+            leaseToken: token,
+          })
+          .then((t) => fetchCommit(entry, t))
+          .catch((e: unknown) => {
+            if (!(e instanceof YcsApiError) || isTransient(e)) throw e;
+            return false;
+          });
+        if (!here)
+          throw new ExecutorError(
+            'forbidden',
+            'These changes are not on this computer, and not on GitHub either.',
+          );
+      }
       const wt = await provisionWorktree(
         entry,
         run,

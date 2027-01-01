@@ -1,8 +1,21 @@
-import type { AgentUsage, Chat, ChatAi, ChatEntry, ChatStatus } from '@ycs/protocol';
+import type {
+  AgentUsage,
+  Chat,
+  ChatAi,
+  ChatEntry,
+  ChatReview,
+  ChatReviewer,
+  ChatStatus,
+} from '@ycs/protocol';
 import { describe, expect, it } from 'vitest';
 import {
   familiesOf,
   became,
+  canReview,
+  cannotRead,
+  findingPlace,
+  reviewLine,
+  reviewsAt,
   counts,
   endsTurn,
   markOf,
@@ -280,5 +293,60 @@ describe('questions between AIs', () => {
       true,
     ]);
     expect(endsTurn(of('message', 'answer', 'question'), 1)).toBe(true);
+  });
+});
+
+describe('what another AI read of the changes', () => {
+  const entry = (type: string, id: string, at: string) => ({ type, id, at }) as ChatEntry;
+  const entries = [
+    entry('message', 'm1', '2027-01-01T10:00:00.000Z'),
+    entry('answer', 'run1', '2027-01-01T10:01:00.000Z'),
+    entry('message', 'm2', '2027-01-01T10:05:00.000Z'),
+    entry('answer', 'run2', '2027-01-01T10:06:00.000Z'),
+  ];
+  const review = (r: Partial<ChatReview>) =>
+    ({ id: 'rvw', after: 'run1', reviewerName: 'ChatGPT', state: 'done', ...r }) as ChatReview;
+
+  it('stands below what was there when it came, never above the answer it is about', () => {
+    const early = review({ id: 'a', at: '2027-01-01T10:02:00.000Z' });
+    const late = review({ id: 'b', at: '2027-01-01T10:05:30.000Z' });
+    const wrongClock = review({ id: 'c', at: '2027-01-01T09:00:00.000Z' });
+    expect(reviewsAt(entries, [early, late, wrongClock])).toEqual(
+      new Map([
+        [1, [early, wrongClock]],
+        [2, [late]],
+      ]),
+    );
+    // Of an answer that this version of the chat does not have.
+    expect(reviewsAt(entries, [review({ after: 'run9' })]).size).toBe(0);
+    expect(reviewsAt(entries, undefined).size).toBe(0);
+  });
+
+  it('says in one sentence what goes on, and why an AI cannot read now', () => {
+    expect(reviewLine(review({}))).toBeNull();
+    expect(reviewLine(review({ state: 'waiting' }))).toBe('Waiting for ChatGPT');
+    expect(reviewLine(review({ state: 'waiting', offline: true }))).toBe(
+      'Turn on your computer for ChatGPT to read them',
+    );
+    expect(reviewLine(review({ state: 'limited', until: null }))).toBe(
+      'ChatGPT reached its limit. It reads them when the limit resets.',
+    );
+    const ai = (a: Partial<ChatReviewer>) =>
+      ({ ready: true, limited: false, until: null, ...a }) as ChatReviewer;
+    expect(cannotRead(ai({}))).toBeNull();
+    expect(cannotRead(ai({ ready: false, limited: true }))).toBe('Computer off');
+    expect(cannotRead(ai({ limited: true }))).toBe('At its limit');
+    expect(findingPlace({ severity: 'major', summary: 's', file: 'a.ts', line: 3 })).toBe('a.ts:3');
+    expect(findingPlace({ severity: 'major', summary: 's' })).toBeNull();
+  });
+
+  it('can be asked for finished changes on a branch, one at a time', () => {
+    const answer = (a: object) => ({ type: 'answer', changes: { branch: 'b' }, ...a }) as ChatEntry;
+    expect(canReview(answer({}), undefined)).toBe(true);
+    expect(canReview(answer({}), [review({})])).toBe(true);
+    expect(canReview(answer({}), [review({ state: 'reading' })])).toBe(false);
+    expect(canReview(answer({ unfinished: true }), undefined)).toBe(false);
+    expect(canReview(answer({ changes: null }), undefined)).toBe(false);
+    expect(canReview(entries[0]!, undefined)).toBe(false);
   });
 });

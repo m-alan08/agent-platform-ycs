@@ -6,6 +6,7 @@ import type { Chat, ChatBranch, ChatPullRequest, PushJob, PushProblem, Run } fro
 import { PushChatRequest, ReportPushRequest } from '@ycs/protocol';
 import { type Ctx, assertActor, conflict, doc, iso, notFound, projectScope } from '@ycs/storage';
 import { clashesOver, tellPullRequest } from './channel-events';
+import { chatOfReviewRun } from './chat-reviews';
 import { ownChat } from './chats';
 import { releaseClaimsForTask } from './claims';
 import { MERGED } from './overlaps';
@@ -248,6 +249,18 @@ export function handedBase(ctx: Ctx, chatId: string | undefined): HandedBase | n
 
 /** The branch and commit that a run goes on from, for a computer that does not have it. */
 export function baseOnGithub(ctx: Ctx, run: Run): { branch: string; commit: string } {
+  // Another AI of the same person reads a chat's changes: the commit it was asked to read.
+  const read = chatOfReviewRun(ctx, run);
+  if (read) {
+    const pushed = ctx.db.get<PushRow>(
+      `SELECT * FROM run_pushes WHERE chat_id = ? AND commit_id = ? ORDER BY rowid DESC LIMIT 1`,
+      read,
+      run.workspace!.commit!,
+    );
+    if (pushed?.state === 'waiting') throw conflict('push_waiting: ask again in a moment');
+    if (pushed?.state !== 'pushed') throw notFound('commit on GitHub', run.workspace!.commit!);
+    return { branch: pushed.branch, commit: pushed.commit_id };
+  }
   const handed = handedBase(ctx, run.chatId);
   if (handed && handed.local === run.workspace?.baseRef)
     return { branch: handed.branch, commit: handed.commit };

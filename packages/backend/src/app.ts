@@ -257,6 +257,12 @@ import {
 } from './services/mirror';
 import { followTurn, followable } from './services/followed';
 import { handOverWaiting, listUsage, reportUsage, usageFromRun } from './services/usage';
+import {
+  chatReviewers,
+  fixFromReview,
+  startChatReview,
+  stopChatReview,
+} from './services/chat-reviews';
 import { coordinationSignals, overview, projectContext } from './services/views';
 import {
   createProject,
@@ -986,6 +992,28 @@ export function createApp(opts: AppOptions) {
     'POST',
     '/chats/:chatId/overlap',
     ({ params, body }) => (runsAllowed(), answerOverlap(ctx, params.chatId!, body)),
+  );
+  // --- a chat's changes, read by another AI of its person
+  route('GET', '/chats/:chatId/reviewers', ({ params, query }) =>
+    chatReviewers(ctx, params.chatId!, human(query.as)),
+  );
+  route(
+    'POST',
+    '/chats/:chatId/reviews',
+    ({ params, body }) => (runsAllowed(), startChatReview(ctx, params.chatId!, body)),
+    201,
+  );
+  route(
+    'POST',
+    '/chats/:chatId/reviews/:reviewId/fix',
+    ({ params, body }) => (
+      runsAllowed(),
+      fixFromReview(ctx, params.chatId!, params.reviewId!, body)
+    ),
+    201,
+  );
+  route('POST', '/chats/:chatId/reviews/:reviewId/stop', ({ params, body }) =>
+    stopChatReview(ctx, params.chatId!, params.reviewId!, body),
   );
   // --- a chat's work, given to a teammate (1.30.0)
   route('POST', '/chats/:chatId/hand-over', ({ params, body }) =>
