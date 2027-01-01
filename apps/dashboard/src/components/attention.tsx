@@ -4,8 +4,8 @@ import type { AgentQuestion, ChatHandover, ChatListItem } from '@ycs/protocol';
 import { usePathname, useRouter } from 'next/navigation';
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '@/lib/api';
-import { placeOf } from '@/lib/chats';
 import { theApp } from '@/lib/desktop';
+import { blockingRows } from '@/lib/need-notices';
 import { finishedFor, keepFinished, stillFinished, whyOf } from '@/lib/needs';
 import { useIdentity } from '@/lib/identity';
 import { type Resource, useResource } from '@/lib/live';
@@ -14,8 +14,8 @@ import {
   cameSince,
   chatNotice,
   looksAt,
+  needNotice,
   neverAsked,
-  notice,
   noticesNow,
   standing,
   switchNotices,
@@ -47,7 +47,7 @@ export function AttentionProvider({ children }: { children: React.ReactNode }) {
   );
   const unread = (chats.data ?? []).filter((c) => c.unread && c.ownerId === me?.id).length;
   useTitle((questions.data?.length ?? 0) + (handovers.data?.length ?? 0) + unread);
-  useNotices(questions.data);
+  useNotices(me?.id, questions.data, handovers.data);
   useChatNotices(chats.data, me?.id);
   const finished = useFinished(chats.data, me?.id);
   const waits = (chats.data ?? []).filter((c) => c.ownerId === me?.id && whyOf(c, finished)).length;
@@ -84,11 +84,21 @@ function useTitle(count: number) {
   }, [count, path]);
 }
 
-function useNotices(questions: AgentQuestion[] | undefined) {
+/**
+ * What teammates ask of this person or give them. Their own chats that ask are told of below, a
+ * moment later: a chat may go on by itself.
+ */
+function useNotices(
+  me: string | undefined,
+  questions: AgentQuestion[] | undefined,
+  handovers: ChatHandover[] | undefined,
+) {
   const router = useRouter();
   useEffect(() => {
-    if (questions?.length) void notice(questions, (q) => router.push(placeOf(q)));
-  }, [questions, router]);
+    if (!me) return;
+    const rows = blockingRows({ me, questions: questions ?? [], handovers: handovers ?? [] });
+    if (rows.length) void needNotice(rows, (href) => router.push(href));
+  }, [me, questions, handovers, router]);
 }
 
 const keep = (as: ReturnType<typeof standing>, news: Array<{ id: string }>) =>

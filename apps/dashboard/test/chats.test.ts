@@ -1,14 +1,28 @@
-import type { AgentUsage, Chat, ChatAi, ChatEntry, ChatStatus } from '@ycs/protocol';
+import type {
+  AgentUsage,
+  Chat,
+  ChatAi,
+  ChatEntry,
+  ChatReview,
+  ChatReviewer,
+  ChatStatus,
+} from '@ycs/protocol';
 import { describe, expect, it } from 'vitest';
 import {
   familiesOf,
   became,
+  canReview,
+  cannotRead,
+  findingPlace,
+  reviewLine,
+  reviewsAt,
   counts,
   endsTurn,
   markOf,
   meets,
   newTeammates,
   pickName,
+  briefRows,
   pickOf,
   seconds,
   stateLine,
@@ -74,6 +88,50 @@ describe('the state of a chat', () => {
       /^Claude gets too many requests now\. It tries again at .+\.$/,
     );
     expect(stateLine({ ...status, state: 'queued' })).toBe('Waiting for Claude to start');
+  });
+  it('says who goes on and when while every AI is at its limit, and no time that nobody knows', () => {
+    const now = new Date('2026-12-23T09:00:00Z');
+    const continues = { agentId: 'agt_1', agentName: 'Codex', tries: 0 };
+    const of = (at: string | null) =>
+      stateLine({ ...status, state: 'limited', continues: { ...continues, at } }, now);
+    expect(of('2026-12-23T11:00:00Z')).toMatch(/^Continues with Codex at \d+:00/);
+    expect(of('2026-12-23T08:00:00Z')).toBe('Continues with Codex');
+    expect(of(null)).toBe('Waits for room');
+    expect(stateLine({ ...status, state: 'stopped', gaveUp: true })).toBe(
+      'Stopped after 3 tries at the limit',
+    );
+    expect(stateLine({ ...status, state: 'stopped' })).toBe('Stopped');
+  });
+  it('shows what the next AI was given in rows, and whose words a row is', () => {
+    const brief = {
+      ...{ runId: 'run_1', fromName: 'Claude', toName: 'Codex', at: '', text: '' },
+      request: 'Test it',
+      plan: [
+        { text: 'Run the tests', state: 'done' as const },
+        { text: 'Fix parse()', state: 'now' as const },
+      ],
+      files: ['a.ts', 'b.ts'],
+      filesTotal: 14,
+      draft: true,
+      commands: [
+        { text: 'pnpm test', result: 'failed' as const },
+        { text: 'pnpm build', result: 'running' as const },
+      ],
+      failed: ['pnpm test: 1 failed'],
+      next: 'Fix parse()',
+      notes: null,
+    };
+    expect(briefRows(brief)).toEqual([
+      { label: 'Asked', lines: ['Test it'] },
+      { label: 'Claude’s plan', said: true, lines: ['✓ Run the tests', '→ Fix parse()'] },
+      { label: 'Files', lines: ['a.ts, b.ts and 12 more', 'Unfinished changes saved'] },
+      { label: 'Ran', lines: ['pnpm test (failed)', 'pnpm build (cut off)'] },
+      { label: 'Failed', lines: ['pnpm test: 1 failed'] },
+      { label: 'Claude’s next step', said: true, lines: ['Fix parse()'] },
+    ]);
+    // Nothing known: nothing is made up.
+    const bare = { ...brief, plan: undefined, files: [], filesTotal: 0, draft: undefined };
+    expect(briefRows({ ...bare, commands: [], failed: [], next: null, request: '' })).toEqual([]);
   });
   it('says what it waits for when a teammate’s AI changed the same lines', () => {
     expect(stateLine({ ...status, state: 'queued', paused: true })).toBe(
@@ -280,5 +338,60 @@ describe('questions between AIs', () => {
       true,
     ]);
     expect(endsTurn(of('message', 'answer', 'question'), 1)).toBe(true);
+  });
+});
+
+describe('what another AI read of the changes', () => {
+  const entry = (type: string, id: string, at: string) => ({ type, id, at }) as ChatEntry;
+  const entries = [
+    entry('message', 'm1', '2027-01-01T10:00:00.000Z'),
+    entry('answer', 'run1', '2027-01-01T10:01:00.000Z'),
+    entry('message', 'm2', '2027-01-01T10:05:00.000Z'),
+    entry('answer', 'run2', '2027-01-01T10:06:00.000Z'),
+  ];
+  const review = (r: Partial<ChatReview>) =>
+    ({ id: 'rvw', after: 'run1', reviewerName: 'ChatGPT', state: 'done', ...r }) as ChatReview;
+
+  it('stands below what was there when it came, never above the answer it is about', () => {
+    const early = review({ id: 'a', at: '2027-01-01T10:02:00.000Z' });
+    const late = review({ id: 'b', at: '2027-01-01T10:05:30.000Z' });
+    const wrongClock = review({ id: 'c', at: '2027-01-01T09:00:00.000Z' });
+    expect(reviewsAt(entries, [early, late, wrongClock])).toEqual(
+      new Map([
+        [1, [early, wrongClock]],
+        [2, [late]],
+      ]),
+    );
+    // Of an answer that this version of the chat does not have.
+    expect(reviewsAt(entries, [review({ after: 'run9' })]).size).toBe(0);
+    expect(reviewsAt(entries, undefined).size).toBe(0);
+  });
+
+  it('says in one sentence what goes on, and why an AI cannot read now', () => {
+    expect(reviewLine(review({}))).toBeNull();
+    expect(reviewLine(review({ state: 'waiting' }))).toBe('Waiting for ChatGPT');
+    expect(reviewLine(review({ state: 'waiting', offline: true }))).toBe(
+      'Turn on your computer for ChatGPT to read them',
+    );
+    expect(reviewLine(review({ state: 'limited', until: null }))).toBe(
+      'ChatGPT reached its limit. It reads them when the limit resets.',
+    );
+    const ai = (a: Partial<ChatReviewer>) =>
+      ({ ready: true, limited: false, until: null, ...a }) as ChatReviewer;
+    expect(cannotRead(ai({}))).toBeNull();
+    expect(cannotRead(ai({ ready: false, limited: true }))).toBe('Computer off');
+    expect(cannotRead(ai({ limited: true }))).toBe('At its limit');
+    expect(findingPlace({ severity: 'major', summary: 's', file: 'a.ts', line: 3 })).toBe('a.ts:3');
+    expect(findingPlace({ severity: 'major', summary: 's' })).toBeNull();
+  });
+
+  it('can be asked for finished changes on a branch, one at a time', () => {
+    const answer = (a: object) => ({ type: 'answer', changes: { branch: 'b' }, ...a }) as ChatEntry;
+    expect(canReview(answer({}), undefined)).toBe(true);
+    expect(canReview(answer({}), [review({})])).toBe(true);
+    expect(canReview(answer({}), [review({ state: 'reading' })])).toBe(false);
+    expect(canReview(answer({ unfinished: true }), undefined)).toBe(false);
+    expect(canReview(answer({ changes: null }), undefined)).toBe(false);
+    expect(canReview(entries[0]!, undefined)).toBe(false);
   });
 });

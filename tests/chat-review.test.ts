@@ -1,0 +1,363 @@
+/**
+ * A second AI of the same person reads a chat's changes before the pull request: the real server,
+ * worker and git, with a stand-in for GitHub and stand-ins for the AIs (no model is called).
+ */
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { YcsClient } from '../packages/client/src';
+import {
+  SimulatedExecutor,
+  allowRepository,
+  runWorker,
+  setRepoAllowlistFile,
+} from '../packages/client/src/runtime';
+import type { ChatDetail } from '../packages/protocol/src';
+import { type FakeGithub, signIn, startFakeGithub } from '../packages/backend/test/fake-github';
+import { startServer } from '../packages/backend/test/helpers';
+import { fixText } from '../packages/backend/src/services/chat-reviews';
+
+type Step = NonNullable<ConstructorParameters<typeof SimulatedExecutor>[0]>[number];
+let gh: FakeGithub;
+let s: Awaited<ReturnType<typeof startServer>>;
+let dir: string;
+let logged: string[];
+
+beforeEach(async () => {
+  logged = [];
+  for (const m of ['warn', 'error', 'log'] as const)
+    vi.spyOn(console, m).mockImplementation((...a) => void logged.push(a.map(String).join(' ')));
+  dir = mkdtempSync(join(tmpdir(), 'ycs-chat-review-'));
+  gh = await startFakeGithub();
+  s = await startServer(undefined, undefined, { ...gh.options(), managedRuns: 'on' });
+});
+afterEach(async () => {
+  setRepoAllowlistFile(null);
+  await s.close();
+  await gh.close();
+  s.cleanup();
+  vi.restoreAllMocks();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const g = (cwd: string, ...args: string[]) =>
+  execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const write = (path: string, content: string, reply = 'Done.'): Step => ({
+  ok: { reply, writeFile: { path, content } },
+});
+const FINDINGS = [
+  { severity: 'major' as const, summary: 'b.txt is never read', file: 'b.txt', line: 1 },
+  { severity: 'nit' as const, summary: 'No test for it' },
+];
+const found = (findings = FINDINGS): Step => ({
+  ok: { summary: 'Two things.', review: { verdict: 'request_changes', findings } },
+});
+
+async function world() {
+  const repo = gh.repo('acme/shop', { adam: 'admin' }, {});
+  gh.serve(repo, join(dir, 'github.git'));
+  const seed = join(dir, 'seed');
+  execFileSync('git', ['init', '-q', '-b', 'main', seed]);
+  const who = (cwd: string) => {
+    g(cwd, 'config', 'user.name', 'Test Owner');
+    g(cwd, 'config', 'user.email', 'owner@example.test');
+  };
+  who(seed);
+  writeFileSync(join(seed, 'a.txt'), 'one\n');
+  g(seed, 'add', '-A');
+  g(seed, 'commit', '-q', '-m', 'initial');
+  g(seed, 'push', '-q', repo.dir!, 'main');
+
+  const first = await signIn(s.url.replace(/\/v1$/, ''), 'adam');
+  const call = new YcsClient({ baseUrl: s.url, token: first.setupToken! });
+  const { token } = await call.connectRepo({ repoId: repo.id });
+  const me = new YcsClient({ baseUrl: s.url, token: token! });
+  const [project] = await me.listProjects();
+  const developer = (await me.me()).developer!;
+  const as = { kind: 'human' as const, id: developer.id };
+
+  /** A computer with its own clone, and one AI on it. */
+  const computer = async (
+    name: string,
+    provider: 'claude-code' | 'codex' | 'other',
+    by = { me, developer, token: token! },
+  ) => {
+    const clone = join(dir, name);
+    execFileSync('git', ['clone', '-q', repo.dir!, clone], { stdio: 'ignore' });
+    who(clone);
+    g(clone, 'remote', 'set-url', 'origin', 'https://github.com/acme/shop.git');
+    const r = await by.me.register({
+      agent: {
+        ...{ agentKey: name, provider, displayName: name, origin: 'test_client' },
+        capabilities: ['managed_runs'],
+      },
+      developer: { handle: by.developer.handle, displayName: by.developer.displayName },
+      session: { project: project!.id, repository: 'shop', providerSessionRef: name },
+    } as Parameters<typeof me.register>[0]);
+    const own = new YcsClient({ baseUrl: s.url, token: r.credential!.token });
+    const work = async (steps: Step[] = []) => {
+      const list = join(dir, `${name}.json`);
+      setRepoAllowlistFile(list);
+      if (!existsSync(list))
+        await allowRepository('shop', clone, { baseBranch: 'main', tests: {} });
+      const ex = new SimulatedExecutor(steps);
+      await runWorker({
+        client: own,
+        agentId: r.agent.id,
+        workerId: name,
+        executor: ex,
+        workRoot: join(dir, `${name}-runs`),
+        worktreeRoot: join(dir, `${name}-trees`),
+        leaseSeconds: 60,
+        exitWhenIdle: true,
+        log: (l) => logged.push(l),
+      });
+      return ex;
+    };
+    return { id: r.agent.id, clone, work, own };
+  };
+  const files = (ref: string) =>
+    g(repo.dir!, 'ls-tree', '-r', '--name-only', ref).split('\n').filter(Boolean);
+  /** A chat of Adam's with changes that Claude wrote, and two more AIs of his that are there. */
+  const written = async () => {
+    const claude = await computer('claude', 'claude-code');
+    const gpt = await computer('gpt', 'codex');
+    const claude2 = await computer('claude-two', 'claude-code');
+    const { chat } = await me.startChat({
+      ...{ as, project: project!.id, text: 'Add b', repository: 'shop', agentId: claude.id },
+    });
+    await claude.work([write('b.txt', 'b\n')]);
+    await claude2.work([]);
+    await gpt.work([]);
+    return { claude, gpt, claude2, chat, branch: `agentycs/${chat.id.toLowerCase()}` };
+  };
+  return { project: project!.id, repo, me, as, computer, files, written };
+}
+const answers = (d: ChatDetail) => d.entries.filter((e) => e.type === 'answer');
+const status = (e: unknown) => (e as { status?: number }).status;
+
+describe('another AI reads a chat’s changes', () => {
+  it('suggests another maker’s AI first, and allows one of the same maker', async () => {
+    const x = await world();
+    const { claude, gpt, claude2, chat } = await x.written();
+    const r = await x.me.chatReviewers(chat.id, `human:${x.as.id}`);
+    expect(r.writer).toMatchObject({ id: claude.id, provider: 'claude-code' });
+    expect(r.ais.map((a) => [a.id, a.otherMaker])).toEqual([
+      [gpt.id, true],
+      [claude2.id, false],
+    ]);
+    expect(r.ais.every((a) => a.ready && !a.limited)).toBe(true);
+    // The one that wrote them does not read them.
+    await expect(
+      x.me.startChatReview(chat.id, { as: x.as, agentId: claude.id }),
+    ).rejects.toMatchObject({ status: 400 });
+    const d = await x.me.startChatReview(chat.id, { as: x.as, agentId: claude2.id });
+    expect(d.reviews).toMatchObject([{ reviewerName: 'claude-two', state: 'waiting' }]);
+    // Two AIs wrote: neither reads, and for the newest writer the other maker is Claude's.
+    await x.me.stopChatReview(chat.id, d.reviews![0]!.id, { as: x.as });
+    await x.me.sendToChat(chat.id, { as: x.as, text: 'Now c', agentId: gpt.id });
+    await gpt.work([write('c.txt', 'c\n')]);
+    const next = await x.me.chatReviewers(chat.id, `human:${x.as.id}`);
+    expect(next.writer).toMatchObject({ id: gpt.id });
+    expect(next.ais.map((a) => [a.id, a.otherMaker])).toEqual([[claude2.id, true]]);
+    await expect(
+      x.me.startChatReview(chat.id, { as: x.as, agentId: claude.id }),
+    ).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('its findings come into the chat as its claim; it changes nothing and the writer is not asked again', async () => {
+    const x = await world();
+    const { claude, gpt, chat, branch } = await x.written();
+    const before = await x.me.getChat(chat.id);
+    const head = g(x.repo.dir!, 'rev-parse', branch);
+    const asked = await x.me.startChatReview(chat.id, { as: x.as, agentId: gpt.id });
+    expect(asked.reviews).toMatchObject([
+      { after: answers(before)[0]!.id, writerName: 'claude', state: 'waiting' },
+    ]);
+    expect(asked.reviews![0]).not.toHaveProperty('findings');
+    // It would write, and cannot: a reader's checkout is thrown away.
+    const ex = await gpt.work([
+      { ok: { ...(found() as { ok: object }).ok, writeFile: { path: 'c.txt', content: 'c\n' } } },
+    ]);
+    expect(ex.calls).toHaveLength(1);
+    // It was given the changes and what the person asked for, on a computer that did not have them.
+    expect(ex.calls[0]!.prompt).toContain('b.txt');
+    expect(ex.calls[0]!.prompt).toContain('Add b');
+    expect(ex.calls[0]!.prompt).toMatch(/^\+b$/m);
+    const d = await x.me.getChat(chat.id);
+    expect(d.reviews).toHaveLength(1);
+    // Its worker found the checkout changed, and took no verdict from it.
+    expect(d.reviews![0]).toMatchObject({ reviewerName: 'gpt', provider: 'codex' });
+    expect(d.reviews![0]!.state).not.toBe('done');
+    expect(d.reviews![0]!.reason).toMatch(/c\.txt|changed|read-only/i);
+    expect(x.files(branch)).toEqual(['a.txt', 'b.txt']);
+    expect(g(x.repo.dir!, 'rev-parse', branch)).toBe(head);
+
+    // Read again, by one that only reads.
+    await expect(
+      x.me.startChatReview(chat.id, { as: x.as, agentId: gpt.id }),
+    ).rejects.toMatchObject({ status: 409 });
+    await x.me.stopChatReview(chat.id, d.reviews![0]!.id, { as: x.as });
+    await x.me.startChatReview(chat.id, { as: x.as, agentId: gpt.id });
+    await gpt.work([found()]);
+    const done = await x.me.getChat(chat.id);
+    expect(done.reviews![1]).toMatchObject({
+      reviewerName: 'gpt',
+      state: 'done',
+      verdict: 'request_changes',
+      summary: 'Two things.',
+      findings: FINDINGS,
+    });
+    expect(done.reviews![1]).not.toHaveProperty('outdated');
+    // The chat itself is as it was: same entries, same AI, same branch, and nothing for the writer.
+    expect(done.entries).toEqual(before.entries);
+    expect(done.chat.status).toMatchObject({ state: 'done', agentId: claude.id });
+    expect(done.branch).toEqual(before.branch);
+    expect(x.files(branch)).toEqual(['a.txt', 'b.txt']);
+    expect(g(x.repo.dir!, 'rev-parse', branch)).toBe(head);
+    expect(g(gpt.clone, 'status', '--porcelain')).toBe('');
+    expect((await claude.work([write('never.txt', 'x\n')])).calls).toHaveLength(0);
+    expect(answers(await x.me.getChat(chat.id))).toHaveLength(1);
+  });
+
+  it('"Fix these" sends one message with the findings as claims, once', async () => {
+    const x = await world();
+    const { claude, gpt, chat } = await x.written();
+    const asked = await x.me.startChatReview(chat.id, { as: x.as, agentId: gpt.id });
+    const id = asked.reviews![0]!.id;
+    // Nothing to send before it has read.
+    await expect(x.me.fixFromReview(chat.id, id, { as: x.as })).rejects.toMatchObject({
+      status: 409,
+    });
+    await gpt.work([found()]);
+    const sent = await x.me.fixFromReview(chat.id, id, { as: x.as });
+    const messages = sent.entries.filter((e) => e.type === 'message');
+    expect(messages).toHaveLength(2);
+    expect(messages[1]).toMatchObject({ text: fixText('gpt', FINDINGS) });
+    expect(messages[1]!.type === 'message' && messages[1]!.text).toMatch(
+      /its claims and nobody has checked[\s\S]*1\. \[major\] b\.txt:1: b\.txt is never read\n2\. \[nit\] No test for it/,
+    );
+    expect(sent.reviews![0]).toMatchObject({ sent: true });
+    expect(sent.chat.status).toMatchObject({ state: 'queued', agentId: claude.id });
+    await expect(x.me.fixFromReview(chat.id, id, { as: x.as })).rejects.toMatchObject({
+      status: 409,
+    });
+    const ex = await claude.work([write('b.txt', 'b2\n', 'Fixed.')]);
+    expect(ex.calls).toHaveLength(1);
+    expect(ex.calls[0]!.prompt).toContain('b.txt is never read');
+    const after = await x.me.getChat(chat.id);
+    expect(after.entries.filter((e) => e.type === 'message')).toHaveLength(2);
+    expect(answers(after)).toHaveLength(2);
+    // What it read is older than the changes now.
+    expect(after.reviews![0]).toMatchObject({ state: 'done', outdated: true, sent: true });
+  });
+
+  it('refuses a teammate and a stranger, and a teammate’s AI', async () => {
+    const x = await world();
+    const { gpt, chat } = await x.written();
+    gh.allow(x.repo, 'maya', 'push');
+    const hers = await signIn(s.url.replace(/\/v1$/, ''), 'maya');
+    const maya = new YcsClient({ baseUrl: s.url, token: hers.token! });
+    const developer = (await maya.me()).developer!;
+    const her = { kind: 'human' as const, id: developer.id };
+    const bot = await x.computer('bot', 'codex', { me: maya, developer, token: hers.token! });
+    await bot.work([]);
+    // Signed in, with an organisation and a repository of their own.
+    const other = gh.repo('zed/else', { zed: 'admin' }, {});
+    const zed = await signIn(s.url.replace(/\/v1$/, ''), 'zed');
+    const setup = new YcsClient({ baseUrl: s.url, token: zed.setupToken! });
+    const stranger = new YcsClient({
+      baseUrl: s.url,
+      token: (await setup.connectRepo({ repoId: other.id })).token!,
+    });
+    const his = (await stranger.me()).developer!;
+
+    const refused = async (p: Promise<unknown>) =>
+      expect(await p.then(() => 200, status)).toBeOneOf([403, 404]);
+    // A teammate: as herself, in his name, and with her own AI.
+    await refused(maya.chatReviewers(chat.id, `human:${her.id}`));
+    await refused(maya.chatReviewers(chat.id, `human:${x.as.id}`));
+    await refused(maya.startChatReview(chat.id, { as: her, agentId: bot.id }));
+    await refused(maya.startChatReview(chat.id, { as: x.as, agentId: gpt.id }));
+    // Somebody from outside.
+    const him = { kind: 'human' as const, id: his.id };
+    await refused(stranger.chatReviewers(chat.id, `human:${him.id}`));
+    await refused(stranger.startChatReview(chat.id, { as: him, agentId: gpt.id }));
+    await refused(stranger.startChatReview(chat.id, { as: x.as, agentId: gpt.id }));
+    // His own chat, but her AI: nobody spends somebody else's plan.
+    await expect(
+      x.me.startChatReview(chat.id, { as: x.as, agentId: bot.id }),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(
+      (await x.me.chatReviewers(chat.id, `human:${x.as.id}`)).ais.map((a) => a.id),
+    ).not.toContain(bot.id);
+    expect((await x.me.getChat(chat.id)).reviews).toBeUndefined();
+
+    // What his AI found is his: she can neither send it on nor stop it, and its worker has nothing.
+    const asked = await x.me.startChatReview(chat.id, { as: x.as, agentId: gpt.id });
+    const id = asked.reviews![0]!.id;
+    await gpt.work([found()]);
+    await refused(maya.fixFromReview(chat.id, id, { as: her }));
+    await refused(maya.fixFromReview(chat.id, id, { as: x.as }));
+    await refused(maya.stopChatReview(chat.id, id, { as: her }));
+    await refused(stranger.fixFromReview(chat.id, id, { as: him }));
+    expect((await bot.work([found()])).calls).toHaveLength(0);
+    expect((await x.me.getChat(chat.id)).reviews![0]).not.toHaveProperty('sent');
+  });
+
+  it('says that the other AI’s computer is off, or that it is at its limit, and starts nothing', async () => {
+    const x = await world();
+    const claude = await x.computer('claude', 'claude-code');
+    const gpt = await x.computer('gpt', 'codex');
+    const { chat } = await x.me.startChat({
+      ...{ as: x.as, project: x.project, text: 'Add b', repository: 'shop', agentId: claude.id },
+    });
+    // Nothing to read yet.
+    await expect(
+      x.me.startChatReview(chat.id, { as: x.as, agentId: gpt.id }),
+    ).rejects.toMatchObject({ status: 409 });
+    await claude.work([write('b.txt', 'b\n')]);
+    // Its worker has never asked for work.
+    const off = await x.me.chatReviewers(chat.id, `human:${x.as.id}`);
+    expect(off.ais).toMatchObject([{ id: gpt.id, ready: false }]);
+    await expect(
+      x.me.startChatReview(chat.id, { as: x.as, agentId: gpt.id }),
+    ).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/computer is off/) });
+    await gpt.work([]);
+    await gpt.own.reportUsage(gpt.id, { limited: true, source: 'observed' });
+    expect((await x.me.chatReviewers(chat.id, `human:${x.as.id}`)).ais).toMatchObject([
+      { id: gpt.id, limited: true },
+    ]);
+    await expect(
+      x.me.startChatReview(chat.id, { as: x.as, agentId: gpt.id }),
+    ).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/at its limit/) });
+    expect((await x.me.getChat(chat.id)).reviews).toBeUndefined();
+    expect((await gpt.work([found()])).calls).toHaveLength(0);
+  });
+
+  it('a limit of the reader is said in the chat, and the chat stays with its own AI', async () => {
+    const x = await world();
+    const { claude, gpt, chat } = await x.written();
+    const before = await x.me.getChat(chat.id);
+    const asked = await x.me.startChatReview(chat.id, { as: x.as, agentId: gpt.id });
+    await gpt.work([{ error: 'usage_limit', message: 'limit reached', retryAfterSeconds: 7200 }]);
+    const d = await x.me.getChat(chat.id);
+    expect(d.reviews).toMatchObject([{ state: 'limited' }]);
+    expect(d.reviews![0]!.until).toBeTruthy();
+    // No takeover: nobody was answering, and the writer's turn is not the reader's.
+    expect(d.entries).toEqual(before.entries);
+    expect(d.chat.status).toMatchObject({ state: 'done', agentId: claude.id });
+    expect((await claude.work([write('never.txt', 'x\n')])).calls).toHaveLength(0);
+    // The person takes it back, and the chat goes on with its own AI.
+    const stopped = await x.me.stopChatReview(chat.id, asked.reviews![0]!.id, { as: x.as });
+    expect(stopped.reviews).toMatchObject([{ state: 'stopped' }]);
+    await x.me.sendToChat(chat.id, { as: x.as, text: 'Now c' });
+    expect((await claude.work([write('c.txt', 'c\n')])).calls).toHaveLength(1);
+    expect(answers(await x.me.getChat(chat.id))).toHaveLength(2);
+    // And a chat that was read can be deleted like any other.
+    await x.me.deleteChat(chat.id, `human:${x.as.id}`);
+    await expect(x.me.getChat(chat.id)).rejects.toMatchObject({ status: 404 });
+  });
+});

@@ -171,6 +171,8 @@ import {
   getChatLive,
   getThinking,
   continueChat,
+  getBrief,
+  stopIfOver,
   passOver,
   takeWaiting,
   sendNext,
@@ -228,7 +230,15 @@ import {
   takeQuestion,
   updateOwnSettings,
 } from './services/questions';
-import { dismissHandover, handOverChat, listHandovers, takeHandover } from './services/handovers';
+import {
+  dismissHandover,
+  givenFrom,
+  handOverChat,
+  listHandovers,
+  previewHandover,
+  takeBackHandover,
+  takeHandover,
+} from './services/handovers';
 import { pauseWanted } from './services/pauses';
 import {
   createChannel,
@@ -243,7 +253,10 @@ import {
 } from './services/channels';
 import { tellDaily } from './services/channel-events';
 import { nextShow, reportRefs, showRef, waitsToShow } from './services/shown';
+import { limitBoard } from './services/limit-board';
 import { teamOverview } from './services/team';
+import { teamWeek } from './services/week';
+import { approveOwnerLook, getRules, listOwnerLooks, setRules } from './services/rules';
 import { reportModels } from './services/models';
 import {
   answerAsk,
@@ -257,6 +270,12 @@ import {
 } from './services/mirror';
 import { followTurn, followable } from './services/followed';
 import { handOverWaiting, listUsage, reportUsage, usageFromRun } from './services/usage';
+import {
+  chatReviewers,
+  fixFromReview,
+  startChatReview,
+  stopChatReview,
+} from './services/chat-reviews';
 import { coordinationSignals, overview, projectContext } from './services/views';
 import {
   createProject,
@@ -554,6 +573,18 @@ export function createApp(opts: AppOptions) {
   route('GET', '/members', () => listMembers(db, me()));
   route('POST', '/members', ({ body }) => setMember(db, me(), SetMemberRequest.parse(body)));
   route('GET', '/team', () => teamOverview(ctx, me()));
+  // --- for the owner of the organization: the week, and the rules of a project
+  route('GET', '/team/week', () => teamWeek(ctx));
+  route('GET', '/owner/looks', () => listOwnerLooks(ctx));
+  route('GET', '/projects/:project/rules', ({ params }) => getRules(ctx, params.project!));
+  route('PUT', '/projects/:project/rules', ({ params, body }) =>
+    setRules(ctx, params.project!, body),
+  );
+  route('POST', '/chats/:chatId/owner-look', ({ params, body }) =>
+    approveOwnerLook(ctx, params.chatId!, body),
+  );
+
+  route('GET', '/team/limits', () => limitBoard(ctx, me()));
   route('POST', '/stream/ticket', () => tickets.issue(me()), 201);
   route('GET', '/projects/:project/access', ({ params }) =>
     listProjectAccess(ctx, params.project!),
@@ -583,12 +614,12 @@ export function createApp(opts: AppOptions) {
       }
   };
   /** Work handed to a managed agent needs a run; its owner's approval still applies. */
-  const afterUsage = <T extends Pick<ReportUsageResponse, 'handoffs'>>(r: T) => {
+  const afterUsage = <T extends Pick<ReportUsageResponse, 'handoffs'>>(r: T, waited = false) => {
     if (runsOn)
       for (const h of r.handoffs) {
         if (h.to) afterOwnershipChange(h.taskId);
         optionally('handoff run', () =>
-          requestScope.exit(() => continueChat(ctx, h) ?? requestRunForHandoff(ctx, h)),
+          requestScope.exit(() => continueChat(ctx, h, waited) ?? requestRunForHandoff(ctx, h)),
         );
       }
     return r;
@@ -624,6 +655,8 @@ export function createApp(opts: AppOptions) {
       const r = usageFromRun(ctx, now());
       if (r) afterUsage(r);
     });
+    // Nobody could take it, and it went on by itself often enough for this message.
+    step('bound', () => requestScope.exit(() => stopIfOver(ctx, now())));
     step('sign-in', () => passOver(ctx, now()));
     // (1.19.0) What its person wrote meanwhile.
     step('next message', () => requestScope.exit(() => sendNext(ctx, run.chatId)));
@@ -974,6 +1007,9 @@ export function createApp(opts: AppOptions) {
   route('GET', '/chats/:chatId/thinking/:runId', ({ params }) =>
     getThinking(ctx, params.chatId!, params.runId!),
   );
+  route('GET', '/chats/:chatId/briefs/:runId', ({ params }) =>
+    getBrief(ctx, params.chatId!, params.runId!),
+  );
   route('POST', '/chats/:chatId/seen', ({ params, body }) => seenChat(ctx, params.chatId!, body));
   route('POST', '/chats/:chatId/push', ({ params, body }) => pushAgain(ctx, params.chatId!, body));
   route('POST', '/chats/:chatId/stop', ({ params, body }) => {
@@ -987,9 +1023,40 @@ export function createApp(opts: AppOptions) {
     '/chats/:chatId/overlap',
     ({ params, body }) => (runsAllowed(), answerOverlap(ctx, params.chatId!, body)),
   );
+  // --- a chat's changes, read by another AI of its person
+  route('GET', '/chats/:chatId/reviewers', ({ params, query }) =>
+    chatReviewers(ctx, params.chatId!, human(query.as)),
+  );
+  route(
+    'POST',
+    '/chats/:chatId/reviews',
+    ({ params, body }) => (runsAllowed(), startChatReview(ctx, params.chatId!, body)),
+    201,
+  );
+  route(
+    'POST',
+    '/chats/:chatId/reviews/:reviewId/fix',
+    ({ params, body }) => (
+      runsAllowed(),
+      fixFromReview(ctx, params.chatId!, params.reviewId!, body)
+    ),
+    201,
+  );
+  route('POST', '/chats/:chatId/reviews/:reviewId/stop', ({ params, body }) =>
+    stopChatReview(ctx, params.chatId!, params.reviewId!, body),
+  );
   // --- a chat's work, given to a teammate (1.30.0)
   route('POST', '/chats/:chatId/hand-over', ({ params, body }) =>
     handOverChat(ctx, params.chatId!, body),
+  );
+  route('GET', '/chats/:chatId/hand-over', ({ params, query }) =>
+    previewHandover(ctx, params.chatId!, query.as),
+  );
+  route('GET', '/chats/:chatId/handovers', ({ params, query }) =>
+    givenFrom(ctx, params.chatId!, query.as),
+  );
+  route('POST', '/handovers/:handoverId/take-back', ({ params, body }) =>
+    takeBackHandover(ctx, params.handoverId!, body),
   );
   route('GET', '/handovers', ({ query }) => listHandovers(ctx, query.as));
   route(
@@ -1168,7 +1235,7 @@ export function createApp(opts: AppOptions) {
     if (!claimed.run)
       optionally('waiting chats', () => {
         const passOn = (id: string) =>
-          afterUsage({ handoffs: handOverWaiting(ctx, id, p) }).handoffs.length > 0;
+          afterUsage({ handoffs: handOverWaiting(ctx, id, p) }, true).handoffs.length > 0;
         if (db.tx(() => takeWaiting(ctx, ClaimRunRequest.parse(body).as.id, passOn)))
           claimed = claimRun(ctx, body, ended);
       });

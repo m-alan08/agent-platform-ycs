@@ -8,6 +8,7 @@ import { useState } from 'react';
 import { Actor } from '@/components/directory';
 import { Guide } from '@/components/knowledge';
 import { WithPreview } from '@/components/preview';
+import { Rules } from '@/components/rules';
 import {
   Button,
   Empty,
@@ -85,6 +86,7 @@ function Row({ p }: { p: Project }) {
         <div className="mt-3 space-y-4 text-xs">
           <Guide projectId={p.id} me={me?.id} />
           <Details slug={p.slug} />
+          <Rules projectId={p.id} />
         </div>
       )}
     </li>

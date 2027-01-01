@@ -6,6 +6,7 @@ import type { Chat, ChatBranch, ChatPullRequest, PushJob, PushProblem, Run } fro
 import { PushChatRequest, ReportPushRequest } from '@ycs/protocol';
 import { type Ctx, assertActor, conflict, doc, iso, notFound, projectScope } from '@ycs/storage';
 import { clashesOver, tellPullRequest } from './channel-events';
+import { chatOfReviewRun } from './chat-reviews';
 import { ownChat } from './chats';
 import { releaseClaimsForTask } from './claims';
 import { MERGED } from './overlaps';
@@ -33,8 +34,10 @@ interface BranchRow {
   pull_request: string | null;
 }
 /** With the commit it was opened or last seen for. */
-type SavedPullRequest = ChatPullRequest & {
+export type SavedPullRequest = ChatPullRequest & {
   commit: string;
+  /** When it was first saved here: for one opened through Agentycs, when it was opened. */
+  openedAt?: string;
   /** When it was first seen merged here. None for one that was merged before this was kept. */
   mergedAt?: string;
 };
@@ -248,6 +251,18 @@ export function handedBase(ctx: Ctx, chatId: string | undefined): HandedBase | n
 
 /** The branch and commit that a run goes on from, for a computer that does not have it. */
 export function baseOnGithub(ctx: Ctx, run: Run): { branch: string; commit: string } {
+  // Another AI of the same person reads a chat's changes: the commit it was asked to read.
+  const read = chatOfReviewRun(ctx, run);
+  if (read) {
+    const pushed = ctx.db.get<PushRow>(
+      `SELECT * FROM run_pushes WHERE chat_id = ? AND commit_id = ? ORDER BY rowid DESC LIMIT 1`,
+      read,
+      run.workspace!.commit!,
+    );
+    if (pushed?.state === 'waiting') throw conflict('push_waiting: ask again in a moment');
+    if (pushed?.state !== 'pushed') throw notFound('commit on GitHub', run.workspace!.commit!);
+    return { branch: pushed.branch, commit: pushed.commit_id };
+  }
   const handed = handedBase(ctx, run.chatId);
   if (handed && handed.local === run.workspace?.baseRef)
     return { branch: handed.branch, commit: handed.commit };
@@ -308,6 +323,23 @@ export function pushAgain(ctx: Ctx, chatId: string, input: unknown): { ok: true 
   });
 }
 
+/** Without what only the server keeps: the commit, and when it was merged. */
+export const shownPullRequest = (pr: ChatPullRequest): ChatPullRequest => ({
+  ...{ number: pr.number, url: pr.url, state: pr.state },
+  ...(pr.state === 'open' && pr.checks ? { checks: pr.checks } : {}),
+  ...(pr.state === 'open' && pr.comments ? { comments: pr.comments } : {}),
+  ...(pr.state === 'open' && pr.conflicts ? { conflicts: true } : {}),
+});
+/** Something on it waits for somebody: its checks failed, a comment has no answer, or it conflicts. */
+export const needsSomething = (pr: ChatPullRequest) =>
+  pr.state === 'open' && (pr.checks?.state === 'failing' || !!pr.comments || !!pr.conflicts);
+
+/** What is saved of a branch's pull request, with the commit it was last seen at. */
+export function savedPull(ctx: Ctx, chatId: string, name: string) {
+  const saved = branchOf(ctx, chatId, name)?.pull_request;
+  return saved ? (JSON.parse(saved) as SavedPullRequest) : undefined;
+}
+
 /** The newest push among these answers. */
 function newestPush(ctx: Ctx, runs: Run[]): PushRow | undefined {
   for (const r of runs.toReversed()) {
@@ -347,7 +379,7 @@ export function branchOfVersion(ctx: Ctx, runs: Run[]): ChatBranch | undefined {
     name: r.branch,
     state: r.state === 'replaced' ? 'waiting' : r.state,
     ...(r.problem ? { problem: r.problem } : {}),
-    ...(pr ? { pullRequest: { number: pr.number, url: pr.url, state: pr.state } } : {}),
+    ...(pr ? { pullRequest: shownPullRequest(pr) } : {}),
     canOpen:
       !nothing &&
       r.state === 'pushed' &&
@@ -384,8 +416,11 @@ export function savePullRequest(
     const was = saved ? (JSON.parse(saved) as SavedPullRequest) : undefined;
     const same = was?.number === pr.number && was.state === 'merged';
     const mergedAt = pr.state !== 'merged' ? undefined : same ? was.mergedAt : iso(ctx);
+    // One from before this was kept has none, and gets none.
+    const openedAt = was?.number === pr.number ? was.openedAt : iso(ctx);
     const next = JSON.stringify({
       ...{ ...pr, commit },
+      ...(openedAt ? { openedAt } : {}),
       ...(mergedAt ? { mergedAt } : {}),
     } satisfies SavedPullRequest);
     if (!chat || saved === next) return;

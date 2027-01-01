@@ -1,14 +1,18 @@
-import { stepText } from '@ycs/protocol';
+import { MAX_CONTINUES, stepText } from '@ycs/protocol';
 import type {
   AgentQuestion,
   AnswerStep,
   AgentUsage,
   Chat,
   ChatAi,
+  ChatBrief,
   ChatChanges,
   ChatEntry,
   ChatOverlap,
+  ChatReview,
+  ChatReviewer,
   ChatStatus,
+  ReviewFinding,
 } from '@ycs/protocol';
 import { STANDING_LABEL, type Standing, standingOf } from './states';
 
@@ -42,7 +46,7 @@ export function usageNotes(u: AgentUsage | null): string {
 }
 
 /** What is happening now, in one sentence. Null when the answer is there. */
-export function stateLine(s: ChatStatus): string | null {
+export function stateLine(s: ChatStatus, now = new Date()): string | null {
   const name = s.agentName ?? 'The AI';
   if (s.computer === 'signed_out') return `Sign in to ${name} again`;
   switch (s.state) {
@@ -57,6 +61,12 @@ export function stateLine(s: ChatStatus): string | null {
       if (s.asks) return `${name} asks you something`;
       return s.elsewhere ? `${name} is working in its own app` : `${name} is working`;
     case 'limited':
+      // Every AI of theirs is at its limit: who is back first. Without a known time none is named.
+      if (s.continues?.at)
+        return Date.parse(s.continues.at) > now.getTime()
+          ? `Continues with ${s.continues.agentName} at ${when(s.continues.at, now)}`
+          : `Continues with ${s.continues.agentName}`;
+      if (s.continues) return 'Waits for room';
       return `${name} reached its limit. It continues ${s.until ? `at ${when(s.until)}` : 'when the limit resets'}.`;
     case 'unavailable':
       if (s.outdated) return 'Update Agentycs on your computer to use files.';
@@ -64,7 +74,7 @@ export function stateLine(s: ChatStatus): string | null {
     case 'failed':
       return `${name} could not answer.`;
     case 'stopped':
-      return 'Stopped';
+      return s.gaveUp ? `Stopped after ${MAX_CONTINUES} tries at the limit` : 'Stopped';
     case 'done':
       return null;
   }
@@ -274,3 +284,106 @@ export const changed = (c: ChatChanges) =>
 /** Where a question that waits can be read: the chat it is about, or the channel it was asked in. */
 export const placeOf = (q: AgentQuestion) =>
   q.toChatId ? `/chats/${q.toChatId}` : q.post ? `/channels/${q.post.channelId}` : '/';
+
+const PLAN_MARK = { open: '○', now: '→', done: '✓' } as const;
+
+/**
+ * What the next AI was given at a takeover, as rows to read. `said`: the AI before said it. The rest
+ * is what its worker saw.
+ */
+export function briefRows(b: ChatBrief): Array<{ label: string; said?: true; lines: string[] }> {
+  const files = b.files.slice(0, 10).join(', ');
+  const more = b.filesTotal - Math.min(b.files.length, 10);
+  const test = b.test && [
+    [
+      b.test.command,
+      b.test.passed !== undefined ? `${b.test.passed} passed` : null,
+      b.test.failed !== undefined ? `${b.test.failed} failed` : `exit code ${b.test.exitCode}`,
+    ]
+      .filter(Boolean)
+      .join(', '),
+  ];
+  const rows = [
+    { label: 'Asked', lines: b.request ? [b.request] : [] },
+    {
+      label: `${b.fromName}’s plan`,
+      said: true as const,
+      lines: (b.plan ?? []).map((p) => `${PLAN_MARK[p.state]} ${p.text}`),
+    },
+    {
+      label: 'Files',
+      lines: [
+        ...(files ? [more > 0 ? `${files} and ${more} more` : files] : []),
+        ...(b.draft ? ['Unfinished changes saved'] : []),
+      ],
+    },
+    {
+      label: 'Ran',
+      lines: b.commands.map((c) => `${c.text} (${c.result === 'running' ? 'cut off' : c.result})`),
+    },
+    { label: 'Test', lines: test ?? [] },
+    { label: 'Failed', lines: b.failed },
+    { label: `${b.fromName}’s next step`, said: true as const, lines: b.next ? [b.next] : [] },
+    { label: `${b.fromName}’s notes`, said: true as const, lines: b.notes ? [b.notes] : [] },
+  ];
+  return rows.filter((r) => r.lines.length);
+}
+
+/**
+ * Where what another AI read of the changes stands: below the last thing that was there when it came,
+ * and never above the answer it is about. By the place of an entry in `entries`.
+ */
+export function reviewsAt(
+  entries: Array<{ id: string; type: string; at: string }>,
+  reviews: ChatReview[] | undefined,
+): Map<number, ChatReview[]> {
+  const out = new Map<number, ChatReview[]>();
+  for (const r of reviews ?? []) {
+    const about = entries.findLastIndex((e) => e.type === 'answer' && e.id === r.after);
+    if (about < 0) continue;
+    const before = entries.findLastIndex((e, i) => i >= about && e.at <= r.at);
+    const at = Math.max(about, before);
+    out.set(at, [...(out.get(at) ?? []), r]);
+  }
+  return out;
+}
+
+/** What goes on with it, in one sentence. Null once it has read them. */
+export function reviewLine(r: ChatReview): string | null {
+  const name = r.reviewerName;
+  switch (r.state) {
+    case 'waiting':
+      return r.offline ? `Turn on your computer for ${name} to read them` : `Waiting for ${name}`;
+    case 'reading':
+      return `${name} is reading the changes`;
+    case 'limited':
+      return `${name} reached its limit. It reads them ${r.until ? `at ${when(r.until)}` : 'when the limit resets'}.`;
+    case 'failed':
+      return `${name} could not read the changes.`;
+    case 'stopped':
+      return 'Stopped';
+    case 'done':
+      return null;
+  }
+}
+
+/** Why one of the person's AIs cannot read now. Null: it can. */
+export const cannotRead = (a: ChatReviewer): string | null =>
+  !a.ready
+    ? 'Computer off'
+    : a.limited
+      ? a.until
+        ? `At its limit until ${when(a.until)}`
+        : 'At its limit'
+      : null;
+
+/** Where a finding is, as its AI said. */
+export const findingPlace = (f: ReviewFinding) =>
+  f.file ? `${f.file}${f.line ? `:${f.line}` : ''}` : null;
+
+/** Finished changes on a branch, which no AI is reading now: another one can be asked. */
+export const canReview = (e: ChatEntry, reviews: ChatReview[] | undefined): boolean =>
+  e.type === 'answer' &&
+  !e.unfinished &&
+  !!e.changes?.branch &&
+  !reviews?.some((r) => ['waiting', 'reading', 'limited'].includes(r.state));

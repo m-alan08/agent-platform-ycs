@@ -7,7 +7,14 @@ import { useEffect, useRef, useState } from 'react';
 import { followFocus } from '@/lib/ring';
 import { api } from '@/lib/api';
 import { channelsIn } from '@/lib/channels';
-import { type ChatGroup, FEW, byRepository, isAway } from '@/lib/by-repository';
+import {
+  type ChatGroup,
+  FEW,
+  byRepository,
+  isAway,
+  waitingLine,
+  waitsOnOthers,
+} from '@/lib/by-repository';
 import { foldedBy, rememberFolded } from '@/lib/folded';
 import { followLooks } from '@/lib/ai-looks';
 import { markOf } from '@/lib/chats';
@@ -212,7 +219,16 @@ function NavItem({ href, label, also }: { href: string; label: string; also?: st
 /** The newest few. The rest on request. */
 const SHOWN = 8;
 
-function ChatLinks({ chats, team }: { chats: ChatListItem[]; team?: boolean }) {
+function ChatLinks({
+  chats,
+  team,
+  waiting,
+}: {
+  chats: ChatListItem[];
+  team?: boolean;
+  /** Each with whom it waits for. */
+  waiting?: boolean;
+}) {
   const path = usePathname();
   const { me } = useIdentity();
   const { get } = useDirectory();
@@ -250,6 +266,11 @@ function ChatLinks({ chats, team }: { chats: ChatListItem[]; team?: boolean }) {
             {team && (
               <span className="max-w-20 shrink-0 truncate text-xs font-normal text-muted">
                 {c.ownerName}
+              </span>
+            )}
+            {waiting && (
+              <span className="max-w-32 shrink-0 truncate text-xs font-normal text-muted">
+                {waitingLine(c)}
               </span>
             )}
           </Link>
@@ -352,6 +373,7 @@ function Chats({
   team,
   head,
   away,
+  waiting,
 }: {
   title: string;
   chats: ChatListItem[];
@@ -360,11 +382,14 @@ function Chats({
   head?: React.ReactNode;
   /** Those whose work is merged or closed: behind a fold at the end. */
   away?: ChatListItem[];
+  /** Those that wait for another person: behind a fold of their own. */
+  waiting?: ChatListItem[];
 }) {
   const [all, setAll] = useState(false);
   const [old, setOld] = useState(false);
+  const [others, setOthers] = useState(false);
   const groups = useGroups(chats);
-  if (!chats.length && !head && !away?.length) return null;
+  if (!chats.length && !head && !away?.length && !waiting?.length) return null;
   // What is new is never behind the button.
   const shown = all ? chats : chats.filter((c, i) => i < SHOWN || (c.unread && !team));
   return (
@@ -380,6 +405,19 @@ function Chats({
               Show all {chats.length}
             </button>
           )}
+        </>
+      )}
+      {!!waiting?.length && (
+        <>
+          <button
+            type="button"
+            aria-expanded={others}
+            onClick={() => setOthers(!others)}
+            className={more}
+          >
+            Waiting on others <span className="tabular-nums">{waiting.length}</span>
+          </button>
+          {others && <ChatLinks chats={waiting} waiting />}
         </>
       )}
       {!!away?.length && (
@@ -737,8 +775,9 @@ function SidebarContent() {
               <Chats title="Pinned" chats={mine.filter((c) => c.pinned)} />
               <Chats
                 title="Yours"
-                chats={mine.filter((c) => !c.pinned && !isAway(c, path))}
+                chats={mine.filter((c) => !c.pinned && !isAway(c, path) && !waitsOnOthers(c, path))}
                 away={mine.filter((c) => isAway(c, path))}
+                waiting={mine.filter((c) => waitsOnOthers(c, path))}
               />
               {channels && (
                 <>
