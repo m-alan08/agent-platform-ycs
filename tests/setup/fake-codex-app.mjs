@@ -28,9 +28,12 @@ const begin = async (id) => {
     params: { threadId: 'T', turn: { ...turn, status: 'completed' } },
   });
 };
+/** Its own folder is the one where no repository has a say. */
+const config = ({ cwd }) =>
+  state.mine && cwd.endsWith('scratch') ? state.mine : (state.config ?? {});
 const answers = {
   initialize: () => ({ userAgent: state.agent ?? 'agentycs/0.180.0 (Mac OS 26.1; arm64)' }),
-  'config/read': () => ({ config: state.config ?? {}, origins: state.origins ?? {} }),
+  'config/read': (p) => ({ config: config(p), origins: state.origins ?? {} }),
   'configRequirements/read': () => ({ requirements: state.requirements ?? null }),
   'skills/list': () => ({ data: [] }),
   'account/read': () => ({ requiresOpenaiAuth: false }),
@@ -43,5 +46,5 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   note({ method: m.method, params: m.params });
   if (m.id === undefined) return;
   if (m.method === 'turn/start' || m.method === 'review/start') return void begin(m.id);
-  say({ id: m.id, result: answers[m.method]?.() ?? {} });
+  say({ id: m.id, result: answers[m.method]?.(m.params) ?? {} });
 });

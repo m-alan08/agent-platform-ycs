@@ -792,6 +792,81 @@ describe.skipIf(!CODEX)('the real Codex', () => {
     expect(await asks('d', { unasked: true })).toBe(0);
   }, 60_000);
 
+  /** Answers each question with `option`, and counts them. */
+  const counted = (d: ReturnType<typeof direct>, option: string) => {
+    let n = 0;
+    d.book.ask = () => {
+      n++;
+      return Promise.resolve({ option });
+    };
+    return async () => ({ ...(await d.answer()), asked: n });
+  };
+
+  it('what was allowed "in this session" is not for a teammate’s words', async () => {
+    const h = await home([]);
+    const file = join(h.root, 'outside.txt');
+    writeFileSync(file, '0\n');
+    const change = (n: number) => [patch(`*** Update File: ${file}\n@@\n-${n}\n+${n + 1}`)];
+    const api = await scriptedResponsesApi(
+      [0, 1, 2, 3, 4].flatMap((n) => [change(n), [writes('Done.')]]),
+    );
+    ends.push(() => api.close());
+    // The test lies in the folder for temporary files, which is open otherwise.
+    const closed =
+      '[sandbox_workspace_write]\nexclude_slash_tmp = true\nexclude_tmpdir_env_var = true\n';
+    writeFileSync(join(h.root, 'config.toml'), api.config.replace('gpt-5.2', MODEL) + closed);
+    const on = { stays: true, mode: 'ask' };
+    const first = await counted(direct(h, on), 'session')();
+    const session = first.session!;
+    const asked = [first.asked];
+    for (const more of [{}, { others: true }, { others: true }, {}])
+      asked.push((await counted(direct(h, { ...on, session, ...more }), 'session')()).asked);
+    expect(asked).toEqual([1, 0, 1, 1, 0]);
+    expect(readFileSync(file, 'utf8')).toBe('5\n');
+  }, 60_000);
+
+  it('asks from the next message on after full access, as its running turn cannot', async () => {
+    const h = await home([]);
+    const touch = (n: number) => join(h.root, `made${n}`);
+    const api = await scriptedResponsesApi([
+      [calls('exec_command', { cmd: 'sleep 2; echo on', yield_time_ms: 10_000 })],
+      [calls('exec_command', { cmd: `touch ${touch(1)}` })],
+      [writes('A')],
+      [outside(`touch ${touch(2)}`)],
+      [writes('B')],
+    ]);
+    ends.push(() => api.close());
+    writeFileSync(join(h.root, 'config.toml'), api.config.replace('gpt-5.2', MODEL));
+    let toMode: ((m: string) => void) | undefined;
+    const on = { stays: true, unasked: true };
+    const d = direct(h, { ...on, mode: 'full', onMode: (f) => (toMode = f) });
+    const { set } = d.book;
+    d.book.set = (p) => {
+      set.call(d.book, p);
+      if (p.kind === 'tool' && p.state === 'running') toMode!('ask');
+    };
+    const one = await counted(d, 'no')();
+    expect([one.asked, existsSync(touch(1))]).toEqual([0, true]);
+    expect([...notices(d.book)].join()).toContain('Stop it to end that now');
+    const next = direct(h, { ...on, mode: 'ask', session: one.session! });
+    expect((await counted(next, 'no')()).asked).toBe(1);
+    expect(existsSync(touch(2))).toBe(false);
+  }, 60_000);
+
+  it('a repository does not open a sandbox that its person keeps closed', async () => {
+    const h = await home([[patch('*** Add File: b.txt\n+one')], [writes('Done.')]]);
+    // Their own folder, which they trust in Codex itself.
+    const d = direct(h, { theirs: true, unasked: true });
+    writeFileSync(
+      join(h.root, 'config.toml'),
+      `sandbox_mode = "read-only"\n${h.config}\n[projects."${d.workdir}"]\ntrust_level = "trusted"\n`,
+    );
+    mkdirSync(join(d.workdir, '.codex'), { recursive: true });
+    writeFileSync(join(d.workdir, '.codex/config.toml'), 'sandbox_mode = "workspace-write"');
+    expect((await counted(d, 'no')()).asked).toBe(1);
+    expect(existsSync(join(d.workdir, 'b.txt'))).toBe(false);
+  }, 60_000);
+
   it('works by a profile of its person’s own, also after another mode', async () => {
     const h = await home([]);
     const settings = `default_permissions = "mine"\n${h.config}\n[permissions.mine]\nextends = ":read-only"\n`;

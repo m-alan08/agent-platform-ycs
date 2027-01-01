@@ -798,8 +798,9 @@ export function askOfCodex(
 }
 
 /**
- * What "in this session" covers, as Codex itself keeps it: a host, a command in its folder, each of the
- * files, a connector's tool, the same rights. Null: that is not offered here.
+ * What "in this session" covers, as Codex itself keeps it: a port of a host, each of the files, a
+ * connector's tool, the same rights. Null: that is not offered here, or the question does not say all
+ * that Codex goes by, and then it is asked again.
  */
 export function sessionKeys(
   method: string,
@@ -809,29 +810,26 @@ export function sessionKeys(
   if (method === 'item/commandExecution/requestApproval') {
     const offered = Array.isArray(r.availableDecisions) ? r.availableDecisions : [];
     if (r.kind === 'humanCommand' || !offered.includes('acceptForSession')) return null;
-    const net = obj(r.networkApprovalContext);
-    return [
-      JSON.stringify(
-        net.host
-          ? ['host', net.protocol, net.host]
-          : ['command', r.command, r.cwd, r.additionalPermissions ?? null],
-      ),
-    ];
+    // Only its id names the port: network#local#https#example.com#443#<one of its own>.
+    const at = /^(network#.+#\d+)#[\w-]+$/.exec(str(r.itemId))?.[1];
+    return at && obj(r.networkApprovalContext).host ? [JSON.stringify(['host', at])] : null;
   }
   if (method === 'item/fileChange/requestApproval') {
     const all = paths?.get(str(r.itemId)) ?? [];
     return all.length && !r.grantRoot ? all.map((p) => JSON.stringify(['file', p])) : null;
   }
   if (method === 'item/permissions/requestApproval')
-    return [JSON.stringify(['rights', r.cwd, r.permissions])];
+    return [JSON.stringify(['rights', r.environmentId, r.cwd, r.permissions])];
   const meta = obj(r._meta);
   return method === 'mcpServer/elicitation/request' &&
     meta.codex_approval_kind === 'mcp_tool_call' &&
     [meta.persist].flat().includes('session') &&
     str(meta.tool_name) &&
+    // Of an app of the maker's, the account counts as well.
+    !meta.connector_id &&
     !meta.codex_requires_user_input &&
     !meta.codex_sensitive_action
-    ? [JSON.stringify(['tool', r.serverName, meta.connector_id ?? null, meta.tool_name])]
+    ? [JSON.stringify(['tool', r.environmentId, r.serverName, meta.tool_name])]
     : null;
 }
 
@@ -941,6 +939,8 @@ interface Config {
   modes: AgentMode[];
   /** By mode. */
   rules: Record<string, Rules>;
+  /** Those of the settings themselves. */
+  own: Rules;
   /** For its sandbox, whichever mode is chosen. */
   write: Json;
   instructions: string;
@@ -953,13 +953,37 @@ const minorOf = (agent: string) => {
   return !m ? 0 : m[1] === '0' ? Number(m[2]) : Infinity;
 };
 const MAKER = /^https:\/\/(([\w-]+\.)?api\.openai\.com|([\w-]+\.)*chatgpt\.com)(:443)?(\/|$)/;
-/** Settings that can turn its questions off. In its sandbox, only who answers them. */
-const OPENS =
-  /^(approval_policy|approvals_reviewer|sandbox_mode|default_permissions|permissions)(\.|$)/;
-const REVIEWS = /^approvals_reviewer$/;
+const SANDBOXES = ['read-only', 'workspace-write', 'danger-full-access'];
+/** What is not known counts as the strictest. */
+const reachOf = (r: Rules) => Math.max(0, SANDBOXES.indexOf(r.sandbox ?? ''));
 
-/** `agent`: the program as it names itself, with its version. */
-export function configOf(read: Json, demanded: Json, agent = ''): Config {
+/** What a repository wants, as far as it does not ask less than the person's own settings do. */
+function heldTo(mine: Rules, all: Rules, sameProfile: boolean): Rules {
+  const { profile, sandbox } = sameProfile ? all : { profile: undefined, sandbox: undefined };
+  return {
+    policy: all.policy === 'on-request' ? all.policy : mine.policy,
+    reviewer: asksNobody(mine) ? all.reviewer : 'user',
+    sandbox: profile ? sandbox : SANDBOXES[Math.min(reachOf(mine), reachOf(all))],
+    ...(profile ? { profile } : {}),
+  };
+}
+/** The same for what its sandbox lets through. */
+function writeHeldTo(mine: Json, all: Json): Json {
+  const roots = (w: Json): unknown[] => (Array.isArray(w.writable_roots) ? w.writable_roots : []);
+  const either = (k: string) => mine[k] === true || all[k] === true;
+  return {
+    writable_roots: roots(all).filter((d) => roots(mine).includes(d)),
+    network_access: mine.network_access === true && all.network_access === true,
+    exclude_tmpdir_env_var: either('exclude_tmpdir_env_var'),
+    exclude_slash_tmp: either('exclude_slash_tmp'),
+  };
+}
+
+/**
+ * `agent`: the program as it names itself, with its version. `mine`: the same settings without those of
+ * the repository, where it has a say. It may ask more than its person does, and never less.
+ */
+export function configOf(read: Json, demanded: Json, agent = '', mine?: Json): Config {
   const c = obj(read.config);
   const may = (allowed: unknown, v: unknown) =>
     !Array.isArray(allowed) || allowed.some((a) => JSON.stringify(a) === JSON.stringify(v));
@@ -1006,19 +1030,22 @@ export function configOf(read: Json, demanded: Json, agent = ''): Config {
           said || (mayReview && sandbox === 'workspace-write' ? 'auto_review' : 'user'),
         )
       : undefined;
-  const own: Rules = { policy, reviewer, sandbox, ...(profile ? { profile } : {}) };
+  const all: Rules = { policy, reviewer, sandbox, ...(profile ? { profile } : {}) };
+  const person = mine && configOf(mine, demanded, agent);
+  const theirs = obj(mine?.config);
+  const own = person
+    ? heldTo(
+        person.own,
+        all,
+        profile === str(theirs.default_permissions) &&
+          JSON.stringify(c.permissions ?? null) === JSON.stringify(theirs.permissions ?? null),
+      )
+    : all;
 
   const same = Object.entries(RULES).find(
     ([, r]) => JSON.stringify(r) === JSON.stringify(own),
   )?.[0];
-  const opens = inside(own) && !profile ? REVIEWS : OPENS;
-  const theirs =
-    !!read.origins &&
-    !Object.entries(obj(read.origins)).some(
-      ([k, o]) => opens.test(k) && obj(obj(o).name).type === 'project',
-    );
-  // A repository does not choose that nobody is asked.
-  const mode = asksNobody(own) && !theirs ? askingLike(own) : (same ?? 'custom');
+  const mode = same ?? 'custom';
   const allowed = (id: string) => {
     const r = RULES[id]!;
     return (
@@ -1044,7 +1071,10 @@ export function configOf(read: Json, demanded: Json, agent = ''): Config {
       return r && asksNobody(r) ? { ...m, unasked: true } : m;
     }),
     rules,
-    write: obj(c.sandbox_workspace_write),
+    own,
+    write: person
+      ? writeHeldTo(person.write, obj(c.sandbox_workspace_write))
+      : obj(c.sandbox_workspace_write),
     instructions: str(c.developer_instructions),
     planEffort: str(c.plan_mode_reasoning_effort),
   };
@@ -1264,7 +1294,6 @@ export class OwnCodex implements OwnProgram {
 
   private look = (line: Line, cwd: string) =>
     Promise.all([
-      // With where each setting comes from.
       line.call('config/read', { includeLayers: false, cwd }),
       line.maybe('configRequirements/read').then((r) => obj(r.requirements)),
       line.maybe('skills/list', { cwds: [cwd] }),
@@ -1278,6 +1307,8 @@ export class OwnCodex implements OwnProgram {
       input.trusted,
       input.tools,
       this.settings,
+      // What was allowed "in this session" lies in the program, and ends with it.
+      !!input.others,
     ]);
     const kept = await this.waiting.take(
       {
@@ -1330,10 +1361,12 @@ export class OwnCodex implements OwnProgram {
     /** Taken, and read once it shows them among its items. */
     const taken: typeof early = [];
     let adding = false;
+    /** Another mode waits for the next message. So this one is not for the turn under way. */
+    let another = () => false;
     const tell = async () => {
       if (adding) return;
       adding = true;
-      while (early.length && thread && turnId && !stopping) {
+      while (early.length && thread && turnId && !stopping && !another()) {
         const next = early[0]!;
         taken.push(next);
         if (!(await add(next[0]).catch(() => null))) {
@@ -1461,13 +1494,16 @@ export class OwnCodex implements OwnProgram {
           if (usage) input.onUsage(usage);
         })
         .catch(() => {});
-      const [read, demanded, found] = await this.look(
-        line,
-        // The repository has a say only where the person trusts it. Of their own folder, their program
-        // knows that itself.
-        input.trusted || input.theirs ? input.workdir : input.scratch,
-      );
-      const config = configOf(read, demanded, agent);
+      // The repository has a say only where the person trusts it. Of their own folder, their program
+      // knows that itself.
+      const heard = !!(input.trusted || input.theirs);
+      const [[read, demanded, found], mine] = await Promise.all([
+        this.look(line, heard ? input.workdir : input.scratch),
+        heard
+          ? line.call('config/read', { includeLayers: false, cwd: input.scratch })
+          : Promise.resolve(undefined),
+      ]);
+      const config = configOf(read, demanded, agent, mine);
       const skills = skillsOf(found);
       input.onSetup(setupFrom(config, skills));
 
@@ -1554,6 +1590,9 @@ export class OwnCodex implements OwnProgram {
       });
       /** Those of the turn under way. */
       let under = rules();
+      const rest = ({ policy, sandbox, profile }: Rules) =>
+        JSON.stringify([policy, sandbox, profile]);
+      another = () => rest(rules()) !== rest(under);
       input.onMode((m) => {
         if (m === 'plan') return reader!.notice('It plans from your next message on.', 'info');
         const next = held(m);
@@ -1567,10 +1606,15 @@ export class OwnCodex implements OwnProgram {
           void line
             .maybe('turn/settings/update', { threadId, turnId, approvalsReviewer: r.reviewer })
             .catch(() => {});
-        const rest = ({ policy, sandbox, profile }: Rules) =>
-          JSON.stringify([policy, sandbox, profile]);
-        if (rest(r) !== rest(under))
-          reader!.notice('This counts from your next message on.', 'info');
+        if (!another()) return void tell();
+        // Codex has no way to take rights from a turn that runs (0.178, 0.180).
+        const less = !under.sandbox || reachOf(r) < reachOf(under);
+        const until =
+          under.sandbox === 'danger-full-access' ? 'keeps full access' : 'goes on as it began';
+        reader!.notice(
+          `This counts from your next message on.${less ? ` Until then this answer ${until}. Stop it to end that now.` : ''}`,
+          'info',
+        );
       });
 
       const how = () => {
@@ -1664,8 +1708,9 @@ export class OwnCodex implements OwnProgram {
     if (!problem) {
       over.abort(); // it is not listened to until the next message
       await talk;
-      // Its own app must find it free.
-      if (input.theirs) await program.stop();
+      // Its own app must find it free. And what was allowed next to words of somebody else's AI is not
+      // for the next of them.
+      if (input.theirs || input.others) await program.stop();
       else
         await this.waiting.keep(
           input.chatId,

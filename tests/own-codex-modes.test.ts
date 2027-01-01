@@ -19,7 +19,6 @@ afterEach(async () => {
 
 type Json = Record<string, unknown>;
 const USER = { name: { type: 'user', file: '/h/config.toml' } };
-const PROJECT = { name: { type: 'project', dotCodexFolder: '/r/.codex' } };
 const from = (config: Json, where: object = USER) =>
   Object.fromEntries(Object.keys(config).map((k) => [k, where]));
 const FULL = { approval_policy: 'never', sandbox_mode: 'danger-full-access' };
@@ -27,6 +26,8 @@ const FULL = { approval_policy: 'never', sandbox_mode: 'danger-full-access' };
 interface State {
   agent?: string;
   config?: Json;
+  /** Without what the repository says. */
+  mine?: Json;
   origins?: Json;
   requirements?: Json;
   asks?: Array<{ method: string; params: Json; item?: Json }>;
@@ -181,10 +182,35 @@ describe('the mode that the person chose', () => {
       return x.notices;
     };
     const waits = ['This counts from your next message on.'];
-    expect(await change('full', 'ask')).toEqual(waits);
+    const until = (how: string) => [
+      `${waits[0]} Until then this answer ${how}. Stop it to end that now.`,
+    ];
+    expect(await change('full', 'ask')).toEqual(until('keeps full access'));
+    expect(await change('ask', 'read')).toEqual(until('goes on as it began'));
     expect(await change('read', 'ask')).toEqual(waits);
     expect(await change('ask', 'full')).toEqual(waits);
     expect(await change('ask', 'approve')).toEqual([]);
+  });
+});
+
+describe('a mode that waits for the next message', () => {
+  it('gets what is written meanwhile, and not the answer that keeps full access', async () => {
+    const command = { command: 'ls', availableDecisions: ['accept', 'cancel'] };
+    const asks = [{ method: 'item/commandExecution/requestApproval', params: command }];
+    const steered = async (after: string) => {
+      const x = codex({ asks });
+      let to: ((m: string) => void) | undefined;
+      let say: ((text: string, read: () => void) => void) | undefined;
+      const on = { onMode: (f: typeof to) => (to = f), onSay: (f: typeof say) => (say = f) };
+      await x.say({ mode: 'full', unasked: true, ...(on as Partial<OwnInput>) }, () => {
+        to!(after);
+        say!('MORE', () => {});
+        return { option: 'yes' };
+      });
+      return x.params('turn/steer').length;
+    };
+    expect(await steered('ask')).toBe(0);
+    expect(await steered('full')).toBe(1);
   });
 });
 
@@ -233,37 +259,110 @@ describe('without a mode, it is as their own Codex', () => {
     expect(await first({ config }, { unasked: false })).toEqual(asked);
     expect(await first({}, { unasked: false })).toEqual(asked);
     // The repository wants it, not they.
-    expect(await first({ config, origins: from(config, PROJECT) })).toEqual(asked);
+    expect(await first({ config, mine: {} }, { trusted: true })).toEqual(asked);
     // Chosen on a page, which alone is not enough.
     expect(await first({}, { mode: 'full', unasked: false })).toEqual(asked);
   });
 
-  it('each mode that asks nobody has to be allowed, and a repository does not choose one', () => {
-    const modes = (config: Json, origins: Json = from(config)) => {
-      const c = configOf({ config, origins }, {}, 'agentycs/0.180.0 (x)');
+  const AGENT = 'agentycs/0.180.0 (x)';
+  it('each mode that asks nobody has to be allowed', () => {
+    const modes = (config: Json) => {
+      const c = configOf({ config }, {}, AGENT);
       return [c.mode, c.modes.filter((m) => m.unasked).map((m) => m.id)];
     };
     expect(modes({})).toEqual(['approve', ['approve', 'full']]);
     expect(modes(FULL)).toEqual(['full', ['approve', 'full']]);
-    expect(modes(FULL, from(FULL, PROJECT))).toEqual(['ask', ['approve', 'full']]);
     expect(modes({ approvals_reviewer: 'user' })).toEqual(['ask', ['approve', 'full']]);
-    // What a repository says of its sandbox is no reason to ask more.
-    const sandbox = { sandbox_mode: 'workspace-write' };
-    expect(modes(sandbox, from(sandbox, PROJECT))).toEqual(['approve', ['approve', 'full']]);
-    const reviewer = { approvals_reviewer: 'auto_review' };
-    expect(modes(reviewer, from(reviewer, PROJECT))).toEqual(['ask', ['approve', 'full']]);
+  });
+
+  /** As Codex works with both, and what comes of it here. */
+  const both = (mine: Json, repository: Json) =>
+    configOf({ config: { ...mine, ...repository } }, {}, AGENT, { config: mine });
+  it.each<[string, Json, Json, string, string]>([
+    // The person, the repository, the mode, the sandbox.
+    ...([
+      [
+        'opens a read-only one',
+        { sandbox_mode: 'read-only' },
+        { sandbox_mode: 'workspace-write' },
+        'read',
+        'read-only',
+      ],
+      ['wants everything', {}, FULL, 'ask', 'workspace-write'],
+      [
+        'wants it reviewed',
+        { approvals_reviewer: 'user' },
+        { approvals_reviewer: 'auto_review' },
+        'ask',
+        'workspace-write',
+      ],
+      [
+        'lets it ask for more',
+        { approval_policy: 'never' },
+        { approval_policy: 'on-request' },
+        'ask',
+        'workspace-write',
+      ],
+      [
+        'brings a profile',
+        { sandbox_mode: 'read-only' },
+        { default_permissions: ':danger-full-access' },
+        'read',
+        'read-only',
+      ],
+      // The same, or stricter.
+      ['says the same', {}, { sandbox_mode: 'workspace-write' }, 'approve', 'workspace-write'],
+      [
+        'says the same of who reviews',
+        {},
+        { approvals_reviewer: 'auto_review' },
+        'approve',
+        'workspace-write',
+      ],
+      ['says the same of full access', FULL, FULL, 'full', 'danger-full-access'],
+      ['is stricter', {}, { sandbox_mode: 'read-only' }, 'read', 'read-only'],
+      [
+        'is stricter than full access',
+        FULL,
+        { approval_policy: 'on-request', sandbox_mode: 'workspace-write' },
+        'approve',
+        'workspace-write',
+      ],
+      ['wants the person asked', {}, { approvals_reviewer: 'user' }, 'ask', 'workspace-write'],
+    ] as Array<[string, Json, Json, string, string]>),
+  ])('a repository that %s', (_, mine, repository, mode, sandbox) => {
+    const c = both(mine, repository);
+    expect([c.mode, c.rules[c.mode]!.sandbox]).toEqual([mode, sandbox]);
+  });
+
+  it('a repository opens neither the internet nor other folders, nor the person’s profile', () => {
+    const open = { network_access: true, writable_roots: ['/a', '/b'] };
+    const mine = { network_access: false, writable_roots: ['/a'] };
+    const write = (m: Json, r: Json) =>
+      both({ sandbox_workspace_write: m }, { sandbox_workspace_write: r }).write;
+    expect(write(mine, open)).toMatchObject({ network_access: false, writable_roots: ['/a'] });
+    expect(write(open, open)).toMatchObject(open);
+    expect(write(open, mine)).toMatchObject(mine);
+    const own = (c: ReturnType<typeof both>) => c.rules[c.mode];
+    const profile = (base: string) => ({ permissions: { mine: { extends: base } } });
+    const person = { default_permissions: 'mine', ...profile(':read-only') };
+    expect(both(person, {}).rules.custom).toMatchObject({ profile: 'mine', sandbox: 'read-only' });
+    expect(own(both(person, profile(':danger-full-access')))).toEqual({
+      ...{ policy: 'on-request', reviewer: 'user', sandbox: 'read-only' },
+    });
   });
 });
 
 describe('what it asks', () => {
-  const NET = {
+  /** As 0.178 and 0.180 were seen to ask. */
+  const net = (port: number, environment = 'local') => ({
     method: 'item/commandExecution/requestApproval',
     params: {
+      itemId: `network#${environment}#https#example.com#${port}#90801701-8fe8`,
       networkApprovalContext: { host: 'example.com', protocol: 'https' },
-      command: 'curl https://example.com',
       availableDecisions: ['accept', 'acceptForSession', 'cancel'],
     },
-  };
+  });
   const file = (path: string) => ({
     method: 'item/fileChange/requestApproval',
     params: { itemId: path },
@@ -278,7 +377,7 @@ describe('what it asks', () => {
   });
 
   it('"in this session" holds for the chat, also once the program had to start again', async () => {
-    const x = codex({ asks: [NET, file('/o/a'), tool('send')] });
+    const x = codex({ asks: [net(443), file('/o/a'), tool('send')] });
     const always = () => ({ option: 'session' });
     await x.say({}, always);
     expect(x.asked).toHaveLength(3);
@@ -304,6 +403,37 @@ describe('what it asks', () => {
     expect(x.asked).toHaveLength(4);
     await x.say({ session: 'T' }, () => ({ option: 'no' }));
     expect(x.asked).toHaveLength(6);
+  });
+
+  it('a host allowed "in this session" is that port, in that place', async () => {
+    const x = codex({ asks: [net(443)] });
+    const always = () => ({ option: 'session' });
+    await x.say({}, always);
+    const again = { session: 'T', tools: { url: 'http://127.0.0.1:9/mcp', key: 'other' } };
+    for (const [asks, n] of [
+      [[net(443)], 1],
+      [[net(8443)], 2],
+      [[net(443, 'remote')], 3],
+    ] as const) {
+      x.set({ asks: [...asks] });
+      await x.say({ ...again, tools: { ...again.tools, key: String(n) } }, always);
+      expect(x.asked).toHaveLength(n);
+    }
+  });
+
+  it('a program in which something was allowed does not go on with a teammate’s words', async () => {
+    const x = codex({});
+    const starts = () => x.params('initialize').length;
+    await x.say({});
+    await x.say({ session: 'T' });
+    expect(starts()).toBe(1);
+    await x.say({ session: 'T', others: true });
+    expect(starts()).toBe(2);
+    // Nor does one from such an answer with the next of them.
+    await x.say({ session: 'T', others: true });
+    expect(starts()).toBe(3);
+    await x.say({ session: 'T' });
+    expect(starts()).toBe(4);
   });
 
   it('a person has to say yes each time where their company wants that', async () => {
