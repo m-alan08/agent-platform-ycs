@@ -3,6 +3,7 @@
  * directory and returns structured output; it never receives YCS credentials and never writes to
  * YCS itself (the worker does, with idempotency keys). See docs/runtime.md.
  */
+import { startable } from './platform';
 import { superviseTree } from './process-tree';
 import { type CodeLock, TOOLKIT } from './sandbox';
 import type { UsageReading } from './usage';
@@ -801,11 +802,18 @@ export function runProcess(
   return new Promise((resolve, reject) => {
     if (opts.signal.aborted)
       return reject(new ExecutorError('cancelled', 'cancelled before start'));
-    const child = spawn(cmd, args, {
+    let start: { bin: string; args: string[] };
+    try {
+      start = startable(cmd, args);
+    } catch (e) {
+      return reject(new ExecutorError('unavailable', (e as Error).message));
+    }
+    const child = spawn(start.bin, start.args, {
       cwd: opts.cwd,
       env: { ...providerEnv(), ...opts.env },
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true,
+      windowsHide: true,
     });
     const tree = superviseTree(child, 5000);
     let stdout = '';
