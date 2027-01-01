@@ -16,6 +16,7 @@ Agentycs: one chat window for a team's own AIs. It moves to your next AI when on
 - [[Workflow]]: from idea to a released version
 - [[Lessons]]: mistakes not to repeat
 - [[Ideas]]: later, not promised
+- [[Feature-research]]: what to build next against T3 Code, Slack Code and the others, researched 2027-01-01
 
 ## Keeping this up to date
 - One fact, one place. Change the old line, do not add a second one.
