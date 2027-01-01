@@ -199,9 +199,13 @@ const say = async (page: Page, text: string) => {
   await page.getByRole('textbox', { name: /^(Describe a task|Reply)$/ }).fill(text);
   await page.getByRole('button', { name: 'Send' }).click();
 };
-const newChat = async (page: Page, text: string) => {
+/** The chat that was open stays for a moment, with a menu and a message box of its own. */
+const newPage = async (page: Page) => {
   await page.getByRole('link', { name: 'New chat' }).first().click();
   await page.getByRole('heading', { name: 'What are we building?' }).waitFor();
+};
+const newChat = async (page: Page, text: string) => {
+  await newPage(page);
   await say(page, text);
   await page.waitForURL(/\/chats\/cht_/);
 };
@@ -313,11 +317,13 @@ try {
 
   // 3. A week at 98 % is still hours of work.
   const codex = await codexOnMac();
-  await ann.page.getByRole('link', { name: 'New chat' }).first().click();
+  await newPage(ann.page);
   await ann.page.getByRole('button', { name: 'Model: Auto' }).click();
   const choice = ann.page.getByRole('radio', { name: /ChatGPT/ });
   await choice.waitFor();
-  check(/2% left this week/.test(await choice.innerText()), '3: the page says what is left of it');
+  // The page shows what it knew, and what the server says as soon as that is there.
+  const left = choice.filter({ hasText: '2% left this week' }).waitFor({ timeout: 5_000 });
+  check(await left.then(() => true).catch(() => false), '3: the page says what is left of it');
   await look(ann.page, 'codex-98-1280');
   await choice.click();
   await say(ann.page, 'Now you');
