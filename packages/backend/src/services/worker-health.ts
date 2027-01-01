@@ -54,7 +54,7 @@ interface WorkerHealthRow {
 
 /**
  * Those of the caller's organization. What went wrong can name files and projects that a colleague
- * has no access to, so only the AI's own person reads it.
+ * has no access to, so only the AI's own person reads it, and not with a credential for some projects.
  */
 export function listWorkerHealth(ctx: Ctx, filter: { agentId?: string } = {}): WorkerHealth[] {
   const nowMs = ctx.now().getTime();
@@ -83,7 +83,7 @@ export function listWorkerHealth(ctx: Ctx, filter: { agentId?: string } = {}): W
     ...params,
   );
   return rows.map((r) => {
-    const theirs = !me || me.developerId === r.developer_id;
+    const theirs = !me || (me.developerId === r.developer_id && !me.projectScope);
     const ageMs = nowMs - Date.parse(r.last_seen_at);
     const status: WorkerHealthStatus =
       ageMs < READY_MS ? 'healthy' : ageMs < WORKER_OFFLINE_MS ? 'degraded' : 'offline';

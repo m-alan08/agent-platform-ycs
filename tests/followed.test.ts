@@ -5,6 +5,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { FollowTurnRequest } from '../packages/protocol/src';
 import { YcsClient } from '../packages/client/src';
+import { reapExpiredRuns } from '../packages/backend/src/services/runs';
 import { startServer } from '../packages/backend/test/helpers';
 
 const ends: Array<() => unknown> = [];
@@ -114,6 +115,8 @@ describe('a chat in the AI’s own app', () => {
     );
     expect((await x.client.getChat(one.chatId)).chat.status.state).toBe('stopped');
     expect((await x.client.claimRun({ as: x.as, workerId: 'w2', can: ['own'] })).run).toBeNull();
+    // Its computer may sleep longer than any lease: it is not given up in between.
+    expect(reapExpiredRuns(x.s.app.ctx)).toEqual([]);
     const again = await x.follow('t1');
     expect(again).toMatchObject({ state: 'go', runId: one.runId });
     await x.answer(again, 'There.', 9);

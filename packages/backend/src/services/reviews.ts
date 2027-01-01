@@ -35,8 +35,8 @@ import {
 } from '@ycs/storage';
 import { tellReview } from './channel-events';
 import { assertMayApprove, assertMayTest, assertWorksOn, personOf } from './ownership';
-import { assertNotStopped, duringRun, stopOf } from './after-stop';
-import { leaseLost } from './runs';
+import { assertAtWork, assertNotStopped, duringRun, stopNow } from './after-stop';
+import { isToStop, leaseLost } from './runs';
 import { assignTask, getTaskRecord, transition, verifiedWorkerRun } from './tasks';
 import {
   judgedOwnTask,
@@ -458,7 +458,7 @@ function workerVerdict(ctx: Ctx, reviewId: string): ReviewResult | undefined {
   ).find((r) => r.provenance.via === 'worker');
   if (earlier) return earlier;
   const runs = reviewRuns(ctx, reviewId);
-  if (runs.length && runs.every((r) => r.cancelRequested || ENDED.includes(r.status)))
+  if (runs.length && runs.every((r) => ENDED.includes(r.status) || isToStop(ctx, r)))
     throw invalid('the review run was cancelled or has ended; its verdict is not taken');
   return undefined;
 }
@@ -473,22 +473,28 @@ const reviewRuns = (ctx: Ctx, reviewId: string): Run[] =>
   );
 
 /**
- * Once a run of this review was stopped, only the lease of another one brings its verdict: what comes
- * without can be that of the stopped one, whatever it calls itself.
+ * Once a run of this review was stopped or is past its limit, only the lease of another one brings its
+ * verdict: what comes without can be that of the stopped one, whatever it calls itself. Who says that
+ * they are a worker needs a run that is under way as well, and a lease also after a pause.
  */
-function assertVerdictOf(ctx: Ctx, reviewId: string, leaseToken: string | undefined): void {
+function assertVerdictOf(
+  ctx: Ctx,
+  reviewId: string,
+  { leaseToken, via }: { leaseToken?: string | undefined; via: string },
+): void {
   const runs = reviewRuns(ctx, reviewId);
   if (leaseToken) {
     // One that was asked to stop has its lease until its worker ends.
     if (
       !runs.some(
-        (r) => r.status === 'running' && !r.cancelRequested && r.lease?.token === leaseToken,
+        (r) => r.status === 'running' && !isToStop(ctx, r) && r.lease?.token === leaseToken,
       )
     )
       throw leaseLost();
-  } else if (runs.some(stopOf))
+  } else if (via === 'worker' && runs.length) assertAtWork(ctx, runs);
+  else if (runs.some((r) => stopNow(ctx, r)))
     throw invalid(
-      'a run of this review was cancelled, so its reviewer does not answer it any more. Ask for the review again.',
+      'a run of this review was stopped, so its reviewer does not answer it any more. Ask for the review again.',
     );
 }
 
@@ -520,7 +526,7 @@ export function submitReviewResult(ctx: Ctx, reviewId: string, input: unknown): 
       const earlier = workerVerdict(ctx, review.id);
       if (earlier) return earlier;
     }
-    assertVerdictOf(ctx, review.id, req.leaseToken);
+    assertVerdictOf(ctx, review.id, req);
     assertNoSecrets({
       summary: req.summary,
       findings: req.findings.map((f) => f.summary).join('\n'),

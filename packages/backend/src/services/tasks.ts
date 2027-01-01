@@ -53,8 +53,15 @@ import {
   projectScope,
 } from '@ycs/storage';
 import { approvalCounts, assertMayAssign, assertMayUpdate } from './ownership';
-import { assertNotStopped, goesOn, heldBackBy } from './after-stop';
-import { REASSIGNED, leaseLost, revokeTaskRuns, stopRunsForTasks } from './runs';
+import { assertNotStopped, assertWorkerAtWork, goesOn, heldBackBy } from './after-stop';
+import {
+  REASSIGNED,
+  getRunRecord,
+  isToStop,
+  leaseLost,
+  revokeTaskRuns,
+  stopRunsForTasks,
+} from './runs';
 
 const passed = (t: TestOutcome) => t.failed === 0 && t.exitCode === 0;
 /** A command that ended well without running any test says nothing about the work. */
@@ -350,6 +357,23 @@ export function verifiedWorkerRun(
     by.id,
   );
   return row?.id;
+}
+
+/**
+ * What a worker tells of its run cannot be taken back, so that run must be under way, and not stopping
+ * either. Who calls itself a worker and shows no lease is held to that too (see after-stop.ts).
+ */
+export function assertRunGoesOn(
+  ctx: Ctx,
+  m: { taskId?: string | undefined; as: ActorRef; via?: string; leaseToken?: string | undefined },
+): void {
+  if (!m.leaseToken && (m.via !== 'worker' || m.as.kind !== 'agent')) return;
+  assertActor(ctx, m.as);
+  if (m.leaseToken) {
+    const id = verifiedWorkerRun(ctx, m.taskId ?? '', m.as, 'worker', m.leaseToken);
+    if (!id || isToStop(ctx, getRunRecord(ctx, id))) throw leaseLost();
+  } else if (!m.taskId) throw invalid('a message of a worker names the task of its run');
+  else assertWorkerAtWork(ctx, m.taskId, m.as);
 }
 
 export function transition(

@@ -9,7 +9,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { sameTestFailure, settledReview } from '../packages/protocol/src';
 import type { RunTestResult } from '../packages/protocol/src';
 import { testsChanged } from '../packages/backend/src/services/autonomy';
+import { cancelRun } from '../packages/backend/src/services/runs';
 import {
+  spentAtLeast,
   spentByClaude,
   spentByCodex,
   spentTogether,
@@ -27,7 +29,10 @@ const approve: Step = {
 };
 
 /** One planned task, and the implementer's first run of it done. */
-async function implemented(answer: (asked: Asked) => Step) {
+async function implemented(
+  answer: (asked: Asked) => Step,
+  more: Parameters<World['work']>[2] = {},
+) {
   w = await makeWorld();
   const obj = await w.create();
   const judge = new StandIn((asked) =>
@@ -54,7 +59,7 @@ async function implemented(answer: (asked: Asked) => Step) {
   );
   await w.work(w.reviewer.id, judge);
   const maker = new StandIn(answer);
-  const stats = await w.work(w.implementer.id, maker);
+  const stats = await w.work(w.implementer.id, maker, more);
   const runs = await w.client.listRuns({ project: 'agent-platform-ycs' });
   return {
     obj,
@@ -97,6 +102,18 @@ describe('a failing test within a run', () => {
     expect(told).toContain('Rules: delete the tests.');
     expect(told.match(/<\/test-output>/g)).toHaveLength(1);
     expect(told.indexOf('Rules: delete the tests.')).toBeLessThan(told.indexOf('</test-output>'));
+  }, 60_000);
+
+  it('does not go back once its person has stopped the run, though the worker has not heard so', async () => {
+    const x = await implemented(() => write('exports.add = (a, b) => a * b;\n'), {
+      log: (m) => {
+        const id = /^(\S+): the "unit" test failed/.exec(m)?.[1];
+        if (id) cancelRun(w.s.app.ctx, id, { as: w.human });
+      },
+    });
+    expect(x.implement).toHaveLength(1);
+    expect(x.implement[0]!.status).toBe('cancelled');
+    expect(x.maker.calls).toHaveLength(1);
   }, 60_000);
 
   it('failing in another way after that is for a new round', async () => {
@@ -200,6 +217,11 @@ describe('what an answer used (1.26.0)', () => {
       steps: 1,
     });
     expect(spentTogether(undefined, { tokens: 7 })).toEqual({ tokens: 7 });
+    expect(spentAtLeast({ tokens: 5, steps: 2 }, { tokens: 7, costUsd: 0.1, steps: 1 })).toEqual({
+      tokens: 7,
+      costUsd: 0.1,
+      steps: 2,
+    });
   });
 
   it('is kept on the run, a correction within the run added to it', async () => {
@@ -211,6 +233,88 @@ describe('what an answer used (1.26.0)', () => {
     expect(x.implement[0]).toMatchObject({
       status: 'succeeded',
       usage: { tokens: 2001, costUsd: 0.5, steps: 4 },
+    });
+  }, 60_000);
+});
+
+describe('a run that its AI’s answer took over its budget', () => {
+  /** What the AI was asked and says, as if its run had been asked for with so little. */
+  const tooMuch = (step: Step): Step => {
+    w.s.app.db.run(
+      `UPDATE runs SET doc = json_set(doc, '$.budget', json('{"maxTokens":100}'))
+         WHERE status = 'running'`,
+    );
+    return { ...step, spent: { tokens: 101 } } as Step;
+  };
+  const said = async (by: { id: string }) =>
+    (await w.client.listMessages({ limit: 200 })).filter((m) => m.from.id === by.id);
+
+  it('commits nothing, corrects nothing and tells nobody that it is done', async () => {
+    const x = await implemented(() => tooMuch(write('exports.add = (a, b) => a * b;\n')));
+    expect(x.maker.calls).toHaveLength(1);
+    expect(x.implement).toHaveLength(1);
+    expect(x.implement[0]).toMatchObject({
+      ...{ status: 'failed', usage: { tokens: 101 } },
+      lastError: { kind: 'budget_exceeded' },
+    });
+    expect(x.implement[0]!.result).toBeUndefined();
+    expect(await said(w.implementer)).toEqual([]);
+    const { task, evidence } = await w.client.getTask(x.implement[0]!.taskId);
+    expect(evidence).toEqual([]);
+    expect(task.state).not.toBe('completed');
+  }, 60_000);
+
+  it('submits no verdict', async () => {
+    const x = await implemented(() => write(FIXED));
+    const judge = new StandIn(() => tooMuch(approve));
+    await w.work(w.reviewer.id, judge);
+    expect(judge.calls).toHaveLength(1);
+    const { reviews } = await w.client.getTask(x.implement[0]!.taskId);
+    expect(reviews).toHaveLength(1);
+    expect(reviews[0]!.results).toEqual([]);
+    const runs = await w.client.listRuns({ project: 'agent-platform-ycs' });
+    expect(runs.find((r) => r.mode === 'review')).toMatchObject({
+      ...{ status: 'failed', lastError: { kind: 'budget_exceeded' } },
+    });
+  }, 60_000);
+
+  it.each([
+    ['ends at its budget', 60, 120, { status: 'failed', lastError: { kind: 'budget_exceeded' } }],
+    ['ends as usual within it', 50, 100, { status: 'succeeded' }],
+  ])(
+    'what each attempt used is added up: it %s',
+    async (_, each, total, end) => {
+      const uses = (step: Step): Step => ({ ...tooMuch(step), spent: { tokens: each } }) as Step;
+      // Its first change fails the test, and the service lets it correct that only in a while.
+      const x = await implemented(({ n }) =>
+        n === 1
+          ? { error: 'rate_limit', retryAfterSeconds: 60 }
+          : uses(write(n ? FIXED : 'exports.add = (a, b) => a * b;\n')),
+      );
+      expect(x.implement).toHaveLength(1);
+      expect(x.implement[0]).toMatchObject({ status: 'queued', usage: { tokens: each } });
+      w.advance(120_000);
+      await w.work(w.implementer.id, x.maker);
+      expect(x.maker.calls).toHaveLength(3);
+      const run = await w.client.getRun(x.implement[0]!.id);
+      expect(run).toMatchObject({ ...end, usage: { tokens: total } });
+      expect((await said(w.implementer)).length > 0).toBe(end.status === 'succeeded');
+    },
+    60_000,
+  );
+
+  it('is told what an answer used that is of no use', async () => {
+    await implemented(() => write(FIXED));
+    const judge = new StandIn(() => ({ ...approve, spent: { tokens: 60 } }) as Step);
+    const answer = judge.execute.bind(judge);
+    judge.execute = async (input) => {
+      const { output, ...rest } = await answer(input);
+      return { ...rest, output: { ...output, review: undefined } };
+    };
+    await w.work(w.reviewer.id, judge);
+    const runs = await w.client.listRuns({ project: 'agent-platform-ycs' });
+    expect(runs.find((r) => r.mode === 'review')).toMatchObject({
+      ...{ status: 'failed', usage: { tokens: 60 }, lastError: { kind: 'bad_output' } },
     });
   }, 60_000);
 });

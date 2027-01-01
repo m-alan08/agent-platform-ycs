@@ -42,6 +42,7 @@ type SimStepEnd =
   | {
       error: RunErrorKind;
       message?: string;
+      spent?: RunUsage;
       retryAfterSeconds?: number;
       /** Of the model alone: see `ExecutorError.model`. */
       only?: 'limit' | 'unknown';
@@ -126,6 +127,7 @@ export class SimulatedExecutor implements Executor {
       });
       return this.execute(input);
     }
+    if (step.spent) input.onSpent?.(step.spent);
     if ('error' in step)
       throw new ExecutorError(
         step.error,
@@ -163,7 +165,6 @@ export class SimulatedExecutor implements Executor {
         ...(input.review ? { review: { verdict: 'comment', findings: [] } } : {}),
         ...out,
       },
-      ...(step.spent ? { spent: step.spent } : {}),
     };
   }
 }

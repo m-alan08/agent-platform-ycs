@@ -45,6 +45,7 @@ import { type Named, NamedPlaces, hasSecret, judge, readFileOf } from './own/nam
 import { OwnTools } from './own/tools';
 import { answerQuestion } from './question';
 import { endLeftTrees, forgetTrees } from './process-tree';
+import { SpentHere } from './spent';
 import { howToLock } from './sandbox';
 import { liveReporter } from './live';
 import type { UsageReading } from './usage';
@@ -58,6 +59,7 @@ import {
   buildNextPrompt,
   buildPrompt,
   buildRepairPrompt,
+  spentAtLeast,
   spentTogether,
   buildWorkspacePrompt,
 } from './executor';
@@ -380,6 +382,11 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
   const { own } = o.executor;
   const places = placesOf(o);
   places.tidy();
+  const spentHere = new SpentHere(
+    join(o.workRoot ?? join(tmpdir(), 'ycs-runs'), 'spent'),
+    o.agentId,
+  );
+  spentHere.tidy();
   const tools = new OwnTools();
   /** The modes that ask nothing any more, as the program last named them. */
   let unasked = new Set<string>();
@@ -543,6 +550,8 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
         // After sleep, or without the server for longer than a lease lasts, it would give out the
         // answers that wait here again, also to this worker: they say first that they are held.
         await Promise.all([...holding].map((fresh) => fresh()));
+        // Before it gives out more: a run that is past its budget by this need not be given out.
+        await spentHere.tell((id, it) => o.client.reportSpent(id, { as, ...it }), isTransient);
         ({
           run,
           push: job,
@@ -624,6 +633,7 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
             clones,
             places,
             holding,
+            spentHere,
           },
         );
         stats[outcome]++;
@@ -733,6 +743,7 @@ async function processRun(
     clones: Clones | undefined;
     places: NamedPlaces;
     holding: Set<() => Promise<void>>;
+    spentHere: SpentHere;
   },
 ): Promise<'succeeded' | 'failed' | 'cancelled' | 'leaseLost' | 'revoked' | 'abandoned'> {
   const as = { kind: 'agent' as const, id: o.agentId };
@@ -765,6 +776,21 @@ async function processRun(
   /** Until then nobody else can have the run, so there is no need to ask. */
   const leaseMs = leaseSeconds * 750;
   let heldUntil = Date.now() + leaseMs;
+  /**
+   * (1.26.0) What the provider said the run's answers used, those of earlier attempts too. It goes with
+   * every sign of life, not only with the end: a run over its budget is stopped before others see that
+   * it is done. And it is kept on this computer until the server has it (`SpentHere`).
+   */
+  const spentNow = setup.spentHere.attempt(run.id, token);
+  /** The server may not know yet what attempts before this one used. */
+  const untold = spentNow.before();
+  let spent = spentAtLeast(run.usage, untold);
+  /** What went with the end of the run. */
+  let reported = spent;
+  const used = () => {
+    reported = spent;
+    return spent ? { usage: spent } : {};
+  };
   const beat = async (extra?: Omit<RunCheckpoint, 'at'>, required = !!extra) => {
     if (extra) checkpoint = { ...checkpoint, ...extra };
     const asked = Date.now();
@@ -775,6 +801,7 @@ async function processRun(
         leaseSeconds,
         // Redacted before it leaves this machine; the backend redacts again on storage (1.7.0).
         ...(extra ? { checkpoint: redactDeep(checkpoint) } : {}),
+        ...(spent ? { usage: spent } : {}),
       });
       heldUntil = asked + leaseMs;
       if (r.timeoutExceeded) {
@@ -826,15 +853,15 @@ async function processRun(
   // Asked of the server, not assumed from the last heartbeat: before anything is committed or
   // agent-written tests are started, the lease must still be held (1.7.2) and not cancelled. No
   // answer is not a yes: after a few tries the attempt is left to lease expiry and replay.
-  const stillHeld = async () => {
+  const stillHeld = async (ask = !brief) => {
     // The end of an answer in a chat is one request, which is refused without the lease.
-    if (!lost && !(brief && Date.now() < heldUntil))
+    if (!lost && (ask || Date.now() >= heldUntil))
       await retrying(() => beat(undefined, true), ac.signal);
     if (lost)
       throw new ExecutorError('worker_lost', revoked ? 'authorization revoked' : 'lease lost');
   };
-  const authorized = async () => {
-    await stillHeld();
+  const authorized = async (ask?: boolean) => {
+    await stillHeld(ask);
     // A cancellation acknowledged by now must not end in a commit or a completed task.
     if (cancelRequested) throw new ExecutorError('cancelled', 'cancel requested');
   };
@@ -967,30 +994,32 @@ async function processRun(
   };
   type Asked = Omit<
     ExecuteInput,
-    'run' | 'signal' | 'onSession' | 'onUsage' | 'onLive' | 'onModel'
+    'run' | 'signal' | 'onSession' | 'onUsage' | 'onSpent' | 'onLive' | 'onModel'
   >;
-  /** (1.26.0) What the provider said its answers in this attempt used, for the run's record. */
-  let spent: ExecuteResult['spent'];
-  const execute = async (input: Asked): Promise<ExecuteResult> => {
-    const res = await executeOnce(input);
-    spent = spentTogether(spent, res.spent);
-    return res;
-  };
-  const executeOnce = (input: Asked): Promise<ExecuteResult> =>
-    guarded((signal) =>
-      o.executor.execute({
+  const execute = (input: Asked): Promise<ExecuteResult> =>
+    guarded((signal) => {
+      const before = spent;
+      return o.executor.execute({
         ...(run.model ? { model: run.model } : {}),
         ...(run.effort ? { effort: run.effort } : {}),
         ...input,
         run,
         signal,
         onSession,
+        onSpent: (so) => {
+          spent = spentAtLeast(spent, spentTogether(before, so))!;
+          try {
+            spentNow.keep(spent);
+          } catch (e) {
+            log(`${run.id}: what it used was not kept here (${(e as Error).message})`);
+          }
+        },
         // Only a chat can be stopped without losing work, so only its runs report on the way.
         ...(run.chatId
           ? { onUsage, onLive: live.update, onModel: (m: string) => void (model = m) }
           : {}),
-      }),
-    );
+      });
+    });
   const guarded = async <T>(answer: (signal: AbortSignal) => Promise<T>): Promise<T> => {
     const remainingMs = run.deadlineAt
       ? Math.max(1, Date.parse(run.deadlineAt) - Date.now())
@@ -1176,6 +1205,8 @@ async function processRun(
     // The provider is never started for a worker already told to stop.
     if (stopping) throw new ExecutorError('worker_lost', 'worker stopping');
     if (cancelRequested) throw new ExecutorError('cancelled', 'cancel requested');
+    // That may be all the run has: the server hears of it first, and says whether the AI is asked again.
+    if (untold && !checkpoint.output) await authorized(true);
     const detail = brief ? undefined : await o.client.getTask(run.taskId);
     const task = brief?.task ?? detail!.task;
     const started = async () => {
@@ -1462,6 +1493,8 @@ async function processRun(
         ) {
           repairs++;
           log(`${run.id}: the "${test.name}" test failed; repair ${repairs}`);
+          // The test may have taken minutes: nobody is asked for more once the run was stopped.
+          await authorized();
           let again: ExecuteResult;
           try {
             again = await execute({
@@ -1527,7 +1560,7 @@ async function processRun(
       ? workspace
         ? { workspace }
         : {}
-      : await applySideEffects(o, run, token, output, provider, phase, workspace);
+      : await applySideEffects(o, run, token, output, provider, phase, authorized, workspace);
     // An answer that is there is not given up: the lease holds until somebody else takes the run,
     // so this goes on until the server says that, or the worker is stopped.
     await retrying(
@@ -1543,7 +1576,7 @@ async function processRun(
             ...(fx.workspace ? { workspace: fx.workspace } : {}),
           }),
           ...trace(true),
-          ...(spent ? { usage: spent } : {}),
+          ...used(),
           // Without its session the next message would begin a new one, or tell it things twice.
           ...(brief
             ? { settle: true, checkpoint: redactDeep({ ...checkpoint, output: undefined }) }
@@ -1595,6 +1628,7 @@ async function processRun(
           outcome: 'cancelled',
           message: 'cancelled on request',
           ...trace(false),
+          ...used(),
           ...(run.chatId && checkpoint.workspace ? { checkpoint: redactDeep(checkpoint) } : {}),
         });
         over = true;
@@ -1610,6 +1644,7 @@ async function processRun(
         ...(err.retryAfterSeconds ? { retryAfterSeconds: err.retryAfterSeconds } : {}),
         ...((run.chatId || run.question) && err.model === 'limit' ? { modelLimit: true } : {}),
         ...trace(false),
+        ...used(),
         ...(checkpoint.providerSessionId || checkpoint.workspace
           ? { checkpoint: redactDeep(checkpoint) }
           : {}),
@@ -1635,8 +1670,11 @@ async function processRun(
       await Promise.race([named.end(), long]).finally(() => clearTimeout(limit));
     }
     // Reported, so nobody needs these copies any more; they can be large.
-    if (over)
+    if (over) {
       for (const d of [filesDir, outDir, resultFile]) rmSync(d, { recursive: true, force: true });
+      spentNow.told(reported);
+    }
+    spentNow.over();
     void taken?.();
     setup.holding.delete(fresh);
     clearInterval(timer);
@@ -1807,6 +1845,7 @@ async function applySideEffects(
   output: RunOutput,
   provider: string,
   phase: (p: WorkerPhase) => Promise<void>,
+  authorized: () => Promise<void>,
   workspace?: RunWorkspaceResult,
 ): Promise<{ replyId?: string; workspace?: RunWorkspaceResult }> {
   const as = { kind: 'agent' as const, id: o.agentId };
@@ -1876,6 +1915,8 @@ async function applySideEffects(
   // The chat shows the answer itself; a message about it would only be a second copy.
   if (run.chatId || run.question) return ws ? { workspace: ws } : {};
 
+  // The rest is taken back when the run was stopped meanwhile, and a message is not.
+  await authorized();
   const reply = await o.client.sendMessage({
     project: run.projectId,
     as,
@@ -1903,6 +1944,7 @@ async function applySideEffects(
     ...(run.messageId ? { inReplyTo: run.messageId } : {}),
     clientMessageId: `run-${run.id}-reply`,
     via: 'worker',
+    leaseToken,
   });
   await phase('replied');
   return { replyId: reply.id, ...(ws ? { workspace: ws } : {}) };

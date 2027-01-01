@@ -482,6 +482,19 @@ export const RunHeartbeatRequest = z.object({
 });
 export type RunHeartbeatRequest = z.input<typeof RunHeartbeatRequest>;
 
+/**
+ * (1.33.0) What an attempt at a run had used, from a worker that could not say so while it had the run. The run may
+ * have ended since. Nothing but `usage` changes, and that only goes up.
+ */
+export const ReportSpentRequest = z.object({
+  as: z.object({ kind: z.literal('agent'), id: AgentId }),
+  /** SHA-256 (hex) of that attempt's lease token: it shows who had the run, and gives no right to it. */
+  lease: z.string().regex(/^[0-9a-f]{64}$/),
+  /** Of the whole run up to then, as in a sign of life. */
+  usage: RunUsage,
+});
+export type ReportSpentRequest = z.infer<typeof ReportSpentRequest>;
+
 export const CompleteRunRequest = z.object({
   as: z.object({ kind: z.literal('agent'), id: AgentId }),
   leaseToken: z.string().min(1),
@@ -741,6 +754,7 @@ export const RUN_ROUTES = {
   autonomy: 'PUT|GET /agents/:agentId/autonomy',
   heartbeat: 'POST /runs/:runId/heartbeat',
   complete: 'POST /runs/:runId/complete',
+  spent: 'POST /runs/:runId/spent',
   pushToken: 'POST /runs/:runId/push-token',
   pushed: 'POST /runs/:runId/pushed',
   policy: 'POST /agents/:agentId/run-policy',
