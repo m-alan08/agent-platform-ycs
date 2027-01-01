@@ -1083,4 +1083,76 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (objective_id, agent_id)
   );
   `,
+  // Messages that a person has sent later, once or again and again. `next_at` is null while one is
+  // paused, stopped or over. One that is sent in a chat goes with that chat.
+  `
+  CREATE TABLE chat_schedules (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL REFERENCES developers(id),
+    workspace_id TEXT,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    chat_id TEXT REFERENCES chats(id) ON DELETE CASCADE,
+    next_at TEXT,
+    doc TEXT NOT NULL
+  );
+  CREATE INDEX chat_schedules_owner ON chat_schedules (owner_id);
+  CREATE INDEX chat_schedules_next ON chat_schedules (next_at);
+  `,
+  // What one person lets teammates have, by their own choice. `guide_proposals`: a line that a
+  // chat's AI proposes for the project's guide, until its person adds or dismisses it.
+  // `guide_learned`: the lines that people added, apart from the guide that people write.
+  // `chat_guests`: the one teammate whom a chat's owner let into that chat.
+  `
+  CREATE TABLE guide_proposals (
+    run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    text TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX guide_proposals_chat ON guide_proposals (chat_id);
+  CREATE TABLE guide_learned (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    text TEXT NOT NULL,
+    by_id TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX guide_learned_project ON guide_learned (project_id, created_at);
+  CREATE TABLE chat_guests (
+    chat_id TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+    developer_id TEXT NOT NULL,
+    can_write INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX chat_guests_person ON chat_guests (developer_id);
+  -- Whoever leaves the project, or the organisation, is out of its chats for good.
+  CREATE TRIGGER chat_guests_left_project AFTER DELETE ON project_access BEGIN
+    DELETE FROM chat_guests WHERE developer_id = OLD.developer_id
+      AND chat_id IN (SELECT id FROM chats WHERE project_id = OLD.project_id);
+  END;
+  CREATE TRIGGER chat_guests_left_workspace AFTER DELETE ON workspace_members BEGIN
+    DELETE FROM chat_guests WHERE developer_id = OLD.developer_id
+      AND chat_id IN (SELECT c.id FROM chats c JOIN projects p ON p.id = c.project_id
+                       WHERE p.workspace_id = OLD.workspace_id);
+  END;
+  `,
+  // A browser of a person that gets push messages when something waits for them, and the Slack
+  // channel that an owner gave a project. Both are addresses this server writes to: neither is
+  // given back by any route.
+  `
+  CREATE TABLE push_subscriptions (
+    endpoint TEXT PRIMARY KEY,
+    developer_id TEXT NOT NULL REFERENCES developers(id) ON DELETE CASCADE,
+    workspace_id TEXT,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX push_subscriptions_person ON push_subscriptions (developer_id);
+  CREATE TABLE slack_links (
+    project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    webhook_url TEXT NOT NULL,
+    doc TEXT NOT NULL
+  );
+  `,
 ];

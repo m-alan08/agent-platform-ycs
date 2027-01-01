@@ -48,6 +48,7 @@ import { GeminiChats } from './follow/gemini';
 import { GrokChats } from './follow/grok';
 import { OwnAcp } from './own/acp';
 import { isAgentConfigPath } from './repo';
+import { findOnPath } from './platform';
 import { canLockIn, privatePlaces } from './sandbox';
 import type { UsageReading } from './usage';
 import { LineProgram, type Send, WarmPrograms } from './warm';
@@ -201,7 +202,16 @@ export function parsePlain(text: string): RunOutput {
     }
   };
   const fits = Object.entries(more).flatMap(([key, value]): Array<[string, unknown]> => {
-    if (!['teamMessages', 'questions', 'remember', 'needsPicture', 'filesChanged'].includes(key))
+    if (
+      ![
+        'teamMessages',
+        'questions',
+        'remember',
+        'proposal',
+        'needsPicture',
+        'filesChanged',
+      ].includes(key)
+    )
       return [];
     if (fit(key, value)) return [[key, value]];
     const some = Array.isArray(value) ? value.filter((v) => fit(key, [v])) : [];
@@ -322,6 +332,11 @@ export function findProgram(
   path = [process.env.PATH ?? '', ...USUAL].join(delimiter),
   is: (path: string) => boolean = () => true,
 ): string | null {
+  // There a program has an ending to its name, and npm's is a small file that leads to it.
+  if (process.platform === 'win32') {
+    const file = findOnPath(bin, path);
+    return file && is(file) ? file : null;
+  }
   const places = isAbsolute(bin)
     ? [bin]
     : path

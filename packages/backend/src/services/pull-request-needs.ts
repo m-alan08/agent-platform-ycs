@@ -7,7 +7,7 @@
 import { type Chat, type ChatPullRequest, KEEP_GREEN_TRIES } from '@ycs/protocol';
 import { AppError, type Ctx, conflict } from '@ycs/storage';
 import type { PullRequestNeeds } from '../identity/github';
-import { chatRecord, sayForOwner } from './chats';
+import { BREAK, chatRecord, sayForOwner } from './chats';
 
 /** How much of other people's text goes to the AI. */
 const COMMENTS = 10;
@@ -63,13 +63,14 @@ const stateOf = (pr: ChatPullRequest & { commit: string }, needs: PullRequestNee
 
 // Text from outside cannot end the quotation it stands in, and has nothing that a screen hides.
 const plain = (s: string, most: number) => {
+  // Whatever a model or a terminal takes for a line end is one, and so gets the quote's mark.
   // eslint-disable-next-line no-control-regex
-  const clean = s.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '');
+  const clean = s.replace(BREAK, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '');
   return clean.length > most ? `${clean.slice(0, most)} […]` : clean;
 };
 const quoted = (s: string, most: number) =>
   plain(s, most)
-    .split('\n')
+    .split(BREAK)
     .map((l) => `> ${l}`)
     .join('\n');
 const named = (s: string) => plain(s, 200).replace(/\s+/g, ' ');

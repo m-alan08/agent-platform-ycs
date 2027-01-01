@@ -50,6 +50,7 @@ import {
   canDecide,
   chatRecord,
   goOnWith,
+  newestMessageId,
   isAnswering,
   nameOf,
   readingOf,
@@ -61,6 +62,7 @@ import {
   type Question,
   allowAlways,
   automaticToday,
+  byPerson,
   forgetQuestion,
   isOpen,
   isOwn,
@@ -199,6 +201,29 @@ export function askFromPost(
   };
   changed(ctx, q);
   if (!reason && needsNoClick(ctx, q)) changed(ctx, startByItself(ctx, q));
+}
+
+/**
+ * A person asks from their own chat the AI behind a teammate's chat in the same repository. It waits
+ * for that person like a question of an AI. The answer stands in both chats, and nothing goes on by
+ * itself after it: the person asked, so the person reads it. Refused where it cannot be asked.
+ */
+export function askFromChat(ctx: Ctx, c: Chat, to: Chat, text: string): AgentQuestion {
+  const own = to.ownerId === c.ownerId;
+  // Without sign-in anybody could ask in anybody's name.
+  if (!own && !workspaceOf(ctx, c.projectId))
+    throw conflict('Only on a shared server can a teammate’s AI be asked.');
+  const reason = whyNotAsk(ctx, c, to, (id) => nameOf(ctx, 'human', id));
+  if (reason) throw conflict(reason);
+  const q: Question = {
+    id: newId('question'),
+    ...{ projectId: c.projectId, fromChatId: c.id, toChatId: to.id },
+    ...{ fromOwnerId: c.ownerId, toOwnerId: to.ownerId, taskId: null },
+    ...{ state: 'waiting', at: stampIn(ctx, c, to), text: redactSecrets(text).text },
+    messageId: newestMessageId(ctx, c),
+  };
+  changed(ctx, q);
+  return needsNoClick(ctx, q) ? changed(ctx, startByItself(ctx, q)) : view(ctx, q);
 }
 
 /**
@@ -410,7 +435,7 @@ function allowNow(ctx: Ctx, q: Question, always: boolean): AgentQuestion {
 }
 
 /** What else this teammate has asked and nobody has decided. */
-function allowOthers(ctx: Ctx, { id, fromOwnerId, toOwnerId, postId }: Question): void {
+function allowOthers(ctx: Ctx, { id, fromOwnerId, toOwnerId, postId, askedBy }: Question): void {
   for (const q of questionsWhere(
     ctx,
     `state = 'waiting' AND id != ? AND from_owner_id = ? AND to_owner_id = ?`,
@@ -418,7 +443,11 @@ function allowOthers(ctx: Ctx, { id, fromOwnerId, toOwnerId, postId }: Question)
     fromOwnerId,
     toOwnerId,
   ))
-    if (!q.postId === !postId && stateNow(ctx, q) === 'waiting' && needsNoClick(ctx, q))
+    if (
+      byPerson(q) === byPerson({ postId, askedBy }) &&
+      stateNow(ctx, q) === 'waiting' &&
+      needsNoClick(ctx, q)
+    )
       changed(ctx, startByItself(ctx, q));
 }
 

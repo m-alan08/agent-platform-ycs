@@ -27,6 +27,7 @@ import type { AppModule, ModuleDeps } from '../module';
 import { CHECK_EVERY_MS, checkAccess } from './access';
 import { Github, GithubError } from './github';
 import { privateHeaders, sendPage } from './page';
+import { issueRoutes } from './issues';
 import { checkPullRequests, pushRoutes } from './pushes';
 import {
   type Caller,
@@ -325,6 +326,7 @@ export function identityModule(deps: ModuleDeps): AppModule {
   );
 
   pushRoutes(deps, github);
+  issueRoutes(deps, github);
 
   // --- the access check
 

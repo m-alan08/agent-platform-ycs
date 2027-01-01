@@ -11,7 +11,7 @@ export function kindOf({ provider, app }: Partial<Pick<PostAuthor, 'provider' | 
   return app === 'gemini' || app === 'grok' || app === 'cursor' ? app : 'other';
 }
 
-const NAMES: Record<Exclude<FaceKind, 'other'>, string> = {
+export const NAMES: Record<Exclude<FaceKind, 'other'>, string> = {
   claude: 'Claude',
   codex: 'ChatGPT',
   gemini: 'Gemini',

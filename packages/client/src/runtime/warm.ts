@@ -5,6 +5,7 @@
  */
 import { type ChildProcess, execFile, spawn } from 'node:child_process';
 import { ownEnv, providerEnv } from './executor';
+import { startableOrAsIs } from './platform';
 import { superviseTree } from './process-tree';
 
 type Message = Record<string, unknown>;
@@ -36,11 +37,13 @@ export class LineProgram {
     } = {},
     graceMs = 1000,
   ) {
-    const child = spawn(bin, args, {
+    const start = startableOrAsIs(bin, args);
+    const child = spawn(start.bin, start.args, {
       ...(o.cwd ? { cwd: o.cwd } : {}),
       env: { ...(o.own ? ownEnv() : providerEnv()), ...o.env },
       stdio: ['pipe', 'pipe', 'pipe'],
       detached: true,
+      windowsHide: true,
     });
     this.child = child;
     this.tree = superviseTree(child, graceMs);

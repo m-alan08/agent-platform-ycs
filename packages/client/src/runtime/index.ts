@@ -40,3 +40,4 @@ export * from './read-inside';
 export * from './sandbox';
 export * from './file-text';
 export * from './room';
+export * from './platform';

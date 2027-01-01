@@ -20,6 +20,12 @@ import { listEvents } from './events';
 import { decidingResult, projectTasks, verificationFor } from './tasks';
 import { listProjects, listRepositories } from './workspace';
 
+/**
+ * What another AI read of a chat's changes is the chat's own, and shown there: it is no work of the
+ * project that waits for somebody.
+ */
+const NOT_OF_CHAT = 'id NOT IN (SELECT review_id FROM chat_reviews)';
+
 const OPEN = new Set(['unassigned', 'assigned', 'in_progress', 'blocked', 'review_requested']);
 
 /** Open tasks whose latest approving independent review is outdated. */
@@ -28,6 +34,7 @@ function outdatedApprovals(ctx: Ctx, projectId: string) {
   const rows = ctx.db.all<{ doc: string }>(
     `SELECT r.doc FROM reviews r JOIN tasks t ON t.id = r.task_id
      WHERE r.project_id = ? AND r.status = 'completed' AND t.state NOT IN ('verified','cancelled')
+       AND r.id NOT IN (SELECT review_id FROM chat_reviews)
      ORDER BY r.created_at`,
     projectId,
   );
@@ -103,7 +110,7 @@ export function coordinationSignals(ctx: Ctx, projectId: string): CoordinationSi
       (m) => !(m.taskId && m.to?.kind === 'agent' && runPairs.has(`${m.taskId}:${m.to.id}`)),
     ),
     reviews: docs<ReviewRequest>(
-      ctx.db.all('SELECT doc FROM reviews WHERE project_id = ?', projectId),
+      ctx.db.all(`SELECT doc FROM reviews WHERE project_id = ? AND ${NOT_OF_CHAT}`, projectId),
     ),
     contextReads: reads,
   });
@@ -137,7 +144,8 @@ export function projectContext(ctx: Ctx, project: string, forActor?: string): Pr
     recentHandoffs: listHandoffs(ctx, { projectId: p.id, limit: 20 }),
     pendingReviews: docs<ReviewRequest>(
       ctx.db.all(
-        "SELECT doc FROM reviews WHERE project_id = ? AND status IN ('requested','in_review')",
+        `SELECT doc FROM reviews WHERE project_id = ? AND status IN ('requested','in_review')
+           AND ${NOT_OF_CHAT}`,
         p.id,
       ),
     ),
@@ -203,7 +211,7 @@ export function overview(
     .filter((r) => projectIds.has(r.project_id)).length;
   const reviewsPending = ctx.db
     .all<{ project_id: string }>(
-      "SELECT project_id FROM reviews WHERE status IN ('requested','in_review')",
+      `SELECT project_id FROM reviews WHERE status IN ('requested','in_review') AND ${NOT_OF_CHAT}`,
     )
     .filter((r) => projectIds.has(r.project_id)).length;
   return {

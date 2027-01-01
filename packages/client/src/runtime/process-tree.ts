@@ -1,6 +1,7 @@
 import { type ChildProcess, execFile } from 'node:child_process';
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { treeKill } from './platform';
 
 /**
  * Where the groups that run now are written down, one file each: a worker that is killed outright
@@ -59,11 +60,18 @@ const groupThere = (group: number) => {
  * the one the file means: such a worker counts as gone, and such a group is left alone. A group
  * whose first process has ended is left alone too, because nothing shows whose it is.
  */
-export async function endLeftTrees(dir: string, log: (line: string) => void = () => {}) {
+export async function endLeftTrees(
+  dir: string,
+  log: (line: string) => void = () => {},
+  platform: NodeJS.Platform = process.platform,
+) {
   mkdirSync(dir, { recursive: true });
   written = dir;
   const files = readdirSync(dir).filter((n) => n.endsWith('.json'));
   if (!files.length) return;
+  // Windows has neither that list nor groups: whose a number is cannot be told there.
+  if (platform === 'win32')
+    return log('programs of an earlier worker are not looked for on Windows');
   let now: Awaited<ReturnType<typeof processes>>;
   try {
     now = await processes();
@@ -123,9 +131,20 @@ export function forgetTrees(dir: string) {
  * Whatever is left of the group when the child exits is killed too. A descendant that moved to
  * another group can escape that, so the pipes are dropped shortly afterwards in any case.
  */
-export function superviseTree(child: ChildProcess, graceMs: number): { stop: () => void } {
+export function superviseTree(
+  child: ChildProcess,
+  graceMs: number,
+  platform: NodeJS.Platform = process.platform,
+): { stop: () => void } {
   const signal = (s: NodeJS.Signals) => {
     if (child.pid === undefined) return;
+    if (platform === 'win32') {
+      // No groups there, and no signal that a program could answer: the whole tree, at once.
+      const { bin, args } = treeKill(child.pid);
+      return void execFile(bin, args, { windowsHide: true }, () => {}).once('error', () => {
+        child.kill();
+      });
+    }
     try {
       process.kill(-child.pid, s);
     } catch {
@@ -134,7 +153,7 @@ export function superviseTree(child: ChildProcess, graceMs: number): { stop: () 
   };
   // Written down until it has ended. Not if that folder is gone: then there is no such worker.
   let file: string | undefined;
-  if (written && child.pid !== undefined) {
+  if (written && child.pid !== undefined && platform !== 'win32') {
     file = join(written, `${process.pid}-${child.pid}.json`);
     const left: Left = { worker: process.pid, group: child.pid, at: Date.now() };
     try {
@@ -163,7 +182,8 @@ export function superviseTree(child: ChildProcess, graceMs: number): { stop: () 
   let exited = false;
   child.once('exit', () => {
     exited = true;
-    signal('SIGKILL');
+    // Not on Windows: its number may be another program's by now, and that one's tree would go.
+    if (platform !== 'win32') signal('SIGKILL');
     if (file) rmSync(file, { force: true });
     setTimeout(() => {
       child.stdout?.destroy();

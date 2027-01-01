@@ -13,18 +13,22 @@ import { useResource } from '@/lib/live';
 import { optimistically } from '@/lib/optimistic';
 import { useChannels } from './channels/data';
 import { Pop, useDialog } from './pop';
+import { LetIn } from './shared';
 import { Check, usePending } from './ui';
 
 /** The name of a chat. For its owner it opens rename, pin and delete. */
 export function ChatTitle({
   chat,
   own,
+  me,
   shared,
   session,
   hasParts,
   onChange,
 }: {
   chat: ChatListItem;
+  /** Who looks at it: a teammate whom its owner let in can leave. */
+  me?: string | undefined;
   /** Where its AI's own app has it. */
   session?: ChatDetail['session'];
   /** Its answers show what the AI did. */
@@ -38,6 +42,7 @@ export function ChatTitle({
   const [naming, setNaming] = useState(false);
   const [asking, setAsking] = useState(false);
   const [giving, setGiving] = useState(false);
+  const [letting, setLetting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
@@ -82,7 +87,7 @@ export function ChatTitle({
   };
 
   const name = 'min-w-0 truncate text-body font-semibold';
-  if (!own && !hasParts) return <h1 className={name}>{chat.title}</h1>;
+  if (!own && !hasParts && !chat.guest) return <h1 className={name}>{chat.title}</h1>;
   if (naming)
     return (
       <>
@@ -204,6 +209,36 @@ export function ChatTitle({
             Hand over
           </button>
         )}
+        {own && shared && (
+          <button
+            type="button"
+            role="menuitem"
+            className={item}
+            onClick={() => {
+              setOpen(false);
+              setLetting(true);
+            }}
+          >
+            Let in
+          </button>
+        )}
+        {chat.guest && (
+          <button
+            type="button"
+            role="menuitem"
+            className={item}
+            onClick={() => {
+              close();
+              // Out of it, there is nothing here to read any more.
+              void api.endGuest(chat.id, { kind: 'human', id: me ?? '' }).then(
+                () => router.push('/'),
+                (e: Error) => setError(e.message),
+              );
+            }}
+          >
+            Leave
+          </button>
+        )}
         {session && app?.openIn && (
           <button
             type="button"
@@ -258,6 +293,15 @@ export function ChatTitle({
             given.reload();
             onChange();
           }
+          button.current?.focus();
+        }}
+      />
+      <LetIn
+        chat={chat}
+        open={letting}
+        onClose={(changed) => {
+          setLetting(false);
+          if (changed) onChange();
           button.current?.focus();
         }}
       />

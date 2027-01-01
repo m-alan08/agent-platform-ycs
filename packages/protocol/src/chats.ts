@@ -26,6 +26,7 @@ import {
 } from './entities';
 import { ChatFile, FileId, MAX_CHAT_TEXT, MAX_FILES_PER_MESSAGE } from './files';
 import { Remembered } from './person';
+import { ChatGuest } from './shared';
 import { AgentQuestion, QuestionId } from './questions';
 import { ChatFrom, FollowedApp } from './followed';
 import { AgentMode, ModeId } from './mirror';
@@ -46,6 +47,28 @@ export const ModelPick = z.object({
   extraCostOk: z.boolean().optional(),
 });
 export type ModelPick = z.infer<typeof ModelPick>;
+
+/**
+ * The issue on GitHub that a chat was started from. Its title is other people's text. Two chats of
+ * one project on the same issue are an overlap, whatever files they change.
+ */
+export const ChatIssue = z.object({
+  number: z.number().int().positive(),
+  title: z.string().max(300),
+  url: z.string().url().max(500),
+});
+export type ChatIssue = z.infer<typeof ChatIssue>;
+
+/**
+ * `GET /projects/:project/issues?q=`: open issues of the project's repository on GitHub, by a part of
+ * the title, a number, `#12` or the issue's address. `needs`: the GitHub App was not given that
+ * right ("Issues: read"), so there are none to choose from.
+ */
+export const IssueList = z.object({
+  issues: z.array(ChatIssue),
+  needs: z.literal('issues').optional(),
+});
+export type IssueList = z.infer<typeof IssueList>;
 
 export const Chat = z.object({
   schemaVersion: SchemaVersion,
@@ -73,6 +96,20 @@ export const Chat = z.object({
   modes: z.record(z.string(), ModeId).optional(),
   /** (1.19.0) It began in the AI's own app, and what is written there comes here. */
   from: ChatFrom.optional(),
+  /**
+   * Its owner went back to the answer of this message: until they write again, the newest version of
+   * the chat ends there. What came after it stays, as another version. `POST /chats/:id/back`.
+   */
+  backTo: idOf('chatMessage').optional(),
+  /** It was started from this issue. Its pull request says that it closes it. */
+  issue: ChatIssue.optional(),
+  /**
+   * The same first message went to several of its person's AIs, each in a chat of its own: the id of
+   * the first of those chats, in all of them. See `ChatDetail.set`.
+   */
+  setId: ChatId.optional(),
+  /** Of a set: its person kept this one (true), or another one of the set (false). */
+  kept: z.boolean().optional(),
   createdAt: Timestamp,
   updatedAt: Timestamp,
 });
@@ -178,6 +215,13 @@ export const ChatListItem = Chat.extend({
    * comment has no answer, or it conflicts with the base. Absent when nothing is known to be wrong.
    */
   pullRequest: ChatPullRequest.optional(),
+  /**
+   * The caller is not its owner: the owner let them in, to read it, or to read it and write in it.
+   * They can do nothing else with it.
+   */
+  guest: z.enum(['read', 'write']).optional(),
+  /** Whom its owner let in. Only for its owner. */
+  letIn: ChatGuest.optional(),
 });
 export type ChatListItem = z.infer<typeof ChatListItem>;
 
@@ -199,6 +243,8 @@ export const ChatOverlap = z.object({
   working: z.boolean(),
   /** Those of `files` in which git cannot merge the two. */
   clashes: z.array(z.string()).optional(),
+  /** Both were started from this issue of the repository. */
+  issue: z.number().int().positive().optional(),
 });
 export type ChatOverlap = z.infer<typeof ChatOverlap>;
 
@@ -225,12 +271,16 @@ export const ChatEntry = z.discriminatedUnion('type', [
     id: idOf('chatMessage'),
     text: z.string(),
     teammates: z.array(ChatTeammate),
+    /** Not the chat's owner wrote it but a teammate whom the owner let in. */
+    by: z.object({ id: DeveloperId, name: z.string() }).optional(),
     /** (1.15.0) What the person attached. */
     files: z.array(ChatFile).optional(),
     /** (1.15.0) It was edited: every version of it. */
     versions: ChatVersions.optional(),
     /** (1.15.0) It was asked again: every time it was. */
     answers: ChatVersions.optional(),
+    /** Its person went back to the answer before it, and wrote this from there. */
+    wentBack: z.boolean().optional(),
     at: Timestamp,
   }),
   z.object({
@@ -260,6 +310,11 @@ export const ChatEntry = z.discriminatedUnion('type', [
     needsPicture: z.boolean().optional(),
     /** (1.15.0) What it added to the person's memory. Only for those who may read that. */
     remembered: z.array(Remembered).optional(),
+    /**
+     * A line its AI proposes for the project's guide, which nobody decided on yet. Only for the
+     * chat's own person: see `SHARED_ROUTES.addProposal`.
+     */
+    proposal: z.string().optional(),
     at: Timestamp,
   }),
   z.object({
@@ -278,6 +333,11 @@ export const ChatEntry = z.discriminatedUnion('type', [
     brief: z.boolean().optional(),
     /** The AI that a limit took this chat from has room again, and answers the next message. */
     back: z.boolean().optional(),
+    /**
+     * The first one was nearly used up when the message came, so the other one answers it. Nothing
+     * was cut off. `limit` is false; in a new chat the first one never answered here.
+     */
+    nearly: z.boolean().optional(),
     /** What the next one was told, when the work was passed on. */
     summary: z.string().nullable(),
     /** (1.13.0) The unfinished changes of the first one, which the next one goes on from. */
@@ -399,6 +459,20 @@ export const NextMessage = z.object({
 });
 export type NextMessage = z.infer<typeof NextMessage>;
 
+/** One chat of a set: the same first message, answered by another of the person's AIs. */
+export const ChatSetMember = z.object({
+  chatId: ChatId,
+  /** The AI that was asked in it. */
+  agentName: z.string(),
+  provider: AgentProvider.optional(),
+  state: ChatState,
+  kept: z.boolean().optional(),
+});
+export type ChatSetMember = z.infer<typeof ChatSetMember>;
+
+/** So many AIs at most answer the same first message. */
+export const MAX_SET = 3;
+
 export const ChatDetail = z.object({
   chat: ChatListItem,
   entries: z.array(ChatEntry),
@@ -415,6 +489,8 @@ export const ChatDetail = z.object({
   next: NextMessage.optional(),
   /** Its changes as another AI of its person read them, oldest first. Absent when nobody asked. */
   reviews: z.array(ChatReview).optional(),
+  /** The chats that the same first message went to, this one too, in the order they were asked. */
+  set: z.array(ChatSetMember).optional(),
 });
 export type ChatDetail = z.infer<typeof ChatDetail>;
 
@@ -511,12 +587,50 @@ export const StartChatRequest = SendFields.extend({
   repository: z.string().min(1).max(120).optional(),
   /** (1.19.0) One of the modes of `agentId`. */
   mode: ModeId.optional(),
-}).refine(saysSomething, EMPTY);
+  /**
+   * The number of an open issue of `repository` on GitHub. Its title and text go into the first
+   * message as a quote. Without a text, the chat is about the issue alone.
+   */
+  issue: z.number().int().positive().optional(),
+  /**
+   * More of the person's own AIs that answer the same message, each in a chat of its own with its
+   * own branch: a set. Needs `agentId` and `repository`, and no files. Each uses its own plan.
+   */
+  alsoAgentIds: z
+    .array(AgentId)
+    .min(1)
+    .max(MAX_SET - 1)
+    .optional(),
+})
+  .refine((m) => saysSomething(m) || !!m.issue, EMPTY)
+  .refine((m) => !m.alsoAgentIds || (!!m.agentId && !!m.repository && !m.fileIds?.length), {
+    path: ['alsoAgentIds'],
+    message: 'several AIs need agentId and a repository, and no files',
+  })
+  .refine(
+    (m) =>
+      !m.alsoAgentIds || new Set([m.agentId, ...m.alsoAgentIds]).size === m.alsoAgentIds.length + 1,
+    {
+      path: ['alsoAgentIds'],
+      message: 'name each AI once',
+    },
+  );
+
+/** Its person keeps this chat of a set. The others stay readable, and so do their branches. */
+export const KeepChatRequest = z.object({ as: ActorRef });
+export type KeepChatRequest = z.input<typeof KeepChatRequest>;
 export type StartChatRequest = z.input<typeof StartChatRequest>;
 
 /** (1.17.0) Its owner has seen what is in it now. */
 export const SeenChatRequest = z.object({ as: ActorRef });
 export type SeenChatRequest = z.input<typeof SeenChatRequest>;
+
+/**
+ * Its owner goes back to an earlier answer of their chat: the chat goes on from there, with the files
+ * as that answer left them, as another version. Nothing is deleted. `answer` null: not after all.
+ */
+export const GoBackRequest = z.object({ as: ActorRef, answer: idOf('run').nullable() });
+export type GoBackRequest = z.input<typeof GoBackRequest>;
 
 export const StopChatRequest = z.object({ as: ActorRef });
 export type StopChatRequest = z.input<typeof StopChatRequest>;
@@ -617,6 +731,8 @@ export const CHAT_ROUTES = {
   /** The findings become one message to the chat's AI. */
   fixReview: 'POST /chats/:chatId/reviews/:reviewId/fix',
   stopReview: 'POST /chats/:chatId/reviews/:reviewId/stop',
+  /** Open issues of the project's repository on GitHub, to start a chat from. */
+  issues: 'GET /projects/:project/issues?q=',
 } as const;
 
 /** One thing of a brief: a step of a plan, a command, a test. At most this long. */

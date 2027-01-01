@@ -157,6 +157,9 @@ export function BranchChanges({
         {b.canOpen && waits && me && (
           <span className="ml-auto text-muted">Create PR waits for the owner’s yes</span>
         )}
+        {waits && me && b.state === 'waiting' && pr?.state === 'open' && (
+          <span className="ml-auto text-muted">Push waits for the owner’s yes</span>
+        )}
         {waits && owner && (
           <ActionButton
             className="ml-auto"

@@ -4,7 +4,7 @@
  * once and can only read, and the answer stands in both chats.
  */
 import { z } from 'zod';
-import { ActorRef, DeveloperId, ProjectId, Timestamp, idOf } from './common';
+import { ActorRef, DeveloperId, ProjectId, RepoPath, Timestamp, idOf } from './common';
 import { AgentProvider } from './entities';
 
 export const QuestionId = idOf('question');
@@ -91,6 +91,27 @@ export const AllowQuestionRequest = QuestionActionRequest.extend({
 });
 export type AllowQuestionRequest = z.input<typeof AllowQuestionRequest>;
 
+/**
+ * `GET /chats/:chatId/knows?path=&as=`: the teammate in this project whose chat most recently had
+ * changes on GitHub in that file, or under that folder, by the server's own records. Nothing of that
+ * chat is said. Null: nobody is known.
+ */
+export const WhoKnows = z.object({ path: z.string(), person: Person.nullable() });
+export type WhoKnows = z.infer<typeof WhoKnows>;
+
+/**
+ * `POST /chats/:chatId/ask`: the chat's person asks the AI of whoever knows `path`. `personId` is
+ * who they were shown: if it is somebody else by now, nothing is asked. It waits for that person's
+ * Allow like every question.
+ */
+export const AskWhoKnowsRequest = z.object({
+  as: ActorRef,
+  path: RepoPath,
+  personId: DeveloperId,
+  text: z.string().trim().min(1).max(MAX_QUESTION),
+});
+export type AskWhoKnowsRequest = z.input<typeof AskWhoKnowsRequest>;
+
 export const QUESTION_ROUTES = {
   /** Those that wait for this person. */
   list: 'GET /questions?as=',
@@ -99,4 +120,8 @@ export const QUESTION_ROUTES = {
   take: 'POST /questions/:questionId/take',
   /** Also stops an answer that is under way. */
   dismiss: 'POST /questions/:questionId/dismiss',
+  /** Who in the project last worked on a path, for the person of this chat. */
+  knows: 'GET /chats/:chatId/knows?path=&as=',
+  /** The person of this chat asks that teammate's AI. */
+  ask: 'POST /chats/:chatId/ask',
 } as const;

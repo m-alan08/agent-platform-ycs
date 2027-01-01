@@ -3,6 +3,7 @@ import { type ProjectGuide, UpdateProjectGuideRequest } from '@ycs/protocol';
 import { type Ctx, AppError, assertActor, forbidden, resolveProject } from '@ycs/storage';
 import { assertNoSecrets } from '@ycs/messaging';
 import { projectFiles } from './files';
+import { learnedOf } from './shared-store';
 
 export const guideOf = (ctx: Ctx, projectId: string) =>
   ctx.db.get<{ instructions: string; version: number }>(
@@ -12,7 +13,17 @@ export const guideOf = (ctx: Ctx, projectId: string) =>
 
 export function getGuide(ctx: Ctx, project: string): ProjectGuide {
   const { id } = resolveProject(ctx, project);
-  return { ...guideOf(ctx, id), files: projectFiles(ctx, id) };
+  const name = (person: string) =>
+    ctx.db.get<{ name: string | null }>(
+      "SELECT json_extract(doc, '$.displayName') AS name FROM developers WHERE id = ?",
+      person,
+    )?.name ?? person;
+  const learned = learnedOf(ctx, id, name);
+  return {
+    ...guideOf(ctx, id),
+    files: projectFiles(ctx, id),
+    ...(learned.length ? { learned } : {}),
+  };
 }
 
 export function updateGuide(ctx: Ctx, project: string, input: unknown): ProjectGuide {

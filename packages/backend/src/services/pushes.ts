@@ -11,6 +11,7 @@ import { ownChat } from './chats';
 import { releaseClaimsForTask } from './claims';
 import { MERGED } from './overlaps';
 import { letGo } from './pauses';
+import { ownerLookOf } from './rules';
 import { getRunRecord } from './runs';
 
 interface PushRow {
@@ -85,7 +86,22 @@ export function markForPush(ctx: Ctx, run: Run): void {
     'SELECT COUNT(*) AS n FROM chat_branches WHERE chat_id = ?',
     run.chatId,
   )!;
-  const branch = before?.branch ?? `agentycs/${run.chatId.toLowerCase()}${n ? `-${n + 1}` : ''}`;
+  // So has one that goes on from an earlier answer: the branch has what came after that one.
+  const wentOn =
+    !known &&
+    !!before &&
+    !!ctx.db.get(
+      `SELECT 1 AS x FROM run_pushes WHERE chat_id = ? AND branch = ? AND run_id <> ?
+         AND rowid > (SELECT rowid FROM run_pushes WHERE run_id = ?)`,
+      run.chatId,
+      before.branch,
+      run.id,
+      before.run_id,
+    );
+  const branch =
+    before && !wentOn
+      ? before.branch
+      : `agentycs/${run.chatId.toLowerCase()}${n ? `-${n + 1}` : ''}`;
   ctx.db.run(
     'INSERT INTO chat_branches (chat_id, name) VALUES (?, ?) ON CONFLICT DO NOTHING',
     run.chatId,
@@ -112,6 +128,20 @@ export function markForPush(ctx: Ctx, run: Run): void {
 }
 
 /**
+ * The owner's yes comes before a pull request, and so before what is added to an open one: while a
+ * branch's pull request is open, changes on a path of the owner's stay on the worker's computer
+ * until the owner said yes to them. Null when nothing holds them back; else why, in plain words.
+ * The push keeps waiting and goes out by itself after the yes.
+ */
+export function heldForOwner(ctx: Ctx, r: Pick<PushRow, 'chat_id' | 'branch'>): string | null {
+  if (savedPull(ctx, r.chat_id, r.branch)?.state !== 'open') return null;
+  const c = doc<Chat>(ctx.db.get('SELECT doc FROM chats WHERE id = ?', r.chat_id));
+  return c && ownerLookOf(ctx, c)?.state === 'waiting'
+    ? 'These changes wait for the owner’s yes before they are added to the pull request.'
+    : null;
+}
+
+/**
  * What this agent's worker is to push next, if anything. Only in projects its credential covers: one
  * for another project could not get a token, and would use up the tries.
  */
@@ -125,7 +155,7 @@ export function nextPush(ctx: Ctx, agentId: string): PushJob | null {
   );
   if (!waiting.length) return null;
   const before = new Date(ctx.now().getTime() - AGAIN_MS).toISOString();
-  const r = waiting.find((x) => !x.handed_at || x.handed_at < before);
+  const r = waiting.find((x) => (!x.handed_at || x.handed_at < before) && !heldForOwner(ctx, x));
   if (!r) return null;
   if (r.tries >= TRIES) {
     settle(ctx, r, 'failed', 'unreachable');

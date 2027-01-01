@@ -91,6 +91,7 @@ const work = () => ({
   needsPicture: false,
   filesChanged: ['src/math.js'],
   remember: ['Lives in Leeds'],
+  proposal: 'Tax rounding lives in src/tax.ts',
   teamMessages: [{ chatId: newId('chat'), text: 'Moved.', files: ['a.pdf'] }],
   questions: [{ chatId: newId('chat'), text: 'Which port?' }],
 });

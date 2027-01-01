@@ -397,7 +397,7 @@ const looked = new WeakMap<Ctx, { day: string; projects: Set<string> }>();
  * What the AIs did the day before (UTC), once in each project's own channel. Asked every hour: a
  * project is counted once a day, and a day without work leaves no post.
  */
-export function tellDaily(ctx: Ctx): void {
+export function tellDaily(ctx: Ctx, told?: (projectId: string, words: string) => void): void {
   if (ctx.quiet) return;
   const to = `${iso(ctx).slice(0, 10)}T00:00:00.000Z`;
   const from = new Date(Date.parse(to) - 24 * 3_600_000).toISOString();
@@ -409,7 +409,12 @@ export function tellDaily(ctx: Ctx): void {
     const key = `daily:${id}:${day}`;
     if (!byKey(ctx, key)) {
       const counts = dailyOf(ctx, id, from, to);
-      if (dailyWords(counts)) tell(ctx, id, key, { type: 'daily', day, ...counts }, []);
+      const words = dailyWords(counts);
+      if (words) {
+        tell(ctx, id, key, { type: 'daily', day, ...counts }, []);
+        // Once, as the post itself: also for whoever reads along elsewhere (Slack).
+        if (byKey(ctx, key)) told?.(id, words);
+      }
     }
     seen.projects.add(id);
   }

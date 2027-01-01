@@ -134,6 +134,8 @@ import type { GithubAppConfig } from './config';
 import { type AppModule, type ModuleDeps, isAsync } from './module';
 import { markForPush, nextPush, pushAgain, reportPush, waitsForPush } from './services/pushes';
 import { joining, organizationOf } from './identity/joining';
+import { issueOfChat } from './identity/issues';
+import { askWhoKnows, whoKnows } from './services/who-knows';
 import { identityModule } from './identity/routes';
 import { dashboardSession, principalOfSession } from './identity/session';
 import { type GithubSetup, setupModule, storedGithubApp } from './identity/setup';
@@ -198,12 +200,22 @@ import {
   getChat,
   chatPeople,
   listChats,
+  listShared,
   seenChat,
   sendToChat,
   startChat,
+  goBack,
+  keepChat,
   stopChat,
   updateChat,
 } from './services/chats';
+import {
+  createSchedule,
+  deleteSchedule,
+  listSchedules,
+  runSchedules,
+  updateSchedule,
+} from './services/schedules';
 import {
   deleteChat,
   eraseDeletedChat,
@@ -214,6 +226,15 @@ import {
   listDeletedChats,
 } from './services/chat-delete';
 import { stampAbout } from './services/chat-order';
+import {
+  addProposal,
+  chatGuests,
+  dismissProposal,
+  endGuest,
+  letIn,
+  removeLearned,
+} from './services/shared';
+import { mayReadChat } from './services/shared-store';
 import { searchChannels, searchChats } from './services/chat-search';
 import { afterAnswer, afterRestart } from './services/after-answer';
 import {
@@ -261,6 +282,11 @@ import {
   updateMine,
 } from './services/channels';
 import { tellDaily } from './services/channel-events';
+import { type Post, post as postOut } from './services/outbound';
+import { subscribePush, unsubscribePush } from './services/push';
+import { setSlackLink, slackDaily, slackLink } from './services/slack';
+import { watchWaiting } from './services/waiting';
+import type { VapidKeys } from './services/web-push';
 import { nextShow, reportRefs, showRef, waitsToShow } from './services/shown';
 import { limitBoard } from './services/limit-board';
 import { teamOverview } from './services/team';
@@ -336,6 +362,15 @@ export interface AppOptions {
   githubSetup?: GithubSetup;
   /** (1.16.0) People's cloud computers. Default: none. */
   computers?: ComputersConfig;
+  /**
+   * The key that push messages to people's browsers are signed with. Without it none are sent and
+   * nothing offers them. `allows` is for tests: which addresses count as a browser's push service.
+   */
+  push?: VapidKeys & { allows?: (url: URL) => boolean };
+  /** How this server writes to a push service or to Slack. Tests put a stand-in here. */
+  post?: Post;
+  /** How long after a change what waits for people is looked at. For tests. */
+  waitingSettleMs?: number;
 }
 
 type Query = Record<string, string>;
@@ -355,6 +390,8 @@ interface Route {
   status?: number;
   /** The body is the contents of a file, not JSON. */
   raw?: boolean;
+  /** A teammate whom a chat's owner let into it may call this: to read, or only when they may write. */
+  guest?: 'read' | 'write';
 }
 
 /** A held request looks again this often: limits end and leases expire without an event. */
@@ -419,7 +456,7 @@ export function createApp(opts: AppOptions) {
     path: string,
     handler: Handler,
     status?: number,
-    o: { raw?: boolean } = {},
+    o: { raw?: boolean; guest?: 'read' | 'write' } = {},
   ) => {
     const keys: string[] = [];
     const re = new RegExp(
@@ -595,6 +632,30 @@ export function createApp(opts: AppOptions) {
 
   route('GET', '/team/limits', () => limitBoard(ctx, me()));
   route('POST', '/stream/ticket', () => tickets.issue(me()), 201);
+  // --- told outside the open page: a person's own browsers, and a project's Slack channel
+  const post = opts.post ?? postOut;
+  route('GET', '/push', () => ({ publicKey: opts.push?.publicKey ?? null }));
+  route(
+    'POST',
+    '/push/subscriptions',
+    ({ body }) => {
+      if (!opts.push) throw notFound('route', 'push messages are off on this server');
+      const done = subscribePush(ctx, body, opts.push.allows);
+      const p = requestScope.getStore();
+      const as = (body as { as: { id: string } }).as.id;
+      // What waits already is before their eyes: not news.
+      void waiting.known({ developerId: as, workspaceId: p?.workspaceId ?? null });
+      return done;
+    },
+    201,
+  );
+  route('POST', '/push/unsubscribe', ({ body }) => unsubscribePush(ctx, body));
+  route('GET', '/projects/:project/slack', ({ params }) => slackLink(ctx, params.project!));
+  route('PUT', '/projects/:project/slack', async ({ params, body }) => {
+    const link = await setSlackLink(ctx, post, params.project!, body);
+    if (link.needs) void waiting.known();
+    return link;
+  });
   route('GET', '/projects/:project/access', ({ params }) =>
     listProjectAccess(ctx, params.project!),
   );
@@ -984,28 +1045,66 @@ export function createApp(opts: AppOptions) {
   route('DELETE', '/chats/deleted/:id', ({ params, query }) =>
     eraseDeletedChat(ctx, params.id!, human(query.as)),
   );
-  route('GET', '/chats/:chatId', ({ params, query }) =>
-    getChat(ctx, params.chatId!, query.version),
+  // Not `:chatId`: the chats the caller was let into.
+  route('GET', '/chats/shared', () => listShared(ctx));
+  // What a teammate whom the owner let in may do is said route by route, with `guest`: to read what
+  // shows the chat, and with 'write' to send a message. Every other route of a chat refuses them.
+  route(
+    'GET',
+    '/chats/:chatId',
+    ({ params, query }) => getChat(ctx, params.chatId!, query.version),
+    undefined,
+    { guest: 'read' },
   );
   route('PATCH', '/chats/:chatId', ({ params, body }) => updateChat(ctx, params.chatId!, body));
   route('DELETE', '/chats/:chatId', ({ params, query }) =>
     deleteChat(ctx, params.chatId!, human(query.as)),
   );
-  route('POST', '/chats', ({ body }) => (runsAllowed(), startChat(ctx, body)), 201);
+  route(
+    'POST',
+    '/chats',
+    ({ body }) => {
+      runsAllowed();
+      // From an issue: GitHub is asked first, with the rights of whoever starts the chat.
+      if (!(body as { issue?: unknown } | null)?.issue) return startChat(ctx, body);
+      const github = modules.find((m) => m.github)?.github ?? null;
+      return issueOfChat(ctx, github, body).then((issue) => startChat(ctx, body, undefined, issue));
+    },
+    201,
+  );
+  route('POST', '/chats/:chatId/keep', ({ params, body }) => keepChat(ctx, params.chatId!, body));
+  // --- scheduled chats: a person's own message, sent later. Only theirs to see and change.
+  route('GET', '/schedules', ({ query }) => listSchedules(ctx, query.as));
+  route('POST', '/schedules', ({ body }) => (runsAllowed(), createSchedule(ctx, body)), 201);
+  route('PATCH', '/schedules/:scheduleId', ({ params, body }) =>
+    updateSchedule(ctx, params.scheduleId!, body),
+  );
+  route('DELETE', '/schedules/:scheduleId', ({ params, query }) =>
+    deleteSchedule(ctx, params.scheduleId!, query.as),
+  );
   route(
     'POST',
     '/chats/:chatId/messages',
     ({ params, body }) => (runsAllowed(), sendToChat(ctx, params.chatId!, body)),
     201,
+    { guest: 'write' },
   );
   route('DELETE', '/chats/:chatId/next', ({ params, query }) =>
     takeNext(ctx, params.chatId!, human(query.as)),
   );
-  route('GET', '/chats/:chatId/parts', ({ params, query }) =>
-    getParts(ctx, params.chatId!, query.version),
+  route(
+    'GET',
+    '/chats/:chatId/parts',
+    ({ params, query }) => getParts(ctx, params.chatId!, query.version),
+    undefined,
+    { guest: 'read' },
   );
-  route('GET', '/chats/:chatId/parts/:runId/:partId', ({ params }) =>
-    getPart(ctx, params.chatId!, params.runId!, params.partId!),
+  route(
+    'GET',
+    '/chats/:chatId/parts/:runId/:partId',
+    ({ params }) => getPart(ctx, params.chatId!, params.runId!, params.partId!),
+    undefined,
+    { guest: 'read' },
   );
   route('POST', '/chats/:chatId/asks/:askId', ({ params, body }) =>
     answerAsk(ctx, params.chatId!, params.askId!, body),
@@ -1013,15 +1112,46 @@ export function createApp(opts: AppOptions) {
   route('POST', '/chats/:chatId/mode', ({ params, body }) =>
     setChatMode(ctx, params.chatId!, body),
   );
-  route('GET', '/chats/:chatId/live', ({ params }) => getChatLive(ctx, params.chatId!));
-  route('GET', '/chats/:chatId/thinking/:runId', ({ params }) =>
-    getThinking(ctx, params.chatId!, params.runId!),
+  route('GET', '/chats/:chatId/live', ({ params }) => getChatLive(ctx, params.chatId!), undefined, {
+    guest: 'read',
+  });
+  route(
+    'GET',
+    '/chats/:chatId/thinking/:runId',
+    ({ params }) => getThinking(ctx, params.chatId!, params.runId!),
+    undefined,
+    { guest: 'read' },
   );
-  route('GET', '/chats/:chatId/briefs/:runId', ({ params }) =>
-    getBrief(ctx, params.chatId!, params.runId!),
+  // What the next AI was given at a takeover is made of the chat alone.
+  route(
+    'GET',
+    '/chats/:chatId/briefs/:runId',
+    ({ params }) => getBrief(ctx, params.chatId!, params.runId!),
+    undefined,
+    { guest: 'read' },
+  );
+  // --- what a chat's person lets teammates have: a line for the guide, and a look into the chat
+  route('POST', '/chats/:chatId/proposals/:runId/add', ({ params, body }) =>
+    addProposal(ctx, params.chatId!, params.runId!, body),
+  );
+  route('POST', '/chats/:chatId/proposals/:runId/dismiss', ({ params, body }) =>
+    dismissProposal(ctx, params.chatId!, params.runId!, body),
+  );
+  route('GET', '/chats/:chatId/guest', ({ params, query }) =>
+    chatGuests(ctx, params.chatId!, human(query.as)),
+  );
+  route('PUT', '/chats/:chatId/guest', ({ params, body }) => letIn(ctx, params.chatId!, body));
+  // The teammate may go by themselves.
+  route(
+    'DELETE',
+    '/chats/:chatId/guest',
+    ({ params, query }) => endGuest(ctx, params.chatId!, human(query.as)),
+    undefined,
+    { guest: 'read' },
   );
   route('POST', '/chats/:chatId/seen', ({ params, body }) => seenChat(ctx, params.chatId!, body));
   route('POST', '/chats/:chatId/push', ({ params, body }) => pushAgain(ctx, params.chatId!, body));
+  route('POST', '/chats/:chatId/back', ({ params, body }) => goBack(ctx, params.chatId!, body));
   route('POST', '/chats/:chatId/stop', ({ params, body }) => {
     const stopped = stopChat(ctx, params.chatId!, body);
     if (!stopped.next) return stopped;
@@ -1090,6 +1220,16 @@ export function createApp(opts: AppOptions) {
   route('POST', '/questions/:questionId/dismiss', ({ params, body }) =>
     dismissQuestion(ctx, params.questionId!, body),
   );
+  // Whoever last worked on a path, and a question to their AI. Only for the chat's own person.
+  route('GET', '/chats/:chatId/knows', ({ params, query }) =>
+    whoKnows(ctx, params.chatId!, query.as, query.path),
+  );
+  route(
+    'POST',
+    '/chats/:chatId/ask',
+    ({ params, body }) => (runsAllowed(), askWhoKnows(ctx, params.chatId!, body)),
+    201,
+  );
   // --- what every AI of a person, and every chat of a project, knows (1.15.0)
   route('GET', '/people/:personId/memory', ({ params }) => personMemory(ctx, params.personId!));
   route('PATCH', '/people/:personId/memory', ({ params, body }) =>
@@ -1107,6 +1247,9 @@ export function createApp(opts: AppOptions) {
   route('GET', '/projects/:project/guide', ({ params }) => getGuide(ctx, params.project!));
   route('PUT', '/projects/:project/guide', ({ params, body }) =>
     updateGuide(ctx, params.project!, body),
+  );
+  route('DELETE', '/projects/:project/guide/learned/:lineId', ({ params, query }) =>
+    removeLearned(ctx, params.project!, params.lineId!, human(query.as)),
   );
   route(
     'PUT',
@@ -1565,7 +1708,28 @@ export function createApp(opts: AppOptions) {
           db.get<{ owner_id: string }>('SELECT owner_id FROM chats WHERE id = ?', chatId)?.owner_id,
         );
       const owner = owners.get(chatId);
-      return !owner || readsChatsOf(owner, principal);
+      // Whom its owner let in is asked each time: that can end at any moment.
+      return !owner || readsChatsOf(owner, principal) || mayReadChat(ctx, chatId, principal);
+    };
+    const reviewChats = new Map<string, string | null>();
+    /**
+     * A review of a chat's changes, or the run that reads them, is the chat's own. Which chat it
+     * belongs to is settled before the first news of it, and never changes.
+     */
+    const ofReadableReview = (type: string, id: string) => {
+      if (!reviewChats.has(id))
+        reviewChats.set(
+          id,
+          db.get<{ chat_id: string }>(
+            type === 'run.updated'
+              ? `SELECT v.chat_id FROM runs r JOIN chat_reviews v
+                   ON v.review_id = json_extract(r.doc, '$.workspace.reviewRequestId') WHERE r.id = ?`
+              : 'SELECT chat_id FROM chat_reviews WHERE review_id = ?',
+            id,
+          )?.chat_id ?? null,
+        );
+      const chatId = reviewChats.get(id);
+      return !chatId || ofReadableChat(chatId);
     };
     const write = (e: {
       seq: number;
@@ -1581,6 +1745,13 @@ export function createApp(opts: AppOptions) {
       if (e.type === 'chat.parts' && principal?.kind === 'agent') return;
       if (e.type === 'chat.live' && principal?.kind === 'agent') e = { ...e, data: undefined };
       if (principal && e.type.startsWith('chat.') && e.entityId && !ofReadableChat(e.entityId))
+        return;
+      if (
+        principal &&
+        (e.type === 'run.updated' || e.type.startsWith('review.')) &&
+        e.entityId &&
+        !ofReadableReview(e.type, e.entityId)
+      )
         return;
       if (principal && e.projectId && !accessibleProjectIds(db, principal)!.has(e.projectId))
         return;
@@ -1711,7 +1882,7 @@ export function createApp(opts: AppOptions) {
   function perform(principal: Principal, r: Route, path: string, q: Req): unknown {
     return requestScope.run(principal, () => {
       bindActor(principal, q.body, q.query);
-      guardParams(db, principal, q.params);
+      guardParams(db, principal, q.params, r.guest);
       guardReferences(db, principal, q.body, path.startsWith('/runs/'));
       if (path === '/inbox') guardInbox(db, principal, q.query);
       if (r.method === 'POST' && path === '/events') guardEventSessions(db, principal, q.body);
@@ -1956,7 +2127,10 @@ export function createApp(opts: AppOptions) {
       console.warn(`[ycs] erasing: ${(e as Error).message}`);
     }
     try {
-      tellDaily(ctx);
+      tellDaily(
+        ctx,
+        (projectId, words) => void slackDaily(ctx, post, projectId, words).catch(() => {}),
+      );
     } catch (e) {
       console.warn(`[ycs] channel: the day's post: ${(e as Error).message}`);
     }
@@ -1966,11 +2140,43 @@ export function createApp(opts: AppOptions) {
       console.warn(`[ycs] erasing an old copy: ${(e as Error).message}`);
     }
   };
+  /** Scheduled messages whose time has come. Once a minute: the hourly tidy is too coarse for a time of day. */
+  const sendScheduled = () => {
+    if (!runsOn) return;
+    try {
+      runSchedules(ctx);
+    } catch (e) {
+      console.warn(`[ycs] schedules: ${(e as Error).message}`);
+    }
+  };
   tidy();
+  sendScheduled();
   const tidyTimer = setInterval(tidy, 3_600_000);
   tidyTimer.unref();
+  const scheduleTimer = setInterval(sendScheduled, 60_000);
+  scheduleTimer.unref();
   const reapTimer = setInterval(reap, 60_000);
   reapTimer.unref();
+  /** A read inside the server as one person; without sign-in, as the route stands. */
+  const readAs = async (as: Principal | undefined, target: string) => {
+    if (as) return dispatch(as, 'GET', target);
+    const url = parseTarget(API_PREFIX + target);
+    const r = routes.find((x) => x.method === 'GET' && x.re.test(url.pathname));
+    if (!r) throw notFound('route', url.pathname);
+    return r.handler({
+      params: paramsOf(r, url.pathname),
+      query: Object.fromEntries(url.searchParams.entries()),
+      ...{ body: {}, raw: undefined as never, res: { statusCode: 200 } as ServerResponse },
+    });
+  };
+  const waiting = watchWaiting({
+    ...{ ctx, authRequired, read: readAs, post, vapid: opts.push },
+    dashboardUrl: opts.dashboardUrl ?? opts.allowedOrigins?.[0] ?? '',
+    ...(opts.waitingSettleMs === undefined ? {} : { settleMs: opts.waitingSettleMs }),
+  });
+  // What waits now was there before this start: only what comes from here on is told.
+  void waiting.known();
+  const unwatch = bus.subscribe(waiting.changed);
   /** Idempotent shutdown: stop accepting, drop open (incl. SSE) connections, close the DB. */
   const close = () =>
     new Promise<void>((resolve) => {
@@ -1978,7 +2184,10 @@ export function createApp(opts: AppOptions) {
       closed = true;
       if (deadlineTimer) clearTimeout(deadlineTimer);
       clearInterval(tidyTimer);
+      clearInterval(scheduleTimer);
       clearInterval(reapTimer);
+      unwatch();
+      waiting.close();
       for (const m of modules) m.close?.();
       server.close(() => {
         db.close();
@@ -1986,5 +2195,5 @@ export function createApp(opts: AppOptions) {
       });
       server.closeAllConnections();
     });
-  return { server, ctx, bus, db, close, dispatch, setupUrl };
+  return { server, ctx, bus, db, close, dispatch, setupUrl, waiting };
 }

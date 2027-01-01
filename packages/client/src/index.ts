@@ -47,7 +47,13 @@ import type {
   StartChatReviewRequest,
   SendToChatRequest,
   StartChatRequest,
+  KeepChatRequest,
+  ScheduleList,
+  ChatSchedule,
+  CreateScheduleRequest,
+  UpdateScheduleRequest,
   StopChatRequest,
+  GoBackRequest,
   ClaimRunRequest,
   ClaimRunResponse,
   FixPullRequestRequest,
@@ -79,8 +85,15 @@ import type {
   ActorRef,
   AddMemoryRequest,
   AgentQuestion,
+  AskWhoKnowsRequest,
+  IssueList,
+  WhoKnows,
   ChatHandover,
   HandOverChatRequest,
+  AddProposalRequest,
+  ChatGuests,
+  DismissProposalRequest,
+  LetInRequest,
   HandoverActionRequest,
   HandoverPreview,
   Channel,
@@ -107,6 +120,11 @@ import type {
   OwnerLookRow,
   ProjectRules,
   SetProjectRulesRequest,
+  PushInfo,
+  SetSlackLinkRequest,
+  SlackLink,
+  SubscribePushRequest,
+  UnsubscribePushRequest,
   TeamWeek,
   AgentSession,
   AgentSummary,
@@ -466,6 +484,17 @@ export class YcsClient {
   /** `as` is "human:<id>": the person whose AIs are asked for. */
   chatOptions = (as: string) => this.request<ChatOptions>('GET', `/chats/options${qs({ as })}`);
   startChat = (body: StartChatRequest) => this.request<ChatDetail>('POST', '/chats', body);
+  /** Of a set of chats that got the same first message: this one is kept. */
+  keepChat = (chatId: string, body: KeepChatRequest) =>
+    this.request<ChatDetail>('POST', `/chats/${enc(chatId)}/keep`, body);
+  /** Scheduled chats: the caller's own messages that are sent later. `as` is "human:<id>". */
+  schedules = (as: string) => this.request<ScheduleList>('GET', `/schedules${qs({ as })}`);
+  createSchedule = (body: CreateScheduleRequest) =>
+    this.request<ChatSchedule>('POST', '/schedules', body);
+  updateSchedule = (scheduleId: string, body: UpdateScheduleRequest) =>
+    this.request<ChatSchedule>('PATCH', `/schedules/${enc(scheduleId)}`, body);
+  deleteSchedule = (scheduleId: string, as: string) =>
+    this.request<{ ok: true }>('DELETE', `/schedules/${enc(scheduleId)}${qs({ as })}`);
   sendToChat = (chatId: string, body: SendToChatRequest) =>
     this.request<ChatDetail>('POST', `/chats/${enc(chatId)}/messages`, body);
   /** (1.14.0) The answer being written; null when there is none. */
@@ -511,6 +540,9 @@ export class YcsClient {
   /** (1.22.0) Files of the project's repository on GitHub, by a part of their name. */
   fileNames = (project: string, q: string) =>
     this.request<{ files: string[] }>('GET', `/projects/${enc(project)}/file-names${qs({ q })}`);
+  /** Open issues of the project's repository on GitHub, by title, number or address. */
+  issues = (project: string, q = '') =>
+    this.request<IssueList>('GET', `/projects/${enc(project)}/issues${qs({ q })}`);
   takeNext = (chatId: string, as: ActorRef) =>
     this.request<NextMessage>('DELETE', `/chats/${enc(chatId)}/next${qs({ as: actorKey(as) })}`);
   setChatMode = (chatId: string, body: SetChatModeRequest) =>
@@ -545,6 +577,18 @@ export class YcsClient {
   /** Only an owner of the organization. */
   setProjectRules = (project: string, body: SetProjectRulesRequest) =>
     this.request<ProjectRules>('PUT', `/projects/${enc(project)}/rules`, body);
+  /** The key a browser subscribes to push messages with. Null: this server sends none. */
+  pushInfo = () => this.request<PushInfo>('GET', '/push');
+  /** This browser of this person gets a push message when something waits for them. */
+  subscribePush = (body: SubscribePushRequest) =>
+    this.request<{ ok: true }>('POST', '/push/subscriptions', body);
+  unsubscribePush = (body: UnsubscribePushRequest) =>
+    this.request<{ ok: true }>('POST', '/push/unsubscribe', body);
+  /** Only an owner: whether the project has a Slack channel. Its address is never given back. */
+  slackLink = (project: string) =>
+    this.request<SlackLink>('GET', `/projects/${enc(project)}/slack`);
+  setSlackLink = (project: string, body: SetSlackLinkRequest) =>
+    this.request<SlackLink>('PUT', `/projects/${enc(project)}/slack`, body);
   /** Only an owner: chats whose changes wait for their yes. */
   ownerLooks = () => this.request<OwnerLookRow[]>('GET', '/owner/looks');
   approveOwnerLook = (chatId: string, body: ApproveOwnerLookRequest) =>
@@ -583,12 +627,38 @@ export class YcsClient {
   /** (1.17.0) */
   seenChat = (chatId: string, body: SeenChatRequest) =>
     this.request<{ ok: true }>('POST', `/chats/${encodeURIComponent(chatId)}/seen`, body);
+  /** Go on from an earlier answer of one's own chat, files included. `answer` null: not after all. */
+  goBack = (chatId: string, body: GoBackRequest) =>
+    this.request<ChatDetail>('POST', `/chats/${enc(chatId)}/back`, body);
   stopChat = (chatId: string, body: StopChatRequest) =>
     this.request<ChatDetail>('POST', `/chats/${enc(chatId)}/stop`, body);
   /** (1.20.0) What an AI does that waits because a teammate's changed the same lines. */
   answerOverlap = (chatId: string, body: AnswerOverlapRequest) =>
     this.request<ChatDetail>('POST', `/chats/${enc(chatId)}/overlap`, body);
   /** What teammates' AIs ask this person's ("human:<id>") and nobody has decided yet. */
+  // what a chat's person lets teammates have
+  /** The line its AI proposed enters the project's guide, as written or as its person changed it. */
+  addProposal = (chatId: string, runId: string, body: AddProposalRequest) =>
+    this.request<ChatDetail>('POST', `/chats/${enc(chatId)}/proposals/${enc(runId)}/add`, body);
+  dismissProposal = (chatId: string, runId: string, body: DismissProposalRequest) =>
+    this.request<ChatDetail>('POST', `/chats/${enc(chatId)}/proposals/${enc(runId)}/dismiss`, body);
+  /** By who added the line, or an owner of the organisation. */
+  removeLearned = (project: string, lineId: string, as: ActorRef) =>
+    this.request<ProjectGuide>(
+      'DELETE',
+      `/projects/${enc(project)}/guide/learned/${enc(lineId)}${qs({ as: actorKey(as) })}`,
+    );
+  /** Who is let into a chat, and who could be. Only for its owner. */
+  chatGuests = (chatId: string, as: ActorRef) =>
+    this.request<ChatGuests>('GET', `/chats/${enc(chatId)}/guest${qs({ as: actorKey(as) })}`);
+  /** One teammate of the project, to read the chat, or to read it and write in it. */
+  letIn = (chatId: string, body: LetInRequest) =>
+    this.request<ChatGuests>('PUT', `/chats/${enc(chatId)}/guest`, body);
+  /** The owner ends it, or the teammate goes. */
+  endGuest = (chatId: string, as: ActorRef) =>
+    this.request<{ ok: true }>('DELETE', `/chats/${enc(chatId)}/guest${qs({ as: actorKey(as) })}`);
+  /** The chats the caller was let into. */
+  sharedChats = () => this.request<ChatListItem[]>('GET', '/chats/shared');
   // a chat's work, given to a teammate (1.30.0)
   handOverChat = (chatId: string, body: HandOverChatRequest) =>
     this.request<ChatHandover>('POST', `/chats/${enc(chatId)}/hand-over`, body);
@@ -614,6 +684,12 @@ export class YcsClient {
     this.request<AgentQuestion>('POST', `/questions/${enc(questionId)}/take`, body);
   dismissQuestion = (questionId: string, body: QuestionActionRequest) =>
     this.request<AgentQuestion>('POST', `/questions/${enc(questionId)}/dismiss`, body);
+  /** Who in the project last had changes on GitHub in this file or folder. `as`: "human:<id>". */
+  whoKnows = (chatId: string, as: string, path: string) =>
+    this.request<WhoKnows>('GET', `/chats/${enc(chatId)}/knows${qs({ as, path })}`);
+  /** Asks that person's AI from one's own chat. It waits for their Allow. */
+  askWhoKnows = (chatId: string, body: AskWhoKnowsRequest) =>
+    this.request<AgentQuestion>('POST', `/chats/${enc(chatId)}/ask`, body);
 
   // roles, team overview and usage (1.10.0)
   team = () => this.request<TeamOverview>('GET', '/team');

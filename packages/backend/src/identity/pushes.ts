@@ -28,6 +28,7 @@ import { fixByPerson, keepGreen, saveNeeds, shownNeeds } from '../services/pull-
 import {
   baseOnGithub,
   branchToOpen,
+  heldForOwner,
   pushFailed,
   pushRow,
   savedPull,
@@ -50,7 +51,11 @@ const NAMES_MS = 2 * 60_000;
 const PULLS_IN_A_ROUND = 200;
 
 /** The project's repository, as GitHub has it now. */
-function openRepository(ctx: Ctx, github: Github, projectId: string): Promise<OpenedRepository> {
+export function openRepository(
+  ctx: Ctx,
+  github: Github,
+  projectId: string,
+): Promise<OpenedRepository> {
   const p = ctx.db.get<{
     github_repo_id: number | null;
     github_full_name: string;
@@ -172,6 +177,10 @@ export function pushRoutes({ ctx, route, me, opts }: ModuleDeps, github: Github)
       }
     }
     const row = pushRow(ctx, runId, req.as.id);
+    // An open pull request takes nothing on a path of the owner's before their yes. The push is not
+    // given up: it waits, and its worker is handed it again once the owner said yes.
+    const waits = heldForOwner(ctx, row);
+    if (waits) throw conflict(waits);
     const run: Run = getRunRecord(ctx, runId);
     const refuse = (problem: Parameters<typeof pushFailed>[2], why: string): never => {
       pushFailed(ctx, runId, problem);

@@ -32,6 +32,7 @@ import {
   notFound,
   resolveProject,
   projectScope,
+  chatScope,
 } from '@ycs/storage';
 import { tellReview } from './channel-events';
 import { assertMayApprove, assertMayTest, assertWorksOn, personOf } from './ownership';
@@ -319,8 +320,26 @@ function getReviewRecord(ctx: Ctx, id: string): ReviewRequest {
 }
 
 /**
+ * A person had the changes of their chat read. Such a review quotes the chat, so it is as private as
+ * the chat: nothing of it goes to an inbox, the project's channel or a list for the project.
+ */
+const isOfChat = (ctx: Ctx, reviewId: string) =>
+  !!ctx.db.get('SELECT 1 AS x FROM chat_reviews WHERE review_id = ?', reviewId);
+
+/** SQL condition on a review id column: not one of a chat that the caller does not read. */
+function chatReviewScope(column = 'id'): { sql: string; params: string[] } {
+  const whose = chatScope('c.owner_id');
+  return {
+    sql: `${column} NOT IN (SELECT v.review_id FROM chat_reviews v JOIN chats c ON c.id = v.chat_id
+            WHERE NOT (${whose.sql}))`,
+    params: whose.params,
+  };
+}
+
+/**
  * `ofChat` is set by the server's own code only: a person has the changes of their chat read. The
- * chat goes on as it was, so its task is not sent to review.
+ * chat goes on as it was, so its task is not sent to review. The AI that reads is told in its run,
+ * and the chat shows what it found: no message, and no news for the project.
  */
 export function createReview(
   ctx: Ctx,
@@ -417,6 +436,7 @@ export function createReview(
       (r.commit ? '' : '\n\n_No commit named: this review cannot be pinned to exact code._') +
       bullets('Changed files', r.changedFiles);
     const after = `\n\nSubmit findings with POST /v1/reviews/${r.id}/results.`;
+    if (source.ofChat) return r;
     notifyActor(ctx, {
       project: project.id,
       as: req.as,
@@ -588,6 +608,10 @@ export function submitReviewResult(ctx: Ctx, reviewId: string, input: unknown): 
       (a, f) => ((a[f.severity] = (a[f.severity] ?? 0) + 1), a),
       {},
     );
+    if (isOfChat(ctx, review.id)) {
+      if (review.taskId) ctx.emit('task.updated', review.projectId, review.taskId);
+      return result;
+    }
     notifyActor(ctx, {
       project: review.projectId,
       as: req.as,
@@ -663,6 +687,7 @@ export function cancelReview(ctx: Ctx, reviewId: string, input: unknown): Review
       if (task.state === 'review_requested' && !open)
         transition(ctx, task, 'in_progress', req.as, `review ${review.id} cancelled`);
     }
+    if (isOfChat(ctx, review.id)) return updated;
     notifyActor(ctx, {
       project: review.projectId,
       as: req.as,
@@ -716,6 +741,9 @@ export function listReviews(
   const scope = projectScope(ctx.db);
   where.push(scope.sql);
   params.push(...scope.params);
+  const whose = chatReviewScope();
+  where.push(whose.sql);
+  params.push(...whose.params);
   const all = where.join(' AND ');
   // The newest, and every one still waiting for its reviewer, however old.
   return docs<ReviewRequest>(

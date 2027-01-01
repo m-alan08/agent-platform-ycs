@@ -33,6 +33,7 @@ import { AnswerTrace, EffortLevel, MAX_ANSWER, ModelId } from './models';
 import { ObjectivePlan } from './objectives';
 import { MAX_MEMORY_TEXT, MAX_REMEMBER } from './person';
 import { MAX_QUESTION, MAX_QUESTIONS, QuestionId } from './questions';
+import { MAX_GUIDE_LINE } from './shared';
 
 export const RunId = idOf('run');
 
@@ -172,6 +173,12 @@ export const RunOutput = z.object({
     z.object({ chatId: z.string().min(1).max(60), text: z.string().min(1).max(MAX_QUESTION) }),
     MAX_QUESTIONS,
   ).optional(),
+  /**
+   * Runs that answer in a chat: one line that every teammate's AI in this project should know from
+   * now on. The server keeps it for the chat's person, who adds it to the project's guide or not; a
+   * run never shows it, and nothing enters the guide without that person.
+   */
+  proposal: z.string().min(1).max(MAX_GUIDE_LINE).optional(),
   /** Plan runs (1.9.0): the planner's decomposition, validated by the server before use. */
   plan: ObjectivePlan.optional(),
 });

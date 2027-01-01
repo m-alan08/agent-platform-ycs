@@ -1,0 +1,10 @@
+# Text has the line ends of macOS and Linux everywhere, also in a copy on Windows: scripts and
+# what the formatter checks do not work with others.
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.icns binary
+*.pdf binary
+*.docx binary
+*.xlsx binary
+*.pptx binary

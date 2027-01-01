@@ -6,6 +6,7 @@ import { useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { prepare } from '@/lib/files';
 import { useResource } from '@/lib/live';
+import { learnedBy } from '@/lib/shared';
 import { SentFiles } from './files';
 import { Skeleton } from './skeleton';
 import { Button, ErrorNote, Input, usePending } from './ui';
@@ -284,6 +285,34 @@ function GuideForm({
             </li>
           ))}
         </ul>
+      )}
+      {!!guide.learned?.length && (
+        <section aria-label="Learned">
+          <h3 className="text-xs text-muted">Learned</h3>
+          <ul className="mt-1 max-h-80 overflow-y-auto">
+            {guide.learned.map((l) => (
+              <li key={l.id} className="flex min-h-8 items-center gap-2">
+                <span className="min-w-0 flex-1 py-1 text-ui break-words">
+                  {l.text}
+                  <span className="ms-2 text-xs whitespace-nowrap text-muted">
+                    {learnedBy(l, (at) => new Date(at).toLocaleDateString())}
+                  </span>
+                </span>
+                {l.removable && (
+                  <Remove
+                    label={`Remove ${l.text}`}
+                    onClick={() =>
+                      void api
+                        .removeLearned(projectId, l.id, as)
+                        .then(reload)
+                        .catch((e: Error) => setError(e.message))
+                    }
+                  />
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
       <Alert>{error}</Alert>
       <input

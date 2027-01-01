@@ -66,18 +66,44 @@ const ENTITY_TABLE: Record<string, string> = {
   conversationId: 'conversations',
 };
 
-/** The owner of the chat that a path parameter names, or belongs to. */
+/** The chat that a path parameter names, or belongs to, and its owner. */
 const CHAT_OWNER: Record<string, string> = {
-  chatId: 'SELECT owner_id FROM chats WHERE id = ?',
-  taskId: 'SELECT owner_id FROM chats WHERE task_id = ?',
+  chatId: 'SELECT id, owner_id FROM chats WHERE id = ?',
+  taskId: 'SELECT id, owner_id FROM chats WHERE task_id = ?',
   // An answer for a teammate's AI has the chat it knows about in it, and that is nobody else's either.
-  runId: `SELECT c.owner_id FROM runs r JOIN chats c
-           ON c.id = coalesce(json_extract(r.doc, '$.chatId'), json_extract(r.doc, '$.question.chatId'))
+  // So has the run in which another AI of the chat's person reads its changes.
+  runId: `SELECT c.id, c.owner_id FROM runs r JOIN chats c
+           ON c.id = coalesce(json_extract(r.doc, '$.chatId'), json_extract(r.doc, '$.question.chatId'),
+             (SELECT chat_id FROM chat_reviews
+               WHERE review_id = json_extract(r.doc, '$.workspace.reviewRequestId')))
            WHERE r.id = ?`,
+  // What was read of a chat's changes quotes the chat.
+  reviewId: `SELECT c.id, c.owner_id FROM chat_reviews v JOIN chats c ON c.id = v.chat_id
+              WHERE v.review_id = ?`,
 };
 
+/**
+ * The one teammate whom a chat's owner let into it, in person and never one of their AIs, on a route
+ * that says it is for them: `guest` is what the route needs. Still in the project: checked before.
+ */
+function letInto(db: Db, p: Principal, chatId: string, guest: 'read' | 'write' | undefined) {
+  if (!guest || p.kind !== 'human') return false;
+  const g = db.get<{ can_write: number }>(
+    'SELECT can_write FROM chat_guests WHERE chat_id = ? AND developer_id = ?',
+    chatId,
+    p.developerId,
+  );
+  return !!g && (guest === 'read' || !!g.can_write);
+}
+
 /** Check every path parameter that names a protected entity before the handler runs. */
-export function guardParams(db: Db, p: Principal, params: Record<string, string>): void {
+export function guardParams(
+  db: Db,
+  p: Principal,
+  params: Record<string, string>,
+  /** The route is also for a teammate whom a chat's owner let in. */
+  guest?: 'read' | 'write',
+): void {
   for (const [key, value] of Object.entries(params)) {
     const table = ENTITY_TABLE[key];
     if (table) {
@@ -88,8 +114,10 @@ export function guardParams(db: Db, p: Principal, params: Record<string, string>
       const ids = accessibleProjectIds(db, p)!;
       if (!row || !ids.has(row.project_id)) throw notFound(key.replace(/Id$/, ''), value);
       // A chat, and the task and runs under it, are its owner's and the founder's (1.26.0).
-      const owner = CHAT_OWNER[key] && db.get<{ owner_id: string }>(CHAT_OWNER[key]!, value);
-      if (owner && !readsChatsOf(owner.owner_id, p)) throw notFound(key.replace(/Id$/, ''), value);
+      const owner =
+        CHAT_OWNER[key] && db.get<{ id: string; owner_id: string }>(CHAT_OWNER[key]!, value);
+      if (owner && !readsChatsOf(owner.owner_id, p) && !letInto(db, p, owner.id, guest))
+        throw notFound(key.replace(/Id$/, ''), value);
     } else if (key === 'agentId') {
       if (!agentInWorkspace(db, value, p.workspaceId)) throw notFound('agent', value);
     } else if (key === 'ownAiId') {
@@ -162,6 +190,11 @@ export function guardReferences(db: Db, p: Principal, body: unknown, ofRun = fal
       );
       if (row && !(ids ??= accessibleProjectIds(db, p)!).has(row.project_id))
         throw notFound(record.kind, v);
+      // What was read of a chat's changes is the chat's own, wherever a request names it.
+      if (row && record.kind === 'review') {
+        const owner = db.get<{ owner_id: string }>(CHAT_OWNER.reviewId!, v);
+        if (owner && !readsChatsOf(owner.owner_id, p)) throw notFound(record.kind, v);
+      }
     } else if (Array.isArray(v)) v.forEach(visit);
     // The bytes of a file name no record, and there are millions of them.
     else if (v && typeof v === 'object' && !(v instanceof Uint8Array))

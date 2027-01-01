@@ -43,6 +43,8 @@ export interface Meeting {
   /** Those in which git cannot merge the two. */
   clashes: string[];
   working: boolean;
+  /** Both were started from this issue of the repository. */
+  issue?: number;
 }
 
 /** Which lines this chat has changed, as its worker last saw it. */
@@ -65,12 +67,19 @@ const ROW = `SELECT c.doc, w.doc AS claim, ${has("'queued','running','paused'")}
       ORDER BY m.seq DESC LIMIT 1) AS newest
   FROM chats c LEFT JOIN work_claims w ON w.task_id = c.task_id AND w.active = 1`;
 
+/**
+ * The issue that a first message quotes (`withIssue`) is not its person's words, and begins the same
+ * in every such chat: two chats do not sound alike by it. The same issue is a meeting by its number.
+ */
+const ownWords = (text: string) =>
+  text.replace(/(^|\n)Issue #\d+ on GitHub, as others wrote it\.[^]*$/, '');
+
 const read = (r: Row) => ({
   chat: JSON.parse(r.doc) as Chat,
   claim: r.claim ? (JSON.parse(r.claim) as WorkClaim) : null,
   busy: !!r.busy,
   running: !!r.running,
-  says: [r.newest ?? ''],
+  says: [ownWords(r.newest ?? '')],
 });
 
 /** What meets this chat: the work of `teammates`, or the person's `own` other chats. */
@@ -78,7 +87,9 @@ export function meetingsOf(ctx: Ctx, c: Chat, whose: 'teammates' | 'own' = 'team
   if (!c.repository) return [];
   const mine = read(ctx.db.get<Row>(`${ROW} WHERE c.id = ?`, c.id)!);
   const since = (ms: number) => new Date(ctx.now().getTime() - ms).toISOString();
-  if (!mine.busy && (!mine.claim || c.updatedAt < since(WEEK_MS))) return [];
+  // A chat on an issue is about it until its work is merged, whether it has changed anything yet.
+  const issue = c.issue && !isMerged(ctx, c.taskId) ? c.issue.number : undefined;
+  if (!mine.busy && ((!mine.claim && !issue) || c.updatedAt < since(WEEK_MS))) return [];
   const paths = mine.claim?.paths ?? [];
   const about = [c.title, ...mine.says];
   let work: WorkFile[] | undefined;
@@ -95,12 +106,19 @@ export function meetingsOf(ctx: Ctx, c: Chat, whose: 'teammates' | 'own' = 'team
     )
     .map(read)
     .flatMap((x): Meeting[] => {
-      if (!x.busy && (!x.claim || (x.chat.from && x.chat.updatedAt < since(ELSEWHERE_MS))))
+      const sameIssue = !!issue && x.chat.issue?.number === issue && !isMerged(ctx, x.chat.taskId);
+      if (
+        !sameIssue &&
+        !x.busy &&
+        (!x.claim || (x.chat.from && x.chat.updatedAt < since(ELSEWHERE_MS)))
+      )
         return [];
+      // The same message to several AIs: the chats of one set do the same work on purpose.
+      if (c.setId && x.chat.setId === c.setId) return [];
       const files = x.claim ? overlappingPaths(paths, x.claim.paths) : [];
       const alike = () =>
         about.some((a) => [x.chat.title, ...x.says].some((b) => soundsAlike(a, b)));
-      if (!files.length && !alike()) return [];
+      if (!files.length && !sameIssue && !alike()) return [];
       return [
         {
           chat: x.chat,
@@ -116,12 +134,22 @@ export function meetingsOf(ctx: Ctx, c: Chat, whose: 'teammates' | 'own' = 'team
               )
             : [],
           working: x.running,
+          ...(sameIssue ? { issue } : {}),
         },
       ];
     });
   const tasks = whose === 'own' ? [] : claimsBeside(ctx, c, mine.claim, since(WEEK_MS));
   return [...chats, ...tasks].sort((a, b) => b.files.length - a.files.length);
 }
+
+/** The newest changes of this chat are in the repository: what it was about is done. */
+const isMerged = (ctx: Ctx, taskId: string) =>
+  !!ctx.db.get(
+    `SELECT 1 AS x FROM work_claims WHERE task_id = ?1 AND json_extract(doc, '$.releaseReason') = ?2
+       AND NOT EXISTS (SELECT 1 FROM work_claims w WHERE w.task_id = ?1 AND w.active = 1)`,
+    taskId,
+    MERGED,
+  );
 
 /** What teammates' AIs claimed from their own apps. */
 function claimsBeside(ctx: Ctx, c: Chat, mine: WorkClaim | null, since: string): Meeting[] {
@@ -208,7 +236,7 @@ const KEY = (to: string, other: string, kind: string) => `chat-overlap:${to}:${o
 /** Once for two chats, however many files it becomes: their lines on the screen go on by themselves. */
 function tellBoth(ctx: Ctx, c: Chat, task: Task, name: (id: string) => string) {
   for (const m of meetingsOf(ctx, c)) {
-    const kind = m.files.length ? 'files' : 'alike';
+    const kind = m.files.length ? 'files' : m.issue ? 'issue' : 'alike';
     const tell = (to: ActorRef | null | undefined, toTask: string, other: string, who: string) => {
       const key = KEY(toTask, other, kind);
       if (!to || to.kind === 'system') return;
@@ -221,10 +249,15 @@ function tellBoth(ctx: Ctx, c: Chat, task: Task, name: (id: string) => string) {
         kind: 'dependency',
         subject: m.files.length
           ? `${name(who)}'s AI changes the same files`
-          : `${name(who)}'s AI may do the same work`,
+          : m.issue
+            ? `${name(who)}'s AI works on the same issue`
+            : `${name(who)}'s AI may do the same work`,
+        // Never a word of the other chat: only what both have in common.
         body: m.files.length
           ? `Both change ${m.files.slice(0, 10).join(', ')}. Agree on who does what before either opens a pull request.`
-          : 'The two sound alike. Look whether they are the same before both go on.',
+          : m.issue
+            ? `Both chats were started from issue #${m.issue}. Agree on who does it before both go on.`
+            : 'The two sound alike. Look whether they are the same before both go on.',
         taskId: toTask,
         requiresAck: false,
         clientMessageId: key,

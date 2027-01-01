@@ -31,6 +31,10 @@ export interface ChatFiles {
   /** What the person tells all their AIs, and the team every chat of the project. */
   person?: NonNullable<RunFiles['person']>;
   project?: string;
+  /** Lines that AIs proposed and people of the project added to its guide. */
+  learned?: string[];
+  /** This answer may propose one such line. */
+  proposes?: boolean;
   /** The hosts of the addresses the person wrote. Absent: the server is older. */
   addresses?: string[];
 }
@@ -164,6 +168,8 @@ export async function fetchChatFiles(
     made,
     ...(res.person ? { person: res.person } : {}),
     ...(res.project ? { project: res.project } : {}),
+    ...(res.learned?.length ? { learned: res.learned } : {}),
+    ...(res.proposes ? { proposes: true } : {}),
     ...(res.addresses ? { addresses: res.addresses } : {}),
   };
 }

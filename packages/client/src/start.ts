@@ -103,7 +103,14 @@ export async function keepRunning(
         if (part.onLine)
           for (const out of [child.stdout!, child.stderr!])
             createInterface({ input: out }).on('line', part.onLine);
-        const stop = () => void child.kill('SIGTERM');
+        const stop = () => {
+          // Windows has no such signal: the program would be gone at once, and what it started
+          // would stay. With its input closed it ends them itself, as it does when we are gone.
+          if (process.platform === 'win32' && child.stdin) {
+            child.stdin.end();
+            setTimeout(() => child.exitCode === null && child.kill(), 8_000).unref();
+          } else child.kill('SIGTERM');
+        };
         const over = (why: string, code: number | null) => {
           o.signal.removeEventListener('abort', stop);
           if (!o.signal.aborted) o.log(`${part.name} stopped (${why}); starting it again`);

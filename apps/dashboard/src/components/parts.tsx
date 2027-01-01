@@ -8,6 +8,7 @@ import { useEverything } from '@/lib/everything';
 import { cx } from '@/lib/format';
 import { answerText, complete, nested, verbOf } from '@/lib/parts';
 import { type Stretch, stretches } from '@/lib/steps';
+import { DiffLines } from './line-comments';
 import { Prose } from './prose';
 import { Line, Steps } from './steps';
 import { Button, Check, Dot, Input, usePending } from './ui';
@@ -152,7 +153,7 @@ const Block = ({ text, label }: { text: string; label: string }) => (
   </pre>
 );
 
-function Diff({ file: f }: { file: PartFile }) {
+function Diff({ file: f, chatId, runId }: { file: PartFile; chatId: string; runId: string }) {
   return (
     <pre
       tabIndex={0}
@@ -160,17 +161,7 @@ function Diff({ file: f }: { file: PartFile }) {
       aria-label={`Changes in ${f.path}`}
       className="max-h-96 overflow-auto rounded-xl bg-raised/70 py-3 font-mono text-xs leading-relaxed text-fg"
     >
-      {f.diff.split('\n').map((l, i) => (
-        <span
-          key={i}
-          className={cx(
-            'block min-w-fit px-4',
-            l.startsWith('+') ? 'text-ok' : l.startsWith('-') ? 'text-bad' : 'text-muted',
-          )}
-        >
-          {l || ' '}
-        </span>
-      ))}
+      <DiffLines diff={f.diff} path={f.path} chatId={chatId} runId={runId} />
     </pre>
   );
 }
@@ -197,7 +188,7 @@ function Tool({ p, under, ...w }: { p: PartOf<'tool'>; under: Map<string, ChatPa
         <>
           {p.input && p.input !== p.title && <Block text={p.input} label="What went in" />}
           {p.files?.map((f) => (
-            <Diff key={f.path} file={f} />
+            <Diff key={f.path} file={f} chatId={w.chatId} runId={w.runId} />
           ))}
           {inside && (
             <div className="border-s-2 border-line ps-4">
