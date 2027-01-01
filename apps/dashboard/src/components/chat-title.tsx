@@ -9,6 +9,7 @@ import { appName } from '@/lib/apps';
 import { useApp } from '@/lib/desktop';
 import { showEverything, useEverything } from '@/lib/everything';
 import { optimistically } from '@/lib/optimistic';
+import { useChannels } from './channels/data';
 import { Pop, useDialog } from './pop';
 import { Check, usePending } from './ui';
 
@@ -34,6 +35,7 @@ export function ChatTitle({
   const [open, setOpen] = useState(false);
   const [naming, setNaming] = useState(false);
   const [asking, setAsking] = useState(false);
+  const [giving, setGiving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
@@ -163,6 +165,19 @@ export function ChatTitle({
             </button>
           </>
         )}
+        {own && shared && (
+          <button
+            type="button"
+            role="menuitem"
+            className={item}
+            onClick={() => {
+              setOpen(false);
+              setGiving(true);
+            }}
+          >
+            Hand over
+          </button>
+        )}
         {session && app?.openIn && (
           <button
             type="button"
@@ -205,6 +220,16 @@ export function ChatTitle({
           </button>
         )}
       </Pop>
+      <HandOver
+        chat={chat}
+        open={giving}
+        onClose={(to) => {
+          setGiving(false);
+          setError(null);
+          setNote(to ? `Handed to ${to}. They decide whether to take it.` : null);
+          button.current?.focus();
+        }}
+      />
       <DeleteChat
         chat={chat}
         shared={shared}
@@ -287,6 +312,96 @@ export function Name({
       }}
       className={className}
     />
+  );
+}
+
+/**
+ * The chat's work, given to a teammate: they get its title, the branch on GitHub, the end of the chat
+ * and a line from its person, and take it into a chat of their own. This one stays as it is.
+ */
+function HandOver({
+  chat,
+  open,
+  onClose,
+}: {
+  chat: ChatListItem;
+  open: boolean;
+  /** With the name of whoever got it. */
+  onClose: (to?: string) => void;
+}) {
+  const { ref, there } = useDialog(open);
+  // Everybody the sidebar lists: the people of this person's projects. The server checks the rest.
+  const team = useChannels().view?.team;
+  const [note, setNote] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [state, run] = usePending();
+  useEffect(() => {
+    if (open) setError(null);
+  }, [open]);
+  if (!there) return null;
+  const others = (team ?? []).filter((p) => p.id !== chat.ownerId);
+  return (
+    <dialog
+      ref={ref}
+      aria-label="Hand over"
+      onClose={() => open && onClose()}
+      className="m-auto w-[min(400px,calc(100vw-32px))] rounded-2xl border border-line bg-panel p-5 text-fg backdrop:bg-black/40"
+    >
+      <h2 className="text-body font-medium">Hand over to</h2>
+      <p className="mt-1.5 text-ui text-muted">
+        They get the branch and the end of this chat, and go on in a chat of their own.
+      </p>
+      <input
+        value={note}
+        onChange={(e) => setNote(e.target.value)}
+        maxLength={2000}
+        aria-label="What is left to do"
+        placeholder="What is left to do (optional)"
+        className="mt-3 h-9 w-full rounded-lg border border-line bg-bg px-3 text-ui outline-none focus-visible:border-line-strong"
+      />
+      <ul className="mt-3 max-h-60 overflow-y-auto">
+        {others.map((p) => (
+          <li key={p.id}>
+            <button
+              type="button"
+              disabled={state !== 'idle'}
+              className="flex h-9 w-full items-center rounded-lg px-3 text-left text-ui hover:bg-raised disabled:opacity-50"
+              onClick={() => {
+                setError(null);
+                void run(
+                  () =>
+                    api
+                      .handOverChat(chat.id, {
+                        as: { kind: 'human', id: chat.ownerId },
+                        to: p.id,
+                        note,
+                      })
+                      .then(() => (setNote(''), onClose(p.name))),
+                  (e) => setError(e.message),
+                );
+              }}
+            >
+              <span className="min-w-0 truncate">{p.name}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      {team && !others.length && <p className="mt-3 text-ui text-muted">Nobody else is here.</p>}
+      {error && (
+        <p role="alert" className="mt-2 text-ui text-bad">
+          {error}
+        </p>
+      )}
+      <div className="mt-4 flex justify-end">
+        <button
+          type="button"
+          className="h-9 rounded-lg px-4 text-ui font-medium hover:bg-raised"
+          onClick={() => ref.current?.close()}
+        >
+          Cancel
+        </button>
+      </div>
+    </dialog>
   );
 }
 

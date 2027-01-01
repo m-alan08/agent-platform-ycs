@@ -1,11 +1,12 @@
 'use client';
 
-import type { AgentQuestion, ChatListItem } from '@ycs/protocol';
+import type { AgentQuestion, ChatHandover, ChatListItem } from '@ycs/protocol';
 import { usePathname, useRouter } from 'next/navigation';
-import { createContext, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { placeOf } from '@/lib/chats';
 import { theApp } from '@/lib/desktop';
+import { finishedFor, keepFinished, stillFinished, whyOf } from '@/lib/needs';
 import { useIdentity } from '@/lib/identity';
 import { type Resource, useResource } from '@/lib/live';
 import {
@@ -25,7 +26,11 @@ interface Attention {
   /** What teammates' AIs ask the AIs of whoever is signed in, until they decide. */
   questions: Resource<AgentQuestion[]>;
   chats: Resource<ChatListItem[]>;
+  /** Work that teammates give to whoever is signed in, until they decide. */
+  handovers: Resource<ChatHandover[]>;
   unread: boolean;
+  /** Own chats whose answer came while the person looked elsewhere, until they open them. */
+  finished: ReadonlySet<string>;
 }
 const Context = createContext<Attention | null>(null);
 
@@ -36,14 +41,17 @@ export function AttentionProvider({ children }: { children: React.ReactNode }) {
     api.questions(`human:${me!.id}`),
   );
   const chats = useResource('chats', () => api.listChats());
+  // An older server has none.
+  const handovers = useResource(me ? `handovers:${me.id}` : null, () =>
+    api.handovers(`human:${me!.id}`).catch(() => []),
+  );
   const unread = (chats.data ?? []).filter((c) => c.unread && c.ownerId === me?.id).length;
-  useTitle((questions.data?.length ?? 0) + unread);
+  useTitle((questions.data?.length ?? 0) + (handovers.data?.length ?? 0) + unread);
   useNotices(questions.data);
   useChatNotices(chats.data, me?.id);
-  const waits = (chats.data ?? []).filter(
-    (c) => c.ownerId === me?.id && (c.unread || c.status.asks || c.status.paused),
-  ).length;
-  const count = (questions.data?.length ?? 0) + waits;
+  const finished = useFinished(chats.data, me?.id);
+  const waits = (chats.data ?? []).filter((c) => c.ownerId === me?.id && whyOf(c, finished)).length;
+  const count = (questions.data?.length ?? 0) + (handovers.data?.length ?? 0) + waits;
   useEffect(
     () =>
       void theApp()
@@ -52,7 +60,9 @@ export function AttentionProvider({ children }: { children: React.ReactNode }) {
     [count],
   );
   return (
-    <Context.Provider value={{ questions, chats, unread: unread > 0 }}>{children}</Context.Provider>
+    <Context.Provider value={{ questions, chats, handovers, unread: unread > 0, finished }}>
+      {children}
+    </Context.Provider>
   );
 }
 
@@ -118,6 +128,33 @@ function useChatNotices(chats: ChatListItem[] | undefined, me: string | undefine
       if (still.length) void chatNotice(still, (id) => router.push(`/chats/${id}`));
     }, SETTLES_MS);
   }, [chats, me, router]);
+}
+
+/** Answers that came while the person looked elsewhere, kept in this browser until they are opened. */
+function useFinished(chats: ChatListItem[] | undefined, me: string | undefined) {
+  const path = usePathname();
+  const [ids, setIds] = useState<string[]>([]);
+  const before = useRef<{ me: string; as: ReturnType<typeof standing> }>(undefined);
+  useEffect(() => {
+    if (!chats || !me) return;
+    const as = standing(chats, me);
+    const first = before.current?.me !== me;
+    const came = first
+      ? []
+      : cameSince(before.current!.as, as)
+          .filter((n) => n.is === 'ready' && !looksAt(path, n.id))
+          .map((n) => n.id);
+    before.current = { me, as };
+    const open = path.startsWith('/chats/') ? path.slice('/chats/'.length) : null;
+    setIds((now) => {
+      const known = first ? finishedFor(me) : now;
+      const next = stillFinished([...new Set([...known, ...came])], chats, open);
+      if (next.join() === now.join() && !first) return now;
+      keepFinished(me, next);
+      return next;
+    });
+  }, [chats, me, path]);
+  return useMemo(() => new Set(ids), [ids]);
 }
 
 /** Undefined until the page is in the browser. */
