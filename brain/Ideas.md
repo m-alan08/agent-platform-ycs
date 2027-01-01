@@ -11,5 +11,4 @@ Not promised. Move a line to [[Decisions]] when it is chosen, or [[Now]] when it
 | Finding one feature built twice under different names | the miss in the overlap test, see [[Now]] |
 | A lock so that two sessions cannot share one working copy | `docs/backlog.md`, see [[Lessons]] |
 | Hiding a chat's title from teammates | left open on 2026-12-31 |
-| Handed-over work starts on the branch by the server's doing, not by telling the AI to fetch it | built the simple way on 2027-01-01, see [[Decisions]] |
 | "Answer came" known on every device, not only in one browser | same |
